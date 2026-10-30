@@ -142,6 +142,8 @@ docs/test-report.md
 # (tools/consumption_manifest.py render), and fetches the manifest itself into docs/_extra.
 docs/consumption-figures.md
 docs/_extra/consumption-manifest.json
+# The MCU page's footprint artifacts, fetched each docs build by tools/fetch_footprint.py.
+docs/_generated/
 
 # ESP component: the release job vendors core/ into the component and packs it to
 # dist/ for a self-contained registry archive — CI-only, never committed.
