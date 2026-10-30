@@ -38,12 +38,14 @@ work leaves those pages alone; they change by erratum or amendment.
 Code blocks and code spans are quoted text and never linted, except that `alt-text`
 reads the diagram directives themselves.
 
-The lint is REPORT-ONLY against a committed baseline (`tools/docs_style_baseline.json`,
-hits counted per page and rule): it prints every hit, marks the page/rule counts that
-exceed the baseline as NEW, and exits 0. `--gate` makes a NEW count fail (#2382, the style
-lint becomes a required check, switches it on); `--update-baseline` records today's hits.
+The lint runs against a committed baseline (`tools/docs_style_baseline.json`, hits
+counted per page and rule): it prints every hit and marks the page/rule counts that
+exceed the baseline as NEW. Without flags it exits 0; `--gate`, which the docs workflow
+runs (#2382), makes a NEW count fail. `--update-baseline` records today's hits.
 
 Usage:  python3 tools/check_docs_style.py [--gate] [--baseline FILE] [--update-baseline]
+        python3 tools/check_docs_style.py --ratchet OLD_BASELINE  (a count may rise only when
+        $DOCS_STYLE_BASELINE_REASON, the PR body, has a `Docs-Style-Baseline:` line saying why)
 Unit tests in `tools/tests/test_check_docs_style.py`. Standard library only.
 """
 from __future__ import annotations
@@ -53,6 +55,7 @@ import ast
 import dataclasses
 import fnmatch
 import json
+import os
 import pathlib
 import posixpath
 import re
@@ -276,6 +279,23 @@ def baseline_json(hits: list[Hit]) -> str:
     return json.dumps(out, indent=1, sort_keys=True) + "\n"
 
 
+#: The line a commit message or PR body carries when it raises a baseline count on purpose.
+REASON = re.compile(r"^\s*Docs-Style-Baseline:\s*\S", re.M)
+
+
+def ratchet_failures(old: dict, new: dict, reason: str) -> list[str]:
+    """@brief Why the baseline `new` may not replace `old`; empty when it may.
+
+    A count may fall or stay. It may rise only when `reason` (the PR body) carries a
+    non-empty `Docs-Style-Baseline:` line saying why. A concept page is never baselined.
+    """
+    concept = [f"{p}: a concept page is never baselined" for p in sorted(new)
+               if p.startswith("docs/concepts/")]
+    rises = [f"{p}: [{r}] {old.get(p, {}).get(r, 0)} -> {c}" for p in sorted(new)
+             for r, c in sorted(new[p].items()) if c > old.get(p, {}).get(r, 0)]
+    return concept + ([] if REASON.search(reason) else rises)
+
+
 def _conf_patterns() -> tuple[list[str], list[str]]:
     tree = ast.parse((REPO / "docs" / "conf.py").read_text())
     found = {t.id: ast.literal_eval(node.value) for node in tree.body if isinstance(node, ast.Assign)
@@ -309,7 +329,23 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--gate", action="store_true", help="exit 1 when a count exceeds the baseline")
     ap.add_argument("--baseline", default=str(BASELINE))
     ap.add_argument("--update-baseline", action="store_true", help="record today's hits")
+    ap.add_argument("--ratchet", metavar="OLD_BASELINE",
+                    help="exit 1 when the committed baseline rises above OLD_BASELINE without a "
+                         "Docs-Style-Baseline: line in $DOCS_STYLE_BASELINE_REASON")
     args = ap.parse_args(argv)
+    if args.ratchet:
+        old_path = pathlib.Path(args.ratchet)
+        if not old_path.exists():
+            print("docs style ratchet: no baseline before this change; nothing to compare")
+            return 0
+        fails = ratchet_failures(json.loads(old_path.read_text()),
+                                 json.loads(pathlib.Path(args.baseline).read_text()),
+                                 os.environ.get("DOCS_STYLE_BASELINE_REASON", ""))
+        for f in fails:
+            print(f"RISE {f}")
+        print(f"docs style ratchet: {len(fails)} baseline rises without a stated reason"
+              if fails else "docs style ratchet: the baseline did not rise, or says why")
+        return 1 if fails else 0
     ctx, pages = real_context()
     hits = [h for p in pages for h in lint_page(p, (REPO / p).read_text(), ctx)]
     if args.update_baseline:
