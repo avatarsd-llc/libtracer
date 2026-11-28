@@ -23,7 +23,10 @@
  */
 
 #include <arpa/inet.h>
+#include <linux/sockios.h>
+#include <linux/tcp.h>
 #include <netinet/in.h>
+#include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <unistd.h>
@@ -107,6 +110,52 @@ bool sees_close(int fd) {
         if (r == 0) return true;
         if (r < 0) return errno != EAGAIN && errno != EWOULDBLOCK;
     }
+}
+
+/**
+ * @brief The socket in this process at the other end of @p peer: the link's own end, found
+ *        only so the test can watch its receive queue (-1 when none is open).
+ */
+int far_end_of(int peer) {
+    sockaddr_in far{};
+    sockaddr_in near{};
+    socklen_t len = sizeof(far);
+    if (::getpeername(peer, reinterpret_cast<sockaddr*>(&far), &len) != 0) return -1;
+    len = sizeof(near);
+    if (::getsockname(peer, reinterpret_cast<sockaddr*>(&near), &len) != 0) return -1;
+    for (int fd = 0; fd < 1024; ++fd) {
+        sockaddr_in mine{};
+        sockaddr_in theirs{};
+        socklen_t ml = sizeof(mine);
+        socklen_t tl = sizeof(theirs);
+        if (fd != peer && ::getsockname(fd, reinterpret_cast<sockaddr*>(&mine), &ml) == 0 &&
+            ::getpeername(fd, reinterpret_cast<sockaddr*>(&theirs), &tl) == 0 &&
+            mine.sin_family == AF_INET && mine.sin_port == far.sin_port &&
+            theirs.sin_port == near.sin_port)
+            return fd;
+    }
+    return -1;
+}
+
+/**
+ * @brief Wait (bounded) until the link has read @p total bytes off its socket @p fd: the
+ *        kernel took them all in, and none is left queued for the link to read.
+ *
+ * The link reads a byte of a frame in progress with one read per readiness turn, and marks
+ * the turn as read-side progress before it reads, so once this returns true that progress is
+ * recorded, in a turn that began after the byte was sent.
+ */
+bool link_has_read(int fd, std::uint64_t total) {
+    for (int i = 0; i < 500; ++i) {
+        ::tcp_info ti{};
+        socklen_t len = sizeof(ti);
+        int queued = -1;
+        if (::getsockopt(fd, IPPROTO_TCP, TCP_INFO, &ti, &len) == 0 &&
+            ::ioctl(fd, SIOCINQ, &queued) == 0 && ti.tcpi_bytes_received >= total && queued == 0)
+            return true;
+        std::this_thread::sleep_for(10ms);
+    }
+    return false;
 }
 
 /** @brief Read and discard everything on @p fd until @p stop. */
@@ -213,17 +262,22 @@ void test_tcp_dialer() {
     }
     {
         // A server that sends a frame one byte a window moves bytes in every window: kept.
+        // Each window closes only once the link has read its byte, so the verdict never
+        // depends on how soon the driving thread is scheduled (#2928).
         listener_t l;
         tr::net::tcp_transport_t link("127.0.0.1", l.port, {});
         link.start_receiving();
         const int peer = ::accept(l.fd, nullptr, nullptr);
+        const int own = far_end_of(peer);
         (void)::send(peer, kPrefix16.data(), kPrefix16.size(), MSG_NOSIGNAL);
-        for (std::uint64_t now = 1; now <= 12; ++now) {
+        bool kept_up = own >= 0 && link_has_read(own, kPrefix16.size());
+        for (std::uint64_t now = 1; now <= 12 && kept_up; ++now) {
             const std::byte b{0};
             (void)::send(peer, &b, 1, MSG_NOSIGNAL);
-            std::this_thread::sleep_for(20ms);
+            kept_up = link_has_read(own, kPrefix16.size() + now);
             (void)link.sweep(now * 10, now * 10 - 5);
         }
+        check(kept_up, "  the link reads each byte in its own window");
         check(link.frozen_closed() == 0 && link.link_up(),
               "a server that keeps sending slowly is never closed");
         ::close(peer);
