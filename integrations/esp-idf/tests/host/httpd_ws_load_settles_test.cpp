@@ -24,8 +24,10 @@
  *
  *   1. the bytes and blocks held are back at the baseline taken after the sessions were
  *      claimed, every release matched its allocation, and the pool refused nothing;
- *   2. every session is idle: `sweep` reports no session owing anything, the large class is
- *      empty, nothing is queued to the httpd task and no drain is parked;
+ *   2. every session is idle: `sweep` reports no session owing anything, every slot of the
+ *      large class the 3,000 B replies went through is free (the link's own count: the
+ *      class's storage is one block drawn at construction, so the pool cannot see a slot),
+ *      nothing is queued to the httpd task and no drain is parked;
  *   3. every session was answered, none was condemned, and no reply was refused;
  *   4. an idle session holds nothing but its entry in the session table, which grows on
  *      demand from `memory.state`, is recycled in place and is returned by the destructor:
@@ -189,16 +191,19 @@ struct pool_t {
 /** @brief The send bound the link is built with: short, so a refused write costs little. */
 constexpr std::uint32_t kSendBoundMs = 20;
 
-constexpr int kBusy = 940;  /**< @brief Five READs in flight per round. */
-constexpr int kHeld = 941;  /**< @brief The same, on a socket that refuses its first writes. */
-constexpr int kQuiet = 942; /**< @brief A READ now and then. */
-constexpr int kFds[] = {kBusy, kHeld, kQuiet};
+/** @brief One round's sessions: their descriptors. */
+struct fds_t {
+    int busy = 0;  /**< @brief Five READs in flight per round. */
+    int held = 0;  /**< @brief The same, on a socket that refuses its first writes. */
+    int quiet = 0; /**< @brief A READ now and then. */
+    [[nodiscard]] std::array<int, 3> all() const { return {busy, held, quiet}; }
+};
 /** @brief The held session's socket refuses this many writes, then takes everything. */
 constexpr std::size_t kRefusedWrites = 8;
 
 /** @brief Open and claim every session (a session is claimed by its first frame). */
-void claim_sessions(httpd_ws_link_t& link, const std::vector<std::byte>& read) {
-    for (const int fd : kFds) {
+void claim_sessions(httpd_ws_link_t& link, const fds_t& fds, const std::vector<std::byte>& read) {
+    for (const int fd : fds.all()) {
         (void)fake_httpd::instance().open_session(fd);
         (void)fake_httpd::instance().deliver_frame(fd, read);
     }
@@ -216,7 +221,7 @@ void claim_sessions(httpd_ws_link_t& link, const std::vector<std::byte>& read) {
  * @return The last `sweep` result: 0 once no session owes anything.
  */
 template <class Write>
-std::uint64_t run_load_and_settle(httpd_ws_link_t& link, const Write& write_small,
+std::uint64_t run_load_and_settle(httpd_ws_link_t& link, const fds_t& fds, const Write& write_small,
                                   std::uint64_t& now) {
     const std::vector<std::byte> read_small =
         b_fwd(fwd_op_t::READ, b_path({"small"}), b_path({"cli"}));
@@ -225,7 +230,7 @@ std::uint64_t run_load_and_settle(httpd_ws_link_t& link, const Write& write_smal
     std::vector<fake_httpd::send_result_t> script(kRefusedWrites,
                                                   fake_httpd::send_result_t::TIMEOUT);
     script.push_back(fake_httpd::send_result_t::FULL);
-    fake_httpd::instance().set_send_script(kHeld, script);
+    fake_httpd::instance().set_send_script(fds.held, script);
 
     std::atomic<bool> stop{false};
     std::thread app([&] {
@@ -241,10 +246,10 @@ std::uint64_t run_load_and_settle(httpd_ws_link_t& link, const Write& write_smal
         for (int round = 0; round < kRounds; ++round) {
             for (int i = 0; i < kInFlight; ++i) {
                 const std::vector<std::byte>& read = (i % 2 == 0) ? read_small : read_large;
-                (void)fake_httpd::instance().deliver_frame(kBusy, read);
-                (void)fake_httpd::instance().deliver_frame(kHeld, read);
+                (void)fake_httpd::instance().deliver_frame(fds.busy, read);
+                (void)fake_httpd::instance().deliver_frame(fds.held, read);
             }
-            if (round % 5 == 0) (void)fake_httpd::instance().deliver_frame(kQuiet, read_large);
+            if (round % 5 == 0) (void)fake_httpd::instance().deliver_frame(fds.quiet, read_large);
             (void)run_server();
         }
     });
@@ -300,6 +305,10 @@ void load_stops_and_everything_returns() {
         tr::net::httpd_ws_config_t{
             .peer_named = false,
             .send_timeout_ms = kSendBoundMs,
+            // The 3,000 B replies go through the large class (#2963 review): its storage is
+            // one block drawn at construction, so a slot never given back shows only in the
+            // link's own count, which the test reads.
+            .tx_large = {.bytes = 4096, .slots = 2},
             .memory = {.rx = &pool.backend, .io = &pool.held, .state = &pool.held}});
     check(router.attach_link("cli", *link), "the link is a routed child");
     (void)run_server();
@@ -308,12 +317,13 @@ void load_stops_and_everything_returns() {
 
     // Round 1.
     const pool_t::level_t before_sessions = pool.level();
-    claim_sessions(*link, read_small);
+    constexpr fds_t kRound1{.busy = 940, .held = 941, .quiet = 942};
+    claim_sessions(*link, kRound1, read_small);
     const pool_t::level_t baseline = pool.level();
     check(baseline.bytes > before_sessions.bytes, "the sessions draw from the pool");
     fake_httpd::instance().clear_sent_frames();
     std::uint64_t now = 100;
-    const std::uint64_t owed = run_load_and_settle(*link, write_small, now);
+    const std::uint64_t owed = run_load_and_settle(*link, kRound1, write_small, now);
 
     const httpd_ws_link_t::stats_t st = link->stats();
     const pool_t::level_t settled = pool.level();
@@ -323,13 +333,14 @@ void load_stops_and_everything_returns() {
     check(pool.source.overflowed() == 0 && pool.source.refused() == 0,
           "no class slot overflowed and the pool refused nothing");
     check(owed == 0, "sweep reports no session owing anything");
-    check(link->tx_large_in_use() == 0, "the large class is empty");
+    check(st.tx_large_peak != 0, "the large replies went through the large class");
+    check(link->tx_large_in_use() == 0, "and every large slot is free again");
     check(run_server() == 0, "nothing is queued to the httpd task");
     check(fake_httpd::semaphore_waiters() == 0, "no drain is parked");
-    for (const int fd : kFds) check(frames_to(fd) != 0, "every session was answered");
+    for (const int fd : kRound1.all()) check(frames_to(fd) != 0, "every session was answered");
     check(st.sessions_condemned == 0, "no session was condemned");
     check(st.enqueue_drops == 0 && st.tx_large_dropped == 0, "and no reply was refused");
-    check(fake_httpd::instance().writes(kHeld) > kRefusedWrites,
+    check(fake_httpd::instance().writes(kRound1.held) > kRefusedWrites,
           "the held session's socket refused writes and then took the rest");
 
     close_sessions(*link, now);
@@ -341,13 +352,16 @@ void load_stops_and_everything_returns() {
 
     // Round 2, on the same link: the table is recycled, so nothing grows.
     fake_httpd::instance().clear_sent_frames();
-    claim_sessions(*link, read_small);
+    // Fresh descriptors: new clients, landing in the table's recycled slots.
+    constexpr fds_t kRound2{.busy = 950, .held = 951, .quiet = 952};
+    claim_sessions(*link, kRound2, read_small);
     check(pool.level() == baseline, "a second round of sessions reuses the table");
     report("second round's claim", pool.level(), baseline);
-    const std::uint64_t owed2 = run_load_and_settle(*link, write_small, now);
+    const std::uint64_t owed2 = run_load_and_settle(*link, kRound2, write_small, now);
     check(owed2 == 0 && pool.level() == baseline,
           "the same load settles to the same level, with no session owing anything");
     report("after the second load", pool.level(), baseline);
+    check(link->tx_large_in_use() == 0, "and every large slot is free again");
     close_sessions(*link, now);
     check(pool.level() == closed, "and closing them leaves what the first round left");
     report("after the second close", pool.level(), closed);
