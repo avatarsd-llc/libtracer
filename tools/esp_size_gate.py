@@ -185,7 +185,11 @@ FOOTPRINT_PINS = {
     # IDF's echo path only (maintainer-approved, #2944).
     # 33,891 -> 33,903 B (+12, #2954): a refused auth-sweep submit is counted in
     # stats_t::work_post_refused. The RAM and every httpd_ws_link frame's stack stay at main.
-    "WebSocket (httpd server + client link)": 33903,
+    # 33,903 -> 34,011 B (+108, #2958): the drain has one budget for the whole link, and the
+    # application's sweep and flush_held end a parked drain (release_drain). The RAM,
+    # sizeof(session_t) (456 B) and sizeof(httpd_ws_link_t) (1,136 B) stay at main; pace_rx's
+    # frame grows 32 -> 48 B and flush_held's 0 -> 16 B.
+    "WebSocket (httpd server + client link)": 34011,
 }
 
 
