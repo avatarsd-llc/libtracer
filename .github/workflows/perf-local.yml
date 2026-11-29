@@ -724,7 +724,7 @@ jobs:
           COND_NOTE: ${{ steps.conditions.outputs.note }}
 
       - name: Upload this point's transcripts + host capture
-        if: always()
+        if: always() && startsWith(github.ref, 'refs/tags/v')
         uses: actions/upload-artifact@v4
         with:
           name: bench-local-${{ needs.density.outputs.commit || github.sha }}
