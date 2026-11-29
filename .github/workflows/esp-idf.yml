@@ -239,7 +239,7 @@ jobs:
           [ "$moving" = "$pinned" ] || echo "::warning::espressif/idf:release-v6.0 now builds with '$moving', the size-gate image with '$pinned'. Bump the digest in esp-idf.yml (full-node, transport-footprint) in its own PR and re-pin every esp32c6 row (#2830)."
 
       - name: Upload rv32 census artifact
-        if: always()
+        if: always() && startsWith(github.ref, 'refs/tags/v')
         uses: actions/upload-artifact@v4
         with:
           name: rv32-footprint
@@ -487,6 +487,7 @@ jobs:
             --out-json "footprint-${{ matrix.target }}.json"
 
       - name: Upload footprint artifact
+        if: startsWith(github.ref, 'refs/tags/v')
         uses: actions/upload-artifact@v4
         with:
           name: footprint-${{ matrix.target }}
@@ -585,6 +586,7 @@ jobs:
             --out-json stack-ws-client-rx-esp32c6.json
 
       - name: Upload footprint artifact
+        if: startsWith(github.ref, 'refs/tags/v')
         uses: actions/upload-artifact@v4
         with:
           name: footprint-transports-esp32c6

@@ -638,6 +638,13 @@ jobs:
     # Measured max 1.05 min over the 10 deploy runs (healthy max 0.38, p50 0.23);
     # 10 = ~9.5x the worst observed.
     timeout-minutes: 10
+    # The workflow's own three, plus `actions: write` for the last step, which deletes
+    # the site artifact once it has been deployed.
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+      actions: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
@@ -661,3 +668,21 @@ jobs:
         id: deployment
         if: steps.fresh.outputs.deploy == 'true'
         uses: actions/deploy-pages@v4
+
+      # The site artifact is a hand-off from the build to the step above and nothing
+      # else: Pages keeps its own copy once deployed, and a build that lost the race to
+      # a newer one is never deployed at all. Its shortest retention is a day, and a
+      # day of pushes to main is several copies of the whole site, which is what
+      # filled the organisation's artifact store. Fail-soft: a copy that could not be
+      # deleted expires on its own.
+      - name: Delete this run's site artifact
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ids="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/artifacts" \
+            --jq '.artifacts[] | select(.name == "github-pages") | .id')" || ids=""
+          for id in $ids; do
+            gh api -X DELETE "repos/${GITHUB_REPOSITORY}/actions/artifacts/${id}" \
+              || echo "::warning::site artifact ${id} was not deleted; it expires in a day"
+          done

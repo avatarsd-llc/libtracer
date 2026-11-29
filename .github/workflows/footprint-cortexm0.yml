@@ -16,10 +16,10 @@
 # ceiling is a hard gate now.
 #
 # The RECORD of what the node measures is the `footprint-cortexm0` artifact
-# series each run uploads (toolchain-labeled JSON) — NOT this comment. Numbers
+# series each release uploads (toolchain-labeled JSON) — NOT this comment. Numbers
 # hand-maintained here went stale and mixed local with CI toolchains, which
 # manufactured a phantom +1 KiB regression once (#1138). Drift IS gated now:
-# each run fetches the previous successful main measurement and compares flash
+# each run fetches the previous release's measurement and compares flash
 # on matched toolchains; growth warns (`--drift-mode warn`) while the
 # run-over-run noise band is measured, and the ruling is to flip
 # `--drift-mode fail` at ~2x observed noise once a release's worth of labeled
@@ -109,17 +109,20 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           # The baseline is the footprint-cortexm0 artifact of the most recent
-          # successful main run (on a main push that is the previous commit's
-          # run — this run is still in_progress and never matches). Absence —
-          # first run, expired retention — is not an instrument failure: the
-          # gate step skips the drift comparison with a ::notice::.
-          run_id=$(gh run list --workflow footprint-cortexm0.yml --branch main \
+          # successful RELEASE run. Only a release tag uploads the artifact now
+          # (per-run uploads filled the organisation's artifact store), and a tag
+          # push is this workflow's only `push` trigger, so `--event push` names
+          # exactly those runs. A tag's own run is still in_progress and never
+          # matches itself. Absence — first run, expired retention — is not an
+          # instrument failure: the gate step skips the drift comparison with a
+          # ::notice::.
+          run_id=$(gh run list --workflow footprint-cortexm0.yml --event push \
             --status success --limit 1 --json databaseId --jq '.[0].databaseId') || run_id=""
           if [ -n "$run_id" ]; then
             gh run download "$run_id" --name footprint-cortexm0 --dir baseline \
               || echo "baseline artifact missing/expired on run $run_id — drift gate will skip"
           else
-            echo "no successful main run of this workflow yet — drift gate will skip"
+            echo "no successful release run of this workflow yet — drift gate will skip"
           fi
 
       - name: Cortex-M0 required-modules footprint gate
@@ -144,7 +147,7 @@ jobs:
             --objdump arm-none-eabi-objdump
 
       - name: Upload footprint artifact
-        if: always()
+        if: always() && startsWith(github.ref, 'refs/tags/v')
         uses: actions/upload-artifact@v4
         with:
           name: footprint-cortexm0

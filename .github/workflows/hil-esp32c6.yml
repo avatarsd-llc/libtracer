@@ -241,7 +241,8 @@ jobs:
           name: hil-image-esp32c6
           path: integrations/esp-idf/examples/full_node/hil-image
           if-no-files-found: error
-          retention-days: 14
+          # A hand-off to the flashing job of this same run, nothing more.
+          retention-days: 1
       - name: Clean this job's workspace off the host runner
         # LAST, on every outcome (#2343): deletes this job's checkout, build trees, sibling
         # worktrees and temp files so the shared runner tmpfs does not fill, and hands the
@@ -347,10 +348,11 @@ jobs:
             --transcript hil-transcript.txt \
             --json hil-result.json
 
-      # ALWAYS: a failed run's transcript is the whole diagnosis, and it is the one
-      # artifact nobody can reproduce without the hardware.
+      # ON FAILURE ONLY: a failed run's transcript is the whole diagnosis, and it is the
+      # one artifact nobody can reproduce without the hardware. A passing run uploads
+      # nothing: per-run uploads filled the organisation's artifact store.
       - name: Upload the console transcript and the verdict
-        if: always()
+        if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: hil-esp32c6-${{ github.run_id }}
@@ -358,7 +360,7 @@ jobs:
             hil-transcript.txt
             hil-result.json
           if-no-files-found: warn
-          retention-days: 90
+          retention-days: 14
 
       - name: Clean this job's workspace off the host runner
         # LAST, on every outcome (#2343): deletes this job's checkout, build trees, sibling

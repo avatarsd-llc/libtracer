@@ -99,7 +99,7 @@ jobs:
       - name: Render and check the draft
         run: docs/ietf/build.sh "$RUNNER_TEMP/draft"
       - name: Upload the rendered draft
-        if: always()
+        if: always() && startsWith(github.ref, 'refs/tags/v')
         uses: actions/upload-artifact@v4
         with:
           name: draft-avatarsd-tracer

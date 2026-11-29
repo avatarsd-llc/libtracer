@@ -748,7 +748,8 @@ jobs:
             bench/bench_chain_delivery_raw.txt
             bench/bench_zenoh_raw.txt
             bench/conditions.jsonl
-          retention-days: 90
+          # A hand-off to the aggregate job of this same run, nothing more.
+          retention-days: 1
       - name: Clean this job's workspace off the host runner
         # LAST, on every outcome (#2343): deletes this job's checkout, build trees, sibling
         # worktrees and temp files so the shared runner tmpfs does not fill, and hands the
