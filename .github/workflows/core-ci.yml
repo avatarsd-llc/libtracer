@@ -155,10 +155,15 @@
 # `always()`, just before the workspace cleanup, removes the directory. Each job first
 # sweeps root entries older than 6 hours, which only a hard-killed job leaves (every
 # heavy job's timeout is 90 min or less). The first step's space check then looks at
-# that disk instead of the tmpfs (tools/check_ci_workspace_cleanup.py). The container
+# that disk as well as the tmpfs (tools/check_ci_workspace_cleanup.py). The container
 # legs set CCACHE_NOHASHDIR: the compile directory now carries the run id, and with
 # debug info ccache would otherwise hash it into every key and never hit. The host legs
-# already set it. The hosted and fork route is unchanged.
+# already set it. The step also links the checkout in as `<dir>/src` and sets
+# CCACHE_BASEDIR to the job's directory. The host legs configure from "$CI_SRC" into
+# "$CI_BUILD_DIR", so every path they compile is relative and the same on every runner.
+# The workspace path names the runner (actions-runner-ci-N), and without this the
+# shared per-leg host caches would hold one copy per runner. The hosted and fork
+# route is unchanged.
 #
 # CGROUP (#2348): on the trusted route every container job passes
 # `--cgroup-parent=runners-ci.slice`, inside the same guard as the ccache mount. dockerd's
@@ -337,7 +342,7 @@ jobs:
       - name: Check the runner workspace has room
         # FIRST, before checkout: a full runner disk fails here, named, instead of as an
         # action download or a test (#2343). Gated by tools/check_ci_workspace_cleanup.py.
-        run: d=$GITHUB_WORKSPACE; [ -z "${CI_BUILD_ON_DISK:-}" ] || { d=$HOME; [ ! -d /ci-build ] || d=/ci-build; }; n=0; while a=$(df -Pk "$d" | awk 'NR==2 {print $4}'); [ "${a:-0}" -lt 4194304 ]; do n=$((n+1)); [ "$n" -le 40 ] || { echo "::error::runner build space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB) after 20 min of waiting; clean the runner, this is not a test failure"; exit 1; }; echo "::notice::runner build space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB); waiting 30 s for space, attempt $n of 40"; sleep 30; done
+        run: set -- "$GITHUB_WORKSPACE"; [ -z "${CI_BUILD_ON_DISK:-}" ] || { d=$HOME; [ ! -d /ci-build ] || d=/ci-build; set -- "$@" "$d"; }; n=0; for d in "$@"; do while a=$(df -Pk "$d" | awk 'NR==2 {print $4}'); [ "${a:-0}" -lt 4194304 ]; do n=$((n+1)); [ "$n" -le 40 ] || { echo "::error::runner space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB) after 20 min of waiting; clean the runner, this is not a test failure"; exit 1; }; echo "::notice::runner space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB); waiting 30 s for space, attempt $n of 40"; sleep 30; done; done
       - uses: actions/checkout@v4
         with:
           # A pull_request checkout is the merge commit: HEAD^1 is the base tip it was
@@ -479,7 +484,7 @@ jobs:
       - name: Check the runner workspace has room
         # FIRST, before checkout: a full runner disk fails here, named, instead of as an
         # action download or a test (#2343). Gated by tools/check_ci_workspace_cleanup.py.
-        run: d=$GITHUB_WORKSPACE; [ -z "${CI_BUILD_ON_DISK:-}" ] || { d=$HOME; [ ! -d /ci-build ] || d=/ci-build; }; n=0; while a=$(df -Pk "$d" | awk 'NR==2 {print $4}'); [ "${a:-0}" -lt 4194304 ]; do n=$((n+1)); [ "$n" -le 40 ] || { echo "::error::runner build space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB) after 20 min of waiting; clean the runner, this is not a test failure"; exit 1; }; echo "::notice::runner build space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB); waiting 30 s for space, attempt $n of 40"; sleep 30; done
+        run: set -- "$GITHUB_WORKSPACE"; [ -z "${CI_BUILD_ON_DISK:-}" ] || { d=$HOME; [ ! -d /ci-build ] || d=/ci-build; set -- "$@" "$d"; }; n=0; for d in "$@"; do while a=$(df -Pk "$d" | awk 'NR==2 {print $4}'); [ "${a:-0}" -lt 4194304 ]; do n=$((n+1)); [ "$n" -le 40 ] || { echo "::error::runner space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB) after 20 min of waiting; clean the runner, this is not a test failure"; exit 1; }; echo "::notice::runner space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB); waiting 30 s for space, attempt $n of 40"; sleep 30; done; done
       # Build parallelism (#1637, #1691, #2348): on the self-hosted runners, 4 while at most 3
       # CI containers share the 11-core slice and 2 above that or when the count is
       # unreadable (see BUILD_JOBS in core-ci.yml's header); `nproc` on hosted runners.
@@ -525,6 +530,9 @@ jobs:
         # on disk, so every later step keeps its `build/...` paths. First it sweeps entries
         # older than 6 hours, which only a job killed before its removal step leaves: no
         # live job's directory is that old, every heavy job's timeout is 90 min or less.
+        # `src` links the checkout in at a fixed depth and CCACHE_BASEDIR becomes the
+        # job's directory, so a leg configured from "$CI_SRC" compiles the same relative
+        # paths on every runner and the per-runner workspace path never reaches ccache.
         if: env.CI_BUILD_ON_DISK != ''
         run: |
           root=/ci-build; [ -d "$root" ] || root="$HOME/ci-build"
@@ -533,7 +541,8 @@ jobs:
           d="$root/${{ github.run_id }}-${{ github.job }}-${{ strategy.job-index }}"
           rm -rf "$d"
           for b in $CI_BUILD_LINKS; do mkdir -p "$d/$b"; rm -rf "$b"; ln -s "$d/$b" "$b"; done
-          echo "CI_BUILD_DIR=$d" >> "$GITHUB_ENV"
+          ln -s "$GITHUB_WORKSPACE" "$d/src"
+          { echo "CI_BUILD_DIR=$d"; echo "CI_SRC=$d/src"; echo "CCACHE_BASEDIR=$d"; } >> "$GITHUB_ENV"
           df -h "$root" | tail -n 1
       - name: Configure + build (C++23) + ctest
         env:
@@ -631,7 +640,7 @@ jobs:
       - name: Check the runner workspace has room
         # FIRST, before checkout: a full runner disk fails here, named, instead of as an
         # action download or a test (#2343). Gated by tools/check_ci_workspace_cleanup.py.
-        run: d=$GITHUB_WORKSPACE; [ -z "${CI_BUILD_ON_DISK:-}" ] || { d=$HOME; [ ! -d /ci-build ] || d=/ci-build; }; n=0; while a=$(df -Pk "$d" | awk 'NR==2 {print $4}'); [ "${a:-0}" -lt 4194304 ]; do n=$((n+1)); [ "$n" -le 40 ] || { echo "::error::runner build space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB) after 20 min of waiting; clean the runner, this is not a test failure"; exit 1; }; echo "::notice::runner build space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB); waiting 30 s for space, attempt $n of 40"; sleep 30; done
+        run: set -- "$GITHUB_WORKSPACE"; [ -z "${CI_BUILD_ON_DISK:-}" ] || { d=$HOME; [ ! -d /ci-build ] || d=/ci-build; set -- "$@" "$d"; }; n=0; for d in "$@"; do while a=$(df -Pk "$d" | awk 'NR==2 {print $4}'); [ "${a:-0}" -lt 4194304 ]; do n=$((n+1)); [ "$n" -le 40 ] || { echo "::error::runner space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB) after 20 min of waiting; clean the runner, this is not a test failure"; exit 1; }; echo "::notice::runner space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB); waiting 30 s for space, attempt $n of 40"; sleep 30; done; done
       # Build parallelism (#1637, #1691, #2348): on the self-hosted runners, 4 while at most 3
       # CI containers share the 11-core slice and 2 above that or when the count is
       # unreadable (see BUILD_JOBS in core-ci.yml's header); `nproc` on hosted runners.
@@ -677,6 +686,9 @@ jobs:
         # on disk, so every later step keeps its `build/...` paths. First it sweeps entries
         # older than 6 hours, which only a job killed before its removal step leaves: no
         # live job's directory is that old, every heavy job's timeout is 90 min or less.
+        # `src` links the checkout in at a fixed depth and CCACHE_BASEDIR becomes the
+        # job's directory, so a leg configured from "$CI_SRC" compiles the same relative
+        # paths on every runner and the per-runner workspace path never reaches ccache.
         if: env.CI_BUILD_ON_DISK != ''
         run: |
           root=/ci-build; [ -d "$root" ] || root="$HOME/ci-build"
@@ -685,7 +697,8 @@ jobs:
           d="$root/${{ github.run_id }}-${{ github.job }}-${{ strategy.job-index }}"
           rm -rf "$d"
           for b in $CI_BUILD_LINKS; do mkdir -p "$d/$b"; rm -rf "$b"; ln -s "$d/$b" "$b"; done
-          echo "CI_BUILD_DIR=$d" >> "$GITHUB_ENV"
+          ln -s "$GITHUB_WORKSPACE" "$d/src"
+          { echo "CI_BUILD_DIR=$d"; echo "CI_SRC=$d/src"; echo "CCACHE_BASEDIR=$d"; } >> "$GITHUB_ENV"
           df -h "$root" | tail -n 1
       - name: Configure + build (C++23) + ctest
         env:
@@ -753,7 +766,7 @@ jobs:
       - name: Check the runner workspace has room
         # FIRST, before checkout: a full runner disk fails here, named, instead of as an
         # action download or a test (#2343). Gated by tools/check_ci_workspace_cleanup.py.
-        run: d=$GITHUB_WORKSPACE; [ -z "${CI_BUILD_ON_DISK:-}" ] || { d=$HOME; [ ! -d /ci-build ] || d=/ci-build; }; n=0; while a=$(df -Pk "$d" | awk 'NR==2 {print $4}'); [ "${a:-0}" -lt 4194304 ]; do n=$((n+1)); [ "$n" -le 40 ] || { echo "::error::runner build space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB) after 20 min of waiting; clean the runner, this is not a test failure"; exit 1; }; echo "::notice::runner build space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB); waiting 30 s for space, attempt $n of 40"; sleep 30; done
+        run: set -- "$GITHUB_WORKSPACE"; [ -z "${CI_BUILD_ON_DISK:-}" ] || { d=$HOME; [ ! -d /ci-build ] || d=/ci-build; set -- "$@" "$d"; }; n=0; for d in "$@"; do while a=$(df -Pk "$d" | awk 'NR==2 {print $4}'); [ "${a:-0}" -lt 4194304 ]; do n=$((n+1)); [ "$n" -le 40 ] || { echo "::error::runner space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB) after 20 min of waiting; clean the runner, this is not a test failure"; exit 1; }; echo "::notice::runner space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB); waiting 30 s for space, attempt $n of 40"; sleep 30; done; done
       # Build parallelism (#1637, #1691, #2348): on the self-hosted runners, 4 while at most 3
       # CI containers share the 11-core slice and 2 above that or when the count is
       # unreadable (see BUILD_JOBS in core-ci.yml's header); `nproc` on hosted runners.
@@ -863,7 +876,7 @@ jobs:
       - name: Check the runner workspace has room
         # FIRST, before checkout: a full runner disk fails here, named, instead of as an
         # action download or a test (#2343). Gated by tools/check_ci_workspace_cleanup.py.
-        run: d=$GITHUB_WORKSPACE; [ -z "${CI_BUILD_ON_DISK:-}" ] || { d=$HOME; [ ! -d /ci-build ] || d=/ci-build; }; n=0; while a=$(df -Pk "$d" | awk 'NR==2 {print $4}'); [ "${a:-0}" -lt 4194304 ]; do n=$((n+1)); [ "$n" -le 40 ] || { echo "::error::runner build space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB) after 20 min of waiting; clean the runner, this is not a test failure"; exit 1; }; echo "::notice::runner build space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB); waiting 30 s for space, attempt $n of 40"; sleep 30; done
+        run: set -- "$GITHUB_WORKSPACE"; [ -z "${CI_BUILD_ON_DISK:-}" ] || { d=$HOME; [ ! -d /ci-build ] || d=/ci-build; set -- "$@" "$d"; }; n=0; for d in "$@"; do while a=$(df -Pk "$d" | awk 'NR==2 {print $4}'); [ "${a:-0}" -lt 4194304 ]; do n=$((n+1)); [ "$n" -le 40 ] || { echo "::error::runner space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB) after 20 min of waiting; clean the runner, this is not a test failure"; exit 1; }; echo "::notice::runner space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB); waiting 30 s for space, attempt $n of 40"; sleep 30; done; done
       # Build parallelism (#1637, #1691, #2348): on the self-hosted runners, 4 while at most 3
       # CI containers share the 11-core slice and 2 above that or when the count is
       # unreadable (see BUILD_JOBS in core-ci.yml's header); `nproc` on hosted runners.
@@ -986,7 +999,7 @@ jobs:
       - name: Check the runner workspace has room
         # FIRST, before checkout: a full runner disk fails here, named, instead of as an
         # action download or a test (#2343). Gated by tools/check_ci_workspace_cleanup.py.
-        run: d=$GITHUB_WORKSPACE; [ -z "${CI_BUILD_ON_DISK:-}" ] || { d=$HOME; [ ! -d /ci-build ] || d=/ci-build; }; n=0; while a=$(df -Pk "$d" | awk 'NR==2 {print $4}'); [ "${a:-0}" -lt 4194304 ]; do n=$((n+1)); [ "$n" -le 40 ] || { echo "::error::runner build space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB) after 20 min of waiting; clean the runner, this is not a test failure"; exit 1; }; echo "::notice::runner build space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB); waiting 30 s for space, attempt $n of 40"; sleep 30; done
+        run: set -- "$GITHUB_WORKSPACE"; [ -z "${CI_BUILD_ON_DISK:-}" ] || { d=$HOME; [ ! -d /ci-build ] || d=/ci-build; set -- "$@" "$d"; }; n=0; for d in "$@"; do while a=$(df -Pk "$d" | awk 'NR==2 {print $4}'); [ "${a:-0}" -lt 4194304 ]; do n=$((n+1)); [ "$n" -le 40 ] || { echo "::error::runner space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB) after 20 min of waiting; clean the runner, this is not a test failure"; exit 1; }; echo "::notice::runner space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB); waiting 30 s for space, attempt $n of 40"; sleep 30; done; done
       # Build parallelism (#1637, #1691, #2348): on the self-hosted runners, 4 while at most 3
       # CI containers share the 11-core slice and 2 above that or when the count is
       # unreadable (see BUILD_JOBS in core-ci.yml's header); `nproc` on hosted runners.
@@ -1118,7 +1131,7 @@ jobs:
       - name: Check the runner workspace has room
         # FIRST, before checkout: a full runner disk fails here, named, instead of as an
         # action download or a test (#2343). Gated by tools/check_ci_workspace_cleanup.py.
-        run: d=$GITHUB_WORKSPACE; [ -z "${CI_BUILD_ON_DISK:-}" ] || { d=$HOME; [ ! -d /ci-build ] || d=/ci-build; }; n=0; while a=$(df -Pk "$d" | awk 'NR==2 {print $4}'); [ "${a:-0}" -lt 4194304 ]; do n=$((n+1)); [ "$n" -le 40 ] || { echo "::error::runner build space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB) after 20 min of waiting; clean the runner, this is not a test failure"; exit 1; }; echo "::notice::runner build space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB); waiting 30 s for space, attempt $n of 40"; sleep 30; done
+        run: set -- "$GITHUB_WORKSPACE"; [ -z "${CI_BUILD_ON_DISK:-}" ] || { d=$HOME; [ ! -d /ci-build ] || d=/ci-build; set -- "$@" "$d"; }; n=0; for d in "$@"; do while a=$(df -Pk "$d" | awk 'NR==2 {print $4}'); [ "${a:-0}" -lt 4194304 ]; do n=$((n+1)); [ "$n" -le 40 ] || { echo "::error::runner space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB) after 20 min of waiting; clean the runner, this is not a test failure"; exit 1; }; echo "::notice::runner space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB); waiting 30 s for space, attempt $n of 40"; sleep 30; done; done
       # Build parallelism (#1637, #1691, #2348): on the self-hosted runners, 4 while at most 3
       # CI containers share the 11-core slice and 2 above that or when the count is
       # unreadable (see BUILD_JOBS in core-ci.yml's header); `nproc` on hosted runners.
@@ -1255,7 +1268,7 @@ jobs:
       - name: Check the runner workspace has room
         # FIRST, before checkout: a full runner disk fails here, named, instead of as an
         # action download or a test (#2343). Gated by tools/check_ci_workspace_cleanup.py.
-        run: d=$GITHUB_WORKSPACE; [ -z "${CI_BUILD_ON_DISK:-}" ] || { d=$HOME; [ ! -d /ci-build ] || d=/ci-build; }; n=0; while a=$(df -Pk "$d" | awk 'NR==2 {print $4}'); [ "${a:-0}" -lt 4194304 ]; do n=$((n+1)); [ "$n" -le 40 ] || { echo "::error::runner build space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB) after 20 min of waiting; clean the runner, this is not a test failure"; exit 1; }; echo "::notice::runner build space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB); waiting 30 s for space, attempt $n of 40"; sleep 30; done
+        run: set -- "$GITHUB_WORKSPACE"; [ -z "${CI_BUILD_ON_DISK:-}" ] || { d=$HOME; [ ! -d /ci-build ] || d=/ci-build; set -- "$@" "$d"; }; n=0; for d in "$@"; do while a=$(df -Pk "$d" | awk 'NR==2 {print $4}'); [ "${a:-0}" -lt 4194304 ]; do n=$((n+1)); [ "$n" -le 40 ] || { echo "::error::runner space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB) after 20 min of waiting; clean the runner, this is not a test failure"; exit 1; }; echo "::notice::runner space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB); waiting 30 s for space, attempt $n of 40"; sleep 30; done; done
       # Build parallelism (#1637, #1691, #2348): on the self-hosted runners, 4 while at most 3
       # CI containers share the 11-core slice and 2 above that or when the count is
       # unreadable (see BUILD_JOBS in core-ci.yml's header); `nproc` on hosted runners.
@@ -1295,6 +1308,9 @@ jobs:
         # on disk, so every later step keeps its `build/...` paths. First it sweeps entries
         # older than 6 hours, which only a job killed before its removal step leaves: no
         # live job's directory is that old, every heavy job's timeout is 90 min or less.
+        # `src` links the checkout in at a fixed depth and CCACHE_BASEDIR becomes the
+        # job's directory, so a leg configured from "$CI_SRC" compiles the same relative
+        # paths on every runner and the per-runner workspace path never reaches ccache.
         if: env.CI_BUILD_ON_DISK != ''
         run: |
           root=/ci-build; [ -d "$root" ] || root="$HOME/ci-build"
@@ -1303,7 +1319,8 @@ jobs:
           d="$root/${{ github.run_id }}-${{ github.job }}-${{ strategy.job-index }}"
           rm -rf "$d"
           for b in $CI_BUILD_LINKS; do mkdir -p "$d/$b"; rm -rf "$b"; ln -s "$d/$b" "$b"; done
-          echo "CI_BUILD_DIR=$d" >> "$GITHUB_ENV"
+          ln -s "$GITHUB_WORKSPACE" "$d/src"
+          { echo "CI_BUILD_DIR=$d"; echo "CI_SRC=$d/src"; echo "CCACHE_BASEDIR=$d"; } >> "$GITHUB_ENV"
           df -h "$root" | tail -n 1
       - name: Configure + build (C++23, GCC 15) + ctest
         env:
@@ -1364,7 +1381,7 @@ jobs:
       - name: Check the runner workspace has room
         # FIRST, before checkout: a full runner disk fails here, named, instead of as an
         # action download or a test (#2343). Gated by tools/check_ci_workspace_cleanup.py.
-        run: d=$GITHUB_WORKSPACE; [ -z "${CI_BUILD_ON_DISK:-}" ] || { d=$HOME; [ ! -d /ci-build ] || d=/ci-build; }; n=0; while a=$(df -Pk "$d" | awk 'NR==2 {print $4}'); [ "${a:-0}" -lt 4194304 ]; do n=$((n+1)); [ "$n" -le 40 ] || { echo "::error::runner build space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB) after 20 min of waiting; clean the runner, this is not a test failure"; exit 1; }; echo "::notice::runner build space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB); waiting 30 s for space, attempt $n of 40"; sleep 30; done
+        run: set -- "$GITHUB_WORKSPACE"; [ -z "${CI_BUILD_ON_DISK:-}" ] || { d=$HOME; [ ! -d /ci-build ] || d=/ci-build; set -- "$@" "$d"; }; n=0; for d in "$@"; do while a=$(df -Pk "$d" | awk 'NR==2 {print $4}'); [ "${a:-0}" -lt 4194304 ]; do n=$((n+1)); [ "$n" -le 40 ] || { echo "::error::runner space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB) after 20 min of waiting; clean the runner, this is not a test failure"; exit 1; }; echo "::notice::runner space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB); waiting 30 s for space, attempt $n of 40"; sleep 30; done; done
       # Build parallelism and the compiler cache: as build-test.
       - name: Set build parallelism (BUILD_JOBS) + compiler cache
         run: |
@@ -1496,7 +1513,7 @@ jobs:
       - name: Check the runner workspace has room
         # FIRST, before checkout: a full runner disk fails here, named, instead of as an
         # action download or a test (#2343). Gated by tools/check_ci_workspace_cleanup.py.
-        run: d=$GITHUB_WORKSPACE; [ -z "${CI_BUILD_ON_DISK:-}" ] || { d=$HOME; [ ! -d /ci-build ] || d=/ci-build; }; n=0; while a=$(df -Pk "$d" | awk 'NR==2 {print $4}'); [ "${a:-0}" -lt 4194304 ]; do n=$((n+1)); [ "$n" -le 40 ] || { echo "::error::runner build space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB) after 20 min of waiting; clean the runner, this is not a test failure"; exit 1; }; echo "::notice::runner build space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB); waiting 30 s for space, attempt $n of 40"; sleep 30; done
+        run: set -- "$GITHUB_WORKSPACE"; [ -z "${CI_BUILD_ON_DISK:-}" ] || { d=$HOME; [ ! -d /ci-build ] || d=/ci-build; set -- "$@" "$d"; }; n=0; for d in "$@"; do while a=$(df -Pk "$d" | awk 'NR==2 {print $4}'); [ "${a:-0}" -lt 4194304 ]; do n=$((n+1)); [ "$n" -le 40 ] || { echo "::error::runner space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB) after 20 min of waiting; clean the runner, this is not a test failure"; exit 1; }; echo "::notice::runner space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB); waiting 30 s for space, attempt $n of 40"; sleep 30; done; done
       # Build parallelism (#1637) and the host compiler cache (#2348). A host job runs in
       # its runner's own unit under runners.slice, not in runners-ci.slice: moving a
       # process into another system slice needs privilege the runner user does not hold.
@@ -1553,6 +1570,9 @@ jobs:
         # on disk, so every later step keeps its `build/...` paths. First it sweeps entries
         # older than 6 hours, which only a job killed before its removal step leaves: no
         # live job's directory is that old, every heavy job's timeout is 90 min or less.
+        # `src` links the checkout in at a fixed depth and CCACHE_BASEDIR becomes the
+        # job's directory, so a leg configured from "$CI_SRC" compiles the same relative
+        # paths on every runner and the per-runner workspace path never reaches ccache.
         if: env.CI_BUILD_ON_DISK != ''
         run: |
           root=/ci-build; [ -d "$root" ] || root="$HOME/ci-build"
@@ -1561,7 +1581,8 @@ jobs:
           d="$root/${{ github.run_id }}-${{ github.job }}-${{ strategy.job-index }}"
           rm -rf "$d"
           for b in $CI_BUILD_LINKS; do mkdir -p "$d/$b"; rm -rf "$b"; ln -s "$d/$b" "$b"; done
-          echo "CI_BUILD_DIR=$d" >> "$GITHUB_ENV"
+          ln -s "$GITHUB_WORKSPACE" "$d/src"
+          { echo "CI_BUILD_DIR=$d"; echo "CI_SRC=$d/src"; echo "CCACHE_BASEDIR=$d"; } >> "$GITHUB_ENV"
           df -h "$root" | tail -n 1
       - name: ASan + UBSan build + ctest
         env:
@@ -1571,9 +1592,9 @@ jobs:
           LIBTRACER_VCAN_NS: ${{ runner.environment == 'self-hosted' && 'required' || 'fallback' }}
         run: |
           preset=""
-          if [ -n "${{ matrix.preset }}" ]; then preset="-I$PWD/core/tests/presets/${{ matrix.preset }}"; fi
+          if [ -n "${{ matrix.preset }}" ]; then preset="-I${CI_SRC:-$PWD}/core/tests/presets/${{ matrix.preset }}"; fi
           echo "preset: ${preset:-none (default config)}"
-          cmake -S core -B core/build-asan -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Debug \
+          cmake -S "${CI_SRC:-.}/core" -B "${CI_BUILD_DIR:-.}/core/build-asan" -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Debug \
             -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-sanitize-recover=all -g $preset"
           cmake --build core/build-asan --parallel "$BUILD_JOBS"
           # ASLR can make ASan/TSan abort in this runner; pin it off.
@@ -1636,7 +1657,7 @@ jobs:
       - name: Check the runner workspace has room
         # FIRST, before checkout: a full runner disk fails here, named, instead of as an
         # action download or a test (#2343). Gated by tools/check_ci_workspace_cleanup.py.
-        run: d=$GITHUB_WORKSPACE; [ -z "${CI_BUILD_ON_DISK:-}" ] || { d=$HOME; [ ! -d /ci-build ] || d=/ci-build; }; n=0; while a=$(df -Pk "$d" | awk 'NR==2 {print $4}'); [ "${a:-0}" -lt 4194304 ]; do n=$((n+1)); [ "$n" -le 40 ] || { echo "::error::runner build space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB) after 20 min of waiting; clean the runner, this is not a test failure"; exit 1; }; echo "::notice::runner build space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB); waiting 30 s for space, attempt $n of 40"; sleep 30; done
+        run: set -- "$GITHUB_WORKSPACE"; [ -z "${CI_BUILD_ON_DISK:-}" ] || { d=$HOME; [ ! -d /ci-build ] || d=/ci-build; set -- "$@" "$d"; }; n=0; for d in "$@"; do while a=$(df -Pk "$d" | awk 'NR==2 {print $4}'); [ "${a:-0}" -lt 4194304 ]; do n=$((n+1)); [ "$n" -le 40 ] || { echo "::error::runner space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB) after 20 min of waiting; clean the runner, this is not a test failure"; exit 1; }; echo "::notice::runner space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB); waiting 30 s for space, attempt $n of 40"; sleep 30; done; done
       # Build parallelism (#1637) and the host compiler cache (#2348). A host job runs in
       # its runner's own unit under runners.slice, not in runners-ci.slice: moving a
       # process into another system slice needs privilege the runner user does not hold.
@@ -1693,6 +1714,9 @@ jobs:
         # on disk, so every later step keeps its `build/...` paths. First it sweeps entries
         # older than 6 hours, which only a job killed before its removal step leaves: no
         # live job's directory is that old, every heavy job's timeout is 90 min or less.
+        # `src` links the checkout in at a fixed depth and CCACHE_BASEDIR becomes the
+        # job's directory, so a leg configured from "$CI_SRC" compiles the same relative
+        # paths on every runner and the per-runner workspace path never reaches ccache.
         if: env.CI_BUILD_ON_DISK != ''
         run: |
           root=/ci-build; [ -d "$root" ] || root="$HOME/ci-build"
@@ -1701,7 +1725,8 @@ jobs:
           d="$root/${{ github.run_id }}-${{ github.job }}-${{ strategy.job-index }}"
           rm -rf "$d"
           for b in $CI_BUILD_LINKS; do mkdir -p "$d/$b"; rm -rf "$b"; ln -s "$d/$b" "$b"; done
-          echo "CI_BUILD_DIR=$d" >> "$GITHUB_ENV"
+          ln -s "$GITHUB_WORKSPACE" "$d/src"
+          { echo "CI_BUILD_DIR=$d"; echo "CI_SRC=$d/src"; echo "CCACHE_BASEDIR=$d"; } >> "$GITHUB_ENV"
           df -h "$root" | tail -n 1
       - name: ThreadSanitizer build + ctest (graph concurrency)
         env:
@@ -1711,9 +1736,9 @@ jobs:
           LIBTRACER_VCAN_NS: ${{ runner.environment == 'self-hosted' && 'required' || 'fallback' }}
         run: |
           preset=""
-          if [ -n "${{ matrix.preset }}" ]; then preset="-I$PWD/core/tests/presets/${{ matrix.preset }}"; fi
+          if [ -n "${{ matrix.preset }}" ]; then preset="-I${CI_SRC:-$PWD}/core/tests/presets/${{ matrix.preset }}"; fi
           echo "preset: ${preset:-none (default config)}"
-          cmake -S core -B core/build-tsan -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Debug \
+          cmake -S "${CI_SRC:-.}/core" -B "${CI_BUILD_DIR:-.}/core/build-tsan" -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Debug \
             -DCMAKE_CXX_FLAGS="-fsanitize=thread -g -O1 $preset"
           cmake --build core/build-tsan --parallel "$BUILD_JOBS"
           setarch "$(uname -m)" -R ctest --test-dir core/build-tsan --output-on-failure
@@ -1772,7 +1797,7 @@ jobs:
       - name: Check the runner workspace has room
         # FIRST, before checkout: a full runner disk fails here, named, instead of as an
         # action download or a test (#2343). Gated by tools/check_ci_workspace_cleanup.py.
-        run: d=$GITHUB_WORKSPACE; [ -z "${CI_BUILD_ON_DISK:-}" ] || { d=$HOME; [ ! -d /ci-build ] || d=/ci-build; }; n=0; while a=$(df -Pk "$d" | awk 'NR==2 {print $4}'); [ "${a:-0}" -lt 4194304 ]; do n=$((n+1)); [ "$n" -le 40 ] || { echo "::error::runner build space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB) after 20 min of waiting; clean the runner, this is not a test failure"; exit 1; }; echo "::notice::runner build space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB); waiting 30 s for space, attempt $n of 40"; sleep 30; done
+        run: set -- "$GITHUB_WORKSPACE"; [ -z "${CI_BUILD_ON_DISK:-}" ] || { d=$HOME; [ ! -d /ci-build ] || d=/ci-build; set -- "$@" "$d"; }; n=0; for d in "$@"; do while a=$(df -Pk "$d" | awk 'NR==2 {print $4}'); [ "${a:-0}" -lt 4194304 ]; do n=$((n+1)); [ "$n" -le 40 ] || { echo "::error::runner space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB) after 20 min of waiting; clean the runner, this is not a test failure"; exit 1; }; echo "::notice::runner space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB); waiting 30 s for space, attempt $n of 40"; sleep 30; done; done
       # Build parallelism (#1637) and the host compiler cache (#2348). A host job runs in
       # its runner's own unit under runners.slice, not in runners-ci.slice: moving a
       # process into another system slice needs privilege the runner user does not hold.
@@ -1829,6 +1854,9 @@ jobs:
         # on disk, so every later step keeps its `build/...` paths. First it sweeps entries
         # older than 6 hours, which only a job killed before its removal step leaves: no
         # live job's directory is that old, every heavy job's timeout is 90 min or less.
+        # `src` links the checkout in at a fixed depth and CCACHE_BASEDIR becomes the
+        # job's directory, so a leg configured from "$CI_SRC" compiles the same relative
+        # paths on every runner and the per-runner workspace path never reaches ccache.
         if: env.CI_BUILD_ON_DISK != ''
         run: |
           root=/ci-build; [ -d "$root" ] || root="$HOME/ci-build"
@@ -1837,7 +1865,8 @@ jobs:
           d="$root/${{ github.run_id }}-${{ github.job }}-${{ strategy.job-index }}"
           rm -rf "$d"
           for b in $CI_BUILD_LINKS; do mkdir -p "$d/$b"; rm -rf "$b"; ln -s "$d/$b" "$b"; done
-          echo "CI_BUILD_DIR=$d" >> "$GITHUB_ENV"
+          ln -s "$GITHUB_WORKSPACE" "$d/src"
+          { echo "CI_BUILD_DIR=$d"; echo "CI_SRC=$d/src"; echo "CCACHE_BASEDIR=$d"; } >> "$GITHUB_ENV"
           df -h "$root" | tail -n 1
       - name: ThreadSanitizer build + ctest (asymmetric fence)
         env:
@@ -1847,8 +1876,8 @@ jobs:
           LIBTRACER_VCAN_NS: ${{ runner.environment == 'self-hosted' && 'required' || 'fallback' }}
           LT_EXPECT_MEMBARRIER: '1'
         run: |
-          cmake -S core -B core/build-tsan-membarrier -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Debug \
-            -DCMAKE_CXX_FLAGS="-fsanitize=thread -g -O1 -I$PWD/core/tests/presets/reclaim-qsbr-membarrier"
+          cmake -S "${CI_SRC:-.}/core" -B "${CI_BUILD_DIR:-.}/core/build-tsan-membarrier" -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_CXX_FLAGS="-fsanitize=thread -g -O1 -I${CI_SRC:-$PWD}/core/tests/presets/reclaim-qsbr-membarrier"
           cmake --build core/build-tsan-membarrier --parallel "$BUILD_JOBS"
           setarch "$(uname -m)" -R ctest --test-dir core/build-tsan-membarrier --output-on-failure
       # The fenced fallback (#2121), on the SAME build (CI time audit, ruling 24, 2026-11-01:
@@ -1934,7 +1963,7 @@ jobs:
       - name: Check the runner workspace has room
         # FIRST, before checkout: a full runner disk fails here, named, instead of as an
         # action download or a test (#2343). Gated by tools/check_ci_workspace_cleanup.py.
-        run: d=$GITHUB_WORKSPACE; [ -z "${CI_BUILD_ON_DISK:-}" ] || { d=$HOME; [ ! -d /ci-build ] || d=/ci-build; }; n=0; while a=$(df -Pk "$d" | awk 'NR==2 {print $4}'); [ "${a:-0}" -lt 4194304 ]; do n=$((n+1)); [ "$n" -le 40 ] || { echo "::error::runner build space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB) after 20 min of waiting; clean the runner, this is not a test failure"; exit 1; }; echo "::notice::runner build space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB); waiting 30 s for space, attempt $n of 40"; sleep 30; done
+        run: set -- "$GITHUB_WORKSPACE"; [ -z "${CI_BUILD_ON_DISK:-}" ] || { d=$HOME; [ ! -d /ci-build ] || d=/ci-build; set -- "$@" "$d"; }; n=0; for d in "$@"; do while a=$(df -Pk "$d" | awk 'NR==2 {print $4}'); [ "${a:-0}" -lt 4194304 ]; do n=$((n+1)); [ "$n" -le 40 ] || { echo "::error::runner space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB) after 20 min of waiting; clean the runner, this is not a test failure"; exit 1; }; echo "::notice::runner space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB); waiting 30 s for space, attempt $n of 40"; sleep 30; done; done
       # Build parallelism (#1637, #1691, #2348): on the self-hosted runners, 4 while at most 3
       # CI containers share the 11-core slice and 2 above that or when the count is
       # unreadable (see BUILD_JOBS in core-ci.yml's header); `nproc` on hosted runners.
@@ -2036,7 +2065,7 @@ jobs:
       - name: Check the runner workspace has room
         # FIRST, before checkout: a full runner disk fails here, named, instead of as an
         # action download or a test (#2343). Gated by tools/check_ci_workspace_cleanup.py.
-        run: d=$GITHUB_WORKSPACE; [ -z "${CI_BUILD_ON_DISK:-}" ] || { d=$HOME; [ ! -d /ci-build ] || d=/ci-build; }; n=0; while a=$(df -Pk "$d" | awk 'NR==2 {print $4}'); [ "${a:-0}" -lt 4194304 ]; do n=$((n+1)); [ "$n" -le 40 ] || { echo "::error::runner build space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB) after 20 min of waiting; clean the runner, this is not a test failure"; exit 1; }; echo "::notice::runner build space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB); waiting 30 s for space, attempt $n of 40"; sleep 30; done
+        run: set -- "$GITHUB_WORKSPACE"; [ -z "${CI_BUILD_ON_DISK:-}" ] || { d=$HOME; [ ! -d /ci-build ] || d=/ci-build; set -- "$@" "$d"; }; n=0; for d in "$@"; do while a=$(df -Pk "$d" | awk 'NR==2 {print $4}'); [ "${a:-0}" -lt 4194304 ]; do n=$((n+1)); [ "$n" -le 40 ] || { echo "::error::runner space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB) after 20 min of waiting; clean the runner, this is not a test failure"; exit 1; }; echo "::notice::runner space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB); waiting 30 s for space, attempt $n of 40"; sleep 30; done; done
       # Build parallelism (#1637, #1691, #2348): on the self-hosted runners, 4 while at most 3
       # CI containers share the 11-core slice and 2 above that or when the count is
       # unreadable (see BUILD_JOBS in core-ci.yml's header); `nproc` on hosted runners.
@@ -2125,7 +2154,7 @@ jobs:
       - name: Check the runner workspace has room
         # FIRST, before checkout: a full runner disk fails here, named, instead of as an
         # action download or a test (#2343). Gated by tools/check_ci_workspace_cleanup.py.
-        run: d=$GITHUB_WORKSPACE; [ -z "${CI_BUILD_ON_DISK:-}" ] || { d=$HOME; [ ! -d /ci-build ] || d=/ci-build; }; n=0; while a=$(df -Pk "$d" | awk 'NR==2 {print $4}'); [ "${a:-0}" -lt 4194304 ]; do n=$((n+1)); [ "$n" -le 40 ] || { echo "::error::runner build space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB) after 20 min of waiting; clean the runner, this is not a test failure"; exit 1; }; echo "::notice::runner build space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB); waiting 30 s for space, attempt $n of 40"; sleep 30; done
+        run: set -- "$GITHUB_WORKSPACE"; [ -z "${CI_BUILD_ON_DISK:-}" ] || { d=$HOME; [ ! -d /ci-build ] || d=/ci-build; set -- "$@" "$d"; }; n=0; for d in "$@"; do while a=$(df -Pk "$d" | awk 'NR==2 {print $4}'); [ "${a:-0}" -lt 4194304 ]; do n=$((n+1)); [ "$n" -le 40 ] || { echo "::error::runner space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB) after 20 min of waiting; clean the runner, this is not a test failure"; exit 1; }; echo "::notice::runner space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB); waiting 30 s for space, attempt $n of 40"; sleep 30; done; done
       # Build parallelism (#1637, #1691, #2348): on the self-hosted runners, 4 while at most 3
       # CI containers share the 11-core slice and 2 above that or when the count is
       # unreadable (see BUILD_JOBS in core-ci.yml's header); `nproc` on hosted runners.
@@ -2225,7 +2254,7 @@ jobs:
       - name: Check the runner workspace has room
         # FIRST, before checkout: a full runner disk fails here, named, instead of as an
         # action download or a test (#2343). Gated by tools/check_ci_workspace_cleanup.py.
-        run: d=$GITHUB_WORKSPACE; [ -z "${CI_BUILD_ON_DISK:-}" ] || { d=$HOME; [ ! -d /ci-build ] || d=/ci-build; }; n=0; while a=$(df -Pk "$d" | awk 'NR==2 {print $4}'); [ "${a:-0}" -lt 4194304 ]; do n=$((n+1)); [ "$n" -le 40 ] || { echo "::error::runner build space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB) after 20 min of waiting; clean the runner, this is not a test failure"; exit 1; }; echo "::notice::runner build space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB); waiting 30 s for space, attempt $n of 40"; sleep 30; done
+        run: set -- "$GITHUB_WORKSPACE"; [ -z "${CI_BUILD_ON_DISK:-}" ] || { d=$HOME; [ ! -d /ci-build ] || d=/ci-build; set -- "$@" "$d"; }; n=0; for d in "$@"; do while a=$(df -Pk "$d" | awk 'NR==2 {print $4}'); [ "${a:-0}" -lt 4194304 ]; do n=$((n+1)); [ "$n" -le 40 ] || { echo "::error::runner space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB) after 20 min of waiting; clean the runner, this is not a test failure"; exit 1; }; echo "::notice::runner space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB); waiting 30 s for space, attempt $n of 40"; sleep 30; done; done
       - uses: actions/checkout@v4
         with:
           # See the WORKSPACE OWNERSHIP header: without this, checkout's post step
@@ -2282,7 +2311,7 @@ jobs:
       - name: Check the runner workspace has room
         # FIRST, before checkout: a full runner disk fails here, named, instead of as an
         # action download or a test (#2343). Gated by tools/check_ci_workspace_cleanup.py.
-        run: d=$GITHUB_WORKSPACE; [ -z "${CI_BUILD_ON_DISK:-}" ] || { d=$HOME; [ ! -d /ci-build ] || d=/ci-build; }; n=0; while a=$(df -Pk "$d" | awk 'NR==2 {print $4}'); [ "${a:-0}" -lt 4194304 ]; do n=$((n+1)); [ "$n" -le 40 ] || { echo "::error::runner build space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB) after 20 min of waiting; clean the runner, this is not a test failure"; exit 1; }; echo "::notice::runner build space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB); waiting 30 s for space, attempt $n of 40"; sleep 30; done
+        run: set -- "$GITHUB_WORKSPACE"; [ -z "${CI_BUILD_ON_DISK:-}" ] || { d=$HOME; [ ! -d /ci-build ] || d=/ci-build; set -- "$@" "$d"; }; n=0; for d in "$@"; do while a=$(df -Pk "$d" | awk 'NR==2 {print $4}'); [ "${a:-0}" -lt 4194304 ]; do n=$((n+1)); [ "$n" -le 40 ] || { echo "::error::runner space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB) after 20 min of waiting; clean the runner, this is not a test failure"; exit 1; }; echo "::notice::runner space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB); waiting 30 s for space, attempt $n of 40"; sleep 30; done; done
       - uses: actions/checkout@v4
         with:
           # See the WORKSPACE OWNERSHIP header: without this, checkout's post step
@@ -2331,7 +2360,7 @@ jobs:
       - name: Check the runner workspace has room
         # FIRST, before checkout: a full runner disk fails here, named, instead of as an
         # action download or a test (#2343). Gated by tools/check_ci_workspace_cleanup.py.
-        run: d=$GITHUB_WORKSPACE; [ -z "${CI_BUILD_ON_DISK:-}" ] || { d=$HOME; [ ! -d /ci-build ] || d=/ci-build; }; n=0; while a=$(df -Pk "$d" | awk 'NR==2 {print $4}'); [ "${a:-0}" -lt 4194304 ]; do n=$((n+1)); [ "$n" -le 40 ] || { echo "::error::runner build space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB) after 20 min of waiting; clean the runner, this is not a test failure"; exit 1; }; echo "::notice::runner build space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB); waiting 30 s for space, attempt $n of 40"; sleep 30; done
+        run: set -- "$GITHUB_WORKSPACE"; [ -z "${CI_BUILD_ON_DISK:-}" ] || { d=$HOME; [ ! -d /ci-build ] || d=/ci-build; set -- "$@" "$d"; }; n=0; for d in "$@"; do while a=$(df -Pk "$d" | awk 'NR==2 {print $4}'); [ "${a:-0}" -lt 4194304 ]; do n=$((n+1)); [ "$n" -le 40 ] || { echo "::error::runner space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB) after 20 min of waiting; clean the runner, this is not a test failure"; exit 1; }; echo "::notice::runner space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB); waiting 30 s for space, attempt $n of 40"; sleep 30; done; done
       - uses: actions/checkout@v4
         with:
           # See the WORKSPACE OWNERSHIP header: without this, checkout's post step
@@ -2383,7 +2412,7 @@ jobs:
       - name: Check the runner workspace has room
         # FIRST, before checkout: a full runner disk fails here, named, instead of as an
         # action download or a test (#2343). Gated by tools/check_ci_workspace_cleanup.py.
-        run: d=$GITHUB_WORKSPACE; [ -z "${CI_BUILD_ON_DISK:-}" ] || { d=$HOME; [ ! -d /ci-build ] || d=/ci-build; }; n=0; while a=$(df -Pk "$d" | awk 'NR==2 {print $4}'); [ "${a:-0}" -lt 4194304 ]; do n=$((n+1)); [ "$n" -le 40 ] || { echo "::error::runner build space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB) after 20 min of waiting; clean the runner, this is not a test failure"; exit 1; }; echo "::notice::runner build space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB); waiting 30 s for space, attempt $n of 40"; sleep 30; done
+        run: set -- "$GITHUB_WORKSPACE"; [ -z "${CI_BUILD_ON_DISK:-}" ] || { d=$HOME; [ ! -d /ci-build ] || d=/ci-build; set -- "$@" "$d"; }; n=0; for d in "$@"; do while a=$(df -Pk "$d" | awk 'NR==2 {print $4}'); [ "${a:-0}" -lt 4194304 ]; do n=$((n+1)); [ "$n" -le 40 ] || { echo "::error::runner space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB) after 20 min of waiting; clean the runner, this is not a test failure"; exit 1; }; echo "::notice::runner space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB); waiting 30 s for space, attempt $n of 40"; sleep 30; done; done
       - name: Combine the core-ci job results into one verdict
         env:
           NEEDS: ${{ toJSON(needs) }}

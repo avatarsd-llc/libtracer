@@ -87,15 +87,16 @@ SPACE_WAIT_TRIES = 40
 """How many waits before the check fails: 40 x 30 s = 20 minutes (#2972)."""
 
 SPACE_RUN = (
-    'd=$GITHUB_WORKSPACE; [ -z "${CI_BUILD_ON_DISK:-}" ] || { d=$HOME; [ ! -d /ci-build ] || d=/ci-build; }; '
-    "n=0; while a=$(df -Pk \"$d\" | awk 'NR==2 {print $4}'); "
+    'set -- "$GITHUB_WORKSPACE"; [ -z "${CI_BUILD_ON_DISK:-}" ] || '
+    '{ d=$HOME; [ ! -d /ci-build ] || d=/ci-build; set -- "$@" "$d"; }; '
+    "n=0; for d in \"$@\"; do while a=$(df -Pk \"$d\" | awk 'NR==2 {print $4}'); "
     f'[ "${{a:-0}}" -lt {SPACE_MIN_KIB} ]; do n=$((n+1)); '
     f'[ "$n" -le {SPACE_WAIT_TRIES} ] || '
-    '{ echo "::error::runner build space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB) '
+    '{ echo "::error::runner space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB) '
     f'after {SPACE_WAIT_TRIES * SPACE_WAIT_S // 60} min of waiting; '
     'clean the runner, this is not a test failure"; exit 1; }; '
-    'echo "::notice::runner build space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB); '
-    f'waiting {SPACE_WAIT_S} s for space, attempt $n of {SPACE_WAIT_TRIES}"; sleep {SPACE_WAIT_S}; done'
+    'echo "::notice::runner space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB); '
+    f'waiting {SPACE_WAIT_S} s for space, attempt $n of {SPACE_WAIT_TRIES}"; sleep {SPACE_WAIT_S}; done; done'
 )
 """The canonical space check.
 
@@ -108,12 +109,13 @@ logs the free space and the attempt on each wait, and fails only after
 that cannot start yet; a job whose own `timeout-minutes` is shorter ends on that
 timeout instead.
 
-It looks at the filesystem the job BUILDS on (#2983). A job that sets
-`CI_BUILD_ON_DISK` (only on the self-hosted route) builds on the runner user's disk,
-not the shared tmpfs: a container job sees that disk at its `/ci-build` bind mount,
-a host job under `$HOME`. Every other job builds in its checkout, so the check looks
-at `$GITHUB_WORKSPACE` as before. All three are directories that exist before the
-first step, so `df` never reads a path that is not there yet.
+It always checks `$GITHUB_WORKSPACE`, which holds the checkout and, for an IDF job,
+its managed components. A job that sets `CI_BUILD_ON_DISK` (only on the self-hosted
+route) builds on the runner user's disk instead of the shared tmpfs (#2983), so the
+check also looks at that disk: at the `/ci-build` bind mount in a container, at `$HOME`
+in a host job. All of these directories exist before the first step, so `df` never
+reads a path that is not there yet. The 20 minutes are shared by both filesystems,
+not counted per filesystem.
 
 It runs BEFORE checkout, so it can only use the shell. `df -P` keeps the output
 on one line per filesystem whatever the device name's length. An unreadable `df`

@@ -166,28 +166,42 @@ class GateArms(unittest.TestCase):
         self.assertNotIn(": ", gate.SPACE_RUN)  # nor parse as one
 
     def test_space_check_looks_where_the_job_builds(self):
-        """#2983: the workspace by default, the runner user's disk when the job builds there."""
-        if Path("/ci-build").exists():
-            self.skipTest("/ci-build exists here; the host branch cannot be told apart")
+        """#2983: the workspace always; with CI_BUILD_ON_DISK also the build disk, which is
+        the `/ci-build` mount when it exists (a container) and `$HOME` otherwise (a host)."""
         with tempfile.TemporaryDirectory() as tmp:
             bin_dir = Path(tmp) / "bin"
             bin_dir.mkdir()
+            mount = Path(tmp) / "ci-build"
             seen = Path(tmp) / "seen"
             fake_df = bin_dir / "df"
             fake_df.write_text(
-                f'#!/bin/sh\necho "$2" > "{seen}"\necho header\necho "dev 1 1 99999999 1% /"\n',
+                f'#!/bin/sh\necho "$2" >> "{seen}"\necho header\necho "dev 1 1 99999999 1% /"\n',
                 encoding="utf-8",
             )
             fake_df.chmod(0o755)
-            for flag, expected in (("", "/the/workspace"), ("1", "/the/home")):
-                env = {
-                    "PATH": f"{bin_dir}:/usr/bin:/bin",
-                    "GITHUB_WORKSPACE": "/the/workspace",
-                    "HOME": "/the/home",
-                    "CI_BUILD_ON_DISK": flag,
-                }
-                subprocess.run(["sh", "-c", gate.SPACE_RUN], env=env, check=True, timeout=10)
-                self.assertEqual(seen.read_text(encoding="utf-8").strip(), expected)
+            # The mount is a fixed path; stand a temp dir in for it so all branches run here.
+            script = gate.SPACE_RUN.replace("/ci-build", str(mount))
+            cases = (
+                ("", False, ["/the/workspace"]),
+                ("1", False, ["/the/workspace", "/the/home"]),
+                ("1", True, ["/the/workspace", str(mount)]),
+                ("", True, ["/the/workspace"]),
+            )
+            for flag, mounted, expected in cases:
+                with self.subTest(flag=flag, mounted=mounted):
+                    if mounted:
+                        mount.mkdir(exist_ok=True)
+                    elif mount.exists():
+                        mount.rmdir()
+                    seen.unlink(missing_ok=True)
+                    env = {
+                        "PATH": f"{bin_dir}:/usr/bin:/bin",
+                        "GITHUB_WORKSPACE": "/the/workspace",
+                        "HOME": "/the/home",
+                        "CI_BUILD_ON_DISK": flag,
+                    }
+                    subprocess.run(["sh", "-c", script], env=env, check=True, timeout=10)
+                    self.assertEqual(seen.read_text(encoding="utf-8").split(), expected)
 
     def test_apply_rewrites_a_drifted_space_check(self):
         """#2972: `--apply` regenerates the step from SPACE_RUN, leaving its comment alone."""
