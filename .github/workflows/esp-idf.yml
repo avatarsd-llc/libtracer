@@ -261,8 +261,10 @@ jobs:
   # under its bare job name — a `build` here, skipped on a srcs-drift failure, would be
   # a "passing" required check that built nothing.
   esp-build:
-    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/'))
-    needs: srcs-drift
+    # Chained after full-node-trimmed (#2975): the heavy IDF builds run one at a time. `!cancelled()`
+    # runs it whatever full-node-trimmed's verdict, but never without a clean srcs-drift.
+    if: "!cancelled() && needs.srcs-drift.result == 'success' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/'))"
+    needs: [srcs-drift, full-node-trimmed]
     runs-on: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","ci-local"]') || 'ubuntu-24.04' }}
     # Measured worst leg 6.07 min (esp32c6, p50 5.83); the other three targets 3.5-3.7.
     # 20 = ~3.3x. The espressif/idf image pull is inside the measured job time.
@@ -277,6 +279,8 @@ jobs:
       options: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '--memory 10g --cgroup-parent=runners-ci.slice' || '--memory 10g' }}
     strategy:
       fail-fast: false
+      # One target at a time (#2975); targets only wait, nothing is cancelled.
+      max-parallel: 1
       matrix:
         # A landing: esp32c6 + esp32s3; nightly, tag, dispatch: all four (header, #2451).
         target: ${{ fromJSON(github.event_name == 'pull_request' && '["esp32c6", "esp32s3"]' || '["esp32c6", "esp32c3", "esp32", "esp32s3"]') }}
@@ -355,6 +359,8 @@ jobs:
     timeout-minutes: 20
     strategy:
       fail-fast: false
+      # One target at a time (#2975); targets only wait, nothing is cancelled.
+      max-parallel: 1
       matrix:
         # A landing: esp32c6 + esp32s3; nightly, tag, dispatch: all four (header, #2451).
         target: ${{ fromJSON(github.event_name == 'pull_request' && '["esp32c6", "esp32s3"]' || '["esp32c6", "esp32c3", "esp32", "esp32s3"]') }}
@@ -504,8 +510,10 @@ jobs:
   # It adds rows only: full_node's rows, pins and component total are its own job's.
   # A landing (batch/*) and the nightly build it, as the `if:` below says; a PR push does not.
   transport-footprint:
-    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/'))
-    needs: srcs-drift
+    # Chained after full-node (#2975): the heavy IDF builds run one at a time. `!cancelled()`
+    # runs it whatever full-node's verdict, but never without a clean srcs-drift.
+    if: "!cancelled() && needs.srcs-drift.result == 'success' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/'))"
+    needs: [srcs-drift, full-node]
     runs-on: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","ci-local"]') || 'ubuntu-24.04' }}
     container:
       # The full-node job's pinned digest (#2830): its pins hold for the same compiler.
@@ -608,8 +616,10 @@ jobs:
   # pass with the knob broken. The chip WS TUs are httpd_ws_link / esp_ws_client_link,
   # so those are what LIBTRACER_TRANSPORT_WS=n has to shed, and those are what is checked.
   full-node-trimmed:
-    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/'))
-    needs: srcs-drift
+    # Chained after transport-footprint (#2975): the heavy IDF builds run one at a time. `!cancelled()`
+    # runs it whatever transport-footprint's verdict, but never without a clean srcs-drift.
+    if: "!cancelled() && needs.srcs-drift.result == 'success' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/'))"
+    needs: [srcs-drift, transport-footprint]
     runs-on: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","ci-local"]') || 'ubuntu-24.04' }}
     container:
       image: espressif/idf:release-v6.0

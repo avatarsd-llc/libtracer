@@ -561,7 +561,10 @@ jobs:
     # policies in every leg by naming them, but only a rebound build puts one under
     # graph_t — which is what caught the deferred-reclamation-vs-injected-pmr-resource
     # break in graph_pmr_test.
+    # One leg at a time (#2975): each leg's tree is several GB on the shared runner
+    # workspace; legs only wait, nothing is cancelled.
     strategy:
+      max-parallel: 1
       matrix:
         # WIDE = acl_full=ON + hazard_slot_t (presets/wide); NARROW = root=heap + reclaim=strict
         # (presets/narrow); nightly adds acl-full, hazard-slot and heap-root (the heap-rooted MCU
@@ -1493,7 +1496,10 @@ jobs:
     # A landing runs the default slot and WIDE (hazard_slot_t with acl_full=ON,
     # presets/wide); the nightly, a tag and a dispatch add the plain hazard_slot_t leg
     # (header, LANDING VERSUS NIGHTLY; #2449). `changes` lists the legs (`sanitizer_legs`).
+    # One leg at a time (#2975): each leg's tree is several GB on the shared runner
+    # workspace; legs only wait, nothing is cancelled.
     strategy:
+      max-parallel: 1
       matrix:
         include: ${{ fromJSON(needs.changes.outputs.sanitizer_legs) }}
     name: tsan (slot=${{ matrix.lkv_slot }})${{ matrix.acl_full == 'ON' && ' acl_full=ON' || '' }}
@@ -1591,8 +1597,11 @@ jobs:
         run: w="${GITHUB_WORKSPACE%/}"; w="${w:?}"; t="${RUNNER_TEMP:?}"; r=0; if [ "$(id -u)" != 0 ] && [ "$RUNNER_ENVIRONMENT" = self-hosted ]; then docker run --rm -v "$w/..:/w" -v "$t:/t" ghcr.io/avatarsd-llc/libtracer-ci:noble-c24fa6268d1d sh -c 'read -r a h b </proc/self/uid_map; [ "$h" = 0 ] || set -- 0:0; chown -R "$1" /w /t' sh "$(id -u):$(id -g)" || r=1; fi; find "$w/.." -mindepth 1 -maxdepth 1 ! -path "$w/../${w##*/}" -exec rm -rf {} + || r=1; find "$w" -mindepth 1 -maxdepth 1 -exec rm -rf {} + || r=1; find "$t" -mindepth 1 -maxdepth 1 ! -name '_*' -exec rm -rf {} + || r=1; chown -R "$(stat -c '%u:%g' "$w/..")" "$t" || r=1; [ "$r" = 0 ] || echo "::warning::this job left files in the runner workspace; the next job's free-space check names a full disk"
 
   tsan-membarrier:
-    needs: changes
+    # After the sanitizers (#2975), so core-ci holds at most two sanitizer-sized trees at
+    # once (this and a tsan leg). `!cancelled()` runs it whatever the sanitizers' verdict.
+    needs: [changes, sanitizers]
     if: >-
+      !cancelled() &&
       (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
       (needs.changes.outputs.relevant == 'true' && needs.changes.outputs.full == 'true')
     # A HOST job on the ci-local runners (#2348), not a container: Docker's default seccomp
