@@ -559,7 +559,9 @@ void slot_server_t::close_listen() noexcept {
 void slot_server_t::enumerate_peers(const peer_visitor_t& visit) const {
     const std::lock_guard lock(peers_m_);
     for (const mem::poly_ptr_t<session_base_t>& s : slots_)
-        if (s->open.load(std::memory_order_relaxed) && s->name[0] != '\0') visit(s->name_view());
+        if (s->open.load(std::memory_order_relaxed) && s->name[0] != '\0' &&
+            !s->condemned.load(std::memory_order_relaxed))
+            visit(s->name_view());
 }
 
 std::string_view slot_server_t::peer_name(peer_handle_t peer, std::span<char> scratch) const {
@@ -676,6 +678,7 @@ std::uint64_t slot_server_t::sweep(std::uint64_t now, std::uint64_t deadline) {
         if (!sw.frozen(tx_owed || rx_owed, (!tx && tx_owed) || (!rx && rx_owed), s->live_since))
             continue;
         condemn_fd(fd);  // the driving thread's next pass runs the remote-FIN teardown
+        s->condemned.store(true, std::memory_order_relaxed);  // no longer listed (#2970)
         s->live_since = now;
         ++closed;
     }
@@ -708,9 +711,16 @@ void slot_server_t::broadcast(std::span<const ::iovec> rec, const graph::value_t
     // so a loaded slot stays walkable, and the egress role, not peers_m_, is what keeps a
     // departing session's fd its own while a write is in it.
     egress_once_t once([&] { return frame_of(rec, value); });
+    // A session accepted and not yet open takes nothing, and that is a counted shed (#2970).
+    std::size_t unopened = 0;
     for (session_base_t* s = first_.load(std::memory_order_acquire); s != nullptr;
-         s = s->next.load(std::memory_order_acquire))
-        if (s->open.load(std::memory_order_acquire)) send_one(*s, once, rec, lane);
+         s = s->next.load(std::memory_order_acquire)) {
+        if (s->open.load(std::memory_order_acquire))
+            send_one(*s, once, rec, lane);
+        else
+            unopened += s->fd.load(std::memory_order_relaxed) >= 0;
+    }
+    if (unopened != 0) drops_.count_dropped_tx(unopened);
 }
 
 void slot_server_t::send_to(session_base_t& s, std::span<const ::iovec> rec,
@@ -809,6 +819,7 @@ void slot_server_t::accept_peer() {
     slot->rx_moved.store(true, std::memory_order_relaxed);
     // Relaxed: the fd's release below publishes all three, and the check acquires the fd.
     slot->rx_owed.store(mid_frame(*slot), std::memory_order_relaxed);
+    slot->condemned.store(false, std::memory_order_relaxed);
     // Publish the fd FIRST, then open the session: "open ⇒ fd valid" is the invariant (#891).
     // A sender reads the fd only inside the session's egress role, and the role cannot be
     // claimed until the egress opens — a release a claim's acquire pairs with — so no sender
