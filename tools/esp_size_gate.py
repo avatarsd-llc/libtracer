@@ -200,7 +200,10 @@ FOOTPRINT_PINS = {
     # still queued for its session (a walk of the wire frame and the waiting frames under the
     # session's lock), and the queued reply carries a tag in its lane's free policy bits. No
     # member added; the RAM and every httpd_ws_link frame's stack stay at main.
-    "WebSocket (httpd server + client link)": 34213,
+    # 34,213 -> 34,243 B (+30, #2971 review): the walk runs only while a per-session flag says
+    # an in-call reply may still be queued (session_t::reply_queued, in existing padding:
+    # sizeof(session_t) stays 456 B). The RAM and every httpd_ws_link frame's stack stay at main.
+    "WebSocket (httpd server + client link)": 34243,
 }
 
 

@@ -612,12 +612,12 @@ int bench(std::size_t ops, std::size_t payload, int run) {
 
 int main(int argc, char** argv) {
     if (argc >= 2 && std::string_view(argv[1]) == "bench") {
-        if (argc < 4) {
-            std::printf("usage: %s bench <ops> <payload> [run]\n", argv[0]);
+        const std::size_t ops = argc < 4 ? 0 : std::strtoull(argv[2], nullptr, 10);
+        if (ops == 0) {
+            std::printf("usage: %s bench <ops >= 1> <payload> [run]\n", argv[0]);
             return 2;
         }
-        return bench(std::strtoull(argv[2], nullptr, 10), std::strtoull(argv[3], nullptr, 10),
-                     argc > 4 ? std::atoi(argv[4]) : 0);
+        return bench(ops, std::strtoull(argv[3], nullptr, 10), argc > 4 ? std::atoi(argv[4]) : 0);
     }
     sequential_ops_take_no_extra_pass();
     fanout_reaches_both_sessions_at_once();

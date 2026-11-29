@@ -1122,6 +1122,11 @@ struct httpd_ws_link_t::session_t {
      *         fails (#2944). Set and read by @ref httpd_ws_link_t::send_guarded only (httpd
      *         task). */
     bool tx_echo_owed = false;
+    /** @brief An in-call reply of this session may still be queued (#2971), so the next
+     *         in-call reply must look for it: set when one is staged, cleared by the next
+     *         look that finds none. Set and read by @ref httpd_ws_link_t::send_in_call only,
+     *         on the httpd task, so it needs no lock and no atomic. */
+    bool reply_queued = false;
     /**
      * @brief Bytes of that frame the socket has already accepted (httpd task only).
      *
@@ -3730,16 +3735,19 @@ void httpd_ws_link_t::send_in_call(const session_ref_t& to,
     if constexpr (kRxDrainPaced) {
         session_t& s = *to.slot;
         bool behind = (s.drain.epoch == rx_drain_epoch_) & (s.drain.replies >= kRxDrainTxUnits);
-        {
-            // The wire frame, then the waiting ones (at most kTxWaitDepth): an in-call reply of
-            // this session's generation anywhere in them puts this reply behind it. Frames from
+        if (s.reply_queued) {
+            // Only while an in-call reply may still be queued (reply_queued): the wire frame,
+            // then the waiting ones (at most kTxWaitDepth). An in-call reply of this session's
+            // generation anywhere in them puts this reply behind it. Frames from
             // other tasks do not: an in-call reply never waits on those (#1494).
             const std::lock_guard lock(s.tx_m);
             behind |= (s.tx.lane == tx_frame_t::kInCallReply) & (s.tx.gen == to.gen) & s.tx.held();
             for (const tx_wait_t* w = s.tx_head; w != nullptr; w = w->next)
                 behind |= (w->frame.lane == tx_frame_t::kInCallReply) & (w->frame.gen == to.gen);
+            s.reply_queued = behind;
         }
         if (behind) {
+            s.reply_queued = true;
             queue_send(to, iov, /*in_call=*/true);
             return;
         }
