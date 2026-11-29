@@ -660,8 +660,9 @@ class stream_endpoint_t : protected posix_endpoint_t {
      *         libatomic call on every rv32; a 32-bit target wraps after 2^32. */
     std::atomic<std::size_t> stalled_tx_{0};
     /** @brief This link's shed-frame counters (#2482). `dropped_tx` is every outbound frame
-     *         it never put on the wire: a refused build, a closed peer, a full ring, a failed
-     *         write. `dropped_rx` and `malformed_rx` are the derived kind's framing refusals. */
+     *         it never put on the wire: a refused build, a closed peer, a session not open yet, a
+     *         full ring, a failed write. `dropped_rx` and `malformed_rx` are the derived kind's
+     * framing refusals. */
     drop_tally_t<> drops_;
     /** @brief Peers the application's liveness check closed as frozen (#2198) — every one
      *         counted. Relaxed: a diagnostic tally. */
@@ -935,10 +936,13 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
         /** @brief The peer has begun a frame or a handshake and not finished it (#2198):
          *         @ref mid_frame as of the driving thread's last pass over it. */
         std::atomic<bool> rx_owed{false};
-        /** @brief The application's liveness check closed this session (#2970): its fd is
-         *         shut down and its teardown is still to run. Set by @ref sweep under
-         *         @ref peers_m_, cleared by an accept; a closed session is not listed by
-         *         @ref enumerate_peers. */
+        /** @brief The session was closed by the application, through its liveness check
+         *         (@ref sweep) or @ref close_peer (#2970): its fd is shut down and its
+         *         teardown is still to run, and @ref enumerate_peers no longer lists it.
+         *         Written only under @ref peers_m_: set beside that close, cleared by
+         *         @ref teardown_slot beside the name, so a slot's next tenancy starts clear.
+         *         A link's own closes (a refused first frame, a write error) are not marked:
+         *         the driving thread's next pass tears those sessions down. */
         std::atomic<bool> condemned{false};
         /** @brief The peer's routable NAME, `p<slot>~<gen>` — the slot index and this
          *         tenancy's generation (ADR-0073 §2, #426): stamped at accept, moved out by

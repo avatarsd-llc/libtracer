@@ -653,6 +653,7 @@ bool slot_server_t::close_peer(std::string_view peer) {
     for (const mem::poly_ptr_t<session_base_t>& s : slots_) {
         if (!s->open.load(std::memory_order_relaxed) || s->name_view() != peer) continue;
         condemn_fd(s->fd.load(std::memory_order_relaxed));
+        s->condemned.store(true, std::memory_order_relaxed);  // no longer listed (#2970)
         return true;
     }
     return false;
@@ -819,7 +820,6 @@ void slot_server_t::accept_peer() {
     slot->rx_moved.store(true, std::memory_order_relaxed);
     // Relaxed: the fd's release below publishes all three, and the check acquires the fd.
     slot->rx_owed.store(mid_frame(*slot), std::memory_order_relaxed);
-    slot->condemned.store(false, std::memory_order_relaxed);
     // Publish the fd FIRST, then open the session: "open ⇒ fd valid" is the invariant (#891).
     // A sender reads the fd only inside the session's egress role, and the role cannot be
     // claimed until the egress opens — a release a claim's acquire pairs with — so no sender
@@ -913,6 +913,7 @@ void slot_server_t::teardown_slot(session_base_t& s) {
         const std::lock_guard lock(peers_m_);
         std::memcpy(departed, s.name, sizeof(departed));
         s.name[0] = '\0';
+        s.condemned.store(false, std::memory_order_relaxed);  // the next tenancy starts listed
         // RETIRE the handle with the name (#1294): the seam's contract is "valid until
         // depart", so nothing this slot delivers after this point may carry the departed
         // session's identity. `gen_seq` survives, so the next accept mints a fresh one.
