@@ -1076,9 +1076,9 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
      * buffers live until its destructor. The egress close and the departure seam run once
      * per session, whichever of concurrent teardowns gets there first. The departure seam
      * (RFC-0009 §D.5) fires LAST with no transport lock held — the notifier re-enters the
-     * routing plane. Which seam depends on @ref peer_named() — the departed peer's own name
-     * when peer-named, the whole link when flat, and then only once no open session is
-     * left (#889).
+     * routing plane. Every open session's departure is announced (by name when peer-named,
+     * through the session-departure notifier when flat, #2910); a flat link also reports
+     * the whole link down, once no open session is left (#889).
      *
      * @param s The slot to recycle.
      */
@@ -1281,7 +1281,7 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
      *         than in the facet arm because @ref ok reads it to refuse a peer-named server
      *         on a build that carries no facet at all (#375), and that refusal has to work
      *         in the arm where the facet does not exist. */
-    bool peer_named_ = false;
+    const bool peer_named_ = false;
 
     /**
      * @brief The constructed mode AS THIS BUILD CAN HONOUR IT — the one predicate every

@@ -2318,7 +2318,7 @@ class httpd_ws_link_t final : public transport_t, public bus_link_t {
     std::atomic<std::uint32_t> sessions_condemned_{0};
     std::atomic<std::uint32_t> rx_dropped_oversize_{0};
     std::atomic<std::uint32_t> rx_dropped_alloc_{0};
-    bool peer_named_;
+    const bool peer_named_;
     bool owns_httpd_ = true;  // false when adopting an external server (dtor must not httpd_stop)
     /** @brief Set at destructor entry: refuses new TX frames so nothing is held past the
      *         destructor. The RX side needs no such flag — @ref close_gate stops

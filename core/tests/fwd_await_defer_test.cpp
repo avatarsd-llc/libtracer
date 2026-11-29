@@ -100,6 +100,15 @@ class rec_link_t final : public transport_t {
         rx_.deliver_borrowed(frame);
         peer = {};
     }
+    /** @brief Keep the session-departure notifier the router installs (#2910). */
+    void set_session_down_notifier(session_down_fn_t fn, void* ctx) noexcept override {
+        down_fn_ = fn;
+        down_ctx_ = ctx;
+    }
+    /** @brief Report session @p who's departure, as a flat listener does (#2910). */
+    void depart(tr::net::peer_handle_t who) {
+        if (down_fn_ != nullptr) down_fn_(down_ctx_, who, "p");
+    }
     /** @brief Fire the link-state notifier with `up = true`, as a transport whose connection
      *         came up would (#2147). */
     void come_up() { notify_up(); }
@@ -129,6 +138,8 @@ class rec_link_t final : public transport_t {
 
    private:
     tr::net::peer_handle_t peer{};
+    session_down_fn_t down_fn_ = nullptr;
+    void* down_ctx_ = nullptr;
     std::mutex m_;
     std::vector<std::vector<std::byte>> sent_;
 };
@@ -621,6 +632,31 @@ void reclaim_counts_a_firing_waiter_once() {
     check(n.link.count() == 1, "  and only the reply already being sent went out");
 }
 
+/**
+ * @brief A session's departure releases exactly its own waiters (#2910): a successor already in
+ *        the same slot keeps its waiter when the old session's departure arrives late, and a
+ *        departure with an invalid handle releases nothing.
+ */
+void late_departure_spares_the_successor() {
+    std::printf("a late departure releases only the departed session's waiters:\n");
+    node_t n;
+    tr::net::peer_handle_t a{};
+    a.index = 1;
+    a.generation = 1;
+    tr::net::peer_handle_t a_next = a;
+    a_next.generation = 2;
+    n.link.inject_from(a, b_await("sink", 10s));
+    n.link.inject_from(a_next, b_await("sink", 10s));
+    check(n.router->pending_awaits() == 2, "  A and its successor in A's slot each park");
+    n.link.depart(tr::net::peer_handle_t{});
+    check(n.router->pending_awaits() == 2, "  a departure with an invalid handle releases nothing");
+    n.link.depart(a);
+    check(n.router->pending_awaits() == 1, "  A's late departure releases A's waiter only");
+    (void)n.graph.write(n.sink, make_value(b_value_u32(kChanged)));
+    check(n.router->pending_awaits() == 0 && n.link.count() == 1,
+          "  and a write answers the successor's waiter");
+}
+
 /** @brief A writer thread races the receive thread arming waiters; each AWAIT still answers
  *         exactly once. */
 void concurrent_writes_race_arming() {
@@ -655,6 +691,7 @@ int main() {
     per_session_bound_on_one_link();
     slot_reuse_reclaims_departed_waiters();
     reclaim_counts_a_firing_waiter_once();
+    late_departure_spares_the_successor();
     concurrent_writes_race_arming();
     return tr::testing::summary("fwd_await_defer");
 }

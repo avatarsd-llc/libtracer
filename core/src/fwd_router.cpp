@@ -995,6 +995,8 @@ bool fwd_router_t::add_child(std::string_view name, transport_t& link, mem::bloc
     // they are the link's, and leave with the link's down above.
     link.set_session_down_notifier(
         [](void* c, peer_handle_t handle, std::string_view) {
+            // An invalid handle names no session: releasing by it would take every session's.
+            if (!handle.valid()) return;
             auto* const cc = static_cast<child_rx_ctx_t*>(c);
             const frame_scope_t scope;
             const std::lock_guard lock(cc->self->awaits_.m);

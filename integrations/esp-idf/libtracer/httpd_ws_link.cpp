@@ -3306,10 +3306,10 @@ void httpd_ws_link_t::notify_departed(peer_handle_t handle, std::string_view pee
 }
 
 void httpd_ws_link_t::notify_arrived(peer_handle_t handle, std::string_view peer) {
-    // Peer-named only, the same fork notify_departed takes and for the same reason: a flat
-    // link has ONE routing identity for every tab it carries, so there is no per-session
-    // identity to anchor. There is no flat-mode counterpart to notify_down() here — link-up
-    // is the transport's own state, not a per-session event.
+    // Peer-named only: a flat link has ONE routing identity for every tab it carries, so
+    // there is no per-session identity to anchor (its departures are announced only to
+    // release per-session router state, #2910). There is no flat-mode counterpart to notify_down()
+    // here — link-up is the transport's own state, not a per-session event.
     if (peer_named_) notify_peer_up(handle, peer);
 }
 
@@ -4906,7 +4906,7 @@ void httpd_ws_link_t::retire_resolution(session_t* slot, bool inert) {
 bool httpd_ws_link_t::close_peer(std::string_view peer) {
     // A FLAT link has no per-peer identity to close BY: every tab it carries answers to the
     // one registered child NAME, so the only honest answer is "this kind cannot close one
-    // peer" — the base's own `false`. Same fork notify_departed takes (#889).
+    // peer" — the base's own `false` (#889).
     if (!peer_named_) return false;
     // ONE load of each member into a local, for the reason queue_send records (#963): the
     // plain re-reads these replace raced the destructor's writes outright.
