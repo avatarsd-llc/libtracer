@@ -215,6 +215,12 @@ std::size_t server_t::queue_drops() const {
     return queue_drops_;
 }
 
+void server_t::set_nonblock_refusals(int fd, std::size_t n) {
+    const std::lock_guard lock(m_);
+    const auto it = sessions_.find(fd);
+    if (it != sessions_.end()) it->second.nonblock_refusals = n;
+}
+
 void server_t::set_send_script(int fd, std::vector<send_result_t> script) {
     const std::lock_guard lock(m_);
     const auto it = sessions_.find(fd);
@@ -366,6 +372,11 @@ int server_t::raw_send(int fd, std::size_t buf_len, int flags) {
         // lwIP fails a write on a shut socket AT ONCE — it does not wait out SO_SNDTIMEO,
         // which is half of why `shutdown` is the lever that unjams a starved task.
         errno = EPIPE;
+        return -1;
+    }
+    if ((flags & MSG_DONTWAIT) != 0 && sess.nonblock_refusals != 0) {
+        --sess.nonblock_refusals;  // no room right now: a blocking write would have waited
+        errno = EAGAIN;
         return -1;
     }
     send_result_t outcome = send_result_t::FULL;

@@ -945,6 +945,10 @@ struct httpd_ws_link_t::tx_frame_t {
         kRefuse = 0,  /**< @brief Refuse the newer frame: a reliable STREAM, the control lane. */
         kReplace = 1, /**< @brief The newer frame takes the waiting one's place: a SAMPLE. */
         kShed = 2,    /**< @brief Shed the oldest waiting frame: a best-effort STREAM. */
+        /** @brief Never a full lane's choice: the tag of a control frame that is an in-call
+         *         reply queued past its session's reply bound. Refused like @ref kRefuse;
+         *         a later in-call reply to the session queues behind it (#2971). */
+        kInCallReply = 3,
     };
     /**
      * @brief The delivery lane (#2195): its key (the subscription edge, so per session the
@@ -957,6 +961,12 @@ struct httpd_ws_link_t::tx_frame_t {
      * address as a NEW subscription's edge; if both are SAMPLEs, the new one's frame then
      * replaces the ended one's waiting frame (counted as `tx_conflated`). Two live edges never
      * share an address, so a live path's frame is never taken by another path's.
+     *
+     * stage matches a lane by its key alone (`lane | 3`), so same-key frames of different
+     * policies share one lane's count (#2971): the control lane and its tagged in-call
+     * replies, and an ended edge's frame with a new edge's at the same address whatever their
+     * policies (a wider form of the case above). Harmless: a frame is replaced only by one
+     * that @ref conflates with it, which compares the whole lane, policy bits included.
      */
     std::uintptr_t lane = kRefuse;
     /** @brief True while a frame is held. */
@@ -1112,6 +1122,11 @@ struct httpd_ws_link_t::session_t {
      *         fails (#2944). Set and read by @ref httpd_ws_link_t::send_guarded only (httpd
      *         task). */
     bool tx_echo_owed = false;
+    /** @brief An in-call reply of this session may still be queued (#2971), so the next
+     *         in-call reply must look for it: set when one is staged, cleared by the next
+     *         look that finds none. Set and read by @ref httpd_ws_link_t::send_in_call only,
+     *         on the httpd task, so it needs no lock and no atomic. */
+    bool reply_queued = false;
     /**
      * @brief Bytes of that frame the socket has already accepted (httpd task only).
      *
@@ -3428,18 +3443,18 @@ void httpd_ws_link_t::deliver_owned(peer_handle_t peer, view::rope_t frame) {
 // ---------------------------------------------------------------------------
 
 void httpd_ws_link_t::queue_send(const session_ref_t& to,
-                                 std::span<const std::span<const std::byte>> iov) {
+                                 std::span<const std::span<const std::byte>> iov, bool in_call) {
     // One destination, one block: gathered here, referenced by the peer's slot, and this
     // builder's reference dropped once it is staged.
     std::size_t total = 0;
     for (const auto& part : iov) total += part.size();
     tx_block_t* const blk = make_block({}, iov, nullptr);
-    if (stage(to, blk, total, graph::delivery_lane_t{})) ring_doorbell(blk, total);
+    if (stage(to, blk, total, graph::delivery_lane_t{}, in_call)) ring_doorbell(blk, total);
     drop_block(blk);
 }
 
 bool httpd_ws_link_t::stage(const session_ref_t& to, tx_block_t* blk, std::size_t total,
-                            const graph::delivery_lane_t& lane) {
+                            const graph::delivery_lane_t& lane, bool in_call) {
     // ONE load of the handle, into a local (#963): the plain read this replaces raced the
     // destructor's write outright, and re-reading it across the store let one send act on
     // two different values of the same member.
@@ -3486,7 +3501,12 @@ bool httpd_ws_link_t::stage(const session_ref_t& to, tx_block_t* blk, std::size_
     const tx_frame_t::policy_t policy = kArm[cap > 1][lane.reliable | control];
     assert((reinterpret_cast<std::uintptr_t>(lane.key) & 3) == 0 &&
            "delivery_lane_t::key is 4-aligned");
-    const tx_frame_t fresh{blk, to.gen, 0, reinterpret_cast<std::uintptr_t>(lane.key) | policy};
+    // An in-call reply's frame carries the kInCallReply tag (control only, so the policy bits
+    // are zero under it); the policy decided above is unchanged, and the lane is matched by
+    // its key below, so the tag splits no lane.
+    const tx_frame_t fresh{blk, to.gen, 0,
+                           reinterpret_cast<std::uintptr_t>(lane.key) | policy |
+                               (std::uintptr_t{in_call} * tx_frame_t::kInCallReply)};
     tx_frame_t old;
     bool refused = false;
     bool full = false;
@@ -3500,7 +3520,7 @@ bool httpd_ws_link_t::stage(const session_ref_t& to, tx_block_t* blk, std::size_
         for (tx_wait_t** l = &s->tx_head; *l != nullptr; l = &(*l)->next) {
             if ((*l)->frame.gen != to.gen) continue;
             ++waiting;
-            if ((*l)->frame.lane != fresh.lane || count++ != 0) continue;
+            if (((*l)->frame.lane | 3U) != (fresh.lane | 3U) || count++ != 0) continue;
             at = l;
         }
         // Append while the lane and the queue have room; else replace or shed the lane's
@@ -3705,11 +3725,33 @@ void httpd_ws_link_t::send_in_call(const session_ref_t& to,
     // that session's replies wait; the drain is not parked for them, so no other session's
     // reads or replies are held behind one session's reply load.
     // A tally of an earlier drain counts nothing here.
-    if constexpr (kRxDrainPaced)
-        if (to.slot->drain.epoch == rx_drain_epoch_ && to.slot->drain.replies >= kRxDrainTxUnits) {
-            queue_send(to, iov);
+    //
+    // This link's in-call replies to one session leave in the order they were made (#2971; a
+    // property of this link, not a protocol promise, see 04 §Replies carry no ordering
+    // promise): while the session's queue holds an in-call reply (one queued past an earlier
+    // drain's bound; one is all it takes), this reply goes behind it, whatever this drain's tally
+    // says. Written directly, it would overtake that reply as soon as an idle pass opened a new
+    // drain before the flush ran.
+    if constexpr (kRxDrainPaced) {
+        session_t& s = *to.slot;
+        bool behind = (s.drain.epoch == rx_drain_epoch_) & (s.drain.replies >= kRxDrainTxUnits);
+        if (s.reply_queued) {
+            // Only while an in-call reply may still be queued (reply_queued): the wire frame,
+            // then the waiting ones (at most kTxWaitDepth). An in-call reply of this session's
+            // generation anywhere in them puts this reply behind it. Frames from
+            // other tasks do not: an in-call reply never waits on those (#1494).
+            const std::lock_guard lock(s.tx_m);
+            behind |= (s.tx.lane == tx_frame_t::kInCallReply) & (s.tx.gen == to.gen) & s.tx.held();
+            for (const tx_wait_t* w = s.tx_head; w != nullptr; w = w->next)
+                behind |= (w->frame.lane == tx_frame_t::kInCallReply) & (w->frame.gen == to.gen);
+            s.reply_queued = behind;
+        }
+        if (behind) {
+            s.reply_queued = true;
+            queue_send(to, iov, /*in_call=*/true);
             return;
         }
+    }
     // One span is the reply's ordinary shape, and it needs NO buffer of ours at all: the
     // caller's memory is alive for this whole call (it is the caller's stack frame, one
     // level up), which is exactly what the asynchronous path could not assume and had to
