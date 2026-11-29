@@ -859,10 +859,12 @@ bool fwd_router_t::add_child(std::string_view name, transport_t& link, mem::bloc
     // with nothing registered (#1940): a link cannot exist without its connection vertex.
     // A BUS mount records its door too — the NAME `<mount>/<peer>` and a PAIR-named anchor
     // are gated there — and is refused as an egress by its shape (§10), not by a slot.
+    // An absent vertex or slot carries through the optionals as "no slot".
     const auto conn_slot_of = [this](std::span<const std::byte> run) {
-        const std::optional<graph::vertex_handle_t> v = graph_.find(run);
-        const std::optional<graph::vertex_slot_t> slot = v ? graph_.vertex_slot(*v) : std::nullopt;
-        return slot ? std::optional<std::uint32_t>(slot->index) : std::nullopt;
+        return graph_.find(run)
+            .and_then([this](graph::vertex_handle_t v) { return graph_.vertex_slot(v); })
+            .transform(
+                [](const graph::vertex_slot_t& slot) -> std::uint32_t { return slot.index; });
     };
     if (!registry_.add(name, link, conn_slot_of)) {
         drop_tokens();
