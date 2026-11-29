@@ -175,7 +175,8 @@ queue or shed — and what every other stage does instead.
   reading is closed only by the application's liveness check (`sweep`, #2198). In-call replies
   bypass the slots up to the session's per-drain reply bound (a quarter of lwIP's send buffer);
   past it they take the session's own control lane, so one session's replies never hold the
-  shared httpd task (#2942).
+  shared httpd task (#2942). While that lane holds such a reply, every later in-call reply to
+  the session queues behind it, so replies to one session keep request order (#2971).
 - **Designated pressure point**: **two**, one per flow — the receiving vertex's ring on the
   best-effort arm for sensor streams, and on the reliable arm for control the in-call reply up
   to its session's per-drain bound, then that session's own control lane, which refuses and

@@ -71,6 +71,7 @@ struct session_t {
     httpd_send_func_t send_fn = nullptr;
     std::vector<send_result_t> script; /**< @brief Scripted write outcomes (see set_send_script). */
     std::size_t script_pos = 0;        /**< @brief Next entry; the last one repeats forever. */
+    std::size_t nonblock_refusals = 0; /**< @brief See set_nonblock_refusals. */
     /**
      * @brief `shutdown(fd, SHUT_RDWR)` has been called on this socket.
      *
@@ -246,6 +247,15 @@ class server_t {
      * a frame that never started (#951).
      */
     void set_send_script(int fd, std::vector<send_result_t> script);
+    /**
+     * @brief Refuse @p fd's next @p n NON-BLOCKING writes (`MSG_DONTWAIT`) with EAGAIN and
+     *        nothing written; a blocking write is unaffected and does not consume one.
+     *
+     * lwIP refuses a non-blocking write when the send buffer has no room at that moment, where
+     * a bounded blocking write would wait for the room an ACK frees and succeed (#2971). A
+     * refused write is still counted by @ref writes and does not advance the send script.
+     */
+    void set_nonblock_refusals(int fd, std::size_t n);
     /** @brief How many socket writes @p fd has taken, whatever they returned. */
     [[nodiscard]] std::size_t writes(int fd) const;
     /**

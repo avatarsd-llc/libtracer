@@ -196,7 +196,11 @@ FOOTPRINT_PINS = {
     # frame grows 32 -> 48 B and flush_held's 0 -> 16 B.
     # 34,011 -> 34,043 B (+32): #2910, a flat httpd link reports each session's departure
     # through the facet's departure slot; the new vtable slot on both links. RAM unchanged.
-    "WebSocket (httpd server + client link)": 34043,
+    # 34,043 -> 34,213 B (+170, #2971): an in-call reply queues behind an earlier in-call reply
+    # still queued for its session (a walk of the wire frame and the waiting frames under the
+    # session's lock), and the queued reply carries a tag in its lane's free policy bits. No
+    # member added; the RAM and every httpd_ws_link frame's stack stay at main.
+    "WebSocket (httpd server + client link)": 34213,
 }
 
 
