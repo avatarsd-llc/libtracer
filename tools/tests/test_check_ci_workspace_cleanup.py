@@ -18,6 +18,7 @@ a synthetic workflow directory built to exhibit one failure:
 * a drifted command (the pre-#1538 spelling, which never covered `$RUNNER_TEMP`);
 * (#2343) the space check missing, not first, or drifted, which is how a full
   runner tmpfs came to read as a test failure;
+* (#2972) the space check waits before it fails, and `--apply` regenerates every copy;
 * the negative controls: a compliant self-hosted job passes, a self-hosted job
   without a container is policed for both steps but not for checkout's
   credentials, and a hosted job is not policed at all.
@@ -153,6 +154,30 @@ class GateArms(unittest.TestCase):
         findings = self._findings(text)
         self.assertEqual(len(findings), 1)
         self.assertIn("space check command drifted", findings[0])
+
+    def test_space_check_waits_before_it_fails(self):
+        """#2972: the check polls for the space and fails only after the last wait."""
+        self.assertIn(f"sleep {gate.SPACE_WAIT_S}", gate.SPACE_RUN)
+        self.assertIn(f'-le {gate.SPACE_WAIT_TRIES} ]', gate.SPACE_RUN)
+        self.assertEqual(gate.SPACE_WAIT_S * gate.SPACE_WAIT_TRIES, 20 * 60)
+        self.assertIn("this is not a test failure", gate.SPACE_RUN)
+        self.assertNotIn(" #", gate.SPACE_RUN)  # a plain YAML scalar would end there
+        self.assertNotIn(": ", gate.SPACE_RUN)  # nor parse as one
+
+    def test_apply_rewrites_a_drifted_space_check(self):
+        """#2972: `--apply` regenerates the step from SPACE_RUN, leaving its comment alone."""
+        text = workflow(SELF_HOSTED, "ubuntu:24.04", CLEANUP).replace(
+            f"        run: {gate.SPACE_RUN}\n",
+            "        # a comment the rewrite keeps\n        run: echo stale\n",
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "fixture.yml"
+            path.write_text(text, encoding="utf-8")
+            self.assertEqual(len(gate.check(Path(tmp))), 1)
+            self.assertEqual(gate.apply(Path(tmp)), [path])
+            self.assertEqual(gate.check(Path(tmp)), [])
+            self.assertIn("# a comment the rewrite keeps", path.read_text(encoding="utf-8"))
+            self.assertEqual(gate.apply(Path(tmp)), [])  # idempotent
 
     def test_hosted_container_job_is_not_policed(self):
         """A hosted VM's disk is discarded with the VM; nothing survives to break."""

@@ -16,8 +16,9 @@ what a job leaves there is both a hazard and a cost. Two incidents, one per step
   could not start, and the failure read as a test failure.
 
 So every self-hosted job is bracketed by two canonical steps. FIRST,
-`Check the runner workspace has room`, which fails below 4 GB free with a message
-that names the runner, not the code. LAST, under `if: always()`, the cleanup:
+`Check the runner workspace has room`, which waits for 4 GB free and fails, with a
+message that names the runner and not the code, only when the space has not come
+back after 20 minutes (#2972). LAST, under `if: always()`, the cleanup:
 it deletes the job's checkout, build trees, workspace siblings and temp files, and
 hands the runner's own `$RUNNER_TEMP/_*` dirs back to the runner user. It runs as
 root in a container, and a host job first hands root-owned leftovers back through a
@@ -29,7 +30,8 @@ WHY NOT A COMPOSITE ACTION (which would remove the copy-paste this gate polices)
 a local `uses: ./.github/actions/...` is only resolvable after `actions/checkout`
 has run. The check runs before checkout, and the cleanup must survive a job that
 died before checkout. The duplicated inline steps are deliberate; this gate is
-what keeps the duplicates identical.
+what keeps the duplicates identical, and its constants are their one definition:
+`--apply` rewrites every copy of the space check from `SPACE_RUN` (#2972).
 
 WHAT COUNTS AS QUALIFYING. A job whose `runs-on:` mentions `self-hosted` (either
 literally or inside the trusted-run routing expression). Hosted-only jobs need
@@ -59,6 +61,7 @@ against the real parser over the real workflow tree wherever PyYAML is installed
 Usage:
     python3 tools/check_ci_workspace_cleanup.py            # gate (exit 1 on drift)
     python3 tools/check_ci_workspace_cleanup.py --list     # report every job it inspects
+    python3 tools/check_ci_workspace_cleanup.py --apply    # rewrite every space check from SPACE_RUN
 """
 
 from __future__ import annotations
@@ -77,13 +80,32 @@ SPACE_NAME = "Check the runner workspace has room"
 SPACE_MIN_KIB = 4 * 1024 * 1024
 """The threshold, 4 GB in the KiB that `df -Pk` reports."""
 
+SPACE_WAIT_S = 30
+"""Seconds between two looks at the free space while the check waits (#2972)."""
+
+SPACE_WAIT_TRIES = 40
+"""How many waits before the check fails: 40 x 30 s = 20 minutes (#2972)."""
+
 SPACE_RUN = (
-    "a=$(df -Pk \"$GITHUB_WORKSPACE\" | awk 'NR==2 {print $4}'); "
-    f'[ "${{a:-0}}" -ge {SPACE_MIN_KIB} ] || '
-    '{ echo "::error::runner workspace has $(( ${a:-0} / 1048576 )) GB free (< 4 GB); '
-    'clean the runner, this is not a test failure"; exit 1; }'
+    "n=0; while a=$(df -Pk \"$GITHUB_WORKSPACE\" | awk 'NR==2 {print $4}'); "
+    f'[ "${{a:-0}}" -lt {SPACE_MIN_KIB} ]; do n=$((n+1)); '
+    f'[ "$n" -le {SPACE_WAIT_TRIES} ] || '
+    '{ echo "::error::runner workspace has $(( ${a:-0} / 1048576 )) GB free (< 4 GB) '
+    f'after {SPACE_WAIT_TRIES * SPACE_WAIT_S // 60} min of waiting; '
+    'clean the runner, this is not a test failure"; exit 1; }; '
+    'echo "::notice::runner workspace has $(( ${a:-0} / 1048576 )) GB free (< 4 GB); '
+    f'waiting {SPACE_WAIT_S} s for space, attempt $n of {SPACE_WAIT_TRIES}"; sleep {SPACE_WAIT_S}; done'
 )
 """The canonical space check.
+
+It WAITS before it fails (#2972). The runner workspace is a RAM-backed tmpfs shared
+by every job on the machine, so it runs short while several heavy jobs overlap and
+comes back as each one's cleanup step runs. A check that failed at once turned that
+overlap into an infrastructure failure. This one looks every `SPACE_WAIT_S` seconds,
+logs the free space and the attempt on each wait, and fails only after
+`SPACE_WAIT_TRIES` waits. The cost is a runner held for up to 20 minutes by a job
+that cannot start yet; a job whose own `timeout-minutes` is shorter ends on that
+timeout instead.
 
 It runs BEFORE checkout, so it can only use the shell. `df -P` keeps the output
 on one line per filesystem whatever the device name's length. An unreadable `df`
@@ -396,11 +418,45 @@ def check(workflow_dir: Path = WORKFLOW_DIR) -> list[tuple[str, str]]:
     return findings
 
 
+def apply(workflow_dir: Path = WORKFLOW_DIR) -> list[Path]:
+    """@brief Rewrite every space check's `run:` line from `SPACE_RUN` (#2972).
+
+    The step's `run:` is the first `run:` key after its `- name:` line, at the step's own
+    indentation (comment lines may sit between them). Only the scalar after `run: ` is
+    replaced, so names, comments and indentation stay as they are.
+    @return The files that changed.
+    """
+    changed: list[Path] = []
+    for path in sorted(workflow_dir.glob("*.yml")):
+        lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+        pending = False
+        for i, line in enumerate(lines):
+            stripped = line.strip()
+            if stripped == f"- name: {SPACE_NAME}":
+                pending = True
+            elif pending and stripped.startswith("run: "):
+                indent = line[: len(line) - len(line.lstrip())]
+                lines[i] = f"{indent}run: {SPACE_RUN}\n"
+                pending = False
+            elif pending and stripped.startswith("- "):
+                pending = False  # a step with no plain `run:` scalar: the gate reports it
+        text = "".join(lines)
+        if text != path.read_text(encoding="utf-8"):
+            path.write_text(text, encoding="utf-8")
+            changed.append(path)
+    return changed
+
+
 def main() -> int:
-    """@brief CLI entry point: `--list` reports, the default gates."""
+    """@brief CLI entry point: `--list` reports, `--apply` rewrites, the default gates."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--list", action="store_true", help="print every inspected job and its verdict")
+    parser.add_argument("--apply", action="store_true", help="rewrite every space check from SPACE_RUN, then gate")
     args = parser.parse_args()
+
+    if args.apply:
+        for path in apply():
+            print(f"rewrote {path.name}")
 
     jobs = list(qualifying_jobs())
     findings = check()
