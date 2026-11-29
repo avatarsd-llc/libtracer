@@ -169,7 +169,9 @@ queue or shed — and what every other stage does instead.
   waiting frame (counted in `tx_conflated`), and a frame offered to its full queue is refused
   and counted. A held frame resumes on the link's own events (a
   flush that still moves bytes re-posts itself; the next post, an inbound frame, or the app's
-  `flush_held()` resumes it), never on a timer, and a full queue never strikes a peer. A peer
+  `sweep(now)` or `flush_held()` resumes it), never on a timer, and a full queue never strikes
+  a peer. On an otherwise quiet link the app's sweep cadence bounds how long a refused frame
+  waits (#2979). A peer
   holds at most `kTxLargePerPeer` (1) block of the large class; a further large frame for it is
   refused and counted, while every other peer takes the block (#2908). A peer that stopped
   reading is closed only by the application's liveness check (`sweep`, #2198). In-call replies

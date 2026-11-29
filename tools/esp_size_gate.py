@@ -203,7 +203,10 @@ FOOTPRINT_PINS = {
     # 34,213 -> 34,243 B (+30, #2971 review): the walk runs only while a per-session flag says
     # an in-call reply may still be queued (session_t::reply_queued, in existing padding:
     # sizeof(session_t) stays 456 B). The RAM and every httpd_ws_link frame's stack stay at main.
-    "WebSocket (httpd server + client link)": 34243,
+    # 34,243 -> 34,263 B (+20, #2979): sweep() also posts the flush when a frame is held, so
+    # the sweep cadence bounds a refused frame's wait on a quiet link. RAM and every
+    # httpd_ws_link frame's stack (sweep 144 B, flush_held 16 B) stay at main.
+    "WebSocket (httpd server + client link)": 34263,
 }
 
 
