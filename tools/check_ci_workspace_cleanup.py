@@ -240,8 +240,10 @@ def parse_workflow(text: str) -> dict:
     is exactly what the gate asks: per job, the raw `runs-on:` text, whether a
     `container:` key exists, and each step's top-level scalar keys.
 
-    Anything it cannot read as a plain scalar (a block scalar `|`, a nested mapping
-    like `with:`) is recorded as the sentinel `None` rather than guessed at. For the
+    A folded block scalar (`>` / `>-`) of plain lines at one indent is read as those
+    lines joined by spaces, as YAML folds them. Anything else it cannot read as a plain
+    scalar (a literal block `|`, a nested mapping like `with:`) is recorded as the
+    sentinel `None` rather than guessed at. For the
     canonical cleanup step — three plain scalars — that loses nothing, and a job that
     writes it some other way is drift the gate SHOULD name.
     """
@@ -313,10 +315,24 @@ def parse_workflow(text: str) -> dict:
             # `persist-credentials` out of the checkout step's. Anything else records
             # the sentinel `None` rather than a guess.
             nested: dict[str, str] | None = {} if key == "with" else None
+            # A FOLDED block (`>` / `>-`) of plain lines at one indent reads as those lines
+            # joined by single spaces, which is what YAML folds them to. Blank lines after
+            # it are not part of it; anything else (a blank line inside it, a deeper line)
+            # records `None`.
+            folded: list[str] | None = [] if rest.startswith(">") else None
+            fold_indent, gap = -1, False
             while i < len(lines) and (not lines[i].strip() or len(lines[i]) - len(lines[i].lstrip()) > indent):
                 child = lines[i]
                 i += 1
                 inner = child.strip()
+                if folded is not None and not inner:
+                    gap = True
+                    continue
+                if folded is not None:
+                    child_indent = len(child) - len(child.lstrip())
+                    fold_indent = child_indent if fold_indent < 0 else fold_indent
+                    folded = folded + [inner] if not gap and child_indent == fold_indent else None
+                    continue
                 if not inner or inner.startswith("#") or nested is None:
                     continue
                 child_key, child_sep, child_rest = inner.partition(":")
@@ -324,7 +340,7 @@ def parse_workflow(text: str) -> dict:
                     nested = None
                     continue
                 nested[child_key] = _scalar(child_rest)
-            step[key] = nested if nested else None
+            step[key] = " ".join(folded) if folded else (nested if nested else None)
             continue
         step[key] = _scalar(rest)
 

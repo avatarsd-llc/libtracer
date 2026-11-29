@@ -179,6 +179,17 @@ class GateArms(unittest.TestCase):
             self.assertIn("# a comment the rewrite keeps", path.read_text(encoding="utf-8"))
             self.assertEqual(gate.apply(Path(tmp)), [])  # idempotent
 
+    def test_reader_folds_a_folded_block_scalar(self):
+        """A `run: >-` block reads as its lines joined by spaces, as YAML folds it; a blank
+        line inside it records the `None` sentinel instead of a guess."""
+        steps = "      - name: folded\n        run: >-\n          echo one\n          two\n\n      - run: x\n"
+        job = gate.parse_workflow(workflow(SELF_HOSTED, None, steps))["the-job"]
+        self.assertEqual(job["steps"][1]["run"], "echo one two")
+        self.assertEqual(job["steps"][2]["run"], "x")
+        gapped = steps.replace("          two\n", "\n          two\n")
+        job = gate.parse_workflow(workflow(SELF_HOSTED, None, gapped))["the-job"]
+        self.assertIsNone(job["steps"][1]["run"])
+
     def test_hosted_container_job_is_not_policed(self):
         """A hosted VM's disk is discarded with the VM; nothing survives to break."""
         text = workflow("ubuntu-24.04", "ubuntu:24.04", "      - run: make\n")
