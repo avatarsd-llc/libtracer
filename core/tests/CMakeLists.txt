@@ -759,6 +759,24 @@ using config_t = read_budget_3_config_t;
         add_test(NAME httpd_ws_flat_reply COMMAND httpd_ws_flat_reply_test)
         set_tests_properties(httpd_ws_flat_reply
             PROPERTIES ENVIRONMENT "LSAN_OPTIONS=detect_leaks=0")
+        # #2963 — after a multi-session load stops, every block the link held returns to its
+        # one bounded pool and every session goes back to idle.
+        add_executable(httpd_ws_load_settles_test
+            "${LIBTRACER_ESP_DIR}/tests/host/httpd_ws_load_settles_test.cpp"
+            "${LIBTRACER_ESP_DIR}/tests/host/fake_httpd.cpp"
+            "${LIBTRACER_ESP_DIR}/libtracer/httpd_ws_link.cpp")
+        target_include_directories(httpd_ws_load_settles_test PRIVATE
+            "${LIBTRACER_ESP_DIR}/tests/host"
+            "${LIBTRACER_ESP_DIR}/tests/host/fake_idf"
+            "${LIBTRACER_ESP_DIR}/libtracer/include"
+            "${CMAKE_CURRENT_SOURCE_DIR}")
+        target_link_libraries(httpd_ws_load_settles_test PRIVATE libtracer)
+        target_link_options(httpd_ws_load_settles_test PRIVATE
+            "-Wl,--wrap=send" "-Wl,--wrap=sendmsg" "-Wl,--wrap=shutdown")
+        libtracer_test_warnings(httpd_ws_load_settles_test)
+        add_test(NAME httpd_ws_load_settles COMMAND httpd_ws_load_settles_test)
+        set_tests_properties(httpd_ws_load_settles
+            PROPERTIES ENVIRONMENT "LSAN_OPTIONS=detect_leaks=0")
     endif()
 
     # #961 — the FAN-OUT path's allocation, on the same fake. The instrument is what is
@@ -2912,6 +2930,7 @@ set(LIBTRACER_BUS_TESTS
     httpd_ws_fanout_alloc
     httpd_ws_in_call_reply
     httpd_ws_flat_reply
+    httpd_ws_load_settles
     httpd_ws_keepalive
     httpd_ws_rx_owned
     httpd_ws_send_stall
