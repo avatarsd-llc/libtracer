@@ -163,7 +163,7 @@ jobs:
       - name: Check the runner workspace has room
         # FIRST, before checkout: a full runner disk fails here, named, instead of as an
         # action download or a test (#2343). Gated by tools/check_ci_workspace_cleanup.py.
-        run: n=0; while a=$(df -Pk "$GITHUB_WORKSPACE" | awk 'NR==2 {print $4}'); [ "${a:-0}" -lt 4194304 ]; do n=$((n+1)); [ "$n" -le 40 ] || { echo "::error::runner workspace has $(( ${a:-0} / 1048576 )) GB free (< 4 GB) after 20 min of waiting; clean the runner, this is not a test failure"; exit 1; }; echo "::notice::runner workspace has $(( ${a:-0} / 1048576 )) GB free (< 4 GB); waiting 30 s for space, attempt $n of 40"; sleep 30; done
+        run: d=$GITHUB_WORKSPACE; [ -z "${CI_BUILD_ON_DISK:-}" ] || { d=$HOME; [ ! -d /ci-build ] || d=/ci-build; }; n=0; while a=$(df -Pk "$d" | awk 'NR==2 {print $4}'); [ "${a:-0}" -lt 4194304 ]; do n=$((n+1)); [ "$n" -le 40 ] || { echo "::error::runner build space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB) after 20 min of waiting; clean the runner, this is not a test failure"; exit 1; }; echo "::notice::runner build space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB); waiting 30 s for space, attempt $n of 40"; sleep 30; done
       # Build parallelism (#1637): every CPU the job can see. On the bench host that is
       # bench.slice's 4, all idle until timing starts; on a hosted runner, all of its own.
       - name: Set build parallelism (BUILD_JOBS)
@@ -422,7 +422,7 @@ jobs:
       - name: Check the runner workspace has room
         # FIRST, before checkout: a full runner disk fails here, named, instead of as an
         # action download or a test (#2343). Gated by tools/check_ci_workspace_cleanup.py.
-        run: n=0; while a=$(df -Pk "$GITHUB_WORKSPACE" | awk 'NR==2 {print $4}'); [ "${a:-0}" -lt 4194304 ]; do n=$((n+1)); [ "$n" -le 40 ] || { echo "::error::runner workspace has $(( ${a:-0} / 1048576 )) GB free (< 4 GB) after 20 min of waiting; clean the runner, this is not a test failure"; exit 1; }; echo "::notice::runner workspace has $(( ${a:-0} / 1048576 )) GB free (< 4 GB); waiting 30 s for space, attempt $n of 40"; sleep 30; done
+        run: d=$GITHUB_WORKSPACE; [ -z "${CI_BUILD_ON_DISK:-}" ] || { d=$HOME; [ ! -d /ci-build ] || d=/ci-build; }; n=0; while a=$(df -Pk "$d" | awk 'NR==2 {print $4}'); [ "${a:-0}" -lt 4194304 ]; do n=$((n+1)); [ "$n" -le 40 ] || { echo "::error::runner build space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB) after 20 min of waiting; clean the runner, this is not a test failure"; exit 1; }; echo "::notice::runner build space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB); waiting 30 s for space, attempt $n of 40"; sleep 30; done
       # Build parallelism (#1637, #1691, #2348): on the self-hosted runners, 4 while at most 3
       # CI containers share the 11-core slice and 2 above that or when the count is
       # unreadable (see BUILD_JOBS in core-ci.yml's header); `nproc` on hosted runners.
@@ -562,7 +562,7 @@ jobs:
       - name: Check the runner workspace has room
         # FIRST, before checkout: a full runner disk fails here, named, instead of as an
         # action download or a test (#2343). Gated by tools/check_ci_workspace_cleanup.py.
-        run: n=0; while a=$(df -Pk "$GITHUB_WORKSPACE" | awk 'NR==2 {print $4}'); [ "${a:-0}" -lt 4194304 ]; do n=$((n+1)); [ "$n" -le 40 ] || { echo "::error::runner workspace has $(( ${a:-0} / 1048576 )) GB free (< 4 GB) after 20 min of waiting; clean the runner, this is not a test failure"; exit 1; }; echo "::notice::runner workspace has $(( ${a:-0} / 1048576 )) GB free (< 4 GB); waiting 30 s for space, attempt $n of 40"; sleep 30; done
+        run: d=$GITHUB_WORKSPACE; [ -z "${CI_BUILD_ON_DISK:-}" ] || { d=$HOME; [ ! -d /ci-build ] || d=/ci-build; }; n=0; while a=$(df -Pk "$d" | awk 'NR==2 {print $4}'); [ "${a:-0}" -lt 4194304 ]; do n=$((n+1)); [ "$n" -le 40 ] || { echo "::error::runner build space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB) after 20 min of waiting; clean the runner, this is not a test failure"; exit 1; }; echo "::notice::runner build space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB); waiting 30 s for space, attempt $n of 40"; sleep 30; done
       # Build parallelism (#1637), as gate-pr: every CPU the job can see, which on the bench
       # host is bench.slice's, all idle until timing starts.
       - name: Set build parallelism (BUILD_JOBS)
@@ -793,7 +793,7 @@ jobs:
       - name: Check the runner workspace has room
         # FIRST, before checkout: a full runner disk fails here, named, instead of as an
         # action download or a test (#2343). Gated by tools/check_ci_workspace_cleanup.py.
-        run: n=0; while a=$(df -Pk "$GITHUB_WORKSPACE" | awk 'NR==2 {print $4}'); [ "${a:-0}" -lt 4194304 ]; do n=$((n+1)); [ "$n" -le 40 ] || { echo "::error::runner workspace has $(( ${a:-0} / 1048576 )) GB free (< 4 GB) after 20 min of waiting; clean the runner, this is not a test failure"; exit 1; }; echo "::notice::runner workspace has $(( ${a:-0} / 1048576 )) GB free (< 4 GB); waiting 30 s for space, attempt $n of 40"; sleep 30; done
+        run: d=$GITHUB_WORKSPACE; [ -z "${CI_BUILD_ON_DISK:-}" ] || { d=$HOME; [ ! -d /ci-build ] || d=/ci-build; }; n=0; while a=$(df -Pk "$d" | awk 'NR==2 {print $4}'); [ "${a:-0}" -lt 4194304 ]; do n=$((n+1)); [ "$n" -le 40 ] || { echo "::error::runner build space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB) after 20 min of waiting; clean the runner, this is not a test failure"; exit 1; }; echo "::notice::runner build space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB); waiting 30 s for space, attempt $n of 40"; sleep 30; done
       - name: Reclaim any root-owned leftovers from a container job
         run: '[ "$RUNNER_ENVIRONMENT" != self-hosted ] || docker run --rm -v "$GITHUB_WORKSPACE:/w" -v "$RUNNER_TEMP:/t" ghcr.io/avatarsd-llc/libtracer-ci:noble-c24fa6268d1d sh -c ''read -r a h b </proc/self/uid_map; [ "$h" = 0 ] || set -- 0:0; chown -R "$1" /w /t'' sh "$(id -u):$(id -g)" || echo "::warning::could not hand root-owned workspace files back to the runner user; checkout may fail to clean them"'
       - uses: actions/checkout@v4

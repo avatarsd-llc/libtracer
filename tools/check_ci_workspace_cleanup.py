@@ -87,13 +87,14 @@ SPACE_WAIT_TRIES = 40
 """How many waits before the check fails: 40 x 30 s = 20 minutes (#2972)."""
 
 SPACE_RUN = (
-    "n=0; while a=$(df -Pk \"$GITHUB_WORKSPACE\" | awk 'NR==2 {print $4}'); "
+    'd=$GITHUB_WORKSPACE; [ -z "${CI_BUILD_ON_DISK:-}" ] || { d=$HOME; [ ! -d /ci-build ] || d=/ci-build; }; '
+    "n=0; while a=$(df -Pk \"$d\" | awk 'NR==2 {print $4}'); "
     f'[ "${{a:-0}}" -lt {SPACE_MIN_KIB} ]; do n=$((n+1)); '
     f'[ "$n" -le {SPACE_WAIT_TRIES} ] || '
-    '{ echo "::error::runner workspace has $(( ${a:-0} / 1048576 )) GB free (< 4 GB) '
+    '{ echo "::error::runner build space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB) '
     f'after {SPACE_WAIT_TRIES * SPACE_WAIT_S // 60} min of waiting; '
     'clean the runner, this is not a test failure"; exit 1; }; '
-    'echo "::notice::runner workspace has $(( ${a:-0} / 1048576 )) GB free (< 4 GB); '
+    'echo "::notice::runner build space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB); '
     f'waiting {SPACE_WAIT_S} s for space, attempt $n of {SPACE_WAIT_TRIES}"; sleep {SPACE_WAIT_S}; done'
 )
 """The canonical space check.
@@ -106,6 +107,13 @@ logs the free space and the attempt on each wait, and fails only after
 `SPACE_WAIT_TRIES` waits. The cost is a runner held for up to 20 minutes by a job
 that cannot start yet; a job whose own `timeout-minutes` is shorter ends on that
 timeout instead.
+
+It looks at the filesystem the job BUILDS on (#2983). A job that sets
+`CI_BUILD_ON_DISK` (only on the self-hosted route) builds on the runner user's disk,
+not the shared tmpfs: a container job sees that disk at its `/ci-build` bind mount,
+a host job under `$HOME`. Every other job builds in its checkout, so the check looks
+at `$GITHUB_WORKSPACE` as before. All three are directories that exist before the
+first step, so `df` never reads a path that is not there yet.
 
 It runs BEFORE checkout, so it can only use the shell. `df -P` keeps the output
 on one line per filesystem whatever the device name's length. An unreadable `df`

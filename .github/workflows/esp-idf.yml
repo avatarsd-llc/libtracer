@@ -143,7 +143,7 @@ jobs:
       - name: Check the runner workspace has room
         # FIRST, before checkout: a full runner disk fails here, named, instead of as an
         # action download or a test (#2343). Gated by tools/check_ci_workspace_cleanup.py.
-        run: n=0; while a=$(df -Pk "$GITHUB_WORKSPACE" | awk 'NR==2 {print $4}'); [ "${a:-0}" -lt 4194304 ]; do n=$((n+1)); [ "$n" -le 40 ] || { echo "::error::runner workspace has $(( ${a:-0} / 1048576 )) GB free (< 4 GB) after 20 min of waiting; clean the runner, this is not a test failure"; exit 1; }; echo "::notice::runner workspace has $(( ${a:-0} / 1048576 )) GB free (< 4 GB); waiting 30 s for space, attempt $n of 40"; sleep 30; done
+        run: d=$GITHUB_WORKSPACE; [ -z "${CI_BUILD_ON_DISK:-}" ] || { d=$HOME; [ ! -d /ci-build ] || d=/ci-build; }; n=0; while a=$(df -Pk "$d" | awk 'NR==2 {print $4}'); [ "${a:-0}" -lt 4194304 ]; do n=$((n+1)); [ "$n" -le 40 ] || { echo "::error::runner build space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB) after 20 min of waiting; clean the runner, this is not a test failure"; exit 1; }; echo "::notice::runner build space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB); waiting 30 s for space, attempt $n of 40"; sleep 30; done
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -209,7 +209,7 @@ jobs:
       - name: Check the runner workspace has room
         # FIRST, before checkout: a full runner disk fails here, named, instead of as an
         # action download or a test (#2343). Gated by tools/check_ci_workspace_cleanup.py.
-        run: n=0; while a=$(df -Pk "$GITHUB_WORKSPACE" | awk 'NR==2 {print $4}'); [ "${a:-0}" -lt 4194304 ]; do n=$((n+1)); [ "$n" -le 40 ] || { echo "::error::runner workspace has $(( ${a:-0} / 1048576 )) GB free (< 4 GB) after 20 min of waiting; clean the runner, this is not a test failure"; exit 1; }; echo "::notice::runner workspace has $(( ${a:-0} / 1048576 )) GB free (< 4 GB); waiting 30 s for space, attempt $n of 40"; sleep 30; done
+        run: d=$GITHUB_WORKSPACE; [ -z "${CI_BUILD_ON_DISK:-}" ] || { d=$HOME; [ ! -d /ci-build ] || d=/ci-build; }; n=0; while a=$(df -Pk "$d" | awk 'NR==2 {print $4}'); [ "${a:-0}" -lt 4194304 ]; do n=$((n+1)); [ "$n" -le 40 ] || { echo "::error::runner build space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB) after 20 min of waiting; clean the runner, this is not a test failure"; exit 1; }; echo "::notice::runner build space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB); waiting 30 s for space, attempt $n of 40"; sleep 30; done
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -276,7 +276,7 @@ jobs:
       # The ci-local runners are bare machines, so the job runs in a container on BOTH
       # routes (core-ci.yml's CONTAINER header). CPU is bounded host-side by runners.slice;
       # 10g is the per-job memory budget.
-      options: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '--memory 10g --cgroup-parent=runners-ci.slice' || '--memory 10g' }}
+      options: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '--memory 10g --cgroup-parent=runners-ci.slice -v /home/lt-runner/ci-build-ct:/ci-build' || '--memory 10g' }}
     strategy:
       fail-fast: false
       # One target at a time (#2975); targets only wait, nothing is cancelled.
@@ -284,14 +284,35 @@ jobs:
       matrix:
         # A landing: esp32c6 + esp32s3; nightly, tag, dispatch: all four (header, #2451).
         target: ${{ fromJSON(github.event_name == 'pull_request' && '["esp32c6", "esp32s3"]' || '["esp32c6", "esp32c3", "esp32", "esp32s3"]') }}
+    env:
+      # Build on the runner user's disk, not the shared work tmpfs (#2983, BUILD ON DISK
+      # in core-ci.yml's header). Self-hosted route only; elsewhere the flag is empty and
+      # the job builds in its checkout as before.
+      CI_BUILD_ON_DISK: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '1' || '' }}
+      CI_BUILD_LINKS: integrations/esp-idf/examples/inprocess_mirror/build integrations/esp-idf/examples/pin_bench/build
     steps:
       - name: Check the runner workspace has room
         # FIRST, before checkout: a full runner disk fails here, named, instead of as an
         # action download or a test (#2343). Gated by tools/check_ci_workspace_cleanup.py.
-        run: n=0; while a=$(df -Pk "$GITHUB_WORKSPACE" | awk 'NR==2 {print $4}'); [ "${a:-0}" -lt 4194304 ]; do n=$((n+1)); [ "$n" -le 40 ] || { echo "::error::runner workspace has $(( ${a:-0} / 1048576 )) GB free (< 4 GB) after 20 min of waiting; clean the runner, this is not a test failure"; exit 1; }; echo "::notice::runner workspace has $(( ${a:-0} / 1048576 )) GB free (< 4 GB); waiting 30 s for space, attempt $n of 40"; sleep 30; done
+        run: d=$GITHUB_WORKSPACE; [ -z "${CI_BUILD_ON_DISK:-}" ] || { d=$HOME; [ ! -d /ci-build ] || d=/ci-build; }; n=0; while a=$(df -Pk "$d" | awk 'NR==2 {print $4}'); [ "${a:-0}" -lt 4194304 ]; do n=$((n+1)); [ "$n" -le 40 ] || { echo "::error::runner build space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB) after 20 min of waiting; clean the runner, this is not a test failure"; exit 1; }; echo "::notice::runner build space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB); waiting 30 s for space, attempt $n of 40"; sleep 30; done
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Put this job's build directories on disk
+        # #2983: each CI_BUILD_LINKS path becomes a symlink into this job's own directory
+        # on disk, so every later step keeps its `build/...` paths. First it sweeps entries
+        # older than 6 hours, which only a job killed before its removal step leaves: no
+        # live job's directory is that old, every heavy job's timeout is 90 min or less.
+        if: env.CI_BUILD_ON_DISK != ''
+        run: |
+          root=/ci-build; [ -d "$root" ] || root="$HOME/ci-build"
+          mkdir -p "$root"
+          find "$root" -mindepth 1 -maxdepth 1 -mmin +360 -exec rm -rf {} +
+          d="$root/${{ github.run_id }}-${{ github.job }}-${{ strategy.job-index }}"
+          rm -rf "$d"
+          for b in $CI_BUILD_LINKS; do mkdir -p "$d/$b"; rm -rf "$b"; ln -s "$d/$b" "$b"; done
+          echo "CI_BUILD_DIR=$d" >> "$GITHUB_ENV"
+          df -h "$root" | tail -n 1
 
       - name: Build inprocess_mirror (P0 in-process component) for ${{ matrix.target }}
         shell: bash
@@ -322,6 +343,10 @@ jobs:
         working-directory: integrations/esp-idf/examples/inprocess_mirror
         run: |
           ls -la build/*.bin build/*.elf 2>/dev/null || true
+      - name: Remove this job's build directories from disk
+        # #2983: before the workspace cleanup, on every outcome.
+        if: always() && env.CI_BUILD_DIR != ''
+        run: rm -rf "$CI_BUILD_DIR"
       - name: Clean this job's workspace off the host runner
         # LAST, on every outcome (#2343): deletes this job's checkout, build trees, sibling
         # worktrees and temp files so the shared runner tmpfs does not fill, and hands the
@@ -353,7 +378,7 @@ jobs:
       # The ci-local runners are bare machines, so the job runs in a container on BOTH
       # routes (core-ci.yml's CONTAINER header). CPU is bounded host-side by runners.slice;
       # 10g is the per-job memory budget.
-      options: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '--memory 10g --cgroup-parent=runners-ci.slice' || '--memory 10g' }}
+      options: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '--memory 10g --cgroup-parent=runners-ci.slice -v /home/lt-runner/ci-build-ct:/ci-build' || '--memory 10g' }}
     # Measured 3.90-4.15 min across the four targets. 20 = ~4.8x, kept equal to `build`
     # so the container-image pull is covered by one reviewable number.
     timeout-minutes: 20
@@ -364,14 +389,35 @@ jobs:
       matrix:
         # A landing: esp32c6 + esp32s3; nightly, tag, dispatch: all four (header, #2451).
         target: ${{ fromJSON(github.event_name == 'pull_request' && '["esp32c6", "esp32s3"]' || '["esp32c6", "esp32c3", "esp32", "esp32s3"]') }}
+    env:
+      # Build on the runner user's disk, not the shared work tmpfs (#2983, BUILD ON DISK
+      # in core-ci.yml's header). Self-hosted route only; elsewhere the flag is empty and
+      # the job builds in its checkout as before.
+      CI_BUILD_ON_DISK: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '1' || '' }}
+      CI_BUILD_LINKS: integrations/esp-idf/examples/full_node/build
     steps:
       - name: Check the runner workspace has room
         # FIRST, before checkout: a full runner disk fails here, named, instead of as an
         # action download or a test (#2343). Gated by tools/check_ci_workspace_cleanup.py.
-        run: n=0; while a=$(df -Pk "$GITHUB_WORKSPACE" | awk 'NR==2 {print $4}'); [ "${a:-0}" -lt 4194304 ]; do n=$((n+1)); [ "$n" -le 40 ] || { echo "::error::runner workspace has $(( ${a:-0} / 1048576 )) GB free (< 4 GB) after 20 min of waiting; clean the runner, this is not a test failure"; exit 1; }; echo "::notice::runner workspace has $(( ${a:-0} / 1048576 )) GB free (< 4 GB); waiting 30 s for space, attempt $n of 40"; sleep 30; done
+        run: d=$GITHUB_WORKSPACE; [ -z "${CI_BUILD_ON_DISK:-}" ] || { d=$HOME; [ ! -d /ci-build ] || d=/ci-build; }; n=0; while a=$(df -Pk "$d" | awk 'NR==2 {print $4}'); [ "${a:-0}" -lt 4194304 ]; do n=$((n+1)); [ "$n" -le 40 ] || { echo "::error::runner build space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB) after 20 min of waiting; clean the runner, this is not a test failure"; exit 1; }; echo "::notice::runner build space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB); waiting 30 s for space, attempt $n of 40"; sleep 30; done
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Put this job's build directories on disk
+        # #2983: each CI_BUILD_LINKS path becomes a symlink into this job's own directory
+        # on disk, so every later step keeps its `build/...` paths. First it sweeps entries
+        # older than 6 hours, which only a job killed before its removal step leaves: no
+        # live job's directory is that old, every heavy job's timeout is 90 min or less.
+        if: env.CI_BUILD_ON_DISK != ''
+        run: |
+          root=/ci-build; [ -d "$root" ] || root="$HOME/ci-build"
+          mkdir -p "$root"
+          find "$root" -mindepth 1 -maxdepth 1 -mmin +360 -exec rm -rf {} +
+          d="$root/${{ github.run_id }}-${{ github.job }}-${{ strategy.job-index }}"
+          rm -rf "$d"
+          for b in $CI_BUILD_LINKS; do mkdir -p "$d/$b"; rm -rf "$b"; ln -s "$d/$b" "$b"; done
+          echo "CI_BUILD_DIR=$d" >> "$GITHUB_ENV"
+          df -h "$root" | tail -n 1
 
       - name: Build full_node (full-node component) for ${{ matrix.target }}
         shell: bash
@@ -460,7 +506,7 @@ jobs:
         working-directory: integrations/esp-idf/examples/full_node
         run: |
           . "${IDF_PATH}/export.sh"
-          MAP=$(find build -maxdepth 1 -name '*.map' | head -n1)
+          MAP=$(find build/ -maxdepth 1 -name '*.map' | head -n1)
           # esp-idf-size NG (>= 2.0, IDF v6.0) speaks json2; older images speak
           # the legacy json — try NG first, fall back.
           python -m esp_idf_size --format json2 --archives "$MAP" > size_components.json ||
@@ -492,6 +538,10 @@ jobs:
         with:
           name: footprint-${{ matrix.target }}
           path: integrations/esp-idf/examples/full_node/footprint-${{ matrix.target }}.json
+      - name: Remove this job's build directories from disk
+        # #2983: before the workspace cleanup, on every outcome.
+        if: always() && env.CI_BUILD_DIR != ''
+        run: rm -rf "$CI_BUILD_DIR"
       - name: Clean this job's workspace off the host runner
         # LAST, on every outcome (#2343): deletes this job's checkout, build trees, sibling
         # worktrees and temp files so the shared runner tmpfs does not fill, and hands the
@@ -522,18 +572,39 @@ jobs:
       # The ci-local runners are bare machines, so the job runs in a container on BOTH
       # routes (core-ci.yml's CONTAINER header). CPU is bounded host-side by runners.slice;
       # 10g is the per-job memory budget.
-      options: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '--memory 10g --cgroup-parent=runners-ci.slice' || '--memory 10g' }}
+      options: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '--memory 10g --cgroup-parent=runners-ci.slice -v /home/lt-runner/ci-build-ct:/ci-build' || '--memory 10g' }}
     # One target and one small image; full-node measured 3.90-4.15 min per target, and 20 is
     # kept equal to it so the container-image pull is covered by the same number.
     timeout-minutes: 20
+    env:
+      # Build on the runner user's disk, not the shared work tmpfs (#2983, BUILD ON DISK
+      # in core-ci.yml's header). Self-hosted route only; elsewhere the flag is empty and
+      # the job builds in its checkout as before.
+      CI_BUILD_ON_DISK: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '1' || '' }}
+      CI_BUILD_LINKS: integrations/esp-idf/examples/transport_footprint/build
     steps:
       - name: Check the runner workspace has room
         # FIRST, before checkout: a full runner disk fails here, named, instead of as an
         # action download or a test (#2343). Gated by tools/check_ci_workspace_cleanup.py.
-        run: n=0; while a=$(df -Pk "$GITHUB_WORKSPACE" | awk 'NR==2 {print $4}'); [ "${a:-0}" -lt 4194304 ]; do n=$((n+1)); [ "$n" -le 40 ] || { echo "::error::runner workspace has $(( ${a:-0} / 1048576 )) GB free (< 4 GB) after 20 min of waiting; clean the runner, this is not a test failure"; exit 1; }; echo "::notice::runner workspace has $(( ${a:-0} / 1048576 )) GB free (< 4 GB); waiting 30 s for space, attempt $n of 40"; sleep 30; done
+        run: d=$GITHUB_WORKSPACE; [ -z "${CI_BUILD_ON_DISK:-}" ] || { d=$HOME; [ ! -d /ci-build ] || d=/ci-build; }; n=0; while a=$(df -Pk "$d" | awk 'NR==2 {print $4}'); [ "${a:-0}" -lt 4194304 ]; do n=$((n+1)); [ "$n" -le 40 ] || { echo "::error::runner build space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB) after 20 min of waiting; clean the runner, this is not a test failure"; exit 1; }; echo "::notice::runner build space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB); waiting 30 s for space, attempt $n of 40"; sleep 30; done
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Put this job's build directories on disk
+        # #2983: each CI_BUILD_LINKS path becomes a symlink into this job's own directory
+        # on disk, so every later step keeps its `build/...` paths. First it sweeps entries
+        # older than 6 hours, which only a job killed before its removal step leaves: no
+        # live job's directory is that old, every heavy job's timeout is 90 min or less.
+        if: env.CI_BUILD_ON_DISK != ''
+        run: |
+          root=/ci-build; [ -d "$root" ] || root="$HOME/ci-build"
+          mkdir -p "$root"
+          find "$root" -mindepth 1 -maxdepth 1 -mmin +360 -exec rm -rf {} +
+          d="$root/${{ github.run_id }}-${{ github.job }}-${{ strategy.job-index }}"
+          rm -rf "$d"
+          for b in $CI_BUILD_LINKS; do mkdir -p "$d/$b"; rm -rf "$b"; ln -s "$d/$b" "$b"; done
+          echo "CI_BUILD_DIR=$d" >> "$GITHUB_ENV"
+          df -h "$root" | tail -n 1
 
       - name: Build transport_footprint for esp32c6
         shell: bash
@@ -548,7 +619,7 @@ jobs:
         working-directory: integrations/esp-idf/examples/transport_footprint
         run: |
           . "${IDF_PATH}/export.sh"
-          MAP=$(find build -maxdepth 1 -name '*.map' | head -n1)
+          MAP=$(find build/ -maxdepth 1 -name '*.map' | head -n1)
           python -m esp_idf_size --format json2 --archives "$MAP" > size_components.json
           python -m esp_idf_size --format json2 "$MAP" > size_summary.json
           python -m esp_idf_size --format json2 --files "$MAP" > size_files.json
@@ -593,6 +664,10 @@ jobs:
           path: |
             integrations/esp-idf/examples/transport_footprint/footprint-transports-esp32c6.json
             integrations/esp-idf/examples/transport_footprint/stack-ws-client-rx-esp32c6.json
+      - name: Remove this job's build directories from disk
+        # #2983: before the workspace cleanup, on every outcome.
+        if: always() && env.CI_BUILD_DIR != ''
+        run: rm -rf "$CI_BUILD_DIR"
       - name: Clean this job's workspace off the host runner
         # LAST, on every outcome (#2343): deletes this job's checkout, build trees, sibling
         # worktrees and temp files so the shared runner tmpfs does not fill, and hands the
@@ -628,17 +703,38 @@ jobs:
       # The ci-local runners are bare machines, so the job runs in a container on BOTH
       # routes (core-ci.yml's CONTAINER header). CPU is bounded host-side by runners.slice;
       # 10g is the per-job memory budget.
-      options: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '--memory 10g --cgroup-parent=runners-ci.slice' || '--memory 10g' }}
+      options: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '--memory 10g --cgroup-parent=runners-ci.slice -v /home/lt-runner/ci-build-ct:/ci-build' || '--memory 10g' }}
     # Measured max 3.92 min. 20 = ~5x, same group and same image pull as `full-node`.
     timeout-minutes: 20
+    env:
+      # Build on the runner user's disk, not the shared work tmpfs (#2983, BUILD ON DISK
+      # in core-ci.yml's header). Self-hosted route only; elsewhere the flag is empty and
+      # the job builds in its checkout as before.
+      CI_BUILD_ON_DISK: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '1' || '' }}
+      CI_BUILD_LINKS: integrations/esp-idf/examples/full_node/build
     steps:
       - name: Check the runner workspace has room
         # FIRST, before checkout: a full runner disk fails here, named, instead of as an
         # action download or a test (#2343). Gated by tools/check_ci_workspace_cleanup.py.
-        run: n=0; while a=$(df -Pk "$GITHUB_WORKSPACE" | awk 'NR==2 {print $4}'); [ "${a:-0}" -lt 4194304 ]; do n=$((n+1)); [ "$n" -le 40 ] || { echo "::error::runner workspace has $(( ${a:-0} / 1048576 )) GB free (< 4 GB) after 20 min of waiting; clean the runner, this is not a test failure"; exit 1; }; echo "::notice::runner workspace has $(( ${a:-0} / 1048576 )) GB free (< 4 GB); waiting 30 s for space, attempt $n of 40"; sleep 30; done
+        run: d=$GITHUB_WORKSPACE; [ -z "${CI_BUILD_ON_DISK:-}" ] || { d=$HOME; [ ! -d /ci-build ] || d=/ci-build; }; n=0; while a=$(df -Pk "$d" | awk 'NR==2 {print $4}'); [ "${a:-0}" -lt 4194304 ]; do n=$((n+1)); [ "$n" -le 40 ] || { echo "::error::runner build space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB) after 20 min of waiting; clean the runner, this is not a test failure"; exit 1; }; echo "::notice::runner build space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB); waiting 30 s for space, attempt $n of 40"; sleep 30; done
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Put this job's build directories on disk
+        # #2983: each CI_BUILD_LINKS path becomes a symlink into this job's own directory
+        # on disk, so every later step keeps its `build/...` paths. First it sweeps entries
+        # older than 6 hours, which only a job killed before its removal step leaves: no
+        # live job's directory is that old, every heavy job's timeout is 90 min or less.
+        if: env.CI_BUILD_ON_DISK != ''
+        run: |
+          root=/ci-build; [ -d "$root" ] || root="$HOME/ci-build"
+          mkdir -p "$root"
+          find "$root" -mindepth 1 -maxdepth 1 -mmin +360 -exec rm -rf {} +
+          d="$root/${{ github.run_id }}-${{ github.job }}-${{ strategy.job-index }}"
+          rm -rf "$d"
+          for b in $CI_BUILD_LINKS; do mkdir -p "$d/$b"; rm -rf "$b"; ln -s "$d/$b" "$b"; done
+          echo "CI_BUILD_DIR=$d" >> "$GITHUB_ENV"
+          df -h "$root" | tail -n 1
 
       - name: Build full_node (TCP+WS trimmed; UDP+CAN on) for esp32c6
         shell: bash
@@ -663,20 +759,24 @@ jobs:
           # the chip WS plane (#947) — the portable transport_ws TUs are absent on a chip
           # target regardless of this knob, so naming them here would prove nothing.
           for dropped in transport_tcp builtin_transport_tcp httpd_ws_link esp_ws_client_link; do
-            if find build -name "${dropped}.cpp.obj" | grep -q .; then
+            if find build/ -name "${dropped}.cpp.obj" | grep -q .; then
               echo "ERROR: ${dropped}.cpp.obj was compiled — the transport trim did not shed it"
               fail=1
             fi
           done
           # Sanity: the transports we kept ON must still be present (guard against over-trim).
           for kept in transport_udp builtin_transport_udp transport_can; do
-            if ! find build -name "${kept}.cpp.obj" | grep -q .; then
+            if ! find build/ -name "${kept}.cpp.obj" | grep -q .; then
               echo "ERROR: ${kept}.cpp.obj missing — over-trimmed a kept transport"
               fail=1
             fi
           done
           if [ "$fail" -ne 0 ]; then exit 1; fi
           echo "OK: TCP + WS transport TUs shed; UDP + CAN retained in the trimmed archive"
+      - name: Remove this job's build directories from disk
+        # #2983: before the workspace cleanup, on every outcome.
+        if: always() && env.CI_BUILD_DIR != ''
+        run: rm -rf "$CI_BUILD_DIR"
       - name: Clean this job's workspace off the host runner
         # LAST, on every outcome (#2343): deletes this job's checkout, build trees, sibling
         # worktrees and temp files so the shared runner tmpfs does not fill, and hands the
@@ -702,18 +802,39 @@ jobs:
       # The ci-local runners are bare machines, so the job runs in a container on BOTH
       # routes (core-ci.yml's CONTAINER header). CPU is bounded host-side by runners.slice;
       # 10g is the per-job memory budget.
-      options: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '--memory 10g --cgroup-parent=runners-ci.slice' || '--memory 10g' }}
+      options: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '--memory 10g --cgroup-parent=runners-ci.slice -v /home/lt-runner/ci-build-ct:/ci-build' || '--memory 10g' }}
     # Measured max 2.83 min, p50 2.50. 15 = ~5.3x — extra headroom over 3x because this
     # job apt-installs g++-12 inside the IDF container, i.e. the demonstrated wedge point.
     timeout-minutes: 15
+    env:
+      # Build on the runner user's disk, not the shared work tmpfs (#2983, BUILD ON DISK
+      # in core-ci.yml's header). Self-hosted route only; elsewhere the flag is empty and
+      # the job builds in its checkout as before.
+      CI_BUILD_ON_DISK: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '1' || '' }}
+      CI_BUILD_LINKS: integrations/esp-idf/examples/full_node/build
     steps:
       - name: Check the runner workspace has room
         # FIRST, before checkout: a full runner disk fails here, named, instead of as an
         # action download or a test (#2343). Gated by tools/check_ci_workspace_cleanup.py.
-        run: n=0; while a=$(df -Pk "$GITHUB_WORKSPACE" | awk 'NR==2 {print $4}'); [ "${a:-0}" -lt 4194304 ]; do n=$((n+1)); [ "$n" -le 40 ] || { echo "::error::runner workspace has $(( ${a:-0} / 1048576 )) GB free (< 4 GB) after 20 min of waiting; clean the runner, this is not a test failure"; exit 1; }; echo "::notice::runner workspace has $(( ${a:-0} / 1048576 )) GB free (< 4 GB); waiting 30 s for space, attempt $n of 40"; sleep 30; done
+        run: d=$GITHUB_WORKSPACE; [ -z "${CI_BUILD_ON_DISK:-}" ] || { d=$HOME; [ ! -d /ci-build ] || d=/ci-build; }; n=0; while a=$(df -Pk "$d" | awk 'NR==2 {print $4}'); [ "${a:-0}" -lt 4194304 ]; do n=$((n+1)); [ "$n" -le 40 ] || { echo "::error::runner build space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB) after 20 min of waiting; clean the runner, this is not a test failure"; exit 1; }; echo "::notice::runner build space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB); waiting 30 s for space, attempt $n of 40"; sleep 30; done
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Put this job's build directories on disk
+        # #2983: each CI_BUILD_LINKS path becomes a symlink into this job's own directory
+        # on disk, so every later step keeps its `build/...` paths. First it sweeps entries
+        # older than 6 hours, which only a job killed before its removal step leaves: no
+        # live job's directory is that old, every heavy job's timeout is 90 min or less.
+        if: env.CI_BUILD_ON_DISK != ''
+        run: |
+          root=/ci-build; [ -d "$root" ] || root="$HOME/ci-build"
+          mkdir -p "$root"
+          find "$root" -mindepth 1 -maxdepth 1 -mmin +360 -exec rm -rf {} +
+          d="$root/${{ github.run_id }}-${{ github.job }}-${{ strategy.job-index }}"
+          rm -rf "$d"
+          for b in $CI_BUILD_LINKS; do mkdir -p "$d/$b"; rm -rf "$b"; ln -s "$d/$b" "$b"; done
+          echo "CI_BUILD_DIR=$d" >> "$GITHUB_ENV"
+          df -h "$root" | tail -n 1
 
       - uses: ./.github/actions/apt-setup
       - name: Install g++-12 (C++23 <expected> for the host/linux toolchain)
@@ -744,6 +865,10 @@ jobs:
         run: |
           ls -la build/full_node.elf
           ./build/full_node.elf
+      - name: Remove this job's build directories from disk
+        # #2983: before the workspace cleanup, on every outcome.
+        if: always() && env.CI_BUILD_DIR != ''
+        run: rm -rf "$CI_BUILD_DIR"
       - name: Clean this job's workspace off the host runner
         # LAST, on every outcome (#2343): deletes this job's checkout, build trees, sibling
         # worktrees and temp files so the shared runner tmpfs does not fill, and hands the
@@ -782,18 +907,39 @@ jobs:
       # The ci-local runners are bare machines, so the job runs in a container on BOTH
       # routes (core-ci.yml's CONTAINER header). CPU is bounded host-side by runners.slice;
       # 10g is the per-job memory budget.
-      options: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '--memory 10g --cgroup-parent=runners-ci.slice' || '--memory 10g' }}
+      options: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '--memory 10g --cgroup-parent=runners-ci.slice -v /home/lt-runner/ci-build-ct:/ci-build' || '--memory 10g' }}
     # Measured max 2.83 min, p50 2.37. 15 = ~5.3x, same reasoning as full-node-host: it
     # carries the same g++-12 apt step inside the container.
     timeout-minutes: 15
+    env:
+      # Build on the runner user's disk, not the shared work tmpfs (#2983, BUILD ON DISK
+      # in core-ci.yml's header). Self-hosted route only; elsewhere the flag is empty and
+      # the job builds in its checkout as before.
+      CI_BUILD_ON_DISK: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '1' || '' }}
+      CI_BUILD_LINKS: integrations/esp-idf/examples/host_smoke/build
     steps:
       - name: Check the runner workspace has room
         # FIRST, before checkout: a full runner disk fails here, named, instead of as an
         # action download or a test (#2343). Gated by tools/check_ci_workspace_cleanup.py.
-        run: n=0; while a=$(df -Pk "$GITHUB_WORKSPACE" | awk 'NR==2 {print $4}'); [ "${a:-0}" -lt 4194304 ]; do n=$((n+1)); [ "$n" -le 40 ] || { echo "::error::runner workspace has $(( ${a:-0} / 1048576 )) GB free (< 4 GB) after 20 min of waiting; clean the runner, this is not a test failure"; exit 1; }; echo "::notice::runner workspace has $(( ${a:-0} / 1048576 )) GB free (< 4 GB); waiting 30 s for space, attempt $n of 40"; sleep 30; done
+        run: d=$GITHUB_WORKSPACE; [ -z "${CI_BUILD_ON_DISK:-}" ] || { d=$HOME; [ ! -d /ci-build ] || d=/ci-build; }; n=0; while a=$(df -Pk "$d" | awk 'NR==2 {print $4}'); [ "${a:-0}" -lt 4194304 ]; do n=$((n+1)); [ "$n" -le 40 ] || { echo "::error::runner build space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB) after 20 min of waiting; clean the runner, this is not a test failure"; exit 1; }; echo "::notice::runner build space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB); waiting 30 s for space, attempt $n of 40"; sleep 30; done
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Put this job's build directories on disk
+        # #2983: each CI_BUILD_LINKS path becomes a symlink into this job's own directory
+        # on disk, so every later step keeps its `build/...` paths. First it sweeps entries
+        # older than 6 hours, which only a job killed before its removal step leaves: no
+        # live job's directory is that old, every heavy job's timeout is 90 min or less.
+        if: env.CI_BUILD_ON_DISK != ''
+        run: |
+          root=/ci-build; [ -d "$root" ] || root="$HOME/ci-build"
+          mkdir -p "$root"
+          find "$root" -mindepth 1 -maxdepth 1 -mmin +360 -exec rm -rf {} +
+          d="$root/${{ github.run_id }}-${{ github.job }}-${{ strategy.job-index }}"
+          rm -rf "$d"
+          for b in $CI_BUILD_LINKS; do mkdir -p "$d/$b"; rm -rf "$b"; ln -s "$d/$b" "$b"; done
+          echo "CI_BUILD_DIR=$d" >> "$GITHUB_ENV"
+          df -h "$root" | tail -n 1
 
       - uses: ./.github/actions/apt-setup
       - name: Install g++-12 (C++23 <expected> for the host/linux toolchain)
@@ -831,6 +977,10 @@ jobs:
         working-directory: integrations/esp-idf/examples/host_smoke
         run: |
           ls -la build/*.elf 2>/dev/null || true
+      - name: Remove this job's build directories from disk
+        # #2983: before the workspace cleanup, on every outcome.
+        if: always() && env.CI_BUILD_DIR != ''
+        run: rm -rf "$CI_BUILD_DIR"
       - name: Clean this job's workspace off the host runner
         # LAST, on every outcome (#2343): deletes this job's checkout, build trees, sibling
         # worktrees and temp files so the shared runner tmpfs does not fill, and hands the
@@ -858,20 +1008,41 @@ jobs:
       # The ci-local runners are bare machines, so the job runs in a container on BOTH
       # routes (core-ci.yml's CONTAINER header). CPU is bounded host-side by runners.slice;
       # 10g is the per-job memory budget.
-      options: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '--memory 10g --cgroup-parent=runners-ci.slice' || '--memory 10g' }}
+      options: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '--memory 10g --cgroup-parent=runners-ci.slice -v /home/lt-runner/ci-build-ct:/ci-build' || '--memory 10g' }}
     # The six examples in ONE job, built one after another (CI time audit, ruling 24,
     # 2026-11-01): one IDF container start and one runner slot instead of six, same six
     # -Os builds. A leg took 0.2 to 2.6 min (6.07 max for esp-build's comparable esp32c6
     # leg); 45 is six of that worst case plus headroom, an estimate to re-measure.
     timeout-minutes: 45
+    env:
+      # Build on the runner user's disk, not the shared work tmpfs (#2983, BUILD ON DISK
+      # in core-ci.yml's header). Self-hosted route only; elsewhere the flag is empty and
+      # the job builds in its checkout as before.
+      CI_BUILD_ON_DISK: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '1' || '' }}
+      CI_BUILD_LINKS: integrations/esp-idf/examples/concepts/minimal/build integrations/esp-idf/examples/concepts/arena_sizing/build integrations/esp-idf/examples/concepts/single_threaded/build integrations/esp-idf/examples/concepts/one_link/build integrations/esp-idf/examples/concepts/stats_subpools/build integrations/esp-idf/examples/concepts/noise_link/build
     steps:
       - name: Check the runner workspace has room
         # FIRST, before checkout: a full runner disk fails here, named, instead of as an
         # action download or a test (#2343). Gated by tools/check_ci_workspace_cleanup.py.
-        run: n=0; while a=$(df -Pk "$GITHUB_WORKSPACE" | awk 'NR==2 {print $4}'); [ "${a:-0}" -lt 4194304 ]; do n=$((n+1)); [ "$n" -le 40 ] || { echo "::error::runner workspace has $(( ${a:-0} / 1048576 )) GB free (< 4 GB) after 20 min of waiting; clean the runner, this is not a test failure"; exit 1; }; echo "::notice::runner workspace has $(( ${a:-0} / 1048576 )) GB free (< 4 GB); waiting 30 s for space, attempt $n of 40"; sleep 30; done
+        run: d=$GITHUB_WORKSPACE; [ -z "${CI_BUILD_ON_DISK:-}" ] || { d=$HOME; [ ! -d /ci-build ] || d=/ci-build; }; n=0; while a=$(df -Pk "$d" | awk 'NR==2 {print $4}'); [ "${a:-0}" -lt 4194304 ]; do n=$((n+1)); [ "$n" -le 40 ] || { echo "::error::runner build space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB) after 20 min of waiting; clean the runner, this is not a test failure"; exit 1; }; echo "::notice::runner build space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB); waiting 30 s for space, attempt $n of 40"; sleep 30; done
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Put this job's build directories on disk
+        # #2983: each CI_BUILD_LINKS path becomes a symlink into this job's own directory
+        # on disk, so every later step keeps its `build/...` paths. First it sweeps entries
+        # older than 6 hours, which only a job killed before its removal step leaves: no
+        # live job's directory is that old, every heavy job's timeout is 90 min or less.
+        if: env.CI_BUILD_ON_DISK != ''
+        run: |
+          root=/ci-build; [ -d "$root" ] || root="$HOME/ci-build"
+          mkdir -p "$root"
+          find "$root" -mindepth 1 -maxdepth 1 -mmin +360 -exec rm -rf {} +
+          d="$root/${{ github.run_id }}-${{ github.job }}-${{ strategy.job-index }}"
+          rm -rf "$d"
+          for b in $CI_BUILD_LINKS; do mkdir -p "$d/$b"; rm -rf "$b"; ln -s "$d/$b" "$b"; done
+          echo "CI_BUILD_DIR=$d" >> "$GITHUB_ENV"
+          df -h "$root" | tail -n 1
 
       - name: Build the six concepts examples for esp32c6
         # Every example is built even after one fails (what fail-fast: false gave the
@@ -890,6 +1061,10 @@ jobs:
             echo "::error::concepts examples that failed to build for esp32c6:$failed"
             exit 1
           fi
+      - name: Remove this job's build directories from disk
+        # #2983: before the workspace cleanup, on every outcome.
+        if: always() && env.CI_BUILD_DIR != ''
+        run: rm -rf "$CI_BUILD_DIR"
       - name: Clean this job's workspace off the host runner
         # LAST, on every outcome (#2343): deletes this job's checkout, build trees, sibling
         # worktrees and temp files so the shared runner tmpfs does not fill, and hands the
@@ -914,18 +1089,39 @@ jobs:
       # The ci-local runners are bare machines, so the job runs in a container on BOTH
       # routes (core-ci.yml's CONTAINER header). CPU is bounded host-side by runners.slice;
       # 10g is the per-job memory budget.
-      options: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '--memory 10g --cgroup-parent=runners-ci.slice' || '--memory 10g' }}
+      options: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '--memory 10g --cgroup-parent=runners-ci.slice -v /home/lt-runner/ci-build-ct:/ci-build' || '--memory 10g' }}
     # Six host component builds in one job, ~2.4 min each as in host-build, plus the g++-12
     # install. 30 = ~1.9x.
     timeout-minutes: 30
+    env:
+      # Build on the runner user's disk, not the shared work tmpfs (#2983, BUILD ON DISK
+      # in core-ci.yml's header). Self-hosted route only; elsewhere the flag is empty and
+      # the job builds in its checkout as before.
+      CI_BUILD_ON_DISK: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '1' || '' }}
+      CI_BUILD_LINKS: integrations/esp-idf/examples/concepts/minimal/build integrations/esp-idf/examples/concepts/arena_sizing/build integrations/esp-idf/examples/concepts/single_threaded/build integrations/esp-idf/examples/concepts/one_link/build integrations/esp-idf/examples/concepts/stats_subpools/build integrations/esp-idf/examples/concepts/noise_link/build
     steps:
       - name: Check the runner workspace has room
         # FIRST, before checkout: a full runner disk fails here, named, instead of as an
         # action download or a test (#2343). Gated by tools/check_ci_workspace_cleanup.py.
-        run: n=0; while a=$(df -Pk "$GITHUB_WORKSPACE" | awk 'NR==2 {print $4}'); [ "${a:-0}" -lt 4194304 ]; do n=$((n+1)); [ "$n" -le 40 ] || { echo "::error::runner workspace has $(( ${a:-0} / 1048576 )) GB free (< 4 GB) after 20 min of waiting; clean the runner, this is not a test failure"; exit 1; }; echo "::notice::runner workspace has $(( ${a:-0} / 1048576 )) GB free (< 4 GB); waiting 30 s for space, attempt $n of 40"; sleep 30; done
+        run: d=$GITHUB_WORKSPACE; [ -z "${CI_BUILD_ON_DISK:-}" ] || { d=$HOME; [ ! -d /ci-build ] || d=/ci-build; }; n=0; while a=$(df -Pk "$d" | awk 'NR==2 {print $4}'); [ "${a:-0}" -lt 4194304 ]; do n=$((n+1)); [ "$n" -le 40 ] || { echo "::error::runner build space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB) after 20 min of waiting; clean the runner, this is not a test failure"; exit 1; }; echo "::notice::runner build space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB); waiting 30 s for space, attempt $n of 40"; sleep 30; done
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Put this job's build directories on disk
+        # #2983: each CI_BUILD_LINKS path becomes a symlink into this job's own directory
+        # on disk, so every later step keeps its `build/...` paths. First it sweeps entries
+        # older than 6 hours, which only a job killed before its removal step leaves: no
+        # live job's directory is that old, every heavy job's timeout is 90 min or less.
+        if: env.CI_BUILD_ON_DISK != ''
+        run: |
+          root=/ci-build; [ -d "$root" ] || root="$HOME/ci-build"
+          mkdir -p "$root"
+          find "$root" -mindepth 1 -maxdepth 1 -mmin +360 -exec rm -rf {} +
+          d="$root/${{ github.run_id }}-${{ github.job }}-${{ strategy.job-index }}"
+          rm -rf "$d"
+          for b in $CI_BUILD_LINKS; do mkdir -p "$d/$b"; rm -rf "$b"; ln -s "$d/$b" "$b"; done
+          echo "CI_BUILD_DIR=$d" >> "$GITHUB_ENV"
+          df -h "$root" | tail -n 1
 
       - uses: ./.github/actions/apt-setup
       - name: Install g++-12 (C++23 <expected> for the host/linux toolchain)
@@ -953,6 +1149,10 @@ jobs:
               timeout 60 "./build/${example}.elf")
             echo "::endgroup::"
           done
+      - name: Remove this job's build directories from disk
+        # #2983: before the workspace cleanup, on every outcome.
+        if: always() && env.CI_BUILD_DIR != ''
+        run: rm -rf "$CI_BUILD_DIR"
       - name: Clean this job's workspace off the host runner
         # LAST, on every outcome (#2343): deletes this job's checkout, build trees, sibling
         # worktrees and temp files so the shared runner tmpfs does not fill, and hands the

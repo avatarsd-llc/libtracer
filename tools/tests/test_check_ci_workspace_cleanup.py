@@ -26,6 +26,7 @@ a synthetic workflow directory built to exhibit one failure:
 Run with ``python3 -m unittest discover -s tools/tests``.
 """
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -163,6 +164,30 @@ class GateArms(unittest.TestCase):
         self.assertIn("this is not a test failure", gate.SPACE_RUN)
         self.assertNotIn(" #", gate.SPACE_RUN)  # a plain YAML scalar would end there
         self.assertNotIn(": ", gate.SPACE_RUN)  # nor parse as one
+
+    def test_space_check_looks_where_the_job_builds(self):
+        """#2983: the workspace by default, the runner user's disk when the job builds there."""
+        if Path("/ci-build").exists():
+            self.skipTest("/ci-build exists here; the host branch cannot be told apart")
+        with tempfile.TemporaryDirectory() as tmp:
+            bin_dir = Path(tmp) / "bin"
+            bin_dir.mkdir()
+            seen = Path(tmp) / "seen"
+            fake_df = bin_dir / "df"
+            fake_df.write_text(
+                f'#!/bin/sh\necho "$2" > "{seen}"\necho header\necho "dev 1 1 99999999 1% /"\n',
+                encoding="utf-8",
+            )
+            fake_df.chmod(0o755)
+            for flag, expected in (("", "/the/workspace"), ("1", "/the/home")):
+                env = {
+                    "PATH": f"{bin_dir}:/usr/bin:/bin",
+                    "GITHUB_WORKSPACE": "/the/workspace",
+                    "HOME": "/the/home",
+                    "CI_BUILD_ON_DISK": flag,
+                }
+                subprocess.run(["sh", "-c", gate.SPACE_RUN], env=env, check=True, timeout=10)
+                self.assertEqual(seen.read_text(encoding="utf-8").strip(), expected)
 
     def test_apply_rewrites_a_drifted_space_check(self):
         """#2972: `--apply` regenerates the step from SPACE_RUN, leaving its comment alone."""
