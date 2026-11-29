@@ -961,6 +961,12 @@ struct httpd_ws_link_t::tx_frame_t {
      * address as a NEW subscription's edge; if both are SAMPLEs, the new one's frame then
      * replaces the ended one's waiting frame (counted as `tx_conflated`). Two live edges never
      * share an address, so a live path's frame is never taken by another path's.
+     *
+     * stage matches a lane by its key alone (`lane | 3`), so same-key frames of different
+     * policies share one lane's count (#2971): the control lane and its tagged in-call
+     * replies, and an ended edge's frame with a new edge's at the same address whatever their
+     * policies (a wider form of the case above). Harmless: a frame is replaced only by one
+     * that @ref conflates with it, which compares the whole lane, policy bits included.
      */
     std::uintptr_t lane = kRefuse;
     /** @brief True while a frame is held. */
@@ -3715,10 +3721,12 @@ void httpd_ws_link_t::send_in_call(const session_ref_t& to,
     // reads or replies are held behind one session's reply load.
     // A tally of an earlier drain counts nothing here.
     //
-    // Replies to one session keep request order (#2971): while the session's queue holds an
-    // in-call reply (one queued past an earlier drain's bound; one is all it takes), this
-    // reply goes behind it, whatever this drain's tally says. Written directly, it would
-    // overtake that reply as soon as an idle pass opened a new drain before the flush ran.
+    // This link's in-call replies to one session leave in the order they were made (#2971; a
+    // property of this link, not a protocol promise, see 04 §Replies carry no ordering
+    // promise): while the session's queue holds an in-call reply (one queued past an earlier
+    // drain's bound; one is all it takes), this reply goes behind it, whatever this drain's tally
+    // says. Written directly, it would overtake that reply as soon as an idle pass opened a new
+    // drain before the flush ran.
     if constexpr (kRxDrainPaced) {
         session_t& s = *to.slot;
         bool behind = (s.drain.epoch == rx_drain_epoch_) & (s.drain.replies >= kRxDrainTxUnits);

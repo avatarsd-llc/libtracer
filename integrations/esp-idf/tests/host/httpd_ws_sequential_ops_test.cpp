@@ -31,6 +31,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <functional>
 #include <span>
@@ -580,9 +581,44 @@ void in_flight_lanes_keep_order() {
     }
 }
 
+/**
+ * @brief Bench mode: @p ops sequential READs of a @p payload-byte value on one session of an
+ *        idling core, every reply written in the call; prints the time per operation.
+ *
+ * The clock is the test's own (steady_clock); the library reads none. The fake's frame record
+ * is cleared every 256 operations so it does not grow with the run.
+ */
+int bench(std::size_t ops, std::size_t payload, int run) {
+    rig_t rig(payload);
+    constexpr int kFd = 976;
+    claim(kFd);
+    const std::vector<std::byte>& read = read_request();
+    const auto t0 = std::chrono::steady_clock::now();
+    for (std::size_t i = 0; i < ops; ++i) {
+        (void)fake_httpd::instance().deliver_frame(kFd, read);
+        run_server();
+        if ((i & 255U) == 255U) fake_httpd::instance().clear_sent_frames();
+    }
+    const auto ns =
+        std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0)
+            .count();
+    std::printf("RESULT httpd-ws-seq ops=%zu payload=%zu run=%d ns_per_op=%lld waits=%u\n", ops,
+                payload, run, static_cast<long long>(ns / static_cast<long long>(ops)),
+                rig.link->stats().rx_drain_waits);
+    return 0;
+}
+
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc >= 2 && std::string_view(argv[1]) == "bench") {
+        if (argc < 4) {
+            std::printf("usage: %s bench <ops> <payload> [run]\n", argv[0]);
+            return 2;
+        }
+        return bench(std::strtoull(argv[2], nullptr, 10), std::strtoull(argv[3], nullptr, 10),
+                     argc > 4 ? std::atoi(argv[4]) : 0);
+    }
     sequential_ops_take_no_extra_pass();
     fanout_reaches_both_sessions_at_once();
     pipelined_replies_keep_order();

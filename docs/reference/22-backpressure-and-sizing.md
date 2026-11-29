@@ -176,7 +176,11 @@ queue or shed — and what every other stage does instead.
   bypass the slots up to the session's per-drain reply bound (a quarter of lwIP's send buffer);
   past it they take the session's own control lane, so one session's replies never hold the
   shared httpd task (#2942). While that lane holds such a reply, every later in-call reply to
-  the session queues behind it, so replies to one session keep request order (#2971).
+  the session queues behind it, so this link's in-call replies to one session leave in the
+  order they were made (#2971). That is a property of this link, not a protocol promise:
+  deferred `AWAIT` replies, replies from other tasks and forwarded replies are not ordered by
+  it, and clients still correlate by the `src` suffix
+  ([04 §Replies carry no ordering promise](04-communication-flows.md)).
 - **Designated pressure point**: **two**, one per flow — the receiving vertex's ring on the
   best-effort arm for sensor streams, and on the reliable arm for control the in-call reply up
   to its session's per-drain bound, then that session's own control lane, which refuses and
