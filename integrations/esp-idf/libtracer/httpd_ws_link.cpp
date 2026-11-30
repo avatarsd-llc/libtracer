@@ -99,10 +99,19 @@ constexpr const char* kTag = "httpd_ws";
  *     the "httpd task" forever after, which would make the pool suites' subject depend on
  *     which thread they happen to run on rather than on the link.
  *
- * A pointer in `.tbss` (trivial type, no `__cxa_thread_atexit` registration): a handful of
- * bytes in each task's TLS block and a single load to read.
+ * The pointer names the innermost handler frame's record, which carries the link and whether
+ * a reply of that frame was staged rather than written (#2971); a task in no handler frame
+ * points at a record naming no link, so the test is two loads and no branch. A pointer in
+ * `.tdata` (trivial type, constant initializer, no `__cxa_thread_atexit` registration): the
+ * same bytes in each task's TLS block as before.
  */
-thread_local const httpd_ws_link_t* t_serving_link = nullptr;
+struct serving_frame_t {
+    const httpd_ws_link_t* link = nullptr; /**< @brief The link whose handler frame this is. */
+    bool staged = false; /**< @brief A reply of this frame was staged for the exit flush. */
+};
+/** @brief The record of a task in no handler frame: read-only data, never written. */
+constexpr serving_frame_t kNotServing{};
+thread_local const serving_frame_t* t_serving = &kNotServing;
 
 /** @brief RAII: mark the calling task as being inside @p link's handler frame for the
  *         duration of the scope, and restore what it was before.
@@ -114,16 +123,20 @@ thread_local const httpd_ws_link_t* t_serving_link = nullptr;
 class serving_scope_t {
    public:
     /** @brief Enter @p link's handler frame on this task. */
-    explicit serving_scope_t(const httpd_ws_link_t* link) noexcept : prev_(t_serving_link) {
-        t_serving_link = link;
+    explicit serving_scope_t(const httpd_ws_link_t* link) noexcept
+        : frame_{link, false}, prev_(t_serving) {
+        t_serving = &frame_;
     }
     /** @brief Leave it, restoring whatever the task was serving before. */
-    ~serving_scope_t() { t_serving_link = prev_; }
+    ~serving_scope_t() { t_serving = prev_; }
     serving_scope_t(const serving_scope_t&) = delete;
     serving_scope_t& operator=(const serving_scope_t&) = delete;
+    /** @brief True when a reply of this frame was staged for the exit flush (#2971). */
+    [[nodiscard]] bool staged() const noexcept { return frame_.staged; }
 
    private:
-    const httpd_ws_link_t* prev_; /**< @brief What this task was serving on entry. */
+    serving_frame_t frame_;       /**< @brief This frame's record, what @ref t_serving names. */
+    const serving_frame_t* prev_; /**< @brief What this task was serving on entry. */
     /** @brief A handler frame delivers the link's callbacks: a teardown made here waits for
      *         nothing, and a `collect()` from here frees nothing. */
     callback_thread_scope_t delivering_;
@@ -2124,7 +2137,7 @@ esp_err_t httpd_ws_link_t::ws_handler(httpd_req_t* req) {
     // handshake done, which fails the handler and closes it. That is the right answer and
     // it costs no branch of ours.
     // Mark the frame: every send issued BENEATH this call is a reply serviced in-call, and
-    // takes the fork that keeps it off the control queue (#1494 — see t_serving_link and
+    // takes the fork that keeps it off the control queue (#1494 — see t_serving and
     // @ref httpd_ws_link_t::send_in_call). The scope restores the previous value on the way
     // out and never touches `self`, which the next comment explains may be gone by then.
     // An inbound frame is the one socket event ESP-IDF's server hands this link (it selects
@@ -2133,22 +2146,25 @@ esp_err_t httpd_ws_link_t::ws_handler(httpd_req_t* req) {
     // provably alive, and only when something is held: one relaxed load otherwise.
     if (self->tx_held_.load(std::memory_order_relaxed)) (void)self->flush_egress();
     esp_err_t err = ESP_OK;
+    bool staged = false;
     {
         const serving_scope_t serving(self);
         err = self->on_data_frame(req);
+        staged = serving.staged();
     }
     // `self` may be DESTROYED by now: the delivery above runs the app in-call and the app
     // may tear this link down (#814). Only `gate`, which deliberately outlives it, may be
     // touched, until it says the link is still there: a destructor nulls `link` first and then
     // waits out `depth`, which this frame still holds, so a non-null link stays alive through
-    // the flush. The flush offers the socket to what the frame's replies staged (#2971) and to
-    // any frame still held, the same flush the entry makes.
-    {
-        const std::lock_guard lock(gate->m);
-        self = gate->link;
+    // the flush. The flush offers the socket to what the frame's replies staged (#2971), and
+    // runs only when one was: a frame whose replies all went out directly takes no lock here.
+    if (staged) {
+        {
+            const std::lock_guard lock(gate->m);
+            self = gate->link;
+        }
+        if (self != nullptr) (void)self->flush_egress();
     }
-    if (self != nullptr && self->tx_held_.load(std::memory_order_relaxed))
-        (void)self->flush_egress();
     {
         const std::lock_guard lock(gate->m);
         --gate->depth;
@@ -3765,6 +3781,9 @@ void httpd_ws_link_t::send_in_call(const session_ref_t& to,
             // nothing to find, and costs one walk of the sessions.
             (void)stage(to, blk, total, graph::delivery_lane_t{}, /*in_call=*/true);
             tx_held_.store(true, std::memory_order_relaxed);
+            // Only a handler frame's own record reaches here (t_serving->link == this), never
+            // the read-only kNotServing, so the record written is the scope's, on its stack.
+            const_cast<serving_frame_t*>(t_serving)->staged = true;
             drop_block(blk);
             return;
         }
@@ -4743,7 +4762,7 @@ void httpd_ws_link_t::peer_resolution_t::send(std::span<const std::span<const st
     // queue (#1494 — @ref send_in_call carries the whole argument). Every other caller —
     // a producer task pushing a subscription value, a timer, the app on a thread of its
     // own — takes the queue, which is what the queue is for.
-    if (t_serving_link == owner)
+    if (t_serving->link == owner)
         owner->send_in_call(to, iov);
     else
         owner->queue_send(to, iov);
@@ -4766,7 +4785,7 @@ void httpd_ws_link_t::peer_resolution_t::send(std::span<const std::span<const st
         }
         to = session_ref_t{slot, gen_};
     }
-    if (t_serving_link == owner) {
+    if (t_serving->link == owner) {
         // In-call (#1494): the socket write happens now, from memory alive for the call, so
         // there is nothing to retain — the gathered in-call path, over head ++ links.
         std::array<std::span<const std::byte>, 8> iov;
@@ -4847,7 +4866,7 @@ void httpd_ws_link_t::send_to(std::uint64_t reply_to,
         }
         to = session_ref_t{slot, slot->gen};
     }
-    if (t_serving_link == this)
+    if (t_serving->link == this)
         send_in_call(to, iov);
     else
         queue_send(to, iov);

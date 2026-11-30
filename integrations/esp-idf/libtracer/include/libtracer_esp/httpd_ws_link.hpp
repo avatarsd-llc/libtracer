@@ -2309,7 +2309,7 @@ class httpd_ws_link_t final : public transport_t, public bus_link_t {
     std::atomic<std::uint32_t> work_post_refused_{0};
     /** @brief A frame waits for a flush: one left held on a full socket by the last flush, or
      *         a reply staged in a handler call (#2971). The httpd task writes it, any task reads
-     *         it: what @ref flush_held, @ref sweep and the handler entry and exit test first. */
+     *         it: what @ref flush_held, @ref sweep and the handler entry test first. */
     std::atomic<bool> tx_held_{false};
     /**
      * @brief A flush is posted to the httpd task and has not started its walk (#2095). Set by
