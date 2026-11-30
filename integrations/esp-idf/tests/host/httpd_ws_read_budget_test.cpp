@@ -163,6 +163,16 @@ bool is(const tally_t& t, std::size_t r, std::size_t b) {
     return t.result == r && t.backpressure == b && t.other == 0;
 }
 
+/** @brief Slot @p slot's per-session refusal count from the per-peer stats (#2890); ~0 when the
+ *         slot is not open. */
+std::uint32_t refused_of(const httpd_ws_link_t& link, std::size_t slot) {
+    std::uint32_t n = ~std::uint32_t{0};
+    link.enumerate_peer_stats([&](const httpd_ws_link_t::peer_stats_t& p) {
+        if (p.slot == slot) n = p.read_budget_refused;
+    });
+    return n;
+}
+
 void test_the_budget_is_charged_per_session() {
     std::printf("#2959 — the READ budget (3) over one httpd link, two sessions:\n");
     graph_t g;
@@ -190,15 +200,37 @@ void test_the_budget_is_charged_per_session() {
     // 2
     check(is(reads(kFdA, 3), 3, 0), "2: A's 1st to 3rd READ are answered");
     check(is(reads(kFdA, 2), 0, 2), "2: A's 4th and 5th get BACKPRESSURE");
+    check(refused_of(*link, 0) == 2 && refused_of(*link, 1) == 0,
+          "2: A's per-session stats count both refusals, B's none (#2890)");
     // 3
     check(is(reads(kFdB, 1), 1, 0),
           "3: B's 2nd READ is answered (not charged to another session's slot)");
     // 4
     check(is(reads(kFdB, 1), 1, 0), "4: B's 3rd READ is answered");
     check(is(reads(kFdB, 1), 0, 1), "4: B's 4th READ gets BACKPRESSURE");
+    check(refused_of(*link, 1) == 1 && refused_of(*link, 0) == 2,
+          "4: the refusal adds exactly 1 to B's count, and A's is unchanged");
+    {
+        tr::graph::stats_block_t block;
+        std::uint64_t own = ~std::uint64_t{0};
+        if (router.sample_stats("link", "ws", &block))
+            for (std::size_t i = 0; i < block.count; ++i)
+                if (block.members[i].noun == "read_budget_refused") own = block.members[i].value;
+        check(own == 0,
+              "4: the link's own read_budget_refused is 0: every refusal was "
+              "attributed to its session");
+    }
     // 5
     router.close_read_run();
     check(is(reads(kFdB, 1), 1, 0), "5: after close_read_run, B's next READ is answered");
+    check(refused_of(*link, 1) == 1, "5: closing the run does not clear the refusal count");
+    // 6 — a new tenancy of A's slot starts its count at zero.
+    fake_httpd::instance().close_session(kFdA);
+    drain();
+    fake_httpd::instance().open_session(kFdA);
+    (void)fake_httpd::instance().deliver_frame(kFdA, kClaim);
+    drain();
+    check(refused_of(*link, 0) == 0, "6: a new session in A's slot has been refused nothing");
 
     fake_httpd::instance().close_all();
     drain();

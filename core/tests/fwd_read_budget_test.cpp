@@ -19,6 +19,12 @@
  *   this node forwards and a READ through the public by-name door are never refused.
  * - `close_read_run` is safe from other threads: two closers racing each other while two
  *   sessions READ on their own threads leaves every READ answered exactly once (run under TSan).
+ * - Each refusal is counted in the session that sent the READ (#2890): exactly one per refused
+ *   READ, read back as `read_budget_refused` in `:stats.link.<child>`, kept across a run's
+ *   close, and cleared when the link is attached again.
+ * - A link that carries several sessions: a refusal it attributes to a session is counted in
+ *   that session and leaves the link's own `read_budget_refused` at 0; one it cannot attribute
+ *   adds exactly 1 to the link's noun (RFC-0010 Amendment 7).
  * - The session is the stream server's SLOT: two real TCP clients of one listener are two
  *   sessions, each counted in its own slot, on the flat tier and (where the build carries the
  *   bus module) the peer-named tier.
@@ -73,7 +79,16 @@ static_assert(tr::graph::default_config_t::kReadBudget == 0, "the READ budget is
 static_assert(std::is_empty_v<tr::net::no_read_tally_t> &&
                   std::is_empty_v<tr::net::read_census_t<false>>,
               "off, every member the budget adds is empty: 0 B with [[no_unique_address]]");
-static_assert(sizeof(tr::net::read_tally_t) == 4, "on, a session's tally is one word");
+static_assert(sizeof(tr::net::read_tally_t) == 8,
+              "on, a session's tally is two words: the run's READs and the refusals (#2890)");
+/** @brief A slot shaped like the servers': a word, then the tally member. */
+struct off_slot_t {
+    std::uint32_t word;                                   /**< @brief Any field before it. */
+    [[no_unique_address]] tr::net::no_read_tally_t tally; /**< @brief The budget-off tally. */
+};
+static_assert(sizeof(off_slot_t) == sizeof(std::uint32_t),
+              "off, the tally and its refusal count add no byte to a slot (#2890)");
+static_assert(tr::net::no_read_tally_t::refused_count() == 0, "off, nothing is ever refused");
 
 /** @brief What a reply frame answered: a result, a `BACKPRESSURE`, or something else. */
 enum class answer_t : std::uint8_t { RESULT, BACKPRESSURE, OTHER };
@@ -137,6 +152,19 @@ struct session_link_t : transport_t {
     }
 };
 
+/**
+ * @brief A link that carries several sessions, as a stream server does: it names the
+ *        delivering session's tally through `inbound_tally`, or none when @ref attribute is
+ *        false, the case of a frame the link cannot attribute to a session.
+ */
+struct sessions_link_t : session_link_t {
+    tr::net::read_tally_t session; /**< @brief The one session's tally the frames are charged to. */
+    bool attribute = true;         /**< @brief Name @ref session for the next frames. */
+    tr::net::read_tally_t* inbound_tally() noexcept override {
+        return attribute ? &session : nullptr;
+    }
+};
+
 /** @brief A VALUE TLV carrying one byte. */
 bytes_t b_value_u8(std::uint8_t v) {
     const std::byte b{v};
@@ -188,6 +216,15 @@ struct node_t {
     }
 };
 
+/** @brief `read_budget_refused` in @p router's `:stats.link.<name>`, or ~0 when absent. */
+std::uint64_t refused_of(const fwd_router_t& router, std::string_view name) {
+    tr::graph::stats_block_t block;
+    if (!router.sample_stats("link", name, &block)) return ~std::uint64_t{0};
+    for (std::size_t i = 0; i < block.count; ++i)
+        if (block.members[i].noun == "read_budget_refused") return block.members[i].value;
+    return ~std::uint64_t{0};
+}
+
 void census(std::size_t n) {
     std::printf("the contention census: N+1 READs from each of two sessions in one run\n");
     node_t node;
@@ -199,6 +236,9 @@ void census(std::size_t n) {
           "  a: N results, then exactly one BACKPRESSURE");
     check(node.b.got.result == n && node.b.got.backpressure == 1 && node.b.got.other == 0,
           "  b: N results, then exactly one BACKPRESSURE");
+    check(refused_of(node.router, "a") == 1 && refused_of(node.router, "b") == 1 &&
+              refused_of(node.router, "c") == 0,
+          "  each refusal adds exactly 1 to its session's read_budget_refused (#2890)");
     node.router.close_read_run();
     node.a.reads(1);
     node.b.reads(1);
@@ -210,6 +250,36 @@ void census(std::size_t n) {
     node.b.reads(1);
     check(node.a.got.backpressure == 2 && node.b.got.backpressure == 2,
           "  and the (N+1)-th of the new run is refused again");
+    check(refused_of(node.router, "a") == 2 && refused_of(node.router, "b") == 2,
+          "  closing a run keeps the refusal count: it is the tenancy's");
+    check(node.router.remove_child("a") && node.router.attach_link("a", node.a),
+          "  a is removed and attached again");
+    check(refused_of(node.router, "a") == 0 && refused_of(node.router, "b") == 2,
+          "  a new tenancy of a starts its count at zero; b's is untouched");
+}
+
+void several_sessions(std::size_t n) {
+    std::printf(
+        "a link that carries several sessions: its own noun counts what it cannot "
+        "attribute\n");
+    graph_t g;
+    seed(g);
+    fwd_router_t router(g);
+    sessions_link_t s;
+    session_link_t b;
+    check(router.attach_link("s", s) && router.attach_link("b", b), "  links s and b attach");
+    s.reads(1);
+    b.reads(1);
+    s.reads(n);
+    check(s.got.backpressure == 1 && s.session.refused_count() == 1 && refused_of(router, "s") == 0,
+          "  an attributed refusal is counted in its session; the link's own noun is 0");
+    s.attribute = false;
+    s.reads(1);  // the link's own tally joins the run: its first READ is within the budget
+    s.reads(n);
+    check(s.got.backpressure == 2 && s.session.refused_count() == 1 && refused_of(router, "s") == 1,
+          "  a refusal the link cannot attribute adds exactly 1 to its own noun");
+    (void)router.remove_child("s");
+    (void)router.remove_child("b");
 }
 
 void sole_session(std::size_t n) {
@@ -375,6 +445,8 @@ void tcp_slots(std::size_t n, bool peer_named) {
     const answers_t qa = q->got();
     check(pa.result == n && pa.backpressure == 1 && qa.result == n && qa.backpressure == 1,
           "  one BACKPRESSURE per session: each is counted in its own slot");
+    check(refused_of(router, "srv") == 0,
+          "  the listener's own read_budget_refused is 0: both refusals were attributed");
     router.close_read_run();
     check(step(*p, n) && p->got().backpressure == 1,
           "  after a close, N more from p: none refused");
@@ -394,6 +466,7 @@ int main() {
     } else {
         const std::size_t n = tr::graph::config_t::kReadBudget;
         census(n);
+        several_sessions(n);
         sole_session(n);
         never_refused(n);
         concurrent_close();

@@ -677,7 +677,11 @@ struct default_config_t {
      * timer on its own clock, e.g. every 100 ms; a starved idle task stretches the run, and the
      * budget with it. The library reads no clock (no timers in libtracer). A session
      * is one slot of a stream server (TCP, WS, the ESP-IDF WS link) or a whole link otherwise,
-     * and its count lives in that slot (receiver pays). At 0, every tally member is an empty
+     * and its count lives in that slot (receiver pays). Each refusal is counted in the same
+     * slot for the session's tenancy (#2890): `read_budget_refused` in `:stats.link.<child>` for
+     * a link that is one session; a link that carries several MAY report it per session (the
+     * ESP-IDF WS link's peer stats). At 0,
+     * every tally member is an empty
      * `[[no_unique_address]]` type and the check is not compiled: 0 bytes, no branch.
      *
      * The census counts sessions that READ in the run, not sessions still connected: a session

@@ -572,6 +572,15 @@ class httpd_ws_link_t final : public transport_t, public bus_link_t {
          * accessor's — here it is the operator-facing answer to "who is on p3?".
          */
         std::string_view subject;
+        /**
+         * @brief READs this session was refused over the node's READ budget since it was
+         *        claimed (#2890); always 0 when `config_t::kReadBudget` is 0.
+         *
+         * Each refusal is counted here, in the session that sent the READ, and not in the
+         * link's `:stats.link.<child>` `read_budget_refused`, which counts only refusals the
+         * link could not attribute to a session (RFC-0010 Amendment 7).
+         */
+        std::uint32_t read_budget_refused = 0;
     };
     /** @brief Visitor for @ref enumerate_peer_stats — a non-owning reference to the caller's
      *         callable, which is only called during the visit. */

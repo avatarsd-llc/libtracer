@@ -1323,6 +1323,10 @@ fwd_router_t::child_rx_ctx_t* fwd_router_t::acquire_ctx(std::string_view name) {
         // can never validate. Rewound to "not minted yet"; the next subscribe mints afresh.
         hit->link_token.store(0, std::memory_order_relaxed);
         if (hit->peer_tokens_own != nullptr) hit->peer_tokens_own->clear();
+        // The refusal count is the tenancy's (#2890). Unlike the READ word it can be cleared
+        // here: both sides of it are atomic, so a departing thread still inside a frame races
+        // nothing.
+        hit->read_tally.clear_refused();
         // `entry` is NOT rewritten, because it cannot have changed: a registry slot is keyed
         // by name and reused for that name forever (`erase` tombstones in place, `add`
         // rebinds the tombstone), and `add_child` has already re-added by the time we run.
@@ -1716,6 +1720,10 @@ bool fwd_router_t::sample_stats(std::string_view seam_class, std::string_view se
     out->add("malformed_rx", d.malformed_rx);
     out->add("dropped_tx", d.dropped_tx);
     link->kind_stats(*out);  // the kind's own nouns, if any (RFC-0033 §5.11)
+    // The refusals over the READ budget this link could not attribute to one of its sessions
+    // (#2890): all of them on a link that is one session; on one carrying several, each is
+    // counted in its session instead. No noun when the budget is off.
+    if (const child_rx_ctx_t* const ctx = ctx_by_name(seam_name)) ctx->read_tally.sample(*out);
     // A seam names only the nouns it HAS (RFC-0010 Am. 1 §D.3).
     return true;
 }
@@ -1772,11 +1780,16 @@ inline void fwd_router_t::reach_terminus(const Cursor& cur, const fwd_pre_t& pre
                                          const child_rx_ctx_t* inbound_ctx, Terminus& terminus,
                                          const wire::path_pair_t* target) {
     if constexpr (kReadBudgetOn) {
-        if (op == fwd_op_t::READ && inbound_ctx != nullptr &&
-            read_run_.over(inbound_ctx->entry->bound().link->inbound_tally(),
-                           inbound_ctx->read_tally, graph::config_t::kReadBudget)) {
-            // The refusal every exhausted terminus answers with (#1612): built on the stack
-            // from the request's own offsets, so it draws from no source.
+        read_tally_t* const over =
+            op == fwd_op_t::READ && inbound_ctx != nullptr
+                ? read_run_.over(inbound_ctx->entry->bound().link->inbound_tally(),
+                                 inbound_ctx->read_tally, graph::config_t::kReadBudget)
+                : nullptr;
+        if (over != nullptr) {
+            // Counted in the session that sent it, every shed being counted (#2890); then the
+            // refusal every exhausted terminus answers with (#1612): built on the stack from
+            // the request's own offsets, so it draws from no source.
+            over->count_refused();
             if (transport_t* const in = reply_link(inbound_name, inbound_ctx))
                 emit_refusal_reply(cur, pre, *in, graph::status_t::BACKPRESSURE);
             return;

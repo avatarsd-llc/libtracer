@@ -4809,7 +4809,8 @@ void httpd_ws_link_t::enumerate_peer_stats(const peer_stats_visitor_t& visit) co
         link_counters_t c = s->st;
         c.tx_queue_peak = s->tx_peak.load(std::memory_order_relaxed);
         visit(peer_stats_t{s->name.view(), i, s->gen, c, s->endpoint_str,
-                           std::string_view(s->subject, s->subject_len)});
+                           std::string_view(s->subject, s->subject_len),
+                           s->read_tally.refused_count()});
     }
 }
 
