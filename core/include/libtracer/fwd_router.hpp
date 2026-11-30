@@ -879,7 +879,9 @@ class fwd_router_t {
      * - `router.drops` — @ref drop_stats, all seven per-cause counters.
      * - `link.<child>` — one registered child, by its `child_registry_t` NAME (the same key
      *   as its `/net/<module>/<name>` connection vertex): `dropped_rx`, `malformed_rx`,
-     *   `dropped_tx` from @ref transport_t::drop_stats. A name that is not registered, or
+     *   `dropped_tx` from @ref transport_t::drop_stats, the kind's own nouns, and, when the
+     *   READ budget is on, `read_budget_refused`: the READs the link's own session was
+     *   refused over the budget since it was attached (#2890). A name that is not registered, or
      *   whose slot is a
      *   tombstone (a removed link), is NOT a seam — the caller gets `false`.
      *
@@ -1287,6 +1289,29 @@ class fwd_router_t {
          */
         std::atomic<const link_kind_t*> kind{nullptr};
         /**
+         * @brief Tombstoned: this ctx names no live child, and every lookup SKIPS it (#884).
+         *
+         * The ctx cannot simply be unlinked on `remove_child` — a lock-free reader may be
+         * standing on it — and it must not be left resolving either: `ctx_by_name` answers
+         * with the FIRST match, so a re-add that appended a second ctx handed every
+         * name-keyed consumer the DEAD one, whose state is the retired tenancy.
+         * The registry solved the identical problem the identical way, so this is its scheme
+         * one layer out: retire in place, skip on read, revive on re-add.
+         *
+         * **This is the publication edge for a REVIVED node**, the role `next`'s release-store
+         * plays for a fresh one: `acquire_ctx` hides the node, rewrites its per-tenancy words,
+         * and `publish_ctx` release-stores `false`; a reader acquire-loads it before reading
+         * them, so it sees a whole tenancy or skips the node. The narrow window in between is
+         * the same one `child_registry_t::add`'s rebind has, and lands in the same place: a
+         * mint that straddles it resolves against a vertex whose registration state
+         * `graph_t::vertex_slot_at` re-checks, so the answer is `nullopt` and the caller stays
+         * canonical.
+         *
+         * Declared before `link_token`: on a 32-bit ABI it sits in the padding the u64's
+         * alignment leaves, so the READ tally's refusal count (#2890) costs that ABI no byte.
+         */
+        std::atomic<bool> retired{false};
+        /**
          * @brief The FLAT tier's resolved-once LINK TOKEN, as `link_id_t::bits()`; `0` ⇒ not
          *        minted yet (#1266 / #1417).
          *
@@ -1344,26 +1369,6 @@ class fwd_router_t {
          */
         const child_registry_t::child_t* entry = nullptr;
         /**
-         * @brief Tombstoned: this ctx names no live child, and every lookup SKIPS it (#884).
-         *
-         * The ctx cannot simply be unlinked on `remove_child` — a lock-free reader may be
-         * standing on it — and it must not be left resolving either: `ctx_by_name` answers
-         * with the FIRST match, so a re-add that appended a second ctx handed every
-         * name-keyed consumer the DEAD one, whose state is the retired tenancy.
-         * The registry solved the identical problem the identical way, so this is its scheme
-         * one layer out: retire in place, skip on read, revive on re-add.
-         *
-         * **This is the publication edge for a REVIVED node**, the role `next`'s release-store
-         * plays for a fresh one: `acquire_ctx` hides the node, rewrites its per-tenancy words,
-         * and `publish_ctx` release-stores `false`; a reader acquire-loads it before reading
-         * them, so it sees a whole tenancy or skips the node. The narrow window in between is
-         * the same one `child_registry_t::add`'s rebind has, and lands in the same place: a
-         * mint that straddles it resolves against a vertex whose registration state
-         * `graph_t::vertex_slot_at` re-checks, so the answer is `nullopt` and the caller stays
-         * canonical.
-         */
-        std::atomic<bool> retired{false};
-        /**
          * @brief The READ tally of a link that is one session (#2774): one whose
          *        `%transport_t::inbound_tally` answers null. Written only on the link's receive
          *        thread; no byte when the READ budget is off.
@@ -1372,7 +1377,8 @@ class fwd_router_t {
          * receive thread, and a departing link's thread may still be inside a frame when the
          * control thread rebinds. A reset there would be a data race, and it would buy little:
          * the run stamp already ages the count, so a link re-added within one run carries its
-         * count to the end of that run and no further.
+         * count to the end of that run and no further. Its refusal count (#2890) IS cleared
+         * at the rebind: it is atomic on both sides, so the clear races nothing.
          */
         [[no_unique_address]] mutable session_read_tally_t read_tally{};
         /**
@@ -1392,8 +1398,9 @@ class fwd_router_t {
         std::atomic<child_rx_ctx_t*> next{nullptr};
     };
     // A point-to-point child pays for no bus state beyond the two cache pointers (#2413): the
-    // tenancy words live on `bus_token_cache_t`. Pinned at its pre-#2282 size on LP64.
-    static_assert(sizeof(void*) != 8 || sizeof(child_rx_ctx_t) == 104,
+    // tenancy words live on `bus_token_cache_t`. Pinned at its pre-#2282 size on LP64, and with
+    // the READ budget on, one word more: there the tally's refusal count (#2890) finds no padding.
+    static_assert(sizeof(void*) != 8 || sizeof(child_rx_ctx_t) == (kReadBudgetOn ? 112 : 104),
                   "child_rx_ctx_t grew: bus-only state belongs on bus_token_cache_t");
 
     /**

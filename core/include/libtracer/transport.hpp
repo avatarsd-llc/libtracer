@@ -705,13 +705,47 @@ inline constexpr bool kReadBudgetOn = graph::config_t::kReadBudget != 0;
  * The stamp skips 0 and so repeats every 2^24 - 1 closes (about 19 days at one close per
  * 100 ms). A tally last written exactly a multiple of that many runs ago reads as a member of
  * the open run: it skips the census join and resumes its old count, for that one run only.
+ *
+ * Beside the word, the READs this session was refused over the budget (#2890), counted for the
+ * tenancy: a slot's tally is reset whole at a new tenancy, and a link that is one session
+ * clears it when it is attached again. Stepped on the refusal arm only, on the delivering
+ * thread, and read from any thread, both through a relaxed `std::atomic_ref`.
  */
 struct read_tally_t {
-    std::uint32_t word = 0; /**< @brief Run stamp and READ count; 0 ⇒ no READ yet. */
+    std::uint32_t word = 0;    /**< @brief Run stamp and READ count; 0 ⇒ no READ yet. */
+    std::uint32_t refused = 0; /**< @brief READs refused over the budget this tenancy. */
+
+    /** @brief Count one READ refused over the budget; on the delivering thread. */
+    void count_refused() noexcept {
+        std::atomic_ref<std::uint32_t>(refused).fetch_add(1, std::memory_order_relaxed);
+    }
+    /** @brief Start a new tenancy's refusal count; any thread. */
+    void clear_refused() noexcept {
+        std::atomic_ref<std::uint32_t>(refused).store(0, std::memory_order_relaxed);
+    }
+    /** @brief The READs refused over the budget this tenancy; any thread. */
+    [[nodiscard]] std::uint32_t refused_count() const noexcept {
+        return std::atomic_ref<const std::uint32_t>(refused).load(std::memory_order_relaxed);
+    }
+    /** @brief Publish @ref refused_count as `read_budget_refused` (RFC-0010 Amendment 7).
+     *  @tparam Block `graph::stats_block_t`, complete where this is called. */
+    template <class Block>
+    void sample(Block& out) const noexcept {
+        out.add("read_budget_refused", refused_count());
+    }
 };
 
-/** @brief What a `%read_tally_t` becomes when the budget is off: an empty member, no byte. */
-struct no_read_tally_t {};
+/** @brief What a `%read_tally_t` becomes when the budget is off: an empty member, no byte, and
+ *         no noun to publish. */
+struct no_read_tally_t {
+    /** @brief Off, nothing is refused. */
+    static constexpr void clear_refused() noexcept {}
+    /** @brief Off, nothing is refused. */
+    [[nodiscard]] static constexpr std::uint32_t refused_count() noexcept { return 0; }
+    /** @brief Off, a seam names no `read_budget_refused` (RFC-0010 Am. 1 §D.3). */
+    template <class Block>
+    static constexpr void sample(Block& /*out*/) noexcept {}
+};
 
 /** @brief A session slot's tally member: `%read_tally_t`, or nothing when the budget is off. */
 using session_read_tally_t = std::conditional_t<kReadBudgetOn, read_tally_t, no_read_tally_t>;
@@ -738,13 +772,15 @@ class read_census_t {
    public:
     /**
      * @brief Count one READ of the session that owns @p slot, or @p own when the link delivering
-     *        it named no slot; true iff it is beyond @p budget while two sessions READ.
+     *        it named no slot.
+     * @return The tally the READ was counted in iff it is beyond @p budget while two sessions
+     *         READ, so the refusal is counted in the same session (#2890); null otherwise.
      * @param slot   The delivering link's `%transport_t::inbound_tally`; null ⇒ the link is the
      *               session.
      * @param own    The tally of a link that is one session.
      * @param budget `%graph::config_t::kReadBudget`.
      */
-    bool over(read_tally_t* slot, read_tally_t& own, std::uint32_t budget) noexcept {
+    read_tally_t* over(read_tally_t* slot, read_tally_t& own, std::uint32_t budget) noexcept {
         read_tally_t& tally = slot != nullptr ? *slot : own;
         std::uint32_t run = word_.load(std::memory_order_relaxed);
         if (((tally.word ^ run) & ~kCount) != 0) {
@@ -755,7 +791,7 @@ class read_census_t {
             run += (run & kCount) < 2 ? 1u : 0u;
         }
         if ((tally.word & kCount) != kCount) ++tally.word;
-        return (run & kCount) >= 2 && (tally.word & kCount) > budget;
+        return (run & kCount) >= 2 && (tally.word & kCount) > budget ? &tally : nullptr;
     }
     /** @brief Close the run: the next stamp, no session counted; stamp 0 is skipped, because a
      *         fresh tally (word 0) must never look like a member of the open run.
@@ -782,9 +818,9 @@ template <>
 class read_census_t<false> {
    public:
     /** @brief Never over budget. */
-    static constexpr bool over(read_tally_t* /*slot*/, no_read_tally_t& /*own*/,
-                               std::uint32_t /*budget*/) noexcept {
-        return false;
+    static constexpr read_tally_t* over(read_tally_t* /*slot*/, no_read_tally_t& /*own*/,
+                                        std::uint32_t /*budget*/) noexcept {
+        return nullptr;
     }
     /** @brief Nothing to close. */
     static constexpr void close() noexcept {}

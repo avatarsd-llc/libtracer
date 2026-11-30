@@ -232,19 +232,31 @@ void test_link_seams() {
     const auto down_block = tr::wire::decode(down_bytes);
     check(down_block && counter(*down_block, "dropped_rx") == 11,
           "…and the OTHER child's sub-key answers for the other link");
-    check(up_block && up_block->children.size() == 6,
-          "the link block carries its three nouns and nothing else");
+    // Am.7 (#2890): a node that bounds READs adds read_budget_refused last, 0 before any
+    // refusal; this preset turns the budget on, a build without it names no such noun.
+    constexpr std::size_t kBudget = tr::net::kReadBudgetOn ? 2 : 0;
+    check(up_block && up_block->children.size() == 6 + kBudget &&
+              counter(*up_block, "read_budget_refused") == (kBudget != 0 ? 0 : ~0ULL),
+          "the link block carries its three nouns, and read_budget_refused iff the budget is on");
     // Am.6 (#2788): a link that names its drops' cause has the fourth noun, NONE (0) before
     // its first outbound drop; a link that names none has no such noun.
-    check(down_block && down_block->children.size() == 8 &&
+    check(down_block && down_block->children.size() == 8 + kBudget &&
               counter(*down_block, "dropped_tx_cause") == 0,
           "a link that keeps a cause adds dropped_tx_cause, NONE before any outbound drop");
     // The noun comes from the link's kind_stats(), placed right after dropped_tx: the block is
     // byte-exact, four nouns in order dropped_rx, malformed_rx, dropped_tx, dropped_tx_cause.
-    const char* const cause_none =
-        "0b40700002000a0064726f707065645f7278010008000b0000000000000002000c006d616c666f726d65645f72"
+    // With the budget on, the block is one noun longer: 0x23 more bytes, the same prefix.
+    const std::string head = tr::net::kReadBudgetOn ? "0b409300" : "0b407000";
+    const std::string tail = tr::net::kReadBudgetOn
+                                 ? "02001300726561645f6275646765745f726566757365640100080000000000"
+                                   "00000000"
+                                 : "";
+    const std::string cause_none =
+        head +
+        "02000a0064726f707065645f7278010008000b0000000000000002000c006d616c666f726d65645f72"
         "7801000800000000000000000002000a0064726f707065645f7478010008000000000000000000020010006472"
-        "6f707065645f74785f6361757365010008000000000000000000";
+        "6f707065645f74785f6361757365010008000000000000000000" +
+        tail;
     check(hex(down_bytes) == cause_none, "the cause noun sits right after dropped_tx, byte-exact");
     if (hex(down_bytes) != cause_none) std::printf("  actual: %s\n", hex(down_bytes).c_str());
     down.counters.dropped_tx = 2;
@@ -254,10 +266,12 @@ void test_link_seams() {
     check(down_after && counter(*down_after, "dropped_tx") == 2 &&
               counter(*down_after, "dropped_tx_cause") == 2,
           "…and reads the last outbound drop's cause, LINK_DOWN = 2");
-    const char* const cause_down =
-        "0b40700002000a0064726f707065645f7278010008000b0000000000000002000c006d616c666f726d65645f72"
+    const std::string cause_down =
+        head +
+        "02000a0064726f707065645f7278010008000b0000000000000002000c006d616c666f726d65645f72"
         "7801000800000000000000000002000a0064726f707065645f7478010008000200000000000000020010006472"
-        "6f707065645f74785f6361757365010008000200000000000000";
+        "6f707065645f74785f6361757365010008000200000000000000" +
+        tail;
     check(hex(down_after_bytes) == cause_down, "…byte-exact, the same layout with 2 and 2");
 
     // The label plane is deleted (RFC-0029 S3), so its class is no seam at all (RFC-0010
