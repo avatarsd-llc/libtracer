@@ -112,7 +112,9 @@ TRANSPORT_ROWS = (
     # 9,318 -> 9,322 B (+4): #2923, a subscription push to a peer-named session checks
     # that session's tenancy (item 108).
     # 9,322 -> 9,324 B (+2): #2910, teardown announces every open session's departure.
-    ("socket endpoint (shared by UDP and TCP)", ("posix_endpoint",), 9324, None),
+    # 9,324 -> 9,402 B (+78): #2970, a broadcast counts the sessions it skips, and a
+    # session the application closed is no longer listed.
+    ("socket endpoint (shared by UDP and TCP)", ("posix_endpoint",), 9402, None),
     ("CAN (transport_can + TWAI link)", ("transport_can", "twai_link", "socketcan_link_stub"),
      None, "compiled, not linked: full_node creates no CAN connection, so --gc-sections drops it"),
     ("WebSocket (httpd server + client link)", ("httpd_ws_link", "esp_ws_client_link"),
