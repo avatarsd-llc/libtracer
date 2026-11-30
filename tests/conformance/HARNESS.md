@@ -249,7 +249,7 @@ still a stub — it then shows as *pending* and does not gate.
 
 ## Reference harnesses
 
-- **C++** (golden): `core/tests/conformance_runner --tap <vectors-dir>`.
+- **C++** (golden): `core/tests/conformance_runner --tap <vectors-dir>`. Without the argument it reads `$LIBTRACER_VECTORS_DIR` (ctest sets it), and failing that `tests/conformance/vectors/v1` under the working directory, so run it from the repo root (#2990).
 - **TypeScript** (pure-TS core): `node bindings/typescript/packages/core/conformance/harness.mjs <vectors-dir>`.
 - **Rust** (native `no_std` + alloc core): `cargo run --manifest-path bindings/rust/Cargo.toml --example conformance -- <vectors-dir>`.
 
@@ -265,7 +265,7 @@ fuzzed corpus). A mismatch is a genuine cross-core bug; the failing seed + bytes
 are printed so the frame can be promoted to a curated vector.
 
 ```
-# build the C++ core first (or set $LIBTRACER_CXX_HARNESS), then:
+# build the C++ core first (or set $LIBTRACER_CXX_HARNESS), then, from the repo root:
 python3 tests/conformance/diff_fuzz.py            # 1000 seeds (default)
 python3 tests/conformance/diff_fuzz.py --seeds 5000
 python3 tests/conformance/diff_fuzz.py --start 4242 --seeds 1   # reproduce one seed

@@ -14,7 +14,8 @@
  *
  * A test binary run by hand, outside ctest, needs the variable set the same way. Without it
  * the test stops at the first vector it needs and names the variable, instead of failing on an
- * empty file.
+ * empty file. The conformance driver (`conformance_runner`) is the one exception: tools outside
+ * ctest launch it from the repo root, so it resolves the directory itself (see its `main`).
  *
  * `tr::testing` is a tests-only namespace — it is not a layer in the L0..L5 model and nothing
  * under `core/src` or `core/include` may name it.
@@ -50,9 +51,20 @@ inline std::filesystem::path vectors_dir() {
     return dir;
 }
 
-/** @brief The raw bytes of conformance vector @p case_dir's `input.bin`. */
+/**
+ * @brief The raw bytes of conformance vector @p case_dir's `input.bin`.
+ *
+ * Exits with status 2 and names the path when the file does not open. A vector that is missing
+ * or misspelled is a test-tree error, and an empty answer would only resurface later as a
+ * confusing mismatch.
+ */
 inline std::vector<std::byte> vector_bytes(std::string_view case_dir) {
-    std::ifstream f(vectors_dir() / case_dir / "input.bin", std::ios::binary);
+    const std::filesystem::path p = vectors_dir() / case_dir / "input.bin";
+    std::ifstream f(p, std::ios::binary);
+    if (!f) {
+        std::fprintf(stderr, "conformance vector not found: %s\n", p.string().c_str());
+        std::exit(2);
+    }
     const std::vector<char> raw((std::istreambuf_iterator<char>(f)),
                                 std::istreambuf_iterator<char>());
     std::vector<std::byte> out(raw.size());
