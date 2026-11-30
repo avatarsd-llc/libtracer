@@ -210,6 +210,16 @@ void test_the_budget_is_charged_per_session() {
     check(is(reads(kFdB, 1), 0, 1), "4: B's 4th READ gets BACKPRESSURE");
     check(refused_of(*link, 1) == 1 && refused_of(*link, 0) == 2,
           "4: the refusal adds exactly 1 to B's count, and A's is unchanged");
+    {
+        tr::graph::stats_block_t block;
+        std::uint64_t own = ~std::uint64_t{0};
+        if (router.sample_stats("link", "ws", &block))
+            for (std::size_t i = 0; i < block.count; ++i)
+                if (block.members[i].noun == "read_budget_refused") own = block.members[i].value;
+        check(own == 0,
+              "4: the link's own read_budget_refused is 0: every refusal was "
+              "attributed to its session");
+    }
     // 5
     router.close_read_run();
     check(is(reads(kFdB, 1), 1, 0), "5: after close_read_run, B's next READ is answered");

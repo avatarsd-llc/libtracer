@@ -576,8 +576,9 @@ class httpd_ws_link_t final : public transport_t, public bus_link_t {
          * @brief READs this session was refused over the node's READ budget since it was
          *        claimed (#2890); always 0 when `config_t::kReadBudget` is 0.
          *
-         * The per-session form of `:stats.link.<child>`'s `read_budget_refused`: a link that
-         * carries several sessions counts each refusal in the session that sent the READ.
+         * Each refusal is counted here, in the session that sent the READ, and not in the
+         * link's `:stats.link.<child>` `read_budget_refused`, which counts only refusals the
+         * link could not attribute to a session (RFC-0010 Amendment 7).
          */
         std::uint32_t read_budget_refused = 0;
     };

@@ -1493,14 +1493,16 @@ other than `NONE` is that race, not a contradiction of the `NONE` row.
 
 ## Amendment 7 (2026-11-30) — `:stats.link.<child>` counts the READs a session was refused over the READ budget ([#2890](https://github.com/avatarsd-llc/libtracer/issues/2890))
 
-**Status:** accepted on merge (maintainer ruling 157 on #2890; the 14-day window is waived per
+**Status:** accepted on merge (maintainer rulings 157 and 158 on #2890; the 14-day window is waived per
 [GOVERNANCE.md](../../../.github/GOVERNANCE.md), the solo-maintainer default, as on
 Amendments 1–6).
 
-**Scope.** This amendment extends **§D.4's `:stats.link.<child>` row only**, as Amendment 6 did.
-§D.1, §D.2, §D.3, §D.5 and §D.6 are untouched and govern the new noun verbatim. **No frame
-shape, type code, grammar rule or error identity changes**, and the `BACKPRESSURE` answer a
-refused READ already receives is unchanged.
+**Scope.** This amendment extends **§D.4's `:stats.link.<child>` row**, as Amendment 6 did, and
+makes **one stated exception to §D.3** for the new noun (below). §D.1, §D.2, §D.5 and §D.6 are
+untouched and govern it verbatim, and every other §D.3 rule still applies to it: one call, one
+block, fixed-width `u64` values, and a reader ignores what it does not know. **No frame shape,
+type code, grammar rule or error identity changes**, and the `BACKPRESSURE` answer a refused
+READ already receives is unchanged.
 
 **Instrument: amendment, not erratum.** A reader can observe the new member.
 [reference/05](../../reference/05-protocol-tlvs.md) is a normative annex of [v1.md §3](../v1.md),
@@ -1518,16 +1520,32 @@ nouns:
 
 | noun | value |
 | --- | --- |
-| `read_budget_refused` | the READs the link's session was refused over the READ budget in its current tenancy |
+| `read_budget_refused` | the READs refused over the READ budget that this link could not attribute to one of its sessions, in the link's current tenancy |
 
-The count is **per tenancy**. It starts at zero when the session begins: for a link that is one
-session, when the link is attached; for a session of a link that carries several, when that
-session takes its place on the link. Closing a budget run does not reset it, and a re-attached
-link starts again from zero.
+A refusal is counted once, in the session that sent the READ. For a link that is one session,
+the link is that session, so every refusal on it is counted here. A link that carries several
+sessions attributes each refusal to the session that sent it and counts it there, not here; its
+own `read_budget_refused` counts only a refusal it could not attribute, so it is normally 0 on
+such a link. A reader MUST NOT read it as the sum over the link's sessions.
 
-A link that carries several sessions counts each refusal in the session that sent the READ, and
-reports those counts per session, outside this seam. Its own `read_budget_refused` counts no
-session's refusals and so stays 0; a reader MUST NOT read it as the sum over its sessions.
+The count is **per tenancy**. It starts at zero when the link is attached, and again when it is
+re-attached; a session's own count starts at zero when that session takes its place on the
+link. Closing a budget run resets neither.
 
-A node that does not bound READs omits the noun, as §D.3 already lets a seam name only the nouns
-it has. A reader MUST NOT read the absence as 0 refusals under a budget.
+**Per-session counts.** A link that carries several sessions MAY report each session's count,
+outside this seam. In the reference implementation the httpd WebSocket server link does, in its
+per-peer statistics; the posix TCP and WebSocket listeners keep the per-session counts but do not
+yet publish them.
+
+**The exception to §D.3, and why.** §D.3 has a seam name only the nouns it has, and its
+vocabulary counts monotonically since construction. This noun departs from both:
+
+- it is named on every link of a node that bounds READs, including a link that carries several
+  sessions and so normally has nothing of its own to count, because the link cannot report, in
+  this seam, whether a future refusal will be attributable; a noun that came and went with that
+  would read as a change of seam shape;
+- it counts per tenancy rather than since construction, because a refusal belongs to the session
+  that sent it, and a re-attached link, like a new session, is a new party to the budget.
+
+A node that does not bound READs omits the noun, which is ordinary §D.3. A reader MUST NOT read
+the absence as 0 refusals under a budget.

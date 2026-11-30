@@ -1720,8 +1720,9 @@ bool fwd_router_t::sample_stats(std::string_view seam_class, std::string_view se
     out->add("malformed_rx", d.malformed_rx);
     out->add("dropped_tx", d.dropped_tx);
     link->kind_stats(*out);  // the kind's own nouns, if any (RFC-0033 §5.11)
-    // The READs the link's own session was refused over the budget (#2890); none when the
-    // budget is off. A link carrying several sessions counts them per session instead.
+    // The refusals over the READ budget this link could not attribute to one of its sessions
+    // (#2890): all of them on a link that is one session; on one carrying several, each is
+    // counted in its session instead. No noun when the budget is off.
     if (const child_rx_ctx_t* const ctx = ctx_by_name(seam_name)) ctx->read_tally.sample(*out);
     // A seam names only the nouns it HAS (RFC-0010 Am. 1 §D.3).
     return true;

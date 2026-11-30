@@ -880,8 +880,9 @@ class fwd_router_t {
      * - `link.<child>` — one registered child, by its `child_registry_t` NAME (the same key
      *   as its `/net/<module>/<name>` connection vertex): `dropped_rx`, `malformed_rx`,
      *   `dropped_tx` from @ref transport_t::drop_stats, the kind's own nouns, and, when the
-     *   READ budget is on, `read_budget_refused`: the READs the link's own session was
-     *   refused over the budget since it was attached (#2890). A name that is not registered, or
+     *   READ budget is on, `read_budget_refused`: the refusals over the budget since the link
+     *   was attached that it could not attribute to one of its sessions (#2890). A name that is
+     *   not registered, or
      *   whose slot is a
      *   tombstone (a removed link), is NOT a seam — the caller gets `false`.
      *

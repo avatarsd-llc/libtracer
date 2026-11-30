@@ -679,7 +679,8 @@ struct default_config_t {
      * is one slot of a stream server (TCP, WS, the ESP-IDF WS link) or a whole link otherwise,
      * and its count lives in that slot (receiver pays). Each refusal is counted in the same
      * slot for the session's tenancy (#2890): `read_budget_refused` in `:stats.link.<child>` for
-     * a link that is one session, the per-session stats of a link that carries several. At 0,
+     * a link that is one session; a link that carries several MAY report it per session (the
+     * ESP-IDF WS link's peer stats). At 0,
      * every tally member is an empty
      * `[[no_unique_address]]` type and the check is not compiled: 0 bytes, no branch.
      *
