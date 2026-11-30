@@ -572,6 +572,66 @@ using config_t = read_budget_3_config_t;
         set_tests_properties(httpd_ws_read_budget
             PROPERTIES ENVIRONMENT "LSAN_OPTIONS=detect_leaks=0")
 
+        # #2971 — the drain budget as the application's admission control: a pipelining
+        # client against a 3-slot work ring drained only on idle passes. Built twice from one
+        # source: against the default budget (32), where the ring overflows, and against a core
+        # whose budget is the ring's depth (3), where nothing is refused. The budget is a config
+        # constant, so the second build needs its own minimal library, as above.
+        file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/drain-frames-3/libtracer/config_override.hpp
+"/**
+ * @file
+ * @brief GENERATED test fixture: the peer-named tier on and the drain frame budget at 3
+ *        (#2971).
+ */
+#pragma once
+
+#include <cstddef>
+
+namespace tr::graph {
+
+/** @brief The defaults, with the peer-named tier and a drain frame budget of 3. */
+struct drain_frames_3_config_t : default_config_t {
+    static constexpr bool kBusLinks = true;
+    static constexpr std::size_t kRxDrainFrames = 3;
+};
+
+using config_t = drain_frames_3_config_t;
+
+}  // namespace tr::graph
+")
+        libtracer_generate_builtin_transports(
+            ${CMAKE_CURRENT_BINARY_DIR}/drain-frames-3/builtin_transports.cpp)
+        add_library(libtracer_drain_frames_3 STATIC ${LIBTRACER_SOURCES_REQUIRED}
+            ${LIBTRACER_SOURCES_NET_PLANE}
+            ${CMAKE_CURRENT_BINARY_DIR}/drain-frames-3/builtin_transports.cpp)
+        target_include_directories(libtracer_drain_frames_3 BEFORE PUBLIC
+            ${CMAKE_CURRENT_BINARY_DIR}/drain-frames-3)
+        target_include_directories(libtracer_drain_frames_3 PUBLIC
+            ${CMAKE_CURRENT_SOURCE_DIR}/../include)
+        target_link_libraries(libtracer_drain_frames_3 PUBLIC Threads::Threads)
+        target_compile_features(libtracer_drain_frames_3 PUBLIC cxx_std_23)
+        foreach(variant IN ITEMS default drain3)
+            set(exe httpd_ws_ingress_admission_${variant}_test)
+            add_executable(${exe}
+                "${LIBTRACER_ESP_DIR}/tests/host/httpd_ws_ingress_admission_test.cpp"
+                "${LIBTRACER_ESP_DIR}/tests/host/fake_httpd.cpp"
+                "${LIBTRACER_ESP_DIR}/libtracer/httpd_ws_link.cpp")
+            target_include_directories(${exe} PRIVATE
+                "${LIBTRACER_ESP_DIR}/tests/host"
+                "${LIBTRACER_ESP_DIR}/tests/host/fake_idf"
+                "${LIBTRACER_ESP_DIR}/libtracer/include")
+            libtracer_test_warnings(${exe})
+            target_link_options(${exe} PRIVATE
+                "-Wl,--wrap=send" "-Wl,--wrap=sendmsg" "-Wl,--wrap=shutdown")
+            add_test(NAME httpd_ws_ingress_admission_${variant} COMMAND ${exe})
+            # An adopted link keeps its handler gate BY DESIGN (the #815 precedent).
+            set_tests_properties(httpd_ws_ingress_admission_${variant}
+                PROPERTIES ENVIRONMENT "LSAN_OPTIONS=detect_leaks=0")
+        endforeach()
+        target_link_libraries(httpd_ws_ingress_admission_default_test PRIVATE libtracer)
+        target_link_libraries(httpd_ws_ingress_admission_drain3_test PRIVATE
+            libtracer_drain_frames_3)
+
         # #1846 — the JOIN: the subject an in-band ACCEPT binds is the ACL caller context of
         # the session's later frames. A real graph_t + fwd_router_t, because the gate is the
         # graph's; the link only answers which subject a frame writes under.
