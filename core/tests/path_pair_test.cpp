@@ -32,8 +32,6 @@
 #include <cstdio>
 #include <cstring>
 #include <expected>
-#include <filesystem>
-#include <fstream>
 #include <optional>
 #include <span>
 #include <string>
@@ -52,6 +50,7 @@
 #include "libtracer/tlv_emit.hpp"
 #include "pair_body.hpp"
 #include "test_support.hpp"
+#include "test_vectors.hpp"
 #include "tlv_tree.hpp"  // host-only owning tree (#1829)
 
 namespace {
@@ -175,16 +174,7 @@ class span_sink_t final : public tr::net::transport_t {
     }
 };
 
-/** @brief The bytes of conformance vector @p case_dir's `input.bin`. */
-bytes_t vector_bytes(std::string_view case_dir) {
-    const std::filesystem::path p =
-        std::filesystem::path{LIBTRACER_VECTORS_DIR} / case_dir / "input.bin";
-    std::ifstream in(p, std::ios::binary);
-    check(in.good(), "the conformance vector's input.bin opened");
-    const std::string raw{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
-    const auto* first = reinterpret_cast<const std::byte*>(raw.data());
-    return bytes_t(first, first + raw.size());
-}
+using tr::testing::vector_bytes;
 
 /** @brief True when @p t carries the registered error identity @p want, at any depth. */
 bool carries_error(const tr::wire::tlv_t& t, tr::wire::err_t want) {

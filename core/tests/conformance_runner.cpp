@@ -23,6 +23,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -574,16 +575,28 @@ void check_noise_transcript(const fs::path&, const std::string&) {}
 }  // namespace
 
 int main(int argc, char** argv) {
-    const fs::path vroot{LIBTRACER_VECTORS_DIR};
-
     // `--roundtrip`: differential-fuzz batch mode (no vectors dir). See run_roundtrip.
     if (argc > 1 && std::string_view(argv[1]) == "--roundtrip") {
         return run_roundtrip();
     }
 
+    // The vectors (#2990), first match wins:
+    // - the `--tap <vectors-dir>` argument that the polyglot driver passes (HARNESS.md);
+    // - LIBTRACER_VECTORS_DIR, which ctest sets;
+    // - else tests/conformance/vectors/v1 under the working directory, which is the repo root
+    //   for run-all.py, diff_fuzz.py and gen_results_page.py.
+    // Unlike the plain test binaries, this driver runs outside ctest, so it does not stop on an
+    // unset variable. The default is relative, so no checkout path is compiled in.
+    const char* const env = std::getenv("LIBTRACER_VECTORS_DIR");
+    const bool tap = argc > 1 && std::string_view(argv[1]) == "--tap";
+    const fs::path vroot = tap && argc > 2 ? fs::path{argv[2]}
+                           : env != nullptr && *env != '\0'
+                               ? fs::path{env}
+                               : fs::path{"tests/conformance/vectors/v1"};
+
     // `--tap`: emit the portable cross-core contract (encode(decode(input)) == input,
     // per vector) as TAP for the polyglot driver (tests/conformance/HARNESS.md).
-    if (argc > 1 && std::string_view(argv[1]) == "--tap") {
+    if (tap) {
         std::vector<std::pair<std::string, bool>> tap;
         for (const auto& e : fs::recursive_directory_iterator(vroot)) {
             const auto fname = e.path().filename();

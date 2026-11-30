@@ -15,8 +15,6 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdio>
-#include <filesystem>
-#include <fstream>
 #include <iterator>
 #include <span>
 #include <string>
@@ -29,6 +27,7 @@
 #include "libtracer/tracer.hpp"
 #include "test_support.hpp"
 #include "test_values.hpp"
+#include "test_vectors.hpp"
 
 namespace {
 
@@ -61,18 +60,7 @@ constexpr std::string_view kDocFields =
     "    type: \"f32\"\n"
     "    help: \"Proportional gain\"\n";
 
-/** @brief The raw bytes of a conformance vector's `input.bin`. */
-bytes_t vector_bytes(std::string_view case_dir) {
-    const std::filesystem::path p =
-        std::filesystem::path{LIBTRACER_VECTORS_DIR} / case_dir / "input.bin";
-    std::ifstream f(p, std::ios::binary);
-    const std::vector<char> raw((std::istreambuf_iterator<char>(f)),
-                                std::istreambuf_iterator<char>());
-    bytes_t out(raw.size());
-    for (std::size_t i = 0; i < raw.size(); ++i)
-        out[i] = static_cast<std::byte>(static_cast<unsigned char>(raw[i]));
-    return out;
-}
+using tr::testing::vector_bytes;
 
 /** @brief The flattened bytes of a read of @p path; empty when the read failed. */
 bytes_t read_bytes(const graph_t& g, std::string_view path) {

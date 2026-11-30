@@ -28,8 +28,6 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
-#include <filesystem>
-#include <fstream>
 #include <initializer_list>
 #include <iterator>
 #include <mutex>
@@ -48,6 +46,7 @@
 #include "libtracer/tracer.hpp"
 #include "test_support.hpp"
 #include "test_values.hpp"
+#include "test_vectors.hpp"
 #include "tlv_tree.hpp"  // host-only owning tree (#1829)
 
 namespace {
@@ -221,18 +220,7 @@ bool fwd_src_is_empty(const tlv_t& f) {
     return f.children.size() >= 3 && f.children[2].type == type_t::PATH &&
            f.children[2].payload.empty() && f.children[2].children.empty();
 }
-/** @brief The raw bytes of a conformance vector's `input.bin`. */
-std::vector<std::byte> vector_bytes(std::string_view case_dir) {
-    const std::filesystem::path p =
-        std::filesystem::path{LIBTRACER_VECTORS_DIR} / case_dir / "input.bin";
-    std::ifstream f(p, std::ios::binary);
-    const std::vector<char> raw((std::istreambuf_iterator<char>(f)),
-                                std::istreambuf_iterator<char>());
-    std::vector<std::byte> out(raw.size());
-    for (std::size_t i = 0; i < raw.size(); ++i)
-        out[i] = static_cast<std::byte>(static_cast<unsigned char>(raw[i]));
-    return out;
-}
+using tr::testing::vector_bytes;
 /** @brief The three retired route-handle vectors (RFC-0032 §12.2), with their type codes. */
 constexpr std::array<std::pair<std::uint8_t, std::string_view>, 3> kRetiredVectors{{
     {0x11, "tlv-types/retired-route-handle-advertise"},

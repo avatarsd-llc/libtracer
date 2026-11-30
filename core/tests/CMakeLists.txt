@@ -1,6 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
 
+# The conformance vectors reach the tests at RUN time (#2990): every test below gets
+# LIBTRACER_VECTORS_DIR in its ctest ENVIRONMENT (the block above the timeout default at
+# the end of this file), and test_vectors.hpp reads it. A compile definition would put the
+# checkout's absolute path into each object, so a build from another directory could never
+# hit the compiler cache.
 set(LIBTRACER_VECTORS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/conformance/vectors/v1")
 
 function(libtracer_test_warnings tgt)
@@ -136,10 +141,7 @@ add_executable(config_reader_test config_reader_test.cpp)
 target_link_libraries(config_reader_test PRIVATE libtracer)
 libtracer_test_warnings(config_reader_test)
 add_test(NAME config_reader COMMAND config_reader_test)
-# Pins the shared #995 walk-parity vector on the reader, so it needs
-# LIBTRACER_VECTORS_DIR.
-target_compile_definitions(config_reader_test PRIVATE
-    LIBTRACER_VECTORS_DIR="${LIBTRACER_VECTORS_DIR}")
+# Pins the shared #995 walk-parity vector on the reader.
 
 # Canonical-key NAME navigation (key_view.hpp) — the locus the graph walks funnel through.
 add_executable(key_view_test key_view_test.cpp)
@@ -148,13 +150,10 @@ libtracer_test_warnings(key_view_test)
 add_test(NAME key_view COMMAND key_view_test)
 
 # Path parsing / validation — reserved chars, limits, field tail (reference/03).
-# Reads the shared path/path-reserved-brackets vector (#996), so it needs
-# LIBTRACER_VECTORS_DIR.
+# Reads the shared path/path-reserved-brackets vector (#996).
 add_executable(path_test path_test.cpp)
 target_link_libraries(path_test PRIVATE libtracer)
 libtracer_test_warnings(path_test)
-target_compile_definitions(path_test PRIVATE
-    LIBTRACER_VECTORS_DIR="${LIBTRACER_VECTORS_DIR}")
 add_test(NAME path COMMAND path_test)
 
 if(LIBTRACER_NET_PLANE)
@@ -166,8 +165,6 @@ if(LIBTRACER_NET_PLANE)
     add_executable(bound_path_test bound_path_test.cpp)
     target_link_libraries(bound_path_test PRIVATE libtracer)
     libtracer_test_warnings(bound_path_test)
-    target_compile_definitions(bound_path_test PRIVATE
-        LIBTRACER_VECTORS_DIR="${LIBTRACER_VECTORS_DIR}")
     add_test(NAME bound_path COMMAND bound_path_test)
 endif()
 
@@ -177,8 +174,6 @@ if(LIBTRACER_NET_PLANE)
     add_executable(bound_forward_test bound_forward_test.cpp)
     target_link_libraries(bound_forward_test PRIVATE libtracer)
     libtracer_test_warnings(bound_forward_test)
-    target_compile_definitions(bound_forward_test PRIVATE
-        LIBTRACER_VECTORS_DIR="${LIBTRACER_VECTORS_DIR}")
     add_test(NAME bound_forward COMMAND bound_forward_test)
 endif()
 
@@ -199,8 +194,6 @@ if(LIBTRACER_NET_PLANE)
     # the production `fwd_router_t` + `op_resolver_t` wiring (the harness routes nothing).
     add_executable(path_pair_test path_pair_test.cpp)
     target_link_libraries(path_pair_test PRIVATE libtracer)
-    target_compile_definitions(path_pair_test PRIVATE
-        LIBTRACER_VECTORS_DIR="${LIBTRACER_VECTORS_DIR}")
     libtracer_test_warnings(path_pair_test)
     add_test(NAME path_pair COMMAND path_pair_test)
 endif()
@@ -1236,13 +1229,8 @@ add_executable(security_acl_test security_acl_test.cpp)
 target_link_libraries(security_acl_test PRIVATE libtracer)
 libtracer_test_warnings(security_acl_test)
 # RFC-0026 (#993) — the typed-builder-vs-vector byte-compare needs the vector bytes.
-target_compile_definitions(security_acl_test PRIVATE
-    LIBTRACER_VECTORS_DIR="${LIBTRACER_VECTORS_DIR}")
 add_test(NAME security_acl COMMAND security_acl_test)
-# Pins the shared acl/ace-duplicate-key #995 vector on parse_acl, so it needs
-# LIBTRACER_VECTORS_DIR.
-target_compile_definitions(security_acl_test PRIVATE
-    LIBTRACER_VECTORS_DIR="${LIBTRACER_VECTORS_DIR}")
+# Pins the shared acl/ace-duplicate-key #995 vector on parse_acl.
 
 # ADR-0050 — the effective-ACL merge semantics (effective_acl_t, pure, synthetic ACE
 # lists) + the graph's cached merge: subtree-precise invalidation (ADR-0057 child
@@ -1312,7 +1300,6 @@ if(LIBTRACER_NET_PLANE)
     target_link_libraries(acl_test PRIVATE libtracer)
     libtracer_test_warnings(acl_test)
     # RFC-0036 §6: binds acl/ace-retired-bit and acl/ace-duplicate-key at the `:acl` door.
-    target_compile_definitions(acl_test PRIVATE LIBTRACER_VECTORS_DIR="${LIBTRACER_VECTORS_DIR}")
     add_test(NAME acl COMMAND acl_test)
 
     # #1665 — acl_allows reads the ACE-expiry clock only once an ACL will be evaluated.
@@ -1516,12 +1503,10 @@ if(LIBTRACER_NET_PLANE)
 endif()
 
 # #82 — in-band :children[] SPEC vertex creation (ADR-0017). Reads the shared `spec/`
-# conformance vectors (#877), so it needs LIBTRACER_VECTORS_DIR.
+# conformance vectors (#877).
 add_executable(children_test children_test.cpp)
 target_link_libraries(children_test PRIVATE libtracer)
 libtracer_test_warnings(children_test)
-target_compile_definitions(children_test PRIVATE
-    LIBTRACER_VECTORS_DIR="${LIBTRACER_VECTORS_DIR}")
 add_test(NAME children COMMAND children_test)
 
 # L4 fold, Slice 0 — folded :children projection is byte-identical to the materialized
@@ -1567,10 +1552,7 @@ set_tests_properties(walk_yield PROPERTIES TIMEOUT 300)
 # refused, and disjoint subtrees are SEVERAL frames (the retired-LIST ban).
 add_executable(propagate_fold_test propagate_fold_test.cpp)
 target_link_libraries(propagate_fold_test PRIVATE libtracer)
-# Pins stream/fold-carries-composed-batch byte-exactly against the emitted frame (#1468), so it
-# needs LIBTRACER_VECTORS_DIR.
-target_compile_definitions(propagate_fold_test PRIVATE
-    LIBTRACER_VECTORS_DIR="${LIBTRACER_VECTORS_DIR}")
+# Pins stream/fold-carries-composed-batch byte-exactly against the emitted frame (#1468).
 libtracer_test_warnings(propagate_fold_test)
 add_test(NAME propagate_fold COMMAND propagate_fold_test)
 
@@ -1579,8 +1561,6 @@ add_test(NAME propagate_fold COMMAND propagate_fold_test)
 add_executable(tlv_arena_test tlv_arena_test.cpp)
 target_link_libraries(tlv_arena_test PRIVATE libtracer)
 libtracer_test_warnings(tlv_arena_test)
-target_compile_definitions(tlv_arena_test PRIVATE
-    LIBTRACER_VECTORS_DIR="${LIBTRACER_VECTORS_DIR}")
 add_test(NAME tlv_arena COMMAND tlv_arena_test)
 
 # #1648 — the in-place TLV walker (tlv_node_t / tlv_children_t): its surface and the
@@ -1683,8 +1663,6 @@ endif()
 add_executable(conformance_runner conformance_runner.cpp)
 target_link_libraries(conformance_runner PRIVATE libtracer)
 libtracer_test_warnings(conformance_runner)
-target_compile_definitions(conformance_runner PRIVATE
-    LIBTRACER_VECTORS_DIR="${LIBTRACER_VECTORS_DIR}")
 add_test(NAME conformance COMMAND conformance_runner)
 
 # The Noise link's crypto backend (#2072), only when LIBTRACER_NOISE_CRYPTO names one: the
@@ -1702,8 +1680,6 @@ endif()
 add_executable(substrate_test substrate_test.cpp)
 target_link_libraries(substrate_test PRIVATE libtracer)
 libtracer_test_warnings(substrate_test)
-target_compile_definitions(substrate_test PRIVATE
-    LIBTRACER_VECTORS_DIR="${LIBTRACER_VECTORS_DIR}")
 add_test(NAME substrate COMMAND substrate_test)
 
 # The source-backed mem_backend_t wrapper's block contract (#873 phase 3): ONE block per
@@ -1963,8 +1939,6 @@ add_test(NAME rx_loan COMMAND rx_loan_test)
 add_executable(graph_test graph_test.cpp)
 target_link_libraries(graph_test PRIVATE libtracer)
 libtracer_test_warnings(graph_test)
-target_compile_definitions(graph_test PRIVATE
-    LIBTRACER_VECTORS_DIR="${LIBTRACER_VECTORS_DIR}")
 add_test(NAME graph COMMAND graph_test)
 
 # RFC-0010 - owner app fields: the field descriptor table, `:settings.app.*` gating,
@@ -1976,7 +1950,6 @@ add_test(NAME graph COMMAND graph_test)
 add_executable(identity_test identity_test.cpp)
 target_link_libraries(identity_test PRIVATE libtracer)
 libtracer_test_warnings(identity_test)
-target_compile_definitions(identity_test PRIVATE LIBTRACER_VECTORS_DIR="${LIBTRACER_VECTORS_DIR}")
 add_test(NAME identity COMMAND identity_test)
 
 # #1503 step 5 / RFC-0010 Amendment 1 — the node-scoped `:stats` seam census: one READ is
@@ -1999,8 +1972,6 @@ add_test(NAME app_fields COMMAND app_fields_test)
 add_executable(intent_document_test intent_document_test.cpp)
 target_link_libraries(intent_document_test PRIVATE libtracer)
 libtracer_test_warnings(intent_document_test)
-target_compile_definitions(intent_document_test PRIVATE
-    LIBTRACER_VECTORS_DIR="${LIBTRACER_VECTORS_DIR}")
 add_test(NAME intent_document COMMAND intent_document_test)
 
 # #869 — the field surface's READ/WRITE dispatch parity. The full field x selector matrix
@@ -2018,8 +1989,6 @@ if(LIBTRACER_NET_PLANE)
     add_executable(qos_policy_test qos_policy_test.cpp)
     target_link_libraries(qos_policy_test PRIVATE libtracer)
     libtracer_test_warnings(qos_policy_test)
-    target_compile_definitions(qos_policy_test PRIVATE
-        LIBTRACER_VECTORS_DIR="${LIBTRACER_VECTORS_DIR}")
     add_test(NAME qos_policy COMMAND qos_policy_test)
 endif()
 
@@ -2028,8 +1997,6 @@ if(LIBTRACER_NET_PLANE)
     add_executable(op_resolve_test op_resolve_test.cpp)
     target_link_libraries(op_resolve_test PRIVATE libtracer)
     libtracer_test_warnings(op_resolve_test)
-    target_compile_definitions(op_resolve_test PRIVATE
-        LIBTRACER_VECTORS_DIR="${LIBTRACER_VECTORS_DIR}")
     add_test(NAME op_resolve COMMAND op_resolve_test)
 
     # #2226: config_t::kDefaultShareHint. The same COPY-build-wide test over three copies of
@@ -2072,9 +2039,7 @@ if(LIBTRACER_NET_PLANE AND LIBTRACER_TRANSPORT_WS)
     target_link_libraries(fwd_multihop_test PRIVATE libtracer)
     libtracer_test_warnings(fwd_multihop_test)
     # RFC-0025 §4.2.1 clause 4: it binds `stream/tf1-reserved`'s relay arm — a TF=1 root
-    # crossing live hops verbatim — so it needs LIBTRACER_VECTORS_DIR.
-    target_compile_definitions(fwd_multihop_test PRIVATE
-        LIBTRACER_VECTORS_DIR="${LIBTRACER_VECTORS_DIR}")
+    # crossing live hops verbatim.
     add_test(NAME fwd_multihop COMMAND fwd_multihop_test)
 endif()
 
@@ -2109,8 +2074,6 @@ if(LIBTRACER_NET_PLANE)
     target_link_libraries(fwd_fanout_test PRIVATE libtracer)
     libtracer_test_warnings(fwd_fanout_test)
     # Feeds the RFC-0032 retired-code and retired-key vectors' own bytes to the router.
-    target_compile_definitions(fwd_fanout_test PRIVATE
-        LIBTRACER_VECTORS_DIR="${LIBTRACER_VECTORS_DIR}")
     add_test(NAME fwd_fanout COMMAND fwd_fanout_test)
 endif()
 
@@ -2274,9 +2237,7 @@ if(LIBTRACER_NET_PLANE)
     target_link_libraries(link_liveness_test PRIVATE libtracer)
     libtracer_test_warnings(link_liveness_test)
     # RFC-0014 S7-B: it binds the `conn/liveness-enum` vector to the live connection
-    # vertex, so it needs LIBTRACER_VECTORS_DIR.
-    target_compile_definitions(link_liveness_test PRIVATE
-        LIBTRACER_VECTORS_DIR="${LIBTRACER_VECTORS_DIR}")
+    # vertex.
     add_test(NAME link_liveness COMMAND link_liveness_test)
 
     # RFC-0014 S6 (#492) — the control-plane lock-order invariant: `ctl_m_` is never held
@@ -2306,9 +2267,7 @@ if(LIBTRACER_NET_PLANE AND LIBTRACER_TRANSPORT_UDP AND LIBTRACER_TRANSPORT_WS)
     target_link_libraries(transport_vertex_test PRIVATE libtracer)
     libtracer_test_warnings(transport_vertex_test)
     # RFC-0014 S7-A: it binds the seven `conn/` control-plane vectors to the running
-    # creator endpoint, so it needs LIBTRACER_VECTORS_DIR.
-    target_compile_definitions(transport_vertex_test PRIVATE
-        LIBTRACER_VECTORS_DIR="${LIBTRACER_VECTORS_DIR}")
+    # creator endpoint.
     add_test(NAME transport_vertex COMMAND transport_vertex_test)
 endif()
 
@@ -2318,8 +2277,6 @@ if(LIBTRACER_NET_PLANE AND LIBTRACER_TRANSPORT_UDP)
     add_executable(udp_test udp_test.cpp)
     target_link_libraries(udp_test PRIVATE libtracer)
     libtracer_test_warnings(udp_test)
-    target_compile_definitions(udp_test PRIVATE
-        LIBTRACER_VECTORS_DIR="${LIBTRACER_VECTORS_DIR}")
     add_test(NAME udp COMMAND udp_test)
     # The Noise link (#2073): one request and reply over a Noise session, in memory and over
     # UDP between two graph nodes, on the backend LIBTRACER_NOISE_CRYPTO names.
@@ -3124,12 +3081,10 @@ add_test(NAME delivery_class_honour COMMAND delivery_class_honour_test)
 # RFC-0025 §4.2.1 / §4.1.2 — the BATCH record (batch.hpp): the fold, the sample clock DERIVED
 # from the descriptor's rate at 0 bytes/sample, the non-uniform packed i32 offset array, and
 # the reader refusals the codec does NOT make. Pins the `stream/batch-time-roundtrip` vector
-# byte-exactly against the emitter, so it needs LIBTRACER_VECTORS_DIR. Not module-gated: the
+# byte-exactly against the emitter. Not module-gated: the
 # record is an L2/L3 codec concern and links no net-plane TU.
 add_executable(batch_test batch_test.cpp)
 target_link_libraries(batch_test PRIVATE libtracer)
-target_compile_definitions(batch_test PRIVATE
-    LIBTRACER_VECTORS_DIR="${LIBTRACER_VECTORS_DIR}")
 libtracer_test_warnings(batch_test)
 add_test(NAME batch COMMAND batch_test)
 
@@ -3174,8 +3129,6 @@ if(LIBTRACER_NET_PLANE)
     add_executable(empty_src_unacked_test empty_src_unacked_test.cpp)
     target_link_libraries(empty_src_unacked_test PRIVATE libtracer)
     libtracer_test_warnings(empty_src_unacked_test)
-    target_compile_definitions(empty_src_unacked_test PRIVATE
-        LIBTRACER_VECTORS_DIR="${LIBTRACER_VECTORS_DIR}")
     add_test(NAME empty_src_unacked COMMAND empty_src_unacked_test)
 
     # #2042 — a forwarded write's RESULT reaches the originator behind node 0's link: a REPLY
@@ -3419,6 +3372,12 @@ foreach(_serial IN ITEMS
         set_tests_properties(${_serial} PROPERTIES RUN_SERIAL TRUE)
     endif()
 endforeach()
+
+# #2990: every test above can find the conformance vectors (test_vectors.hpp). APPEND, so a
+# test's own ENVIRONMENT (the LSAN_OPTIONS above) is kept.
+get_property(_lt_tests DIRECTORY PROPERTY TESTS)
+set_property(TEST ${_lt_tests} APPEND PROPERTY ENVIRONMENT
+    "LIBTRACER_VECTORS_DIR=${LIBTRACER_VECTORS_DIR}")
 
 # #2599: every test above without its own TIMEOUT gets the default (core/CMakeLists.txt). Keep
 # this the last line, so a test added later picks it up.

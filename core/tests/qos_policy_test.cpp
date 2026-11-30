@@ -45,8 +45,6 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
-#include <filesystem>
-#include <fstream>
 #include <iterator>
 #include <optional>
 #include <span>
@@ -62,6 +60,7 @@
 #include "test_history.hpp"
 #include "test_support.hpp"
 #include "test_values.hpp"
+#include "test_vectors.hpp"
 #include "tlv_tree.hpp"  // host-only owning tree (#1829)
 
 namespace {
@@ -553,18 +552,7 @@ std::vector<std::byte> error_child_bytes(op_resolver_t& resolver,
 // implementation, so a vector that drifts from the code fails here rather than sitting
 // on disk describing a protocol nobody implements.
 
-/** @brief The raw bytes of a conformance vector's `input.bin`. */
-std::vector<std::byte> vector_bytes(std::string_view case_dir) {
-    const std::filesystem::path p =
-        std::filesystem::path{LIBTRACER_VECTORS_DIR} / case_dir / "input.bin";
-    std::ifstream f(p, std::ios::binary);
-    const std::vector<char> raw((std::istreambuf_iterator<char>(f)),
-                                std::istreambuf_iterator<char>());
-    std::vector<std::byte> out(raw.size());
-    for (std::size_t i = 0; i < raw.size(); ++i)
-        out[i] = static_cast<std::byte>(static_cast<unsigned char>(raw[i]));
-    return out;
-}
+using tr::testing::vector_bytes;
 
 /**
  * @brief The packed `delivery_policy` word a SUBSCRIBER's `SETTINGS` child carries

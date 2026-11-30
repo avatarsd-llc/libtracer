@@ -20,8 +20,6 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
-#include <filesystem>
-#include <fstream>
 #include <iterator>
 #include <new>
 #include <span>
@@ -33,24 +31,14 @@
 
 #include "libtracer/tracer.hpp"
 #include "test_support.hpp"
+#include "test_vectors.hpp"
 #include "tlv_tree.hpp"  // host-only owning tree (#1829)
 
 namespace {
 
-namespace fs = std::filesystem;
-
 using tr::testing::check;
 
-std::vector<std::byte> read_file(const fs::path& p) {
-    std::ifstream f(p, std::ios::binary);
-    const std::vector<char> raw((std::istreambuf_iterator<char>(f)),
-                                std::istreambuf_iterator<char>());
-    std::vector<std::byte> out(raw.size());
-    std::ranges::transform(raw, out.begin(), [](char c) {
-        return static_cast<std::byte>(static_cast<unsigned char>(c));
-    });
-    return out;
-}
+using tr::testing::vector_bytes;
 
 /**
  * @brief A backend that counts how many times destroy fires and frees the control block it is
@@ -175,9 +163,9 @@ void test_zero_copy_subview_concat() {
           "to_iovec spans point into the original buffers (scatter-gather, no copy)");
 }
 
-void test_rope_equivalence(const fs::path& vroot) {
+void test_rope_equivalence() {
     std::printf("rope_t serialization equivalence (the docs/reference/02 proof obligation):\n");
-    const std::vector<std::byte> flat = read_file(vroot / "path/path-sensor-temp" / "input.bin");
+    const std::vector<std::byte> flat = vector_bytes("path/path-sensor-temp");
     check(!flat.empty(), "seed vector loaded");
 
     // Split the one TLV's bytes across two borrowed segments — a 2-link rope.
@@ -201,13 +189,13 @@ void test_rope_equivalence(const fs::path& vroot) {
           "the rope-decoded PATH carries its 12-byte packed body");
 }
 
-void test_cast_claim_outlives_source(const fs::path& vroot) {
+void test_cast_claim_outlives_source() {
     std::printf("Cast claim — tlv_t outlives its source buffer via the segment refcount:\n");
     tr::view::view_t v;
     {
         // Copy a seed vector into an OWNED heap segment, build a view, then let
         // the original buffer go out of scope. M1 alone would dangle here.
-        const std::vector<std::byte> src = read_file(vroot / "crc/value-crc32c" / "input.bin");
+        const std::vector<std::byte> src = vector_bytes("crc/value-crc32c");
         tr::view::segment_ptr_t seg = tr::view::heap_alloc(src.size());
         check(static_cast<bool>(seg), "heap segment allocated");
         std::memcpy(seg->bytes.data(), src.data(), src.size());
@@ -470,14 +458,12 @@ void test_memory_space() {
 }
 
 int main() {
-    const fs::path vroot{LIBTRACER_VECTORS_DIR};
-
     test_refcount_lifetime();
     test_transfer_vs_clone();
     test_refcount_bindings_under_threads();
     test_zero_copy_subview_concat();
-    test_rope_equivalence(vroot);
-    test_cast_claim_outlives_source(vroot);
+    test_rope_equivalence();
+    test_cast_claim_outlives_source();
     test_bounded_pool();
     test_mem_transfer();
     test_memory_space();

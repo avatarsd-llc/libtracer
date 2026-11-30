@@ -14,8 +14,6 @@
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
-#include <filesystem>
-#include <fstream>
 #include <iterator>
 #include <span>
 #include <string>
@@ -26,6 +24,7 @@
 #include "libtracer/frame.hpp"
 #include "libtracer/tlv_emit.hpp"
 #include "test_support.hpp"
+#include "test_vectors.hpp"
 
 namespace {
 
@@ -48,18 +47,7 @@ std::vector<std::byte> as_bytes(std::string_view s) {
     return out;
 }
 
-/** @brief The raw bytes of a conformance vector's `input.bin`. */
-std::vector<std::byte> vector_bytes(std::string_view case_dir) {
-    const std::filesystem::path p =
-        std::filesystem::path{LIBTRACER_VECTORS_DIR} / case_dir / "input.bin";
-    std::ifstream f(p, std::ios::binary);
-    const std::vector<char> raw((std::istreambuf_iterator<char>(f)),
-                                std::istreambuf_iterator<char>());
-    std::vector<std::byte> out(raw.size());
-    for (std::size_t i = 0; i < raw.size(); ++i)
-        out[i] = static_cast<std::byte>(static_cast<unsigned char>(raw[i]));
-    return out;
-}
+using tr::testing::vector_bytes;
 
 constexpr std::uint32_t bit(acl_right_t r) { return static_cast<std::uint32_t>(r); }
 
@@ -461,14 +449,7 @@ int main() {
         // the vector in every core; the security-family rejection is asserted here,
         // where it can fail.
         {
-            const std::filesystem::path p = std::filesystem::path{LIBTRACER_VECTORS_DIR} /
-                                            "acl/ace-duplicate-key" / "input.bin";
-            std::ifstream f(p, std::ios::binary);
-            const std::vector<char> raw((std::istreambuf_iterator<char>(f)),
-                                        std::istreambuf_iterator<char>());
-            std::vector<std::byte> vec(raw.size());
-            for (std::size_t i = 0; i < raw.size(); ++i)
-                vec[i] = static_cast<std::byte>(static_cast<unsigned char>(raw[i]));
+            const std::vector<std::byte> vec = vector_bytes("acl/ace-duplicate-key");
             check(!vec.empty(), "acl/ace-duplicate-key input.bin loads");
             rejects<allow_only_policy_t>(
                 vec, "acl/ace-duplicate-key: the shared vector is rejected, same as 8k");

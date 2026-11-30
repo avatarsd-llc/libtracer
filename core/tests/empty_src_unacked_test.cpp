@@ -44,8 +44,6 @@
 #include <cstdio>
 #include <cstring>
 #include <expected>
-#include <filesystem>
-#include <fstream>
 #include <initializer_list>
 #include <iterator>
 #include <mutex>
@@ -65,6 +63,7 @@
 #include "libtracer/tracer.hpp"
 #include "test_support.hpp"
 #include "test_values.hpp"
+#include "test_vectors.hpp"
 #include "tlv_tree.hpp"  // host-only owning tree (#1829)
 
 namespace {
@@ -508,17 +507,7 @@ void unacked_stream_is_not_a_drop() {
     check(link.count() == 1, "  control: and is answered from the stack");
 }
 
-/** @brief The raw bytes of a conformance vector's `input.bin`. */
-std::vector<std::byte> vector_bytes(std::string_view case_dir) {
-    std::ifstream f(std::filesystem::path{LIBTRACER_VECTORS_DIR} / case_dir / "input.bin",
-                    std::ios::binary);
-    const std::vector<char> raw((std::istreambuf_iterator<char>(f)),
-                                std::istreambuf_iterator<char>());
-    std::vector<std::byte> out(raw.size());
-    for (std::size_t i = 0; i < raw.size(); ++i)
-        out[i] = static_cast<std::byte>(static_cast<unsigned char>(raw[i]));
-    return out;
-}
+using tr::testing::vector_bytes;
 
 /**
  * @brief The `fwd/fwd-write-unacknowledged` and `fwd/fwd-read-empty-src` conformance vectors'
