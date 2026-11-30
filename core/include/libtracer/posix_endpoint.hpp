@@ -939,8 +939,9 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
         /** @brief The session was closed by the application, through its liveness check
          *         (@ref sweep) or @ref close_peer (#2970): its fd is shut down and its
          *         teardown is still to run, and @ref enumerate_peers no longer lists it.
-         *         Written only under @ref peers_m_: set beside that close, cleared by
-         *         @ref teardown_slot beside the name, so a slot's next tenancy starts clear.
+         *         Written only while holding @ref peers_m_. It is set beside that close and
+         *         cleared by @ref teardown_slot beside the name, so a slot's next tenancy
+         *         starts clear.
          *         A link's own closes (a refused first frame, a write error) are not marked:
          *         the driving thread's next pass tears those sessions down. */
         std::atomic<bool> condemned{false};
