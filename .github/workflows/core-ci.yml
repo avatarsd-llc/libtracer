@@ -162,8 +162,10 @@
 # CCACHE_BASEDIR to the job's directory. The host legs configure from "$CI_SRC" into
 # "$CI_BUILD_DIR", so every path they compile is relative and the same on every runner.
 # The workspace path names the runner (actions-runner-ci-N), and without this the
-# shared per-leg host caches would hold one copy per runner. The hosted and fork
-# route is unchanged.
+# shared per-leg host caches would hold one copy per runner. It also points TMPDIR at
+# `<dir>/tmp`. Otherwise gcc's temporary files go to the host's TMPDIR, which is on the
+# tmpfs. A TSan leg failed there mid-build with "No space left on device" while its
+# build output was already on disk. The hosted and fork route is unchanged.
 #
 # CGROUP (#2348): on the trusted route every container job passes
 # `--cgroup-parent=runners-ci.slice`, inside the same guard as the ccache mount. dockerd's
@@ -533,6 +535,8 @@ jobs:
         # `src` links the checkout in at a fixed depth and CCACHE_BASEDIR becomes the
         # job's directory, so a leg configured from "$CI_SRC" compiles the same relative
         # paths on every runner and the per-runner workspace path never reaches ccache.
+        # TMPDIR follows it there (#2983): gcc's temporary files (a TSan -g assembly temp
+        # is large) otherwise land in the host's TMPDIR on the shared work tmpfs.
         if: env.CI_BUILD_ON_DISK != ''
         run: |
           root=/ci-build; [ -d "$root" ] || root="$HOME/ci-build"
@@ -542,7 +546,8 @@ jobs:
           rm -rf "$d"
           for b in $CI_BUILD_LINKS; do mkdir -p "$d/$b"; rm -rf "$b"; ln -s "$d/$b" "$b"; done
           ln -s "$GITHUB_WORKSPACE" "$d/src"
-          { echo "CI_BUILD_DIR=$d"; echo "CI_SRC=$d/src"; echo "CCACHE_BASEDIR=$d"; } >> "$GITHUB_ENV"
+          mkdir -p "$d/tmp"
+          { echo "CI_BUILD_DIR=$d"; echo "CI_SRC=$d/src"; echo "CCACHE_BASEDIR=$d"; echo "TMPDIR=$d/tmp"; } >> "$GITHUB_ENV"
           df -h "$root" | tail -n 1
       - name: Configure + build (C++23) + ctest
         env:
@@ -689,6 +694,8 @@ jobs:
         # `src` links the checkout in at a fixed depth and CCACHE_BASEDIR becomes the
         # job's directory, so a leg configured from "$CI_SRC" compiles the same relative
         # paths on every runner and the per-runner workspace path never reaches ccache.
+        # TMPDIR follows it there (#2983): gcc's temporary files (a TSan -g assembly temp
+        # is large) otherwise land in the host's TMPDIR on the shared work tmpfs.
         if: env.CI_BUILD_ON_DISK != ''
         run: |
           root=/ci-build; [ -d "$root" ] || root="$HOME/ci-build"
@@ -698,7 +705,8 @@ jobs:
           rm -rf "$d"
           for b in $CI_BUILD_LINKS; do mkdir -p "$d/$b"; rm -rf "$b"; ln -s "$d/$b" "$b"; done
           ln -s "$GITHUB_WORKSPACE" "$d/src"
-          { echo "CI_BUILD_DIR=$d"; echo "CI_SRC=$d/src"; echo "CCACHE_BASEDIR=$d"; } >> "$GITHUB_ENV"
+          mkdir -p "$d/tmp"
+          { echo "CI_BUILD_DIR=$d"; echo "CI_SRC=$d/src"; echo "CCACHE_BASEDIR=$d"; echo "TMPDIR=$d/tmp"; } >> "$GITHUB_ENV"
           df -h "$root" | tail -n 1
       - name: Configure + build (C++23) + ctest
         env:
@@ -1311,6 +1319,8 @@ jobs:
         # `src` links the checkout in at a fixed depth and CCACHE_BASEDIR becomes the
         # job's directory, so a leg configured from "$CI_SRC" compiles the same relative
         # paths on every runner and the per-runner workspace path never reaches ccache.
+        # TMPDIR follows it there (#2983): gcc's temporary files (a TSan -g assembly temp
+        # is large) otherwise land in the host's TMPDIR on the shared work tmpfs.
         if: env.CI_BUILD_ON_DISK != ''
         run: |
           root=/ci-build; [ -d "$root" ] || root="$HOME/ci-build"
@@ -1320,7 +1330,8 @@ jobs:
           rm -rf "$d"
           for b in $CI_BUILD_LINKS; do mkdir -p "$d/$b"; rm -rf "$b"; ln -s "$d/$b" "$b"; done
           ln -s "$GITHUB_WORKSPACE" "$d/src"
-          { echo "CI_BUILD_DIR=$d"; echo "CI_SRC=$d/src"; echo "CCACHE_BASEDIR=$d"; } >> "$GITHUB_ENV"
+          mkdir -p "$d/tmp"
+          { echo "CI_BUILD_DIR=$d"; echo "CI_SRC=$d/src"; echo "CCACHE_BASEDIR=$d"; echo "TMPDIR=$d/tmp"; } >> "$GITHUB_ENV"
           df -h "$root" | tail -n 1
       - name: Configure + build (C++23, GCC 15) + ctest
         env:
@@ -1573,6 +1584,8 @@ jobs:
         # `src` links the checkout in at a fixed depth and CCACHE_BASEDIR becomes the
         # job's directory, so a leg configured from "$CI_SRC" compiles the same relative
         # paths on every runner and the per-runner workspace path never reaches ccache.
+        # TMPDIR follows it there (#2983): gcc's temporary files (a TSan -g assembly temp
+        # is large) otherwise land in the host's TMPDIR on the shared work tmpfs.
         if: env.CI_BUILD_ON_DISK != ''
         run: |
           root=/ci-build; [ -d "$root" ] || root="$HOME/ci-build"
@@ -1582,7 +1595,8 @@ jobs:
           rm -rf "$d"
           for b in $CI_BUILD_LINKS; do mkdir -p "$d/$b"; rm -rf "$b"; ln -s "$d/$b" "$b"; done
           ln -s "$GITHUB_WORKSPACE" "$d/src"
-          { echo "CI_BUILD_DIR=$d"; echo "CI_SRC=$d/src"; echo "CCACHE_BASEDIR=$d"; } >> "$GITHUB_ENV"
+          mkdir -p "$d/tmp"
+          { echo "CI_BUILD_DIR=$d"; echo "CI_SRC=$d/src"; echo "CCACHE_BASEDIR=$d"; echo "TMPDIR=$d/tmp"; } >> "$GITHUB_ENV"
           df -h "$root" | tail -n 1
       - name: ASan + UBSan build + ctest
         env:
@@ -1717,6 +1731,8 @@ jobs:
         # `src` links the checkout in at a fixed depth and CCACHE_BASEDIR becomes the
         # job's directory, so a leg configured from "$CI_SRC" compiles the same relative
         # paths on every runner and the per-runner workspace path never reaches ccache.
+        # TMPDIR follows it there (#2983): gcc's temporary files (a TSan -g assembly temp
+        # is large) otherwise land in the host's TMPDIR on the shared work tmpfs.
         if: env.CI_BUILD_ON_DISK != ''
         run: |
           root=/ci-build; [ -d "$root" ] || root="$HOME/ci-build"
@@ -1726,7 +1742,8 @@ jobs:
           rm -rf "$d"
           for b in $CI_BUILD_LINKS; do mkdir -p "$d/$b"; rm -rf "$b"; ln -s "$d/$b" "$b"; done
           ln -s "$GITHUB_WORKSPACE" "$d/src"
-          { echo "CI_BUILD_DIR=$d"; echo "CI_SRC=$d/src"; echo "CCACHE_BASEDIR=$d"; } >> "$GITHUB_ENV"
+          mkdir -p "$d/tmp"
+          { echo "CI_BUILD_DIR=$d"; echo "CI_SRC=$d/src"; echo "CCACHE_BASEDIR=$d"; echo "TMPDIR=$d/tmp"; } >> "$GITHUB_ENV"
           df -h "$root" | tail -n 1
       - name: ThreadSanitizer build + ctest (graph concurrency)
         env:
@@ -1857,6 +1874,8 @@ jobs:
         # `src` links the checkout in at a fixed depth and CCACHE_BASEDIR becomes the
         # job's directory, so a leg configured from "$CI_SRC" compiles the same relative
         # paths on every runner and the per-runner workspace path never reaches ccache.
+        # TMPDIR follows it there (#2983): gcc's temporary files (a TSan -g assembly temp
+        # is large) otherwise land in the host's TMPDIR on the shared work tmpfs.
         if: env.CI_BUILD_ON_DISK != ''
         run: |
           root=/ci-build; [ -d "$root" ] || root="$HOME/ci-build"
@@ -1866,7 +1885,8 @@ jobs:
           rm -rf "$d"
           for b in $CI_BUILD_LINKS; do mkdir -p "$d/$b"; rm -rf "$b"; ln -s "$d/$b" "$b"; done
           ln -s "$GITHUB_WORKSPACE" "$d/src"
-          { echo "CI_BUILD_DIR=$d"; echo "CI_SRC=$d/src"; echo "CCACHE_BASEDIR=$d"; } >> "$GITHUB_ENV"
+          mkdir -p "$d/tmp"
+          { echo "CI_BUILD_DIR=$d"; echo "CI_SRC=$d/src"; echo "CCACHE_BASEDIR=$d"; echo "TMPDIR=$d/tmp"; } >> "$GITHUB_ENV"
           df -h "$root" | tail -n 1
       - name: ThreadSanitizer build + ctest (asymmetric fence)
         env:
