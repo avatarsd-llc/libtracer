@@ -660,8 +660,9 @@ class stream_endpoint_t : protected posix_endpoint_t {
      *         libatomic call on every rv32; a 32-bit target wraps after 2^32. */
     std::atomic<std::size_t> stalled_tx_{0};
     /** @brief This link's shed-frame counters (#2482). `dropped_tx` is every outbound frame
-     *         it never put on the wire: a refused build, a closed peer, a full ring, a failed
-     *         write. `dropped_rx` and `malformed_rx` are the derived kind's framing refusals. */
+     *         it never put on the wire: a refused build, a closed peer, a session not open yet, a
+     *         full ring, a failed write. `dropped_rx` and `malformed_rx` are the derived kind's
+     * framing refusals. */
     drop_tally_t<> drops_;
     /** @brief Peers the application's liveness check closed as frozen (#2198) — every one
      *         counted. Relaxed: a diagnostic tally. */
@@ -786,7 +787,9 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
      */
     [[nodiscard]] bool peer_named() const noexcept { return bus_mode(); }
 
-    /** @brief Visit the currently-OPEN peers' names, `p<slot>~<gen>` (#426). */
+    /** @brief Visit the currently-OPEN peers' names, `p<slot>~<gen>` (#426). A session the
+     *         application's liveness check has closed is not listed, even before its
+     *         teardown runs (#2970). */
     void enumerate_peers(const peer_visitor_t& visit) const;
 
     /**
@@ -933,6 +936,15 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
         /** @brief The peer has begun a frame or a handshake and not finished it (#2198):
          *         @ref mid_frame as of the driving thread's last pass over it. */
         std::atomic<bool> rx_owed{false};
+        /** @brief The session was closed by the application, through its liveness check
+         *         (@ref sweep) or @ref close_peer (#2970): its fd is shut down and its
+         *         teardown is still to run, and @ref enumerate_peers no longer lists it.
+         *         Written only while holding @ref peers_m_. It is set beside that close and
+         *         cleared by @ref teardown_slot beside the name, so a slot's next tenancy
+         *         starts clear.
+         *         A link's own closes (a refused first frame, a write error) are not marked:
+         *         the driving thread's next pass tears those sessions down. */
+        std::atomic<bool> condemned{false};
         /** @brief The peer's routable NAME, `p<slot>~<gen>` — the slot index and this
          *         tenancy's generation (ADR-0073 §2, #426): stamped at accept, moved out by
          *         teardown (the eviction seam), so a reused slot gets a FRESH name and a
@@ -1109,6 +1121,10 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
      * by reference). Every write is nonblocking, so a stalled peer costs the round one refused
      * syscall and never delays the peers behind it; its frames wait in its own ring for
      * @p lane. Shed frames and stalls are counted.
+     *
+     * A session that is not open yet (accepted and not yet opened, or a WS peer before its
+     * 101) does not take the record, and is counted as one shed frame in `dropped_tx`
+     * (#2970).
      *
      * The walk takes no lock (#2263): it follows @ref session_base_t::next, so accept,
      * teardown, the receive loop and every other sender run beside it. A session that departs

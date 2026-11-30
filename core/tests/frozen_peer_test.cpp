@@ -203,6 +203,30 @@ bool wait_peers(Server& server, std::size_t n) {
     return false;
 }
 
+/** @brief The one peer @p server lists, or an empty name when it lists none or several. */
+template <class Server>
+std::string listed_peer(Server& server) {
+    std::string name;
+    std::size_t listed = 0;
+    server.enumerate_peers([&](std::string_view n) {
+        name = n;
+        ++listed;
+    });
+    return listed == 1 ? name : std::string{};
+}
+
+/** @brief Wait (bounded) until @p server lists exactly one peer, a session other than
+ *         @p old: a session name carries its tenancy, so a new session never repeats it. */
+template <class Server>
+bool wait_new_peer(Server& server, const std::string& old) {
+    for (int i = 0; i < 500; ++i) {
+        const std::string now = listed_peer(server);
+        if (!now.empty() && now != old) return true;
+        std::this_thread::sleep_for(10ms);
+    }
+    return false;
+}
+
 /**
  * @brief The verdict sequence every arm shares: one check stamps the record at `now` 1; a
  *        stuck peer is still kept while its record is not older than the deadline, and is
@@ -331,34 +355,41 @@ void test_tcp_server() {
           "an idle peer owes nothing: kept, and nothing is due");
     server.send(std::span(kBig));
     check(judge(server) == 1, "a peer frozen with a frame held on its wire is closed");
+    check(listed_peer(server).empty(), "  and it is no longer listed, at once (#2970)");
     check(sees_close(tx), "it sees the connection go");
     check(wait_peers(server, 0), "and its slot is torn down");
     ::close(tx);
     // RX owed: the client sends two bytes of a length prefix and nothing more.
     const int rx = dial_raw(server.local_port());
     check(wait_peers(server, 1), "the frozen-RX peer is accepted");
+    const std::string rx_name = listed_peer(server);
     const std::byte half[2] = {std::byte{0x10}, std::byte{0}};
     (void)::send(rx, half, sizeof(half), MSG_NOSIGNAL);
     check(owes(server), "  the poll thread reads the half prefix");
     check(judge(server) == 1, "a peer frozen mid-frame is closed");
+    check(listed_peer(server).empty(), "  and it is no longer listed, at once");
     check(sees_close(rx), "it sees the connection go");
     ::close(rx);
     check(server.frozen_closed() == 2, "both closes are counted");
     // Draining: a reader keeps up with every broadcast.
+    // Waited for by name: the broadcasts below go out only once its own session is open.
     const int ok = dial_raw(server.local_port());
-    check(wait_peers(server, 1), "the draining peer is accepted");
-    // Still paced by real sleeps, not by delivery: a broadcast to a reading peer can stall
-    // until the next send (#2970), so a wait for each record would hang on that instead.
+    check(wait_new_peer(server, rx_name), "the draining peer is accepted, a session of its own");
+    // Two records a window, each sent once the reader has the one before (#2928).
     std::atomic<bool> stop{false};
     std::atomic<std::uint64_t> got{0};
     std::thread reader([&] { drain(ok, stop, got); });
-    for (std::uint64_t now = 1; now <= 20; ++now) {
+    bool kept_up = true;
+    for (std::uint64_t now = 1; now <= 20 && kept_up; ++now) {
         server.send(std::span(kSmall));
-        std::this_thread::sleep_for(20ms);
+        kept_up = reaches(got, (2 * now - 1) * kRecord);
+        server.send(std::span(kSmall));
+        kept_up = kept_up && reaches(got, 2 * now * kRecord);
         (void)server.sweep(now * 10, now * 10 - 5);
     }
     stop = true;
     reader.join();
+    check(kept_up, "  the reader takes every window's records");
     check(server.frozen_closed() == 2, "a draining peer is never closed");
     ::close(ok);
 }
@@ -376,6 +407,11 @@ void test_ws_server() {
     const std::string_view part = "GET / HTTP/1.1\r\nHost: x\r\n";
     (void)::send(hs, part.data(), part.size(), MSG_NOSIGNAL);
     check(owes(server), "  the poll thread reads the partial handshake");
+    // Not open before its 101: a broadcast skips it, and the skip is counted (#2970).
+    const std::uint64_t shed = server.drop_stats().dropped_tx;
+    server.send(std::span<const std::byte>(kPrefix16));
+    check(server.drop_stats().dropped_tx == shed + 1,
+          "  a broadcast it cannot take yet is counted as shed");
     check(judge(server) == 1, "a peer frozen in its handshake is closed");
     check(sees_close(hs), "it sees the connection go");
     ::close(hs);

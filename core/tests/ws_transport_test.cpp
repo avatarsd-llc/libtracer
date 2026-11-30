@@ -875,15 +875,14 @@ void test_close_peer() {
 
     // Close b via the bus facet; its slot recycles asynchronously (one poll bound).
     check(server.bus()->close_peer(name_b), "close_peer(name_b) reports the peer was closed");
+    std::size_t live = 0;
+    server.bus()->enumerate_peers([&](std::string_view) { ++live; });
+    check(live == 1, "close_peer unlists the peer at once, before its teardown (#2970)");
+    // The teardown un-names the slot, after which the name resolves to nothing.
     const auto deadline = std::chrono::steady_clock::now() + 2s;
-    std::size_t live = 2;
-    while (std::chrono::steady_clock::now() < deadline) {
-        live = 0;
-        server.bus()->enumerate_peers([&](std::string_view) { ++live; });
-        if (live == 1) break;
+    while (std::chrono::steady_clock::now() < deadline &&
+           server.bus()->peer_link(name_b) != nullptr)
         std::this_thread::sleep_for(20ms);
-    }
-    check(live == 1, "close_peer recycled the slot (departed peer left enumeration)");
     check(server.bus()->peer_link(name_a) != nullptr, "surviving peer still resolves");
     check(server.bus()->peer_link(name_b) == nullptr, "closed peer no longer resolves");
     check(!server.bus()->close_peer("0.0.0.0:1"), "close_peer of an unknown name returns false");

@@ -1348,6 +1348,7 @@ void test_accept_publish_is_atomic_to_senders() {
     // The whole broadcast happens INSIDE the parked window: the slot is not open, so it is
     // skipped, and the sender returns without waiting for the accept to finish.
     const auto early = test_frame(6, 0x5A);
+    const std::uint64_t shed0 = server.drop_stats().dropped_tx;
     std::atomic<bool> sent{false};
     std::thread sender([&] {
         server.send(early);
@@ -1362,6 +1363,8 @@ void test_accept_publish_is_atomic_to_senders() {
     }
     cv.notify_all();
     sender.join();
+    check(server.drop_stats().dropped_tx == shed0 + 1,
+          "the skipped peer is counted as one shed frame (#2970)");
 
     // The session opens once the park is released; the next broadcast reaches it, and is the
     // FIRST thing on the client's socket.
