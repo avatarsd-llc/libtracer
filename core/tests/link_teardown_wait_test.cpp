@@ -116,20 +116,43 @@ bool eventually(Pred pred) {
     return pred();
 }
 
-/** @brief The ids of the process's threads. */
+/**
+ * @brief The ids of the process's threads, from two listings of `/proc/self/task` read back
+ *        to back that agree (#2889).
+ *
+ * A thread that exits while the directory is read (a previous case's joined thread, which
+ * the kernel releases after `pthread_join` returns) can make that one read skip a live
+ * thread. A skip needs an exit inside the read, so two reads in a row that agree have none.
+ */
 std::vector<long> thread_ids() {
-    std::vector<long> ids;
-    for (const auto& e : std::filesystem::directory_iterator("/proc/self/task"))
-        ids.push_back(std::stol(e.path().filename().string()));
-    return ids;
+    const auto read = [] {
+        std::vector<long> ids;
+        for (const auto& e : std::filesystem::directory_iterator("/proc/self/task"))
+            ids.push_back(std::stol(e.path().filename().string()));
+        std::sort(ids.begin(), ids.end());
+        return ids;
+    };
+    std::vector<long> last = read();
+    for (std::vector<long> now = read(); now != last; now = read()) last = std::move(now);
+    return last;
+}
+
+/** @brief The threads running now that were not in @p old . */
+std::vector<long> new_since(const std::vector<long>& old) {
+    std::vector<long> fresh;
+    for (const long id : thread_ids())
+        if (std::find(old.begin(), old.end(), id) == old.end()) fresh.push_back(id);
+    return fresh;
 }
 
 /** @brief How many threads run now that were not in @p old . */
-std::size_t spawned_since(const std::vector<long>& old) {
-    std::size_t n = 0;
-    for (const long id : thread_ids())
-        if (std::find(old.begin(), old.end(), id) == old.end()) ++n;
-    return n;
+std::size_t spawned_since(const std::vector<long>& old) { return new_since(old).size(); }
+
+/** @brief Whether none of the threads @p ids still runs. */
+bool all_gone(const std::vector<long>& ids) {
+    const std::vector<long> now = thread_ids();
+    return std::none_of(ids.begin(), ids.end(),
+                        [&](long id) { return std::binary_search(now.begin(), now.end(), id); });
 }
 
 /** @brief How many of the process's open sockets are bound to local @p port . */
@@ -157,6 +180,16 @@ std::uint16_t free_port(int type = SOCK_DGRAM) {
     (void)::getsockname(fd, reinterpret_cast<sockaddr*>(&a), &len);
     ::close(fd);
     return ntohs(a.sin_port);
+}
+
+/** @brief Up to 8 tries of @p op on a fresh UDP port each: a port another process takes
+ *         between @ref free_port and the bind is tried again (#2889).
+ *  @return Whether one try succeeded; @p port holds its port. */
+template <class Op>
+bool on_fresh_port(std::uint16_t& port, Op op) {
+    for (int i = 0; i < 8; ++i)
+        if (op(port = free_port())) return true;
+    return false;
 }
 
 /** @brief A latch the `gate` kind's factory waits on, so a creation holds the control plane. */
@@ -290,11 +323,15 @@ void test_removed_by_its_own_write(bool on_module) {
     {
         node_b_t b(on_module ? &module : nullptr);
         node_a_t a;
-        const std::uint16_t port = free_port();
-        // A first, so the census below counts B's link alone (a UDP dial needs no listener).
+        // B's link's own threads (none on the wait module), then a census once A has dialed:
+        // at the end neither may remain.
+        const std::vector<long> census = thread_ids();
+        std::uint16_t port = 0;
+        check(on_fresh_port(port, [&](std::uint16_t p) { return b.listen("srv", p); }),
+              "B listens");
+        const std::vector<long> b_threads = new_since(census);
         check(a.dial("tob", port), "A dials B");
         const std::vector<long> before = thread_ids();
-        check(b.listen("srv", port), "B listens");
         tr::net::fwd_router_t::origin_t slot{&ignore_reply, nullptr};
         check(a.write(slot, "tob", "/net/udp-server/conn", tr::net::conn_remove("srv")),
               "A sends B the removal of the link it arrives on");
@@ -303,7 +340,7 @@ void test_removed_by_its_own_write(bool on_module) {
         (void)a.router.cancel(slot);
         check(eventually([&] {
                   b.g.collect();  // until no frame still holds the removed link
-                  return spawned_since(before) == 0;
+                  return all_gone(b_threads) && spawned_since(before) == 0;
               }),
               "once B frees it, the removed link leaves no thread behind");
     }
@@ -317,9 +354,11 @@ void test_removed_while_its_callback_waits_for_the_control_plane() {
     std::printf("-- a link removed by another link's write while its own callback waits\n");
     node_b_t b(nullptr);
     node_a_t a;
-    const std::uint16_t px = free_port();
-    const std::uint16_t py = free_port();
-    check(b.listen("x", px) && b.listen("y", py), "B listens twice");
+    std::uint16_t px = 0;
+    std::uint16_t py = 0;
+    check(on_fresh_port(px, [&](std::uint16_t p) { return b.listen("x", p); }) &&
+              on_fresh_port(py, [&](std::uint16_t p) { return b.listen("y", p); }),
+          "B listens twice");
     check(a.dial("tox", px) && a.dial("toy", py), "A dials both");
 
     // Hold B's control plane: a creation whose factory waits on the latch.
@@ -354,11 +393,15 @@ void test_two_links_removing_each_other() {
     std::printf("-- two links whose callbacks remove each other\n");
     node_b_t b(nullptr);
     node_a_t a;
-    const std::uint16_t px = free_port();
-    const std::uint16_t py = free_port();
+    const std::vector<long> census = thread_ids();
+    std::uint16_t px = 0;
+    std::uint16_t py = 0;
+    check(on_fresh_port(px, [&](std::uint16_t p) { return b.listen("x", p); }) &&
+              on_fresh_port(py, [&](std::uint16_t p) { return b.listen("y", p); }),
+          "B listens twice");
+    const std::vector<long> b_threads = new_since(census);  // B's links' own
     check(a.dial("tox", px) && a.dial("toy", py), "A dials twice");
     const std::vector<long> before = thread_ids();
-    check(b.listen("x", px) && b.listen("y", py), "B listens twice");
 
     g_gate.entered.store(0);
     g_gate.close();
@@ -383,7 +426,7 @@ void test_two_links_removing_each_other() {
     (void)a.router.cancel(ry);
     check_or_exit(eventually([&] {
                       b.g.collect();
-                      return spawned_since(before) == 0;
+                      return all_gone(b_threads) && spawned_since(before) == 0;
                   }),
                   "once B frees them, neither link leaves a thread behind");
 }
@@ -408,9 +451,7 @@ struct removed_by_its_own_write_t {
         for (int i = 0; i < 8 && !listening; ++i)
             listening = b.listen("srv", port = free_port(SOCK_STREAM), kind);
         check(listening, "B listens");
-        for (const long id : thread_ids())
-            if (std::find(before.begin(), before.end(), id) == before.end())
-                link_threads.push_back(id);
+        link_threads = new_since(before);
         check(a.dial("tob", port, kind), "A connects to B");
         check(eventually([&] { return sockets_on(port) == 2; }),
               "B holds its listening socket and the accepted connection");
@@ -502,13 +543,7 @@ void test_removal_from_a_callback_then_collect_leaves_nothing_behind() {
     removed_by_its_own_write_t t;
     check(t.collect_until_freed(), "no descriptor is left behind");
     check(!t.link_threads.empty(), "B's link ran a thread of its own");
-    check(eventually([&] {
-              const std::vector<long> now = thread_ids();
-              return std::none_of(t.link_threads.begin(), t.link_threads.end(), [&](long id) {
-                  return std::find(now.begin(), now.end(), id) != now.end();
-              });
-          }),
-          "and no thread of B's link");
+    check(eventually([&] { return all_gone(t.link_threads); }), "and no thread of B's link");
 }
 
 void test_a_shut_sessions_buffers_live_until_the_destructor() {
@@ -612,16 +647,28 @@ void test_transport_shut_down_by_its_own_callback_on_a_shared_module() {
     std::printf("-- a transport shut down by its own callback, sharing one .wait module\n");
     tr::net::wait_module_t module;
     std::thread driver([&] { module.run(); });
-    const std::uint16_t pa = free_port();
-    const std::uint16_t pb = free_port();
-    const std::uint16_t pc = free_port();
     const std::vector<long> before = thread_ids();
     {
-        tr::net::udp_transport_t a(pa, "127.0.0.1", pb, tr::net::udp_config_t{.wait = &module});
-        auto b = std::make_unique<tr::net::udp_transport_t>(pb, "127.0.0.1", pa,
-                                                            tr::net::udp_config_t{.wait = &module});
-        tr::net::udp_transport_t c(pc, "127.0.0.1", pa, tr::net::udp_config_t{.wait = &module});
-        check(a.ok() && b->ok() && c.ok(), "three UDP links up on one wait module");
+        // Three links on fresh ports; the three are made again on new ports when another
+        // process took one between free_port and the bind (#2889).
+        const tr::net::udp_config_t on_module{.wait = &module};
+        std::uint16_t pb = 0;
+        std::uint16_t pc = 0;
+        std::unique_ptr<tr::net::udp_transport_t> a_link;
+        std::unique_ptr<tr::net::udp_transport_t> b;
+        std::unique_ptr<tr::net::udp_transport_t> c_link;
+        std::uint16_t pa = 0;
+        const bool links_up = on_fresh_port(pa, [&](std::uint16_t p) {
+            pb = free_port();
+            pc = free_port();
+            a_link = std::make_unique<tr::net::udp_transport_t>(p, "127.0.0.1", pb, on_module);
+            b = std::make_unique<tr::net::udp_transport_t>(pb, "127.0.0.1", p, on_module);
+            c_link = std::make_unique<tr::net::udp_transport_t>(pc, "127.0.0.1", p, on_module);
+            return a_link->ok() && b->ok() && c_link->ok();
+        });
+        check_or_exit(links_up, "three UDP links up on one wait module");
+        tr::net::udp_transport_t& a = *a_link;
+        tr::net::udp_transport_t& c = *c_link;
         std::atomic<bool> shut{false};
         auto b_rx = [&](std::span<const std::byte>) {
             if (!shut.exchange(true)) b->shut_down();  // from b's own callback, on the module
@@ -652,6 +699,9 @@ void test_transport_shut_down_by_its_own_callback_on_a_shared_module() {
 
 int main() {
     std::printf("== #2751: link teardown never waits on a callback holding the lock it needs ==\n");
+    // A sanitizer runtime (TSan) starts a helper thread of its own beside the process's first
+    // thread; start that one here, so no case's census counts the helper as a link's thread.
+    std::thread([] {}).join();
     test_removed_by_its_own_write(false);
     test_removed_by_its_own_write(true);
     test_removed_while_its_callback_waits_for_the_control_plane();
