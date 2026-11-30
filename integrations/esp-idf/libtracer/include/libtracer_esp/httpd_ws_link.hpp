@@ -1108,8 +1108,9 @@ class httpd_ws_link_t final : public transport_t, public bus_link_t {
      * A held frame moves on with this link's own events: a write that took bytes re-posts the
      * flush, and the next frame posted to any peer, the next frame any peer sends and a
      * parked drain each flush too. A link that goes quiet with a frame still held needs one
-     * more event, and that is this call: the application makes it on its own tick, and the
-     * link reads no clock. A no-op when nothing is held.
+     * more event: this call, or @ref sweep, which makes the same offer (#2979). The
+     * application makes either on its own tick, and the link reads no clock. A no-op when
+     * nothing is held.
      */
     void flush_held();
 
@@ -1120,7 +1121,10 @@ class httpd_ws_link_t final : public transport_t, public bus_link_t {
      *
      * The verdict is reached here, on the caller's task, under each session's own `tx_m`;
      * the close itself runs on the httpd task, the one that owns the descriptors, through
-     * the flush this call posts — the same one @ref flush_held posts. Counted in
+     * the flush this call posts — the same one @ref flush_held posts. That flush also offers
+     * every frame held on a full socket its socket again (#2979), so the sweep cadence bounds
+     * how long a refused frame waits on an otherwise quiet link, and an application that
+     * sweeps needs no @ref flush_held call of its own. Counted in
      * @ref stats_t::peers_frozen (and so in @ref stats_t::sessions_condemned); a session that
      * departs before the flush reaches it is not counted.
      *

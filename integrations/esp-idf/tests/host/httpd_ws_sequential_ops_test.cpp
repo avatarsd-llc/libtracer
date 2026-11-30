@@ -21,7 +21,9 @@
  *      idle pass opens a new drain while replies queued past the reply bound still wait;
  *   4. a reply's destination carries the request's own `src` token;
  *   5. three lanes in flight plus a poll keep request order under several idle cadences, and
- *      the test reports how many replies one drain makes.
+ *      the test reports how many replies one drain makes;
+ *   6. a frame whose non-blocking write was refused, on an otherwise quiet link, goes out at
+ *      the application's next `sweep(now)`, with no `flush_held()` call (#2979).
  */
 
 #include <algorithm>
@@ -582,6 +584,32 @@ void in_flight_lanes_keep_order() {
 }
 
 /**
+ * @brief #2979: on a quiet link, the application's `sweep(now)` alone delivers a frame whose
+ *        non-blocking write was refused. Nothing else happens on the link: no post, no inbound
+ *        frame, no parked drain and no `flush_held()`.
+ */
+void sweep_delivers_a_refused_frame() {
+    std::printf("#2979 httpd WS: sweep(now) delivers a refused frame on a quiet link:\n");
+    rig_t rig(64);
+    constexpr int kFd = 977;
+    claim(kFd);
+    const std::vector<std::byte> update = b_value(64);
+    const auto delivered = reply_to(kFd);
+    fake_httpd::instance().set_nonblock_refusals(kFd, 1);
+    rig.link->send(std::span<const std::byte>(update));
+    run_server();
+    check(!delivered(), "the refused frame is held after the flush");
+    run_server();
+    (void)fake_httpd::run_idle_hooks();
+    run_server();
+    check(!delivered(), "a quiet link does not offer it the socket again by itself");
+    (void)rig.link->sweep(1000, 0);
+    run_server();
+    check(delivered(), "the next sweep(now) delivered it, with no flush_held() call");
+    check(rig.link->stats().peers_frozen == 0, "and condemned nobody");
+}
+
+/**
  * @brief Bench mode: @p ops sequential READs of a @p payload-byte value on one session of an
  *        idling core, every reply written in the call; prints the time per operation.
  *
@@ -624,6 +652,7 @@ int main(int argc, char** argv) {
     pipelined_replies_keep_order();
     reply_carries_the_request_token();
     in_flight_lanes_keep_order();
+    sweep_delivers_a_refused_frame();
     if (g_failures == 0) {
         std::printf("httpd_ws_sequential_ops: OK\n");
         return 0;

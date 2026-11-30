@@ -4465,8 +4465,12 @@ std::uint64_t httpd_ws_link_t::sweep(std::uint64_t now, std::uint64_t deadline) 
             ++frozen;
         }
     }
+    // One flush carries both duties: the close of a frozen session, and a frame held on a full
+    // socket offered its socket again (#2979), so an application that only sweeps never leaves
+    // a refused frame waiting on a quiet link longer than its own sweep cadence.
     const httpd_handle_t h = handle_.load(std::memory_order_relaxed);
-    if (frozen != 0 && h != nullptr) (void)post_flush(h);
+    if (((frozen != 0) | tx_held_.load(std::memory_order_relaxed)) && h != nullptr)
+        (void)post_flush(h);
     auth_cutoff_.store(deadline, std::memory_order_relaxed);
     // A refused submit is counted with the link's other refused work (#2954); the next check finds
     // the same sessions still expired and posts again.
@@ -4495,8 +4499,10 @@ void httpd_ws_link_t::close_frozen(const session_ref_t& to) {
 
 void httpd_ws_link_t::flush_held() {
     // The application's own tick, for a link that has gone quiet with a frame still held on a
-    // full socket: nothing else would offer it the socket again. No clock is read here; the
-    // caller's cadence is the whole policy. One flush, as any post makes.
+    // full socket: nothing else would offer it the socket again. sweep() does the same
+    // (#2979); this is the call for an application that wants it without the liveness check.
+    // No clock is read here; the caller's cadence is the whole policy. One flush, as any post
+    // makes.
     const httpd_handle_t h = handle_.load(std::memory_order_relaxed);
     if (tx_held_.load(std::memory_order_relaxed) && h != nullptr) (void)post_flush(h);
     release_drain();  // and end a parked drain the idle pass has not ended (#2958)
