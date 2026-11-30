@@ -109,9 +109,12 @@ struct serving_frame_t {
     const httpd_ws_link_t* link = nullptr; /**< @brief The link whose handler frame this is. */
     bool staged = false; /**< @brief A reply of this frame was staged for the exit flush. */
 };
-/** @brief The record of a task in no handler frame: read-only data, never written. */
-constexpr serving_frame_t kNotServing{};
-thread_local const serving_frame_t* t_serving = &kNotServing;
+/** @brief The record of a task in no handler frame, shared by every such task. Nothing reads
+ *         its flag and only a handler frame's own record is ever marked, so a stray write
+ *         here would change nothing. A plain global, not thread_local: the address of a
+ *         thread_local is no constant initializer, and t_serving must stay one. */
+serving_frame_t g_not_serving{};
+thread_local serving_frame_t* t_serving = &g_not_serving;
 
 /** @brief RAII: mark the calling task as being inside @p link's handler frame for the
  *         duration of the scope, and restore what it was before.
@@ -135,8 +138,8 @@ class serving_scope_t {
     [[nodiscard]] bool staged() const noexcept { return frame_.staged; }
 
    private:
-    serving_frame_t frame_;       /**< @brief This frame's record, what @ref t_serving names. */
-    const serving_frame_t* prev_; /**< @brief What this task was serving on entry. */
+    serving_frame_t frame_; /**< @brief This frame's record, what @ref t_serving names. */
+    serving_frame_t* prev_; /**< @brief What this task was serving on entry. */
     /** @brief A handler frame delivers the link's callbacks: a teardown made here waits for
      *         nothing, and a `collect()` from here frees nothing. */
     callback_thread_scope_t delivering_;
@@ -3781,9 +3784,7 @@ void httpd_ws_link_t::send_in_call(const session_ref_t& to,
             // nothing to find, and costs one walk of the sessions.
             (void)stage(to, blk, total, graph::delivery_lane_t{}, /*in_call=*/true);
             tx_held_.store(true, std::memory_order_relaxed);
-            // Only a handler frame's own record reaches here (t_serving->link == this), never
-            // the read-only kNotServing, so the record written is the scope's, on its stack.
-            const_cast<serving_frame_t*>(t_serving)->staged = true;
+            t_serving->staged = true;  // the handler frame's own record (t_serving->link == this)
             drop_block(blk);
             return;
         }
