@@ -39,6 +39,7 @@
 #include "libtracer/packed_path.hpp"
 #include "libtracer/tlv_emit.hpp"
 #include "test_support.hpp"
+#include "test_vectors.hpp"
 #include "tlv_tree.hpp"  // host-only owning tree (#1829)
 
 namespace {
@@ -165,7 +166,7 @@ int main() {
     {
         std::size_t count = 0;
         bool all = true;
-        for (const auto& entry : fs::recursive_directory_iterator(LIBTRACER_VECTORS_DIR)) {
+        for (const auto& entry : fs::recursive_directory_iterator(tr::testing::vectors_dir())) {
             if (entry.path().filename() != "input.bin") continue;
             ++count;
             const std::vector<std::byte> bytes = read_file(entry.path());

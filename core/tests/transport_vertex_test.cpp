@@ -33,8 +33,6 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
-#include <filesystem>
-#include <fstream>
 #include <future>
 #include <iterator>
 #include <memory>
@@ -65,6 +63,7 @@
 #include "send_tap.hpp"
 #include "test_await.hpp"
 #include "test_support.hpp"
+#include "test_vectors.hpp"
 #include "tlv_tree.hpp"  // host-only owning tree (#1829)
 #include "transport_vertex_test_access.hpp"
 
@@ -2345,18 +2344,7 @@ void test_conn_spec_round_trips_through_the_reader() {
     }
 }
 
-/** @brief The raw bytes of a conformance vector's `input.bin`. */
-std::vector<std::byte> vector_bytes(std::string_view case_dir) {
-    const std::filesystem::path p =
-        std::filesystem::path{LIBTRACER_VECTORS_DIR} / case_dir / "input.bin";
-    std::ifstream f(p, std::ios::binary);
-    const std::vector<char> raw((std::istreambuf_iterator<char>(f)),
-                                std::istreambuf_iterator<char>());
-    std::vector<std::byte> out(raw.size());
-    for (std::size_t i = 0; i < raw.size(); ++i)
-        out[i] = static_cast<std::byte>(static_cast<unsigned char>(raw[i]));
-    return out;
-}
+using tr::testing::vector_bytes;
 
 /**
  * @brief Arena-decode a FWD and resolve it against @p resolver — `fwd_router_t`'s own terminus

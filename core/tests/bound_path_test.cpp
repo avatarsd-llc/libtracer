@@ -31,8 +31,6 @@
 #include <cstdio>
 #include <cstring>
 #include <expected>
-#include <filesystem>
-#include <fstream>
 #include <initializer_list>
 #include <iterator>
 #include <optional>
@@ -51,6 +49,7 @@
 #include "pair_body.hpp"
 #include "test_support.hpp"
 #include "test_values.hpp"
+#include "test_vectors.hpp"
 #include "tlv_tree.hpp"  // host-only owning tree (#1829)
 
 namespace {
@@ -210,18 +209,7 @@ constexpr std::uint8_t kBit7 = 0x80;
 constexpr std::uint8_t kRead = static_cast<std::uint8_t>(fwd_op_t::READ);
 constexpr std::uint8_t kWrite = static_cast<std::uint8_t>(fwd_op_t::WRITE);
 
-/** @brief The raw bytes of a conformance vector's `input.bin`. */
-std::vector<std::byte> vector_bytes(std::string_view case_dir) {
-    const std::filesystem::path p =
-        std::filesystem::path{LIBTRACER_VECTORS_DIR} / case_dir / "input.bin";
-    std::ifstream f(p, std::ios::binary);
-    const std::vector<char> raw((std::istreambuf_iterator<char>(f)),
-                                std::istreambuf_iterator<char>());
-    std::vector<std::byte> out(raw.size());
-    for (std::size_t i = 0; i < raw.size(); ++i)
-        out[i] = static_cast<std::byte>(static_cast<unsigned char>(raw[i]));
-    return out;
-}
+using tr::testing::vector_bytes;
 
 // ---------------------------------------------------------------------------
 

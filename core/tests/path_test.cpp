@@ -13,8 +13,6 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdio>
-#include <filesystem>
-#include <fstream>
 #include <iterator>
 #include <ranges>
 #include <span>
@@ -25,6 +23,7 @@
 #include "libtracer/frame.hpp"
 #include "libtracer/tracer.hpp"
 #include "test_support.hpp"
+#include "test_vectors.hpp"
 #include "tlv_tree.hpp"  // host-only owning tree (#1829)
 
 namespace {
@@ -34,18 +33,7 @@ using tr::graph::status_t;
 
 using tr::testing::check;
 
-/** @brief The raw bytes of a conformance vector's `input.bin`. */
-std::vector<std::byte> vector_bytes(std::string_view case_dir) {
-    const std::filesystem::path p =
-        std::filesystem::path{LIBTRACER_VECTORS_DIR} / case_dir / "input.bin";
-    std::ifstream f(p, std::ios::binary);
-    const std::vector<char> raw((std::istreambuf_iterator<char>(f)),
-                                std::istreambuf_iterator<char>());
-    std::vector<std::byte> out(raw.size());
-    for (std::size_t i = 0; i < raw.size(); ++i)
-        out[i] = static_cast<std::byte>(static_cast<unsigned char>(raw[i]));
-    return out;
-}
+using tr::testing::vector_bytes;
 
 /**
  * @brief The packed segment records of a `PATH` body, as text (RFC-0018).

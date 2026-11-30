@@ -24,8 +24,6 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
-#include <filesystem>
-#include <fstream>
 #include <iterator>
 #include <memory>
 #include <memory_resource>
@@ -47,6 +45,7 @@
 #include "test_await.hpp"
 #include "test_support.hpp"
 #include "test_values.hpp"
+#include "test_vectors.hpp"
 #include "tlv_tree.hpp"  // host-only owning tree (#1829)
 
 namespace {
@@ -103,16 +102,7 @@ void append(std::vector<std::byte>& dst, const std::vector<std::byte>& src) {
 
 using tr::testing::b_fwd;
 
-/** @brief The raw bytes of a file — a conformance vector's `input.bin`. */
-std::vector<std::byte> read_file(const std::filesystem::path& p) {
-    std::ifstream f(p, std::ios::binary);
-    const std::vector<char> raw((std::istreambuf_iterator<char>(f)),
-                                std::istreambuf_iterator<char>());
-    std::vector<std::byte> out(raw.size());
-    for (std::size_t i = 0; i < raw.size(); ++i)
-        out[i] = static_cast<std::byte>(static_cast<unsigned char>(raw[i]));
-    return out;
-}
+using tr::testing::vector_bytes;
 
 /**
  * @brief Arena-decode + resolve (ADR-0041): mirrors fwd_router_t's terminus wiring — decode_into
@@ -379,8 +369,7 @@ void test_await_field_selector_is_enotty() {
     // The `fwd/fwd-await-field-not-found` conformance vector's own bytes (#2731): the same
     // :stats.mem.control selector, with no await_timeout, refused before any wait.
     {
-        const auto f = read_file(std::filesystem::path{LIBTRACER_VECTORS_DIR} / "fwd" /
-                                 "fwd-await-field-not-found" / "input.bin");
+        const auto f = vector_bytes("fwd/fwd-await-field-not-found");
         auto reply = tr::testing::with_expiry(
             g, 0, [&] { return resolve_bytes(resolver, f); }, &tr::testing::end_every_await);
         check(reply.has_value(), "the fwd-await-field-not-found vector resolves");
@@ -985,8 +974,7 @@ void test_wildcard_and_not_local() {
 
     // The fwd-wildcard-reject conformance vector: a valid FWD whose FIELD carries a
     // [*] (index_mode=WILDCARD) on a non-subscriber path => must reject INVALID_PATH.
-    const std::filesystem::path vroot{LIBTRACER_VECTORS_DIR};
-    const auto wild = read_file(vroot / "fwd" / "fwd-wildcard-reject" / "input.bin");
+    const auto wild = vector_bytes("fwd/fwd-wildcard-reject");
     const auto wdec = tr::wire::decode(wild);
     check(wdec.has_value(), "fwd-wildcard-reject vector decodes (codec round-trip-safe)");
     check(tr::wire::encode(*wdec) == wild, "vector re-encodes byte-exactly (3-core machine green)");
@@ -1057,8 +1045,7 @@ void test_undefined_opcode_answers_addressed_error() {
     // The `fwd/fwd-op-*` conformance vectors' own bytes (#2731): opcode 4, and READ with
     // reserved bit 6 or bit 7 set, answer the same addressed ERROR.
     for (const char* name : {"fwd-op-undefined", "fwd-op-reserved-bit6", "fwd-op-reserved-bit7"}) {
-        const auto f =
-            read_file(std::filesystem::path{LIBTRACER_VECTORS_DIR} / "fwd" / name / "input.bin");
+        const auto f = vector_bytes(std::string("fwd/") + name);
         auto reply = resolve_bytes(resolver, f);
         check(reply.has_value(), "the fwd-op vector produced a REPLY");
         if (!reply) continue;
@@ -1599,8 +1586,7 @@ void test_routed_append_needs_no_target() {
             seen_link = d.link;
             seen_route.assign(d.return_route.bytes().begin(), d.return_route.bytes().end());
         });
-    const std::filesystem::path vroot{LIBTRACER_VECTORS_DIR};
-    const auto record = read_file(vroot / "subscriber" / "no-target" / "input.bin");
+    const auto record = vector_bytes("subscriber/no-target");
     const auto dec = tr::wire::decode(record);
     check(dec.has_value() && dec->type == type_t::SUBSCRIBER && dec->children.empty(),
           "the vector is a SUBSCRIBER with no children: it names no target_path");
@@ -1750,8 +1736,7 @@ void test_tf1_reserved_root() {
     const tr::graph::vertex_handle_t v = g.register_vertex(*path, role_t::STORED_VALUE);
     (void)g.write(v, make_value(b_value({0x2A})));
 
-    const std::filesystem::path vroot{LIBTRACER_VECTORS_DIR};
-    const auto tf1 = read_file(vroot / "stream" / "tf1-reserved" / "input.bin");
+    const auto tf1 = vector_bytes("stream/tf1-reserved");
     check(tf1.size() == 42, "the stream/tf1-reserved vector loaded (42 bytes)");
 
     // Rule 1: decode records the flag AND the signed delta, and succeeds.
@@ -1766,7 +1751,7 @@ void test_tf1_reserved_root() {
 
     // The vector is fwd/fwd-read plus the flag: a one-variable experiment, asserted rather
     // than asserted-in-prose. Everything below is therefore about TF=1 and nothing else.
-    const auto plain = read_file(vroot / "fwd" / "fwd-read" / "input.bin");
+    const auto plain = vector_bytes("fwd/fwd-read");
     check(plain.size() == 38 && tf1.size() == plain.size() + 4,
           "the vector is fwd/fwd-read + a 4-byte relative trailer");
     check(std::equal(plain.begin() + 4, plain.end(), tf1.begin() + 4),

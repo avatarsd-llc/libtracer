@@ -30,8 +30,6 @@
 #include <cstdio>
 #include <cstring>
 #include <expected>
-#include <filesystem>
-#include <fstream>
 #include <initializer_list>
 #include <iterator>
 #include <memory_resource>
@@ -51,6 +49,7 @@
 #include "test_await.hpp"
 #include "test_support.hpp"
 #include "test_values.hpp"
+#include "test_vectors.hpp"
 #include "tlv_tree.hpp"  // host-only owning tree (#1829)
 
 namespace {
@@ -1623,13 +1622,7 @@ void test_retired_bits_are_refused_at_install() {
     // refused on its own, and the repaired duplicate-key vector is still refused for its one
     // fault, with no retired bit left in it to refuse it for.
     for (const char* name : {"acl/ace-retired-bit", "acl/ace-duplicate-key"}) {
-        std::ifstream f(std::filesystem::path{LIBTRACER_VECTORS_DIR} / name / "input.bin",
-                        std::ios::binary);
-        const std::vector<char> raw((std::istreambuf_iterator<char>(f)),
-                                    std::istreambuf_iterator<char>());
-        std::vector<std::byte> vec(raw.size());
-        std::transform(raw.begin(), raw.end(), vec.begin(),
-                       [](char c) { return static_cast<std::byte>(c); });
+        const std::vector<std::byte> vec = tr::testing::vector_bytes(name);
         check(!vec.empty(), "the shared vector loads");
         graph_t h;
         (void)h.register_vertex(path_t("/r"), role_t::STORED_VALUE);

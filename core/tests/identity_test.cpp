@@ -27,8 +27,6 @@
 #include <cstdio>
 #include <cstring>
 #include <expected>
-#include <filesystem>
-#include <fstream>
 #include <iterator>
 #include <optional>
 #include <span>
@@ -43,6 +41,7 @@
 #include "libtracer/tracer.hpp"
 #include "test_support.hpp"
 #include "test_values.hpp"
+#include "test_vectors.hpp"
 #include "tlv_tree.hpp"  // host-only owning tree (#1829)
 
 namespace {
@@ -137,10 +136,7 @@ void test_record_is_byte_exact() {
     check(hex(bytes) == expect, "the bytes are exactly the RFC-0011 §B worked example");
 
     // The `tlv-types/identity-ed25519` conformance vector is these bytes (#2731).
-    std::ifstream vf(std::filesystem::path{LIBTRACER_VECTORS_DIR} / "tlv-types" /
-                         "identity-ed25519" / "input.bin",
-                     std::ios::binary);
-    const std::string vec((std::istreambuf_iterator<char>(vf)), std::istreambuf_iterator<char>());
+    const std::vector<std::byte> vec = tr::testing::vector_bytes("tlv-types/identity-ed25519");
     check(vec.size() == bytes.size() && std::memcmp(vec.data(), bytes.data(), vec.size()) == 0,
           "and they equal the tlv-types/identity-ed25519 vector byte for byte");
 

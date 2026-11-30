@@ -36,8 +36,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
-#include <filesystem>
-#include <fstream>
 #include <iterator>
 #include <limits>
 #include <optional>
@@ -52,6 +50,7 @@
 #include "libtracer/subscriber.hpp"
 #include "libtracer/tlv_emit.hpp"
 #include "test_support.hpp"
+#include "test_vectors.hpp"
 #include "tlv_tree.hpp"  // host-only owning tree (#1829)
 
 namespace {
@@ -67,18 +66,7 @@ constexpr std::int64_t kBase = 1'700'000'000'000'000'000;
 /** @brief The descriptor's nominal sample period for the uniform arm: a 1 kHz acquisition. */
 constexpr std::uint64_t kDt = 1000;
 
-/** @brief The raw bytes of a conformance vector's `input.bin`. */
-std::vector<std::byte> vector_bytes(std::string_view case_dir) {
-    const std::filesystem::path p =
-        std::filesystem::path{LIBTRACER_VECTORS_DIR} / case_dir / "input.bin";
-    std::ifstream f(p, std::ios::binary);
-    const std::vector<char> raw((std::istreambuf_iterator<char>(f)),
-                                std::istreambuf_iterator<char>());
-    std::vector<std::byte> out(raw.size());
-    for (std::size_t i = 0; i < raw.size(); ++i)
-        out[i] = static_cast<std::byte>(static_cast<unsigned char>(raw[i]));
-    return out;
-}
+using tr::testing::vector_bytes;
 
 /** @brief Byte equality over two spans. */
 bool same(std::span<const std::byte> a, std::span<const std::byte> b) {

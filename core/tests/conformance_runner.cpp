@@ -45,6 +45,7 @@
 #endif
 #include "libtracer/tracer.hpp"
 #include "test_support.hpp"
+#include "test_vectors.hpp"
 #include "tlv_tree.hpp"  // host-only owning tree (#1829)
 
 namespace {
@@ -574,7 +575,7 @@ void check_noise_transcript(const fs::path&, const std::string&) {}
 }  // namespace
 
 int main(int argc, char** argv) {
-    const fs::path vroot{LIBTRACER_VECTORS_DIR};
+    const fs::path vroot = tr::testing::vectors_dir();
 
     // `--roundtrip`: differential-fuzz batch mode (no vectors dir). See run_roundtrip.
     if (argc > 1 && std::string_view(argv[1]) == "--roundtrip") {
