@@ -1711,6 +1711,7 @@ class httpd_ws_link_t final : public transport_t, public bus_link_t {
     // counted), then the one doorbell (#2095, #2195, #2146). Drops the frame (counted,
     // never aborting) when the large class is spent, on OOM, or when the flush cannot be
     // posted. The destination is a SESSION, never a bare fd — see @ref session_ref_t.
+    /** @brief Stage @p iov for @p to and ring the doorbell. */
     void queue_send(const session_ref_t& to, std::span<const std::span<const std::byte>> iov);
     void queue_send(const session_ref_t& to,
                     std::span<const std::byte> frame);  // one-span sugar over the gather

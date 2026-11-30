@@ -24,13 +24,14 @@
  *      the test reports how many replies one drain makes;
  *   6. a frame whose non-blocking write was refused, on an otherwise quiet link, goes out at
  *      the application's next `sweep(now)`, with no `flush_held()` call (#2979);
- *   7. the drain's only reader, past its reply bound on a busy core, still gets each reply in
- *      the call: one write per operation, the whole frame, and no control-queue post;
+ *   7. one session past its reply bound on a busy core still gets each reply before the
+ *      handler returns: staged past the bound, it is written by the handler's exit flush, one
+ *      write per operation, the whole frame, and no control-queue round trip (#2971);
  *   8. with a second session reading in the drain, a session past its bound queues its reply
  *      (no post: the handler's exit flush writes it) and the other session's read is answered
  *      while the first one's socket takes nothing;
- *   9. a lone reader whose socket takes nothing: its reply waits one send bound, later ones do
- *      not wait at all, and the application's liveness check closes it.
+ *   9. a slow lone reader past its bound: the socket takes part of a reply frame and then
+ *      nothing; the session stays open and the frame is resumed where it stopped.
  */
 
 #include <algorithm>
@@ -620,13 +621,14 @@ void sweep_delivers_a_refused_frame() {
 }
 
 /**
- * @brief #2971: the drain's only reader writes past its reply bound in the call. On a busy core
- *        (the drain spans every operation, and a parked drain is released by the application's
- *        tick, which keeps the reply tallies), each of @p ops sequential READs costs exactly one
- *        socket write of the whole reply frame and posts nothing to the control queue.
+ * @brief #2971: a reply staged past the session's reply bound leaves in the same handler call.
+ *        On a busy core (the drain spans every operation, and a parked drain is released by
+ *        the application's tick, which keeps the reply tallies), each sequential READ's reply
+ *        is on the wire when the handler returns, written by the handler's exit flush past the
+ *        bound: one socket write of the whole frame, and no control-queue round trip.
  */
-void lone_reader_writes_in_call() {
-    std::printf("#2971 httpd WS: the drain's only reader gets every reply in the call:\n");
+void lone_reader_replies_in_call() {
+    std::printf("#2971 httpd WS: every reply leaves before the handler returns:\n");
     constexpr std::size_t kOps = 100;
     rig_t rig(64);
     constexpr int kFd = 978;
@@ -723,41 +725,49 @@ void second_reader_keeps_the_queue() {
 }
 
 /**
- * @brief #2971: a lone reader past its reply bound whose socket takes nothing. The write is
- *        the bounded one every in-call reply makes: the first waits one send bound and marks
- *        the session stalled, the later ones do not wait at all (counted drops), and the
- *        application's liveness check (`sweep`) closes the session. No count of timeouts
- *        closes it (#2921).
+ * @brief #2971: a lone reader past its reply bound meets a slow peer. Its staged reply is
+ *        written by the handler's exit flush without waiting: the socket takes part of the
+ *        frame and then nothing, so the rest is held, the session stays open, and the frame is
+ *        resumed where it stopped once the socket takes writes again. No write waits a send
+ *        bound. (A held frame that moved, or frames waiting behind it, re-post the flush as
+ *        any held frame does; that is the slow path, not the per-operation one.)
  */
-void lone_reader_starved_is_bounded() {
-    std::printf("#2971 httpd WS: a lone reader whose socket takes nothing is bounded:\n");
+void lone_reader_slow_peer_resumes() {
+    std::printf("#2971 httpd WS: a slow lone reader's reply past its bound is resumed:\n");
     rig_t rig(64);
     constexpr int kFd = 981;
     claim(kFd);
     fake_httpd::instance().set_sustained_ingress(true);
-    for (int i = 0; i < 10; ++i) {  // past the bound of 8, every write taken
+    const std::size_t start = wire_bytes(kFd);
+    constexpr std::size_t kUnder = 10;  // past the bound of 8, every write taken
+    for (std::size_t i = 0; i < kUnder; ++i) {
         (void)fake_httpd::instance().deliver_frame(kFd, read_request());
         run_server();
     }
-    fake_httpd::instance().set_send_script(kFd, {send_result_t::TIMEOUT});
+    const std::size_t frame = (wire_bytes(kFd) - start) / kUnder;
+    const std::size_t frames = frames_to(kFd);
     const std::size_t waited = fake_httpd::instance().waited_writes(kFd);
-    const std::size_t posted = fake_httpd::instance().work_posted();
-    for (int i = 0; i < 5; ++i) {
+    // Part of the next frame is taken, then nothing.
+    fake_httpd::instance().set_send_script(kFd, {send_result_t::SHORT, send_result_t::TIMEOUT});
+    constexpr std::size_t kSlow = 3;
+    for (std::size_t i = 0; i < kSlow; ++i) {
         (void)fake_httpd::instance().deliver_frame(kFd, read_request());
         run_server();
     }
-    check(fake_httpd::instance().waited_writes(kFd) - waited == 1,
-          "one write waited its send bound; the four after it did not wait");
-    check(fake_httpd::instance().work_posted() == posted, "nothing was posted for them");
-    check(fake_httpd::instance().has_session(kFd), "a slow peer is not closed for being slow");
-    (void)rig.link->sweep(100, 50);  // the liveness check records the session that owes
+    check(frames_to(kFd) == frames, "no reply completed while the peer took nothing");
+    check(wire_bytes(kFd) - start > kUnder * frame, "part of the first slow reply was taken");
+    check(fake_httpd::instance().has_session(kFd), "the slow session stays open");
+    // The socket takes writes again: the next frame's flush resumes the held one.
+    fake_httpd::instance().set_send_script(kFd, {send_result_t::FULL});
+    (void)fake_httpd::instance().deliver_frame(kFd, read_request());
     run_server();
-    check(fake_httpd::instance().has_session(kFd), "a record inside the window closes nothing");
-    (void)rig.link->sweep(110, 105);
-    run_server();
-    check(!fake_httpd::instance().has_session(kFd),
-          "past the deadline, the application's liveness check closes it");
-    check(rig.link->stats().peers_frozen == 1, "counted in peers_frozen");
+    constexpr std::size_t kAll = kUnder + kSlow + 1;
+    check(frames_to(kFd) == frames + kSlow + 1, "every reply arrived once the peer read again");
+    check(wire_bytes(kFd) - start == kAll * frame,
+          "the partly taken frame was resumed, not rewritten: the stream is whole");
+    check(fake_httpd::instance().waited_writes(kFd) == waited, "no write waited a send bound");
+    check(fake_httpd::instance().has_session(kFd), "and the session is still open");
+    check(rig.link->stats().peers_frozen == 0, "nobody was condemned");
 }
 
 /**
@@ -804,9 +814,9 @@ int main(int argc, char** argv) {
     reply_carries_the_request_token();
     in_flight_lanes_keep_order();
     sweep_delivers_a_refused_frame();
-    lone_reader_writes_in_call();
+    lone_reader_replies_in_call();
     second_reader_keeps_the_queue();
-    lone_reader_starved_is_bounded();
+    lone_reader_slow_peer_resumes();
     if (g_failures == 0) {
         std::printf("httpd_ws_sequential_ops: OK\n");
         return 0;

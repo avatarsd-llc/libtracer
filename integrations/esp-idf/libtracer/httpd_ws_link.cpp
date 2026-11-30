@@ -3728,14 +3728,11 @@ void httpd_ws_link_t::send_in_call(const session_ref_t& to,
         return;
     }
     // A session whose in-call replies have reached what lwIP holds unacknowledged for it in
-    // this drain (kRxDrainTxUnits, ADR-0085 §7) gets the rest through its own queue while
-    // another session reads in the same drain (#2942): written without waiting by the flush,
-    // resumed on the link's own events, refused and counted when the session's control lane is
-    // full. Only that session's replies wait; the drain is not parked for them, so no other
-    // session's reads or replies are held behind one session's reply load.
-    // The drain's only reader writes its replies here past the bound too (#2971): there is no
-    // other session for a waiting write to hold, and the write is the same bounded one every
-    // in-call reply makes, its stall rule included (send_now), never a park of the drain.
+    // this drain (kRxDrainTxUnits, ADR-0085 §7) gets the rest through its own queue, exactly as
+    // a reply from another task does (#2942): written without waiting by the flush, resumed on
+    // the link's own events, refused and counted when the session's control lane is full. Only
+    // that session's replies wait; the drain is not parked for them, so no other session's
+    // reads or replies are held behind one session's reply load.
     // A tally of an earlier drain counts nothing here.
     //
     // This link's in-call replies to one session leave in the order they were made (#2971; a
@@ -3746,8 +3743,7 @@ void httpd_ws_link_t::send_in_call(const session_ref_t& to,
     // drain before the flush ran.
     if constexpr (kRxDrainPaced) {
         session_t& s = *to.slot;
-        bool behind = (s.drain.epoch == rx_drain_epoch_) & (s.drain.replies >= kRxDrainTxUnits) &
-                      (rx_drain_sessions_ > 1);
+        bool behind = (s.drain.epoch == rx_drain_epoch_) & (s.drain.replies >= kRxDrainTxUnits);
         if (s.reply_queued) {
             // Only while an in-call reply may still be queued (reply_queued): the wire frame,
             // then the waiting ones (at most kTxWaitDepth). An in-call reply of this session's
@@ -3760,8 +3756,8 @@ void httpd_ws_link_t::send_in_call(const session_ref_t& to,
             s.reply_queued = behind;
         }
         // Staged with no control-queue post (#2971): this is the httpd task, and the handler
-        // flushes what its frame staged on its way out (ws_handler), so a post would only
-        // queue a second visit to the same flush.
+        // flushes what its frame staged on its way out (ws_handler), without waiting and
+        // resumable, so a post would only queue a later visit to the same flush.
         if (behind) {
             s.reply_queued = true;
             tx_block_t* const blk = make_block({}, iov, nullptr);

@@ -145,15 +145,6 @@ void claimed_session(int fd) {
     (void)fake_httpd::instance().deliver_frame(fd, std::span<const std::byte>(probe));
 }
 
-/** @brief Open @p fd as a second session and have it read one frame in the current drain:
- *         the bound queues a session's replies only while another session reads in the same
- *         drain (#2971); the drain's only reader writes them in the call. */
-void second_reader(int fd) {
-    claimed_session(fd);
-    const std::byte body[1] = {std::byte{0}};
-    (void)fake_httpd::instance().deliver_frame(fd, std::span<const std::byte>(body));
-}
-
 /** @brief Offer @p fd's queued replies the socket again and flush them: the refusals end, the
  *         application's tick posts the flush, the server runs it. */
 void flush_queued(httpd_ws_link_t& link, int fd) {
@@ -642,7 +633,6 @@ void test_in_call_reply_bytes_end_a_drain() {
         finish(std::move(link));
         return;
     }
-    second_reader(808);  // the bound queues only while another session reads (#2971)
     const std::vector<std::byte> reply(kReply, std::byte{0x7E});
     app.arm(peer, std::span<const std::byte>(reply));
     fake_httpd::instance().clear_sent_frames();
@@ -690,7 +680,6 @@ void test_reply_sizes_park_where_the_bound_says() {
             finish(std::move(link));
             return;
         }
-        second_reader(fd + 100);  // the bound queues only while another session reads (#2971)
         const std::vector<std::byte> reply(c.reply, std::byte{0x7E});
         app.arm(peer, std::span<const std::byte>(reply));
         fake_httpd::instance().clear_sent_frames();
@@ -740,8 +729,6 @@ void test_replies_past_the_bound_do_not_hold_other_sessions() {
     fake_httpd::instance().set_nonblock_refusals(860, 1000);
     std::atomic<int> step{0};
     std::thread httpd([&] {
-        // B reads first, so A is not the drain's only reader (#2971).
-        (void)fake_httpd::instance().deliver_frame(861, std::span<const std::byte>(body));
         // A asks six times, each answered in-call with 480 B: twice what its bound holds.
         app.arm(a, std::span<const std::byte>(reply));
         for (std::size_t i = 0; i < kAsks; ++i)
