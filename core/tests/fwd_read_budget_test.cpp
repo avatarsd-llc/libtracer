@@ -28,19 +28,26 @@
  * - The session is the stream server's SLOT: two real TCP clients of one listener are two
  *   sessions, each counted in its own slot, on the flat tier and (where the build carries the
  *   bus module) the peer-named tier.
+ * - The listener publishes each session's count through `enumerate_peer_stats` (#2997), and a
+ *   new tenancy of a slot starts its count at zero.
  *
  * The test preset turns the budget on at 254; a leg that binds its own fragment has it off,
  * and the behavioural cases print SKIP and the test exits 77.
  */
+
+#include <netinet/in.h>
+#include <sys/socket.h>
 
 #include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>
 #include <memory>
 #include <mutex>
 #include <span>
+#include <string>
 #include <string_view>
 #include <thread>
 #include <type_traits>
@@ -418,6 +425,38 @@ struct tcp_client_t {
     std::unique_ptr<tr::net::tcp_transport_t> link;
 };
 
+/** @brief How many of the process's sockets are bound to local @p port : a listener and the
+ *         sessions it accepted, since those keep its port. */
+std::size_t sockets_on(std::uint16_t port) {
+    std::size_t k = 0;
+    for (const auto& e : std::filesystem::directory_iterator("/proc/self/fd")) {
+        sockaddr_in a{};
+        socklen_t len = sizeof a;
+        if (::getsockname(std::stoi(e.path().filename().string()), reinterpret_cast<sockaddr*>(&a),
+                          &len) == 0 &&
+            a.sin_family == AF_INET && ntohs(a.sin_port) == port)
+            ++k;
+    }
+    return k;
+}
+
+/** @brief One listed session, copied out of the visit. */
+struct listed_t {
+    std::string name;
+    std::size_t slot = 0;
+    std::uint32_t gen = 0;
+    std::uint32_t refused = 0;
+};
+
+/** @brief The sessions @p server lists, with their statistics, in slot order. */
+std::vector<listed_t> listed(const tr::net::tcp_server_transport_t& server) {
+    std::vector<listed_t> out;
+    server.enumerate_peer_stats([&](const tr::net::slot_server_t::peer_stats_t& p) {
+        out.push_back({std::string(p.name), p.slot, p.gen, p.read_budget_refused});
+    });
+    return out;
+}
+
 void tcp_slots(std::size_t n, bool peer_named) {
     std::printf("two TCP clients of one %s listener are two sessions\n",
                 peer_named ? "peer-named" : "flat");
@@ -450,6 +489,28 @@ void tcp_slots(std::size_t n, bool peer_named) {
     router.close_read_run();
     check(step(*p, n) && p->got().backpressure == 1,
           "  after a close, N more from p: none refused");
+    const std::vector<listed_t> both = listed(*server);
+    check(both.size() == 2 && both[0].refused == 1 && both[1].refused == 1 &&
+              both[0].name != both[1].name,
+          "  enumerate_peer_stats lists both sessions, each with its own one refusal");
+
+    // q leaves; once its slot is torn down (its accepted socket closed), a new client takes that
+    // slot, the only free one, as a new tenancy.
+    q.reset();
+    check(wait_until(
+              [&] { return listed(*server).size() == 1 && sockets_on(server->local_port()) == 2; }),
+          "  q's session is gone: one session listed, and its slot freed");
+    const listed_t kept = listed(*server).front();
+    const listed_t gone = both[0].slot == kept.slot ? both[1] : both[0];
+    q = std::make_unique<tcp_client_t>(server->local_port());
+    check(wait_until([&] { return listed(*server).size() == 2; }), "  a new client is admitted");
+    const std::vector<listed_t> after = listed(*server);
+    const listed_t& fresh = after[0].slot == kept.slot ? after[1] : after[0];
+    check(fresh.slot == gone.slot && fresh.gen > gone.gen && fresh.name != gone.name,
+          "  it takes q's slot as a new tenancy");
+    check(fresh.refused == 0, "  the new tenancy's count starts at zero");
+    const listed_t& still = after[0].slot == kept.slot ? after[0] : after[1];
+    check(still.refused == 1 && still.gen == kept.gen, "  p's session keeps its count");
     q.reset();
     p.reset();
     (void)router.remove_child("srv");

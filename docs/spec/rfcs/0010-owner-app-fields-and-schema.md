@@ -1533,9 +1533,8 @@ re-attached; a session's own count starts at zero when that session takes its pl
 link. Closing a budget run resets neither.
 
 **Per-session counts.** A link that carries several sessions MAY report each session's count,
-outside this seam. In the reference implementation the httpd WebSocket server link does, in its
-per-peer statistics; the posix TCP and WebSocket listeners keep the per-session counts but do not
-yet publish them.
+outside this seam. In the reference implementation the httpd WebSocket server link and the posix
+TCP and WebSocket listeners do, in their per-peer statistics.
 
 **The exception to §D.3, and why.** §D.3 has a seam name only the nouns it has, and its
 vocabulary counts monotonically since construction. This noun departs from both:

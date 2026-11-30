@@ -556,12 +556,19 @@ void slot_server_t::close_listen() noexcept {
     listen_fd_ = -1;
 }
 
-void slot_server_t::enumerate_peers(const peer_visitor_t& visit) const {
+void slot_server_t::enumerate_peer_stats(const peer_stats_visitor_t& visit) const {
     const std::lock_guard lock(peers_m_);
-    for (const mem::poly_ptr_t<session_base_t>& s : slots_)
-        if (s->open.load(std::memory_order_relaxed) && s->name[0] != '\0' &&
-            !s->condemned.load(std::memory_order_relaxed))
-            visit(s->name_view());
+    for (std::size_t i = 0; i < slots_.size(); ++i) {
+        const session_base_t& s = *slots_[i];
+        if (s.open.load(std::memory_order_relaxed) && s.name[0] != '\0' &&
+            !s.condemned.load(std::memory_order_relaxed))
+            visit(
+                peer_stats_t{s.name_view(), i, s.handle.generation, s.read_tally.refused_count()});
+    }
+}
+
+void slot_server_t::enumerate_peers(const peer_visitor_t& visit) const {
+    enumerate_peer_stats([&](const peer_stats_t& p) { visit(p.name); });
 }
 
 std::string_view slot_server_t::peer_name(peer_handle_t peer, std::span<char> scratch) const {

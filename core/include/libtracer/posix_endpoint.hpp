@@ -793,6 +793,36 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
     void enumerate_peers(const peer_visitor_t& visit) const;
 
     /**
+     * @brief One open session's statistics, as @ref enumerate_peer_stats hands them out
+     *        (#2997), the counterpart of the ESP-IDF httpd WebSocket link's per-peer stats.
+     */
+    struct peer_stats_t {
+        std::string_view name; /**< @brief `p<slot>~<gen>`, valid during the visit only. */
+        std::size_t slot = 0;  /**< @brief Slot index, stable while the session is open. */
+        std::uint32_t gen = 0; /**< @brief This tenancy's generation: bumped at every accept. */
+        /**
+         * @brief READs this session was refused over the node's READ budget since it was
+         *        accepted (#2890); always 0 when `config_t::kReadBudget` is 0.
+         *
+         * Each refusal is counted here, in the session that sent the READ, and not in the
+         * link's `:stats.link.<child>` `read_budget_refused`, which counts only refusals the
+         * link could not attribute to a session (RFC-0010 Amendment 7).
+         */
+        std::uint32_t read_budget_refused = 0;
+    };
+    /** @brief The visitor @ref enumerate_peer_stats takes, a non-owning reference to the
+     *         caller's callable, called only during the visit. */
+    using peer_stats_visitor_t = function_ref_t<void(const peer_stats_t&)>;
+
+    /**
+     * @brief Visit every session @ref enumerate_peers lists, with its statistics (#2997).
+     *
+     * Read under @ref peers_m_, the lock a new tenancy resets the slot's count under, and the
+     * visitor runs with it held: it must not re-enter this link or block. No allocation.
+     */
+    void enumerate_peer_stats(const peer_stats_visitor_t& visit) const;
+
+    /**
      * @brief Resolve an inbound handle back to its peer name, `p<slot>~<gen>` (#1294).
      *
      * A pure function of the handle — its index and its tenancy generation — exactly as
