@@ -208,7 +208,10 @@ FOOTPRINT_PINS = {
     # 34,243 -> 34,263 B (+20, #2979): sweep() also posts the flush when a frame is held, so
     # the sweep cadence bounds a refused frame's wait on a quiet link. RAM and every
     # httpd_ws_link frame's stack (sweep 144 B, flush_held 16 B) stay at main.
-    "WebSocket (httpd server + client link)": 34263,
+    # 34,263 -> 34,349 B (+86, #2971): the drain's only reader writes its replies past the bound
+    # in the call, a reply staged in the call posts no flush, and the handler flushes on exit.
+    # No RAM added; every httpd_ws_link frame's stack is unchanged.
+    "WebSocket (httpd server + client link)": 34349,
 }
 
 

@@ -23,7 +23,14 @@
  *   5. three lanes in flight plus a poll keep request order under several idle cadences, and
  *      the test reports how many replies one drain makes;
  *   6. a frame whose non-blocking write was refused, on an otherwise quiet link, goes out at
- *      the application's next `sweep(now)`, with no `flush_held()` call (#2979).
+ *      the application's next `sweep(now)`, with no `flush_held()` call (#2979);
+ *   7. the drain's only reader, past its reply bound on a busy core, still gets each reply in
+ *      the call: one write per operation, the whole frame, and no control-queue post;
+ *   8. with a second session reading in the drain, a session past its bound queues its reply
+ *      (no post: the handler's exit flush writes it) and the other session's read is answered
+ *      while the first one's socket takes nothing;
+ *   9. a lone reader whose socket takes nothing: its reply waits one send bound, later ones do
+ *      not wait at all, and the application's liveness check closes it.
  */
 
 #include <algorithm>
@@ -132,14 +139,17 @@ void give_pass(httpd_ws_link_t& link, pass_t kind, std::uint64_t& now) {
 struct op_passes_t {
     std::size_t parked = 0; /**< @brief Passes given to a parked httpd task. */
     std::size_t after = 0;  /**< @brief Passes given after the loop ended with no reply. */
+    bool in_call = false;   /**< @brief The reply was out when the handler returned. */
 };
 
 op_passes_t one_op(httpd_ws_link_t& link, int fd, std::span<const std::byte> request,
                    const std::function<bool()>& replied, pass_t park_kind, pass_t kind,
                    std::uint64_t& now) {
     std::atomic<bool> done{false};
+    bool in_call = false;
     std::thread httpd([&] {
         (void)fake_httpd::instance().deliver_frame(fd, request);
+        in_call = replied();  // before the server loop runs anything queued
         run_server();
         done.store(true);
     });
@@ -164,7 +174,7 @@ op_passes_t one_op(httpd_ws_link_t& link, int fd, std::span<const std::byte> req
         give_pass(link, kind, now);
         run_server();
     }
-    return {passes, after};
+    return {passes, after, in_call};
 }
 
 /** @brief A fresh link behind a router on `/v` holding @p value_bytes. */
@@ -610,6 +620,147 @@ void sweep_delivers_a_refused_frame() {
 }
 
 /**
+ * @brief #2971: the drain's only reader writes past its reply bound in the call. On a busy core
+ *        (the drain spans every operation, and a parked drain is released by the application's
+ *        tick, which keeps the reply tallies), each of @p ops sequential READs costs exactly one
+ *        socket write of the whole reply frame and posts nothing to the control queue.
+ */
+void lone_reader_writes_in_call() {
+    std::printf("#2971 httpd WS: the drain's only reader gets every reply in the call:\n");
+    constexpr std::size_t kOps = 100;
+    rig_t rig(64);
+    constexpr int kFd = 978;
+    claim(kFd);
+    fake_httpd::instance().set_sustained_ingress(true);
+    std::uint64_t now = 1000;
+    std::size_t frame = 0;
+    std::size_t one_write = 0;
+    std::size_t whole = 0;
+    std::size_t posts = 0;
+    std::size_t waited = 0;
+    std::size_t in_call = 0;
+    std::size_t deferred = 0;
+    for (std::size_t op = 0; op < kOps; ++op) {
+        const std::size_t writes = fake_httpd::instance().writes(kFd);
+        const std::size_t bytes = wire_bytes(kFd);
+        const std::size_t posted = fake_httpd::instance().work_posted();
+        const std::size_t waits = fake_httpd::instance().waited_writes(kFd);
+        const auto replied = reply_to(kFd);
+        const op_passes_t p = one_op(*rig.link, kFd, read_request(), replied, pass_t::app_tick,
+                                     pass_t::app_tick, now);
+        in_call += p.in_call;
+        deferred += p.after != 0;
+        const std::size_t moved = wire_bytes(kFd) - bytes;
+        if (op == 0) frame = moved;
+        one_write += fake_httpd::instance().writes(kFd) - writes == 1;
+        whole += moved == frame;
+        posts += fake_httpd::instance().work_posted() - posted;
+        waited += fake_httpd::instance().waited_writes(kFd) - waits;
+    }
+    std::printf(
+        "  RESULT lone reader: ops=%zu in_call=%zu deferred=%zu frame=%zu one_write=%zu "
+        "whole=%zu posts=%zu waited=%zu\n",
+        kOps, in_call, deferred, frame, one_write, whole, posts, waited);
+    check(in_call == kOps, "every reply left in the call, before the handler returned");
+    check(deferred == 0, "no reply was deferred to a later pass");
+    check(frame != 0, "the first reply went out in the call");
+    check(one_write == kOps, "one socket write per operation, past the reply bound too");
+    check(whole == kOps, "each write is the whole reply frame: no partial write");
+    check(posts == 0, "no control-queue round trip for any reply");
+    check(waited == 0, "no write waited: the socket had room");
+}
+
+/**
+ * @brief #2971 keeps #2942: with two sessions reading in one drain, a session past its reply
+ *        bound queues its reply rather than wait, and the other session's read is answered in
+ *        the call meanwhile. The queued reply posts nothing: the handler's exit flush writes it.
+ */
+void second_reader_keeps_the_queue() {
+    std::printf("#2971 httpd WS: with a second reader, a session past its bound queues:\n");
+    for (const bool starved : {false, true}) {
+        rig_t rig(64);
+        constexpr int kA = 979;
+        constexpr int kB = 980;
+        claim(kA);
+        claim(kB);
+        fake_httpd::instance().set_sustained_ingress(true);
+        // B reads first, so the drain has two readers before A passes its bound.
+        const auto b_first = reply_to(kB);
+        (void)fake_httpd::instance().deliver_frame(kB, read_request());
+        run_server();
+        check(b_first(),
+              starved ? "B's first READ is answered (starved A)" : "B's first READ is answered");
+        constexpr std::size_t kOver = 12;  // past A's bound of 8 one-segment replies
+        const std::size_t posted = fake_httpd::instance().work_posted();
+        if (starved) fake_httpd::instance().set_nonblock_refusals(kA, 1000);
+        const std::size_t a_frames = frames_to(kA);
+        for (std::size_t i = 0; i < kOver; ++i) {
+            (void)fake_httpd::instance().deliver_frame(kA, read_request());
+            run_server();
+        }
+        const std::size_t a_got = frames_to(kA) - a_frames;
+        const auto b_next = reply_to(kB);
+        const std::size_t waited = fake_httpd::instance().waited_writes(kA);
+        (void)fake_httpd::instance().deliver_frame(kB, read_request());
+        run_server();
+        check(b_next(), "B's READ is answered while A is past its bound");
+        check(fake_httpd::instance().waited_writes(kA) == waited,
+              "and no write to A waited for it");
+        check(fake_httpd::instance().work_posted() == posted,
+              "A's queued replies posted nothing to the control queue");
+        if (starved) {
+            check(a_got < kOver, "A's socket took nothing: its replies past the bound wait");
+            fake_httpd::instance().set_nonblock_refusals(kA, 0);
+            const auto a_rest = reply_to(kA);
+            (void)fake_httpd::instance().deliver_frame(kB, read_request());
+            run_server();
+            check(a_rest(), "once A's socket has room, the next frame's flush writes them");
+        } else {
+            check(a_got == kOver,
+                  "every reply of A's reached it, in the call or at the exit flush");
+        }
+    }
+}
+
+/**
+ * @brief #2971: a lone reader past its reply bound whose socket takes nothing. The write is
+ *        the bounded one every in-call reply makes: the first waits one send bound and marks
+ *        the session stalled, the later ones do not wait at all (counted drops), and the
+ *        application's liveness check (`sweep`) closes the session. No count of timeouts
+ *        closes it (#2921).
+ */
+void lone_reader_starved_is_bounded() {
+    std::printf("#2971 httpd WS: a lone reader whose socket takes nothing is bounded:\n");
+    rig_t rig(64);
+    constexpr int kFd = 981;
+    claim(kFd);
+    fake_httpd::instance().set_sustained_ingress(true);
+    for (int i = 0; i < 10; ++i) {  // past the bound of 8, every write taken
+        (void)fake_httpd::instance().deliver_frame(kFd, read_request());
+        run_server();
+    }
+    fake_httpd::instance().set_send_script(kFd, {send_result_t::TIMEOUT});
+    const std::size_t waited = fake_httpd::instance().waited_writes(kFd);
+    const std::size_t posted = fake_httpd::instance().work_posted();
+    for (int i = 0; i < 5; ++i) {
+        (void)fake_httpd::instance().deliver_frame(kFd, read_request());
+        run_server();
+    }
+    check(fake_httpd::instance().waited_writes(kFd) - waited == 1,
+          "one write waited its send bound; the four after it did not wait");
+    check(fake_httpd::instance().work_posted() == posted, "nothing was posted for them");
+    check(fake_httpd::instance().has_session(kFd), "a slow peer is not closed for being slow");
+    (void)rig.link->sweep(100, 50);  // the liveness check records the session that owes
+    run_server();
+    check(fake_httpd::instance().has_session(kFd), "a record inside the window closes nothing");
+    (void)rig.link->sweep(110, 105);
+    run_server();
+    check(!fake_httpd::instance().has_session(kFd),
+          "past the deadline, the application's liveness check closes it");
+    check(rig.link->stats().peers_frozen == 1, "counted in peers_frozen");
+}
+
+/**
  * @brief Bench mode: @p ops sequential READs of a @p payload-byte value on one session of an
  *        idling core, every reply written in the call; prints the time per operation.
  *
@@ -653,6 +804,9 @@ int main(int argc, char** argv) {
     reply_carries_the_request_token();
     in_flight_lanes_keep_order();
     sweep_delivers_a_refused_frame();
+    lone_reader_writes_in_call();
+    second_reader_keeps_the_queue();
+    lone_reader_starved_is_bounded();
     if (g_failures == 0) {
         std::printf("httpd_ws_sequential_ops: OK\n");
         return 0;

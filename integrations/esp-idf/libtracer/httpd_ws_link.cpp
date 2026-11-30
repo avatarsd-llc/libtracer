@@ -2139,7 +2139,16 @@ esp_err_t httpd_ws_link_t::ws_handler(httpd_req_t* req) {
     }
     // `self` may be DESTROYED by now: the delivery above runs the app in-call and the app
     // may tear this link down (#814). Only `gate`, which deliberately outlives it, may be
-    // touched from here on.
+    // touched, until it says the link is still there: a destructor nulls `link` first and then
+    // waits out `depth`, which this frame still holds, so a non-null link stays alive through
+    // the flush. The flush offers the socket to what the frame's replies staged (#2971) and to
+    // any frame still held, the same flush the entry makes.
+    {
+        const std::lock_guard lock(gate->m);
+        self = gate->link;
+    }
+    if (self != nullptr && self->tx_held_.load(std::memory_order_relaxed))
+        (void)self->flush_egress();
     {
         const std::lock_guard lock(gate->m);
         --gate->depth;
@@ -3443,13 +3452,13 @@ void httpd_ws_link_t::deliver_owned(peer_handle_t peer, view::rope_t frame) {
 // ---------------------------------------------------------------------------
 
 void httpd_ws_link_t::queue_send(const session_ref_t& to,
-                                 std::span<const std::span<const std::byte>> iov, bool in_call) {
+                                 std::span<const std::span<const std::byte>> iov) {
     // One destination, one block: gathered here, referenced by the peer's slot, and this
     // builder's reference dropped once it is staged.
     std::size_t total = 0;
     for (const auto& part : iov) total += part.size();
     tx_block_t* const blk = make_block({}, iov, nullptr);
-    if (stage(to, blk, total, graph::delivery_lane_t{}, in_call)) ring_doorbell(blk, total);
+    if (stage(to, blk, total, graph::delivery_lane_t{})) ring_doorbell(blk, total);
     drop_block(blk);
 }
 
@@ -3719,11 +3728,14 @@ void httpd_ws_link_t::send_in_call(const session_ref_t& to,
         return;
     }
     // A session whose in-call replies have reached what lwIP holds unacknowledged for it in
-    // this drain (kRxDrainTxUnits, ADR-0085 §7) gets the rest through its own queue, exactly as
-    // a reply from another task does (#2942): written without waiting by the flush, resumed on
-    // the link's own events, refused and counted when the session's control lane is full. Only
-    // that session's replies wait; the drain is not parked for them, so no other session's
-    // reads or replies are held behind one session's reply load.
+    // this drain (kRxDrainTxUnits, ADR-0085 §7) gets the rest through its own queue while
+    // another session reads in the same drain (#2942): written without waiting by the flush,
+    // resumed on the link's own events, refused and counted when the session's control lane is
+    // full. Only that session's replies wait; the drain is not parked for them, so no other
+    // session's reads or replies are held behind one session's reply load.
+    // The drain's only reader writes its replies here past the bound too (#2971): there is no
+    // other session for a waiting write to hold, and the write is the same bounded one every
+    // in-call reply makes, its stall rule included (send_now), never a park of the drain.
     // A tally of an earlier drain counts nothing here.
     //
     // This link's in-call replies to one session leave in the order they were made (#2971; a
@@ -3734,7 +3746,8 @@ void httpd_ws_link_t::send_in_call(const session_ref_t& to,
     // drain before the flush ran.
     if constexpr (kRxDrainPaced) {
         session_t& s = *to.slot;
-        bool behind = (s.drain.epoch == rx_drain_epoch_) & (s.drain.replies >= kRxDrainTxUnits);
+        bool behind = (s.drain.epoch == rx_drain_epoch_) & (s.drain.replies >= kRxDrainTxUnits) &
+                      (rx_drain_sessions_ > 1);
         if (s.reply_queued) {
             // Only while an in-call reply may still be queued (reply_queued): the wire frame,
             // then the waiting ones (at most kTxWaitDepth). An in-call reply of this session's
@@ -3746,9 +3759,17 @@ void httpd_ws_link_t::send_in_call(const session_ref_t& to,
                 behind |= (w->frame.lane == tx_frame_t::kInCallReply) & (w->frame.gen == to.gen);
             s.reply_queued = behind;
         }
+        // Staged with no control-queue post (#2971): this is the httpd task, and the handler
+        // flushes what its frame staged on its way out (ws_handler), so a post would only
+        // queue a second visit to the same flush.
         if (behind) {
             s.reply_queued = true;
-            queue_send(to, iov, /*in_call=*/true);
+            tx_block_t* const blk = make_block({}, iov, nullptr);
+            // Marked for the exit flush whatever stage answered: a refused frame leaves it
+            // nothing to find, and costs one walk of the sessions.
+            (void)stage(to, blk, total, graph::delivery_lane_t{}, /*in_call=*/true);
+            tx_held_.store(true, std::memory_order_relaxed);
+            drop_block(blk);
             return;
         }
     }

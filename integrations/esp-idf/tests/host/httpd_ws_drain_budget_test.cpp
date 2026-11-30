@@ -145,6 +145,24 @@ void claimed_session(int fd) {
     (void)fake_httpd::instance().deliver_frame(fd, std::span<const std::byte>(probe));
 }
 
+/** @brief Open @p fd as a second session and have it read one frame in the current drain:
+ *         the bound queues a session's replies only while another session reads in the same
+ *         drain (#2971); the drain's only reader writes them in the call. */
+void second_reader(int fd) {
+    claimed_session(fd);
+    const std::byte body[1] = {std::byte{0}};
+    (void)fake_httpd::instance().deliver_frame(fd, std::span<const std::byte>(body));
+}
+
+/** @brief Offer @p fd's queued replies the socket again and flush them: the refusals end, the
+ *         application's tick posts the flush, the server runs it. */
+void flush_queued(httpd_ws_link_t& link, int fd) {
+    fake_httpd::instance().set_nonblock_refusals(fd, 0);
+    link.flush_held();
+    while (fake_httpd::instance().run_pending() != 0) {
+    }
+}
+
 /** @brief A fresh link and a fresh drain: the core idles once before the burst starts. */
 tr::mem::poly_ptr_t<httpd_ws_link_t> fresh_link(int fd) {
     auto link = tr::mem::make_poly<httpd_ws_link_t>(tr::mem::net_source(), handle(), "/ws",
@@ -517,6 +535,8 @@ void test_an_in_call_reply_counts_for_a_stale_destination() {
     (void)fake_httpd::run_idle_hooks();
     app.arm(b);
     fake_httpd::instance().clear_sent_frames();
+    // B's socket refuses a write that does not wait, so the ninth stays visibly queued (#2971).
+    fake_httpd::instance().set_nonblock_refusals(831, 1000);
     std::atomic<int> step{0};
     std::thread httpd([&] {
         // A's frames, each answered in-call to B: eight reach B's reply bound, the ninth waits.
@@ -532,8 +552,7 @@ void test_an_in_call_reply_counts_for_a_stale_destination() {
     check(fake_httpd::instance().sent_frames().size() == 8,
           "eight replies were written in-call: B's tally was joined to this drain and counted");
     check(link->stats().rx_drain_waits == 0, "and nothing parked for them (#2942)");
-    while (fake_httpd::instance().run_pending() != 0) {
-    }
+    flush_queued(*link, 831);
     check(fake_httpd::instance().sent_frames().size() == 9,
           "the ninth went out through B's own queue");
     app.arm(nullptr);
@@ -623,15 +642,18 @@ void test_in_call_reply_bytes_end_a_drain() {
         finish(std::move(link));
         return;
     }
+    second_reader(808);  // the bound queues only while another session reads (#2971)
     const std::vector<std::byte> reply(kReply, std::byte{0x7E});
     app.arm(peer, std::span<const std::byte>(reply));
     fake_httpd::instance().clear_sent_frames();
+    // The socket refuses a write that does not wait, so a queued reply stays visible as queued
+    // (the handler's exit flush would otherwise write it at once, #2971).
+    fake_httpd::instance().set_nonblock_refusals(809, 1000);
     check(read_without_idle(809, kFrames), "every frame is read with no idle step");
     check(fake_httpd::instance().sent_frames().size() == kInCall,
           "two replies were written in-call: the session's bound (ADR-0085 §7)");
     check(link->stats().rx_drain_waits == 0, "the drain did not park for the replies (#2942)");
-    while (fake_httpd::instance().run_pending() != 0) {
-    }
+    flush_queued(*link, 809);
     check(fake_httpd::instance().sent_frames().size() == kFrames,
           "the rest went out through the session's own queue; nothing was dropped");
     app.arm(nullptr, {});
@@ -668,9 +690,11 @@ void test_reply_sizes_park_where_the_bound_says() {
             finish(std::move(link));
             return;
         }
+        second_reader(fd + 100);  // the bound queues only while another session reads (#2971)
         const std::vector<std::byte> reply(c.reply, std::byte{0x7E});
         app.arm(peer, std::span<const std::byte>(reply));
         fake_httpd::instance().clear_sent_frames();
+        fake_httpd::instance().set_nonblock_refusals(fd, 1000);  // keep the queued ones queued
         const bool read = read_without_idle(fd, c.frames + 2);
         char what[96];
         std::snprintf(what, sizeof(what), "%zu B replies: %zu written in-call, no park", c.reply,
@@ -678,8 +702,7 @@ void test_reply_sizes_park_where_the_bound_says() {
         check(read && fake_httpd::instance().sent_frames().size() == c.frames &&
                   link->stats().rx_drain_waits == 0,
               what);
-        while (fake_httpd::instance().run_pending() != 0) {
-        }
+        flush_queued(*link, fd);
         check(fake_httpd::instance().sent_frames().size() == c.frames + 2,
               "  then the queued ones go out");
         app.arm(nullptr, {});
@@ -713,8 +736,12 @@ void test_replies_past_the_bound_do_not_hold_other_sessions() {
     const std::vector<std::byte> reply(kReply, std::byte{0x7E});
     fake_httpd::instance().clear_sent_frames();
     const std::byte body[8] = {};
+    // A's socket refuses a write that does not wait, so its queued replies stay visible (#2971).
+    fake_httpd::instance().set_nonblock_refusals(860, 1000);
     std::atomic<int> step{0};
     std::thread httpd([&] {
+        // B reads first, so A is not the drain's only reader (#2971).
+        (void)fake_httpd::instance().deliver_frame(861, std::span<const std::byte>(body));
         // A asks six times, each answered in-call with 480 B: twice what its bound holds.
         app.arm(a, std::span<const std::byte>(reply));
         for (std::size_t i = 0; i < kAsks; ++i)
@@ -738,8 +765,7 @@ void test_replies_past_the_bound_do_not_hold_other_sessions() {
     }
     check(to_b == 1, "B's reply was written in-call, ahead of A's waiting replies");
     check(to_a == 3, "A's first three replies were written in-call: its bound");
-    while (fake_httpd::instance().run_pending() != 0) {
-    }
+    flush_queued(*link, 860);
     to_a = 0;
     for (const auto& f : fake_httpd::instance().sent_frames()) to_a += f.fd == 860;
     check(to_a == kAsks, "the other three waited in A's own queue and went out after");

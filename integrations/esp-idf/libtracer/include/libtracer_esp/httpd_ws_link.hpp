@@ -1711,11 +1711,7 @@ class httpd_ws_link_t final : public transport_t, public bus_link_t {
     // counted), then the one doorbell (#2095, #2195, #2146). Drops the frame (counted,
     // never aborting) when the large class is spent, on OOM, or when the flush cannot be
     // posted. The destination is a SESSION, never a bare fd — see @ref session_ref_t.
-    /** @brief Stage @p iov for @p to and ring the doorbell; @p in_call tags an in-call reply
-     *         queued past its session's bound, which later in-call replies queue behind
-     *         (#2971). */
-    void queue_send(const session_ref_t& to, std::span<const std::span<const std::byte>> iov,
-                    bool in_call = false);
+    void queue_send(const session_ref_t& to, std::span<const std::span<const std::byte>> iov);
     void queue_send(const session_ref_t& to,
                     std::span<const std::byte> frame);  // one-span sugar over the gather
     /**
@@ -2310,8 +2306,9 @@ class httpd_ws_link_t final : public transport_t, public bus_link_t {
     std::atomic<std::uint32_t> peers_frozen_{0};
     /** @brief See @ref stats_t::work_post_refused. Bumped by @ref post_flush and @ref sweep. */
     std::atomic<std::uint32_t> work_post_refused_{0};
-    /** @brief A frame was left held on a full socket by the last flush (httpd task writes,
-     *         any task reads): what @ref flush_held and the handler entry test first. */
+    /** @brief A frame waits for a flush: one left held on a full socket by the last flush, or
+     *         a reply staged in a handler call (#2971). The httpd task writes it, any task reads
+     *         it: what @ref flush_held, @ref sweep and the handler entry and exit test first. */
     std::atomic<bool> tx_held_{false};
     /**
      * @brief A flush is posted to the httpd task and has not started its walk (#2095). Set by
