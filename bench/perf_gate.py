@@ -61,6 +61,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import math
 import multiprocessing
 import os
 import pathlib
@@ -980,6 +981,38 @@ def load_null(path: pathlib.Path = NULL_FILE) -> dict[str, dict[str, float]]:
         return {}
 
 
+def layout_spread(k: str, leg: str, null: dict | None = None) -> float | None:
+    """@brief Row @p k's banked layout spread on @p leg, or None when the bank lacks it (#2906).
+
+    The bank measures one source built at several function alignments (`aa_null.py`), so the
+    spread is what code placement alone moves the row by between two builds: a relative
+    sigma of the log ratio. Importable by scripts outside this file (`step_detect.py`, a
+    release comparison).
+    """
+    s = ((load_null() if null is None else null).get(k) or {}).get(leg)
+    return None if s is None else float(s)
+
+
+def layout_null(k: str, leg: str, null: dict | None = None) -> float | None:
+    """@brief The relative move a layout change alone can explain on row @p k, @p leg (#2906):
+    the null's own multiple of the spread (`NULL_K`, `CLIFF_NULL_K` on a cliff row), with no
+    floor and no cap. None when the bank lacks the row: the caller keeps its own rule then.
+
+    It never gates. `leg_factor` caps the gate's threshold at the flat one (ruling on #1874),
+    so a move can fail the gate and still sit inside this; the report says so.
+    """
+    s = layout_spread(k, leg, null)
+    if s is None:
+        return None
+    return (CLIFF_NULL_K if k.split("/")[0] in CLIFF_MODES else NULL_K) * s
+
+
+def within_layout_null(ratio: float, bar: float | None) -> bool:
+    """@brief Whether a cand/base @p ratio is inside a @ref layout_null @p bar, in either
+    direction. False with no bar, so a row the bank lacks is never excused by it."""
+    return bar is not None and ratio > 0 and abs(math.log(ratio)) <= math.log1p(bar)
+
+
 def leg_factor(k: str, leg: str, null: dict[str, dict[str, float]]) -> tuple[float, bool, str]:
     """@brief (factor, tick guard?, source) for one leg of one key.
 
@@ -1349,16 +1382,19 @@ def _spread(rng: tuple[float, float]) -> float:
     return (hi / lo) if lo else float("inf")
 
 
-def paired_report(v: dict, label: str, unit: str, fmt: str, source: str = "") -> str:
+def paired_report(v: dict, label: str, unit: str, fmt: str, source: str = "",
+                  layout: float | None = None) -> str:
     """@brief One human-auditable line per metric: medians, ranges, the median ratio with
-    its interval, the threshold and where it came from, and the verdict path."""
+    its interval, the threshold and where it came from, the row's @ref layout_null, and the
+    verdict path. A move past the threshold that the layout null covers is named so (#2906)."""
     cr, br = v["cand_range"], v["base_range"]
     lo, hi = v["ci"]
     line = (f"      {label:<9} base {v['base_med']:>{fmt}}{unit} "
             f"[{br[0]:>{fmt}}..{br[1]:>{fmt}}]  "
             f"cand {v['cand_med']:>{fmt}}{unit} [{cr[0]:>{fmt}}..{cr[1]:>{fmt}}]  "
             f"x{v['ratio']:.3f} CI [{lo:.3f}..{hi:.3f}] vs x{v['factor']:.3f}"
-            + (f" ({source})" if source else ""))
+            + (f" ({source})" if source else "")
+            + (f" layout ±{layout:.1%}" if layout is not None else " layout n/a"))
     if v["effect"] and v.get("rule") == "flat":
         line += (f"  | effect YES, pairs {v['pairs_breached']}/{v['n']}, "
                  f"cand best {'PAST' if v['separated'] else 'WITHIN'} base median, fast mode x{v['fast_mode']:.3f}")
@@ -1367,6 +1403,8 @@ def paired_report(v: dict, label: str, unit: str, fmt: str, source: str = "") ->
                  f"CI {'excludes' if v['significant'] else 'includes'} 1, fast mode x{v['fast_mode']:.3f}")
     if v["effect"] and not v["fail"]:
         line += " -> INDISTINGUISHABLE, not failed" if v["rule"] == "ci" else " -> not failed"
+    if v["effect"] and within_layout_null(v["ratio"], layout):
+        line += " -> within layout null"
     return line
 
 
@@ -1414,7 +1452,8 @@ def gate_paired(cand: dict[str, pathlib.Path], base: dict[str, pathlib.Path],
                 continue
             v, factor, source = leg_verdict(k, key, c, b, null, tick_guarded(k))
             worst_drift = max(worst_drift, _spread(v["base_range"]))
-            print(paired_report(v, label, unit, fmt, source))
+            layout = layout_null(k, key, null)
+            print(paired_report(v, label, unit, fmt, source, layout))
             if v["fail"]:
                 lo, hi = v["ci"]
                 why = (f"{BOOT_CONF:.0%} CI [{lo:.3f}..{hi:.3f}]" if v["rule"] == "ci" else
@@ -1422,7 +1461,9 @@ def gate_paired(cand: dict[str, pathlib.Path], base: dict[str, pathlib.Path],
                 fails.append(
                     f"{k} {label} pullback: {v['cand_med']:,.0f}{unit} vs base "
                     f"{v['base_med']:,.0f}{unit} (median pair ratio x{v['ratio']:.3f}, "
-                    f"{why}, threshold x{factor:.3f} {source})")
+                    f"{why}, threshold x{factor:.3f} {source}"
+                    + (f", within layout null ±{layout:.1%}"
+                       if within_layout_null(v["ratio"], layout) else "") + ")")
     # The baseline arm cannot be moved by the candidate's code, so its worst spread is
     # this run's drift figure. It does not gate — it tells a reader whether the run was
     # worth believing at all, which is what a 2.8x baseline swing needed and never got.
@@ -1556,7 +1597,7 @@ def gate_cliff(samples: dict, null: dict | None = None) -> tuple[list[str], list
             regressed[k.split("/")[0]].add(int(k.split("/")[1]))
         if v["effect"]:
             print(f"  {k}")
-            print(paired_report(v, "p50", "ns", "9,.3f", source))
+            print(paired_report(v, "p50", "ns", "9,.3f", source, layout_null(k, "p50_ns", null)))
         if v["fail"]:
             lo, hi = v["ci"]
             why = (f"CI [{lo:.3f}..{hi:.3f}]" if v["rule"] == "ci" else

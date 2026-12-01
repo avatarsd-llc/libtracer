@@ -6,12 +6,13 @@
 #
 # The null must be measured on the gate's own host and pin (bench.slice, single-threaded
 # families on CPU 3, multi-threaded ones on 3-6) with the bench runner STOPPED, so nothing
-# else lands on those CPUs. A fit is MIN_ROUNDS (25) rounds or more, and one round of three
-# builds takes about 2.5 minutes, so the fit is measured in several WINDOWS, each one runner
+# else lands on those CPUs. A fit is MIN_ROUNDS (25) rounds or more, and one round of four
+# builds takes about 3.3 minutes, so the fit is measured in several WINDOWS, each one runner
 # stop of well under 45 minutes, plus one more window the fit never sees (held out):
 #
-#   1. build one source three times, at three function alignments (code layout moves the
-#      way an unrelated change moves it), off the bench CPUs and at low priority;
+#   1. build one source once per function alignment in ALIGNS (default, 32, 64 and 128: code
+#      layout moves the way an unrelated change moves it, and 128 reaches the placement
+#      swings #2906 measured), off the bench CPUs and at low priority;
 #   2. for each window: wait until no perf.yml or perf-local.yml run is queued or in
 #      progress, stop the bench runner, `aa_null.py measure` in bench.slice, and start the
 #      runner again. The runner is restarted after EVERY window and on ANY exit of this
@@ -41,6 +42,7 @@ BENCH_CPU_SINGLE="${BENCH_CPU_SINGLE:-3}"
 WINDOWS="${WINDOWS:-3}"          # fit windows (runner stops)
 ROUNDS="${ROUNDS:-9}"            # rounds per fit window: WINDOWS x ROUNDS >= 25
 HELD_OUT_ROUNDS="${HELD_OUT_ROUNDS:-10}"
+ALIGNS="${ALIGNS:-default 32 64 128}"  # one build per -falign-functions value (#2906)
 POLL_S="${POLL_S:-60}"
 # Optional: a lock file other bench users on this host take too (`flock <file> <cmd>`). Each
 # window holds it from before the runner stops until the runner is started again, so a
@@ -88,14 +90,15 @@ trap restart_runner EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-# --- 1. three layouts of one source, built off the bench CPUs ---------------------------
+# --- 1. one layout of the source per ALIGNS value, built off the bench CPUs -------------
 mkdir -p "$WORK"
 if [[ ! -d "$WORK/src" ]]; then
   mkdir "$WORK/src"
   git -C "$ROOT" archive HEAD | tar -x -C "$WORK/src"
 fi
 builds=()
-for align in default 32 64; do
+read -r -a aligns <<<"$ALIGNS"
+for align in "${aligns[@]}"; do
   dir="$WORK/$REV-align-$align"
   flags=()
   [[ $align != default ]] && flags=(-DCMAKE_CXX_FLAGS="-falign-functions=$align")

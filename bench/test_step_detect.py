@@ -204,6 +204,51 @@ class CurrentStore(unittest.TestCase):
         self.assertEqual(sd.store_steps(_store(), recent=5), [])
 
 
+class LayoutNull(unittest.TestCase):
+    """@brief #2906: a step inside a banked row's layout bar is not called slower or faster."""
+
+    LAT = "libtracer bench-local latency (ns, smaller is better, fixed pinned host)"
+
+    def _steps(self, name: str, null: dict) -> list[dict]:
+        vals = [100.0] * 8 + [112.0] * 8  # +12%: a step on a quiet row
+        entries = [{"commit": {"id": f"{n:07x}"}, "benches": [
+            {"name": name, "unit": "ns", "value": v}]} for n, v in enumerate(vals)]
+        return sd.store_steps({"entries": {self.LAT: entries}}, null=null)
+
+    def test_store_rows_map_to_the_gate_keys_the_bank_uses(self):
+        self.assertEqual(sd.bank_key("store-lat NARROW net-fwd p50"),
+                         ("store-lat-narrow-net-fwd/32/1/1", "p50_ns"))
+        self.assertEqual(sd.bank_key("inproc 64B/fan1/1ep p50 latency"),
+                         ("inproc/64/1/1", "p50_ns"))
+        self.assertEqual(sd.bank_key("inproc 64B/fan1/1ep throughput"),
+                         ("inproc/64/1/1", "deliv_s"))
+        self.assertEqual(sd.bank_key("inproc 64B/fan1/1ep ns/delivery"),
+                         ("inproc/64/1/1", "deliv_s"))
+        self.assertIsNone(sd.bank_key("inproc 64B/fan1/1ep p99 latency"))
+        self.assertIsNone(sd.bank_key("heap bytes per forward (probe)"))
+
+    def test_a_step_inside_the_layout_bar_is_within_layout_null(self):
+        null = {"store-lat-narrow-net-fwd/32/1/1": {"p50_ns": 0.05}}  # bar 4 x 5% = 20%
+        (st,) = self._steps("store-lat NARROW net-fwd p50", null)
+        self.assertTrue(st["within_layout"])
+        self.assertAlmostEqual(st["layout"], sd.STEP_SIGMAS * 0.05)
+        self.assertIn("within layout null", sd.fmt_move(st, verdict=True))
+        self.assertIn(" layout ", sd.text_report([st]))
+
+    def test_a_step_past_the_layout_bar_keeps_its_direction(self):
+        null = {"store-lat-narrow-net-fwd/32/1/1": {"p50_ns": 0.01}}  # bar 4%
+        (st,) = self._steps("store-lat NARROW net-fwd p50", null)
+        self.assertFalse(st["within_layout"])
+        self.assertTrue(st["regression"])
+        self.assertIn("worse", sd.fmt_move(st, verdict=True))
+
+    def test_a_row_the_bank_lacks_keeps_the_rule_it_had(self):
+        (st,) = self._steps("store-lat MID net-fwd p50", {})
+        self.assertIsNone(st["layout"])
+        self.assertFalse(st["within_layout"])
+        self.assertIn("SLOWER", sd.text_report([st]))
+
+
 class PageAndCharts(unittest.TestCase):
     """@brief The page lists steps, the chart payload carries them, the trend view draws them."""
 

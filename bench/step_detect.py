@@ -41,6 +41,13 @@ quiet row fires on every third point of a noisy one.
 - **Why the floor.** `STEP_FLOOR` is the host guard's A/A band: two back-to-back runs of
   the SAME binary may disagree by that much before a sample counts as contaminated, so a
   move inside it is a move the instrument cannot attribute to the code.
+- **The layout null (#2906).** Every merge is a new build, so a merge that changes no hot
+  instruction can still move a row by where the linker puts its hot functions:
+  `store-lat net-fwd/32` stepped about 25% at two merges that changed no forward-path code.
+  A same-binary band cannot see that. A row the perf gate's bank carries (`aa_null.json`,
+  one source at several function alignments) gets a layout bar, `STEP_SIGMAS` x its banked
+  spread (`perf_gate.layout_spread`); a step no larger than that is reported as **within
+  layout null**, never as slower or faster. A row the bank lacks keeps the rule above.
 
 Point indices are store-entry indices (the charts' x-axis), so a step's index is the first
 recorded commit that measured the new level. The merge that caused it lies between that
@@ -68,6 +75,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 REPO = HERE.parent
 sys.path.insert(0, str(HERE))
 import host_guard  # noqa: E402
+import perf_gate  # noqa: E402
 
 # ---------------------------------------------------------------------------
 # the decision rule's named constants
@@ -102,6 +110,27 @@ PAGE_ROWS = 40
 """@brief At most this many steps are tabled on the page, largest first."""
 
 _BIGGER_IS_BETTER = "bigger is better"
+_STORE_LAT_ROW = re.compile(r"^store-lat (\S+) (\S+) p50$")
+_POINT_ROW = re.compile(r"^(\S+) (\d+)B/fan(\d+)/(\d+)ep (p50 latency|throughput|ns/delivery)$")
+_POINT_LEG = {"p50 latency": "p50_ns", "throughput": "deliv_s", "ns/delivery": "deliv_s"}
+
+
+def bank_key(name: str) -> tuple[str, str] | None:
+    """@brief The perf gate's (row key, leg) for store row @p name, or None when the gate
+    has no such leg (a p99, a memory row): the key `aa_null.json` banks it under."""
+    m = _STORE_LAT_ROW.match(name)
+    if m:
+        return f"{perf_gate.STORE_LAT_PREFIX}{m[1].lower()}-{m[2]}/32/1/1", "p50_ns"
+    m = _POINT_ROW.match(name)
+    return (f"{m[1]}/{m[2]}/{m[3]}/{m[4]}", _POINT_LEG[m[5]]) if m else None
+
+
+def layout_bar(name: str, null: dict) -> float | None:
+    """@brief Row @p name's layout bar, `STEP_SIGMAS` x its banked layout spread, as a
+    relative (log) move; None when the bank does not carry the row (#2906)."""
+    key = bank_key(name)
+    s = perf_gate.layout_spread(*key, null) if key else None
+    return None if s is None else STEP_SIGMAS * s
 
 
 # ---------------------------------------------------------------------------
@@ -223,15 +252,18 @@ def rows_of(entries: list[dict]) -> dict[str, dict]:
     return out
 
 
-def store_steps(data: dict, recent: int | None = None) -> list[dict]:
+def store_steps(data: dict, recent: int | None = None, null: dict | None = None) -> list[dict]:
     """@brief Every step in every row of every suite of a benchmark-action store.
 
     With @p recent, only steps whose first point is among the last @p recent recorded
     commits of its suite. Each step carries its row, suite, unit, the recorded commit that
     first measured the new level (`sha`), the recorded commit before it (`prev_sha`), and
-    whether it made the row slower (`regression`).
+    whether it made the row slower (`regression`), plus the row's layout bar (`layout`, None
+    when the bank lacks the row) and whether the step is within it (`within_layout`, #2906).
+    @p null is the bank's rows (default: `aa_null.json`).
     """
     steps: list[dict] = []
+    null = perf_gate.load_null() if null is None else null
     for suite, entries in (data.get("entries") or {}).items():
         if not entries:
             continue
@@ -239,14 +271,16 @@ def store_steps(data: dict, recent: int | None = None) -> list[dict]:
         first_recent = 0 if recent is None else max(0, len(entries) - recent)
         shas = [str((e.get("commit") or {}).get("id", "")) for e in entries]
         for name, row in rows_of(entries).items():
+            bar = layout_bar(name, null)
             for st in find_steps(row["pts"]):
                 if st["i"] < first_recent:
                     continue
                 up = st["after"] > st["before"]
-                steps.append(dict(st, row=name, suite=suite, unit=row["unit"],
-                                  sha=shas[st["i"]],
-                                  prev_sha=shas[st["i"] - 1] if st["i"] > 0 else "",
-                                  regression=(up != bigger)))
+                st = dict(st, row=name, suite=suite, unit=row["unit"], sha=shas[st["i"]],
+                          prev_sha=shas[st["i"] - 1] if st["i"] > 0 else "",
+                          regression=(up != bigger), layout=bar)
+                st["within_layout"] = bar is not None and magnitude(st) <= bar
+                steps.append(st)
     steps.sort(key=lambda s: (s["i"], s["row"]))
     return steps
 
@@ -303,9 +337,13 @@ def fmt_value(v: float, unit: str) -> str:
 
 
 def fmt_move(step: dict, verdict: bool = False) -> str:
-    """@brief `28 ns → 56 ns (+100%)`, or `(+100%, worse)` with @p verdict."""
+    """@brief `28 ns → 56 ns (+100%)`, or `(+100%, worse)` with @p verdict; a step inside its
+    row's layout bar reads `within layout null` instead of worse or better (#2906)."""
     pct = (step["after"] / step["before"] - 1.0) * 100.0
-    tail = (", worse" if step["regression"] else ", better") if verdict else ""
+    tail = ""
+    if verdict:
+        tail = (f", within layout null ±{step['layout']:.0%}" if step.get("within_layout")
+                else ", worse" if step["regression"] else ", better")
     return (f"{fmt_value(step['before'], step['unit'])} → {fmt_value(step['after'], step['unit'])}"
             f" ({pct:+.0f}%{tail})")
 
@@ -344,7 +382,11 @@ def page_block(local: dict | None) -> str:
     rule = (f"A **step** is a row that moves beyond its own threshold and holds there for "
             f"{HOLD_POINTS} consecutive recorded points. The threshold is per row: "
             f"{STEP_SIGMAS:g}× the row's robust point-to-point spread, more than one tick of "
-            f"its clock, and never below {STEP_FLOOR:.0%}, the host guard's A/A band. "
+            f"its clock, and never below {STEP_FLOOR:.0%}, the host guard's A/A band. A step "
+            f"on a row the perf gate's layout null covers, and no larger than "
+            f"{STEP_SIGMAS:g}× that row's banked spread across function alignments, is marked "
+            f"**within layout null**: every merge is a new build, and code placement alone "
+            f"moves such a row that far. "
             f"bench-local's noise runs from about 1% to about 9% by row family, so one global "
             f"percentage would either miss steps on quiet rows or fire on noisy ones. A single "
             f"contaminated sample moves one point and is never a step. Each step is marked on "
@@ -373,9 +415,12 @@ def text_report(steps: list[dict]) -> str:
         return "no sustained steps"
     out = []
     for s in steps:
+        verdict = ("layout" if s.get("within_layout")
+                   else "SLOWER" if s["regression"] else "faster")
+        lay = f", layout {s['layout']:.0%}" if s.get("layout") is not None else ""
         out.append(f"{s['sha'][:7]} (after {s['prev_sha'][:7] or '-'})  "
-                   f"{'SLOWER' if s['regression'] else 'faster'}  {fmt_move(s)}  "
-                   f"[bar {s['threshold']:.0%}]  {s['row']}")
+                   f"{verdict}  {fmt_move(s)}  "
+                   f"[bar {s['threshold']:.0%}{lay}]  {s['row']}")
     return "\n".join(out)
 
 

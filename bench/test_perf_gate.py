@@ -265,6 +265,30 @@ class ThresholdBoundary(unittest.TestCase):
         self.assertFalse(tput([63, 101], [100, 100])["fail"])
         self.assertTrue(tput([63, 62], [100, 100])["fail"])
 
+    def test_layout_null_is_the_uncapped_null_multiple(self):
+        """#2906: the layout null is the bank's multiple of the spread, no floor, no cap."""
+        null = {"k": {"p50_ns": 0.24}, "cliff-alloc-heap/64/1/1": {"p50_ns": 0.1}}
+        self.assertAlmostEqual(pg.layout_null("k", "p50_ns", null), pg.NULL_K * 0.24)
+        self.assertAlmostEqual(pg.layout_null("cliff-alloc-heap/64/1/1", "p50_ns", null),
+                               pg.CLIFF_NULL_K * 0.1)
+        self.assertIsNone(pg.layout_null("k", "mean_ns", null))
+        self.assertIsNone(pg.layout_null("absent", "p50_ns", null))
+        self.assertTrue(pg.within_layout_null(1.06, 0.72))
+        self.assertTrue(pg.within_layout_null(1 / 1.06, 0.72))
+        self.assertFalse(pg.within_layout_null(1.80, 0.72))
+        self.assertFalse(pg.within_layout_null(1.06, None), "an unbanked row is never excused")
+
+    def test_report_names_the_layout_null_and_never_changes_the_verdict(self):
+        """A move past the threshold but inside the layout null is named, and still fails."""
+        v = pg.paired_verdict([120.0] * 8, [100.0] * 8, 1.15, False)
+        self.assertTrue(v["fail"])
+        line = pg.paired_report(v, "p50", "ns", "9,.3f", "cap", 0.72)
+        self.assertIn("layout ±72.0%", line)
+        self.assertIn("within layout null", line)
+        self.assertIn("layout n/a", pg.paired_report(v, "p50", "ns", "9,.3f", "flat"))
+        self.assertNotIn("within layout null",
+                         pg.paired_report(v, "p50", "ns", "9,.3f", "flat"))
+
     def test_null_threshold_is_three_spreads_with_a_floor(self):
         null = {"k": {"p50_ns": 0.03, "mean_ns": 0.001, "deliv_s": 0.03}}
         self.assertAlmostEqual(pg.leg_factor("k", "p50_ns", null)[0], 1.09)
