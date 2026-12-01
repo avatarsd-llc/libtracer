@@ -319,24 +319,28 @@ class msquic_endpoint_t {
      * @name Peer-departure eviction seam (RFC-0009 §D extended to peer
      *       departure — #453 for ws/tcp, #455 for quic/webtransport). The
      *       tcp_transport_t departure discipline, msquic-flavored: fire the
-     *       outer transport's link-down notifier when the ONE peer's connection
+     *       outer transport's link-state notifier when the ONE peer's connection
      *       goes down (or is displaced by the one-peer replacement harvest), but
      *       NEVER during our own teardown. Purely host-side — no wire bytes.
      * @{
      */
-    /** @brief The link-down notifier fn (a thunk to the outer
-     *         transport_t::notify_down), wired at construction. */
-    using link_down_fn_t = void (*)(void* ctx);
-    link_down_fn_t link_down_fn = nullptr; /**< @brief The outer notify_down thunk (null ⇒ never
-                                                       notifies). */
-    void* link_down_ctx = nullptr;         /**< @brief Its ctx — the outer transport. */
+    /** @brief The link-state notifier fn (a thunk to the outer transport_t::notify_up or
+     *         notify_down, by @p up), wired at construction. */
+    using link_state_fn_t = void (*)(void* ctx, bool up);
+    link_state_fn_t link_state_fn = nullptr; /**< @brief The outer thunk (null ⇒ never
+                                                         notifies). */
+    void* link_state_ctx = nullptr;          /**< @brief Its ctx — the outer transport. */
+    /** @brief The link is up at CONNECTED, so the base reports the up there. Webtransport
+     *         clears it: its link is up only once its session is, and it reports that up
+     *         itself (@ref fire_link_up, #2835). */
+    bool up_at_connected = true;
     /** @brief Set true once @ref teardown begins, BEFORE any handle is closed:
      *         the tcp_transport_t `stop_` guard. A connection-shutdown callback
      *         that drains during our own teardown must not fire the notifier (it
      *         would re-enter a routing plane being disposed). */
     std::atomic<bool> stopping{false};
     /** @brief Armed when a dial starts (a DIAL link's whole life, its failed handshake
-     *         included, ends in ONE down fire) or at CONNECTED (a LISTEN peer), and
+     *         included, ends in ONE down fire) or by the up (@ref fire_link_up), and
      *         consumed by that one departure fire: a listen peer that never came up flowed
      *         no frames (nothing to evict), and the SHUTDOWN_COMPLETE trailing a hangup —
      *         or a replacement harvest after the callback already fired — must not
@@ -386,7 +390,7 @@ class msquic_endpoint_t {
     }
 
     /**
-     * @brief Fire the outer transport's link-down notifier for a DEPARTED peer
+     * @brief Fire the outer transport's link-state notifier for a DEPARTED peer
      *        — once per established connection, and NEVER during our own
      *        teardown.
      *
@@ -403,7 +407,19 @@ class msquic_endpoint_t {
     void fire_link_down() {
         if (stopping.load(std::memory_order_relaxed)) return;  // our own teardown
         if (!link_established.exchange(false, std::memory_order_relaxed)) return;  // once, if up
-        if (link_down_fn != nullptr) link_down_fn(link_down_ctx);
+        if (link_state_fn != nullptr) link_state_fn(link_state_ctx, false);
+    }
+
+    /** @brief Fire the outer transport's link-state notifier with an up: the link's one
+     *         connection, a new one after construction or after a departure, can carry
+     *         frames now (#2835). Never during our own teardown; from a callback, with no
+     *         conn_m held, the @ref fire_link_down discipline. */
+    void fire_link_up() {
+        // Arms the down's latch: a link that reported up owes exactly one down. A listen
+        // peer that never came up flowed no frames, and reports neither.
+        link_established.store(true, std::memory_order_relaxed);
+        if (stopping.load(std::memory_order_relaxed)) return;  // our own teardown
+        if (link_state_fn != nullptr) link_state_fn(link_state_ctx, true);
     }
 
     /** @brief True while pre-sink ingress must stay in msquic's window: the
@@ -759,7 +775,7 @@ class msquic_endpoint_t {
         assert(!on_callback_thread() && "a QUIC teardown runs off every callback thread");
         // Our own teardown: latch the departure guard BEFORE any Close, so a
         // shutdown callback draining under the Closes below cannot fire the
-        // link-down notifier into a routing plane being disposed (the
+        // link-state notifier into a routing plane being disposed (the
         // tcp_transport_t `stop_` guard — fire only on a REMOTE departure).
         stopping.store(true, std::memory_order_relaxed);
         // 1. Stop accepting: ListenerClose blocks until listener callbacks
@@ -845,9 +861,8 @@ class msquic_endpoint_t {
                 // The hook first: a dialer's frame stream is in place before link_up() says
                 // so, so a sender that waited for up is not dropped for a missing stream.
                 self->on_connected(conn_h);
-                self->link_established.store(true,
-                                             std::memory_order_relaxed);  // arm the fire latch
                 self->up.store(true, std::memory_order_relaxed);
+                if (self->up_at_connected) self->fire_link_up();  // after link_up() says so
                 return QUIC_STATUS_SUCCESS;
             case QUIC_CONNECTION_EVENT_PEER_STREAM_STARTED:
                 return self->on_peer_stream_started(conn_h, ev);

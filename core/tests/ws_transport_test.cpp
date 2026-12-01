@@ -52,6 +52,7 @@
 #include "libtracer/rope.hpp"
 #include "libtracer/transport_ws.hpp"
 #include "libtracer/ws.hpp"
+#include "link_edge_log.hpp"
 #include "test_support.hpp"
 
 namespace {
@@ -920,8 +921,10 @@ struct inbound_probe_t {
         }
         cv.notify_all();
     }
-    /** @brief The `{fn, ctx}` link-down notifier: record the answer outside a delivery. */
-    static void on_down(void* ctx, bool /*up*/) {
+    /** @brief The `{fn, ctx}` link-state notifier's down: record the answer outside a
+     *         delivery. */
+    static void on_down(void* ctx, bool up) {
+        if (up) return;
         auto* self = static_cast<inbound_probe_t*>(ctx);
         {
             const std::lock_guard lock(self->m);
@@ -1503,7 +1506,8 @@ struct down_latch_t {
     bool fired = false;
 
     /** @brief The `%transport_t::link_state_fn_t` entry point; @p ctx is the latch. */
-    static void notify(void* ctx, bool /*up*/) {
+    static void notify(void* ctx, bool up) {
+        if (up) return;
         auto* self = static_cast<down_latch_t*>(ctx);
         {
             const std::lock_guard lock(self->m);
@@ -1880,6 +1884,36 @@ void test_client_fails_the_connection_on_a_reserved_control_opcode() {
 
 }  // namespace
 
+/**
+ * @brief #2835 — a FLAT ws server's notifier brackets the runs with a session open: an up
+ *        at the first 101, a down at the last departure, agreeing with `link_up()`, and a
+ *        new session after that is a new up.
+ */
+void test_flat_server_up_on_first_session() {
+    std::printf("transport_ws server — flat: up on the first session, down on the last (#2835):\n");
+    tr::net::ws_server_transport_t server(0);
+    check(server.ok(), "flat server bound");
+    auto ignore = [](std::span<const std::byte>) {};
+    server.set_receiver(ignore);
+    const tr::testing::link_edge_log_t log(server);
+    check(!server.link_up() && log.seq().empty(), "with no session the flat link is down, silent");
+
+    const int a = tcp_connect(server.local_port());
+    check(a >= 0 && raw_handshake(a) && log.wait_for("U", 2s),
+          "the first 101 is one up, and link_up() agrees");
+    const int b = tcp_connect(server.local_port());
+    check(b >= 0 && raw_handshake(b), "a second session opens");
+    if (b >= 0) ::close(b);
+    if (a >= 0) ::close(a);
+    check(log.wait_for("UD", 2s) && !server.link_up(),
+          "the second session reported nothing; the last departure is one down");
+    const int c = tcp_connect(server.local_port());
+    check(c >= 0 && raw_handshake(c) && log.wait_for("UDU", 2s) && server.link_up(),
+          "a session after the last departure is a new up");
+    if (c >= 0) ::close(c);
+    check(log.wait_for("UDUD", 2s), "and its departure a new down");
+}
+
 int main() {
     // #1438 — see tcp_test's twin of this guard: the `bus`-labelled cases below reach the
     // peer-named tier through `bus()`, which a build with no bus module answers null, so
@@ -1901,6 +1935,7 @@ int main() {
     test_close_peer();
     test_flat_server_rejects_peer_receiver();
     test_flat_server_inbound_peer_only_inside_a_delivery();
+    test_flat_server_up_on_first_session();
     test_peer_named_server_does_not_downgrade_to_flat();
     test_frame_pipelined_behind_the_101();
     test_push_on_connect_waits_for_start_receiving();

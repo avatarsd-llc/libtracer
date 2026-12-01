@@ -44,6 +44,7 @@
 #include <cstdio>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <span>
 #include <string>
 #include <string_view>
@@ -264,8 +265,8 @@ void test_dtor_joins_the_notification() {
 // ---------------------------------------------------------------------------
 
 /** @brief The `transport_t::link_state_fn_t` thunk: counts WHOLE-LINK down notifications. */
-void on_link_down(void* ctx, bool /*up*/) {
-    static_cast<std::atomic<unsigned>*>(ctx)->fetch_add(1);
+void on_link_down(void* ctx, bool up) {
+    static_cast<std::atomic<unsigned>*>(ctx)->fetch_add(up ? 0U : 1U);
 }
 
 /**
@@ -328,12 +329,64 @@ void test_flat_link_down_only_on_last_session() {
     task.run_on_task([] { fake_httpd::instance().close_all(); });
 }
 
+/** @brief The link's edges, `U` or `D` each, with `!` after one `link_up()` disagreed with
+ *         when it fired (#2835). Fired on the httpd task, read under the mutex. */
+struct edge_log_t {
+    const tr::net::transport_t* link = nullptr; /**< @brief The link it records. */
+    mutable std::mutex m;                       /**< @brief Guards @ref seq. */
+    std::string seq;                            /**< @brief The edges so far. */
+    /** @brief The notifier body. */
+    static void fire(void* ctx, bool up) {
+        auto* const self = static_cast<edge_log_t*>(ctx);
+        const bool agrees = self->link->link_up() == up;
+        const std::lock_guard lock(self->m);
+        self->seq += up ? 'U' : 'D';
+        if (!agrees) self->seq += '!';
+    }
+    /** @brief The edges so far. */
+    [[nodiscard]] std::string read() const {
+        const std::lock_guard lock(m);
+        return seq;
+    }
+};
+
+/**
+ * @brief #2835 — a FLAT link's notifier brackets the runs with a session open: an up at the
+ *        first claim, a down at the last departure, agreeing with `link_up()`, and a session
+ *        claimed after that is a new up.
+ */
+void test_flat_link_up_on_first_session() {
+    std::printf("flat link: up on the first session, down on the last (#2835):\n");
+    server_task_t task;
+    auto link = tr::mem::make_poly<httpd_ws_link_t>(tr::mem::net_source(), handle(), "/ws");
+    check(link->ok(), "the adopting link registered its URI");
+    edge_log_t log;
+    log.link = link.get();
+    link->set_link_state_notifier(&edge_log_t::fire, &log);
+    check(!link->link_up() && log.read().empty(), "with no session the flat link is down, silent");
+
+    claim_session(task, 910);
+    check(log.read() == "U", "the first claim is one up, and link_up() agrees");
+    claim_session(task, 911);
+    check(log.read() == "U", "a second claim reports nothing: the link was already up");
+    task.run_on_task([] { fake_httpd::instance().close_session(910); });
+    task.run_on_task([] { fake_httpd::instance().close_session(911); });
+    check(wait_for([&] { return log.read() == "UD"; }, kPatience) && !link->link_up(),
+          "the mid-life departure reported nothing; the last one is one down");
+    claim_session(task, 912);
+    check(log.read() == "UDU" && link->link_up(), "a session after the last departure is a new up");
+
+    link.reset();
+    task.run_on_task([] { fake_httpd::instance().close_all(); });
+}
+
 }  // namespace
 
 int main() {
     test_gate_released_across_notifier();
     test_dtor_joins_the_notification();
     test_flat_link_down_only_on_last_session();
+    test_flat_link_up_on_first_session();
     std::printf("%s\n", g_failures == 0 ? "OK" : "FAILURES");
     return g_failures == 0 ? 0 : 1;
 }
