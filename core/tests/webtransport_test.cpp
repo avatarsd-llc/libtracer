@@ -383,9 +383,13 @@ void test_up_at_every_session() {
               "the dialer's session is its one up, when its notifier was in place for it");
     }
     check(log.wait_for("UD", 5000ms) && !listener.link_up(), "the peer leaving is one down");
-    webtransport_transport_t second("127.0.0.1", listener.local_port(), "/", dev_tls());
-    check(wait_session(second) && log.wait_for("UDU", 3000ms),
-          "the next session is a new up, never a second down");
+    {
+        webtransport_transport_t second("127.0.0.1", listener.local_port(), "/", dev_tls());
+        check(wait_session(second) && log.wait_for("UDU", 3000ms),
+              "the next session is a new up, never a second down");
+    }
+    // Its departure fires on msquic's thread, so it is awaited here, while the log stands.
+    check(log.wait_for("UDUD", 5000ms), "and its leaving a new down");
 }
 
 void test_big_frame_chunking() {

@@ -1792,11 +1792,15 @@ void test_flat_server_up_on_first_session() {
     a.reset();
     check(log.wait_for("UD", 2s) && !server.link_up(), "the last departure is one down");
 
-    tcp_transport_t c("127.0.0.1", server.local_port());
-    c.start_receiving();
-    c.send(test_frame(2, 0xC1));
+    std::optional<tcp_transport_t> c;
+    c.emplace("127.0.0.1", server.local_port());
+    c->start_receiving();
+    c->send(test_frame(2, 0xC1));
     check(srv_rx_sink.wait_for_count(4, 2s) && log.wait_for("UDU", 2s) && server.link_up(),
           "a session after the last departure is a new up");
+    // Its departure fires on the poll thread, so it is awaited here, while the log stands.
+    c.reset();
+    check(log.wait_for("UDUD", 2s), "and its departure a new down");
 }
 
 /**
@@ -1819,10 +1823,14 @@ void test_listener_up_on_every_accept() {
               "the first accept is one up, and link_up() agrees");
     }
     check(log.wait_for("UD", 2s) && !listener.link_up(), "the peer leaving is one down");
-    raw_client_t second(listener.local_port());
-    second.write(record(test_frame(4, 0x52)));
-    check(at_listener.wait_for_count(2, 2s) && log.wait_for("UDU", 2s),
-          "the re-accept is a new up, never a second down");
+    {
+        raw_client_t second(listener.local_port());
+        second.write(record(test_frame(4, 0x52)));
+        check(at_listener.wait_for_count(2, 2s) && log.wait_for("UDU", 2s),
+              "the re-accept is a new up, never a second down");
+    }
+    // Its departure fires on the poll thread, so it is awaited here, while the log stands.
+    check(log.wait_for("UDUD", 2s), "and its leaving a new down");
 }
 
 int main() {
