@@ -719,6 +719,67 @@ void test_slot_size() {
 
 }  // namespace
 
+/** @brief The flush the #2888 case holds inside its claim, and the case's view of it. */
+struct held_flush_t {
+    std::mutex m;
+    std::condition_variable cv;
+    bool entered = false;   // the flush holds the role, inside the hook
+    bool returned = false;  // the flush returned
+    bool release = false;   // the hook may return
+};
+held_flush_t g_held;
+
+/**
+ * @brief #2888: a flush that finds nothing waiting takes no writer role, so a send beside it
+ *        writes directly.
+ *
+ * The send's frame cannot wait (its builder answers null, as a link's frame over its TX budget
+ * does), so it is written only if the send takes the direct path. A flush held inside its claim
+ * by the seam would push it onto the waiting path, where it is shed. The case waits for the
+ * flush to either reach the seam or return, both definite events, and sends then.
+ */
+void test_empty_flush_takes_no_role() {
+    std::printf("a flush that finds nothing waiting leaves a send beside it the direct path:\n");
+    counting_source_t src;
+    egress_t eg(src);
+    egress_peer_t p;
+    eg.open(p);
+    fake_sock_t sock;
+    tr::detail::egress_flush_hook = [] noexcept {
+        std::unique_lock l(g_held.m);
+        g_held.entered = true;
+        g_held.cv.notify_all();
+        g_held.cv.wait(l, [] { return g_held.release; });
+    };
+    std::thread flusher([&] {
+        (void)flush(eg, p, sock);
+        const std::lock_guard l(g_held.m);
+        g_held.returned = true;
+        g_held.cv.notify_all();
+    });
+    {
+        std::unique_lock l(g_held.m);
+        g_held.cv.wait(l, [] { return g_held.entered || g_held.returned; });
+    }
+    const bytes_t own(8, std::byte{7});
+    tr::net::egress_once_t cannot_wait([]() -> egress_frame_t* { return nullptr; });
+    const egress_result_t r = eg.send(
+        p, lane_of(&vertex_a, 4), cannot_wait, [&] { return sock.write(own); },
+        [&](const egress_frame_t& f, std::size_t off) { return sock.write(f, off); },
+        [&] { ++sock.condemned; });
+    {
+        const std::lock_guard l(g_held.m);
+        g_held.release = true;
+        g_held.cv.notify_all();
+    }
+    flusher.join();
+    tr::detail::egress_flush_hook = nullptr;
+    check(r.shed == 0 && marks(sock.got) == std::vector<std::uint8_t>{7},
+          "the send is written directly, not shed");
+    eg.close(p);
+    check(src.live.load() == 0, "nothing leaked");
+}
+
 int main() {
     std::printf("== #2144: the shared-frame egress module ==\n");
     test_slot_size();
@@ -729,6 +790,7 @@ int main() {
     test_stalls_are_counted_never_judged();
     test_sample_never_stalls();
     test_close_and_refusal();
+    test_empty_flush_takes_no_role();
     test_stalled_peer_does_not_delay_others();
     test_lane_lock_is_per_peer();
     test_close_races_senders();
