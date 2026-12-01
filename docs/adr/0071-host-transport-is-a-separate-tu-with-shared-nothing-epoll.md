@@ -92,6 +92,8 @@ Related: `p999` is not a reportable statistic on this project's harness at any s
 
 **What changes.** This ADR made the server transport the unit of I/O waiting and left every dialer and UDP link on its own thread. **Each node now has one wait module that owns every socket wait on the node**: server sessions, dialers and UDP links. Links own no threads. The module has one adapter per target: an `epoll` set on the WIDE host, lwIP callbacks that only enqueue and ring one doorbell to the app's task on MID, and the same callbacks polled by the app's loop under lwIP `NO_SYS=1` on NARROW. Graph code never runs in the tcpip task. The wait has no timeout; shutdown wakes it.
 
+> **Scoping note (2026-12-01, [#2832](https://github.com/avatarsd-llc/libtracer/issues/2832)):** The NARROW adapter named in this paragraph (lwIP callbacks polled under `NO_SYS=1`) is unbuilt design, not the current NARROW profile. No `NO_SYS` path exists, and the lwIP-callback adapter it would reuse is still open as MID work in [#2148](https://github.com/avatarsd-llc/libtracer/issues/2148). NARROW today is the CAN/UART leaf with no lwIP: [ADR-0037](0037-net-side-channels-dissolve-into-vertex-tree-compositor.md) (the 16 KB node runs a synchronous substrate) and [Rung 1 of 12-deployment-profiles.md](../reference/12-deployment-profiles.md). The sentence stays as the record of the intended design.
+
 **Why.** Counts from the 2026-10 peer-cost study:
 
 | | WIDE x86 (measured) | MID C6 ([est], from code) |

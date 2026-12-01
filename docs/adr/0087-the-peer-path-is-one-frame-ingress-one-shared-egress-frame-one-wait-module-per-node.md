@@ -80,6 +80,8 @@ Native-window hold ([ADR-0081](0081-pre-sink-ingress-native-window-hold-or-named
 | MID (ESP-IDF, lwIP) | **lwIP callbacks**: a callback only enqueues a reference and rings one doorbell to the app's task | the app's task |
 | NARROW (lwIP `NO_SYS=1`) | the same callbacks, no OS | **the app's loop polls** the wait module |
 
+> **Scoping note (2026-12-01, [#2832](https://github.com/avatarsd-llc/libtracer/issues/2832)):** The NARROW row above, and every NARROW-with-lwIP reading of this section, describes unbuilt design, not the current NARROW profile. No `NO_SYS` path exists, and the lwIP-callback adapter it would reuse is still open as MID work in [#2148](https://github.com/avatarsd-llc/libtracer/issues/2148). NARROW today is the CAN/UART leaf with no lwIP: [ADR-0037](0037-net-side-channels-dissolve-into-vertex-tree-compositor.md) (the 16 KB node runs a synchronous substrate) and [Rung 1 of 12-deployment-profiles.md](../reference/12-deployment-profiles.md). The row stays as the record of the intended design.
+
 **Graph code never runs in the tcpip task.** On MID and NARROW the lwIP callback does no decoding, routing or delivery. It hands the `pbuf` reference across and returns.
 
 **The wait has no timeout.** It blocks until a socket is ready or the node shuts down, and shutdown wakes it. That deletes the 100 ms receive and poll timeouts on the host and the 200 ms poll in the ESP WS client, so idle wakeups go to 0. Deadlines remain the application's, through a seam that takes `now` from the app's clock.
