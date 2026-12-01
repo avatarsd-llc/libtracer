@@ -114,7 +114,9 @@ TRANSPORT_ROWS = (
     # 9,322 -> 9,324 B (+2): #2910, teardown announces every open session's departure.
     # 9,324 -> 9,402 B (+78): #2970, a broadcast counts the sessions it skips, and a
     # session the application closed is no longer listed.
-    ("socket endpoint (shared by UDP and TCP)", ("posix_endpoint",), 9402, None),
+    # 9,402 -> 9,510 B (+108): #2997, the stream listeners publish each session's READ
+    # refusals (enumerate_peer_stats; enumerate_peers is the same walk).
+    ("socket endpoint (shared by UDP and TCP)", ("posix_endpoint",), 9510, None),
     ("CAN (transport_can + TWAI link)", ("transport_can", "twai_link", "socketcan_link_stub"),
      None, "compiled, not linked: full_node creates no CAN connection, so --gc-sections drops it"),
     ("WebSocket (httpd server + client link)", ("httpd_ws_link", "esp_ws_client_link"),
