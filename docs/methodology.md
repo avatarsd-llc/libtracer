@@ -624,16 +624,15 @@ Details that make these trustworthy:
   From #2906 it builds a fourth layout, `-falign-functions=128`, so the next bank also covers
   the placement swings that setting reaches.
 - **The layout null beside each row (#2906).** Every gated line also prints the row's
-  **layout null**: the bank's own multiple of its spread (3×, 5× on a cliff row) with no
-  floor and no cap, the move code placement alone explains between two builds of one source.
-  A move past the row's threshold that sits inside it is named `within layout null`. It never
-  changes a verdict: the threshold stays capped at the flat one, so a capped row can still
-  fail inside its layout null, and the label is for whoever reads the failure. A row the bank
-  does not carry prints `layout n/a` and is judged as before. The
+  **layout null**: **2×** its banked spread, capped at the leg's flat threshold, the move code
+  placement alone explains between two builds of one source. A move inside it, in either
+  direction, is named `within layout null`. It never changes a verdict, and because of the
+  cap a move the gate fails is never inside it. A row the bank does not carry, or banks at a
+  zero spread, prints `layout n/a` and is judged as before. The
   [step detector](https://github.com/avatarsd-llc/libtracer/blob/main/bench/step_detect.py)
-  applies the same idea to the merge-by-merge history, where every point is a new build: a
-  step on a banked row no larger than 4× that row's spread is reported as `within layout
-  null`, not as slower or faster.
+  applies the same bar to the merge-by-merge history, where every point is a new build: a
+  step on a banked row inside it is reported as `within layout null`, not as slower or
+  faster.
 - **The fast-mode veto (#2168).** Under either rule a leg also needs the arms'
   **second-best samples** (second-lowest p50 and mean, second-highest deliveries/s across the
   pairs) to be past the same threshold. Several rows are bimodal per process (`store-lat`

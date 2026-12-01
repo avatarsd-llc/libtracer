@@ -265,29 +265,37 @@ class ThresholdBoundary(unittest.TestCase):
         self.assertFalse(tput([63, 101], [100, 100])["fail"])
         self.assertTrue(tput([63, 62], [100, 100])["fail"])
 
-    def test_layout_null_is_the_uncapped_null_multiple(self):
-        """#2906: the layout null is the bank's multiple of the spread, no floor, no cap."""
-        null = {"k": {"p50_ns": 0.24}, "cliff-alloc-heap/64/1/1": {"p50_ns": 0.1}}
-        self.assertAlmostEqual(pg.layout_null("k", "p50_ns", null), pg.NULL_K * 0.24)
-        self.assertAlmostEqual(pg.layout_null("cliff-alloc-heap/64/1/1", "p50_ns", null),
-                               pg.CLIFF_NULL_K * 0.1)
-        self.assertIsNone(pg.layout_null("k", "mean_ns", null))
+    def test_layout_null_is_k_spreads_capped_at_flat(self):
+        """#2906: LAYOUT_K x the spread, capped at the leg's flat threshold; no bar for a row
+        the bank lacks or banks at zero."""
+        null = {"k": {"p50_ns": 0.0625, "mean_ns": 0.24, "deliv_s": 0.24},
+                "z": {"p50_ns": 0.0}}
+        self.assertEqual(pg.LAYOUT_K, 2.0)
+        self.assertAlmostEqual(pg.layout_null("k", "p50_ns", null), 0.125)
+        self.assertAlmostEqual(pg.layout_null("k", "mean_ns", null), pg.MEAN_REGRESS - 1)
+        self.assertAlmostEqual(pg.layout_null("k", "deliv_s", null), 1 / pg.TPUT_REGRESS - 1)
+        self.assertIsNone(pg.layout_null("z", "p50_ns", null), "a zero spread excuses nothing")
         self.assertIsNone(pg.layout_null("absent", "p50_ns", null))
-        self.assertTrue(pg.within_layout_null(1.06, 0.72))
-        self.assertTrue(pg.within_layout_null(1 / 1.06, 0.72))
-        self.assertFalse(pg.within_layout_null(1.80, 0.72))
-        self.assertFalse(pg.within_layout_null(1.06, None), "an unbanked row is never excused")
 
-    def test_report_names_the_layout_null_and_never_changes_the_verdict(self):
-        """A move past the threshold but inside the layout null is named, and still fails."""
-        v = pg.paired_verdict([120.0] * 8, [100.0] * 8, 1.15, False)
-        self.assertTrue(v["fail"])
-        line = pg.paired_report(v, "p50", "ns", "9,.3f", "cap", 0.72)
-        self.assertIn("layout ±72.0%", line)
-        self.assertIn("within layout null", line)
+    def test_at_the_bar_is_within_and_just_past_it_is_not_both_ways(self):
+        bar = pg.layout_null("k", "p50_ns", {"k": {"p50_ns": 0.0625}})  # 0.125
+        self.assertTrue(pg.within_layout_null(1.125, bar))
+        self.assertFalse(pg.within_layout_null(1.126, bar))
+        self.assertTrue(pg.within_layout_null(1 / 1.125, bar))
+        self.assertFalse(pg.within_layout_null(1 / 1.126, bar))
+        self.assertFalse(pg.within_layout_null(1.0, None), "an unbanked row is never excused")
+
+    def test_a_move_the_gate_fails_is_never_within_layout_null(self):
+        """Every leg's bar is capped at the flat threshold, so a fail past it is not tagged."""
+        null = {"k": {"p50_ns": 0.24, "mean_ns": 0.24, "deliv_s": 0.24}}
+        for leg, cand in (("p50_ns", 116.0), ("mean_ns", 113.0), ("deliv_s", 87.0)):
+            factor, _t, _s = pg.leg_factor("k", leg, null)
+            v = pg.paired_verdict([cand] * 8, [100.0] * 8, factor, leg == "deliv_s")
+            self.assertTrue(v["fail"], leg)
+            line = pg.paired_report(v, leg, "", "9,.3f", "cap", pg.layout_null("k", leg, null))
+            self.assertIn("layout ±", line)
+            self.assertNotIn("within layout null", line, leg)
         self.assertIn("layout n/a", pg.paired_report(v, "p50", "ns", "9,.3f", "flat"))
-        self.assertNotIn("within layout null",
-                         pg.paired_report(v, "p50", "ns", "9,.3f", "flat"))
 
     def test_null_threshold_is_three_spreads_with_a_floor(self):
         null = {"k": {"p50_ns": 0.03, "mean_ns": 0.001, "deliv_s": 0.03}}

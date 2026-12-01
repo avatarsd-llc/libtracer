@@ -45,9 +45,11 @@ quiet row fires on every third point of a noisy one.
   instruction can still move a row by where the linker puts its hot functions:
   `store-lat net-fwd/32` stepped about 25% at two merges that changed no forward-path code.
   A same-binary band cannot see that. A row the perf gate's bank carries (`aa_null.json`,
-  one source at several function alignments) gets a layout bar, `STEP_SIGMAS` x its banked
-  spread (`perf_gate.layout_spread`); a step no larger than that is reported as **within
-  layout null**, never as slower or faster. A row the bank lacks keeps the rule above.
+  one source at several function alignments) gets the gate's own layout bar
+  (`perf_gate.layout_null`: `LAYOUT_K` x the banked spread, capped at the gate's flat
+  threshold); a step inside it (`perf_gate.within_layout_null`) is reported as **within
+  layout null**, never as slower or faster. A row the bank lacks, or banks at a zero spread,
+  keeps the rule above.
 
 Point indices are store-entry indices (the charts' x-axis), so a step's index is the first
 recorded commit that measured the new level. The merge that caused it lies between that
@@ -126,11 +128,10 @@ def bank_key(name: str) -> tuple[str, str] | None:
 
 
 def layout_bar(name: str, null: dict) -> float | None:
-    """@brief Row @p name's layout bar, `STEP_SIGMAS` x its banked layout spread, as a
-    relative (log) move; None when the bank does not carry the row (#2906)."""
+    """@brief Row @p name's layout bar, the gate's @ref perf_gate.layout_null for its key;
+    None when the bank does not carry the row (#2906)."""
     key = bank_key(name)
-    s = perf_gate.layout_spread(*key, null) if key else None
-    return None if s is None else STEP_SIGMAS * s
+    return perf_gate.layout_null(*key, null) if key else None
 
 
 # ---------------------------------------------------------------------------
@@ -279,7 +280,7 @@ def store_steps(data: dict, recent: int | None = None, null: dict | None = None)
                 st = dict(st, row=name, suite=suite, unit=row["unit"], sha=shas[st["i"]],
                           prev_sha=shas[st["i"] - 1] if st["i"] > 0 else "",
                           regression=(up != bigger), layout=bar)
-                st["within_layout"] = bar is not None and magnitude(st) <= bar
+                st["within_layout"] = perf_gate.within_layout_null(st["after"] / st["before"], bar)
                 steps.append(st)
     steps.sort(key=lambda s: (s["i"], s["row"]))
     return steps
@@ -384,9 +385,9 @@ def page_block(local: dict | None) -> str:
             f"{STEP_SIGMAS:g}× the row's robust point-to-point spread, more than one tick of "
             f"its clock, and never below {STEP_FLOOR:.0%}, the host guard's A/A band. A step "
             f"on a row the perf gate's layout null covers, and no larger than "
-            f"{STEP_SIGMAS:g}× that row's banked spread across function alignments, is marked "
-            f"**within layout null**: every merge is a new build, and code placement alone "
-            f"moves such a row that far. "
+            f"{perf_gate.LAYOUT_K:g}× that row's banked spread across function alignments "
+            f"(never more than the gate's flat threshold), is marked **within layout null**: "
+            f"every merge is a new build, and code placement alone moves such a row that far. "
             f"bench-local's noise runs from about 1% to about 9% by row family, so one global "
             f"percentage would either miss steps on quiet rows or fire on noisy ones. A single "
             f"contaminated sample moves one point and is never a step. Each step is marked on "

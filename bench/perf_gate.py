@@ -970,6 +970,10 @@ HOST_SERVED_BACKSTOP = 3.0
 BOOT_N = 2000
 BOOT_CONF = 0.95
 LEGS = ("p50_ns", "mean_ns", "deliv_s")
+# The layout null's multiple of the banked spread (#2906): what a placement change alone is
+# taken to explain, in @ref layout_null. Below NULL_K, so a move the null-tightened threshold
+# fails is never inside it; the flat cap covers the capped rows.
+LAYOUT_K = 2.0
 _FLAT = {"p50_ns": LAT_REGRESS, "mean_ns": MEAN_REGRESS, "deliv_s": TPUT_REGRESS}
 
 
@@ -994,23 +998,28 @@ def layout_spread(k: str, leg: str, null: dict | None = None) -> float | None:
 
 
 def layout_null(k: str, leg: str, null: dict | None = None) -> float | None:
-    """@brief The relative move a layout change alone can explain on row @p k, @p leg (#2906):
-    the null's own multiple of the spread (`NULL_K`, `CLIFF_NULL_K` on a cliff row), with no
-    floor and no cap. None when the bank lacks the row: the caller keeps its own rule then.
+    """@brief The relative move a layout change alone explains on row @p k, @p leg (#2906):
+    `LAYOUT_K` x the banked spread, capped at the leg's flat threshold, so a move the gate
+    can fail is never inside it. None when the bank lacks the row or banks a zero spread: the
+    caller keeps its own rule then, and nothing is excused.
 
-    It never gates. `leg_factor` caps the gate's threshold at the flat one (ruling on #1874),
-    so a move can fail the gate and still sit inside this; the report says so.
+    It never gates: a verdict stays @ref leg_factor's. It names, beside a row, how much of a
+    move code placement could account for. The bar is a relative move in the
+    @ref within_layout_null sense: a ratio r is inside it when max(r, 1/r) <= 1 + bar.
     """
     s = layout_spread(k, leg, null)
-    if s is None:
+    if s is None or s <= 0:
         return None
-    return (CLIFF_NULL_K if k.split("/")[0] in CLIFF_MODES else NULL_K) * s
+    flat = (1 / _FLAT[leg] - 1) if leg == "deliv_s" else (_FLAT[leg] - 1)
+    return min(LAYOUT_K * s, flat)
 
 
 def within_layout_null(ratio: float, bar: float | None) -> bool:
-    """@brief Whether a cand/base @p ratio is inside a @ref layout_null @p bar, in either
-    direction. False with no bar, so a row the bank lacks is never excused by it."""
-    return bar is not None and ratio > 0 and abs(math.log(ratio)) <= math.log1p(bar)
+    """@brief Whether a ratio (cand/base, or after/before) is inside a @ref layout_null @p bar,
+    in either direction: max(r, 1/r) <= 1 + bar, the same as |log r| <= log1p(bar) without
+    the rounding of two logarithms. False with no bar, so a row the bank lacks is never
+    excused by it."""
+    return bar is not None and ratio > 0 and max(ratio, 1 / ratio) <= 1 + bar
 
 
 def leg_factor(k: str, leg: str, null: dict[str, dict[str, float]]) -> tuple[float, bool, str]:
