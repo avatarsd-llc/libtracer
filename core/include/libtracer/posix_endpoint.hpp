@@ -817,6 +817,10 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
      * down between its last session's departure and the next session's open, which is the
      * interval its link-state notifier brackets: an up when the first session opens, a down
      * when the last one departs.
+     *
+     * Flat mode takes @ref peers_m_, which @ref enumerate_peers and @ref enumerate_peer_stats
+     * hold across their visitor: a visitor must not call this on the same server, or it
+     * deadlocks.
      */
     [[nodiscard]] bool link_up() const noexcept override;
 

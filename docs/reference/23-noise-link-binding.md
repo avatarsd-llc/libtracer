@@ -483,8 +483,9 @@ added.
   - it discards its current session with no replacement (`reject_after`, or the nonce limit): the
     link goes down; or
   - a session whose peer set `fresh` (§2) becomes current (acknowledged on the initiator,
-    confirmed on the responder): the far node started that handshake holding no session, so it may
-    have rebooted.
+    confirmed on the responder) after an earlier session on this link: the far node started that
+    handshake holding no session, so it may have rebooted. The link's first session ends nothing,
+    since no pair can have been issued before it, so it advances nothing.
 
   A routine rekey, with `fresh` clear on both sides, advances nothing. It keeps every pair valid,
   including RFC-0027 labels while they last, so a rekey costs no fall-back to strings. Because a
