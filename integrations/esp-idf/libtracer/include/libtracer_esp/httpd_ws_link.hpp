@@ -733,19 +733,19 @@ class httpd_ws_link_t final : public transport_t, public bus_link_t {
     [[nodiscard]] bool ok() const noexcept { return handle_ != nullptr; }
 
     /**
-     * @brief Liveness (the @ref transport_t::link_up contract): true while this server is
-     *        standing, i.e. exactly while it came up.
+     * @brief Liveness (the @ref transport_t::link_up contract): a peer-named server is up
+     *        while it stands; a FLAT one while it stands with at least one session open
+     *        (#2835).
      *
-     * A multi-peer server OUTLIVES any one peer — that is why the base default is `true`
-     * and why no session's departure moves this — so the only thing that can make it false
-     * is a server that never started at all. Answering the base default there would report
-     * a link that cannot carry a frame as live, which is why this is overridden rather than
-     * inherited (#1203). Per-peer liveness is not this accessor's question: a departed peer
-     * is reported through the bus facet's per-session eviction seam.
+     * A peer-named server OUTLIVES any one peer, so the only thing that makes it false is a
+     * server that never started at all (#1203); a departed peer is reported through the bus
+     * facet's per-session eviction seam. A flat server has one routing identity for every
+     * session it carries, so its link is down between the last session's departure and the
+     * next session's claim: the interval its link-state notifier brackets.
+     *
+     * Takes `peers_m_` in flat mode; must not be called holding it.
      */
-    [[nodiscard]] bool link_up() const noexcept override {
-        return handle_.load(std::memory_order_relaxed) != nullptr;
-    }
+    [[nodiscard]] bool link_up() const noexcept override;
 
     /** @brief The bound WS port (the value passed to the port-binding ctor; 0 when this link
      *         adopts an external server). */
@@ -1689,7 +1689,7 @@ class httpd_ws_link_t final : public transport_t, public bus_link_t {
      * precondition `bus_link_t::notify_peer_down` documents. The caller keeps the link
      * alive across it by registering on the gate's barrier, not by holding its lock.
      * In FLAT mode the hook is the WHOLE link's, so it waits for the last open session
-     * (@ref any_open_session, #889).
+     * (@ref open_sessions, #889).
      */
     void notify_departed(peer_handle_t handle, std::string_view peer);
     /**
@@ -1703,18 +1703,19 @@ class httpd_ws_link_t final : public transport_t, public bus_link_t {
      * pre-handshake for a session the admission predicate already authenticated (#1334) — and,
      * like its twin, with neither `peers_m_` nor the gate's mutex held, because the notifier
      * re-enters the graph.
-     * FLAT mode announces nothing: it has one routing identity for every tab it carries.
+     * FLAT mode announces no session: it has one routing identity for every tab it carries.
+     * Its whole link comes up instead, when this session is the only one open (#2835).
      */
     void notify_arrived(peer_handle_t handle, std::string_view peer);
     /**
-     * @brief True while ANY slot is still open — the flat mode's "is the link still up"
-     *        question (#889).
+     * @brief How many slots are open — the flat mode's "is the link up" question (#889,
+     *        #2835): none after the last departure, one at the first arrival.
      *
      * Asked by @ref notify_departed after @ref reclaim_slot has already cleared the
      * departing slot's `open` under `peers_m_`, so it never counts the departed session.
      * Takes `peers_m_`; must not be called holding it.
      */
-    [[nodiscard]] bool any_open_session() const;
+    [[nodiscard]] std::size_t open_sessions() const;
     void deliver(peer_handle_t peer, std::span<const std::byte> frame);
     // ONE gather-copy behind the destination's waiting frames (a full queue refuses it,
     // counted), then the one doorbell (#2095, #2195, #2146). Drops the frame (counted,

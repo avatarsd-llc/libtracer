@@ -1226,6 +1226,9 @@ void esp_ws_client_link_t::recv_loop() {
                 if (out == dial_outcome_t::ORPHANED) return;
                 if (out == dial_outcome_t::UP) {
                     was_up = true;  // there is now a connection whose death is reportable
+                    // The arrival half of the same seam (#2835), before the connection's
+                    // first frame; on core's rule a local teardown reports nothing.
+                    if (!stop_.load(std::memory_order_acquire)) notify_up();
                     // Bytes the server pipelined behind its 101 are the start of the frame
                     // stream, already off the socket: a peer that pushes its state on connect
                     // and then goes quiet must still have that message delivered. Then the

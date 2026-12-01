@@ -473,13 +473,13 @@ void stream_endpoint_t::shut_down_stream() {
     if (fd >= 0) teardown_peer(fd);
 }
 
-void stream_endpoint_t::accept_one(int listen_fd, function_ref_t<bool(int)> on_accept,
+bool stream_endpoint_t::accept_one(int listen_fd, function_ref_t<bool(int)> on_accept,
                                    wait_source_t::fire_t fire) {
     const int fd = ::accept(listen_fd, nullptr, nullptr);
-    if (fd < 0) return;
+    if (fd < 0) return false;
     if (!on_accept(fd)) {  // per-peer setup / handshake failed → reject
         ::close(fd);
-        return;
+        return false;
     }
     conn_fd_.store(fd, std::memory_order_relaxed);
     tx_moved_.store(true, std::memory_order_relaxed);  // a new peer starts alive (#2198)
@@ -495,9 +495,10 @@ void stream_endpoint_t::accept_one(int listen_fd, function_ref_t<bool(int)> on_a
     if (!attach(src_, fd, fire)) {
         teardown_peer(fd);
         relisten(listen_fd, on_listen);
-        return;
+        return false;
     }
     egress_.open(peer_);  // release: a sender that claims the role then sees the fd
+    return true;
 }
 
 void stream_endpoint_t::relisten(int listen_fd, wait_source_t::fire_t fire) {
@@ -564,6 +565,19 @@ void slot_server_t::enumerate_peer_stats(const peer_stats_visitor_t& visit) cons
 
 void slot_server_t::enumerate_peers(const peer_visitor_t& visit) const {
     enumerate_peer_stats([&](const peer_stats_t& p) { visit(p.name); });
+}
+
+bool slot_server_t::link_up() const noexcept {
+    if (bus_mode()) return true;
+    const std::lock_guard lock(peers_m_);
+    return any_open_locked();
+}
+
+bool slot_server_t::any_open_locked() const {
+    // The lock orders this read after every growth of the table.
+    for (const mem::poly_ptr_t<session_base_t>& o : slots_)
+        if (o->open.load(std::memory_order_acquire)) return true;
+    return false;
 }
 
 std::string_view slot_server_t::peer_name(peer_handle_t peer, std::span<char> scratch) const {
@@ -843,13 +857,10 @@ void slot_server_t::accept_peer() {
     // teardown_slot's departure seam, in every respect including the `open` condition: only a
     // session that reached `open` can flow frames, so only one gets an identity. A WS slot is
     // NOT open here (it opens at its 101), and announces itself from that site instead.
-    if (opens_now) {
-        open_session(*slot);
-        publish_peer_up(*slot);
-    }
+    if (opens_now) publish_peer_up(*slot, open_session(*slot));
 }
 
-void slot_server_t::open_session(session_base_t& s, std::span<const std::byte> first) {
+bool slot_server_t::open_session(session_base_t& s, std::span<const std::byte> first) {
     // The first frame is on the wire before any sender can claim the role, so every send
     // goes after it; and `open` is stored before a byte of it is written, so a peer that has
     // read it finds the session open. A first frame with no block closes the session.
@@ -857,14 +868,26 @@ void slot_server_t::open_session(session_base_t& s, std::span<const std::byte> f
     egress_frame_t* const f = first.empty() ? nullptr : frame_of(std::span<const ::iovec>(&v, 1));
     if (f == nullptr && !first.empty()) condemn_fd(s.fd.load(std::memory_order_relaxed));
     egress_.open(s.egress, f);
-    s.open.store(true, std::memory_order_release);
+    bool first_open = false;
+    {
+        // Under the lock teardown_slot clears `open` and asks for the last one under, so of
+        // an open and a departure racing, exactly one order is seen by both (#2835).
+        const std::lock_guard lock(peers_m_);
+        first_open = !any_open_locked();
+        s.open.store(true, std::memory_order_release);
+    }
     flush_peer(s);  // writes the first frame now; with none held it takes the role and leaves
+    return first_open;
 }
 
-void slot_server_t::publish_peer_up(const session_base_t& s) {
+void slot_server_t::publish_peer_up(const session_base_t& s, bool first_open) {
     // `bus_mode()`, not `peer_named_`: a build with no bus module has no per-session identity
-    // to anchor, so the arrival seam folds away entirely there (#375 deliverable 3).
-    if (!bus_mode()) return;
+    // to anchor, so the arrival seam folds away entirely there (#375 deliverable 3). A flat
+    // server's link comes up with its first open session instead (#2835).
+    if (!bus_mode()) {
+        if (first_open) notify_up();
+        return;
+    }
     char name[kPeerNameChars];
     peer_handle_t handle;
     {
@@ -922,8 +945,7 @@ void slot_server_t::teardown_slot(session_base_t& s) {
         // closes the last open session; the departing slot is already closed, so it never
         // counts itself (#889). The lock also orders the table read after every growth.
         was_open = s.open.exchange(false, std::memory_order_acq_rel);
-        for (const mem::poly_ptr_t<session_base_t>& o : slots_)
-            open_left |= o->open.load(std::memory_order_acquire);
+        open_left = any_open_locked();
     }
     // The stream teardown-under-role invariant, per slot: shut the fd down so a write in
     // flight returns, close the egress (which waits its writer out and releases every

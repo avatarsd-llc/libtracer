@@ -430,7 +430,7 @@ bool ws_server_transport_t::read_handshake(session_t& s, int fd) {
     // wire, so no frame can go ahead of it, and `open` is stored before the reply is
     // written, so every send that follows a peer which has read it finds the slot open.
     // The write never waits: a reply the socket cuts short finishes on writability.
-    open_session(s, bytes);
+    const bool first_open = open_session(s, bytes);
     // The seam that makes the line above testable: here the response is out AND the slot
     // is published, so a send that lands in this instant must reach the peer. Move the
     // store below this point and the same probe reads an empty socket — that is the
@@ -439,7 +439,7 @@ bool ws_server_transport_t::read_handshake(session_t& s, int fd) {
     // The WS slot's OPEN transition is here, not at accept — so this is where its arrival
     // seam fires (#1223). Before the pipelined frames are fed, so a session that departs inside the
     // very first drain still sees its arrival announced ahead of its departure.
-    publish_peer_up(s);
+    publish_peer_up(s, first_open);
     // Bytes pipelined past the header are the start of the frame stream: frame ingress
     // takes them exactly as if they had come off the socket.
     framing_t end{*this, s, s.frame, s.assembler};

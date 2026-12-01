@@ -315,15 +315,17 @@ void tcp_transport_t::on_listen(void* ctx, wait_source_t& self, std::uint8_t rea
     (void)ready;
     auto& link = *static_cast<tcp_transport_t*>(static_cast<posix_endpoint_t*>(ctx));
     // The one-peer accept/serve/teardown shape is stream_endpoint_t's; only the socket
-    // options and the fresh ingress are this link's.
-    link.accept_one(
-        link.listen_fd_,
-        [&link](int fd) {
-            set_nodelay(fd);
-            link.ingress_.reset();
-            return true;
-        },
-        &tcp_transport_t::on_conn);
+    // options and the fresh ingress are this link's. An accepted peer is the link coming up
+    // (#2835), reported with no lock held.
+    if (link.accept_one(
+            link.listen_fd_,
+            [&link](int fd) {
+                set_nodelay(fd);
+                link.ingress_.reset();
+                return true;
+            },
+            &tcp_transport_t::on_conn))
+        link.notify_up();
 }
 
 // ---------------------------------------------------------------------------

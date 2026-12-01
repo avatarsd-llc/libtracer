@@ -101,8 +101,8 @@ class quic_transport_t final : public transport_t {
      * inert. The link comes up on msquic's CONNECTED callback (@ref link_up), which also
      * opens the bidirectional frame stream; a send before that is dropped and counted in
      * `dropped_tx`, never queued (the down-link rule). A handshake that fails ends in the
-     * link-down notifier, once. Receivers must still be installed before the peer sends
-     * (the set_receiver contract).
+     * link-state notifier's down, once; CONNECTED is its up. Receivers must still be installed
+     * before the peer sends (the set_receiver contract).
      *
      * @param peer_host Peer hostname or dotted-quad IPv4 (e.g. "127.0.0.1").
      * @param peer_port Peer UDP port (host byte order).

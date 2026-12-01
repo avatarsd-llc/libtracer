@@ -700,8 +700,23 @@ void refusals() {
           "  an empty frame is refused at send: an empty plaintext is the protocol's (§3)");
 }
 
-/** @brief The link-down notifier as a counter. */
-void count_down(void* ctx, bool /*up*/) { ++*static_cast<int*>(ctx); }
+/** @brief The link-state notifier as a counter of downs. */
+void count_down(void* ctx, bool up) {
+    if (!up) ++*static_cast<int*>(ctx);
+}
+
+/** @brief The link-state notifier as a log: `U` or `D` per edge, `!` after one that
+ *         `link_up()` disagreed with when it fired (#2835). */
+struct edge_log_t {
+    const tr::net::transport_t* link = nullptr; /**< @brief The link it records. */
+    std::string seq;                            /**< @brief The edges so far. */
+    /** @brief The notifier body. */
+    static void fire(void* ctx, bool up) {
+        auto* const self = static_cast<edge_log_t*>(ctx);
+        self->seq += up ? 'U' : 'D';
+        if (self->link->link_up() != up) self->seq += '!';
+    }
+};
 
 /** @brief Bring pair @p n up: a handshake and one request and reply. */
 void bring_up(mem_pair_t& n) {
@@ -872,10 +887,11 @@ void generation_rule() {
     (void)n.a.set_link_state_notifier(&count_down, &downs_a);
     (void)n.b.set_link_state_notifier(&count_down, &downs_b);
     bring_up(n);
-    check(downs_a == 1 && downs_b == 1, "  the first session is from a fresh peer, on both sides");
+    check(downs_a == 0 && downs_b == 0,
+          "  the first session is an up, not a down: nothing was up before it (#2835)");
     n.a.rekey();
     n.settle();
-    check(n.a.state() == link_state_t::UP && downs_a == 1 && downs_b == 1,
+    check(n.a.state() == link_state_t::UP && downs_a == 0 && downs_b == 0,
           "  a routine rekey advances nothing");
 
     std::vector<std::byte> second_session;
@@ -891,13 +907,13 @@ void generation_rule() {
     mem_link_t rebooted(conn_role_t::DIAL, rebooted_host, mem_config(), n.wire, 0);
     rebooted.dial();
     n.b.carrier().pump();
-    check(downs_b == 1, "  a first message alone is no boundary: the session is only pending");
+    check(downs_b == 0, "  a first message alone is no boundary: the session is only pending");
     rebooted.carrier().pump();
     rebooted.send(std::span<const std::byte>(value_frame("back")));
     n.b.carrier().pump();
-    check(downs_b == 2 && n.sink_b.frames.size() == 2,
+    check(downs_b == 1 && n.sink_b.frames.size() == 2,
           "  a confirmed session whose initiator started fresh is a boundary");
-    check(downs_at_delivery == 2, "  ... that fires before the session's first frame is delivered");
+    check(downs_at_delivery == 1, "  ... that fires before the session's first frame is delivered");
     n.sink_b.then = nullptr;
     const std::uint64_t stale = n.b.count(counter_t::STALE);
     n.b.carrier().inject(second_session, kAddrA);
@@ -917,6 +933,40 @@ void generation_rule() {
     check(n.b.count(counter_t::PENDING_SUPERSEDED) == 1,
           "  a newer first message supersedes a pending session, counted apart from expiry");
     check(n.b.count(counter_t::PENDING_EXPIRED) == 0, "  ... and is not an expiry");
+}
+
+/** @brief #2835: the notifier fires one up per down-to-up transition: the first session is
+ *         an up, a boundary a down then an up, a spent session a down. Every edge agrees with
+ *         `link_up()` but a boundary's down, which ends a life while a new session sends. */
+void link_state_edges() {
+    std::printf("the link-state notifier follows link_up() (#2835):\n");
+    mem_pair_t n;
+    edge_log_t log_a{.link = &n.a, .seq = {}};
+    edge_log_t log_b{.link = &n.b, .seq = {}};
+    (void)n.a.set_link_state_notifier(&edge_log_t::fire, &log_a);
+    (void)n.b.set_link_state_notifier(&edge_log_t::fire, &log_b);
+    bring_up(n);
+    check(log_a.seq == "U" && log_b.seq == "U", "  the first session is one up on each side");
+    n.a.rekey();
+    n.settle();
+    check(log_a.seq == "U" && log_b.seq == "U", "  a routine rekey reports nothing");
+
+    test_host_t rebooted_host;
+    rebooted_host.counter = 1000;
+    mem_link_t rebooted(conn_role_t::DIAL, rebooted_host, mem_config(), n.wire, 0);
+    rebooted.dial();
+    n.b.carrier().pump();
+    rebooted.carrier().pump();
+    rebooted.send(std::span<const std::byte>(value_frame("back")));
+    n.b.carrier().pump();
+    // The new session is sending before the old life's down is reported, so link_up() reads
+    // true at that down: the life ended, and the link never stopped carrying frames.
+    check(log_b.seq == "UD!U" && n.b.link_up(),
+          "  a fresh peer's session is a down, then an up, with the link sending throughout");
+
+    tr::net::noise_link_test_door_t::set_send_nonce(n.a, noise::kNonceLimit);
+    n.a.send(std::span<const std::byte>(value_frame("spent")));
+    check(log_a.seq == "UD" && !n.a.link_up(), "  a spent session is one down");
 }
 
 /** @brief A frame above `max_frame` is refused at send, whole, and counted. */
@@ -1392,6 +1442,7 @@ int main() {
     nonce_limits();
     responder_lost_the_session();
     generation_rule();
+    link_state_edges();
     state_from_the_links_own_source();
     mark_across_a_responder_reboot();
     replaced_initiator_is_admitted();

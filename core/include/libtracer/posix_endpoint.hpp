@@ -627,8 +627,11 @@ class stream_endpoint_t : protected posix_endpoint_t {
      * A listener accepts nobody else while a peer is connected: the kernel's backlog holds
      * them.
      * @ref relisten puts @ref src_ back on the listening socket after the peer departs.
+     * @return True when a peer was accepted and is now the link's connection: the caller's
+     *         link went up (#2835).
      */
-    void accept_one(int listen_fd, function_ref_t<bool(int)> on_accept, wait_source_t::fire_t fire);
+    [[nodiscard]] bool accept_one(int listen_fd, function_ref_t<bool(int)> on_accept,
+                                  wait_source_t::fire_t fire);
 
     /** @brief After a one-peer listener's @ref depart, wait on @p listen_fd again, served by
      *         @p fire. */
@@ -805,6 +808,17 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
      *         application's liveness check has closed is not listed, even before its
      *         teardown runs (#2970). */
     void enumerate_peers(const peer_visitor_t& visit) const;
+
+    /**
+     * @brief Liveness (the @ref transport_t::link_up contract): a peer-named server is up
+     *        while it stands; a FLAT one while at least one session is open (#2835).
+     *
+     * A flat server has one routing identity for every session it carries, so its link is
+     * down between its last session's departure and the next session's open, which is the
+     * interval its link-state notifier brackets: an up when the first session opens, a down
+     * when the last one departs.
+     */
+    [[nodiscard]] bool link_up() const noexcept override;
 
     /**
      * @brief One open session's statistics, as @ref enumerate_peer_stats hands them out
@@ -1280,18 +1294,24 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
      * kind-specific and therefore not a single site: a raw stream peer is live the instant it
      * is accepted, a WS peer only once its `101` is on the wire — the same two transitions
      * `open` itself is stored at, so arrival and departure bracket exactly the same interval.
-     * A FLAT (not @ref peer_named) server announces nothing: it has one routing identity for
-     * every peer it carries, so there is no per-session identity to announce.
+     * A FLAT (not @ref peer_named) server announces no session: it has one routing identity
+     * for every peer it carries. It reports its whole link up instead when @p first_open, the
+     * session that ended a run with none open (#2835).
      *
      * Fired with NO transport lock held, per the bus facet's arrival-notifier contract — the
      * notifier re-enters the routing plane and takes graph locks.
      */
-    void publish_peer_up(const session_base_t& s);
+    void publish_peer_up(const session_base_t& s, bool first_open);
 
     /** @brief Open @p s to senders: its egress, then @p first as its first frame (a WS
      *         server's 101; empty: none), then `open` (driving thread; the fd is already
-     *         published). */
-    void open_session(session_base_t& s, std::span<const std::byte> first = {});
+     *         published).
+     *  @return True when no other session was open: the server's first open session, decided
+     *          under the lock that also decides its last departure (#2835). */
+    bool open_session(session_base_t& s, std::span<const std::byte> first = {});
+
+    /** @brief Whether any slot's session is open; the caller holds @ref peers_m_. */
+    [[nodiscard]] bool any_open_locked() const;
 
     /**
      * @name The peer-LIFECYCLE seam (#1438) — the only two places this tier needs the facet.
