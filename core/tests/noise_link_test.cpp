@@ -596,6 +596,36 @@ void attempt_deadline() {
     check(n.a.state() == link_state_t::UP, "  which acknowledges the session");
 }
 
+/**
+ * @brief A deadline armed before the link's first sweep counts from the first `now` the
+ *        application supplies, not from 0 (#2736).
+ *
+ * The initiator dials, and the responder takes the first message, before either has swept. The
+ * first sweeps then come at a `now` far past every span: the attempt must keep its whole retry
+ * and attempt budget, and the pending session its whole expiry, measured from there.
+ */
+void deadlines_before_the_first_sweep() {
+    std::printf("a deadline armed before the first sweep counts from the first now:\n");
+    constexpr std::uint64_t kFirst = 100000;  // far past the 1000 attempt span
+    mem_pair_t n;
+    n.a.dial();
+    check(n.a.sweep(kFirst, 0) == kFirst + 10 && n.a.state() == link_state_t::DIALING &&
+              n.a.count(counter_t::RETRANSMITS) == 0,
+          "  the first sweep neither abandons the attempt nor retransmits; retry due at now + 10");
+    (void)n.a.sweep(kFirst + 10, 0);
+    check(n.a.count(counter_t::RETRANSMITS) == 1, "  the first retransmit comes a retry later");
+    (void)n.a.sweep(kFirst + 999, 0);
+    check(n.a.state() == link_state_t::DIALING, "  still dialing before the full attempt span");
+    (void)n.a.sweep(kFirst + 1000, 0);
+    check(n.a.state() == link_state_t::DORMANT, "  dormant at the first now plus the attempt span");
+
+    mem_pair_t m;
+    m.a.dial();
+    m.b.carrier().pump();  // the responder holds a pending session, never swept
+    check(m.b.sweep(kFirst, 0) == kFirst + 500 && m.b.count(counter_t::PENDING_EXPIRED) == 0,
+          "  a pending session armed before the first sweep expires a full span after it");
+}
+
 /** @brief A pending session expires on the responder's `now`; its confirmation is then stale. */
 void pending_expiry() {
     std::printf("a pending session expires on the responder's now:\n");
@@ -1353,6 +1383,7 @@ int main() {
     wrong_key_is_refused_silently();
     retransmit_on_now();
     attempt_deadline();
+    deadlines_before_the_first_sweep();
     pending_expiry();
     refusals();
     oversize_refused();
