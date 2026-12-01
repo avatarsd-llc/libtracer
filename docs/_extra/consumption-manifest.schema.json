@@ -1,0 +1,101 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://avatarsd-llc.github.io/libtracer/consumption-manifest.schema.json",
+  "title": "libtracer consumption manifest",
+  "description": "Measured consumption of one libtracer release: stack, flash, static RAM and per-object RAM, each with the build configuration it was measured under. The application compares the figures with its own budgets. Schema version 1 (#2892).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "library", "release", "commit", "framing", "stack", "flash", "static_ram", "object_ram"],
+  "properties": {
+    "$schema": {"type": "string", "description": "This schema's URL."},
+    "schema_version": {"const": 1, "description": "Bumped when a field is removed or changes meaning; adding a field does not bump it."},
+    "library": {"const": "libtracer"},
+    "release": {"type": "string", "description": "The release tag, e.g. v0.24.0."},
+    "commit": {"type": "string", "pattern": "^[0-9a-f]{40}$", "description": "The tagged commit; every figure is reproducible from its gate artifacts."},
+    "framing": {"type": "string", "description": "How to read the figures: measured consumption for this release."},
+    "stack": {"type": "array", "items": {"$ref": "#/$defs/stack_figure"}, "description": "Worst-case static stack per receive entry point and delivery arm."},
+    "flash": {"type": "array", "items": {"$ref": "#/$defs/flash_figure"}, "description": "Flash per transport row and for the libtracer component, per measured image."},
+    "static_ram": {"type": "array", "items": {"$ref": "#/$defs/static_ram_figure"}, "description": "Static RAM of the libtracer component, per measured image."},
+    "object_ram": {"type": "array", "items": {"$ref": "#/$defs/object_ram_figure"}, "description": "Library RAM per peer, per link and per subscription."}
+  },
+  "$defs": {
+    "image_config": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["target", "toolchain", "image", "sdkconfig_defaults", "kconfig"],
+      "description": "An ESP-IDF example image a figure was measured on.",
+      "properties": {
+        "target": {"type": "string", "description": "Chip target, e.g. esp32c6."},
+        "toolchain": {"type": "string", "description": "The compiler's --version first line."},
+        "image": {"type": "string", "description": "The example under integrations/esp-idf/examples/."},
+        "sdkconfig_defaults": {"type": "string", "description": "Repository path of the image's sdkconfig.defaults at the tagged commit."},
+        "kconfig": {"type": "object", "additionalProperties": {"type": "string"}, "description": "Its CONFIG_* settings: the Kconfig the figure was measured under."}
+      }
+    },
+    "object_config": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["target", "toolchain", "policy"],
+      "description": "Where a per-object RAM figure comes from.",
+      "properties": {
+        "target": {"type": "string", "description": "esp32c6 for a static count, or the x86-64 host the census measures on."},
+        "toolchain": {"type": ["string", "null"], "description": "The host compiler; null for a static count read from the code."},
+        "policy": {"type": "string", "description": "The build and compile-time policies the figure holds for."}
+      }
+    },
+    "stack_figure": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "entry_point", "arm", "value", "unit", "measure", "config"],
+      "properties": {
+        "id": {"type": "string"},
+        "entry_point": {"type": "string", "description": "The function whose task the path runs on."},
+        "arm": {"type": "string", "description": "The delivery arm: borrowed (no memory.rx) or owning (memory.rx set)."},
+        "value": {"type": "integer", "minimum": 0},
+        "unit": {"const": "bytes"},
+        "measure": {"type": "string", "description": "What the number counts and what it leaves out."},
+        "config": {"$ref": "#/$defs/image_config"}
+      }
+    },
+    "flash_figure": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "scope", "value", "unit", "measure", "config"],
+      "properties": {
+        "id": {"type": "string"},
+        "scope": {"enum": ["component", "transport"], "description": "The whole libtracer component, or one transport's own objects."},
+        "value": {"type": "integer", "minimum": 0},
+        "unit": {"const": "bytes"},
+        "measure": {"type": "string"},
+        "config": {"$ref": "#/$defs/image_config"}
+      }
+    },
+    "static_ram_figure": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "scope", "value", "unit", "measure", "by_memory_type", "config"],
+      "properties": {
+        "id": {"type": "string"},
+        "scope": {"const": "component"},
+        "value": {"type": "integer", "minimum": 0},
+        "unit": {"const": "bytes"},
+        "measure": {"type": "string"},
+        "by_memory_type": {"type": "object", "additionalProperties": {"type": "integer"}, "description": "The component's bytes per esp-idf-size memory type (Flash Code, DIRAM, ...)."},
+        "config": {"$ref": "#/$defs/image_config"}
+      }
+    },
+    "object_ram_figure": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "value", "unit", "method", "config"],
+      "properties": {
+        "id": {"type": "string", "description": "What is counted, e.g. tcp-server per peer."},
+        "value": {"type": "integer", "minimum": 0},
+        "unit": {"enum": ["bytes", "blocks"]},
+        "method": {"enum": ["measured", "static"], "description": "measured by the host census, or a static count read from the code."},
+        "basis": {"type": "string", "description": "For a static count: the reading that produced it."},
+        "config": {"$ref": "#/$defs/object_config"}
+      }
+    }
+  }
+}

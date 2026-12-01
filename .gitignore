@@ -138,6 +138,10 @@ docs/performance.md
 # copy drifted — it advertised 21 suites and 24 vectors against a tree holding
 # 67 and 36 — while the published page was correct. One source of truth.
 docs/test-report.md
+# Same again (#2892): docs.yml renders the latest release's consumption manifest into it
+# (tools/consumption_manifest.py render), and fetches the manifest itself into docs/_extra.
+docs/consumption-figures.md
+docs/_extra/consumption-manifest.json
 
 # ESP component: the release job vendors core/ into the component and packs it to
 # dist/ for a self-contained registry archive — CI-only, never committed.

@@ -37,7 +37,7 @@ on:
         description: "Run one publish job only (re-publish after a registry failure)"
         type: choice
         default: all
-        options: [all, github-release, npm, crates, platformio, esp-component]
+        options: [all, github-release, consumption-manifest, npm, crates, platformio, esp-component]
 
 concurrency:
   group: release-${{ github.ref }}
@@ -180,6 +180,66 @@ jobs:
             --title "libtracer ${{ needs.verify.outputs.tag }}" \
             --notes-file "${RUNNER_TEMP}/body.md" \
             --verify-tag
+
+  # The consumption manifest (#2892): the library's measured consumption for this release
+  # (stack, flash, static RAM, RAM per object), attached to the release as
+  # consumption-manifest.json. It measures nothing itself. esp-idf.yml, which also runs on
+  # this tag, uploads the size and stack gates' JSON for the tagged commit, so this job waits
+  # for that run, downloads its artifacts and merges them with the tagged checkout's counted
+  # ledger (tools/consumption_manifest.py; the schema is
+  # docs/_extra/consumption-manifest.schema.json). If that run fails or does not finish in
+  # time, this job fails and the release stays published without the asset. Re-attach it
+  # with a dispatch of this workflow, `only: consumption-manifest`, while the run's artifacts
+  # are kept (90 days). No other job depends on this one.
+  consumption-manifest:
+    needs: [verify, github-release]
+    if: ${{ !cancelled() && needs.verify.result == 'success' && (needs.github-release.result == 'success' || needs.github-release.result == 'skipped') && (github.event_name != 'workflow_dispatch' || inputs.only == 'all' || inputs.only == 'consumption-manifest') }}
+    runs-on: ubuntu-24.04
+    # Waits up to 150 min for the tag's esp-idf run (a full run on the tag measured about
+    # 1-3.5 h of wall-clock behind a queue, the IDF builds themselves about 40 min), plus
+    # the merge and upload.
+    timeout-minutes: 170
+    permissions:
+      contents: write # upload the release asset
+      actions: read # list the esp-idf run and download its artifacts
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.verify.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.verify.outputs.tag }}
+      - name: Wait for the tag's esp-idf run and download its gate artifacts
+        run: |
+          sha="$(git rev-parse HEAD)"
+          echo "SHA=$sha" >> "$GITHUB_ENV"
+          id=""
+          for n in $(seq 1 150); do
+            read -r id status conclusion <<EOF2
+          $(gh run list --repo "$GITHUB_REPOSITORY" --workflow esp-idf.yml --commit "$sha" --event push \
+              --limit 1 --json databaseId,status,conclusion \
+              --jq '.[0] | "\(.databaseId // "") \(.status // "") \(.conclusion // "")"' || true)
+          EOF2
+            if [ "$status" = completed ]; then break; fi
+            echo "esp-idf run for $sha: ${id:-not started} ${status:-} (look $n of 150)"
+            sleep 60
+          done
+          if [ "$status" != completed ] || [ "$conclusion" != success ]; then
+            echo "::error::the esp-idf run for $TAG ($sha) is ${id:-missing} ${status:-} ${conclusion:-}; no manifest without its gate artifacts"
+            exit 1
+          fi
+          gh run download "$id" --repo "$GITHUB_REPOSITORY" \
+            -n footprint-esp32c6 -n footprint-transports-esp32c6 -D "$RUNNER_TEMP/gates"
+      - name: Merge the gate artifacts into the manifest
+        run: |
+          g="$RUNNER_TEMP/gates"
+          python3 tools/consumption_manifest.py build --release "$TAG" --commit "$SHA" \
+            --size "full_node=$g/footprint-esp32c6/footprint-esp32c6.json" \
+            --size "transport_footprint=$g/footprint-transports-esp32c6/footprint-transports-esp32c6.json" \
+            --stack "transport_footprint=$g/footprint-transports-esp32c6/stack-ws-client-rx-esp32c6.json" \
+            --out consumption-manifest.json
+      - name: Attach the manifest to the release
+        run: gh release upload "$TAG" consumption-manifest.json --clobber
 
   npm:
     needs: [verify, preflight]

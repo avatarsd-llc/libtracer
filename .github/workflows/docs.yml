@@ -426,6 +426,25 @@ jobs:
           # what happened to the forward-demux section). Local previews still degrade.
           LIBTRACER_DOCS_STRICT: "1"
         run: python3 bench/gen_results_page.py
+      # #2892: the latest release's consumption manifest (attached by release.yml), published
+      # at the site root beside its schema and rendered as docs/consumption-figures.md. Until
+      # a release carries one, the page says it starts with the next release; a missing asset
+      # never fails the build.
+      - name: Latest release's consumption manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases \
+            --limit 1 --json tagName --jq '.[0].tagName' || true)"
+          if [ -n "$tag" ] && gh release download "$tag" --repo "$GITHUB_REPOSITORY" \
+               --pattern consumption-manifest.json --dir docs/_extra --clobber 2>/dev/null; then
+            echo "consumption manifest of $tag"
+          else
+            echo "no consumption manifest on the latest release (${tag:-none}) yet"
+            rm -f docs/_extra/consumption-manifest.json
+          fi
+          python3 tools/consumption_manifest.py render \
+            --manifest docs/_extra/consumption-manifest.json --out docs/consumption-figures.md
       # -n -W --keep-going: nitpicky, warnings are errors, and report them all rather
       # than stopping at the first. This is the link-integrity gate — a broken
       # cross-reference, a dead toctree entry or an @ref that no page publishes fails

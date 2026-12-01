@@ -163,6 +163,8 @@ Implementation registry <docs/implementations>
 
 Performance & conformance <docs/performance>
 Test report <docs/test-report>
+Consumption manifest <docs/consumption-manifest>
+Consumption figures <docs/consumption-figures>
 ```
 
 ```{toctree}
