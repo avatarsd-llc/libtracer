@@ -116,7 +116,9 @@ TRANSPORT_ROWS = (
     # session the application closed is no longer listed.
     # 9,402 -> 9,510 B (+108): #2997, the stream listeners publish each session's READ
     # refusals (enumerate_peer_stats; enumerate_peers is the same walk).
-    ("socket endpoint (shared by UDP and TCP)", ("posix_endpoint",), 9510, None),
+    # 9,510 -> 9,562 B (+52): #2888, a flush with nothing waiting returns before its claim
+    # (inlined at the endpoint's two writability flushes).
+    ("socket endpoint (shared by UDP and TCP)", ("posix_endpoint",), 9562, None),
     ("CAN (transport_can + TWAI link)", ("transport_can", "twai_link", "socketcan_link_stub"),
      None, "compiled, not linked: full_node creates no CAN connection, so --gc-sections drops it"),
     ("WebSocket (httpd server + client link)", ("httpd_ws_link", "esp_ws_client_link"),
@@ -210,7 +212,9 @@ FOOTPRINT_PINS = {
     # 34,243 -> 34,263 B (+20, #2979): sweep() also posts the flush when a frame is held, so
     # the sweep cadence bounds a refused frame's wait on a quiet link. RAM and every
     # httpd_ws_link frame's stack (sweep 144 B, flush_held 16 B) stay at main.
-    "WebSocket (httpd server + client link)": 34263,
+    # 34,263 -> 34,299 B (+36, #2888): the ESP client's per-turn flush returns before its
+    # claim when nothing waits. Static RAM unchanged.
+    "WebSocket (httpd server + client link)": 34299,
 }
 
 
