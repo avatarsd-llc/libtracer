@@ -92,11 +92,14 @@ namespace detail {
  * hook is where a test HOLDS that instant open, sends into it, and checks the frame arrives;
  * with the open moved after the hook the identical test reads an empty socket.
  *
- * Same shape and same rules as `tr::detail::probe_fail_hook`: install it before the peer that
- * should trip it connects, and clear it before the test returns; consulted only when the build
+ * Same shape and same rules as `tr::detail::probe_fail_hook_t::hook`: install it before the peer
+ * that should trip it connects, and clear it before the test returns; consulted only when the build
  * binds `%tr::graph::default_config_t::kFaultInjection` (#1719).
  */
-inline void (*ws_peer_published_hook)() = nullptr;
+struct ws_peer_published_hook_t {
+    /** @brief The armed hook, or null when no test has armed it. */
+    static inline void (*hook)() = nullptr;
+};
 
 }  // namespace detail
 

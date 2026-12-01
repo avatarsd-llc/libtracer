@@ -14,7 +14,7 @@
  * vanished. An `EOPNOTSUPP`/`EINVAL` means *our call was malformed*; the socket is healthy
  * and the bytes are still deliverable.
  *
- * The instrument is the `tr::detail::write_fault_inject_hook` seam, because a host kernel
+ * The instrument is the `tr::detail::write_fault_inject_hook_t::hook` seam, because a host kernel
  * emits none of these errnos here — glibc honours every flag the helpers pass, so a test
  * that only drove real sockets would be vacuous by construction (it would classify nothing).
  * The hook fakes ONE rejected attempt; the helpers then run for real over a socketpair, and
@@ -81,12 +81,12 @@ void arm_injection(int err, int attempts) {
     g_fake_errno = err;
     g_fake_left = attempts;
     g_fake_fired = 0;
-    tr::detail::write_fault_inject_hook = &fake_write_fault;
+    tr::detail::write_fault_inject_hook_t::hook = &fake_write_fault;
 }
 
 /** @brief Disarm the seam (production state — no test may leave it installed). */
 void disarm_injection() {
-    tr::detail::write_fault_inject_hook = nullptr;
+    tr::detail::write_fault_inject_hook_t::hook = nullptr;
     g_fake_left = 0;
 }
 
@@ -226,7 +226,8 @@ int main() {
     check(stuck.received == 0, "a persistently malformed call abandons the frame (no spin)");
     check(stuck.last_errno == EINVAL, "the surfaced errno tracks the latest defect");
 
-    check(tr::detail::write_fault_inject_hook == nullptr, "the injection seam is left disarmed");
+    check(tr::detail::write_fault_inject_hook_t::hook == nullptr,
+          "the injection seam is left disarmed");
 
     return tr::testing::summary("write_fault_class");
 }

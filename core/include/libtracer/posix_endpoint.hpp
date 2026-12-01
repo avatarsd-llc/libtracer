@@ -62,7 +62,7 @@ namespace tr::detail {
  * This is their failure-injection tool: return the errno to fake, or 0 to let the real
  * syscall run.
  *
- * Same shape and same rules as its neighbour @ref probe_fail_hook (and it lives in the same
+ * Same shape and same rules as its neighbour @ref probe_fail_hook_t::hook (and it lives in the same
  * namespace deliberately: `tr::net::detail` would SHADOW this one for every unqualified
  * `detail::` lookup inside `tr::net`, of which `transport.hpp` and `transport_tcp.cpp`
  * already have several): install it before the write that should trip it, and clear it
@@ -70,7 +70,12 @@ namespace tr::detail {
  * `%tr::graph::default_config_t::kFaultInjection` (#1719); a default build carries no
  * branch for it and emits no definition of it.
  */
-inline int (*write_fault_inject_hook)() noexcept = nullptr;
+struct write_fault_inject_hook_t {
+    /** @brief The armed hook, or null when no test has armed it. */
+    static inline int (*hook)() noexcept = nullptr;
+    /** @brief What `%tr::detail::fire_fault_hook` answers unarmed: the real syscall runs. */
+    static constexpr int kUnarmed = 0;
+};
 
 }  // namespace tr::detail
 
@@ -87,25 +92,34 @@ namespace detail {
  * returns; consulted only when the build binds
  * `%tr::graph::default_config_t::kFaultInjection` (#1719).
  */
-inline void (*slot_taken_hook)() = nullptr;
+struct slot_taken_hook_t {
+    /** @brief The armed hook, or null when no test has armed it. */
+    static inline void (*hook)() = nullptr;
+};
 
 /**
  * @brief Test seam: called by a stream server's slot teardown once it has cleared the
  *        session's `open` flag and before it closes the session's egress, with no lock held. A
  *        test parks one teardown here to run another on the same session meanwhile.
  *
- * Same rules as @ref slot_taken_hook .
+ * Same rules as @ref slot_taken_hook_t::hook .
  */
-inline void (*slot_teardown_hook)() = nullptr;
+struct slot_teardown_hook_t {
+    /** @brief The armed hook, or null when no test has armed it. */
+    static inline void (*hook)() = nullptr;
+};
 
 /**
  * @brief Test seam: called by a stream server's send to ONE session once the session is
  *        resolved and before its frame is offered to the session's egress, with no lock held. A
  *        test parks the send here to let the session leave and another take its slot.
  *
- * Same rules as @ref slot_taken_hook .
+ * Same rules as @ref slot_taken_hook_t::hook .
  */
-inline void (*directed_send_hook)() = nullptr;
+struct directed_send_hook_t {
+    /** @brief The armed hook, or null when no test has armed it. */
+    static inline void (*hook)() = nullptr;
+};
 }  // namespace detail
 
 /**

@@ -93,16 +93,22 @@ namespace tr::detail {
  * Consulted only when the build binds `%tr::graph::default_config_t::kFaultInjection` (#1719);
  * a default build carries no branch for it and emits no definition of it.
  */
-inline void (*egress_open_close_hook)(bool opened) noexcept = nullptr;
+struct egress_open_close_hook_t {
+    /** @brief The armed hook, or null when no test has armed it. */
+    static inline void (*hook)(bool opened) noexcept = nullptr;
+};
 
 /**
  * @brief Test seam: called by @ref tr::net::egress_t::flush once it holds the writer role,
  *        before its drain, so a test can hold a flush inside its claim (#2888).
  *
  * Consulted only when the build binds `%tr::graph::default_config_t::kFaultInjection`, as
- * @ref egress_open_close_hook is.
+ * @ref egress_open_close_hook_t::hook is.
  */
-inline void (*egress_flush_hook)() noexcept = nullptr;
+struct egress_flush_hook_t {
+    /** @brief The armed hook, or null when no test has armed it. */
+    static inline void (*hook)() noexcept = nullptr;
+};
 
 }  // namespace tr::detail
 
@@ -517,9 +523,7 @@ class egress_t {
         // its pusher's own claim, and a sender that holds a frame after it arms the waiter.
         if (p.tail_.load(std::memory_order_seq_cst) == nullptr && !p.wants_write()) return r;
         if (!claim(p)) return r;
-        if constexpr (::tr::graph::kFaultInjection) {
-            if (auto* const hook = ::tr::detail::egress_flush_hook) hook();
-        }
+        ::tr::detail::fire_fault_hook<::tr::detail::egress_flush_hook_t>();
         drain_owned(p, std::forward<Write>(write), condemn, no_arm_t{}, r);
         return r;
     }
@@ -573,9 +577,7 @@ class egress_t {
         { const lanes_guard_t lock(p); }
         while (egress_frame_t* const f = pop(p)) egress_frame_t::release(f);
         p.held_.store(false, std::memory_order_release);
-        if constexpr (::tr::graph::kFaultInjection) {
-            if (auto* const hook = ::tr::detail::egress_open_close_hook) hook(false);
-        }
+        ::tr::detail::fire_fault_hook<::tr::detail::egress_open_close_hook_t>(false);
     }
 
     /**
@@ -589,9 +591,7 @@ class egress_t {
      *              is held, so the next turn — a send or @ref flush — writes it first.
      */
     void open(egress_peer_t& p, egress_frame_t* first = nullptr) noexcept {
-        if constexpr (::tr::graph::kFaultInjection) {
-            if (auto* const hook = ::tr::detail::egress_open_close_hook) hook(true);
-        }
+        ::tr::detail::fire_fault_hook<::tr::detail::egress_open_close_hook_t>(true);
         p.wire_ = first;
         p.off_ = 0;
         p.held_.store(first != nullptr, std::memory_order_relaxed);

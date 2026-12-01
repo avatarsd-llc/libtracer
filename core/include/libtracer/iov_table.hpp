@@ -104,7 +104,7 @@ class iov_table_t {
      * @brief Claim room for @p entries gather entries and return the (uninitialized) table.
      *
      * The entries themselves are filled by the caller; only the STORAGE is this class's
-     * business. Honors the @ref tr::detail::probe_fail_hook test seam, so the drop leg is
+     * business. Honors the @ref tr::detail::probe_fail_hook_t::hook test seam, so the drop leg is
      * reachable from a behavioural test without exhausting the host heap.
      *
      * @retval nullptr The seam refused — the caller MUST drop the frame (never truncate it).

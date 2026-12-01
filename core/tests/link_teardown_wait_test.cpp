@@ -575,11 +575,11 @@ void test_listener_removed_by_another_link_while_peers_arrive() {
     // teardown's walk of the sessions follows that growth with nothing ordering the two but
     // the lock the walk and the accept share: without it, TSan reports the walk.
     struct hook_guard_t {
-        ~hook_guard_t() { tr::net::detail::slot_taken_hook = nullptr; }
+        ~hook_guard_t() { tr::net::detail::slot_taken_hook_t::hook = nullptr; }
     } const guard;
     g_accept_park.reached.store(false, std::memory_order_relaxed);
     g_accept_park.released.store(false, std::memory_order_relaxed);
-    tr::net::detail::slot_taken_hook = [] {
+    tr::net::detail::slot_taken_hook_t::hook = [] {
         if (!g_accept_park.armed.exchange(false, std::memory_order_relaxed)) return;
         g_accept_park.reached.store(true, std::memory_order_relaxed);
         for (int i = 0; i < 5000 && !g_accept_park.released.load(std::memory_order_relaxed); ++i)

@@ -6,9 +6,9 @@
  * SPDX-License-Identifier: Apache-2.0
  * SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
  *
- * ## Why this TU owns `operator new` rather than leaning on `probe_fail_hook`
+ * ## Why this TU owns `operator new` rather than leaning on `probe_fail_hook_t::hook`
  *
- * `tr::detail::probe_fail_hook` (`%mem_heap.hpp`) is consulted only inside `probe_bytes` /
+ * `tr::detail::probe_fail_hook_t::hook` (`%mem_heap.hpp`) is consulted only inside `probe_bytes` /
  * `probe_hook_ok` — i.e. only by code that ALREADY went through a `try_*` seam. An
  * **unguarded** `std::vector::reserve`/`resize`/`push_back` never touches it, so a test built
  * on that hook alone passes vacuously on the broken code at exactly the sites that matter.
@@ -268,12 +268,12 @@ std::size_t escape_sweep(std::size_t n, F&& op) {
     return escaped;
 }
 
-/** @brief `tr::detail::probe_fail_hook` set for the guard's lifetime, cleared after. */
+/** @brief `tr::detail::probe_fail_hook_t::hook` set for the guard's lifetime, cleared after. */
 struct hook_guard_t {
     explicit hook_guard_t(bool (*hook)(std::size_t) noexcept) noexcept {
-        tr::detail::probe_fail_hook = hook;
+        tr::detail::probe_fail_hook_t::hook = hook;
     }
-    ~hook_guard_t() { tr::detail::probe_fail_hook = nullptr; }
+    ~hook_guard_t() { tr::detail::probe_fail_hook_t::hook = nullptr; }
     hook_guard_t(const hook_guard_t&) = delete;
     hook_guard_t& operator=(const hook_guard_t&) = delete;
 };
@@ -531,7 +531,7 @@ void test_ws_server_send_iov_overflow_drops() {
     const std::size_t escaped = escape_sweep(n_allocs, send_wide);
     check(escaped == 0, "no allocation failure escapes send(iov) at any injection point");
 
-    // The probe_fail_hook seam iov_table_t::acquire honours reaches the same drop leg.
+    // The probe_fail_hook_t::hook seam iov_table_t::acquire honours reaches the same drop leg.
     {
         const hook_guard_t hook([](std::size_t) noexcept { return false; });
         send_wide();
@@ -773,7 +773,7 @@ void test_tcp_server_broadcast_scratch_drops() {
  * @brief `transport_t::send(iov)`'s DEFAULT body — the gather every transport that does not
  *        override it lands on, `can_transport_t` and any embedder's included.
  *
- * `compact_cache_test` already drives this path's drop leg through `probe_fail_hook`, but a
+ * `compact_cache_test` already drives this path's drop leg through `probe_fail_hook_t::hook`, but a
  * hook the code consults by hand cannot see an allocation the code makes without asking:
  * this body used `tr::detail::try_reserve`, whose second step is a THROWING
  * `std::vector::reserve` behind a `noexcept`, so refusing that allocation terminated instead

@@ -32,6 +32,7 @@
 #include <cstdint>
 #include <limits>
 #include <type_traits>
+#include <utility>
 
 namespace tr {
 
@@ -1199,15 +1200,23 @@ struct default_config_t {
     static constexpr bool kInstrumentCounters = false;
 
     /**
-     * @brief Whether the TEST-ONLY fault-injection hooks are compiled in (#1719):
-     *        `%tr::detail::probe_fail_hook`, `%tr::detail::write_fault_inject_hook`,
-     *        `%tr::net::detail::ws_peer_published_hook` and
-     *        `%tr::net::detail::tcp_peer_publishing_hook`.
+     * @brief Whether the TEST-ONLY fault-injection hooks are compiled in (#1719). Each is the
+     *        `hook` member of a tag type: `%tr::detail::probe_fail_hook_t`,
+     *        `%tr::detail::write_fault_inject_hook_t`, `%tr::detail::egress_open_close_hook_t`,
+     *        `%tr::detail::egress_flush_hook_t`, `%tr::detail::admit_count_raised_hook_t`,
+     *        `%tr::net::detail::slot_taken_hook_t`, `%tr::net::detail::slot_teardown_hook_t`,
+     *        `%tr::net::detail::directed_send_hook_t`, `%tr::net::detail::ws_peer_published_hook_t`
+     *        and `%tr::net::detail::tcp_peer_publishing_hook_t`.
+     *
+     * Every call goes through `%tr::detail::fire_fault_hook`, the one place this knob is tested
+     * for them. Every `*_hook_t` under `core/include/libtracer/` with a `static inline` `hook`
+     * member is one of them; the core-ci "fault-injection hooks are absent" step derives its list
+     * from those declarations, so a new hook is checked without editing it.
      *
      * Each hook is a process-wide function pointer that a test arms to drive a path a healthy
      * host never takes: a nothrow draw the heap refuses, a write errno glibc never returns, a
      * handshake instant held open. Nothing in a shipped node ever arms one, yet each check it
-     * guards was a load and a branch on that node — the `probe_fail_hook` one on EVERY draw
+     * guards was a load and a branch on that node — the `probe_fail_hook_t::hook` one on EVERY draw
      * from the process-default block source and every nothrow growth.
      *
      * **Default `false` — the lean choice.** Closed out, every check is an `if constexpr`
@@ -1523,6 +1532,34 @@ static_assert(!std::is_same_v<reclaim_policy_t, reclaim_local_t>,
               "is withdrawn\", for the migration note.");
 
 }  // namespace tr::graph
+
+namespace tr::detail {
+
+/**
+ * @brief Call the fault-injection hook a tag type carries, `Tag::hook`, with @p args when the
+ *        build binds `%tr::graph::kFaultInjection` and a test has armed it (#2849).
+ *
+ * Every fault-injection seam is a tag type whose one static member `hook` is the function
+ * pointer a test arms, and every seam is called through here, so the compile-time test and the
+ * null test are written once and a call site is a plain call. A hook that answers carries
+ * `Tag::kUnarmed`, what this returns when the seam is compiled out or unarmed.
+ *
+ * A default build discards the body, so `Tag::hook` is not odr-used and no definition of it is
+ * emitted. The hook is named through a type, not a reference to the variable: a reference
+ * template argument puts the variable's address in clang's `-O0 -g` debug info, which emits
+ * it. `always_inline` keeps an unoptimized build from emitting an empty copy of this function
+ * named after the tag.
+ */
+template <class Tag, class... A>
+[[gnu::always_inline]] inline auto fire_fault_hook(A&&... args) noexcept {
+    using result_t = decltype(Tag::hook(std::forward<A>(args)...));
+    if constexpr (::tr::graph::kFaultInjection) {
+        if (auto* const hook = Tag::hook) return hook(std::forward<A>(args)...);
+    }
+    if constexpr (!std::is_void_v<result_t>) return result_t{Tag::kUnarmed};
+}
+
+}  // namespace tr::detail
 
 // ---------------------------------------------------------------------------------------------
 // L0 (tr::mem) build configuration. Delivered by the same header for the same reason (ADR-0068:

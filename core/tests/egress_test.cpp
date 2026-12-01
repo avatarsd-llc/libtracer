@@ -745,7 +745,7 @@ void test_empty_flush_takes_no_role() {
     egress_peer_t p;
     eg.open(p);
     fake_sock_t sock;
-    tr::detail::egress_flush_hook = [] noexcept {
+    tr::detail::egress_flush_hook_t::hook = [] noexcept {
         std::unique_lock l(g_held.m);
         g_held.entered = true;
         g_held.cv.notify_all();
@@ -773,7 +773,7 @@ void test_empty_flush_takes_no_role() {
         g_held.cv.notify_all();
     }
     flusher.join();
-    tr::detail::egress_flush_hook = nullptr;
+    tr::detail::egress_flush_hook_t::hook = nullptr;
     check(r.shed == 0 && marks(sock.got) == std::vector<std::uint8_t>{7},
           "the send is written directly, not shed");
     eg.close(p);

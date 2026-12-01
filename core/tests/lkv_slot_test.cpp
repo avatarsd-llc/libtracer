@@ -639,7 +639,8 @@ void sweep_races_a_live_writer(std::size_t sweeps) {
  */
 std::atomic<bool> g_starve{false};
 
-/** @brief The fault-injection probe (`tr::detail::probe_fail_hook`): refuse a node's draw while
+/** @brief The fault-injection probe (`tr::detail::probe_fail_hook_t::hook`): refuse a node's draw
+ * while
  *         @ref g_starve is set. */
 bool refuse_nodes(std::size_t bytes) noexcept {
     return !(g_starve.load(std::memory_order_relaxed) &&
@@ -709,7 +710,7 @@ namespace {
  */
 void declined_publish() {
     std::printf("hazard_slot_t — a publish that cannot allocate is reported, not swallowed:\n");
-    tr::detail::probe_fail_hook = refuse_nodes;
+    tr::detail::probe_fail_hook_t::hook = refuse_nodes;
     hazard_slot_t slot;
     check(slot.store(make_tagged(1)), "the main thread publishes normally");
 
@@ -740,7 +741,7 @@ void declined_publish() {
     });
     cold2.join();
     check(!slot.load(), "a clear succeeds even with no memory at all");
-    tr::detail::probe_fail_hook = nullptr;
+    tr::detail::probe_fail_hook_t::hook = nullptr;
 }
 
 /**
@@ -783,7 +784,7 @@ void node_draws_skip_the_heap() {
 /** @brief The single-writer slot allocates nothing to publish, so starvation cannot reach it. */
 void single_writer_never_declines() {
     std::printf("single_writer_slot_t — nothing to allocate, so nothing to decline:\n");
-    tr::detail::probe_fail_hook = refuse_nodes;
+    tr::detail::probe_fail_hook_t::hook = refuse_nodes;
     single_writer_slot_t slot;
     bool ok = false;
     std::thread cold([&] {
@@ -794,7 +795,7 @@ void single_writer_never_declines() {
     cold.join();
     check(ok, "a publish succeeds with the node class refused");
     slot.clear();
-    tr::detail::probe_fail_hook = nullptr;
+    tr::detail::probe_fail_hook_t::hook = nullptr;
 }
 
 /**

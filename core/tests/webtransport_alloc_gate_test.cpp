@@ -21,11 +21,11 @@
  *  - the `operator new` injector in `transport_alloc_softfail_test.cpp` is `thread_local` to
  *    the arming thread, so a worker never observes it — that file names this blind spot for
  *    its own two PONG sites;
- *  - `tr::detail::probe_fail_hook` IS process-wide and `try_reserve` consults it, so it does
- *    reach a worker — and also the in-process peer. Measured on #1108's branch: armed, with
- *    the server guard reverted, peak `live_streams()` never rose above baseline because the
- *    CLIENT's own opens were being refused. The test measured the client and passed
- *    vacuously on unguarded server code.
+ *  - `tr::detail::probe_fail_hook_t::hook` IS process-wide and `try_reserve` consults it, so it
+ * does reach a worker — and also the in-process peer. Measured on #1108's branch: armed, with the
+ * server guard reverted, peak `live_streams()` never rose above baseline because the CLIENT's own
+ * opens were being refused. The test measured the client and passed vacuously on unguarded server
+ * code.
  *
  * So the peer moves out of the process (`wt_peer_driver`, `fork`+`exec`), and the hook armed
  * here reaches only this process's workers. It is the same `raw_wt_client_t` every other
@@ -54,7 +54,7 @@
  *
  * ## Arming is a flag, not a pointer write
  *
- * `probe_fail_hook` is installed ONCE in `main`, before any transport (hence any msquic
+ * `probe_fail_hook_t::hook` is installed ONCE in `main`, before any transport (hence any msquic
  * thread) exists, and the mid-test arming flips an `std::atomic<bool>` the hook reads. Writing
  * the function pointer between cases would be a genuine data race against the workers that
  * read it — a race TSan would be right to report, and one the suppression file deliberately
@@ -662,7 +662,7 @@ void test_connect_response_send_is_failable() {
 int main() {
     // The injector is installed ONCE, here, before any transport (hence any msquic thread)
     // exists: the arming a case does is an atomic flag, never a write to this pointer.
-    tr::detail::probe_fail_hook = &refuse_while_armed;
+    tr::detail::probe_fail_hook_t::hook = &refuse_while_armed;
 
     char tmpl[] = "/tmp/libtracer-wtgate-XXXXXX";
     const char* dir = ::mkdtemp(tmpl);
@@ -683,6 +683,6 @@ int main() {
     test_connect_path_copy_is_failable();
     test_connect_response_send_is_failable();
 
-    tr::detail::probe_fail_hook = nullptr;
+    tr::detail::probe_fail_hook_t::hook = nullptr;
     return tr::testing::summary("webtransport_alloc_gate");
 }

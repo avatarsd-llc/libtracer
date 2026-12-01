@@ -645,10 +645,10 @@ void stopped_reader_closed_by_the_sweep_alone(bool ws) {
     opens.store(0);
     closes.store(0);
     struct hook_guard_t {
-        ~hook_guard_t() { tr::detail::egress_open_close_hook = nullptr; }
+        ~hook_guard_t() { tr::detail::egress_open_close_hook_t::hook = nullptr; }
     } const guard;
     if constexpr (tr::graph::kFaultInjection)
-        tr::detail::egress_open_close_hook = [](bool opened) noexcept {
+        tr::detail::egress_open_close_hook_t::hook = [](bool opened) noexcept {
             (opened ? opens : closes).fetch_add(1);
         };
     {

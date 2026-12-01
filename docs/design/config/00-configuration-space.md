@@ -283,7 +283,7 @@ guard prevents (the arm64 leg (#1140) was dropped 2026-10-29).
 on a node-wide line. The shipped default compiles them out; the core test build opts in through
 the checked-in preset fragment `core/tests/instrumented/`, which yields to any fragment a CI leg
 supplies (#1664). `kFaultInjection` is its twin for the test-only fault-injection hooks
-(`probe_fail_hook` and three transport seams): closed out, the default allocation path carries
+(`probe_fail_hook_t::hook` and three transport seams): closed out, the default allocation path carries
 no hook branch and no hook variable reaches the archive (#1719).
 
 Several of the twenty carry no build-system variable at all. `kMaxVertexBytes64` / `kMaxVertexBytes32`,

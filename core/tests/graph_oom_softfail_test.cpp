@@ -5,7 +5,7 @@
  * SPDX-License-Identifier: Apache-2.0
  * SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
  *
- * Injects allocation failure through `tr::detail::probe_fail_hook` (the global-heap twin
+ * Injects allocation failure through `tr::detail::probe_fail_hook_t::hook` (the global-heap twin
  * of the failing `mem_backend_t` the graph_value_backend_test precedent injects) and
  * probes the #453/#454 discipline on the writer-thread store/delivery legs:
  *   - STORE legs report status: an unallocatable LKV soft-fails as `BACKPRESSURE`,
@@ -27,7 +27,7 @@
  * The STREAM cases are injected at a DIFFERENT seam since RFC-0025 §4.6.1 Amendment 2. The
  * ring is the RECEIVER's and is bounded in bytes by that vertex's own injected
  * `mem::block_source_t`, not by the global-heap probe, so exhaustion is injected there
- * (@ref refusing_source_t / a small `pool_source_t`) rather than through `probe_fail_hook`.
+ * (@ref refusing_source_t / a small `pool_source_t`) rather than through `probe_fail_hook_t::hook`.
  * What they pin is the §4.4 pressure contract at that ring: best-effort sheds THE OLDEST and
  * accounts it, reliable answers `BACKPRESSURE` and sheds nothing, the charge/release pairing
  * is exact and symmetric, and one receiver running its source dry does not affect another.
@@ -128,9 +128,9 @@ class exact_refusing_source_t final : public tr::mem::block_source_t {
 /** @brief RAII: install an OOM-injection hook for one scope, always uninstalled on exit. */
 struct hook_guard_t {
     explicit hook_guard_t(bool (*hook)(std::size_t) noexcept) {
-        tr::detail::probe_fail_hook = hook;
+        tr::detail::probe_fail_hook_t::hook = hook;
     }
-    ~hook_guard_t() { tr::detail::probe_fail_hook = nullptr; }
+    ~hook_guard_t() { tr::detail::probe_fail_hook_t::hook = nullptr; }
     hook_guard_t(const hook_guard_t&) = delete;
     hook_guard_t& operator=(const hook_guard_t&) = delete;
 };
@@ -856,7 +856,7 @@ void test_stream_drain_defer() {
  * BACKPRESSURE the client falls back on over the same link.
  *
  * Injection targets EXACTLY the reply reserve: `heap_alloc` (the per-node POINT headers, the
- * reply head) bypasses `probe_fail_hook`, so the only injectable reply allocation is
+ * reply head) bypasses `probe_fail_hook_t::hook`, so the only injectable reply allocation is
  * `assemble`'s `try_reserve(1 + fold_links)` — `(1 + fold_links) * sizeof(view_t)` bytes. The
  * fold's own reserve is one link smaller and its node/stack growths are a different element
  * size, so `fail_exact` on that byte count fails ONLY the reply reserve.

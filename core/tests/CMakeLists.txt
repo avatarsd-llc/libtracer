@@ -1921,7 +1921,7 @@ if(LIBTRACER_NET_PLANE)
     add_test(NAME try_probe_window COMMAND try_probe_window_test)
 
     # #477 — the store/delivery path's nothrow soft-fail discipline: OOM injected through
-    # tr::detail::probe_fail_hook (store => BACKPRESSURE, delivery => drop/defer, never abort).
+    # tr::detail::probe_fail_hook_t::hook (store => BACKPRESSURE, delivery => drop/defer, never abort).
     add_executable(graph_oom_softfail_test graph_oom_softfail_test.cpp)
     target_link_libraries(graph_oom_softfail_test PRIVATE libtracer)
     libtracer_test_warnings(graph_oom_softfail_test)
@@ -2491,7 +2491,7 @@ if(LIBTRACER_ANY_SOCKET_TRANSPORT)
     # #948 — the write-fault classification: a malformed send/sendmsg call (EOPNOTSUPP,
     # EINVAL) is OUR defect, not a dead socket, so it must be re-attempted and counted
     # rather than swallowed as a disconnect. Driven through the
-    # tr::detail::write_fault_inject_hook seam, since a host kernel emits none of those
+    # tr::detail::write_fault_inject_hook_t::hook seam, since a host kernel emits none of those
     # errnos here — a real-socket-only test would classify nothing.
     add_executable(write_fault_class_test write_fault_class_test.cpp)
     target_link_libraries(write_fault_class_test PRIVATE libtracer)
@@ -2691,7 +2691,7 @@ add_test(NAME pool_only_dispatch COMMAND pool_only_dispatch_test)
 
 # #923 — the nothrow try_* growth helpers must never let an allocation failure cross their
 # `noexcept` boundary. This TU OWNS global operator new (it must refuse specific
-# allocations, which `probe_fail_hook` cannot do — the hook gates the probe, not the
+# allocations, which `probe_fail_hook_t::hook` cannot do — the hook gates the probe, not the
 # vector's own reserve), so it links the library like any other consumer but its
 # replacement operators bind process-wide. Threads: the race leg.
 add_executable(try_grow_race_test try_grow_race_test.cpp)
@@ -2743,7 +2743,7 @@ if(LIBTRACER_WITH_QUIC)
     target_link_libraries(wt_interop_server PRIVATE libtracer_quic)
     libtracer_test_warnings(wt_interop_server)
 
-    # #1182 — the OUT-OF-PROCESS WebTransport peer. `probe_fail_hook` is process-wide,
+    # #1182 — the OUT-OF-PROCESS WebTransport peer. `probe_fail_hook_t::hook` is process-wide,
     # so gating the transport's two peer-driven allocations means putting the peer in
     # another process; this binary is raw_wt_client.hpp behind a line protocol, and it
     # is spawned by webtransport_alloc_gate_test, NOT an add_test() of its own.

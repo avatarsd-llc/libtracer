@@ -937,7 +937,7 @@ class transport_t {
         std::size_t total = 0;
         for (const auto& s : iov) total += s.size();
         mem::block_array_t<std::byte> tmp(egress_source());
-        // Honour the `probe_fail_hook` OOM-injection seam explicitly, exactly as
+        // Honour the `probe_fail_hook_t::hook` OOM-injection seam explicitly, exactly as
         // `iov_table_t::acquire` does: the hook lives inside `probe_bytes`, which the
         // failable seam does not route through, so a drop leg reached only via
         // `block_source_t::try_alloc` would otherwise be untestable without genuinely
