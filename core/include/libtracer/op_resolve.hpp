@@ -126,7 +126,9 @@ struct inbound_ref_t {
      * @brief The receiving link's own source, which a subtree walk's tables draw from (#2872):
      *        the composed read and the `:children[]` listing. Receiver pays, so a peer that
      *        starts large walks exhausts its own link's budget and is answered `BACKPRESSURE`.
-     *        Null for a local resolution: the graph's table source.
+     *        Null for a resolution that names none: the graph's table source. The router never
+     *        passes null: a frame with no receive context (its by-name `on_frame` door) gets
+     *        `rx_for(nullptr)`, the router's shared rx source, the same one its decode uses.
      */
     mem::block_source_t* walk = nullptr;
 

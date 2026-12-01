@@ -1048,10 +1048,11 @@ class graph_t {
 
     /**
      * @brief Where this graph's TABLE blocks are drawn from: vertex registration, the
-     *        control-plane containers and the failable scratch of a composed read or a branch
-     *        write (`:stats.mem.tables`). On a default graph of a `kSlabPool` build, a table
-     *        sub-pool of the graph's OWN, derived from the host root's platform heap (#1778):
-     *        independent graphs share no class lock and no cache line. On the MCU arena, the
+     *        control-plane containers, the failable scratch of a branch write, and a subtree
+     *        walk's tables when the read is local (`:stats.mem.tables`); a peer's walk draws
+     *        its receiving link's source instead (#2872). On a default graph of a `kSlabPool`
+     * build, a table sub-pool of the graph's OWN, derived from the host root's platform heap
+     * (#1778): independent graphs share no class lock and no cache line. On the MCU arena, the
      *        arena's table sub-pool (#1783). The injected root otherwise, as @ref value_source.
      */
     [[nodiscard]] mem::block_source_t& table_source() const noexcept { return *tables_; }
@@ -4265,8 +4266,8 @@ class graph_t {
      *         inserted mid-object shifts `roots_` and every hot member after it. */
     mem::block_source_t* values_ = &mem::default_root();
 
-    /** @brief The TABLE sub-pool (#1777): registration, the control-plane containers and the
-     *         failable scratch of a composed read or a branch write draw from it. The root's
+    /** @brief The TABLE sub-pool (#1777): registration, the control-plane containers, a branch
+     *         write's failable scratch and a local read's walk tables draw from it. The root's
      *         table sub-pool on a default graph, the injected root otherwise. Declared beside
      *         `ctl_` for the reason that member documents. */
     mem::block_source_t* tables_ = &mem::default_root();

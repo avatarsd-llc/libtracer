@@ -51,10 +51,11 @@ class counting_source_t final : public tr::mem::block_source_t {
     explicit counting_source_t(const char* name) noexcept : block_source_t(name) {}
 
     [[nodiscard]] void* try_alloc(std::size_t bytes, std::size_t align) noexcept override {
-        if (refuse) {
+        if (refuse || serve == 0) {
             ++refusals;
             return nullptr;
         }
+        if (serve > 0) --serve;
         ++draws;
         return tr::mem::heap_source().try_alloc(bytes, align);
     }
@@ -63,6 +64,7 @@ class counting_source_t final : public tr::mem::block_source_t {
     }
 
     bool refuse = false;      /**< @brief Refuse every draw while set. */
+    long serve = -1;          /**< @brief Draws left before refusing; negative: no limit. */
     std::size_t draws = 0;    /**< @brief Draws served. */
     std::size_t refusals = 0; /**< @brief Draws refused. */
 };
@@ -159,6 +161,32 @@ void test_refused_walk_answers_backpressure() {
     check(g.read_subtree_folded(root).has_value(), "  a local read still succeeds");
 }
 
+/**
+ * @brief A walk refused at its LAST draw on the walk source, after its stack and node table
+ *        were served: the reply chain's one reservation. Still BACKPRESSURE, and nothing moves
+ *        to the graph's source to finish the walk.
+ */
+void test_refused_mid_walk() {
+    std::printf("a walk refused at its last draw still answers BACKPRESSURE:\n");
+    counting_source_t tables("test_graph_tables");
+    graph_t g(tables);
+    const vertex_handle_t root = build(g);
+    counting_source_t link("test_link");
+    const split_t whole =
+        measure(tables, link, [&] { return g.read_subtree_folded(root, {}, &link).has_value(); });
+    check(whole.walk > 1, "  (setup: the walk draws its source more than once)");
+
+    link.serve = static_cast<long>(whole.walk) - 1;
+    const std::size_t g0 = tables.draws;
+    const std::size_t w0 = link.draws;
+    const auto r = g.read_subtree_folded(root, {}, &link);
+    check(!r && r.error() == status_t::BACKPRESSURE && link.refusals == 1 &&
+              link.draws - w0 == whole.walk - 1,
+          "  every draw but the last was served, and the walk answers BACKPRESSURE");
+    check(tables.draws - g0 <= whole.graph,
+          "  and the graph's source took no more than an unrefused walk would");
+}
+
 /** @brief The registered u16 error code of `STATUS{ ERROR{ VALUE u16 } }`, 0 on a mismatch. */
 std::uint16_t status_code(const tr::wire::tlv_t& status) {
     if (status.type != tr::wire::type_t::STATUS || status.children.size() != 1) return 0;
@@ -208,6 +236,7 @@ void test_resolver_passes_the_inbound_source() {
 int main() {
     test_walks_draw_the_given_source();
     test_refused_walk_answers_backpressure();
+    test_refused_mid_walk();
     test_resolver_passes_the_inbound_source();
     return tr::testing::summary("walk_source");
 }
