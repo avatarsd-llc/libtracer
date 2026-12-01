@@ -204,6 +204,69 @@ class CurrentStore(unittest.TestCase):
         self.assertEqual(sd.store_steps(_store(), recent=5), [])
 
 
+class LayoutNull(unittest.TestCase):
+    """@brief #2906: a step inside a banked row's layout bar is not called slower or faster.
+
+    The bar is the gate's own (`perf_gate.layout_null`): `LAYOUT_K` x the banked spread,
+    capped at the flat threshold. A spread of 0.0625 on a p50 leg gives 0.125, under the
+    p50 cap, and 112.5 / 100 is exact, so the at-bar cases sit exactly on it.
+    """
+
+    LAT = "libtracer bench-local latency (ns, smaller is better, fixed pinned host)"
+    ROW = "store-lat NARROW net-fwd p50"
+    NULL = {"store-lat-narrow-net-fwd/32/1/1": {"p50_ns": 0.0625}}
+
+    def _step(self, before: float, after: float, name: str = ROW, null: dict = NULL) -> dict:
+        vals = [before] * 8 + [after] * 8
+        entries = [{"commit": {"id": f"{n:07x}"}, "benches": [
+            {"name": name, "unit": "ns", "value": v}]} for n, v in enumerate(vals)]
+        (st,) = sd.store_steps({"entries": {self.LAT: entries}}, null=null)
+        return st
+
+    def test_store_rows_map_to_the_gate_keys_the_bank_uses(self):
+        self.assertEqual(sd.bank_key("store-lat NARROW net-fwd p50"),
+                         ("store-lat-narrow-net-fwd/32/1/1", "p50_ns"))
+        self.assertEqual(sd.bank_key("inproc 64B/fan1/1ep p50 latency"),
+                         ("inproc/64/1/1", "p50_ns"))
+        self.assertEqual(sd.bank_key("inproc 64B/fan1/1ep throughput"),
+                         ("inproc/64/1/1", "deliv_s"))
+        self.assertEqual(sd.bank_key("inproc 64B/fan1/1ep ns/delivery"),
+                         ("inproc/64/1/1", "deliv_s"))
+        self.assertIsNone(sd.bank_key("inproc 64B/fan1/1ep p99 latency"))
+        self.assertIsNone(sd.bank_key("heap bytes per forward (probe)"))
+
+    def test_the_bar_is_the_gates_layout_null(self):
+        self.assertAlmostEqual(sd.layout_bar(self.ROW, self.NULL), 0.125)
+        self.assertEqual(sd.layout_bar(self.ROW, self.NULL),
+                         sd.perf_gate.layout_null("store-lat-narrow-net-fwd/32/1/1", "p50_ns",
+                                                  self.NULL))
+
+    def test_up_at_the_bar_is_within_and_just_past_it_is_slower(self):
+        at = self._step(100.0, 112.5)
+        self.assertTrue(at["within_layout"])
+        self.assertIn("within layout null", sd.fmt_move(at, verdict=True))
+        past = self._step(100.0, 112.6)
+        self.assertFalse(past["within_layout"])
+        self.assertTrue(past["regression"])
+        self.assertIn("SLOWER", sd.text_report([past]))
+
+    def test_down_at_the_bar_is_within_and_just_past_it_is_faster(self):
+        at = self._step(112.5, 100.0)
+        self.assertTrue(at["within_layout"])
+        past = self._step(112.6, 100.0)
+        self.assertFalse(past["within_layout"])
+        self.assertFalse(past["regression"])
+        self.assertIn("better", sd.fmt_move(past, verdict=True))
+
+    def test_a_row_the_bank_lacks_or_banks_at_zero_keeps_the_rule_it_had(self):
+        for name, null in (("store-lat MID net-fwd p50", self.NULL),
+                           (self.ROW, {"store-lat-narrow-net-fwd/32/1/1": {"p50_ns": 0.0}})):
+            st = self._step(100.0, 110.0, name, null)
+            self.assertIsNone(st["layout"], name)
+            self.assertFalse(st["within_layout"], name)
+            self.assertIn("SLOWER", sd.text_report([st]))
+
+
 class PageAndCharts(unittest.TestCase):
     """@brief The page lists steps, the chart payload carries them, the trend view draws them."""
 

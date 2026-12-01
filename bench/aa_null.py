@@ -22,7 +22,8 @@ one binary never shows. Building one source with different function alignments
     python3 bench/aa_null.py evaluate --raw raw-eval.json --null bench/aa_null.json
 
 The fit is MIN_ROUNDS (25) rounds or more, and `bank` refuses a shorter one. One round of
-three builds takes about 145 s, so the fit is measured in several WINDOWS, one per stop of
+three builds takes about 145 s (four with the 128-byte build the campaign adds for #2906,
+about 195 s), so the fit is measured in several WINDOWS, one per stop of
 the bench runner (each under about 45 minutes), and `--raw` is repeated once per window:
 `pool` joins them so that no gate window of `PAIRS_DEFAULT` rounds straddles two stops, and
 the null's meta records every window's date and round count. `aa_null_campaign.sh` is the
