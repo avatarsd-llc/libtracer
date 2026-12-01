@@ -1,0 +1,213 @@
+/**
+ * @file
+ * @brief A subtree walk's tables draw from the receiving link's source (#2872).
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ * SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
+ *
+ * The composed read and the `:children[]` listing build tables whose size a peer chooses: the
+ * collect stack, the node table and the reply chain. Receiver pays, so when a peer's request
+ * drives the walk those tables come from the source of the link it arrived on, passed in as
+ * `walk`; a local read passes none and draws the graph's table source.
+ *
+ * Every arm uses two counting sources: the graph's own table source and the walk's. A walk
+ * given a source must draw from it and leave the graph's alone; a refusing walk source answers
+ * `BACKPRESSURE`, with no fallback to the graph's. Each "draws the walk source" check is the
+ * positive instrument: without the change the walk source is never consulted and it reddens.
+ * The last arm drives the same read through `op_resolver_t` with the source carried on
+ * `inbound_ref_t`, the way the router passes the receiving link's.
+ */
+
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <span>
+#include <string_view>
+#include <vector>
+
+#include "fwd_frame_builder.hpp"
+#include "libtracer/mem_source.hpp"
+#include "libtracer/tracer.hpp"
+#include "test_support.hpp"
+#include "test_values.hpp"
+#include "tlv_tree.hpp"  // host-only owning tree: decodes the reply
+
+namespace {
+
+using tr::graph::field_path_t;
+using tr::graph::field_step_t;
+using tr::graph::fwd_op_t;
+using tr::graph::graph_t;
+using tr::graph::op_resolver_t;
+using tr::graph::path_t;
+using tr::graph::role_t;
+using tr::graph::status_t;
+using tr::graph::vertex_handle_t;
+using tr::testing::check;
+
+/** @brief A block source over the process heap that counts its draws and can refuse them. */
+class counting_source_t final : public tr::mem::block_source_t {
+   public:
+    explicit counting_source_t(const char* name) noexcept : block_source_t(name) {}
+
+    [[nodiscard]] void* try_alloc(std::size_t bytes, std::size_t align) noexcept override {
+        if (refuse) {
+            ++refusals;
+            return nullptr;
+        }
+        ++draws;
+        return tr::mem::heap_source().try_alloc(bytes, align);
+    }
+    void release(void* p, std::size_t bytes, std::size_t align) noexcept override {
+        tr::mem::heap_source().release(p, bytes, align);
+    }
+
+    bool refuse = false;      /**< @brief Refuse every draw while set. */
+    std::size_t draws = 0;    /**< @brief Draws served. */
+    std::size_t refusals = 0; /**< @brief Draws refused. */
+};
+
+/** @brief `/w` with children `/w/a`, `/w/b` and grandchild `/w/a/x`, each holding a value. */
+vertex_handle_t build(graph_t& g) {
+    const vertex_handle_t root = g.register_vertex(path_t("/w"), role_t::STORED_VALUE);
+    for (const char* p : {"/w/a", "/w/b", "/w/a/x"})
+        (void)g.write(g.register_vertex(path_t(p), role_t::STORED_VALUE),
+                      tr::testing::make_value({0x11}));
+    (void)g.write(root, tr::testing::make_value({0x22}));
+    return root;
+}
+
+/** @brief The `:children[]` field. */
+field_path_t children_field() {
+    field_path_t f;
+    (void)f.steps.push_back(field_step_t{.name = "children", .indexed = true, .append = true});
+    return f;
+}
+
+/**
+ * @brief What one read draws: from the graph's own source, and from the walk source.
+ *
+ * The graph's source also backs its value backend, which the folded headers and the composed
+ * value block draw from: payload, not walk tables, and out of scope here. So the checks compare
+ * a read given a walk source against the same read without one: the tables move, exactly.
+ */
+struct split_t {
+    std::size_t graph = 0; /**< @brief Draws from the graph's source. */
+    std::size_t walk = 0;  /**< @brief Draws from the walk source. */
+};
+
+/** @brief Run @p read once and count its draws from @p tables and @p link. */
+template <class Read>
+split_t measure(counting_source_t& tables, counting_source_t& link, Read read) {
+    const std::size_t g0 = tables.draws;
+    const std::size_t w0 = link.draws;
+    check(read(), "  (the read succeeds)");
+    return {.graph = tables.draws - g0, .walk = link.draws - w0};
+}
+
+/** @brief The composed read and the `:children[]` listing, each with and without a source. */
+void test_walks_draw_the_given_source() {
+    std::printf("a walk given a source draws its tables from it, not from the graph's:\n");
+    counting_source_t tables("test_graph_tables");
+    graph_t g(tables);
+    const vertex_handle_t root = build(g);
+    counting_source_t link("test_link");
+
+    const split_t local =
+        measure(tables, link, [&] { return g.read_subtree_folded(root).has_value(); });
+    const split_t peer =
+        measure(tables, link, [&] { return g.read_subtree_folded(root, {}, &link).has_value(); });
+    check(local.walk == 0 && peer.walk > 0, "  the composed read draws the walk source");
+    check(peer.graph + peer.walk == local.graph,
+          "  exactly the draws a local read takes from the graph's source move to it");
+
+    const split_t local_list =
+        measure(tables, link, [&] { return g.read(root, children_field()).has_value(); });
+    const split_t peer_list = measure(
+        tables, link, [&] { return g.read(root, children_field(), {}, &link).has_value(); });
+    check(local_list.walk == 0 && peer_list.walk > 0,
+          "  the :children[] listing draws the walk source through the field read");
+    check(peer_list.graph + peer_list.walk == local_list.graph,
+          "  exactly the draws a local listing takes from the graph's source move to it");
+
+    const split_t value_read =
+        measure(tables, link, [&] { return g.read(root, {}, &link).has_value(); });
+    check(value_read.walk == peer.walk && value_read.graph == peer.graph,
+          "  the value read of a branch reaches the composed read with the same source");
+}
+
+/** @brief A refusing walk source answers BACKPRESSURE, with no fallback to the graph's. */
+void test_refused_walk_answers_backpressure() {
+    std::printf("a refusing walk source answers BACKPRESSURE, with no fallback:\n");
+    counting_source_t tables("test_graph_tables");
+    graph_t g(tables);
+    const vertex_handle_t root = build(g);
+    counting_source_t link("test_link");
+    link.refuse = true;
+
+    // The collect stack is the composed read's first draw, so a refused walk source stops it
+    // before anything else is drawn: a fallback would show here as a draw from the graph's.
+    const std::size_t before = tables.draws;
+    const auto composed = g.read_subtree_folded(root, {}, &link);
+    check(!composed && composed.error() == status_t::BACKPRESSURE && link.refusals > 0,
+          "  the composed read answers BACKPRESSURE");
+    check(tables.draws == before, "  and draws nothing from the graph's source instead");
+    const std::size_t refused = link.refusals;
+    const auto listing = g.read_children_folded(root, &link);
+    check(!listing && listing.error() == status_t::BACKPRESSURE && link.refusals > refused,
+          "  the :children[] listing answers BACKPRESSURE");
+    check(g.read_subtree_folded(root).has_value(), "  a local read still succeeds");
+}
+
+/** @brief The registered u16 error code of `STATUS{ ERROR{ VALUE u16 } }`, 0 on a mismatch. */
+std::uint16_t status_code(const tr::wire::tlv_t& status) {
+    if (status.type != tr::wire::type_t::STATUS || status.children.size() != 1) return 0;
+    const tr::wire::tlv_t& err = status.children[0];
+    if (err.children.empty() || err.children[0].payload.size() != 2) return 0;
+    return tr::detail::load_le<std::uint16_t>(err.children[0].payload);
+}
+
+/** @brief Through the resolver: the source rides on `inbound_ref_t`, as the router sets it. */
+void test_resolver_passes_the_inbound_source() {
+    std::printf("the resolver hands the walk the inbound link's source:\n");
+    counting_source_t tables("test_graph_tables");
+    graph_t g(tables);
+    (void)build(g);
+    op_resolver_t resolver(g);
+    counting_source_t link("test_link");
+    const std::vector<std::string_view> dst{"w"};
+    const std::vector<std::string_view> src{"reply-ep"};
+    const auto fwd =
+        tr::testing::b_fwd(fwd_op_t::READ, tr::testing::b_path(dst), tr::testing::b_path(src));
+    const auto arena = tr::wire::decode_into(fwd, tr::mem::heap_source());
+    check(arena.has_value(), "  (setup: the READ decodes)");
+    if (!arena) return;
+    const tr::graph::inbound_ref_t inbound{"peer", {}, nullptr, nullptr, &link};
+
+    const split_t local =
+        measure(tables, link, [&] { return resolver.resolve(*arena, "peer").has_value(); });
+    const split_t peer =
+        measure(tables, link, [&] { return resolver.resolve(*arena, inbound).has_value(); });
+    check(local.walk == 0 && peer.walk > 0,
+          "  a peer's composed read draws the inbound link's source");
+    check(peer.graph + peer.walk == local.graph,
+          "  exactly the walk's draws move off the graph's source");
+
+    link.refuse = true;
+    const auto reply = resolver.resolve(*arena, inbound);
+    check(reply.has_value(), "  a refused walk is answered");
+    if (!reply) return;
+    const tr::view::view_t flat = reply->flatten();
+    const auto dec = tr::wire::decode(flat.bytes());
+    check(dec && dec->children.size() > 4 && status_code(dec->children[4]) == 0x0040,
+          "  ... with STATUS tr::flow::backpressure");
+}
+
+}  // namespace
+
+int main() {
+    test_walks_draw_the_given_source();
+    test_refused_walk_answers_backpressure();
+    test_resolver_passes_the_inbound_source();
+    return tr::testing::summary("walk_source");
+}

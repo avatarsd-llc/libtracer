@@ -2308,8 +2308,10 @@ void fwd_router_t::resolve_terminus(std::string_view inbound_name, std::span<con
     // The handle is the bus seam's when there is one and the FLAT link's in-flight peer
     // otherwise, so a per-writer subject is reachable at either setting of `peer_named`; the
     // ctx rides along as the opaque token the router's own subject supplier reads back.
+    // The walk tables a composed read or `:children[]` listing builds draw from the receiving
+    // link's own source, as the arena did (#2872).
     const graph::inbound_ref_t inbound{inbound_name, terminus_peer(inbound_ctx, peer), inbound_ctx,
-                                       terminus_kind(inbound_ctx)};
+                                       terminus_kind(inbound_ctx), &rx_for(inbound_ctx)};
     // ADR-0084: a remote AWAIT is deferred, never waited for here — this is the receive
     // context of `inbound_name`, and holding it for the await's deadline stalled every frame
     // behind it. A deferred resolve answers later, from the writer's thread.
@@ -2398,8 +2400,10 @@ void fwd_router_t::resolve_terminus_rope(std::string_view inbound_name, view::ro
     // the reverse, and that misreading nearly justified deleting the tier.) Reply routes
     // back over the inbound link, its dst the request's accumulated src, as at the arena
     // terminus.
+    // The walk tables a composed read or `:children[]` listing builds draw from the receiving
+    // link's own source, as the arena did (#2872).
     const graph::inbound_ref_t inbound{inbound_name, terminus_peer(inbound_ctx, peer), inbound_ctx,
-                                       terminus_kind(inbound_ctx)};
+                                       terminus_kind(inbound_ctx), &rx_for(inbound_ctx)};
     bool deferred = false;  // ADR-0084, as at the arena terminus
     // The acknowledgement's storage (#1658), as at the arena terminus: this reply is only ever
     // sent from this frame, so the store is always lent.

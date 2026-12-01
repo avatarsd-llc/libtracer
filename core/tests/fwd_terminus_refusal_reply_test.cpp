@@ -144,26 +144,35 @@ class arming_source_t final : public tr::mem::block_source_t {
     arming_source_t() noexcept : block_source_t("test_arming_src") {}
 
     [[nodiscard]] void* try_alloc(std::size_t bytes, std::size_t align) noexcept override {
-        if (armed_) {
+        if (armed_ && serve_ == 0) {
             ++refusals_;
             return nullptr;
         }
+        if (armed_) --serve_;
+        ++draws_;
         return tr::mem::heap_source().try_alloc(bytes, align);
     }
     void release(void* p, std::size_t bytes, std::size_t align) noexcept override {
         tr::mem::heap_source().release(p, bytes, align);
     }
 
-    /** @brief Refuse every subsequent draw. */
-    void arm() noexcept { armed_ = true; }
+    /** @brief Serve the next @p serve draws, then refuse every later one. */
+    void arm(int serve = 0) noexcept {
+        armed_ = true;
+        serve_ = serve;
+    }
     /** @brief Serve again. */
     void disarm() noexcept { armed_ = false; }
     /** @brief How many draws were REFUSED — the instrument check. */
     [[nodiscard]] int refusals() const noexcept { return refusals_; }
+    /** @brief How many draws were served. */
+    [[nodiscard]] int draws() const noexcept { return draws_; }
 
    private:
     bool armed_ = false;
+    int serve_ = 0;
     int refusals_ = 0;
+    int draws_ = 0;
 };
 
 /** @brief A `mem_backend_t` that serves from the heap until armed, then refuses. */
@@ -447,6 +456,9 @@ void test_egress_refusal_is_answered() {
  *
  * A small reply gathers into the inline table and never asks the source (#2264), so the read
  * is of a composed root whose reply is wider than its inline table (4 links): that table spills.
+ * The composed read's own tables draw from the same receiving link's source (#2872), ahead of
+ * the reply's table, so the armed run serves every draw the control run made but the last: the
+ * spill. A source refused from the first draw stops the walk instead, answered by value.
  */
 void test_rope_tier_refusal_is_answered() {
     std::printf("the rope-tier terminus answers its refusal arms too:\n");
@@ -474,9 +486,10 @@ void test_rope_tier_refusal_is_answered() {
     client.inject(as_rope(read, 5));
     check(client.count == 1 && !is_backpressure_reply(client.frame(), dst, src),
           "control: the roped READ is answered with a RESULT");
+    const int per_read = rx.draws();  // the walk's tables, then the reply's spilled table
 
     const router_stats_t before = router.drop_stats();
-    rx.arm();
+    rx.arm(per_read - 1);
     client.inject(as_rope(read, 5));
     const router_stats_t after = router.drop_stats();
     check(rx.refusals() > 0, "instrument: the rx source was ASKED and refused");

@@ -326,8 +326,9 @@ result_t<view::rope_t> op_resolver_t::resolve(const wire::tlv_view_t& fwd,
     mem::mem_backend_t& egress = egress_ != nullptr ? *egress_ : mem::heap_backend();
     reply_store_t ack(reply_store, egress);
     return resolve_node(graph_, root, inbound.link, subject, frame_view, root.backend(), egress,
-                        ack, retained_backend(root.backend()), reverse_ref_fn_, reverse_ref_ctx_,
-                        dst_target, link_token_seam(inbound), await_defer_seam(deferred));
+                        ack, retained_backend(root.backend()), inbound.walk, reverse_ref_fn_,
+                        reverse_ref_ctx_, dst_target, link_token_seam(inbound),
+                        await_defer_seam(deferred));
 }
 
 }  // namespace tr::graph

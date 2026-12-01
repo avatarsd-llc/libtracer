@@ -2065,8 +2065,14 @@ class graph_t {
      * READ-denied subtrees pruned): a view over the existing last-known-value ropes, not
      * a copy. Leaf reads are byte-identical to the pre-composed-read behavior, and a
      * HANDLER target's `on_read` seam keeps precedence over the composed read.
+     *
+     * @param walk The source the composed read's working tables draw from (#2872): the
+     *             receiving link's own, when a peer's request drives the read, so the walk a
+     *             peer provokes is charged to that link and a refused draw answers
+     *             `BACKPRESSURE`. Null for a local read: the graph's table source.
      */
-    [[nodiscard]] result_t<value_ref_t> read(vertex_handle_t v, std::string_view caller = {}) const;
+    [[nodiscard]] result_t<value_ref_t> read(vertex_handle_t v, std::string_view caller = {},
+                                             mem::block_source_t* walk = nullptr) const;
     /**
      * @brief Write a resolved vertex's value: `assign` then deliver (RFC-0008 §D).
      *
@@ -2324,9 +2330,14 @@ class graph_t {
      * One read type (RFC-0028 D11): a field answer is a @ref value_ref_t like every other
      * read. A field value is COMPOSED — nothing published it — so it costs the one block
      * `value_ref_t::composed` draws from the heap; an empty @p field costs nothing.
+     *
+     * @param walk The source the composed read's and the `:children[]` listing's tables draw
+     *             from, as on the value read: the receiving link's own, null for the graph's
+     *             table source (#2872).
      */
     [[nodiscard]] result_t<value_ref_t> read(vertex_handle_t v, const field_path_t& field,
-                                             std::string_view caller = {}) const;
+                                             std::string_view caller = {},
+                                             mem::block_source_t* walk = nullptr) const;
     /**
      * @brief Read the `:subscribers[]` array (#1781): @p out is replaced by the populated slot
      *        SUBSCRIBER views in slot order, each a zero-copy refcount clone of the stored
@@ -2437,8 +2448,12 @@ class graph_t {
      * not take its shared hold at all (#2900). A retry completes once no writer waits.
      * A steady stream of exclusive lockers can refuse a walk repeatedly; retry pacing is the
      * caller's.
+     *
+     * @param walk The source the listing's member and reply chains draw from (#2872): the
+     *             receiving link's own for a peer's request, null for the graph's table source.
      */
-    [[nodiscard]] result_t<value_ref_t> read_children_folded(vertex_handle_t v) const;
+    [[nodiscard]] result_t<value_ref_t> read_children_folded(
+        vertex_handle_t v, mem::block_source_t* walk = nullptr) const;
 
     /**
      * @brief COMPOSED BRANCH READ (RFC-0005 §C follow-on): the POINT tree of @p v's
@@ -2483,9 +2498,14 @@ class graph_t {
      * not every overlapping walk, and walks retrying back to back cannot keep it out. A retry
      * completes once no writer waits. A steady stream of exclusive lockers can refuse a walk
      * repeatedly; retry pacing is the caller's.
+     *
+     * @param walk The source the walk's collect stack, node table and reply chain draw from
+     *             (#2872): the receiving link's own for a peer's request, so a refusal there
+     *             answers `BACKPRESSURE` with no other pool to fall back on; null for the
+     *             graph's table source.
      */
-    [[nodiscard]] result_t<value_ref_t> read_subtree_folded(vertex_handle_t v,
-                                                            std::string_view caller = {}) const;
+    [[nodiscard]] result_t<value_ref_t> read_subtree_folded(
+        vertex_handle_t v, std::string_view caller = {}, mem::block_source_t* walk = nullptr) const;
 
     /**
      * @brief Subscribe @p src to a @p target vertex — a write to src re-dispatches the
@@ -3676,7 +3696,13 @@ class graph_t {
     // answering the one read type (RFC-0028 D11); the public field `read` forwards to it.
     [[nodiscard]] result_t<value_ref_t> read_field_composed(vertex_handle_t v,
                                                             const field_path_t& field,
-                                                            std::string_view caller) const;
+                                                            std::string_view caller,
+                                                            mem::block_source_t* walk) const;
+    /** @brief The source a subtree walk's tables draw from (#2872): @p walk, the receiving
+     *         link's, or the graph's table source for a local read (null). */
+    [[nodiscard]] mem::block_source_t& walk_tables(mem::block_source_t* walk) const noexcept {
+        return walk != nullptr ? *walk : *tables_;
+    }
     // ":schema" read => a POINT descriptor (name + settings).
     [[nodiscard]] result_t<view::view_t> read_schema(vertex_t* v) const;
     // ":identity" read => the node-scoped SETTINGS{kind,key} record (RFC-0011 §B), or

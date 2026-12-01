@@ -544,9 +544,11 @@ namespace {
  * head the table does not carry is SCHEMA_NOT_FOUND on both doors, above every gate.
  */
 struct graph_t::field_surface_t {
-    /** @brief A field's read: the composed value, or why there is none. */
+    /** @brief A field's read: the composed value, or why there is none. `walk` is the source a
+     *         walk's tables draw from (#2872): the receiving link's, or null for a local read. */
     using read_fn_t = result_t<value_ref_t> (*)(const graph_t& g, vertex_t* v,
-                                                const field_path_t& field, std::string_view caller);
+                                                const field_path_t& field, std::string_view caller,
+                                                mem::block_source_t* walk);
     /** @brief A field's write; a row without one has no write surface (SCHEMA_NOT_FOUND). */
     using write_fn_t = result_t<void> (*)(graph_t& g, vertex_t* v, const field_path_t& field,
                                           const view::view_t& value, const write_ctx_t& ctx);
@@ -583,7 +585,8 @@ struct graph_t::field_surface_t {
      */
     static result_t<value_ref_t> read_subscribers(const graph_t& g, vertex_t* v,
                                                   const field_path_t& field,
-                                                  std::string_view caller) {
+                                                  std::string_view caller,
+                                                  mem::block_source_t* /*walk*/) {
         const field_sel_t sel = field_selector(field);
         if (sel == field_sel_t::WHOLE || sel == field_sel_t::TAIL)
             return std::unexpected(status_t::SCHEMA_NOT_FOUND);
@@ -734,7 +737,7 @@ struct graph_t::field_surface_t {
      * `field_shape_matrix`).
      */
     static result_t<value_ref_t> read_acl(const graph_t& g, vertex_t* v, const field_path_t& field,
-                                          std::string_view caller) {
+                                          std::string_view caller, mem::block_source_t* /*walk*/) {
         if (!g.acl_allows(v, caller, acl_right_t::READ))
             return std::unexpected(status_t::PERMISSION_DENIED);
         if (!whole_field(field)) return std::unexpected(status_t::SCHEMA_NOT_FOUND);
@@ -803,13 +806,14 @@ struct graph_t::field_surface_t {
      * side: `[]` enumerates here and CREATES there.
      */
     static result_t<value_ref_t> read_children(const graph_t& g, vertex_t* v,
-                                               const field_path_t& field, std::string_view caller) {
+                                               const field_path_t& field, std::string_view caller,
+                                               mem::block_source_t* walk) {
         if (!g.acl_allows(v, caller, acl_right_t::READ))
             return std::unexpected(status_t::PERMISSION_DENIED);
         const field_sel_t sel = field_selector(field);
         if (sel != field_sel_t::WHOLE && sel != field_sel_t::APPEND)
             return std::unexpected(status_t::SCHEMA_NOT_FOUND);
-        return g.read_children_folded(vertex_handle_t{v});
+        return g.read_children_folded(vertex_handle_t{v}, walk);
     }
 
     /**
@@ -876,7 +880,8 @@ struct graph_t::field_surface_t {
      * successful WRITE. See @ref write_settings; `field_shape_matrix` pins both answers.
      */
     static result_t<value_ref_t> read_settings(const graph_t& g, vertex_t* v,
-                                               const field_path_t& field, std::string_view caller) {
+                                               const field_path_t& field, std::string_view caller,
+                                               mem::block_source_t* /*walk*/) {
         app_field_key_t key;
         const app_sel_t app = app_field_sel(field, key);
         if (app == app_sel_t::CORE_KNOB) return std::unexpected(status_t::SCHEMA_NOT_FOUND);
@@ -1001,7 +1006,8 @@ struct graph_t::field_surface_t {
     /** @brief `:schema` read — one synthesized POINT, served whole (no `[N]` surface), below
      *         the READ gate. The shared `whole_field` shape rule (#869). */
     static result_t<value_ref_t> read_schema(const graph_t& g, vertex_t* v,
-                                             const field_path_t& field, std::string_view caller) {
+                                             const field_path_t& field, std::string_view caller,
+                                             mem::block_source_t* /*walk*/) {
         if (!g.acl_allows(v, caller, acl_right_t::READ))
             return std::unexpected(status_t::PERMISSION_DENIED);
         if (!whole_field(field)) return std::unexpected(status_t::SCHEMA_NOT_FOUND);
@@ -1023,7 +1029,8 @@ struct graph_t::field_surface_t {
      */
     static result_t<value_ref_t> read_identity(const graph_t& g, vertex_t* /*v*/,
                                                const field_path_t& field,
-                                               std::string_view /*caller*/) {
+                                               std::string_view /*caller*/,
+                                               mem::block_source_t* /*walk*/) {
         if (!whole_field(field)) return std::unexpected(status_t::SCHEMA_NOT_FOUND);
         return single_link(g, g.read_identity());
     }
@@ -1050,7 +1057,8 @@ struct graph_t::field_surface_t {
      */
     static result_t<value_ref_t> read_stats_field(const graph_t& g, vertex_t* v,
                                                   const field_path_t& field,
-                                                  std::string_view caller) {
+                                                  std::string_view caller,
+                                                  mem::block_source_t* /*walk*/) {
         const stats_seam_t seam = stats_seam(field);
         if (seam == stats_seam_t::NONE) return std::unexpected(status_t::SCHEMA_NOT_FOUND);
         if (seam == stats_seam_t::NET &&
@@ -1105,14 +1113,15 @@ result_t<void> graph_t::field_write(vertex_t* v, const field_path_t& field,
 }
 
 result_t<value_ref_t> graph_t::read_field_composed(vertex_handle_t vh, const field_path_t& field,
-                                                   std::string_view caller) const {
+                                                   std::string_view caller,
+                                                   mem::block_source_t* walk) const {
     // A field read serves a control TLV; it crosses back as one value (RFC-0028 D11 — every
     // value read answers `value_ref_t`), single-link for every field but the folded
     // `:children` listing.
     // Field reads are gated like data reads (#81) — each row states its own gate.
     const field_surface_t::row_t* row = field_surface_t::find(field.steps[0].name);
     if (row == nullptr) return std::unexpected(status_t::SCHEMA_NOT_FOUND);
-    return row->read(*this, vh.get(), field, caller);
+    return row->read(*this, vh.get(), field, caller, walk);
 }
 
 result_t<void> graph_t::create_child(vertex_t* parent, const view::view_t& spec_value) {

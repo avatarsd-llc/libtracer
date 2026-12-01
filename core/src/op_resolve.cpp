@@ -42,8 +42,9 @@ result_t<view::rope_t> op_resolver_t::resolve(const tlv_arena_t& fwd, const inbo
     mem::mem_backend_t& egress = egress_ != nullptr ? *egress_ : mem::heap_backend();
     reply_store_t ack(reply_store, egress);
     return resolve_node(graph_, arena_node{&fwd, 0}, inbound.link, subject, frame_view, flat_be,
-                        egress, ack, retained_backend(flat_be), reverse_ref_fn_, reverse_ref_ctx_,
-                        dst_target, link_token_seam(inbound), await_defer_seam(deferred));
+                        egress, ack, retained_backend(flat_be), inbound.walk, reverse_ref_fn_,
+                        reverse_ref_ctx_, dst_target, link_token_seam(inbound),
+                        await_defer_seam(deferred));
 }
 
 }  // namespace tr::graph
