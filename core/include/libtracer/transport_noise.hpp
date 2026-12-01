@@ -524,8 +524,9 @@ class noise_link_t final : public transport_t {
      * unacknowledged at its retry deadline, ends an attempt at its deadline, or expires a
      * pending session; starts a rekey at `rekey_after`, discards a session at `reject_after`
      * and a previous session at its expiry. A session's own deadlines count from the first
-     * sweep that sees it current. The session and the liveness it leaves are @ref link_up and
-     * @ref state.
+     * sweep that sees it current, and a handshake started before the first sweep counts its
+     * deadlines from that sweep's @p now. The session and the liveness it leaves are
+     * @ref link_up and @ref state.
      * @param now      The application's monotonic clock, in the config's units.
      * @param deadline Unused: every Noise window is its own configured span (§7).
      * @return The next armed deadline, 0 when none is: call again by then.
@@ -536,6 +537,11 @@ class noise_link_t final : public transport_t {
         bool boundary = false;
         {
             const std::lock_guard lock(mu_);
+            // A deadline armed before the first sweep counted from 0, the `now` no sweep had
+            // given yet: it counts from this first one instead (#2736).
+            if (!std::exchange(swept_, true))
+                for (std::uint64_t* const t : {&retry_at_, &attempt_at_, &pending_at_})
+                    *t += *t != 0 ? now : 0;
             now_ = now;
             if (st_ != nullptr) run_deadlines();
             // A due rekey with a handshake in flight waits for that handshake's own deadlines.
@@ -1063,6 +1069,7 @@ class noise_link_t final : public transport_t {
     bool lost_ = false;       /**< @brief DIAL: a session was lost, none replaced it yet. */
     bool boundary_ = false;   /**< @brief A session boundary awaits its notifier. */
     bool dated_ = false;      /**< @brief `born_` holds the current session's first sweep. */
+    bool swept_ = false;      /**< @brief A sweep has given `now_` a value. */
     std::uint64_t mark_ = 0;  /**< @brief Responder: the highest counter accepted (§4). */
     /** @brief The PSK's key-store name, kept only for a mark store's seams. */
     [[no_unique_address]] std::conditional_t<noise::mark_store<Host>, std::string_view, no_ref_t>
