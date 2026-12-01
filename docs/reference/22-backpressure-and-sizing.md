@@ -217,7 +217,7 @@ counted twice. Not one refusal reached a neighbouring seam. Above the vertex's c
 arm was refused by value (`BACKPRESSURE`) when the write asked for a reply and dropped silently
 when it did not. Both were counted at the flat seam as oversize.
 
-Four sizing rules follow. §3.1 is where an embedder should apply them:
+Five sizing rules follow. §3.1 is where an embedder should apply them:
 
 1. **A slow subscriber costs its own slot, not the other sessions' delivery.** The 3-session
    run above predates #2095: the link then held one TX pool shared by every session, and a
@@ -271,6 +271,32 @@ Four sizing rules follow. §3.1 is where an embedder should apply them:
    `CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM` is an unmeasured alternative: each extra buffer is
    about 1.6 KB of transient heap during exactly the flood that sets the budget (rule 3), so it
    must come out of that budget.
+5. **Size the drain budget to the work ring the application hands operations to.** A common
+   split runs an operation off the httpd task: the handler puts it on a small ring and a
+   worker task drains the ring and acknowledges through the link from its own task (those
+   acknowledgements travel the link's queue, not the in-call path). The link cannot hold one
+   session's ingress for such a worker: ESP-IDF's server selects for read, level-triggered, so
+   a socket left unread is selected again at once. What bounds how many operations reach the
+   ring between two of the worker's turns is the drain budget
+   ([ADR-0085](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0085-ingress-drain-budget-waits-for-the-idle-task-not-a-clock.md)),
+   and whether the worker gets a turn before the budget is spent is decided by task priority:
+   - **A worker at a lower priority than the httpd task** (on the same core) runs only when
+     httpd stops reading, that is when the drain budget parks it. A pipelining client then
+     gets up to `CONFIG_LIBTRACER_WS_SERVER_RX_DRAIN_FRAMES` frames (default 32) admitted
+     before the worker drains anything, and every operation past the ring's depth is refused
+     with `BACKPRESSURE`. **Set `CONFIG_LIBTRACER_WS_SERVER_RX_DRAIN_FRAMES` to the ring's
+     depth or below.** The budget counts frames, so the poll READs a client interleaves count
+     too and only make it more conservative. The cost is more waits (`stats_t::rx_drain_waits`)
+     and fewer frames read per idle pass, so pipelined throughput is bounded by the ring, which
+     is what the ring was sized for.
+   - **A worker at a higher priority than the httpd task** takes each operation as it lands, so
+     the ring does not fill from one drain, and the budget keeps its starvation role only.
+     Raising the worker's priority is the other fix; it moves the cost onto httpd's reads.
+
+   Either way the application owns the knob: the library adds no per-session ingress hold.
+   The host suite `httpd_ws_ingress_admission` pins both sides with a 3-slot ring drained only
+   on idle passes: at a budget of 3 no pass admits more than 3 operations and none is refused;
+   at the default 32 one pass admits 22 of 48 operations and 39 are refused.
 
 For the same budget, an earlier pass on this target measured about 700 B per WebSocket session
 on the server task, plus about 465 B of TCP/IP socket state, and about 430 B per subscription
