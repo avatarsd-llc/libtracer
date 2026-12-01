@@ -32,6 +32,7 @@ import pathlib
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(REPO, "tools"))
@@ -116,12 +117,14 @@ def walk(texts, arm):
     return gate.worst_path(frames, edges, {s: s for s in set(frames) | set(edges)}, arm)
 
 
-def gate_main(texts, target="esp32c6", toolchain=TOOLCHAIN):
+def gate_main(texts, target="esp32c6", toolchain=TOOLCHAIN, callers=None):
     """@brief Run the gate's `main` over @p texts in a temp build dir: (exit code, output).
 
-    The names are already demangled, so `cat` stands in for c++filt.
+    The names are already demangled, so `cat` stands in for c++filt. EDGE_CALLERS is pinned to
+    @p callers, by default the callers the fixture's EDGES resolve.
     """
-    with tempfile.TemporaryDirectory() as d:
+    with tempfile.TemporaryDirectory() as d, \
+            mock.patch.dict(gate.EDGE_CALLERS, callers or FIXTURE_CALLERS, clear=True):
         for i, t in enumerate(texts):
             pathlib.Path(d, f"t{i}.ci").write_text(t)
         out = io.StringIO()
@@ -141,6 +144,13 @@ EDGES = [(RECV, INGRESS), (INGRESS, site(RX)), (SPAN, IMPL), (ROPE, ROPE_IMPL),
          (RESOLVE, WRITE), (WRITE, ASSERT), (WAKE, site(FIRE)),
          (REMOTE_EDGE, site(SINK)), (AWAIT_THUNK, ANSWER), (ANSWER, site(REPLY)),
          (REMOTE, DELIVER), (DELIVER, site(REPLY)), (CAN_SEND, site(CAN_RAW))]
+# The callers EDGES resolves per edge, as EDGE_CALLERS pins them (names without parameters).
+FIXTURE_CALLERS = {
+    "receiver thunk": (gate._base(INGRESS),), "remote delivery": (gate._base(REMOTE_EDGE),),
+    "await fired": (gate._base(WAKE),),
+    "router sends": tuple(gate._base(n) for n in (TERM, ANSWER, DELIVER)),
+    "CAN raw link": (gate._base(CAN_SEND),),
+}
 
 
 class StackGateTest(unittest.TestCase):
@@ -218,6 +228,25 @@ class StackGateTest(unittest.TestCase):
         line = gate.source_line("/ci-build/123-transport-footprint-0/src/tools/esp_stack_gate.py"
                                 ":1:1")
         self.assertEqual(line, "#!/usr/bin/env python3")
+
+    def test_a_call_site_on_line_zero_is_unreadable(self):
+        self.assertIsNone(gate.source_line(f"{SITES_FILE}:0:1"))
+        self.assertIsNotNone(gate.source_line(f"{SITES_FILE}:1:1"))
+
+    def test_a_caller_lost_or_gained_fails_until_re_pinned(self):
+        # A reformat that splits a send's callee from its `(` drops that caller's edge while
+        # the edge keeps its other callers; a new hook call adds one. Either fails.
+        split = site("in.send_to")
+        lost = [(s, split) if s == DELIVER and isinstance(d, tuple) else (s, d) for s, d in EDGES]
+        rc, out = gate_main([ci(FRAMES, lost)])
+        self.assertEqual(rc, 1, out)
+        self.assertIn("re-pin callers", out)
+        self.assertIn(f"router sends lost {gate._base(DELIVER)}", out)
+        extra = "tr::net::fwd_router_t::sample_stats(O)"
+        gained = EDGES + [(extra, site(REPLY))]
+        rc, out = gate_main([ci(dict(FRAMES, **{extra: 8}), gained)])
+        self.assertEqual(rc, 1, out)
+        self.assertIn(f"router sends gained {gate._base(extra)}", out)
 
     def test_an_unreadable_call_site_fails_closed(self):
         missing = (gate.INDIRECT, os.path.join(SITES_DIR, "gone.cpp") + ":3:1")

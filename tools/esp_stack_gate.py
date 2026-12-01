@@ -101,6 +101,9 @@ ROPE_THUNK = r"(attach_link|add_child)\(.*lambda\(void\*, tr::view::rope_t"
 # line matching the second, is resolved to every function matching the third. The caller
 # pattern scopes an edge to the code that installs its hook; the site keeps only the call
 # sites that make the hook's call, so each resolved caller is a real edge of the build.
+# GCC labels a call with the line its callee expression starts on, so KEEP EACH OF THESE CALLS
+# ON ONE LINE: callee and `(` together. A reformat that splits them drops the caller, and
+# EDGE_CALLERS below then fails the run until the call is joined again or the set re-pinned.
 INDIRECT_EDGES = (
     # The receive side's sink call (`receiver_slot_t`), into the router's receiver thunks.
     ("receiver thunk",
@@ -130,6 +133,30 @@ PLATFORM_CUTS = (r"__assert_func|esp_log|^abort$|heap_caps|malloc|calloc|realloc
                  r"|xQueue|xTask|vPort|lock_acquire|_lock_|pthread_|gettimeofday"
                  r"|esp_system_abort|connect_once|printf|__cxa|operator new|std::__throw"
                  r"|^lwip_|^netconn_|^tcpip_|^sys_|^[a-z_]+_socket$|^esp_|^rtc_|^getrandom$")
+# The callers each edge resolves on transport_footprint @ esp32c6 (names without parameters),
+# compared like STACK_PINS: a caller gained or lost in either direction fails the run until it
+# is re-pinned here, so a reformatted call site or a new hook call can never move a row
+# silently (#2877).
+EDGE_CALLERS = {
+    "receiver thunk": (
+        "int tr::net::frame_ingress_t<14u, 0u>::advance<tr::net::ws_framing_t<"
+        "tr::net::esp_ws_client_link_t::framing_end_t> const>",
+        "tr::net::receiver_slot_t<>::deliver_rope",
+        "tr::net::receiver_slot_t<tr::net::peer_handle_t>::deliver_rope",
+    ),
+    "remote delivery": ("tr::graph::graph_t::dispatch_edge_remote",),
+    "await fired": ("tr::graph::vertex_t::wake_waiters",),
+    "router sends": (
+        "fwd_router.cpp:tr::net::(anonymous namespace)::reply_to_asker",
+        "tr::net::fwd_router_t::answer_await",
+        "tr::net::fwd_router_t::deliver_remote",
+        "tr::net::fwd_router_t::route_fwd_forward<tr::wire::grammar::rope_cursor_t>",
+        "tr::net::fwd_router_t::route_fwd_forward<tr::wire::grammar::span_cursor_t>",
+        "void tr::net::fwd_router_t::route_fwd_forward<tr::wire::grammar::rope_cursor_t>",
+        "void tr::net::fwd_router_t::route_fwd_forward<tr::wire::grammar::span_cursor_t>",
+    ),
+    "CAN raw link": ("tr::net::can_transport_t::emit_windows",),
+}
 # Each arm leaves out the other arm's receiver and thunk.
 ARM_CUTS = {
     "borrowed": rf"deliver_rope|receiver_slot_t<>::deliver\(|{ROPE_THUNK}",
@@ -207,16 +234,20 @@ def source_line(site: str) -> str | None:
     """The source line an indirect call site (`file:line:col`) sits on; None if unreadable.
 
     The path is the compiler's, which a cached object may carry from another build directory
-    (ccache keys container builds without it), so a path that does not exist here is read as
-    its longest tail that exists under this checkout.
+    (ccache keys container builds without it). This checkout's copy is read first, as the
+    path's longest tail (two components or more) under it, so a stale file another job left at
+    the compiler's path is never read; the compiler's path only for a file outside the
+    checkout (the IDF's own headers).
     """
     path, _, _col = site.rpartition(":")
     path, _, line = path.rpartition(":")
     parts = pathlib.PurePath(path).parts
-    for p in [pathlib.Path(path)] + [REPO.joinpath(*parts[i:]) for i in range(1, len(parts))]:
+    tails = [REPO.joinpath(*parts[i:]) for i in range(1, len(parts) - 1)]
+    for p in tails + [pathlib.Path(path)]:
         if p.is_file():
             try:
-                return p.read_text(errors="replace").splitlines()[int(line) - 1]
+                n = int(line)
+                return p.read_text(errors="replace").splitlines()[n - 1] if n >= 1 else None
             except (OSError, ValueError, IndexError):
                 return None
     return None
@@ -293,7 +324,18 @@ def worst_path(frames: dict[str, tuple[int, str]], edges: dict[str, set[str]],
         "unbounded": [name(s) for s in path if frames.get(s, (0, ""))[1] == "dynamic"],
         "recursion": sorted((name(a), name(b)) for a, b in cycles if a in on_path),
         "edges": resolved,
+        "callers": caller_drift(resolved),
     }
+
+
+def caller_drift(resolved: list[tuple[str, list[str], list[str]]]) -> list[str]:
+    """What each edge resolved that EDGE_CALLERS does not pin, and what it pins that it did not."""
+    out = []
+    for label, srcs, _dsts in resolved:
+        got, pinned = {_base(s) for s in srcs}, set(EDGE_CALLERS[label])
+        out += [f"{label} gained {c[:90]}" for c in sorted(got - pinned)]
+        out += [f"{label} lost {c[:90]}" for c in sorted(pinned - got)]
+    return out
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -334,6 +376,10 @@ def main(argv: list[str] | None = None) -> int:
         elif not toolchain_ok:
             verdict = "FAIL (not the pinned toolchain)"
             failed.append(f"{row}: not the pinned toolchain")
+        elif r["callers"]:
+            verdict = "FAIL (indirect-edge callers changed: re-pin callers)"
+            failed.append(f"{row}: indirect-edge callers changed, re-pin EDGE_CALLERS: "
+                          + "; ".join(r["callers"]))
         elif r["total"] > pin:
             verdict = "FAIL (over its pin: a raise needs a maintainer ruling)"
             failed.append(f"{row}: {r['total']:,} B > pin {pin:,} B")
