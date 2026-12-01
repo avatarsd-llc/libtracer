@@ -294,9 +294,12 @@ Five sizing rules follow. §3.1 is where an embedder should apply them:
      Raising the worker's priority is the other fix; it moves the cost onto httpd's reads.
 
    Either way the application owns the knob: the library adds no per-session ingress hold.
-   The host suite `httpd_ws_ingress_admission` pins both sides with a 3-slot ring drained only
-   on idle passes: at a budget of 3 no pass admits more than 3 operations and none is refused;
-   at the default 32 one pass admits 22 of 48 operations and 39 are refused.
+   The host suite `httpd_ws_ingress_admission` drives a 3-slot ring drained only on idle passes
+   with a pipelining client. At a budget of 3 the test checks that no pass admits more than 3
+   operations and that none is refused; at the default 32 it checks that the budget admits
+   more than 3 per pass and refuses at least once. On a downstream ESP32-C6 consumer, sizing
+   the drain budget to its work ring alone brought sequential operations back to their
+   pre-regression time, with no library change.
 
 For the same budget, an earlier pass on this target measured about 700 B per WebSocket session
 on the server task, plus about 465 B of TCP/IP socket state, and about 430 B per subscription

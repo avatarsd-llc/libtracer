@@ -111,17 +111,24 @@ menu "libtracer"
         help
             How many inbound frames httpd_ws_link_t reads back to back, while its
             core never goes idle, before it stops reading and waits until that
-            core's idle task has run once (ADR-0085). The unread bytes stay in
+            core's idle task has run once, or until the application's next
+            sweep() or flush_held() call (ADR-0085). The unread bytes stay in
             the socket, the TCP window closes and the peer is throttled by its
             own stack: nothing is dropped, nothing is buffered, and no timer or
             clock is involved. A link that is not saturating its core never
             waits, because the count restarts each time the core idles.
 
-            The budget is shared among the sessions that read in the drain: a
-            session waits only once it has read its share, so no session is
-            charged for another session's frames (#2891); a whole drain stops at
-            twice the budget. At most 254, the ceiling of a session's one-byte
-            tally.
+            The budget is the link's, not a session's (#2958): every session's
+            frames count toward one total, and reaching it is the only thing that
+            makes the link wait. A drain therefore reads at most the budget plus
+            the one frame that crosses it, for one session or many. At most 254,
+            the range the link asserts at compile time.
+
+            When the application hands operations to a work ring that a task at a
+            lower priority than httpd drains, that task runs only while the link
+            waits: size this budget to the ring's depth or below, so one drain
+            cannot overflow it (docs/reference/22-backpressure-and-sizing.md,
+            section 3.1, rule 5).
 
             Binds tr::graph::config_t::kRxDrainFrames. The default keeps the
             longest idle-free stretch near 0.23 s at the ~7 ms per small request
