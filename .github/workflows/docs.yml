@@ -426,7 +426,7 @@ jobs:
           # what happened to the forward-demux section). Local previews still degrade.
           LIBTRACER_DOCS_STRICT: "1"
         run: python3 bench/gen_results_page.py
-      # #2892: the latest release's consumption manifest (attached by release.yml), published
+      # #2892: the latest release's consumption manifest (attached by consumption-manifest.yml), published
       # at the site root beside its schema and rendered as docs/consumption-figures.md. Until
       # a release carries one, the page says it starts with the next release; a missing asset
       # never fails the build.
