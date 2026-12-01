@@ -54,7 +54,7 @@ then unique to collect it.
 | --- | --- | --- |
 | **unique** | `graph.cpp:graph_t::register_vertex_key_span`, `graph.cpp:graph_t::retire`, `graph.cpp:graph_t::collect`, `graph.cpp:graph_t::set_creation_hook`, `graph.cpp:graph_t::register_session_anchor`, `graph.cpp:graph_t::reserve_park`, `graph.cpp:graph_t::unreserve_park`, `graph.cpp:graph_t::park_reserved`, `graph.cpp:graph_t::hide_from_enumeration`, `graph.cpp:graph_t::set_policy`, `graph.cpp:graph_t::set_intent_document` | control plane |
 | shared | `graph.cpp:graph_t::find_ptr` — **so every `path_t` overload pays it once**; ≥3× and non-scaling (§6) | per op, path-addressed only |
-| shared | `graph.cpp:graph_t::vertex_slot`, `graph.cpp:graph_t::vertex_slot_at`, `graph.cpp:graph_t::deref_vertex_slot`, `graph.cpp:graph_t::vertex_slot_count` | per op, bound-path addressed only — see below |
+| shared | `graph.cpp:graph_t::vertex_slot`, `graph.cpp:graph_t::vertex_slot_at` | per mint, bound-path addressed only — see below |
 | shared | `graph_fields.cpp:field_surface_t::write_acl` — the `:acl` write only, not every `:field` write | per `:acl` write |
 | shared | `graph.cpp:graph_t::read_children`, `graph.cpp:graph_t::read_children_folded`, `graph.cpp:graph_t::read_subtree_folded` | per composed read — these walk, so they need it |
 | shared | `graph.cpp:graph_t::admit_subscriber` / `graph.cpp:graph_t::clear_subscriber_slot` (across the count and the slot change), `graph.cpp:graph_t::set_suspended`, `graph.cpp:graph_t::evict_link_edges`, `graph.cpp:graph_t::evict_route_edges`, `graph.cpp:graph_t::parked_seam_count`, `graph.cpp:graph_t::find_session_anchor`, `graph.cpp:graph_t::session_anchor_slots`, `graph.cpp:graph_t::collect` | control plane |
@@ -63,15 +63,20 @@ then unique to collect it.
 hold and recurses under it. A doc comment states the same contract for the
 `evict_link_edges` snapshot helper — it documents a required hold, it is not an acquisition.
 
-**The RFC-0024 bound-path slot API is on this list, and it is not control plane.** Minting an
-element takes the lock (`op_resolve_walk.hpp:returns the index and the generation TOGETHER` → `vertex_slot`) and honouring one takes it
-again (`op_resolve_walk.hpp:graph.deref_vertex_slot(dst_target->index` and `fwd_router.cpp:fwd_router_t::bound_egress` → `deref_vertex_slot`), so a bound-path hop pays
-`map_mutex_` on both ends of the round trip that bound paths exist to make cheap. The two are not
-the same cost: `vertex_slot` **scans `vertex_slots_` linearly** inside the hold, while
-`deref_vertex_slot` and `vertex_slot_at` are a bounds check and one compare — the asymmetry
-`graph.hpp:graph_t::vertex_slot` states in the header. The hold is not incidental in either: one shared
-acquisition is what stops the slot index and the retire generation straddling a concurrent
-`retire`, which is how an element gets stamped with the successor tenant's number.
+**Half of the RFC-0024 bound-path slot API is on this list, and it is not control plane.** Minting
+an element takes the lock (`op_resolve_walk.hpp:returns the index and the generation TOGETHER` →
+`vertex_slot`), and so does `vertex_slot_at`. Honouring one does not: since #1939
+`graph.cpp:graph_t::deref_vertex_slot` (reached from
+`op_resolve_walk.hpp:graph.deref_vertex_slot(dst_target->index` and
+`fwd_router.cpp:fwd_router_t::bound_egress`) and `graph.cpp:graph_t::vertex_slot_count` take no
+graph lock. The slot index is append-only and publishes its size, so a deref is a bounds check,
+a slot load and a generation compare. A bound-path hop therefore pays `map_mutex_` once, at the
+mint, and not again on the hot end of the round trip. The two locked calls are not the same
+cost: `vertex_slot` **scans `vertex_slots_` linearly** inside the hold, while `vertex_slot_at`
+is a bounds check and one compare, the asymmetry `graph.hpp:graph_t::vertex_slot` states in the
+header. The mint's hold is not incidental: one shared acquisition is what stops the slot index
+and the retire generation straddling a concurrent `retire`, which is how an element would get
+stamped with the successor tenant's number.
 
 The leaf/branch fork reads a per-vertex bit (`vertex_t::has_registered_child`,
 `core/include/libtracer/vertex.hpp:vertex_t::has_registered_child`), called from `core/src/graph.cpp:if (v->has_registered_child())`, and takes no
@@ -79,8 +84,8 @@ lock. The symbol exists on the vertex rather than on the graph, so a reader grep
 a flag test rather than a lock acquisition.
 
 A **handle**-addressed scalar read or write takes no map lock. A **path**-addressed one resolves
-through `find_ptr` and pays it once, and a **bound-path**-addressed one pays it in
-`deref_vertex_slot` instead. Every measurement on this page uses the handle overloads,
+through `find_ptr` and pays it once, and a **bound-path**-addressed one takes none either:
+`deref_vertex_slot` is lock-free (#1939), and the lock is paid where the element was minted. Every measurement on this page uses the handle overloads,
 which `bench_lkv_slot` benches exclusively; the path-addressed figures are in §6 and are worse in
 kind, not only in degree.
 

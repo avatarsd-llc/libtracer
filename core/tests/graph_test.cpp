@@ -23,6 +23,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <functional>
 #include <latch>
 #include <memory>
 #include <span>
@@ -731,175 +732,94 @@ void test_admission_door_uniformity() {
 }
 
 /**
- * @brief Wait for `slot` to reach `round` — a BOUNDED hot spin, then a real park (#1425).
+ * @brief The racing write a race guard runs inside a subscriber's admission (#2849), through
+ *        `tr::detail::admit_count_raised_hook`: between the count raise and the slot change.
  *
- * The two race guards below hand off between exactly two threads once per round, and the
- * window they aim at is tens of nanoseconds wide, so the wait genuinely has to start as a
- * spin: parking costs microseconds and swamps the window, which is the measurement each
- * guard's own doc block records. That is the reason the spin exists, and `kHotBudget` is its
- * bound.
- *
- * **Why the bound is 200 us, measured.** The bound has to exceed the real handoff latency or
- * the guard goes vacuous, and that latency is not the window — it is one `subscribe` plus the
- * writer's offset loop, single-digit microseconds. Calibrated against the #635 defect itself
- * (the `note_subscribers` raise moved back to trailing the append) on an idle host, one
- * process pinned to two CPUs, 8 runs per budget per guard: at **20 us and 50 us both guards
- * MISS the reintroduced bug outright** on some runs — the fall-through fires on ordinary
- * rounds and the two threads stop racing at all. At **200 us both guards catch it 8/8**, at
- * 189-1039 lost rounds out of 20000, matching the unbounded spin's own 55-500. A first draft
- * bounded the spin by ITERATION count instead (512 acquire loads, ~0.5 us): it detected
- * nothing, 0/6, while still printing PASS — a bound too small does not weaken this guard, it
- * silently deletes it.
- *
- * **Past the bound, park — do not yield.** Once 200 us of spinning has not produced the
- * partner, the partner is not merely late, it is off-CPU waiting for the core this thread is
- * holding; spinning on starves the very thread being waited for. `yield` fixes the burn but
- * not the latency, because a yield returns to the back of a runqueue that (under the recipe
- * this issue is about) is 32 threads deep. `std::atomic::wait` + `notify_one` is the real
- * rendezvous: the waiter sleeps in a futex and the store wakes it directly.
- *
- * What the parked path gives up is the CALIBRATION — an oversubscribed run no longer reliably
- * lands the writer inside the window — never the ASSERTION: `missed == 0` holds at every
- * interleaving, so the guard stays sound there and is merely less sensitive. The sensitive run
- * is the ordinary one, which is where CI and every developer execute it. Measured against the
- * same reintroduced defect with competing spinners pinned to the same two CPUs: at 2x
- * oversubscription this still detects 10/10, and at 4x it detects 5/5 where the UNBOUNDED spin
- * it replaces itself missed 2 of 8. Only a runqueue far past the recipe's own (a 30-way build
- * sharing the pair) degrades it, to ~6/10 — and there the fall-through is the point.
- *
- * **And the budget itself adapts, because paying it 40000 times is the whole remaining bill.**
- * A fixed 200 us bound still burns 8 CPU-seconds per process over the two guards, which under
- * the 16-way recipe is 16 of those on two cores: measured, that alone is a **~120 s batch**,
- * against **1.8 s** for the same binary with the budget set to zero. So `misses_` tracks
- * CONSECUTIVE fall-throughs and stops paying after `kColdAfter` of them, re-probing every
- * `kReprobe` rounds in case the machine frees up; any hot hit resets it to fully hot. The
- * counter is consecutive, not cumulative, precisely so that the isolated fall-through an idle
- * host does produce — the very first round, where the writer thread is still being created —
- * cannot latch the whole run cold.
+ * The seam runs on the subscribing thread under the graph's shared map hold, which that thread
+ * must not take again, so the racing call runs on its own thread and the seam joins it. The
+ * write has therefore landed, whole, by the time the slot changes, in every round.
  */
-class handoff_t {
-   public:
-    /** @brief Wait until `slot` reads `round`, adapting the hot budget as described above. */
-    void wait(std::atomic<int>& slot, int round) {
-        constexpr auto kHotBudget = 200us;
-        constexpr int kColdAfter = 8;   // consecutive fall-throughs that stop the spin
-        constexpr int kReprobe = 1024;  // cold rounds between spin re-probes
-        if (misses_ < kColdAfter || ++since_probe_ >= kReprobe) {
-            since_probe_ = 0;
-            const auto deadline = std::chrono::steady_clock::now() + kHotBudget;
-            do {
-                // The clock read is hoisted out of the inner spin: it costs ~20 ns against a
-                // ~1 ns acquire load, and paying it every iteration would blunt the very
-                // reaction time the hot half exists to buy.
-                for (int i = 0; i < 64; ++i)
-                    if (slot.load(std::memory_order_acquire) == round) {
-                        misses_ = 0;
-                        return;
-                    }
-            } while (std::chrono::steady_clock::now() < deadline);
-            ++misses_;
-        }
-        // No lost wake: `wait` re-compares under the futex, so a `post_handoff` landing
-        // between this load and the wait returns immediately rather than sleeping on a stale
-        // value.
-        for (int cur = slot.load(std::memory_order_acquire); cur != round;
-             cur = slot.load(std::memory_order_acquire))
-            slot.wait(cur, std::memory_order_acquire);
+struct racing_call_t {
+    std::function<void()> call; /**< @brief The write or assign that races the admission. */
+    int runs = 0;               /**< @brief Times the seam ran it. */
+
+    static inline racing_call_t* armed = nullptr;
+    static void run() noexcept {
+        if (armed == nullptr) return;
+        std::thread t(armed->call);
+        t.join();
+        ++armed->runs;
     }
-
-   private:
-    int misses_ = 0;      /**< consecutive rounds whose hot budget bought nothing */
-    int since_probe_ = 0; /**< rounds parked without spinning since the last re-probe */
+    explicit racing_call_t(std::function<void()> c) : call(std::move(c)) {
+        armed = this;
+        tr::detail::admit_count_raised_hook = &racing_call_t::run;
+    }
+    ~racing_call_t() {
+        tr::detail::admit_count_raised_hook = nullptr;
+        armed = nullptr;
+    }
+    racing_call_t(const racing_call_t&) = delete;
+    racing_call_t& operator=(const racing_call_t&) = delete;
 };
-
-/** @brief Release a `handoff_t::wait`ing partner: publish `round`, then wake a parked waiter.
- *
- *  The `notify_one` is free on the hot path — libstdc++ skips the syscall when its waiter
- *  count is zero, which is every handoff that stayed inside the budget. */
-void post_handoff(std::atomic<int>& slot, int round) {
-    slot.store(round, std::memory_order_release);
-    slot.notify_one();
-}
 
 /**
  * @brief #635: the fan-out gate must not open a hole in ADR-0049's latch.
  *
- * `fan_out` now SKIPS `snapshot_edges` entirely when the vertex's own-subscriber count
- * reads zero, which is what stops unrelated vertices from serialising on a shared lock
- * stripe. That gate is only sound if the count rises BEFORE the slot it stands for, and
- * this is the assertion that says so.
+ * `fan_out` SKIPS `snapshot_edges` entirely when the vertex's own-subscriber count reads zero,
+ * which is what stops unrelated vertices from serialising on a shared lock stripe. That gate
+ * is only sound if the count rises BEFORE the slot it stands for, and this is the assertion
+ * that says so.
  *
- * A transient-local (`durability == 1`) vertex has exactly two legs a value can reach a
- * brand-new subscriber by: the latch taken inside the edge verb (when the write got there
- * first) and the fan-out (when the subscribe did). The racing write must arrive by ONE of
- * them, always — never neither. Move the bump in `graph_t::admit_subscriber` back to
- * trailing the append and this fails: a write landing in the gap stores its value, reads a
- * zero count, skips the snapshot, and the latch one line earlier already holds the OLD one.
+ * A transient-local subscriber has exactly two legs a value can reach it by: the latch taken
+ * inside the edge verb (when the write got there first) and the fan-out (when the subscribe
+ * did). The racing write must arrive by ONE of them, always, never neither.
  *
- * **Why it is shaped like this.** The gap is one stripe unlock plus one shared-lock
- * acquire — tens of nanoseconds — because the count raise took its own shared lock as its
- * first act when this was calibrated (it now runs under the admission's one hold, so the gap is
- * narrower still). Two earlier drafts of this test could not see it. Spawning a thread per round
- * failed outright (creation alone is ~20 us, so the subscribe always finished first, and
- * the test passed against the bug it targets); parking that thread first found it once in
- * ~8000 rounds, because the spawn jitter still swamped the window. Both threads therefore
- * stay HOT here and hand off through one atomic, which drops the per-round noise to the
- * order of the window itself and turns a stochastic near-miss into a reliable failure.
- * `handoff_t::wait` is that hot spin, BOUNDED (#1425): the bound is never reached when the
- * partner has a CPU, and past it the spin would be starving the partner rather than racing it.
+ * **How the race is driven (#2849).** The write runs at the admission's seam,
+ * `tr::detail::admit_count_raised_hook`, between the count raise and the slot change: the
+ * count is up and the slot not yet there. In that order the write stores its value, finds no
+ * slot to fan out to, and the latch the slot change takes then holds the NEW value. Put the
+ * #635 defect back (in `graph_t::admit_subscriber`, the raise moved below the slot change,
+ * the seam left between them) and every round fails: the latch has already taken the OLD
+ * value, and the write reads a zero count and skips the fan-out. No timing decides it, so a
+ * few rounds are as strong as many. A build without the fault-injection seam cannot drive it
+ * and says so.
  */
 void test_subscribe_never_misses_a_racing_write() {
     std::printf("#635: a write racing subscribe arrives by the latch or the fan-out:\n");
-    constexpr int kRounds = 20000;
-    constexpr int kOffsets = 64;  // interleaving positions the writer's arrival is swept over
+    if constexpr (!tr::graph::kFaultInjection) {
+        std::printf("  SKIP: this build binds no fault-injection seam (#2849)\n");
+        return;
+    }
+    constexpr int kRounds = 16;
 
     graph_t g;
-    // The latch leg is armed by the SUBSCRIBER's request now (RFC-0022 §3.A), so the
-    // producers are plain vertices and every subscribe below asks for durability.
+    // The latch leg is armed by the SUBSCRIBER's request (RFC-0022 §3.A), so the producers are
+    // plain vertices and every subscribe below asks for durability.
     std::vector<tr::graph::vertex_handle_t> verts;
     std::vector<path_t> paths;
-    verts.reserve(kRounds);
-    paths.reserve(kRounds);
     for (int i = 0; i < kRounds; ++i) {
-        // A FRESH vertex per round: the gate only fires from a zero count, so a reused one
-        // would test nothing after the first subscribe.
-        const std::string name = "/race/v" + std::to_string(i);
-        paths.emplace_back(name);
+        // A FRESH vertex per round: the gate only fires from a zero count.
+        paths.emplace_back("/race/v" + std::to_string(i));
         verts.push_back(g.register_vertex(paths.back(), role_t::STORED_VALUE));
         (void)g.write(verts.back(), make_value({0x01}));  // the OLD value the latch may hold
     }
 
     std::atomic<unsigned> seen{0};
-    std::atomic<int> gate{-1};  // the round the writer may start
-    std::atomic<int> done{-1};  // the round the writer has finished
     auto on_value = [&seen](const tr::graph::value_t& v) {
         seen.fetch_or(1U << std::to_integer<unsigned>(v.only().bytes()[0]),
                       std::memory_order_relaxed);
     };
-
-    handoff_t gate_wait;  // the writer's own adaptive state; `done_wait` below is the main
-    handoff_t done_wait;  // thread's — one per waiting side, never shared
-    std::thread w([&] {
-        for (int i = 0; i < kRounds; ++i) {
-            gate_wait.wait(gate, i);                           // hot handoff, bounded
-            std::atomic<int> step{0};                          // a REAL RMW — a signal fence is
-            for (int k = 0; k < i % kOffsets; ++k)             // compiler-only, and an empty loop
-                step.fetch_add(1, std::memory_order_relaxed);  // optimizes to nothing
-            (void)g.write(verts[i], make_value({0x02}));
-            post_handoff(done, i);
-        }
-    });
+    int round = 0;
+    racing_call_t race([&] { (void)g.write(verts[round], make_value({0x02})); });
 
     int missed = 0;
-    for (int i = 0; i < kRounds; ++i) {
+    for (round = 0; round < kRounds; ++round) {
         seen.store(0, std::memory_order_relaxed);
-        post_handoff(gate, i);
-        (void)g.subscribe(paths[i], on_value, kDurableSub);
-        done_wait.wait(done, i);  // both legs have run
+        (void)g.subscribe(paths[round], on_value, kDurableSub);
         if ((seen.load(std::memory_order_relaxed) & (1U << 2)) == 0) ++missed;
     }
-    w.join();
 
+    check(race.runs == kRounds, "the racing write ran inside every admission");
     check(missed == 0, "no write racing a subscribe is lost by the zero-subscriber gate");
     if (missed != 0) std::printf("    (%d of %d rounds lost the racing write)\n", missed, kRounds);
 }
@@ -920,9 +840,10 @@ void test_subscribe_never_misses_a_racing_write() {
  *
  * - **Program order — COVERED.** The count must rise BEFORE the slot the latch is taken
  *   from. Move the `note_subscribers` raise in `graph_t::admit_subscriber` back to
- *   trailing `add_edge` and this fails: an assign landing in the gap stores its value, reads
- *   a zero count, skips the mark, and the latch one line earlier already holds the OLD one —
- *   so the sweep below finds nothing and the new value is delivered nowhere.
+ *   trailing the slot change and this fails in every round: the assign, run at the same seam
+ *   as #635's guard, stores its value, reads a zero count, skips the mark, and the latch
+ *   already holds the OLD one, so the sweep below finds nothing and the new value is delivered
+ *   nowhere.
  * - **Memory order — NOT COVERED HERE, by construction.** That the publisher's count read is
  *   `own_subs_ordered()` (seq_cst) rather than `own_subs()` (relaxed) cannot be observed on
  *   x86-64: the seq_cst LKV store lowers to a locked `xchg`, a full hardware barrier, so a
@@ -936,69 +857,51 @@ void test_subscribe_never_misses_a_racing_write() {
  *   Say which half a guard covers; #635's own guard did not, and that is how the deferred
  *   leg kept a relaxed read for as long as it did.
  *
- * Shaped like `test_subscribe_never_misses_a_racing_write` and for the same reason: the
- * window is tens of nanoseconds, so both threads stay HOT and hand off through one atomic
- * (`handoff_t::wait`, bounded — see there).
- * Differences are `assign` instead of `write` (the STATE half — it marks, it never fans out),
+ * Driven like `test_subscribe_never_misses_a_racing_write`, through the same seam (#2849).
+ * Differences are `assign` instead of `write` (the STATE half: it marks, it never fans out),
  * one shared parent whose `propagate` is the sweep that would deliver the mark, and the check
  * running AFTER that sweep.
  */
 void test_assign_never_misses_a_racing_subscribe() {
     std::printf("#1140: an assign racing subscribe arrives by the latch or the sweep:\n");
-    constexpr int kRounds = 20000;
-    constexpr int kOffsets = 64;  // interleaving positions the assign's arrival is swept over
+    if constexpr (!tr::graph::kFaultInjection) {
+        std::printf("  SKIP: this build binds no fault-injection seam (#2849)\n");
+        return;
+    }
+    constexpr int kRounds = 16;
 
     graph_t g;
-    // One shared parent per round set: `propagate(parent)` is the covering sweep that drains
-    // the pending marks its strict descendants took.
+    // One shared parent: `propagate(parent)` is the covering sweep that drains the pending
+    // marks its strict descendants took.
     const path_t parent_path("/mrace");
     const tr::graph::vertex_handle_t parent = g.register_vertex(parent_path, role_t::STORED_VALUE);
     std::vector<tr::graph::vertex_handle_t> verts;
     std::vector<path_t> paths;
-    verts.reserve(kRounds);
-    paths.reserve(kRounds);
     for (int i = 0; i < kRounds; ++i) {
-        // A FRESH vertex per round: the gate only fires from a zero count, so a reused one
-        // would test nothing after the first subscribe. IF_NEWER is the default mode, which
-        // is the one mark_pending marks for.
-        const std::string name = "/mrace/v" + std::to_string(i);
-        paths.emplace_back(name);
+        // A FRESH vertex per round: the gate only fires from a zero count. IF_NEWER is the
+        // default mode, which is the one mark_pending marks for.
+        paths.emplace_back("/mrace/v" + std::to_string(i));
         verts.push_back(g.register_vertex(paths.back(), role_t::STORED_VALUE));
         (void)g.write(verts.back(), make_value({0x01}));  // the OLD value the latch may hold
     }
 
     std::atomic<unsigned> seen{0};
-    std::atomic<int> gate{-1};  // the round the assigner may start
-    std::atomic<int> done{-1};  // the round the assigner has finished
     auto on_value = [&seen](const tr::graph::value_t& v) {
         seen.fetch_or(1U << std::to_integer<unsigned>(v.only().bytes()[0]),
                       std::memory_order_relaxed);
     };
-
-    handoff_t gate_wait;  // the writer's own adaptive state; `done_wait` below is the main
-    handoff_t done_wait;  // thread's — one per waiting side, never shared
-    std::thread w([&] {
-        for (int i = 0; i < kRounds; ++i) {
-            gate_wait.wait(gate, i);                           // hot handoff, bounded
-            std::atomic<int> step{0};                          // a REAL RMW — a signal fence is
-            for (int k = 0; k < i % kOffsets; ++k)             // compiler-only, and an empty loop
-                step.fetch_add(1, std::memory_order_relaxed);  // optimizes to nothing
-            (void)g.assign(verts[i], make_value({0x02}));
-            post_handoff(done, i);
-        }
-    });
+    int round = 0;
+    racing_call_t race([&] { (void)g.assign(verts[round], make_value({0x02})); });
 
     int missed = 0;
-    for (int i = 0; i < kRounds; ++i) {
+    for (round = 0; round < kRounds; ++round) {
         seen.store(0, std::memory_order_relaxed);
-        post_handoff(gate, i);
-        (void)g.subscribe(paths[i], on_value, kDurableSub);
-        done_wait.wait(done, i);    // both legs have run
+        (void)g.subscribe(paths[round], on_value, kDurableSub);
         (void)g.propagate(parent);  // the covering sweep: it drains the mark, or there is none
         if ((seen.load(std::memory_order_relaxed) & (1U << 2)) == 0) ++missed;
     }
-    w.join();
 
+    check(race.runs == kRounds, "the racing assign ran inside every admission");
     check(missed == 0, "no assign racing a subscribe is lost by mark_pending's skip gate");
     if (missed != 0) std::printf("    (%d of %d rounds lost the racing assign)\n", missed, kRounds);
 }

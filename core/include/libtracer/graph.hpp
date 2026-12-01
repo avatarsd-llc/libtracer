@@ -67,6 +67,24 @@ class tlv_node_t;  // fwd-decl: the child factory takes a `const tlv_node_t*` co
                    // pull-in).
 }
 
+namespace tr::detail {
+
+/**
+ * @brief Test seam: called by a subscriber's admission (`graph_t::admit_subscriber`) between
+ *        raising the vertex's subscriber count and changing its edge slot, under the shared
+ *        map hold, so a test can run a racing write or assign at exactly that point (#2849).
+ *
+ * The #635 and #1140 guards in `graph_test.cpp` use it. A run that puts the #635 defect back
+ * (the raise trailing the slot change) keeps this call between the two. Install it before the
+ * subscribe and clear it before the test returns. It must not take the map lock itself;
+ * another thread may. Consulted only when the build binds
+ * `%tr::graph::default_config_t::kFaultInjection` (#1719): a default build carries no branch
+ * for it.
+ */
+inline void (*admit_count_raised_hook)() noexcept = nullptr;
+
+}  // namespace tr::detail
+
 namespace tr::graph {
 
 class graph_t;

@@ -3497,6 +3497,10 @@ result_t<subscription_t> graph_t::admit_subscriber(
         const std::shared_lock lock(map_mutex_);
         if (v->registered() && bound_generation_matches(v->retire_gen(), lands_on[indexed])) {
             note_subscribers(v, +1);  // RFC-0005: descendants' writes now bubble here
+            // The #635 window (#2849): counted, no slot yet. A test runs its racing write here.
+            if constexpr (kFaultInjection) {
+                if (auto* const hook = ::tr::detail::admit_count_raised_hook) hook();
+            }
             if (slot) {
                 // RFC-0009 §D.1 replace: the SAME door, so the latch below applies identically
                 // to a replace and to an append (ADR-0049); the READ gate ran at the `[N]` arm.
