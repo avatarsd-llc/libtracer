@@ -137,17 +137,21 @@ menu "libtracer"
             reads without pause, which on a core shared with the idle task lets
             a peer that never stops sending starve it.
 
-            A NON-ZERO BUDGET REQUIRES THAT THE CORE IDLES. The wait ends only
-            when the idle task runs, so a spent budget makes the httpd task (and
+            A NON-ZERO BUDGET REQUIRES THAT THE CORE IDLES, OR THAT THE
+            APPLICATION TICKS. The wait ends at the core's next idle pass or at
+            the application's next sweep() or flush_held() call, whichever comes
+            first. Without that tick, a spent budget makes the httpd task (and
             every session on it) wait for EVERY lower-priority ready task on its
             core to block, not just for the flood to stop. A build that turned
             the idle-task watchdog check off because it runs a low-priority task
-            that never blocks would never see the idle task run: the link would
-            stop for good after one budget and httpd_stop() would hang behind
-            it. That is why both budgets default to 0 unless the task watchdog
+            that never blocks would never see the idle task run: if the
+            application never calls sweep() or flush_held() either, the link
+            stops for good after one budget and httpd_stop() hangs behind it.
+            That is why both budgets default to 0 unless the task watchdog
             watches the idle task of every core httpd may run on
             (ESP_TASK_WDT_CHECK_IDLE_TASK_CPU0, and CPU1 on a dual-core build).
-            Leave both at 0 in such a build.
+            Leave both at 0 in such a build unless the application calls
+            sweep() or flush_held() on a cadence of its own.
 
     config LIBTRACER_WS_SERVER_RX_DRAIN_BYTES
         int "WebSocket server: payload bytes read per drain before waiting for idle (0 = no limit)"
@@ -161,7 +165,8 @@ menu "libtracer"
             bound a flood of large frames. The frame that crosses the line is
             read whole. Binds tr::graph::config_t::kRxDrainBytes. The default is
             the link's own per-frame cap, so one maximum-size frame is one drain.
-            Same requirement as the frame budget: 0 unless the core idles.
+            Same requirement as the frame budget: 0 unless the core idles or the
+            application calls sweep() or flush_held().
 
     # WebSocket CLIENT timing (#1160). These three are the esp_ws_client_link_t recv
     # loop's cadence and its re-dial policy: POLICY, not derivations, and with no
