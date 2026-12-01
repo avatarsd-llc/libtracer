@@ -95,6 +95,15 @@ namespace tr::detail {
  */
 inline void (*egress_open_close_hook)(bool opened) noexcept = nullptr;
 
+/**
+ * @brief Test seam: called by @ref tr::net::egress_t::flush once it holds the writer role,
+ *        before its drain, so a test can hold a flush inside its claim (#2888).
+ *
+ * Consulted only when the build binds `%tr::graph::default_config_t::kFaultInjection`, as
+ * @ref egress_open_close_hook is.
+ */
+inline void (*egress_flush_hook)() noexcept = nullptr;
+
 }  // namespace tr::detail
 
 namespace tr::net {
@@ -496,13 +505,22 @@ class egress_t {
 
     /**
      * @brief The socket of @p p reported writability: resume its held frame and drain its
-     *        lanes, unless a sender already holds the role (it drains them itself).
-     *        Parameters as @ref send.
+     *        lanes, unless a sender already holds the role (it drains them itself). With
+     *        nothing waiting it takes no role (#2888). Parameters as @ref send.
      */
     template <class Write>
     egress_result_t flush(egress_peer_t& p, Write&& write, function_ref_t<void()> condemn) {
         egress_result_t r;
-        if (claim(p)) drain_owned(p, std::forward<Write>(write), condemn, no_arm_t{}, r);
+        // Nothing waits, no lane and no held frame: leave without the role (#2888). Held over
+        // nothing, it would send a send that lands meanwhile down the waiting path, where a
+        // frame its builder cannot keep is shed. A lane pushed after this read is drained by
+        // its pusher's own claim, and a sender that holds a frame after it arms the waiter.
+        if (p.tail_.load(std::memory_order_seq_cst) == nullptr && !p.wants_write()) return r;
+        if (!claim(p)) return r;
+        if constexpr (::tr::graph::kFaultInjection) {
+            if (auto* const hook = ::tr::detail::egress_flush_hook) hook();
+        }
+        drain_owned(p, std::forward<Write>(write), condemn, no_arm_t{}, r);
         return r;
     }
 
