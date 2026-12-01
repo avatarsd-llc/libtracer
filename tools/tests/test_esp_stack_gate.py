@@ -9,7 +9,10 @@ identity "demangler" stands in for c++filt:
 
 * a TU-local node's file prefix is dropped, and an inline function emitted in two TUs keeps
   its larger frame;
-* the worst path follows direct calls, and an indirect call only where the gate resolves one:
+* the worst path follows direct calls, and an indirect call only where the gate resolves one,
+  and only at a call site whose source line makes that edge's call (#2877): a router frame
+  whose indirect call is an allocator charges no link send, and a call site whose source
+  cannot be read fails the run:
   the receive side into the arm's router thunk, a remote edge into the router's delivery
   lambda, a woken await into its thunk, the router (and only fwd_router.cpp's file-local
   helpers) into the link's send, and CAN into its raw link; an edge that resolves no caller or
@@ -20,8 +23,10 @@ identity "demangler" stands in for c++filt:
 
 Run with ``python3 -m unittest discover -s tools/tests`` (no third-party deps).
 """
+import atexit
 import contextlib
 import io
+import shutil
 import os
 import pathlib
 import sys
@@ -56,6 +61,29 @@ TWAI = "tr::net::twai_link_t::write_raw(L)"
 ASSERT = "__assert_func"
 TOOLCHAIN = gate.PINNED_TOOLCHAIN
 
+# The source lines the fixture's indirect calls sit on, one per line of one file, so the gate
+# reads them the way it reads a real build's (GCC labels each indirect call `file:line:col`).
+SITES_DIR = tempfile.mkdtemp()
+atexit.register(shutil.rmtree, SITES_DIR, True)
+SITES_FILE = os.path.join(SITES_DIR, "sites.cpp")
+SITE_LINES: list[str] = []
+# What each kind of indirect call's source line says.
+RX = "if (s.span_fn != nullptr) s.span_fn(s.span_ctx, frame);"
+FIRE = "fired->fire(fired->ctx, *fired);"
+SINK = "sink.fn("
+REPLY = "in.send_to(in.inbound_reply_to(), iov);"
+CAN_RAW = "link_->write_raw(out);"
+ALLOC = "void* const raw = link_src_->try_alloc(bytes, alignof(T));"
+HANDLER = "R operator()(A... args) const { return fn(ctx, static_cast<A&&>(args)...); }"
+
+
+def site(text):
+    """@brief An indirect call on a source line reading @p text, as a `.ci` edge target."""
+    if text not in SITE_LINES:
+        SITE_LINES.append(text)
+        pathlib.Path(SITES_FILE).write_text("\n".join(SITE_LINES) + "\n")
+    return (gate.INDIRECT, f"{SITES_FILE}:{SITE_LINES.index(text) + 1}:5")
+
 
 def ci(nodes, edges, tu="a.cpp", qual=None):
     """@brief One `.ci` file: {name: frame bytes} nodes, [(src, dst)] edges, prefixed by @p tu.
@@ -68,8 +96,9 @@ def ci(nodes, edges, tu="a.cpp", qual=None):
         out.append(f'node: {{ title: "/src/{tu}:{n}" label: "{n}\\n/src/{tu}:1:1\\n{b} bytes '
                    f'({qual.get(n, "static")})" }}')
     for s, d in edges:
-        dst = gate.INDIRECT if d == gate.INDIRECT else f"/src/{tu}:{d}"
-        out.append(f'edge: {{ sourcename: "/src/{tu}:{s}" targetname: "{dst}" label: "x" }}')
+        dst, label = d if isinstance(d, tuple) else (f"/src/{tu}:{d}", "x")
+        out.append(f'edge: {{ sourcename: "/src/{tu}:{s}" targetname: "{dst}" '
+                   f'label: "{label}" }}')
     return "\n".join(out + ["}"])
 
 
@@ -107,11 +136,11 @@ def gate_main(texts, target="esp32c6", toolchain=TOOLCHAIN):
 FRAMES = {RECV: 200, INGRESS: 250, SPAN: 64, ROPE: 80, IMPL: 600, ROPE_IMPL: 608, TERM: 560,
           RESOLVE: 880, WRITE: 128, SEND: 176, ASSERT: 300, WAKE: 32, REMOTE_EDGE: 48,
           AWAIT_THUNK: 16, REMOTE: 0, ANSWER: 240, DELIVER: 208, CAN_SEND: 48, TWAI: 48}
-EDGES = [(RECV, INGRESS), (INGRESS, gate.INDIRECT), (SPAN, IMPL), (ROPE, ROPE_IMPL),
-         (ROPE_IMPL, IMPL), (IMPL, TERM), (TERM, RESOLVE), (TERM, gate.INDIRECT),
-         (RESOLVE, WRITE), (WRITE, ASSERT), (WAKE, gate.INDIRECT),
-         (REMOTE_EDGE, gate.INDIRECT), (AWAIT_THUNK, ANSWER), (ANSWER, gate.INDIRECT),
-         (REMOTE, DELIVER), (DELIVER, gate.INDIRECT), (CAN_SEND, gate.INDIRECT)]
+EDGES = [(RECV, INGRESS), (INGRESS, site(RX)), (SPAN, IMPL), (ROPE, ROPE_IMPL),
+         (ROPE_IMPL, IMPL), (IMPL, TERM), (TERM, RESOLVE), (TERM, site(REPLY)),
+         (RESOLVE, WRITE), (WRITE, ASSERT), (WAKE, site(FIRE)),
+         (REMOTE_EDGE, site(SINK)), (AWAIT_THUNK, ANSWER), (ANSWER, site(REPLY)),
+         (REMOTE, DELIVER), (DELIVER, site(REPLY)), (CAN_SEND, site(CAN_RAW))]
 
 
 class StackGateTest(unittest.TestCase):
@@ -132,7 +161,7 @@ class StackGateTest(unittest.TestCase):
         self.assertEqual(path[-1][1], SEND)
 
     def test_other_indirect_calls_are_not_resolved(self):
-        edges = EDGES + [(RESOLVE, gate.INDIRECT)]
+        edges = EDGES + [(RESOLVE, site(ALLOC))]
         frames = dict(FRAMES, **{SEND: 2000})
         _total, path = run([ci(frames, edges)], "borrowed")
         self.assertEqual([n for _, n in path][-2:], [TERM, SEND])
@@ -150,7 +179,7 @@ class StackGateTest(unittest.TestCase):
     def test_a_frame_that_calls_only_an_app_handler_resolves_no_hook(self):
         gated = "tr::graph::graph_t::read_handler_gated(M) const"
         frames = dict(FRAMES, **{SEND: 0, gated: 3000})
-        edges = EDGES + [(WRITE, gated), (gated, gate.INDIRECT)]
+        edges = EDGES + [(WRITE, gated), (gated, site(HANDLER))]
         _total, path = run([ci(frames, edges)], "borrowed")
         self.assertEqual(path[-1][1], gated)
 
@@ -159,7 +188,7 @@ class StackGateTest(unittest.TestCase):
         frames = dict(FRAMES, **{SEND: 3000})
         for tu, sends in (("fwd_router.cpp", True), ("other.cpp", False)):
             texts = [ci(frames, EDGES),
-                     ci({mangled: 16, WRITE: 128}, [(mangled, gate.INDIRECT), (WRITE, mangled)],
+                     ci({mangled: 16, WRITE: 128}, [(mangled, site(REPLY)), (WRITE, mangled)],
                         tu=tu)]
             loaded = gate.load(texts)
             names = {s: s for s in set(loaded[0]) | set(loaded[1])}
@@ -171,6 +200,34 @@ class StackGateTest(unittest.TestCase):
                 # Through the helper, the send sits below the deep resolver; elsewhere the
                 # worst path is the terminus's own send and never visits the helper.
                 self.assertEqual(names[key] in [n for _b, _q, n in r["path"]], sends)
+
+    def test_a_router_frame_resolves_a_send_only_at_a_send_call_site(self):
+        # #2877: a router frame on the path whose only indirect call is an allocator, or an
+        # application's reply sink, is not a send's caller; the same frame with a send is.
+        alloc = "tr::net::fwd_router_t::acquire_ctx(N)"
+        frames = dict(FRAMES, **{SEND: 3000, alloc: 16})
+        for text, sends in ((ALLOC, False), ("sink.fn(sink.ctx, *reply);", False),
+                            ("child.send(std::span<const std::span<const std::byte>>(iov));",
+                             True)):
+            edges = EDGES + [(RESOLVE, alloc), (alloc, site(text))]
+            with self.subTest(text=text):
+                _total, path = run([ci(frames, edges)], "borrowed")
+                self.assertEqual([n for _, n in path][-2:] == [alloc, SEND], sends)
+
+    def test_a_call_site_from_another_build_dir_is_read_from_this_checkout(self):
+        line = gate.source_line("/ci-build/123-transport-footprint-0/src/tools/esp_stack_gate.py"
+                                ":1:1")
+        self.assertEqual(line, "#!/usr/bin/env python3")
+
+    def test_an_unreadable_call_site_fails_closed(self):
+        missing = (gate.INDIRECT, os.path.join(SITES_DIR, "gone.cpp") + ":3:1")
+        edges = [(s, missing) if s == ANSWER and d != AWAIT_THUNK and isinstance(d, tuple)
+                 else (s, d) for s, d in EDGES]
+        with self.assertRaises(KeyError):
+            run([ci(FRAMES, edges)], "borrowed")
+        rc, out = gate_main([ci(FRAMES, edges)])
+        self.assertEqual(rc, 1)
+        self.assertIn("cannot read the source", out)
 
     def test_a_can_send_walks_into_its_raw_link(self):
         frames = dict(FRAMES, **{SEND: 0, CAN_SEND: 3000})
