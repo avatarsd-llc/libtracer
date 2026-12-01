@@ -29,7 +29,7 @@ on:
         required: true
 
 concurrency:
-  group: consumption-manifest-${{ github.event.workflow_run.head_sha || inputs.tag }}
+  group: consumption-manifest-${{ github.event.workflow_run.head_branch || inputs.tag }}
   cancel-in-progress: false
 
 permissions:
@@ -47,6 +47,8 @@ jobs:
     runs-on: ubuntu-24.04
     # Two API lookups, two small artifact downloads, a stdlib script and one upload.
     timeout-minutes: 10
+    # The tag, its commit and the esp-idf run reach later steps as environment variables
+    # (TAG, SHA, ESP_IDF_RUN through $GITHUB_ENV), never as `${{ }}` spliced into a script.
     env:
       GH_TOKEN: ${{ github.token }}
       REPO: ${{ github.repository }}
@@ -57,8 +59,10 @@ jobs:
           TAG_IN: ${{ inputs.tag || github.event.workflow_run.head_branch }}
         run: |
           tag="$TAG_IN"
-          sha="$(gh api "repos/$REPO/commits/$tag" --jq .sha 2>/dev/null || true)"
-          if ! echo "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+' || [ -z "$sha" ]; then
+          # The tag shape release.yml accepts, checked before the tag reaches any command.
+          echo "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+([-+.][0-9A-Za-z.-]+)?$' && \
+            sha="$(gh api "repos/$REPO/commits/$tag" --jq .sha 2>/dev/null)" || sha=""
+          if [ -z "$sha" ]; then
             echo "::notice::$tag is not a release tag of this repository; nothing to attach"
             exit 0
           fi
@@ -73,33 +77,34 @@ jobs:
               echo "::notice::$wf has no successful tag run for $tag ($sha) yet; its completion triggers this again"
               exit 0
             fi
-            echo "${wf//-/_}=$line" >> "$GITHUB_OUTPUT"
+            [ "$wf" != esp-idf ] || echo "ESP_IDF_RUN=$line" >> "$GITHUB_ENV"
           done
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          { echo "TAG=$tag"; echo "SHA=$sha"; } >> "$GITHUB_ENV"
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           echo "ready=true" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
         if: steps.gates.outputs.ready == 'true'
         with:
           ref: ${{ steps.gates.outputs.sha }}
+          persist-credentials: false
       - name: Download the esp-idf run's gate artifacts
         if: steps.gates.outputs.ready == 'true'
         run: |
-          gh run download "${{ steps.gates.outputs.esp_idf }}" --repo "$REPO" \
+          gh run download "$ESP_IDF_RUN" --repo "$REPO" \
             -n footprint-esp32c6 -n footprint-transports-esp32c6 -D "$RUNNER_TEMP/gates"
       - name: Merge them into the manifest (checked against the schema)
         if: steps.gates.outputs.ready == 'true'
         run: |
           g="$RUNNER_TEMP/gates"
           python3 tools/consumption_manifest.py build \
-            --release "${{ steps.gates.outputs.tag }}" --commit "${{ steps.gates.outputs.sha }}" \
+            --release "$TAG" --commit "$SHA" \
             --size "full_node=$g/footprint-esp32c6/footprint-esp32c6.json" \
             --size "transport_footprint=$g/footprint-transports-esp32c6/footprint-transports-esp32c6.json" \
             --stack "transport_footprint=$g/footprint-transports-esp32c6/stack-ws-client-rx-esp32c6.json" \
             --out "$RUNNER_TEMP/consumption-manifest.json"
       - name: Attach it to the release
         if: steps.gates.outputs.ready == 'true'
-        run: gh release upload "${{ steps.gates.outputs.tag }}" "$RUNNER_TEMP/consumption-manifest.json" --repo "$REPO" --clobber
+        run: gh release upload "$TAG" "$RUNNER_TEMP/consumption-manifest.json" --repo "$REPO" --clobber
       - name: Republish the docs site with it
         if: steps.gates.outputs.ready == 'true'
         run: gh workflow run docs.yml --repo "$REPO" --ref main

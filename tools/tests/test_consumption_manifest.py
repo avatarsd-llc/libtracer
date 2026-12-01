@@ -8,7 +8,8 @@
   verdicts stay out, and a transport row the image does not link, or only reports, is left
   out too.
 * The stdlib schema check names a missing field, an unknown field and a wrong constant.
-* `render` writes the figures page, or the placeholder when no release has a manifest yet.
+* `render` writes the figures page, or the placeholder when no release has a manifest yet or
+  the fetched one is corrupt, so a bad asset never fails the docs build.
   Neither uses the words requirement, limit or minimum.
 * The docs' worked example (docs/examples/consumption_budget_check.py) passes a manifest
   within budget, fails one over budget, and fails a budgeted figure the manifest lacks.
@@ -106,6 +107,18 @@ class ManifestTest(unittest.TestCase):
         for text in (page, placeholder, cm.FRAMING):
             for word in ("requirement", "limit", "minimum"):
                 self.assertNotIn(word, text.lower())
+
+    def test_render_falls_back_to_the_placeholder(self):
+        out = self.dir / "page.md"
+        for content in ("{not json", "[1, 2]", json.dumps({"release": "v9.9.9"}), None):
+            path = self.dir / "fetched.json"
+            path.unlink(missing_ok=True)
+            if content is not None:
+                path.write_text(content)
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc = cm.main(["render", "--manifest", str(path), "--out", str(out)])
+            self.assertEqual(rc, 0, content)
+            self.assertEqual(out.read_text(), cm.render(None), content)
 
     def test_example_budget_check(self):
         manifest = self.dir / "m.json"

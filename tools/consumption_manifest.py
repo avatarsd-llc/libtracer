@@ -219,7 +219,17 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "render":
         path = pathlib.Path(args.manifest) if args.manifest else None
-        manifest = json.loads(path.read_text(encoding="utf-8")) if path and path.exists() else None
+        manifest = None
+        try:
+            manifest = json.loads(path.read_text(encoding="utf-8")) if path else None
+            if manifest is not None and not isinstance(manifest, dict):
+                raise ValueError("not a JSON object")
+            if manifest is not None:
+                render(manifest)  # a manifest missing a field it renders is corrupt too
+        except (OSError, ValueError, KeyError, TypeError) as err:
+            if path and path.exists():
+                print(f"::warning::{path} is not a readable manifest ({err}); rendering the placeholder")
+            manifest = None
         pathlib.Path(args.out).write_text(render(manifest), encoding="utf-8")
         return 0
     if not args.size or not args.stack:
