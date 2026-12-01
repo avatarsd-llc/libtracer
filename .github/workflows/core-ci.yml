@@ -2025,11 +2025,18 @@ jobs:
       # This is the one job that builds the library with NO fragment, so it is where the
       # default's claim is checked on the real archive (#1719): the test-only fault-injection
       # hooks are config_t::kFaultInjection, false by default, and a closed-out build odr-uses
-      # none of them, so none is emitted.
+      # none of them, so none is emitted. The list is every `*_hook` function pointer the
+      # public headers declare (#2849), so a new hook is checked without editing this step.
       - name: The fault-injection hooks are absent from the default archive
         run: |
-          if nm -C core/build-install/libtracer.a \
-               | grep -E 'probe_fail_hook|write_fault_inject_hook|ws_peer_published_hook|tcp_peer_publishing_hook'; then
+          hooks=$(grep -rhoE '^inline [a-z_:]+ \(\*[a-z_]+_hook\)\(' core/include/libtracer \
+                  | sed -E 's/.*\(\*([a-z_]+_hook)\).*/\1/' | sort -u)
+          if [ -z "$hooks" ]; then
+            echo "ERROR: no hook declaration matched; the pattern no longer fits the headers" >&2
+            exit 1
+          fi
+          echo "checking: $(echo $hooks)"
+          if nm -C core/build-install/libtracer.a | grep -wF "$hooks"; then
             echo "ERROR: a fault-injection hook is still in the default libtracer.a" >&2
             exit 1
           fi

@@ -1201,8 +1201,15 @@ struct default_config_t {
     /**
      * @brief Whether the TEST-ONLY fault-injection hooks are compiled in (#1719):
      *        `%tr::detail::probe_fail_hook`, `%tr::detail::write_fault_inject_hook`,
+     *        `%tr::detail::egress_open_close_hook`, `%tr::detail::egress_flush_hook`,
+     *        `%tr::detail::admit_count_raised_hook`, `%tr::net::detail::slot_taken_hook`,
+     *        `%tr::net::detail::slot_teardown_hook`, `%tr::net::detail::directed_send_hook`,
      *        `%tr::net::detail::ws_peer_published_hook` and
      *        `%tr::net::detail::tcp_peer_publishing_hook`.
+     *
+     * Every `*_hook` function pointer declared under `core/include/libtracer/` is one of them;
+     * the core-ci "fault-injection hooks are absent" step derives its list from those
+     * declarations, so a new hook is checked without editing it.
      *
      * Each hook is a process-wide function pointer that a test arms to drive a path a healthy
      * host never takes: a nothrow draw the heap refuses, a write errno glibc never returns, a
