@@ -32,6 +32,7 @@
 #include <cstdint>
 #include <limits>
 #include <type_traits>
+#include <utility>
 
 namespace tr {
 
@@ -1530,6 +1531,27 @@ static_assert(!std::is_same_v<reclaim_policy_t, reclaim_local_t>,
               "is withdrawn\", for the migration note.");
 
 }  // namespace tr::graph
+
+namespace tr::detail {
+
+/**
+ * @brief Call the fault-injection hook @p Hook with @p args when the build binds
+ *        `%tr::graph::kFaultInjection` and a test has armed it (#2849).
+ *
+ * The one place the compile-time test and the null test are written, so a call site is a plain
+ * call. A default build discards the body: the hook is not odr-used, so it is not emitted into
+ * the library, and `always_inline` keeps an unoptimized build from emitting an empty copy of
+ * this function named after it. A hook's return value is ignored here; a hook whose answer
+ * steers the caller is tested at its own call site.
+ */
+template <auto& Hook, class... A>
+[[gnu::always_inline]] inline void fire_fault_hook(A&&... args) noexcept {
+    if constexpr (::tr::graph::kFaultInjection) {
+        if (auto* const hook = Hook) (void)hook(std::forward<A>(args)...);
+    }
+}
+
+}  // namespace tr::detail
 
 // ---------------------------------------------------------------------------------------------
 // L0 (tr::mem) build configuration. Delivered by the same header for the same reason (ADR-0068:
