@@ -1375,8 +1375,10 @@ class transport_t {
      * when its ONE connection dies — remote hangup, protocol CLOSE, or a fatal receive
      * error — and with `up = true` when a connection comes up after construction: a
      * reconnect, a listener's accept, a dial's connect, a flat server's first open session
-     * (#2835). Ups and downs alternate, each agreeing with @ref link_up when it fires; the
-     * one down without an up before it is a dial that never connected. A notifier that only
+     * (#2835). Ups and downs alternate, each agreeing with @ref link_up when it fires, with
+     * two exceptions: the one down without an up before it is a dial that never connected,
+     * and a Noise session boundary's down fires while @ref link_up still reads true, because
+     * the new session is already sending (its up follows at once). A notifier that only
      * evicts returns at once on `up = true`, which costs one test.
      * `fwd_router_t::add_child` installs a notifier that evicts the child's subscriber
      * edges under the child's registered NAME (`fwd_router_t::link_down`) on a down. Must

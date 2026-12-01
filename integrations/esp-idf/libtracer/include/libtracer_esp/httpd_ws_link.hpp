@@ -743,7 +743,8 @@ class httpd_ws_link_t final : public transport_t, public bus_link_t {
      * session it carries, so its link is down between the last session's departure and the
      * next session's claim: the interval its link-state notifier brackets.
      *
-     * Takes `peers_m_` in flat mode; must not be called holding it.
+     * Takes `peers_m_` in flat mode; must not be called holding it, so a visitor passed to
+     * `enumerate_peers` or `enumerate_peer_stats` must not call it on the same link.
      */
     [[nodiscard]] bool link_up() const noexcept override;
 

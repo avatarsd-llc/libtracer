@@ -624,8 +624,8 @@ class noise_link_t final : public transport_t {
     };
 
     /**
-     * @brief Under @ref mu_: the edges since the last report, so the notifier's downs and ups
-     *        follow @ref link_up (#2835).
+     * @brief The edges since the last report, so the notifier's downs and ups
+     *        follow @ref link_up (#2835). The caller holds @ref mu_.
      *
      * A session boundary (§10: the peer started fresh, or the session expired) is a down for
      * a link that had reported up, and an up after it when a new session is already sending:

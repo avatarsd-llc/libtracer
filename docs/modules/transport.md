@@ -377,7 +377,9 @@ flowchart LR
   with no internal transport locks held; a connectionless kind simply never fires it.
   Every kind with a connection fires one up per down-to-up transition (a reconnect, an
   accept, a connect, a flat server's first open session) and never two downs without an
-  up between them, each agreeing with `link_up()` when it fires (#2835).
+  up between them, each agreeing with `link_up()` when it fires (#2835). The exception is a
+  Noise session boundary: its down fires while `link_up()` still reads true, because the new
+  session is already sending, and its up follows at once.
 
 ## Shared scaffolding
 
