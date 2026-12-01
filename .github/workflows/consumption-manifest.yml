@@ -1,0 +1,110 @@
+# The release's consumption manifest (#2892, ruling 161): the library's measured consumption
+# for a release (stack, flash, static RAM, RAM per object), attached to that release as
+# consumption-manifest.json.
+#
+# A TAIL, NOT A RELEASE STEP. It measures nothing itself: it merges what the tag's gate runs
+# already produced (tools/consumption_manifest.py; schema docs/_extra/consumption-manifest.schema.json).
+# esp-idf.yml uploads the size and stack gates' JSON for the tagged commit, and
+# counted-ledger.yml gates the per-object RAM rows the script reads from the tagged checkout.
+# Each of those runs completing on a tag push triggers this workflow. It goes on only when
+# BOTH have succeeded for that commit and the release exists; otherwise it exits quietly,
+# successfully, and the other run's completion (or a manual dispatch) triggers it again.
+# The release never waits on it and nothing depends on it; a re-run overwrites the same
+# asset. After an upload it dispatches docs.yml on main, which publishes the latest
+# release's manifest at the site root and renders the Consumption figures page.
+#
+# workflow_run fires only for the workflow file on the default branch, so this stays inert
+# until it is merged and the next tag is pushed.
+
+name: consumption-manifest
+
+on:
+  workflow_run:
+    workflows: [esp-idf, counted-ledger]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing vX.Y.Z release tag to (re)attach the manifest to"
+        required: true
+
+concurrency:
+  group: consumption-manifest-${{ github.event.workflow_run.head_branch || inputs.tag }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write # upload the release asset
+  actions: write # read the gate runs and their artifacts; dispatch docs.yml
+
+jobs:
+  attach:
+    # Only a run of this repository started by a tag push; a dispatch always goes on.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_repository.full_name == github.repository &&
+       startsWith(github.event.workflow_run.head_branch, 'v'))
+    runs-on: ubuntu-24.04
+    # Two API lookups, two small artifact downloads, a stdlib script and one upload.
+    timeout-minutes: 10
+    # The tag, its commit and the esp-idf run reach later steps as environment variables
+    # (TAG, SHA, ESP_IDF_RUN through $GITHUB_ENV), never as `${{ }}` spliced into a script.
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+    steps:
+      - name: Resolve the tag, its commit, and the gate runs
+        id: gates
+        env:
+          TAG_IN: ${{ inputs.tag || github.event.workflow_run.head_branch }}
+        run: |
+          tag="$TAG_IN"
+          # The tag shape release.yml accepts, checked before the tag reaches any command.
+          echo "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+([-+.][0-9A-Za-z.-]+)?$' && \
+            sha="$(gh api "repos/$REPO/commits/$tag" --jq .sha 2>/dev/null)" || sha=""
+          if [ -z "$sha" ]; then
+            echo "::notice::$tag is not a release tag of this repository; nothing to attach"
+            exit 0
+          fi
+          if ! gh release view "$tag" --repo "$REPO" >/dev/null 2>&1; then
+            echo "::notice::no release $tag yet; the next gate completion or a dispatch attaches the manifest"
+            exit 0
+          fi
+          for wf in esp-idf counted-ledger; do
+            line="$(gh run list --repo "$REPO" --workflow "$wf.yml" --commit "$sha" --event push \
+              --status success --limit 1 --json databaseId --jq '.[0].databaseId // ""')"
+            if [ -z "$line" ]; then
+              echo "::notice::$wf has no successful tag run for $tag ($sha) yet; its completion triggers this again"
+              exit 0
+            fi
+            [ "$wf" != esp-idf ] || echo "ESP_IDF_RUN=$line" >> "$GITHUB_ENV"
+          done
+          { echo "TAG=$tag"; echo "SHA=$sha"; } >> "$GITHUB_ENV"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        if: steps.gates.outputs.ready == 'true'
+        with:
+          ref: ${{ steps.gates.outputs.sha }}
+          persist-credentials: false
+      - name: Download the esp-idf run's gate artifacts
+        if: steps.gates.outputs.ready == 'true'
+        run: |
+          gh run download "$ESP_IDF_RUN" --repo "$REPO" \
+            -n footprint-esp32c6 -n footprint-transports-esp32c6 -D "$RUNNER_TEMP/gates"
+      - name: Merge them into the manifest (checked against the schema)
+        if: steps.gates.outputs.ready == 'true'
+        run: |
+          g="$RUNNER_TEMP/gates"
+          python3 tools/consumption_manifest.py build \
+            --release "$TAG" --commit "$SHA" \
+            --size "full_node=$g/footprint-esp32c6/footprint-esp32c6.json" \
+            --size "transport_footprint=$g/footprint-transports-esp32c6/footprint-transports-esp32c6.json" \
+            --stack "transport_footprint=$g/footprint-transports-esp32c6/stack-ws-client-rx-esp32c6.json" \
+            --out "$RUNNER_TEMP/consumption-manifest.json"
+      - name: Attach it to the release
+        if: steps.gates.outputs.ready == 'true'
+        run: gh release upload "$TAG" "$RUNNER_TEMP/consumption-manifest.json" --repo "$REPO" --clobber
+      - name: Republish the docs site with it
+        if: steps.gates.outputs.ready == 'true'
+        run: gh workflow run docs.yml --repo "$REPO" --ref main

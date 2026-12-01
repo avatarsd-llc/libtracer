@@ -65,6 +65,7 @@ else:
 for _gen, _title in (
     ("performance.md", "Performance & conformance"),
     ("test-report.md", "Test report"),
+    ("consumption-figures.md", "Consumption figures"),
 ):
     _path = os.path.join(_repo_root, "docs", _gen)
     if not os.path.exists(_path):
@@ -108,6 +109,10 @@ include_patterns = [
     # heading there silently drops a section from the published page.
     "docs/performance.md",
     "docs/test-report.md",
+    # The release's consumption manifest (#2892): the format and the worked example, and the
+    # latest release's figures, which docs.yml renders before the build.
+    "docs/consumption-manifest.md",
+    "docs/consumption-figures.md",
     "docs/reference/**",
     # Contributor design programs (concurrency, configuration): published because the
     # measured per-target cost of the reference implementation is material to anyone
