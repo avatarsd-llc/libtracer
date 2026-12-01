@@ -132,13 +132,8 @@ bool retry_malformed_call(bool& spent) {
 
 /** @brief The errno the #948 injection seam wants this attempt to fail with, or 0. */
 int injected_write_errno() {
-    if constexpr (tr::graph::kFaultInjection) {
-        return tr::detail::write_fault_inject_hook == nullptr
-                   ? 0
-                   : tr::detail::write_fault_inject_hook();
-    } else {
-        return 0;  // the seam is compiled out (#1719): the real syscall always runs
-    }
+    // Compiled out (#1719), or unarmed: 0, and the real syscall runs.
+    return tr::detail::fire_fault_hook<tr::detail::write_fault_inject_hook_t>();
 }
 
 /** @brief One `sendmsg(2)` attempt through the #948 injection seam. */
@@ -734,9 +729,7 @@ void slot_server_t::broadcast(std::span<const ::iovec> rec, const graph::value_t
 void slot_server_t::send_to(session_base_t& s, std::span<const ::iovec> rec,
                             const graph::value_t* value, const graph::delivery_lane_t& lane,
                             std::uint32_t tenancy) {
-    if constexpr (graph::kFaultInjection) {
-        if (detail::directed_send_hook != nullptr) detail::directed_send_hook();
-    }
+    ::tr::detail::fire_fault_hook<detail::directed_send_hook_t>();
     egress_once_t once([&] { return frame_of(rec, value); });
     send_one(s, once, rec, lane, tenancy);  // a departed session, or its slot reused: shed
 }
@@ -816,9 +809,7 @@ void slot_server_t::accept_peer() {
             format_session_name(slot->handle, std::span<char>(slot->name, kPeerNameChars - 1));
         slot->name[named.size()] = '\0';
     }
-    if constexpr (graph::kFaultInjection) {
-        if (detail::slot_taken_hook != nullptr) detail::slot_taken_hook();
-    }
+    ::tr::detail::fire_fault_hook<detail::slot_taken_hook_t>();
     // Socket options and the slot's protocol buffers, then its handshake stance: a raw
     // stream peer is open the moment it is accepted, a WS peer only past its 101.
     const bool opens_now = on_accept(*slot, fd);
@@ -939,9 +930,7 @@ void slot_server_t::teardown_slot(session_base_t& s) {
     // waiting frame), and only THEN reset and close the fd — so no sender ever writes to a
     // closed or reused descriptor. A stalled peer's frames die with its session
     // and are never inherited by whoever next claims this slot (#838).
-    if constexpr (graph::kFaultInjection) {
-        if (detail::slot_teardown_hook != nullptr) detail::slot_teardown_hook();
-    }
+    ::tr::detail::fire_fault_hook<detail::slot_teardown_hook_t>();
     const int fd = s.fd.load(std::memory_order_seq_cst);
     if (fd >= 0) ::shutdown(fd, SHUT_RDWR);
     egress_.close(s.egress);  // once per open

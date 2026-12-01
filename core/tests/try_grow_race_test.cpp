@@ -8,7 +8,7 @@
  * SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
  *
  * @par Why this TU owns global `operator new`
- * `tr::detail::probe_fail_hook` cannot express the defect. It gates `probe_bytes` — the
+ * `tr::detail::probe_fail_hook_t::hook` cannot express the defect. It gates `probe_bytes` — the
  * FIRST of the two allocations the old helpers performed — so setting it makes the probe
  * refuse and the helper soft-fail exactly as intended. The bug lives in the SECOND
  * allocation, the throwing `std::vector::reserve` behind the probe, which the hook never
@@ -213,10 +213,10 @@ void zero_token_soft_fail() {
 /** @brief The OOM-injection seam still reaches these paths after the rework. */
 void probe_hook_still_gates() {
     std::vector<std::byte> v;
-    tr::detail::probe_fail_hook = [](std::size_t) noexcept { return false; };
+    tr::detail::probe_fail_hook_t::hook = [](std::size_t) noexcept { return false; };
     const bool ok = tr::detail::try_reserve(v, 1024);
-    tr::detail::probe_fail_hook = nullptr;
-    check_quiet(!ok, "probe_fail_hook still forces try_reserve to soft-fail");
+    tr::detail::probe_fail_hook_t::hook = nullptr;
+    check_quiet(!ok, "probe_fail_hook_t::hook still forces try_reserve to soft-fail");
     check_quiet(tr::detail::try_reserve(v, 1024),
                 "and the same call succeeds once the hook is off");
 }

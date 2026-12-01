@@ -11,7 +11,7 @@
  *
  * It lives in a header because a SECOND consumer needs the very same peer:
  * `wt_peer_driver.cpp` runs this client as a separate PROCESS, which is the only way
- * `tr::detail::probe_fail_hook` — a process-wide seam — can be armed against the server's
+ * `tr::detail::probe_fail_hook_t::hook` — a process-wide seam — can be armed against the server's
  * msquic workers without also refusing the peer's own opens (#1182). Writing a second client
  * instead would mean the gated peer and the peer every other vector uses could drift apart,
  * which is exactly the divergence the classifier vectors exist to catch.

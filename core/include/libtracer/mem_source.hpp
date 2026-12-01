@@ -44,10 +44,15 @@ namespace tr::detail {
  * constant `true`, the growth/probe paths and the default-source draw carry no load or branch
  * for it, and this variable is never odr-used, so no definition of it is emitted.
  */
-inline bool (*probe_fail_hook)(std::size_t bytes) noexcept = nullptr;
+struct probe_fail_hook_t {
+    /** @brief The armed hook, or null when no test has armed it. */
+    static inline bool (*hook)(std::size_t bytes) noexcept = nullptr;
+    /** @brief What `%tr::detail::fire_fault_hook` answers unarmed: the draw is admitted. */
+    static constexpr bool kUnarmed = true;
+};
 
 /**
- * @brief The @ref probe_fail_hook gate alone (no real probe): true when no hook is set or
+ * @brief The @ref probe_fail_hook_t::hook gate alone (no real probe): true when no hook is set or
  *        the hook admits @p bytes.
  *
  * For soft-fail sites whose failure leg is not the probe itself (e.g. a host-profile
@@ -55,12 +60,7 @@ inline bool (*probe_fail_hook)(std::size_t bytes) noexcept = nullptr;
  * the build binds `kFaultInjection`.
  */
 [[nodiscard]] inline bool probe_hook_ok(std::size_t bytes) noexcept {
-    if constexpr (::tr::graph::kFaultInjection) {
-        return probe_fail_hook == nullptr || probe_fail_hook(bytes);
-    } else {
-        (void)bytes;
-        return true;
-    }
+    return fire_fault_hook<probe_fail_hook_t>(bytes);
 }
 
 }  // namespace tr::detail

@@ -387,9 +387,7 @@ bool tcp_server_transport_t::on_accept(session_base_t& s, int fd) {
 }
 
 void tcp_server_transport_t::on_slot_publishing() {
-    if constexpr (graph::kFaultInjection) {
-        if (detail::tcp_peer_publishing_hook != nullptr) detail::tcp_peer_publishing_hook();
-    }
+    ::tr::detail::fire_fault_hook<detail::tcp_peer_publishing_hook_t>();
 }
 
 void tcp_server_transport_t::on_slot_reset(session_base_t& s) {

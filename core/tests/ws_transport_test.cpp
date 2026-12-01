@@ -193,7 +193,7 @@ bool raw_handshake(int cfd) {
  * egress fast enough to reach `send` inside it), which is exactly the kind of fix a racing test
  * cannot pin.
  *
- * So this test does not race: `detail::ws_peer_published_hook` PARKS the server's poll
+ * So this test does not race: `detail::ws_peer_published_hook_t::hook` PARKS the server's poll
  * thread at the instant after the response write, the test does its whole `send` inside that
  * parked window, and only then releases it. With the session opened first the send lands
  * and the client decodes the frame; with the open moved after the hook, the identical sequence
@@ -224,10 +224,10 @@ void test_peer_open_before_response_is_readable() {
 
     /** @brief Clears the seam however this test leaves. */
     struct hook_guard_t {
-        ~hook_guard_t() { tr::net::detail::ws_peer_published_hook = nullptr; }
+        ~hook_guard_t() { tr::net::detail::ws_peer_published_hook_t::hook = nullptr; }
     } const guard;
 
-    tr::net::detail::ws_peer_published_hook = [] {
+    tr::net::detail::ws_peer_published_hook_t::hook = [] {
         std::unique_lock lock(*s_state.m);
         if (!*s_state.armed) return;
         *s_state.armed = false;

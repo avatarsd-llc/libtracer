@@ -733,7 +733,8 @@ void test_admission_door_uniformity() {
 
 /**
  * @brief The racing write a race guard runs inside a subscriber's admission (#2849), through
- *        `tr::detail::admit_count_raised_hook`: between the count raise and the slot change.
+ *        `tr::detail::admit_count_raised_hook_t::hook`: between the count raise and the slot
+ * change.
  *
  * The seam runs on the subscribing thread under the graph's shared map hold, which that thread
  * must not take again, so the racing call runs on its own thread and the seam joins it. The
@@ -752,10 +753,10 @@ struct racing_call_t {
     }
     explicit racing_call_t(std::function<void()> c) : call(std::move(c)) {
         armed = this;
-        tr::detail::admit_count_raised_hook = &racing_call_t::run;
+        tr::detail::admit_count_raised_hook_t::hook = &racing_call_t::run;
     }
     ~racing_call_t() {
-        tr::detail::admit_count_raised_hook = nullptr;
+        tr::detail::admit_count_raised_hook_t::hook = nullptr;
         armed = nullptr;
     }
     racing_call_t(const racing_call_t&) = delete;
@@ -775,7 +776,7 @@ struct racing_call_t {
  * did). The racing write must arrive by ONE of them, always, never neither.
  *
  * **How the race is driven (#2849).** The write runs at the admission's seam,
- * `tr::detail::admit_count_raised_hook`, between the count raise and the slot change: the
+ * `tr::detail::admit_count_raised_hook_t::hook`, between the count raise and the slot change: the
  * count is up and the slot not yet there. In that order the write stores its value, finds no
  * slot to fan out to, and the latch the slot change takes then holds the NEW value. Put the
  * #635 defect back (in `graph_t::admit_subscriber`, the raise moved below the slot change,

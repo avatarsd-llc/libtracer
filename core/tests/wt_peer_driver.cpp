@@ -12,7 +12,7 @@
  *
  *  - `transport_alloc_softfail_test.cpp`'s `operator new` override is `thread_local` to the
  *    arming thread, so a worker never sees it;
- *  - `tr::detail::probe_fail_hook` IS process-wide and `try_reserve` consults it — but with
+ *  - `tr::detail::probe_fail_hook_t::hook` IS process-wide and `try_reserve` consults it — but with
  *    the peer in the same process it also refuses the PEER's opens, so no stream ever reaches
  *    the server and the assertion measures the client (measured on #1108's branch).
  *

@@ -1289,8 +1289,8 @@ void test_peer_named_server_does_not_downgrade_to_flat() {
  * broadcast can read `open == true` next to `fd == -1` and hand the record to fd -1. In
  * production that window is two instructions wide, so a racing test cannot pin it.
  *
- * So this test does not race: `detail::tcp_peer_publishing_hook` PARKS the poll thread at the
- * mid-publish instant and the whole broadcast happens inside that parked window. The slot is
+ * So this test does not race: `detail::tcp_peer_publishing_hook_t::hook` PARKS the poll thread at
+ * the mid-publish instant and the whole broadcast happens inside that parked window. The slot is
  * not open yet, so the broadcast skips it and returns at once — before #2144 it blocked on the
  * shared write mutex for the rest of the accept. Once the park is released the session opens,
  * and the NEXT broadcast is the first thing the client reads: nothing of the skipped one
@@ -1322,10 +1322,10 @@ void test_accept_publish_is_atomic_to_senders() {
 
     /** @brief Clears the seam however this test leaves. */
     struct hook_guard_t {
-        ~hook_guard_t() { tr::net::detail::tcp_peer_publishing_hook = nullptr; }
+        ~hook_guard_t() { tr::net::detail::tcp_peer_publishing_hook_t::hook = nullptr; }
     } const guard;
 
-    tr::net::detail::tcp_peer_publishing_hook = [] {
+    tr::net::detail::tcp_peer_publishing_hook_t::hook = [] {
         std::unique_lock lock(*s_state.m);
         if (!*s_state.armed) return;
         *s_state.armed = false;
@@ -1608,7 +1608,7 @@ void test_recv_stack_sized() {
  * @brief #2751 — one session torn down by its own callback and by a shut_down at
  *        once departs once.
  *
- * The server's own teardown of a departed peer is parked (`detail::slot_teardown_hook`)
+ * The server's own teardown of a departed peer is parked (`detail::slot_teardown_hook_t::hook`)
  * after it has cleared the session's `open` flag and before it closes the session's egress.
  * A `shut_down` made meanwhile on a thread that runs link callbacks tears the same session
  * down: it finds the session no longer open, so it closes the egress and fires no departure.
@@ -1622,9 +1622,9 @@ void test_a_session_torn_down_twice_departs_once() {
     reached.store(false);
     released.store(false);
     struct hook_guard_t {
-        ~hook_guard_t() { tr::net::detail::slot_teardown_hook = nullptr; }
+        ~hook_guard_t() { tr::net::detail::slot_teardown_hook_t::hook = nullptr; }
     } const guard;
-    tr::net::detail::slot_teardown_hook = [] {
+    tr::net::detail::slot_teardown_hook_t::hook = [] {
         if (!armed.exchange(false)) return;
         reached.store(true);
         for (int i = 0; i < 5000 && !released.load(); ++i) std::this_thread::sleep_for(1ms);
@@ -1672,8 +1672,8 @@ void test_a_session_torn_down_twice_departs_once() {
  * @brief #2824 — the one-peer listener opens its peer once per connection, at accept and never
  *        in its constructor, and every open is paired with one close.
  *
- * Counted through `%tr::detail::egress_open_close_hook` across construct → accept → the peer
- * leaves → a second peer is accepted → destroy, with the second peer still connected so the
+ * Counted through `%tr::detail::egress_open_close_hook_t::hook` across construct → accept → the
+ * peer leaves → a second peer is accepted → destroy, with the second peer still connected so the
  * destructor's close is the one that pairs its open. A build that does not bind
  * `kFaultInjection` never calls the hook, so the count arm says it is skipped there.
  */
@@ -1687,9 +1687,9 @@ void test_listener_opens_its_peer_at_accept() {
     opens.store(0);
     closes.store(0);
     struct hook_guard_t {
-        ~hook_guard_t() { tr::detail::egress_open_close_hook = nullptr; }
+        ~hook_guard_t() { tr::detail::egress_open_close_hook_t::hook = nullptr; }
     } const guard;
-    tr::detail::egress_open_close_hook = [](bool opened) noexcept {
+    tr::detail::egress_open_close_hook_t::hook = [](bool opened) noexcept {
         (opened ? opens : closes).fetch_add(1);
     };
 

@@ -22,8 +22,8 @@
  * delivering path would be invisible in behaviour and would make the counters lie.
  *
  * `out_of_memory` and `fan_out_truncated` are exercised in `graph_oom_softfail_test`, not here —
- * that file already owns the allocator-failure harness (`tr::detail::probe_fail_hook`), so the
- * assertions live beside the injection rather than duplicating it. This file's own header used
+ * that file already owns the allocator-failure harness (`tr::detail::probe_fail_hook_t::hook`), so
+ * the assertions live beside the injection rather than duplicating it. This file's own header used
  * to say the counter was unreachable "which no test harness in this tree provides"; that stopped
  * being true when the hook landed, and the path had in fact been exercised there for some time
  * with the counter simply never checked. #896 found three more paths in that same state — a

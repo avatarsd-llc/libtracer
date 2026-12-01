@@ -2025,12 +2025,14 @@ jobs:
       # This is the one job that builds the library with NO fragment, so it is where the
       # default's claim is checked on the real archive (#1719): the test-only fault-injection
       # hooks are config_t::kFaultInjection, false by default, and a closed-out build odr-uses
-      # none of them, so none is emitted. The list is every `*_hook` function pointer the
-      # public headers declare (#2849), so a new hook is checked without editing this step.
+      # none of them, so none is emitted. The list is every `*_hook_t` tag the public headers
+      # declare with a `static inline` `hook` member (#2849), so a new hook is checked without
+      # editing this step. A symbol naming the tag at all (its `hook`, or a copy of
+      # `fire_fault_hook` instantiated for it) fails the check.
       - name: The fault-injection hooks are absent from the default archive
         run: |
-          hooks=$(grep -rhoE '^inline [a-z_:]+ \(\*[a-z_]+_hook\)\(' core/include/libtracer \
-                  | sed -E 's/.*\(\*([a-z_]+_hook)\).*/\1/' | sort -u)
+          hooks=$(grep -rhE -A2 '^struct [a-z_]+_hook_t \{$' core/include/libtracer \
+                  | awk '/^struct /{tag=$2} /^ +static inline .*\(\*hook\)\(/{print tag}' | sort -u)
           if [ -z "$hooks" ]; then
             echo "ERROR: no hook declaration matched; the pattern no longer fits the headers" >&2
             exit 1

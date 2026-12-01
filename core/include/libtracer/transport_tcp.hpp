@@ -60,11 +60,14 @@ namespace detail {
  * broadcasts into it, and checks the broadcast neither blocks nor writes to a closed
  * descriptor, and that the peer then takes the next frame.
  *
- * Same shape and same rules as `ws_peer_published_hook`: install it before the peer that
+ * Same shape and same rules as `ws_peer_published_hook_t::hook`: install it before the peer that
  * should trip it connects, and clear it before the test returns; consulted only when the build
  * binds `%tr::graph::default_config_t::kFaultInjection` (#1719).
  */
-inline void (*tcp_peer_publishing_hook)() = nullptr;
+struct tcp_peer_publishing_hook_t {
+    /** @brief The armed hook, or null when no test has armed it. */
+    static inline void (*hook)() = nullptr;
+};
 
 }  // namespace detail
 
@@ -504,9 +507,9 @@ class tcp_server_transport_t final : public stream_server_base_t {
     /** @brief A record's prefix or body is part-read (#2198). */
     [[nodiscard]] bool mid_frame(const session_base_t& s) const override;
 
-    /** @brief Fire `detail::tcp_peer_publishing_hook` with the fd published and the slot not
-     *         yet open — the mid-publish instant a test holds open (#891). Empty unless the
-     *         build binds `kFaultInjection` (#1719). */
+    /** @brief Fire `detail::tcp_peer_publishing_hook_t::hook` with the fd published and the slot
+     * not yet open — the mid-publish instant a test holds open (#891). Empty unless the build binds
+     * `kFaultInjection` (#1719). */
     void on_slot_publishing() override;
 
     // The slot vector, the listen socket, the accept/poll/teardown machinery and the

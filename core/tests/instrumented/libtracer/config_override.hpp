@@ -22,8 +22,8 @@
  * reason.
  *
  * **The fault-injection hooks.** `kFaultInjection` defaults to `false` (#1719): a shipped node
- * carries no `probe_fail_hook` check on its allocation path. The test build is the one build
- * that arms those hooks, so it opts in here. The `bench/` preset does not: a bench measures
+ * carries no `probe_fail_hook_t::hook` check on its allocation path. The test build is the one
+ * build that arms those hooks, so it opts in here. The `bench/` preset does not: a bench measures
  * the path a node ships.
  *
  * **Creation hooks.** `kCreationHooks` defaults to `false` on every profile (RFC-0030 §18 Q5):

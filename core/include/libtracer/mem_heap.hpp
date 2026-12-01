@@ -34,7 +34,7 @@
 
 namespace tr::detail {
 
-// The test-only OOM-injection seam (`probe_fail_hook` / `probe_hook_ok`) lives one layer
+// The test-only OOM-injection seam (`probe_fail_hook_t::hook` / `probe_hook_ok`) lives one layer
 // down in mem_source.hpp, so the process-default `heap_source_t` can honour it too.
 
 /**
@@ -72,7 +72,7 @@ namespace tr::detail {
  * The failure mode is worse than a plain bug because it hides: under the default resource the
  * two allocators ARE the global heap, so the generalization looks correct in most tests. It
  * breaks only on a node whose resource is a slab with a null upstream — the configuration
- * an MCU actually ships. The `probe_fail_hook` seam is equally misdirected
+ * an MCU actually ships. The `probe_fail_hook_t::hook` seam is equally misdirected
  * there: it gates the global-heap probe, not the injected resource.
  *
  * A `std::pmr` container cannot be made failable this way at all: `polymorphic_allocator`
@@ -88,7 +88,7 @@ namespace tr::detail {
  *       sentence above turns on the probe testing a DIFFERENT allocator from the one the growth
  *       uses. The `-fno-exceptions` probe is still probe-then-commit and still carries the #850
  *       race window — what it stops being is an answer about the wrong memory.
- *       `probe_fail_hook` is honoured on both arms, so the OOM-injection seam still reaches
+ *       `probe_fail_hook_t::hook` is honoured on both arms, so the OOM-injection seam still reaches
  *       these paths. (The std-`Allocator` adapter the graph's growth sites used for this,
  *       `source_allocator_t`, was retired in #1783 once core containers replaced them.)
  */
@@ -139,7 +139,7 @@ namespace tr::detail {
  * `block_array_t`, ADR-0065), whose growth is ONE refusable `try_alloc` with no second step
  * — the move `transport_t::send(iov)` and `ws::try_encode_client_frame` already made.
  *
- * @param bytes The byte count the growth will request; the subject of @ref probe_fail_hook
+ * @param bytes The byte count the growth will request; the subject of @ref probe_fail_hook_t::hook
  *              (so the OOM-injection seam still reaches these paths) and of the probe on the
  *              exception-free profile.
  * @param grow  The throwing growth. It must leave its container UNCHANGED when it throws —

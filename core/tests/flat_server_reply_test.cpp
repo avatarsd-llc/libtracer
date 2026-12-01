@@ -321,7 +321,7 @@ void slot_reuse_between_resolve_and_send(bool peer_named) {
         check(eventually([&] { return n.router.pending_awaits() == 1; }, 2s), "  A's AWAIT parks");
 
         g_reuse = slot_reuse_t{.a = &a, .c = &c, .rx_c = &rx_c, .server = &server, .port = port};
-        tr::net::detail::directed_send_hook = [] {
+        tr::net::detail::directed_send_hook_t::hook = [] {
             if (std::exchange(g_reuse.fired, true)) return;
             g_reuse.a->reset();  // A leaves ...
             *g_reuse.c = std::make_unique<tr::net::tcp_transport_t>("127.0.0.1", g_reuse.port);
@@ -339,7 +339,7 @@ void slot_reuse_between_resolve_and_send(bool peer_named) {
         };
         const std::uint64_t dropped0 = server.drop_stats().dropped_tx;
         (void)n.graph.write(n.sink, make_value(b_value_u32(3)));
-        tr::net::detail::directed_send_hook = nullptr;
+        tr::net::detail::directed_send_hook_t::hook = nullptr;
         check(g_reuse.fired && g_reuse.reused, "  C took A's slot while the reply was in flight");
         std::this_thread::sleep_for(300ms);
         // A's reply carries the written value; C's own READs of `/other` never do.

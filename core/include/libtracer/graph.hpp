@@ -81,7 +81,10 @@ namespace tr::detail {
  * `%tr::graph::default_config_t::kFaultInjection` (#1719): a default build carries no branch
  * for it.
  */
-inline void (*admit_count_raised_hook)() noexcept = nullptr;
+struct admit_count_raised_hook_t {
+    /** @brief The armed hook, or null when no test has armed it. */
+    static inline void (*hook)() noexcept = nullptr;
+};
 
 }  // namespace tr::detail
 

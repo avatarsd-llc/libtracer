@@ -10,7 +10,7 @@
  *
  *  - **The shipped default carries no hook.** `default_config_t` binds `kFaultInjection =
  *    false`, and a fragment that derives from it to set another knob inherits `false`.
- *  - **The gate follows the binding.** In THIS build, an armed `probe_fail_hook` refuses a
+ *  - **The gate follows the binding.** In THIS build, an armed `probe_fail_hook_t::hook` refuses a
  *    draw from the process-default heap source exactly when the build opted in; on a build
  *    that did not, the same arming changes nothing, because the check is compiled out rather
  *    than skipped at run time. Both arms are exercised by the same executable: the core test
@@ -87,15 +87,16 @@ void test_default_is_lean() {
     check(opted_in_config_t::kFaultInjection, "binding kFaultInjection = true opts in");
 }
 
-/** @brief An armed `probe_fail_hook` refuses a default-source draw iff this build opted in. */
+/** @brief An armed `probe_fail_hook_t::hook` refuses a default-source draw iff this build opted in.
+ */
 void test_gate_follows_the_binding() {
     constexpr bool kOn = tr::graph::kFaultInjection;
     std::printf("this build: kFaultInjection = %s\n", kOn ? "true" : "false");
 
-    tr::detail::probe_fail_hook = &refuse_all;
+    tr::detail::probe_fail_hook_t::hook = &refuse_all;
     const bool gate_ok = tr::detail::probe_hook_ok(64);
     void* const p = tr::mem::heap_source().try_alloc(64, alignof(std::max_align_t));
-    tr::detail::probe_fail_hook = nullptr;
+    tr::detail::probe_fail_hook_t::hook = nullptr;
 
     if (p != nullptr) tr::mem::heap_source().release(p, 64, alignof(std::max_align_t));
     check(gate_ok == !kOn, "probe_hook_ok honours an armed hook exactly when kFaultInjection");

@@ -11,7 +11,7 @@
  * slot. The new session did not subscribe, so it must not receive the push, and the push is
  * dropped and counted in `dropped_tx`.
  *
- * The push is parked at that point by the fault-injection seam `directed_send_hook`. A FLAT
+ * The push is parked at that point by the fault-injection seam `directed_send_hook_t::hook`. A FLAT
  * listener's subscription belongs to the listener as a whole (ADR-0082), so its pushes go to
  * the listener and are not directed to a session; it has nothing to check here.
  */
@@ -212,14 +212,14 @@ void push_to_a_reused_slot(const char* kind) {
                     return answered(*st::c, *st::rx_c) && st::server->peer_link_of(next) != nullptr;
                 },
         };
-        tr::net::detail::directed_send_hook = [] {
+        tr::net::detail::directed_send_hook_t::hook = [] {
             if (std::exchange(g_reuse.fired, true)) return;
             g_reuse.leave();                       // A leaves ...
             g_reuse.reused = g_reuse.take_slot();  // ... and C holds A's slot, next tenancy
         };
         const std::uint64_t dropped0 = server.drop_stats().dropped_tx;
         (void)g.write(sink, make_value(b_value_u32(9)));
-        tr::net::detail::directed_send_hook = nullptr;
+        tr::net::detail::directed_send_hook_t::hook = nullptr;
         check(g_reuse.fired && g_reuse.reused, "  C took A's slot while the push was in flight");
         std::this_thread::sleep_for(300ms);
         check(!rx_c.holds(b_value_u32(9)), "  and C never receives A's push");
