@@ -1466,9 +1466,9 @@ jobs:
         run: |
           cmake -S core -B core/build-noise -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo \
             -DLIBTRACER_NOISE_CRYPTO=${{ matrix.crypto }}
-          cmake --build core/build-noise --parallel "$BUILD_JOBS" \
-            --target security_noise_test conformance_runner noise_link_test
-          ctest --test-dir core/build-noise --output-on-failure -R '^(security_noise|conformance|noise_link)$'
+          # Every suite that links libtracer_noise, derived in core/tests/CMakeLists.txt (#3024).
+          cmake --build core/build-noise --parallel "$BUILD_JOBS" --target noise_suites
+          ctest --test-dir core/build-noise --output-on-failure --no-tests=error -L '^noise$'
       - name: Compiler cache statistics (this job)
         # Hit rate of THIS job only: the stats log is per-job, the cache's own counters
         # are shared by every runner. Absent on the hosted route (no `/ccache`).
