@@ -605,6 +605,22 @@ void test_dial_in_flight_until_the_notifier() {
           "the socket's up concludes the dial: UP");
     link->send(frame);
     check(script.built[1]->sent.load() == 1, "and a send now reaches the socket");
+
+    // A demand made while a heal's dial is in flight is kept: when that dial fails, the next
+    // attempt runs on it, with no further event.
+    script.built[1]->die();  // the loss releases the heal's first attempt
+    check(script.await_attempts(3), "the loss started a heal attempt");
+    script.script(true);
+    while (built() < 3) std::this_thread::sleep_for(1ms);
+    std::this_thread::sleep_for(20ms);
+    link->send(frame);       // the demand, while the heal's dial is in flight
+    script.built[2]->die();  // ...which then fails
+    check(script.await_attempts(4), "the kept demand started the next attempt");
+    script.script(true);
+    while (built() < 4) std::this_thread::sleep_for(1ms);
+    std::this_thread::sleep_for(20ms);
+    script.built[3]->come_up();
+    check(await_state(node, "/net/fake-client/a", link_state_t::UP), "and it heals to UP");
     check(net.release_link("net/fake-client/a").has_value(), "release_link drops the hold");
     check(await_state(node, "/net/fake-client/a", link_state_t::DORMANT),
           "the last release re-dormants the link");

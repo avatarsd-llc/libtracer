@@ -391,16 +391,18 @@ void self_heal_link_t::conclude_locked(sock_t& sock, bool up) {
     const bool was_up = state_ == link_state_t::UP;
     if (up) {
         if (was_up) return;
-        state_ = link_state_t::UP;  // the dial in flight concluded
+        state_ = link_state_t::UP;  // the dial in flight concluded: any demand meanwhile is met
+        attempt_due_ = false;
     } else {
         park_locked(std::move(inner_));
         live_gen_ = 0;
         // Loss while in use → self-heal (refcount > 0); loss with nothing bound → dormant,
         // no background retry (§4). A LOSS releases the heal's first attempt; a failed dial
         // waits for `backoff` on the app's clock, or for the next event when no clock drives
-        // the link (#2304).
+        // the link (#2304). A demand that came while the dial was in flight is kept for the
+        // next attempt.
         state_ = refs_ > 0 ? link_state_t::RECONNECTING : link_state_t::DORMANT;
-        attempt_due_ = was_up && refs_ > 0;
+        attempt_due_ = refs_ > 0 && (was_up || attempt_due_);
         if (was_up) retry_at_ = 0;
     }
     // State flips HERE so ops answer at once; the publish is the worker's (sole publisher —
@@ -466,7 +468,7 @@ void self_heal_link_t::worker_main() {
         // wakeup at all (#2304). An attempt is released by a demand (`demand_locked`), by a
         // loss, or by the app's `now` passing `retry_at_` (`sweep`).
         cv_.wait(l, [&] {
-            return stop_ || reap_due_ || publish_pending_ || attempt_due_ ||
+            return stop_ || reap_due_ || publish_pending_ || (attempt_due_ && !inner_) ||
                    (state_ == link_state_t::RECONNECTING && refs_ == 0);
         });
         if (stop_) break;
@@ -489,8 +491,9 @@ void self_heal_link_t::worker_main() {
             publish_unlocked(l, link_state_t::DORMANT);
             continue;
         }
+        // A dial in flight keeps a demand pending (its notifier concludes it); UP meets it.
+        if (inner_) continue;
         attempt_due_ = false;
-        if (inner_) continue;  // a dial in flight (its notifier concludes it), or UP
         if (state_ == link_state_t::DORMANT) {
             // dormant → dialing: the demand dial (first-ever or resumed), §4.
             state_ = link_state_t::DIALING;

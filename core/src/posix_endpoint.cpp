@@ -532,9 +532,9 @@ int stream_endpoint_t::dial_start(std::string_view host, std::uint16_t port) noe
 bool stream_endpoint_t::dial_connected(int fd) noexcept {
     int err = 0;
     socklen_t len = sizeof(err);
-    if (::getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len) < 0 || err != 0) return false;
-    const int flags = ::fcntl(fd, F_GETFL, 0);
-    return flags >= 0 && ::fcntl(fd, F_SETFL, flags & ~O_NONBLOCK) == 0;
+    // The socket stays nonblocking: every read and write of the endpoint already passes
+    // `MSG_DONTWAIT`, so no blocking mode is restored.
+    return ::getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len) == 0 && err == 0;
 }
 
 void stream_endpoint_t::open_dialed(int fd, wait_source_t::fire_t fire, bool write) {

@@ -626,8 +626,8 @@ class stream_endpoint_t : protected posix_endpoint_t {
     [[nodiscard]] static int dial_start(std::string_view host, std::uint16_t port) noexcept;
 
     /** @brief True when the connect begun by @ref dial_start on @p fd succeeded (no pending
-     *         socket error); the socket is then put back in blocking mode, as every stream
-     *         socket of the endpoint is read with `MSG_DONTWAIT`. */
+     *         socket error). The socket stays nonblocking: every stream read and write of
+     *         the endpoint passes `MSG_DONTWAIT` anyway. */
     [[nodiscard]] static bool dial_connected(int fd) noexcept;
 
     /**
