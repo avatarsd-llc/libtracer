@@ -20,17 +20,24 @@
  * - (d) raw records, which the string doors cannot spell: bytes 0x00 and 0xFF in the head and
  *       past a tied prefix (the compare is unsigned), and a ragged record, whose length byte
  *       overruns it, tying with a well-framed one of a different length.
+ * - (e) #2676: a wide parent keeps its list in fixed chunks of 64 entries. Siblings inserted
+ *       in a scattered order across several chunks all resolve, list in record order, and are
+ *       all reached when the parent retires (the ascent crosses every chunk boundary).
+ * - (f) #2676: a refused draw at a chunk boundary (the directory slot or the fresh chunk)
+ *       refuses the registration and changes nothing; the next one succeeds.
  */
 
 #include <algorithm>
 #include <cstddef>
 #include <initializer_list>
+#include <limits>
 #include <optional>
 #include <span>
 #include <string>
 #include <string_view>
 #include <vector>
 
+#include "libtracer/mem_source.hpp"
 #include "libtracer/tlv.hpp"
 #include "libtracer/tracer.hpp"
 #include "test_support.hpp"
@@ -179,10 +186,111 @@ void test_raw_bytes_and_ragged_records() {
           "(d) a ragged record and the well-framed one it ties with are two vertices");
 }
 
+/** @brief Wide-parent sibling @p i: three digits, so the record order is the numeric order. */
+std::string wide(std::size_t i) {
+    std::string n = "w000";
+    n[1] = static_cast<char>('0' + i / 100);
+    n[2] = static_cast<char>('0' + i / 10 % 10);
+    n[3] = static_cast<char>('0' + i % 10);
+    return n;
+}
+
+void test_wide_parent_across_chunks() {
+    constexpr std::size_t kN = 300;  // four full chunks and a partial fifth
+    graph_t g;
+    bool registered = g.try_register_vertex(path_t("/p"), role_t::STORED_VALUE).has_value();
+    // 97 is coprime with 300, so this visits every index once, landing all over the list.
+    for (std::size_t k = 0; k < kN; ++k)
+        registered = g.try_register_vertex(path_t(child(wide(k * 97 % kN))), role_t::STORED_VALUE)
+                         .has_value() &&
+                     registered;
+    check(registered, "(e) every wide sibling registers, in a scattered order");
+    bool all = true;
+    for (std::size_t i = 0; i < kN; ++i) all = found(g, wide(i)) && all;
+    check(all, "(e) every wide sibling resolves, in every chunk");
+    check(!found(g, "w300") && !found(g, "w00") && !found(g, "w0000"),
+          "(e) a name past the end or beside a sibling resolves to nothing");
+
+    const auto listed = g.read(path_t("/p:children"));
+    bool ordered = listed.has_value();
+    if (listed) {
+        const auto bytes = (*listed)->flatten();
+        std::size_t last = 0;
+        for (std::size_t i = 0; i < kN; ++i) {
+            const std::size_t at = member_at(bytes.bytes(), wide(i));
+            ordered = ordered && at != std::string::npos && (i == 0 || at > last);
+            last = at;
+        }
+    }
+    check(ordered, "(e) the wide listing is in record order across chunks");
+
+    const auto parent = g.find(path_t("/p").key());
+    check(parent.has_value() && g.retire(*parent).has_value(), "(e) the wide parent retires");
+    bool gone = true;
+    for (std::size_t i = 0; i < kN; ++i) gone = !found(g, wide(i)) && gone;
+    check(gone, "(e) retiring the wide parent reaches every sibling in every chunk");
+}
+
+/** @brief A heap-backed source that refuses its @ref fail_at-th draw (0-based) when armed. */
+struct refusing_source_t final : tr::mem::block_source_t {
+    refusing_source_t() : block_source_t("refusing") {}
+    std::size_t draws = 0; /**< @brief Draws seen while armed. */
+    std::size_t fail_at =
+        std::numeric_limits<std::size_t>::max(); /**< @brief The armed draw to refuse. */
+    void* try_alloc(std::size_t bytes, std::size_t align) noexcept override {
+        if (draws++ == fail_at) return nullptr;
+        return tr::mem::heap_source().try_alloc(bytes, align);
+    }
+    void release(void* p, std::size_t bytes, std::size_t align) noexcept override {
+        tr::mem::heap_source().release(p, bytes, align);
+    }
+};
+
+void test_refusal_at_chunk_boundary() {
+    // Siblings 0..63 fill the first chunk; the 64th needs a directory slot and a fresh chunk.
+    bool clean = true;
+    bool refused_once = false;
+    for (std::size_t f = 0; f < 64; ++f) {
+        refusing_source_t src;
+        graph_t g(src);
+        bool ok = g.try_register_vertex(path_t("/p"), role_t::STORED_VALUE).has_value();
+        for (std::size_t i = 0; i < 64; i += 2)  // the even half, then the odd half
+            ok = g.try_register_vertex(path_t(child(wide(i))), role_t::STORED_VALUE).has_value() &&
+                 ok;
+        for (std::size_t i = 1; i < 64; i += 2)
+            ok = g.try_register_vertex(path_t(child(wide(i))), role_t::STORED_VALUE).has_value() &&
+                 ok;
+        src.draws = 0;
+        src.fail_at = f;
+        const bool took =
+            g.try_register_vertex(path_t(child("v000")), role_t::STORED_VALUE).has_value();
+        src.fail_at = std::numeric_limits<std::size_t>::max();
+        bool all = true;
+        for (std::size_t i = 0; i < 64; ++i) all = found(g, wide(i)) && all;
+        clean = ok && all && (took || !found(g, "v000")) && clean;
+        if (took) {
+            check(clean, "(f) every refused draw at the chunk boundary left the list whole");
+            check(refused_once, "(f) at least one draw at the boundary was refused");
+            const bool later =
+                found(g, "v000") &&
+                g.try_register_vertex(path_t(child("w999")), role_t::STORED_VALUE).has_value() &&
+                found(g, "w999") && found(g, "w063");
+            check(later, "(f) the boundary insert lands at the front and the next one succeeds");
+            return;
+        }
+        refused_once = true;
+        clean = g.try_register_vertex(path_t(child("v000")), role_t::STORED_VALUE).has_value() &&
+                found(g, "v000") && found(g, "w000") && found(g, "w001") && clean;
+    }
+    check(false, "(f) the boundary insert succeeds once no draw is refused");
+}
+
 }  // namespace
 
 int main() {
     test_prefix_ties_and_order();
     test_raw_bytes_and_ragged_records();
+    test_wide_parent_across_chunks();
+    test_refusal_at_chunk_boundary();
     return tr::testing::summary("child_prefix");
 }

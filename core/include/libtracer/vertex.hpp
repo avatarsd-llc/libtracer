@@ -973,7 +973,7 @@ class vertex_t {
      *         flush the edge block's published + parked arrays (`edge_block_t`'s destructor
      *         states the outlive-the-publishers contract that makes this safe). */
     ~vertex_t() {
-        if (children_ != nullptr) tr::mem::drop_in(children_->sorted.source(), children_);
+        if (children_ != nullptr) tr::mem::drop_in(children_->source(), children_);
         if (vertex_ext_t* e = ext_.load(std::memory_order_acquire)) tr::mem::drop_in(*e->src, e);
         if (edge_block_t* b = edges_.load(std::memory_order_acquire))
             tr::mem::drop_in(b->source(), b);
@@ -1277,20 +1277,10 @@ class vertex_t {
             children_ = tr::mem::make_in<children_t>(src, src);
             if (children_ == nullptr) return nullptr;
         }
-        // The list grows by 4 up to 16, then by a quarter (#2676), not by the array's default
-        // doubling: an entry is a pointer and a prefix (ruling 49), so doubling's up-to-half slack
-        // costs a wide parent up to one more entry per child, and a parent holds most of a node's
-        // vertices. Growth stays geometric, so an insert is still amortized O(1) copies on top of
-        // its shift.
-        const std::size_t n = children_->sorted.size();
-        if (n == children_->sorted.capacity() &&
-            !children_->sorted.reserve(n + std::max<std::size_t>(n / 4, 4)))
-            return nullptr;
         const name_prefix_t prefix = name_prefix(child->name());
-        const child_entry_t* const pos = children_->lower_bound(child->name(), prefix);
-        const child_entry_t entry{.child = child, .prefix = prefix};
-        if (children_->sorted.emplace_at(static_cast<std::size_t>(pos - children_->sorted.begin()),
-                                         entry) == nullptr)
+        const std::size_t pos =
+            children_->n == 0 ? 0 : children_->lower_bound(child->name(), prefix);
+        if (!children_->insert(pos, child_entry_t{.child = child, .prefix = prefix}))
             return nullptr;
         child->parent_ = this;
         return child;
@@ -1303,11 +1293,12 @@ class vertex_t {
      * @note Called under the graph's map lock (shared suffices).
      */
     [[nodiscard]] vertex_t* child_by_record(std::span<const std::byte> record) const noexcept {
-        if (children_ == nullptr) return nullptr;
+        if (children_ == nullptr || children_->n == 0) return nullptr;
         const name_prefix_t prefix = name_prefix(record);
-        const child_entry_t* const it = children_->lower_bound(record, prefix);
-        if (it == children_->sorted.end() || it->prefix != prefix) return nullptr;
-        return tie_order(it->child->name(), record) == 0 ? it->child : nullptr;
+        const std::size_t i = children_->lower_bound(record, prefix);
+        if (i == children_->n) return nullptr;
+        const child_entry_t& e = children_->at(i);
+        return e.prefix == prefix && tie_order(e.child->name(), record) == 0 ? e.child : nullptr;
     }
 
     /**
@@ -1319,7 +1310,7 @@ class vertex_t {
     template <typename F>
     void for_each_child(F&& f) const {
         if (children_ == nullptr) return;
-        for (const child_entry_t& e : children_->sorted) f(*e.child);
+        for (std::size_t i = 0; i < children_->n; ++i) f(*children_->at(i).child);
     }
 
     /**
@@ -1336,13 +1327,13 @@ class vertex_t {
      *
      * **Descends with no auxiliary storage at all** — no explicit stack, so nothing to allocate
      * and nothing to fail. It ascends via the parent link and re-finds its position among its
-     * siblings by binary search on its own NAME record, which the `sorted` list already supports
-     * (the same `lower_bound` `child_by_record` uses). That costs O(log children) per ascent
-     * instead of the O(1) an explicit stack would give, and buys back an error channel the two
-     * `void` callers could not have carried without a signature change.
+     * siblings by binary search on its own NAME record, which the sorted child list already
+     * supports (the same `lower_bound` `child_by_record` uses). That costs O(log children) per
+     * ascent instead of the O(1) an explicit stack would give, and buys back an error channel the
+     * two `void` callers could not have carried without a signature change.
      *
      * @note Same contract as @ref for_each_child — called under the graph's map lock, and @p f
-     *       MUST NOT mutate the tree — the walk holds no snapshot and re-reads `sorted` on every
+     *       MUST NOT mutate the tree — the walk holds no snapshot and re-reads the list on every
      *       ascent, so an insertion mid-walk would move the position it is about to resume from.
      */
     template <typename F>
@@ -3975,47 +3966,125 @@ class vertex_t {
         name_prefix_t prefix; /**< @brief `name_prefix(child->name())`, set once at insert. */
     };
 
-    /** @brief The lazily-allocated child list (null for every leaf): the owned children,
-     *         sorted by their canonical NAME record bytes. */
+    /**
+     * @brief The lazily-allocated child list (null for every leaf): the owned children, sorted
+     *        by their canonical NAME record bytes, in fixed chunks of @ref kChunk entries (#2676).
+     *
+     * Every chunk but the last is full, so entry `i` is `chunks[i / kChunk][i % kChunk]`, the
+     * vertex index's own layout. Only the last chunk grows, by 4 up to 16 entries and then by
+     * a quarter up to @ref kChunk, and a full last chunk is followed by a fresh one. So no block
+     * is ever larger than a chunk: a wide parent leaves at most one partly used chunk of slack
+     * instead of a quarter of its list, and its blocks fall in the few small size classes a
+     * chunk climbs through rather than in one larger class per growth step, each of which holds
+     * a slab of its own on the host slab pool.
+     */
     struct children_t {
+        /** @brief Entries per chunk: 512 B of entries on a 32-bit target, 1 KiB on a 64-bit
+         *         host. */
+        static constexpr std::size_t kChunk = 64;
+
         /** @brief An empty list drawing from @p src, which also served every child in it. */
-        explicit children_t(tr::mem::block_source_t& src) noexcept : sorted(src) {}
-        /** @brief Destroy every child and return its block to the list's source. */
+        explicit children_t(tr::mem::block_source_t& src) noexcept : chunks(src) {}
+        /** @brief Destroy every child and return it, and every chunk, to the list's source. */
         ~children_t() {
-            for (const child_entry_t& e : sorted) tr::mem::drop_in(sorted.source(), e.child);
+            for (std::size_t i = 0; i < n; ++i) tr::mem::drop_in(source(), at(i).child);
+            for (child_entry_t* c : chunks)
+                source().release(c,
+                                 (c == chunks.back() ? last_cap : kChunk) * sizeof(child_entry_t),
+                                 alignof(child_entry_t));
         }
         children_t(const children_t&) = delete;            /**< @brief Owns its children. */
         children_t& operator=(const children_t&) = delete; /**< @brief Owns its children. */
 
-        /**
-         * @brief The first entry whose child's record is not less than @p record (end if none):
-         *        the one binary search insert, lookup and sibling ascent share.
-         *
-         * A probe compares the in-array prefixes first, so a search over distinct prefixes
-         * touches no child at all (#2672, ruling 49). A tie reads the child's length, and its
-         * name bytes only past the prefix (`%tie_order`), so a hit on a short name never loads
-         * the out-of-line record.
-         */
-        [[nodiscard]] const child_entry_t* lower_bound(std::span<const std::byte> record,
-                                                       name_prefix_t p) const noexcept {
-            return std::lower_bound(sorted.begin(), sorted.end(), record,
-                                    [p](const child_entry_t& e, std::span<const std::byte> r) {
-                                        if (e.prefix != p) return e.prefix < p;
-                                        return tie_order(e.child->name(), r) < 0;
-                                    });
+        /** @brief The source the list, its chunks and its children draw from. */
+        [[nodiscard]] tr::mem::block_source_t& source() const noexcept { return chunks.source(); }
+        /** @brief Entry @p i, unchecked. */
+        [[nodiscard]] child_entry_t& at(std::size_t i) const noexcept {
+            return chunks[i / kChunk][i % kChunk];
         }
 
-        tr::mem::block_array_t<child_entry_t> sorted; /**< @brief Sorted owned children (#1778). */
+        /**
+         * @brief The index of the first entry whose child's record is not less than @p record
+         *        (`n` if none): the one binary search insert, lookup and sibling ascent share.
+         *
+         * The chunk first, by each full chunk's last entry, then the entry inside it, so a list
+         * of one chunk searches its entries alone. A probe compares the in-array prefixes
+         * first, so a search over distinct prefixes touches no child at all (#2672, ruling 49).
+         * A tie reads the child's length, and its name bytes only past the prefix
+         * (`%tie_order`), so a hit on a short name never loads the out-of-line record.
+         * Precondition: at least one chunk.
+         */
+        [[nodiscard]] std::size_t lower_bound(std::span<const std::byte> record,
+                                              name_prefix_t p) const noexcept {
+            const auto less = [record, p](const child_entry_t& e) {
+                if (e.prefix != p) return e.prefix < p;
+                return tie_order(e.child->name(), record) < 0;
+            };
+            child_entry_t* const* const last = chunks.end() - 1;
+            child_entry_t* const* const c = std::partition_point(
+                chunks.begin(), last, [&less](child_entry_t* k) { return less(k[kChunk - 1]); });
+            const std::size_t first = static_cast<std::size_t>(c - chunks.begin()) * kChunk;
+            const std::size_t used = c == last ? n - first : kChunk;
+            return first + static_cast<std::size_t>(std::partition_point(*c, *c + used, less) - *c);
+        }
+
+        /**
+         * @brief Put @p e at index @p i, shifting the entries from @p i up by one across the
+         *        chunks; precondition `i <= n`.
+         * @return False when the source refused the room, and then nothing changed.
+         */
+        [[nodiscard]] bool insert(std::size_t i, child_entry_t e) noexcept {
+            if (n == chunks.size() * kChunk + last_cap - kChunk) {
+                // Full: the last chunk grows, or a full last chunk is followed by a fresh one,
+                // whose directory slot is taken first and exactly: a chunk opens once per
+                // `kChunk` inserts, and a small parent keeps a directory of one pointer.
+                const std::size_t keep = last_cap == kChunk ? 0 : last_cap;
+                const std::size_t want =
+                    std::min(keep + std::max<std::size_t>(keep / 4, 4), kChunk);
+                if (keep == 0 && !chunks.reserve(chunks.size() + 1)) return false;
+                auto* const fresh = static_cast<child_entry_t*>(
+                    source().try_alloc(want * sizeof(child_entry_t), alignof(child_entry_t)));
+                if (fresh == nullptr) return false;
+                if (keep == 0) {
+                    (void)chunks.push_back(fresh);  // Reserved above: it cannot refuse.
+                } else {
+                    std::memcpy(static_cast<void*>(fresh), chunks.back(),
+                                keep * sizeof(child_entry_t));
+                    source().release(chunks.back(), keep * sizeof(child_entry_t),
+                                     alignof(child_entry_t));
+                    chunks.back() = fresh;
+                }
+                last_cap = static_cast<std::uint32_t>(want);
+            }
+            // Each full chunk on the way passes its last entry up into the next one.
+            for (std::size_t c = i / kChunk, off = i % kChunk;; ++c, off = 0) {
+                child_entry_t* const k = chunks[c];
+                const std::size_t used = std::min(kChunk, n - c * kChunk);
+                const child_entry_t out = used == kChunk ? k[kChunk - 1] : e;
+                std::memmove(static_cast<void*>(k + off + 1), k + off,
+                             (used - off - (used == kChunk ? 1 : 0)) * sizeof(child_entry_t));
+                k[off] = e;
+                if (used != kChunk) break;
+                e = out;
+            }
+            ++n;
+            return true;
+        }
+
+        tr::mem::block_array_t<child_entry_t*> chunks; /**< @brief The chunks, in order. */
+        std::uint32_t n = 0;                           /**< @brief Entries held. */
+        std::uint32_t last_cap = kChunk; /**< @brief Entries the last chunk holds; `kChunk`
+                                              before the first chunk. */
     };
     /** @brief The child list, or null for a leaf; drawn from, and freed to, the source its
-     *         own `sorted` array names (`graph_t::table_source`). */
+     *         own `chunks` array names (`graph_t::table_source`). */
     children_t* children_ = nullptr;
 
     /** @brief First child in sorted name-record order, or null for a leaf (@ref
      * for_each_descendant). */
     [[nodiscard]] vertex_t* first_child() const noexcept {
-        if (children_ == nullptr || children_->sorted.empty()) return nullptr;
-        return children_->sorted.front().child;
+        if (children_ == nullptr || children_->n == 0) return nullptr;
+        return children_->at(0).child;
     }
 
     /**
@@ -4032,13 +4101,11 @@ class vertex_t {
      * shared a record, where a name compare would silently return the wrong sibling.
      */
     [[nodiscard]] vertex_t* next_sibling_of(const vertex_t& c) const noexcept {
-        if (children_ == nullptr) return nullptr;
-        const child_entry_t* it = children_->lower_bound(c.name(), name_prefix(c.name()));
-        const child_entry_t* const end = children_->sorted.end();
-        while (it != end && it->child != &c) ++it;
-        if (it == end) return nullptr;  // not our child — caller error, walk stops
-        ++it;
-        return it == end ? nullptr : it->child;
+        if (children_ == nullptr || children_->n == 0) return nullptr;
+        std::size_t i = children_->lower_bound(c.name(), name_prefix(c.name()));
+        while (i != children_->n && children_->at(i).child != &c) ++i;
+        // Not our child (a caller error) or the last one: either way the walk stops.
+        return i + 1 >= children_->n ? nullptr : children_->at(i + 1).child;
     }
 };
 
