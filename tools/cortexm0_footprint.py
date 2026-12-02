@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
+# probe for #3029 (throwaway, not for merge)
 """Cortex-M0 required-modules footprint sentinel (ADR-0047 §5).
 
 Cross-compiles the minimum-feature (P0) libtracer node — the "required modules"
