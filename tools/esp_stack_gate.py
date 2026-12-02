@@ -90,7 +90,10 @@ STACK_PINS = {
     # 5,776 B at v0.21.0, 6,048 B at 9964668f0, 5,792 B here.)
     # #2879 (Ruling 128): the same widening, +176 B by the same two frames; the path through a
     # branch write fell from 10,832 B to 6,688 B, then 6,592 B by the same 96 B cut.
-    "owning": 6592,
+    # #2872 (Ruling 166): +32 B in resolve_terminus_rope (576 -> 608 B), the walk tables'
+    # receiver source: 16 B for inbound_ref_t::walk (24 -> 28 B on rv32, a 16 B frame step)
+    # and 16 B for rx_for evaluated before the resolve call.
+    "owning": 6624,
 }
 
 ROOT = r"^tr::net::esp_ws_client_link_t::recv_loop\(\)$"
