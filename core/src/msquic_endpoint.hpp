@@ -902,9 +902,9 @@ class msquic_endpoint_t {
         // the old handles' callbacks drain, so after this point nothing
         // touches the RX state — safe to reset for the new peer.
         if (!self->replace_peer()) return QUIC_STATUS_CONNECTION_REFUSED;
-        // A displaced peer that never got a connection-shutdown callback (its
-        // frame stream half-closed while the connection lingered) departs HERE —
-        // the replacement harvest is its last rites. Guarded + latched like the
+        // A displaced peer that never got a connection-shutdown callback departs HERE —
+        // the replacement harvest is its last rites (a lost frame stream has already
+        // reported it, #2835). Guarded + latched like the
         // callback, so the common case (shutdown already fired) is a no-op and a
         // first-ever connection (no prior peer) never fires.
         self->fire_link_down();

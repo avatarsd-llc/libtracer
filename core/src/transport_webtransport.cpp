@@ -813,6 +813,10 @@ struct webtransport_transport_t::impl_t : msquic_endpoint_t {
                     c->kind == stream_ctx_t::kind_t::SESSION) {
                     self->up.store(false, std::memory_order_relaxed);
                     self->session.store(false, std::memory_order_relaxed);
+                    // The link's down, reported now rather than when the connection's own
+                    // shutdown arrives, which a peer that closes at once may never send
+                    // (#2835). Latched: that shutdown, or the harvest, does not repeat it.
+                    self->fire_link_down();
                 }
                 return QUIC_STATUS_SUCCESS;
             case QUIC_STREAM_EVENT_SHUTDOWN_COMPLETE:

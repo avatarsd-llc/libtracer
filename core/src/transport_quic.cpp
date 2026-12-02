@@ -76,7 +76,12 @@ struct quic_transport_t::impl_t : msquic_endpoint_t {
                 return QUIC_STATUS_SUCCESS;
             case QUIC_STREAM_EVENT_PEER_SEND_SHUTDOWN:
             case QUIC_STREAM_EVENT_PEER_SEND_ABORTED:
+                // The frame stream is the link: losing it is the link's down, reported now
+                // rather than when the connection's own shutdown arrives, which a peer that
+                // closes at once may never send (#2835). Latched: that shutdown, or the
+                // replacement harvest, does not report it again.
                 self->up.store(false, std::memory_order_relaxed);
+                self->fire_link_down();
                 return QUIC_STATUS_SUCCESS;
             default:
                 return QUIC_STATUS_SUCCESS;
