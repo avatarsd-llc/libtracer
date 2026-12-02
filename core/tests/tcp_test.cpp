@@ -48,6 +48,7 @@
 #include "libtracer/tlv_emit.hpp"
 #include "libtracer/tracer.hpp"
 #include "libtracer/wait.hpp"
+#include "link_edge_log.hpp"
 #include "test_support.hpp"
 #include "tlv_tree.hpp"  // host-only owning tree (#1829)
 
@@ -1014,7 +1015,7 @@ void test_flat_server_down_only_on_last_session() {
     check(server.bus() == nullptr, "flat server exposes no bus facet (peer_named=false)");
     server.set_receiver(srv_rx);
     server.set_link_state_notifier(
-        [](void* c, bool /*up*/) { static_cast<std::atomic<int>*>(c)->fetch_add(1); }, &downs);
+        [](void* c, bool up) { static_cast<std::atomic<int>*>(c)->fetch_add(up ? 0 : 1); }, &downs);
     const std::uint16_t port = server.local_port();
 
     frame_sink_t at_a;
@@ -1116,8 +1117,10 @@ struct inbound_probe_t {
         }
         cv.notify_all();
     }
-    /** @brief The `{fn, ctx}` link-down notifier: record the answer outside a delivery. */
-    static void on_down(void* ctx, bool /*up*/) {
+    /** @brief The `{fn, ctx}` link-state notifier's down: record the answer outside a
+     *         delivery. */
+    static void on_down(void* ctx, bool up) {
+        if (up) return;
         auto* self = static_cast<inbound_probe_t*>(ctx);
         {
             const std::lock_guard lock(self->m);
@@ -1638,7 +1641,8 @@ void test_a_session_torn_down_twice_departs_once() {
         check(server.ok(), "flat server bound");
         server.set_receiver(srv_rx);
         server.set_link_state_notifier(
-            [](void* c, bool /*up*/) { static_cast<std::atomic<int>*>(c)->fetch_add(1); }, &downs);
+            [](void* c, bool up) { static_cast<std::atomic<int>*>(c)->fetch_add(up ? 0 : 1); },
+            &downs);
         std::optional<tcp_transport_t> a;
         a.emplace("127.0.0.1", server.local_port());
         a->start_receiving();
@@ -1702,7 +1706,8 @@ void test_listener_opens_its_peer_at_accept() {
         check(listener.ok(), "listener bound (ephemeral port)");
         listener.set_receiver(rx);
         listener.set_link_state_notifier(
-            [](void* c, bool /*up*/) { static_cast<std::atomic<int>*>(c)->fetch_add(1); }, &downs);
+            [](void* c, bool up) { static_cast<std::atomic<int>*>(c)->fetch_add(up ? 0 : 1); },
+            &downs);
         check(opens.load() == 0 && closes.load() == 0,
               "constructed, the peer is closed: nothing opened it");
         {
@@ -1752,6 +1757,82 @@ void test_listener_send_before_first_accept_is_counted() {
     check(listener.drop_stats().dropped_tx == 1, "and is not counted as shed");
 }
 
+/**
+ * @brief #2835 — a FLAT server's notifier brackets exactly the runs with a session open: an
+ *        up when the first opens, a down when the last departs, both agreeing with
+ *        `link_up()`, and a new session after the last departure is a new up.
+ */
+void test_flat_server_up_on_first_session() {
+    std::printf(
+        "TCP transport — flat server: up on the first session, down on the last (#2835):\n");
+    frame_sink_t srv_rx_sink;
+    auto srv_rx = [&](std::span<const std::byte> f) { srv_rx_sink.push(f); };
+    tr::net::tcp_server_transport_t server(0);
+    check(server.ok(), "flat server bound");
+    server.set_receiver(srv_rx);
+    const tr::testing::link_edge_log_t log(server);
+    check(!server.link_up() && log.seq().empty(), "with no session the flat link is down, silent");
+
+    std::optional<tcp_transport_t> a;
+    a.emplace("127.0.0.1", server.local_port());
+    a->start_receiving();
+    a->send(test_frame(2, 0xA1));
+    check(srv_rx_sink.wait_for_count(1, 2s) && log.wait_for("U", 2s),
+          "the first session is one up, and link_up() agrees");
+    std::optional<tcp_transport_t> b;
+    b.emplace("127.0.0.1", server.local_port());
+    b->start_receiving();
+    b->send(test_frame(2, 0xB1));
+    check(srv_rx_sink.wait_for_count(2, 2s) && log.seq() == "U",
+          "a second session reports nothing: the link was already up");
+    b.reset();
+    a->send(test_frame(2, 0xA2));  // carried after b's teardown pass, the #889 ordering
+    check(srv_rx_sink.wait_for_count(3, 2s) && log.seq() == "U" && server.link_up(),
+          "a mid-life departure reports nothing, and the link is still up");
+    a.reset();
+    check(log.wait_for("UD", 2s) && !server.link_up(), "the last departure is one down");
+
+    std::optional<tcp_transport_t> c;
+    c.emplace("127.0.0.1", server.local_port());
+    c->start_receiving();
+    c->send(test_frame(2, 0xC1));
+    check(srv_rx_sink.wait_for_count(4, 2s) && log.wait_for("UDU", 2s) && server.link_up(),
+          "a session after the last departure is a new up");
+    // Its departure fires on the poll thread, so it is awaited here, while the log stands.
+    c.reset();
+    check(log.wait_for("UDUD", 2s), "and its departure a new down");
+}
+
+/**
+ * @brief #2835 — a one-peer listener comes up at every accept: its notifier reads up, down,
+ *        up across a peer that leaves and a peer that replaces it, agreeing with `link_up()`.
+ */
+void test_listener_up_on_every_accept() {
+    std::printf("TCP transport — a one-peer listener reports up at every accept (#2835):\n");
+    frame_sink_t at_listener;
+    auto rx = [&](std::span<const std::byte> f) { at_listener.push(f); };
+    tcp_transport_t listener(std::uint16_t{0});
+    check(listener.ok(), "listener bound (ephemeral port)");
+    listener.set_receiver(rx);
+    const tr::testing::link_edge_log_t log(listener);
+    check(!listener.link_up() && log.seq().empty(), "before the first accept: down, silent");
+    {
+        raw_client_t first(listener.local_port());
+        first.write(record(test_frame(3, 0x51)));
+        check(at_listener.wait_for_count(1, 2s) && log.wait_for("U", 2s),
+              "the first accept is one up, and link_up() agrees");
+    }
+    check(log.wait_for("UD", 2s) && !listener.link_up(), "the peer leaving is one down");
+    {
+        raw_client_t second(listener.local_port());
+        second.write(record(test_frame(4, 0x52)));
+        check(at_listener.wait_for_count(2, 2s) && log.wait_for("UDU", 2s),
+              "the re-accept is a new up, never a second down");
+    }
+    // Its departure fires on the poll thread, so it is awaited here, while the log stands.
+    check(log.wait_for("UDUD", 2s), "and its leaving a new down");
+}
+
 int main() {
     // #1438: this suite is labelled `bus` because it drives the ADR-0044 peer-named tier —
     // `bus()->set_peer_receiver(...)` and friends. On a build that closed the module out
@@ -1789,5 +1870,7 @@ int main() {
     test_a_session_torn_down_twice_departs_once();
     test_listener_opens_its_peer_at_accept();
     test_listener_send_before_first_accept_is_counted();
+    test_flat_server_up_on_first_session();
+    test_listener_up_on_every_accept();
     return tr::testing::summary("tcp");
 }

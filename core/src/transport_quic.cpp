@@ -76,7 +76,12 @@ struct quic_transport_t::impl_t : msquic_endpoint_t {
                 return QUIC_STATUS_SUCCESS;
             case QUIC_STREAM_EVENT_PEER_SEND_SHUTDOWN:
             case QUIC_STREAM_EVENT_PEER_SEND_ABORTED:
+                // The frame stream is the link: losing it is the link's down, reported now
+                // rather than when the connection's own shutdown arrives, which a peer that
+                // closes at once may never send (#2835). Latched: that shutdown, or the
+                // replacement harvest, does not report it again.
                 self->up.store(false, std::memory_order_relaxed);
+                self->fire_link_down();
                 return QUIC_STATUS_SUCCESS;
             default:
                 return QUIC_STATUS_SUCCESS;
@@ -187,11 +192,14 @@ quic_transport_t::quic_transport_t(std::string_view peer_host, std::uint16_t pee
     i.max_frame = length_prefix_framer_t::configured_cap(config.max_frame);  // tighten-only (#1035)
     // Departure seam (RFC-0009 §D extended to peer departure): wire the base's
     // connection-down / one-peer replacement harvest to this transport_t's flat
-    // link-down notifier. quic is point-to-point — one peer at a time — so a
+    // link-state notifier. quic is point-to-point — one peer at a time — so a
     // departure IS the whole link down (notify_down, like tcp / ws-client; never
     // notify_peer_down, which is the multi-peer bus facet's).
-    i.link_down_ctx = this;
-    i.link_down_fn = [](void* ctx) { static_cast<quic_transport_t*>(ctx)->notify_down(); };
+    i.link_state_ctx = this;
+    i.link_state_fn = [](void* ctx, bool up) {
+        auto* const link = static_cast<quic_transport_t*>(ctx);
+        up ? link->notify_up() : link->notify_down();
+    };
 
     QUIC_SETTINGS settings{};
     settings.IdleTimeoutMs = 0;  // no idle teardown; link liveness is #66 lifecycle
@@ -216,11 +224,14 @@ quic_transport_t::quic_transport_t(std::uint16_t bind_port, std::string_view cer
     i.max_frame = length_prefix_framer_t::configured_cap(config.max_frame);  // tighten-only (#1035)
     // Departure seam (RFC-0009 §D extended to peer departure): wire the base's
     // connection-down / one-peer replacement harvest to this transport_t's flat
-    // link-down notifier. quic is point-to-point — one peer at a time — so a
+    // link-state notifier. quic is point-to-point — one peer at a time — so a
     // departure IS the whole link down (notify_down, like tcp / ws-client; never
     // notify_peer_down, which is the multi-peer bus facet's).
-    i.link_down_ctx = this;
-    i.link_down_fn = [](void* ctx) { static_cast<quic_transport_t*>(ctx)->notify_down(); };
+    i.link_state_ctx = this;
+    i.link_state_fn = [](void* ctx, bool up) {
+        auto* const link = static_cast<quic_transport_t*>(ctx);
+        up ? link->notify_up() : link->notify_down();
+    };
 
     QUIC_SETTINGS settings{};
     settings.IdleTimeoutMs = 0;  // no idle teardown; link liveness is #66 lifecycle

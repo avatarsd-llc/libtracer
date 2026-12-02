@@ -91,7 +91,9 @@ TRANSPORT_ROWS = (
     # that session's tenancy (item 108).
     # 9,326 -> 9,390 B (+64): #2910, a flat TCP listener reports each session's departure
     # through the facet's departure slot (the override and its vtable slots).
-    ("stream (TCP)", ("transport_tcp", "builtin_transport_tcp"), 9390, None),
+    # 9,390 -> 9,430 B (+40): #2835, a one-peer listener reports its link up at every accept
+    # (accept_one returns whether it came up). Static RAM unchanged.
+    ("stream (TCP)", ("transport_tcp", "builtin_transport_tcp"), 9430, None),
     # 8,896 -> 9,080 B (#2147): the poll loops give way to turn functions, the write-interest
     # arm and disarm, and the thread-per-link fallback's block (maintainer ruling 60).
     # 9,080 -> 9,262 B: ruling 73 (2026-11-11), #2751 teardown fix; follow-up #2801 buys back
@@ -118,7 +120,10 @@ TRANSPORT_ROWS = (
     # refusals (enumerate_peer_stats; enumerate_peers is the same walk).
     # 9,510 -> 9,562 B (+52): #2888, a flush with nothing waiting returns before its claim
     # (inlined at the endpoint's two writability flushes).
-    ("socket endpoint (shared by UDP and TCP)", ("posix_endpoint",), 9562, None),
+    # 9,562 -> 9,682 B (+120): #2835, a flat server reports its link up with its first open
+    # session (decided under peers_m_ at the open) and answers link_up() from its open
+    # sessions. Static RAM unchanged.
+    ("socket endpoint (shared by UDP and TCP)", ("posix_endpoint",), 9682, None),
     ("CAN (transport_can + TWAI link)", ("transport_can", "twai_link", "socketcan_link_stub"),
      None, "compiled, not linked: full_node creates no CAN connection, so --gc-sections drops it"),
     ("WebSocket (httpd server + client link)", ("httpd_ws_link", "esp_ws_client_link"),
@@ -214,7 +219,10 @@ FOOTPRINT_PINS = {
     # httpd_ws_link frame's stack (sweep 144 B, flush_held 16 B) stay at main.
     # 34,263 -> 34,299 B (+36, #2888): the ESP client's per-turn flush returns before its
     # claim when nothing waits. Static RAM unchanged.
-    "WebSocket (httpd server + client link)": 34299,
+    # 34,299 -> 34,419 B (+120): #2835, the ESP client reports its link up at every reconnect,
+    # and a flat httpd link reports it up at its first claimed session and answers link_up()
+    # from its open-session count. Static RAM unchanged.
+    "WebSocket (httpd server + client link)": 34419,
 }
 
 

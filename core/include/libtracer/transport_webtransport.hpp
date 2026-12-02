@@ -152,10 +152,11 @@ class webtransport_transport_t final : public transport_t {
      * runs on msquic's callbacks: CONNECTED sends the H3 face and the extended CONNECT,
      * and the 200 opens the frame stream (@ref session_up). A send before the frame
      * stream exists is dropped and counted in `dropped_tx`, never queued (the down-link
-     * rule); a handshake or a CONNECT that fails ends in the link-down notifier, once. Inbound
-     * frames are held in msquic's per-stream flow-control window until the owner installs its
-     * receivers and calls @ref start_receiving (#1101, #2249), so a server that pushes the instant
-     * the session comes up cannot be decoded into an empty sink.
+     * rule); a handshake or a CONNECT that fails ends in the link-state notifier's down, once, and
+     * the session coming up is its up. Inbound frames are held in msquic's per-stream flow-control
+     * window until the owner installs its receivers and calls @ref start_receiving (#1101, #2249),
+     * so a server that pushes the instant the session comes up cannot be decoded into an empty
+     * sink.
      *
      * @param peer_host Server hostname or dotted-quad IPv4 (the CONNECT
      *                  `:authority` host part).

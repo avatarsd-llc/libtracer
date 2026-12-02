@@ -102,8 +102,10 @@ acknowledged, so the link stays `up`, and it then keeps receiving as the previou
 `previous_expiry` or the next handshake. The previous session and an unconfirmed one never exist
 together, so they share one slot and the overlap costs no RAM. `reject_after` and the 2^62 nonce
 limit discard a session and take the link down. A session boundary (a session discarded with no
-replacement, or a session whose peer started fresh becoming current) fires the link-down notifier
-before any frame of the new session is delivered; a routine rekey fires nothing. A session past
+replacement, or a session whose peer started fresh becoming current) fires the link-state notifier
+with a down, and then with an up when a new session is sending, before any frame of the new session
+is delivered. The link's first session is an up alone: nothing was up before it. A routine rekey
+fires nothing. A session past
 its limit takes the previous one with it, and so does a fresh peer's session.
 
 **The counter and the mark across reboots.** Both survive a reboot only through the application

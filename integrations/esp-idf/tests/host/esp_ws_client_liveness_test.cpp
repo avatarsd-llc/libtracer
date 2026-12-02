@@ -61,6 +61,7 @@
 #include <memory>
 #include <mutex>
 #include <span>
+#include <string>
 #include <string_view>
 #include <thread>
 #include <vector>
@@ -150,8 +151,8 @@ int opt_value(int level, int optname) {
 class down_counter_t {
    public:
     /** @brief The `transport_t::link_state_fn_t` body — fired on the link's recv thread. */
-    static void fire(void* ctx, bool /*up*/) {
-        static_cast<down_counter_t*>(ctx)->n_.fetch_add(1, std::memory_order_relaxed);
+    static void fire(void* ctx, bool up) {
+        static_cast<down_counter_t*>(ctx)->n_.fetch_add(up ? 0 : 1, std::memory_order_relaxed);
     }
 
     /** @brief How many departures have been reported so far. */
@@ -159,6 +160,33 @@ class down_counter_t {
 
    private:
     std::atomic<int> n_{0};
+};
+
+/** @brief The link's edges, `U` or `D` each, with `!` after one `link_up()` disagreed with
+ *         when it fired (#2835). Fired on the recv thread, read under the mutex. */
+class edge_log_t {
+   public:
+    /** @brief Log the edges of @p link, whose notifier this becomes. */
+    explicit edge_log_t(tr::net::transport_t& link) : link_(&link) {
+        (void)link.set_link_state_notifier(&edge_log_t::fire, this);
+    }
+    /** @brief The edges so far. */
+    [[nodiscard]] std::string seq() const {
+        const std::lock_guard<std::mutex> lk(m_);
+        return seq_;
+    }
+
+   private:
+    static void fire(void* ctx, bool up) {
+        auto* const self = static_cast<edge_log_t*>(ctx);
+        const bool agrees = self->link_->link_up() == up;
+        const std::lock_guard<std::mutex> lk(self->m_);
+        self->seq_ += up ? 'U' : 'D';
+        if (!agrees) self->seq_ += '!';
+    }
+    tr::net::transport_t* link_;
+    mutable std::mutex m_;
+    std::string seq_;
 };
 
 /** @brief A CLOSE frame — what a peer that hangs up politely puts on the wire, and the
@@ -263,6 +291,35 @@ void test_second_death_reports_again() {
         fake_ws::push_frames({close_frame()});
         check(wait_until([&] { return down.count() > after_first; }, 5s),
               "the SECOND connection's death reported too");
+    }
+    check_drained();
+}
+
+// ---------------------------------------------------------------------------
+// 3a — the ARRIVAL half: every reconnect is one up, between two downs (#2835).
+// ---------------------------------------------------------------------------
+void test_reconnect_reports_up() {
+    std::printf("#2835 every reconnect is one up, never two downs in a row:\n");
+    fake_ws::reset();
+    {
+        auto link = dialed_link();
+        const edge_log_t log(*link);  // installed after the first connect: its up is missed
+        const int dials_before = fake_ws::connect_count();
+        fake_ws::push_frames({close_frame()});
+        check(wait_until([&] { return log.seq() == "D"; }, 5s), "the peer CLOSE is one down");
+        check(fake_ws::sweep_until(
+                  *link, [&] { return fake_ws::connect_count() > dials_before; }, 5s),
+              "the link re-dialed");
+        check(wait_until([&] { return log.seq() == "DU"; }, 5s),
+              "the reconnect is one up, and link_up() agrees");
+        const int dials_second = fake_ws::connect_count();
+        fake_ws::push_frames({close_frame()});
+        check(wait_until([&] { return log.seq() == "DUD"; }, 5s),
+              "the second connection's death is one down after that up");
+        check(fake_ws::sweep_until(
+                  *link, [&] { return fake_ws::connect_count() > dials_second; }, 5s),
+              "the link re-dialed again");
+        check(wait_until([&] { return log.seq() == "DUDU"; }, 5s), "and came up again: one up");
     }
     check_drained();
 }
@@ -528,6 +585,7 @@ int main() {
     test_dial_arms_keepalive();
     test_peer_close_reports_down();
     test_second_death_reports_again();
+    test_reconnect_reports_up();
     test_drops_survive_a_reconnect();
     test_destructor_reports_nothing();
     test_failed_dials_report_nothing();

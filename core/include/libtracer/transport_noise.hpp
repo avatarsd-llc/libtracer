@@ -449,15 +449,15 @@ class noise_link_t final : public transport_t {
         // sealed in place, so either way the frame is read once.
         const std::span<const std::byte> frame = iov.size() == 1 ? iov[0] : gather(iov, buf, len);
         std::uint64_t to = 0;
-        bool boundary = false;
+        edges_t edges;
         {
             const std::lock_guard lock(mu_);
             to = seal(frame, std::span<std::byte>(buf, bytes));
-            boundary = std::exchange(boundary_, false);
+            edges = take_edges();
         }
         if (to != 0) send_datagram(to, std::span<const std::byte>(buf, bytes));
         io_src_->release(buf, bytes, alignof(std::byte));
-        if (boundary) notify_down();
+        fire(edges);
     }
 
     /**
@@ -534,7 +534,7 @@ class noise_link_t final : public transport_t {
     std::uint64_t sweep(std::uint64_t now, std::uint64_t deadline) override {
         (void)deadline;
         sweep_t sw;
-        bool boundary = false;
+        edges_t edges;
         {
             const std::lock_guard lock(mu_);
             // A deadline armed before the first sweep counted from 0, the `now` no sweep had
@@ -549,9 +549,9 @@ class noise_link_t final : public transport_t {
             for (const std::uint64_t t :
                  {retry_at_, attempt_at_, pending_at_, rekey, aged(reject_after_), previous_at_})
                 sw.due(t);
-            boundary = std::exchange(boundary_, false);
+            edges = take_edges();
         }
-        if (boundary) notify_down();
+        fire(edges);
         return sw.next;
     }
 
@@ -617,6 +617,35 @@ class noise_link_t final : public transport_t {
         std::array<std::byte, noise::kSecondMessageBytes> second{}; /**< @brief Stored msg 2. */
     };
 
+    /** @brief The link-state edges one locked step owes its notifier (#2835). */
+    struct edges_t {
+        bool down = false; /**< @brief The link went down, or a session boundary ended it. */
+        bool up = false;   /**< @brief A sending session is in place after it. */
+    };
+
+    /**
+     * @brief The edges since the last report, so the notifier's downs and ups
+     *        follow @ref link_up (#2835). The caller holds `mu_`.
+     *
+     * A session boundary (§10: the peer started fresh, or the session expired) is a down for
+     * a link that had reported up, and an up after it when a new session is already sending:
+     * the earlier life's subscriptions go, and the new life starts with none. A link that
+     * never reported up reports no down: nothing of it was up to end.
+     */
+    edges_t take_edges() {
+        const bool boundary = std::exchange(boundary_, false);
+        const bool was = reported_up_;
+        reported_up_ = sending_session() != nullptr;
+        return {.down = was && (boundary || !reported_up_),
+                .up = reported_up_ && (boundary || !was)};
+    }
+
+    /** @brief Report @p e with the lock released: the notifier re-enters the routing plane. */
+    void fire(edges_t e) const {
+        if (e.down) notify_down();
+        if (e.up) notify_up();
+    }
+
     /** @brief Copy @p iov (@p len bytes) into @p buf after the transport header. */
     [[nodiscard]] static std::span<const std::byte> gather(
         std::span<const std::span<const std::byte>> iov, std::byte* buf, std::size_t len) {
@@ -639,13 +668,13 @@ class noise_link_t final : public transport_t {
         // a transport message is decrypted in place in it (§8).
         const std::span<std::byte> datagram(const_cast<std::byte*>(in.data()), in.size());
         std::span<std::byte> frame;
-        bool boundary = false;
+        edges_t edges;
         {
             const std::lock_guard lock(mu_);
             frame = dispatch(datagram);
-            boundary = std::exchange(boundary_, false);
+            edges = take_edges();
         }
-        if (boundary) notify_down();  // before any frame of the session it starts
+        fire(edges);  // before any frame of the session it starts
         if (!frame.empty()) rx_.deliver_borrowed(frame);
     }
 
@@ -808,7 +837,10 @@ class noise_link_t final : public transport_t {
         retry_at_ = attempt_at_ = pending_at_ = previous_at_ = 0;
         dated_ = false;
         lost_ = false;
-        boundary_ = boundary_ || peer_fresh_;
+        // A fresh peer ends the life a session before it began; the link's first session
+        // began the first one, and is its up alone (#2835).
+        boundary_ = boundary_ || (peer_fresh_ && promoted_);
+        promoted_ = true;
         if (peer_fresh_) next_->discard();
     }
 
@@ -1065,12 +1097,14 @@ class noise_link_t final : public transport_t {
     noise::session_t<B>* current_ = nullptr; /**< @brief The current session's slot. */
     noise::session_t<B>* next_ = nullptr;    /**< @brief The unacknowledged or pending slot. */
     stage_t stage_ = stage_t::IDLE;          /**< @brief The handshake slot's stage. */
-    bool peer_fresh_ = false; /**< @brief The handshake's peer started with no session. */
-    bool lost_ = false;       /**< @brief DIAL: a session was lost, none replaced it yet. */
-    bool boundary_ = false;   /**< @brief A session boundary awaits its notifier. */
-    bool dated_ = false;      /**< @brief `born_` holds the current session's first sweep. */
-    bool swept_ = false;      /**< @brief A sweep has given `now_` a value. */
-    std::uint64_t mark_ = 0;  /**< @brief Responder: the highest counter accepted (§4). */
+    bool peer_fresh_ = false;  /**< @brief The handshake's peer started with no session. */
+    bool lost_ = false;        /**< @brief DIAL: a session was lost, none replaced it yet. */
+    bool boundary_ = false;    /**< @brief A session boundary awaits its notifier. */
+    bool reported_up_ = false; /**< @brief The link's state as last reported (#2835). */
+    bool promoted_ = false;    /**< @brief A session has been current on this link. */
+    bool dated_ = false;       /**< @brief `born_` holds the current session's first sweep. */
+    bool swept_ = false;       /**< @brief A sweep has given `now_` a value. */
+    std::uint64_t mark_ = 0;   /**< @brief Responder: the highest counter accepted (§4). */
     /** @brief The PSK's key-store name, kept only for a mark store's seams. */
     [[no_unique_address]] std::conditional_t<noise::mark_store<Host>, std::string_view, no_ref_t>
         ref_{};

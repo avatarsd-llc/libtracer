@@ -372,9 +372,14 @@ flowchart LR
   "bounded node is a property the deployer injects". Exhaustion is unchanged: the frame
   is dropped and counted, never truncated. A store whose concurrency contract is
   single-threaded belongs to a link only one thread sends on.
-- **The link-down notifier is a routing seam, not a log hook.** It re-enters the
+- **The link-state notifier is a routing seam, not a log hook.** Its down re-enters the
   routing plane to evict the departed link's subscriber edges, so it must be fired
   with no internal transport locks held; a connectionless kind simply never fires it.
+  Every kind with a connection fires one up per down-to-up transition (a reconnect, an
+  accept, a connect, a flat server's first open session) and never two downs without an
+  up between them, each agreeing with `link_up()` when it fires (#2835). The exception is a
+  Noise session boundary: its down fires while `link_up()` still reads true, because the new
+  session is already sending, and its up follows at once.
 
 ## Shared scaffolding
 

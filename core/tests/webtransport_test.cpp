@@ -52,6 +52,7 @@
 #include "libtracer/tracer.hpp"
 #include "libtracer/transport_webtransport.hpp"
 #include "libtracer/wait.hpp"
+#include "link_edge_log.hpp"
 #include "link_teardown_table.hpp"
 #include "raw_wt_client.hpp"
 #include "test_support.hpp"
@@ -359,6 +360,32 @@ void test_session_and_raw_duplex() {
     listener.send(f2);
     check(at_dialer.wait_for_count(1, 3000ms), "listener->dialer frame received");
     check(at_dialer.count() == 1 && at_dialer.at(0) == f2, "reply bytes are identical");
+}
+
+/**
+ * @brief #2835 — the link is up once its SESSION is, and the notifier says so then: a
+ *        listener reads up, then down when its peer leaves, agreeing with `link_up()` at
+ *        each edge.
+ */
+void test_up_at_every_session() {
+    std::printf("WebTransport — the link-state notifier reports an up at every session (#2835):\n");
+    webtransport_transport_t listener(std::uint16_t{0}, g_cert, g_key);
+    check(listener.ok(), "listener started");
+    const tr::testing::link_edge_log_t log(listener);
+    {
+        webtransport_transport_t first("127.0.0.1", listener.local_port(), "/", dev_tls());
+        const tr::testing::link_edge_log_t dial_log(first);
+        check(wait_session(first) && log.wait_for("U", 3000ms),
+              "the listener's first session is one up, and link_up() agrees");
+        // The dial returns before its handshake (#2306); a missed up is not replayed.
+        const std::string d = dial_log.seq();
+        check(d == "U" || (d.empty() && first.link_up()),
+              "the dialer's session is its one up, when its notifier was in place for it");
+    }
+    // The dialer's teardown aborts the frame stream before its connection closes; the
+    // listener reports the down on that loss, without waiting for a close that a peer
+    // closing at once may never send.
+    check(log.wait_for("UD", 5000ms) && !listener.link_up(), "the peer leaving is one down");
 }
 
 void test_big_frame_chunking() {
@@ -1710,6 +1737,7 @@ int main() {
     test_wt_h3_huffman();
     test_wt_h3_field_sections();
     test_session_and_raw_duplex();
+    test_up_at_every_session();
     test_big_frame_chunking();
     test_send_overload_parity();
     test_tx_drop_counters();

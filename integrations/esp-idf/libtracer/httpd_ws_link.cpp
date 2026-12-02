@@ -3305,7 +3305,9 @@ httpd_ws_link_t::slot_name_t httpd_ws_link_t::reclaim_slot(session_t* slot, peer
     // routing plane holds no edge, no subscription and no name for it — and `notify_peer_down`
     // for a peer that never came up is a foreign call into router → graph that can only be
     // noise, or worse if a name it does hold happens to match a recycled slot's.
-    if (was_pending) return {};
+    // A FLAT link announced no session, pending or not, so each departs alike: the last one
+    // open takes the whole link down, whatever its auth state (#2835).
+    if (was_pending && peer_named_) return {};
     return departed;
 }
 
@@ -3317,27 +3319,37 @@ void httpd_ws_link_t::notify_departed(peer_handle_t handle, std::string_view pee
     // evict the surviving tabs' edges along with the departed one's. It waits for the last
     // open session (#889), the same fork slot_server_t::teardown_slot takes.
     notify_peer_down(handle, peer);
-    if (!peer_named_ && !any_open_session()) notify_down();
+    if (!peer_named_ && open_sessions() == 0) notify_down();
 }
 
 void httpd_ws_link_t::notify_arrived(peer_handle_t handle, std::string_view peer) {
-    // Peer-named only: a flat link has ONE routing identity for every tab it carries, so
-    // there is no per-session identity to anchor (its departures are announced only to
-    // release per-session router state, #2910). There is no flat-mode counterpart to notify_down()
-    // here — link-up is the transport's own state, not a per-session event.
-    if (peer_named_) notify_peer_up(handle, peer);
+    // A flat link has ONE routing identity for every tab it carries, so there is no
+    // per-session identity to anchor (its departures are announced only to release
+    // per-session router state, #2910). Its whole link comes up instead, with the session
+    // that is the only one open: the twin of the last departure's notify_down (#2835).
+    // Claims and departures both run on the httpd task, so no other session opens or
+    // leaves between the claim and this count.
+    if (peer_named_)
+        notify_peer_up(handle, peer);
+    else if (open_sessions() == 1)
+        notify_up();
 }
 
-bool httpd_ws_link_t::any_open_session() const {
+std::size_t httpd_ws_link_t::open_sessions() const {
     // reclaim_slot cleared the departing slot's `open` under this same lock before handing
-    // the name up, so the departed session is not counted. A peer admitted between this
-    // answer and the notification would be evicted with edges it has not had time to grow
-    // — nothing to lose — which is why the two need not be one critical section (and must
-    // not be: notify_down runs with no lock of this link's held).
+    // the name up, so the departed session is not counted. The count and the notification
+    // that follows it are not one critical section, and must not be: the notifier runs with
+    // no lock of this link's held. Claims and departures are both the httpd task's, so
+    // nothing changes the count in between.
     const std::lock_guard lock(peers_m_);
-    for (const session_t* const s : slots_)
-        if (s->open) return true;
-    return false;
+    std::size_t n = 0;
+    for (const session_t* const s : slots_) n += s->open ? 1U : 0U;
+    return n;
+}
+
+bool httpd_ws_link_t::link_up() const noexcept {
+    return handle_.load(std::memory_order_relaxed) != nullptr &&
+           (peer_named_ || open_sessions() != 0);
 }
 
 void httpd_ws_link_t::note_rx_message(session_t* slot, std::size_t bytes) {

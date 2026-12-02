@@ -164,6 +164,7 @@ struct webtransport_transport_t::impl_t : msquic_endpoint_t {
     impl_t(mem::block_source_t& state, mem::block_source_t& io) noexcept
         : authority(state), path(state), ctxs(state) {
         tx_src = &io;
+        up_at_connected = false;  // the link is up once its session is (#2835)
     }
 
     mem::string_t authority; /**< @brief DIAL: the CONNECT :authority. */
@@ -576,6 +577,7 @@ struct webtransport_transport_t::impl_t : msquic_endpoint_t {
                 if (QUIC_SUCCEEDED(api->GetParam(c.h, QUIC_PARAM_STREAM_ID, &sz, &sid)))
                     connect_stream_id = sid;
                 session.store(true, std::memory_order_relaxed);
+                fire_link_up();  // the session is the link (#2835)
                 // Everything after the CONNECT on this stream — capsules AND
                 // any unknown/GREASE frame — is ignored by the SESSION arm of
                 // on_stream_rx, which is exactly RFC 9114 §7.2.8's "ignore".
@@ -656,6 +658,7 @@ struct webtransport_transport_t::impl_t : msquic_endpoint_t {
         }
         // Last, so a session_up() reader finds the frame channel in place.
         session.store(true, std::memory_order_relaxed);
+        fire_link_up();  // the session is the link (#2835)
     }
 
     /**
@@ -810,6 +813,10 @@ struct webtransport_transport_t::impl_t : msquic_endpoint_t {
                     c->kind == stream_ctx_t::kind_t::SESSION) {
                     self->up.store(false, std::memory_order_relaxed);
                     self->session.store(false, std::memory_order_relaxed);
+                    // The link's down, reported now rather than when the connection's own
+                    // shutdown arrives, which a peer that closes at once may never send
+                    // (#2835). Latched: that shutdown, or the harvest, does not repeat it.
+                    self->fire_link_down();
                 }
                 return QUIC_STATUS_SUCCESS;
             case QUIC_STREAM_EVENT_SHUTDOWN_COMPLETE:
@@ -1014,11 +1021,14 @@ webtransport_transport_t::webtransport_transport_t(std::string_view peer_host,
     i.rx_held.store(true, std::memory_order_release);
     // Departure seam (RFC-0009 §D extended to peer departure): wire the base's
     // connection-down / one-peer replacement harvest to this transport_t's flat
-    // link-down notifier. A WebTransport endpoint carries ONE session (one peer
+    // link-state notifier. A WebTransport endpoint carries ONE session (one peer
     // at a time), so a departure IS the whole link down (notify_down, like
     // quic / ws-client; never notify_peer_down, the multi-peer bus facet's).
-    i.link_down_ctx = this;
-    i.link_down_fn = [](void* ctx) { static_cast<webtransport_transport_t*>(ctx)->notify_down(); };
+    i.link_state_ctx = this;
+    i.link_state_fn = [](void* ctx, bool up) {
+        auto* const link = static_cast<webtransport_transport_t*>(ctx);
+        up ? link->notify_up() : link->notify_down();
+    };
     std::array<char, 8> port_text{};
     const char* const port_end =
         std::to_chars(port_text.data(), port_text.data() + port_text.size(), peer_port).ptr;
@@ -1058,11 +1068,14 @@ webtransport_transport_t::webtransport_transport_t(std::uint16_t bind_port,
     i.max_handshake = handshake_cap(max_handshake);  // tighten-only
     // Departure seam (RFC-0009 §D extended to peer departure): wire the base's
     // connection-down / one-peer replacement harvest to this transport_t's flat
-    // link-down notifier. A WebTransport endpoint carries ONE session (one peer
+    // link-state notifier. A WebTransport endpoint carries ONE session (one peer
     // at a time), so a departure IS the whole link down (notify_down, like
     // quic / ws-client; never notify_peer_down, the multi-peer bus facet's).
-    i.link_down_ctx = this;
-    i.link_down_fn = [](void* ctx) { static_cast<webtransport_transport_t*>(ctx)->notify_down(); };
+    i.link_state_ctx = this;
+    i.link_state_fn = [](void* ctx, bool up) {
+        auto* const link = static_cast<webtransport_transport_t*>(ctx);
+        up ? link->notify_up() : link->notify_down();
+    };
 
     // Listener bring-up (base) — bad cert/key paths fail in there; the session
     // peer opens the frame stream.

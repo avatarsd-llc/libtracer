@@ -50,6 +50,7 @@
 #include "libtracer/tracer.hpp"
 #include "libtracer/transport_quic.hpp"
 #include "libtracer/wait.hpp"
+#include "link_edge_log.hpp"
 #include "link_teardown_table.hpp"
 #include "test_support.hpp"
 #include "tlv_tree.hpp"  // host-only owning tree (#1829)
@@ -1113,8 +1114,8 @@ void test_dial_does_not_wait() {
     // with the dial started, not up, and not yet ended — the old constructor could only
     // return once the handshake had failed.
     std::atomic<int> downs{0};
-    const auto count = [](void* c, bool /*up*/) {
-        static_cast<std::atomic<int>*>(c)->fetch_add(1);
+    const auto count = [](void* c, bool up) {
+        static_cast<std::atomic<int>*>(c)->fetch_add(up ? 0 : 1);
     };
     quic_transport_t dialer("127.0.0.1", ntohs(at.sin_port), dev_tls());
     const bool missed = dialer.set_link_state_notifier(count, &downs);
@@ -1144,6 +1145,33 @@ void test_dial_does_not_wait() {
           "a wrong-CA dial is started, then ends on its refused handshake");
     check(refused.set_link_state_notifier(count, &late) && late.load() == 0,
           "the fire that found no notifier is reported to the late install");
+}
+
+/**
+ * @brief #2835 — the link-state notifier reports an up at CONNECTED: a listener reads up,
+ *        then down when its peer leaves, and a dialer's connect is an up, each agreeing with
+ *        `link_up()`.
+ */
+void test_up_at_every_connect() {
+    std::printf("QUIC — the link-state notifier reports an up at every connect (#2835):\n");
+    quic_transport_t listener(std::uint16_t{0}, g_cert, g_key);
+    check(listener.ok(), "listener started");
+    const tr::testing::link_edge_log_t log(listener);
+    {
+        quic_transport_t first("127.0.0.1", listener.local_port(), dev_tls());
+        const tr::testing::link_edge_log_t dial_log(first);
+        check(await_up(first) && log.wait_for("U", 3000ms),
+              "the listener's first connection is one up, and link_up() agrees");
+        // The dial returns before its handshake (#2306), so on loopback CONNECTED can beat the
+        // install; a missed up is not replayed, and link_up() answers for it.
+        const std::string d = dial_log.seq();
+        check(d == "U" || (d.empty() && first.link_up()),
+              "the dialer's connect is its one up, when its notifier was in place for it");
+    }
+    // The dialer's teardown aborts the frame stream before its connection closes; the
+    // listener reports the down on that loss, without waiting for a close that a peer
+    // closing at once may never send.
+    check(log.wait_for("UD", 5000ms) && !listener.link_up(), "the peer leaving is one down");
 }
 
 }  // namespace
@@ -1220,5 +1248,6 @@ int main() {
     test_spec_cannot_name_tls_files();
     test_app_default_profile();
     test_teardown_table();
+    test_up_at_every_connect();
     return tr::testing::summary("quic");
 }
