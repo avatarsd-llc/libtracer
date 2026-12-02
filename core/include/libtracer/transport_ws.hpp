@@ -588,17 +588,17 @@ class ws_client_transport_t final : public transport_t, private stream_endpoint_
 
    private:
     /** @brief The dial's first wait callback (#2304): the connect concluded, so the Upgrade
-     *         request goes out and @ref on_answer reads the reply; a failed connect reports
+     *         request goes out and `on_answer` reads the reply; a failed connect reports
      *         down. */
     static void on_dial(void* ctx, wait_source_t& self, std::uint8_t ready);
     /** @brief The dial's readable turns until the 101 (#2304): it opens the connection
-     *         (served by @ref on_conn from the next turn) and reports up, or the link reports
+     *         (served by `on_conn` from the next turn) and reports up, or the link reports
      *         down. */
     static void on_answer(void* ctx, wait_source_t& self, std::uint8_t ready);
-    /** @brief Write the RFC 6455 opening request on @p fd, keyed from @ref key_seed_ . */
+    /** @brief Write the RFC 6455 opening request on @p fd, keyed from `key_seed_`. */
     bool send_upgrade(int fd);
     /** @brief One read of the server's answer: 1 = a valid 101 (what followed it is left in
-     *         @ref pipelined_), 0 = not all in yet, -1 = refused, closed or over budget. */
+     *         `pipelined_`), 0 = not all in yet, -1 = refused, closed or over budget. */
     int read_answer(int fd);
     /** @brief The dial failed before it opened (driving thread): off the wait, closed,
      *         reported down. */

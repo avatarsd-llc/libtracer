@@ -320,7 +320,7 @@ class tcp_transport_t final : public transport_t, private stream_endpoint_t {
      *         each body lands in its exact segment with no copy. */
     static void on_conn(void* ctx, wait_source_t& self, std::uint8_t ready);
     /** @brief The DIAL socket's first wait callback (#2304): its connect concluded, so the
-     *         connection opens (served by @ref on_conn from the next turn) and the link
+     *         connection opens (served by `on_conn` from the next turn) and the link
      *         reports up, or it failed and the link reports down. */
     static void on_dial(void* ctx, wait_source_t& self, std::uint8_t ready);
     /** @brief The LISTEN socket's wait callback: one accept. */
