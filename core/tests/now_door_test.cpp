@@ -279,7 +279,9 @@ void test_one_door() {
 #if defined(LIBTRACER_NOW_DOOR_NOISE)
     check(create(node, "door-noise", "door-noise", "n") && w.noise != nullptr && w.noise->ok(),
           "  and a Noise initiator over a counting carrier");
-    w.noise->dial();  // the link's `now` is 0: the retry is due at 10
+    // Dialed before any sweep: its deadlines count from the first `now` the door hands it (#2736),
+    // which is 1 below, so the retry is due at 11.
+    w.noise->dial();
     check(w.datagrams.size() == 1, "  its first message is out");
 #endif
 
@@ -296,7 +298,7 @@ void test_one_door() {
     std::thread drainer([&] { drain(reader, stop); });
 
     // The answer is the minimum over the links: CAN's 2 beats the dialer's 3 (its record 1
-    // plus one window of 1, plus one) and Noise's retry at 10.
+    // plus one window of 1, plus one) and Noise's retry at 11.
     w.can->due = 2;
     check(net.sweep(1, 0) == 2, "the door answers the earliest next-due over its links");
     check(w.can->sweeps == 1 && w.can->last_now == 1 && w.can->last_deadline == 0,
@@ -318,14 +320,20 @@ void test_one_door() {
     check(w.server->frozen_closed() == 0 && peers_of(*w.server, 1) == 1,
           "  and the draining peer is kept");
 #if defined(LIBTRACER_NOW_DOOR_NOISE)
+    check(w.datagrams.size() == 1 && next != 0 && next <= 11,
+          "  Noise has sent nothing yet, and the answer is no later than its retry, 11");
+    const std::uint64_t after_retry = net.sweep(11, 5);
     check(w.datagrams.size() == 2 && w.datagrams[1] == w.datagrams[0] &&
               w.noise->count(noise::counter_t::RETRANSMITS) == 1,
           "  Noise retransmits its first message at the retry deadline");
-    check(next != 0 && next <= 30, "  and the answer is no later than Noise's next retry, 30");
+    check(after_retry != 0 && after_retry <= 31,
+          "  and the answer is no later than Noise's next retry, 31");
+    constexpr int kDoorCalls = 11;
 #else
     (void)next;
+    constexpr int kDoorCalls = 10;
 #endif
-    check(w.can->sweeps == 10, "  the CAN stand-in was reached by every call");
+    check(w.can->sweeps == kDoorCalls, "  the CAN stand-in was reached by every call");
     stop = true;
     drainer.join();
     ::close(reader);
