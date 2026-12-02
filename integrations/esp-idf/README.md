@@ -140,6 +140,98 @@ CONFIG_LWIP_NETIF_LOOPBACK=y
 
 The number of socket calls does not change; each one becomes an uncontended mutex pair in place of a cross-task round trip. The cost is that the core mutex is now shared by the httpd task, the driver input path and the application's socket tasks. FreeRTOS mutexes have priority inheritance, so a low-priority task holding it is boosted rather than starving the input path. The latency at 64 B, 1 KiB and 4 KiB and the switch count per frame on silicon have not been measured yet: that run is part of the next hardware bench batch.
 
+### A trimmed mbedTLS for a Noise link
+
+`CONFIG_LIBTRACER_NOISE_CRYPTO_PSA` uses five PSA mechanisms: X25519, ChaCha20-Poly1305, SHA-256, HKDF over HMAC-SHA-256, and PSA's random source. It never stores a key persistently. At ESP-IDF's defaults, mbedTLS's PSA core still links every other algorithm it dispatches to. An image that uses PSA only for the Noise link can turn those off. ESP-IDF 6.0 has no option for most of them, so the trim has three parts.
+
+In the project's `CMakeLists.txt`, after `include(.../project.cmake)`, build only the components the app requires. Without this, `wpa_supplicant` is built and needs ECDSA and the PK writers:
+
+```cmake
+idf_build_set_property(MINIMAL_BUILD ON)
+```
+
+In `sdkconfig.defaults`, drop the TLS key exchanges and X.509 features that need RSA or ECDSA. The component's WebSocket plane requires `esp-tls`, which selects TLS, so TLS itself stays on with a PSK key exchange:
+
+```ini
+CONFIG_MBEDTLS_X509_CRL_PARSE_C=n
+CONFIG_MBEDTLS_X509_CSR_PARSE_C=n
+CONFIG_MBEDTLS_X509_RSASSA_PSS_SUPPORT=n
+CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=n
+CONFIG_MBEDTLS_PSK_MODES=y
+CONFIG_MBEDTLS_KEY_EXCHANGE_PSK=y
+CONFIG_MBEDTLS_KEY_EXCHANGE_RSA=n
+CONFIG_MBEDTLS_KEY_EXCHANGE_ECDHE_RSA=n
+CONFIG_MBEDTLS_KEY_EXCHANGE_ECDHE_ECDSA=n
+CONFIG_MBEDTLS_ERROR_STRINGS=n
+```
+
+In the header passed as `MBEDTLS_USER_CONFIG_FILE`, the one that sizes the key slots, turn off persistent keys and the PSA algorithms the link never asks for:
+
+```c
+#undef MBEDTLS_PSA_CRYPTO_STORAGE_C
+#undef PSA_WANT_ALG_RSA_OAEP
+#undef PSA_WANT_ALG_RSA_PSS
+#undef PSA_WANT_ALG_RSA_PKCS1V15_CRYPT
+#undef PSA_WANT_ALG_RSA_PKCS1V15_SIGN
+#undef PSA_WANT_KEY_TYPE_RSA_KEY_PAIR_BASIC
+#undef PSA_WANT_KEY_TYPE_RSA_KEY_PAIR_IMPORT
+#undef PSA_WANT_KEY_TYPE_RSA_KEY_PAIR_EXPORT
+#undef PSA_WANT_KEY_TYPE_RSA_KEY_PAIR_GENERATE
+#undef PSA_WANT_KEY_TYPE_RSA_PUBLIC_KEY
+#undef PSA_WANT_ALG_ECDSA
+#undef PSA_WANT_ALG_DETERMINISTIC_ECDSA
+#undef PSA_WANT_ECC_SECP_R1_256
+#undef PSA_WANT_ECC_SECP_R1_384
+#undef PSA_WANT_ECC_SECP_R1_521
+#undef PSA_WANT_ECC_SECP_K1_256
+#undef PSA_WANT_ECC_BRAINPOOL_P_R1_256
+#undef PSA_WANT_ECC_BRAINPOOL_P_R1_384
+#undef PSA_WANT_ECC_BRAINPOOL_P_R1_512
+#undef PSA_WANT_ALG_GCM
+#undef PSA_WANT_ALG_CCM
+#undef PSA_WANT_ALG_CCM_STAR_NO_TAG
+#undef PSA_WANT_ALG_CMAC
+#undef PSA_WANT_ALG_CBC_NO_PADDING
+#undef PSA_WANT_ALG_CBC_PKCS7
+#undef PSA_WANT_ALG_CFB
+#undef PSA_WANT_ALG_OFB
+#undef PSA_WANT_ALG_SHA_1
+#undef PSA_WANT_ALG_SHA_224
+#undef PSA_WANT_ALG_SHA_384
+#undef PSA_WANT_ALG_SHA_512
+#undef PSA_WANT_ALG_SHA3_224
+#undef PSA_WANT_ALG_SHA3_256
+#undef PSA_WANT_ALG_SHA3_384
+#undef PSA_WANT_ALG_SHA3_512
+#undef PSA_WANT_ALG_MD5
+#undef PSA_WANT_ALG_RIPEMD160
+#undef PSA_WANT_ALG_TLS12_PRF
+#undef PSA_WANT_ALG_TLS12_PSK_TO_MS
+#undef PSA_WANT_ALG_TLS12_ECJPAKE_TO_PMS
+#undef PSA_WANT_ALG_PBKDF2_HMAC
+#undef PSA_WANT_ALG_PBKDF2_AES_CMAC_PRF_128
+#undef PSA_WANT_ALG_JPAKE
+#undef PSA_WANT_ALG_FFDH
+#undef PSA_WANT_KEY_TYPE_DH_KEY_PAIR_BASIC
+#undef PSA_WANT_KEY_TYPE_DH_KEY_PAIR_IMPORT
+#undef PSA_WANT_KEY_TYPE_DH_KEY_PAIR_EXPORT
+#undef PSA_WANT_KEY_TYPE_DH_KEY_PAIR_GENERATE
+#undef PSA_WANT_KEY_TYPE_DH_PUBLIC_KEY
+#undef PSA_WANT_KEY_TYPE_CAMELLIA
+#undef PSA_WANT_KEY_TYPE_ARIA
+#undef PSA_WANT_KEY_TYPE_DES
+```
+
+Measured on `examples/concepts/noise_link` for an ESP32-C6 with ESP-IDF 6.0 (mbedTLS 4) at `-Os`:
+
+| image | flash code (`.text` + `.rodata`) | IRAM `.text` | `.data` | `.bss` |
+| --- | --- | --- | --- | --- |
+| as shipped | 355,248 | 32,302 | 6,544 | 57,280 |
+| `MINIMAL_BUILD` only | 335,502 | 29,148 | 5,968 | 57,248 |
+| all three parts | 276,142 | 29,006 | 5,968 | 57,152 |
+
+The crypto trim alone saves 59,360 B of flash. The trimmed image builds for the ESP32-C6. With the same `sdkconfig` lines and header, the example builds and passes (`RESULT ok`) on the `linux` target under ESP-IDF 5.5, without `MINIMAL_BUILD`, which that target does not link with. It has not been run on silicon. An image that also verifies certificates or uses TLS with certificates keeps the parts it needs: undefine only what nothing in the image uses.
+
 ## Configuration
 
 The component exposes libtracer's build-time knobs through **Kconfig** (`idf.py menuconfig` → *libtracer*, or set them in `sdkconfig` / `sdkconfig.defaults` like any IDF option):
@@ -154,7 +246,7 @@ The component exposes libtracer's build-time knobs through **Kconfig** (`idf.py 
 | `CONFIG_LIBTRACER_BUS_LINKS` | bool | n | Binds `kBusLinks = true`: the ADR-0044 peer-named tier (#1670). Selected by `CONFIG_LIBTRACER_WS_SERVER`; CAN is only offered with it. Off, the image saves ~2 KB of rv32 flash. |
 | `CONFIG_LIBTRACER_WS_SERVER` | bool | n | Compiles the WebSocket SERVER link `httpd_ws_link_t` (e.g. the SPA at `/tracer-ws`). It is a bus by construction, so it **selects** `CONFIG_LIBTRACER_BUS_LINKS` (and `CONFIG_HTTPD_WS_SUPPORT`); `httpd_ws_link.cpp` also `static_assert`s `kBusLinks`, so a bus-less WS server is a build error, never a runtime one. Needs `CONFIG_LIBTRACER_TRANSPORT_WS`. |
 | `CONFIG_LIBTRACER_SELF_HEAL_LINKS` | bool | n | Compiles the RFC-0014 S5 liveness engine and binds `kSelfHealLinks = true`, so config-created udp/tcp/ws DIALs are minted `DORMANT` and self-heal (#1470, #1670). Off, they dial eagerly and the image saves ~4.3 KB of flash. |
-| `CONFIG_LIBTRACER_NOISE_CRYPTO_PSA` | bool | n | Makes the Noise link (RFC-0033, `transport_noise.hpp`) usable over ESP-IDF's mbedTLS through PSA: the component defines `LIBTRACER_NOISE_CRYPTO_PSA` for every includer and requires mbedtls, and the option selects `CONFIG_MBEDTLS_CHACHA20_C`, `CONFIG_MBEDTLS_CHACHAPOLY_C` and, on ESP-IDF 5.5, `CONFIG_MBEDTLS_POLY1305_C` and `CONFIG_MBEDTLS_HKDF_C`. ESP-IDF's port already sets `MBEDTLS_PSA_ASSUME_EXCLUSIVE_BUFFERS`, so a frame costs no allocation. The app sizes mbedTLS's static PSA key slots itself through `MBEDTLS_USER_CONFIG_FILE`: at least 6 per Noise link plus the image's other PSA users, each 32 B for Noise (the option's help has the header; `examples/concepts/noise_link` uses it). Header-only, so off compiles none of it. On an ESP32-C6 a link costs 632 B of object and a 496 B session-state block from its `memory.state`, and two links' 12 slots cost 820 B of `.bss` ([measured](../../docs/examples/esp-idf-noise-link.md)). A NARROW image that needs PSA for nothing else is better served by libsodium. |
+| `CONFIG_LIBTRACER_NOISE_CRYPTO_PSA` | bool | n | Makes the Noise link (RFC-0033, `transport_noise.hpp`) usable over ESP-IDF's mbedTLS through PSA: the component defines `LIBTRACER_NOISE_CRYPTO_PSA` for every includer and requires mbedtls, and the option selects `CONFIG_MBEDTLS_CHACHA20_C`, `CONFIG_MBEDTLS_CHACHAPOLY_C` and, on ESP-IDF 5.5, `CONFIG_MBEDTLS_POLY1305_C` and `CONFIG_MBEDTLS_HKDF_C`. ESP-IDF's port already sets `MBEDTLS_PSA_ASSUME_EXCLUSIVE_BUFFERS`, so a frame costs no allocation. The app sizes mbedTLS's static PSA key slots itself through `MBEDTLS_USER_CONFIG_FILE`: at least 6 per Noise link plus the image's other PSA users, each 32 B for Noise (the option's help has the header; `examples/concepts/noise_link` uses it). Header-only, so off compiles none of it. On an ESP32-C6 a link costs a 640 B object, its UDP carrier's 208 B included, and a session-state block from its `memory.state` sized by role: 416 B on DIAL, 328 B on LISTEN. Two links' 12 slots cost 820 B of `.bss` ([measured](../../docs/examples/esp-idf-noise-link.md)). [A trimmed mbedTLS](#a-trimmed-mbedtls-for-a-noise-link) saves about 59 KB of flash. A NARROW image that needs PSA for nothing else is better served by libsodium. |
 | `CONFIG_LIBTRACER_CREATION_HOOKS` | bool | n | Binds `kCreationHooks = true`: a parent vertex can carry a creation hook (`graph_t::set_creation_hook`, RFC-0030 §7.2) that decides whether a data write to a missing child creates it (#2000). Off (the lean default, RFC-0030 §18 Q5), no vertex has a hook slot, `set_creation_hook` answers `SCHEMA_NOT_FOUND`, and such a write is refused with `not_found`. |
 | `CONFIG_LIBTRACER_SESSION_ADMISSION` | bool | n | Binds `kSessionAdmission = true`: the graph carries `graph_hooks_t::session_admission`, a hook offered every remote subscription before its edge is added, keyed by the session it arrived on, which may refuse it with `BACKPRESSURE`, and told again when that session departs (#1841). Off (the lean default), the graph has no slot for it and the subscribe and departure paths pay nothing. |
 | `CONFIG_LIBTRACER_READ_BUDGET` | int (0–254) | 0 | Binds `kReadBudget` (#2774): with a budget N, a READ this node terminates is answered `BACKPRESSURE` when it is beyond the session's N-th in the current run and at least two sessions have READ in that run; a session alone in a run, and every WRITE, subscribe, AWAIT, REPLY or forwarded frame, is never refused. The application closes a run with `fwd_router_t::close_read_run` on its own clock; the library reads none. 0 (the default) compiles the budget away: 0 bytes, no branch. |

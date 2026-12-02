@@ -533,7 +533,7 @@ void check_noise_transcript(const fs::path& dir, const std::string& label) {
     check(got1 && got1->flags == p1.flags && got1->counter == p1.counter,
           at + "msg1 read by the responder: flags and counter");
     const auto f2 = byte0("msg2_payload");
-    check(r.write_second(key32("responder_ephemeral_private"), f2, m2).has_value() &&
+    check(r.write_second(m1, key32("responder_ephemeral_private"), f2, m2).has_value() &&
               same(m2, "msg2"),
           at + "msg2 (50 B), written by the responder");
     const auto got2 = i.read_second(m2);

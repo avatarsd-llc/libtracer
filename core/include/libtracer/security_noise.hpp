@@ -461,27 +461,31 @@ class handshake_t {
         for (std::size_t i = 0; i < 8; ++i) out.counter |= std::uint64_t(p[1 + i]) << (8 * i);
         if ((out.flags & 0xFE) != 0) return std::unexpected(refusal_t::PAYLOAD);
         ss_ = next;
-        re_ = re;
         step_ = step_t::SECOND;
         return out;
     }
 
     /**
      * @brief Responder: write `<- e, ee` with the @p flags byte into the 50-byte @p out.
+     * @param first The first message @ref read_first accepted: `ee` takes the peer's
+     *              ephemeral key from it, so the handshake keeps no copy of that key (#2762).
      * @param e_priv The ephemeral private key, from the application's random source: fresh
      *               for each handshake, never reused, and wiped by the caller after this call
      *               (RFC-0033 §6.8).
      * @retval LOW_ORDER `DH(e, re)` is all zero; nothing is written.
      */
     [[nodiscard]] std::expected<void, refusal_t> write_second(
-        const key32_t& e_priv, std::uint8_t flags, std::span<std::byte, kSecondMessageBytes> out) {
+        std::span<const std::byte, kFirstMessageBytes> first, const key32_t& e_priv,
+        std::uint8_t flags, std::span<std::byte, kSecondMessageBytes> out) {
         if (role_ != role_t::RESPONDER || step_ != step_t::SECOND)
             return std::unexpected(refusal_t::STATE);
         key32_t pub{};
         if (!e_.set(e_priv, pub)) return std::unexpected(refusal_t::BACKEND);
         symmetric_state_t<B> next = ss_;
         if (!next.mix_hash(pub) || !next.mix_key(pub)) return std::unexpected(refusal_t::BACKEND);
-        if (const auto r = mix_ee(next, re_); !r) return r;
+        key32_t re{};
+        std::memcpy(re.data(), first.data() + 1, kDhLen);
+        if (const auto r = mix_ee(next, re); !r) return r;
         std::array<std::byte, 1 + kTagLen> ct{};
         const std::array p{static_cast<std::byte>(flags)};
         if (!next.encrypt_and_hash(cipher_, p, ct.data()))
@@ -520,7 +524,6 @@ class handshake_t {
         const auto flags = std::uint8_t(p[0]);
         if ((flags & 0xFC) != 0) return std::unexpected(refusal_t::PAYLOAD);
         ss_ = next;
-        re_ = re;
         step_ = step_t::DONE;
         return flags;
     }
@@ -567,7 +570,6 @@ class handshake_t {
     step_t step_ = step_t::FIRST; /**< @brief The next message. */
     symmetric_state_t<B> ss_;     /**< @brief The symmetric state. */
     typename B::dh_key_t e_{};    /**< @brief This side's ephemeral key pair. */
-    key32_t re_{};                /**< @brief The peer's ephemeral public key. */
     typename B::aead_t& cipher_;  /**< @brief The link's handshake cipher. */
 };
 

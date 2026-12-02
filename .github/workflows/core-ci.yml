@@ -1443,7 +1443,7 @@ jobs:
             # them. Slots are 32 B, the documented size. The count is 14, the fewest the
             # suites pass with: a test process runs both ends of a link, each at the
             # documented 6 during a rekey (#2074), and the generation test holds extra peers.
-            # A one-link image still needs the documented 8.
+            # A one-link image needs the documented 6.
             cfg="$RUNNER_TEMP/mbedtls-$v/include/mbedtls/mbedtls_config.h"
             for o in MBEDTLS_PSA_ASSUME_EXCLUSIVE_BUFFERS MBEDTLS_PSA_STATIC_KEY_SLOTS; do
               sed -i "s|^//#define $o\$|#define $o|" "$cfg"

@@ -143,7 +143,7 @@ extern "C" void app_main(void) {
     tr::mem::block_source_t& pool = tr::mem::net_source();
 
     // What a link's session state costs: a Noise link draws one block from `memory.state` (the
-    // net sub-pool by default) beyond what its UDP carrier draws.
+    // net sub-pool by default) beyond what its UDP carrier draws. The block is sized by role.
     std::size_t carrier_bytes = 0;
     {
         const std::size_t before = pool.stats().in_use;
@@ -152,15 +152,20 @@ extern "C" void app_main(void) {
     }
     app_host_t host_a;
     app_host_t host_b;
-    const std::size_t before = pool.stats().in_use;
+    std::size_t before = pool.stats().in_use;
     link_t b(tr::net::conn_role_t::LISTEN, host_b, noise_config(), std::uint16_t{0},
              std::string_view{}, std::uint16_t{0}, udp_config());
-    const std::size_t link_bytes = pool.stats().in_use - before;
+    const std::size_t listen_bytes = pool.stats().in_use - before - carrier_bytes;
+    before = pool.stats().in_use;
     link_t a(tr::net::conn_role_t::DIAL, host_a, noise_config(), std::uint16_t{0},
              std::string_view{"127.0.0.1"}, b.carrier().local_port(), udp_config());
+    const std::size_t dial_bytes = pool.stats().in_use - before - carrier_bytes;
     check(a.ok() && b.ok(), "both links came up: PSK resolved, state drawn, carriers bound");
-    std::printf("per link: %zu B object, %zu B session state (one block for both sessions)\n",
-                sizeof(link_t), link_bytes - carrier_bytes);
+    // The link object holds its UDP carrier, so the carrier is counted once, inside it.
+    std::printf(
+        "per link: %zu B object (%zu B of it the UDP carrier); session state %zu B on "
+        "DIAL, %zu B on LISTEN\n",
+        sizeof(link_t), sizeof(tr::net::udp_transport_t), dial_bytes, listen_bytes);
 
     // The responder echoes each frame back as the reply; the initiator records it.
     auto echo = [&b](std::span<const std::byte> frame) { b.send(frame); };
