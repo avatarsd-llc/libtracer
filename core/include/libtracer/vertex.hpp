@@ -3968,11 +3968,11 @@ class vertex_t {
 
     /**
      * @brief The lazily-allocated child list (null for every leaf): the owned children, sorted
-     *        by their canonical NAME record bytes, in fixed chunks of @ref kChunk entries (#2676).
+     *        by their canonical NAME record bytes, in fixed chunks of `%kChunk` entries (#2676).
      *
-     * Every chunk but the last is full, so entry `i` is `chunks[i / kChunk][i % kChunk]`, the
+     * Every chunk but the last is full, so entry `i` is `chunks[i / %kChunk][i % %kChunk]`, the
      * vertex index's own layout. Only the last chunk grows, by 4 up to 16 entries and then by
-     * a quarter up to @ref kChunk, and a full last chunk is followed by a fresh one. So no block
+     * a quarter up to `%kChunk`, and a full last chunk is followed by a fresh one. So no block
      * is ever larger than a chunk: a wide parent leaves at most one partly used chunk of slack
      * instead of a quarter of its list, and its blocks fall in the few small size classes a
      * chunk climbs through rather than in one larger class per growth step, each of which holds
@@ -4059,7 +4059,7 @@ class vertex_t {
             // Each full chunk on the way passes its last entry up into the next one.
             for (std::size_t c = i / kChunk, off = i % kChunk;; ++c, off = 0) {
                 child_entry_t* const k = chunks[c];
-                const std::size_t used = std::min(kChunk, n - c * kChunk);
+                const std::size_t used = std::min<std::size_t>(kChunk, n - c * kChunk);
                 const child_entry_t out = used == kChunk ? k[kChunk - 1] : e;
                 std::memmove(static_cast<void*>(k + off + 1), k + off,
                              (used - off - (used == kChunk ? 1 : 0)) * sizeof(child_entry_t));
@@ -4073,7 +4073,7 @@ class vertex_t {
 
         tr::mem::block_array_t<child_entry_t*> chunks; /**< @brief The chunks, in order. */
         std::uint32_t n = 0;                           /**< @brief Entries held. */
-        std::uint32_t last_cap = kChunk; /**< @brief Entries the last chunk holds; `kChunk`
+        std::uint32_t last_cap = kChunk; /**< @brief Entries the last chunk holds; `%kChunk`
                                               before the first chunk. */
     };
     /** @brief The child list, or null for a leaf; drawn from, and freed to, the source its
