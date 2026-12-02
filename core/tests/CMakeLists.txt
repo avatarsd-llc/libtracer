@@ -3450,6 +3450,40 @@ get_property(_lt_tests DIRECTORY PROPERTY TESTS)
 set_property(TEST ${_lt_tests} APPEND PROPERTY ENVIRONMENT
     "LIBTRACER_VECTORS_DIR=${LIBTRACER_VECTORS_DIR}")
 
+# #3024: the Noise suites, derived rather than listed. Every test executable in this directory
+# that links `libtracer_noise` joins the `noise_suites` build target and its test gets the
+# `noise` ctest label, so the crypto legs (core-ci `build-test-noise`) build and run exactly
+# these with `--target noise_suites` and `ctest -L '^noise$'`. A suite that gains a Noise
+# variant is covered by its link line alone. Its test is found by name, `<test>_test` or
+# `<test>_runner`; a Noise-linked executable with no such test stops the configure.
+if(TARGET libtracer_noise)
+    add_custom_target(noise_suites)
+    get_property(_libtracer_tests DIRECTORY PROPERTY TESTS)
+    get_property(_libtracer_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
+    foreach(_target IN LISTS _libtracer_targets)
+        get_target_property(_type ${_target} TYPE)
+        if(NOT _type STREQUAL "EXECUTABLE")
+            continue()
+        endif()
+        get_target_property(_libs ${_target} LINK_LIBRARIES)
+        if(NOT "libtracer_noise" IN_LIST _libs)
+            continue()
+        endif()
+        add_dependencies(noise_suites ${_target})
+        set(_labelled FALSE)
+        foreach(_test IN LISTS _libtracer_tests)
+            if(_target STREQUAL "${_test}_test" OR _target STREQUAL "${_test}_runner")
+                set_property(TEST ${_test} APPEND PROPERTY LABELS noise)
+                set(_labelled TRUE)
+            endif()
+        endforeach()
+        if(NOT _labelled)
+            message(FATAL_ERROR "${_target} links libtracer_noise but no test runs it as "
+                                "<test>_test or <test>_runner, so the crypto legs would skip it")
+        endif()
+    endforeach()
+endif()
+
 # #2599: every test above without its own TIMEOUT gets the default (core/CMakeLists.txt). Keep
 # this the last line, so a test added later picks it up.
 libtracer_default_test_timeouts()
