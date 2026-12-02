@@ -478,6 +478,15 @@ that breaks one of them is a finding; cite the rule.
   one pushes to a branch already queued for the train, except the
   rebase-for-landing. Push-only publishing jobs (docs deploy, perf ratchet and
   history, image publish) are unchanged.
+- **Module legs run once on the approved head, before queueing** (#3029). A PR
+  that touches a transport or module behind a build option (quic, webtransport,
+  ws and wt interop, conformance, the mesh testbed, the PlatformIO CAN build, the
+  cortex-m0 footprint) gets one run of those workflows on its approved head: the
+  maintainer adds the `module-ci` label, and every workflow whose path filter
+  matches the diff runs its jobs on that `labeled` event. A workflow whose paths
+  the diff misses runs nothing. A push, or any other label, still skips them, so
+  a later push needs the label removed and added again for another run. The PR
+  is queued only when those legs are green.
 - **ctest runs 4 tests at a time on pushes and landings, serially nightly and on
   tags** (#2448). core-ci sets `CTEST_PARALLEL_LEVEL`; the sleep- and poll-based
   suites are `RUN_SERIAL` in `core/tests/CMakeLists.txt`, so they still run alone. A
