@@ -613,7 +613,7 @@ class noise_link_t final : public transport_t {
     };
 
     /** @brief What one link holds about its sessions in either role: the head of its one
-     *         block from `memory.state`, which @ref dial_state_t or @ref listen_state_t ends. */
+     *         block from `memory.state`, which each role's own tail ends. */
     struct state_t {
         noise::symmetric_state_t<B> keyed{}; /**< @brief The state after the prologue and PSK. */
         typename B::aead_t hs_cipher{};      /**< @brief The handshake cipher (§8). */
