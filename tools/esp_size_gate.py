@@ -91,7 +91,9 @@ TRANSPORT_ROWS = (
     # that session's tenancy (item 108).
     # 9,326 -> 9,390 B (+64): #2910, a flat TCP listener reports each session's departure
     # through the facet's departure slot (the override and its vtable slots).
-    ("stream (TCP)", ("transport_tcp", "builtin_transport_tcp"), 9390, None),
+    # 9,390 -> 9,442 B (+52): #2304, the dial starts nonblocking and concludes on the first
+    # writable turn (on_dial), so a dial no longer blocks the constructor.
+    ("stream (TCP)", ("transport_tcp", "builtin_transport_tcp"), 9442, None),
     # 8,896 -> 9,080 B (#2147): the poll loops give way to turn functions, the write-interest
     # arm and disarm, and the thread-per-link fallback's block (maintainer ruling 60).
     # 9,080 -> 9,262 B: ruling 73 (2026-11-11), #2751 teardown fix; follow-up #2801 buys back
@@ -118,7 +120,9 @@ TRANSPORT_ROWS = (
     # refusals (enumerate_peer_stats; enumerate_peers is the same walk).
     # 9,510 -> 9,562 B (+52): #2888, a flush with nothing waiting returns before its claim
     # (inlined at the endpoint's two writability flushes).
-    ("socket endpoint (shared by UDP and TCP)", ("posix_endpoint",), 9562, None),
+    # 9,562 -> 9,766 B (+204): #2304, the nonblocking dial's start, its SO_ERROR conclusion
+    # and the open-on-dialed step (dial_start, dial_connected, open_dialed).
+    ("socket endpoint (shared by UDP and TCP)", ("posix_endpoint",), 9766, None),
     ("CAN (transport_can + TWAI link)", ("transport_can", "twai_link", "socketcan_link_stub"),
      None, "compiled, not linked: full_node creates no CAN connection, so --gc-sections drops it"),
     ("WebSocket (httpd server + client link)", ("httpd_ws_link", "esp_ws_client_link"),
