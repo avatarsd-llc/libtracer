@@ -30,7 +30,13 @@ on:
     tags: ["v*"]
   schedule:
     - cron: "0 0 * * *"
+  # MODULE LEGS ON THE APPROVED HEAD (#3029, docs/agents/pr-review.md). Adding the
+  # `module-ci` label runs the jobs once on the current head; `paths` still applies to
+  # a `labeled` event, so a PR outside them runs nothing. Any other label, and a push
+  # to a labelled PR, still skips (the `if:` reads the label of THIS event). Only a push
+  # or `module-ci` cancels a run in flight; any other label queues behind it.
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
     paths:
       - "core/src/transport_webtransport.cpp"
       - "core/include/libtracer/transport_webtransport.hpp"
@@ -50,7 +56,7 @@ env:
 
 jobs:
   wt-interop:
-    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/'))
+    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || (github.event.action != 'labeled' && startsWith(github.head_ref, 'batch/')) || (github.event.action == 'labeled' && github.event.label.name == 'module-ci'))
     runs-on: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","ci-local"]') || 'ubuntu-24.04' }}
     container:
       image: ghcr.io/avatarsd-llc/libtracer-ci:noble-c24fa6268d1d
@@ -227,4 +233,4 @@ jobs:
 
 concurrency:
   group: wt-interop-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.sha }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && (github.event.action != 'labeled' || github.event.label.name == 'module-ci') }}
