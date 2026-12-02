@@ -1607,10 +1607,13 @@ set_tests_properties(walk_yield PROPERTIES TIMEOUT 300)
 # #2872 — a subtree walk's tables draw from the receiving link's source: the composed read and
 # the `:children[]` listing given a source draw only from it, a refusing one answers
 # BACKPRESSURE with no fallback, and the resolver passes `inbound_ref_t::walk` through.
-add_executable(walk_source_test walk_source_test.cpp)
-target_link_libraries(walk_source_test PRIVATE libtracer)
-libtracer_test_warnings(walk_source_test)
-add_test(NAME walk_source COMMAND walk_source_test)
+# Net-plane only: its resolver case links `op_resolver_t::resolve` (MODULE GATING, above).
+if(LIBTRACER_NET_PLANE)
+    add_executable(walk_source_test walk_source_test.cpp)
+    target_link_libraries(walk_source_test PRIVATE libtracer)
+    libtracer_test_warnings(walk_source_test)
+    add_test(NAME walk_source COMMAND walk_source_test)
+endif()
 
 # RFC-0025 §4.1.2 (Amendment 3, clause 5) — propagate's FOLD emission mode: ONE
 # RFC-0005 §B branch-write frame per swept subtree instead of RFC-0008 §D's one

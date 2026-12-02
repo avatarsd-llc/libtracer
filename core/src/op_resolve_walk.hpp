@@ -718,9 +718,9 @@ template <class N, class ReplyError>
     graph_t& graph, const parsed_fwd_t<N>& req, vertex_handle_t v, std::string_view inbound_link,
     std::string_view subject, const view::view_t* frame_view, mem::mem_backend_t& flat,
     mem::mem_backend_t& egress, mem::mem_backend_t& ack, mem::mem_backend_t& retained,
-    mem::block_source_t* walk, const reply_route_t& route, const ReplyError& reply_error,
-    const field_path_t& field, op_resolver_t::reverse_ref_fn_t reverse_ref_fn,
-    void* reverse_ref_ctx, link_token_seam_t link_token, await_defer_seam_t await_defer) {
+    const reply_route_t& route, const ReplyError& reply_error, const field_path_t& field,
+    op_resolver_t::reverse_ref_fn_t reverse_ref_fn, void* reverse_ref_ctx,
+    link_token_seam_t link_token, await_defer_seam_t await_defer) {
     // The success reply's `src` seed (RFC-0029 §6.2): this node's PAIR for the target vertex,
     // the last element of the forward route, which every relaying hop then prepends to. Errors
     // keep the residual NAMEs (`route`), which is the anti-enumeration property in code: a
@@ -777,8 +777,10 @@ template <class N, class ReplyError>
         // One read type (RFC-0028 D11): a `:field` read composes a value, a plain value
         // read hands back a REFERENCE to the published one, and both arrive as a
         // `value_ref_t` the reply assembly reads without copying.
-        // A walk's tables draw from the receiving link's source (#2872); null when local.
-        result_t<value_ref_t> r = graph.read(v, field, subject, walk);  // empty field: the value
+        // A walk's tables draw from the receiving link's source (#2872), read off the inbound
+        // the token seam already carries (a new parameter cost the client rx stack 16 B).
+        result_t<value_ref_t> r =
+            graph.read(v, field, subject, link_token.inbound->walk);  // empty field: the value
         if (!r) return error_reply(route, r.error(), egress);
         // The composed-root case: graph.read may SUCCEED (a folded ~hundreds-of-links
         // snapshot) yet the reply's own link-table reserve fail on the fragmented heap.
@@ -1011,10 +1013,10 @@ template <class N>
 [[nodiscard, gnu::always_inline]] inline result_t<view::rope_t> resolve_node(
     graph_t& graph, const N& root, std::string_view inbound_link, std::string_view subject,
     const view::view_t* frame_view, mem::mem_backend_t& flat, mem::mem_backend_t& egress,
-    mem::mem_backend_t& ack, mem::mem_backend_t& retained, mem::block_source_t* walk,
-    op_resolver_t::reverse_ref_fn_t reverse_ref_fn = &op_resolver_t::no_reverse_ref,
-    void* reverse_ref_ctx = nullptr, const wire::path_ref_element_t* dst_target = nullptr,
-    link_token_seam_t link_token = {}, await_defer_seam_t await_defer = {}) {
+    mem::mem_backend_t& ack, mem::mem_backend_t& retained,
+    op_resolver_t::reverse_ref_fn_t reverse_ref_fn, void* reverse_ref_ctx,
+    const wire::path_ref_element_t* dst_target, link_token_seam_t link_token,
+    await_defer_seam_t await_defer) {
     result_t<parsed_fwd_t<N>> parsed = parse_fwd(root);
     if (!parsed) return std::unexpected(parsed.error());
     parsed_fwd_t<N>& req = *parsed;
@@ -1170,7 +1172,7 @@ template <class N>
         v = *found;
     }
     return apply_op(graph, req, *v, inbound_link, subject, frame_view, flat, egress, ack, retained,
-                    walk, route, reply_error, *field, reverse_ref_fn, reverse_ref_ctx, link_token,
+                    route, reply_error, *field, reverse_ref_fn, reverse_ref_ctx, link_token,
                     await_defer);
 }
 
