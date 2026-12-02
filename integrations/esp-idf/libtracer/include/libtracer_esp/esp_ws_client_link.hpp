@@ -278,9 +278,9 @@ struct esp_ws_client_config_t {
      *         pthread default.
      *
      *  libtracer uses at most 5,296 B of the calling task's stack on `recv_loop`, borrowed
-     *  arm (`memory.rx` unset), and at most 6,592 B on the owning arm (`memory.rx` set):
+     *  arm (`memory.rx` unset), and at most 6,624 B on the owning arm (`memory.rx` set):
      *  the worst static path on esp32c6, branch writes included, pinned by
-     *  `tools/esp_stack_gate.py` (#2871, #2879). The platform's frames and an application
+     *  `tools/esp_stack_gate.py` (#2871, #2879, #2872). The platform's frames and an application
      *  handler's or subscriber's own frames are not counted in it. */
     std::size_t recv_stack = 0;
     /**

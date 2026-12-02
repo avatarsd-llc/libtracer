@@ -122,6 +122,15 @@ struct inbound_ref_t {
      * filter and handler as `write_ctx_t::link`; no other operation reads it.
      */
     const net::link_kind_t* link_kind = nullptr;
+    /**
+     * @brief The receiving link's own source, which a subtree walk's tables draw from (#2872):
+     *        the composed read and the `:children[]` listing. Receiver pays, so a peer that
+     *        starts large walks exhausts its own link's budget and is answered `BACKPRESSURE`.
+     *        Null for a resolution that names none: the graph's table source. The router never
+     *        passes null: a frame with no receive context (its by-name `on_frame` door) gets
+     *        `rx_for(nullptr)`, the router's shared rx source, the same one its decode uses.
+     */
+    mem::block_source_t* walk = nullptr;
 
     /** @brief A resolve with no peer identity: the subject is the link name itself. */
     constexpr inbound_ref_t() noexcept = default;
@@ -139,15 +148,17 @@ struct inbound_ref_t {
                  (!std::same_as<std::remove_cvref_t<S>, inbound_ref_t>)
     constexpr inbound_ref_t(const S& inbound_link) noexcept  // NOLINT(*-explicit-*)
         : link(inbound_link) {}
-    /** @brief The full form the router builds: a link name, its frame's peer, and the
-     *         opaque token its subject supplier resolves that peer against. */
+    /** @brief The full form the router builds: a link name, its frame's peer, the opaque token
+     *         its subject supplier resolves that peer against, the link's kind and its source. */
     constexpr inbound_ref_t(std::string_view inbound_link, net::peer_handle_t inbound_peer,
                             const void* supplier_origin,
-                            const net::link_kind_t* inbound_kind = nullptr) noexcept
+                            const net::link_kind_t* inbound_kind = nullptr,
+                            mem::block_source_t* walk_source = nullptr) noexcept
         : link(inbound_link),
           peer(inbound_peer),
           origin(supplier_origin),
-          link_kind(inbound_kind) {}
+          link_kind(inbound_kind),
+          walk(walk_source) {}
 };
 
 /**

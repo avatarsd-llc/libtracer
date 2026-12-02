@@ -777,7 +777,10 @@ template <class N, class ReplyError>
         // One read type (RFC-0028 D11): a `:field` read composes a value, a plain value
         // read hands back a REFERENCE to the published one, and both arrive as a
         // `value_ref_t` the reply assembly reads without copying.
-        result_t<value_ref_t> r = graph.read(v, field, subject);  // empty field: the value
+        // A walk's tables draw from the receiving link's source (#2872), read off the inbound
+        // the token seam already carries (a new parameter cost the client rx stack 16 B).
+        result_t<value_ref_t> r =
+            graph.read(v, field, subject, link_token.inbound->walk);  // empty field: the value
         if (!r) return error_reply(route, r.error(), egress);
         // The composed-root case: graph.read may SUCCEED (a folded ~hundreds-of-links
         // snapshot) yet the reply's own link-table reserve fail on the fragmented heap.
@@ -1011,9 +1014,9 @@ template <class N>
     graph_t& graph, const N& root, std::string_view inbound_link, std::string_view subject,
     const view::view_t* frame_view, mem::mem_backend_t& flat, mem::mem_backend_t& egress,
     mem::mem_backend_t& ack, mem::mem_backend_t& retained,
-    op_resolver_t::reverse_ref_fn_t reverse_ref_fn = &op_resolver_t::no_reverse_ref,
-    void* reverse_ref_ctx = nullptr, const wire::path_ref_element_t* dst_target = nullptr,
-    link_token_seam_t link_token = {}, await_defer_seam_t await_defer = {}) {
+    op_resolver_t::reverse_ref_fn_t reverse_ref_fn, void* reverse_ref_ctx,
+    const wire::path_ref_element_t* dst_target, link_token_seam_t link_token,
+    await_defer_seam_t await_defer) {
     result_t<parsed_fwd_t<N>> parsed = parse_fwd(root);
     if (!parsed) return std::unexpected(parsed.error());
     parsed_fwd_t<N>& req = *parsed;

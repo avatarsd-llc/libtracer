@@ -2017,7 +2017,8 @@ result_t<value_ref_t> graph_t::composed_or_backpressure(view::rope_t&& r) const 
     return std::unexpected(status_t::NOT_FOUND);
 }
 
-result_t<value_ref_t> graph_t::read(vertex_handle_t vh, std::string_view caller) const {
+result_t<value_ref_t> graph_t::read(vertex_handle_t vh, std::string_view caller,
+                                    mem::block_source_t* walk) const {
     vertex_t* v = vh.get();
     if (!acl_allows(v, caller, acl_right_t::READ))
         return std::unexpected(status_t::PERMISSION_DENIED);
@@ -2030,7 +2031,7 @@ result_t<value_ref_t> graph_t::read(vertex_handle_t vh, std::string_view caller)
         // The composed branch read BUILDS a value, so it wraps rather than shares. Measured
         // 1.00x against the old copy-out (30 paired samples): the subtree walk dominates the
         // one control block this costs.
-        return read_subtree_folded(vh, caller);
+        return read_subtree_folded(vh, caller, walk);
     }
     value_ref_t sp = v->read_stored();  // lock-free
     if (!sp) return std::unexpected(status_t::NOT_FOUND);
@@ -4077,7 +4078,8 @@ struct folded_own_t {
 
 }  // namespace
 
-result_t<value_ref_t> graph_t::read_children_folded(vertex_handle_t vh) const {
+result_t<value_ref_t> graph_t::read_children_folded(vertex_handle_t vh,
+                                                    mem::block_source_t* walk) const {
     vertex_t* v = vh.get();
     // Synthesized listing (ADR-0044): a live bus-peer snapshot, already one contiguous
     // view — a fold has nothing to gather, so it crosses as a single-link value,
@@ -4103,7 +4105,10 @@ result_t<value_ref_t> graph_t::read_children_folded(vertex_handle_t vh) const {
     // READ routes to — see append_folded_node for the full seam argument, which the
     // composed-root fold below shares verbatim.
     mem::mem_backend_t& hdr_backend = *value_backend_;
-    view::rope_t members{*tables_};
+    // Both chains are peer-sized (one link per member), so a peer's request draws them from the
+    // receiving link's own source (#2872), and a refusal there is the BACKPRESSURE below.
+    mem::block_source_t& tables = walk_tables(walk);
+    view::rope_t members{tables};
     std::size_t members_len = 0;
     bool oom = false;
     {
@@ -4122,7 +4127,7 @@ result_t<value_ref_t> graph_t::read_children_folded(vertex_handle_t vh) const {
             members_len += folded_hdr_len(body) + body;
         });
     }
-    view::rope_t out{*tables_};
+    view::rope_t out{tables};
     if (oom || !append_folded_node(out, hdr_backend, members_len, nullptr, nullptr))
         return std::unexpected(status_t::BACKPRESSURE);
     // The member count is already in hand, so take the join as ONE sized growth instead of
@@ -4136,8 +4141,8 @@ result_t<value_ref_t> graph_t::read_children_folded(vertex_handle_t vh) const {
     return composed_or_backpressure(std::move(out));
 }
 
-result_t<value_ref_t> graph_t::read_subtree_folded(vertex_handle_t vh,
-                                                   std::string_view caller) const {
+result_t<value_ref_t> graph_t::read_subtree_folded(vertex_handle_t vh, std::string_view caller,
+                                                   mem::block_source_t* walk) const {
     vertex_t* root = vh.get();
     if (!acl_allows(root, caller, acl_right_t::READ))
         return std::unexpected(status_t::PERMISSION_DENIED);
@@ -4171,10 +4176,12 @@ result_t<value_ref_t> graph_t::read_subtree_folded(vertex_handle_t vh,
     // load, and the node's OWN body contribution (its NAME record below the root; its
     // stored TLV's total length verbatim). Descendant HANDLER on_read seams are NOT
     // invoked — the composed read serves landed LKVs only.
-    // The node table is a core array over the table source (#873 phase 1, #1778), which
-    // relocates `snap_node_t`'s reference by move. The node COUNT is peer-chosen, like the
-    // collect stack below it.
-    mem::block_array_t<snap_node_t> nodes(*tables_);
+    // The node table is a core array (#873 phase 1, #1778), which relocates `snap_node_t`'s
+    // reference by move. The node COUNT is peer-chosen, like the collect stack below it, so
+    // the table, the stack and the reply chain all draw from the receiving link's own source
+    // when a peer's request drives the read (#2872); a local read draws the graph's.
+    mem::block_source_t& tables = walk_tables(walk);
+    mem::block_array_t<snap_node_t> nodes(tables);
     // The reply's exact final link count, summed as each node is collected, so the reply rope
     // reserves its heap chain ONCE (nothrow) and every append below is guaranteed
     // non-reallocating. A composed-root reply is thousands of links on a fragmented heap — the
@@ -4199,7 +4206,7 @@ result_t<value_ref_t> graph_t::read_subtree_folded(vertex_handle_t vh,
         // draws from the node's own resource instead of the global heap. The node COUNT is
         // peer-chosen (it picks which composed root to READ), so this is exactly the growth
         // a peer can drive to exhaustion.
-        mem::block_array_t<work_t> stack(*tables_);
+        mem::block_array_t<work_t> stack(tables);
         // `nodes` draws from the same store. A lambda cannot return the error, so a refused
         // push (a node or a child) latches `refused` and the loop propagates it after each
         // visit. A waiting writer (#2846) latches it too, and answers the same BACKPRESSURE.
@@ -4256,9 +4263,9 @@ result_t<value_ref_t> graph_t::read_subtree_folded(vertex_handle_t vh,
     for (std::size_t i = nodes.size(); i-- > 1;)
         nodes[nodes[i].parent].body_len += folded_hdr_len(nodes[i].body_len) + nodes[i].body_len;
 
-    // ONE refusable growth for the whole frame: the chain draws one block from the graph's
-    // table source (#2288), and a refusal is BACKPRESSURE here, before any link is taken.
-    view::rope_t out{*tables_};
+    // ONE refusable growth for the whole frame: the chain draws one block from the walk's
+    // source (#2288, #2872), and a refusal is BACKPRESSURE here, before any link is taken.
+    view::rope_t out{tables};
     if (!out.try_reserve(total_links)) return std::unexpected(status_t::BACKPRESSURE);
 
     // Pass 3 — emit, in array (= pre-order = wire) order, through the one member emitter the
@@ -4497,12 +4504,12 @@ result_t<void> graph_t::propagate_folded_impl(vertex_t* v) {
 }
 
 result_t<value_ref_t> graph_t::read(vertex_handle_t vh, const field_path_t& field,
-                                    std::string_view caller) const {
+                                    std::string_view caller, mem::block_source_t* walk) const {
     // One read type (RFC-0028 D11): every arm answers a `value_ref_t`. The empty field IS the
     // value read, so it hands back the published reference itself; every other arm composes a
     // value nothing published and wraps it once, at the bottom.
-    if (field.empty()) return read(vh, caller);
-    return read_field_composed(vh, field, caller);
+    if (field.empty()) return read(vh, caller, walk);
+    return read_field_composed(vh, field, caller, walk);
 }
 
 result_t<std::size_t> graph_t::read_subscribers(vertex_handle_t vh,
