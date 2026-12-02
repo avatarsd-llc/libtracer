@@ -213,13 +213,8 @@ struct tcp_dial_rig_t : io_rig_t {
         peer_->set_receiver(heard_rx_);
         link_ = std::make_unique<tr::net::tcp_transport_t>(
             "127.0.0.1", peer_->local_port(), tr::net::tcp_config_t{.wait = m_.wait()});
-        // The listener sends only once its accept has finished: a frame it heard from the link
-        // was read on the session that accept opened.
-        up_ = tr::testing::teardown::eventually([&] {
-            link_->send(frame());
-            std::this_thread::sleep_for(5ms);
-            return heard_.load() != 0;
-        });
+        // The dial concludes once a row starts the link (#2304); the rows poke until the
+        // listener's accept has opened the session, so nothing here waits for it.
     }
     ~tcp_dial_rig_t() {
         link_.reset();
@@ -227,7 +222,7 @@ struct tcp_dial_rig_t : io_rig_t {
     }
     tcp_dial_rig_t(const tcp_dial_rig_t&) = delete;
     tcp_dial_rig_t& operator=(const tcp_dial_rig_t&) = delete;
-    bool ok() { return up_ && link_->ok() && peer_->ok(); }
+    bool ok() { return link_->ok() && peer_->ok(); }
     transport_t& link() { return *link_; }
     void poke() { peer_->send(frame()); }
     void destroy_link() { link_.reset(); }
@@ -241,7 +236,6 @@ struct tcp_dial_rig_t : io_rig_t {
     };
     std::unique_ptr<tr::net::tcp_transport_t> peer_;
     std::unique_ptr<tr::net::tcp_transport_t> link_;
-    bool up_ = false;
 };
 
 /** @brief The TCP stream server (slot server), one dialled session. */

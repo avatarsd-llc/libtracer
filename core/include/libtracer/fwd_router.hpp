@@ -527,6 +527,17 @@ class fwd_router_t {
     /** @brief The source the router's long-lived link state draws from (@ref
      * router_planes_t::link_src). */
     [[nodiscard]] mem::block_source_t& link_source() const noexcept { return *link_src_; }
+
+    /** @brief Where a child link's own up and down reports are forwarded (#2304): called with
+     *         the child's name, on the reporting link's thread, before a down evicts. */
+    using link_state_sink_t = void (*)(void* ctx, std::string_view link_name, bool up);
+    /** @brief Install (or, with null, clear) the one @ref link_state_sink_t — the
+     *         connection plane's, which publishes an eagerly dialed connection's liveness on
+     *         its vertex (#2304). */
+    void set_link_state_sink(link_state_sink_t fn, void* ctx) noexcept {
+        state_sink_ctx_.store(ctx, std::memory_order_relaxed);
+        state_sink_.store(fn, std::memory_order_release);
+    }
     /** @brief The DEFAULT terminus-arena / rx-scratch source. A child that carries its own
      *         (ADR-0067 §3) is not reported here — that one is the child's. */
     [[nodiscard]] mem::block_source_t& rx_source() const noexcept { return *rx_; }
@@ -2006,6 +2017,9 @@ class fwd_router_t {
     // The long-lived link-state substrate (#603 defect 1 / #873 family 3): receive contexts,
     // bus token caches, interned kinds and bound-path scratch draw from it.
     mem::block_source_t* const link_src_;
+    /** @brief The installed @ref link_state_sink_t and its context, or null (#2304). */
+    std::atomic<link_state_sink_t> state_sink_{nullptr};
+    std::atomic<void*> state_sink_ctx_{nullptr};
     mem::block_source_t* rx_;     // DEFAULT terminus-arena source, NOTHROW (#588);
                                   // a child may carry its own (ADR-0067 §3)
     mem::mem_backend_t* flat_;    // every rope flatten the router performs (#730);

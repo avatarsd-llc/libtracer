@@ -29,6 +29,7 @@
 #include <mutex>
 #include <span>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -202,6 +203,9 @@ void run_contract() {
     // A dialling link spawns its receive thread only when armed (#2247); a no-op elsewhere.
     pair.a().start_receiving();
     pair.b().start_receiving();
+    // A dial concludes on the wait (#2304): both ends up before the first frame.
+    for (int i = 0; i < 3000 && !(pair.a().link_up() && pair.b().link_up()); ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
 
     // 1. A single frame sent a()->b() arrives byte-identical.
     pair.b().set_receiver(to_coll);

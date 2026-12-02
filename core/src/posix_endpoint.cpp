@@ -6,6 +6,7 @@
 #include "libtracer/posix_endpoint.hpp"
 
 #include <arpa/inet.h>
+#include <fcntl.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <sys/uio.h>
@@ -507,6 +508,42 @@ void stream_endpoint_t::accept_one(int listen_fd, function_ref_t<bool(int)> on_a
 
 void stream_endpoint_t::relisten(int listen_fd, wait_source_t::fire_t fire) {
     (void)attach(src_, listen_fd, fire);
+}
+
+int stream_endpoint_t::dial_start(std::string_view host, std::uint16_t port) noexcept {
+    sockaddr_in peer{};
+    peer.sin_family = AF_INET;
+    peer.sin_port = htons(port);
+    if (!parse_ipv4(host, peer.sin_addr)) return -1;
+    const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return -1;
+    // Nonblocking for the connect alone (#2304): it returns at once, and the socket's first
+    // writable or hang-up readiness on the wait concludes it.
+    const int flags = ::fcntl(fd, F_GETFL, 0);
+    if (flags < 0 || ::fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0 ||
+        (::connect(fd, reinterpret_cast<sockaddr*>(&peer), sizeof(peer)) < 0 &&
+         errno != EINPROGRESS)) {
+        ::close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+bool stream_endpoint_t::dial_connected(int fd) noexcept {
+    int err = 0;
+    socklen_t len = sizeof(err);
+    if (::getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len) < 0 || err != 0) return false;
+    const int flags = ::fcntl(fd, F_GETFL, 0);
+    return flags >= 0 && ::fcntl(fd, F_SETFL, flags & ~O_NONBLOCK) == 0;
+}
+
+void stream_endpoint_t::open_dialed(int fd, wait_source_t::fire_t fire, bool write) {
+    conn_fd_.store(fd, std::memory_order_relaxed);
+    tx_moved_.store(true, std::memory_order_relaxed);  // a new peer starts alive (#2198)
+    rx_moved_.store(true, std::memory_order_relaxed);
+    src_.fire = fire;  // the driving thread's own record, read by it on the next turn
+    waiter().want_write(src_, write);
+    egress_.open(peer_);  // release: a sender that claims the role then sees the fd
 }
 
 // ---------------------------------------------------------------------------

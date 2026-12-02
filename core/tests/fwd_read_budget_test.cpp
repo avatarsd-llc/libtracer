@@ -398,6 +398,7 @@ struct tcp_client_t {
                                                           tr::net::tcp_config_t{})) {
         link->set_receiver(sink);
         link->start_receiving();
+        (void)tr::testing::await_up(*link);  // the dial concludes on the wait (#2304)
     }
     /** @brief The receiver: one locked tally. */
     struct sink_t {

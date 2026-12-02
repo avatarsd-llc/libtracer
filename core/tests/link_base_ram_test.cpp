@@ -269,7 +269,9 @@ void run_ws_client_sends() {
         tr::net::ws_client_config_t cfg{};
         cfg.memory.io = &src;
         tr::net::ws_client_transport_t client("127.0.0.1", server.local_port(), cfg);
-        check(client.ok(), "ws client handshaken");
+        check(client.ok() && client.start_receiving(), "ws client dialing");
+        for (int i = 0; i < 3000 && !client.link_up(); ++i) std::this_thread::sleep_for(1ms);
+        check(client.link_up(), "ws client handshaken (the dial concludes on the wait, #2304)");
         std::this_thread::sleep_for(50ms);
         before = src.live.load(std::memory_order_relaxed);
 

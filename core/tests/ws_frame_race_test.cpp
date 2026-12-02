@@ -305,6 +305,7 @@ void test_client_queue_race() {
                                           {.memory = {.io = &egress}});
     check(client.ok(), "client connected");
     client.start_receiving();
+    check(tr::testing::await_up(client), "client: the dial concluded (#2304)");
     if (!server.ok() || !client.ok()) return;
 
     std::size_t nested = 0;
@@ -348,6 +349,7 @@ void test_server_two_doors_race() {
     check(client.ok(), "client connected");
     client.set_receiver(sink);
     client.start_receiving();
+    check(tr::testing::await_up(client), "client: the dial concluded (#2304)");
     if (!server.ok() || !client.ok()) return;
 
     // The directed door, where the build has one: the one peer's own endpoint.

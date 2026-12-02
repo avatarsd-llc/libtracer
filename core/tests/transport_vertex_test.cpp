@@ -1576,10 +1576,12 @@ void test_refused_dial_is_transport_down() {
     // dial hits. Asserted directly because since the #1548 S5 flip the engine no longer runs
     // this factory on the CREATION path, so a creating write is no longer where the mapping is
     // observable on a stock build.
+    // A dial no longer connects in its constructor (#2304): what `!ok()` still catches at once
+    // is a dial that cannot begin, such as a host that is not an IPv4 literal.
     const auto direct =
-        tr::net::make_checked<tr::net::tcp_transport_t>(tr::mem::net_source(), "127.0.0.1", dead);
+        tr::net::make_checked<tr::net::tcp_transport_t>(tr::mem::net_source(), "not-an-ip", dead);
     check(!direct.has_value() && direct.error() == status_t::TRANSPORT_DOWN,
-          "a refused tcp dial => TRANSPORT_DOWN (the pre-#929 answer was NOT_FOUND)");
+          "a dial that cannot begin => TRANSPORT_DOWN (the pre-#929 answer was NOT_FOUND)");
 
     const auto w =
         node.write(path_t("/net/tcp-client/conn"), conn_spec("refused", dead, "tcp", "127.0.0.1"));
@@ -1591,10 +1593,15 @@ void test_refused_dial_is_transport_down() {
         check(read_link_state_byte(node, "/net/tcp-client/refused") == 0,
               "and the connection rests DORMANT with the peer down");
     } else {
-        check(!w.has_value() && w.error() == status_t::TRANSPORT_DOWN,
-              "eager build: the refused dial fails the creating write with TRANSPORT_DOWN");
-        check(!node.find(path_t::parse("/net/tcp-client/refused")->key()).has_value(),
-              "and the refused dial left no connection vertex behind");
+        // The connect concludes on the wait (#2304): the creation succeeds with the vertex
+        // DIALING, and the refused connect's report then rests it DORMANT.
+        check(w.has_value(), "eager build: the creating write begins the dial and succeeds");
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+        while (read_link_state_byte(node, "/net/tcp-client/refused") != 0 &&
+               std::chrono::steady_clock::now() < until)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        check(read_link_state_byte(node, "/net/tcp-client/refused") == 0,
+              "and the refused connect's report rests the connection DORMANT");
     }
 
     // The wire disposition this status now carries — the consequence the collapse inverted.

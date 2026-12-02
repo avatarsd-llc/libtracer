@@ -234,7 +234,7 @@ void self_heal_link_t::halt(bool defer) {
     }
     if (started) worker_.join();
     // Tear the sockets down with `m_` RELEASED: each destruction joins a receive thread
-    // that may itself be blocked in on_socket_down waiting for `m_`.
+    // that may itself be blocked reporting its state against `m_`.
     // The live socket joins the corpses, so every socket leaves the same way: shut down here,
     // while the engine is alive, whoever holds it last.
     sock_t* dead = nullptr;
@@ -374,40 +374,43 @@ bool self_heal_link_t::wire_socket(sock_t& sock) {
             },
             &sock);
     }
-    const bool went_down = sock.link->set_link_state_notifier(
+    // Both edges (#2304): a dial is in flight until its socket reports up or down.
+    return sock.link->set_link_state_notifier(
         [](void* c, bool up) {
-            if (up) return;  // the socket is UP when this attempt returns; only a loss heals
             auto* const s = static_cast<sock_t*>(c);
-            s->self->on_socket_down(*s);
+            const std::lock_guard l(s->self->m_);
+            s->self->conclude_locked(*s, up);
         },
         &sock);
-    // A receive that could not start (#2288: its stack refused) is a socket dead on arrival:
-    // the same failed attempt as a went-down, retried on the engine's backoff.
-    return !sock.link->start_receiving() || went_down;
 }
 
-void self_heal_link_t::on_socket_down(sock_t& sock) {
-    const std::lock_guard l(m_);
-    if (stop_) return;
-    // A corpse's late report (its recv thread firing after a heal already replaced it)
-    // must not kill the healthy successor: only the LIVE generation's loss transitions.
-    if (sock.gen != live_gen_ || !inner_ || state_ != link_state_t::UP) return;
-    park_locked(std::move(inner_));
-    live_gen_ = 0;
-    // Loss while in use → self-heal (refcount > 0); loss with nothing bound → dormant,
-    // no background retry (§4). State flips HERE so ops fail fast immediately; the
-    // publish is the worker's (sole publisher — this runs on the socket's own thread). The
-    // loss is the event that releases the heal's first attempt; later ones wait for `backoff`
-    // on the app's clock, or for the next event when no clock drives the link (#2304).
-    state_ = refs_ > 0 ? link_state_t::RECONNECTING : link_state_t::DORMANT;
-    attempt_due_ = refs_ > 0;
-    retry_at_ = 0;
+void self_heal_link_t::conclude_locked(sock_t& sock, bool up) {
+    // A corpse's late report (its thread firing after a heal already replaced it) must not
+    // touch the successor: only the LIVE generation's report transitions.
+    if (stop_ || sock.gen != live_gen_ || !inner_) return;
+    const bool was_up = state_ == link_state_t::UP;
+    if (up) {
+        if (was_up) return;
+        state_ = link_state_t::UP;  // the dial in flight concluded
+    } else {
+        park_locked(std::move(inner_));
+        live_gen_ = 0;
+        // Loss while in use → self-heal (refcount > 0); loss with nothing bound → dormant,
+        // no background retry (§4). A LOSS releases the heal's first attempt; a failed dial
+        // waits for `backoff` on the app's clock, or for the next event when no clock drives
+        // the link (#2304).
+        state_ = refs_ > 0 ? link_state_t::RECONNECTING : link_state_t::DORMANT;
+        attempt_due_ = was_up && refs_ > 0;
+        if (was_up) retry_at_ = 0;
+    }
+    // State flips HERE so ops answer at once; the publish is the worker's (sole publisher —
+    // this may run on the socket's own thread).
     publish_pending_ = true;
     ensure_worker_locked();
     cv_.notify_all();
 }
 
-bool self_heal_link_t::attempt_locked(std::unique_lock<tr::mutex_t>& l) {
+void self_heal_link_t::attempt_locked(std::unique_lock<tr::mutex_t>& l) {
     l.unlock();
     // Validate the stored config bytes fresh per attempt and read them in place (the node
     // borrows raw_config_, which outlives it); the factory re-parses its kind-private keys
@@ -428,23 +431,31 @@ bool self_heal_link_t::attempt_locked(std::unique_lock<tr::mutex_t>& l) {
         sock->self = this;
         sock->src = &src_;
         sock->gen = gen_ctr_.fetch_add(1, std::memory_order_relaxed) + 1;
-        // Sinks + notifier + start, BEFORE the socket is adopted: a kind whose receive
-        // thread starts in its constructor is already draining, and the sinks route into
-        // this engine's rx_, which the router wired at add_child — frames have somewhere
-        // to land from the first instant (#1025).
+        // Sinks + notifier BEFORE the socket is adopted: a kind whose receive thread starts
+        // in its constructor is already draining, and the sinks route into this engine's
+        // rx_, which the router wired at add_child — frames have somewhere to land from the
+        // first instant (#1025).
         went_down = wire_socket(*sock.get());
     }
     l.lock();
-    if (stop_ || went_down) {
-        // Torn down concurrently, or already dead: the just-built socket is a corpse
-        // (destroyed by stop() or the reaper outside m_), never adopted.
+    if (stop_ || went_down || !sock) {
+        // Torn down concurrently, refused, or already dead: the just-built socket is a
+        // corpse (destroyed by stop() or the reaper outside m_), never adopted; a failed
+        // attempt heals only under a standing binding (§4).
         park_locked(std::move(sock));
-        return false;
+        state_ = refs_ > 0 ? link_state_t::RECONNECTING : link_state_t::DORMANT;
+        publish_pending_ = true;
+        return;
     }
-    if (!sock) return false;
-    inner_ = std::move(sock);
-    live_gen_ = inner_->gen;
-    return true;
+    // Adopted while its dial is in flight (#2304), BEFORE it starts: the notifier that
+    // concludes the dial then finds it live. A kind already up (one with no dial to wait
+    // for) concludes here; a receive that could not start (#2288) is a dial that failed.
+    inner_ = sock;
+    live_gen_ = sock->gen;
+    l.unlock();
+    const bool started = sock->link->start_receiving();
+    l.lock();
+    if (!started || sock->link->link_up()) conclude_locked(*sock.get(), started);
 }
 
 void self_heal_link_t::worker_main() {
@@ -469,29 +480,29 @@ void self_heal_link_t::worker_main() {
             continue;
         }
         if (state_ == link_state_t::RECONNECTING && refs_ == 0) {
-            // The last standing release stops the heal (§4): dormant, no further attempt.
+            // The last standing release stops the heal (§4): dormant, no further attempt, and
+            // a dial in flight is dropped.
+            park_locked(std::move(inner_));
+            live_gen_ = 0;
             attempt_due_ = false;
             state_ = link_state_t::DORMANT;
             publish_unlocked(l, link_state_t::DORMANT);
             continue;
         }
         attempt_due_ = false;
+        if (inner_) continue;  // a dial in flight (its notifier concludes it), or UP
         if (state_ == link_state_t::DORMANT) {
             // dormant → dialing: the demand dial (first-ever or resumed), §4.
             state_ = link_state_t::DIALING;
             publish_unlocked(l, link_state_t::DIALING);
             if (stop_) break;
         } else if (state_ != link_state_t::RECONNECTING) {
-            continue;  // a stale release: the link came up meanwhile
+            continue;  // a stale release
         }
-        const bool up = attempt_locked(l);
-        if (stop_) break;
-        // A failed attempt heals only under a standing binding, forever (§4: no attempt cap,
-        // no terminal state); a lone one-shot's failed dial re-dormants with NO retry.
-        state_ = up          ? link_state_t::UP
-                 : refs_ > 0 ? link_state_t::RECONNECTING
-                             : link_state_t::DORMANT;
-        publish_unlocked(l, state_);
+        // The attempt leaves the dial in flight, or concluded with its publish owed. A failed
+        // attempt heals only under a standing binding, forever (§4: no attempt cap, no
+        // terminal state); a lone one-shot's failed dial re-dormants with NO retry.
+        attempt_locked(l);
     }
     worker_id_ = {};
 }

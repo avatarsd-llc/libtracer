@@ -252,6 +252,7 @@ struct rep_t {
     for (std::size_t i = 0; i < active; ++i) {
         dialers.push_back(std::make_unique<tr::net::tcp_transport_t>("127.0.0.1", port));
         dialers.back()->start_receiving();
+        (void)bench::await_link_up(*dialers.back());
     }
 
     // WAIT FOR THE FIXTURE, do not sleep for it. The server accepts at most ONE peer per poll

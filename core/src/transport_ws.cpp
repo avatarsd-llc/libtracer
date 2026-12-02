@@ -461,7 +461,7 @@ ws_client_transport_t::ws_client_transport_t(std::string_view host, std::uint16_
                                              const ws_client_config_t& config)
     // Every masked frame this link sends is egress store (#1661, #2267): drawn from
     // `memory.io` per send, not from the process heap, and never kept past its write.
-    : stream_endpoint_t(config.memory.io != nullptr ? *config.memory.io : mem::net_source(), true,
+    : stream_endpoint_t(config.memory.io != nullptr ? *config.memory.io : mem::net_source(),
                         config.wait),
       backend_(config.memory.rx),
       pipelined_(config.memory.state_or_default()),
@@ -489,67 +489,78 @@ ws_client_transport_t::ws_client_transport_t(std::string_view host, std::uint16_
     seed ^= reinterpret_cast<std::uintptr_t>(this);
     mask_state_.store(seed, std::memory_order_relaxed);
 
-    const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
-    if (fd < 0) return;
-
-    sockaddr_in peer{};
-    peer.sin_family = AF_INET;
-    peer.sin_port = htons(port);
-    if (!parse_ipv4(host, peer.sin_addr) ||
-        ::connect(fd, reinterpret_cast<sockaddr*>(&peer), sizeof(peer)) < 0) {
-        ::close(fd);
-        return;
-    }
-
-    // Bytes the server pipelined behind its 101 — carried out of the handshake and into
-    // the recv loop's buffer, never re-read from the socket (they are already off it).
-    mem::bytes_t pipelined(pipelined_.source());  // connection state: `memory.state`
-    if (!handshake(fd, host, port, pipelined)) {
-        ::close(fd);
-        return;
-    }
-
-    conn_fd_.store(fd, std::memory_order_relaxed);
-    // The two facts diverge from here (#1059): came_up_ is the ok() answer, written once
-    // and never reverting; connected_ is the link_up() liveness the driving thread's
-    // teardown clears.
-    came_up_ = true;
-    connected_.store(true, std::memory_order_relaxed);
-    pipelined_ = std::move(pipelined);
-    // Two-phase bring-up (#1025): the socket goes on the wait in `start_receiving()`, never
-    // here. A wait begun here could decode a message the server pushed on connect before the
-    // owner installs a sink, and the empty slot would drop it silently. The pipelined bytes
-    // stay parked until then.
+    // The connect is begun here; the wait concludes it and runs the opening handshake as two
+    // readiness turns (#2304): nothing blocks. ok() says the dial began, link_up() that the
+    // 101 opened the connection, and the link-state notifier reports either end. Two-phase
+    // bring-up (#1025): the socket goes on the wait in `start_receiving()`, never here, so a
+    // message the server pushes on connect has a sink to land in.
+    dial_fd_ = dial_start(host, port);
+    came_up_ = dial_fd_ >= 0;
 }
 
 bool ws_client_transport_t::start_receiving() {
-    if (!came_up_) return true;  // handshake failed: nothing to serve, and ok() says so
+    const int fd = dial_fd_;
+    if (fd < 0) return true;  // the dial failed: nothing to serve, and ok() says so
     // One-shot: `posix_endpoint_t::start` may be called at most once per endpoint, and this
-    // is reachable both from the constructor (one-phase) and from an owner that calls it
-    // unconditionally on every link it wires.
+    // is reachable from an owner that calls it unconditionally on every link it wires.
     if (recv_started_.exchange(true, std::memory_order_relaxed)) return true;
-    const int fd = conn_fd_.load(std::memory_order_relaxed);
     rx_state_ = mem::make_poly<rx_t>(pipelined_.source(), *backend_);
-    // `pipelined_` is the driving thread's from here on: the first turn feeds it. Write
-    // interest is armed so that turn comes at once, on a socket that may stay quiet, when
-    // there are pipelined bytes to feed or a frame a send held before now.
+    // Armed for write: the connect concludes on the socket's first writable (or hang-up).
     if (rx_state_ && start(recv_stack_, *stack_src_) &&
-        attach(src_, fd, &ws_client_transport_t::on_conn,
-               pipelined_.size() != 0 || peer_.wants_write()))
+        attach(src_, fd, &ws_client_transport_t::on_dial, true))
         return true;
-    // A refused receive state or wait (#2288) is the connection dying before its first message:
-    // closed, and ok() false. The owner hears it from the return, not from a link-down fired under
+    // A refused receive state or wait (#2288) is the dial dying before it concluded: closed,
+    // and ok() false. The owner hears it from the return, not from a link-down fired under
     // whatever lock it holds while it wires the link.
-    teardown_peer(fd);
-    connected_.store(false, std::memory_order_relaxed);
+    ::close(dial_fd_.exchange(-1));
     came_up_ = false;
     return false;
+}
+
+void ws_client_transport_t::fail_dial() {
+    dial_fd_.store(-1);
+    depart();  // off the wait, closed; every send meanwhile was a counted drop
+    notify_down();
+}
+
+void ws_client_transport_t::on_dial(void* ctx, wait_source_t& self, std::uint8_t ready) {
+    (void)ready;  // writable or hung up: either concludes the connect, as SO_ERROR says
+    auto& link = *static_cast<ws_client_transport_t*>(static_cast<posix_endpoint_t*>(ctx));
+    if (link.shut_seq()) return;  // a shut link keeps its socket for the destructor
+    const int fd = self.fd.load(std::memory_order_relaxed);
+    // The Upgrade request, then the 101 on the next readable turn (`on_answer`).
+    if (!dial_connected(fd) || !link.send_upgrade(fd)) {
+        link.fail_dial();
+        return;
+    }
+    self.fire = &ws_client_transport_t::on_answer;  // the driving thread's own record
+    link.waiter().want_write(self, false);
+}
+
+void ws_client_transport_t::on_answer(void* ctx, wait_source_t& self, std::uint8_t ready) {
+    (void)ready;
+    auto& link = *static_cast<ws_client_transport_t*>(static_cast<posix_endpoint_t*>(ctx));
+    if (link.shut_seq()) return;
+    const int fd = self.fd.load(std::memory_order_relaxed);
+    const int got = link.read_answer(fd);
+    if (got == 0) return;  // the header block is not in yet: the next readable turn reads on
+    if (got < 0) {
+        link.fail_dial();
+        return;
+    }
+    // Open. The bytes the server pipelined behind its 101 are fed on the connection's first
+    // turn, armed so it comes at once on a socket that may stay quiet.
+    link.dial_fd_.store(-1);
+    link.connected_.store(true, std::memory_order_relaxed);
+    link.open_dialed(fd, &ws_client_transport_t::on_conn, link.pipelined_.size() != 0);
+    link.notify_up();
 }
 
 ws_client_transport_t::~ws_client_transport_t() {
     stop_and_join();  // FIRST: a callback touches conn_fd_
     // A leftover fd (one never put on the wait) is closed by ~stream_endpoint_t after this
-    // body.
+    // body; a dial that never opened is ours.
+    if (const int fd = dial_fd_.exchange(-1); fd >= 0) ::close(fd);
 }
 
 void ws_client_transport_t::shut_down() { shut_down_stream(); }
@@ -617,74 +628,87 @@ void ws_client_transport_t::send_masked(std::span<const std::span<const std::byt
         lane);
 }
 
-bool ws_client_transport_t::handshake(int fd, std::string_view host, std::uint16_t port,
-                                      mem::bytes_t& pipelined) {
-    pipelined.clear();
-    // A fresh 16-byte nonce (RFC 6455 §4.1) base64'd into Sec-WebSocket-Key.
+/** @brief The 24-character `Sec-WebSocket-Key` (RFC 6455 §4.1) of the 16-byte nonce drawn
+ *         from @p seed, into @p text. */
+static std::string_view upgrade_key(std::uint64_t seed,
+                                    std::array<char, ws::base64_len(16)>& text) {
     std::array<std::byte, 16> nonce{};
-    std::uint64_t s = mask_state_.load(std::memory_order_relaxed) ^ 0xD1B54A32D192ED03ull;
+    std::uint64_t s = seed ^ 0xD1B54A32D192ED03ull;
     for (auto& b : nonce) {
         s = s * 6364136223846793005ull + 1442695040888963407ull;
         b = static_cast<std::byte>((s >> 56) & 0xFFu);
     }
-    std::array<char, ws::base64_len(16)> key_text{};
-    const std::string_view key(key_text.data(), ws::base64_into(nonce, key_text));
+    return {text.data(), ws::base64_into(nonce, text)};
+}
 
-    // Built on the stack (#1780): `host` is an IPv4 literal (it parsed as one above), so the
-    // request is fixed text plus at most 15 + 5 + 24 characters; 192 holds the worst case
-    // (160) with room, and a request that did not fit is never sent.
+bool ws_client_transport_t::send_upgrade(int fd) {
+    pipelined_.clear();
+    // The key's seed is kept until the 101 is read, which is checked against it.
+    key_seed_ = mask_state_.load(std::memory_order_relaxed);
+    std::array<char, ws::base64_len(16)> key_text{};
+    const std::string_view key = upgrade_key(key_seed_, key_text);
+    // The Host header names the peer the socket connected to: an IPv4 literal and a port.
+    sockaddr_in peer{};
+    socklen_t plen = sizeof(peer);
+    std::array<char, INET_ADDRSTRLEN> host_text{};
+    if (::getpeername(fd, reinterpret_cast<sockaddr*>(&peer), &plen) < 0 ||
+        ::inet_ntop(AF_INET, &peer.sin_addr, host_text.data(), host_text.size()) == nullptr)
+        return false;
+    const std::string_view host(host_text.data());
     std::array<char, 8> port_text{};
     const std::string_view port_view(
-        port_text.data(),
-        static_cast<std::size_t>(
-            std::to_chars(port_text.data(), port_text.data() + port_text.size(), port).ptr -
-            port_text.data()));
+        port_text.data(), static_cast<std::size_t>(
+                              std::to_chars(port_text.data(), port_text.data() + port_text.size(),
+                                            ntohs(peer.sin_port))
+                                  .ptr -
+                              port_text.data()));
+    // Built on the stack (#1780): fixed text plus at most 15 + 5 + 24 characters; 192 holds
+    // the worst case (160) with room, and a request that did not fit is never sent.
     text_buf_t<192> req;
     req << "GET / HTTP/1.1\r\nHost: " << host << ":" << port_view
         << "\r\nUpgrade: websocket\r\n"
            "Connection: Upgrade\r\n"
            "Sec-WebSocket-Key: "
         << key << "\r\nSec-WebSocket-Version: 13\r\n\r\n";
-    if (!req.ok) return false;
     // Nonblocking (#2252): the request is far smaller than a fresh socket's send buffer, so a
     // socket that does not take all of it at once is not one to dial. No sender can race it:
-    // the fd is not published to conn_fd_ until the handshake has succeeded.
-    if (write_all(fd, req.bytes()).outcome != write_outcome_t::COMPLETE) return false;
+    // the fd is not published to conn_fd_ until the 101 has opened the connection.
+    return req.ok && write_all(fd, req.bytes()).outcome == write_outcome_t::COMPLETE;
+}
 
-    // Read the response header block (CRLFCRLF) with plain blocking reads: no receive
-    // timeout (#2147). A server that never answers holds the dial, as the connect does.
-    mem::bytes_t resp(pipelined.source());  // connection state: the link's `memory.state`
-    std::array<std::byte, 1024> chunk;
-    std::size_t hdr_end = std::string_view::npos;
-    while (hdr_end == std::string_view::npos) {
-        // The PRE-AUTH budget, applied to the READ rather than to the buffer afterwards
-        // (#934): ask the socket for only what is left of it, so the accumulation can never
-        // pass the budget by even one byte and nothing has to be discarded after the fact.
-        // Exhausted with no CRLFCRLF in hand ⇒ the server is not answering a handshake:
-        // count it and fail the dial (the count-then-close disposition).
-        const std::size_t room = max_handshake_ - resp.size();
-        if (room == 0) {
-            drops_.count_malformed_rx();
-            return false;
-        }
-        const ssize_t n = ::recv(fd, chunk.data(), std::min(chunk.size(), room), 0);
-        if (n <= 0) return false;  // peer closed / error
-        if (!resp.append(chunk.data(), static_cast<std::size_t>(n))) return false;  // store refused
-        hdr_end = as_text(resp).find("\r\n\r\n");
-        // The budget bounds the HEADER scan only. Once CRLFCRLF is in hand everything past
-        // it is frame bytes — bounded by `max_frame`, not by this — and a large frame
-        // pipelined behind the 101 must not be read as a header block that never ends.
-        // Whatever of it did not fit the budget is still on the socket for `serve` to read.
+int ws_client_transport_t::read_answer(int fd) {
+    // The response header block (CRLFCRLF), accumulated in `pipelined_` across readable turns.
+    // The PRE-AUTH budget is applied to the READ rather than to the buffer afterwards (#934):
+    // ask the socket for only what is left of it, so the accumulation never passes the budget.
+    // Exhausted with no CRLFCRLF in hand: the server is not answering a handshake, counted.
+    // Read straight into `pipelined_`'s tail, a window at a time: no stack buffer on the
+    // driving thread, and no copy.
+    const std::size_t have = pipelined_.size();
+    const std::size_t room = max_handshake_ - have;
+    if (room == 0) {
+        drops_.count_malformed_rx();
+        return -1;
     }
-
+    const std::size_t want = std::min<std::size_t>(room, 512);
+    if (!pipelined_.resize_for_overwrite(have + want)) return -1;  // the source refused
+    const ssize_t n = ::recv(fd, pipelined_.data() + have, want, MSG_DONTWAIT);
+    const bool later = n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK);
+    // Back to what was read (a shrink, which never draws).
+    (void)pipelined_.resize_for_overwrite(have + static_cast<std::size_t>(n > 0 ? n : 0));
+    if (later) return 0;
+    if (n <= 0) return -1;  // peer closed / error
+    const std::size_t hdr_end = as_text(pipelined_).find("\r\n\r\n");
+    if (hdr_end == std::string_view::npos) return 0;
     // Validate against the HEADER BLOCK alone: the tail may be arbitrary frame bytes, and
     // neither the `101` search nor the header scan may take a match out of them.
-    if (!ws::upgrade_accepted(as_text(resp).substr(0, hdr_end + 4), key)) return false;
-
-    // Bytes pipelined past the header are the start of the frame stream — they are already
-    // off the socket, so `serve` can never read them again. Carry them over, exactly as
-    // `ws_server_transport_t::read_handshake` does on the accept side.
-    return pipelined.append(resp.data() + hdr_end + 4, resp.size() - hdr_end - 4);
+    std::array<char, ws::base64_len(16)> key_text{};
+    if (!ws::upgrade_accepted(as_text(pipelined_).substr(0, hdr_end + 4),
+                              upgrade_key(key_seed_, key_text)))
+        return -1;
+    // Bytes past the header are the start of the frame stream, already off the socket: they
+    // stay, alone, for the connection's first turn, exactly as the accept side carries them.
+    pipelined_.erase_front(hdr_end + 4);
+    return 1;
 }
 
 /**

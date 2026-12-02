@@ -151,26 +151,17 @@ prefix_framing_t<Deliver> prefix_framing(std::size_t max_frame, drop_tally_t<>& 
 
 tcp_transport_t::tcp_transport_t(std::string_view peer_host, std::uint16_t peer_port,
                                  const tcp_config_t& config)
-    : stream_endpoint_t(config.memory.io_or_default(), true, config.wait),
+    : stream_endpoint_t(config.memory.io_or_default(), config.wait),
       backend_(config.memory.rx),
       recv_stack_(config.recv_stack),
       stack_src_(&config.memory.stack_or_default()) {
     const std::size_t max_frame = config.max_frame;
     max_frame_ = length_prefix_framer_t::configured_cap(max_frame);  // tighten-only (#1035)
-    const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
-    if (fd < 0) return;
-
-    sockaddr_in peer{};
-    peer.sin_family = AF_INET;
-    peer.sin_port = htons(peer_port);
-    if (!parse_ipv4(peer_host, peer.sin_addr) ||
-        ::connect(fd, reinterpret_cast<sockaddr*>(&peer), sizeof(peer)) < 0) {
-        ::close(fd);
-        return;
-    }
-    set_nodelay(fd);
-    conn_fd_.store(fd, std::memory_order_relaxed);
-    came_up_ = true;  // the ok() fact (#1059): the dial succeeded; liveness is link_up()
+    // The connect is begun here and concluded on the wait (#2304): nothing blocks. The socket
+    // waits in sock_fd_ until its conclusion; ok() says the dial began, link_up() that it
+    // connected, and the link-state notifier reports either end.
+    sock_fd_ = dial_start(peer_host, peer_port);
+    came_up_ = sock_fd_ >= 0;
     // Two-phase bring-up (#1045): the socket goes on the wait in `start_receiving()`, never
     // here. A wait begun here could decode a frame the peer pushed on connect before the
     // owner installs a sink, and the empty slot would drop it with no counter moving.
@@ -179,74 +170,90 @@ tcp_transport_t::tcp_transport_t(std::string_view peer_host, std::uint16_t peer_
 bool tcp_transport_t::start_receiving() {
     // A LISTEN link began waiting in its constructor: its one `start` is spent.
     if (listen_) return true;
-    const int fd = conn_fd_.load(std::memory_order_relaxed);
+    const int fd = sock_fd_;
     if (fd < 0) return true;  // the dial failed: there is no socket to serve, and ok() says so
     // One-shot: `posix_endpoint_t::start` may be called at most once per endpoint, and this
     // is reachable both from the one-phase constructor and from an owner that calls it
     // unconditionally on every link it wires.
     if (recv_started_.exchange(true, std::memory_order_relaxed)) return true;
-    // Write interest is armed for the first turn only when a send held a frame before now, so
-    // the driving thread resumes it; otherwise the driver never writes until a send holds.
-    if (start(recv_stack_, *stack_src_) &&
-        attach(src_, fd, &tcp_transport_t::on_conn, peer_.wants_write()))
+    // Armed for write: the connect concludes on the socket's first writable (or hang-up).
+    if (start(recv_stack_, *stack_src_) && attach(src_, fd, &tcp_transport_t::on_dial, true))
         return true;
-    // A refused wait (#2288) is the connection dying before its first byte: closed, and
-    // ok() false. The owner hears it from the return, not from a link-down fired under
-    // whatever lock it holds while it wires the link.
-    teardown_peer(fd);
+    // A refused wait (#2288) is the dial dying before it concluded: closed, and ok() false.
+    // The owner hears it from the return, not from a link-down fired under whatever lock it
+    // holds while it wires the link.
+    ::close(sock_fd_.exchange(-1));
     came_up_ = false;
     return false;
 }
 
+void tcp_transport_t::on_dial(void* ctx, wait_source_t& self, std::uint8_t ready) {
+    (void)self;
+    (void)ready;  // writable or hung up: either concludes the connect, as SO_ERROR says
+    auto& link = *static_cast<tcp_transport_t*>(static_cast<posix_endpoint_t*>(ctx));
+    // A shut link keeps its socket for the destructor and reports nothing: shut_down's caller
+    // is the one tearing it down.
+    if (link.shut_seq()) return;
+    const int fd = link.sock_fd_.exchange(-1);
+    if (!dial_connected(fd)) {
+        link.depart();  // off the wait, closed, a counted drop for every send meanwhile
+        link.notify_down();
+        return;
+    }
+    set_nodelay(fd);
+    link.open_dialed(fd, &tcp_transport_t::on_conn);
+    link.notify_up();
+}
+
 tcp_transport_t::tcp_transport_t(std::uint16_t bind_port, const tcp_config_t& config)
     // A listener: the peer stays closed until an accept opens it.
-    : stream_endpoint_t(config.memory.io_or_default(), false, config.wait),
+    : stream_endpoint_t(config.memory.io_or_default(), config.wait),
       listen_(true),
       backend_(config.memory.rx) {
     const std::size_t max_frame = config.max_frame;
     const std::size_t recv_stack = config.recv_stack;
     max_frame_ = length_prefix_framer_t::configured_cap(max_frame);  // tighten-only (#1035)
-    listen_fd_ = ::socket(AF_INET, SOCK_STREAM, 0);
-    if (listen_fd_ < 0) return;
+    sock_fd_ = ::socket(AF_INET, SOCK_STREAM, 0);
+    if (sock_fd_ < 0) return;
 
     const int one = 1;
-    ::setsockopt(listen_fd_, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+    ::setsockopt(sock_fd_, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
 
     sockaddr_in local{};
     local.sin_family = AF_INET;
     local.sin_addr.s_addr = htonl(INADDR_ANY);
     local.sin_port = htons(bind_port);
-    if (::bind(listen_fd_, reinterpret_cast<sockaddr*>(&local), sizeof(local)) < 0 ||
-        ::listen(listen_fd_, 1) < 0) {
-        ::close(listen_fd_);
-        listen_fd_ = -1;
+    if (::bind(sock_fd_, reinterpret_cast<sockaddr*>(&local), sizeof(local)) < 0 ||
+        ::listen(sock_fd_, 1) < 0) {
+        ::close(sock_fd_);
+        sock_fd_ = -1;
         return;
     }
     sockaddr_in bound{};
     socklen_t blen = sizeof(bound);
-    if (::getsockname(listen_fd_, reinterpret_cast<sockaddr*>(&bound), &blen) == 0)
+    if (::getsockname(sock_fd_, reinterpret_cast<sockaddr*>(&bound), &blen) == 0)
         bound_port_ = ntohs(bound.sin_port);
 
     // A refused wait (#2288) leaves the listener inert: ok() false.
     if (!start(recv_stack, config.memory.stack_or_default()) ||
-        !attach(src_, listen_fd_, &tcp_transport_t::on_listen)) {
-        ::close(listen_fd_);
-        listen_fd_ = -1;
+        !attach(src_, sock_fd_, &tcp_transport_t::on_listen)) {
+        ::close(sock_fd_);
+        sock_fd_ = -1;
     }
 }
 
 tcp_transport_t::~tcp_transport_t() {
     stop_and_join();  // FIRST: a callback touches the fds released below
-    // A leftover peer fd (one never put on the wait) is closed by
-    // ~stream_endpoint_t after this body; the listen socket is ours.
-    if (listen_fd_ >= 0) ::close(listen_fd_);
+    // A leftover peer fd (one never put on the wait) is closed by ~stream_endpoint_t after
+    // this body; the listen socket, or a dial that never concluded, is ours.
+    if (sock_fd_ >= 0) ::close(sock_fd_);
 }
 
 void tcp_transport_t::shut_down() {
     shut_down_stream();
     // A callback in flight may still read the listen socket: it is only shut down here, and
     // the destructor closes it and frees its port.
-    release_listen(listen_fd_);
+    release_listen(sock_fd_);
 }
 
 void tcp_transport_t::send(std::span<const std::byte> frame) {
@@ -307,7 +314,7 @@ void tcp_transport_t::on_conn(void* ctx, wait_source_t& self, std::uint8_t ready
     // link down, after the teardown and with no lock held. A listener waits for the next peer.
     link.depart();
     link.notify_down();
-    if (link.listen_) link.relisten(link.listen_fd_, &tcp_transport_t::on_listen);
+    if (link.listen_) link.relisten(link.sock_fd_, &tcp_transport_t::on_listen);
 }
 
 void tcp_transport_t::on_listen(void* ctx, wait_source_t& self, std::uint8_t ready) {
@@ -317,7 +324,7 @@ void tcp_transport_t::on_listen(void* ctx, wait_source_t& self, std::uint8_t rea
     // The one-peer accept/serve/teardown shape is stream_endpoint_t's; only the socket
     // options and the fresh ingress are this link's.
     link.accept_one(
-        link.listen_fd_,
+        link.sock_fd_,
         [&link](int fd) {
             set_nodelay(fd);
             link.ingress_.reset();

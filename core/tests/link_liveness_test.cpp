@@ -78,11 +78,22 @@ struct fake_sock_t final : tr::net::transport_t {
     void send(std::span<const std::byte>) override { sent.fetch_add(1); }
     void send(std::span<const std::span<const std::byte>>) override { sent.fetch_add(1); }
 
+    /** @brief Liveness: true from construction unless the script built it with its dial
+     *         in flight (#2304), then true from @ref come_up. */
+    std::atomic<bool> up{true};
+    [[nodiscard]] bool link_up() const noexcept override { return up.load(); }
+
     /** @brief The remote hangup: fire the down-notifier (a protected base seam). */
-    void die() { notify_down(); }
+    void die() {
+        up.store(false);
+        notify_down();
+    }
     /** @brief The connection coming up: fire the link-state notifier with `up = true`
      *         (#2147). */
-    void come_up() { notify_up(); }
+    void come_up() {
+        up.store(true);
+        notify_up();
+    }
 };
 
 /**
@@ -99,6 +110,8 @@ struct dial_script_t {
                                                  in-flight-attempt join is bounded, the
                                                  way a real connect deadline bounds it. */
     int attempts = 0;                /**< @brief Factory runs so far. */
+    bool in_flight = false;          /**< @brief A socket is built with its dial in flight
+                                                 (not up until `come_up`), #2304. */
     std::vector<fake_sock_t*> built; /**< @brief Every socket ever constructed. */
     tr::net::conn_settings_t last;   /**< @brief The settings the factory last saw. */
 
@@ -153,6 +166,7 @@ void declare_fake_engine_module(transport_vertex_t& net, dial_script_t& script) 
             s->outcomes.pop_front();
             if (!up) return std::unexpected(status_t::TRANSPORT_DOWN);
             auto sock = tr::mem::make_poly<fake_sock_t>(src);
+            sock->up.store(!s->in_flight);
             s->built.push_back(sock.get());
             return sock;
         },
@@ -532,6 +546,65 @@ void test_up_from_live_socket_heals_nothing() {
         check(script.attempts == 1 && script.built.size() == 1,
               "no retry was dialed and no socket built");
     }
+    check(net.release_link("net/fake-client/a").has_value(), "release_link drops the hold");
+    check(await_state(node, "/net/fake-client/a", link_state_t::DORMANT),
+          "the last release re-dormants the link");
+}
+
+/**
+ * @brief #2304: the engine reads a dial as in flight until the socket's notifier concludes
+ *        it. The factory returning is no longer the connection: the link stays DIALING, its
+ *        sends counted drops, until the socket reports up; a socket that reports down instead
+ *        is a failed attempt (a lone one-shot re-dormants, a standing binding heals).
+ */
+void test_dial_in_flight_until_the_notifier() {
+    std::printf("S5: a dial is in flight until the socket's notifier concludes it (#2304):\n");
+    dial_script_t script;  // outlives `net`: the engine's factory copy holds its address
+    script.in_flight = true;
+    graph_t node;
+    fwd_router_t router(node);
+    transport_vertex_t net(node, router);
+    declare_fake_engine_module(net, script);
+    const script_guard_t guard{script};  // bounded teardown even on a failing test
+    (void)node.write(path_t("/net/fake-client/conn"), fake_spec("a", 1));
+    tr::net::transport_t* const link = tr::testing::link_of(net, "net/fake-client/a");
+
+    // A lone one-shot: the send kicks a dial whose socket reports down.
+    const std::byte frame[1] = {std::byte{0x00}};
+    link->send(frame);
+    check(script.await_attempts(1), "the send kicked a dial");
+    script.script(true);
+    const auto built = [&] {
+        const std::lock_guard l(script.m);
+        return script.built.size();
+    };
+    while (built() < 1) std::this_thread::sleep_for(1ms);
+    std::this_thread::sleep_for(20ms);  // the worker's adopt; nothing it may publish waits
+    check(
+        state_byte(node, "/net/fake-client/a") == static_cast<std::uint8_t>(link_state_t::DIALING),
+        "the factory returned, but the link is still DIALING");
+    check(!link->link_up(), "...and not up");
+    link->send(frame);
+    check(script.built[0]->sent.load() == 0 && dropped_tx(net, "net/fake-client/a") == 2,
+          "a send while the dial is in flight is a counted drop, never the socket's");
+    script.built[0]->die();
+    check(await_state(node, "/net/fake-client/a", link_state_t::DORMANT),
+          "a lone one-shot whose dial reported down re-dormants");
+
+    // A standing binding: the next dial's socket reports up.
+    check(net.acquire_link("net/fake-client/a").has_value(), "acquire_link takes the hold");
+    check(script.await_attempts(2), "the acquire kicked a second dial");
+    script.script(true);
+    while (built() < 2) std::this_thread::sleep_for(1ms);
+    std::this_thread::sleep_for(20ms);
+    check(
+        state_byte(node, "/net/fake-client/a") == static_cast<std::uint8_t>(link_state_t::DIALING),
+        "the second dial is in flight too");
+    script.built[1]->come_up();
+    check(await_state(node, "/net/fake-client/a", link_state_t::UP),
+          "the socket's up concludes the dial: UP");
+    link->send(frame);
+    check(script.built[1]->sent.load() == 1, "and a send now reaches the socket");
     check(net.release_link("net/fake-client/a").has_value(), "release_link drops the hold");
     check(await_state(node, "/net/fake-client/a", link_state_t::DORMANT),
           "the last release re-dormants the link");
@@ -1274,6 +1347,7 @@ int main() {
     test_lone_oneshot_failure_redormants();
     test_loss_at_refcount_zero_redormants();
     test_standing_binding_selfheals();
+    test_dial_in_flight_until_the_notifier();
     test_up_from_live_socket_heals_nothing();
     test_release_during_heal_stops_retry();
     test_remove_while_healing_tears_down();

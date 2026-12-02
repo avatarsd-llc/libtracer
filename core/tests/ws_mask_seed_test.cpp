@@ -94,7 +94,8 @@ void dial_once(int lfd, std::uint16_t port, seen_t& out) {
     {
         tr::net::ws_client_transport_t client("127.0.0.1", port);
         out.self = reinterpret_cast<std::uintptr_t>(&client);
-        if (client.ok()) {
+        // The handshake runs on the wait once started (#2304).
+        if (client.ok() && client.start_receiving() && tr::testing::await_up(client)) {
             const std::byte one[1] = {std::byte{0x01}};
             client.send(std::span<const std::byte>(one));
         }

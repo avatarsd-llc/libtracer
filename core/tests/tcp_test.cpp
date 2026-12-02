@@ -146,6 +146,7 @@ void test_raw_frame_duplex() {
     tcp_transport_t dialer("127.0.0.1", listener.local_port());
     check(dialer.ok(), "dialer connected");
     dialer.start_receiving();
+    check(tr::testing::await_up(dialer), "dialer: the dial concluded (#2304)");
 
     listener.set_receiver(listener_rx);
     dialer.set_receiver(dialer_rx);
@@ -160,6 +161,70 @@ void test_raw_frame_duplex() {
     listener.send(f2);
     check(at_dialer.wait_for_count(1, 2000ms), "listener->dialer frame received");
     check(at_dialer.count() == 1 && at_dialer.at(0) == f2, "reply bytes are identical");
+}
+
+/**
+ * @brief #2304: a dial never waits. The constructor only begins the connect (ok() true at
+ *        once, link_up() false); the wait concludes it, and the link-state notifier reports
+ *        the connection up. A send before then is a counted drop, never a wait.
+ */
+void test_dial_concludes_on_the_wait() {
+    std::printf("TCP transport — a dial begins in its constructor and concludes on the wait:\n");
+    frame_sink_t at_listener;
+    auto listener_rx = [&](std::span<const std::byte> f) { at_listener.push(f); };
+    std::atomic<int> ups{0};
+    std::atomic<int> downs{0};
+    tcp_transport_t listener(std::uint16_t{0});
+    listener.set_receiver(listener_rx);
+    tcp_transport_t dialer("127.0.0.1", listener.local_port());
+    check(dialer.ok(), "the dial began (ok() says so, not that it connected)");
+    check(!dialer.link_up(), "not up before the wait concluded the connect");
+    const auto early = test_frame(3, 0x21);
+    dialer.send(early);
+    check(dialer.drop_stats().dropped_tx == 1, "a send before up is one counted drop");
+    struct counts_t {
+        std::atomic<int>* ups;
+        std::atomic<int>* downs;
+    } c{&ups, &downs};
+    (void)dialer.set_link_state_notifier(
+        [](void* ctx, bool up) {
+            auto* const k = static_cast<counts_t*>(ctx);
+            (up ? k->ups : k->downs)->fetch_add(1);
+        },
+        &c);
+    check(dialer.start_receiving(), "the dial went on the wait");
+    check(tr::testing::await_up(dialer), "the connect concluded: link up");
+    check(ups.load() == 1 && downs.load() == 0, "the notifier reported one up, no down");
+    const auto f1 = test_frame(5, 0x10);
+    dialer.send(f1);
+    check(at_listener.wait_for_count(1, 2000ms) && at_listener.at(0) == f1,
+          "a send after up reaches the listener");
+}
+
+/** @brief #2304: a refused connect reports the link down on the wait; ok() still says the
+ *         dial began, and link_up() stays false. */
+void test_refused_dial_reports_down() {
+    std::printf("TCP transport — a refused connect reports down:\n");
+    std::uint16_t port = 0;
+    {
+        // A port nobody listens on: bound, read, then released.
+        tcp_transport_t probe(std::uint16_t{0});
+        port = probe.local_port();
+    }
+    std::atomic<int> downs{0};
+    tcp_transport_t dialer("127.0.0.1", port);
+    check(dialer.ok(), "the dial began");
+    (void)dialer.set_link_state_notifier(
+        [](void* ctx, bool up) {
+            if (!up) static_cast<std::atomic<int>*>(ctx)->fetch_add(1);
+        },
+        &downs);
+    check(dialer.start_receiving(), "the dial went on the wait");
+    const auto until = std::chrono::steady_clock::now() + 3s;
+    while (downs.load() == 0 && std::chrono::steady_clock::now() < until)
+        std::this_thread::sleep_for(1ms);
+    check(downs.load() == 1, "the refused connect reported one down");
+    check(!dialer.link_up(), "and the link is not up");
 }
 
 void test_partial_and_coalesced() {
@@ -514,6 +579,7 @@ void test_view_delivery_segment_identity() {
     check(listener.delivers_ropes(), "tcp_transport_t::delivers_ropes() is true");
     tcp_transport_t dialer("127.0.0.1", listener.local_port());
     dialer.start_receiving();
+    check(tr::testing::await_up(dialer), "dialer: the dial concluded (#2304)");
 
     listener.set_rope_receiver(rope_rx);
 
@@ -552,6 +618,7 @@ void test_backpressure_drain() {
     listener.set_rope_receiver(rope_rx);
     tcp_transport_t dialer("127.0.0.1", listener.local_port());
     dialer.start_receiving();
+    check(tr::testing::await_up(dialer), "dialer: the dial concluded (#2304)");
 
     const auto f1 = test_frame(8192, 0x01);  // bigger than the drain scratch (4 KiB)
     const auto f2 = test_frame(16, 0x50);
@@ -577,6 +644,7 @@ void test_scatter_gather() {
     listener.set_receiver(rx);
     tcp_transport_t dialer("127.0.0.1", listener.local_port());
     dialer.start_receiving();
+    check(tr::testing::await_up(dialer), "dialer: the dial concluded (#2304)");
 
     // A 3-segment rope (the "rope we put into tx"), one writev with the prefix in
     // front — arriving as ONE length-prefixed frame.
@@ -625,6 +693,7 @@ void test_two_nodes_over_tcp() {
     tcp_transport_t tb(std::uint16_t{0});  // B listens
     tcp_transport_t ta("127.0.0.1", tb.local_port());
     ta.start_receiving();
+    check(tr::testing::await_up(ta), "ta: the dial concluded (#2304)");
 
     // B holds the target vertex and a subscriber; A knows the link to B as "b".
     (void)node_b.register_vertex(path_t("/sensor/temp"), role_t::STORED_VALUE);
@@ -819,10 +888,12 @@ void test_server_multi_peer_bus() {
     tcp_transport_t a("127.0.0.1", port);
     a.set_receiver(a_rx);
     a.start_receiving();
+    check(tr::testing::await_up(a), "a: the dial concluded (#2304)");
     std::optional<tcp_transport_t> b;
     b.emplace("127.0.0.1", port);
     b->set_receiver(b_rx);
     b->start_receiving();
+    check(tr::testing::await_up(*b), "b: the dial concluded (#2304)");
     check(a.ok() && b->ok(), "TWO dialers connected concurrently (listen(fd,1) era over)");
 
     // --- inbound: each dialer's frame arrives tagged with a DISTINCT peer name ---
@@ -901,6 +972,7 @@ void test_server_multi_peer_bus() {
     std::optional<tcp_transport_t> c;
     c.emplace("127.0.0.1", port);
     c->start_receiving();
+    check(tr::testing::await_up(*c), "c: the dial concluded (#2304)");
     frame_sink_t at_c;
     auto c_rx = [&](std::span<const std::byte> f) { at_c.push(f); };
     c->set_receiver(c_rx);
@@ -939,6 +1011,7 @@ void test_server_max_peers_cap() {
     a.emplace("127.0.0.1", port);
     check(a->ok(), "first dialer admitted");
     a->start_receiving();
+    check(tr::testing::await_up(*a), "a: the dial concluded (#2304)");
 
     // TCP has no handshake: the refused dialer's connect() lands in the OS
     // accept queue, then the server closes it at admission. Its recv loop sees
@@ -967,6 +1040,7 @@ void test_server_max_peers_cap() {
     while (!readmitted && std::chrono::steady_clock::now() < deadline) {
         tcp_transport_t c("127.0.0.1", port);
         c.start_receiving();
+        check(tr::testing::await_up(c), "c: the dial concluded (#2304)");
         if (c.ok()) {
             // Prove real admission (not just a queued connect): a frame flows.
             const auto probe = test_frame(2, 0x55);
@@ -1023,9 +1097,11 @@ void test_flat_server_down_only_on_last_session() {
     a.emplace("127.0.0.1", port);
     a->set_receiver(a_rx);
     a->start_receiving();
+    check(tr::testing::await_up(*a), "a: the dial concluded (#2304)");
     std::optional<tcp_transport_t> b;
     b.emplace("127.0.0.1", port);
     b->start_receiving();
+    check(tr::testing::await_up(*b), "b: the dial concluded (#2304)");
     check(a->ok() && b->ok(), "two concurrent dialers on the flat server");
 
     // Drive one frame from each so BOTH slots are provably open before the close — an
@@ -1089,6 +1165,7 @@ void test_flat_server_down_only_on_last_session() {
     c.emplace("127.0.0.1", port);
     check(c->ok(), "a fresh dialer connects to the now-idle flat server");
     c->start_receiving();
+    check(tr::testing::await_up(*c), "c: the dial concluded (#2304)");
     c->send(test_frame(2, 0xC1));
     check(srv_rx_sink.wait_for_count(4, 2s),
           "the fresh dialer's frame proves the poll thread ran past the LAST teardown");
@@ -1217,6 +1294,7 @@ void test_flat_server_rejects_peer_receiver() {
     tcp_transport_t a("127.0.0.1", server.local_port());
     check(a.ok(), "dialer connected");
     a.start_receiving();
+    check(tr::testing::await_up(a), "a: the dial concluded (#2304)");
     const auto f = test_frame(4, 0x91);
     a.send(f);
 
@@ -1259,6 +1337,7 @@ void test_peer_named_server_does_not_downgrade_to_flat() {
     tcp_transport_t a("127.0.0.1", server.local_port());
     check(a.ok(), "dialer connected");
     a.start_receiving();
+    check(tr::testing::await_up(a), "a: the dial concluded (#2304)");
     a.send(test_frame(4, 0x31));
     check(!flat_sink.wait_for_count(1, 500ms),
           "the peer-named link did NOT deliver to the flat transport_t receiver");
@@ -1488,6 +1567,7 @@ void test_push_on_connect_waits_for_start_receiving() {
               "and it was not shed under another name either (both counters still 0)");
 
         dialer.start_receiving();
+        check(tr::testing::await_up(dialer), "dialer: the dial concluded (#2304)");
         check(sink.wait_for_count(1, 4s),
               "after start_receiving() the pushed frame was DELIVERED, not dropped");
         check(sink.count() == 1 && sink.at(0) == pushed, "carrying the pushed frame's own bytes");
@@ -1527,9 +1607,11 @@ void test_start_receiving_is_idempotent() {
         listener.set_receiver(listener_rx);
         dialer.set_receiver(dialer_rx);
 
-        // Round-trip FIRST, so the listener has demonstrably ACCEPTED its peer (its accept
-        // loop polls on a 100 ms grain, so calling straight after the connect would find
-        // `conn_fd_` still -1 and exercise nothing).
+        // Round-trip FIRST, so the listener has demonstrably ACCEPTED its peer (calling
+        // straight after the connect would find `conn_fd_` still -1 and exercise nothing). The
+        // dialer is armed for it: its dial concludes on the wait (#2304).
+        dialer.start_receiving();
+        check(tr::testing::await_up(dialer), "dialer: the dial concluded (#2304)");
         const auto f1 = test_frame(5, 0x10);
         dialer.send(f1);
         check(at_listener.wait_for_count(1, 2000ms), "the listener accepted its peer and receives");
@@ -1569,10 +1651,12 @@ void test_start_receiving_is_idempotent() {
     auto rx = [&](std::span<const std::byte>) { delivered.fetch_add(1); };
     {
         tcp_transport_t bad("127.0.0.1", dead_port);
-        check(!bad.ok(), "the dial to a closed port failed");
+        check(bad.ok(), "the dial to a closed port began (it fails on the wait, #2304)");
         bad.set_receiver(rx);
         bad.start_receiving();
         bad.start_receiving();
+        std::this_thread::sleep_for(50ms);
+        check(!bad.link_up(), "and never came up");
     }
     check(delivered.load() == 0, "arming a failed dial delivered nothing and did not crash");
 }
@@ -1596,6 +1680,7 @@ void test_recv_stack_sized() {
     tcp_transport_t dialer("127.0.0.1", listener.local_port(), {.recv_stack = kStack});
     check(dialer.ok(), "dialer connected with a sized recv stack");
     dialer.start_receiving();
+    check(tr::testing::await_up(dialer), "dialer: the dial concluded (#2304)");
 
     listener.set_receiver(listener_rx);
     const auto f1 = test_frame(7, 0x22);
@@ -1642,6 +1727,7 @@ void test_a_session_torn_down_twice_departs_once() {
         std::optional<tcp_transport_t> a;
         a.emplace("127.0.0.1", server.local_port());
         a->start_receiving();
+        check(tr::testing::await_up(*a), "a: the dial concluded (#2304)");
         a->send(test_frame(2, 0xA1));
         check(srv_rx_sink.wait_for_count(1, 2s), "the peer's session is open");
 
@@ -1765,6 +1851,8 @@ int main() {
                                     "(kBusLinks = false); the peer-named tier under test "
                                     "does not exist here");
     test_raw_frame_duplex();
+    test_dial_concludes_on_the_wait();
+    test_refused_dial_reports_down();
     test_recv_stack_sized();
     test_partial_and_coalesced();
     test_read_ahead_prefix_boundaries();

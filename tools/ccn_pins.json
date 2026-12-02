@@ -88,13 +88,13 @@
     },
     "tr::net::self_heal_link_t::worker_main": {
       "ccn": [
-        18
+        16
       ],
       "file": "core/src/self_heal_link.cpp"
     },
     "tr::net::transport_vertex_t::make_connection_locked": {
       "ccn": [
-        25
+        24
       ],
       "file": "core/src/transport_vertex.cpp"
     },

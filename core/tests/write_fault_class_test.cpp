@@ -58,6 +58,7 @@ using tr::testing::check;
 struct write_probe_t : tr::net::stream_endpoint_t {
     using tr::net::stream_endpoint_t::write_all;
     using tr::net::stream_endpoint_t::write_all_iov;
+    write_probe_t() : stream_endpoint_t(tr::mem::net_source()) {}
 };
 
 int g_fake_errno = 0; /**< @brief The errno the seam injects while `g_fake_left > 0`. */

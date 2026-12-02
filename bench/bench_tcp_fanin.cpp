@@ -59,6 +59,7 @@
 #include <thread>
 #include <vector>
 
+#include "bench_common.hpp"
 #include "libtracer/mem_heap.hpp"
 #include "libtracer/transport_tcp.hpp"
 
@@ -119,6 +120,7 @@ struct point_t {
     for (std::size_t i = 0; i < peers; ++i) {
         peers_v.push_back(std::make_unique<tr::net::tcp_transport_t>("127.0.0.1", port));
         peers_v.back()->start_receiving();
+        (void)bench::await_link_up(*peers_v.back());
     }
     std::this_thread::sleep_for(300ms);
 

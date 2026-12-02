@@ -47,6 +47,7 @@
 #include <source_location>
 #include <span>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -308,5 +309,24 @@ struct frame_sink_t {
         return cv.wait_for(lock, budget, [&] { return frames.size() >= n; });
     }
 };
+
+/**
+ * @brief Wait, on the test's own clock, until @p link reports its connection up (#2304).
+ *
+ * A dial concludes on the wait, never in its constructor: a test that sends right after
+ * `start_receiving()` would have its frame counted as dropped. The library reads no clock;
+ * this is the test's.
+ * @return True once `link.link_up()`, false when @p timeout passed first.
+ */
+template <class Link>
+bool await_up(const Link& link,
+              std::chrono::milliseconds timeout = std::chrono::milliseconds(3000)) {
+    const auto until = std::chrono::steady_clock::now() + timeout;
+    while (!link.link_up()) {
+        if (std::chrono::steady_clock::now() >= until) return false;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return true;
+}
 
 }  // namespace tr::testing

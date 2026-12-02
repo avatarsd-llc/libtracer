@@ -979,8 +979,12 @@ bool fwd_router_t::add_child(std::string_view name, transport_t& link, mem::bloc
     // Departure seam (RFC-0009 §D extended): the same stable ctx carries the child's
     // NAME to link_down when the transport reports its one connection dead.
     constexpr transport_t::link_state_fn_t gone = [](void* c, bool up) {
-        if (up) return;  // an up evicts nothing; the edges come back on the next subscribe
         auto* const cc = static_cast<child_rx_ctx_t*>(c);
+        // The connection plane hears both edges (#2304): an eagerly dialed link's vertex
+        // follows its dial and its loss.
+        if (const link_state_sink_t sink = cc->self->state_sink_.load(std::memory_order_acquire))
+            sink(cc->self->state_sink_ctx_.load(std::memory_order_relaxed), cc->name, up);
+        if (up) return;  // an up evicts nothing; the edges come back on the next subscribe
         cc->self->link_gone(cc->name, {.conn = cc->entry->conn_slot});
         // The eviction released this child's index slot, so the cached token is spent
         // (#1417). Dropped here rather than inside `link_down`, which is also a public

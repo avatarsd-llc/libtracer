@@ -44,6 +44,7 @@
 #include <cstdio>
 #include <mutex>
 #include <span>
+#include <thread>
 #include <vector>
 
 #include "libtracer/transport.hpp"
@@ -124,12 +125,16 @@ int main() {
     const std::uint16_t port = listener.local_port();
     check(ok, port != 0, "local_port() resolved the ephemeral 0 to a real port");
 
-    // DIAL. The connect runs inside the constructor, so ok() answers for it on return.
+    // DIAL. The constructor only begins the connect; the wait concludes it once
+    // start_receiving() ran (#2304), and link_up() (or the link-state notifier) says when.
     sink_t at_dialer;
     tcp_transport_t dialer("127.0.0.1", port);
     dialer.set_receiver(at_dialer);
     dialer.start_receiving();
-    check(ok, dialer.ok(), "DIAL came up — the connect succeeded");
+    // The library reads no clock: how long to wait is this program's choice.
+    for (int i = 0; i < 3000 && !dialer.link_up(); ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    check(ok, dialer.link_up(), "DIAL came up — the connect succeeded");
 
     // Past bring-up neither end is privileged: the same call, both ways, through a reference
     // that has forgotten which constructor ran.

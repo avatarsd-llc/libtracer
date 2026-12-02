@@ -177,6 +177,9 @@ class link_rig_t {
     [[nodiscard]] virtual bool ready() const = 0;
     /** @brief The link under test. */
     [[nodiscard]] virtual net::transport_t& link() = 0;
+    /** @brief Called by @ref attach once the started link is up (#2304): a rig whose peer
+     *         finished the dial on a thread of its own joins it here. */
+    virtual void started() {}
     /** @brief The receive source the link was given (`link_memory_t::rx`). */
     [[nodiscard]] virtual counting_backend_t& rx_backend() = 0;
 
@@ -260,6 +263,17 @@ struct frame_sink_t {
     }
 };
 
+/** @brief Poll @p probe until it holds or @p budget passes (test-side wall clock only). */
+template <typename Probe>
+[[nodiscard]] bool eventually(Probe probe, std::chrono::milliseconds budget) {
+    const auto deadline = std::chrono::steady_clock::now() + budget;
+    while (std::chrono::steady_clock::now() < deadline) {
+        if (probe()) return true;
+        std::this_thread::sleep_for(2ms);
+    }
+    return probe();
+}
+
 /**
  * @brief Install @p sink on the rig's link the way the router does, then start delivery.
  *
@@ -274,17 +288,9 @@ inline void attach(link_rig_t& rig, frame_sink_t& sink) {
         l.set_receiver(sink);
     }
     l.start_receiving();
-}
-
-/** @brief Poll @p probe until it holds or @p budget passes (test-side wall clock only). */
-template <typename Probe>
-[[nodiscard]] bool eventually(Probe probe, std::chrono::milliseconds budget) {
-    const auto deadline = std::chrono::steady_clock::now() + budget;
-    while (std::chrono::steady_clock::now() < deadline) {
-        if (probe()) return true;
-        std::this_thread::sleep_for(2ms);
-    }
-    return probe();
+    // A dial concludes on the wait (#2304): every case starts with the link up.
+    (void)eventually([&] { return l.link_up(); }, std::chrono::milliseconds(3000));
+    rig.started();
 }
 
 /** @brief Print a case header naming the kind. */

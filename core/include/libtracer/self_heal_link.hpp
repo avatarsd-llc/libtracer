@@ -346,20 +346,22 @@ class self_heal_link_t final : public transport_t {
     /** @brief The worker body — sole dialer and sole liveness publisher. */
     void worker_main();
 
-    /** @brief One dial: run the factory (UNLOCKED — it may block for its connect
-     *         deadline), wire the socket's sinks, adopt it as `inner_`. Returns true on
-     *         `UP`. @p l is held on entry and exit. */
-    [[nodiscard]] bool attempt_locked(std::unique_lock<tr::mutex_t>& l);
+    /** @brief One dial: run the factory (UNLOCKED), wire the socket's sinks, adopt it as
+     *         `inner_` and start it. The dial is then in flight until the socket's notifier
+     *         concludes it (#2304), or concluded already, its publish owed. @p l is held on
+     *         entry and exit. */
+    void attempt_locked(std::unique_lock<tr::mutex_t>& l);
 
-    /** @brief Install the engine's trampolines on a fresh socket and start it receiving
-     *         (frames land in this engine's `rx_`, i.e. whatever the router installed).
+    /** @brief Install the engine's trampolines on a fresh socket (frames land in this
+     *         engine's `rx_`, i.e. whatever the router installed).
      *  @return True iff the socket went down before its notifier was in (a QUIC dial whose
      *          handshake failed at once, #2306): the attempt failed. */
     [[nodiscard]] bool wire_socket(sock_t& sock);
 
-    /** @brief The inner socket's down event, on the socket's own thread — flags the loss,
-     *         parks the corpse, wakes the worker. Never destroys, never publishes. */
-    void on_socket_down(sock_t& sock);
+    /** @brief The live socket @p sock reported @p up (its dial concluded) or down (its dial
+     *         failed, or the connection was lost): flip the state, park a corpse, wake the
+     *         worker. Never destroys, never publishes. Caller holds `m_`. */
+    void conclude_locked(sock_t& sock, bool up);
 
     /** @brief Destroy parked corpses with the lock RELEASED (each destruction joins a
      *         receive thread that may itself be blocked reporting down against `m_`). */
@@ -435,7 +437,7 @@ class self_heal_link_t final : public transport_t {
                                                              start (#2353). */
     bool reap_due_ = false; /**< @brief A corpse was parked since the last reap. */
 
-    sock_ref_t inner_;          /**< @brief The live socket (UP only). */
+    sock_ref_t inner_;          /**< @brief The live socket: UP, or its dial in flight (#2304). */
     sock_t* corpses_ = nullptr; /**< @brief Dead sockets awaiting reap — an intrusive list
                                             through `sock_t::next_corpse`, one hold each. */
 

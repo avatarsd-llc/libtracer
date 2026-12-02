@@ -1061,6 +1061,9 @@ class transport_vertex_t {
      *        arrives as its pair (#1941) and is named through the router's registry.
      */
     static void link_hold_thunk(void* ctx, graph::link_pair_t link, bool held);
+    /** @brief The router's link-state sink (#2304): an owned, non-engine DIAL connection's
+     *         vertex follows its link's up (UP) and down (DORMANT). */
+    static void link_state_thunk(void* ctx, std::string_view name, bool up);
 
     /**
      * @brief `set_link_state`'s body, for a caller that ALREADY holds `ctl_m_`.

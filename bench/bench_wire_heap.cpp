@@ -56,6 +56,7 @@
 #include <thread>
 #include <vector>
 
+#include "bench_common.hpp"
 #include "libtracer/fwd_router.hpp"
 #include "libtracer/graph.hpp"
 #include "libtracer/loopback.hpp"
@@ -339,6 +340,7 @@ void arm_tcp_sizes() {
     server.set_rope_receiver(&rx_probe_t::on_rope, &probe);
     tr::net::tcp_transport_t client("127.0.0.1", server.local_port());
     client.start_receiving();
+    (void)bench::await_link_up(client);  // the dial concludes on the wait (#2304)
     std::this_thread::sleep_for(std::chrono::milliseconds(60));
     for (std::size_t sz : kSizes) {
         const payload_t pay(1, sz);
@@ -355,6 +357,7 @@ void arm_tcp_span_sink() {
     server.set_receiver(&rx_probe_t::on_span, &probe);
     tr::net::tcp_transport_t client("127.0.0.1", server.local_port());
     client.start_receiving();
+    (void)bench::await_link_up(client);  // the dial concludes on the wait (#2304)
     std::this_thread::sleep_for(std::chrono::milliseconds(60));
     for (std::size_t sz : kSizes) {
         const payload_t pay(1, sz);
@@ -375,6 +378,7 @@ void arm_tcp_pool_backend() {
     server.set_rope_receiver(&rx_probe_t::on_rope, &probe);
     tr::net::tcp_transport_t client("127.0.0.1", server.local_port());
     client.start_receiving();
+    (void)bench::await_link_up(client);  // the dial concludes on the wait (#2304)
     std::this_thread::sleep_for(std::chrono::milliseconds(60));
     for (std::size_t sz : {std::size_t{64}, std::size_t{512}, std::size_t{4096}}) {
         const payload_t pay(1, sz);
@@ -391,6 +395,7 @@ void arm_tcp_widths() {
     server.set_rope_receiver(&rx_probe_t::on_rope, &probe);
     tr::net::tcp_transport_t client("127.0.0.1", server.local_port());
     client.start_receiving();
+    (void)bench::await_link_up(client);  // the dial concludes on the wait (#2304)
     std::this_thread::sleep_for(std::chrono::milliseconds(60));
     for (std::size_t w = 1; w <= kMaxWidth; ++w) {
         const payload_t pay(w, 8);
@@ -462,6 +467,7 @@ void arm_tcp_server_widths() {
     server.set_rope_receiver(&rx_probe_t::on_rope, &probe);
     tr::net::tcp_transport_t client("127.0.0.1", server.local_port());
     client.start_receiving();
+    (void)bench::await_link_up(client);  // the dial concludes on the wait (#2304)
     std::this_thread::sleep_for(std::chrono::milliseconds(80));
     for (std::size_t w : {std::size_t{1}, std::size_t{8}, std::size_t{16}, std::size_t{17},
                           std::size_t{18}, std::size_t{24}}) {
@@ -504,6 +510,7 @@ void arm_ws() {
     server.set_rope_receiver(&rx_probe_t::on_rope, &srv_probe);
     tr::net::ws_client_transport_t client("127.0.0.1", server.local_port());
     client.start_receiving();
+    (void)bench::await_link_up(client);  // the dial concludes on the wait (#2304)
     if (!client.ok()) return;
     std::this_thread::sleep_for(std::chrono::milliseconds(80));
 
@@ -687,6 +694,7 @@ void arm_router_over_wire(const char* label, bool real_egress) {
     stub_link_t stub;
     tr::net::tcp_transport_t egress_dial("127.0.0.1", egress_peer.local_port());
     egress_dial.start_receiving();
+    (void)bench::await_link_up(egress_dial);  // the dial concludes on the wait (#2304)
     tr::net::transport_t* inner =
         real_egress ? static_cast<tr::net::transport_t*>(&egress_dial) : &stub;
     tap_link_t tap(inner);
@@ -696,6 +704,7 @@ void arm_router_over_wire(const char* label, bool real_egress) {
 
     tr::net::tcp_transport_t client("127.0.0.1", in_link.local_port());
     client.start_receiving();
+    (void)bench::await_link_up(client);  // the dial concludes on the wait (#2304)
     std::this_thread::sleep_for(std::chrono::milliseconds(80));
 
     const std::byte payload[4] = {std::byte{0xDE}, std::byte{0xAD}, std::byte{0xBE},

@@ -47,6 +47,21 @@ using Clock = std::chrono::steady_clock;
  * address and clobbers memory, so the object and everything it points to must exist at this
  * point. It emits no instruction. The `dce-canary` row checks it still works.
  */
+/**
+ * @brief Wait, on the bench's own clock, until @p link reports its connection up (#2304): a
+ *        dial concludes on the wait, so a frame sent before then is a counted drop.
+ * @return True once `link.link_up()`, false after five seconds.
+ */
+template <typename Link>
+inline bool await_link_up(const Link& link) {
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (!link.link_up()) {
+        if (std::chrono::steady_clock::now() >= until) return false;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return true;
+}
+
 template <typename T>
 inline void do_not_optimize(const T& value) noexcept {
     asm volatile("" : : "r"(&value) : "memory");

@@ -191,8 +191,10 @@ engine (`kSelfHealLinks = true`, opt-in since v0.17.0,
 [#1670](https://github.com/avatarsd-llc/libtracer/issues/1670)) their DIAL connections are
 engine-managed, so creation does not fail when the peer is down. Everywhere
 else the value is still written by whoever knows: an eagerly-constructed socket (every LISTEN
-link, every bus kind, a stock `kSelfHealLinks = false` build) publishes `UP` or `LISTENING` at
-creation (`core/src/transport_vertex.cpp:else if (conn->owned)`, `core/src/transport_vertex.cpp:effective_role == conn_role_t::LISTEN`), and a provided link reports through
+link, every bus kind, a stock `kSelfHealLinks = false` build) publishes `DIALING` (or `UP`, when
+its link is up already) or `LISTENING` at creation, and a DIAL connection's vertex then follows its
+link's own up and down reports, `UP` and then `DORMANT`
+([#2304](https://github.com/avatarsd-llc/libtracer/issues/2304)) (`core/src/transport_vertex.cpp:else if (conn->owned)`, `core/src/transport_vertex.cpp:effective_role == conn_role_t::LISTEN`), and a provided link reports through
 `set_link_state`.
 
 ### 3. Structural vertices nobody declared
@@ -215,7 +217,7 @@ predicate answers by **name match, not provenance**: a vertex an application reg
 Because creation is a write, it arrives on whichever transport's receive thread delivered the
 frame, and the graph invokes it outside its own map lock. So the class serializes every
 control-plane mutation on its own mutex, and that critical section **constructs sockets** —
-it can block for milliseconds, which is why it is a plain mutex rather than an
+it can take milliseconds, though a dial no longer waits there for its connect (#2304), which is why it is a plain mutex rather than an
 interrupt-disable section or a spinlock
 ([ADR-0063](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0063-connection-table-lock-free-reads-trait-serialized-writes.md)
 §3 and its erratum 1). The declared lock order is `transport_vertex_t` → `fwd_router_t` →

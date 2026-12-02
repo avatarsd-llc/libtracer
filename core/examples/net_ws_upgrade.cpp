@@ -48,6 +48,7 @@
 #include <mutex>
 #include <span>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "libtracer/mem_heap.hpp"
@@ -218,13 +219,16 @@ int main() {
     check(ok, at_server.at(0) == payload,
           "…unmasked and stripped: the sink sees the frame, never the WS header");
 
-    // --- The same handshake, behind ok() ------------------------------------------------
+    // --- The same handshake, behind link_up() ---------------------------------------------
     std::printf("the shipped dialer does exactly that:\n");
     sink_t at_client;
     tr::net::ws_client_transport_t client("127.0.0.1", server.local_port());
     client.set_receiver(at_client);
     client.start_receiving();
-    check(ok, client.ok(), "ok() on a WS client is the HANDSHAKE's verdict, not the socket's");
+    // The handshake runs on the wait (#2304); this program picks how long to give it.
+    for (int i = 0; i < 3000 && !client.link_up(); ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    check(ok, client.link_up(), "link_up() on a WS client is the HANDSHAKE's verdict");
 
     const auto up = frame_of(6, 0x20);
     client.send(up);

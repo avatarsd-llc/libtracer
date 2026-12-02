@@ -76,7 +76,10 @@ struct stall_probe_t : tr::net::stream_endpoint_t {
     using tr::net::stream_endpoint_t::write_all;
 
     /** @brief Drive the egress on @p fd. */
-    explicit stall_probe_t(int fd = -1) { conn_fd_.store(fd, std::memory_order_relaxed); }
+    explicit stall_probe_t(int fd = -1) : stream_endpoint_t(tr::mem::net_source()) {
+        conn_fd_.store(fd, std::memory_order_relaxed);
+        egress_.open(peer_);  // a connected peer, as a dial's that concluded (#2304)
+    }
     /** @brief The fd belongs to the test's pair, not to this probe. */
     ~stall_probe_t() { conn_fd_.store(-1, std::memory_order_relaxed); }
     stall_probe_t(const stall_probe_t&) = delete;
@@ -413,6 +416,7 @@ struct parked_peer_t {
                                                           tr::net::tcp_config_t{});
         link->start_receiving();
         peer = ::accept(listener, nullptr, nullptr);
+        (void)tr::testing::await_up(*link);  // the dial concludes on the wait (#2304)
         const timeval tv{.tv_sec = 5, .tv_usec = 0};
         ::setsockopt(peer, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
     }

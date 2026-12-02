@@ -57,6 +57,7 @@
 #include <thread>
 #include <vector>
 
+#include "bench_common.hpp"
 #include "libtracer/fwd_frame_view.hpp"
 #include "libtracer/transport_tcp.hpp"
 #include "libtracer/transport_udp.hpp"
@@ -202,6 +203,7 @@ int main() {
         tr::net::tcp_transport_t server(std::uint16_t{0});  // ephemeral bind (#1362)
         tr::net::tcp_transport_t client("127.0.0.1", server.local_port());
         client.start_receiving();
+        (void)bench::await_link_up(client);  // the dial concludes on the wait (#2304)
         std::this_thread::sleep_for(std::chrono::milliseconds(120));
         for (std::size_t w = 1; w <= kMaxWidth; ++w) tcp_rows.push_back(measure(client, store, w));
     }

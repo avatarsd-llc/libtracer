@@ -327,12 +327,23 @@ class ws_rig_t final : public link_rig_t {
     ws_rig_t()
         : server_([this] { serve_handshake(); }),
           link_("127.0.0.1", peer_.port(),
-                tr::net::ws_client_config_t{.memory = {.rx = &rx_}, .max_frame = kMaxFrame}) {
-        server_.join();
+                tr::net::ws_client_config_t{.memory = {.rx = &rx_}, .max_frame = kMaxFrame}) {}
+    // The handshake runs once `attach` starts the link (#2304); the server's thread is joined
+    // here, before the link it talks to goes.
+    ~ws_rig_t() override {
+        if (server_.joinable()) server_.join();
     }
+    ws_rig_t(const ws_rig_t&) = delete;
+    ws_rig_t& operator=(const ws_rig_t&) = delete;
 
     [[nodiscard]] std::string_view name() const override { return "ws"; }
-    [[nodiscard]] bool ready() const override { return link_.ok() && handshaken_; }
+    // The dial began; `attach` waits for the 101 to open it.
+    [[nodiscard]] bool ready() const override { return link_.ok(); }
+    // The peer's handshake thread is done once the link is up: joined, so the case's own use
+    // of the peer happens after it.
+    void started() override {
+        if (server_.joinable()) server_.join();
+    }
     [[nodiscard]] tr::net::transport_t& link() override { return link_; }
     [[nodiscard]] counting_backend_t& rx_backend() override { return rx_; }
 

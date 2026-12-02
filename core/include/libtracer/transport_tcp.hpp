@@ -163,12 +163,14 @@ class tcp_transport_t final : public transport_t, private stream_endpoint_t {
     static constexpr std::size_t kMaxFrame = length_prefix_framer_t::kDefaultMaxFrame;
 
     /**
-     * @brief DIAL mode: connect to @p peer_host:@p peer_port (synchronous).
+     * @brief DIAL mode: connect to @p peer_host:@p peer_port , never waiting (#2304).
      *
-     * The TCP connect happens in the constructor (the ws_client_transport_t
-     * shape) — confirm with ok(); on failure no thread is spawned. The receive
-     * thread is NOT spawned here (#1045, #2247): the owner installs its receivers,
-     * then calls @ref start_receiving, so no frame can land in an empty sink.
+     * The constructor begins a nonblocking connect; ok() says it began. The connect
+     * concludes on the wait once @ref start_receiving put the socket there: the link then
+     * reports up (@ref link_up true, the link-state notifier with `up = true`) or down. A
+     * send before the connection is up is a counted drop. Nothing is armed here (#1045,
+     * #2247): the owner installs its receivers, then calls @ref start_receiving, so no
+     * frame can land in an empty sink.
      *
      * @param peer_host Dotted-quad IPv4 address of the peer (e.g. "127.0.0.1").
      * @param peer_port TCP port of the peer (host byte order).
@@ -262,11 +264,10 @@ class tcp_transport_t final : public transport_t, private stream_endpoint_t {
      *         handed up owning; a span-only sink gets the same bytes borrowed. */
     [[nodiscard]] bool delivers_ropes() const override { return true; }
 
-    /** @brief The came-up predicate (#1059) — DIAL: the connect succeeded; LISTEN: the
-     *         listen socket is bound. Answered at construction and never reverting (this
-     *         accessor used to read the live fd on a DIAL link, i.e. it doubled as
-     *         liveness; that is @ref link_up now). */
-    [[nodiscard]] bool ok() const noexcept { return listen_ ? listen_fd_ >= 0 : came_up_; }
+    /** @brief The came-up predicate (#1059) — DIAL: the connect BEGAN (#2304: it concludes
+     *         on the wait, and @ref link_up and the link-state notifier report how); LISTEN:
+     *         the listen socket is bound. Answered at construction and never reverting. */
+    [[nodiscard]] bool ok() const noexcept { return listen_ ? sock_fd_ >= 0 : came_up_; }
 
     /** @brief Liveness (the @ref transport_t::link_up contract): true while the ONE
      *         connection is live — DIAL: from the connect until the recv loop's teardown;
@@ -318,6 +319,10 @@ class tcp_transport_t final : public transport_t, private stream_endpoint_t {
     /** @brief The connection's wait callback: frame ingress with no read-ahead (#2141), so
      *         each body lands in its exact segment with no copy. */
     static void on_conn(void* ctx, wait_source_t& self, std::uint8_t ready);
+    /** @brief The DIAL socket's first wait callback (#2304): its connect concluded, so the
+     *         connection opens (served by @ref on_conn from the next turn) and the link
+     *         reports up, or it failed and the link reports down. */
+    static void on_dial(void* ctx, wait_source_t& self, std::uint8_t ready);
     /** @brief The LISTEN socket's wait callback: one accept. */
     static void on_listen(void* ctx, wait_source_t& self, std::uint8_t ready);
     /** @brief The one send body: prefix @p parts into one record and put it through the
@@ -326,7 +331,10 @@ class tcp_transport_t final : public transport_t, private stream_endpoint_t {
                      const graph::delivery_lane_t& lane);
 
     bool listen_ = false;
-    int listen_fd_ = -1;  // LISTEN mode only
+    /** @brief The link's own socket: LISTEN, the listening socket; DIAL, the socket while its
+     *         connect is in flight (-1 once it concluded, or when it never began). Atomic: the
+     *         driving thread takes a dial's socket while a `shut_down` may read it. */
+    std::atomic<int> sock_fd_{-1};
     std::uint16_t bound_port_ = 0;
     /** @brief The came-up fact `ok()` reports on a DIAL link (#1059): written once, in
      *         the constructor, before any thread this object owns exists — a plain bool

@@ -497,6 +497,22 @@ transport_vertex_t::transport_vertex_t(graph::graph_t& graph, fwd_router_t& rout
         graph_.set_hook(&graph::graph_hooks_t::link_hold,
                         {&transport_vertex_t::link_hold_thunk, this});
     }
+    router_.set_link_state_sink(&transport_vertex_t::link_state_thunk, this);
+}
+
+void transport_vertex_t::link_state_thunk(void* ctx, std::string_view name, bool up) {
+    // An eagerly dialed connection's vertex follows its link (#2304): DIALING from birth, UP
+    // when the dial concludes, DORMANT once it is lost (nothing retries it). A listener, a
+    // provided link (it reports through `set_link_state`) and an engine (its own publisher)
+    // are left alone.
+    auto& self = *static_cast<transport_vertex_t*>(ctx);
+    ctl_txn_t txn(self, ctl_scope_t::OPERATION);
+    const conn_t* const it = self.conns_.find(name);
+    if (it == nullptr || it->engine != nullptr || !it->owned ||
+        it->settings.role != conn_role_t::DIAL)
+        return;
+    if (self.set_link_state_locked(txn, name, up ? link_state_t::UP : link_state_t::DORMANT))
+        (void)txn.discharge();
 }
 
 transport_vertex_t::~transport_vertex_t() {
@@ -505,6 +521,7 @@ transport_vertex_t::~transport_vertex_t() {
     // own: fail loudly instead of hanging.
     assert(!ops_held_by_this_thread() &&
            "transport_vertex_t destroyed from inside its own control-plane operation");
+    router_.set_link_state_sink(nullptr, nullptr);  // a link's report finds no plane from here
     // The creator endpoints first, so no connection can be created while the rest goes. Each
     // context is cut loose from this object under its own lock, after every call already
     // inside `endpoint_write` has returned; a call that comes in afterwards finds no plane and
@@ -1284,10 +1301,10 @@ result_t<vertex_handle_t> transport_vertex_t::make_connection_locked(
     // COLLECTED here, before any op can reach the link, and written by phase 2 once
     // `ctl_m_` is down: a birth publish fans out like any other (S6, #492).
     //
-    // Otherwise a config-constructed socket is live once built: publish its liveness so an
-    // awaiter on /net/<name> sees the bring-up. A DIAL socket is `UP`; a LISTEN socket that
-    // bound is `LISTENING` (a bind failure returns an error from the factory above, so a
-    // constructed LISTEN is always bound). Provided links (`owned` empty) report via
+    // Otherwise publish a config-constructed socket's liveness so an awaiter on /net/<name>
+    // sees the bring-up. A DIAL socket is `DIALING` until its link reports (#2304); a LISTEN
+    // socket that bound is `LISTENING` (a bind failure returns an error from the factory above, so
+    // a constructed LISTEN is always bound). Provided links (`owned` empty) report via
     // set_link_state.
     //
     // The role read here is the EFFECTIVE one — the same field the factory was handed. Since
@@ -1312,10 +1329,14 @@ result_t<vertex_handle_t> transport_vertex_t::make_connection_locked(
         }
         (void)set_link_state_locked(txn, qv, link_state_t::DORMANT);
         txn.born_engine(engine);
-    } else if (conn->owned)
-        (void)set_link_state_locked(
-            txn, qv,
-            effective_role == conn_role_t::LISTEN ? link_state_t::LISTENING : link_state_t::UP);
+    } else if (conn->owned) {
+        // A DIAL is in flight until its link reports (#2304): DIALING, unless it is up already;
+        // the router forwards the report (`link_state_thunk`). Indexed by (listens, up).
+        constexpr link_state_t kBirth[4] = {link_state_t::DIALING, link_state_t::UP,
+                                            link_state_t::LISTENING, link_state_t::LISTENING};
+        const std::size_t listens = std::size_t{effective_role == conn_role_t::LISTEN};
+        (void)set_link_state_locked(txn, qv, kBirth[2 * listens + std::size_t{link->link_up()}]);
+    }
     return v;
 }
 

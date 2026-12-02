@@ -359,10 +359,10 @@ static_assert(sizeof(posix_endpoint_t) == sizeof(wait_source_t) + 3 * sizeof(voi
  * on another publisher's write. A record the socket cuts short keeps its frame and offset,
  * and the rest goes on the peer's next turn, so a part write never desyncs the framing.
  *
- * **One open per peer session:** a dialer's peer opens once, in its constructor; a
- * listener's stays closed until an accept publishes the fd, and opens once there. Each open
- * is closed once, at the peer's teardown or in the destructor. A send with no peer sheds,
- * counted.
+ * **One open per peer session:** a peer stays closed until its connection exists: a
+ * dialer's opens once its nonblocking connect concludes (@ref open_dialed, #2304), a
+ * listener's once an accept publishes the fd. Each open is closed once, at the peer's
+ * teardown or in the destructor. A send with no peer (still dialing, or gone) sheds, counted.
  *
  * **Teardown-under-role invariant:** a driving thread that closes the peer fd first
  * `shutdown(2)`s it (an in-flight write returns), then closes the peer's egress — which waits
@@ -379,28 +379,21 @@ static_assert(sizeof(posix_endpoint_t) == sizeof(wait_source_t) + 3 * sizeof(voi
  */
 class stream_endpoint_t : protected posix_endpoint_t {
    protected:
-    /** @brief Constructs a dialer with no peer connected (@ref conn_fd_ = -1); the egress
-     *         draws from the process net sub-pool. */
-    stream_endpoint_t() : stream_endpoint_t(mem::net_source()) {}
-
     /**
      * @brief Constructs with no peer connected, the egress drawing from @p tx_src.
      *
+     * The peer stays closed until there is a connection: a dialer's opens when its connect
+     * concludes (@ref open_dialed), a one-peer listener's at each accept (@ref accept_one),
+     * and a multi-peer server keeps one peer per session. A send before then finds no fd and
+     * sheds, counted.
+     *
      * @param tx_src The link's egress store: every shared frame, each (peer, vertex) ring,
      *               and a frame's gather overflow (@ref write_frame).
-     * @param dials  This endpoint dials its one peer: the peer opens here, its one open, and
-     *               a send before the dial lands, or after it failed, finds no fd and sheds,
-     *               counted. A listener passes false and its peer stays closed until there
-     *               is a connection: a one-peer listener's opens at each accept
-     *               (@ref accept_one), and a multi-peer server keeps one peer per session.
      * @param node   The node's wait module, or null for a thread of the link's own
      *               (@ref posix_endpoint_t).
      */
-    explicit stream_endpoint_t(mem::block_source_t& tx_src, bool dials = true,
-                               wait_module_t* node = nullptr)
-        : posix_endpoint_t(node), io_src_(&tx_src), egress_(tx_src) {
-        if (dials) egress_.open(peer_);
-    }
+    explicit stream_endpoint_t(mem::block_source_t& tx_src, wait_module_t* node = nullptr)
+        : posix_endpoint_t(node), io_src_(&tx_src), egress_(tx_src) {}
 
     /**
      * @brief Closes a leftover peer fd (one the driving thread never tore down).
@@ -619,6 +612,31 @@ class stream_endpoint_t : protected posix_endpoint_t {
     /** @brief After a one-peer listener's @ref depart, wait on @p listen_fd again, served by
      *         @p fire. */
     void relisten(int listen_fd, wait_source_t::fire_t fire);
+
+    /**
+     * @brief Begin a nonblocking TCP connect to @p host:@p port (#2304): no wait, no timer.
+     *
+     * The connect concludes on the socket's first writable or hang-up readiness, which the
+     * dialer reads through @ref dial_connected once the socket is on the wait (armed for
+     * write). How long a connect may take is the application's to decide, against its own
+     * clock; the library holds no thread for it.
+     * @return The socket, its connect begun or already done, or -1 when @p host is not an
+     *         IPv4 literal or the socket or connect was refused at once.
+     */
+    [[nodiscard]] static int dial_start(std::string_view host, std::uint16_t port) noexcept;
+
+    /** @brief True when the connect begun by @ref dial_start on @p fd succeeded (no pending
+     *         socket error); the socket is then put back in blocking mode, as every stream
+     *         socket of the endpoint is read with `MSG_DONTWAIT`. */
+    [[nodiscard]] static bool dial_connected(int fd) noexcept;
+
+    /**
+     * @brief The dial on @ref src_ concluded with a connection (driving thread): publish @p fd
+     *        to @ref conn_fd_ , serve it with @p fire from the next turn, and open the peer's
+     *        egress, its one open for this connection. Write interest is left armed only if
+     *        @p write.
+     */
+    void open_dialed(int fd, wait_source_t::fire_t fire, bool write = false);
 
     /**
      * @brief Tear the peer connection down (driving thread).
@@ -1048,7 +1066,7 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
     slot_server_t(std::size_t max_peers, bool peer_named,
                   mem::block_source_t& src = mem::net_source(),
                   mem::block_source_t& state_src = mem::net_source(), wait_module_t* node = nullptr)
-        : stream_endpoint_t(src, false, node),
+        : stream_endpoint_t(src, node),
           slots_(state_src),
           max_peers_(max_peers != 0 ? max_peers : kDefaultMaxPeers),
           peer_named_(peer_named) {}

@@ -92,6 +92,7 @@
 #include <thread>
 #include <vector>
 
+#include "bench_common.hpp"
 #include "libtracer/fwd_router.hpp"
 #include "libtracer/mem_poly_ptr.hpp"
 #include "libtracer/tlv_emit.hpp"
@@ -488,9 +489,11 @@ int peer_main(kind_t in, kind_t out, bool srv_egress, std::size_t payload, int i
         c_client = client_of(out, static_cast<std::uint16_t>(c_port));
         c_client->set_rope_receiver(sink);
         c_client->start_receiving();
+        (void)bench::await_link_up(*c_client);  // the dial concludes on the wait (#2304)
     }
     tr::mem::poly_ptr_t<transport_t> a = client_of(in, static_cast<std::uint16_t>(in_port));
     a->start_receiving();
+    (void)bench::await_link_up(*a);
     std::this_thread::sleep_for(300ms);
     pipe_put(out_fd, "R\n");
     const std::vector<std::byte> frame = fwd_write(value_tlv(payload));
@@ -657,6 +660,7 @@ double run_idle(std::string_view kind, std::size_t peers) {
         for (std::size_t i = 0; i < peers; ++i) {
             links.push_back(client_of(k, port));
             links.back()->start_receiving();
+            (void)bench::await_link_up(*links.back());
         }
     }
     std::this_thread::sleep_for(500ms);

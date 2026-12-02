@@ -604,6 +604,7 @@ void test_client_server_roundtrip() {
     tr::net::ws_client_transport_t client("127.0.0.1", port);
     check(client.ok(), "client connected + 101 Sec-WebSocket-Accept verified");
     client.start_receiving();
+    check(tr::testing::await_up(client), "client: the dial concluded (#2304)");
 
     client.set_receiver(cli_rx);
 
@@ -705,10 +706,12 @@ void test_multi_peer_bus() {
     tr::net::ws_client_transport_t a("127.0.0.1", port);
     a.set_receiver(a_sink);
     a.start_receiving();
+    check(tr::testing::await_up(a), "a: the dial concluded (#2304)");
     std::optional<tr::net::ws_client_transport_t> b;
     b.emplace("127.0.0.1", port);
     b->set_receiver(b_sink);
     b->start_receiving();
+    check(tr::testing::await_up(*b), "b: the dial concluded (#2304)");
     check(a.ok() && b->ok(), "TWO clients connected concurrently (listen(fd,1) era over)");
 
     // --- inbound: each client's frame arrives tagged with a DISTINCT peer name ---
@@ -783,6 +786,7 @@ void test_multi_peer_bus() {
     std::optional<tr::net::ws_client_transport_t> c;
     c.emplace("127.0.0.1", port);
     c->start_receiving();
+    check(tr::testing::await_up(*c), "c: the dial concluded (#2304)");
     frame_sink_t c_sink;
     c->set_receiver(c_sink);
     check(c->ok(), "third client connected after the departure");
@@ -812,16 +816,21 @@ void test_max_peers_cap() {
     a.emplace("127.0.0.1", port);
     check(a->ok(), "first client admitted");
     a->start_receiving();
+    check(tr::testing::await_up(*a), "a: the dial concluded (#2304)");
 
-    const tr::net::ws_client_transport_t b("127.0.0.1", port);
-    check(!b.ok(), "second client refused cleanly at the cap (handshake never completes)");
+    // The handshake runs on the wait (#2304): the refused one never opens.
+    tr::net::ws_client_transport_t b("127.0.0.1", port);
+    b.start_receiving();
+    check(!tr::testing::await_up(b, 500ms),
+          "second client refused cleanly at the cap (handshake never completes)");
 
     a.reset();  // departure frees the slot...
     const auto deadline = std::chrono::steady_clock::now() + 2s;
     bool readmitted = false;
     while (!readmitted && std::chrono::steady_clock::now() < deadline) {
-        const tr::net::ws_client_transport_t c("127.0.0.1", port);
-        readmitted = c.ok();
+        tr::net::ws_client_transport_t c("127.0.0.1", port);
+        c.start_receiving();
+        readmitted = tr::testing::await_up(c, 500ms);
         if (!readmitted) std::this_thread::sleep_for(50ms);
     }
     check(readmitted, "...and the next client is admitted into the recycled slot");
@@ -846,10 +855,12 @@ void test_close_peer() {
     tr::net::ws_client_transport_t a("127.0.0.1", port);
     a.set_receiver(a_sink);
     a.start_receiving();
+    check(tr::testing::await_up(a), "a: the dial concluded (#2304)");
     std::optional<tr::net::ws_client_transport_t> b;
     b.emplace("127.0.0.1", port);
     b->set_receiver(b_sink);
     b->start_receiving();
+    check(tr::testing::await_up(*b), "b: the dial concluded (#2304)");
     check(a.ok() && b->ok(), "two clients connected");
 
     // Drive one frame each so the server learns both peer names.
@@ -1016,6 +1027,7 @@ void test_flat_server_rejects_peer_receiver() {
     tr::net::ws_client_transport_t client("127.0.0.1", server.local_port());
     check(client.ok(), "client connected + 101 verified");
     client.start_receiving();
+    check(tr::testing::await_up(client), "client: the dial concluded (#2304)");
 
     const std::array<std::byte, 3> payload{std::byte{0x01}, std::byte{0x02}, std::byte{0x03}};
     client.send(payload);
@@ -1058,6 +1070,7 @@ void test_peer_named_server_does_not_downgrade_to_flat() {
     tr::net::ws_client_transport_t client("127.0.0.1", server.local_port());
     check(client.ok(), "client connected + 101 verified");
     client.start_receiving();
+    check(tr::testing::await_up(client), "client: the dial concluded (#2304)");
     const std::array<std::byte, 2> first{std::byte{0x0A}, std::byte{0x0B}};
     client.send(first);
     check(!flat_sink.wait_count(1, 500ms),
@@ -1216,6 +1229,7 @@ void test_frame_pipelined_behind_the_101() {
         check(client.ok(), "the client completed its opening handshake");
         client.set_receiver(sink);
         client.start_receiving();
+        check(tr::testing::await_up(client), "client: the dial concluded (#2304)");
         receiver_ready.set_value();
 
         check(one_write_fut.wait_for(3s) == std::future_status::ready && one_write_fut.get(),
@@ -1301,6 +1315,12 @@ void test_push_on_connect_waits_for_start_receiving() {
             pong_seen.set_value(false);
             return;
         }
+        // The held window (#2304): before start_receiving() the client does nothing on its
+        // socket at all, not even send its Upgrade request. `read_until` with a predicate that
+        // never fires burns the whole 500 ms listening.
+        auto early = read_until(cfd, [](const std::vector<std::byte>&) { return false; }, 500ms);
+        stayed_quiet.set_value(early.empty());
+        armed_fut.wait();
         const auto req = read_until(
             cfd,
             [](const std::vector<std::byte>& b) {
@@ -1312,7 +1332,6 @@ void test_push_on_connect_waits_for_start_receiving() {
         const std::size_t kpos = text.find("Sec-WebSocket-Key: ");
         if (kpos == std::string_view::npos) {
             one_write_done.set_value(false);
-            stayed_quiet.set_value(false);
             pong_seen.set_value(false);
             ::close(cfd);
             return;
@@ -1333,16 +1352,6 @@ void test_push_on_connect_waits_for_start_receiving() {
         // client's first `recv` holds the whole message. This is the push-on-connect shape.
         const ssize_t sent = ::send(cfd, blob.data(), blob.size(), 0);
         one_write_done.set_value(sent == static_cast<ssize_t>(blob.size()));
-
-        // The held window. `read_until` with a predicate that never fires burns the whole
-        // budget, so this is a full 500 ms of listening — orders of magnitude more than the
-        // recv thread needs to drain what it was handed and reply, which is why a client
-        // that spawned that thread in its constructor fails here deterministically rather
-        // than flakily.
-        auto early = read_until(cfd, [](const std::vector<std::byte>&) { return false; }, 500ms);
-        stayed_quiet.set_value(early.empty());
-
-        armed_fut.wait();
         auto back = read_until(
             cfd,
             [](const std::vector<std::byte>& b) {
@@ -1350,10 +1359,6 @@ void test_push_on_connect_waits_for_start_receiving() {
                 return ws::decode_frame(copy).has_value();
             },
             3s);
-        // Anything that leaked into the held window still counts as sent: the PONG check must
-        // stay a POSITIVE control (the bytes survived and decode) in both states, so that the
-        // silence assertion above is the only thing the deferral is on the hook for.
-        back.insert(back.begin(), early.begin(), early.end());
         const auto dec = ws::decode_frame(back);
         pong_seen.set_value(
             dec.has_value() && dec->first.op == ws::opcode_t::PONG &&
@@ -1368,17 +1373,17 @@ void test_push_on_connect_waits_for_start_receiving() {
     frame_sink_t sink;
     {
         tr::net::ws_client_transport_t client("127.0.0.1", ntohs(bound.sin_port));
-        check(client.ok(), "the deferred client completed its opening handshake");
-        check(one_write_fut.wait_for(3s) == std::future_status::ready && one_write_fut.get(),
-              "the peer put the 101 and a COMPLETE pushed message in ONE write");
+        check(client.ok(), "the deferred client began its dial");
         check(quiet_fut.wait_for(3s) == std::future_status::ready && quiet_fut.get(),
-              "the client decoded NOTHING before start_receiving(): the pipelined PING went "
-              "unanswered for the whole held window");
+              "the client did NOTHING on its socket before start_receiving() (#2304)");
 
         // The install the one-phase shape cannot make in time.
         client.set_receiver(sink);
         client.start_receiving();
         armed.set_value();
+        check(one_write_fut.wait_for(3s) == std::future_status::ready && one_write_fut.get(),
+              "the peer put the 101 and a COMPLETE pushed message in ONE write");
+        check(tr::testing::await_up(client), "client: the dial concluded (#2304)");
 
         check(pong_fut.wait_for(4s) == std::future_status::ready && pong_fut.get(),
               "after start_receiving() the pipelined PING was answered with a matching PONG");
@@ -1501,10 +1506,17 @@ struct down_latch_t {
     std::mutex m;
     std::condition_variable cv;
     bool fired = false;
+    /** @brief The link reported its connection up (#2304: the 101 opened it). */
+    std::atomic<bool> up_seen{false};
 
-    /** @brief The `%transport_t::link_state_fn_t` entry point; @p ctx is the latch. */
-    static void notify(void* ctx, bool /*up*/) {
+    /** @brief The `%transport_t::link_state_fn_t` entry point; @p ctx is the latch. An up
+     *         is recorded apart: only a down fires the latch. */
+    static void notify(void* ctx, bool up) {
         auto* self = static_cast<down_latch_t*>(ctx);
+        if (up) {
+            self->up_seen.store(true);
+            return;
+        }
         {
             const std::lock_guard lock(self->m);
             self->fired = true;
@@ -1595,8 +1607,6 @@ control_breach_outcome_t drive_control_breach(std::span<const std::byte> breach)
     frame_sink_t sink;
     {
         tr::net::ws_client_transport_t client("127.0.0.1", port);
-        out.handshaken = client.ok();
-        out.link_up_before = client.link_up();
         out.malformed_before = client.drop_stats().malformed_rx;
         client.set_receiver(sink);
         client.set_link_state_notifier(&down_latch_t::notify, &latch);
@@ -1611,6 +1621,9 @@ control_breach_outcome_t drive_control_breach(std::span<const std::byte> breach)
         // Read BEFORE releasing the hostile end: past `test_done` its `close` would fire the
         // departure seam by itself and both of these would stop measuring the §5.5 gate.
         out.link_down = latch.wait(2s);
+        // The handshake ran on the wait (#2304): the link's own up report says it opened.
+        out.handshaken = latch.up_seen.load();
+        out.link_up_before = out.handshaken;
         out.malformed_after = client.drop_stats().malformed_rx;
         // The #1059 divergence, read at the same point: the teardown path clears
         // `connected_` BEFORE the departure seam fires, so once `link_down` is true these
@@ -1698,6 +1711,7 @@ void test_client_answers_a_control_frame_at_the_bound_masked() {
         client.set_receiver(sink);
         client.set_link_state_notifier(&down_latch_t::notify, &latch);
         client.start_receiving();
+        check(tr::testing::await_up(client), "client: the dial concluded (#2304)");
         armed.set_value();
 
         std::vector<std::byte> got;
@@ -1880,6 +1894,92 @@ void test_client_fails_the_connection_on_a_reserved_control_opcode() {
 
 }  // namespace
 
+/**
+ * @brief #2304: the client's dial never waits. The 101 arrives a few bytes at a time, with the
+ *        test pausing between the pieces; the client reads it across readable turns, is not
+ *        up until the header block is complete, then reports up and delivers the frame the
+ *        server pipelined behind the 101.
+ */
+void test_client_handshake_across_partial_reads() {
+    std::printf("transport_ws client — the 101 read across partial turns (#2304):\n");
+    const int lfd = ::socket(AF_INET, SOCK_STREAM, 0);
+    const int one = 1;
+    ::setsockopt(lfd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+    sockaddr_in local{};
+    local.sin_family = AF_INET;
+    local.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    check(::bind(lfd, reinterpret_cast<sockaddr*>(&local), sizeof(local)) == 0 &&
+              ::listen(lfd, 1) == 0,
+          "raw listener up");
+    sockaddr_in bound{};
+    socklen_t blen = sizeof(bound);
+    ::getsockname(lfd, reinterpret_cast<sockaddr*>(&bound), &blen);
+
+    const std::array<std::byte, 3> payload{std::byte{0x01}, std::byte{0x5A}, std::byte{0xA5}};
+    std::promise<void> half_sent;
+    std::promise<void> go_on;
+    std::promise<void> done;
+    auto half_fut = half_sent.get_future();
+    auto go_fut = go_on.get_future();
+    auto done_fut = done.get_future();
+    std::thread server([&] {
+        const int cfd = ::accept(lfd, nullptr, nullptr);
+        const auto req = read_until(
+            cfd,
+            [](const std::vector<std::byte>& b) {
+                return std::string_view(reinterpret_cast<const char*>(b.data()), b.size())
+                           .find("\r\n\r\n") != std::string_view::npos;
+            },
+            2s);
+        const std::string_view text(reinterpret_cast<const char*>(req.data()), req.size());
+        const std::size_t vstart =
+            text.find("Sec-WebSocket-Key: ") + std::string_view("Sec-WebSocket-Key: ").size();
+        const std::string key(text.substr(vstart, text.find("\r\n", vstart) - vstart));
+        std::string head =
+            "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+            "Sec-WebSocket-Accept: ";
+        head += ws::accept_key(key);
+        head += "\r\n\r\n";
+        std::vector<std::byte> blob;
+        for (const char c : head) blob.push_back(static_cast<std::byte>(c));
+        append_server_frame(blob, ws::opcode_t::BINARY, payload);
+        // First half, then a pause the test spends checking the client is not up yet.
+        const std::size_t half = head.size() / 2;
+        (void)::send(cfd, blob.data(), half, 0);
+        half_sent.set_value();
+        go_fut.wait();
+        // The rest in 7-byte pieces, each its own segment.
+        for (std::size_t at = half; at < blob.size(); at += 7) {
+            (void)::send(cfd, blob.data() + at, std::min<std::size_t>(7, blob.size() - at), 0);
+            std::this_thread::sleep_for(2ms);
+        }
+        done_fut.wait();
+        ::close(cfd);
+    });
+
+    frame_sink_t sink;
+    std::atomic<int> ups{0};
+    tr::net::ws_client_transport_t client("127.0.0.1", ntohs(bound.sin_port));
+    check(client.ok(), "the dial began");
+    client.set_receiver(sink);
+    (void)client.set_link_state_notifier(
+        [](void* ctx, bool up) {
+            if (up) static_cast<std::atomic<int>*>(ctx)->fetch_add(1);
+        },
+        &ups);
+    check(client.start_receiving(), "the dial went on the wait");
+    half_fut.wait();
+    std::this_thread::sleep_for(20ms);
+    check(!client.link_up() && ups.load() == 0, "half a 101 is not up");
+    go_on.set_value();
+    check(tr::testing::await_up(client), "the whole 101 opened the connection");
+    check(sink.wait_count(1, 2s), "the frame pipelined behind the 101 was delivered");
+    check(ups.load() == 1, "the notifier reported one up");
+    done.set_value();
+    server.join();
+    ::close(lfd);
+}
+
 int main() {
     // #1438 — see tcp_test's twin of this guard: the `bus`-labelled cases below reach the
     // peer-named tier through `bus()`, which a build with no bus module answers null, so
@@ -1903,6 +2003,7 @@ int main() {
     test_flat_server_inbound_peer_only_inside_a_delivery();
     test_peer_named_server_does_not_downgrade_to_flat();
     test_frame_pipelined_behind_the_101();
+    test_client_handshake_across_partial_reads();
     test_push_on_connect_waits_for_start_receiving();
     test_client_answers_a_control_frame_at_the_bound_masked();
     test_client_fails_the_connection_on_an_oversize_control_frame();

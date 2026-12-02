@@ -170,6 +170,7 @@ int main() {
     }
     ws_client_transport_t a_to_b("127.0.0.1", srv_b.local_port());
     a_to_b.start_receiving();
+    check(tr::testing::await_up(a_to_b), "a_to_b: the dial concluded (#2304)");
     if (!a_to_b.ok()) {
         std::fprintf(stderr, "node A: ws client to B failed to connect\n");
         return 1;
@@ -197,6 +198,7 @@ int main() {
         &inbox);
     ws_client_transport_t c_to_a("127.0.0.1", srv_a.local_port());
     c_to_a.start_receiving();
+    check(tr::testing::await_up(c_to_a), "c_to_a: the dial concluded (#2304)");
     if (!c_to_a.ok()) {
         std::fprintf(stderr, "client: ws client to A failed to connect\n");
         return 1;

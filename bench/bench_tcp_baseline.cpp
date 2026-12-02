@@ -237,6 +237,7 @@ struct result_t {
         for (std::size_t i = 0; i < dial; ++i) {
             dialers.push_back(std::make_unique<tr::net::tcp_transport_t>("127.0.0.1", port));
             dialers.back()->start_receiving();
+            (void)bench::await_link_up(*dialers.back());
         }
 
         // Anti-vacuity: a fan-in point run with fewer peers than requested reports a
