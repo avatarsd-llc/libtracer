@@ -491,8 +491,8 @@ void self_heal_link_t::worker_main() {
             publish_unlocked(l, link_state_t::DORMANT);
             continue;
         }
-        // A dial in flight keeps a demand pending (its notifier concludes it); UP meets it.
-        if (inner_) continue;
+        // Reached with no socket: the wait holds a demand pending while a dial is in flight
+        // (its notifier concludes it), and UP has met it.
         attempt_due_ = false;
         if (state_ == link_state_t::DORMANT) {
             // dormant → dialing: the demand dial (first-ever or resumed), §4.
