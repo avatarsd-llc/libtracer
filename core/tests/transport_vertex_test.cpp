@@ -38,6 +38,7 @@
 #include <memory>
 #include <memory_resource>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <span>
 #include <string>
@@ -1352,13 +1353,20 @@ std::set<std::string> member_names(const tr::wire::tlv_t& point) {
     return names;
 }
 
-/** @brief Decode a connection vertex's synthesized `:children[]` peer listing. */
-std::set<std::string> enumerate_peers(graph_t& g, const char* path) {
+/** @brief The member names a `:children[]` read lists. A refused or undecodable read is a
+ *         recorded failure and `nullopt`, never an empty listing (#3048). */
+std::optional<std::set<std::string>> enumerate_peers(graph_t& g, const char* path) {
     const auto r = g.read(*path_t::parse(path));
-    if (!r) return {};
+    if (!r) {
+        check(false, std::string(path) + " is refused: " + tr::graph::to_string(r.error()));
+        return std::nullopt;
+    }
     const tr::view::view_t flat = (*r)->flatten();
     const auto dec = tr::wire::decode(flat.bytes());
-    if (!dec || dec->type != type_t::POINT) return {};
+    if (!dec || dec->type != type_t::POINT) {
+        check(false, std::string(path) + " does not decode as a POINT");
+        return std::nullopt;
+    }
     return member_names(*dec);
 }
 
@@ -1502,7 +1510,7 @@ void test_ws_peer_named_config() {
           "the ws-private key exposed the bus_link_t facet on a CONFIG-constructed link");
 
     // A fresh listener is audible to nobody.
-    check(enumerate_peers(node, "/net/ws-server/bus:children[]").empty(),
+    check(enumerate_peers(node, "/net/ws-server/bus:children[]") == std::set<std::string>{},
           "/net/bus:children[] is empty before any peer dials in");
 
     // Two real ws clients dial the SPEC-created listener; each completes an RFC 6455
@@ -1514,17 +1522,41 @@ void test_ws_peer_named_config() {
     c2.start_receiving();
     check(c1.ok() && c2.ok(), "both ws clients handshook against the in-band-created listener");
 
-    const bool listed = wait_until(
-        [&] { return enumerate_peers(node, "/net/ws-server/bus:children[]").size() == 2; }, 2s);
+    // A bus listing walks no vertices, so a waiting map writer never refuses this poll.
+    std::optional<std::set<std::string>> peers;
+    const bool listed =
+        wait_until(
+            [&] {
+                peers = enumerate_peers(node, "/net/ws-server/bus:children[]");
+                return !peers || peers->size() == 2;  // a refusal ends the poll, failed
+            },
+            2s) &&
+        peers;
     check(listed, "/net/bus:children[] synthesizes exactly the 2 live peers (ADR-0044 Brick C)");
 
     // The peer names are the routable `p<slot>~<gen>` fallback (#426, ADR-0073 §2) — the slot
     // assignment is arrival-order-dependent, so assert the shape, never a literal.
-    const auto peers = enumerate_peers(node, "/net/ws-server/bus:children[]");
-    const bool shaped = std::all_of(peers.begin(), peers.end(), [](const std::string& p) {
-        return tr::testing::is_session_name(p) && tr::graph::valid_segment(p);
-    });
+    const bool shaped =
+        peers && std::all_of(peers->begin(), peers->end(), [](const std::string& p) {
+            return tr::testing::is_session_name(p) && tr::graph::valid_segment(p);
+        });
     check(shaped, "each synthesized peer name is the routable p<slot>~<gen> segment");
+
+    // A peer is listed before the server thread registers its session anchor, and a graph
+    // listing that meets that waiting map writer is legally refused (BACKPRESSURE, #2900).
+    // The anchors are its last map writes, so with both in place the listings below are exact.
+    check(peers && wait_until(
+                       [&] {
+                           return std::all_of(
+                               peers->begin(), peers->end(), [&](const std::string& p) {
+                                   return node
+                                       .find_session_anchor(
+                                           fwd_router_t::session_anchor_id("net/ws-server/bus", p))
+                                       .has_value();
+                               });
+                       },
+                       2s),
+          "both peers' session anchors are registered");
 
     // NO vertex is created for a peer — the listing is synthesized on every read, so the
     // /net subtree still holds exactly the two CONNECTIONS (ADR-0044: peers are never
@@ -1888,7 +1920,7 @@ void test_conn_endpoint_is_hidden_from_enumeration() {
     (void)net.register_module("ws-client", "ws", conn_role_t::DIAL);
 
     // A declared module with no connection yet lists NOTHING — not even its own endpoint.
-    check(enumerate_peers(node, "/net/ws-client:children[]").empty(),
+    check(enumerate_peers(node, "/net/ws-client:children[]") == std::set<std::string>{},
           "an empty module's :children[] is empty — the endpoint is not a member");
     // Not vacuous: the module itself IS discoverable one level up, which is how a creator
     // finds the endpoint it cannot see in the module's own listing.
@@ -2473,7 +2505,7 @@ void test_conformance_vectors() {
         const auto empty = node.write(endpoint, view_t{});
         check(!empty.has_value() && empty.error() == status_t::TYPE_MISMATCH,
               "... and so is an empty payload (the clause's other arm)");
-        check(enumerate_peers(node, "/net/ws-client:children[]").empty() &&
+        check(enumerate_peers(node, "/net/ws-client:children[]") == std::set<std::string>{} &&
                   router.registry().size() == 0,
               "neither refusal created a connection or wired a link");
 
