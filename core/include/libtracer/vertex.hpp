@@ -973,7 +973,7 @@ class vertex_t {
      *         flush the edge block's published + parked arrays (`edge_block_t`'s destructor
      *         states the outlive-the-publishers contract that makes this safe). */
     ~vertex_t() {
-        if (children_ != nullptr) tr::mem::drop_in(children_->source(), children_);
+        if (children_ != nullptr) tr::mem::drop_in(children_->src, children_);
         if (vertex_ext_t* e = ext_.load(std::memory_order_acquire)) tr::mem::drop_in(*e->src, e);
         if (edge_block_t* b = edges_.load(std::memory_order_acquire))
             tr::mem::drop_in(b->source(), b);
@@ -1268,19 +1268,20 @@ class vertex_t {
      * The list and @p child must both come from @p src (`graph_t::table_source`, #1778):
      * on success the list OWNS @p child and returns its block to that source when this
      * vertex is destroyed.
-     * @note Called under the graph's UNIQUE map lock.
+     * @note Called under the graph's UNIQUE map lock. Out of line, like the list's own insert
+     *       and teardown: it runs only on a registration.
      * @return The adopted child (its stable address), or null when @p src refused the list's
      *         growth — then nothing changed and @p child is still the caller's.
      */
-    [[nodiscard]] vertex_t* add_child(vertex_t* child, tr::mem::block_source_t& src) noexcept {
+    [[nodiscard, gnu::noinline]] vertex_t* add_child(vertex_t* child,
+                                                     tr::mem::block_source_t& src) noexcept {
         if (children_ == nullptr) {
             children_ = tr::mem::make_in<children_t>(src, src);
             if (children_ == nullptr) return nullptr;
         }
         const name_prefix_t prefix = name_prefix(child->name());
-        const std::size_t pos =
-            children_->n == 0 ? 0 : children_->lower_bound(child->name(), prefix);
-        if (!children_->insert(pos, child_entry_t{.child = child, .prefix = prefix}))
+        if (!children_->insert(children_->search(child->name(), prefix).i,
+                               child_entry_t{.child = child, .prefix = prefix}))
             return nullptr;
         child->parent_ = this;
         return child;
@@ -1293,12 +1294,8 @@ class vertex_t {
      * @note Called under the graph's map lock (shared suffices).
      */
     [[nodiscard]] vertex_t* child_by_record(std::span<const std::byte> record) const noexcept {
-        if (children_ == nullptr || children_->n == 0) return nullptr;
-        const name_prefix_t prefix = name_prefix(record);
-        const std::size_t i = children_->lower_bound(record, prefix);
-        if (i == children_->n) return nullptr;
-        const child_entry_t& e = children_->at(i);
-        return e.prefix == prefix && tie_order(e.child->name(), record) == 0 ? e.child : nullptr;
+        if (children_ == nullptr) return nullptr;
+        return children_->search(record, name_prefix(record)).hit;
     }
 
     /**
@@ -1328,7 +1325,7 @@ class vertex_t {
      * **Descends with no auxiliary storage at all** — no explicit stack, so nothing to allocate
      * and nothing to fail. It ascends via the parent link and re-finds its position among its
      * siblings by binary search on its own NAME record, which the sorted child list already
-     * supports (the same `lower_bound` `child_by_record` uses). That costs O(log children) per
+     * supports (the same `%search` `child_by_record` uses). That costs O(log children) per
      * ascent instead of the O(1) an explicit stack would give, and buys back an error channel the
      * two `void` callers could not have carried without a signature change.
      *
@@ -3970,114 +3967,147 @@ class vertex_t {
      * @brief The lazily-allocated child list (null for every leaf): the owned children, sorted
      *        by their canonical NAME record bytes, in fixed chunks of `%kChunk` entries (#2676).
      *
-     * Every chunk but the last is full, so entry `i` is `chunks[i / %kChunk][i % %kChunk]`, the
-     * vertex index's own layout. Only the last chunk grows, by 4 up to 16 entries and then by
-     * a quarter up to `%kChunk`, and a full last chunk is followed by a fresh one. So no block
-     * is ever larger than a chunk: a wide parent leaves at most one partly used chunk of slack
-     * instead of a quarter of its list, and its blocks fall in the few small size classes a
-     * chunk climbs through rather than in one larger class per growth step, each of which holds
-     * a slab of its own on the host slab pool.
+     * Every chunk but the last is full, so entry `i` is `chunks()[i / %kChunk][i % %kChunk]`,
+     * the vertex index's own layout. Only the last chunk grows, by 4 up to 16 entries and then
+     * by a quarter up to `%kChunk`, and a full last chunk is followed by a fresh one. So no
+     * block of entries is ever larger than a chunk: a wide parent leaves at most one partly
+     * used chunk of slack instead of a quarter of its list, and its blocks fall in the few small
+     * size classes a chunk climbs through rather than in one larger class per growth step, each
+     * of which holds a slab of its own on the host slab pool. A list of one chunk points at it
+     * directly; the chunk directory is drawn with the second.
      */
     struct children_t {
         /** @brief Entries per chunk: 512 B of entries on a 32-bit target, 1 KiB on a 64-bit
          *         host. */
         static constexpr std::size_t kChunk = 64;
 
-        /** @brief An empty list drawing from @p src, which also served every child in it. */
-        explicit children_t(tr::mem::block_source_t& src) noexcept : chunks(src) {}
-        /** @brief Destroy every child and return it, and every chunk, to the list's source. */
-        ~children_t() {
-            for (std::size_t i = 0; i < n; ++i) tr::mem::drop_in(source(), at(i).child);
-            for (child_entry_t* c : chunks)
-                source().release(c,
-                                 (c == chunks.back() ? last_cap : kChunk) * sizeof(child_entry_t),
-                                 alignof(child_entry_t));
+        /** @brief What `%search` found. */
+        struct found_t {
+            std::size_t i; /**< @brief The match's index, or where the record would go. */
+            vertex_t* hit; /**< @brief The child with that record, or null. */
+        };
+
+        /** @brief An empty list drawing from @p s, which also served every child in it. */
+        explicit children_t(tr::mem::block_source_t& s) noexcept : src(s), one(nullptr) {}
+        /** @brief Destroy every child and return it, and every block, to the list's source.
+         *         Out of line: it runs only as a graph is torn down. */
+        [[gnu::noinline]] ~children_t() {
+            for (std::size_t i = 0; i < n; ++i) tr::mem::drop_in(src, at(i).child);
+            const std::size_t count = (cap + kChunk - 1) / kChunk;
+            for (std::size_t c = 0; c < count; ++c)
+                give(chunks()[c], std::min<std::size_t>(kChunk, cap - c * kChunk));
+            if (cap > kChunk) give(dir, count);
         }
         children_t(const children_t&) = delete;            /**< @brief Owns its children. */
         children_t& operator=(const children_t&) = delete; /**< @brief Owns its children. */
 
-        /** @brief The source the list, its chunks and its children draw from. */
-        [[nodiscard]] tr::mem::block_source_t& source() const noexcept { return chunks.source(); }
+        /** @brief @p count uninitialized `T` from the list's source, or null if it refused. */
+        template <typename T>
+        [[nodiscard]] T* take(std::size_t count) noexcept {
+            return static_cast<T*>(src.try_alloc(count * sizeof(T), alignof(T)));
+        }
+        /** @brief Return a `%take(count)` block. */
+        template <typename T>
+        void give(T* p, std::size_t count) noexcept {
+            src.release(p, count * sizeof(T), alignof(T));
+        }
+
+        /** @brief The chunks, in order: the directory, or the one chunk's own pointer. */
+        [[nodiscard]] child_entry_t** chunks() noexcept { return cap > kChunk ? dir : &one; }
         /** @brief Entry @p i, unchecked. */
-        [[nodiscard]] child_entry_t& at(std::size_t i) const noexcept {
-            return chunks[i / kChunk][i % kChunk];
+        [[nodiscard]] child_entry_t& at(std::size_t i) noexcept {
+            return chunks()[i / kChunk][i % kChunk];
         }
 
         /**
-         * @brief The index of the first entry whose child's record is not less than @p record
-         *        (`n` if none): the one binary search insert, lookup and sibling ascent share.
+         * @brief Find @p record, whose prefix is @p p, or the index where it would go: the one
+         *        binary search insert, lookup and sibling ascent share.
          *
-         * The chunk first, by each full chunk's last entry, then the entry inside it, so a list
-         * of one chunk searches its entries alone. A probe compares the in-array prefixes
-         * first, so a search over distinct prefixes touches no child at all (#2672, ruling 49).
-         * A tie reads the child's length, and its name bytes only past the prefix
-         * (`%tie_order`), so a hit on a short name never loads the out-of-line record.
-         * Precondition: at least one chunk.
+         * A probe compares the in-array prefixes first, so a search over distinct prefixes
+         * touches no child at all (#2672, ruling 49). A tie reads the child's length, and its
+         * name bytes only past the prefix (`%tie_order`), so a hit on a short name never loads
+         * the out-of-line record. Records are unique in a list, so an equal one ends the search.
          */
-        [[nodiscard]] std::size_t lower_bound(std::span<const std::byte> record,
-                                              name_prefix_t p) const noexcept {
-            const auto less = [record, p](const child_entry_t& e) {
-                if (e.prefix != p) return e.prefix < p;
-                return tie_order(e.child->name(), record) < 0;
-            };
-            child_entry_t* const* const last = chunks.end() - 1;
-            child_entry_t* const* const c = std::partition_point(
-                chunks.begin(), last, [&less](child_entry_t* k) { return less(k[kChunk - 1]); });
-            const std::size_t first = static_cast<std::size_t>(c - chunks.begin()) * kChunk;
-            const std::size_t used = c == last ? n - first : kChunk;
-            return first + static_cast<std::size_t>(std::partition_point(*c, *c + used, less) - *c);
+        [[nodiscard]] found_t search(std::span<const std::byte> record, name_prefix_t p) noexcept {
+            child_entry_t* const* const c = chunks();
+            std::size_t lo = 0;
+            for (std::size_t hi = n; lo < hi;) {
+                const std::size_t mid = (lo + hi) / 2;
+                const child_entry_t& e = c[mid / kChunk][mid % kChunk];
+                if (e.prefix == p) {
+                    const int order = tie_order(e.child->name(), record);
+                    if (order == 0) return {mid, e.child};
+                    if (order < 0)
+                        lo = mid + 1;
+                    else
+                        hi = mid;
+                } else if (e.prefix < p) {
+                    lo = mid + 1;
+                } else {
+                    hi = mid;
+                }
+            }
+            return {lo, nullptr};
         }
 
         /**
          * @brief Put @p e at index @p i, shifting the entries from @p i up by one across the
          *        chunks; precondition `i <= n`.
          * @return False when the source refused the room, and then nothing changed.
+         * @note Out of line: it runs only on a registration, so it takes no inline budget from
+         *       the delivery path compiled beside it.
          */
-        [[nodiscard]] bool insert(std::size_t i, child_entry_t e) noexcept {
-            if (n == chunks.size() * kChunk + last_cap - kChunk) {
-                // Full: the last chunk grows, or a full last chunk is followed by a fresh one,
-                // whose directory slot is taken first and exactly: a chunk opens once per
-                // `kChunk` inserts, and a small parent keeps a directory of one pointer.
-                const std::size_t keep = last_cap == kChunk ? 0 : last_cap;
-                const std::size_t want =
+        [[nodiscard, gnu::noinline]] bool insert(std::size_t i, const child_entry_t& e) noexcept {
+            if (n == cap) {
+                // The last chunk grows, or a full one is followed by a fresh one, whose
+                // directory slot is drawn exactly: one chunk opens per `kChunk` inserts.
+                const std::size_t last = cap / kChunk;
+                const std::size_t keep = cap % kChunk;
+                const std::size_t room =
                     std::min(keep + std::max<std::size_t>(keep / 4, 4), kChunk);
-                if (keep == 0 && !chunks.reserve(chunks.size() + 1)) return false;
-                auto* const fresh = static_cast<child_entry_t*>(
-                    source().try_alloc(want * sizeof(child_entry_t), alignof(child_entry_t)));
+                auto* const fresh = take<child_entry_t>(room);
                 if (fresh == nullptr) return false;
-                if (keep == 0) {
-                    (void)chunks.push_back(fresh);  // Reserved above: it cannot refuse.
-                } else {
-                    std::memcpy(static_cast<void*>(fresh), chunks.back(),
+                if (keep != 0) {
+                    std::memcpy(static_cast<void*>(fresh), chunks()[last],
                                 keep * sizeof(child_entry_t));
-                    source().release(chunks.back(), keep * sizeof(child_entry_t),
-                                     alignof(child_entry_t));
-                    chunks.back() = fresh;
+                    give(chunks()[last], keep);
+                } else if (last != 0) {
+                    auto** const wider = take<child_entry_t*>(last + 1);
+                    if (wider == nullptr) {
+                        give(fresh, room);
+                        return false;
+                    }
+                    std::memcpy(wider, chunks(), last * sizeof(child_entry_t*));
+                    if (last > 1) give(dir, last);
+                    dir = wider;
                 }
-                last_cap = static_cast<std::uint32_t>(want);
+                cap += static_cast<std::uint32_t>(room - keep);
+                chunks()[last] = fresh;
             }
-            // Each full chunk on the way passes its last entry up into the next one.
-            for (std::size_t c = i / kChunk, off = i % kChunk;; ++c, off = 0) {
-                child_entry_t* const k = chunks[c];
-                const std::size_t used = std::min<std::size_t>(kChunk, n - c * kChunk);
-                const child_entry_t out = used == kChunk ? k[kChunk - 1] : e;
-                std::memmove(static_cast<void*>(k + off + 1), k + off,
-                             (used - off - (used == kChunk ? 1 : 0)) * sizeof(child_entry_t));
-                k[off] = e;
-                if (used != kChunk) break;
-                e = out;
+            // From the top, a chunk's worth at a time: the piece's last entry steps up alone,
+            // since it may cross into the next chunk, and the rest shifts inside its chunk.
+            for (std::size_t j = n; j > i;) {
+                const std::size_t lo = std::max(i, (j - 1) / kChunk * kChunk);
+                at(j) = at(j - 1);
+                std::memmove(static_cast<void*>(&at(lo) + 1), &at(lo),
+                             (j - 1 - lo) * sizeof(child_entry_t));
+                j = lo;
             }
+            at(i) = e;
             ++n;
             return true;
         }
 
-        tr::mem::block_array_t<child_entry_t*> chunks; /**< @brief The chunks, in order. */
-        std::uint32_t n = 0;                           /**< @brief Entries held. */
-        std::uint32_t last_cap = kChunk; /**< @brief Entries the last chunk holds; `%kChunk`
-                                              before the first chunk. */
+        tr::mem::block_source_t& src; /**< @brief Serves the list, its blocks and its children. */
+        union {
+            child_entry_t* one;  /**< @brief The only chunk (`cap <= %kChunk`), or null. */
+            child_entry_t** dir; /**< @brief One pointer per chunk (`cap > %kChunk`). */
+        };
+        std::uint32_t n = 0;   /**< @brief Entries held. */
+        std::uint32_t cap = 0; /**< @brief Entries the chunks have room for. */
     };
     /** @brief The child list, or null for a leaf; drawn from, and freed to, the source its
-     *         own `chunks` array names (`graph_t::table_source`). */
+     *         `src` names (`graph_t::table_source`). */
     children_t* children_ = nullptr;
 
     /** @brief First child in sorted name-record order, or null for a leaf (@ref
@@ -4092,20 +4122,15 @@ class vertex_t {
      *
      * Finds @p c by binary search on its own NAME record rather than by a stored index, which is
      * what lets @ref for_each_descendant ascend with no auxiliary storage. The list is kept
-     * sorted by that record (`add_child`), so this is the same `lower_bound` @ref
-     * child_by_record performs — O(log children).
-     *
-     * Identity is by ADDRESS, not by name: `lower_bound` lands on the first record that is not
-     * less than @p c's, and a vertex's own entry is necessarily at or after that point. Comparing
-     * pointers rather than trusting the first hit keeps this correct even if two children ever
-     * shared a record, where a name compare would silently return the wrong sibling.
+     * sorted by that record (`add_child`), so this is the same `%search` @ref child_by_record
+     * performs — O(log children). Records are unique among siblings, so the hit is @p c itself;
+     * the address compare refuses a @p c that is not this vertex's child.
      */
     [[nodiscard]] vertex_t* next_sibling_of(const vertex_t& c) const noexcept {
-        if (children_ == nullptr || children_->n == 0) return nullptr;
-        std::size_t i = children_->lower_bound(c.name(), name_prefix(c.name()));
-        while (i != children_->n && children_->at(i).child != &c) ++i;
+        if (children_ == nullptr) return nullptr;
+        const auto at = children_->search(c.name(), name_prefix(c.name()));
         // Not our child (a caller error) or the last one: either way the walk stops.
-        return i + 1 >= children_->n ? nullptr : children_->at(i + 1).child;
+        return at.hit != &c || at.i + 1 == children_->n ? nullptr : children_->at(at.i + 1).child;
     }
 };
 

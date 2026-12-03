@@ -23,7 +23,7 @@
  * - (e) #2676: a wide parent keeps its list in fixed chunks of 64 entries. Siblings inserted
  *       in a scattered order across several chunks all resolve, list in record order, and are
  *       all reached when the parent retires (the ascent crosses every chunk boundary).
- * - (f) #2676: a refused draw at a chunk boundary (the directory slot or the fresh chunk)
+ * - (f) #2676: a refused draw at a chunk boundary (the fresh chunk or the directory)
  *       refuses the registration and changes nothing; the next one succeeds.
  */
 
@@ -247,7 +247,7 @@ struct refusing_source_t final : tr::mem::block_source_t {
 };
 
 void test_refusal_at_chunk_boundary() {
-    // Siblings 0..63 fill the first chunk; the 64th needs a directory slot and a fresh chunk.
+    // Siblings 0..63 fill the first chunk; the 64th needs a fresh chunk and the chunk directory.
     bool clean = true;
     bool refused_once = false;
     for (std::size_t f = 0; f < 64; ++f) {
