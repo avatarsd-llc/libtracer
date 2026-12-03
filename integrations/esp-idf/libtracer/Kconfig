@@ -310,8 +310,8 @@ menu "libtracer"
                 of them imports. Noise's keys are all 32 B.
             Left unsized, mbedTLS sizes 32 slots for the largest key type enabled,
             which at ESP-IDF's defaults (an RSA-4096 key pair) is 76,616 B of .bss on
-            an ESP32-C6. A Noise-only image needs 8 slots of 32 B, 360 B of .bss
-            measured on an ESP32-C6. Rough figures for a mixed image at 16 slots:
+            an ESP32-C6. Two Noise links need 12 slots of 32 B: 820 B of .bss on an
+            ESP32-C6 with ESP-IDF 6.0's mbedTLS 4, about 68 B a slot. Rough figures for a mixed image at 16 slots:
             about 2 KB with TLS that verifies only ECDSA P-256 or X25519 peers, about
             5 KB with RSA-2048 server certificates, about 20 KB if the image holds its
             own RSA-2048 private key. A slot table that is too small fails at run time
@@ -326,7 +326,7 @@ menu "libtracer"
                 #define MBEDTLS_PSA_STATIC_KEY_SLOTS
                 #undef MBEDTLS_PSA_KEY_STORE_DYNAMIC
                 #if !defined(MBEDTLS_CONFIG_CHECK_WASSET_MBEDTLS_PSA_KEY_SLOT_COUNT)
-                #define MBEDTLS_PSA_KEY_SLOT_COUNT 8
+                #define MBEDTLS_PSA_KEY_SLOT_COUNT 12
                 #define MBEDTLS_PSA_STATIC_KEY_SLOT_BUFFER_SIZE 32
                 #endif
 

@@ -169,7 +169,7 @@ void handshake(pair_t<B>& out) {
     out.ok = i.write_first(ramp(32), p1, m1).has_value();
     const auto got1 = r.read_first(m1);
     out.ok = out.ok && got1 && got1->flags == p1.flags && got1->counter == p1.counter;
-    out.ok = out.ok && r.write_second(ramp(64), 0x02, m2).has_value();
+    out.ok = out.ok && r.write_second(m1, ramp(64), 0x02, m2).has_value();
     const auto got2 = i.read_second(m2);
     out.ok = out.ok && got2 && *got2 == 0x02;
     out.ok = out.ok && i.split(out.initiator).has_value() && r.split(out.responder).has_value();
@@ -254,7 +254,7 @@ void test_no_dh_before_psk_proof() {
     check(dh_census_t::sets == 0 && dh_census_t::agrees == 0,
           "neither the refusal nor the accepted read ran any X25519 work");
     std::array<std::byte, noise::kSecondMessageBytes> m2{};
-    check(r_good.write_second(ramp(64), 0x02, m2).has_value() && dh_census_t::sets == 1 &&
+    check(r_good.write_second(m1, ramp(64), 0x02, m2).has_value() && dh_census_t::sets == 1 &&
               dh_census_t::agrees == 1,
           "the answer runs exactly one key generation and one agreement");
 }
@@ -310,7 +310,7 @@ void test_handshake_refusals() {
     noise::handshake_t<crypto_t> r(noise::role_t::RESPONDER, base, hc);
     std::array<std::byte, noise::kSecondMessageBytes> m2{};
     const auto read_low = r.read_first(low);
-    const auto wrote = r.write_second(ramp(64), 0x02, m2);
+    const auto wrote = r.write_second(low, ramp(64), 0x02, m2);
     check(read_low.has_value() && !wrote && wrote.error() == noise::refusal_t::LOW_ORDER,
           "its tag verifies, and the all-zero X25519 result refuses the answer as LOW_ORDER");
     check(m2 == std::array<std::byte, noise::kSecondMessageBytes>{},
@@ -319,7 +319,7 @@ void test_handshake_refusals() {
     // The second message: a flipped bit anywhere is refused, and so are bad flags.
     noise::handshake_t<crypto_t> r2(noise::role_t::RESPONDER, base, hc);
     std::array<std::byte, noise::kSecondMessageBytes> good2{};
-    check(r2.read_first(m1).has_value() && r2.write_second(ramp(64), 0x02, good2).has_value(),
+    check(r2.read_first(m1).has_value() && r2.write_second(m1, ramp(64), 0x02, good2).has_value(),
           "an answer is written");
     bool every_bit_refused2 = true;
     for (std::size_t byte = 1; byte < good2.size(); ++byte) {
@@ -340,12 +340,12 @@ void test_handshake_refusals() {
     std::array<std::byte, noise::kSecondMessageBytes> m2b{};
     (void)i3.write_first(ramp(32), {.flags = 1, .counter = 1}, m1b);
     (void)r3.read_first(m1b);
-    (void)r3.write_second(ramp(64), 0x04, m2b);
+    (void)r3.write_second(m1b, ramp(64), 0x04, m2b);
     check(i3.read_second(m2b).error() == noise::refusal_t::PAYLOAD,
           "an authentic second message with flag bits 7-2 set is PAYLOAD");
 
     noise::handshake_t<crypto_t> out_of_order(noise::role_t::RESPONDER, base, hc);
-    check(out_of_order.write_second(ramp(64), 0x02, m2).error() == noise::refusal_t::STATE,
+    check(out_of_order.write_second(m1, ramp(64), 0x02, m2).error() == noise::refusal_t::STATE,
           "answering before reading a first message is STATE");
     noise::transport_cipher_t<crypto_t> unused;
     check(out_of_order.split(unused).error() == noise::refusal_t::STATE,
@@ -449,7 +449,7 @@ void test_allocations() {
     init_allocs += g_allocations - mark;
     mark = g_allocations;
     (void)r.read_first(m1);
-    (void)r.write_second(ramp(64), 0x02, m2);
+    (void)r.write_second(m1, ramp(64), 0x02, m2);
     (void)r.split(tr_);
     resp_allocs += g_allocations - mark;
     mark = g_allocations;

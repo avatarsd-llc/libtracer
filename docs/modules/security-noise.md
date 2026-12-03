@@ -86,9 +86,11 @@ call, can arm something sooner, so an application caps its sleep at about one de
 
 **Memory.** Everything the link holds about its sessions (the PSK state, the handshake cipher,
 the two session slots, the handshake slot and its stored messages) is one block from the
-link's `memory.state`, drawn when the link is built. On x86-64 it is 504 B with PSA Crypto,
-520 B with OpenSSL 3 (where each cipher is a pointer to a library context the backend builds
-with it) and 664 B with libsodium. A handshake fills slots that already
+link's `memory.state`, drawn when the link is built. The block is sized by role (#2762): only DIAL
+keeps a handshake between its two messages, and only LISTEN keeps the second message it answers a
+retransmitted first with. On x86-64 it is 440 B on DIAL and 344 B on LISTEN with OpenSSL 3 (where
+each cipher is a pointer to a library context the backend builds with it), and 584 B and 464 B with
+libsodium. On an ESP32-C6 with PSA Crypto it is 416 B and 328 B. A handshake fills slots that already
 exist, so a first message under a wrong PSK, or a replayed one, costs no memory. A transport
 message is decrypted in place in the carrier's receive buffer, and a send seals into one block
 of `frame + 25` bytes from `memory.io`, returned after the send.
@@ -168,7 +170,8 @@ The PSA backend needs three things from the mbedTLS build:
   | `MBEDTLS_PSA_KEY_SLOT_COUNT` | 6 per Noise link (two sessions of two keys during a rekey, the handshake cipher, the ephemeral key), plus the peak of the image's other PSA users |
   | `MBEDTLS_PSA_STATIC_KEY_SLOT_BUFFER_SIZE` | the largest key any of them imports; Noise's keys are all 32 B |
 
-  A Noise-only image needs 8 slots of 32 B: 360 B of `.bss` on an ESP32-C6. The CI psa leg
+  Two Noise links need 12 slots of 32 B: 820 B of `.bss` on an ESP32-C6 with ESP-IDF 6.0's
+  mbedTLS 4, about 68 B a slot. The CI psa leg
   tests 14 slots, the fewest the suites pass with: its process holds both ends of a session,
   each at 6 during a rekey, and extra peers. Rough figures for a mixed image at 16 slots: about 2 KB
   with TLS that verifies only ECDSA P-256 or X25519 peers, about 5 KB with RSA-2048 server

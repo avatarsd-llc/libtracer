@@ -48,7 +48,9 @@
  *
  * All session state (the PSK state, the handshake cipher, two session slots, the handshake
  * slot and its stored messages) is ONE block drawn from the link's `memory.state` when the link
- * is built, and released when it is destroyed. A handshake fills a slot that already exists, so
+ * is built, and released when it is destroyed. The block is sized by role (#2762): only DIAL
+ * keeps a handshake between its two messages, and only LISTEN keeps the second message it
+ * answers a retransmitted first with. A handshake fills a slot that already exists, so
  * nothing on the receive path allocates, and a first message under a wrong PSK costs one
  * `MixHash`, one HKDF and one tag check, and no memory (reference/23 §8). A transport message is
  * decrypted in place in the carrier's receive buffer. A send draws one block of `frame + 25`
@@ -381,9 +383,12 @@ class noise_link_t final : public transport_t {
           state_src_(&config.memory.state_or_default()),
           io_src_(&config.memory.io_or_default()) {
         if (!B::init()) return;
-        void* const p = state_src_->try_alloc(sizeof(state_t), alignof(state_t));
+        void* const p = state_src_->try_alloc(state_bytes(), kStateAlign);
         if (p == nullptr) return;
-        st_ = new (p) state_t{};
+        if (role_ == conn_role_t::DIAL)
+            st_ = new (p) dial_state_t{};
+        else
+            st_ = new (p) listen_state_t{};
         noise::key32_t psk{};
         const bool keyed =
             host_.resolve_psk(config.psk_ref, psk) && noise::psk_state(psk, st_->keyed);
@@ -607,15 +612,28 @@ class noise_link_t final : public transport_t {
         PENDING,      /**< @brief Responder: the session in `next_` awaits its confirmation. */
     };
 
-    /** @brief Everything one link holds about its sessions: one block from `memory.state`. */
+    /** @brief What one link holds about its sessions in either role: the head of its one
+     *         block from `memory.state`, which each role's own tail ends. */
     struct state_t {
         noise::symmetric_state_t<B> keyed{}; /**< @brief The state after the prologue and PSK. */
         typename B::aead_t hs_cipher{};      /**< @brief The handshake cipher (§8). */
         std::array<noise::session_t<B>, 2> slots{}; /**< @brief The current and next sessions. */
-        std::optional<noise::handshake_t<B>> hs{};  /**< @brief The initiator's handshake. */
-        std::array<std::byte, noise::kFirstMessageBytes> first{};   /**< @brief Stored msg 1. */
+        std::array<std::byte, noise::kFirstMessageBytes> first{}; /**< @brief Stored msg 1. */
+    };
+
+    /** @brief A DIAL link's block: the handshake it keeps between its two messages. */
+    struct dial_state_t : state_t {
+        std::optional<noise::handshake_t<B>> hs{}; /**< @brief The initiator's handshake. */
+    };
+
+    /** @brief A LISTEN link's block: the second message it answers a retransmit with. */
+    struct listen_state_t : state_t {
         std::array<std::byte, noise::kSecondMessageBytes> second{}; /**< @brief Stored msg 2. */
     };
+
+    /** @brief The alignment of either role's block. */
+    static constexpr std::size_t kStateAlign =
+        std::max(alignof(dial_state_t), alignof(listen_state_t));
 
     /** @brief The link-state edges one locked step owes its notifier (#2835). */
     struct edges_t {
@@ -713,7 +731,7 @@ class noise_link_t final : public transport_t {
         if (stage_ == stage_t::PENDING &&
             std::memcmp(datagram.data(), st_->first.data(), st_->first.size()) == 0) {
             bump(noise::counter_t::RETRANSMITS);
-            return send_datagram(source, st_->second);
+            return send_datagram(source, listen_block().second);
         }
         noise::handshake_t<B> hs(noise::role_t::RESPONDER, st_->keyed, st_->hs_cipher);
         const auto payload = hs.read_first(datagram);
@@ -738,7 +756,9 @@ class noise_link_t final : public transport_t {
         const auto flags = static_cast<std::uint8_t>(phase | (held ? 0U : 2U));
         noise::key32_t e{};
         std::array<std::byte, noise::kSecondMessageBytes> second{};
-        const bool written = host_.ephemeral(e) && hs.write_second(e, flags, second).has_value();
+        const bool written =
+            host_.ephemeral(e) &&
+            hs.write_second(first.first<noise::kFirstMessageBytes>(), e, flags, second).has_value();
         noise::wipe(e);
         if (!written) return bump(noise::counter_t::HANDSHAKE_FAILED);
         if (stage_ == stage_t::PENDING) bump(noise::counter_t::PENDING_SUPERSEDED);
@@ -749,10 +769,10 @@ class noise_link_t final : public transport_t {
         next_->arm(phase, source);
         peer_fresh_ = fresh;
         std::memcpy(st_->first.data(), first.data(), st_->first.size());
-        st_->second = second;
+        listen_block().second = second;
         stage_ = stage_t::PENDING;
         pending_at_ = deadline(pending_expiry_);
-        send_datagram(source, st_->second);
+        send_datagram(source, listen_block().second);
     }
 
     /** @brief Initiator: a second message ends the attempt's first half (§4 step 3). */
@@ -760,13 +780,14 @@ class noise_link_t final : public transport_t {
         if (datagram.size() != noise::kSecondMessageBytes) return drops_.count_malformed_rx();
         if (role_ == conn_role_t::LISTEN || stage_ != stage_t::AWAIT_SECOND)
             return bump(noise::counter_t::STALE);
-        const auto flags = st_->hs->read_second(datagram);
+        std::optional<noise::handshake_t<B>>& hs = dial_block().hs;
+        const auto flags = hs->read_second(datagram);
         if (!flags) return refuse(flags.error());
         const auto phase = static_cast<std::uint8_t>(*flags & 1U);
         next_->discard();  // the previous session, whose phase the new one takes (§6)
         previous_at_ = 0;
-        const bool split = st_->hs->split(next_->cipher).has_value();
-        st_->hs.reset();
+        const bool split = hs->split(next_->cipher).has_value();
+        hs.reset();
         stage_ = stage_t::IDLE;
         if (!split) return bump(noise::counter_t::HANDSHAKE_FAILED);
         // The responder answered in the current session's phase: it no longer holds that one.
@@ -952,13 +973,14 @@ class noise_link_t final : public transport_t {
      *         and keep it, byte for byte, for its retransmissions (§4 steps 1-2). */
     void start_attempt() {
         noise::key32_t e{};
-        st_->hs.emplace(noise::role_t::INITIATOR, st_->keyed, st_->hs_cipher);
+        std::optional<noise::handshake_t<B>>& hs = dial_block().hs;
+        hs.emplace(noise::role_t::INITIATOR, st_->keyed, st_->hs_cipher);
         const noise::first_payload_t payload{.flags = std::uint8_t(current_->live ? 0U : 1U),
                                              .counter = host_.next_counter()};
-        const bool written = host_.ephemeral(e) && st_->hs->write_first(e, payload, st_->first);
+        const bool written = host_.ephemeral(e) && hs->write_first(e, payload, st_->first);
         noise::wipe(e);
         if (!written) {
-            st_->hs.reset();
+            hs.reset();
             return;
         }
         stage_ = stage_t::AWAIT_SECOND;
@@ -1008,9 +1030,10 @@ class noise_link_t final : public transport_t {
         if (rekey_startable() && due(aged(rekey_after_))) start_attempt();
     }
 
-    /** @brief End the attempt and its unacknowledged session; a previous session stays. */
+    /** @brief End the attempt and its unacknowledged session; a previous session stays. DIAL
+     *         only: an attempt and an unacknowledged session are the initiator's. */
     void abandon() {
-        st_->hs.reset();
+        dial_block().hs.reset();
         if (stage_ == stage_t::UNACKED) next_->discard();
         stage_ = stage_t::IDLE;
         retry_at_ = attempt_at_ = 0;
@@ -1068,12 +1091,30 @@ class noise_link_t final : public transport_t {
         return {};
     }
 
+    /** @brief The size of this link's block: its role's. */
+    [[nodiscard]] std::size_t state_bytes() const noexcept {
+        return role_ == conn_role_t::DIAL ? sizeof(dial_state_t) : sizeof(listen_state_t);
+    }
+
+    /** @brief The block of a DIAL link. */
+    [[nodiscard]] dial_state_t& dial_block() const noexcept {
+        return *static_cast<dial_state_t*>(st_);
+    }
+
+    /** @brief The block of a LISTEN link. */
+    [[nodiscard]] listen_state_t& listen_block() const noexcept {
+        return *static_cast<listen_state_t*>(st_);
+    }
+
     /** @brief Destroy the state block and return it to its store. */
     void release_state() noexcept {
         if (st_ == nullptr) return;
         for (noise::session_t<B>& s : st_->slots) s.discard();
-        st_->~state_t();
-        state_src_->release(st_, sizeof(state_t), alignof(state_t));
+        if (role_ == conn_role_t::DIAL)
+            dial_block().~dial_state_t();
+        else
+            listen_block().~listen_state_t();
+        state_src_->release(st_, state_bytes(), kStateAlign);
         st_ = nullptr;
     }
 
