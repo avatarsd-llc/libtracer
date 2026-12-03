@@ -302,24 +302,33 @@ void test_reconnect_reports_up() {
     std::printf("#2835 every reconnect is one up, never two downs in a row:\n");
     fake_ws::reset();
     {
-        auto link = dialed_link();
-        const edge_log_t log(*link);  // installed after the first connect: its up is missed
+        auto link = tr::mem::make_poly<tr::net::esp_ws_client_link_t>(
+            tr::mem::net_source(), "127.0.0.1", 8080,
+            tr::net::esp_ws_client_config_t{.rx_bytes = kBufBytes, .tx_bytes = kBufBytes});
+        // Installed before the dial, not after `link_up()`: the recv thread publishes
+        // `connected_` before it reports the up, so a log installed on `link_up()` may or
+        // may not see the first up (#3045).
+        edge_log_t log(*link);
+        link->start_receiving();
+        check(wait_until([&] { return log.seq() == "U"; }, 2s), "the first connect is one up");
         const int dials_before = fake_ws::connect_count();
         fake_ws::push_frames({close_frame()});
-        check(wait_until([&] { return log.seq() == "D"; }, 5s), "the peer CLOSE is one down");
+        check(wait_until([&] { return log.seq() == "UD"; }, 5s), "the peer CLOSE is one down");
         check(fake_ws::sweep_until(
                   *link, [&] { return fake_ws::connect_count() > dials_before; }, 5s),
               "the link re-dialed");
-        check(wait_until([&] { return log.seq() == "DU"; }, 5s),
+        check(wait_until([&] { return log.seq() == "UDU"; }, 5s),
               "the reconnect is one up, and link_up() agrees");
         const int dials_second = fake_ws::connect_count();
         fake_ws::push_frames({close_frame()});
-        check(wait_until([&] { return log.seq() == "DUD"; }, 5s),
+        check(wait_until([&] { return log.seq() == "UDUD"; }, 5s),
               "the second connection's death is one down after that up");
         check(fake_ws::sweep_until(
                   *link, [&] { return fake_ws::connect_count() > dials_second; }, 5s),
               "the link re-dialed again");
-        check(wait_until([&] { return log.seq() == "DUDU"; }, 5s), "and came up again: one up");
+        check(wait_until([&] { return log.seq() == "UDUDU"; }, 5s), "and came up again: one up");
+        std::printf("  edges: %s\n", log.seq().c_str());
+        link.reset();  // before the log, which its recv thread reports to
     }
     check_drained();
 }
