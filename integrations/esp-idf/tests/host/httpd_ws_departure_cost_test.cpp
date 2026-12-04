@@ -30,6 +30,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <functional>
 #include <memory>
@@ -167,21 +168,29 @@ void test_departure_cost_is_bounded_by_the_departing_peer() {
     // The departing peer subscribes on ONE vertex.
     vertex_handle_t mine = g.register_vertex(path_t("/mine"), role_t::STORED_VALUE);
     std::size_t mine_hits = 0, bystander_hits = 0;
+    claim_session(task, 700);  // lands in slot 0 ⇒ routable name "p0~<gen>"
+    claim_session(task, 701);  // a second live session, so the close is not the last one
+    std::string p0_name;
+    std::uint32_t p0_gen = 0;
+    link->enumerate_peer_stats([&](const httpd_ws_link_t::peer_stats_t& p) {
+        if (p.slot != 0) return;
+        p0_name = std::string(p.name);
+        p0_gen = p.gen;
+    });
+    check(p0_gen != 0 && !p0_name.empty(), "slot 0's session is listed");
     // The pair the router stores for slot 0's session on this bus (#1941): the mount's
-    // connection vertex and the session handle the bus tags slot 0's first tenancy with.
+    // connection vertex and the session handle the bus tags that session with.
     const auto* const door = router.registry().entry_by_name("ws");
     check(door != nullptr, "the bus mount has a registry slot");
     const tr::graph::link_pair_t p0{
         .conn = door != nullptr ? door->conn_slot : tr::graph::link_pair_t::kNoConn,
-        .peer = {{.index = 0, .generation = 1}}};
+        .peer = {{.index = 0, .generation = p0_gen}}};
     const tr::testing::remote_sink_guard_t sink_guard(
         g, [&](const tr::graph::remote_delivery_t& d, const tr::graph::value_t&) {
             (d.link.belongs_to(p0) ? mine_hits : bystander_hits) += 1;
         });
-    claim_session(task, 700);  // lands in slot 0 ⇒ routable name "p0~1" (slot 0, first tenancy)
-    claim_session(task, 701);  // a second live session, so the close is not the last one
-    check(wire_sub(g, mine, "p0~1", "m0", p0), "the peer that will depart subscribes on /mine");
-    check(g.link_edge_candidates("p0~1") == 1, "its departure visits exactly one vertex");
+    check(wire_sub(g, mine, p0_name, "m0", p0), "the peer that will depart subscribes on /mine");
+    check(g.link_edge_candidates(p0_name) == 1, "its departure visits exactly one vertex");
 
     // Forty bystander vertices subscribed by OTHER peers — the graph the old walk charged
     // this peer's hangup for. Nothing here belongs to p0.
@@ -190,7 +199,7 @@ void test_departure_cost_is_bounded_by_the_departing_peer() {
         vertex_handle_t b = g.register_vertex(path_t(p.c_str()), role_t::STORED_VALUE);
         check(wire_sub(g, b, "other" + std::to_string(i), "b"), "a bystander peer subscribes");
     }
-    check(g.link_edge_candidates("p0~1") == 1,
+    check(g.link_edge_candidates(p0_name) == 1,
           "40 bystander subscriptions later, the departure STILL visits one vertex");
 
     check(g.write(path_t("/mine"), rope_t{make_value({0x01})}).has_value(),
@@ -203,7 +212,7 @@ void test_departure_cost_is_bounded_by_the_departing_peer() {
     // before the edges themselves are reclaimed, so it does not witness the end of eviction.
     mine_hits = 0;
     task.run_on_task([] { fake_httpd::instance().close_session(700); });
-    check(g.link_edge_candidates("p0~1") == 0,
+    check(g.link_edge_candidates(p0_name) == 0,
           "the hangup reached the eviction and cleared the peer's candidates");
 
     check(g.write(path_t("/mine"), rope_t{make_value({0x02})}).has_value(),

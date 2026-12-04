@@ -848,7 +848,7 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
     struct peer_stats_t {
         std::string_view name; /**< @brief `p<slot>~<gen>`, valid during the visit only. */
         std::size_t slot = 0;  /**< @brief Slot index, stable while the session is open. */
-        std::uint32_t gen = 0; /**< @brief This tenancy's generation: bumped at every accept. */
+        std::uint32_t gen = 0; /**< @brief This tenancy's generation: a new one at every accept. */
         /**
          * @brief READs this session was refused over the node's READ budget since it was
          *        accepted (#2890); always 0 when `config_t::kReadBudget` is 0.
@@ -1051,11 +1051,10 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
          * beside @ref name, and read on that thread by the delivery path.
          */
         peer_handle_t handle;
-        /** @brief This slot's monotonic tenancy counter — the source of the generation
-         *         @ref handle is minted at. Bumped once per accept (never reused, never
-         *         zero), so the counter survives the retire that clears @ref handle. Bumped
-         *         before the egress opens, so a sender inside the egress reads the generation
-         *         of the session it writes to (#2911): atomic for that reader. */
+        /** @brief The generation @ref handle was last minted at, or 0 before the slot's first
+         *         accept. Drawn at each accept (`draw_generation`); it survives the retire that
+         *         clears @ref handle. Stored before the egress opens, so a sender inside the egress
+         * reads the generation of the session it writes to (#2911): atomic for that reader. */
         std::atomic<std::uint32_t> gen_seq{0};
         /** @brief This session's READs in the current run (#2774): written by the driving
          *         thread, and handed to the router through @ref inbound_tally while it delivers

@@ -219,8 +219,12 @@ void test_pending_session_is_served_nothing() {
     constexpr int kFd = 620;
 
     check(fake_httpd::instance().open_session(kFd), "the handshake was answered");
+    // A pending session is listed nowhere, so its name is found from the draws around its claim.
+    const std::uint32_t before = tr::net::draw_generation();
     check(fake_httpd::instance().deliver_frame(kFd, kCredential) == ESP_OK,
           "the first frame dispatched");
+    check(tr::net::draw_generation() == before + 2, "the claim drew exactly one generation");
+    const std::string pending = "p0~" + std::to_string(before + 1);
     // Gate 1: the frame went to the HOOK, not the graph.
     check(g_seen.size() == 1, "the hook was handed the first frame");
     if (g_seen.size() == 1)
@@ -230,7 +234,7 @@ void test_pending_session_is_served_nothing() {
     check(g_ctx == &ctx_object, "and the ctx registered alongside it");
     // Gates 2-4: invisible, unresolvable, and skipped by a broadcast.
     check(peer_count(*link) == 0, "it appears in NO peer census");
-    check(link->peer_link("p0~1") == nullptr, "it cannot be resolved to a sending endpoint");
+    check(link->peer_link(pending) == nullptr, "it cannot be resolved to a sending endpoint");
     fake_httpd::instance().clear_sent_frames();
     link->send(kBody);
     run_server();
@@ -255,7 +259,8 @@ void test_accept_promotes_and_binds_subject() {
     check(fake_httpd::instance().deliver_frame(kFd, kCredential) == ESP_OK,
           "the credential frame dispatched");
     check(peer_count(*link) == 1, "the session is now an enumerable peer");
-    check(link->peer_link("p0~1") != nullptr, "and resolvable to a sending endpoint");
+    check(link->peer_link(fake_httpd::session_in_slot(*link, 0)) != nullptr,
+          "and resolvable to a sending endpoint");
 
     std::string bound;
     link->enumerate_peer_stats(

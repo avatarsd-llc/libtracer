@@ -482,7 +482,8 @@ void test_a_quiet_producer_still_delivers_the_newest_frame() {
     fake_httpd::instance().clear_wire(kStalled);
     {
         const std::span<const std::byte> one[] = {std::span<const std::byte>(a)};
-        link->peer_link("p0~1")->send(std::span<const std::span<const std::byte>>(one));
+        link->peer_link(fake_httpd::session_in_slot(*link, 0))
+            ->send(std::span<const std::span<const std::byte>>(one));
     }
     drain();
     check(fake_httpd::instance().wire(kStalled) == want,
@@ -493,7 +494,8 @@ void test_a_quiet_producer_still_delivers_the_newest_frame() {
     fake_httpd::instance().clear_wire(kStalled);
     {
         const std::span<const std::byte> one[] = {std::span<const std::byte>(a)};
-        link->peer_link("p0~1")->send(std::span<const std::span<const std::byte>>(one));
+        link->peer_link(fake_httpd::session_in_slot(*link, 0))
+            ->send(std::span<const std::span<const std::byte>>(one));
     }
     drain();
     check_eq(fake_httpd::instance().wire(kStalled).size(), 0, "(b) held on a full socket");
@@ -510,7 +512,8 @@ void test_a_quiet_producer_still_delivers_the_newest_frame() {
     fake_httpd::instance().clear_wire(kStalled);
     {
         const std::span<const std::byte> one[] = {std::span<const std::byte>(a)};
-        link->peer_link("p0~1")->send(std::span<const std::span<const std::byte>>(one));
+        link->peer_link(fake_httpd::session_in_slot(*link, 0))
+            ->send(std::span<const std::span<const std::byte>>(one));
     }
     drain();
     fake_httpd::instance().set_send_script(kStalled, {send_result_t::FULL});

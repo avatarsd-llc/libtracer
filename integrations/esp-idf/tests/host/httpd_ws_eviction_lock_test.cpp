@@ -188,6 +188,7 @@ void test_gate_released_across_notifier() {
     claim_session(task, 700);
     claim_session(task, 701);
     const unsigned before = probe.calls.load();
+    const std::string first = fake_httpd::session_in_slot(*link, 0);
 
     // Peer 700 hangs up ON THE SERVER TASK, as httpd's own close path does. Posted rather
     // than run_on_task: the notifier parks that task, and this thread is the observer.
@@ -195,9 +196,10 @@ void test_gate_released_across_notifier() {
     check(wait_for([&] { return probe.entered.load(); }, kPatience),
           "the departed peer's session close reached the eviction notifier");
     check(probe.calls.load() > before, "the notification fired for the departure");
-    // `p0` — the departure seam carries the ROUTABLE name (#994), which is what a listener
+    // `p0~<gen>` — the departure seam carries the ROUTABLE name (#994), which is what a listener
     // would have to spell to act on the departure. Peer 700 landed in slot 0.
-    check(probe.peer == "p0~1", "it named the peer that departed, not another one");
+    check(!first.empty() && probe.peer == first,
+          "it named the peer that departed, not another one");
 
     // THE MEASUREMENT. A second acquirer of `gate_t::m`, on another task, while the
     // notifier is still in flight. The URI handler's admission take is the door the fake

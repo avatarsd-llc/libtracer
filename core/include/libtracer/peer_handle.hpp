@@ -37,17 +37,13 @@ namespace tr::net {
  */
 inline constexpr peer_handle_t kSolePeerHandle{0, 1};
 
-/** @brief The generation after @p gen: one more, and never 0, which names no peer. */
-[[nodiscard]] constexpr std::uint32_t next_generation(std::uint32_t gen) noexcept {
-    return gen + 1 + static_cast<std::uint32_t>(gen + 1 == 0);
-}
-
 /**
- * @brief A generation no link of this process has drawn: never 0, which names no peer.
+ * @brief A generation no link and no session of this process has drawn: never 0, which names
+ *        no peer.
  *
  * One counter for the process, so a link made again does not start at a value the one before it
- * used. Drawn on cold paths only; a send loads the word it was drawn into. A value repeats after
- * 2^32 draws process-wide, shared by all links.
+ * used, nor does a session. Drawn on cold paths only; a send loads the word it was drawn into. A
+ * value repeats after 2^32 draws process-wide, shared by all links and their sessions.
  */
 [[nodiscard]] inline std::uint32_t draw_generation() noexcept {
     static constinit std::atomic<std::uint32_t> next{1};

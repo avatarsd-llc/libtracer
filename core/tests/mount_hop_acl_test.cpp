@@ -8,9 +8,10 @@
  * One node with a subject resolver, one REAL TCP listener mounted as a bus at
  * `net/tcp-server/srv` and one point-to-point child at `net/tcp/x`, two real TCP client
  * sessions `p0` and `p1`. Both connection vertices carry the same `:acl`: `admin` holds every
- * right, `p0` holds WRITE, `p1` holds nothing. A frame from a bus session is evaluated under
- * that session's peer name, so every case below is a pair: `p1` is refused, and the identical
- * frame from `p0` is admitted — the control that makes each refusal the ACL's.
+ * right, `p0` holds WRITE (by the name the listener gave its session), `p1` holds nothing. A frame
+ * from a bus session is evaluated under that session's peer name, so every case below is a pair:
+ * `p1` is refused, and the identical frame from `p0` is admitted — the control that makes each
+ * refusal the ACL's.
  *
  * The subject seam is `subject_lookup` (#1781), which the gate and `acl_enforced()` read
  * directly; the returning form these cases also ran under (#1958) was deleted by #2239.
@@ -117,12 +118,12 @@ tr::graph::ace_t allow(std::string_view subject, std::uint32_t mask) {
     };
 }
 
-/** @brief `admin` holds both rights, the first session `p0~1` holds WRITE, everyone else
+/** @brief `admin` holds both rights, the session named @p session holds WRITE, everyone else
  *         nothing. */
-bytes_t mount_acl() {
+bytes_t mount_acl(std::string_view session) {
     const tr::graph::ace_t aces[2] = {
         allow("admin", tr::graph::kAceRights),
-        allow("p0~1", static_cast<std::uint32_t>(acl_right_t::WRITE)),
+        allow(session, static_cast<std::uint32_t>(acl_right_t::WRITE)),
     };
     return tr::graph::encode_acl(std::span<const tr::graph::ace_t>(aces, 2));
 }
@@ -195,6 +196,8 @@ struct node_t {
     recorder_t p2p;
     std::unique_ptr<client_t> p0;
     std::unique_ptr<client_t> p1;
+    std::string p0_name; /**< @brief The name of `p0`'s session, as the listener lists it. */
+    std::string p1_name; /**< @brief The name of `p1`'s session, likewise. */
 
     node_t() {
         enforce(g);
@@ -203,14 +206,18 @@ struct node_t {
         (void)g.register_vertex(path_t("/net/tcp/x"), role_t::STORED_VALUE);
         check(router.attach_link(std::string(kMount), *server), "bus listener mounted");
         check(router.attach_link("net/tcp/x", p2p), "point-to-point child mounted");
-        const bytes_t acl = mount_acl();
+        p0 = std::make_unique<client_t>(server->local_port());
+        check(wait_until([&] { return anchor("p0").has_value(); }), "session p0 accepted");
+        p0_name = tr::testing::session_in_slot(*server, 0);
+        check(!p0_name.empty(), "and listed by name");
+        const bytes_t acl = mount_acl(p0_name);
         check(g.write(path_t("/net/tcp-server/srv:acl"), make_value(acl)).has_value() &&
                   g.write(path_t("/net/tcp/x:acl"), make_value(acl)).has_value(),
               ":acl written on both connection vertices");
-        p0 = std::make_unique<client_t>(server->local_port());
-        check(wait_until([&] { return anchor("p0").has_value(); }), "session p0 accepted");
         p1 = std::make_unique<client_t>(server->local_port());
         check(wait_until([&] { return anchor("p1").has_value(); }), "session p1 accepted");
+        p1_name = tr::testing::session_in_slot(*server, 1);
+        check(!p1_name.empty(), "and listed by name");
     }
     ~node_t() { quiesce(); }
 
@@ -253,9 +260,9 @@ void name_spelling() {
     const auto at_p0 = [&] { return n.p0->count(); };
     const auto at_p1 = [&] { return n.p1->count(); };
     const auto at_p2p = [&] { return n.p2p.n.load(); };
-    check(!lands(*n.p1, tr::testing::b_path({"net", "tcp-server", "srv", "p0~1"}), at_p0),
+    check(!lands(*n.p1, tr::testing::b_path({"net", "tcp-server", "srv", n.p0_name}), at_p0),
           "bus mount: p1's WRITE to p0 by NAME is refused at the mount");
-    check(lands(*n.p0, tr::testing::b_path({"net", "tcp-server", "srv", "p1~1"}), at_p1),
+    check(lands(*n.p0, tr::testing::b_path({"net", "tcp-server", "srv", n.p1_name}), at_p1),
           "bus mount: p0's WRITE to p1 by NAME is admitted (the control)");
     check(!lands(*n.p1, tr::testing::b_path({"net", "tcp", "x", "foo"}), at_p2p),
           "point-to-point mount: p1's WRITE through it by NAME is refused");

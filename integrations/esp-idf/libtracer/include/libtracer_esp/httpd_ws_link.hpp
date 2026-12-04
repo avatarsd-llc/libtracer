@@ -541,7 +541,7 @@ class httpd_ws_link_t final : public transport_t, public bus_link_t {
      * reused by a later session once it departs — which is exactly why `gen` is here.
      * It is the SAME generation the link uses internally to tell one session's claim of
      * a slot from the next (it is half of the identity a queued frame carries), and it
-     * increments on every CLAIM, so a consumer computing rates from successive snapshots
+     * is a new value at every CLAIM, so a consumer computing rates from successive snapshots
      * can tell "same connection, N more frames" from "a different peer landed on that
      * slot and its counters started over".
      *
@@ -551,7 +551,7 @@ class httpd_ws_link_t final : public transport_t, public bus_link_t {
     struct peer_stats_t {
         std::string_view name; /**< @brief The routable `p<slot>`, valid during the visit only. */
         std::size_t slot = 0;  /**< @brief Slot index, stable while the session is open. */
-        std::uint32_t gen = 0; /**< @brief Bumped on every claim of this slot. */
+        std::uint32_t gen = 0; /**< @brief A new one at every claim of this slot. */
         link_counters_t c;     /**< @brief Traffic counters (see link_stats.hpp). */
         /**
          * @brief The peer's `<ip>:<port>`, valid during the visit only — DIAGNOSTICS.

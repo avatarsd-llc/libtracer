@@ -46,6 +46,7 @@
 #include <optional>
 #include <source_location>
 #include <span>
+#include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -107,6 +108,20 @@ inline bool is_session_name(std::string_view name) noexcept {
     const std::size_t sep = name.find('~');
     return name.size() >= 4 && name[0] == 'p' && sep != std::string_view::npos &&
            digits(name.substr(1, sep - 1)) && digits(name.substr(sep + 1));
+}
+
+/**
+ * @brief The name @p link lists for the session in slot @p slot, or empty when it lists none. The
+ *        generation in it is not a stable identity, so a test reads the name and does not spell it.
+ */
+template <typename Link>
+std::string session_in_slot(const Link& link, std::size_t slot) {
+    const std::string prefix = "p" + std::to_string(slot) + "~";
+    std::string name;
+    link.enumerate_peers([&](std::string_view p) {
+        if (p.starts_with(prefix)) name = std::string(p);
+    });
+    return name;
 }
 
 /**

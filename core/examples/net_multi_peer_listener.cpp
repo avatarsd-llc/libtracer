@@ -24,7 +24,8 @@
  *  - CAN names a peer `n<node-id>` — an IDENTITY. The name, the table key and the endpoint
  *    are one thing that no other peer can inherit.
  *  - A slot server names a peer `p<slot>~<gen>` — a slot and its tenancy, so a reused slot
- *    gets a fresh name. The ENDPOINT, though, is scoped to the SLOT,
+ *    gets a fresh name, and the generation is not a stable identity: a program reads the name.
+ *    The ENDPOINT, though, is scoped to the SLOT,
  *    so after that peer departs a pointer resolved for it addresses whatever session
  *    inherits the slot, and the endpoint's own liveness check is satisfied by that stranger.
  *    The pointer never dangles; it silently changes who it means (#1153). Resolve, send,
@@ -208,13 +209,15 @@ int main() {
 
     const auto names = peers_of(facet);
     check(ok, names.size() == 3, "…and lists exactly three peers");
-    check(ok, names == std::vector<std::string>{"p0~1", "p1~1", "p2~1"},
+    if (names.size() != 3) return 1;
+    check(ok,
+          names[0].starts_with("p0~") && names[1].starts_with("p1~") && names[2].starts_with("p2~"),
           "…named p0/p1/p2 — by SLOT, which is a position and not an identity");
 
     // A DIRECTED send: one named peer's socket, and nobody else's.
     std::printf("a directed send:\n");
     const auto only_for_p1 = frame_of(6, 0x10);
-    tr::net::transport_t* to_p1 = facet.peer_link("p1~1");
+    tr::net::transport_t* to_p1 = facet.peer_link(names[1]);  // read, never spelled
     check(ok, to_p1 != nullptr, "peer_link('p1') resolved a directed endpoint");
     if (to_p1 != nullptr) to_p1->send(only_for_p1);
     const auto want = record(only_for_p1);

@@ -830,10 +830,10 @@ void slot_server_t::accept_peer() {
             first_.store(slot, std::memory_order_release);
         }
         // Mint this tenancy's HANDLE (#1294), under the lock and from the slot index. The
-        // generation never repeats and never lands on 0 (which is reserved for "no peer"), so
-        // a handle minted against the session that used to hold this slot can never be
-        // mistaken for its successor's.
-        const std::uint32_t gen = next_generation(slot->gen_seq.load(std::memory_order_relaxed));
+        // generation is drawn from the process's one counter and never lands on 0 (which is
+        // reserved for "no peer"), so a handle minted against the session that used to hold this
+        // slot can never be mistaken for its successor's.
+        const std::uint32_t gen = draw_generation();
         // Relaxed: the egress opens after, and its release publishes the generation to a sender.
         slot->gen_seq.store(gen, std::memory_order_relaxed);
         slot->handle = peer_handle_t{static_cast<std::uint32_t>(idx), gen};

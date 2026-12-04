@@ -278,7 +278,8 @@ void test_readd_as_bus_drops_the_slot() {
           "a bus mount is unbindable — it does not inherit the p2p slot");
 }
 
-/** @brief The session the bus tests seat in slot 1 of @ref kMount, and its name. */
+/** @brief The session the bus tests seat in slot 1 of @ref kMount (the bus is a double, so the
+ *         generation is the test's own), and its name. */
 constexpr tr::net::peer_handle_t kSession{tr::wire::pair_t{.index = 1, .generation = 2}};
 /** @brief @ref kSession's routable name (`p<slot>~<gen>`). */
 constexpr std::string_view kSessionName = "p1~2";
