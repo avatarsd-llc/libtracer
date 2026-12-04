@@ -1023,7 +1023,9 @@ void state_from_the_links_own_source() {
         mem_pair_t n(ca, cb);
         check(state_a.allocs == 1 && state_b.allocs == 1 && state_a.live > 0,
               "  one state block per link, drawn when it is built");
-        std::printf("  state block per link: %zu B\n", state_a.live);
+        std::printf("  state block: DIAL %zu B, LISTEN %zu B\n", state_a.live, state_b.live);
+        check(state_b.live < state_a.live,
+              "  a LISTEN link's block is smaller than a DIAL link's (no stored handshake)");
         n.sink_b.then = [&](std::span<const std::byte> f) { n.b.send(f); };
         n.a.dial();
         n.settle();

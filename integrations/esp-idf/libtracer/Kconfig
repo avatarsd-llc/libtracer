@@ -294,9 +294,10 @@ menu "libtracer"
             MBEDTLS_CHACHA20_C and MBEDTLS_CHACHAPOLY_C, which ESP-IDF leaves off by
             default. On ESP-IDF 5.5 it also selects MBEDTLS_POLY1305_C, which
             ChaCha20-Poly1305 depends on there, and MBEDTLS_HKDF_C, which Noise's key
-            derivation needs and 5.5 leaves off; 6.0 has neither option. ESP-IDF's port already sets MBEDTLS_PSA_ASSUME_EXCLUSIVE_BUFFERS,
-            so a frame costs no allocation. Every chip build already has mbedtls; an
-            app built for the linux target adds REQUIRES mbedtls to its own component.
+            derivation needs and 5.5 leaves off; 6.0 has neither option. ESP-IDF's port
+            already sets MBEDTLS_PSA_ASSUME_EXCLUSIVE_BUFFERS, so a frame costs no
+            allocation. Every chip build already has mbedtls; an app built for the linux
+            target adds REQUIRES mbedtls to its own component.
 
             The app must also give mbedTLS static key slots, or security_noise_psa.hpp
             refuses to build: without them every key import allocates, and a first
@@ -308,21 +309,23 @@ menu "libtracer"
                 plus the peak of the image's other PSA users (TLS, the supplicant).
               - MBEDTLS_PSA_STATIC_KEY_SLOT_BUFFER_SIZE: at least the largest key any
                 of them imports. Noise's keys are all 32 B.
-            Left unsized, mbedTLS sizes 32 slots for the largest key type enabled,
-            which at ESP-IDF's defaults (an RSA-4096 key pair) is 76,616 B of .bss on
-            an ESP32-C6. Two Noise links need 12 slots of 32 B: 820 B of .bss on an
-            ESP32-C6 with ESP-IDF 6.0's mbedTLS 4, about 68 B a slot. Rough figures for a mixed image at 16 slots:
-            about 2 KB with TLS that verifies only ECDSA P-256 or X25519 peers, about
-            5 KB with RSA-2048 server certificates, about 20 KB if the image holds its
-            own RSA-2048 private key. A slot table that is too small fails at run time
-            (an import returns INSUFFICIENT_MEMORY or NOT_SUPPORTED), not at build.
+            Left unsized, mbedTLS sizes 32 slots for the largest key type enabled, which
+            at ESP-IDF's defaults (an RSA-4096 key pair) is 76,616 B of .bss on an
+            ESP32-C6. Two Noise links need 12 slots of 32 B: 820 B of .bss on an
+            ESP32-C6 with ESP-IDF 6.0's mbedTLS 4, about 68 B a slot. Rough figures for
+            a mixed image at 16 slots: about 2 KB with TLS that verifies only ECDSA
+            P-256 or X25519 peers, about 5 KB with RSA-2048 server certificates, about
+            20 KB if the image holds its own RSA-2048 private key. A slot table that is
+            too small fails at run time (an import returns INSUFFICIENT_MEMORY or
+            NOT_SUPPORTED), not at build.
 
             ESP-IDF has no option for these. Put them in a header and pass it as
             MBEDTLS_USER_CONFIG_FILE, for example with
             idf_build_set_property(COMPILE_DEFINITIONS "MBEDTLS_USER_CONFIG_FILE=..."
             APPEND) in the project CMakeLists.txt. With IDF v6.0's mbedTLS 4 the two
             sizes must skip mbedTLS's own config-check unit, which refuses PSA values
-            from that file (checked by an esp32c6 build, not yet run on silicon):
+            from that file (checked by an esp32c6 build, not yet run on silicon).
+            The 12 below is two Noise links and no other PSA user:
                 #define MBEDTLS_PSA_STATIC_KEY_SLOTS
                 #undef MBEDTLS_PSA_KEY_STORE_DYNAMIC
                 #if !defined(MBEDTLS_CONFIG_CHECK_WASSET_MBEDTLS_PSA_KEY_SLOT_COUNT)

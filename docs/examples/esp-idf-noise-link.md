@@ -39,8 +39,8 @@ with the same two-link echo over plain UDP, with no Noise link and no PSA.
 | | bytes |
 | --- | --- |
 | per link: the `noise_link_t` object, its UDP carrier's 208 B included | 640 |
-| per DIAL link: the session-state block (PSK state, handshake cipher, both session slots of 48 B each, the first message, the initiator's handshake) | 416 |
-| per LISTEN link: the session-state block (the same, with the second message in place of the handshake) | 328 |
+| per DIAL link: the session-state block (PSK state, handshake cipher, both session slots of 48 B each, the first message, the initiator's handshake) | 352 |
+| per LISTEN link: the session-state block (the same, with the second message in place of the handshake) | 296 |
 | per image: mbedTLS's PSA key-slot table at 12 slots of 32 B (`.bss`) | 820 |
 | per image: other static RAM (`.data`, `.bss`) | 396 |
 | flash: mbedTLS's PSA crypto (X25519, ChaCha20-Poly1305, SHA-256, HKDF) | 100,291 |
@@ -50,6 +50,8 @@ with the same two-link echo over plain UDP, with no Noise link and no PSA.
 The link object holds its UDP carrier, so the carrier is counted once, in the object row. Its
 socket and receive buffer are what the [one-link example](esp-idf-one-link.md) shows. The flash
 rows are from #2760, before the block was sized by role (#2762), which added about 200 B of code.
+The two session-state rows are after #3040, which keeps the handshake cipher key only in the
+backend's key slot.
 The integration README shows a [trimmed mbedTLS](https://github.com/avatarsd-llc/libtracer/blob/main/integrations/esp-idf/README.md#a-trimmed-mbedtls-for-a-noise-link)
 that saves about 59 KB of the PSA row.
 Handshake time on silicon is not measured yet: no board was attached.
