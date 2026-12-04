@@ -20,9 +20,9 @@ and nothing allocates per frame.
 - `symmetric_state_t<B>` is Noise's SymmetricState (`ck`, `h` and the handshake cipher's
   nonce), a plain value that copies. It holds no cipher key: each `MixKey` keys the link's
   handshake cipher directly, so the key lives only in the backend's key slot until the same
-  step's `EncryptAndHash` or `DecryptAndHash` clears it (#3040). `psk_state` builds the state after the prologue and the `psk`
-  token. That state is the same for every handshake on a link, so a link computes it once
-  and starts each handshake from a copy (RFC-0033 §5.8).
+  step's `EncryptAndHash` or `DecryptAndHash` clears it (#3040). `psk_state` builds the state
+  after the prologue and the `psk` token. That state is the same for every handshake on a
+  link, so a link computes it once and starts each handshake from a copy (RFC-0033 §5.8).
 - `handshake_t<B>` is one side of the handshake over RFC-0033's datagrams: `write_first` and
   `read_second` for the initiator, `read_first` and `write_second` for the responder, then
   `split`. `read_first` checks the PSK tag with no Diffie-Hellman and no key generation. The

@@ -28,6 +28,7 @@
 #include <cstring>
 #include <span>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "test_support.hpp"
@@ -152,9 +153,15 @@ static_assert(noise::crypto_backend<counting_crypto_t>);
 struct key_census_crypto_t : crypto_t {
     /** @brief The wrapped cipher, tracking whether a key is set. */
     struct aead_t : crypto_t::aead_t {
-        bool holds = false; /**< @brief A key is set and has not been cleared since. */
-        /** @brief Tracked `set_key`. */
+        bool holds = false;     /**< @brief A key may be set and has not been cleared since. */
+        bool fail_next = false; /**< @brief Refuse the next `set_key`, as a failed import. */
+        /** @brief Tracked `set_key`. A refused one counts as holding key material, as a
+         *         backend whose failed import leaves its slot unknown would. */
         [[nodiscard]] bool set_key(const noise::key32_t& k) {
+            if (std::exchange(fail_next, false)) {
+                holds = true;
+                return false;
+            }
             holds = crypto_t::aead_t::set_key(k);
             return holds;
         }
@@ -397,6 +404,14 @@ void test_no_key_between_messages() {
     std::array<std::byte, noise::kFirstMessageBytes> m1{};
     std::array<std::byte, noise::kFirstMessageBytes> bad_flags{};
     check(first(1, m1) && first(0x02, bad_flags), "write_first leaves the cipher clear");
+    {
+        hs_t i(noise::role_t::INITIATOR, base, hc);
+        std::array<std::byte, noise::kFirstMessageBytes> out{};
+        hc.fail_next = true;
+        check(refused(i.write_first(ramp(32), {.flags = 1, .counter = 1}, out),
+                      noise::refusal_t::BACKEND),
+              "write_first refused as BACKEND (the key import failed) leaves the cipher clear");
+    }
     auto tampered1 = m1;
     tampered1.back() ^= std::byte{0x01};
     hs_t r_auth(noise::role_t::RESPONDER, base, hc);

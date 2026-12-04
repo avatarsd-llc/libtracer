@@ -276,7 +276,9 @@ class symmetric_state_t {
     /** @brief The handshake hash `h`; after the last message, the channel binding. */
     [[nodiscard]] const key32_t& handshake_hash() const noexcept { return h_; }
     /** @brief Whether the handshake cipher holds this state's `k`: from @ref mix_key to the
-     *         `EncryptAndHash` or `DecryptAndHash` that uses and clears it. */
+     *         `EncryptAndHash` or `DecryptAndHash` that uses and clears it. The cipher is
+     *         shared, so this is meaningful only on the state that called @ref mix_key, and
+     *         only until the cipher is keyed again. */
     [[nodiscard]] bool has_key() const noexcept { return has_key_; }
 
    private:
