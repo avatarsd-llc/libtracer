@@ -90,12 +90,12 @@ call, can arm something sooner, so an application caps its sleep at about one de
 `memory.state`, drawn when the link is built, and the block is sized by the link's role (#2762).
 Both roles hold the PSK state, the handshake cipher, the two session slots and the stored first
 message. A DIAL link adds the handshake it keeps between its two messages; a LISTEN link adds the
-second message it answers a retransmitted first with. On x86-64 it is 440 B on DIAL and 344 B on LISTEN with OpenSSL 3 (where
-each cipher is a pointer to a library context the backend builds with it), and 584 B and 464 B with
-libsodium. On an ESP32-C6 with PSA Crypto it is 416 B and 328 B. A handshake fills slots that already
-exist, so a first message under a wrong PSK, or a replayed one, costs no memory. A transport
-message is decrypted in place in the carrier's receive buffer, and a send seals into one block
-of `frame + 25` bytes from `memory.io`, returned after the send.
+second message it answers a retransmitted first with. On x86-64 it is 376 B on DIAL and 312 B on
+LISTEN with OpenSSL 3 (where each cipher is a pointer to a library context the backend builds with
+it), and 520 B and 432 B with libsodium. On an ESP32-C6 with PSA Crypto it is 352 B and 296 B. A
+handshake fills slots that already exist, so a first message under a wrong PSK, or a replayed one,
+costs no memory. A transport message is decrypted in place in the carrier's receive buffer, and a
+send seals into one block of `frame + 25` bytes from `memory.io`, returned after the send.
 
 **Counters.** Reference/23 §11's ten `noise_*` nouns follow the universal three in the link's
 `:stats.link.<child>` block (`transport_t::kind_stats`).
