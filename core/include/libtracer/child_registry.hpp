@@ -698,7 +698,8 @@ class child_registry_t {
      */
     [[nodiscard]] static peer_route_t resolve_peer(const child_t& child, std::string_view peer) {
         const egress_t eg = child.egress();
-        if (!eg.multi_peer || eg.link == nullptr) return {};
+        if (eg.link == nullptr) return {};
+        // The shape `add` stamped is this same question, so it is not asked twice.
         bus_link_t* const bus = bus_of(*eg.link);
         return bus == nullptr ? peer_route_t{} : bus->peer_route(peer);
     }
