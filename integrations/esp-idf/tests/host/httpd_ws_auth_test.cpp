@@ -532,6 +532,15 @@ std::string subject_of(const httpd_ws_link_t& link, std::uint32_t index, std::ui
     return std::string(link.peer_subject(tr::net::peer_handle_t{index, gen}, scratch));
 }
 
+/** @brief The generation of the listed session in slot 0, or 0 when none is listed. */
+std::uint32_t listed_generation(const httpd_ws_link_t& link) {
+    std::uint32_t gen = 0;
+    link.enumerate_peer_stats([&gen](const httpd_ws_link_t::peer_stats_t& p) {
+        if (p.slot == 0) gen = p.gen;
+    });
+    return gen;
+}
+
 /**
  * @brief #1846 — a subject is bound ONLY by an ACCEPT. A CONTINUE or a REJECT that carries one
  *        binds nothing, and neither does a pending session's own traffic.
@@ -548,12 +557,15 @@ void test_subject_is_bound_only_by_accept() {
     constexpr int kFd = 697;
 
     check(fake_httpd::instance().open_session(kFd), "the handshake was answered");
+    // A pending session is listed nowhere: its generation is the one draw its claim makes.
+    const std::uint32_t before = tr::net::draw_generation();
     check(fake_httpd::instance().deliver_frame(kFd, kCredential) == ESP_OK, "a CONTINUE frame");
-    // A fresh link claims slot 0 at generation 1.
-    check(subject_of(*link, 0, 1).empty(), "a CONTINUE carrying a subject binds none");
+    const std::uint32_t pending = tr::net::draw_generation() - 1;
+    check(pending == before + 1, "a fresh link claims slot 0 with one draw");
+    check(subject_of(*link, 0, pending).empty(), "a CONTINUE carrying a subject binds none");
     check(fake_httpd::instance().deliver_frame(kFd, kCredential) == ESP_OK, "a REJECT frame");
     run_server();
-    check(subject_of(*link, 0, 1).empty(), "nor does a REJECT carrying one");
+    check(subject_of(*link, 0, pending).empty(), "nor does a REJECT carrying one");
 
     // An ACCEPT with an EMPTY subject promotes the session and binds nothing either: it keeps
     // the link-name caller.
@@ -561,7 +573,9 @@ void test_subject_is_bound_only_by_accept() {
     check(fake_httpd::instance().open_session(kFd), "a second session's handshake");
     check(fake_httpd::instance().deliver_frame(kFd, kCredential) == ESP_OK, "an ACCEPT frame");
     check(peer_count(*link) == 1, "the ACCEPT promoted it");
-    check(subject_of(*link, 0, 2).empty(), "an empty subject binds no caller");
+    const std::uint32_t promoted = listed_generation(*link);
+    check(promoted != 0 && promoted != pending, "as a session of its own");
+    check(subject_of(*link, 0, promoted).empty(), "an empty subject binds no caller");
 
     fake_httpd::instance().close_session(kFd);
     run_server();
@@ -583,22 +597,26 @@ void test_subject_does_not_survive_slot_reuse() {
 
     check(fake_httpd::instance().open_session(kFd), "the first session's handshake");
     check(fake_httpd::instance().deliver_frame(kFd, kCredential) == ESP_OK, "it signs in");
-    check(subject_of(*link, 0, 1) == "role:operator",
+    const std::uint32_t first = listed_generation(*link);
+    check(subject_of(*link, 0, first) == "role:operator",
           "its own handle reads the subject its ACCEPT bound");
     fake_httpd::instance().close_session(kFd);
     run_server();
-    check(subject_of(*link, 0, 1).empty(), "after the close its handle reads nothing");
+    check(subject_of(*link, 0, first).empty(), "after the close its handle reads nothing");
 
     // The same descriptor and the same slot, a new session that has not signed in yet.
     check(fake_httpd::instance().open_session(kFd), "a new session reuses descriptor and slot");
     reset_hook(
         {httpd_ws_link_t::auth_verdict_t::CONTINUE, httpd_ws_link_t::auth_verdict_t::ACCEPT});
     g_subject = "role:viewer";
+    const std::uint32_t before = tr::net::draw_generation();
     check(fake_httpd::instance().deliver_frame(kFd, kCredential) == ESP_OK, "it claims slot 0");
-    check(subject_of(*link, 0, 2).empty(), "the new session inherits no subject while pending");
+    const std::uint32_t second = before + 1;
+    check(subject_of(*link, 0, second).empty(),
+          "the new session inherits no subject while pending");
     check(fake_httpd::instance().deliver_frame(kFd, kCredential) == ESP_OK, "it signs in");
-    check(subject_of(*link, 0, 2) == "role:viewer", "and then reads only its OWN subject");
-    check(subject_of(*link, 0, 1).empty(),
+    check(subject_of(*link, 0, second) == "role:viewer", "and then reads only its OWN subject");
+    check(subject_of(*link, 0, first).empty(),
           "while the departed session's handle still reads nothing: the generation is the tag");
 
     fake_httpd::instance().close_session(kFd);

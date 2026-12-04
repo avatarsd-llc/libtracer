@@ -606,6 +606,7 @@ void test_a_stalled_peer_pins_one_large_block() {
     claim(kStalled);
     claim(kHealthy);
     drain();
+    const std::string first = fake_httpd::session_in_slot(*link, 0);
     check_eq(link->sweep(100, 50), 0, "the liveness check stamps both peers");
     fake_httpd::instance().set_send_script(kStalled, {send_result_t::TIMEOUT});
     fake_httpd::instance().clear_sent_frames();
@@ -638,9 +639,9 @@ void test_a_stalled_peer_pins_one_large_block() {
     // still takes a large frame, so the departed session's count went with it.
     claim(kStalled);
     drain();
-    bool slot_zero_again = false;
-    link->enumerate_peers([&](std::string_view p) { slot_zero_again |= p == "p0~2"; });
-    check(slot_zero_again, "the new tenant is slot 0's second session (p0~2)");
+    const std::string second = fake_httpd::session_in_slot(*link, 0);
+    check(!first.empty() && !second.empty() && second != first,
+          "the new tenant is slot 0's second session");
     fake_httpd::instance().set_send_script(kStalled, {send_result_t::TIMEOUT});
     const std::uint32_t drops_after = link->stats().enqueue_drops;
     push(250);
@@ -700,13 +701,15 @@ void test_producers_race_close_and_reclaim() {
     fake_httpd::instance().set_send_script(kFds[0], {send_result_t::TIMEOUT});
     fake_httpd::instance().set_send_script(kFds[1], {send_result_t::FULL, send_result_t::SHORT});
     const tr::graph::value_ref_t v = retained_value(300);
+    const std::string third = fake_httpd::session_in_slot(*link, 2);
+    check(link->peer_link(third) != nullptr, "the session in slot 2 resolves by its name");
 
     std::atomic<bool> stop{false};
     httpd_ws_link_t* const raw = link.get();
     const tr::graph::value_t* const val = v.get();
     std::vector<std::thread> producers;
     for (int t = 0; t < 3; ++t)
-        producers.emplace_back([raw, val, t] {
+        producers.emplace_back([raw, val, t, &third] {
             const std::span<const std::byte> head[] = {std::span<const std::byte>(kBody)};
             for (int i = 0; i < 400; ++i) {
                 if ((i + t) % 3 == 0) {
@@ -714,7 +717,7 @@ void test_producers_race_close_and_reclaim() {
                               tr::graph::delivery_lane_t{});
                 } else if ((i + t) % 3 == 1) {
                     raw->send(std::span<const std::byte>(kBody));
-                } else if (tr::net::transport_t* const to = raw->peer_link("p2~1")) {
+                } else if (tr::net::transport_t* const to = raw->peer_link(third)) {
                     to->send(std::span<const std::byte>(kBody));
                 }
             }
