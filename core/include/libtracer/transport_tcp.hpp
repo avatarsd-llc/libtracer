@@ -482,9 +482,15 @@ class tcp_server_transport_t final : public stream_server_base_t {
 
         /** @brief A reply to this facade's peer (#2911): a nonzero @p reply_to is the
          *         session's handle, and a slot another session took since sheds the frame,
-         *         counted. Zero sends to whichever session holds the slot, as `send` does. */
+         *         counted. Zero sends to whichever session holds the slot when the call is
+         *         made, as `send` does. */
         void send_to(std::uint64_t reply_to,
                      std::span<const std::span<const std::byte>> iov) override;
+
+        /** @brief A frame forwarded to the session @p to: as @ref send_to. */
+        void send_on(std::uint64_t to, std::span<const std::span<const std::byte>> iov) override {
+            send_to(to, iov);
+        }
 
         /** @brief A push to this facade's peer (#2923): as the iovec form, for the retained
          *         send, so a slot another session took since sheds the push, counted. */
@@ -504,17 +510,16 @@ class tcp_server_transport_t final : public stream_server_base_t {
 
     /** @brief The one send body: prefix @p parts into one record, then to every open peer
      *         (@p to null) or to @p to alone, in @p lane, keeping @p value if it waits. With
-     *         @p to, @p tenancy is the session's generation or 0 for whoever holds it; with
-     *         none, the link's epoch. */
+     *         @p to, @p tenancy is the session's generation; with none, the link's epoch. */
     void send_record(session_base_t* to, std::span<const std::span<const std::byte>> parts,
                      const graph::value_t* value, const graph::delivery_lane_t& lane,
-                     std::uint32_t tenancy = 0);
+                     std::uint32_t tenancy);
 
     /** @brief A retained send's record laid out on the stack for `send_record`; a value
      *         too wide for that takes the base's copy path. */
     void send_retained(session_base_t* to, std::span<const std::span<const std::byte>> head,
                        const graph::value_t& value, const graph::delivery_lane_t& lane,
-                       std::uint32_t tenancy = 0);
+                       std::uint32_t tenancy);
 
     /** @brief One fresh slot with its frame-ingress state and directed facade. */
     mem::poly_ptr_t<session_base_t> make_session() override;

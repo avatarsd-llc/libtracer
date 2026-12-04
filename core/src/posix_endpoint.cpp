@@ -642,14 +642,14 @@ std::string_view slot_server_t::peer_subject(peer_handle_t peer, std::span<char>
  * Whether the POSIX plane adopts the same structural fix is an open maintainer call;
  * #1013's resolution is the precedent to point at, not a plan already decided.
  */
-transport_t* slot_server_t::peer_link(std::string_view peer) {
+peer_route_t slot_server_t::peer_route(std::string_view peer) {
     // The exact compare IS the tenancy check: a name carrying a departed session's
     // generation, or none at all, equals no open slot's name and is refused.
     const std::lock_guard lock(peers_m_);
     for (const mem::poly_ptr_t<session_base_t>& s : slots_)
         if (s->open.load(std::memory_order_relaxed) && s->name_view() == peer)
-            return &endpoint_of(*s);
-    return nullptr;
+            return {.link = &endpoint_of(*s), .session = s->handle};
+    return {};
 }
 
 transport_t* slot_server_t::peer_link_of(peer_handle_t peer) {
@@ -739,7 +739,7 @@ void slot_server_t::send_one(session_base_t& s, function_ref_t<egress_frame_t*()
         // Asked inside the egress, where the slot cannot pass to another session (#2911). A
         // departure moves the epoch before it closes the egress, and a next session's open,
         // after it, releases both words to the role or lane lock held here.
-        [&] { return want == 0 || word.load(std::memory_order_acquire) == want; });
+        [&] { return word.load(std::memory_order_acquire) == want; });
     note_egress(r);
 }
 

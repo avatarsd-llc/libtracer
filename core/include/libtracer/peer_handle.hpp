@@ -43,6 +43,17 @@ inline constexpr peer_handle_t kSolePeerHandle{0, 1};
 }
 
 /**
+ * @brief The generation a send is for: the one token @p to carries, or for a token that
+ *        carries none @p word's now. Read at the send's entry, and compared with @p word where
+ *        the frame enters the egress.
+ */
+[[nodiscard]] inline std::uint32_t generation_for(const std::atomic<std::uint32_t>& word,
+                                                  std::uint64_t to) noexcept {
+    const std::uint32_t gen = peer_handle_t::from_bits(to).generation;
+    return gen != 0 ? gen : word.load(std::memory_order_acquire);
+}
+
+/**
  * @brief A link's epoch: which of its successive connections a send, a reply or an edge is for.
  *
  * One word per link. It moves when the link's connection departs (a flat server: when its
@@ -62,11 +73,9 @@ class link_epoch_t {
         return peer_handle_t{wire::pair_t{.index = kIndex, .generation = of(0)}};
     }
 
-    /** @brief The epoch a send is for: the one token @p to carries, or for a token that
-     *         carries none the one now. Read at the send's entry. */
+    /** @brief The epoch a send is for (@ref generation_for). */
     [[nodiscard]] std::uint32_t of(std::uint64_t to) const noexcept {
-        const std::uint32_t gen = peer_handle_t::from_bits(to).generation;
-        return gen != 0 ? gen : word_.load(std::memory_order_acquire);
+        return generation_for(word_, to);
     }
 
     /** @brief The connection departed. One mover at a time: the owner serializes its

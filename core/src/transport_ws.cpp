@@ -169,7 +169,8 @@ struct ws_server_transport_t::framing_t {
         // Through the session's egress like any other frame (#2144): never a wait on the
         // driving thread, and never interleaved with a frame in flight.
         const ::iovec pv{pong.data(), plen};
-        link.send_session(s, std::span<const ::iovec>(&pv, 1));
+        link.send_session(s, std::span<const ::iovec>(&pv, 1), nullptr, {},
+                          s.gen_seq.load(std::memory_order_relaxed));
     }
     /** @brief A CLOSE is not answered: the connection is torn down at once. */
     void closing(std::span<const std::byte>) const {}
@@ -236,7 +237,7 @@ transport_t& ws_server_transport_t::endpoint_of(session_base_t& s) noexcept {
 }
 
 transport_drop_stats_t ws_server_transport_t::peer_endpoint_t::drop_stats() const noexcept {
-    return slot_ == nullptr ? transport_drop_stats_t{} : server_of(*slot_).drop_stats();
+    return server_of(*slot_).drop_stats();
 }
 
 bool ws_server_transport_t::on_accept(session_base_t& base, int fd) {
@@ -357,17 +358,15 @@ void ws_server_transport_t::peer_endpoint_t::send(std::span<const std::span<cons
 
 void ws_server_transport_t::peer_endpoint_t::send_to(
     std::uint64_t reply_to, std::span<const std::span<const std::byte>> iov) {
-    if (slot_ != nullptr)
-        static_cast<ws_server_transport_t&>(server_of(*slot_))
-            .send_record(slot_, iov, nullptr, {}, peer_handle_t::from_bits(reply_to).generation);
+    static_cast<ws_server_transport_t&>(server_of(*slot_))
+        .send_record(slot_, iov, nullptr, {}, generation_for(slot_->gen_seq, reply_to));
 }
 
 void ws_server_transport_t::peer_endpoint_t::send_to(
     std::uint64_t to, std::span<const std::span<const std::byte>> head, const graph::value_t& value,
     const graph::delivery_lane_t& lane) {
-    if (slot_ != nullptr)
-        static_cast<ws_server_transport_t&>(server_of(*slot_))
-            .send_retained(slot_, head, value, lane, peer_handle_t::from_bits(to).generation);
+    static_cast<ws_server_transport_t&>(server_of(*slot_))
+        .send_retained(slot_, head, value, lane, generation_for(slot_->gen_seq, to));
 }
 
 void ws_server_transport_t::peer_endpoint_t::send(std::span<const std::span<const std::byte>> head,

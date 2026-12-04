@@ -46,6 +46,13 @@ namespace tr::net {
 class transport_t;
 class fwd_router_t;
 
+/** @brief A resolved directed egress: the link a frame leaves on, and the session it is for
+ *         (not valid: the link itself). */
+struct peer_route_t {
+    transport_t* link = nullptr; /**< @brief The egress; null: nothing resolved. */
+    peer_handle_t session{};     /**< @brief Carried to `transport_t::send_on`. */
+};
+
 /**
  * @brief The optional multi-peer (bus) capability of a transport link (ADR-0044).
  *
@@ -150,6 +157,18 @@ class bus_link_t {
      * @retval nullptr @p peer names no currently-known bus peer.
      */
     [[nodiscard]] virtual transport_t* peer_link(std::string_view peer) = 0;
+
+    /**
+     * @brief @ref peer_link with the session the name resolved to: what a forward carries to
+     *        the endpoint's @ref transport_t::send_on.
+     *
+     * The default answers no session, which is right for a kind whose endpoint is the peer
+     * itself and no successor's. A kind whose endpoint outlives a session overrides it and
+     * answers both from one look at its table.
+     */
+    [[nodiscard]] virtual peer_route_t peer_route(std::string_view peer) {
+        return {.link = peer_link(peer), .session = {}};
+    }
 
     /**
      * @brief Resolve a peer HANDLE to a directed sending endpoint on this bus — the
@@ -1005,13 +1024,26 @@ class transport_t {
      * one session for its whole life. A link whose connections follow one another takes
      * @ref link_epoch's handle and checks it the same way. A link's per-session endpoint checks it
      * where the frame enters the session's egress, and drops and counts the frame (`dropped_tx`)
-     * when another session has taken the slot since. 0 sends to whichever session holds the slot,
-     * or on a link with an epoch to the connection the call was made in.
+     * when another session has taken the slot since. 0 sends to whichever session holds the slot
+     * when the call is made, or on a link with an epoch to the connection the call was made in.
      */
     virtual void send_to(std::uint64_t to, std::span<const std::span<const std::byte>> head,
                          const graph::value_t& value, const graph::delivery_lane_t& lane) {
         (void)to;
         send(head, value, lane);
+    }
+
+    /**
+     * @brief The gathered @ref send of a frame forwarded over this link: to the session @p to
+     *        the hop resolved (@ref bus_link_t::peer_route), or for 0 to the link itself.
+     *
+     * The DEFAULT is @ref send(std::span<const std::span<const std::byte>>), for a link that is
+     * the hop's egress as a whole. Only a per-session endpoint is handed a session: it sheds the
+     * frame, counted, once another session has taken the slot.
+     */
+    virtual void send_on(std::uint64_t to, std::span<const std::span<const std::byte>> iov) {
+        (void)to;
+        send(iov);
     }
 
     /**

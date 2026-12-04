@@ -922,7 +922,10 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
      * is reused.
      * @retval nullptr @p peer names no currently-open connection.
      */
-    [[nodiscard]] transport_t* peer_link(std::string_view peer);
+    [[nodiscard]] transport_t* peer_link(std::string_view peer) { return peer_route(peer).link; }
+
+    /** @brief @ref peer_link with the session's handle, both read under one lock. */
+    [[nodiscard]] peer_route_t peer_route(std::string_view peer);
 
     /**
      * @brief The endpoint @ref peer_link resolves `p<slot>~<gen>` to, found by the handle's
@@ -1227,13 +1230,11 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
     /**
      * @brief Send one record to ONE session through its egress — the directed facades'
      *        door. Parameters as @ref broadcast; a departed session sheds, counted.
-     * @param tenancy The generation of the session the record is for (#2911), or 0 for
-     *                whichever session holds @p s. A slot another session took since sheds the
-     *                record, counted.
+     * @param tenancy The generation of the session the record is for (#2911). A slot another
+     *                session took since sheds the record, counted.
      */
-    void send_session(session_base_t& s, std::span<const ::iovec> rec,
-                      const graph::value_t* value = nullptr,
-                      const graph::delivery_lane_t& lane = {}, std::uint32_t tenancy = 0);
+    void send_session(session_base_t& s, std::span<const ::iovec> rec, const graph::value_t* value,
+                      const graph::delivery_lane_t& lane, std::uint32_t tenancy);
 
     /**
      * @name Variance points (runtime virtuals — ADR-0047 §4 wiring-frequency).
@@ -1433,9 +1434,9 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
     void flush_peer(session_base_t& s);
 
     /** @brief One record to @p s through its egress, every write nonblocking: @p rec direct
-     *         when @p s is idle, else the shared frame @p frame builds, in @p lane. A nonzero
-     *         @p want sheds it unless @p word, the session's generation or the link's epoch,
-     *         still holds it. */
+     *         when @p s is idle, else the shared frame @p frame builds, in @p lane. Shed
+     *         unless @p word, the session's generation or the link's epoch, still holds
+     *         @p want. */
     void send_one(session_base_t& s, function_ref_t<egress_frame_t*()> frame,
                   std::span<const ::iovec> rec, const graph::delivery_lane_t& lane,
                   const std::atomic<std::uint32_t>& word, std::uint32_t want);
@@ -1561,6 +1562,11 @@ class bus_slot_server_t : public slot_server_t, public bus_link_t {
     /** @brief The facet's spelling of @ref slot_server_t::peer_link. */
     [[nodiscard]] transport_t* peer_link(std::string_view peer) override {
         return slot_server_t::peer_link(peer);
+    }
+
+    /** @brief The facet's spelling of @ref slot_server_t::peer_route. */
+    [[nodiscard]] peer_route_t peer_route(std::string_view peer) override {
+        return slot_server_t::peer_route(peer);
     }
 
     /** @brief The facet's spelling of @ref slot_server_t::peer_link_of. */

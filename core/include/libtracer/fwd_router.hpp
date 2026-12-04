@@ -1693,12 +1693,13 @@ class fwd_router_t {
      *
      * @tparam Cursor A grammar byte-source cursor (span or rope).
      * @param cur     The cursor positioned at the inbound FWD frame's first byte.
+     * @param child   The egress the hop resolved, and the session it is for if it named one.
      * @param pre     The routing peek's offsets, with the strip and the outgoing `dst` type
      *                set by the arm that routed the frame.
      */
     template <class Cursor>
     void route_fwd_forward(std::string_view inbound_name, const child_rx_ctx_t* inbound_ctx,
-                           bool from_peer, const Cursor& cur, transport_t& child,
+                           bool from_peer, const Cursor& cur, peer_route_t child,
                            const fwd_pre_t& pre);
     /**
      * @brief What an escape-headed `dst`'s head arm — RFC-0029's PAIR (`route_pair_forward`)
