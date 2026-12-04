@@ -86,8 +86,9 @@ static_assert(std::is_trivially_copyable_v<link_id_t>);
  * is asked of the link object off the delivery path (`graph_hooks_t::link_name`).
  *
  * **Why the connection vertex's slot and not its whole PAIR.** A connection vertex is keyed
- * by its mount and never retired while the node lives (#1940), so its slot's generation
- * never moves and the slot alone stands for the mount's name for the node's lifetime.
+ * by its mount and keeps its slot for the graph's life: retiring it (a deleted connection)
+ * moves the slot's generation, and the same mount revives it in place. So the slot alone
+ * stands for the mount's name.
  *
  * **Which link an edge belongs to** is `belongs_to`: the slot, and the peer's whole
  * handle, generation included. A flat link's edge carries the link's epoch there, which names
