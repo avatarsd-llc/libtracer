@@ -13,7 +13,7 @@
  * Everything msquic-MECHANICAL — the handle lifecycle and ownership
  * discipline, the teardown ordering, the TSan annotations, the one-copy TX
  * contract, the RX length-prefix reassembly, the non-blocking dial, and the
- * one-peer listener-replacement skeleton — lives in the shared
+ * one-peer listener admission — lives in the shared
  * msquic_endpoint_t base (src/msquic_endpoint.hpp; see its header comment for
  * the full contracts). This transport keeps ONLY its variance points: ONE
  * bidirectional frame stream per connection (ADR-0043 Phase A), adopted
@@ -53,13 +53,14 @@ const QUIC_BUFFER kAlpn{sizeof("libtracer") - 1,
  *        points (single-stream adoption).
  */
 struct quic_transport_t::impl_t : msquic_endpoint_t {
-    /** @brief Teardown-first destructor (the msquic_endpoint_t contract: the
-     *         harvest virtual must still dispatch to this class). */
+    /** @brief Teardown-first destructor (the msquic_endpoint_t contract: callbacks
+     *         dispatch to this class until the teardown returns). */
     ~impl_t() { teardown(); }
 
     /** @brief The msquic stream callback for the ONE frame stream: RX chunks
      *         into the reassembler, SEND_COMPLETE frees the send buffer,
-     *         peer-send shutdown flips the link flag. */
+     *         peer-send shutdown flips the link flag. The stream stays in its slot
+     *         until its connection's final event closes it (the base's conn_cb). */
     static QUIC_STATUS QUIC_API stream_cb(HQUIC /*stream*/, void* ctx, QUIC_STREAM_EVENT* ev) {
         auto* self = static_cast<impl_t*>(ctx);
         const tsan_cb_guard_t guard(self);  // msquic serializes callbacks (see the base header)
@@ -78,8 +79,8 @@ struct quic_transport_t::impl_t : msquic_endpoint_t {
             case QUIC_STREAM_EVENT_PEER_SEND_ABORTED:
                 // The frame stream is the link: losing it is the link's down, reported now
                 // rather than when the connection's own shutdown arrives, which a peer that
-                // closes at once may never send (#2835). Latched: that shutdown, or the
-                // replacement harvest, does not report it again.
+                // closes at once may never send (#2835). Latched: that shutdown does not
+                // report it again.
                 self->up.store(false, std::memory_order_relaxed);
                 self->fire_link_down();
                 return QUIC_STATUS_SUCCESS;
@@ -93,11 +94,9 @@ struct quic_transport_t::impl_t : msquic_endpoint_t {
      *         PeerBidiStreamCount=1 setting caps the peer to one at a time).
      *
      * Adopted once per connection and only on the live one, under @ref conn_m; any other
-     * stream is refused, and msquic closes it. The link holds the stream it adopted until it
-     * is destroyed or replaced, and a peer resumes on a new connection. The teardown harvest
-     * (and a replacement) nulls `conn` under the same lock, so a stream that starts once
-     * teardown has begun is refused too, the recheck webtransport's adoption makes. The
-     * adopted stream's credit returns when the link closes the stream. A dialer adopts none:
+     * stream is refused, and msquic closes it. The link holds the stream it adopted until the
+     * connection's final event, and a peer resumes on a new connection. The adopted stream's
+     * credit returns when that event closes the stream. A dialer adopts none:
      * it opens its own frame stream at CONNECTED, so a stream its peer starts is refused,
      * including on a connection whose own stream could not be opened. */
     QUIC_STATUS on_peer_stream_started(HQUIC c, QUIC_CONNECTION_EVENT* ev) override {
@@ -121,17 +120,15 @@ struct quic_transport_t::impl_t : msquic_endpoint_t {
      * @brief CONNECTED, DIAL side: open and start the ONE bidirectional frame stream (the
      *        listener adopts it via PEER_STREAM_STARTED).
      *
-     * Under @ref conn_m and only while @p c is still the live connection, the same recheck
-     * webtransport's `open_stream` makes: the teardown harvest nulls `conn` under that lock,
-     * so a stream opened after it would never be closed. A stream msquic refuses shuts the
-     * connection down, so the link goes down instead of staying up with no frame stream.
+     * Under @ref conn_m, where `frame_stream` is published. A started stream is closed by its
+     * connection's final event; one msquic refuses shuts the connection down, so the link goes
+     * down instead of staying up with no frame stream.
      */
     void on_connected(HQUIC c) override {
         if (listen) return;
         bool opened = false;
         {
             const std::lock_guard lock(conn_m);
-            if (conn != c) return;  // tearing down
             HQUIC stream = nullptr;
             if (QUIC_SUCCEEDED(api->StreamOpen(c, QUIC_STREAM_OPEN_FLAG_NONE, &impl_t::stream_cb,
                                                this, &stream))) {
@@ -143,41 +140,6 @@ struct quic_transport_t::impl_t : msquic_endpoint_t {
             }
         }
         if (!opened) shutdown_conn(0);  // a local refusal, not the peer's fault
-    }
-
-    /** @brief One-peer replacement harvest: detach and close the departed
-     *         peer's stream + connection (refuse while the peer is up). */
-    bool replace_peer() override {
-        HQUIC old_stream = nullptr;
-        HQUIC old_conn = nullptr;
-        {
-            const std::lock_guard lock(conn_m);
-            if (conn != nullptr && up.load(std::memory_order_relaxed)) return false;
-            old_stream = std::exchange(frame_stream, nullptr);
-            old_conn = std::exchange(conn, nullptr);
-        }
-        // Closing blocks until the old handles' callbacks drain — after this,
-        // nothing touches the RX state (the base resets it for the new peer).
-        if (old_stream != nullptr) api->StreamClose(old_stream);
-        if (old_conn != nullptr) api->ConnectionClose(old_conn);
-        return true;
-    }
-
-    /** @brief Teardown harvest: detach the frame stream + connection under
-     *         conn_m, abort+close the stream, hand the connection back. */
-    HQUIC harvest_and_close_streams() override {
-        HQUIC stream = nullptr;
-        HQUIC c = nullptr;
-        {
-            const std::lock_guard lock(conn_m);
-            stream = std::exchange(frame_stream, nullptr);
-            c = std::exchange(conn, nullptr);
-        }
-        if (stream != nullptr) {
-            api->StreamShutdown(stream, QUIC_STREAM_SHUTDOWN_FLAG_ABORT, 0);
-            api->StreamClose(stream);
-        }
-        return c;
     }
 };
 
@@ -191,7 +153,7 @@ quic_transport_t::quic_transport_t(std::string_view peer_host, std::uint16_t pee
     i.backend = config.memory.rx;
     i.max_frame = length_prefix_framer_t::configured_cap(config.max_frame);  // tighten-only (#1035)
     // Departure seam (RFC-0009 §D extended to peer departure): wire the base's
-    // connection-down / one-peer replacement harvest to this transport_t's flat
+    // connection-down callbacks to this transport_t's flat
     // link-state notifier. quic is point-to-point — one peer at a time — so a
     // departure IS the whole link down (notify_down, like tcp / ws-client; never
     // notify_peer_down, which is the multi-peer bus facet's).
@@ -223,7 +185,7 @@ quic_transport_t::quic_transport_t(std::uint16_t bind_port, std::string_view cer
     i.backend = config.memory.rx;
     i.max_frame = length_prefix_framer_t::configured_cap(config.max_frame);  // tighten-only (#1035)
     // Departure seam (RFC-0009 §D extended to peer departure): wire the base's
-    // connection-down / one-peer replacement harvest to this transport_t's flat
+    // connection-down callbacks to this transport_t's flat
     // link-state notifier. quic is point-to-point — one peer at a time — so a
     // departure IS the whole link down (notify_down, like tcp / ws-client; never
     // notify_peer_down, which is the multi-peer bus facet's).

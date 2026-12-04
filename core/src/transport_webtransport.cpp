@@ -74,9 +74,9 @@
  *     the frame stream (0x41 + the CONNECT stream's id) — the browser
  *     `createBidirectionalStream()` shape. Nothing waits.
  *
- * Callbacks never close handles (they only flip flags and adopt streams); the
- * destructor and the listener's one-peer replacement path own every close,
- * exactly the Phase A discipline (both now enforced by the base).
+ * A handle is closed by its own final event, the base's discipline: a stream
+ * leaves `ctxs` and closes itself on its SHUTDOWN_COMPLETE, on its connection's
+ * thread, and the destructor waits for that (the base's teardown).
  */
 
 #include "libtracer/transport_webtransport.hpp"
@@ -125,8 +125,8 @@ struct webtransport_transport_t::impl_t : msquic_endpoint_t {
      * @brief Per-stream state (classification + handshake accumulation).
      *
      * Touched only on that stream's callback (msquic serializes per-connection
-     * callbacks); the ctx LIST is guarded by conn_m. Contexts are deleted only
-     * by the destructor / the listener replacement path — never by callbacks.
+     * callbacks); the ctx LIST is guarded by conn_m. A ctx is deleted by its
+     * stream's final event (@ref detach_finished_stream), or where its open failed.
      */
     struct stream_ctx_t {
         /** @brief What the stream is (or is still being classified as). */
@@ -149,9 +149,6 @@ struct webtransport_transport_t::impl_t : msquic_endpoint_t {
         kind_t kind = kind_t::DRAIN;          /**< @brief The classification state. */
         mem::block_array_t<std::uint8_t> acc; /**< @brief Handshake bytes, bounded by the
                                                           endpoint's `max_handshake` budget. */
-        bool harvested = false; /**< @brief Guarded by conn_m: the dtor/replacement path
-                                            took this handle for closing — never
-                                            re-adopt it. */
 
         /** @brief Empty @ref acc AND return its block (a handshake budget's worth of
          *         capacity must not stay attached to a classified stream). */
@@ -191,7 +188,7 @@ struct webtransport_transport_t::impl_t : msquic_endpoint_t {
     mem::block_array_t<stream_ctx_t*> ctxs;
     /** @brief Extended CONNECT accepted (200) — the session state.
      *
-     * A ONE-WAY latch per connection: only teardown / `replace_peer` clears it, and while
+     * A ONE-WAY latch per connection: only the session's going down clears it, and while
      * it is set a second request HEADERS is refused rather than answered (#1410). `path`
      * and `connect_stream_id` are derived slots written once under it, so neither can be
      * re-armed by a peer that has already been answered. */
@@ -210,8 +207,12 @@ struct webtransport_transport_t::impl_t : msquic_endpoint_t {
      */
     std::atomic<std::uint64_t> refused_sessions{0};
 
-    /** @brief Teardown-first destructor (the msquic_endpoint_t contract). */
-    ~impl_t() { teardown(); }
+    /** @brief Teardown-first destructor (the msquic_endpoint_t contract). Every
+     *         stream has closed itself by the time the teardown returns. */
+    ~impl_t() {
+        teardown();
+        assert(ctxs.empty() && "every stream closes itself before its connection");
+    }
 
     /**
      * @brief Open ONE locally-initiated stream on the live connection, write
@@ -220,10 +221,9 @@ struct webtransport_transport_t::impl_t : msquic_endpoint_t {
      *        the dial's extended CONNECT, and the dial's frame channel).
      *
      * The liveness RECHECK is why the three sites share one body: `conn` is
-     * read under the same lock the harvesters (the destructor's
-     * harvest_and_close_streams, the listener's replace_peer) take to null it,
-     * so an open can never be issued on a connection they have already claimed,
-     * and the ctx joins `ctxs` before the lock is dropped — never orphaned
+     * read under the same lock a connection takes to clear its own slot on its
+     * final event, so an open is never issued on a connection that has closed
+     * itself, and the ctx joins `ctxs` before the lock is dropped — never orphaned
      * between StreamOpen and publication. The dial constructor open-coded this
      * sequence twice without the recheck; the invariant is now local to one
      * function instead of restated per site.
@@ -274,8 +274,8 @@ struct webtransport_transport_t::impl_t : msquic_endpoint_t {
         }
         // The preamble copy is the LAST allocation on this path, and it is FAILABLE
         // (#934): on a tight heap the stream is aborted rather than left started but
-        // un-announced, and its ctx still joins `ctxs` so a harvester closes the handle
-        // (callbacks never close handles — the base's discipline).
+        // un-announced, and its ctx still joins `ctxs`, so the stream's final event closes
+        // the handle and frees the ctx (the base's discipline).
         if (!send_raw(s, preamble)) {
             api->StreamShutdown(s, QUIC_STREAM_SHUTDOWN_FLAG_ABORT, kAppErrBadRequest);
             (void)ctxs.push_back(ctx);  // within the capacity reserved above
@@ -363,8 +363,8 @@ struct webtransport_transport_t::impl_t : msquic_endpoint_t {
      * must not be able to take down a session the peer already established, so
      * a refused 0x41 candidate never reaches `shutdown_conn` — the same
      * peer-controlled-topology rejection the PONG ruling (#848) applies to
-     * frames. The handle stays in `ctxs`: the destructor / replacement path
-     * still owns every close, and callbacks never close handles.
+     * frames. The handle stays in `ctxs` until the stream's final event, which
+     * closes it.
      */
     void refuse_stream(stream_ctx_t& c) {
         c.kind = stream_ctx_t::kind_t::DRAIN;
@@ -443,12 +443,9 @@ struct webtransport_transport_t::impl_t : msquic_endpoint_t {
                 if (!sid) break;  // need the session-id varint
                 bool refuse = false;
                 {
-                    // Adopt only while the session is live: a harvested ctx's
-                    // handle is being closed by the destructor / the
-                    // replacement path — resurrecting it into frame_stream
-                    // would leave send() a dangling handle.
+                    // Adopt only while the session is live. The stream is open here
+                    // (this is one of its own events, before its final one).
                     const std::lock_guard lock(conn_m);
-                    if (c.harvested) return true;
                     refuse = !session.load(std::memory_order_relaxed) ||
                              sid->value != connect_stream_id || frame_stream != nullptr;
                     if (!refuse) {
@@ -752,7 +749,7 @@ struct webtransport_transport_t::impl_t : msquic_endpoint_t {
         {
             // Two TSan edges (see the base header): the ctx guard pairs with the
             // publication release where the ctx was handed to msquic (and with the
-            // acquire before the harvester deletes it); the impl guard restates
+            // acquire before the ctx is deleted below); the impl guard restates
             // msquic's per-connection callback serialization.
             const tsan_cb_guard_t ctx_guard(c);
             impl_t* self = c->owner;
@@ -808,30 +805,28 @@ struct webtransport_transport_t::impl_t : msquic_endpoint_t {
                 // Losing the CONNECT stream ends the session (its lifetime IS
                 // the session's, per the WebTransport draft); losing the frame
                 // stream ends the link's usefulness — flip both flags either
-                // way (the one-peer replacement path keys off `up`).
+                // way (the one-peer listener admission keys off `up`).
                 if (c->kind == stream_ctx_t::kind_t::FRAME ||
                     c->kind == stream_ctx_t::kind_t::SESSION) {
                     self->up.store(false, std::memory_order_relaxed);
                     self->session.store(false, std::memory_order_relaxed);
                     // The link's down, reported now rather than when the connection's own
                     // shutdown arrives, which a peer that closes at once may never send
-                    // (#2835). Latched: that shutdown, or the harvest, does not repeat it.
+                    // (#2835). Latched: that shutdown does not repeat it.
                     self->fire_link_down();
                 }
                 return QUIC_STATUS_SUCCESS;
             case QUIC_STREAM_EVENT_SHUTDOWN_COMPLETE:
                 // The stream is over and msquic guarantees no further callback for it, so
-                // this is the one point at which a callback may take a ctx (#1163). Before
-                // this case existed, nothing did: the only frees were the two WHOLESALE
-                // harvests (peer replacement, endpoint teardown), so every stream a peer
-                // opened and closed leaked its ctx, its `acc` buffer and its msquic handle
-                // for the life of the session. `PeerBidiStreamCount`/`PeerUnidiStreamCount`
-                // do not bound that — they cap how many streams may be open AT ONCE, not how
-                // many may be opened over a session's life, so a peer that opens and closes
-                // in a loop grows the list as fast as RTT allows.
+                // this is the one point at which its handle closes and its ctx is freed
+                // (#1163), for every stream, the endpoint's teardown included. A stream a
+                // peer opens and closes is reclaimed here at once:
+                // `PeerBidiStreamCount`/`PeerUnidiStreamCount` cap how many streams may be
+                // open AT ONCE, not how many may be opened over a session's life.
                 //
-                // `AppCloseInProgress` means WE are already inside `StreamClose` on this
-                // handle (a harvester), so the handle must not be closed a second time.
+                // `AppCloseInProgress` means a `StreamClose` on this handle is already
+                // running (a stream that failed to start, closed where it was opened), so
+                // the handle must not be closed a second time.
                 reap =
                     self->detach_finished_stream(*c, ev->SHUTDOWN_COMPLETE.AppCloseInProgress != 0);
                 return QUIC_STATUS_SUCCESS;
@@ -844,29 +839,20 @@ struct webtransport_transport_t::impl_t : msquic_endpoint_t {
      * @brief Take a finished stream out of the live session, closing its handle (#1163).
      *
      * @return The ctx, now owned by the caller and to be deleted once the TSan guards are
-     *         gone — or null when a harvester already claimed it.
+     *         gone — or null when it never joined `ctxs` (its open is freeing it).
      *
-     * The race this resolves is the harvest. `replace_peer` / `harvest_and_close_streams`
-     * empty `ctxs` and set `harvested` under `conn_m`, then close and delete OUTSIDE the
-     * lock. So whichever of the two reaches `conn_m` first owns the ctx, and the loser sees
-     * its decision: a harvester that went first left `harvested` set and the entry gone, and
-     * this returns null; a shutdown that goes first removes the entry, so the harvest's
-     * `exchange` never sees it. Exactly one side frees.
-     *
-     * Both branches of the harvest release `conn_m` before calling `StreamClose`, which is
-     * what keeps this deadlock-free: `StreamClose` blocks until in-flight callbacks return,
-     * and this callback wants the same lock.
+     * The ctx leaves `ctxs` (and the frame-channel slot) under `conn_m` before the handle
+     * closes, so no sender or adoption can reach a closing handle. The close runs on this
+     * stream's own connection thread, where msquic completes it inline.
      */
     stream_ctx_t* detach_finished_stream(stream_ctx_t& c, bool app_close_in_progress) {
         {
             const std::lock_guard lock(conn_m);
-            if (c.harvested) return nullptr;  // a harvester owns it — it will close and free
             const auto it = std::find(ctxs.begin(), ctxs.end(), &c);
-            if (it == ctxs.end()) return nullptr;  // never adopted, or already taken
+            if (it == ctxs.end()) return nullptr;  // never joined: its open frees it
             ctxs.erase_at(static_cast<std::size_t>(it - ctxs.begin()));
             if (frame_stream != nullptr && frame_stream == c.h) frame_stream = nullptr;
         }
-        // Past the erase this ctx is unreachable from any harvest, so the handle is ours.
         HQUIC h = std::exchange(c.h, nullptr);
         if (h != nullptr && !app_close_in_progress) api->StreamClose(h);
         return &c;
@@ -890,15 +876,13 @@ struct webtransport_transport_t::impl_t : msquic_endpoint_t {
      *        context joins the session's ctx list for teardown.
      *
      * Adoption is conditional on this STILL being the live connection, under
-     * conn_m: the destructor (and the listener replacement path) harvests the
-     * ctx list under the same lock, so a stream that arrives after the harvest
-     * must be REFUSED — msquic then closes it itself — or its handle would
-     * never be closed and RegistrationClose would wait on the connection
-     * forever.
+     * conn_m, the lock a connection takes to clear its own slot. A refused
+     * stream is closed by msquic itself; an adopted one closes itself on its
+     * final event.
      */
     QUIC_STATUS on_peer_stream_started(HQUIC c_h, QUIC_CONNECTION_EVENT* ev) override {
         const std::lock_guard lock(conn_m);
-        if (conn != c_h) return QUIC_STATUS_ABORTED;  // tearing down / replaced
+        if (conn != c_h) return QUIC_STATUS_ABORTED;  // not the live connection
         // PEER-DRIVEN — one ctx per stream the peer opens, so both allocations here are
         // made failable (#1108), in the order that keeps the handle accounted for:
         //   1. the list's CAPACITY first, so the `push_back` below is in-capacity and cannot
@@ -925,54 +909,6 @@ struct webtransport_transport_t::impl_t : msquic_endpoint_t {
                                 reinterpret_cast<void*>(&impl_t::stream_cb), c);
         (void)ctxs.push_back(c);  // within the capacity reserved above
         return QUIC_STATUS_SUCCESS;
-    }
-
-    /** @brief One-peer replacement harvest: detach and close every departed
-     *         stream ctx + the connection (refuse while the peer is up). */
-    bool replace_peer() override {
-        mem::block_array_t<stream_ctx_t*> old_ctxs(ctxs.source());
-        HQUIC old_conn = nullptr;
-        {
-            const std::lock_guard lock(conn_m);
-            if (conn != nullptr && up.load(std::memory_order_relaxed)) return false;
-            old_ctxs = std::move(ctxs);  // leaves `ctxs` empty, on the same store
-            for (stream_ctx_t* c : old_ctxs) c->harvested = true;  // never re-adopted
-            old_conn = std::exchange(conn, nullptr);
-            frame_stream = nullptr;
-        }
-        // Closing blocks until each handle's callbacks drain — after this,
-        // nothing touches the RX state (the base resets it for the new peer).
-        for (stream_ctx_t* c : old_ctxs) {
-            if (c->h != nullptr) api->StreamClose(c->h);
-            tsan_acquire(c);  // its callbacks have drained — take their writes
-            mem::drop_in(ctxs.source(), c);
-        }
-        if (old_conn != nullptr) api->ConnectionClose(old_conn);
-        session.store(false, std::memory_order_relaxed);
-        return true;
-    }
-
-    /** @brief Teardown harvest: detach every stream ctx + the connection under
-     *         conn_m, abort+close each stream, hand the connection back. */
-    HQUIC harvest_and_close_streams() override {
-        mem::block_array_t<stream_ctx_t*> old_ctxs(ctxs.source());
-        HQUIC c = nullptr;
-        {
-            const std::lock_guard lock(conn_m);
-            old_ctxs = std::move(ctxs);  // leaves `ctxs` empty, on the same store
-            for (stream_ctx_t* sc : old_ctxs) sc->harvested = true;  // never re-adopted
-            frame_stream = nullptr;
-            c = std::exchange(conn, nullptr);
-        }
-        for (stream_ctx_t* sc : old_ctxs) {
-            if (sc->h != nullptr) {
-                api->StreamShutdown(sc->h, QUIC_STREAM_SHUTDOWN_FLAG_ABORT, 0);
-                api->StreamClose(sc->h);
-            }
-            tsan_acquire(sc);  // its callbacks have drained — take their writes
-            mem::drop_in(ctxs.source(), sc);
-        }
-        return c;
     }
 
     /** @brief Fill the QUIC_SETTINGS both roles share: no idle teardown (#66
@@ -1020,7 +956,7 @@ webtransport_transport_t::webtransport_transport_t(std::string_view peer_host,
     // handshake keeps consuming throughout — the gate is on delivery only.
     i.rx_held.store(true, std::memory_order_release);
     // Departure seam (RFC-0009 §D extended to peer departure): wire the base's
-    // connection-down / one-peer replacement harvest to this transport_t's flat
+    // connection-down callbacks to this transport_t's flat
     // link-state notifier. A WebTransport endpoint carries ONE session (one peer
     // at a time), so a departure IS the whole link down (notify_down, like
     // quic / ws-client; never notify_peer_down, the multi-peer bus facet's).
@@ -1067,7 +1003,7 @@ webtransport_transport_t::webtransport_transport_t(std::uint16_t bind_port,
     // already measured against the configured budget (#1408).
     i.max_handshake = handshake_cap(max_handshake);  // tighten-only
     // Departure seam (RFC-0009 §D extended to peer departure): wire the base's
-    // connection-down / one-peer replacement harvest to this transport_t's flat
+    // connection-down callbacks to this transport_t's flat
     // link-state notifier. A WebTransport endpoint carries ONE session (one peer
     // at a time), so a departure IS the whole link down (notify_down, like
     // quic / ws-client; never notify_peer_down, the multi-peer bus facet's).
