@@ -139,11 +139,13 @@ struct first_payload_t {
 
 /**
  * @brief Noise's SymmetricState (Noise §5.2): the chaining key, the handshake hash and the
- *        handshake cipher key with its nonce.
+ *        handshake cipher's nonce.
  *
- * The cipher key is held as bytes, and each `EncryptAndHash` / `DecryptAndHash` keys the
- * caller's backend cipher for its one message, so the state is a plain value: it copies, and
- * a copy of the state after the PSK starts each handshake. Its destructor wipes it.
+ * The state holds no cipher key. @ref mix_key keys the caller's backend cipher directly, so
+ * the key lives only in the backend's key slot, and the `EncryptAndHash` or `DecryptAndHash`
+ * of the same handshake step clears it after its one message (RFC-0033 §6.8). The state is
+ * a plain value: it copies, and a copy of the state after the PSK starts each handshake. Its
+ * destructor wipes the chaining key.
  *
  * @tparam B The crypto backend.
  */
@@ -158,10 +160,7 @@ class symmetric_state_t {
     symmetric_state_t(const symmetric_state_t&) = default;
     /** @brief Copy-assign the state. */
     symmetric_state_t& operator=(const symmetric_state_t&) = default;
-    ~symmetric_state_t() {
-        wipe(ck_);
-        wipe(k_);
-    }
+    ~symmetric_state_t() { wipe(ck_); }
 
     /**
      * @brief Noise `InitializeSymmetric(protocol_name)` for a name longer than `HASHLEN`.
@@ -184,27 +183,43 @@ class symmetric_state_t {
         return B::hash(std::span<const std::byte>(buf.data(), kHashLen + data.size()), h_);
     }
 
-    /** @brief `ck, k = HKDF(ck, ikm, 2)`, then `InitializeKey(k)`. */
-    [[nodiscard]] bool mix_key(std::span<const std::byte> ikm) {
+    /**
+     * @brief `ck, k = HKDF(ck, ikm, 2)`, then `InitializeKey(k)` into @p aead.
+     *
+     * `k` goes straight into the backend's key slot, replacing any key there, and is held
+     * nowhere else. The next @ref encrypt_and_hash or @ref decrypt_and_hash clears it; a step
+     * refused before then must call `aead.clear()` itself.
+     *
+     * @param aead The handshake cipher to key; cleared again if this fails.
+     */
+    [[nodiscard]] bool mix_key(std::span<const std::byte> ikm, typename B::aead_t& aead) {
         std::array<std::byte, 2 * kHashLen> out{};
-        const bool ok = B::hkdf(ck_, ikm, out);
+        key32_t k{};
+        const bool hashed = B::hkdf(ck_, ikm, out);
         std::memcpy(ck_.data(), out.data(), kHashLen);
-        std::memcpy(k_.data(), out.data() + kHashLen, kHashLen);
+        std::memcpy(k.data(), out.data() + kHashLen, kHashLen);
         wipe(out);
-        has_key_ = ok;
+        has_key_ = hashed && aead.set_key(k);
+        wipe(k);
+        if (!has_key_) aead.clear();
         n_ = 0;
-        return ok;
+        return has_key_;
     }
 
-    /** @brief `ck, temp_h, k = HKDF(ck, ikm, 3)`, `MixHash(temp_h)`, `InitializeKey(k)`. */
+    /**
+     * @brief `ck, temp_h, k = HKDF(ck, ikm, 3)` and `MixHash(temp_h)`; `k` is discarded.
+     *
+     * NNpsk0 calls this once, for the `psk` token, and the psk modifier's `MixKey(e.pub)`
+     * replaces its `k` before any payload is sealed or opened (RFC-0033 §5.8). So `k` keys
+     * no cipher, and the state reports no key until that @ref mix_key.
+     */
     [[nodiscard]] bool mix_key_and_hash(std::span<const std::byte> ikm) {
         std::array<std::byte, 3 * kHashLen> out{};
         bool ok = B::hkdf(ck_, ikm, out);
         std::memcpy(ck_.data(), out.data(), kHashLen);
-        std::memcpy(k_.data(), out.data() + 2 * kHashLen, kHashLen);
         ok = ok && mix_hash(std::span<const std::byte>(out.data() + kHashLen, kHashLen));
         wipe(out);
-        has_key_ = ok;
+        has_key_ = false;
         n_ = 0;
         return ok;
     }
@@ -216,14 +231,14 @@ class symmetric_state_t {
      * NNpsk0's first token is `psk`, so a key is always set before any payload: the unkeyed
      * pass-through Noise defines for other patterns is refused here instead of carried.
      *
-     * @param aead The cipher to seal with, keyed here with `k` and cleared again after use.
+     * @param aead The cipher @ref mix_key keyed; cleared here after use, whatever the result.
      */
     [[nodiscard]] bool encrypt_and_hash(typename B::aead_t& aead, std::span<const std::byte> pt,
                                         std::byte* out) {
         const std::size_t ct_len = pt.size() + kTagLen;
-        const bool ok =
-            has_key_ && ct_len <= kMaxMixHash && aead.set_key(k_) && aead.seal(n_, h_, pt, out);
+        const bool ok = has_key_ && ct_len <= kMaxMixHash && aead.seal(n_, h_, pt, out);
         aead.clear();
+        has_key_ = false;
         if (!ok) return false;
         ++n_;
         return mix_hash(std::span<const std::byte>(out, ct_len));
@@ -232,14 +247,15 @@ class symmetric_state_t {
     /**
      * @brief Noise `DecryptAndHash`: open @p ct with `h` as associated data into @p out
      *        (`ct.size() - kTagLen` bytes), then mix the ciphertext into `h`.
-     * @param aead The cipher to open with, keyed here with `k` and cleared again after use.
+     * @param aead The cipher @ref mix_key keyed; cleared here after use, whatever the result.
      * @return False on a bad tag, or with no key set; `h` and the nonce are then unchanged.
      */
     [[nodiscard]] bool decrypt_and_hash(typename B::aead_t& aead, std::span<const std::byte> ct,
                                         std::byte* out) {
         const bool ok = has_key_ && ct.size() >= kTagLen && ct.size() <= kMaxMixHash &&
-                        aead.set_key(k_) && aead.open(n_, h_, ct, out);
+                        aead.open(n_, h_, ct, out);
         aead.clear();
+        has_key_ = false;
         if (!ok) return false;
         ++n_;
         return mix_hash(ct);
@@ -259,17 +275,15 @@ class symmetric_state_t {
     [[nodiscard]] const key32_t& chaining_key() const noexcept { return ck_; }
     /** @brief The handshake hash `h`; after the last message, the channel binding. */
     [[nodiscard]] const key32_t& handshake_hash() const noexcept { return h_; }
-    /** @brief The handshake cipher key `k`, meaningful only while @ref has_key holds. */
-    [[nodiscard]] const key32_t& cipher_key() const noexcept { return k_; }
-    /** @brief Whether a cipher key is set (Noise `HasKey`). */
+    /** @brief Whether the handshake cipher holds this state's `k`: from @ref mix_key to the
+     *         `EncryptAndHash` or `DecryptAndHash` that uses and clears it. */
     [[nodiscard]] bool has_key() const noexcept { return has_key_; }
 
    private:
     key32_t ck_{};         /**< @brief The chaining key. */
     key32_t h_{};          /**< @brief The handshake hash. */
-    key32_t k_{};          /**< @brief The handshake cipher key. */
     std::uint64_t n_ = 0;  /**< @brief The handshake cipher nonce. */
-    bool has_key_ = false; /**< @brief Whether the cipher key is set. */
+    bool has_key_ = false; /**< @brief Whether the handshake cipher holds `k`. */
 };
 
 /**
@@ -390,10 +404,11 @@ class transport_cipher_t {
  * leaves the state where it was, so a link can read a datagram into a scratch copy and keep
  * its handshake slot untouched when it is refused.
  *
- * Each handshake message is sealed or opened with the link's handshake cipher, passed in and
- * keyed for each message and cleared after it, so it holds no key between messages (RFC-0033
- * §6.8). The link builds it once, beside its PSK state, so a first message allocates nothing.
- * Handshakes may share it while their calls do not overlap.
+ * Each handshake message is sealed or opened with the link's handshake cipher, passed in.
+ * Each `MixKey` keys it directly, and the step clears it before it returns, accepted or
+ * refused, so it holds no key between messages (RFC-0033 §6.8) and the handshake keeps no
+ * copy of the key. The link builds it once, beside its PSK state, so a first message
+ * allocates nothing. Handshakes may share it while their calls do not overlap.
  *
  * @tparam B The crypto backend.
  */
@@ -426,7 +441,7 @@ class handshake_t {
         if (!e_.set(e_priv, pub)) return std::unexpected(refusal_t::BACKEND);
         symmetric_state_t<B> next = ss_;
         const auto p = encode_first_payload(payload);
-        if (!next.mix_hash(pub) || !next.mix_key(pub) ||
+        if (!next.mix_hash(pub) || !next.mix_key(pub, cipher_) ||
             !next.encrypt_and_hash(cipher_, p, out.data() + 1 + kDhLen))
             return std::unexpected(refusal_t::BACKEND);
         out[0] = static_cast<std::byte>(msg_type_t::FIRST);
@@ -454,7 +469,8 @@ class handshake_t {
         std::array<std::byte, 9> p{};
         key32_t re{};
         std::memcpy(re.data(), datagram.data() + 1, kDhLen);
-        if (!next.mix_hash(re) || !next.mix_key(re)) return std::unexpected(refusal_t::BACKEND);
+        if (!next.mix_hash(re) || !next.mix_key(re, cipher_))
+            return std::unexpected(refusal_t::BACKEND);
         if (!next.decrypt_and_hash(cipher_, datagram.subspan(1 + kDhLen), p.data()))
             return std::unexpected(refusal_t::AUTH);
         first_payload_t out{.flags = std::uint8_t(p[0])};
@@ -482,7 +498,8 @@ class handshake_t {
         key32_t pub{};
         if (!e_.set(e_priv, pub)) return std::unexpected(refusal_t::BACKEND);
         symmetric_state_t<B> next = ss_;
-        if (!next.mix_hash(pub) || !next.mix_key(pub)) return std::unexpected(refusal_t::BACKEND);
+        if (!next.mix_hash(pub) || !next.mix_key(pub, cipher_))
+            return std::unexpected(refusal_t::BACKEND);
         key32_t re{};
         std::memcpy(re.data(), first.data() + 1, kDhLen);
         if (const auto r = mix_ee(next, re); !r) return r;
@@ -516,7 +533,8 @@ class handshake_t {
         symmetric_state_t<B> next = ss_;
         key32_t re{};
         std::memcpy(re.data(), datagram.data() + 1, kDhLen);
-        if (!next.mix_hash(re) || !next.mix_key(re)) return std::unexpected(refusal_t::BACKEND);
+        if (!next.mix_hash(re) || !next.mix_key(re, cipher_))
+            return std::unexpected(refusal_t::BACKEND);
         if (const auto r = mix_ee(next, re); !r) return std::unexpected(r.error());
         std::array<std::byte, 1> p{};
         if (!next.decrypt_and_hash(cipher_, datagram.subspan(1 + kDhLen), p.data()))
@@ -553,15 +571,19 @@ class handshake_t {
     };
 
     /** @brief The `ee` token with peer key @p re into @p ss, refusing an all-zero result
-     *         (RFC-0033 §5.2). */
+     *         (RFC-0033 §5.2). On a refusal the handshake cipher is left clear: the `e`
+     *         token's key it holds is not carried past the refused step (§6.8). */
     [[nodiscard]] std::expected<void, refusal_t> mix_ee(symmetric_state_t<B>& ss,
                                                         const key32_t& re) const {
         key32_t shared{};
         const bool agreed = e_.agree(re, shared);
         const bool low = !agreed || all_zero(shared);
-        const bool ok = !low && ss.mix_key(shared);
+        const bool ok = !low && ss.mix_key(shared, cipher_);
         wipe(shared);
-        if (low) return std::unexpected(refusal_t::LOW_ORDER);
+        if (low) {
+            cipher_.clear();
+            return std::unexpected(refusal_t::LOW_ORDER);
+        }
         if (!ok) return std::unexpected(refusal_t::BACKEND);
         return {};
     }

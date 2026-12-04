@@ -17,8 +17,10 @@ and nothing allocates per frame.
 
 `security_noise.hpp` holds the protocol, written once over a backend type `B`:
 
-- `symmetric_state_t<B>` is Noise's SymmetricState (`ck`, `h` and the handshake cipher key),
-  a plain value that copies. `psk_state` builds the state after the prologue and the `psk`
+- `symmetric_state_t<B>` is Noise's SymmetricState (`ck`, `h` and the handshake cipher's
+  nonce), a plain value that copies. It holds no cipher key: each `MixKey` keys the link's
+  handshake cipher directly, so the key lives only in the backend's key slot until the same
+  step's `EncryptAndHash` or `DecryptAndHash` clears it (#3040). `psk_state` builds the state after the prologue and the `psk`
   token. That state is the same for every handshake on a link, so a link computes it once
   and starts each handshake from a copy (RFC-0033 §5.8).
 - `handshake_t<B>` is one side of the handshake over RFC-0033's datagrams: `write_first` and
@@ -84,11 +86,11 @@ return of 0 means nothing is armed *now*: a demand, or a peer that starts owing 
 call, can arm something sooner, so an application caps its sleep at about one deadline window
 (or wakes on its own events) rather than sleeping forever.
 
-**Memory.** Everything the link holds about its sessions (the PSK state, the handshake cipher,
-the two session slots, the handshake slot and its stored messages) is one block from the
-link's `memory.state`, drawn when the link is built. The block is sized by role (#2762): only DIAL
-keeps a handshake between its two messages, and only LISTEN keeps the second message it answers a
-retransmitted first with. On x86-64 it is 440 B on DIAL and 344 B on LISTEN with OpenSSL 3 (where
+**Memory.** Everything the link holds about its sessions is one block from the link's
+`memory.state`, drawn when the link is built, and the block is sized by the link's role (#2762).
+Both roles hold the PSK state, the handshake cipher, the two session slots and the stored first
+message. A DIAL link adds the handshake it keeps between its two messages; a LISTEN link adds the
+second message it answers a retransmitted first with. On x86-64 it is 440 B on DIAL and 344 B on LISTEN with OpenSSL 3 (where
 each cipher is a pointer to a library context the backend builds with it), and 584 B and 464 B with
 libsodium. On an ESP32-C6 with PSA Crypto it is 416 B and 328 B. A handshake fills slots that already
 exist, so a first message under a wrong PSK, or a replayed one, costs no memory. A transport

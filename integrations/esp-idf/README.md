@@ -150,7 +150,7 @@ In the project's `CMakeLists.txt`, after `include(.../project.cmake)`, build onl
 idf_build_set_property(MINIMAL_BUILD ON)
 ```
 
-In `sdkconfig.defaults`, drop the TLS key exchanges and X.509 features that need RSA or ECDSA. The component's WebSocket plane requires `esp-tls`, which selects TLS, so TLS itself stays on with a PSK key exchange:
+In `sdkconfig.defaults`, drop the TLS key exchanges and X.509 features that need RSA or ECDSA. The component's WebSocket plane requires `esp-tls`, which selects TLS, so TLS itself stays on with a PSK key exchange. It stays only so the image links: the header below turns off the TLS 1.2 key derivations (`PSA_WANT_ALG_TLS12_PRF` and `PSA_WANT_ALG_TLS12_PSK_TO_MS`), so TLS does not work at run time in the trimmed image. Use it only for an image that opens no TLS connection:
 
 ```ini
 CONFIG_MBEDTLS_X509_CRL_PARSE_C=n

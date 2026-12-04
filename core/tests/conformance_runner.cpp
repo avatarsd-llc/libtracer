@@ -438,10 +438,26 @@ std::string transcript_str(std::string_view text, std::string_view key) {
     return std::string(text.substr(open + 1, close - open - 1));
 }
 
+/**
+ * @brief The build's backend with each key its cipher is given recorded: the state holds no
+ *        cipher key, so this test-only tap is how the replay sees `ee_k` (#3040).
+ */
+struct key_tap_crypto_t : tr::net::noise::default_crypto_t {
+    /** @brief The wrapped cipher, recording the last key it was given. */
+    struct aead_t : tr::net::noise::default_crypto_t::aead_t {
+        tr::net::noise::key32_t last{}; /**< @brief The last key passed to @ref set_key. */
+        /** @brief Record @p k, then key the wrapped cipher with it. */
+        [[nodiscard]] bool set_key(const tr::net::noise::key32_t& k) {
+            last = k;
+            return tr::net::noise::default_crypto_t::aead_t::set_key(k);
+        }
+    };
+};
+
 /** @brief One transcript, replayed on the build's backend, every value compared. */
 void check_noise_transcript(const fs::path& dir, const std::string& label) {
     namespace noise = tr::net::noise;
-    using B = noise::default_crypto_t;
+    using B = key_tap_crypto_t;
     std::ifstream f(dir / "transcript.json");
     const std::string text((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
     const auto bytes = [&](std::string_view key) {
@@ -486,16 +502,14 @@ void check_noise_transcript(const fs::path& dir, const std::string& label) {
         return is(s.chaining_key(), std::string(step) + "_ck") &&
                is(s.handshake_hash(), std::string(step) + "_h");
     };
-    const auto ck_h_k = [&](std::string_view step) {
-        return ck_h(step) && is(s.cipher_key(), std::string(step) + "_k");
-    };
     check(s.initialize(std::as_bytes(std::span(noise::kProtocolName))) && ck_h("initialize"),
           at + "InitializeSymmetric");
     check(s.mix_hash(bytes("prologue")) && ck_h("prologue"), at + "MixHash(prologue)");
-    check(s.mix_key_and_hash(key32("psk")) && ck_h_k("psk"), at + "-> psk: MixKeyAndHash(psk)");
+    check(s.mix_key_and_hash(key32("psk")) && ck_h("psk"), at + "-> psk: MixKeyAndHash(psk)");
     check(ei.set(key32("initiator_ephemeral_private"), pub_i) &&
               is(pub_i, "initiator_ephemeral_public") && s.mix_hash(pub_i) &&
-              is(s.handshake_hash(), "initiator_e_h") && s.mix_key(pub_i) && ck_h_k("initiator_e"),
+              is(s.handshake_hash(), "initiator_e_h") && s.mix_key(pub_i, hc) &&
+              ck_h("initiator_e"),
           at + "-> e: e.pub, MixHash(e.pub), MixKey(e.pub)");
     std::array<std::byte, 9 + noise::kTagLen> ct1{};
     check(s.encrypt_and_hash(hc, bytes("msg1_payload"), ct1.data()) &&
@@ -503,11 +517,12 @@ void check_noise_transcript(const fs::path& dir, const std::string& label) {
           at + "-> payload: EncryptAndHash");
     check(er.set(key32("responder_ephemeral_private"), pub_r) &&
               is(pub_r, "responder_ephemeral_public") && s.mix_hash(pub_r) &&
-              is(s.handshake_hash(), "responder_e_h") && s.mix_key(pub_r) && ck_h_k("responder_e"),
+              is(s.handshake_hash(), "responder_e_h") && s.mix_key(pub_r, hc) &&
+              ck_h("responder_e"),
           at + "<- e: e.pub, MixHash(e.pub), MixKey(e.pub)");
     noise::key32_t dh_r{};
     check(ei.agree(pub_r, dh) && er.agree(pub_i, dh_r) && dh == dh_r && is(dh, "dh_ee") &&
-              s.mix_key(dh) && is(s.chaining_key(), "ee_ck") && is(s.cipher_key(), "ee_k"),
+              s.mix_key(dh, hc) && is(s.chaining_key(), "ee_ck") && is(hc.last, "ee_k"),
           at + "<- ee: DH(e, re) from both sides, MixKey");
     std::array<std::byte, 1 + noise::kTagLen> ct2{};
     check(s.encrypt_and_hash(hc, bytes("msg2_payload"), ct2.data()) &&

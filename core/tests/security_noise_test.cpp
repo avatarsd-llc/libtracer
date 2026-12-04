@@ -20,6 +20,7 @@
 
 #include "libtracer/security_noise.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -143,6 +144,28 @@ struct counting_crypto_t : crypto_t {
     };
 };
 static_assert(noise::crypto_backend<counting_crypto_t>);
+
+/**
+ * @brief The build's backend with its cipher reporting whether it holds a key: the handshake
+ *        state keeps no cipher key, so this is where one would outlive its step (#3040).
+ */
+struct key_census_crypto_t : crypto_t {
+    /** @brief The wrapped cipher, tracking whether a key is set. */
+    struct aead_t : crypto_t::aead_t {
+        bool holds = false; /**< @brief A key is set and has not been cleared since. */
+        /** @brief Tracked `set_key`. */
+        [[nodiscard]] bool set_key(const noise::key32_t& k) {
+            holds = crypto_t::aead_t::set_key(k);
+            return holds;
+        }
+        /** @brief Tracked `clear`. */
+        void clear() {
+            crypto_t::aead_t::clear();
+            holds = false;
+        }
+    };
+};
+static_assert(noise::crypto_backend<key_census_crypto_t>);
 
 /** @brief One completed handshake: both sides' transport ciphers and their handshake hashes. */
 template <class B>
@@ -304,7 +327,7 @@ void test_handshake_refusals() {
     low[0] = std::byte{0x01};
     const noise::key32_t zero{};
     const auto p = noise::encode_first_payload({.flags = 1, .counter = 9});
-    check(forger.mix_hash(zero) && forger.mix_key(zero) &&
+    check(forger.mix_hash(zero) && forger.mix_key(zero, hc) &&
               forger.encrypt_and_hash(hc, p, low.data() + 1 + noise::kDhLen),
           "a first message with a low-order ephemeral key is forged under the PSK");
     noise::handshake_t<crypto_t> r(noise::role_t::RESPONDER, base, hc);
@@ -350,6 +373,85 @@ void test_handshake_refusals() {
     noise::transport_cipher_t<crypto_t> unused;
     check(out_of_order.split(unused).error() == noise::refusal_t::STATE,
           "splitting before the handshake completes is STATE");
+}
+
+/** @brief No handshake key outlives its step, accepted or refused, on either side (§6.8). */
+void test_no_key_between_messages() {
+    std::printf("No handshake key outlives its step (RFC-0033 §6.8):\n");
+    using C = key_census_crypto_t;
+    using hs_t = noise::handshake_t<C>;
+    noise::symmetric_state_t<C> base;
+    check(noise::psk_state(ramp(0), base) && !base.has_key(),
+          "the PSK state builds and keys no cipher");
+    C::aead_t hc;
+    const auto clear = [&](bool step_result) { return step_result && !hc.holds; };
+    const auto refused = [&](const auto& r, noise::refusal_t why) {
+        return !r && r.error() == why && !hc.holds;
+    };
+    const auto first = [&](std::uint8_t flags,
+                           std::array<std::byte, noise::kFirstMessageBytes>& out) {
+        hs_t i(noise::role_t::INITIATOR, base, hc);
+        return clear(i.write_first(ramp(32), {.flags = flags, .counter = 1}, out).has_value());
+    };
+
+    std::array<std::byte, noise::kFirstMessageBytes> m1{};
+    std::array<std::byte, noise::kFirstMessageBytes> bad_flags{};
+    check(first(1, m1) && first(0x02, bad_flags), "write_first leaves the cipher clear");
+    auto tampered1 = m1;
+    tampered1.back() ^= std::byte{0x01};
+    hs_t r_auth(noise::role_t::RESPONDER, base, hc);
+    hs_t r_payload(noise::role_t::RESPONDER, base, hc);
+    hs_t r_short(noise::role_t::RESPONDER, base, hc);
+    check(refused(r_auth.read_first(tampered1), noise::refusal_t::AUTH),
+          "read_first refused as AUTH (bad tag) leaves the cipher clear");
+    check(refused(r_payload.read_first(bad_flags), noise::refusal_t::PAYLOAD),
+          "read_first refused as PAYLOAD (tag verified) leaves the cipher clear");
+    check(refused(r_short.read_first(std::span(m1).first(57)), noise::refusal_t::MALFORMED),
+          "read_first refused as MALFORMED leaves the cipher clear");
+
+    // A low-order ephemeral key forged under the PSK: the responder keys the cipher with the
+    // e token's key, then refuses at ee before any payload uses it.
+    std::array<std::byte, noise::kFirstMessageBytes> low{};
+    low[0] = std::byte{0x01};
+    const noise::key32_t zero{};
+    noise::symmetric_state_t<C> forger = base;
+    const auto p = noise::encode_first_payload({.flags = 1, .counter = 9});
+    check(forger.mix_hash(zero) && forger.mix_key(zero, hc) && hc.holds &&
+              clear(forger.encrypt_and_hash(hc, p, low.data() + 1 + noise::kDhLen)),
+          "MixKey keys the cipher and EncryptAndHash clears it");
+    hs_t r_low(noise::role_t::RESPONDER, base, hc);
+    std::array<std::byte, noise::kSecondMessageBytes> m2{};
+    check(clear(r_low.read_first(low).has_value()) &&
+              refused(r_low.write_second(low, ramp(64), 0x02, m2), noise::refusal_t::LOW_ORDER),
+          "write_second refused as LOW_ORDER leaves the cipher clear");
+
+    // The initiator's read of the second message: accepted, and each refusal after a MixKey.
+    const auto answer = [&](std::uint8_t flags,
+                            std::array<std::byte, noise::kSecondMessageBytes>& out) {
+        hs_t r(noise::role_t::RESPONDER, base, hc);
+        return clear(r.read_first(m1).has_value()) &&
+               clear(r.write_second(m1, ramp(64), flags, out).has_value());
+    };
+    std::array<std::byte, noise::kSecondMessageBytes> bad_flags2{};
+    check(answer(0x02, m2) && answer(0x04, bad_flags2),
+          "read_first and write_second leave the cipher clear");
+    const auto read2 = [&](std::span<const std::byte> d) {
+        hs_t i(noise::role_t::INITIATOR, base, hc);
+        std::array<std::byte, noise::kFirstMessageBytes> again{};
+        (void)i.write_first(ramp(32), {.flags = 1, .counter = 1}, again);
+        return i.read_second(d);
+    };
+    auto tampered2 = m2;
+    tampered2.back() ^= std::byte{0x01};
+    auto low2 = m2;
+    std::fill(low2.begin() + 1, low2.begin() + 1 + noise::kDhLen, std::byte{0});
+    check(refused(read2(tampered2), noise::refusal_t::AUTH),
+          "read_second refused as AUTH (bad tag) leaves the cipher clear");
+    check(refused(read2(bad_flags2), noise::refusal_t::PAYLOAD),
+          "read_second refused as PAYLOAD (tag verified) leaves the cipher clear");
+    check(refused(read2(low2), noise::refusal_t::LOW_ORDER),
+          "read_second refused as LOW_ORDER leaves the cipher clear");
+    check(clear(read2(m2).has_value()), "an accepted read_second leaves the cipher clear");
 }
 
 /** @brief Transport messages: layout, in place and out of place, tampering, the nonce bound. */
@@ -514,6 +616,7 @@ int main() {
     test_handshake_round_trip();
     test_no_dh_before_psk_proof();
     test_handshake_refusals();
+    test_no_key_between_messages();
     test_transport();
     test_allocations();
     return tr::testing::summary("security_noise_test");
