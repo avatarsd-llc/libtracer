@@ -557,9 +557,8 @@ class stream_endpoint_t : protected posix_endpoint_t {
      * @param epoch  The connection the record is for (`link_epoch_t::of`, read at the send's
      *               entry): a record whose connection has departed is shed, counted. Asked
      *               inside the egress, where the peer cannot close and reopen: the departure
-     *               moves the word before it closes the egress, and the next peer's open
-     *               releases to the claim or lane lock held here, so one load shows the move
-     *               to every record that could reach the next peer.
+     *               moves the word before it closes the egress, and each open releases to the
+     *               claim or lane lock held here, so one load decides it.
      * @param lane   The ring it waits in: its vertex's, or the control lane (a default).
      */
     template <class Direct>
@@ -1222,8 +1221,8 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
      *              (@ref frame_of), or null: the frame copies all of @p rec.
      * @param lane  The vertex the record comes from, or the control lane.
      * @param epoch The link's epoch the record is for (`link_epoch_t::of`, read at the send's
-     *              entry): once the last session of that epoch has departed, every later
-     *              session sheds the record, counted.
+     *              entry): asked per session inside its egress; once the epoch has moved, the
+     *              record is shed, counted.
      */
     void broadcast(std::span<const ::iovec> rec, const graph::value_t* value,
                    const graph::delivery_lane_t& lane, std::uint32_t epoch);
@@ -1231,8 +1230,8 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
     /**
      * @brief Send one record to ONE session through its egress — the directed facades'
      *        door. Parameters as @ref broadcast; a departed session sheds, counted.
-     * @param tenancy The generation of the session the record is for (#2911). A slot another
-     *                session took since sheds the record, counted.
+     * @param tenancy The generation of the session the record is for (#2911). Once the
+     *                slot holds another generation the record is shed, counted.
      */
     void send_session(session_base_t& s, std::span<const ::iovec> rec, const graph::value_t* value,
                       const graph::delivery_lane_t& lane, std::uint32_t tenancy);

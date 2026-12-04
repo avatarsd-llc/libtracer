@@ -93,7 +93,7 @@ for a peer and no peer state is stored.
 
 A forwarded frame leaves through `transport_t::send_on` with a token: the session
 `bus_link_t::peer_route` resolved, or the link's `link_epoch`. The default `send_on` is
-the plain `send` and has no tenancy, so a custom kind whose connections or sessions
+the plain `send` and ignores the token, so a custom kind whose connections or sessions
 follow one another overrides `send_on`, and `peer_route` or `link_epoch` with it.
 
 `transport_t::bus()` returns the facet or `nullptr`. CAN always returns it

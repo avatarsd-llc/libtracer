@@ -3267,8 +3267,8 @@ httpd_ws_link_t::slot_name_t httpd_ws_link_t::reclaim_slot(session_t* slot, peer
         slot->open = false;
         slot->fd = -1;
         slot->name = {};
-        // The last open session: the link's epoch moves under the lock that every later claim
-        // takes too, so a broadcast entered before this reaches no session claimed after it.
+        // The last open session: the link's epoch moves under the lock that a claim and a
+        // broadcast's scan take too: a broadcast belongs to the epoch it was entered in.
         bool open_left = false;
         for (const session_t* const s : slots_) open_left |= s->open;
         if (was_open & !open_left) epoch_.move();
@@ -4711,7 +4711,7 @@ void httpd_ws_link_t::fan_out(function_ref_t<tx_block_t*()> build, std::size_t t
     // non-atomic: every enqueue happens outside the lock, and the writes later still) has
     // never promised either way — unless the last open session left first. That moves the
     // epoch under this lock, so the compare below ends the scan: what is left of the frame is
-    // one drop, and it reaches none of the sessions that came after.
+    // one counted drop.
     session_ref_t targets[kFanoutChunk];
     std::size_t next = 0;
     tx_block_t* blk = nullptr;

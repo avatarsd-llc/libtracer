@@ -2505,7 +2505,7 @@ graph::wire_target_split_t fwd_router_t::split_subscriber_target(
         return graph::wire_target_split_t{.unroutable = true};
     // The residual packed records are reused verbatim: the key suffix IS the route payload.
     // The link's epoch is read on the SUBSCRIBING thread, outside the mount's own delivery: it
-    // names whoever is connected there now, or with nobody connected whoever connects next.
+    // names the epoch now, whether or not anybody is connected.
     // Not asked again once the edge is in: a departure between this read and the append leaves
     // an edge of the passed epoch, whose deliveries are shed, counted, until the link's next
     // departure takes it. Withdrawing it would need a seam for the graph to ask the link here

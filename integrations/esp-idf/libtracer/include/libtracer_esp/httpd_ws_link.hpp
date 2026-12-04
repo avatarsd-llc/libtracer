@@ -621,8 +621,8 @@ class httpd_ws_link_t final : public transport_t, public bus_link_t {
 
     /**
      * @brief The retained broadcast in the epoch @p to, a @ref link_epoch handle (0: the one
-     *        now): once the last open session of that epoch has departed, no later session
-     *        receives the frame, counted as `tx_to_dead_peer`.
+     *        now): once the last open session of that epoch has departed, what is left of the
+     *        fan-out is dropped, counted as `tx_to_dead_peer`.
      */
     void send_to(std::uint64_t to, std::span<const std::span<const std::byte>> head,
                  const graph::value_t& value, const graph::delivery_lane_t& lane) override;

@@ -69,10 +69,10 @@ inline constexpr peer_handle_t kSolePeerHandle{0, 1};
  *
  * One word per link. It moves when the link's connection departs (a flat server: when its
  * last open session does) and at no other time, so an arrival does not change it and what was
- * made while nobody was connected is for whoever connects next. Every value is drawn
- * from the process's one counter (@ref draw_generation), so a link made again has another one. The
- * owner moves it before the departed connection's egress closes; a sender compares it where the
- * frame enters the egress.
+ * made while nobody was connected belongs to the epoch of the connection that follows. Every value
+ * is drawn from the process's one counter (@ref draw_generation), so a link made again has another
+ * one. The owner moves it before the departed connection's egress closes; a sender compares it
+ * where the frame enters the egress.
  */
 class link_epoch_t {
    public:

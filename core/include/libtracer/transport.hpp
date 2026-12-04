@@ -162,8 +162,8 @@ class bus_link_t {
      * @brief @ref peer_link with the session the name resolved to: what a forward carries to
      *        the endpoint's @ref transport_t::send_on.
      *
-     * The default answers no session, which is right for a kind whose endpoint is the peer
-     * itself and no successor's: a send through it has no tenancy. A kind whose endpoint outlives
+     * The default answers no session, which is right for a kind whose endpoint is one peer's
+     * for good: a send through it ignores the token. A kind whose endpoint outlives
      * a session overrides it and answers both from one look at its table; that endpoint has no
      * @ref transport_t::link_epoch.
      */
@@ -1025,7 +1025,7 @@ class transport_t {
      * one session for its whole life. A link whose connections follow one another takes
      * @ref link_epoch's handle and checks it the same way. A link's per-session endpoint checks it
      * where the frame enters the session's egress, and drops and counts the frame (`dropped_tx`)
-     * when another session has taken the slot since. 0 sends to whichever session holds the slot
+     * when the slot no longer holds that session. 0 sends to whichever session holds the slot
      * when the call is made, or on a link with an epoch to the connection the call was made in.
      */
     virtual void send_to(std::uint64_t to, std::span<const std::span<const std::byte>> head,
@@ -1039,9 +1039,9 @@ class transport_t {
      *        the hop resolved (@ref bus_link_t::peer_route), in the epoch @p to (@ref link_epoch),
      *        or for 0 to the link itself.
      *
-     * The DEFAULT ignores @p to and is @ref send(std::span<const std::span<const std::byte>>): it
-     * has no tenancy. A kind whose connections or sessions follow one another overrides it, and
-     * sheds the frame, counted, when the one @p to names has gone. A link that wraps another one
+     * The DEFAULT ignores @p to and is @ref send(std::span<const std::span<const std::byte>>): a
+     * kind whose connections or sessions follow one another overrides it, and sheds the frame,
+     * counted, when the epoch or session @p to names has passed. A link that wraps another one
      * forwards this and @ref link_epoch together.
      */
     virtual void send_on(std::uint64_t to, std::span<const std::span<const std::byte>> iov) {
@@ -1350,8 +1350,8 @@ class transport_t {
      * A link whose connection can be followed by another one answers it, and @ref send_to
      * refuses a frame whose token is an epoch that has passed. The DEFAULT, not valid, is a
      * link that has none. A kind that overrides it overrides @ref send_on too, whose default
-     * has no tenancy. Read inside a receive callback for the delivering connection's;
-     * elsewhere for whoever is, or next will be, connected.
+     * ignores the token. Read inside a receive callback it is the delivering connection's;
+     * elsewhere the one now, connected or not: an arrival does not change it.
      */
     [[nodiscard]] virtual peer_handle_t link_epoch() const noexcept { return {}; }
 

@@ -414,7 +414,7 @@ egress_frame_t* stream_endpoint_t::frame_of(std::span<const ::iovec> rec,
 
 std::uint64_t stream_endpoint_t::sweep_one(std::uint64_t now, std::uint64_t deadline) {
     sweep_t sw{.now = now, .deadline = deadline};
-    // Before the flags: a connection that departs once they are read is not judged by them after.
+    // Read before the flags and compared inside the role: a verdict the epoch moved under is void.
     const std::uint32_t epoch = epoch_.of(0);
     // The slot server's rule (#2812): each direction is owed and moved on its own. What is
     // owed is read FIRST, with acquire: each writer marks its progress before it publishes
@@ -474,7 +474,7 @@ void stream_endpoint_t::disarm_flushed(wait_source_t& s, const egress_peer_t& pe
 void stream_endpoint_t::depart() {
     waiter().detach(src_);
     src_.write.store(false, std::memory_order_relaxed);  // a next peer starts unarmed
-    epoch_.move();  // before the egress closes: what is still for this peer reaches no next one
+    epoch_.move();  // before the egress closes: an egress opened after this is in the new epoch
     teardown_peer(src_.fd.load(std::memory_order_relaxed));
 }
 
@@ -739,9 +739,9 @@ void slot_server_t::send_one(session_base_t& s, function_ref_t<egress_frame_t*()
             return note_moved(s.tx_moved, write_frame(fd(), f, off));
         },
         [&] { condemn_fd(fd()); }, [&] { arm_write(s); },
-        // Asked inside the egress, where the slot cannot pass to another session (#2911). A
-        // departure moves the epoch before it closes the egress, and a next session's open,
-        // after it, releases both words to the role or lane lock held here.
+        // Asked inside the egress, where the session cannot close and reopen (#2911). A departure
+        // moves the epoch before it closes the egress, and an accept stores the generation before
+        // it opens one, whose release the role or lane lock held here pairs with.
         [&] { return word.load(std::memory_order_acquire) == want; });
     note_egress(r);
 }
@@ -771,7 +771,7 @@ void slot_server_t::send_session(session_base_t& s, std::span<const ::iovec> rec
     ::tr::detail::fire_fault_hook<detail::directed_send_hook_t>();
     egress_once_t once([&] { return frame_of(rec, value); });
     send_one(s, once, rec, lane, s.gen_seq,
-             tenancy);  // a departed session, or its slot reused: shed
+             tenancy);  // shed, counted, unless the session still holds this generation
 }
 
 void slot_server_t::flush_peer(session_base_t& s) {
@@ -834,8 +834,8 @@ void slot_server_t::accept_peer() {
         }
         // Mint this tenancy's HANDLE (#1294), under the lock and from the slot index. The
         // generation is drawn from the process's one counter and never lands on 0 (which is
-        // reserved for "no peer"), so a handle minted against the session that used to hold this
-        // slot can never be mistaken for its successor's.
+        // reserved for "no peer"), so a handle equals no other session's
+        // (see draw_generation for the wrap).
         const std::uint32_t gen = draw_generation();
         // Relaxed: the egress opens after, and its release publishes the generation to a sender.
         slot->gen_seq.store(gen, std::memory_order_relaxed);
@@ -985,7 +985,7 @@ void slot_server_t::teardown_slot(session_base_t& s) {
         was_open = s.open.exchange(false, std::memory_order_acq_rel);
         open_left = any_open_locked();
         // The last one: the link's epoch moves here, under the lock and before the egress
-        // closes below, so a broadcast for these sessions reaches none that opens later.
+        // closes below: a broadcast belongs to the epoch it was entered in, and sheds in another.
         if (was_open && !open_left) epoch_.move();
     }
     // The stream teardown-under-role invariant, per slot: shut the fd down so a write in
