@@ -282,7 +282,12 @@ void ws_server_transport_t::send(std::span<const std::byte> frame) {
 }
 
 void ws_server_transport_t::send(std::span<const std::span<const std::byte>> iov) {
-    send_record(nullptr, iov, nullptr, {}, epoch_.of(0));
+    send_on(0, iov);
+}
+
+void ws_server_transport_t::send_on(std::uint64_t to,
+                                    std::span<const std::span<const std::byte>> iov) {
+    send_record(nullptr, iov, nullptr, {}, epoch_.of(to));
 }
 
 void ws_server_transport_t::send(std::span<const std::span<const std::byte>> head,

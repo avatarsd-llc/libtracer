@@ -318,6 +318,9 @@ class ws_server_transport_t final : public stream_server_base_t {
      *         takes it, counted. */
     void send_to(std::uint64_t to, std::span<const std::span<const std::byte>> head,
                  const graph::value_t& value, const graph::delivery_lane_t& lane) override;
+    /** @brief A forwarded frame broadcast for the link's epoch @p to, as the retained
+     *         @ref send_to. */
+    void send_on(std::uint64_t to, std::span<const std::span<const std::byte>> iov) override;
     /// @cond
     // The reply to one session keeps the base's; hidden from the API docs, which would list
     // the retained override twice.

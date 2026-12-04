@@ -163,8 +163,9 @@ class bus_link_t {
      *        the endpoint's @ref transport_t::send_on.
      *
      * The default answers no session, which is right for a kind whose endpoint is the peer
-     * itself and no successor's. A kind whose endpoint outlives a session overrides it and
-     * answers both from one look at its table.
+     * itself and no successor's: a send through it has no tenancy. A kind whose endpoint outlives
+     * a session overrides it and answers both from one look at its table; that endpoint has no
+     * @ref transport_t::link_epoch.
      */
     [[nodiscard]] virtual peer_route_t peer_route(std::string_view peer) {
         return {.link = peer_link(peer), .session = {}};
@@ -1035,11 +1036,13 @@ class transport_t {
 
     /**
      * @brief The gathered @ref send of a frame forwarded over this link: to the session @p to
-     *        the hop resolved (@ref bus_link_t::peer_route), or for 0 to the link itself.
+     *        the hop resolved (@ref bus_link_t::peer_route), in the epoch @p to (@ref link_epoch),
+     *        or for 0 to the link itself.
      *
-     * The DEFAULT is @ref send(std::span<const std::span<const std::byte>>), for a link that is
-     * the hop's egress as a whole. Only a per-session endpoint is handed a session: it sheds the
-     * frame, counted, once another session has taken the slot.
+     * The DEFAULT ignores @p to and is @ref send(std::span<const std::span<const std::byte>>): it
+     * has no tenancy. A kind whose connections or sessions follow one another overrides it, and
+     * sheds the frame, counted, when the one @p to names has gone. A link that wraps another one
+     * forwards this and @ref link_epoch together.
      */
     virtual void send_on(std::uint64_t to, std::span<const std::span<const std::byte>> iov) {
         (void)to;
@@ -1346,7 +1349,8 @@ class transport_t {
      *
      * A link whose connection can be followed by another one answers it, and @ref send_to
      * refuses a frame whose token is an epoch that has passed. The DEFAULT, not valid, is a
-     * link that has none. Read inside a receive callback for the delivering connection's;
+     * link that has none. A kind that overrides it overrides @ref send_on too, whose default
+     * has no tenancy. Read inside a receive callback for the delivering connection's;
      * elsewhere for whoever is, or next will be, connected.
      */
     [[nodiscard]] virtual peer_handle_t link_epoch() const noexcept { return {}; }
