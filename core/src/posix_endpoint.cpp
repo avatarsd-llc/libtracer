@@ -414,6 +414,8 @@ egress_frame_t* stream_endpoint_t::frame_of(std::span<const ::iovec> rec,
 
 std::uint64_t stream_endpoint_t::sweep_one(std::uint64_t now, std::uint64_t deadline) {
     sweep_t sw{.now = now, .deadline = deadline};
+    // Before the flags: a connection that departs once they are read is not judged by them after.
+    const std::uint32_t epoch = epoch_.of(0);
     // The slot server's rule (#2812): each direction is owed and moved on its own. What is
     // owed is read FIRST, with acquire: each writer marks its progress before it publishes
     // what it still owes (release), so a turn that lands between the reads is seen as moved
@@ -424,11 +426,12 @@ std::uint64_t stream_endpoint_t::sweep_one(std::uint64_t now, std::uint64_t dead
     const bool rx = rx_moved_.exchange(false, std::memory_order_relaxed);
     if (!sw.frozen(tx_owed || rx_owed, (!tx && tx_owed) || (!rx && rx_owed), live_since_))
         return sw.next;
-    // Inside the writer role, so the fd it shuts down is still the peer's; a role somebody
-    // holds is a write in progress, and the check one window on asks again.
+    // Inside the writer role, so the fd it shuts down stays the peer's, and only in the epoch
+    // the flags were read in; a role somebody holds is a write in progress, and the check one
+    // window on asks again.
     if (!egress_.condemn_held(
-            peer_, [this] { condemn_fd(conn_fd_.load(std::memory_order_acquire)); },
-            !rx && rx_owed))
+            peer_, [this] { condemn_fd(conn_fd_.load(std::memory_order_acquire)); }, !rx && rx_owed,
+            [&] { return epoch_.word().load(std::memory_order_acquire) == epoch; }))
         return now + (now - deadline) + 1;
     live_since_ = now;
     frozen_closed_.fetch_add(1, std::memory_order_relaxed);

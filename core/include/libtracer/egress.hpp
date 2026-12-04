@@ -540,12 +540,15 @@ class egress_t {
      * free waits on the wire for the peer's own writability, as a full socket's would.
      * @param rx_stuck The peer owes the rest of a frame of its own and sent no byte of it since
      *                 the last check (#2812): it is condemned with nothing on its wire.
+     * @param current  Asked inside the role: false when @p p's connection is no longer the one
+     *                 the check looked at, and nothing is condemned.
      * @return True iff @p condemn ran.
      */
-    bool condemn_held(egress_peer_t& p, function_ref_t<void()> condemn, bool rx_stuck) {
+    bool condemn_held(egress_peer_t& p, function_ref_t<void()> condemn, bool rx_stuck,
+                      function_ref_t<bool()> current) {
         if (!claim(p)) return false;
         egress_result_t r;
-        r.condemn = rx_stuck || p.wire_ != nullptr;
+        r.condemn = current() && (rx_stuck || p.wire_ != nullptr);
         drain_owned(
             p, [](const egress_frame_t&, std::size_t) { return egress_step_t{0, true, false}; },
             condemn, no_arm_t{}, r, r.condemn);
