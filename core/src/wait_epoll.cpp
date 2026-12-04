@@ -17,6 +17,8 @@
 #include <unistd.h>
 
 #include <array>
+#include <cassert>
+#include <cerrno>
 #include <cstdint>
 #include <mutex>
 
@@ -44,8 +46,8 @@ epoll_event interest_of(wait_source_t& s, bool write) noexcept {
 }
 
 /**
- * @brief Register @p s in @p ep with operation @p op and its write flag as it reads now, then
- *        again for as long as the flag moved meanwhile.
+ * @brief Register @p s 's socket @p fd in @p ep with operation @p op and its write flag as it
+ *        reads now, then again for as long as the flag moved meanwhile.
  *
  * An arm (a sender) and a disarm (the driver) can cross: each flips the flag, then registers
  * it, with no lock between. Whichever registers last re-reads the flag after and registers it
@@ -54,15 +56,14 @@ epoll_event interest_of(wait_source_t& s, bool write) noexcept {
  * thread is flipping the flag: it is no wait.
  * @return The first registration's result.
  */
-int register_interest(int ep, int op, wait_source_t& s) noexcept {
+int register_interest(int ep, int op, wait_source_t& s, int fd) noexcept {
     bool write = s.write.load(std::memory_order_acquire);
     epoll_event ev = interest_of(s, write);
-    const int rc = ::epoll_ctl(ep, op, s.fd.load(std::memory_order_relaxed), &ev);
-    for (bool now = s.write.load(std::memory_order_acquire); rc == 0 && now != write;
-         now = s.write.load(std::memory_order_acquire)) {
+    const int rc = ::epoll_ctl(ep, op, fd, &ev);
+    for (bool now = s.write.load(); rc == 0 && now != write; now = s.write.load()) {
         write = now;
         ev = interest_of(s, write);
-        ::epoll_ctl(ep, EPOLL_CTL_MOD, s.fd.load(std::memory_order_relaxed), &ev);
+        ::epoll_ctl(ep, EPOLL_CTL_MOD, fd, &ev);
     }
     return rc;
 }
@@ -97,26 +98,42 @@ wait_module_t::~wait_module_t() {
 }
 
 bool wait_module_t::attach(wait_source_t& s) noexcept {
-    // No dispatch lock: a source the set does not hold yet cannot be in the batch the driver
-    // is running, so there is nothing to wait out, and `epoll_ctl` is safe against a
-    // concurrent wait. A creator that holds its own lock (a transport vertex building a link
-    // under its control-plane lock) therefore never waits on a callback that takes that lock.
-    // The flag is set before the registration: once the kernel holds the source, a callback
-    // may detach it, and that detach must find it attached.
-    if (s.attached.load(std::memory_order_relaxed)) return false;
-    s.attached.store(true, std::memory_order_relaxed);
-    if (register_interest(fd_[0], EPOLL_CTL_ADD, s) == 0) return true;
-    s.attached.store(false, std::memory_order_relaxed);
+    // Under the lock a disarm takes, so the registration and the flag change as one step. The
+    // driver holds it across no callback, so a creator holding its own lock (a transport vertex
+    // building a link under its control-plane lock) never waits here for a callback that takes
+    // that lock. A callback that fires before the flag is set and takes its source off waits
+    // for this lock, then finds it attached. The socket is read once and recorded: the disarm's
+    // delete and want_write's modify use that registered descriptor.
+    //
+    // Recorded BEFORE the add, seq_cst, against want_write's seq_cst flip-then-read: a
+    // store-buffering pair whose attach side is this store and register_interest's seq_cst
+    // re-read of the flag after the add (its first read, before the add, is only acquire and
+    // carries none of it). A want_write that read -1 flipped the flag before this store, so
+    // the re-read after the add sees the flip and registers it; one that read the descriptor
+    // modifies it either after the add (current) or before it (ENOENT, and the kernel orders
+    // that modify before the add, so the re-read after the add sees the flip).
+    const std::lock_guard lock(m_);
+    const int fd = s.fd.load(std::memory_order_relaxed);
+    if (s.registered.load(std::memory_order_relaxed) >= 0) return false;
+    s.registered.store(fd);
+    if (register_interest(fd_[0], EPOLL_CTL_ADD, s, fd) == 0) return true;
+    s.registered.store(-1, std::memory_order_relaxed);
     return false;
 }
 
 void wait_module_t::disarm(wait_source_t& s) noexcept {
-    locked([&] {
-        if (!s.attached.load(std::memory_order_relaxed)) return;
-        ::epoll_ctl(fd_[0], EPOLL_CTL_DEL, s.fd.load(std::memory_order_relaxed), nullptr);
-        s.attached.store(false, std::memory_order_relaxed);
-        gen_.fetch_add(1);  // seq_cst: the other half of fire_marked's handshake
-    });
+    const std::lock_guard lock(m_);
+    const int fd = s.registered.load(std::memory_order_relaxed);
+    if (fd < 0) return;
+    // EBADF (the number is unused) or ENOENT (reused by a file not in the set): the socket
+    // was closed while attached, an owner's fault, and the kernel dropped the registration
+    // with the file's last reference unless a duplicate keeps it. Both detach. Any other
+    // refusal keeps the source attached.
+    const int rc = ::epoll_ctl(fd_[0], EPOLL_CTL_DEL, fd, nullptr);
+    assert(rc == 0 && "a source's descriptor was closed while it was still attached");
+    if (rc != 0 && errno != ENOENT && errno != EBADF) return;
+    s.registered.store(-1, std::memory_order_relaxed);
+    gen_.fetch_add(1);  // seq_cst: the other half of fire_marked's handshake
 }
 
 void wait_module_t::detach(wait_source_t& s) noexcept {
@@ -125,15 +142,16 @@ void wait_module_t::detach(wait_source_t& s) noexcept {
 }
 
 void wait_module_t::want_write(wait_source_t& s, bool on) noexcept {
-    if (s.write.exchange(on, std::memory_order_acq_rel) == on) return;
+    // seq_cst flip and read: the other half of attach's store-buffering pair.
+    if (s.write.exchange(on) == on) return;
     // No lock: `epoll_ctl` is safe against a concurrent wait, and the registration converges
-    // with a crossing flip. A source that is not attached answers ENOENT and keeps the bit:
-    // its attach registers the flag as it then reads, and converges the same way.
-    (void)register_interest(fd_[0], EPOLL_CTL_MOD, s);
+    // with a crossing flip. It modifies the registered descriptor.
+    // A source that is not attached (-1, EBADF) or not yet added (ENOENT) keeps the bit: its
+    // attach registers the flag as it then reads, and converges the same way.
+    (void)register_interest(fd_[0], EPOLL_CTL_MOD, s, s.registered.load());
 }
 
 void wait_module_t::run() noexcept {
-    driver_.store(detail::this_thread_id());  // seq_cst: see wait_module_t::locked
     const callback_thread_scope_t delivering;
     std::array<epoll_event, kBatch> ev;
     while (!stopping_.load()) {
@@ -149,7 +167,6 @@ void wait_module_t::run() noexcept {
                 break;
         }
     }
-    driver_.store(detail::unowned_thread_id());
 }
 
 void wait_module_t::stop() noexcept {
