@@ -383,6 +383,21 @@ class pipe_link_t : public transport_t {
     std::vector<std::vector<std::byte>> log_; /**< @brief Recorded outbound frames. */
 };
 
+/** @brief A @ref pipe_link_t whose connections follow one another, recording each push's token. */
+class epoch_pipe_t final : public pipe_link_t {
+   public:
+    using pipe_link_t::send_to;
+    /** @brief Record @p to, then send as the base does. */
+    void send_to(std::uint64_t to, std::span<const std::span<const std::byte>> head,
+                 const tr::graph::value_t& value, const tr::graph::delivery_lane_t& lane) override {
+        tokens.push_back(to);
+        pipe_link_t::send_to(to, head, value, lane);
+    }
+    [[nodiscard]] peer_handle_t link_epoch() const noexcept override { return epoch.handle(); }
+    tr::net::link_epoch_t epoch;       /**< @brief Moved by the test. */
+    std::vector<std::uint64_t> tokens; /**< @brief One per push, in order. */
+};
+
 // ---------------------------------------------------------------------------
 
 /** @brief Eviction stops deliveries to the dead link only; RFC-0005 bookkeeping unwinds. */
@@ -1512,6 +1527,65 @@ void test_reverse_mint_closes_the_disclosure() {
 }
 
 /**
+ * @brief A chain delivery on the edge's own link is for the connection the edge was made in: it
+ *        carries that connection's token, as the canonical route does, also once the producer's
+ *        link has another connection.
+ *
+ * The harness of the case above, with the producer's link one whose epoch the test moves.
+ */
+void test_chain_delivery_carries_the_edges_token() {
+    std::printf("a chain delivery carries the token of the connection its edge was made in:\n");
+    graph_t ga, gb;
+    fwd_router_t ra(ga), rb(gb);
+    pipe_link_t a_to_b;
+    epoch_pipe_t b_to_a;
+    a_to_b.set_peer(b_to_a);
+    b_to_a.set_peer(a_to_b);
+    fake_bus_t bus;
+    (void)ra.attach_link("srv", bus);
+    (void)ra.attach_link("b", a_to_b);
+    (void)gb.register_vertex(path_t("/a"), role_t::STORED_VALUE);
+    (void)rb.attach_link("a", b_to_a);
+    const vertex_handle_t sensor = gb.register_vertex(path_t("/sensor"), role_t::STORED_VALUE);
+    const auto subscribe = [&](std::string_view peer) {
+        bus.peer_arrive(peer);
+        bus.inject_peer(peer, b_fwd(fwd_op_t::WRITE, b_path({"b", "sensor"}), b_path({}),
+                                    b_field_subscribers_append(), b_subscriber("s")));
+    };
+    // Every frame of the last publish, as the chain form: `dst` a one-PAIR PATH.
+    const auto chained = [&](std::size_t from) {
+        bool all = b_to_a.log().size() > from;
+        for (std::size_t i = from; i < b_to_a.log().size(); ++i) {
+            const auto dec = tr::wire::decode(b_to_a.log()[i]);
+            all = all && dec.has_value() && dec->children.size() >= 2 &&
+                  dec->children[1].type == tr::wire::type_t::PATH &&
+                  dec->children[1].payload.size() == tr::wire::kPathPairRecordBytes &&
+                  tr::wire::path_pair_at(dec->children[1].payload, 0).has_value();
+        }
+        return all;
+    };
+    const std::uint64_t first = b_to_a.link_epoch().bits();
+    subscribe("p0");
+    std::size_t from = b_to_a.log().size();
+    check(gb.write(sensor, make_value(b_value_u8(0x11))).has_value() && chained(from),
+          "publish 1 leaves over the chain");
+    check(bus.peer("p0").count() != 0 && b_to_a.tokens == std::vector<std::uint64_t>{first},
+          "and carries the token of the connection the edge was made in");
+
+    b_to_a.epoch.move();  // the producer's link has another connection
+    const std::uint64_t second = b_to_a.link_epoch().bits();
+    subscribe("p1");
+    b_to_a.tokens.clear();
+    from = b_to_a.log().size();
+    check(gb.write(sensor, make_value(b_value_u8(0x22))).has_value() && chained(from),
+          "publish 2 leaves over both edges' chains");
+    check(first != second && b_to_a.tokens.size() == 2 &&
+              std::ranges::count(b_to_a.tokens, first) == 1 &&
+              std::ranges::count(b_to_a.tokens, second) == 1,
+          "each with the token of its own edge's connection");
+}
+
+/**
  * @brief #2245: a TWO-hop subscribe learns its PAIR chain with no flag, and the next delivery
  *        is sent by PAIR at every hop — no NAME descent anywhere on the way back.
  *
@@ -1758,6 +1832,7 @@ int main() {
     test_mount_down_leaves_bus_peers();
     test_refused_route_reclaims_the_edge();
     test_reverse_mint_closes_the_disclosure();
+    test_chain_delivery_carries_the_edges_token();
     test_two_hop_subscribe_learns_its_chain();
     test_arrival_retenants_a_recycled_name();
     test_late_departure_leaves_the_successor_anchor();
