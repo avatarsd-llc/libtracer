@@ -217,7 +217,8 @@ void quic_transport_t::shut_down() {
 }
 
 void quic_transport_t::send(std::span<const std::byte> frame) {
-    if (impl_) impl_->send_frame(frame);
+    const std::span<const std::byte> one[1] = {frame};
+    send(std::span<const std::span<const std::byte>>(one));
 }
 
 void quic_transport_t::send(std::span<const std::span<const std::byte>> iov) {

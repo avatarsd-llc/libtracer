@@ -272,8 +272,7 @@ class msquic_endpoint_t {
                                                    (tighten-only, #1035). It bounds BOTH
                                                    directions: RX through
                                                    `length_prefix_framer_t::feed`, and TX
-                                                   through both @ref send_frame overloads
-                                                   (#1409). */
+                                                   through @ref send_frame (#1409). */
     /**
      * @brief This connection's shed-frame counters (#932, #2482): word-wide relaxed atomics
      *        (core/STYLE.md §Introspection clause 5), where they used to be 64-bit.
@@ -514,8 +513,8 @@ class msquic_endpoint_t {
      *
      * On success msquic owns the buffer until SEND_COMPLETE (which deletes the
      * ctx); on failure no event will ever fire, so the unique_ptr frees it
-     * here. Every send on this endpoint — raw handshake bytes and both
-     * length-prefixed record overloads — funnels through this, so a correction
+     * here. Every send on this endpoint — raw handshake bytes and the
+     * length-prefixed records — funnels through this, so a correction
      * to the dance is made once.
      *
      * @return Whether msquic took the buffer. A false is a send that never reached
@@ -532,7 +531,7 @@ class msquic_endpoint_t {
 
     /**
      * @brief Submit a filled length-prefixed record on the live peer's frame
-     *        stream — the locked half both @ref send_frame overloads share.
+     *        stream — the locked half of @ref send_frame.
      *
      * No-op until a peer's frame stream is up (and after teardown) — drop, like
      * tcp. Thread-safe: the stream slot is read under @ref conn_m.
@@ -542,11 +541,8 @@ class msquic_endpoint_t {
      */
     void submit_frame(send_ctx_t::ptr_t ctx) {
         const std::lock_guard lock(conn_m);
-        if (frame_stream == nullptr) {  // no peer stream (yet / anymore) — drop
+        if (frame_stream == nullptr || !submit(frame_stream, std::move(ctx)))
             drops.count_dropped_tx();
-            return;
-        }
-        if (!submit(frame_stream, std::move(ctx))) drops.count_dropped_tx();
     }
 
     /**
@@ -569,33 +565,6 @@ class msquic_endpoint_t {
     }
 
     /**
-     * @brief Send @p frame as one length-prefixed record on the frame stream.
-     *
-     * ONE copy into the buffer msquic owns until SEND_COMPLETE; the locked
-     * hand-off is @ref submit_frame's (shared with the scatter-gather
-     * overload, so both produce the same record and the same ownership
-     * transfer).
-     */
-    void send_frame(std::span<const std::byte> frame) {
-        // THIS connection's cap, not the 16 MiB protocol maximum (#1409): a conformant peer
-        // reads the prefix against the very same configured number, so anything past it is
-        // a record the peer would count `malformed_rx` on and tear the connection down for.
-        if (frame.size() > max_frame) {
-            drops.count_dropped_tx();
-            return;
-        }
-        // The one library-held buffer, and the one allocation on the TX path: failable
-        // (#934), so a tight heap sheds the frame with a counter instead of aborting.
-        send_ctx_t::ptr_t ctx = send_ctx_t::make_frame(*tx_src, frame.size());
-        if (!ctx) {
-            drops.count_dropped_tx();
-            return;
-        }
-        if (!frame.empty()) std::memcpy(ctx->bytes() + kPrefixBytes, frame.data(), frame.size());
-        submit_frame(std::move(ctx));
-    }
-
-    /**
      * @brief Scatter-gather send: the prefix + every span as ONE record.
      *
      * ONE gather copy: msquic's multi-buffer StreamSend cannot help here
@@ -607,11 +576,16 @@ class msquic_endpoint_t {
     void send_frame(std::span<const std::span<const std::byte>> iov) {
         std::size_t total = 0;
         for (const auto& s : iov) total += s.size();
-        if (total > max_frame) {  // this connection's cap — see the span overload (#1409)
+        // THIS connection's cap, not the 16 MiB protocol maximum (#1409): a conformant peer
+        // reads the prefix against the very same configured number, so anything past it is
+        // a record the peer would count `malformed_rx` on and tear the connection down for.
+        if (total > max_frame) {
             drops.count_dropped_tx();
             return;
         }
-        send_ctx_t::ptr_t ctx = send_ctx_t::make_frame(*tx_src, total);  // failable (#934)
+        // The one library-held buffer, and the one allocation on the TX path: failable
+        // (#934), so a tight heap sheds the frame with a counter instead of aborting.
+        send_ctx_t::ptr_t ctx = send_ctx_t::make_frame(*tx_src, total);
         if (!ctx) {
             drops.count_dropped_tx();
             return;

@@ -1035,19 +1035,6 @@ class transport_t {
 
    protected:
     /**
-     * @brief The retained @ref send_to of a link whose one copy path is its gathered
-     *        @ref send_to: token @p to, or for 0 the link's epoch now, resolved before
-     *        anything is drawn.
-     */
-    void lower_retained_to(std::uint64_t to, std::span<const std::span<const std::byte>> head,
-                           const graph::value_t& value) {
-        const std::uint64_t at = to != 0 ? to : link_epoch().bits();
-        lower_retained(
-            egress_source(), head, value,
-            [this, at](std::span<const std::span<const std::byte>> iov) { send_to(at, iov); });
-    }
-
-    /**
      * @brief Lay `head ++ value.links()` out as one gathered frame and hand it to @p sink: the
      *        copy path of a retained send, shared by the default and by a link whose own table
      *        is too narrow for the value.
