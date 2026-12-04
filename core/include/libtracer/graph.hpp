@@ -1727,7 +1727,7 @@ class graph_t {
      * addressed the link by — a bus peer's tag, or a point-to-point child's registered NAME)
      * and deactivates + RECLAIMS each active subscriber edge the link admitted, unwinding the
      * RFC-0005 listener bookkeeping for each. An edge a link carried in stores the link's
-     * pair, and matches @p link by `same_link` (#1941); an edge no link carried (an
+     * pair, and matches when that `belongs_to` @p link (#1941); an edge no link carried (an
      * embedder's `:subscribers[]` write naming its inbound link as the caller, #943) stores
      * none, and matches by its caller context equalling @p link_name. Local edges and edges of
      * other links are untouched; slot indices of surviving edges never renumber

@@ -176,7 +176,7 @@ void test_departure_cost_is_bounded_by_the_departing_peer() {
         .peer = {{.index = 0, .generation = 1}}};
     const tr::testing::remote_sink_guard_t sink_guard(
         g, [&](const tr::graph::remote_delivery_t& d, const tr::graph::value_t&) {
-            (same_link(d.link, p0) ? mine_hits : bystander_hits) += 1;
+            (d.link.belongs_to(p0) ? mine_hits : bystander_hits) += 1;
         });
     claim_session(task, 700);  // lands in slot 0 ⇒ routable name "p0~1" (slot 0, first tenancy)
     claim_session(task, 701);  // a second live session, so the close is not the last one

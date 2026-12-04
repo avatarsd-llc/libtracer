@@ -89,7 +89,7 @@ static_assert(std::is_trivially_copyable_v<link_id_t>);
  * by its mount and never retired while the node lives (#1940), so its slot's generation
  * never moves and the slot alone stands for the mount's name for the node's lifetime.
  *
- * **What makes two of them the same link** is `same_link`: the slot, and the peer's whole
+ * **Which link an edge belongs to** is `belongs_to`: the slot, and the peer's whole
  * handle, generation included. A flat link's edge carries the link's epoch there, which names
  * one of its successive connections, and the link as a whole is all of them. A bus peer's NAME
  * carries its tenancy (`p<slot>~<gen>`), so a reused slot is a different session, and the handle
@@ -111,20 +111,16 @@ struct link_pair_t {
     /** @brief True iff this names a link. */
     [[nodiscard]] constexpr bool valid() const noexcept { return conn != kNoConn; }
 
-    /** @brief True iff this names one peer of a bus link, or one epoch of a flat one, rather
-     *         than the link itself. */
-    [[nodiscard]] constexpr bool has_peer() const noexcept { return peer.valid(); }
-
     /** @brief Exact equality, generation included; an invalid pair equals another one,
-     *         which is why eviction compares with `same_link`. */
+     *         which is why eviction asks @ref belongs_to. */
     [[nodiscard]] friend constexpr bool operator==(link_pair_t, link_pair_t) noexcept = default;
-    /** @brief True iff the edge link @p edge is @p of, the link asked about: the same slot,
-     *         and the same peer (see above). An edge of any epoch is the link's own, so it is
-     *         an @p of that names no peer; a bus peer's edge is only its peer's. */
-    [[nodiscard]] friend constexpr bool same_link(link_pair_t edge, link_pair_t of) noexcept {
-        return edge.valid() && edge.conn == of.conn &&
-               (edge.peer == of.peer ||
-                (!of.has_peer() && edge.peer.index == net::link_epoch_t::kIndex));
+    /** @brief True iff this, an edge's link, belongs to @p link: the same slot, and the same
+     *         peer (see above). One way only: an edge of any epoch belongs to the link itself,
+     *         an @p link that names no peer; a bus peer's edge only to its peer. */
+    [[nodiscard]] constexpr bool belongs_to(link_pair_t link) const noexcept {
+        return valid() && conn == link.conn &&
+               (peer == link.peer ||
+                (!link.peer.valid() && peer.index == net::link_epoch_t::kIndex));
     }
 };
 
