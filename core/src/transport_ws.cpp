@@ -441,7 +441,9 @@ bool ws_server_transport_t::read_handshake(session_t& s, int fd) {
     // very first drain still sees its arrival announced ahead of its departure.
     publish_peer_up(s, first_open);
     // Bytes pipelined past the header are the start of the frame stream: frame ingress
-    // takes them exactly as if they had come off the socket.
+    // takes them exactly as if they had come off the socket. On a link being shut down,
+    // where open_session refused to open the slot, they still reach ingress for a slot that
+    // never opened; it announced no arrival.
     framing_t end{*this, s, s.frame, s.assembler};
     ws_framing_t<framing_t> framing{end};
     const bool ok = s.ingress.feed(std::span<const std::byte>(s.hs_buf.data() + hdr_end + 4,

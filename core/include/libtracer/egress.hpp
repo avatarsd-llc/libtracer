@@ -94,7 +94,8 @@ namespace tr::detail {
  * a default build carries no branch for it and emits no definition of it.
  */
 struct egress_open_close_hook_t {
-    /** @brief The armed hook, or null when no test has armed it. */
+    /** @brief The armed hook, or null when no test has armed it. An open runs it under the
+     *         server's `peers_m_` (`open_session`), so it must not take that lock. */
     static inline void (*hook)(bool opened) noexcept = nullptr;
 };
 
