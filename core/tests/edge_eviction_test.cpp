@@ -907,6 +907,53 @@ void test_public_peer_door() {
 }
 
 /**
+ * @brief A bus mount's own `link_down` takes the edges of the mount's name and no live peer's.
+ *
+ * The frame handed to `on_frame` by the mount's name is what files this vertex under that name,
+ * so the departure does examine the vertex the peers' edges are on.
+ */
+void test_mount_down_leaves_bus_peers() {
+    std::printf("link_down of a bus mount leaves its live peers' edges and holds:\n");
+    std::map<tr::net::peer_handle_t, int,
+             decltype([](auto a, auto b) { return a.bits() < b.bits(); })>
+        held;  // outlives the graph
+    graph_t g;
+    g.set_hook(&tr::graph::graph_hooks_t::link_hold,
+               {[](void* c, tr::graph::link_pair_t link, bool up) {
+                    (*static_cast<decltype(held)*>(c))[link.peer] += up ? 1 : -1;
+                },
+                &held});
+    fwd_router_t router(g);
+    fake_bus_t bus;
+    (void)router.attach_link("bus", bus);
+    (void)g.register_vertex(path_t("/s"), role_t::STORED_VALUE);
+    const auto sub = [](std::string_view route) {
+        return b_fwd(fwd_op_t::WRITE, b_path({"s"}), b_path({route}), b_field_subscribers_append(),
+                     b_subscriber("q"));
+    };
+    bus.inject_peer("n7", sub("n7"));
+    bus.inject_peer("n8", sub("n8"));
+    const std::vector<std::byte> own = sub("bus");
+    router.on_frame("bus", own);
+    const peer_handle_t n7 = bus.mint("n7");
+    const peer_handle_t n8 = bus.mint("n8");
+    check(held[n7] == 1 && held[n8] == 1 && held[peer_handle_t{}] == 1,
+          "two peers' edges and one of the mount's name hold their links");
+    check(g.link_edge_candidates("bus") == 1, "and the mount's name is filed on that vertex");
+    bus.peer("n7").drain();
+    bus.peer("n8").drain();
+
+    router.link_down("bus");
+    check(held[peer_handle_t{}] == 0, "the mount's own edge gave its hold back");
+    check(held[n7] == 1 && held[n8] == 1, "each peer's hold is intact");
+    (void)g.write(path_t("/s"), rope_t{make_value(b_value_u8(0x51))});
+    check(bus.peer("n7").count() == 1 && bus.peer("n8").count() == 1, "and each peer is delivered");
+
+    check(router.link_down("bus", n7) == 1, "a peer's own departure still takes its edge");
+    check(held[n7] == 0 && held[n8] == 1, "and gives back its hold alone");
+}
+
+/**
  * @brief #943 — a FIELD-WRITE-admitted subscriber edge is reclaimed by its link's teardown.
  *
  * `graph_t::field_write`'s `:subscribers[N]` arm (RFC-0009 §D.1 replace) admits an edge whose
@@ -1708,6 +1755,7 @@ int main() {
     test_empty_link_name_evicts_nothing();
     test_departure_notifier_seam();
     test_public_peer_door();
+    test_mount_down_leaves_bus_peers();
     test_refused_route_reclaims_the_edge();
     test_reverse_mint_closes_the_disclosure();
     test_two_hop_subscribe_learns_its_chain();
