@@ -189,14 +189,14 @@ void posix_endpoint_t::thread_entry(void* fallback) {
 
 bool posix_endpoint_t::start(std::size_t stack_size, mem::block_source_t& src) {
     if (node_ != nullptr) {
-        wait_.store(node_, std::memory_order_release);
+        wait_.store(node_, std::memory_order_seq_cst);  // before attach reads the mark
         return true;
     }
     // The fallback adapter: a private module, whose poll-adapter tables come from the same
     // stack plane, and one thread of the link's own to drive it.
     fallback_ = mem::make_in<fallback_t>(src, src);
     if (fallback_ == nullptr || !fallback_->module.ok()) return false;
-    wait_.store(&fallback_->module, std::memory_order_release);
+    wait_.store(&fallback_->module, std::memory_order_seq_cst);  // before attach reads the mark
     if (fallback_->thread.start(&posix_endpoint_t::thread_entry, fallback_, stack_size, "tr_wait",
                                 src))
         return true;
@@ -216,7 +216,9 @@ void posix_endpoint_t::stop_and_join() {
 void posix_endpoint_t::stop_waiting() {
     // Before any descriptor is read: a callback's release_fd that runs after this keeps its fd.
     shut_.store(true, std::memory_order_seq_cst);
-    wait_module_t* const w = wait_.load(std::memory_order_acquire);
+    // The stopper's half of attach's argument: the mark, then the module. None yet means no
+    // attach is visible, and a starter that stores the module after this load reads the mark.
+    wait_module_t* const w = wait_.load(std::memory_order_seq_cst);
     if (w == nullptr) return;
     // Nothing is waited for: the thread may be this one, or be inside a callback that waits on
     // this one. A private module's driver sees the stop once its callback returns and ends; the
@@ -231,8 +233,25 @@ bool posix_endpoint_t::attach(wait_source_t& s, int fd, wait_source_t::fire_t fi
     s.fire = fire;
     s.ctx = this;
     if (write) s.write.store(true, std::memory_order_relaxed);
-    if (waiter().attach(s) && !shut_seq()) return true;
-    waiter().disarm(s);  // nothing when the module refused it
+    if (!waiter().attach(s)) return false;
+    // A starter stored wait_ (in start) and then reads the mark here; stop_waiting stores the
+    // mark and then loads wait_. All four are seq_cst, so of the two loads at least one sees the
+    // other side's store:
+    //  - the stopper found no module: its load came before the store of wait_, so this read
+    //    comes after the mark and sees it. The stopper disarmed nothing; this takes s off.
+    //  - this read missed the mark: the stopper's load comes after the store of wait_ and sees
+    //    the module. Its disarm also comes after the attach above, for a disarm that held the
+    //    module's lock first would have made the mark visible here. It takes s off.
+    //  - both saw: the stopper's disarm came before the attach and did nothing, or after it and
+    //    took s off; the disarm below does the other one's part, or nothing.
+    // Off the wait does not mean never fired: the driver may fire s between the attach and this
+    // read, and a later detach waits for that callback. A stopper that found no module stopped
+    // none, so a private module's driver may idle with nothing registered until the destructor
+    // stops it. Only this call's own attach is undone, through the source: a refused one
+    // returned above, and no callback re-attaches s meanwhile (a dialler's never does, and a
+    // listener's first attach is in its constructor).
+    if (!shut_seq()) return true;
+    waiter().disarm(s);
     return false;
 }
 
@@ -768,7 +787,9 @@ void slot_server_t::accept_peer() {
     {
         const std::lock_guard lock(peers_m_);
         // A shut link accepts nothing. Read under the lock a shut link's slot walk takes, so a
-        // session either lands before the walk reaches its index, or finds the link shut.
+        // slot taken here is in the table that walk reads, or this finds the link shut. The
+        // check after the attach below keeps a shut link's session off the wait.
+        //
         if (shut()) {
             ::close(fd);
             return;
@@ -840,11 +861,12 @@ void slot_server_t::accept_peer() {
     slot->write.store(false, std::memory_order_relaxed);
     slot->fd.store(fd, std::memory_order_release);
     // On the wait before it opens, so a first frame the socket holds can arm writability. A
-    // refused registration refuses the peer, as the cap does. A slot taken before a shut-down
-    // walked the table may be attached after it: on a shut link the session is torn
-    // down the same way. That read comes after the attach (seq_cst, against the mark the
-    // teardown stores before its walk), so either it sees the link shut or the walk's disarm
-    // follows the attach.
+    // refused registration refuses the peer, as the cap does. A session stays on the wait only
+    // on a link not marked shut: the mark is read after the attach, and on a shut link the
+    // session is torn down the same way. The teardown marks the link before its walk, and the
+    // module's lock orders the attach and the walk's disarm, so the disarm either finds the
+    // session attached and takes it off, or did nothing and this read sees the mark. A session
+    // opens only on a link not marked shut, read under peers_m_ (open_session).
     if (!waiter().attach(*slot) || shut_seq()) {
         teardown_slot(*slot);
         return;
@@ -867,12 +889,22 @@ bool slot_server_t::open_session(session_base_t& s, std::span<const std::byte> f
     const ::iovec v{const_cast<std::byte*>(first.data()), first.size()};
     egress_frame_t* const f = first.empty() ? nullptr : frame_of(std::span<const ::iovec>(&v, 1));
     if (f == nullptr && !first.empty()) condemn_fd(s.fd.load(std::memory_order_relaxed));
-    egress_.open(s.egress, f);
     bool first_open = false;
     {
         // Under the lock teardown_slot clears `open` and asks for the last one under, so of
-        // an open and a departure racing, exactly one order is seen by both (#2835).
+        // an open and a departure racing, exactly one order is seen by both (#2835). The same
+        // holds against a shut-down: its mark comes before its walk, so an open that reads
+        // the mark here stays closed, egress and all, whether or not the walk has reached its
+        // slot, and only an open whose section came before the mark opens and is then torn
+        // down by the walk. A slot left closed announces no arrival: no name for the bus
+        // seam, and no first open for the flat one.
         const std::lock_guard lock(peers_m_);
+        if (shut_seq()) {
+            egress_frame_t::release(f);
+            s.name[0] = '\0';
+            return false;
+        }
+        egress_.open(s.egress, f);
         first_open = !any_open_locked();
         s.open.store(true, std::memory_order_release);
     }

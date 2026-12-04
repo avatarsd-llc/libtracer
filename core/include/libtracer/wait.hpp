@@ -46,9 +46,9 @@
  * torn down under a lock that another link's callback takes does not stop either thread. What
  * remains is the wait a link's own receive thread always had: tearing a link down while
  * holding a lock that THAT link's own callback takes still stops both threads, so a caller
- * must not do that. From inside a callback on the same module both calls return at once.
- * Neither call waits once the module is stopped and its driver has left
- * @ref tr::net::wait_module_t::run.
+ * must not do that. From inside a callback on the same module the detach waits for no callback.
+ * Once the module is stopped and its driver has left @ref tr::net::wait_module_t::run no
+ * callback is in flight, so it waits for none.
  *
  * **One slow sink delays every link on the module** (ADR-0087 §Consequences): delivery runs
  * inline on the driving thread. A callback that blocks is an application bug the module makes
@@ -64,13 +64,29 @@
 #include "libtracer/config.hpp"
 #include "libtracer/park.hpp"
 #include "libtracer/sync.hpp"
-#include "libtracer/thread_id.hpp"
 
 namespace tr::net {
 
-/** @brief The empty stand-in for @ref tr::net::wait_source_t::next on a build whose adapter
- *         keeps no list (`%tr::net::kListedWaitSources` false). */
-struct unlisted_t {};
+/**
+ * @brief The empty stand-in for a @ref tr::net::wait_source_t member its build's adapter does
+ *        not read (`%tr::net::kListedWaitSources`): @ref tr::net::wait_source_t::next and
+ *        @ref tr::net::wait_source_t::attached on the `epoll` adapter,
+ *        @ref tr::net::wait_source_t::registered on the lwIP one.
+ * @tparam T The member's type on the other adapter: two stand-ins in one record are distinct
+ *           types, so neither takes space. It takes and drops that member's initializer.
+ */
+template <typename T>
+struct unlisted_t {
+    /** @brief Nothing to hold. */
+    constexpr unlisted_t() noexcept = default;
+    /** @brief Drops the initializer the member has on the other adapter. */
+    constexpr explicit unlisted_t(const T& /*unused*/) noexcept {}
+};
+
+/** @brief @p T where the lwIP adapter reads the member (@p Listed true), else its empty
+ *         stand-in; @p Listed is `%tr::net::kListedWaitSources` or its negation. */
+template <bool Listed, typename T>
+using listed_member_t = std::conditional_t<Listed, T, unlisted_t<T>>;
 
 /** @brief The readiness bits a @ref tr::net::wait_source_t callback is handed. */
 enum class ready_t : std::uint8_t {
@@ -98,11 +114,11 @@ enum class ready_t : std::uint8_t {
  * @brief One socket registered with a @ref tr::net::wait_module_t, as the `{fire, ctx}`
  *        waiter of ADR-0084 §3 plus the descriptor.
  *
- * The link that owns the socket owns this record and pays for it (24 B on a 64-bit host),
- * and on the lwIP adapter its place in the list too (@ref next, one pointer more). Set @ref
- * fire, @ref ctx and @ref fd before
- * @ref wait_module_t::attach, and keep the record alive and unmoved until
- * @ref wait_module_t::detach returns.
+ * The link that owns the socket owns this record and pays for it: on the `epoll` adapter the
+ * descriptor it registered (@ref registered), 32 B on a 64-bit host; on the lwIP adapter its
+ * place in the list and its attached flag (@ref next, @ref attached), 20 B on a 32-bit chip.
+ * Set @ref fire, @ref ctx and @ref fd before @ref wait_module_t::attach, and keep the record
+ * alive and unmoved until @ref wait_module_t::detach returns.
  */
 struct wait_source_t {
     /**
@@ -122,21 +138,31 @@ struct wait_source_t {
      *         nothing reads it before: a link's constructor spends no store on it. An empty
      *         member, taking no space, in a build without that adapter
      *         (`%tr::net::kListedWaitSources`). Declared ahead of the socket so the record
-     *         ends in its two flags with either adapter, and an owner can place a flag of its
+     *         ends in its flags with either adapter, and an owner can place a flag of its
      *         own in the tail padding (`%tr::net::posix_endpoint_t`, #2827). */
-    [[no_unique_address]] std::conditional_t<kListedWaitSources, wait_source_t*, unlisted_t> next;
-    /** @brief The socket; -1 for none. Changed only while the record is detached. Atomic
-     *         because a link's senders read it too (a server session's fd is this one). */
+    [[no_unique_address]] listed_member_t<kListedWaitSources, wait_source_t*> next;
+    /** @brief The `epoll` adapter's registration: the descriptor @ref wait_module_t::attach
+     *         registered, or -1 while detached. Written only under the module's lock: set by
+     *         an attach before its add (back to -1 if the add fails), reset by
+     *         @ref wait_module_t::disarm once the delete is done or found nothing (any other
+     *         refusal keeps it). A disarm deletes this descriptor and `want_write` modifies
+     *         it. Read under the lock, except by @ref wait_module_t::want_write , whose
+     *         seq_cst read pairs with the attach's seq_cst store (see wait_epoll.cpp). An
+     *         empty member on the lwIP adapter.
+     */
+    [[no_unique_address]] listed_member_t<!kListedWaitSources, std::atomic<int>> registered{-1};
+    /** @brief The socket; -1 for none. Set before @ref wait_module_t::attach ; once attached,
+     *         the `epoll` adapter's disarm and `want_write` use @ref registered . Atomic
+     *         because a link's senders read it too (a server session's fd is this one).
+     */
     std::atomic<int> fd{-1};
     /** @brief Write interest, as last armed (@ref wait_module_t::want_write). */
     std::atomic<bool> write{false};
-    /** @brief True while attached. Set by @ref wait_module_t::attach before it registers the
-     *         socket (with no lock on the epoll adapter: a callback reads it only once the kernel
-     *         reports the socket); cleared only under the module's lock. Atomic (relaxed)
-     *         because the epoll adapter's attach reads and sets it with no lock while a detach
-     *         may clear it under one; every other ordering comes from the lock or the kernel's
-     *         registration. */
-    std::atomic<bool> attached{false};
+    /** @brief The lwIP adapter's: true while attached. Read and written only under the
+     *         module's lock, which orders it: set by @ref wait_module_t::attach once the source
+     *         is listed, cleared by @ref wait_module_t::disarm . An empty member on the
+     *         `epoll` adapter, where @ref registered at -1 says detached. */
+    [[no_unique_address]] listed_member_t<kListedWaitSources, std::atomic<bool>> attached{false};
 };
 
 /** @brief Nonzero while this thread is inside a @ref wait_module_t::run . */
@@ -195,6 +221,11 @@ class wait_module_t {
 
     /**
      * @brief Start waiting on @p s : read interest, plus write interest when `s.write` is set.
+     *
+     * Takes the module's lock and waits for no callback. A crossing @ref disarm of @p s lands
+     * whole before it (a no-op) or whole after it (the source is off the wait). On `epoll` it
+     * reads `s.fd` once, under the lock, and records it in `s.registered` before registering
+     * it.
      * @retval false The platform refused the registration, or, on the poll adapter, the socket
      *         is numbered past `FD_SETSIZE`; nothing was attached, and nobody already attached
      *         was evicted. Neither adapter draws memory, so neither attach nor a dispatch pass
@@ -206,18 +237,28 @@ class wait_module_t {
      * @brief Stop waiting on @p s . A no-op for a detached source.
      *
      * From another thread it waits for @p s 's own callback, if it is in flight, and for no
-     * other; from inside a callback it returns at once, and the rest of that batch is
+     * other; from inside a callback it waits for none, and the rest of that batch is
      * redelivered next pass.
      */
     void detach(wait_source_t& s) noexcept;
 
     /**
-     * @brief Stop waiting on @p s , waiting for nothing: @ref detach without its wait, from any
-     *        thread. A no-op for a detached source.
+     * @brief Stop waiting on @p s , waiting for no callback: @ref detach without its wait, from
+     *        any thread. A no-op for a detached source. It takes the module's lock, which nobody
+     *        holds across a callback or a readiness wait, but which the epoll adapter holds across
+     *        its `epoll_ctl`: a disarm may wait behind another link's add or delete, or behind
+     *        the poll adapter's driver rebuilding its set.
      *
-     * No new callback of @p s starts once this returns, but one already in flight may still be
-     * running; a later @ref detach waits it out. A link's `shut_down` calls this, and its
-     * destructor calls @ref detach.
+     * On `epoll` it deletes the descriptor @ref attach registered (`s.registered`).
+     *
+     * A delete refused with EBADF or ENOENT means its owner closed the
+     * socket while it was attached: a debug build asserts, and the source detaches, since the
+     * kernel drops a registration with its file's last reference. Any other refusal leaves
+     * @p s attached (`s.registered` kept), and a debug build asserts too.
+     *
+     * No new callback of @p s starts once this returns detached, but one already in flight may
+     * still be running; a later @ref detach waits it out. A link's `shut_down` calls this, and
+     * its destructor calls @ref detach.
      */
     void disarm(wait_source_t& s) noexcept;
 
@@ -226,7 +267,9 @@ class wait_module_t {
      *
      * A link arms it inside its egress writer role when a write leaves a frame held, so the
      * socket cannot be closed under the call, and disarms it on the driving thread once the
-     * frame is out. A no-op when the interest is already as asked.
+     * frame is out. A no-op when the interest is already as asked. Takes no lock: on `epoll`
+     * it modifies the descriptor @ref attach registered (`s.registered`, read seq_cst).
+     *
      */
     void want_write(wait_source_t& s, bool on) noexcept;
 
@@ -242,24 +285,6 @@ class wait_module_t {
     void stop() noexcept;
 
    private:
-    /** @brief Run @p op under the module's lock, or straight away once the module is stopped
-     *         and no thread is in @ref run (a stopped module dispatches nothing again). The
-     *         driver holds the lock only between callbacks, never across one. */
-    template <class Op>
-    void locked(Op&& op) noexcept {
-        // Sequentially consistent, as are run()'s and stop()'s stores and run()'s stop check:
-        // the driver stores its id then reads the stop, and this reads the stop then the id.
-        // With acquire and release alone both could read the other's old value, so a caller
-        // would see "stopped, no driver" and skip the lock while a driver that missed the stop
-        // still dispatches.
-        const bool stopped = stopping_.load();
-        if (stopped && driver_.load() == detail::unowned_thread_id()) {
-            op();
-            return;
-        }
-        const std::lock_guard lock(m_);
-        op();
-    }
     /**
      * @brief The driver's one fire: mark @p s firing, then run @p fire (which may read @p s
      *        and calls its callback) unless a detach was made since the batch's generation
@@ -311,10 +336,10 @@ class wait_module_t {
     /** @brief Detaches blocked waiting for a callback: the driver notifies only while one is. */
     std::atomic<std::uint32_t> waiters_{0};
     std::atomic<bool> stopping_{false}; /**< @brief Set by @ref stop. */
-    /** @brief The thread inside @ref run, or none. */
-    std::atomic<detail::thread_id_t> driver_{detail::unowned_thread_id()};
-    tr::mutex_t m_; /**< @brief Serializes attach and detach; the poll adapter's driver holds it
-                         while it rebuilds its set, never across a callback. */
+    /** @brief Serializes attach and disarm; the poll adapter's driver holds it while it rebuilds
+     *         its set, never across a callback. A leaf: nothing under it calls out, waits for the
+     *         driver, allocates through a seam or takes another lock. */
+    tr::mutex_t m_;
     /** @brief The poll adapter's list of attached sources, linked through their own
      *         @ref wait_source_t::next (null on epoll). Under `m_`. */
     wait_source_t* head_ = nullptr;

@@ -218,6 +218,44 @@ void test_write_interest() {
 }
 
 /**
+ * @brief A disarmed source gets no later callback, a repeated disarm does nothing, and a
+ *        re-attach delivers again.
+ *
+ * The source's write interest is armed and its socket has room, so it is ready on every pass. A
+ * second source is the barrier: its callback shows that the driver made a later pass. The first
+ * one after the disarm comes after any callback that was running when the disarm returned, so
+ * the count read then is final.
+ */
+void test_disarm_no_later_callback() {
+    std::printf("-- disarm: no later callback (both adapters)\n");
+    driven_t d;
+    counted_t c;
+    counted_t barrier;
+    c.src.write.store(true);
+    check(d.module.attach(barrier.src), "the barrier attaches");
+    const auto later_pass = [&] {
+        const int before = barrier.reads.load();
+        (void)::send(barrier.pair[1], "x", 1, 0);
+        return eventually([&] { return barrier.reads.load() > before; });
+    };
+    for (int round = 0; round < 3; ++round) {
+        const int start = c.writes.load();
+        check(d.module.attach(c.src), "the source attaches");
+        check(eventually([&] { return c.writes.load() > start; }), "attached, it is called");
+        d.module.disarm(c.src);
+        check(later_pass(), "the driver made a pass after the disarm");
+        const int seen = c.writes.load();
+        check(later_pass() && later_pass(), "and two more");
+        check(c.writes.load() == seen, "no later callback");
+        d.module.disarm(c.src);
+        check(later_pass() && c.writes.load() == seen, "a repeated disarm does nothing");
+        d.module.detach(c.src);
+        check(later_pass() && c.writes.load() == seen, "a detach after it does nothing");
+    }
+    d.module.detach(barrier.src);
+}
+
+/**
  * @brief A crossing arm and disarm never strand a held frame: write interest ends registered
  *        as the flag last says.
  *
@@ -484,6 +522,7 @@ int main() {
     test_ready_and_stop();
     test_write_interest();
     test_write_interest_converges();
+    test_disarm_no_later_callback();
     test_detach_waits_out_a_callback();
     test_detach_waits_for_its_own_source_only();
     test_detach_inside_callback();

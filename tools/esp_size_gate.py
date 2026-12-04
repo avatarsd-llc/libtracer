@@ -123,7 +123,10 @@ TRANSPORT_ROWS = (
     # 9,562 -> 9,682 B (+120): #2835, a flat server reports its link up with its first open
     # session (decided under peers_m_ at the open) and answers link_up() from its open
     # sessions. Static RAM unchanged.
-    ("socket endpoint (shared by UDP and TCP)", ("posix_endpoint",), 9682, None),
+    # 9,682 -> 9,726 B (+44): #2147, the endpoint orders a link's first attach against a
+    # shut-down (seq_cst on the module pointer, a refused attach returns before any disarm),
+    # and a session opens only on a link not marked shut, read under peers_m_.
+    ("socket endpoint (shared by UDP and TCP)", ("posix_endpoint",), 9726, None),
     ("CAN (transport_can + TWAI link)", ("transport_can", "twai_link", "socketcan_link_stub"),
      None, "compiled, not linked: full_node creates no CAN connection, so --gc-sections drops it"),
     ("WebSocket (httpd server + client link)", ("httpd_ws_link", "esp_ws_client_link"),

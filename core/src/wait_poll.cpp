@@ -33,6 +33,7 @@
 #include <cerrno>
 #include <cstdint>
 #include <mutex>
+#include <thread>
 
 #include "libtracer/wait.hpp"
 
@@ -104,22 +105,25 @@ wait_module_t::~wait_module_t() {
 
 bool wait_module_t::attach(wait_source_t& s) noexcept {
     const int fd = s.fd.load(std::memory_order_relaxed);
-    bool done = false;
-    locked([&] {
+    {
         // In at the head: a pass in flight walks from the head it took, so it never meets the
         // newcomer and needs no generation bump to stay sound; the doorbell rebuilds it.
-        done = !s.attached.load(std::memory_order_relaxed) && fd >= 0 && fd < FD_SETSIZE;
-        if (!done) return;
+        const std::lock_guard lock(m_);
+        if (s.attached.load(std::memory_order_relaxed) || fd < 0 || fd >= FD_SETSIZE) return false;
         link_of(s).store(head_, std::memory_order_relaxed);
         head_ = &s;
         s.attached.store(true, std::memory_order_relaxed);
-    });
+    }
     ring();
-    return done;
+    return true;
 }
 
 void wait_module_t::disarm(wait_source_t& s) noexcept {
-    locked([&] {
+    // A call that changes nothing (this one on a detached source, a refused attach) does not
+    // ring: the list a blocked pass was built from still stands, and the call that did change
+    // it rings for itself.
+    {
+        const std::lock_guard lock(m_);
         if (!s.attached.load(std::memory_order_relaxed)) return;
         // Unlinked, but its own link is left as it was: a pass that already holds `s` reads it
         // only after this bump, which stops that pass first.
@@ -131,7 +135,7 @@ void wait_module_t::disarm(wait_source_t& s) noexcept {
         if (at != nullptr) link_of(*at).store(after, std::memory_order_relaxed);
         s.attached.store(false, std::memory_order_relaxed);
         gen_.fetch_add(1);  // seq_cst: the other half of fire_marked's handshake
-    });
+    }
     ring();
 }
 
@@ -145,7 +149,6 @@ void wait_module_t::want_write(wait_source_t& s, bool on) noexcept {
 }
 
 void wait_module_t::run() noexcept {
-    driver_.store(detail::this_thread_id());  // seq_cst: see wait_module_t::locked
     const callback_thread_scope_t delivering;
     std::unique_lock lock(m_);
     while (!stopping_.load()) {
@@ -188,7 +191,10 @@ void wait_module_t::run() noexcept {
             const bool live = fire_marked(*s, seen, [&] {
                 next = link_of(*s).load(std::memory_order_relaxed);
                 const int fd = s->fd.load(std::memory_order_relaxed);
-                const std::uint8_t ready = failed ? hangup_of(fd) : ready_of(fd, rd, wr);
+                // A source with no descriptor has nothing ready.
+                const std::uint8_t ready = fd < 0   ? std::uint8_t{0}
+                                           : failed ? hangup_of(fd)
+                                                    : ready_of(fd, rd, wr);
                 left -= (ready & 1U) + ((ready >> 1U) & 1U);  // READ and WRITE bits count one each
                 if (ready != 0) s->fire(s->ctx, *s, ready);
             });
@@ -197,8 +203,6 @@ void wait_module_t::run() noexcept {
         }
         lock.lock();
     }
-    lock.unlock();
-    driver_.store(detail::unowned_thread_id());
 }
 
 void wait_module_t::stop() noexcept {

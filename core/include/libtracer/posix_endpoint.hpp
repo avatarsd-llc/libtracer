@@ -263,8 +263,12 @@ class posix_endpoint_t {
      * A shut link stays off the wait (#2813): a callback that was already running when the
      * link was shut down (an accept, or a listener put back after its peer left) attaches
      * after the shut-down's disarm, so it takes @p s off again. The mark is read after the
-     * attach (seq_cst, against @ref stop_waiting's mark-then-disarm), so either this sees the
-     * link shut, or that disarm follows the attach.
+     * attach. A first attach may also meet a shut-down that finds no module to disarm on, since
+     * @ref start had not stored it. The store of the module and the read of the mark here, and
+     * @ref stop_waiting's store of the mark and load of the module, are all seq_cst, so either
+     * this call sees the link shut and undoes its own attach, or the shut-down sees the module
+     * and its disarm, ordered by the module's lock, follows the attach (the cases are beside
+     * the code).
      * @retval false The module refused it, or the link is shut: the caller treats the socket
      *         as gone.
      */
@@ -354,7 +358,7 @@ class posix_endpoint_t {
 // registration's tail padding, on every target and with or without the listed adapter. A
 // member that does not fit there grows every POSIX link (#2827).
 static_assert(sizeof(posix_endpoint_t) == sizeof(wait_source_t) + 3 * sizeof(void*),
-              "posix_endpoint_t is its registration plus three pointers (48 B on an x86-64 "
+              "posix_endpoint_t is its registration plus three pointers (56 B on an x86-64 "
               "Linux host, 32 B on esp32c6 with the lwIP adapter): a member here grows every "
               "POSIX link and its ledger rows (#2827)");
 
