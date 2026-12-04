@@ -552,10 +552,16 @@ class stream_endpoint_t : protected posix_endpoint_t {
      * @tparam Direct Callable `egress_step_t(int fd)`: write the caller's own record.
      * @param frame  Builds the shared frame (the record copied, a kept value by reference)
      *               when the record has to wait.
+     * @param epoch  The connection the record is for (`link_epoch_t::of`, read at the send's
+     *               entry): a record whose connection has departed is shed, counted. Asked
+     *               inside the egress, where the peer cannot close and reopen: the departure
+     *               moves the word before it closes the egress, and the next peer's open
+     *               releases to the claim or lane lock held here, so one load shows the move
+     *               to every record that could reach the next peer.
      * @param lane   The ring it waits in: its vertex's, or the control lane (a default).
      */
     template <class Direct>
-    void egress_send(function_ref_t<egress_frame_t*()> frame, Direct&& direct,
+    void egress_send(function_ref_t<egress_frame_t*()> frame, Direct&& direct, std::uint32_t epoch,
                      const graph::delivery_lane_t& lane = {}) {
         int fd = -1;
         const egress_result_t r = egress_.send(
@@ -571,7 +577,8 @@ class stream_endpoint_t : protected posix_endpoint_t {
                 if (fd < 0) return egress_step_t{0, false, true};
                 return note_moved(tx_moved_, write_frame(fd, f, off));
             },
-            [&] { condemn_fd(fd); }, [this] { arm_write(src_); });
+            [&] { condemn_fd(fd); }, [this] { arm_write(src_); },
+            [&] { return epoch_.word().load(std::memory_order_acquire) == epoch; });
         note_egress(r);
     }
 
@@ -613,8 +620,9 @@ class stream_endpoint_t : protected posix_endpoint_t {
     void disarm_flushed(wait_source_t& s, const egress_peer_t& peer);
 
     /**
-     * @brief The ONE peer departed (driving thread): stop waiting on its connection, then
-     *        @ref teardown_peer it.
+     * @brief The ONE peer departed (driving thread): stop waiting on its connection, move the
+     *        link's epoch, then @ref teardown_peer it. The epoch's one mover here: an accept
+     *        that is refused, and a local shut-down, which no peer follows, leave it.
      */
     void depart();
 
@@ -674,6 +682,9 @@ class stream_endpoint_t : protected posix_endpoint_t {
      *         last turn (#2812), in the same hole. Set by @ref peer_turn, cleared by
      *         @ref teardown_peer. */
     std::atomic<bool> rx_owed_{false};
+    /** @brief The link's epoch. Moved by @ref depart, on the driving thread; on a multi-peer
+     *         server by the departure of its last open session, under its `peers_m_`. */
+    link_epoch_t epoch_;
     /** @brief Write turns that found the peer's socket full and moved nothing (#838, #2144)
      *         — the "how often did a stalled peer refuse us" counter, never a verdict (#2899).
      *         Relaxed: a diagnostic tally, not a synchronizer. Word-wide, not 64-bit
@@ -889,6 +900,10 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
     /** @brief The delivering session's READ tally (#2774): its slot, found by
      *         @ref inbound_peer's handle; null outside a delivery. */
     [[nodiscard]] read_tally_t* inbound_tally() noexcept override;
+
+    /** @brief The epoch of the link as a whole: it moves when the last open session departs,
+     *         not with each one. */
+    [[nodiscard]] peer_handle_t link_epoch() const noexcept override { return epoch_.handle(); }
 
     /**
      * @brief The SUBJECT token of @p peer — `p<slot>~<gen>`, this kind's session identity.
@@ -1201,10 +1216,13 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
      * @param rec   The whole record (framing first, payload after), for the direct writes.
      * @param value The value whose links end @p rec, kept by reference in a shared frame
      *              (@ref frame_of), or null: the frame copies all of @p rec.
-     * @param lane  The vertex the record comes from, or the control lane (a default).
+     * @param lane  The vertex the record comes from, or the control lane.
+     * @param epoch The link's epoch the record is for (`link_epoch_t::of`, read at the send's
+     *              entry): once the last session of that epoch has departed, every later
+     *              session sheds the record, counted.
      */
-    void broadcast(std::span<const ::iovec> rec, const graph::value_t* value = nullptr,
-                   const graph::delivery_lane_t& lane = {});
+    void broadcast(std::span<const ::iovec> rec, const graph::value_t* value,
+                   const graph::delivery_lane_t& lane, std::uint32_t epoch);
 
     /**
      * @brief Send one record to ONE session through its egress — the directed facades'
@@ -1213,9 +1231,9 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
      *                whichever session holds @p s. A slot another session took since sheds the
      *                record, counted.
      */
-    void send_to(session_base_t& s, std::span<const ::iovec> rec,
-                 const graph::value_t* value = nullptr, const graph::delivery_lane_t& lane = {},
-                 std::uint32_t tenancy = 0);
+    void send_session(session_base_t& s, std::span<const ::iovec> rec,
+                      const graph::value_t* value = nullptr,
+                      const graph::delivery_lane_t& lane = {}, std::uint32_t tenancy = 0);
 
     /**
      * @name Variance points (runtime virtuals — ADR-0047 §4 wiring-frequency).
@@ -1416,10 +1434,11 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
 
     /** @brief One record to @p s through its egress, every write nonblocking: @p rec direct
      *         when @p s is idle, else the shared frame @p frame builds, in @p lane. A nonzero
-     *         @p tenancy sheds it unless @p s still holds that generation. */
+     *         @p want sheds it unless @p word, the session's generation or the link's epoch,
+     *         still holds it. */
     void send_one(session_base_t& s, function_ref_t<egress_frame_t*()> frame,
                   std::span<const ::iovec> rec, const graph::delivery_lane_t& lane,
-                  std::uint32_t tenancy = 0);
+                  const std::atomic<std::uint32_t>& word, std::uint32_t want);
 };
 
 /**

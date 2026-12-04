@@ -169,7 +169,7 @@ struct ws_server_transport_t::framing_t {
         // Through the session's egress like any other frame (#2144): never a wait on the
         // driving thread, and never interleaved with a frame in flight.
         const ::iovec pv{pong.data(), plen};
-        link.send_to(s, std::span<const ::iovec>(&pv, 1));
+        link.send_session(s, std::span<const ::iovec>(&pv, 1));
     }
     /** @brief A CLOSE is not answered: the connection is torn down at once. */
     void closing(std::span<const std::byte>) const {}
@@ -281,12 +281,19 @@ void ws_server_transport_t::send(std::span<const std::byte> frame) {
 }
 
 void ws_server_transport_t::send(std::span<const std::span<const std::byte>> iov) {
-    send_record(nullptr, iov, nullptr, {});
+    send_record(nullptr, iov, nullptr, {}, epoch_.of(0));
 }
 
 void ws_server_transport_t::send(std::span<const std::span<const std::byte>> head,
                                  const graph::value_t& value, const graph::delivery_lane_t& lane) {
-    send_retained(nullptr, head, value, lane);
+    send_to(0, head, value, lane);
+}
+
+void ws_server_transport_t::send_to(std::uint64_t to,
+                                    std::span<const std::span<const std::byte>> head,
+                                    const graph::value_t& value,
+                                    const graph::delivery_lane_t& lane) {
+    send_retained(nullptr, head, value, lane, epoch_.of(to));
 }
 
 void ws_server_transport_t::send_retained(session_base_t* to,
@@ -332,9 +339,9 @@ void ws_server_transport_t::send_record(session_base_t* to,
     // gets one shared frame of it in that vertex's ring; sheds and stalls are counted.
     const std::span<const ::iovec> rec(vec, n);
     if (to == nullptr)
-        broadcast(rec, value, lane);
+        broadcast(rec, value, lane, tenancy);
     else
-        send_to(*to, rec, value, lane, tenancy);  // a departed or reused slot: shed
+        send_session(*to, rec, value, lane, tenancy);  // a departed or reused slot: shed
 }
 
 void ws_server_transport_t::peer_endpoint_t::send(std::span<const std::byte> frame) {
@@ -345,8 +352,7 @@ void ws_server_transport_t::peer_endpoint_t::send(std::span<const std::byte> fra
 }
 
 void ws_server_transport_t::peer_endpoint_t::send(std::span<const std::span<const std::byte>> iov) {
-    if (slot_ != nullptr)
-        static_cast<ws_server_transport_t&>(server_of(*slot_)).send_record(slot_, iov, nullptr, {});
+    send_to(0, iov);
 }
 
 void ws_server_transport_t::peer_endpoint_t::send_to(
@@ -367,9 +373,7 @@ void ws_server_transport_t::peer_endpoint_t::send_to(
 void ws_server_transport_t::peer_endpoint_t::send(std::span<const std::span<const std::byte>> head,
                                                   const graph::value_t& value,
                                                   const graph::delivery_lane_t& lane) {
-    if (slot_ != nullptr)
-        static_cast<ws_server_transport_t&>(server_of(*slot_))
-            .send_retained(slot_, head, value, lane);
+    send_to(0, head, value, lane);
 }
 
 void ws_server_transport_t::on_readable(session_base_t& base, int fd) {
@@ -597,6 +601,7 @@ void ws_client_transport_t::send_masked(std::span<const std::span<const std::byt
     // publisher that arrives while a write is in flight shares it. So the link keeps no
     // buffer between sends, and exhaustion drops the frame (#848, #932) instead of aborting
     // under -fno-exceptions. The writer never waits (#2252).
+    const std::uint32_t epoch = epoch_.of(0);  // before anything is drawn
     const std::uint32_t key = next_mask_key();
     std::size_t len = 0;
     for (const std::span<const std::byte>& part : frame) len += part.size();
@@ -614,7 +619,7 @@ void ws_client_transport_t::send_masked(std::span<const std::span<const std::byt
             if (f == nullptr) return egress_step_t{0, false, true};
             return write_frame(fd, *f, 0);
         },
-        lane);
+        epoch, lane);
 }
 
 bool ws_client_transport_t::handshake(int fd, std::string_view host, std::uint16_t port,
@@ -732,7 +737,8 @@ struct ws_client_transport_t::framing_t {
         const ::iovec pv{pong.data(), plen};
         const std::span<const ::iovec> rec(&pv, 1);
         egress_once_t once([&] { return link.frame_of(rec); });
-        link.egress_send(once, [&](int wfd) { return link.write_gather(wfd, rec); });
+        link.egress_send(
+            once, [&](int wfd) { return link.write_gather(wfd, rec); }, link.epoch_.of(0));
     }
     /** @brief A CLOSE is not answered: the connection is torn down at once. */
     void closing(std::span<const std::byte>) const {}

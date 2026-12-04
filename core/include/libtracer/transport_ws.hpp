@@ -313,6 +313,17 @@ class ws_server_transport_t final : public stream_server_base_t {
     void send(std::span<const std::span<const std::byte>> head, const graph::value_t& value,
               const graph::delivery_lane_t& lane) override;
 
+    /** @brief The retained broadcast for the link's epoch @p to carries (@ref link_epoch), 0
+     *         for the one the call is made in: once its last session has departed, nobody
+     *         takes it, counted. */
+    void send_to(std::uint64_t to, std::span<const std::span<const std::byte>> head,
+                 const graph::value_t& value, const graph::delivery_lane_t& lane) override;
+    /// @cond
+    // The reply to one session keeps the base's; hidden from the API docs, which would list
+    // the retained override twice.
+    using stream_server_base_t::send_to;
+    /// @endcond
+
     /** @brief True — WS reassembles fragmented messages into ropes (ADR-0053 §5):
      *         each message crosses the seam as a `rope_t`, one owning link per WS
      *         fragment (a single link for an unfragmented message), chained by

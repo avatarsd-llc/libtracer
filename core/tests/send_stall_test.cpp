@@ -87,7 +87,7 @@ struct stall_probe_t : tr::net::stream_endpoint_t {
         const ::iovec v{const_cast<std::byte*>(rec.data()), rec.size()};
         const std::span<const ::iovec> vec(&v, 1);
         tr::net::egress_once_t once([&] { return frame_of(vec); });
-        egress_send(once, [&](int fd) { return write_gather(fd, vec); });
+        egress_send(once, [&](int fd) { return write_gather(fd, vec); }, epoch_.of(0));
     }
 };
 

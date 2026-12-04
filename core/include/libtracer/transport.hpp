@@ -1002,9 +1002,11 @@ class transport_t {
      *
      * @p to is the session's handle as `peer_handle_t::bits()`, read off the push edge. The
      * DEFAULT ignores it and calls the retained @ref send, which is right for a link that is
-     * one session. A link's per-session endpoint checks it where the frame enters the
-     * session's egress, and drops and counts the frame (`dropped_tx`) when another session
-     * has taken the slot since. 0 sends to whichever session holds the slot.
+     * one session for its whole life. A link whose connections follow one another takes
+     * @ref link_epoch's handle and checks it the same way. A link's per-session endpoint checks it
+     * where the frame enters the session's egress, and drops and counts the frame (`dropped_tx`)
+     * when another session has taken the slot since. 0 sends to whichever session holds the slot,
+     * or on a link with an epoch to the connection the call was made in.
      */
     virtual void send_to(std::uint64_t to, std::span<const std::span<const std::byte>> head,
                          const graph::value_t& value, const graph::delivery_lane_t& lane) {
@@ -1032,6 +1034,19 @@ class transport_t {
     [[nodiscard]] mem::block_source_t& egress_source() const noexcept { return *egress_src_; }
 
    protected:
+    /**
+     * @brief The retained @ref send_to of a link whose one copy path is its gathered
+     *        @ref send_to: token @p to, or for 0 the link's epoch now, resolved before
+     *        anything is drawn.
+     */
+    void lower_retained_to(std::uint64_t to, std::span<const std::span<const std::byte>> head,
+                           const graph::value_t& value) {
+        const std::uint64_t at = to != 0 ? to : link_epoch().bits();
+        lower_retained(
+            egress_source(), head, value,
+            [this, at](std::span<const std::span<const std::byte>> iov) { send_to(at, iov); });
+    }
+
     /**
      * @brief Lay `head ++ value.links()` out as one gathered frame and hand it to @p sink: the
      *        copy path of a retained send, shared by the default and by a link whose own table
@@ -1298,7 +1313,8 @@ class transport_t {
      * A link that carries several sessions answers a request to the session that sent it, not
      * to all of them. The DEFAULT is @ref inbound_peer's handle as one integer, which is the
      * session on a stream listener and 0 (the link itself) on a link with no per-peer
-     * identity. A UDP listener answers the datagram's source instead. Valid on the same terms
+     * identity. A UDP listener answers the datagram's source instead, and a link with one
+     * connection at a time its @ref link_epoch. Valid on the same terms
      * as @ref inbound_peer, that is only inside a receive callback, on the thread running it.
      */
     [[nodiscard]] virtual std::uint64_t inbound_reply_to() const noexcept {
@@ -1306,12 +1322,24 @@ class transport_t {
     }
 
     /**
+     * @brief This link's epoch as a handle: which of its successive connections is the one
+     *        now, for an edge made on the link itself rather than on one of its sessions.
+     *
+     * A link whose connection can be followed by another one answers it, and @ref send_to
+     * refuses a frame whose token is an epoch that has passed. The DEFAULT, not valid, is a
+     * link that has none. Read inside a receive callback for the delivering connection's;
+     * elsewhere for whoever is, or next will be, connected.
+     */
+    [[nodiscard]] virtual peer_handle_t link_epoch() const noexcept { return {}; }
+
+    /**
      * @brief Send @p iov as one frame to the session @p reply_to names (#2911): the reply to
      *        a request, which goes to the session that asked.
      *
      * @p reply_to is a token @ref inbound_reply_to answered while the request was delivered.
-     * The DEFAULT ignores it and calls @ref send, which is right for a link that is one
-     * session. A link that carries several sends to that session alone, and drops and counts
+     * The DEFAULT ignores it and calls @ref send, which is right for a link that is
+     * one session for its whole life. A link that carries several, at once or one after
+     * another, sends to that session alone, and drops and counts
      * the frame (`dropped_tx`) when that session has gone, so a reply never reaches another
      * session.
      */
