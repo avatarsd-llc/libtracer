@@ -278,7 +278,7 @@ template <class SegAt, class Retain>
     const child_registry_t::egress_t eg = c->egress();
     if (eg.multi_peer) {
         if (!next->empty()) {
-            const peer_route_t p = child_registry_t::resolve_peer(*c, *next);
+            const peer_route_t p = child_registry_t::resolve_peer(eg, *next);
             if (p.link != nullptr) {
                 const std::string_view peer = retain(k);
                 return mount_hit_t{.link = p.link,

@@ -693,11 +693,11 @@ class child_registry_t {
      * same-named peers stay distinct and a peer is never reachable through the wrong
      * module. A point-to-point child resolves no peer at all — and neither does anything, on
      * a target that closed the bus module out (`tr::net::bus_of`, #375 deliverable 3).
+     * @param eg The child's @ref child_t::egress, the one the caller routes by.
      * @return The directed per-peer endpoint and the session it was resolved for; no link if
      *         this child has no such peer.
      */
-    [[nodiscard]] static peer_route_t resolve_peer(const child_t& child, std::string_view peer) {
-        const egress_t eg = child.egress();
+    [[nodiscard]] static peer_route_t resolve_peer(egress_t eg, std::string_view peer) {
         if (eg.link == nullptr) return {};
         // The shape `add` stamped is this same question, so it is not asked twice.
         bus_link_t* const bus = bus_of(*eg.link);
