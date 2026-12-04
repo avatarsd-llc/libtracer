@@ -407,17 +407,13 @@ class ws_server_transport_t final : public stream_server_base_t {
         session_t* slot_ = nullptr;
     };
 
+    friend class slot_server_t;  // send_retained calls send_record
+
     /** @brief The one send body: frame @p parts as one BINARY message, then to every open
      *         peer (@p to null) or to @p to alone, in @p lane, keeping @p value if it waits. */
     void send_record(session_base_t* to, std::span<const std::span<const std::byte>> parts,
                      const graph::value_t* value, const graph::delivery_lane_t& lane,
                      std::uint32_t tenancy);
-
-    /** @brief A retained send's message laid out on the stack for `send_record`; a value
-     *         too wide for that takes the base's copy path. */
-    void send_retained(session_base_t* to, std::span<const std::span<const std::byte>> head,
-                       const graph::value_t& value, const graph::delivery_lane_t& lane,
-                       std::uint32_t tenancy);
 
     /** @brief One fresh slot with its handshake buffer, frame-ingress state, reassembler and
      *         facade. */

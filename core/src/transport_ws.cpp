@@ -299,25 +299,7 @@ void ws_server_transport_t::send_to(std::uint64_t to,
                                     std::span<const std::span<const std::byte>> head,
                                     const graph::value_t& value,
                                     const graph::delivery_lane_t& lane) {
-    send_retained(nullptr, head, value, lane, epoch_.of(to));
-}
-
-void ws_server_transport_t::send_retained(session_base_t* to,
-                                          std::span<const std::span<const std::byte>> head,
-                                          const graph::value_t& value,
-                                          const graph::delivery_lane_t& lane,
-                                          std::uint32_t tenancy) {
-    std::array<std::span<const std::byte>, kMaxServerIov> parts;
-    const std::size_t n = retained_parts(parts, head, value);
-    if (n > parts.size()) {  // too wide for the stack table: the base's copy path
-        lower_retained(egress_source(), head, value,
-                       [&](std::span<const std::span<const std::byte>> iov) {
-                           send_record(to, iov, nullptr, {}, tenancy);
-                       });
-        return;
-    }
-    send_record(to, std::span<const std::span<const std::byte>>(parts.data(), n), &value, lane,
-                tenancy);
+    send_retained(*this, nullptr, head, value, lane, epoch_.of(to));
 }
 
 void ws_server_transport_t::send_record(session_base_t* to,
@@ -370,8 +352,8 @@ void ws_server_transport_t::peer_endpoint_t::send_to(
 void ws_server_transport_t::peer_endpoint_t::send_to(
     std::uint64_t to, std::span<const std::span<const std::byte>> head, const graph::value_t& value,
     const graph::delivery_lane_t& lane) {
-    static_cast<ws_server_transport_t&>(server_of(*slot_))
-        .send_retained(slot_, head, value, lane, generation_for(slot_->gen_seq, to));
+    send_retained(static_cast<ws_server_transport_t&>(server_of(*slot_)), slot_, head, value, lane,
+                  generation_for(slot_->gen_seq, to));
 }
 
 void ws_server_transport_t::peer_endpoint_t::send(std::span<const std::span<const std::byte>> head,

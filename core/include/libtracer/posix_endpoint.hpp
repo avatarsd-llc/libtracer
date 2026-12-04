@@ -24,6 +24,7 @@
  */
 #pragma once
 
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -36,6 +37,7 @@
 #include "libtracer/egress.hpp"
 #include "libtracer/function_ref.hpp"
 #include "libtracer/inline_fn.hpp"
+#include "libtracer/iov_table.hpp"
 #include "libtracer/mem_heap.hpp"
 #include "libtracer/mem_poly_ptr.hpp"
 #include "libtracer/sync.hpp"
@@ -1235,6 +1237,28 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
      */
     void send_session(session_base_t& s, std::span<const ::iovec> rec, const graph::value_t* value,
                       const graph::delivery_lane_t& lane, std::uint32_t tenancy);
+
+    /**
+     * @brief A retained send's record laid out on the stack for @p server's `send_record`; a
+     *        value too wide for that takes the base's copy path.
+     */
+    template <class Server>
+    static void send_retained(Server& server, session_base_t* to,
+                              std::span<const std::span<const std::byte>> head,
+                              const graph::value_t& value, const graph::delivery_lane_t& lane,
+                              std::uint32_t tenancy) {
+        std::array<std::span<const std::byte>, kMaxInlineIov> parts;
+        const std::size_t n = retained_parts(parts, head, value);
+        if (n > parts.size()) {  // too wide for the stack table: the base's copy path
+            lower_retained(server.egress_source(), head, value,
+                           [&](std::span<const std::span<const std::byte>> iov) {
+                               server.send_record(to, iov, nullptr, {}, tenancy);
+                           });
+            return;
+        }
+        server.send_record(to, std::span<const std::span<const std::byte>>(parts.data(), n), &value,
+                           lane, tenancy);
+    }
 
     /**
      * @name Variance points (runtime virtuals — ADR-0047 §4 wiring-frequency).
