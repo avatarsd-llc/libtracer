@@ -17,14 +17,14 @@
  *     connection → stream) and its handle-ownership discipline: a handle is
  *     closed by its own connection's final event. A connection closes itself on
  *     its SHUTDOWN_COMPLETE, with the frame stream it still holds; a webtransport
- *     stream closes itself on its own SHUTDOWN_COMPLETE. Each close runs on that
- *     connection's msquic thread, where msquic runs it inline. No callback closes,
- *     or waits on, another connection's handle; the listener only shuts a departed
- *     peer down. A stream that never started is closed where it was opened.
+ *     stream closes itself on its own SHUTDOWN_COMPLETE. msquic allows a handle to
+ *     be closed from its own callbacks. No callback closes another connection's
+ *     handle; the listener only shuts a departed peer down. A stream that never
+ *     started, and a dial that never started, are closed where they were opened.
  *   - The 4-step teardown ordering (ASan-audited): ListenerClose first (blocks
  *     until listener callbacks drain — no new peer can slip in), then
- *     ConnectionShutdown of the link's one connection (waits for nothing;
- *     pending sends complete Canceled, freeing their buffers), then
+ *     ConnectionShutdown of the link's one connection (only queues; pending
+ *     sends complete Canceled, freeing their buffers), then
  *     ConfigurationClose, then RegistrationClose (blocks until the connection
  *     has closed its own handle), then MsQuicClose.
  *   - The TSan annotations restating msquic's two happens-before contracts —
@@ -452,9 +452,8 @@ class msquic_endpoint_t {
      * re-enable) — `transport_vertex_t::make_connection` arms every link it wires
      * unconditionally. The re-enable happens UNDER @ref conn_m on purpose: the
      * final event nulls `frame_stream` under the same lock before it closes the stream, so
-     * the handle read here cannot be one that is already closing. Deadlock-free
-     * because StreamReceiveSetEnabled never runs a callback inline — it always
-     * delegates to the connection's worker.
+     * the handle read here cannot be one that is already closing. Safe under
+     * conn_m because StreamReceiveSetEnabled never runs a callback inline.
      */
     void open_delivery_gate() {
         if (!rx_held.exchange(false, std::memory_order_acq_rel)) return;  // never held / already
@@ -705,8 +704,13 @@ class msquic_endpoint_t {
         if (QUIC_FAILED(api->ConnectionStart(c, config, QUIC_ADDRESS_FAMILY_UNSPEC, host.c_str(),
                                              peer_port))) {
             link_established.store(false, std::memory_order_relaxed);  // nothing started
-            // No event will ever reach this connection, so it cannot close itself.
-            conn = nullptr;
+            // Never started, so closed where it was opened. The close delivers the
+            // connection's final event with AppCloseInProgress set, and conn_cb then leaves
+            // the handle alone.
+            {
+                const std::lock_guard lock(conn_m);
+                conn = nullptr;
+            }
             api->ConnectionClose(c);
             return false;
         }
@@ -787,17 +791,13 @@ class msquic_endpoint_t {
         if (listener != nullptr) api->ListenerClose(listener);
         // 2. Shut the link's connection down: `conn` is every connection this link has,
         //    since a listener admits a new peer only once the previous one has closed
-        //    itself. A peer that is up is told (in-flight sends complete Canceled, buffers
-        //    freed); one that never came up is dropped silently. This waits for nothing;
-        //    the connection then closes its own streams and itself on their final events.
+        //    itself. In-flight sends complete Canceled, buffers freed. This only queues;
+        //    msquic's own close period bounds how long the connection takes to reach its
+        //    final event, where it closes its streams and itself.
         {
             const std::lock_guard lock(conn_m);
             if (conn != nullptr)
-                api->ConnectionShutdown(conn,
-                                        up.load(std::memory_order_relaxed)
-                                            ? QUIC_CONNECTION_SHUTDOWN_FLAG_NONE
-                                            : QUIC_CONNECTION_SHUTDOWN_FLAG_SILENT,
-                                        0);
+                api->ConnectionShutdown(conn, QUIC_CONNECTION_SHUTDOWN_FLAG_NONE, 0);
         }
         // 3+4. Parents last: configuration, then the registration, which blocks until every
         //    connection has closed its own handle, then the api table itself.
@@ -883,7 +883,8 @@ class msquic_endpoint_t {
                     }
                     if (stream != nullptr) self->api->StreamClose(stream);
                 }
-                self->api->ConnectionClose(conn_h);
+                // A dial that never started was closed where it was opened (@ref dial).
+                if (!ev->SHUTDOWN_COMPLETE.AppCloseInProgress) self->api->ConnectionClose(conn_h);
                 return QUIC_STATUS_SUCCESS;
             default:
                 return QUIC_STATUS_SUCCESS;
@@ -903,10 +904,11 @@ class msquic_endpoint_t {
         // ONE peer at a time (the tcp_transport_t / ws_server_transport_t model): a new
         // peer is admitted only once the previous connection has closed itself, which
         // clears `conn`. Until then the new one is refused, and a previous peer that is
-        // not up (departed, or never finished its handshake) is shut down so that it
-        // finishes; the shutdown only queues, so nothing here waits on that connection.
-        // Once `conn` is clear, every callback of the previous connection has run and its
-        // departure has been reported, so the RX state is safe to reset for the new peer.
+        // not up is shut down so that it closes. The check and the install share one
+        // hold of conn_m, so two arrivals cannot both take the slot. Once `conn` is
+        // clear, the previous connection has reported its departure and its last RX
+        // callback has run, so the RX state is safe to reset for the new peer.
+        HQUIC c = ev->NEW_CONNECTION.Connection;
         {
             const std::lock_guard lock(self->conn_m);
             if (self->conn != nullptr) {
@@ -915,17 +917,19 @@ class msquic_endpoint_t {
                                                   0);
                 return QUIC_STATUS_CONNECTION_REFUSED;
             }
+            self->conn = c;
         }
         self->reset_rx();
 
-        HQUIC c = ev->NEW_CONNECTION.Connection;
         self->api->SetCallbackHandler(c, reinterpret_cast<void*>(&msquic_endpoint_t::conn_cb),
                                       self);
         const QUIC_STATUS st = self->api->ConnectionSetConfiguration(c, self->config);
-        if (QUIC_FAILED(st)) return st;  // msquic tears the rejected connection down
-        const std::lock_guard lock(self->conn_m);
-        self->conn = c;
-        return QUIC_STATUS_SUCCESS;
+        if (QUIC_FAILED(st)) {
+            // msquic tears the refused connection down, and no event of it reaches conn_cb.
+            const std::lock_guard lock(self->conn_m);
+            self->conn = nullptr;
+        }
+        return st;
     }
     /** @} */
 

@@ -247,7 +247,7 @@ struct webtransport_transport_t::impl_t : msquic_endpoint_t {
      */
     HQUIC open_stream(QUIC_STREAM_OPEN_FLAGS flags, stream_ctx_t::kind_t kind,
                       std::span<const std::uint8_t> preamble, HQUIC expect = nullptr) {
-        const std::lock_guard lock(conn_m);
+        std::unique_lock lock(conn_m);
         HQUIC on_conn = conn;
         if (on_conn == nullptr) return nullptr;                      // tearing down
         if (expect != nullptr && expect != on_conn) return nullptr;  // replaced
@@ -268,7 +268,11 @@ struct webtransport_transport_t::impl_t : msquic_endpoint_t {
         ctx->h = s;
         tsan_release(ctx);  // publish the ctx to its callbacks (see the base header)
         if (QUIC_FAILED(api->StreamStart(s, QUIC_STREAM_START_FLAG_NONE))) {
-            api->StreamClose(s);  // drains its callbacks: nothing references the ctx after
+            // Closed where it was opened, with conn_m released first: the close may deliver
+            // the stream's final event inline, and that event takes conn_m. The ctx never
+            // joined `ctxs`, so the event leaves it to be freed here.
+            lock.unlock();
+            api->StreamClose(s);
             mem::drop_in(ctxs.source(), ctx);
             return nullptr;
         }
@@ -1025,7 +1029,8 @@ webtransport_transport_t::~webtransport_transport_t() = default;  // ~impl_t run
 // such a link is inert — never ok(), never up, sends nothing, counts nothing.
 
 void webtransport_transport_t::shut_down() {
-    // Shuts down and waits for nothing: the destructor's teardown closes every handle.
+    // Shuts down and waits for nothing: each handle closes on its connection's final event,
+    // which the destructor's teardown waits for.
     if (impl_) impl_->shut();
 }
 

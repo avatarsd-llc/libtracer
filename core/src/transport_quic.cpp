@@ -126,20 +126,19 @@ struct quic_transport_t::impl_t : msquic_endpoint_t {
      */
     void on_connected(HQUIC c) override {
         if (listen) return;
-        bool opened = false;
+        HQUIC stream = nullptr;
         {
             const std::lock_guard lock(conn_m);
-            HQUIC stream = nullptr;
             if (QUIC_SUCCEEDED(api->StreamOpen(c, QUIC_STREAM_OPEN_FLAG_NONE, &impl_t::stream_cb,
-                                               this, &stream))) {
-                opened = QUIC_SUCCEEDED(api->StreamStart(stream, QUIC_STREAM_START_FLAG_NONE));
-                if (opened)
-                    frame_stream = stream;
-                else
-                    api->StreamClose(stream);  // never started: no callback can be pending
+                                               this, &stream)) &&
+                QUIC_SUCCEEDED(api->StreamStart(stream, QUIC_STREAM_START_FLAG_NONE))) {
+                frame_stream = stream;
+                return;
             }
         }
-        if (!opened) shutdown_conn(0);  // a local refusal, not the peer's fault
+        // Not started: closed where it was opened, after conn_m is released.
+        if (stream != nullptr) api->StreamClose(stream);
+        shutdown_conn(0);  // a local refusal, not the peer's fault
     }
 };
 
@@ -212,7 +211,8 @@ quic_transport_t::~quic_transport_t() = default;  // ~impl_t runs the base teard
 // such a link is inert — never ok(), never up, sends nothing, counts nothing.
 
 void quic_transport_t::shut_down() {
-    // Shuts down and waits for nothing: the destructor's teardown closes every handle.
+    // Shuts down and waits for nothing: each handle closes on its connection's final event,
+    // which the destructor's teardown waits for.
     if (impl_) impl_->shut();
 }
 
