@@ -43,6 +43,21 @@ inline constexpr peer_handle_t kSolePeerHandle{0, 1};
 }
 
 /**
+ * @brief A generation no link of this process has drawn: never 0, which names no peer.
+ *
+ * One counter for the process, so a link made again does not start at a value the one before it
+ * used. Drawn on cold paths only; a send loads the word it was drawn into. A value repeats after
+ * 2^32 draws process-wide, shared by all links.
+ */
+[[nodiscard]] inline std::uint32_t draw_generation() noexcept {
+    static constinit std::atomic<std::uint32_t> next{1};
+    std::uint32_t gen = 0;
+    do gen = next.fetch_add(1, std::memory_order_relaxed);
+    while (gen == 0);
+    return gen;
+}
+
+/**
  * @brief The generation a send is for: the one token @p to carries, or for a token that
  *        carries none @p word's now. Read at the send's entry, and compared with @p word where
  *        the frame enters the egress.
@@ -58,8 +73,10 @@ inline constexpr peer_handle_t kSolePeerHandle{0, 1};
  *
  * One word per link. It moves when the link's connection departs (a flat server: when its
  * last open session does) and at no other time, so an arrival does not change it and what was
- * made while nobody was connected is for whoever connects next. The owner moves it before the
- * departed connection's egress closes; a sender compares it where the frame enters the egress.
+ * made while nobody was connected is for whoever connects next. Every value is drawn
+ * from the process's one counter (@ref draw_generation), so a link made again has another one. The
+ * owner moves it before the departed connection's egress closes; a sender compares it where the
+ * frame enters the egress.
  */
 class link_epoch_t {
    public:
@@ -80,16 +97,13 @@ class link_epoch_t {
 
     /** @brief The connection departed. One mover at a time: the owner serializes its
      *         departures. */
-    void move() noexcept {
-        word_.store(next_generation(word_.load(std::memory_order_relaxed)),
-                    std::memory_order_release);
-    }
+    void move() noexcept { word_.store(draw_generation(), std::memory_order_release); }
 
     /** @brief The word @ref of compares with, for a sender inside the egress. */
     [[nodiscard]] const std::atomic<std::uint32_t>& word() const noexcept { return word_; }
 
    private:
-    std::atomic<std::uint32_t> word_{1}; /**< @brief Never 0. */
+    std::atomic<std::uint32_t> word_{draw_generation()}; /**< @brief Never 0. */
 };
 
 }  // namespace tr::net
