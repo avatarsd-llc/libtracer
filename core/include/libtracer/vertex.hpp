@@ -2290,6 +2290,9 @@ class vertex_t {
      *        link @p link — the per-vertex half of peer-departure eviction (RFC-0009
      *        §D, extended to link teardown).
      *
+     * An edge made on a flat link carries that link's epoch, and the departure, which names the
+     * link alone, takes it whichever epoch it is: the link's departures come one at a time.
+     *
      * Matches each active slot on the link it was ADMITTED over: the cold half's
      * `subscriber_remote_t::link` when it carries one (compared to @p pair by `same_link`,
      * #1941), and otherwise its `subscriber_remote_t::caller` (compared to @p link) — the
@@ -2380,7 +2383,7 @@ class vertex_t {
      * (#1056).
      *
      * @param link  The pair of the link the refusal arrived on (`same_link` as the edge's
-     *              delivery link).
+     *              delivery link, whichever epoch of a flat link the edge carries).
      * @param route The refused route — the whole TLV bytes echoed by the rejecting hop: a
      *              canonical PATH, or (RFC-0024 §7.1 amendment 1) the PAIR-spelled `PATH` a
      *              reverse-list delivery was refused as (RFC-0029 §4.2).

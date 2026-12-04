@@ -1510,8 +1510,9 @@ class fwd_router_t {
      * between two receive threads, or between this and a redial, agrees by construction.
      *
      * Each tier also answers the PAIR the edge stores (#1941): the slot's connection vertex,
-     * and on the bus tier the peer under it. The tier test is the only shape test, so a flat
-     * child's per-session handle (`transport_t::inbound_peer`) never reaches a pair.
+     * and under it the peer on the bus tier, the link's epoch on the flat one. The tier test is the
+     * only shape test, so a flat child's per-session handle (`transport_t::inbound_peer`) never
+     * reaches a pair.
      *
      * It IS the `graph::link_id_fn_t` the resolver calls: @p ctx is the router (this supplier
      * has state, unlike the subject one), and the receive context comes back out of the

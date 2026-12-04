@@ -1660,15 +1660,19 @@ graph::carried_link_t fwd_router_t::link_id_of(void* ctx, const graph::inbound_r
         if (fresh.valid()) cache->put(inbound.peer, fresh);
         return {fresh, at};
     }
-    // The FLAT tier: one link, one name, one word — and a pair with no peer in it.
+    // The FLAT tier: one link, one name, one word — and a pair with the link's epoch in it,
+    // never a session's handle. Read on the link's own receive thread, inside the delivery this
+    // subscribe arrived in: the connection that is delivering has not departed yet, so the
+    // epoch is its own (`terminus_peer` on the binding).
+    const graph::link_pair_t at{.conn = conn, .peer = rx->entry->bound().link->link_epoch()};
     if (const std::uint64_t bits = rx->link_token.load(std::memory_order_relaxed); bits != 0)
-        return {graph::link_id_t::from_bits(bits), {.conn = conn}};
+        return {graph::link_id_t::from_bits(bits), at};
     // An empty name mints nothing (`link_index_t`'s #1056 empty-key rule), so neither tier
     // tests for one. A refused mint answers the invalid id, whose bits are this word's own
     // "no token" (0), so it is stored as is: the next subscribe asks again.
     const graph::link_id_t fresh = self->graph_.intern_link(inbound.link);
     rx->link_token.store(fresh.bits(), std::memory_order_relaxed);
-    return {fresh, {.conn = conn}};
+    return {fresh, at};
 }
 
 std::string_view fwd_router_t::link_name_of(graph::link_pair_t link,
@@ -2480,6 +2484,9 @@ graph::wire_target_split_t fwd_router_t::split_subscriber_target(
         return s ? *s : std::string_view{};
     };
 
+    // Bracketed as `link_name_of` is: `subscribe_toward` gets here with no frame open, and the
+    // descent and the epoch below read the link itself.
+    const frame_scope_t scope;
     const mount_hit_t hit = resolve_mount_by(registry_, key_at, key_retain);
     // NO mount at all is the one outcome that is not an error: the target names something
     // this node terminates, which each caller answers for itself (RFC-0021 §4.B.2 / §7 q3 at
@@ -2493,10 +2500,13 @@ graph::wire_target_split_t fwd_router_t::split_subscriber_target(
     if (hit.link == nullptr || !hit.peer.empty() || walk.end_of(hit.strip_k) >= key.size())
         return graph::wire_target_split_t{.unroutable = true};
     // The residual packed records are reused verbatim: the key suffix IS the route payload.
-    return graph::wire_target_split_t{.link = hit.link_name,
-                                      .residual = key.subspan(walk.end_of(hit.strip_k)),
-                                      .token = mount_token(graph_, hit),
-                                      .pair = {.conn = hit.mount->conn_slot}};
+    // The link's epoch is read on the SUBSCRIBING thread, outside the mount's own delivery: it
+    // names whoever is connected there now, or with nobody connected whoever connects next.
+    return graph::wire_target_split_t{
+        .link = hit.link_name,
+        .residual = key.subspan(walk.end_of(hit.strip_k)),
+        .token = mount_token(graph_, hit),
+        .pair = {.conn = hit.mount->conn_slot, .peer = hit.link->link_epoch()}};
 }
 
 graph::result_t<void> fwd_router_t::subscribe_toward(const graph::path_t& producer,
@@ -2568,8 +2578,8 @@ void fwd_router_t::deliver_remote(const graph::remote_delivery_t& sub, const gra
     // (`sub.return_route`) stays alive for this call even if the slot is concurrently
     // unsubscribed.
     transport_t* out = link;
-    // The session the edge was made with (#2923): its handle, checked where the push enters
-    // that session's egress. A link with no per-session endpoint ignores it.
+    // The session the edge was made with (#2923), or on a flat link the epoch: checked where the
+    // push enters the egress. A link with neither ignores it.
     std::uint64_t to = sub.link.peer.bits();
     std::span<const std::byte> dst = route;
     stack_writer_t<6> ref_head;  // the PAIR-chain form's PATH header; empty for the full route

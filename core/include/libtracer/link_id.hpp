@@ -23,6 +23,7 @@
 #include <type_traits>
 
 #include "libtracer/pair.hpp"
+#include "libtracer/peer_handle.hpp"
 
 namespace tr::graph {
 
@@ -89,9 +90,11 @@ static_assert(std::is_trivially_copyable_v<link_id_t>);
  * never moves and the slot alone stands for the mount's name for the node's lifetime.
  *
  * **What makes two of them the same link** is `same_link`: the slot, and the peer's whole
- * handle, generation included. A bus peer's NAME carries its tenancy (`p<slot>~<gen>`), so
- * a reused slot is a different session, and the handle compare is the name compare with the
- * name taken out: a departure evicts exactly the edges its session admitted.
+ * handle, generation included. A flat link's edge carries the link's epoch there, which names
+ * one of its successive connections, and the link as a whole is all of them. A bus peer's NAME
+ * carries its tenancy (`p<slot>~<gen>`), so a reused slot is a different session, and the handle
+ * compare is the name compare with the name taken out: a departure evicts exactly the edges its
+ * session admitted.
  *
  * A default-constructed value names no link (@ref valid is false).
  */
@@ -101,22 +104,27 @@ struct link_pair_t {
 
     /** @brief The slot of the link's connection vertex; @ref kNoConn ⇒ no link. */
     std::uint32_t conn = kNoConn;
-    /** @brief The bus peer under it; not valid ⇒ the link itself, not one of its peers. */
+    /** @brief The bus peer under it, or on a flat link the epoch the edge was made in
+     *         (`tr::net::link_epoch_t`); not valid ⇒ the link itself. */
     net::peer_handle_t peer{};
 
     /** @brief True iff this names a link. */
     [[nodiscard]] constexpr bool valid() const noexcept { return conn != kNoConn; }
 
-    /** @brief True iff this names one peer of a bus link rather than the link itself. */
+    /** @brief True iff this names one peer of a bus link, or one epoch of a flat one, rather
+     *         than the link itself. */
     [[nodiscard]] constexpr bool has_peer() const noexcept { return peer.valid(); }
 
     /** @brief Exact equality, generation included; an invalid pair equals another one,
-     *         which is why delivery and eviction compare with `same_link`. */
+     *         which is why eviction compares with `same_link`. */
     [[nodiscard]] friend constexpr bool operator==(link_pair_t, link_pair_t) noexcept = default;
-    /** @brief True iff @p a and @p b both name a link and it is the same one: the same slot
-     *         and the same peer session (see above). */
-    [[nodiscard]] friend constexpr bool same_link(link_pair_t a, link_pair_t b) noexcept {
-        return a.valid() && a == b;
+    /** @brief True iff the edge link @p edge is @p of, the link asked about: the same slot,
+     *         and the same peer (see above). An edge of any epoch is the link's own, so it is
+     *         an @p of that names no peer; a bus peer's edge is only its peer's. */
+    [[nodiscard]] friend constexpr bool same_link(link_pair_t edge, link_pair_t of) noexcept {
+        return edge.valid() && edge.conn == of.conn &&
+               (edge.peer == of.peer ||
+                (!of.has_peer() && edge.peer.index == net::link_epoch_t::kIndex));
     }
 };
 

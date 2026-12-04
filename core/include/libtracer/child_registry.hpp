@@ -706,14 +706,16 @@ class child_registry_t {
     /**
      * @brief @ref resolve_peer by the peer's HANDLE — the link a stored PAIR names (#1941).
      *
-     * An invalid @p peer names @p child's own link, whatever its shape: a pair carries a peer
-     * exactly when the slot it was read from was a bus mount. A valid one is resolved by the
-     * bus's @ref bus_link_t::peer_link_of, so no name is formatted or compared.
+     * An invalid @p peer names @p child's own link, whatever its shape, and so does an epoch
+     * (@ref link_epoch_t), which that link's own send checks: a pair carries a bus peer exactly
+     * when the slot it was read from was a bus mount. That one is resolved by the bus's
+     * @ref bus_link_t::peer_link_of, so no name is formatted or compared.
      * @return The link or directed per-peer endpoint; nullptr for a tombstone or no such peer.
      */
     [[nodiscard]] static transport_t* resolve_peer(const child_t& child, peer_handle_t peer) {
         const egress_t eg = child.egress();
-        if (!peer.valid() || eg.link == nullptr) return eg.link;
+        if (!peer.valid() || peer.index == link_epoch_t::kIndex || eg.link == nullptr)
+            return eg.link;
         bus_link_t* const bus = bus_of(*eg.link);
         return bus == nullptr ? nullptr : bus->peer_link_of(peer);
     }
