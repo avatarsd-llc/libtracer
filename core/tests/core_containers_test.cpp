@@ -17,6 +17,7 @@
  */
 
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <map>
 #include <string_view>
@@ -451,6 +452,50 @@ void test_poly_ptr() {
     check(!r && g_live == 0, "poly: a refusal is an empty owner and builds nothing");
 }
 
+// This executable binds `kCxxExceptions = false`: the test below exercises that arm.
+static_assert(!tr::mem::kCxxExceptions, "this executable runs the C-allocation arm");
+// The largest size the aligned arm admits rounds up to the alignment without wrapping.
+static_assert((((SIZE_MAX - 63) + 63) & ~std::size_t{63}) == SIZE_MAX - 63);
+
+/**
+ * @brief `heap_source_t` on the `kCxxExceptions = false` arm: exhaustion is a `nullptr` from
+ *        the C allocation functions, on both the plain and the over-aligned form, and a block
+ *        it serves comes back through the same pair.
+ *
+ * This executable is built without exceptions and binds `kCxxExceptions = false`
+ * (`no_exceptions/`), so this is the one host run of that arm. A request no heap can serve
+ * (more than half the address space, on 32-bit targets too) stands in for exhaustion, and
+ * sizes at the top of `size_t` pin that the aligned arm's rounding refuses instead of wrapping.
+ * A host runtime catches its own throw, so the no-exceptions runtime behaviour cannot be
+ * reproduced here.
+ */
+void test_heap_source_refuses_by_value() {
+    // Read back through a volatile, so the compiler cannot assume the draw succeeded.
+    constexpr std::size_t kHuge = SIZE_MAX / 2 + 1;
+    void* volatile got = tr::mem::heap_source_t::acquire(kHuge, 1);
+    check(got == nullptr, "heap: an unservable request is refused by value");
+    got = tr::mem::heap_source_t::acquire(kHuge, 64);
+    check(got == nullptr, "heap: an unservable over-aligned request is refused by value");
+    got = tr::mem::heap_source().try_alloc(kHuge, 8);
+    check(got == nullptr, "heap: the virtual entry refuses the same way");
+    for (const std::size_t align : {std::size_t{64}, std::size_t{4096}}) {
+        for (const std::size_t bytes :
+             {SIZE_MAX - (align - 1), SIZE_MAX - (align - 1) + 1, std::size_t{SIZE_MAX}}) {
+            got = tr::mem::heap_source_t::acquire(bytes, align);
+            check(got == nullptr, "heap: an over-aligned size at the top of size_t is refused");
+        }
+    }
+    for (const std::size_t align : {std::size_t{1}, std::size_t{8}, std::size_t{64}}) {
+        void* const p = tr::mem::heap_source_t::acquire(24, align);
+        check(p != nullptr && reinterpret_cast<std::uintptr_t>(p) % align == 0,
+              "heap: a small block is served at its alignment");
+        tr::mem::heap_source_t::reclaim(p, 24, align);
+    }
+    void* const z = tr::mem::heap_source_t::acquire(0, 1);
+    check(z != nullptr, "heap: a zero-byte request still gets a block of its own");
+    tr::mem::heap_source_t::reclaim(z, 0, 1);
+}
+
 }  // namespace
 
 /** @brief Run every section; the exit code is the failure count. */
@@ -462,5 +507,6 @@ int main() {
     test_chunked_map();
     test_function_ref();
     test_poly_ptr();
+    test_heap_source_refuses_by_value();
     return tr::testing::summary("core_containers");
 }

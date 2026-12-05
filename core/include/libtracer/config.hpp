@@ -486,6 +486,27 @@ struct default_config_t {
     static constexpr bool kSlabPool = true;
 
     /**
+     * @brief Whether this build's C++ runtime reports an exhausted heap by a throw the nothrow
+     *        `operator new` can catch; it picks how `tr::mem::heap_source_t` draws.
+     *
+     * `true`: the platform heap is the global nothrow `operator new` / `operator delete`, so a
+     * test or a deployment that replaces them sees every block. `false`: it is `std::malloc` /
+     * `std::aligned_alloc` / `std::free`. A libstdc++ built without exceptions (for example
+     * ESP-IDF with C++ exceptions off) implements the nothrow `operator new` through the
+     * throwing one, so it cannot be relied on to return `nullptr`; the C allocation functions
+     * do on every runtime.
+     *
+     * `false` is always safe. `true` requires exceptions: a translation unit built without them
+     * under `true` fails a `static_assert`. One value per build, so every translation unit uses
+     * the same pair. The ESP-IDF component binds it from `CONFIG_COMPILER_CXX_EXCEPTIONS`, the
+     * PlatformIO package's generated fragment from the compiler's `__cpp_exceptions` (and a
+     * fragment of your own it yields to must bind `false` in a build without exceptions), and
+     * the MCU footprint configuration binds `false`. Override fragment:
+     * `static constexpr bool kCxxExceptions = false;`
+     */
+    static constexpr bool kCxxExceptions = true;
+
+    /**
      * @brief The static arena's size in bytes, where @ref kSlabPool is `false` (ADR-0083
      *        Decision 4, #1783).
      *
@@ -1608,6 +1629,19 @@ inline constexpr std::size_t kThreadStackArenaBytes = tr::graph::config_t::kThre
  *        `tr::mem::default_root()` is `tr::mem::heap_source()`.
  */
 inline constexpr bool kHeapRoot = !kSlabPool && kArenaBytes == 0;
+
+/** @brief @ref tr::graph::default_config_t::kCxxExceptions for this build. */
+inline constexpr bool kCxxExceptions = tr::graph::config_t::kCxxExceptions;
+/** @brief Whether THIS translation unit is compiled with exceptions; checks the knob above. */
+#if defined(__cpp_exceptions) && __cpp_exceptions
+inline constexpr bool kTuHasExceptions = true;
+#else
+inline constexpr bool kTuHasExceptions = false;
+#endif
+static_assert(!kCxxExceptions || kTuHasExceptions,
+              "kCxxExceptions is true but this translation unit has no exceptions: bind "
+              "`static constexpr bool kCxxExceptions = false;` in the build's config override "
+              "(false is always safe)");
 
 }  // namespace tr::mem
 
