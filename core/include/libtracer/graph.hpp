@@ -3752,9 +3752,9 @@ class graph_t {
                                                              mem::block_source_t* walk,
                                                              const read_gate_t& gate) const;
     // ... and `gate` is the door's read_gate_t: the seam runs only while it holds. `await`
-    // passes none yet (it judges once at arm time).
+    // passes an empty gate (it judges once at arm time).
     [[nodiscard]] result_t<value_ref_t> read_handler_gated(vertex_t* v,
-                                                           const read_gate_t& gate = {}) const;
+                                                           const read_gate_t& gate) const;
     // A COMPOSED read's value (a folded listing, a folded subtree, a field TLV) given a
     // published value's shape: one block from the graph's value source (#2052), whose refusal
     // is BACKPRESSURE by value (#477), never a throw.
