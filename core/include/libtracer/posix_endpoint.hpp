@@ -1241,7 +1241,7 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
      *        value too wide for that takes the base's copy path.
      */
     template <class Server>
-    static void send_retained(Server& server, session_base_t* to,
+    static void send_delivery(Server& server, session_base_t* to,
                               std::span<const std::span<const std::byte>> head,
                               const graph::value_t& value, const graph::delivery_lane_t& lane,
                               std::uint32_t tenancy) {

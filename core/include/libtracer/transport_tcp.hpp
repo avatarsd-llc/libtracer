@@ -516,7 +516,7 @@ class tcp_server_transport_t final : public stream_server_base_t {
         session_t* slot_ = nullptr;
     };
 
-    friend class slot_server_t;  // send_retained calls send_record
+    friend class slot_server_t;  // send_delivery calls send_record
 
     /** @brief The one send body: prefix @p parts into one record, then to every open peer
      *         (@p to null) or to @p to alone, in @p lane, keeping @p value if it waits. With

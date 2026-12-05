@@ -435,7 +435,7 @@ void tcp_server_transport_t::send_to(std::uint64_t to,
                                      std::span<const std::span<const std::byte>> head,
                                      const graph::value_t& value,
                                      const graph::delivery_lane_t& lane) {
-    send_retained(*this, nullptr, head, value, lane, epoch_.of(to));
+    send_delivery(*this, nullptr, head, value, lane, epoch_.of(to));
 }
 
 void tcp_server_transport_t::send_record(session_base_t* to,
@@ -476,7 +476,7 @@ void tcp_server_transport_t::peer_endpoint_t::send_to(
 void tcp_server_transport_t::peer_endpoint_t::send_to(
     std::uint64_t to, std::span<const std::span<const std::byte>> head, const graph::value_t& value,
     const graph::delivery_lane_t& lane) {
-    send_retained(static_cast<tcp_server_transport_t&>(server_of(*slot_)), slot_, head, value, lane,
+    send_delivery(static_cast<tcp_server_transport_t&>(server_of(*slot_)), slot_, head, value, lane,
                   generation_for(slot_->gen_seq, to));
 }
 
