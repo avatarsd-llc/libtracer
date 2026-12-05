@@ -3168,7 +3168,8 @@ class graph_t {
      */
     struct delivery_drops_t {
         /** @brief A subscription edge's target PATH resolved to no live vertex (retired, or
-         *         never created). */
+         *         never created), or a store whose vertex was retired after the write resolved
+         *         it (RFC-0009 §B.6.1): one per such store, which stores and delivers nothing. */
         std::uint64_t no_target = 0;
         /** @brief A WRITE was refused by the target's `:acl` (#81, #1068). Counted on EVERY
          *         plane the value-write path is entered from — an API `write`, a

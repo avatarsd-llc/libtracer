@@ -33,8 +33,11 @@
  *   must answer success or `NOT_FOUND`, and none may crash.
  * - **Ring arm follows the write's role** (#2115). An admission filter parks a write after it
  *   read the role. Retiring `/s` and reviving it as a STREAM under a write that read
- *   STORED_VALUE must deliver the value exactly once (it used to be queued AND delivered, so
- *   the next drain delivered it again). Retiring a STREAM `/s` under a write that read STREAM,
+ *   STORED_VALUE must deliver that value to nobody (it used to be queued AND delivered, so the
+ *   next drain delivered it again; then delivered once to the next registration's subscriber).
+ *   RFC-0009 §B.6.1: a retire clears the stored value and the subscriber list, and the revived
+ *   path reads `not_found` until its new owner writes, so a write the retire overtook stores
+ *   and delivers nothing there. Retiring a STREAM `/s` under a write that read STREAM,
  *   with no revive, must push nothing and create no ring on the placeholder.
  */
 
@@ -479,9 +482,12 @@ tr::graph::result_t<void> write_parked(graph_t& g, vertex_handle_t h, admit_park
     return r;
 }
 
-/** @brief A write that read STORED_VALUE, overlapped by a revive as STREAM, delivers once. */
+/**
+ * @brief A write that read STORED_VALUE, overlapped by a retire and a revive as STREAM, delivers
+ *        nothing to the revived vertex (RFC-0009 §B.6.1); the next write delivers once.
+ */
 void stored_to_stream_delivers_once() {
-    std::printf("a STORED_VALUE write overlapped by a revive as STREAM delivers once:\n");
+    std::printf("a STORED_VALUE write overlapped by a revive as STREAM delivers nothing:\n");
     graph_t g;
     const path_t at("/s");
     admit_park_t park;
@@ -508,7 +514,7 @@ void stored_to_stream_delivers_once() {
     });
     check(r.has_value(), "the overlapped write succeeds under the role it read");
     check(g.write(*h, tr::testing::make_value({0x0B})).has_value(), "a second write succeeds");
-    check(seen_a == 1, "the overlapped value was delivered exactly once");
+    check(seen_a == 0, "the overlapped value reached nobody at the revived vertex");
     check(seen_b == 1, "the second value was delivered exactly once");
 }
 

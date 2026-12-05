@@ -1487,6 +1487,12 @@ class vertex_t {
     // `history`, handle-based. The `friend class graph_t` above is the sole exemption; no new
     // friend was added, deliberately — a friend named in an installed public header is
     // claimable by any user who defines a class of that name.
+    /** @brief What @ref store did with the value it was handed. */
+    enum class store_result_t : std::uint8_t {
+        DECLINED,  /**< @brief The slot could not take it; the reference is the caller's. */
+        DROPPED,   /**< @brief A retire overtook the store; nothing is held. */
+        PUBLISHED, /**< @brief It is the vertex's last-known value. */
+    };
     /**
      * @brief Publish @p value as this vertex's state: swap the last-known-value (lock-free),
      *        and wake awaiters. **A PRODUCER NEVER QUEUES.**
@@ -1524,13 +1530,16 @@ class vertex_t {
      *              a store landing after the clear survived into the next registration at this
      *              address. Checked inside the slot's own ordering against that clear, so the
      *              check and the clear cannot interleave.
-     * @retval true  Published, or dropped because a retire overtook it.
-     * @retval false The slot declined (a lazily-reclaiming policy could not obtain its node):
-     *         NOTHING was published and @p value is still only the caller's (#477 nothrow
+     * @retval PUBLISHED Published.
+     * @retval DROPPED   A retire overtook the store: the slot released the value and nothing is
+     *         held. Awaiters are still woken (RFC-0009 §B.6.2: a waiter stays armed on the
+     *         address), and the graph counts the store and delivers nothing.
+     * @retval DECLINED  The slot declined (a lazily-reclaiming policy could not obtain its
+     *         node): NOTHING was published and @p value is still only the caller's (#477 nothrow
      *         soft-fail — the graph maps this to `BACKPRESSURE`; the store verb never aborts
      *         the node).
      */
-    [[nodiscard]] bool store(const value_ref_t& value, std::uint32_t gen) noexcept {
+    [[nodiscard]] store_result_t store(const value_ref_t& value, std::uint32_t gen) noexcept {
         // Publish the new last-known-value through the bound slot policy (see lkv_). The slot
         // adopts the reference handed to it, so take one for it here; a slot that reclaims
         // lazily has to allocate to publish, so this can decline — and when it does, NOTHING
@@ -1541,18 +1550,30 @@ class vertex_t {
         // clears the slot, and the slot orders this check after that clear or the clear after
         // this store. Unregistered covers a store whose writer started after the retire, which
         // the generation alone cannot tell apart.
+        //
+        // What the check does not cover, accepted:
+        // - Under `hazard_slot_t` the take-back runs after the exchange, so a node reclaimed and
+        //   republished by the next occupant inside that window can be taken back too: that
+        //   occupant's value reads NOT_FOUND until its next write, never the old one.
+        // - A retire and a new registration that both complete before the writer reads `gen`
+        //   are invisible here; a holder of a cached handle checks the generation itself
+        //   (ADR-0062).
+        // - A saturated generation (RFC-0024 §4.4 rule 3) no longer moves, so a retire and a new
+        //   registration after 2^32 retirements of this vertex are told apart only while the
+        //   vertex is unregistered.
         auto* v = const_cast<value_t*>(value.get());
         v->retain();
-        const auto current = [this, gen]() noexcept {
-            return registered_.load(std::memory_order_relaxed) &&
-                   retire_gen_.load(std::memory_order_relaxed) == gen;
+        bool kept = true;  // what the predicate last answered
+        const auto current = [this, gen, &kept]() noexcept {
+            return kept = registered_.load(std::memory_order_relaxed) &&
+                          retire_gen_.load(std::memory_order_relaxed) == gen;
         };
         if (!lkv_.store_if(v, current)) {  // #477 soft-fail — the graph maps it to BACKPRESSURE
             value_t::release(v);
-            return false;
+            return store_result_t::DECLINED;
         }
         wake_waiters();
-        return true;
+        return kept ? store_result_t::PUBLISHED : store_result_t::DROPPED;
     }
 
     /**
