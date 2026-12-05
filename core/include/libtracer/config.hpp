@@ -491,8 +491,8 @@ struct default_config_t {
      *
      * `true`: the platform heap is the global nothrow `operator new` / `operator delete`, so a
      * test or a deployment that replaces them sees every block. `false`: it is `std::malloc` /
-     * `std::aligned_alloc` / `std::free`. A libstdc++ built without exceptions (for example
-     * ESP-IDF with C++ exceptions off) implements the nothrow `operator new` through the
+     * the C library's `aligned_alloc` / `std::free`. A libstdc++ built without exceptions (for
+     * example ESP-IDF with C++ exceptions off) implements the nothrow `operator new` through the
      * throwing one, so it cannot be relied on to return `nullptr`; the C allocation functions
      * do on every runtime.
      *

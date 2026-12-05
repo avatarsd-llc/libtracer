@@ -7,6 +7,8 @@
  */
 #pragma once
 
+#include <stdlib.h>  // ::aligned_alloc: libstdc++ on newlib leaves std::aligned_alloc out
+
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
@@ -269,7 +271,7 @@ concept block_source = std::derived_from<B, block_source_t>;
  *   nothing behaves byte for byte as it always has, and a test or a deployment that replaces
  *   the global `operator new` still sees every block;
  * - **`false`** (always safe; the ESP-IDF component with C++ exceptions off, the MCU footprint
- *   configuration): `std::malloc` / `std::aligned_alloc` and `std::free`. The nothrow
+ *   configuration): `std::malloc` / the C library's `aligned_alloc` and `std::free`. The nothrow
  *   `operator new` cannot be relied on to return `nullptr` there: a libstdc++ built without
  *   exceptions implements it through the throwing form. The C allocation functions report
  *   exhaustion by value on every runtime.
@@ -309,7 +311,12 @@ class heap_source_t final : public block_source_t {
             const std::size_t n = bytes + std::size_t{bytes == 0};
             if (align <= __STDCPP_DEFAULT_NEW_ALIGNMENT__) return std::malloc(n);
             if (n > SIZE_MAX - (align - 1)) return nullptr;
-            return std::aligned_alloc(align, (n + align - 1) & ~(align - 1));
+            // The C library's own declaration, not `std::aligned_alloc`: libstdc++ exports the
+            // `std::` name only where its configure step found the function, which it does not
+            // on newlib toolchains (arm-none-eabi, ESP-IDF), while newlib's <stdlib.h> declares
+            // `aligned_alloc` for C++11 and later and its libc defines it. `std::free` releases
+            // either block.
+            return ::aligned_alloc(align, (n + align - 1) & ~(align - 1));
         }
         if (align <= __STDCPP_DEFAULT_NEW_ALIGNMENT__) return ::operator new(bytes, std::nothrow);
         return ::operator new(bytes, std::align_val_t{align}, std::nothrow);
