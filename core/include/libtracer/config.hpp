@@ -1223,6 +1223,24 @@ struct default_config_t {
     static constexpr std::size_t kRxDrainBytes = 32768;
 
     /**
+     * @brief Most a WebSocket server session that has not been admitted yet may assemble as
+     *        one message, in bytes, fragments' chain cost included.
+     *
+     * A session before admission carries only its credential, so until a session is admitted
+     * its messages are held to this bound: an unfragmented frame, or a fragmented message charged
+     * as the link's assembler charges it. A frame or message past it is counted as an oversize drop
+     * and the session closes. Once admitted, a session is held to the link's per-frame cap.
+     *
+     * **Default 4096.** The library's own largest message before admission is the first
+     * Noise NNpsk0 handshake message, 58 bytes; a credential the application checks itself is
+     * opaque to the library, and a dialer's token rides the opening request header, not a
+     * frame. 4 KiB leaves wide margin for an application credential. A build whose credential
+     * is larger raises it. Override fragment:
+     * `static constexpr std::size_t kWsPendingMaxMessage = 8192;`
+     */
+    static constexpr std::size_t kWsPendingMaxMessage = 4096;
+
+    /**
      * @brief Whether @ref tr::graph::graph_t carries its two INSTRUMENTATION counters —
      *        `ancestor_walks()` and `target_canonical_resolves()` (#1664).
      *
@@ -1752,5 +1770,14 @@ inline constexpr std::size_t kRxDrainFrames = tr::graph::config_t::kRxDrainFrame
  * carries the rationale. Its one consumer is the ESP-IDF `httpd_ws_link_t`.
  */
 inline constexpr std::size_t kRxDrainBytes = tr::graph::config_t::kRxDrainBytes;
+
+/**
+ * @brief Most a WebSocket server session that has not been admitted yet assembles as one
+ *        message, in bytes.
+ *
+ * The transport plane's spelling of @ref tr::graph::default_config_t::kWsPendingMaxMessage,
+ * which carries the rationale. Its one consumer is the ESP-IDF `httpd_ws_link_t`.
+ */
+inline constexpr std::size_t kWsPendingMaxMessage = tr::graph::config_t::kWsPendingMaxMessage;
 
 }  // namespace tr::net

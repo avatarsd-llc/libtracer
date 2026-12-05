@@ -493,6 +493,13 @@ if(DEFINED CONFIG_LIBTRACER_WS_SERVER_RX_DRAIN_BYTES)
 else()
     set(LIBTRACER_RX_DRAIN_BYTES 32768)
 endif()
+# What a WebSocket server session that has not been admitted yet may assemble as one message.
+# Absent — the early pass, or a build without the WS server — binds the core default.
+if(DEFINED CONFIG_LIBTRACER_WS_SERVER_PENDING_MAX_MESSAGE)
+    set(LIBTRACER_WS_PENDING_MAX_MESSAGE ${CONFIG_LIBTRACER_WS_SERVER_PENDING_MAX_MESSAGE})
+else()
+    set(LIBTRACER_WS_PENDING_MAX_MESSAGE 4096)
+endif()
 # A non-zero budget waits for the idle task, so it must not be bound in a build that does not
 # watch the idle task: there a never-blocking low-priority task may keep it from ever running,
 # and the link would stop for good after one budget (ADR-0085). Kconfig defaults both to 0 in
@@ -563,6 +570,7 @@ struct esp_config_t : default_config_t {
     static constexpr std::size_t kSelfHealWorkerStackBytes = ${LIBTRACER_SELF_HEAL_WORKER_STACK};
     static constexpr std::size_t kRxDrainFrames = ${LIBTRACER_RX_DRAIN_FRAMES};
     static constexpr std::size_t kRxDrainBytes = ${LIBTRACER_RX_DRAIN_BYTES};
+    static constexpr std::size_t kWsPendingMaxMessage = ${LIBTRACER_WS_PENDING_MAX_MESSAGE};
     static constexpr bool kSlabPool = false;
     static constexpr std::size_t kArenaBytes = ${LIBTRACER_ARENA_BYTES};
     static constexpr std::size_t kRxMaxSegment = ${LIBTRACER_RX_MAX_SEGMENT};

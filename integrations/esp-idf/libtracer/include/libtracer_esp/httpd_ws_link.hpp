@@ -885,22 +885,39 @@ class httpd_ws_link_t final : public transport_t, public bus_link_t {
          *         cause), or an administrative @ref close_peer — the count that separates
          *         a peer that left from one torn down. */
         std::uint32_t sessions_condemned = 0;
-        /** @brief Inbound frames refused at the abuse cap, and fragmented messages whose
-         *         charged cost passed it (#2483). The peer is dropped with them. No session
-         *         is charged: it is closed. */
+        /** @brief Inbound frames refused at the per-frame cap, and fragmented messages whose
+         *         charged cost passed it (#2483). A session that has not been admitted yet is
+         *         held to the narrower `kWsPendingMaxMessage` (`config.hpp`) instead, for an
+         *         unfragmented frame and a fragmented message alike, and is counted here past
+         *         it. The peer is dropped with them. No session is charged: it is closed. */
         std::uint32_t rx_dropped_oversize = 0;
-        /** @brief Inbound frames dropped because the oversize payload buffer could not be
-         *         allocated. The session is closed with them. */
+        /** @brief Inbound frames and messages dropped because a receive buffer could not be
+         *         allocated from `memory.state`: an oversize frame's payload buffer (the
+         *         session is closed with it), a fragment's segment on a borrowed link, or the
+         *         buffer a fragmented message is joined into (the message is shed and the
+         *         session lives) — and an injected @ref rx_backend's refusal when that
+         *         source is not bounded: it states neither a capacity
+         *         (`tr::mem::source_stats_t::capacity == 0`) nor a segment ceiling
+         *         (`max_segment_size()` at the unbounded default), so an unbounded or
+         *         heap-backed source could not serve the draw. A bounded source that states
+         *         neither limit is counted here too. */
         std::uint32_t rx_dropped_alloc = 0;
         /**
-         * @brief Inbound frames dropped because the injected @ref rx_backend refused a
-         *        segment — the `dropped` noun for the OWNING RX mode (#1565).
+         * @brief Inbound frames dropped because the injected @ref rx_backend, a bounded
+         *        source, refused a segment — the `dropped` noun for the OWNING RX mode (#1565).
+         *
+         * Bounded means the source states a limit: a capacity in its census
+         * (`tr::mem::source_stats_t::capacity` non-zero) or a segment ceiling
+         * (`max_segment_size()` below the unbounded default, as `tr::mem::pool_t` answers its
+         * slot payload). The pool refused by its size, so grow it. A refusal by a source that
+         * states neither (unbounded, heap-backed, or not reporting) is an allocation that
+         * failed and counts @ref rx_dropped_alloc instead (#3067).
          *
          * Its own counter, apart from @ref rx_dropped_alloc, because it is the one an
          * operator SIZES something against (`core/STYLE.md` §counting doctrine ¶4): a rising
          * count means the injected pool is too small (or too slow to be returned) for the
          * inbound rate, which is a decision the integrator makes and can act on. A rising
-         * `rx_dropped_alloc` means the global heap failed, which is not.
+         * `rx_dropped_alloc` means the heap failed, which is not.
          *
          * The capacity side of the pair is NOT reported here, on purpose: the pool belongs to
          * the integrator, and its `capacity`/`in_use`/`peak` are its own
@@ -912,8 +929,9 @@ class httpd_ws_link_t final : public transport_t, public bus_link_t {
          *
          * A rare second cause shares it (#2504): an owning frame that reached the delivery
          * slot with no sink installed — a sink cleared by teardown, or never installed, while
-         * the frame was on its way up. That count says nothing about the pool's size; it is
-         * here so the frame is not lost silently, and outside teardown it stays at zero.
+         * the frame was on its way up. That count says nothing about the pool's size and
+         * follows no bounded/unbounded rule (no draw failed); it is here so the frame is not
+         * lost silently, and outside teardown it stays at zero.
          */
         std::uint32_t rx_dropped_pool = 0;
         /**
@@ -2309,11 +2327,12 @@ class httpd_ws_link_t final : public transport_t, public bus_link_t {
      */
     /** @brief Count+log an over-cap inbound frame, OUT OF LINE — see the definition for
      *         why the per-frame path must not carry a log call site (#994's lesson). */
-    void note_rx_oversize(std::size_t len);
+    void note_rx_oversize(std::size_t len, std::size_t cap);
     /** @brief Count+log an RX payload allocation failure, out of line. */
     void note_rx_alloc_fail(std::size_t len);
-    /** @brief Count+log an inbound frame the injected @ref rx_backend refused, out of line
-     *         and for the same per-frame reason. */
+    /** @brief Count+log an inbound frame whose receive segment could not be drawn, by cause:
+     *         `rx_dropped_pool` for a bounded @ref rx_backend, `rx_dropped_alloc` otherwise.
+     *         Out of line, for the same per-frame reason. */
     void note_rx_pool_refusal(std::size_t len);
     /** @brief See @ref stats_t::tx_conflated. */
     std::atomic<std::uint32_t> tx_conflated_{0};

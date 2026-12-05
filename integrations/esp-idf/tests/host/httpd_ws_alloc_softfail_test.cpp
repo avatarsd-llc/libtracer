@@ -14,7 +14,8 @@
  *   1. the session table — a new peer is refused like one past `max_peers`, counted on
  *      `peers_refused`, and the peers already admitted keep being served;
  *   2. a fragment's segment, on a borrowed link drawn from `memory.state` (#2483) — the
- *      fragmented message is dropped and charged to its session, which stays open;
+ *      fragmented message is dropped and charged to its session, which stays open, and the
+ *      frame is counted by its cause, `rx_dropped_alloc`, never `rx_dropped_pool` (#3067);
  *   3. a receive buffer past the RX scratch — the frame is dropped as `rx_dropped_alloc`;
  *   4. the peer resolution — `peer_link` answers "no such peer" instead of a handle;
  *   5. a TX payload past the inline capacity — the frame is an enqueue drop.
@@ -128,6 +129,7 @@ void test_reassembly_refusal_drops_the_message() {
     auto link = make_link(&state, nullptr);
     check(claim(810) == ESP_OK, "the peer is admitted");
     const std::uint32_t drops_before = session_rx_drops(*link);
+    const auto before = link->stats();
 
     state.refusing = true;
     const esp_err_t first = fake_httpd::instance().deliver_frame(810, kBody, /*final=*/false);
@@ -135,6 +137,14 @@ void test_reassembly_refusal_drops_the_message() {
     check(first == ESP_OK, "the first fragment is drained, not a reason to close the peer");
     check(session_rx_drops(*link) == drops_before + 1, "the lost message is charged to it");
     check(open_peers(*link) == 1, "and the session stays open");
+    // Attributed by cause (#3067): a borrowed link names no injected pool, so a refused draw
+    // from `memory.state` is a failed allocation. It used to move no link counter at all.
+    check(link->stats().rx_dropped_alloc == before.rx_dropped_alloc + 1,
+          "the link counts the frame as rx_dropped_alloc");
+    check(link->stats().rx_dropped_pool == before.rx_dropped_pool,
+          "and not as rx_dropped_pool: the link has no injected pool");
+    check(link->stats().rx_dropped_oversize == before.rx_dropped_oversize,
+          "nor as rx_dropped_oversize");
 
     check(fake_httpd::instance().deliver_frame(810, kBody, /*final=*/false) == ESP_OK &&
               fake_httpd::instance().deliver_frame(810, kBody, /*final=*/true,

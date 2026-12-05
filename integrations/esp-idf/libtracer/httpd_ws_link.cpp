@@ -174,6 +174,13 @@ constexpr std::size_t kStackHeadroomFloor =
  */
 constexpr std::size_t kMaxFrameBytes = 32768;
 
+// A session that has not been admitted yet is held to kWsPendingMaxMessage (config.hpp), an
+// admitted one to kMaxFrameBytes: the first may only narrow the second, and must still carry
+// the library's own largest message before admission, the first Noise handshake message.
+static_assert(kWsPendingMaxMessage <= kMaxFrameBytes,
+              "kWsPendingMaxMessage may not exceed the per-frame cap");
+static_assert(kWsPendingMaxMessage >= 256, "kWsPendingMaxMessage below the Kconfig floor");
+
 /** @brief Whether this build bounds a drain at all: either budget non-zero (ADR-0085). */
 constexpr bool kRxDrainPaced = kRxDrainFrames != 0 || kRxDrainBytes != 0;
 
@@ -2599,96 +2606,21 @@ esp_err_t httpd_ws_link_t::on_data_frame(httpd_req_t* req) {
         // Counted and NAMED (#953). No session is charged: the cap is deliberately applied
         // before the slot lookup, so there is nothing to charge yet — which is also why
         // this drop was invisible from every published surface until now.
-        note_rx_oversize(frame.len);
-        return ESP_FAIL;  // abusive frame => drop the peer
+        note_rx_oversize(frame.len, kMaxFrameBytes);
+        return ESP_FAIL;  // over the frame cap => drop the peer
     }
     // The drain budget (ADR-0085). After the header, so the frame's size is known and is
     // charged whole; before the payload, so a spent budget leaves every byte of it — and
     // of whatever follows — in the socket while this task waits for its core to idle.
     pace_rx(req->sess_ctx, frame.len);
 
-    // Pass 2: ALWAYS drain the payload — even a frame type we ignore must be consumed,
-    // or its bytes stay in the stream and the next recv reads them as a frame header
-    // (TCP-stream misalignment). Only then decide what to do with it. Fast path: a
-    // frame that fits reads into the once-allocated rx scratch — no per-frame heap.
-    // The scratch is safe to reuse per frame because this handler is the only RX
-    // path (httpd task) and delivery below is synchronous; a fragment never lands in
-    // it (it is received into a segment, below). An oversized frame falls back to an exact-size
-    // nothrow buffer (frame.len is peer-controlled up to kMaxFrameBytes; a throwing std::vector
-    // would abort the node on heap exhaustion under -fno-exceptions); on OOM the payload cannot be
-    // drained, so fail the handler — httpd closes just this session (backpressure), never the whole
-    // node.
-    fixed_array_t<std::byte> heap_payload;
-    // The frame's segment, when it has one: it is the recv DESTINATION, not a copy of one, so
-    // the bytes land once and travel from there by refcount. An owning link (#1565) draws one
-    // for every frame from the integrator's source. A FRAGMENT gets one on every link (#2483),
-    // because the assembler chains fragments as owning links, never copying them: from that
-    // same source on an owning link, from `memory.state` on a borrowed one. Empty for an
-    // unfragmented frame on a borrowed link and on a refusal.
+    // The session first, before anything is drawn for this frame: a session that has not been
+    // admitted yet may assemble at most kWsPendingMaxMessage, so its frame is judged against
+    // that cap here. Only data frames resolve a session; any other type is drained and ignored
+    // below, as it always was.
+    const bool data = frame.type == HTTPD_WS_TYPE_BINARY || frame.type == HTTPD_WS_TYPE_CONTINUE;
     const bool fragment = frame.type == HTTPD_WS_TYPE_CONTINUE ||
                           (frame.type == HTTPD_WS_TYPE_BINARY && !frame.final);
-    mem::mem_backend_t* const seg_src =
-        fragment && rx_backend_ == nullptr ? &state_backend_ : rx_backend_;
-    view::segment_ptr_t owned_seg;
-    bool pool_refused = false;
-    std::byte* payload = nullptr;
-    if (frame.len != 0) {
-        // ONE test in front of the two arms that were already here. An unfragmented frame on a
-        // borrowed link answers it false and takes the scratch arm exactly as it always has —
-        // no allocation, and nothing at all added to `deliver` itself (the frame-rate seam
-        // this deliberately stays out of; see deliver_owned).
-        if (seg_src != nullptr) {
-            if (view::segment_t* const seg = seg_src->alloc(frame.len); seg != nullptr) {
-                owned_seg = view::segment_ptr_t::adopt(seg);
-                payload = owned_seg->bytes.data();
-            } else {
-                // The injected source refused: a bounded pool doing its job. Do NOT reach for
-                // the heap — that would hand back the unbounded footprint the injection was
-                // made to bound. The frame is dropped, but its BYTES must still leave the
-                // stream or the next recv reads them as a header, so it is drained through
-                // the scratch below and discarded after (see `pool_refused`).
-                pool_refused = true;
-            }
-        }
-        if (payload == nullptr) {
-            if (rx_scratch_ != nullptr && frame.len <= rx_scratch_bytes_) {
-                payload = rx_scratch_.data();
-            } else if (pool_refused) {
-                // A refused frame too large to drain through the scratch. Allocating a
-                // drain buffer here would defeat the refusal, so the only bounded answer is
-                // the one the sibling OOM arm already gives: fail the handler and let httpd
-                // close THIS session. Counted first, as its own cause: the injected pool's, or
-                // on a borrowed link (a fragment from `memory.state`) the alloc failure's.
-                if (rx_backend_ != nullptr)
-                    note_rx_pool_refusal(frame.len);
-                else
-                    note_rx_alloc_fail(frame.len);
-                return ESP_FAIL;
-            } else {
-                if (!heap_payload.assign(*state_src_, frame.len)) {
-                    note_rx_alloc_fail(frame.len);
-                    return ESP_FAIL;
-                }
-                payload = heap_payload.data();
-            }
-        }
-        frame.payload = reinterpret_cast<std::uint8_t*>(payload);
-        err = httpd_ws_recv_frame(req, &frame, frame.len);
-        if (err != ESP_OK) return err;
-    }
-    if (pool_refused && !fragment) {
-        // Drained, and now dropped: the stream stays framed, the peer stays connected, and
-        // the loss is named rather than silent. A refused FRAGMENT goes on to its slot,
-        // whose message it sheds (below).
-        note_rx_pool_refusal(frame.len);
-        return ESP_OK;
-    }
-    const std::span<const std::byte> body(payload, frame.len);
-    // Only data frames carry a TLV (control frames are httpd's —
-    // handle_.load(std::memory_order_relaxed)ws_control_frames is off); a stray TEXT/PONG is now
-    // drained and ignored.
-    if (frame.type != HTTPD_WS_TYPE_BINARY && frame.type != HTTPD_WS_TYPE_CONTINUE) return ESP_OK;
-
     const int fd = httpd_req_to_sockfd(req);
     // Resolve the slot (peer name for the bus tag + the fragment assembler). Copy the
     // name out under the lock — the deliver below is synchronous, so a local string
@@ -2705,7 +2637,7 @@ esp_err_t httpd_ws_link_t::on_data_frame(httpd_req_t* req) {
     bool newly_claimed = false;
     bool pending = false;  // this session has not authenticated yet — see session_t::auth_pending
     bool refused = false;  // refused after its upgrade (#1857) — see queue_refusal
-    {
+    if (data) {
         const std::lock_guard lock(peers_m_);
         for (session_t* const s : slots_)
             if (s->open && s->fd == fd) {
@@ -2749,10 +2681,6 @@ esp_err_t httpd_ws_link_t::on_data_frame(httpd_req_t* req) {
             pending = slot->auth_pending;
         }
     }
-    if (refused) {
-        refuse_upgraded(fd);
-        return ESP_OK;  // the shutdown above closes it, as an auth REJECT does
-    }
     // Reclaim the slot on close — armed once, when first claimed (the free_ctx fires on the
     // httpd task at close). Outside peers_m_ so no httpd lock nests under ours.
     if (newly_claimed) {
@@ -2776,6 +2704,108 @@ esp_err_t httpd_ws_link_t::on_data_frame(httpd_req_t* req) {
         // name, and this is before the frame below can carry the new session's first
         // SUBSCRIBE — so a name-keyed eviction never has two generations to tell apart.
         notify_arrived(handle, peer.view());
+    }
+    // What this session may assemble: a session before admission carries only its credential,
+    // so a session that has not been admitted yet assembles at most a bounded message.
+    const std::size_t cap = pending ? kWsPendingMaxMessage : kMaxFrameBytes;
+    if (pending) {
+        // This frame, plus what its open message already holds, at the cost the assembler
+        // charges (a fragment's segment and chain slot included) — the assembler's own test,
+        // applied before the frame's segment is drawn. `charged <= cap` holds: every piece of
+        // the open message passed this same cap (a session leaves `pending` only on a whole
+        // message, with the assembler idle). Over it, the answer one over-cap frame gets:
+        // counted, and the session closes.
+        const std::size_t held = frame.type == HTTPD_WS_TYPE_CONTINUE ? slot->assembler.charged : 0;
+        const std::size_t cost = frame.len + (fragment ? ws_assembler_t::kFragmentCost : 0);
+        if (cost > cap - held) {
+            note_rx_oversize(frame.len, cap);
+            return ESP_FAIL;
+        }
+    }
+
+    // Pass 2: ALWAYS drain the payload — even a frame type we ignore must be consumed,
+    // or its bytes stay in the stream and the next recv reads them as a frame header
+    // (TCP-stream misalignment). Only then decide what to do with it. Fast path: a
+    // frame that fits reads into the once-allocated rx scratch — no per-frame heap.
+    // The scratch is safe to reuse per frame because this handler is the only RX
+    // path (httpd task) and delivery below is synchronous; a fragment never lands in
+    // it (it is received into a segment, below). An oversized frame falls back to an exact-size
+    // nothrow buffer (frame.len is peer-controlled up to kMaxFrameBytes; a throwing std::vector
+    // has no way to report heap exhaustion under -fno-exceptions); on OOM the payload cannot be
+    // drained, so fail the handler — httpd closes just this session (backpressure), never the whole
+    // node.
+    fixed_array_t<std::byte> heap_payload;
+    // The frame's segment, when it has one: it is the recv DESTINATION, not a copy of one, so
+    // the bytes land once and travel from there by refcount. An owning link (#1565) draws one
+    // for every frame from the integrator's source. A FRAGMENT gets one on every link (#2483),
+    // because the assembler chains fragments as owning links, never copying them: from that
+    // same source on an owning link, from `memory.state` on a borrowed one. Empty for an
+    // unfragmented frame on a borrowed link and on a refusal.
+    mem::mem_backend_t* const seg_src =
+        fragment && rx_backend_ == nullptr ? &state_backend_ : rx_backend_;
+    view::segment_ptr_t owned_seg;
+    bool pool_refused = false;
+    std::byte* payload = nullptr;
+    if (frame.len != 0) {
+        // ONE test in front of the two arms that were already here. An unfragmented frame on a
+        // borrowed link answers it false and takes the scratch arm exactly as it always has —
+        // no allocation, and nothing at all added to `deliver` itself (the frame-rate seam
+        // this deliberately stays out of; see deliver_owned).
+        if (seg_src != nullptr) {
+            if (view::segment_t* const seg = seg_src->alloc(frame.len); seg != nullptr) {
+                owned_seg = view::segment_ptr_t::adopt(seg);
+                payload = owned_seg->bytes.data();
+            } else {
+                // The injected source refused: a bounded pool doing its job. Do NOT reach for
+                // the heap — that would hand back the unbounded footprint the injection was
+                // made to bound. The frame is dropped, but its BYTES must still leave the
+                // stream or the next recv reads them as a header, so it is drained through
+                // the scratch below and discarded after (see `pool_refused`).
+                pool_refused = true;
+            }
+        }
+        if (payload == nullptr) {
+            if (rx_scratch_ != nullptr && frame.len <= rx_scratch_bytes_) {
+                payload = rx_scratch_.data();
+            } else if (pool_refused) {
+                // A refused frame too large to drain through the scratch. Allocating a
+                // drain buffer here would defeat the refusal, so the only bounded answer is
+                // the one the sibling OOM arm already gives: fail the handler and let httpd
+                // close THIS session. Counted first, by its cause (see note_rx_pool_refusal).
+                note_rx_pool_refusal(frame.len);
+                return ESP_FAIL;
+            } else {
+                if (!heap_payload.assign(*state_src_, frame.len)) {
+                    note_rx_alloc_fail(frame.len);
+                    return ESP_FAIL;
+                }
+                payload = heap_payload.data();
+            }
+        }
+        frame.payload = reinterpret_cast<std::uint8_t*>(payload);
+        err = httpd_ws_recv_frame(req, &frame, frame.len);
+        if (err != ESP_OK) return err;
+    }
+    // A refused frame that loses something: a BINARY (a whole message, or the first fragment
+    // of one), or a CONT while its message is open. A stray CONT has no message to lose, so it
+    // is drained and counted nowhere, as a stray CONT always was.
+    const bool sheds = pool_refused && (frame.type == HTTPD_WS_TYPE_BINARY ||
+                                        (slot != nullptr && slot->assembler.assembling()));
+    if (sheds) note_rx_pool_refusal(frame.len);
+    if (pool_refused && !fragment) {
+        // Drained, and now dropped: the stream stays framed, the peer stays connected, and
+        // the loss is named rather than silent, by its cause. A refused FRAGMENT goes on to
+        // its slot, whose message it sheds (below).
+        return ESP_OK;
+    }
+    const std::span<const std::byte> body(payload, frame.len);
+    // Only data frames carry a TLV (control frames are httpd's —
+    // handle_.load(std::memory_order_relaxed)ws_control_frames is off); a stray TEXT/PONG is now
+    // drained and ignored.
+    if (!data) return ESP_OK;
+    if (refused) {
+        refuse_upgraded(fd);
+        return ESP_OK;  // the shutdown above closes it, as an auth REJECT does
     }
 
     // Reassembly — the assembler is httpd-task-only, so no lock. The SPA sends one whole TLV
@@ -2810,18 +2840,16 @@ esp_err_t httpd_ws_link_t::on_data_frame(httpd_req_t* req) {
     // convert as they are.
     ws_assembler_t::result_t r;
     if (pool_refused) {
-        if (frame.type == HTTPD_WS_TYPE_BINARY || slot->assembler.assembling())
-            r.status = ws_assembler_t::status_t::REFUSED;
+        if (sheds) r.status = ws_assembler_t::status_t::REFUSED;
         slot->assembler.reset();
     } else {
         r = slot->assembler.on_piece(static_cast<ws::opcode_t>(frame.type), frame.final,
-                                     view::view_t{std::move(owned_seg), 0, frame.len},
-                                     kMaxFrameBytes);
+                                     view::view_t{std::move(owned_seg), 0, frame.len}, cap);
     }
     if (r.status == ws_assembler_t::status_t::OVERSIZE) {
         // Fragments summing past the cap get the answer one over-cap frame gets — the peer is
         // dropped — so the fragmented route is not a way around the bound.
-        note_rx_oversize(frame.len);
+        note_rx_oversize(frame.len, cap);
         return ESP_FAIL;
     }
     if (r.status == ws_assembler_t::status_t::REFUSED) note_rx_drop(slot);
@@ -2851,6 +2879,7 @@ esp_err_t httpd_ws_link_t::on_data_frame(httpd_req_t* req) {
     // fragments are released BEFORE the delivery, because on a borrowed link their segments
     // came from this link's own backend, which the app may destroy in-call.
     if (!heap_payload.assign(*state_src_, r.message.total_length())) {
+        note_rx_alloc_fail(r.message.total_length());
         note_rx_drop(slot);
         return ESP_OK;
     }
@@ -3379,21 +3408,31 @@ void httpd_ws_link_t::note_rx_drop(session_t* slot) {
  * argument marshalling, the call setup — inline into it grew that function by 350 bytes at
  * `-Os` for branches that are almost never taken. Measured, not assumed.
  */
-[[gnu::noinline]] void httpd_ws_link_t::note_rx_oversize(std::size_t len) {
+[[gnu::noinline]] void httpd_ws_link_t::note_rx_oversize(std::size_t len, std::size_t cap) {
     rx_dropped_oversize_.fetch_add(1, std::memory_order_relaxed);
-    ESP_LOGW(kTag, "rx frame or message over the abuse cap (len=%u, cap %u) - dropping the peer",
-             (unsigned)len, (unsigned)kMaxFrameBytes);
+    ESP_LOGW(kTag, "rx frame or message over its cap (len=%u, cap %u) - dropping the peer",
+             (unsigned)len, (unsigned)cap);
 }
 
 /** @brief Count and name an RX payload allocation failure. `noinline` for the reason on
  *         @ref note_rx_oversize. */
 [[gnu::noinline]] void httpd_ws_link_t::note_rx_alloc_fail(std::size_t len) {
     rx_dropped_alloc_.fetch_add(1, std::memory_order_relaxed);
-    ESP_LOGW(kTag, "rx alloc failed (len=%u) - closing session", (unsigned)len);
+    ESP_LOGW(kTag, "rx alloc failed (len=%u)", (unsigned)len);
 }
 
 /**
- * @brief Count and name an inbound frame the injected owning-RX source refused (#1565).
+ * @brief Count and name an inbound frame whose receive segment could not be drawn, by its
+ *        cause (#1565, #3067).
+ *
+ * The source is BOUNDED when it states a limit: a capacity in its census
+ * (`tr::mem::source_stats_t::capacity` non-zero) or a segment ceiling (`max_segment_size()`
+ * below the unbounded default, as a slot pool answers). A bounded source refused by its size:
+ * `rx_dropped_pool`, the count an operator grows the pool against. Any other refusal is an
+ * allocation that failed: `rx_dropped_alloc`. That covers an unbounded or heap-backed
+ * injected source, a bounded one that states neither limit, and a link that names no backend
+ * (a borrowed link's fragment, drawn from `memory.state`). Both reads are on this cold path
+ * only.
  *
  * `noinline` for the reason on @ref httpd_ws_link_t::note_rx_oversize: `on_data_frame` runs
  * per FRAME, and a log call site inlined into it costs a format string and its argument
@@ -3404,6 +3443,13 @@ void httpd_ws_link_t::note_rx_drop(session_t* slot) {
  * the two look identical from here but not from the pool's own census.
  */
 [[gnu::noinline]] void httpd_ws_link_t::note_rx_pool_refusal(std::size_t len) {
+    const bool bounded =
+        rx_backend_ != nullptr &&
+        (rx_backend_->stats().capacity != 0 || rx_backend_->max_segment_size() != ~std::size_t{0});
+    if (!bounded) {
+        note_rx_alloc_fail(len);
+        return;
+    }
     rx_dropped_pool_.fetch_add(1, std::memory_order_relaxed);
     ESP_LOGW(kTag, "rx pool refused a segment (len=%u) - frame dropped", (unsigned)len);
 }
@@ -3436,7 +3482,9 @@ void httpd_ws_link_t::deliver_owned(peer_handle_t peer, view::rope_t frame) {
     // integrator named an rx_backend, so no borrowed link pays a single instruction of it.
     // A frame no sink took is counted on rx_dropped_pool (#2504): a sink swapped to span-only
     // after the caller's has_rope() check whose materialize the rx pool then refused, or (a
-    // sink cleared in that same gap) none at all — dropped either way, never silently.
+    // sink cleared in that same gap) none at all — dropped either way, never silently. This is
+    // the one rx_dropped_pool count outside note_rx_pool_refusal's bounded/unbounded rule, on
+    // purpose: no draw failed here, the frame reached a slot that took no rope.
     //
     // Counted only on that branch, never as an unconditional add of 0: a sink that RAN may
     // have destroyed this link in-call (#814), so after a delivery `this` is touched only
