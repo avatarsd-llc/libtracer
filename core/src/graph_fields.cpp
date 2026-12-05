@@ -635,8 +635,9 @@ struct graph_t::field_surface_t {
         remote_ptr_t edge;  // the edge the `[N]` gate checked; the slot verb lands only on it
         // The registration a `[N]` write resolved (RFC-0009 §B.6.1). The slot verb is pinned to
         // `edge`, which a retire clears, so a `[N]` write that overlaps a retire and a new
-        // registration lands nothing; each refusal below then answers NOT_FOUND, as the append
-        // does, rather than its own status (or a clear's OK).
+        // registration lands nothing; the gate's, the clear's and the admission's refusals then
+        // answer NOT_FOUND, as the append does, rather than their own status (or a clear's OK):
+        // each picks its answer from a pair indexed by whether the registration moved.
         std::uint32_t gen = 0;
         if (sel == field_sel_t::SLOT) {
             gen = v->retire_gen();
@@ -646,9 +647,10 @@ struct graph_t::field_surface_t {
             // contexts byte for byte. The append is gated by the READ gate inside
             // `admit_subscriber` alone, as it always was.
             slot = field.steps[0].index;
-            if (!g.may_write_slot(v, *slot, ctx.subject, edge))
-                return std::unexpected(v->retire_gen() != gen ? status_t::NOT_FOUND
-                                                              : status_t::PERMISSION_DENIED);
+            if (!g.may_write_slot(v, *slot, ctx.subject, edge)) {
+                constexpr status_t kDenied[] = {status_t::PERMISSION_DENIED, status_t::NOT_FOUND};
+                return std::unexpected(kDenied[v->retire_gen() != gen]);
+            }
             // §D.1 is payload-DISCRIMINATING. Before it, every indexed write cleared the slot
             // payload-blind, so a peer writing a SUBSCRIBER to slot N — plainly meaning to
             // replace that edge — silently destroyed it and was told RESULT. The eviction
@@ -661,10 +663,10 @@ struct graph_t::field_surface_t {
                 // observer's view is taken before the clear, the RFC-0005 counters unwind, and
                 // only a slot that WAS active is reported as a removal. Clearing an empty slot
                 // of the registration it resolved answers OK, as it always has.
-                if (!g.clear_subscriber_slot(v, *slot, ctx.subject, nullptr, edge.get()) &&
-                    v->retire_gen() != gen)
-                    return std::unexpected(status_t::NOT_FOUND);
-                return {};
+                const bool cleared =
+                    g.clear_subscriber_slot(v, *slot, ctx.subject, nullptr, edge.get());
+                constexpr result_t<void> kCleared[] = {{}, std::unexpected(status_t::NOT_FOUND)};
+                return kCleared[!cleared && v->retire_gen() != gen];
             }
         } else if (sel != field_sel_t::APPEND) {
             // A tail and the bare name name nothing: SCHEMA_NOT_FOUND, ungated.
@@ -686,8 +688,9 @@ struct graph_t::field_surface_t {
             // where the field chain's first step is subscribers" and reads it as "every slot",
             // which points at an enumerating READ rather than at either error — so unifying it
             // needs an RFC, not this refactor. `field_wildcard_divergence` pins both answers.
-            return std::unexpected(sel == field_sel_t::WILDCARD ? status_t::INVALID_PATH
-                                                                : status_t::SCHEMA_NOT_FOUND);
+            constexpr status_t kNamesNothing[] = {status_t::SCHEMA_NOT_FOUND,
+                                                  status_t::INVALID_PATH};
+            return std::unexpected(kNamesNothing[sel == field_sel_t::WILDCARD]);
         }
         subscriber_t s;
         // The shared door parse (ADR-0049, #869): decode, type check, parse and retain — the
@@ -732,9 +735,10 @@ struct graph_t::field_surface_t {
         // subscribe returns no host handle — discard it.
         if (const auto r =
                 g.admit_subscriber(v, std::move(s), ctx.subject, slot, {}, edge.get(), session);
-            !r)
-            return std::unexpected(slot && v->retire_gen() != gen ? status_t::NOT_FOUND
-                                                                  : r.error());
+            !r) {
+            const status_t refused[] = {r.error(), status_t::NOT_FOUND};
+            return std::unexpected(refused[slot && v->retire_gen() != gen]);
+        }
         return {};
     }
 
@@ -901,7 +905,9 @@ struct graph_t::field_surface_t {
         app_field_key_t key;
         const app_sel_t app = app_field_sel(field, key);
         if (app == app_sel_t::CORE_KNOB) return std::unexpected(status_t::SCHEMA_NOT_FOUND);
-        if (g.subject_lookup_.installed() && !g.acl_judge(v, caller, acl_right_t::READ))
+        // No re-test here: @ref graph_t::read_field_composed re-tests `reg` for every row.
+        reg_read_t gate{};
+        if (!g.acl_allows(v, caller, acl_right_t::READ, gate))
             return std::unexpected(status_t::PERMISSION_DENIED);
         if (!plain_step(field.steps[0])) return std::unexpected(status_t::SCHEMA_NOT_FOUND);
         if (app == app_sel_t::NONE) return single_link(g, g.read_settings(v));
