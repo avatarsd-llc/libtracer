@@ -484,8 +484,11 @@ new TLV, verb, or delivery**. It is wired uniformly onto every connection-orient
 transport: ws (server, peer-named and flat, and client) and tcp ([#453](https://github.com/avatarsd-llc/libtracer/issues/453)),
 the ESP-IDF adopted-mode WS link, and now the QUIC and WebTransport transports
 ([#455](https://github.com/avatarsd-llc/libtracer/issues/455)) — firing on the
-msquic connection-shutdown callback or the one-peer replacement harvest, never on
-the endpoint's own teardown. Connectionless kinds (UDP) and announce-census buses
+connection's msquic shutdown callbacks or when the link's frame stream ends (on
+WebTransport, its frame or session stream), whichever comes first
+([#2835](https://github.com/avatarsd-llc/libtracer/issues/2835)), at most once per
+connection, and never on the endpoint's own teardown or after `shut_down` (see
+§Erratum 2026-12-05). Connectionless kinds (UDP) and announce-census buses
 (CAN) have no closure event and honestly never fire it. This keeps the wire
 byte-for-byte unchanged (Compatibility, above): the entire footprint is *when* a
 host drops edges it holds, never *what* is on the wire.
@@ -845,3 +848,25 @@ the name and the links survive, and §C.4's collapse is preserved.
 wire surface moves.** The sequence was never wire-observable, and no frame, codepoint, error
 identity or conformance vector changes. What a waiter and a subscriber observe across retire and
 revival is exactly what the text promised before.
+
+## Erratum (2026-12-05) — §D.5 names a QUIC/WebTransport one-peer replacement harvest that this change removes ([#3062](https://github.com/avatarsd-llc/libtracer/issues/3062))
+
+**What the text said.** §D.5: the QUIC and WebTransport transports fire `link_down` *"on the
+msquic connection-shutdown callback or the one-peer replacement harvest"*.
+
+**What the behaviour is.** A QUIC or WebTransport server link no longer harvests a previous
+peer's connection when a new peer arrives. It admits a new peer only once the previous
+connection has closed, and that connection reports its own departure, as every other departure
+already did. So `link_down` fires on the connection's msquic shutdown callbacks or when the
+link's frame stream ends (on WebTransport, its frame or session stream), whichever comes first
+([#2835](https://github.com/avatarsd-llc/libtracer/issues/2835)). It fires at most once per
+connection: for a peer that came up, and for a dial, including one whose handshake fails. It
+never fires on the endpoint's own teardown or after `shut_down`.
+
+**The correction.** §D.5 drops the harvest clause and names the frame-stream event #2835
+added. Nothing else in §D changes: the eviction is
+the same host-side seam (`fwd_router_t::link_down`), wired onto the same transports.
+
+**Instrument: erratum, not amendment** ([GOVERNANCE.md](../../../.github/GOVERNANCE.md)). **No
+wire surface moves**: no TLV, verb, delivery, error code or conformance vector changes, and the
+departure a host observes is the one the text promised, reported by the connection itself.

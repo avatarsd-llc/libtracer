@@ -14,16 +14,19 @@
  * one home for each contract:
  *
  *   - The msquic object tree (api → registration → configuration, listener,
- *     connection → stream) and its handle-ownership discipline: callbacks
- *     never close handles — they only flip flags and adopt streams; every
- *     close belongs to the destructor's teardown() or the listener's one-peer
- *     replacement path.
- *   - The 5-step teardown ordering (ASan-audited): ListenerClose first (blocks
+ *     connection → stream) and its handle-ownership discipline: a handle is
+ *     closed by its own connection's final event. A connection closes itself on
+ *     its SHUTDOWN_COMPLETE, with the frame stream it still holds; a webtransport
+ *     stream closes itself on its own SHUTDOWN_COMPLETE. msquic allows a handle to
+ *     be closed from its own callbacks. No callback closes another connection's
+ *     handle; the listener only shuts a departed peer down. A stream that never
+ *     started, and a dial that never started, are closed where they were opened.
+ *   - The 4-step teardown ordering (ASan-audited): ListenerClose first (blocks
  *     until listener callbacks drain — no new peer can slip in), then
- *     StreamClose + ConnectionClose the live peer (each blocks until that
- *     handle's callbacks drain; pending sends complete Canceled, freeing their
- *     buffers), then ConfigurationClose, then RegistrationClose (asserts every
- *     child handle is gone), then MsQuicClose.
+ *     ConnectionShutdown of the link's one connection (only queues; pending
+ *     sends complete Canceled, freeing their buffers), then
+ *     ConfigurationClose, then RegistrationClose (blocks until the connection
+ *     has closed its own handle), then MsQuicClose.
  *   - The TSan annotations restating msquic's two happens-before contracts —
  *     StreamSend → SEND_COMPLETE buffer ownership, and the per-connection
  *     serialization of callbacks across msquic's worker threads — which TSan
@@ -40,7 +43,7 @@
  *     shared LISTEN bring-up (listener start + ephemeral-port resolution).
  *
  * The derived transports keep ONLY their variance points — stream
- * classification/adoption, per-peer harvest shape, and (for webtransport) the
+ * classification/adoption, how a stream closes itself, and (for webtransport) the
  * H3 handshake — expressed as the runtime virtuals below (appropriate per
  * ADR-0047 §4: peer arrival/departure is wiring-frequency, not hot-path).
  *
@@ -216,16 +219,16 @@ static_assert(std::is_trivially_destructible_v<send_ctx_t>);
  *        derives from (the posix_endpoint_t precedent, msquic-flavored).
  *
  * Owns the msquic object tree, the shared bring-up (open_common / dial /
- * listen_start), the link-state callbacks, the one-peer listener-replacement
- * skeleton, the RX reassembly + delivery, the one-copy TX path, and the
- * 5-step teardown. Members are public on purpose: this is an
- * implementation-detail base of the module's pimpl structs (exactly the
- * access their all-public impl_t members had before the extraction), never
+ * listen_start), the link-state callbacks, the one-peer listener admission,
+ * the RX reassembly + delivery, the one-copy TX path, and the 4-step teardown.
+ * Members are public on purpose: this is an implementation-detail base of the
+ * module's pimpl structs (exactly the access their all-public impl_t members
+ * had before the extraction), never
  * visible outside the two TUs and their target.
  *
  * @warning Derived impl_t destructors MUST call @ref teardown as their first
- *          act (it dispatches to the @ref harvest_and_close_streams virtual,
- *          which must still see the derived object alive).
+ *          act: until it returns, callbacks still dispatch to the derived
+ *          object's virtuals, so it must still be alive.
  */
 class msquic_endpoint_t {
    public:
@@ -304,9 +307,8 @@ class msquic_endpoint_t {
 
     /**
      * @name The single live peer: its connection + frame stream. conn_m guards
-     *       the slots (send/replace/teardown); the handles are only CLOSED by
-     *       the destructor or the listener replacement path, never by
-     *       callbacks.
+     *       the slots; a slot is cleared under conn_m before its handle is closed
+     *       on a final event, so a handle read under conn_m is open.
      * @{
      */
     std::mutex conn_m;            /**< @brief Guards conn / frame_stream (and derived slots). */
@@ -320,8 +322,8 @@ class msquic_endpoint_t {
      *       departure — #453 for ws/tcp, #455 for quic/webtransport). The
      *       tcp_transport_t departure discipline, msquic-flavored: fire the
      *       outer transport's link-state notifier when the ONE peer's connection
-     *       goes down (or is displaced by the one-peer replacement harvest), but
-     *       NEVER during our own teardown. Purely host-side — no wire bytes.
+     *       goes down, but NEVER during our own teardown. Purely host-side — no
+     *       wire bytes.
      * @{
      */
     /** @brief The link-state notifier fn (a thunk to the outer transport_t::notify_up or
@@ -342,9 +344,8 @@ class msquic_endpoint_t {
     /** @brief Armed when a dial starts (a DIAL link's whole life, its failed handshake
      *         included, ends in ONE down fire) or by the up (@ref fire_link_up), and
      *         consumed by that one departure fire: a listen peer that never came up flowed
-     *         no frames (nothing to evict), and the SHUTDOWN_COMPLETE trailing a hangup —
-     *         or a replacement harvest after the callback already fired — must not
-     *         re-fire. */
+     *         no frames (nothing to evict), and the SHUTDOWN_COMPLETE trailing a hangup
+     *         must not re-fire. */
     std::atomic<bool> link_established{false};
     /** @} */
 
@@ -370,23 +371,22 @@ class msquic_endpoint_t {
     /**
      * @brief RX frame reassembly across msquic RECEIVE chunks. Touched only on
      *        the frame stream's callback (msquic serializes per-connection
-     *        callbacks) and reset by the listener before a replacement peer's
-     *        stream can start.
+     *        callbacks) and reset by the listener when it admits a new peer, which it
+     *        does only once the previous connection has closed itself.
      */
     length_prefix_framer_t framer_;
 
-    /** @brief Reset the RX reassembly state for a replacement peer. */
+    /** @brief Reset the RX reassembly state for a new peer. */
     void reset_rx() { framer_.reset(); }
 
-    /** @brief Shut the live connection down with app-layer @p code (no close —
-     *         the handle stays owned by the destructor / replacement path). */
+    /** @brief Shut the live connection down with app-layer @p code (no close: the
+     *         connection closes itself on its final event). Under @ref conn_m, so the
+     *         handle cannot close in between; ConnectionShutdown only queues, and runs
+     *         no callback here. */
     void shutdown_conn(std::uint64_t code) {
-        HQUIC c = nullptr;
-        {
-            const std::lock_guard lock(conn_m);
-            c = conn;
-        }
-        if (c != nullptr) api->ConnectionShutdown(c, QUIC_CONNECTION_SHUTDOWN_FLAG_NONE, code);
+        const std::lock_guard lock(conn_m);
+        if (conn != nullptr)
+            api->ConnectionShutdown(conn, QUIC_CONNECTION_SHUTDOWN_FLAG_NONE, code);
     }
 
     /**
@@ -398,10 +398,9 @@ class msquic_endpoint_t {
      * `if (!stop_.load()) notify_down()`), msquic-flavored: @ref stopping gates
      * out our own teardown/destructor (firing there would re-enter a graph being
      * disposed), and the @ref link_established latch fires exactly once —
-     * skipping a link that never came up, and the trailing SHUTDOWN_COMPLETE /
-     * one-peer replacement harvest after the first fire. Called from a
-     * connection (or listener) callback with no conn_m held: the notifier
-     * re-enters the routing plane, which takes graph locks (the transport.hpp
+     * skipping a link that never came up, and the trailing SHUTDOWN_COMPLETE
+     * after the first fire. Called from a connection callback with no conn_m
+     * held: the notifier re-enters the routing plane, which takes graph locks (the transport.hpp
      * set_link_state_notifier contract).
      */
     void fire_link_down() {
@@ -452,10 +451,9 @@ class msquic_endpoint_t {
      * Idempotent, and inert on a link that never came up (no frame stream to
      * re-enable) — `transport_vertex_t::make_connection` arms every link it wires
      * unconditionally. The re-enable happens UNDER @ref conn_m on purpose: the
-     * harvesters null `frame_stream` under the same lock before they close it, so
-     * the handle read here cannot be one they are already closing. Deadlock-free
-     * because StreamReceiveSetEnabled never runs a callback inline — it always
-     * delegates to the connection's worker.
+     * final event nulls `frame_stream` under the same lock before it closes the stream, so
+     * the handle read here cannot be one that is already closing. Safe under
+     * conn_m because StreamReceiveSetEnabled never runs a callback inline.
      */
     void open_delivery_gate() {
         if (!rx_held.exchange(false, std::memory_order_acq_rel)) return;  // never held / already
@@ -699,10 +697,21 @@ class msquic_endpoint_t {
         // The dial's one down fire is armed BEFORE the start: a handshake that fails at once
         // lands its shutdown callback while ConnectionStart is still returning.
         link_established.store(true, std::memory_order_relaxed);
+        // Read before the callbacks are published: once started, the connection's final
+        // event may clear `conn` while ConnectionStart is still returning.
+        HQUIC const c = conn;
         tsan_release(this);  // publish the constructed endpoint to the callbacks
-        if (QUIC_FAILED(api->ConnectionStart(conn, config, QUIC_ADDRESS_FAMILY_UNSPEC, host.c_str(),
+        if (QUIC_FAILED(api->ConnectionStart(c, config, QUIC_ADDRESS_FAMILY_UNSPEC, host.c_str(),
                                              peer_port))) {
             link_established.store(false, std::memory_order_relaxed);  // nothing started
+            // Never started, so closed where it was opened. The close delivers the
+            // connection's final event with AppCloseInProgress set, and conn_cb then leaves
+            // the handle alone.
+            {
+                const std::lock_guard lock(conn_m);
+                conn = nullptr;
+            }
+            api->ConnectionClose(c);
             return false;
         }
         return true;
@@ -763,44 +772,45 @@ class msquic_endpoint_t {
     }
 
     /**
-     * @brief The 5-step teardown (the msquic contract, ASan-audited — see the
+     * @brief The 4-step teardown (the msquic contract, ASan-audited — see the
      *        file header). MUST be called by the derived impl_t destructor as
-     *        its FIRST act: step 2/3's stream harvest dispatches to the
-     *        @ref harvest_and_close_streams virtual.
+     *        its FIRST act: callbacks dispatch to its virtuals until this returns.
      */
     void teardown() noexcept {
         if (api == nullptr) return;  // MsQuicOpen2 failed — nothing to unwind
-        // Each Close below waits for that handle's callbacks, so it runs off every callback
-        // thread: from the destructor, the one join.
+        // ListenerClose and RegistrationClose wait for callbacks, so a teardown runs off
+        // every callback thread: from the destructor, the one join.
         assert(!on_callback_thread() && "a QUIC teardown runs off every callback thread");
-        // Our own teardown: latch the departure guard BEFORE any Close, so a
-        // shutdown callback draining under the Closes below cannot fire the
-        // link-state notifier into a routing plane being disposed (the
-        // tcp_transport_t `stop_` guard — fire only on a REMOTE departure).
+        // Our own teardown: latch the departure guard BEFORE any shutdown, so a
+        // shutdown callback draining below cannot fire the link-state notifier into a
+        // routing plane being disposed (the tcp_transport_t `stop_` guard — fire only on
+        // a REMOTE departure).
         stopping.store(true, std::memory_order_relaxed);
-        // 1. Stop accepting: ListenerClose blocks until listener callbacks
-        //    drain, so no replacement peer can be installed after the harvest.
+        // 1. Stop accepting: ListenerClose blocks until listener callbacks drain, so no
+        //    new peer is admitted after it.
         if (listener != nullptr) api->ListenerClose(listener);
-        // 2+3. Take the live peer's handles (send() sees null and no-ops from
-        //    here) and close every stream, then the connection: each Close
-        //    blocks until that handle's callbacks drain (in-flight sends
-        //    complete Canceled — buffers freed).
-        HQUIC c = harvest_and_close_streams();
-        if (c != nullptr) {
-            api->ConnectionShutdown(c, QUIC_CONNECTION_SHUTDOWN_FLAG_NONE, 0);
-            api->ConnectionClose(c);
+        // 2. Shut the link's connection down: `conn` is every connection this link has,
+        //    since a listener admits a new peer only once the previous one has closed
+        //    itself. In-flight sends complete Canceled, buffers freed. This only queues;
+        //    msquic's own close period bounds how long the connection takes to reach its
+        //    final event, where it closes its streams and itself.
+        {
+            const std::lock_guard lock(conn_m);
+            if (conn != nullptr)
+                api->ConnectionShutdown(conn, QUIC_CONNECTION_SHUTDOWN_FLAG_NONE, 0);
         }
-        // 4+5. Parents last: configuration, registration (asserts all children
-        //    are closed), then the api table itself.
+        // 3+4. Parents last: configuration, then the registration, which blocks until every
+        //    connection has closed its own handle, then the api table itself.
         if (config != nullptr) api->ConfigurationClose(config);
         if (reg != nullptr) api->RegistrationClose(reg);
-        // Every callback has drained (the Closes above block on that) — take their published
-        // writes before the members (framer_ et al.) destruct, AND before the two stores
-        // below. The acquire sits ahead of them deliberately (#1163): `api` is read by
-        // callbacks, so clearing it after this point would be a write with no happens-before
-        // edge to those reads, and TSan reports it as a race against a callback that has in
-        // fact already finished. Nothing here is ordering-sensitive at run time — the Closes
-        // are the real barrier — so the annotation goes where it makes the claim true.
+        // Every callback has drained (RegistrationClose waits for the last connection's
+        // final event) — take their published writes before the members (framer_ et al.)
+        // destruct, AND before the two stores below. The acquire sits ahead of them
+        // deliberately (#1163): `api` is read by callbacks, so clearing it after this point
+        // would be a write with no happens-before edge to those reads, and TSan reports it
+        // as a race against a callback that has in fact already finished. Nothing here is
+        // ordering-sensitive at run time — RegistrationClose is the real barrier — so the
+        // annotation goes where it makes the claim true.
         tsan_acquire(this);
         MsQuicClose(api);
         api = nullptr;
@@ -823,26 +833,6 @@ class msquic_endpoint_t {
      *         before the departure fire (webtransport clears its session). */
     virtual void on_conn_down() {}
 
-    /**
-     * @brief The one-peer replacement harvest: refuse a second peer while the
-     *        first is up; otherwise detach the departed peer's stream slots +
-     *        connection under @ref conn_m and CLOSE them (this thread, a
-     *        different connection — legal).
-     *
-     * Called from the listener callback; the base resets the RX state and
-     * installs the new connection after it returns true.
-     *
-     * @return False when a live peer exists — the new connection is refused.
-     */
-    virtual bool replace_peer() = 0;
-
-    /**
-     * @brief Teardown step 2+3a: detach every stream slot and the connection
-     *        under @ref conn_m, close the streams (StreamShutdown ABORT +
-     *        StreamClose — each blocks until its callbacks drain), and return
-     *        the harvested connection handle for the base to close.
-     */
-    virtual HQUIC harvest_and_close_streams() = 0;
     /** @} */
 
     /**
@@ -869,9 +859,7 @@ class msquic_endpoint_t {
             case QUIC_CONNECTION_EVENT_SHUTDOWN_INITIATED_BY_TRANSPORT:
             case QUIC_CONNECTION_EVENT_SHUTDOWN_INITIATED_BY_PEER:
             case QUIC_CONNECTION_EVENT_SHUTDOWN_COMPLETE:
-                // Link down (a failed dial lands here too). The handle is NOT
-                // closed here (callbacks never close) — the destructor or the
-                // listener replacement path owns it.
+                // Link down (a failed dial lands here too).
                 self->up.store(false, std::memory_order_relaxed);
                 self->on_conn_down();
                 // Departure seam: the one peer's connection went down under us —
@@ -879,15 +867,32 @@ class msquic_endpoint_t {
                 // link that never came up) does not fire, deduped so the trailing
                 // SHUTDOWN_COMPLETE does not re-fire.
                 self->fire_link_down();
+                if (ev->Type != QUIC_CONNECTION_EVENT_SHUTDOWN_COMPLETE) return QUIC_STATUS_SUCCESS;
+                // The connection's final event: it closes the frame stream it still holds
+                // and then itself, here on its own thread, where msquic runs each close
+                // inline. Both slots are cleared first, so nothing reads either handle once
+                // it closes.
+                {
+                    HQUIC stream = nullptr;
+                    {
+                        const std::lock_guard lock(self->conn_m);
+                        if (self->conn == conn_h) {
+                            stream = std::exchange(self->frame_stream, nullptr);
+                            self->conn = nullptr;
+                        }
+                    }
+                    if (stream != nullptr) self->api->StreamClose(stream);
+                }
+                // A dial that never started was closed where it was opened (@ref dial).
+                if (!ev->SHUTDOWN_COMPLETE.AppCloseInProgress) self->api->ConnectionClose(conn_h);
                 return QUIC_STATUS_SUCCESS;
             default:
                 return QUIC_STATUS_SUCCESS;
         }
     }
 
-    /** @brief The listener callback: the one-peer replacement skeleton —
-     *         refuse-or-harvest (virtual), RX reset, then adopt + configure
-     *         the new connection. */
+    /** @brief The listener callback: one-peer admission, RX reset, then adopt +
+     *         configure the new connection. */
     static QUIC_STATUS QUIC_API listener_cb(HQUIC /*listener*/, void* ctx,
                                             QUIC_LISTENER_EVENT* ev) {
         auto* self = static_cast<msquic_endpoint_t*>(ctx);
@@ -896,28 +901,35 @@ class msquic_endpoint_t {
         if (ev->Type != QUIC_LISTENER_EVENT_NEW_CONNECTION) return QUIC_STATUS_SUCCESS;
         if (self->stopping.load(std::memory_order_relaxed)) return QUIC_STATUS_CONNECTION_REFUSED;
 
-        // ONE peer at a time (the tcp_transport_t / ws_server_transport_t
-        // model): refuse a second while the first is up; a DEPARTED peer's
-        // handles are closed by the harvest and replaced. Closing blocks until
-        // the old handles' callbacks drain, so after this point nothing
-        // touches the RX state — safe to reset for the new peer.
-        if (!self->replace_peer()) return QUIC_STATUS_CONNECTION_REFUSED;
-        // A displaced peer that never got a connection-shutdown callback departs HERE —
-        // the replacement harvest is its last rites (a lost frame stream has already
-        // reported it, #2835). Guarded + latched like the
-        // callback, so the common case (shutdown already fired) is a no-op and a
-        // first-ever connection (no prior peer) never fires.
-        self->fire_link_down();
+        // ONE peer at a time (the tcp_transport_t / ws_server_transport_t model): a new
+        // peer is admitted only once the previous connection has closed itself, which
+        // clears `conn`. Until then the new one is refused, and a previous peer that is
+        // not up is shut down so that it closes. The check and the install share one
+        // hold of conn_m, so two arrivals cannot both take the slot. Once `conn` is
+        // clear, the previous connection has reported its departure and its last RX
+        // callback has run, so the RX state is safe to reset for the new peer.
+        HQUIC c = ev->NEW_CONNECTION.Connection;
+        {
+            const std::lock_guard lock(self->conn_m);
+            if (self->conn != nullptr) {
+                if (!self->up.load(std::memory_order_relaxed))
+                    self->api->ConnectionShutdown(self->conn, QUIC_CONNECTION_SHUTDOWN_FLAG_SILENT,
+                                                  0);
+                return QUIC_STATUS_CONNECTION_REFUSED;
+            }
+            self->conn = c;
+        }
         self->reset_rx();
 
-        HQUIC c = ev->NEW_CONNECTION.Connection;
         self->api->SetCallbackHandler(c, reinterpret_cast<void*>(&msquic_endpoint_t::conn_cb),
                                       self);
         const QUIC_STATUS st = self->api->ConnectionSetConfiguration(c, self->config);
-        if (QUIC_FAILED(st)) return st;  // msquic tears the rejected connection down
-        const std::lock_guard lock(self->conn_m);
-        self->conn = c;
-        return QUIC_STATUS_SUCCESS;
+        if (QUIC_FAILED(st)) {
+            // msquic tears the refused connection down, and no event of it reaches conn_cb.
+            const std::lock_guard lock(self->conn_m);
+            self->conn = nullptr;
+        }
+        return st;
     }
     /** @} */
 

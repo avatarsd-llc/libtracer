@@ -100,7 +100,7 @@
     },
     "tr::net::webtransport_transport_t::impl_t::classify_bidi": {
       "ccn": [
-        32
+        31
       ],
       "file": "core/src/transport_webtransport.cpp"
     },
