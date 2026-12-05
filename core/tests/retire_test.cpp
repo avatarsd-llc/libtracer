@@ -15,6 +15,10 @@
  *   - §B.3 retiring a vertex retires its whole subtree;
  *   - §B.4 idempotent; §B.5 delivers nothing.
  *
+ * Two ordering cases hold a write inside its admission filter, after it resolved the vertex
+ * and before its store, while the vertex is retired (and revived): the store must not survive
+ * into the next registration (§B.6.1, §C.2).
+ *
  * The final test races a lock-free :children reader against a retire on the same vertex
  * — the case the atomic-swap-and-park handler machinery exists for. It carries its own
  * weight under ThreadSanitizer (core-ci.yml `tsan` gate).
@@ -22,16 +26,20 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <expected>
+#include <functional>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "graph_sinks.hpp"
@@ -375,6 +383,79 @@ void test_retire_generation() {
     check(g.retire_generation(revived) != after, "each retirement moves it again");
 }
 
+// ---------------------------------------------------------------------------
+// §B.6.1 / §C.2 — a store that a retire overtook does not survive into the next registration.
+
+/** @brief An admission filter that holds one write inside it, after the write resolved. */
+struct admit_park_t {
+    std::mutex m;               /**< @brief Guards the two flags. */
+    std::condition_variable cv; /**< @brief Signals each flag change. */
+    bool parked = false;        /**< @brief The write is inside the filter. */
+    bool released = false;      /**< @brief The write may go on. */
+
+    /** @brief The filter: park until released, then admit unchanged. */
+    tr::graph::admission_t operator()(const tr::graph::value_t&, const tr::graph::write_ctx_t&) {
+        std::unique_lock lk(m);
+        parked = true;
+        cv.notify_all();
+        cv.wait(lk, [this] { return released; });
+        return std::nullopt;
+    }
+};
+
+/**
+ * @brief Write 0x0A to `/dev/b` with the write held in its filter while @p meanwhile runs, then
+ *        @p after; answer whether the next registration at `/dev/b` reads NOT_FOUND.
+ */
+void store_overtaken_by_retire(const char* what, const std::function<void(graph_t&)>& meanwhile,
+                               const std::function<void(graph_t&)>& after) {
+    std::printf("§B.6.1: a store overtaken by a retire, %s:\n", what);
+    graph_t g;
+    const path_t at("/dev/b");
+    (void)g.register_vertex(path_t("/dev"), role_t::STORED_VALUE);
+    admit_park_t park;
+    tr::graph::handlers_t h;
+    h.on_admit = tr::graph::thunk(park);
+    const vertex_handle_t b = g.register_vertex(at, role_t::STORED_VALUE, std::move(h));
+    tr::graph::result_t<void> r{};
+    std::thread t([&] { r = g.write(b, val_u8(0x0A)); });
+    {
+        std::unique_lock lk(park.m);
+        park.cv.wait(lk, [&park] { return park.parked; });
+    }
+    meanwhile(g);
+    {
+        const std::lock_guard lk(park.m);
+        park.released = true;
+    }
+    park.cv.notify_all();
+    t.join();
+    after(g);
+    check(r.has_value(), "the overtaken write answers success (ordered before the retire)");
+    const auto read = g.read(at);
+    check(!read.has_value() && read.error() == status_t::NOT_FOUND,
+          "the next registration reads NOT_FOUND, not the overtaken store");
+}
+
+void test_store_overtaken_by_retire() {
+    const auto retire = [](graph_t& g) {
+        const auto v = g.find(path_t("/dev/b").key());
+        check(v.has_value() && g.retire(*v).has_value(), "retired /dev/b under the held write");
+    };
+    const auto revive = [](graph_t& g) {
+        check(g.try_register_vertex(path_t("/dev/b"), role_t::STORED_VALUE).has_value(),
+              "registered /dev/b again");
+    };
+    store_overtaken_by_retire(
+        "landing after the next registration",
+        [&](graph_t& g) {
+            retire(g);
+            revive(g);
+        },
+        [](graph_t&) {});
+    store_overtaken_by_retire("landing before the next registration", retire, revive);
+}
+
 }  // namespace
 
 int main() {
@@ -385,6 +466,7 @@ int main() {
     test_subtree();
     test_idempotent_and_silent();
     test_retire_generation();
+    test_store_overtaken_by_retire();
     test_concurrent_read_vs_retire();
 
     return tr::testing::summary("retire");

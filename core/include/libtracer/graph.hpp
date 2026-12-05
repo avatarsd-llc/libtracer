@@ -3321,7 +3321,10 @@ class graph_t {
     // a second time: a retire-and-revive can flip the role between two reads, and a caller that
     // read a storing role and got the HANDLER leg's empty "consumed" result back would
     // dereference it as the stored value.
-    [[nodiscard]] result_t<value_ref_t> store_value(vertex_t* v, role_t role, view::rope_t&& value,
+    // `gen` is the caller's reading of `v->retire_gen()`, taken when it resolved `v` and before
+    // its gates: a store a retire overtook since is dropped at the slot (`vertex_t::store`).
+    [[nodiscard]] result_t<value_ref_t> store_value(vertex_t* v, role_t role, std::uint32_t gen,
+                                                    view::rope_t&& value,
                                                     vertex_t::store_drops_t& drops,
                                                     std::string_view caller,
                                                     const net::link_kind_t* link,
@@ -3343,7 +3346,8 @@ class graph_t {
      * @return The published reference (the same block as @p value on the adopting arm), the
      *         empty "consumed" sentinel on a HANDLER, or the refusal by value.
      */
-    [[nodiscard]] result_t<value_ref_t> store_value(vertex_t* v, const value_t& value,
+    [[nodiscard]] result_t<value_ref_t> store_value(vertex_t* v, std::uint32_t gen,
+                                                    const value_t& value,
                                                     vertex_t::store_drops_t& drops,
                                                     std::string_view caller,
                                                     const net::link_kind_t* link);
@@ -3385,12 +3389,14 @@ class graph_t {
      * @param role The store's ONE reading of `v->role()` (#2115): it alone decides whether
      *           the ring admission runs, so a write that read a storing role and raced a revive
      *           as STREAM neither queues an entry nor delivers it twice.
+     * @param gen The caller's `retire_gen()` reading, handed to `vertex_t::store`.
      * @param sp The value to publish; EMPTY means the block could not be minted, and is
      *           answered as BACKPRESSURE like a declined slot.
      * @param take Optional (#1713): the stack-first buffer the ring admission takes the
      *           unflushed window into, in the SAME stripe section — the write path's one lock.
      */
-    [[nodiscard]] result_t<value_ref_t> publish_value(vertex_t* v, role_t role, value_ref_t sp,
+    [[nodiscard]] result_t<value_ref_t> publish_value(vertex_t* v, role_t role, std::uint32_t gen,
+                                                      value_ref_t sp,
                                                       vertex_t::store_drops_t& drops,
                                                       vertex_t::ring_take_t* take = nullptr);
     // Branch-write decomposition (RFC-0005): a POINT payload written to `v` lands

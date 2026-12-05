@@ -2050,6 +2050,7 @@ result_t<value_ref_t> graph_t::read(vertex_handle_t vh, std::string_view caller,
     // canonical walk, which is the same resolution the edge did before this cache existed.
     // Drop-never-misroute (RFC-0024 §5.1) is therefore preserved with no drop added at all.
     vertex_t* target = nullptr;
+    std::uint32_t gen = e.binding.generation;  // what the deref just matched
     if (e.binding.bound()) {
         if (const auto bound = deref_vertex_slot(e.binding.index, e.binding.generation))
             target = bound->get();
@@ -2057,6 +2058,7 @@ result_t<value_ref_t> graph_t::read(vertex_handle_t vh, std::string_view caller,
     if (target == nullptr) {
         instrument_.tick_resolve();  // compiled out unless kInstrumentCounters (#1664)
         target = find_ptr(*e.target_key);
+        if (target != nullptr) gen = target->retire_gen();
     }
     // Each of the three drops below is counted before returning (delivery_drops()). The
     // drop itself is specified — this leg fails alone and the write still succeeded — but
@@ -2112,7 +2114,8 @@ result_t<value_ref_t> graph_t::read(vertex_handle_t vh, std::string_view caller,
     // bumps, not K allocations. The admission filter, the ring admission and the handler
     // reaction all still run, inside the adopting `store_value`, on the shared block.
     vertex_t::store_drops_t store_drops;
-    if (const auto stored = store_value(target, value, store_drops, e.caller(), nullptr); !stored) {
+    if (const auto stored = store_value(target, gen, value, store_drops, e.caller(), nullptr);
+        !stored) {
         // The cause is now read off the status rather than assumed. Every refusal this leg
         // could see used to be a resource one (`BACKPRESSURE` — a declined slot publish, a
         // declined ring admission, or the rope arm's clone or block), so counting it as
@@ -2267,9 +2270,9 @@ void graph_t::fan_out(vertex_t* v, const value_t& value) {
         }
 }
 
-result_t<value_ref_t> graph_t::store_value(vertex_t* v, role_t role, view::rope_t&& value,
-                                           vertex_t::store_drops_t& drops, std::string_view caller,
-                                           const net::link_kind_t* link,
+result_t<value_ref_t> graph_t::store_value(vertex_t* v, role_t role, std::uint32_t gen,
+                                           view::rope_t&& value, vertex_t::store_drops_t& drops,
+                                           std::string_view caller, const net::link_kind_t* link,
                                            vertex_t::ring_take_t* take) {
     drops = vertex_t::store_drops_t{};
     if (role == role_t::HANDLER) return handler_write_rope(v, std::move(value), caller, link);
@@ -2309,7 +2312,7 @@ result_t<value_ref_t> graph_t::store_value(vertex_t* v, role_t role, view::rope_
         // the point: nothing downstream can reach the spelling the filter rejected.
         if (*decided) block = value_ref_t::adopt(value_t::make(std::move(**decided), *values_));
     }
-    return publish_value(v, role, std::move(block), drops, take);
+    return publish_value(v, role, gen, std::move(block), drops, take);
 }
 
 [[gnu::noinline]] result_t<value_ref_t> graph_t::handler_write(vertex_t* v, const value_t& value,
@@ -2395,7 +2398,7 @@ result_t<value_ref_t> graph_t::store_value(vertex_t* v, role_t role, view::rope_
     return handler_write(v, *block, caller, link);
 }
 
-result_t<value_ref_t> graph_t::store_value(vertex_t* v, const value_t& value,
+result_t<value_ref_t> graph_t::store_value(vertex_t* v, std::uint32_t gen, const value_t& value,
                                            vertex_t::store_drops_t& drops, std::string_view caller,
                                            const net::link_kind_t* link) {
     // A HANDLER stores nothing and reads the value by reference (RFC-0028 D10): it is handed
@@ -2420,7 +2423,7 @@ result_t<value_ref_t> graph_t::store_value(vertex_t* v, const value_t& value,
             drops = vertex_t::store_drops_t{};
             return std::unexpected(status_t::BACKPRESSURE);
         }
-        return store_value(v, role, std::move(clone), drops, caller, link);
+        return store_value(v, role, gen, std::move(clone), drops, caller, link);
     }
     drops = vertex_t::store_drops_t{};
     // The admission filter still runs, on the SHARED block itself — no clone of its links —
@@ -2431,13 +2434,14 @@ result_t<value_ref_t> graph_t::store_value(vertex_t* v, const value_t& value,
         admission_t decided = admit(v, value, caller, link);
         if (!decided) return std::unexpected(decided.error());
         if (*decided)
-            return publish_value(
-                v, role, value_ref_t::adopt(value_t::make(std::move(**decided), *values_)), drops);
+            return publish_value(v, role, gen,
+                                 value_ref_t::adopt(value_t::make(std::move(**decided), *values_)),
+                                 drops);
     }
     // ADOPT (RFC-0028 D2): one more reference on the block that is already the value. Zero
     // allocations, zero copies — the target's slot and the source's hold the same block, which
     // is released through the source it was drawn from when the last of them lets go.
-    return publish_value(v, role, value_ref_t::share(&value), drops);
+    return publish_value(v, role, gen, value_ref_t::share(&value), drops);
 }
 
 admission_t graph_t::admit(vertex_t* v, const value_t& value, std::string_view caller,
@@ -2451,8 +2455,8 @@ admission_t graph_t::admit(vertex_t* v, const value_t& value, std::string_view c
     return on_admit(value, ctx);
 }
 
-result_t<value_ref_t> graph_t::publish_value(vertex_t* v, role_t role, value_ref_t sp,
-                                             vertex_t::store_drops_t& drops,
+result_t<value_ref_t> graph_t::publish_value(vertex_t* v, role_t role, std::uint32_t gen,
+                                             value_ref_t sp, vertex_t::store_drops_t& drops,
                                              vertex_t::ring_take_t* take) {
     // The storage verb has ONE tail for every role now (RFC-0025 §4.6.1 clause 1): publish the
     // LKV lock-free, bump the sequence, wake awaiters. A PRODUCER NEVER QUEUES — the ring the
@@ -2477,7 +2481,7 @@ result_t<value_ref_t> graph_t::publish_value(vertex_t* v, role_t role, value_ref
     // deliver the value directly, so the next drain delivered it a second time.
     const bool receives = role == role_t::STREAM;
     const std::size_t retained = receives && sp ? sp->total_length() + kRingEntryOverhead : 0;
-    if (sp && !v->store(sp)) sp.reset();  // the slot declined: nothing published (#477)
+    if (sp && !v->store(sp, gen)) sp.reset();  // the slot declined: nothing published (#477)
     // vertex_t::store soft-fails its LKV allocation nothrow (#477): null here (a
     // non-handler role always publishes a pointer) is exactly OOM — report it as the
     // injected-resource status (BACKPRESSURE, ADR-0060 §3), never abort. Distinct from
@@ -2561,6 +2565,10 @@ namespace {
 
 result_t<void> graph_t::write_impl(vertex_t* v, view::rope_t value, std::string_view caller,
                                    const net::link_kind_t* link) {
+    // The generation this write resolved, read before any gate: a retire that overtakes the
+    // write from here on drops its store at the slot instead of leaving it for the next
+    // registration at this address (RFC-0009 §B.6.1).
+    const std::uint32_t gen = v->retire_gen();
     // The ONE WRITE gate of the value-write path, so counting the refusal here counts it for
     // every plane that enters through it: an API write and a FWD{WRITE} terminus (#1068).
     // An unacknowledged delivery (an empty `src`) has no one to hand this status to, so if the
@@ -2604,7 +2612,7 @@ result_t<void> graph_t::write_impl(vertex_t* v, view::rope_t value, std::string_
     // so the common write — whose window is its own entry — allocates nothing for it.
     vertex_t::ring_take_t taken(*values_);
     const result_t<value_ref_t> stored =
-        store_value(v, role, std::move(value), store_drops, caller, link,
+        store_value(v, role, gen, std::move(value), store_drops, caller, link,
                     role == role_t::STREAM ? &taken : nullptr);
     if (!stored) return std::unexpected(stored.error());
     if (role == role_t::STREAM) {
@@ -2690,6 +2698,8 @@ namespace {
 
 result_t<void> graph_t::assign(vertex_handle_t vh, view::rope_t value, std::string_view caller) {
     vertex_t* v = vh.get();
+    // Read when assign resolves v, as `write_impl` reads it.
+    const std::uint32_t gen = v->retire_gen();
     if (!acl_allows(v, caller, acl_right_t::WRITE))
         return std::unexpected(status_t::PERMISSION_DENIED);
     // A non-retaining vertex has no state plane for the STATE half to land in (RFC-0008
@@ -2709,7 +2719,7 @@ result_t<void> graph_t::assign(vertex_handle_t vh, view::rope_t value, std::stri
         return write_branch(v, value, caller, nullptr, /*notify=*/false);
     vertex_t::store_drops_t store_drops;
     const result_t<value_ref_t> stored =
-        store_value(v, role, std::move(value), store_drops, caller, nullptr);
+        store_value(v, role, gen, std::move(value), store_drops, caller, nullptr);
     if (!stored) return std::unexpected(stored.error());
     // A shed ring append here loses the delivery the NEXT covering sweep would have drained
     // — deferred, not eager, but lost all the same, and the sweep has no way to know an
@@ -2822,8 +2832,8 @@ result_t<void> graph_t::write_branch(vertex_t* v, const view::rope_t& value,
     // §atomicity non-promise; each leaf is its own consistent refcounted snapshot).
     for (branch_node_t* const site : sites) {
         vertex_t::store_drops_t store_drops;
-        result_t<value_ref_t> r =
-            store_value(site->vx, site->vx->role(), site->store, store_drops, caller, link);
+        result_t<value_ref_t> r = store_value(site->vx, site->vx->role(), site->vx->retire_gen(),
+                                              site->store, store_drops, caller, link);
         // A landing site's own admission filter may refuse its slice, and per the
         // non-transaction rule above that un-lands nothing else. Record it so the notify
         // half skips THIS site: the branch's per-site refusal is worth exactly as much as

@@ -23,6 +23,10 @@
  *     nothing was published** and the previous value still
  *     stands — the reference stays the caller's, who must soft-fail (#477), never report the
  *     write as taken.
+ *   - `[[nodiscard]] bool store_if(value_t*, Keep keep)` — `store`, except that the value is
+ *     published only if the nothrow predicate `keep()` still holds once the store is ordered
+ *     against any concurrent `clear`. A refused value is released by the slot, and the call
+ *     still returns `true`: the store is ordered before the clear that superseded it.
  *   - `void clear(std::memory_order)` — drop the published value. Cannot fail, and says so in
  *     the return type: a clear releases resources rather than acquiring any. Only
  *     `revert_to_placeholder` calls it, with `release`.
@@ -121,6 +125,9 @@ namespace tr::graph {
 template <class S>
 concept lkv_slot = requires(S s, value_t* v) {
     { s.store(v) } noexcept -> std::same_as<bool>;
+    {
+        s.store_if(v, +[]() noexcept { return true; })
+    } noexcept -> std::same_as<bool>;
     { s.load() } noexcept -> std::same_as<value_ref_t>;
     { S::may_spin } -> std::convertible_to<bool>;
 };
@@ -191,12 +198,28 @@ class basic_single_writer_slot_t {
      * @param v The value to publish; the slot adopts the caller's reference. Null clears.
      * @return Always `true`. A swap allocates nothing, so there is no failure to report.
      */
-    [[nodiscard]] bool store(value_t* v, std::memory_order = std::memory_order_seq_cst) noexcept {
+    [[nodiscard]] bool store(value_t* v,
+                             std::memory_order order = std::memory_order_seq_cst) noexcept {
+        return store_if(v, []() noexcept { return true; }, order);
+    }
+
+    /**
+     * @brief Publish only if @p keep still holds inside the guard; otherwise drop @p v.
+     *
+     * @p keep runs inside the same guard section a @ref clear takes, so a clear and this store
+     * are totally ordered: either the store lands first and the clear removes it, or the clear
+     * lands first and @p keep sees whatever the clearing thread did before it.
+     *
+     * @return Always `true`: the reference was taken either way, published or released here.
+     */
+    template <class Keep>
+    [[nodiscard]] bool store_if(value_t* v, Keep keep,
+                                std::memory_order = std::memory_order_seq_cst) noexcept {
         {
             const ::tr::guard_scope_t<G> g{this};
-            std::swap(v_, v);
+            if (keep()) std::swap(v_, v);
         }
-        value_t::release(v);  // `v` is now the displaced value, released here, unguarded
+        value_t::release(v);  // the displaced value, or `v` itself when refused; unguarded
         return true;
     }
 
@@ -1007,6 +1030,22 @@ class hazard_slot_t {
      */
     [[nodiscard]] bool store(value_t* v,
                              std::memory_order order = std::memory_order_seq_cst) noexcept {
+        return store_if(v, []() noexcept { return true; }, order);
+    }
+
+    /**
+     * @brief Publish, then take the value back out if @p keep no longer holds.
+     *
+     * There is no guard to run @p keep under, so it runs after the exchange. A clear whose
+     * exchange came first is acquired by this one, so @p keep sees what the clearing thread
+     * did before it; a clear whose exchange comes later removes the node itself. The take-back
+     * is a compare-exchange, so it never removes a value another store published since.
+     *
+     * @return As @ref store.
+     */
+    template <class Keep>
+    [[nodiscard]] bool store_if(value_t* v, Keep keep,
+                                std::memory_order order = std::memory_order_seq_cst) noexcept {
         if (v == nullptr) {
             clear(order);
             return true;
@@ -1018,6 +1057,10 @@ class hazard_slot_t {
         fresh->v = v;
         detail_hp::node_t* old = slot_.exchange(fresh, rmw_order(order));
         if (old != nullptr) detail_hp::retire(l, old);
+        if (detail_hp::node_t* mine = fresh;
+            !keep() && slot_.compare_exchange_strong(mine, nullptr, rmw_order(order),
+                                                     std::memory_order_relaxed))
+            detail_hp::retire(l, fresh);
         return true;
     }
 
