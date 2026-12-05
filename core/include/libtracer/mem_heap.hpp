@@ -342,6 +342,39 @@ inline void value_block_release(void* p, std::size_t bytes, std::size_t align) n
     }
 }
 
+/**
+ * @brief @ref tr::mem::heap_backend_t's base, chosen by @p HeapRoot at compile time: the plain
+ *        @ref mem_backend_t everywhere but a heap-rooted build.
+ *
+ * Only a heap-rooted build gives the backend a receive-source capacity, so only there does the
+ * class carry a `max_segment_size` of its own. Every other build compiles the class with no
+ * override, exactly as before the capacity existed, so a call site that resolves the default
+ * `max_segment_size` keeps doing so.
+ */
+template <bool HeapRoot>
+class heap_backend_base_t : public mem_backend_t {
+   protected:
+    using mem_backend_t::mem_backend_t;
+};
+
+/** @brief The heap-rooted base: the receive-source capacity, `kRxMaxSegment`. */
+template <>
+class heap_backend_base_t<true> : public mem_backend_t {
+   public:
+    /**
+     * @brief The largest segment a receive draws from this backend: the build's receive-source
+     *        capacity `%tr::graph::default_config_t::kRxMaxSegment`.
+     *
+     * On the heap root this backend is the default rx backend (`%tr::mem::net_backend()` is
+     * this one), and the platform heap reports no capacity of its own, so the build states it.
+     * A frame above it is a resource refusal: `%tr::view::alloc_rx` draws nothing for it.
+     */
+    [[nodiscard]] std::size_t max_segment_size() const noexcept override { return kRxMaxSegment; }
+
+   protected:
+    using mem_backend_t::mem_backend_t;
+};
+
 }  // namespace detail
 
 /**
@@ -368,9 +401,9 @@ inline void value_block_release(void* p, std::size_t bytes, std::size_t align) n
  * 1024 B value's 1072 B block is one 1152 B class block, from the same cache a 1000 B one comes
  * from. `bench_forward_heap`'s `allocs=` pins count the small-value case.
  */
-class heap_backend_t final : public mem_backend_t {
+class heap_backend_t final : public detail::heap_backend_base_t<kHeapRoot> {
    public:
-    heap_backend_t() noexcept : mem_backend_t("mem_heap") {}
+    heap_backend_t() noexcept : heap_backend_base_t("mem_heap") {}
 
     /** @brief The block alignment a heap segment is drawn at. */
     static constexpr std::size_t kBlockAlign = segment_block_align(alignof(std::max_align_t));
@@ -406,20 +439,6 @@ class heap_backend_t final : public mem_backend_t {
 
     /** @brief The payload follows a header padded to @ref kBlockAlign. */
     [[nodiscard]] std::size_t alignment() const noexcept override { return kBlockAlign; }
-
-    /**
-     * @brief The largest segment a receive draws from this backend: on a heap-rooted build,
-     *        the receive-source capacity `%tr::graph::default_config_t::kRxMaxSegment`;
-     *        elsewhere unbounded.
-     *
-     * On the heap root this backend is the default rx backend (`%tr::mem::net_backend()` is
-     * this one), and the platform heap reports no capacity of its own, so the build states it.
-     * A frame above it is a resource refusal: `%tr::view::alloc_rx` draws nothing for it.
-     * Every other build keeps the unbounded default.
-     */
-    [[nodiscard]] std::size_t max_segment_size() const noexcept override {
-        return kHeapRoot ? kRxMaxSegment : ~std::size_t{0};
-    }
 
     [[nodiscard]] backend_tag tag() const noexcept override { return backend_tag::HEAP; }
 
