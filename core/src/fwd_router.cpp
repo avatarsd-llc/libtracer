@@ -2076,10 +2076,9 @@ void fwd_router_t::route_fwd_forward(std::string_view inbound_name,
                                      const child_rx_ctx_t* inbound_ctx, bool from_peer,
                                      const Cursor& cur_src, peer_route_t child,
                                      const fwd_pre_t& pre) {
-    // Who this frame is for: the session the hop named, or on a flat link the connection there
-    // now. Read before anything below can wait on a draw; at most one of the two is valid (a
-    // per-session endpoint has no epoch). A connection that changes between the hop's resolve
-    // and gate and this line is not noticed: the frame is then for the one that is here.
+    // Who this frame is for: the session the hop named, or on a flat link the connection present
+    // here. Read before anything below can wait on a draw; at most one of the two is valid (a
+    // per-session endpoint has no epoch).
     const std::uint64_t to = child.session.bits() | child.link->link_epoch().bits();
     // All offsets, no decoded tree: the shrunk-dst / grown-src head rebuild lives in
     // fwd_frame_view.hpp (rebuild_fwd_forward — unit-tested directly); this hop only

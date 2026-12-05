@@ -453,9 +453,8 @@ void tcp_server_transport_t::send_record(session_base_t* to,
     }
     if (to == nullptr)
         broadcast(rec.span(), value, lane, tenancy);
-    else
-        send_session(*to, rec.span(), value, lane,
-                     tenancy);  // shed unless it is still this generation
+    else  // shed unless it is still this generation
+        send_session(*to, rec.span(), value, lane, tenancy);
 }
 
 void tcp_server_transport_t::peer_endpoint_t::send(std::span<const std::byte> frame) {

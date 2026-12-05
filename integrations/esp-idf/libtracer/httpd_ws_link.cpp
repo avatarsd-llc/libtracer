@@ -3271,7 +3271,7 @@ httpd_ws_link_t::slot_name_t httpd_ws_link_t::reclaim_slot(session_t* slot, peer
         // broadcast's scan take too: a broadcast belongs to the epoch it was entered in.
         bool open_left = false;
         for (const session_t* const s : slots_) open_left |= s->open;
-        if (was_open & !open_left) epoch_.move();
+        if (was_open && !open_left) epoch_.move();
         // The session this slot carried is over, so the handle that NAMED that session is
         // spent: back to the pool, where it waits out the quarantine before it can be
         // restamped (#1013). Anyone still holding it now fails the generation test rather

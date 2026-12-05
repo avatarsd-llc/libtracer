@@ -770,8 +770,8 @@ void slot_server_t::send_session(session_base_t& s, std::span<const ::iovec> rec
                                  std::uint32_t tenancy) {
     ::tr::detail::fire_fault_hook<detail::directed_send_hook_t>();
     egress_once_t once([&] { return frame_of(rec, value); });
-    send_one(s, once, rec, lane, s.gen_seq,
-             tenancy);  // shed, counted, unless the session still holds this generation
+    // Shed, counted, unless the session still holds this generation.
+    send_one(s, once, rec, lane, s.gen_seq, tenancy);
 }
 
 void slot_server_t::flush_peer(session_base_t& s) {
