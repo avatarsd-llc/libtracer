@@ -536,6 +536,117 @@ void test_branch_site_store_overtaken_by_retire() {
     branch_site_overtaken("x");  // retired while its own store is held
     branch_site_overtaken("y");  // retired between its admission and its store
 }
+
+// ---------------------------------------------------------------------------
+// §B.6.1 — a write gated against one registration does not run against the next.
+
+/** @brief Holds the first subject resolution of `p0` until released; the caller IS the subject. */
+struct resolve_park_t {
+    std::mutex m;               /**< @brief Guards the two flags. */
+    std::condition_variable cv; /**< @brief Signals each flag change. */
+    bool parked = false;        /**< @brief A resolution is parked. */
+    bool released = false;      /**< @brief The parked resolution may go on. */
+};
+
+std::expected<void, tr::wire::err_t> park_then_name(void* ctx, std::string_view caller,
+                                                    tr::mem::bytes_t& out, std::uint64_t&) {
+    auto& p = *static_cast<resolve_park_t*>(ctx);
+    {
+        std::unique_lock lk(p.m);
+        if (!p.parked && caller == "p0") {
+            p.parked = true;
+            p.cv.notify_all();
+            p.cv.wait(lk, [&p] { return p.released; });
+        }
+    }
+    return tr::testing::subject_into(out, caller);
+}
+
+void test_handler_write_gated_across_retire() {
+    std::printf("§B.6.1: a handler write gated against one registration:\n");
+    graph_t g;
+    resolve_park_t park;
+    g.set_hook(&tr::graph::graph_hooks_t::subject_lookup, {park_then_name, &park});
+    const path_t at("/dev/h");
+    (void)g.register_vertex(path_t("/dev"), role_t::STORED_VALUE);
+    std::size_t first = 0;
+    std::size_t next = 0;
+    auto first_write = [&first](const tr::graph::value_t&,
+                                const tr::graph::write_ctx_t&) -> tr::graph::result_t<void> {
+        ++first;
+        return {};
+    };
+    auto next_write = [&next](const tr::graph::value_t&,
+                              const tr::graph::write_ctx_t&) -> tr::graph::result_t<void> {
+        ++next;
+        return {};
+    };
+    tr::graph::handlers_t h1;
+    h1.on_write = tr::graph::thunk(first_write);
+    const vertex_handle_t h = g.register_vertex(at, role_t::HANDLER, std::move(h1));
+    std::size_t seen = 0;
+    auto on_value = [&seen](const tr::graph::value_t&) { ++seen; };
+    std::optional<tr::graph::subscription_t> sub;
+    tr::graph::result_t<void> r{};
+    std::thread t([&] { r = g.write(h, val_u8(0x0A), "p0"); });
+    {
+        std::unique_lock lk(park.m);
+        park.cv.wait(lk, [&park] { return park.parked; });
+    }
+    check(g.retire(h).has_value(), "retired /dev/h inside the write's gate");
+    tr::graph::handlers_t h2;
+    h2.on_write = tr::graph::thunk(next_write);
+    check(g.try_register_vertex(at, role_t::HANDLER, std::move(h2)).has_value(),
+          "registered /dev/h again with a handler of its own");
+    auto s = g.subscribe(at, on_value);
+    check(s.has_value(), "subscribed to the next registration");
+    if (s) sub.emplace(std::move(*s));
+    {
+        const std::lock_guard lk(park.m);
+        park.released = true;
+    }
+    park.cv.notify_all();
+    t.join();
+    check(!r.has_value(), "the write is refused");
+    check(first == 0 && next == 0, "neither registration's handler ran it");
+    check(seen == 0, "and the next registration's subscriber got nothing");
+}
+
+void test_relay_write_across_retire() {
+    std::printf("§B.6.1: a relay write overtaken by a retire and a new registration:\n");
+    graph_t g;
+    const path_t at("/dev/r");
+    (void)g.register_vertex(path_t("/dev"), role_t::STORED_VALUE);
+    admit_park_t park;
+    tr::graph::handlers_t h;
+    h.on_admit = tr::graph::thunk(park);
+    const vertex_handle_t r_v = g.register_vertex(at, role_t::STORED_VALUE, std::move(h));
+    check(g.set_policy(r_v, {.retention = tr::graph::retention_t::NONE}).has_value(),
+          "/dev/r retains nothing");
+    std::size_t seen = 0;
+    auto on_value = [&seen](const tr::graph::value_t&) { ++seen; };
+    std::optional<tr::graph::subscription_t> sub;
+    tr::graph::result_t<void> r{};
+    std::thread t([&] { r = g.write(r_v, val_u8(0x0A)); });
+    {
+        std::unique_lock lk(park.m);
+        park.cv.wait(lk, [&park] { return park.parked; });
+    }
+    check(g.retire(r_v).has_value(), "retired /dev/r under the held write");
+    check(g.try_register_vertex(at, role_t::STORED_VALUE).has_value(), "registered it again");
+    auto s = g.subscribe(at, on_value);
+    check(s.has_value(), "subscribed to the next registration");
+    if (s) sub.emplace(std::move(*s));
+    {
+        const std::lock_guard lk(park.m);
+        park.released = true;
+    }
+    park.cv.notify_all();
+    t.join();
+    check(!r.has_value() && r.error() == status_t::NOT_FOUND, "the write answers NOT_FOUND");
+    check(seen == 0, "the next registration's subscriber got nothing");
+    check(g.delivery_drops().no_target == 1, "the refused write is counted once");
+}
 }  // namespace
 
 int main() {
@@ -548,6 +659,8 @@ int main() {
     test_retire_generation();
     test_store_overtaken_by_retire();
     test_branch_site_store_overtaken_by_retire();
+    test_handler_write_gated_across_retire();
+    test_relay_write_across_retire();
     test_concurrent_read_vs_retire();
 
     return tr::testing::summary("retire");

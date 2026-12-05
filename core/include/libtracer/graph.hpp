@@ -3287,7 +3287,8 @@ class graph_t {
                                             std::string_view caller, const net::link_kind_t* link);
     // write_impl's `retention_t::NONE` arm (RFC-0028 §5.4): admit, bump the sequence, and
     // deliver from the stack — no block, nothing retained.
-    [[nodiscard]] result_t<void> relay_write(vertex_t* v, view::rope_t value,
+    // `gen` is write_impl's `retire_gen()` reading, as for `store_value`.
+    [[nodiscard]] result_t<void> relay_write(vertex_t* v, std::uint32_t gen, view::rope_t value,
                                              std::string_view caller, const net::link_kind_t* link);
     // The store half of a write (LKV/history/handler + seq bump + await wake),
     // WITHOUT fan-out — shared by write_impl and the branch-write apply (RFC-0005).
@@ -3363,17 +3364,23 @@ class graph_t {
     /**
      * @brief The HANDLER leg of both `store_value` overloads: hand @p value to @p v's
      *        `on_write` by reference (RFC-0028 D10) and store nothing.
-     * @return The empty "consumed" sentinel, `NOT_FOUND` when no `on_write` is installed, or
-     *         the handler's own refusal.
+     * @param gen The caller's `retire_gen()` reading: the seam runs only while @p v is still
+     *            that registration, so a retire and a new registration never hand this write
+     *            to the next owner's `on_write`.
+     * @param delivers Receives the `deliver_written` of the seam snapshot this call ran.
+     * @return The empty "consumed" sentinel, the handler's own refusal, or `NOT_FOUND` —
+     *         counted as a missing target — when no `on_write` is installed or @p v is no
+     *         longer the registration @p gen names.
      */
-    [[nodiscard]] result_t<value_ref_t> handler_write(vertex_t* v, const value_t& value,
-                                                      std::string_view caller,
-                                                      const net::link_kind_t* link);
+    [[nodiscard]] result_t<value_ref_t> handler_write(vertex_t* v, std::uint32_t gen,
+                                                      const value_t& value, std::string_view caller,
+                                                      const net::link_kind_t* link, bool& delivers);
     /**
      * @brief The rope arm's HANDLER leg: move a local write's links into stack storage (or,
      *        past `kUnstoredInline` links, one block) and run %handler_write over it.
      */
-    [[nodiscard]] result_t<value_ref_t> handler_write_rope(vertex_t* v, view::rope_t&& value,
+    [[nodiscard]] result_t<value_ref_t> handler_write_rope(vertex_t* v, std::uint32_t gen,
+                                                           view::rope_t&& value,
                                                            std::string_view caller,
                                                            const net::link_kind_t* link);
     /**
@@ -3381,7 +3388,8 @@ class graph_t {
      *        or one block past `kUnstoredInline` links), hand it to `on_write`, then deliver the
      *        same value to the vertex's own subscribers (#1505: no clone).
      */
-    [[nodiscard]] result_t<void> handler_write_deliver(vertex_t* v, view::rope_t&& value,
+    [[nodiscard]] result_t<void> handler_write_deliver(vertex_t* v, std::uint32_t gen,
+                                                       view::rope_t&& value,
                                                        std::string_view caller,
                                                        const net::link_kind_t* link);
     /**
@@ -3659,7 +3667,16 @@ class graph_t {
     // EVERY gated data op (read/write/await), and evaluates ONE list under one
     // vertex mutex — the ancestor mutex-walk happens only inside the lazy rebuild
     // of a dirty cache (after a :acl write marked the written vertex's subtree).
-    [[nodiscard]] bool acl_allows(vertex_t* v, std::string_view caller, acl_right_t right) const;
+    //
+    // `gen` is the `v->retire_gen()` the caller read before the gate: the verdict holds only
+    // while `v` is still that registration, so a retire and a new registration that overtake
+    // the gate refuse it rather than leave it judged against one occupant and acted on against
+    // the next (RFC-0009 §B.6.1). The three-argument form reads it on entry.
+    [[nodiscard]] bool acl_allows(vertex_t* v, std::string_view caller, acl_right_t right,
+                                  std::uint32_t gen) const;
+    [[nodiscard]] bool acl_allows(vertex_t* v, std::string_view caller, acl_right_t right) const {
+        return acl_allows(v, caller, right, v->retire_gen());
+    }
     // The `:subscribers[N]` gate (RFC-0036 §3.4): the owner (an empty `caller`) passes; anyone
     // else needs READ on `v`, tested first, and must then hold slot `slot`. A slot past the
     // end, a cleared slot and an edge with an empty stored context have no holder, so each is

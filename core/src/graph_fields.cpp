@@ -936,6 +936,9 @@ struct graph_t::field_surface_t {
      */
     static result_t<void> write_settings(graph_t& g, vertex_t* v, const field_path_t& field,
                                          const view::view_t& value, const write_ctx_t& ctx) {
+        // The registration this write is gated against, read before the gate: the store
+        // below lands only while it still is (RFC-0009 §B.6.1).
+        const std::uint32_t gen = v->retire_gen();
         app_field_key_t key;
         if (app_field_sel(field, key) != app_sel_t::NAMED)
             return std::unexpected(status_t::SCHEMA_NOT_FOUND);
@@ -948,7 +951,7 @@ struct graph_t::field_surface_t {
         // name set nor which spellings exist. The read door has the same order (its READ
         // gate sits above `settings.app.` resolution); #430's write-side hoist left this
         // branch answering SCHEMA_NOT_FOUND pre-gate, which leaked field existence.
-        if (!ctx.is_local_owner() && !g.acl_allows(v, ctx.subject, acl_right_t::WRITE))
+        if (!ctx.is_local_owner() && !g.acl_allows(v, ctx.subject, acl_right_t::WRITE, gen))
             return std::unexpected(status_t::PERMISSION_DENIED);
         const std::optional<app_access_t> access = v->app_field_access(key.view());
         if (!access)  // undeclared stays ENOTTY — the table opens only its own names
@@ -989,17 +992,19 @@ struct graph_t::field_surface_t {
         // Store (§D — bytes in, bytes out). SCHEMA_NOT_FOUND means a concurrent table
         // replacement un-declared the name between gate and store; BACKPRESSURE means the
         // value's bytes did not fit the table source (#1778).
-        if (const result_t<void> stored = v->app_field_store(key.view(), admitted.bytes()); !stored)
-            return std::unexpected(stored.error());
+        const result_t<app_field_write_hook_t> seam =
+            v->app_field_store(key.view(), admitted.bytes(), gen);
+        if (!seam) return std::unexpected(seam.error());
         // The owner apply seam (§A.3), OUTSIDE the vertex lock — it may re-enter the
         // graph (apply the config, restructure children, then ANNOUNCE per §C). The
         // field write itself deliberately neither wakes `await` nor propagates:
         // the property plane is silent (ADR-0021 / RFC-0010 §C).
-        // Snapshot the seam under the vertex lock (ADR-0058 Step 2 moved it to the lazy
-        // app-field group), then fire the copy here, unlocked.
+        // The seam was snapshotted under the vertex lock by the store itself (ADR-0058 Step 2
+        // moved it to the lazy app-field group), so it is the seam of the registration the
+        // bytes landed in; fire the copy here, unlocked.
         // Fired with the ADMITTED bytes — what actually landed, which is what an apply seam
         // must act on. Absent a filter that is the written value, byte-for-byte as before.
-        if (auto seam = v->on_app_field_write(); seam) seam(key.view(), admitted);
+        if (*seam) (*seam)(key.view(), admitted);
         return {};
     }
 
