@@ -194,8 +194,10 @@ void udp_transport_t::on_ready(void* ctx, wait_source_t& self, std::uint8_t read
     auto& link = *static_cast<udp_transport_t*>(static_cast<posix_endpoint_t*>(ctx));
     // ADR-0042 §2 backpressure by injection: the RX segment size is bounded by the
     // injected backend — a pool's slot payload caps the datagram a bounded node
-    // accepts (an MCU's lwIP never yields a 64 KiB datagram anyway); the heap
-    // backend reports "unbounded", keeping the full kMaxDatagram cap.
+    // accepts (an MCU's lwIP never yields a 64 KiB datagram anyway). The heap backend
+    // reports the receive-source capacity `kRxMaxSegment` on a heap-rooted build and is
+    // unbounded elsewhere, keeping the full kMaxDatagram cap. A datagram above the
+    // smaller bound is refused whole below, never delivered short.
     const std::size_t rx_cap = std::min(kMaxDatagram, link.backend_->max_segment_size());
     // The CONFIGURED half of the ingress bound (#926): the largest datagram this
     // connection accepts. Buffers are sized ONE BYTE past it, because that is what makes

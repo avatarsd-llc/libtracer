@@ -164,8 +164,8 @@ void test_tcp_retained_race() {
     std::size_t retained_queued = 0;
     for (int round = 0; round < 12; ++round) {
         race_sink_t sink;
-        tr::mem::source_backend_t rx(tr::mem::heap_source());  // serves every size (file header)
-        tcp_transport_t listener(std::uint16_t{0}, {.memory = {.rx = &rx}});
+        tr::mem::source_backend_t rx_src(tr::mem::heap_source());  // serves every size (header)
+        tcp_transport_t listener(std::uint16_t{0}, {.memory = {.rx = &rx_src}});
         auto rx = [&sink](span_t f) { sink.on_frame(f); };
         listener.set_receiver(rx);
         tcp_transport_t dialer("127.0.0.1", listener.local_port());

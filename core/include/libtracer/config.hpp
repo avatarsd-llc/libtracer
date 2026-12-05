@@ -529,7 +529,8 @@ struct default_config_t {
      * no static byte, and `tr::mem::default_root()`, `value_source()`, `table_source()` and
      * `net_source()` are `tr::mem::heap_source()`, `heap_backend()` and `net_backend()` the
      * platform heap. The trade-off: every default the application has not redirected draws
-     * from the heap, unbounded, and the no-heap link check (ADR-0083 Decision 1) does not hold
+     * from the heap, unbounded except for a received frame's segment (@ref kRxMaxSegment), and
+     * the no-heap link check (ADR-0083 Decision 1) does not hold
      * for that image; it is a deliberate exception for an application that injects its own
      * sources everywhere. A nonzero value is at least the smallest row of
      * @ref default_config_t::kSizeClasses.
@@ -547,24 +548,26 @@ struct default_config_t {
 
     /**
      * @brief The receive-source capacity of a heap-rooted build: the largest receive segment
-     *        its default rx backend draws (`tr::mem::heap_backend()`, which is also
-     *        `tr::mem::net_backend()` there).
+     *        its default rx backend draws (`%tr::mem::heap_backend()`, which is also
+     *        `%tr::mem::net_backend()` there).
      *
-     * Read only where `tr::mem::kHeapRoot` is `true`. There the platform heap is the default
-     * root, and without this bound the default rx backend would ask the heap for whatever
-     * length a frame header declares. With it, `heap_backend_t::max_segment_size()` answers
-     * this value, so a frame above it is a resource refusal, in the same class as an exhausted
-     * source: nothing is drawn for it, and the peer is not told. A length-prefixed stream link
-     * (TCP) reads the body past, counts it in `dropped_rx` and stays up. A WebSocket link
-     * already caps a frame at `min(max_frame, max_segment_size())`, so a header above this
+     * Read only where `%tr::mem::kHeapRoot` is `true`. There the platform heap is the default
+     * root and reports no capacity of its own, so the build states one here:
+     * `%tr::mem::heap_backend_t::max_segment_size()` answers this value. A frame above it is a
+     * resource refusal, in the same class as an exhausted source: nothing is drawn for it, and
+     * the peer is not told. A length-prefixed stream link (TCP) reads the body past, counts it
+     * in `dropped_rx` and stays up. A UDP link refuses the datagram whole and counts it in
+     * `malformed_rx`, as for any datagram over its cap. A WebSocket link already caps a frame
+     * at the smaller of its `max_frame` and the backend's capacity, so a frame over this
      * receiver's capacity is counted in `malformed_rx` and the connection fails, as for any
      * frame over its cap. No frame is ever truncated.
      *
      * It is this receiver's capacity, not a protocol limit, and changes no wire byte: the TLV
      * length bound and each link's configured `max_frame` are untouched. An application that
-     * injects its own rx backend is unaffected; that backend's own `max_segment_size()`
-     * applies. Not read on a slab-pool or static-arena build, whose sources are bounded by
-     * their own capacity.
+     * injects its own rx backend is bounded by that backend's own capacity instead, unless
+     * what it injects is the heap root's own `%tr::mem::heap_backend()`. Not read on a
+     * slab-pool or static-arena build: a static arena refuses an oversized draw by value, and
+     * the host slab pool remains unbounded, as it always was.
      *
      * Default 16 MiB, the length-prefix framer's default frame cap, so a hosted heap-rooted
      * build receives what it did before. The ESP-IDF component binds

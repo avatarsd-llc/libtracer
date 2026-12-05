@@ -684,7 +684,7 @@ void test_effective_cap_is_the_min_of_the_two_seams() {
 }
 
 /**
- * @brief A declared length above the rx backend's capacity is over the link's cap: counted in
+ * @brief A frame over the rx backend's capacity is over the link's cap: counted in
  *        `malformed_rx`, nothing delivered, and the connection fails.
  *
  * `max_frame` is left wide, so the only bound the 1 KiB-slot pool can impose is its
@@ -706,7 +706,7 @@ void test_header_above_receive_capacity_fails_the_connection() {
 
     const std::vector<std::byte> header =
         masked_client_header(ws::opcode_t::BINARY, pool.max_segment_size() + 1);
-    check(write_bytes(cfd, header), "a header one byte above the capacity was written");
+    check(write_bytes(cfd, header), "a header declaring one byte above the capacity was written");
     check(wait_until([&] { return server.drop_stats().malformed_rx == 1; }, 2s),
           "malformed_rx ticked exactly once");
     check(server.drop_stats().dropped_rx == 0, "and nothing was counted as backpressure");

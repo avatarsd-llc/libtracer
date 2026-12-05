@@ -487,7 +487,7 @@ menu "libtracer"
     config LIBTRACER_RX_MAX_SEGMENT
         int "Default root heap: largest receive segment (bytes)"
         depends on LIBTRACER_DEFAULT_ROOT_HEAP
-        range 1024 16777216
+        range 2048 16777216
         default 32768
         help
             This receiver's capacity for one received frame when the default
@@ -495,15 +495,18 @@ menu "libtracer"
             rx backend draws. A frame above it is a resource refusal, in the
             same class as an exhausted source. Nothing is drawn for it and the
             peer is not told. A TCP link reads the frame past, counts it in
-            dropped_rx and stays up. A WebSocket link caps a frame at the
-            smaller of its max_frame and this value, so a header above it is
+            dropped_rx and stays up. A UDP link refuses the datagram whole and
+            counts it in malformed_rx. A WebSocket link caps a frame at the
+            smaller of its max_frame and this value, so a frame over it is
             counted in malformed_rx and the connection fails, as for any frame
             over its cap. No frame is ever truncated.
 
             It is not a protocol limit and changes no byte on the wire. A link
             given its own rx backend (a pool, for example) is bounded by that
-            backend instead. Raise it to receive larger frames; the heap must
-            then be able to serve a block of that size.
+            backend instead, unless what it is given is the default heap
+            backend itself. The floor, 2048, stays above a UDP link's default
+            receive cap (1,472 bytes). Raise it to receive larger frames; the
+            heap must then be able to serve a block of that size.
 
             Binds tr::graph::config_t::kRxMaxSegment.
 

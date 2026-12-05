@@ -38,7 +38,8 @@ at run time and by a sizing message at init
 - **No arena at all is a build choice.** An app that injects its own source into every
   graph, router, link and transport vertex can set `CONFIG_LIBTRACER_DEFAULT_ROOT_HEAP=y`: no
   arena region, heads table or root object is linked (about 5.2 KB of static RAM at a 4 KiB
-  arena), and any default it missed draws from the system heap instead, unbounded. With an
+  arena), and any default it missed draws from the system heap instead, unbounded except for
+  a received frame's segment (`CONFIG_LIBTRACER_RX_MAX_SEGMENT`, 32 KiB by default). With an
   arena, a root census `peak` of 0 is the sign that nothing reached it
   ([#2090](https://github.com/avatarsd-llc/libtracer/issues/2090)).
 
