@@ -400,6 +400,10 @@ class heap_backend_base_t<true> : public mem_backend_t {
  * draw this backend no longer makes on a host. The slab pool's classes have no such cliff: a
  * 1024 B value's 1072 B block is one 1152 B class block, from the same cache a 1000 B one comes
  * from. `bench_forward_heap`'s `allocs=` pins count the small-value case.
+ *
+ * @par Receive capacity
+ * On a heap-rooted build it reports `%tr::graph::default_config_t::kRxMaxSegment` as its
+ * receive capacity (`max_segment_size()`); every other build keeps the unbounded default.
  */
 class heap_backend_t final : public detail::heap_backend_base_t<kHeapRoot> {
    public:
