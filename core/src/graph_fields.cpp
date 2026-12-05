@@ -633,7 +633,13 @@ struct graph_t::field_surface_t {
         const field_sel_t sel = field_selector(field);
         std::optional<std::size_t> slot;
         remote_ptr_t edge;  // the edge the `[N]` gate checked; the slot verb lands only on it
+        // The registration a `[N]` write resolved (RFC-0009 §B.6.1). The slot verb is pinned to
+        // `edge`, which a retire clears, so a `[N]` write that overlaps a retire and a new
+        // registration lands nothing; each refusal below then answers NOT_FOUND, as the append
+        // does, rather than its own status (or a clear's OK).
+        std::uint32_t gen = 0;
         if (sel == field_sel_t::SLOT) {
+            gen = v->retire_gen();
             // `[N]` is the owner's, or its holder's with READ (RFC-0036 §3.4), and is gated
             // before its payload is looked at (`graph_t::may_write_slot`). The rule holds with
             // no resolver installed too (§12 Q2): the holder test then compares the stored
@@ -641,7 +647,8 @@ struct graph_t::field_surface_t {
             // `admit_subscriber` alone, as it always was.
             slot = field.steps[0].index;
             if (!g.may_write_slot(v, *slot, ctx.subject, edge))
-                return std::unexpected(status_t::PERMISSION_DENIED);
+                return std::unexpected(v->retire_gen() != gen ? status_t::NOT_FOUND
+                                                              : status_t::PERMISSION_DENIED);
             // §D.1 is payload-DISCRIMINATING. Before it, every indexed write cleared the slot
             // payload-blind, so a peer writing a SUBSCRIBER to slot N — plainly meaning to
             // replace that edge — silently destroyed it and was told RESULT. The eviction
@@ -652,8 +659,11 @@ struct graph_t::field_surface_t {
                 tlv && tlv->type() == type_t::STATUS && tlv->body().empty()) {
                 // Clear-and-report through the ONE slot-clear door `unsubscribe` also runs: the
                 // observer's view is taken before the clear, the RFC-0005 counters unwind, and
-                // only a slot that WAS active is reported as a removal.
-                (void)g.clear_subscriber_slot(v, *slot, ctx.subject, nullptr, edge.get());
+                // only a slot that WAS active is reported as a removal. Clearing an empty slot
+                // of the registration it resolved answers OK, as it always has.
+                if (!g.clear_subscriber_slot(v, *slot, ctx.subject, nullptr, edge.get()) &&
+                    v->retire_gen() != gen)
+                    return std::unexpected(status_t::NOT_FOUND);
                 return {};
             }
         } else if (sel != field_sel_t::APPEND) {
@@ -723,7 +733,8 @@ struct graph_t::field_surface_t {
         if (const auto r =
                 g.admit_subscriber(v, std::move(s), ctx.subject, slot, {}, edge.get(), session);
             !r)
-            return std::unexpected(r.error());
+            return std::unexpected(slot && v->retire_gen() != gen ? status_t::NOT_FOUND
+                                                                  : r.error());
         return {};
     }
 
