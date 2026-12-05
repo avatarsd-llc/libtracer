@@ -33,6 +33,7 @@
 #include <cstring>
 #include <expected>
 #include <functional>
+#include <initializer_list>
 #include <mutex>
 #include <optional>
 #include <span>
@@ -457,6 +458,84 @@ void test_store_overtaken_by_retire() {
     store_overtaken_by_retire("landing before the next registration", retire, revive);
 }
 
+/**
+ * @brief `POINT{NAME b, POINT{NAME <leaf>, VALUE byte}...}`: a branch write to `/dev/b` landing
+ *        @p byte on each of @p leaves, in order.
+ */
+std::vector<std::byte> branch_to(std::initializer_list<std::string_view> leaves,
+                                 std::uint8_t byte) {
+    const std::byte one{byte};
+    std::vector<std::byte> b_body;
+    tr::wire::emit_name(b_body, "b");
+    for (const std::string_view leaf : leaves) {
+        std::vector<std::byte> leaf_body;
+        tr::wire::emit_name(leaf_body, leaf);
+        tr::wire::emit_tlv(leaf_body, type_t::VALUE, opt_t{}, std::span<const std::byte>(&one, 1));
+        tr::wire::emit_tlv(b_body, type_t::POINT, opt_t{.pl = true}, leaf_body);
+    }
+    std::vector<std::byte> out;
+    tr::wire::emit_tlv(out, type_t::POINT, opt_t{.pl = true}, b_body);
+    return out;
+}
+
+/**
+ * @brief Branch-write 0x0A to `/dev/b/x` and `/dev/b/y`, held inside `x`'s admission filter while
+ *        the site @p overtaken is retired, registered again and subscribed; then check that the
+ *        overtaken slice reached nobody there, and that a later branch write notifies once.
+ *
+ * Holding `x` while `y` is retired puts the retire between `y`'s admission and its store, which
+ * is the window a generation read only at the store would miss.
+ */
+void branch_site_overtaken(const char* overtaken) {
+    std::printf("§B.6.1: a branch landing-site store overtaken by a retire (/dev/b/%s):\n",
+                overtaken);
+    graph_t g;
+    const path_t site(std::string("/dev/b/") + overtaken);
+    (void)g.register_vertex(path_t("/dev"), role_t::STORED_VALUE);
+    const vertex_handle_t b = g.register_vertex(path_t("/dev/b"), role_t::STORED_VALUE);
+    admit_park_t park;
+    tr::graph::handlers_t h;
+    h.on_admit = tr::graph::thunk(park);
+    (void)g.register_vertex(path_t("/dev/b/x"), role_t::STORED_VALUE, std::move(h));
+    (void)g.register_vertex(path_t("/dev/b/y"), role_t::STORED_VALUE);
+    std::size_t seen = 0;
+    auto on_value = [&seen](const tr::graph::value_t&) { ++seen; };
+    std::optional<tr::graph::subscription_t> sub;
+    const std::vector<std::byte> first = branch_to({"x", "y"}, 0x0A);
+    tr::graph::result_t<void> r{};
+    std::thread t([&] { r = g.write(b, make_value(first)); });
+    {
+        std::unique_lock lk(park.m);
+        park.cv.wait(lk, [&park] { return park.parked; });
+    }
+    const auto v = g.find(site.key());
+    check(v.has_value() && g.retire(*v).has_value(), "retired the site under the held write");
+    check(g.try_register_vertex(site, role_t::STORED_VALUE).has_value(), "registered it again");
+    auto s = g.subscribe(site, on_value);
+    check(s.has_value(), "subscribed to the next registration");
+    if (s) sub.emplace(std::move(*s));
+    {
+        const std::lock_guard lk(park.m);
+        park.released = true;
+    }
+    park.cv.notify_all();
+    t.join();
+    check(r.has_value(), "the branch write answers success");
+    check(seen == 0, "the overtaken slice reached nobody at the next registration");
+    const auto read = g.read(site);
+    check(!read.has_value() && read.error() == status_t::NOT_FOUND,
+          "the next registration reads NOT_FOUND");
+    check(g.delivery_drops().no_target == 1, "the overtaken store is counted once");
+    // Control: a branch write after the revive lands and notifies as usual.
+    check(g.write(b, make_value(branch_to({std::string_view(overtaken)}, 0x0B))).has_value(),
+          "a later branch write succeeds");
+    check(seen == 1, "and notifies the next registration once");
+}
+
+void test_branch_site_store_overtaken_by_retire() {
+    branch_site_overtaken("x");  // retired while its own store is held
+    branch_site_overtaken("y");  // retired between its admission and its store
+}
 }  // namespace
 
 int main() {
@@ -468,6 +547,7 @@ int main() {
     test_idempotent_and_silent();
     test_retire_generation();
     test_store_overtaken_by_retire();
+    test_branch_site_store_overtaken_by_retire();
     test_concurrent_read_vs_retire();
 
     return tr::testing::summary("retire");
