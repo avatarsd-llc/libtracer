@@ -808,8 +808,8 @@ struct graph_t::field_surface_t {
     static result_t<value_ref_t> read_children(const graph_t& g, vertex_t* v,
                                                const field_path_t& field, std::string_view caller,
                                                mem::block_source_t* walk) {
-        const graph_t::read_gate_t gate = g.read_gate(v, caller);
-        if (!g.acl_allows(v, caller, acl_right_t::READ, gate.gen))
+        graph_t::gate_t gate;
+        if (!g.acl_allows(v, caller, acl_right_t::READ, gate))
             return std::unexpected(status_t::PERMISSION_DENIED);
         const field_sel_t sel = field_selector(field);
         if (sel != field_sel_t::WHOLE && sel != field_sel_t::APPEND)
@@ -886,8 +886,8 @@ struct graph_t::field_surface_t {
         app_field_key_t key;
         const app_sel_t app = app_field_sel(field, key);
         if (app == app_sel_t::CORE_KNOB) return std::unexpected(status_t::SCHEMA_NOT_FOUND);
-        const graph_t::read_gate_t gate = g.read_gate(v, caller);
-        if (!g.acl_allows(v, caller, acl_right_t::READ, gate.gen))
+        graph_t::gate_t gate;
+        if (!g.acl_allows(v, caller, acl_right_t::READ, gate))
             return std::unexpected(status_t::PERMISSION_DENIED);
         if (!plain_step(field.steps[0])) return std::unexpected(status_t::SCHEMA_NOT_FOUND);
         if (app == app_sel_t::NONE) return single_link(g, g.read_settings(v));
@@ -956,7 +956,9 @@ struct graph_t::field_surface_t {
         // name set nor which spellings exist. The read door has the same order (its READ
         // gate sits above `settings.app.` resolution); #430's write-side hoist left this
         // branch answering SCHEMA_NOT_FOUND pre-gate, which leaked field existence.
-        if (!ctx.is_local_owner() && !g.acl_allows(v, ctx.subject, acl_right_t::WRITE, gen))
+        // The store re-tests `gen` under the vertex lock, so the gate need not.
+        if (graph_t::gate_t judged;
+            !ctx.is_local_owner() && !g.acl_allows(v, ctx.subject, acl_right_t::WRITE, judged))
             return std::unexpected(status_t::PERMISSION_DENIED);
         const std::optional<app_access_t> access = v->app_field_access(key.view());
         if (!access)  // undeclared stays ENOTTY — the table opens only its own names
@@ -1134,7 +1136,8 @@ result_t<value_ref_t> graph_t::read_field_composed(vertex_handle_t vh, const fie
     // check covers every row.
     const field_surface_t::row_t* row = field_surface_t::find(field.steps[0].name);
     if (row == nullptr) return std::unexpected(status_t::SCHEMA_NOT_FOUND);
-    const read_gate_t gate = read_gate(vh.get(), caller);
+    const gate_t gate{.gen = vh.get()->retire_gen(),
+                      .checked = subject_lookup_.installed() && !caller.empty()};
     result_t<value_ref_t> r = row->read(*this, vh.get(), field, caller, walk);
     return gate.holds(vh.get()) ? std::move(r) : std::unexpected(status_t::NOT_FOUND);
 }

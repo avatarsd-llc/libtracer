@@ -1826,13 +1826,13 @@ constexpr std::size_t kSubjectFrameBytes = 64;
 constexpr std::uint32_t kHookSettleReads = 1U << 16;
 }  // namespace
 
-bool graph_t::acl_allows(vertex_t* v, std::string_view caller, acl_right_t right,
-                         std::uint32_t gen) const {
+bool graph_t::acl_judge(vertex_t* v, std::string_view caller, acl_right_t right) const {
     // ONE coherent read of the {fn, ctx} pair for the whole gate (#1049) — never a
     // re-read at the call below, which is what let a concurrent install free the
     // std::function predecessor's captures under a gate that was already inside it.
-    // Unset, this is one relaxed load.
-    if (!subject_lookup_.installed()) return true;  // enforcement disabled — the hot-path check
+    // The unset slot was answered by the inline presence test in `acl_allows`; one cleared
+    // since reads back as no function, below.
+    //
     // Installed, the gate reads a SETTLED slot: a reader that overlaps a `set_hook` republish
     // waits the publish out rather than reading the slot as unset. A slot that does not settle
     // within the bound refuses the caller.
@@ -1849,11 +1849,6 @@ bool graph_t::acl_allows(vertex_t* v, std::string_view caller, acl_right_t right
     // unattributed, it landed here and was waved through every ACE. Any net-plane write path
     // must carry a caller for that reason.
     if (caller.empty()) return true;
-    // The registration the verdict is about, read before the resolver (where a gate can be held
-    // longest). Generations only move forward and stop at `kGenerationSaturated`, so the lower
-    // of the caller's reading and this one IS the caller's reading, and the saturated value a
-    // caller passes to mean "read it here" yields this one — no branch to tell the two apart.
-    gen = std::min(gen, v->retire_gen());
     // The token lands in a stack frame first (#1781): a subject is a short name or id, so a
     // gated operation allocates nothing for it, and a longer one spills to the table source.
     std::array<std::byte, kSubjectFrameBytes> frame_bytes;
@@ -1943,11 +1938,10 @@ bool graph_t::acl_allows(vertex_t* v, std::string_view caller, acl_right_t right
     // and refuses. The root is the one vertex asked unregistered on purpose: it is the parent
     // of a top-level creation, and it is never registered and never retired.
     //
-    // The registration is the one the caller read `gen` from, not merely a registered one: a
-    // retire and a new registration that both land inside the gate leave the flag up, and the
-    // gate would otherwise pass an operation judged against one occupant on to the next.
+    // A retire and a new registration that both land inside the gate leave the flag up; the
+    // door's `gate_t` re-test against the generation it read before the gate refuses that.
     std::atomic_thread_fence(std::memory_order_acquire);
-    return allowed && (v->same_registration(gen) || v->parent() == nullptr);
+    return allowed && (v->registered() || v->parent() == nullptr);
 }
 
 bool graph_t::may_write_slot(vertex_t* v, std::size_t slot, std::string_view caller,
@@ -2013,7 +2007,7 @@ result_t<value_ref_t> graph_t::composed_or_backpressure(view::rope_t&& r) const 
 }
 
 [[gnu::noinline]] result_t<value_ref_t> graph_t::read_handler_gated(vertex_t* v,
-                                                                    const read_gate_t& gate) const {
+                                                                    const gate_t& gate) const {
     // Load the seam ONCE: it is an atomic pointer a concurrent retire may swap to
     // null (RFC-0009 §B.6), so a check-then-call across two loads would race — the
     // second load could see the cleared seam and throw bad_function_call. The parked
@@ -2035,8 +2029,8 @@ result_t<value_ref_t> graph_t::composed_or_backpressure(view::rope_t&& r) const 
 result_t<value_ref_t> graph_t::read(vertex_handle_t vh, std::string_view caller,
                                     mem::block_source_t* walk) const {
     vertex_t* v = vh.get();
-    const read_gate_t gate = read_gate(v, caller);
-    if (!acl_allows(v, caller, acl_right_t::READ, gate.gen))
+    gate_t gate;
+    if (!acl_allows(v, caller, acl_right_t::READ, gate))
         return std::unexpected(status_t::PERMISSION_DENIED);
     if (v->role() == role_t::HANDLER) return read_handler_gated(v, gate);
     // The branch/leaf fork (RFC-0005 §C follow-on): a vertex with ≥ 1 registered child
@@ -2095,7 +2089,8 @@ result_t<value_ref_t> graph_t::read(vertex_handle_t vh, std::string_view caller,
     // that stays live across the ACL call and the clone was MEASURED: 148 -> 145 instructions
     // here, at +36 B of spill, which is the wrong side of the trade for a leg whose byte pin
     // is otherwise unmoved by this change.
-    if (!acl_allows(target, e.caller(), acl_right_t::WRITE, gen)) {
+    // The store below re-tests `gen` (`store_value`), so the gate need not.
+    if (gate_t judged; !acl_allows(target, e.caller(), acl_right_t::WRITE, judged)) {
         count_drop(drop_reason_t::DENIED, 1);
         return;
     }
@@ -2335,30 +2330,26 @@ result_t<value_ref_t> graph_t::store_value(vertex_t* v, role_t role, std::uint32
     return publish_value(v, role, gen, std::move(block), drops, take);
 }
 
-[[gnu::noinline]] result_t<value_ref_t> graph_t::handler_write(vertex_t* v, std::uint32_t gen,
-                                                               const value_t& value,
-                                                               std::string_view caller,
-                                                               const net::link_kind_t* link,
-                                                               bool& delivers) {
+[[gnu::noinline]] result_t<bool> graph_t::handler_write(vertex_t* v, std::uint32_t gen,
+                                                        const value_t& value,
+                                                        const write_ctx_t& ctx) {
     const value_handlers_t& h = v->handlers();  // load once — a retire may swap it out
     // Then the registration, AFTER the seam (the fence orders it): a new registration installs
     // its seam only after the retire before it bumped the generation, so a snapshot of the new
     // owner's seam fails this test, and this write never runs as the next owner's
     // (RFC-0009 §B.6.1). Gone and seamless are one answer, a target that cannot take it.
     std::atomic_thread_fence(std::memory_order_acquire);
-    delivers = h.deliver_written;
     if (!h.on_write || !v->same_registration(gen)) {
         count_drop(drop_reason_t::NO_TARGET, 1);
         return std::unexpected(status_t::NOT_FOUND);
     }
-    // The subject is NOT re-derived here (#375): `caller` is the identical value the
+    // The subject is NOT re-derived here (#375): `ctx.subject` is the identical value the
     // WRITE gate one stack frame up passed to `acl_allows`, so the handler and the ACL
     // that admitted the write cannot disagree about who wrote. The ctx is a borrowed
-    // view built on the stack — no allocation, nothing stored on the vertex.
-    const write_ctx_t ctx{.subject = caller, .link = link, .session = {}};
+    // view the caller built on its stack — no allocation, nothing stored on the vertex.
     if (result_t<void> r = h.on_write(value, ctx); !r) return std::unexpected(r.error());
     v->wake_waiters();
-    return value_ref_t{};  // handler consumed it — nothing stored
+    return h.deliver_written;  // the snapshot's own flag; the handler consumed the value
 }
 
 [[gnu::noinline]] result_t<void> graph_t::handler_write_deliver(vertex_t* v, std::uint32_t gen,
@@ -2388,22 +2379,20 @@ result_t<value_ref_t> graph_t::store_value(vertex_t* v, role_t role, std::uint32
     // still counts on the assign path's shed pending mark (mark_pending, at own-subs width)
     // and on dispatch_edge_target's declined store (at width 1), so the reason code stays live
     // and `1 never stands in for N` still holds everywhere it can still be raised.
+    const write_ctx_t ctx{.subject = caller, .link = link, .session = {}};
     const auto run = [&](const value_t& val) -> result_t<void> {
-        bool delivers = false;
-        const result_t<value_ref_t> stored = handler_write(v, gen, val, caller, link, delivers);
-        if (!stored) return std::unexpected(stored.error());
+        const result_t<bool> delivers = handler_write(v, gen, val, ctx);
+        if (!delivers) return std::unexpected(delivers.error());
         // RFC-0008 Amendment 3 (#2208): a handler registered `deliver_written = false` delivers
         // only what its LOCAL OWNER writes — its publish path for the value it applied. A peer's
         // write (a FWD{WRITE} terminus, a session) ran `on_write` and is acknowledged as ever,
         // and is delivered to nobody: not here, and not by bubbling. The flag is the one the
         // seam that ran carried, never a second read that a retire could have swapped.
-        if (write_ctx_t{.subject = caller, .link = nullptr, .session = {}}.is_local_owner() ||
-            delivers)
-            deliver_vertex(v, val);
+        if (ctx.is_local_owner() || *delivers) deliver_vertex(v, val);
         // Eager delivery flushes any pending mark a prior assign left — but only while
         // what this write published is still current (#1185); on the handler leg that is
         // the null "consumed" sentinel, matching the handler's permanently null LKV.
-        clear_pending(v, stored->get());
+        clear_pending(v, nullptr);
         return {};
     };
     if (value.link_count() <= kUnstoredInline) {
@@ -2423,14 +2412,16 @@ result_t<value_ref_t> graph_t::store_value(vertex_t* v, role_t role, std::uint32
     // MOVE into storage on this frame — no block, no refcount traffic — exactly the relay's
     // shape; a chain past the inline bound takes one block from the graph's source instead.
     // Out of line so the 200-odd bytes of storage stay off `store_value`'s own frame.
-    bool delivers = false;  // the storing tail delivers what it is handed back, not this
+    // The storing tail delivers what it is handed back: the empty "consumed" sentinel.
+    const auto consumed = [](bool) { return value_ref_t{}; };
+    const write_ctx_t ctx{.subject = caller, .link = link, .session = {}};
     if (value.link_count() <= kUnstoredInline) {
         const value_storage_t<kUnstoredInline> sv{std::move(value)};
-        return handler_write(v, gen, sv.get(), caller, link, delivers);
+        return handler_write(v, gen, sv.get(), ctx).transform(consumed);
     }
     const value_ref_t block = value_ref_t::adopt(value_t::make(std::move(value), *values_));
     if (!block) return std::unexpected(status_t::BACKPRESSURE);
-    return handler_write(v, gen, *block, caller, link, delivers);
+    return handler_write(v, gen, *block, ctx).transform(consumed);
 }
 
 result_t<value_ref_t> graph_t::store_value(vertex_t* v, std::uint32_t gen, const value_t& value,
@@ -2445,8 +2436,11 @@ result_t<value_ref_t> graph_t::store_value(vertex_t* v, std::uint32_t gen, const
     const role_t role = v->role();
     if (role == role_t::HANDLER) {
         drops = vertex_t::store_drops_t{};
-        bool delivers = false;  // a delivery terminates at its target: nothing re-delivers
-        return handler_write(v, gen, value, caller, link, delivers);
+        // A delivery terminates at its target: nothing re-delivers, so the flag is unused.
+        const write_ctx_t ctx{.subject = caller, .link = link, .session = {}};
+        return handler_write(v, gen, value, ctx).transform([](bool) {
+            return value_ref_t{};  // the "consumed" sentinel
+        });
     }
     // A value with no source is CALLER-OWNED storage (`value_storage_t`, the slice a branch
     // write delivers without storing): a reference kept past the call would outlive the frame
@@ -2623,7 +2617,9 @@ result_t<void> graph_t::write_impl(vertex_t* v, view::rope_t value, std::string_
     //
     // Every value write demands WRITE (RFC-0036 §3.2, §12 Q4): the payload-type → right table
     // of RFC-0014 Amendment 2 is gone, so the gate reads nothing of the value.
-    if (!acl_allows(v, caller, acl_right_t::WRITE, gen)) {
+    // Every arm below re-tests `gen` where it lands (the slot's guarded store, the handler and
+    // relay arms), so the gate need not.
+    if (gate_t judged; !acl_allows(v, caller, acl_right_t::WRITE, judged)) {
         count_drop(drop_reason_t::DENIED, 1);
         return std::unexpected(status_t::PERMISSION_DENIED);
     }
@@ -2757,7 +2753,7 @@ result_t<void> graph_t::assign(vertex_handle_t vh, view::rope_t value, std::stri
     vertex_t* v = vh.get();
     // Read when assign resolves v, as `write_impl` reads it.
     const std::uint32_t gen = v->retire_gen();
-    if (!acl_allows(v, caller, acl_right_t::WRITE, gen))
+    if (gate_t judged; !acl_allows(v, caller, acl_right_t::WRITE, judged))
         return std::unexpected(status_t::PERMISSION_DENIED);
     // A non-retaining vertex has no state plane for the STATE half to land in (RFC-0008
     // Amendment 2). AFTER the ACL gate, so the refusal discloses the role only to a caller
@@ -2880,7 +2876,7 @@ result_t<void> graph_t::write_branch(vertex_t* v, std::uint32_t gen, const view:
             if (!ensured) return std::unexpected(ensured.error());
             node.vx = *ensured;
             node.gen = node.vx->retire_gen();
-            if (!acl_allows(node.vx, caller, acl_right_t::WRITE, node.gen))
+            if (gate_t judged; !acl_allows(node.vx, caller, acl_right_t::WRITE, judged))
                 return std::unexpected(status_t::PERMISSION_DENIED);
         }
         (void)sites.push_back(&node);  // reserved
@@ -3359,7 +3355,7 @@ result_t<value_ref_t> graph_t::await_value(vertex_handle_t vh) const {
     // untouched — the branch/leaf fork `read` takes is deliberately NOT mirrored here: await
     // observes assigns at ITS OWN vertex (RFC-0008 §A), so a branch vertex's await hands back
     // that vertex's own last-known-value, as it always has, not the composed subtree fold.
-    if (v->role() == role_t::HANDLER) return read_handler_gated(v, read_gate_t{});
+    if (v->role() == role_t::HANDLER) return read_handler_gated(v, gate_t{});
     value_ref_t sp = v->read_stored();
     if (!sp) return std::unexpected(status_t::NOT_FOUND);  // never assigned
     return sp;
@@ -3421,8 +3417,10 @@ result_t<subscription_t> graph_t::admit_subscriber(
     //
     // The verdict is about THIS registration of `v`, so its retirement generation is read
     // first (ADR-0062): the slot verb below lands only while it is still the same one.
+    // That slot verb is this door's re-test, so the gate does not refuse a registration that
+    // moved under it: the append answers NOT_FOUND there, as for any retire it overlaps.
     const std::uint32_t generation = v->retire_gen();
-    if (!slot && !acl_allows(v, caller, acl_right_t::READ))
+    if (gate_t judged; !slot && !acl_allows(v, caller, acl_right_t::READ, judged))
         return std::unexpected(status_t::PERMISSION_DENIED);
 
     // Mint the local target's binding ONCE, here (#830) — after every door has finished
@@ -4153,7 +4151,7 @@ struct folded_own_t {
 }  // namespace
 
 result_t<value_ref_t> graph_t::read_children_folded(vertex_handle_t vh, mem::block_source_t* walk,
-                                                    const read_gate_t& gate) const {
+                                                    const gate_t& gate) const {
     vertex_t* v = vh.get();
     // Synthesized listing (ADR-0044): a live bus-peer snapshot, already one contiguous
     // view — a fold has nothing to gather, so it crosses as a single-link value,
@@ -4219,8 +4217,8 @@ result_t<value_ref_t> graph_t::read_children_folded(vertex_handle_t vh, mem::blo
 result_t<value_ref_t> graph_t::read_subtree_folded(vertex_handle_t vh, std::string_view caller,
                                                    mem::block_source_t* walk) const {
     vertex_t* root = vh.get();
-    const read_gate_t gate = read_gate(root, caller);
-    if (!acl_allows(root, caller, acl_right_t::READ, gate.gen))
+    gate_t gate;
+    if (!acl_allows(root, caller, acl_right_t::READ, gate))
         return std::unexpected(status_t::PERMISSION_DENIED);
 
     /**
@@ -4595,9 +4593,8 @@ result_t<std::size_t> graph_t::read_subscribers(vertex_handle_t vh,
                                                 mem::block_array_t<view::view_t>& out,
                                                 std::string_view caller) const {
     vertex_t* v = vh.get();
-    const read_gate_t gate = read_gate(v, caller);
-    if (!acl_allows(v, caller, acl_right_t::READ,
-                    gate.gen))  // control-surface read, like ":schema"
+    gate_t gate;
+    if (!acl_allows(v, caller, acl_right_t::READ, gate))  // control-surface read, like ":schema"
         return std::unexpected(status_t::PERMISSION_DENIED);
     if (!v->edge_sources(out)) return std::unexpected(status_t::BACKPRESSURE);
     // The listing is the judged registration's only (RFC-0009 §B.6.1).
