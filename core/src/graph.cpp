@@ -2874,9 +2874,12 @@ result_t<void> graph_t::write_branch(vertex_t* v, std::uint32_t gen, const view:
                 [&]() -> const view::rope_t& { return slice.emplace(node.store); });
             if (!ensured) return std::unexpected(ensured.error());
             node.vx = *ensured;
-            node.gen = node.vx->retire_gen();
-            if (subject_lookup_.installed() && !acl_judge(node.vx, caller, acl_right_t::WRITE))
+            // The gate re-reads the generation it judges and re-tests nothing: the store
+            // re-tests the site's reading where it lands.
+            reg_read_t gate{.gen = node.vx->retire_gen()};
+            if (!acl_allows(node.vx, caller, acl_right_t::WRITE, gate))
                 return std::unexpected(status_t::PERMISSION_DENIED);
+            node.gen = gate.gen;
         }
         (void)sites.push_back(&node);  // reserved
     }
@@ -3419,10 +3422,12 @@ result_t<subscription_t> graph_t::admit_subscriber(
     // The verdict is about THIS registration of `v`, so its retirement generation is read
     // first (ADR-0062): the slot verb below lands only while it is still the same one.
     // That slot verb is this append's re-test: an append that overlaps a retire and a new
-    // registration answers NOT_FOUND there.
-    const std::uint32_t generation = v->retire_gen();
-    if (!slot && subject_lookup_.installed() && !acl_judge(v, caller, acl_right_t::READ))
+    // registration answers NOT_FOUND there. The gate re-reads the generation it judges and
+    // re-tests nothing, so the landing below is held to the gate's own reading.
+    reg_read_t gate{.gen = v->retire_gen()};
+    if (!slot && !acl_allows(v, caller, acl_right_t::READ, gate))
         return std::unexpected(status_t::PERMISSION_DENIED);
+    const std::uint32_t generation = gate.gen;
 
     // Mint the local target's binding ONCE, here (#830) — after every door has finished
     // deciding what `s.target_key` is (`subscribe_wire` CLEARS it for a remote binding, so a
@@ -4325,8 +4330,9 @@ result_t<value_ref_t> graph_t::read_subtree_folded(vertex_handle_t vh, std::stri
                 // Direct addressing is untouched: the hidden vertex still resolves, which is
                 // exactly what makes the §6 `conn:schema` probe the discovery route.
                 if (!c.enumerable_member()) return;
-                if (subject_lookup_.installed() && !acl_judge(&c, caller, acl_right_t::READ))
-                    return;  // PRUNE the subtree
+                // No re-test: no retire runs under the walk hold.
+                reg_read_t gate{};
+                if (!acl_allows(&c, caller, acl_right_t::READ, gate)) return;  // PRUNE the subtree
                 refused |= !stack.push_back(work_t{.v = &c, .parent = idx});
             });
             // Yield to a waiting writer after each node too (#2846): a childless node never
