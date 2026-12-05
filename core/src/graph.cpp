@@ -3359,7 +3359,7 @@ result_t<value_ref_t> graph_t::await_value(vertex_handle_t vh) const {
     // untouched — the branch/leaf fork `read` takes is deliberately NOT mirrored here: await
     // observes assigns at ITS OWN vertex (RFC-0008 §A), so a branch vertex's await hands back
     // that vertex's own last-known-value, as it always has, not the composed subtree fold.
-    if (v->role() == role_t::HANDLER) return read_handler_gated(v);
+    if (v->role() == role_t::HANDLER) return read_handler_gated(v, read_gate_t{});
     value_ref_t sp = v->read_stored();
     if (!sp) return std::unexpected(status_t::NOT_FOUND);  // never assigned
     return sp;
