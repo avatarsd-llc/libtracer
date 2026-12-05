@@ -2455,7 +2455,7 @@ class graph_t {
      */
     [[nodiscard]] result_t<value_ref_t> read_children_folded(
         vertex_handle_t v, mem::block_source_t* walk = nullptr) const {
-        return read_children_folded(v, walk, gate_t{});
+        return read_children_folded(v, walk, reg_read_t{});
     }
 
     /**
@@ -3669,44 +3669,37 @@ class graph_t {
     // vertex mutex — the ancestor mutex-walk happens only inside the lazy rebuild
     // of a dirty cache (after a :acl write marked the written vertex's subtree).
     //
-    // The verdict is about one registration of `v`, and the door that asked acts on it after the
-    // gate returns, so the door re-tests that registration (RFC-0009 §B.6.1): a retire and a new
-    // registration that overtake the gate must not leave an operation judged against one
-    // occupant and acted on against the next. The gate fills `gate` with `v->retire_gen()`, read
-    // before the resolver runs, and with whether it judged a policy for a named caller; the door
-    // then tests `gate.holds(v)` after what it read or ran (a write door tests its own
-    // store-time check, against a reading of its own, instead). With no resolver installed the
-    // presence test is the whole gate, inline: nothing is read, judged or re-tested, and no call
-    // is made.
-    /**
-     * @brief What a door read of @p v's registration before its gate, and whether the gate
-     *        judged a policy that the door must hold to it.
-     */
-    struct gate_t {
-        std::uint32_t gen = 0; /**< @brief `retire_gen()`, read before the policy was judged. */
-        bool checked = false;  /**< @brief The gate judged a policy: resolver set, caller named. */
-        /** @brief Is @p v still the registration the gate judged? Always, when it judged none;
-         *         the root, never registered and never retired, always is. */
+    // A read re-tests the registration it read when it resolved `v`, so it never serves a later
+    // registration at this address (RFC-0009 §B.6.1). The four-argument form fills `reg` with
+    // `v->retire_gen()` and with whether a re-test is due; the read then tests `reg.holds(v)`
+    // after what it read or ran. A write re-tests a reading of its own where it stores. With no
+    // resolver installed the presence test is all there is, inline: nothing is read or re-tested,
+    // and no call is made.
+    /** @brief The registration a read resolved, and whether it re-tests it before serving. */
+    struct reg_read_t {
+        std::uint32_t gen;    /**< @brief `retire_gen()` at resolution; set when `checked`. */
+        bool checked = false; /**< @brief A re-test is due for this read. */
+        /** @brief Is @p v still the registration read? Always, when no re-test is due; the
+         *         root, never registered and never retired, always is. */
         [[nodiscard]] bool holds(const vertex_t* v) const noexcept {
             if (!checked) return true;
-            std::atomic_thread_fence(std::memory_order_acquire);  // after the door's snapshot
+            std::atomic_thread_fence(std::memory_order_acquire);  // after the read's snapshot
             return v->same_registration(gen) || v->parent() == nullptr;
         }
     };
     [[nodiscard]] bool acl_allows(vertex_t* v, std::string_view caller, acl_right_t right,
-                                  gate_t& gate) const {
+                                  reg_read_t& reg) const {
         if (!subject_lookup_.installed()) return true;  // enforcement disabled — the hot-path check
-        gate = {.gen = v->retire_gen(), .checked = !caller.empty()};
+        reg = {.gen = v->retire_gen(), .checked = !caller.empty()};
         return acl_judge(v, caller, right);
     }
-    // The form for a caller that does not re-test after the gate: the gate holds its own verdict
-    // to the registration it read before judging.
+    // The form for a caller that acts on nothing after this call: it re-tests here.
     [[nodiscard]] bool acl_allows(vertex_t* v, std::string_view caller, acl_right_t right) const {
-        gate_t gate;
-        return acl_allows(v, caller, right, gate) && gate.holds(v);
+        reg_read_t reg;
+        return acl_allows(v, caller, right, reg) && reg.holds(v);
     }
     // The policy itself, past the presence test. Its closing check refuses a vertex no longer
-    // registered (a retire reverts the ACEs it read); which registration is the door's test.
+    // registered (a retire reverts the ACEs it read).
     [[nodiscard]] bool acl_judge(vertex_t* v, std::string_view caller, acl_right_t right) const;
     // The `:subscribers[N]` gate (RFC-0036 §3.4): the owner (an empty `caller`) passes; anyone
     // else needs READ on `v`, tested first, and must then hold slot `slot`. A slot past the
@@ -3740,19 +3733,20 @@ class graph_t {
     // ADR-0017). Composes the child key (parent key + the SPEC `name` NAME), dispatches
     // on the SPEC `type`. Unknown type => SCHEMA_NOT_FOUND; duplicate name => PATH_IN_USE.
     [[nodiscard]] result_t<void> create_child(vertex_t* parent, const view::view_t& spec_value);
-    /** @brief @ref read_children_folded, with the `on_children` seam run only while @p gate
-     *         holds (the `:children` row's door). */
+    /** @brief @ref read_children_folded, with the `on_children` seam run only while @p reg
+     *         holds (the `:children` row). */
     [[nodiscard]] result_t<value_ref_t> read_children_folded(vertex_handle_t v,
                                                              mem::block_source_t* walk,
-                                                             const gate_t& gate) const;
+                                                             const reg_read_t& reg) const;
     // The HANDLER-role arm of the read contract (compose from `on_read`, else NOT_FOUND),
     // shared by BOTH read doors — `read` and, per RFC-0008 Amendment 2, `await` — so the
     // readiness form cannot drift from the form it names. ALREADY-GATED: each door checks
     // acl_right_t::READ up front and this arm does not re-check. Out of line so the
     // retaining arm of either door keeps its `read_stored()` fast path unencumbered.
-    // `gate` is the door's: the seam runs only while it holds. `await` passes an empty gate (it
-    // judges once at arm time).
-    [[nodiscard]] result_t<value_ref_t> read_handler_gated(vertex_t* v, const gate_t& gate) const;
+    // `reg` is the read's: the seam runs only while it holds. `await` passes an empty one (it
+    // checks once at arm time).
+    [[nodiscard]] result_t<value_ref_t> read_handler_gated(vertex_t* v,
+                                                           const reg_read_t& reg) const;
     // A COMPOSED read's value (a folded listing, a folded subtree, a field TLV) given a
     // published value's shape: one block from the graph's value source (#2052), whose refusal
     // is BACKPRESSURE by value (#477), never a throw.

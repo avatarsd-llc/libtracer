@@ -538,19 +538,19 @@ void test_branch_site_store_overtaken_by_retire() {
 }
 
 // ---------------------------------------------------------------------------
-// §B.6.1 — a write gated against one registration does not run against the next.
+// §B.6.1 — a write that began against one registration does not run against the next.
 
-/** @brief Holds the first subject resolution of `p0` until released; the caller IS the subject. */
-struct resolve_park_t {
+/** @brief Holds the first lookup of `p0` until released; the caller IS the subject. */
+struct lookup_park_t {
     std::mutex m;               /**< @brief Guards the two flags. */
     std::condition_variable cv; /**< @brief Signals each flag change. */
-    bool parked = false;        /**< @brief A resolution is parked. */
-    bool released = false;      /**< @brief The parked resolution may go on. */
+    bool parked = false;        /**< @brief A lookup is parked. */
+    bool released = false;      /**< @brief The parked lookup may go on. */
 };
 
 std::expected<void, tr::wire::err_t> park_then_name(void* ctx, std::string_view caller,
                                                     tr::mem::bytes_t& out, std::uint64_t&) {
-    auto& p = *static_cast<resolve_park_t*>(ctx);
+    auto& p = *static_cast<lookup_park_t*>(ctx);
     {
         std::unique_lock lk(p.m);
         if (!p.parked && caller == "p0") {
@@ -562,10 +562,10 @@ std::expected<void, tr::wire::err_t> park_then_name(void* ctx, std::string_view 
     return tr::testing::subject_into(out, caller);
 }
 
-void test_handler_write_gated_across_retire() {
-    std::printf("§B.6.1: a handler write gated against one registration:\n");
+void test_handler_write_across_retire() {
+    std::printf("§B.6.1: a handler write that began against one registration:\n");
     graph_t g;
-    resolve_park_t park;
+    lookup_park_t park;
     g.set_hook(&tr::graph::graph_hooks_t::subject_lookup, {park_then_name, &park});
     const path_t at("/dev/h");
     (void)g.register_vertex(path_t("/dev"), role_t::STORED_VALUE);
@@ -593,7 +593,7 @@ void test_handler_write_gated_across_retire() {
         std::unique_lock lk(park.m);
         park.cv.wait(lk, [&park] { return park.parked; });
     }
-    check(g.retire(h).has_value(), "retired /dev/h inside the write's gate");
+    check(g.retire(h).has_value(), "retired /dev/h while the write was held");
     tr::graph::handlers_t h2;
     h2.on_write = tr::graph::thunk(next_write);
     check(g.try_register_vertex(at, role_t::HANDLER, std::move(h2)).has_value(),
@@ -649,20 +649,20 @@ void test_relay_write_across_retire() {
 }
 
 // ---------------------------------------------------------------------------
-// §B.6.1 — a read gated against one registration does not read the next.
+// §B.6.1 — a read that began against one registration does not read the next.
 
 /**
- * @brief Run @p op (a read as `p0`) on a thread, held inside its gate while `/dev/s` is retired
+ * @brief Run @p op (a read as `p0`) on a thread, held while `/dev/s` is retired
  *        and registered again as a HANDLER whose seams count their calls; then check the read is
  *        refused and the new registration's seams never ran.
  */
-void read_gated_across_retire(
+void read_across_retire(
     const char* what,
     const std::function<tr::graph::result_t<tr::graph::value_ref_t>(graph_t&, vertex_handle_t)>&
         op) {
-    std::printf("§B.6.1: %s gated against one registration:\n", what);
+    std::printf("§B.6.1: %s that began against one registration:\n", what);
     graph_t g;
-    resolve_park_t park;
+    lookup_park_t park;
     g.set_hook(&tr::graph::graph_hooks_t::subject_lookup, {park_then_name, &park});
     const path_t at("/dev/s");
     (void)g.register_vertex(path_t("/dev"), role_t::STORED_VALUE);
@@ -687,7 +687,7 @@ void read_gated_across_retire(
         std::unique_lock lk(park.m);
         park.cv.wait(lk, [&park] { return park.parked; });
     }
-    check(g.retire(s).has_value(), "retired /dev/s inside the read's gate");
+    check(g.retire(s).has_value(), "retired /dev/s while the read was held");
     tr::graph::handlers_t h2;
     h2.on_read = tr::graph::thunk(next_read);
     h2.on_children = tr::graph::thunk(next_children);
@@ -703,10 +703,10 @@ void read_gated_across_retire(
     check(next == 0, "the next registration's seam never ran for it");
 }
 
-void test_read_gated_across_retire() {
-    read_gated_across_retire("a handler read",
-                             [](graph_t& g, vertex_handle_t s) { return g.read(s, "p0"); });
-    read_gated_across_retire("a :children read", [](graph_t& g, vertex_handle_t s) {
+void test_read_across_retire() {
+    read_across_retire("a handler read",
+                       [](graph_t& g, vertex_handle_t s) { return g.read(s, "p0"); });
+    read_across_retire("a :children read", [](graph_t& g, vertex_handle_t s) {
         const path_t children("/dev/s:children");
         return g.read(s, children.field(), "p0");
     });
@@ -723,9 +723,9 @@ int main() {
     test_retire_generation();
     test_store_overtaken_by_retire();
     test_branch_site_store_overtaken_by_retire();
-    test_handler_write_gated_across_retire();
+    test_handler_write_across_retire();
     test_relay_write_across_retire();
-    test_read_gated_across_retire();
+    test_read_across_retire();
     test_concurrent_read_vs_retire();
 
     return tr::testing::summary("retire");

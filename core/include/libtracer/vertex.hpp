@@ -3022,7 +3022,7 @@ class vertex_t {
      *        self-description) — or store nothing, if the field retains nothing (`wo`, or
      *        declared @ref retention_t::NONE; RFC-0028 §5.4). The caller's apply seam fires
      *        either way.
-     * @param gen The @ref retire_gen the caller read before its gate.
+     * @param gen The @ref retire_gen the caller read when it resolved this vertex.
      * @return The apply seam to fire, read under the same lock as the store; `NOT_FOUND` when
      *         the vertex is no longer the registration @p gen names (RFC-0009 §B.6.1),
      *         `SCHEMA_NOT_FOUND` iff @p name is not declared (e.g. a concurrent table
@@ -3034,9 +3034,10 @@ class vertex_t {
                                                                    std::span<const std::byte> bytes,
                                                                    std::uint32_t gen) {
         const std::lock_guard lock(vertex_stripe_of(this).m);
-        // Under the lock retirement's `clear_declarations` takes, so a write gated against one
-        // registration never stores into, or fires the apply seam of, the next one at this
-        // address: the retire bumped the generation before it took this lock.
+        // Under the lock retirement's `clear_declarations` takes: the write re-tests the
+        // registration it resolved, so it never stores into, or fires the apply seam of, a later
+        // registration at this address. The retire bumped the generation before it took this
+        // lock.
         if (!same_registration(gen)) return std::unexpected(status_t::NOT_FOUND);
         vertex_ext_t* e = ext_.load(std::memory_order_acquire);
         const std::ptrdiff_t i = find_app_slot(e, name);
