@@ -264,6 +264,9 @@ struct branch_node_t {
      *        reach the seam; only its retention failed).
      */
     bool refused = false;
+    /** @brief `vx`'s retirement generation when admission resolved it; the store drops the
+     *         slice if a retire overtook it since (RFC-0009 §B.6.1). */
+    std::uint32_t gen = 0;
 };
 
 /**
@@ -2606,7 +2609,8 @@ result_t<void> graph_t::write_impl(vertex_t* v, view::rope_t value, std::string_
     // role and stored under a revived HANDLER got the handler's empty "consumed" result back
     // and dereferenced it below.
     const role_t role = v->role();
-    if (is_branch_point(value, role)) return write_branch(v, value, caller, link, /*notify=*/true);
+    if (is_branch_point(value, role))
+        return write_branch(v, gen, value, caller, link, /*notify=*/true);
     if (role == role_t::HANDLER) return handler_write_deliver(v, std::move(value), caller, link);
     // RETENTION NONE (RFC-0028 §5.4): the pure relay. Nothing is kept, so nothing needs a
     // block of its own — the value is delivered from the stack exactly as the HANDLER arm above
@@ -2724,7 +2728,7 @@ result_t<void> graph_t::assign(vertex_handle_t vh, view::rope_t value, std::stri
     // sweep. A branch POINT assigns each descendant the same way. Sends nothing.
     // An `assign` is an API call — no link carried it, so its admission sees a null link.
     if (is_branch_point(value, role))
-        return write_branch(v, value, caller, nullptr, /*notify=*/false);
+        return write_branch(v, gen, value, caller, nullptr, /*notify=*/false);
     vertex_t::store_drops_t store_drops;
     const result_t<value_ref_t> stored =
         store_value(v, role, gen, std::move(value), store_drops, caller, nullptr);
@@ -2738,7 +2742,7 @@ result_t<void> graph_t::assign(vertex_handle_t vh, view::rope_t value, std::stri
     return {};
 }
 
-result_t<void> graph_t::write_branch(vertex_t* v, const view::rope_t& value,
+result_t<void> graph_t::write_branch(vertex_t* v, std::uint32_t gen, const view::rope_t& value,
                                      std::string_view caller, const net::link_kind_t* link,
                                      bool notify) {
     // A decomposable POINT is contiguous, so decode reads the materialized head:
@@ -2814,6 +2818,7 @@ result_t<void> graph_t::write_branch(vertex_t* v, const view::rope_t& value,
     // move-assigned from a fresh copy: a copy-assignment straight from `*head` trips GCC's
     // -Wmaybe-uninitialized (a false positive on the SRA'd view at -Os, IDF v6.0).
     plan.back().vx = v;
+    plan.back().gen = gen;  // the caller's reading, taken when it resolved v
     plan.back().notify = view::view_t(*head);
 
     // Admission: resolve every landing vertex and gate WRITE on each BEFORE any store, so a
@@ -2829,6 +2834,7 @@ result_t<void> graph_t::write_branch(vertex_t* v, const view::rope_t& value,
                 [&]() -> const view::rope_t& { return slice.emplace(node.store); });
             if (!ensured) return std::unexpected(ensured.error());
             node.vx = *ensured;
+            node.gen = node.vx->retire_gen();
             if (!acl_allows(node.vx, caller, acl_right_t::WRITE))
                 return std::unexpected(status_t::PERMISSION_DENIED);
         }
@@ -2841,15 +2847,19 @@ result_t<void> graph_t::write_branch(vertex_t* v, const view::rope_t& value,
     // §atomicity non-promise; each leaf is its own consistent refcounted snapshot).
     for (branch_node_t* const site : sites) {
         vertex_t::store_drops_t store_drops;
-        result_t<value_ref_t> r = store_value(site->vx, site->vx->role(), site->vx->retire_gen(),
-                                              site->store, store_drops, caller, link);
+        const role_t role = site->vx->role();
+        result_t<value_ref_t> r =
+            store_value(site->vx, role, site->gen, site->store, store_drops, caller, link);
         // A landing site's own admission filter may refuse its slice, and per the
         // non-transaction rule above that un-lands nothing else. Record it so the notify
         // half skips THIS site: the branch's per-site refusal is worth exactly as much as
         // the plain path's if a subscriber can still see the slice that was refused.
         // BACKPRESSURE keeps its old behaviour (delivered, unretained) — that is a
         // resource event, not a verdict on the value — so it reads as "not refused".
-        site->refused = !r && r.error() != status_t::BACKPRESSURE;
+        // An empty success from a storing role is a store a retire overtook (RFC-0009 §B.6.1,
+        // already counted): the site's next registration is not this write's audience, so it
+        // is skipped like a refusal. A HANDLER site's empty success is its ordinary "consumed".
+        site->refused = r ? !*r && role != role_t::HANDLER : r.error() != status_t::BACKPRESSURE;
         site->stored = std::move(r).value_or(value_ref_t{});
         // Counted ONLY on the assign half. The notify half below delivers each covered site's
         // slice through fan_out and then mark_flushed()es the cursor, so on that path the ring

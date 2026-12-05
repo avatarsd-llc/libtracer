@@ -3410,9 +3410,11 @@ class graph_t {
     // value-carrying node at the corresponding descendant vertex. `notify` picks the
     // half: true (the `write` path) delivers each covered site + bubbles; false (the
     // `assign` path) marks each landed vertex for the next sweep and delivers nothing.
-    [[nodiscard]] result_t<void> write_branch(vertex_t* v, const view::rope_t& value,
-                                              std::string_view caller, const net::link_kind_t* link,
-                                              bool notify);
+    // `gen` is the caller's `v->retire_gen()` reading, as for `store_value`; every other
+    // landing site's is read where admission resolves it.
+    [[nodiscard]] result_t<void> write_branch(vertex_t* v, std::uint32_t gen,
+                                              const view::rope_t& value, std::string_view caller,
+                                              const net::link_kind_t* link, bool notify);
     void fan_out(vertex_t* v, const value_t& value);
     // The same fan-out over a SLICE no vertex stored (a branch write's per-site cut): the view
     // is wrapped in stack storage for the duration of the dispatch. @p caller is the branch
