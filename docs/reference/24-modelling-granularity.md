@@ -148,7 +148,7 @@ nobody else**:
   write.
 - **After the store**, the owner's apply seam `on_app_field_write` fires with the field's key and
   the stored TLV. It fires for the owner's own writes and for remote writes alike
-  (`core/src/graph_fields.cpp:if (auto seam = v->on_app_field_write(); seam)`).
+  (`core/src/graph_fields.cpp:if (*seam) (*seam)(key.view(), admitted);`).
 - **Subscribers get nothing, and `await` does not wake.** Notification to consumers is at
   vertex granularity and is the owner's act. Once the change is applied, the owner announces it
   with an ordinary data write at the vertex. Subscribers receive one delivery and re-read the

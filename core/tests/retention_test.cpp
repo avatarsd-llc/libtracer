@@ -196,11 +196,11 @@ void test_wo_field_stores_nothing() {
     // anything else), while the first store to an `rw` field on the SAME table must — which is
     // what proves the counter could see the allocation this asserts is absent.
     const std::size_t wo_allocs =
-        count_allocs([&] { (void)vx(v)->app_field_store("secret", val); });
+        count_allocs([&] { (void)vx(v)->app_field_store("secret", val, vx(v)->retire_gen()); });
     check(wo_allocs == 0, "a `wo` store allocates NOTHING — `values` stays unallocated");
     g_allocs.store(0, std::memory_order_relaxed);
     g_arm.store(true, std::memory_order_seq_cst);
-    (void)vx(v)->app_field_store("mode", val);
+    (void)vx(v)->app_field_store("mode", val, vx(v)->retire_gen());
     g_arm.store(false, std::memory_order_seq_cst);
     check(g_allocs.load() > 0,
           "positive control: the first `rw` store DOES allocate `values` (the counter is live)");

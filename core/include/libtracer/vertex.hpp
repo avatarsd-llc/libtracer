@@ -1038,16 +1038,6 @@ class vertex_t {
         return h != nullptr ? *h : kNoHandlers;
     }
 
-    /** @brief A copy of this vertex's owner apply seam (RFC-0010 §A.3), or empty when none —
-     *         taken under the vertex lock so the caller can fire it OUTSIDE the lock (the
-     *         seam may re-enter the graph). Two words; copying it allocates nothing. Empty ⇒
-     *         declared field writes just store. */
-    [[nodiscard]] app_field_write_hook_t on_app_field_write() {
-        const std::lock_guard lock(vertex_stripe_of(this).m);
-        const vertex_ext_t* e = ext_.load(std::memory_order_acquire);
-        return (e != nullptr && e->app) ? e->app->on_app_field_write : app_field_write_hook_t{};
-    }
-
     // -- Composite tree links (ADR-0057) -------------------------------------------------
     //
     // The graph is a Composite of vertices: each node owns its children (one non-moving
@@ -1104,6 +1094,19 @@ class vertex_t {
      */
     [[nodiscard]] std::uint32_t retire_gen() const noexcept {
         return retire_gen_.load(std::memory_order_acquire);
+    }
+
+    /**
+     * @brief Is this still the registration whose @ref retire_gen was @p gen?
+     *
+     * False once the vertex is unregistered, and once a retire moved its generation even if a
+     * new registration has since filled the address. Both loads are relaxed: every caller
+     * orders the test after whatever it read of the registration (a fence, an acquire load, or
+     * a lock a retire also takes), and a retire unregisters and bumps before it clears anything.
+     */
+    [[nodiscard]] bool same_registration(std::uint32_t gen) const noexcept {
+        return registered_.load(std::memory_order_relaxed) &&
+               retire_gen_.load(std::memory_order_relaxed) == gen;
     }
 
    private:
@@ -1568,8 +1571,7 @@ class vertex_t {
         v->retain();
         bool kept = true;  // what the predicate last answered
         const auto current = [this, gen, &kept]() noexcept {
-            return kept = registered_.load(std::memory_order_relaxed) &&
-                          retire_gen_.load(std::memory_order_relaxed) == gen;
+            return kept = same_registration(gen);
         };
         if (!lkv_.store_if(v, current)) {  // #477 soft-fail — the graph maps it to BACKPRESSURE
             value_t::release(v);
@@ -3020,14 +3022,22 @@ class vertex_t {
      *        self-description) — or store nothing, if the field retains nothing (`wo`, or
      *        declared @ref retention_t::NONE; RFC-0028 §5.4). The caller's apply seam fires
      *        either way.
-     * @return `SCHEMA_NOT_FOUND` iff @p name is not declared (e.g. a concurrent table
+     * @param gen The @ref retire_gen the caller read before its gate.
+     * @return The apply seam to fire, read under the same lock as the store; `NOT_FOUND` when
+     *         the vertex is no longer the registration @p gen names (RFC-0009 §B.6.1),
+     *         `SCHEMA_NOT_FOUND` iff @p name is not declared (e.g. a concurrent table
      *         replacement removed it between the caller's gate and this store), and
      *         `BACKPRESSURE` when the table source could not hold the bytes (#1778) — the
      *         field keeps its previous bytes.
      */
-    [[nodiscard]] result_t<void> app_field_store(std::string_view name,
-                                                 std::span<const std::byte> bytes) {
+    [[nodiscard]] result_t<app_field_write_hook_t> app_field_store(std::string_view name,
+                                                                   std::span<const std::byte> bytes,
+                                                                   std::uint32_t gen) {
         const std::lock_guard lock(vertex_stripe_of(this).m);
+        // Under the lock retirement's `clear_declarations` takes, so a write gated against one
+        // registration never stores into, or fires the apply seam of, the next one at this
+        // address: the retire bumped the generation before it took this lock.
+        if (!same_registration(gen)) return std::unexpected(status_t::NOT_FOUND);
         vertex_ext_t* e = ext_.load(std::memory_order_acquire);
         const std::ptrdiff_t i = find_app_slot(e, name);
         if (i < 0) return std::unexpected(status_t::SCHEMA_NOT_FOUND);
@@ -3035,13 +3045,14 @@ class vertex_t {
         // A field that retains nothing (`wo`, or declared `NONE` — RFC-0028 §5.4) stores
         // nothing: the caller still fires `on_app_field_write` with the bytes, and `values`
         // is never allocated on its account. Declared and admitted, so this is a success.
-        if (t.slots[static_cast<std::size_t>(i)].retains_nothing()) return {};
-        // Class-③ value store: allocated on the FIRST write to a retaining field on this
-        // vertex (#389 lazy pattern) — a declared-but-never-written table never pays for it.
-        if (!t.ensure_values() ||
-            !tr::mem::assign_bytes(t.values[static_cast<std::size_t>(i)], bytes))
+        // Class-③ value store otherwise: allocated on the FIRST write to a retaining field on
+        // this vertex (#389 lazy pattern) — a declared-but-never-written table never pays for
+        // it.
+        if (!t.slots[static_cast<std::size_t>(i)].retains_nothing() &&
+            (!t.ensure_values() ||
+             !tr::mem::assign_bytes(t.values[static_cast<std::size_t>(i)], bytes)))
             return std::unexpected(status_t::BACKPRESSURE);
-        return {};
+        return e->app->on_app_field_write;  // the apply seam of the registration just stored
     }
 
     /** @brief One app-field read outcome — the graph maps these onto the RFC-0002
