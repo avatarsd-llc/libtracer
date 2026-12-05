@@ -2481,13 +2481,20 @@ result_t<value_ref_t> graph_t::publish_value(vertex_t* v, role_t role, std::uint
     // deliver the value directly, so the next drain delivered it a second time.
     const bool receives = role == role_t::STREAM;
     const std::size_t retained = receives && sp ? sp->total_length() + kRingEntryOverhead : 0;
-    if (sp && !v->store(sp, gen)) sp.reset();  // the slot declined: nothing published (#477)
-    // vertex_t::store soft-fails its LKV allocation nothrow (#477): null here (a
-    // non-handler role always publishes a pointer) is exactly OOM — report it as the
-    // injected-resource status (BACKPRESSURE, ADR-0060 §3), never abort. Distinct from
-    // `store_value`'s handler leg, whose empty reference is the "consumed, nothing stored"
-    // SUCCESS sentinel.
-    if (!sp) return std::unexpected(status_t::BACKPRESSURE);
+    using stored_t = vertex_t::store_result_t;
+    const stored_t got = sp ? v->store(sp, gen) : stored_t::DECLINED;
+    // vertex_t::store soft-fails its LKV allocation nothrow (#477), and a block that could not
+    // be minted is the same event: report it as the injected-resource status (BACKPRESSURE,
+    // ADR-0060 §3), never abort.
+    if (got == stored_t::DECLINED) return std::unexpected(status_t::BACKPRESSURE);
+    // A retire overtook the store (RFC-0009 §B.6.1): the vertex this write resolved is gone, so
+    // nothing is held, nothing is queued and nothing is delivered — counted as a write whose
+    // target no longer exists. The answer is the empty "nothing stored" success the HANDLER leg
+    // already gives, which every storing caller reads as "deliver nothing".
+    if (got == stored_t::DROPPED) {
+        count_drop(drop_reason_t::NO_TARGET, 1);
+        return value_ref_t{};
+    }
     // THE RECEIVER'S QUEUE. A STREAM vertex is a consumer-owned ring: whoever wants depth
     // makes its OWN vertex a STREAM, and the entries it retains are charged, in bytes, to the
     // source that vertex injected (or, having declared none, to this graph's default). The
@@ -2615,6 +2622,7 @@ result_t<void> graph_t::write_impl(vertex_t* v, view::rope_t value, std::string_
         store_value(v, role, gen, std::move(value), store_drops, caller, link,
                     role == role_t::STREAM ? &taken : nullptr);
     if (!stored) return std::unexpected(stored.error());
+    if (!*stored) return {};  // a retire overtook the store: counted, nothing to deliver
     if (role == role_t::STREAM) {
         // Drain this RECEIVER's ring and advance its cursor, so a later propagate over the
         // same stream does not re-deliver what went out here (RFC-0008 §E). The entries are
@@ -2721,6 +2729,7 @@ result_t<void> graph_t::assign(vertex_handle_t vh, view::rope_t value, std::stri
     const result_t<value_ref_t> stored =
         store_value(v, role, gen, std::move(value), store_drops, caller, nullptr);
     if (!stored) return std::unexpected(stored.error());
+    if (!*stored) return {};  // a retire overtook the store: counted, nothing to mark
     // A shed ring append here loses the delivery the NEXT covering sweep would have drained
     // — deferred, not eager, but lost all the same, and the sweep has no way to know an
     // entry was ever meant to be there.

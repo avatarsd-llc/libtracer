@@ -435,6 +435,7 @@ void store_overtaken_by_retire(const char* what, const std::function<void(graph_
     const auto read = g.read(at);
     check(!read.has_value() && read.error() == status_t::NOT_FOUND,
           "the next registration reads NOT_FOUND, not the overtaken store");
+    check(g.delivery_drops().no_target == 1, "the overtaken store is counted once");
 }
 
 void test_store_overtaken_by_retire() {
