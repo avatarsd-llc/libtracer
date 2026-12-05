@@ -1849,6 +1849,11 @@ bool graph_t::acl_allows(vertex_t* v, std::string_view caller, acl_right_t right
     // unattributed, it landed here and was waved through every ACE. Any net-plane write path
     // must carry a caller for that reason.
     if (caller.empty()) return true;
+    // The registration the verdict is about, read before the resolver (where a gate can be held
+    // longest). Generations only move forward and stop at `kGenerationSaturated`, so the lower
+    // of the caller's reading and this one IS the caller's reading, and the saturated value a
+    // caller passes to mean "read it here" yields this one — no branch to tell the two apart.
+    gen = std::min(gen, v->retire_gen());
     // The token lands in a stack frame first (#1781): a subject is a short name or id, so a
     // gated operation allocates nothing for it, and a longer one spills to the table source.
     std::array<std::byte, kSubjectFrameBytes> frame_bytes;

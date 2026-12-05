@@ -3673,11 +3673,13 @@ class graph_t {
     // `gen` is the `v->retire_gen()` the caller read before the gate: the verdict holds only
     // while `v` is still that registration, so a retire and a new registration that overtake
     // the gate refuse it rather than leave it judged against one occupant and acted on against
-    // the next (RFC-0009 §B.6.1). The three-argument form reads it on entry.
+    // the next (RFC-0009 §B.6.1). `kGenerationSaturated` asks the gate to read it itself, once
+    // it knows a policy is to be judged; the three-argument form passes that, so a gate with
+    // no resolver or a local caller reads nothing extra.
     [[nodiscard]] bool acl_allows(vertex_t* v, std::string_view caller, acl_right_t right,
                                   std::uint32_t gen) const;
     [[nodiscard]] bool acl_allows(vertex_t* v, std::string_view caller, acl_right_t right) const {
-        return acl_allows(v, caller, right, v->retire_gen());
+        return acl_allows(v, caller, right, kGenerationSaturated);
     }
     // The `:subscribers[N]` gate (RFC-0036 §3.4): the owner (an empty `caller`) passes; anyone
     // else needs READ on `v`, tested first, and must then hold slot `slot`. A slot past the
@@ -3724,7 +3726,7 @@ class graph_t {
      * value it serves, and answers NOT_FOUND unless @ref holds — so a retire and a new
      * registration that overtake the read never let it read, or run the seam of, the next
      * occupant at that address (RFC-0009 §B.6.1). An ungated door (no subject resolver, or the
-     * trusted empty caller) judged no policy, so it pays nothing past the two loads here.
+     * trusted empty caller) judged no policy: it reads no generation and never re-tests.
      */
     struct read_gate_t {
         std::uint32_t gen = 0; /**< @brief `retire_gen()` read before the gate. */
@@ -3738,8 +3740,11 @@ class graph_t {
         }
     };
     /** @brief The @ref read_gate_t a door takes for @p v under @p caller, before its gate. */
+    // The generation is read only when a policy will be judged; otherwise the gate gets the
+    // saturated "read it yourself" value, which its early returns never look at.
     [[nodiscard]] read_gate_t read_gate(const vertex_t* v, std::string_view caller) const noexcept {
-        return {.gen = v->retire_gen(), .checked = subject_lookup_.installed() && !caller.empty()};
+        const bool checked = subject_lookup_.installed() && !caller.empty();
+        return {.gen = checked ? v->retire_gen() : kGenerationSaturated, .checked = checked};
     }
     /** @brief @ref read_children_folded, with the `on_children` seam run only while @p gate
      *         holds (the `:children` row's door). */
