@@ -49,6 +49,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -418,7 +419,9 @@ void test_partial_frame_under_the_cap_is_held_then_delivered() {
 
     const std::size_t rss_before = peak_rss_bytes();
 
-    std::vector<std::byte> payload(kSmallCap);
+    // The honored cap: `max_frame`, or the default rx backend's capacity where that is smaller
+    // (a heap-rooted build's `config_t::kRxMaxSegment`).
+    std::vector<std::byte> payload(server.effective_max_frame());
     for (std::size_t i = 0; i < payload.size(); ++i) payload[i] = static_cast<std::byte>(i * 7);
     check(write_bytes(cfd, masked_client_header(ws::opcode_t::BINARY, payload.size())),
           "the at-the-cap header was written");
@@ -661,16 +664,22 @@ void test_effective_cap_is_the_min_of_the_two_seams() {
     const tr::net::ws_server_transport_t tight(0, {.max_frame = 1024});
     check(tight.effective_max_frame() == 1024, "a max_frame narrower than the backend wins");
 
+    // The default rx backend's capacity: unbounded on a slab-pool or arena build, the
+    // receive-source capacity `config_t::kRxMaxSegment` on a heap-rooted one.
+    const std::size_t default_cap = std::min(tr::net::ws_server_transport_t::kMaxFrame,
+                                             tr::mem::net_backend().max_segment_size());
     const tr::net::ws_server_transport_t plain(0);
-    check(plain.effective_max_frame() == tr::net::ws_server_transport_t::kMaxFrame,
-          "and the default is the shared kMaxFrame, one home with tcp/quic/webtransport");
+    check(plain.effective_max_frame() == default_cap,
+          "and the default is the shared kMaxFrame, one home with tcp/quic/webtransport, bounded "
+          "by the default rx backend's capacity");
 
     // Tighten-only (#1035): a configured value ABOVE the protocol default cannot widen the
-    // ingress cap — it is clamped to kMaxFrame at assignment (configured_cap). Non-vacuous:
-    // without the clamp the heap backend's unbounded max_segment_size lets 32 MiB through.
+    // ingress cap — it is clamped to kMaxFrame at assignment (configured_cap). Non-vacuous
+    // wherever the default rx backend is unbounded: without the clamp its max_segment_size
+    // lets 32 MiB through.
     const tr::net::ws_server_transport_t wide(
         0, {.max_frame = 2 * tr::net::ws_server_transport_t::kMaxFrame});
-    check(wide.effective_max_frame() == tr::net::ws_server_transport_t::kMaxFrame,
+    check(wide.effective_max_frame() == default_cap,
           "a max_frame ABOVE the default is clamped to kMaxFrame — tighten-only, never raise");
 }
 

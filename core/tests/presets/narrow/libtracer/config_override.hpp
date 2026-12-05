@@ -9,8 +9,10 @@
  * The landing run's `build-test (... root=heap reclaim=strict)` leg of `core-ci.yml` puts this
  * directory on the include path (`-DCMAKE_CXX_FLAGS=-I<this dir>`). One build has one
  * `config_t`, so the two single-setting presets (`heap-root`, `reclaim-strict`) cannot be
- * stacked; this fragment is their union, member for member. Each of them still runs alone
- * nightly and on every release tag.
+ * stacked; this fragment is their union, member for member, plus the NARROW receive-source
+ * capacity (`kRxMaxSegment`, 32 KiB, the ESP-IDF default), so the whole suite runs under the
+ * bound a chip build ships with. Each of them still runs alone nightly and on every release
+ * tag.
  */
 #pragma once
 
@@ -23,6 +25,8 @@ struct ci_narrow_config_t : default_config_t {
     using reclaim_policy_t = reclaim_strict_t;
     static constexpr bool kSlabPool = false;
     static constexpr std::size_t kArenaBytes = 0;
+    /** @brief The NARROW receive-source capacity, as the ESP-IDF component's default. */
+    static constexpr std::size_t kRxMaxSegment = 32768;
     static constexpr bool kInstrumentCounters = true;
     static constexpr bool kBusLinks = true;
     static constexpr bool kSelfHealLinks = true;

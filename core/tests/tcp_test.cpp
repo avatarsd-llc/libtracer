@@ -319,8 +319,9 @@ void test_settings_max_frame() {
  * @brief A :settings max_frame is TIGHTEN-ONLY (#1035): a configured value ABOVE kMaxFrame is
  *        clamped to it, so a prefix just past the 16 MiB protocol default stays malformed even
  *        under a 32 MiB config — a config-writable key cannot widen the ingress buffering bound.
- *        Non-vacuous: without the clamp the 32 MiB cap ACCEPTS the prefix (the heap backend's
- *        max_segment_size is unbounded) and drop_stats().malformed_rx never ticks.
+ *        Non-vacuous wherever the default rx backend is unbounded (every build but a heap-rooted
+ *        one, which bounds it at kRxMaxSegment): without the clamp the 32 MiB cap ACCEPTS the
+ *        prefix and drop_stats().malformed_rx never ticks.
  */
 void test_settings_max_frame_cannot_raise_the_cap() {
     std::printf("TCP transport — a :settings max_frame above the default is clamped:\n");
