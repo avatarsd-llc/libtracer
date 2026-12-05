@@ -3056,7 +3056,8 @@ class vertex_t {
     }
 
     /** @brief One app-field read outcome — the graph maps these onto the RFC-0002
-     *         identities (`SCHEMA_NOT_FOUND` / `NOT_FOUND`). */
+     *         identities (`SCHEMA_NOT_FOUND` / `NOT_FOUND`). The two outcomes with no read
+     *         surface come first; the `:settings` reader tests them as one range. */
     enum class app_read_t {
         UNDECLARED, /**< @brief No such field in the table (or no table) — `ENOTTY`. */
         WRITE_ONLY, /**< @brief Declared `wo` — no read surface (RFC-0010 §A.4). */

@@ -808,12 +808,13 @@ struct graph_t::field_surface_t {
     static result_t<value_ref_t> read_children(const graph_t& g, vertex_t* v,
                                                const field_path_t& field, std::string_view caller,
                                                mem::block_source_t* walk) {
-        if (!g.acl_allows(v, caller, acl_right_t::READ))
+        const graph_t::read_gate_t gate = g.read_gate(v, caller);
+        if (!g.acl_allows(v, caller, acl_right_t::READ, gate.gen))
             return std::unexpected(status_t::PERMISSION_DENIED);
         const field_sel_t sel = field_selector(field);
         if (sel != field_sel_t::WHOLE && sel != field_sel_t::APPEND)
             return std::unexpected(status_t::SCHEMA_NOT_FOUND);
-        return g.read_children_folded(vertex_handle_t{v}, walk);
+        return g.read_children_folded(vertex_handle_t{v}, walk, gate);
     }
 
     /**
@@ -885,7 +886,8 @@ struct graph_t::field_surface_t {
         app_field_key_t key;
         const app_sel_t app = app_field_sel(field, key);
         if (app == app_sel_t::CORE_KNOB) return std::unexpected(status_t::SCHEMA_NOT_FOUND);
-        if (!g.acl_allows(v, caller, acl_right_t::READ))
+        const graph_t::read_gate_t gate = g.read_gate(v, caller);
+        if (!g.acl_allows(v, caller, acl_right_t::READ, gate.gen))
             return std::unexpected(status_t::PERMISSION_DENIED);
         if (!plain_step(field.steps[0])) return std::unexpected(status_t::SCHEMA_NOT_FOUND);
         if (app == app_sel_t::NONE) return single_link(g, g.read_settings(v));
@@ -899,12 +901,15 @@ struct graph_t::field_surface_t {
         // back) — the same caller-independent identity, deliberately indistinguishable. Both
         // answer before the owner's read seam is asked, so it never runs on a field without a
         // read surface and is never an existence oracle.
-        if (got == vertex_t::app_read_t::UNDECLARED || got == vertex_t::app_read_t::WRITE_ONLY)
+        // UNDECLARED and WRITE_ONLY, the two outcomes with no read surface, lead the enum.
+        static_assert(vertex_t::app_read_t::UNDECLARED < vertex_t::app_read_t::WRITE_ONLY);
+        static_assert(vertex_t::app_read_t::WRITE_ONLY < vertex_t::app_read_t::UNSET);
+        if (got <= vertex_t::app_read_t::WRITE_ONLY)
             return std::unexpected(status_t::SCHEMA_NOT_FOUND);
         // The owner's LIVE value (#1878, RFC-0010 Amendment 4) wins over the stored bytes, so
         // a write the owner did not adopt never reads back as state. A decline reads the
         // stored bytes; an empty answer is the owner's refused allocation.
-        if (const app_field_read_hook_t live = g.app_field_reader(v); live)
+        if (const app_field_read_hook_t live = g.app_field_reader(v); live && gate.holds(v))
             if (std::optional<value_ref_t> owner = live(key.view()))
                 return *owner ? result_t<value_ref_t>{std::move(*owner)}
                               : std::unexpected(status_t::BACKPRESSURE);
@@ -1123,10 +1128,15 @@ result_t<value_ref_t> graph_t::read_field_composed(vertex_handle_t vh, const fie
     // A field read serves a control TLV; it crosses back as one value (RFC-0028 D11 — every
     // value read answers `value_ref_t`), single-link for every field but the folded
     // `:children` listing.
-    // Field reads are gated like data reads (#81) — each row states its own gate.
+    // Field reads are gated like data reads (#81) — each row states its own gate. What a row
+    // composed belongs to the registration its gate judged, so it is served only while that
+    // registration still holds (RFC-0009 §B.6.1); taken here, before any row's gate, the one
+    // check covers every row.
     const field_surface_t::row_t* row = field_surface_t::find(field.steps[0].name);
     if (row == nullptr) return std::unexpected(status_t::SCHEMA_NOT_FOUND);
-    return row->read(*this, vh.get(), field, caller, walk);
+    const read_gate_t gate = read_gate(vh.get(), caller);
+    result_t<value_ref_t> r = row->read(*this, vh.get(), field, caller, walk);
+    return gate.holds(vh.get()) ? std::move(r) : std::unexpected(status_t::NOT_FOUND);
 }
 
 result_t<void> graph_t::create_child(vertex_t* parent, const view::view_t& spec_value) {

@@ -647,6 +647,70 @@ void test_relay_write_across_retire() {
     check(seen == 0, "the next registration's subscriber got nothing");
     check(g.delivery_drops().no_target == 1, "the refused write is counted once");
 }
+
+// ---------------------------------------------------------------------------
+// §B.6.1 — a read gated against one registration does not read the next.
+
+/**
+ * @brief Run @p op (a read as `p0`) on a thread, held inside its gate while `/dev/s` is retired
+ *        and registered again as a HANDLER whose seams count their calls; then check the read is
+ *        refused and the new registration's seams never ran.
+ */
+void read_gated_across_retire(
+    const char* what,
+    const std::function<tr::graph::result_t<tr::graph::value_ref_t>(graph_t&, vertex_handle_t)>&
+        op) {
+    std::printf("§B.6.1: %s gated against one registration:\n", what);
+    graph_t g;
+    resolve_park_t park;
+    g.set_hook(&tr::graph::graph_hooks_t::subject_lookup, {park_then_name, &park});
+    const path_t at("/dev/s");
+    (void)g.register_vertex(path_t("/dev"), role_t::STORED_VALUE);
+    auto old_read = [] { return tr::graph::value_ref_t::composed(val_u8(0x0A)); };
+    auto old_children = []() -> tr::graph::result_t<tr::view::view_t> { return val_u8(0x0A); };
+    tr::graph::handlers_t h1;
+    h1.on_read = tr::graph::thunk(old_read);
+    h1.on_children = tr::graph::thunk(old_children);
+    const vertex_handle_t s = g.register_vertex(at, role_t::HANDLER, std::move(h1));
+    std::size_t next = 0;
+    auto next_read = [&next] {
+        ++next;
+        return tr::graph::value_ref_t::composed(val_u8(0x0B));
+    };
+    auto next_children = [&next]() -> tr::graph::result_t<tr::view::view_t> {
+        ++next;
+        return val_u8(0x0B);
+    };
+    tr::graph::result_t<tr::graph::value_ref_t> r{};
+    std::thread t([&] { r = op(g, s); });
+    {
+        std::unique_lock lk(park.m);
+        park.cv.wait(lk, [&park] { return park.parked; });
+    }
+    check(g.retire(s).has_value(), "retired /dev/s inside the read's gate");
+    tr::graph::handlers_t h2;
+    h2.on_read = tr::graph::thunk(next_read);
+    h2.on_children = tr::graph::thunk(next_children);
+    check(g.try_register_vertex(at, role_t::HANDLER, std::move(h2)).has_value(),
+          "registered /dev/s again with seams of its own");
+    {
+        const std::lock_guard lk(park.m);
+        park.released = true;
+    }
+    park.cv.notify_all();
+    t.join();
+    check(!r.has_value(), "the read is refused");
+    check(next == 0, "the next registration's seam never ran for it");
+}
+
+void test_read_gated_across_retire() {
+    read_gated_across_retire("a handler read",
+                             [](graph_t& g, vertex_handle_t s) { return g.read(s, "p0"); });
+    read_gated_across_retire("a :children read", [](graph_t& g, vertex_handle_t s) {
+        const path_t children("/dev/s:children");
+        return g.read(s, children.field(), "p0");
+    });
+}
 }  // namespace
 
 int main() {
@@ -661,6 +725,7 @@ int main() {
     test_branch_site_store_overtaken_by_retire();
     test_handler_write_gated_across_retire();
     test_relay_write_across_retire();
+    test_read_gated_across_retire();
     test_concurrent_read_vs_retire();
 
     return tr::testing::summary("retire");

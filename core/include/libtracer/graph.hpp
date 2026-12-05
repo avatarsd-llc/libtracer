@@ -2454,7 +2454,9 @@ class graph_t {
      *             receiving link's own for a peer's request, null for the graph's table source.
      */
     [[nodiscard]] result_t<value_ref_t> read_children_folded(
-        vertex_handle_t v, mem::block_source_t* walk = nullptr) const;
+        vertex_handle_t v, mem::block_source_t* walk = nullptr) const {
+        return read_children_folded(v, walk, read_gate_t{});
+    }
 
     /**
      * @brief COMPOSED BRANCH READ (RFC-0005 §C follow-on): the POINT tree of @p v's
@@ -3714,7 +3716,40 @@ class graph_t {
     // readiness form cannot drift from the form it names. ALREADY-GATED: each door checks
     // acl_right_t::READ up front and this arm does not re-check. Out of line so the
     // retaining arm of either door keeps its `read_stored()` fast path unencumbered.
-    [[nodiscard]] result_t<value_ref_t> read_handler_gated(vertex_t* v) const;
+    /**
+     * @brief What a gated read door read of @p v's registration before its gate: the verdict,
+     *        and whatever the door then snapshots, belong to that registration only.
+     *
+     * A door reads it with @ref read_gate, passes `gen` to `acl_allows`, snapshots the seam or
+     * value it serves, and answers NOT_FOUND unless @ref holds — so a retire and a new
+     * registration that overtake the read never let it read, or run the seam of, the next
+     * occupant at that address (RFC-0009 §B.6.1). An ungated door (no subject resolver, or the
+     * trusted empty caller) judged no policy, so it pays nothing past the two loads here.
+     */
+    struct read_gate_t {
+        std::uint32_t gen = 0; /**< @brief `retire_gen()` read before the gate. */
+        bool checked = false;  /**< @brief The gate judged a policy: resolver set, caller named. */
+        /** @brief Is @p v still the registration the gate judged? Always, when it judged none;
+         *         the root, never registered and never retired, always is. */
+        [[nodiscard]] bool holds(const vertex_t* v) const noexcept {
+            if (!checked) return true;
+            std::atomic_thread_fence(std::memory_order_acquire);  // after the door's snapshot
+            return v->parent() == nullptr || v->same_registration(gen);
+        }
+    };
+    /** @brief The @ref read_gate_t a door takes for @p v under @p caller, before its gate. */
+    [[nodiscard]] read_gate_t read_gate(const vertex_t* v, std::string_view caller) const noexcept {
+        return {.gen = v->retire_gen(), .checked = subject_lookup_.installed() && !caller.empty()};
+    }
+    /** @brief @ref read_children_folded, with the `on_children` seam run only while @p gate
+     *         holds (the `:children` row's door). */
+    [[nodiscard]] result_t<value_ref_t> read_children_folded(vertex_handle_t v,
+                                                             mem::block_source_t* walk,
+                                                             const read_gate_t& gate) const;
+    // ... and `gate` is the door's read_gate_t: the seam runs only while it holds. `await`
+    // passes none yet (it judges once at arm time).
+    [[nodiscard]] result_t<value_ref_t> read_handler_gated(vertex_t* v,
+                                                           const read_gate_t& gate = {}) const;
     // A COMPOSED read's value (a folded listing, a folded subtree, a field TLV) given a
     // published value's shape: one block from the graph's value source (#2052), whose refusal
     // is BACKPRESSURE by value (#477), never a throw.
