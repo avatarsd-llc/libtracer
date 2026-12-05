@@ -941,6 +941,8 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
      *
      * The token is @ref inbound_reply_to's: the delivering session's handle. A session that
      * has gone, or a token that names none, drops the frame and counts it in `dropped_tx`.
+     * The link's epoch (@ref link_epoch) names no session, so it is one of those: a frame for
+     * the epoch goes through `send_on` or the retained `send_to`.
      */
     void send_to(std::uint64_t reply_to, std::span<const std::span<const std::byte>> iov) override;
     /// @cond

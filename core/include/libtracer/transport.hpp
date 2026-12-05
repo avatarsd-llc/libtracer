@@ -1347,8 +1347,10 @@ class transport_t {
      * @brief This link's epoch as a handle: which of its successive connections is the one
      *        now, for an edge made on the link itself rather than on one of its sessions.
      *
-     * A link whose connection can be followed by another one answers it, and @ref send_to
-     * refuses a frame whose token is an epoch that has passed. The DEFAULT, not valid, is a
+     * A link whose connection can be followed by another one answers it. @ref send_on and the
+     * retained @ref send_to take it as a token and refuse a frame whose epoch has passed; on a
+     * link that carries several sessions the gathered @ref send_to takes a session's handle,
+     * never an epoch. The DEFAULT, not valid, is a
      * link that has none. A kind that overrides it overrides @ref send_on too, whose default
      * ignores the token. Read inside a receive callback it is the delivering connection's;
      * elsewhere the one now, connected or not: an arrival does not change it.
