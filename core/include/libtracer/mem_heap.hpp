@@ -407,6 +407,19 @@ class heap_backend_t final : public mem_backend_t {
     /** @brief The payload follows a header padded to @ref kBlockAlign. */
     [[nodiscard]] std::size_t alignment() const noexcept override { return kBlockAlign; }
 
+    /**
+     * @brief The largest segment a receive draws from this backend: on a heap-rooted build,
+     *        the receive-source capacity `config_t::kRxMaxSegment`; elsewhere unbounded.
+     *
+     * On the heap root this backend is the default rx backend (`net_backend()` is this one),
+     * and the platform heap has no capacity of its own to report, so the build states it. A
+     * frame above it is a resource refusal (`view::alloc_rx` draws nothing for it). A slab-pool
+     * or static-arena build is bounded by its own sources and keeps the unbounded default.
+     */
+    [[nodiscard]] std::size_t max_segment_size() const noexcept override {
+        return kHeapRoot ? kRxMaxSegment : ~std::size_t{0};
+    }
+
     [[nodiscard]] backend_tag tag() const noexcept override { return backend_tag::HEAP; }
 
     // Module-set traits (ADR-0047 §2). `needs_cache_ops` is read by `mem::transfer`.
@@ -549,9 +562,12 @@ struct rx_block_t {
  *   under its `max_segment_size`.
  * Anywhere else it draws a plain `len`-byte block at offset 0, still a correct frame for every
  * reader. Either way it makes ONE request: a backend that refuses the reserved block is
- * backpressure, not a cue to ask again smaller.
+ * backpressure, not a cue to ask again smaller. A frame longer than the backend's
+ * `max_segment_size` makes none: it is above this receiver's capacity, a resource refusal in
+ * the same class as an exhausted source.
  *
- * @retval rx_block_t{} (empty `seg`) The backend refused the block — backpressure.
+ * @retval rx_block_t{} (empty `seg`) The backend refused the block, or @p len is above its
+ *         `max_segment_size` — backpressure either way.
  */
 [[nodiscard]] rx_block_t alloc_rx(mem::mem_backend_t& backend, std::size_t len) noexcept;
 

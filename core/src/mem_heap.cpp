@@ -458,12 +458,16 @@ segment_ptr_t segment_alloc(mem::mem_backend_t& backend, std::size_t size) {
 }
 
 rx_block_t alloc_rx(mem::mem_backend_t& backend, std::size_t len) noexcept {
+    // A frame above the backend's capacity is refused before anything is drawn: a resource
+    // refusal, like an exhausted source. The same capacity bounds the loan test below.
+    const std::size_t cap = backend.max_segment_size();
+    if (len > cap) return {};
     // The loan is taken only where it is free (the reserve lands in the frame's own size
     // class), and only on memory the graph can lay a record in: host bytes, aligned for the
     // record's words, with room for both.
     const bool loan = backend.space() == mem::mem_space_t::HOST &&
                       mem::rx_loan_free(len, backend.alignment()) &&
-                      mem::rx_loan_fits(len, backend.max_segment_size(), backend.alignment());
+                      mem::rx_loan_fits(len, cap, backend.alignment());
     if (!loan) return {segment_ptr_t::adopt(backend.alloc(len)), 0};
     // ONE request either way: a backend that refuses the reserved block is exhausted, and a
     // second, smaller ask would spend its refusal twice on one frame. A backend whose blocks

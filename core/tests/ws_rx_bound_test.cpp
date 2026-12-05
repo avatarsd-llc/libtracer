@@ -675,6 +675,40 @@ void test_effective_cap_is_the_min_of_the_two_seams() {
 }
 
 /**
+ * @brief A declared length above the rx backend's capacity is over the link's cap: counted in
+ *        `malformed_rx`, nothing delivered, and the connection fails.
+ *
+ * `max_frame` is left wide, so the only bound the 1 KiB-slot pool can impose is its
+ * `max_segment_size`, which the cap takes as `min(max_frame, max_segment_size())`. A
+ * heap-rooted build's default rx backend reports `config_t::kRxMaxSegment` the same way, so
+ * this is the path a frame above that capacity takes on a WebSocket link.
+ */
+void test_header_above_receive_capacity_fails_the_connection() {
+    std::printf("ws server — a header above the rx backend's capacity fails the connection:\n");
+    std::vector<std::byte> slab(4u * (1024u + 512u));
+    tr::mem::pool_t pool(slab, /*slot_payload=*/1024);
+    frame_sink_t sink;
+    tr::net::ws_server_transport_t server(0, {.memory = {.rx = &pool}, .max_frame = 1u << 20});
+    check(server.effective_max_frame() == pool.max_segment_size(), "the pool bounds the cap");
+    server.set_receiver(sink);
+    const int cfd = tcp_connect(server.local_port());
+    check(cfd >= 0 && raw_handshake(cfd), "raw client handshaken");
+    check(wait_for_peers(server, 1, 2s), "the server registered the peer as open");
+
+    const std::vector<std::byte> header =
+        masked_client_header(ws::opcode_t::BINARY, pool.max_segment_size() + 1);
+    check(write_bytes(cfd, header), "a header one byte above the capacity was written");
+    check(wait_until([&] { return server.drop_stats().malformed_rx == 1; }, 2s),
+          "malformed_rx ticked exactly once");
+    check(server.drop_stats().dropped_rx == 0, "and nothing was counted as backpressure");
+    check(sink.count() == 0, "nothing was delivered");
+    bool closed = false;
+    (void)read_until(cfd, [](const std::vector<std::byte>& b) { return !b.empty(); }, 2s, &closed);
+    check(closed, "the server failed the connection");
+    ::close(cfd);
+}
+
+/**
  * @brief A refusal from the injected backend is BACKPRESSURE: the message is shed, the
  *        counter ticks, and the connection survives to carry the next one.
  *
@@ -953,6 +987,7 @@ int main() {
     test_tiny_fragments_are_charged_their_segment();
     test_assembly_draws_no_heap_per_fragment();
     test_effective_cap_is_the_min_of_the_two_seams();
+    test_header_above_receive_capacity_fails_the_connection();
     test_backend_exhaustion_is_counted_backpressure();
     test_delivered_rope_table_comes_from_the_rx_source();
     test_refused_materialize_is_counted(false);

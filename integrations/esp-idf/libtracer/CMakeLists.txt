@@ -310,6 +310,14 @@ elseif(CONFIG_LIBTRACER_ARENA_BYTES)
 else()
     set(LIBTRACER_ARENA_BYTES 32768)
 endif()
+# The heap root's receive-source capacity (kRxMaxSegment): the largest receive segment the
+# default rx backend draws when the default root is the system heap. Read only there; the same
+# two-pass fallback, to the Kconfig default.
+if(CONFIG_LIBTRACER_RX_MAX_SEGMENT)
+    set(LIBTRACER_RX_MAX_SEGMENT ${CONFIG_LIBTRACER_RX_MAX_SEGMENT})
+else()
+    set(LIBTRACER_RX_MAX_SEGMENT 32768)
+endif()
 # How heap_source_t draws (kCxxExceptions): the nothrow operator new only where the runtime
 # can catch its own throw. With C++ exceptions off (the IDF default) the nothrow operator new
 # is not reliable there, so the C allocation functions serve it. The early pass binds false:
@@ -557,6 +565,7 @@ struct esp_config_t : default_config_t {
     static constexpr std::size_t kRxDrainBytes = ${LIBTRACER_RX_DRAIN_BYTES};
     static constexpr bool kSlabPool = false;
     static constexpr std::size_t kArenaBytes = ${LIBTRACER_ARENA_BYTES};
+    static constexpr std::size_t kRxMaxSegment = ${LIBTRACER_RX_MAX_SEGMENT};
     static constexpr bool kCxxExceptions = ${LIBTRACER_CXX_EXCEPTIONS};
     static constexpr std::size_t kThreadStackArenaBytes = ${LIBTRACER_THREAD_STACK_ARENA_BYTES};
     static constexpr share_hint_t kDefaultShareHint = share_hint_t::${LIBTRACER_DEFAULT_SHARE_HINT};
