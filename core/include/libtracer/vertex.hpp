@@ -1561,6 +1561,9 @@ class vertex_t {
         // - A saturated generation (RFC-0024 §4.4 rule 3) no longer moves, so a retire and a new
         //   registration after 2^32 retirements of this vertex are told apart only while the
         //   vertex is unregistered.
+        // - A branch write's bubbled tree and its root/interior notifies still carry a slice whose
+        //   landing store was overtaken; they reach exactly the audience the write would have
+        //   reached had it landed before the retire.
         auto* v = const_cast<value_t*>(value.get());
         v->retain();
         bool kept = true;  // what the predicate last answered
