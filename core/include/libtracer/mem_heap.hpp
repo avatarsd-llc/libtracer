@@ -343,23 +343,18 @@ inline void value_block_release(void* p, std::size_t bytes, std::size_t align) n
 }
 
 /**
- * @brief @ref tr::mem::heap_backend_t's base, chosen by @p HeapRoot at compile time: the plain
- *        @ref mem_backend_t everywhere but a heap-rooted build.
+ * @brief The heap-rooted base of @ref tr::mem::heap_backend_t: the receive-source capacity,
+ *        `kRxMaxSegment`.
  *
- * Only a heap-rooted build gives the backend a receive-source capacity, so only there does the
- * class carry a `max_segment_size` of its own. Every other build compiles the class with no
- * override, exactly as before the capacity existed, so a call site that resolves the default
- * `max_segment_size` keeps doing so.
+ * Only a heap-rooted build gives the backend a receive-source capacity. A template, so that
+ * every other build never instantiates it: there the class does not exist, the backend derives
+ * from @ref mem_backend_t directly, exactly as before the capacity existed, and a receive path
+ * that reads `max_segment_size` through a `mem_backend_t` sees the one default it always saw.
+ *
+ * @tparam HeapRoot `kHeapRoot`. It only defers the class to the build that names it.
  */
 template <bool HeapRoot>
-class heap_backend_base_t : public mem_backend_t {
-   protected:
-    using mem_backend_t::mem_backend_t;
-};
-
-/** @brief The heap-rooted base: the receive-source capacity, `kRxMaxSegment`. */
-template <>
-class heap_backend_base_t<true> : public mem_backend_t {
+class heap_root_backend_base_t : public mem_backend_t {
    public:
     /**
      * @brief The largest segment a receive draws from this backend: the build's receive-source
@@ -374,6 +369,11 @@ class heap_backend_base_t<true> : public mem_backend_t {
    protected:
     using mem_backend_t::mem_backend_t;
 };
+
+/** @brief @ref tr::mem::heap_backend_t's base: @ref heap_root_backend_base_t on a heap-rooted
+ *         build, the plain @ref mem_backend_t on every other. */
+using heap_backend_base_t =
+    std::conditional_t<kHeapRoot, heap_root_backend_base_t<kHeapRoot>, mem_backend_t>;
 
 }  // namespace detail
 
@@ -405,9 +405,9 @@ class heap_backend_base_t<true> : public mem_backend_t {
  * On a heap-rooted build it reports `%tr::graph::default_config_t::kRxMaxSegment` as its
  * receive capacity (`max_segment_size()`); every other build keeps the unbounded default.
  */
-class heap_backend_t final : public detail::heap_backend_base_t<kHeapRoot> {
+class heap_backend_t final : public detail::heap_backend_base_t {
    public:
-    heap_backend_t() noexcept : heap_backend_base_t("mem_heap") {}
+    heap_backend_t() noexcept : detail::heap_backend_base_t("mem_heap") {}
 
     /** @brief The block alignment a heap segment is drawn at. */
     static constexpr std::size_t kBlockAlign = segment_block_align(alignof(std::max_align_t));
@@ -444,6 +444,7 @@ class heap_backend_t final : public detail::heap_backend_base_t<kHeapRoot> {
     /** @brief The payload follows a header padded to @ref kBlockAlign. */
     [[nodiscard]] std::size_t alignment() const noexcept override { return kBlockAlign; }
 
+    /** @brief The module-set tag: `%backend_tag::HEAP`. */
     [[nodiscard]] backend_tag tag() const noexcept override { return backend_tag::HEAP; }
 
     // Module-set traits (ADR-0047 §2). `needs_cache_ops` is read by `mem::transfer`.
