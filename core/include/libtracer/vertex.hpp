@@ -1518,21 +1518,36 @@ class vertex_t {
      *              Its block must have been drawn from a source that outlives every reference
      *              obtained from this vertex — the same "handles do not outlive the graph's
      *              memory" contract the injection seam already imposes.
-     * @retval true  Published.
+     * @param gen   The @ref retire_gen the writer read before it started. A store that a
+     *              retire overtook is dropped rather than published (RFC-0009 §B.6.1): it is
+     *              ordered before the retire, whose clear would have removed it. Without this,
+     *              a store landing after the clear survived into the next registration at this
+     *              address. Checked inside the slot's own ordering against that clear, so the
+     *              check and the clear cannot interleave.
+     * @retval true  Published, or dropped because a retire overtook it.
      * @retval false The slot declined (a lazily-reclaiming policy could not obtain its node):
      *         NOTHING was published and @p value is still only the caller's (#477 nothrow
      *         soft-fail — the graph maps this to `BACKPRESSURE`; the store verb never aborts
      *         the node).
      */
-    [[nodiscard]] bool store(const value_ref_t& value) noexcept {
+    [[nodiscard]] bool store(const value_ref_t& value, std::uint32_t gen) noexcept {
         // Publish the new last-known-value through the bound slot policy (see lkv_). The slot
         // adopts the reference handed to it, so take one for it here; a slot that reclaims
         // lazily has to allocate to publish, so this can decline — and when it does, NOTHING
         // was published: give the reference back and fail, rather than report a write the
         // vertex is not actually holding.
+        //
+        // Relaxed loads suffice: retirement unregisters and bumps the generation BEFORE it
+        // clears the slot, and the slot orders this check after that clear or the clear after
+        // this store. Unregistered covers a store whose writer started after the retire, which
+        // the generation alone cannot tell apart.
         auto* v = const_cast<value_t*>(value.get());
         v->retain();
-        if (!lkv_.store(v)) {  // #477 soft-fail — the graph maps it to BACKPRESSURE
+        const auto current = [this, gen]() noexcept {
+            return registered_.load(std::memory_order_relaxed) &&
+                   retire_gen_.load(std::memory_order_relaxed) == gen;
+        };
+        if (!lkv_.store_if(v, current)) {  // #477 soft-fail — the graph maps it to BACKPRESSURE
             value_t::release(v);
             return false;
         }
