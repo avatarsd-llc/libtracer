@@ -39,10 +39,12 @@ namespace tr::detail {
 
 /**
  * @brief Probe whether a @p bytes-sized heap allocation would succeed, nothrow — the ONE
- *        locus of the nothrow `operator new` probe.
+ *        locus of the heap probe.
  *
- * Factored out of the `try_*` growth templates so the `new`/`delete` pair is emitted ONCE,
- * not duplicated into every `T` instantiation (the esp32c6 footprint sentinel).
+ * Factored out of the `try_*` growth templates so the allocate/free pair is emitted ONCE,
+ * not duplicated into every `T` instantiation (the esp32c6 footprint sentinel). The pair is
+ * the process-default source's own (@ref tr::mem::heap_source_t::acquire), so the probe
+ * itself returns `false` on exhaustion on every build, a runtime without exceptions included.
  *
  * @warning A probe is an ANSWER ABOUT THE PAST. The block it tests is freed before this
  *          returns, so "the following allocation will succeed" is only true while nothing
@@ -54,9 +56,9 @@ namespace tr::detail {
  */
 [[nodiscard]] inline bool probe_bytes(std::size_t bytes) noexcept {
     if (!probe_hook_ok(bytes)) return false;  // test-only OOM injection
-    void* p = ::operator new(bytes, std::nothrow);
+    void* p = tr::mem::heap_source_t::acquire(bytes, 1);
     if (p == nullptr) return false;
-    ::operator delete(p);
+    tr::mem::heap_source_t::reclaim(p, bytes, 1);
     return true;
 }
 

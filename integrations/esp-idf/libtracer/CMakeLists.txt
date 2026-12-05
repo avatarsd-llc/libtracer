@@ -310,6 +310,15 @@ elseif(CONFIG_LIBTRACER_ARENA_BYTES)
 else()
     set(LIBTRACER_ARENA_BYTES 32768)
 endif()
+# How heap_source_t draws (kCxxExceptions): the nothrow operator new only where the runtime
+# can catch its own throw. With C++ exceptions off (the IDF default) the nothrow operator new
+# is not reliable there, so the C allocation functions serve it. The early pass binds false:
+# always safe.
+if(CONFIG_COMPILER_CXX_EXCEPTIONS)
+    set(LIBTRACER_CXX_EXCEPTIONS true)
+else()
+    set(LIBTRACER_CXX_EXCEPTIONS false)
+endif()
 # The thread-stack region (#2288): THREAD_STACKS default-sized stacks plus each one's task
 # block (640 B covers the record, StaticTask_t and the done semaphore on every chip), apart from
 # the arena above. Same two-pass fallback; the heap-rooted opt-out and the linux target bind 0.
@@ -548,6 +557,7 @@ struct esp_config_t : default_config_t {
     static constexpr std::size_t kRxDrainBytes = ${LIBTRACER_RX_DRAIN_BYTES};
     static constexpr bool kSlabPool = false;
     static constexpr std::size_t kArenaBytes = ${LIBTRACER_ARENA_BYTES};
+    static constexpr bool kCxxExceptions = ${LIBTRACER_CXX_EXCEPTIONS};
     static constexpr std::size_t kThreadStackArenaBytes = ${LIBTRACER_THREAD_STACK_ARENA_BYTES};
     static constexpr share_hint_t kDefaultShareHint = share_hint_t::${LIBTRACER_DEFAULT_SHARE_HINT};
 ${LIBTRACER_SLOT_BINDING}${LIBTRACER_SYNC_BINDING}${LIBTRACER_FRAME_OBSERVER_BINDING}};

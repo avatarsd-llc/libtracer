@@ -35,6 +35,7 @@ struct footprint_config_t : default_config_t {
     static constexpr bool kSlabPool = false;
     static constexpr std::size_t kArenaBytes = 2048;
     static constexpr std::size_t kCrc32cSlices = 1;
+    static constexpr bool kCxxExceptions = false;
 };
 
 using config_t = footprint_config_t;

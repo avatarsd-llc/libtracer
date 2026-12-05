@@ -49,8 +49,9 @@ of a failure is to draw from the injected block source, never to pin the call.
 
 A heap-rooted build (``kSlabPool`` false and ``kArenaBytes`` 0, ``CONFIG_LIBTRACER_DEFAULT_ROOT_HEAP``
 on ESP-IDF, #2090) is the one deliberate exception: its default root IS the platform heap, so
-``mem_heap`` reaches ``operator new`` and ``operator delete`` there by design. This check runs on
-the arena-rooted archives only; it is not a gate for that image.
+``mem_heap`` reaches ``operator new`` and ``operator delete`` there by design, or ``malloc`` and
+``free`` (and ``aligned_alloc``) where the build binds ``kCxxExceptions`` false (#3059). This
+check runs on the arena-rooted archives only; it is not a gate for that image.
 
 CI gates two archives: ``cortex-m0`` (the required-module archive
 ``tools/cortexm0_footprint.py --archive-out`` writes) and ``esp32c6`` (the ESP-IDF component

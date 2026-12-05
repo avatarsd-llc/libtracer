@@ -7,9 +7,12 @@
  */
 #pragma once
 
+#include <stdlib.h>  // ::aligned_alloc: libstdc++ on newlib leaves std::aligned_alloc out
+
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <new>
 #include <span>
@@ -262,9 +265,18 @@ concept block_source = std::derived_from<B, block_source_t>;
 /**
  * @brief The default source: the platform heap, nothrow.
  *
- * Behaviour is byte-identical to today for a host that injects nothing, EXCEPT that
- * exhaustion returns `nullptr` instead of reaching the ESP-IDF `__cxa_throw` abort
- * stub. Thread-safe: the global nothrow `operator new` is.
+ * Exhaustion returns `nullptr` on every build. Which platform call serves the block is the
+ * build's `kCxxExceptions` (one value per build, so every translation unit uses the same pair):
+ * - **`true`** (the hosted default): the global nothrow `operator new`, so a host that injects
+ *   nothing behaves byte for byte as it always has, and a test or a deployment that replaces
+ *   the global `operator new` still sees every block;
+ * - **`false`** (always safe; the ESP-IDF component with C++ exceptions off, the MCU footprint
+ *   configuration): `std::malloc` / the C library's `aligned_alloc` and `std::free`. The nothrow
+ *   `operator new` cannot be relied on to return `nullptr` there: a libstdc++ built without
+ *   exceptions implements it through the throwing form. The C allocation functions report
+ *   exhaustion by value on every runtime.
+ *
+ * Thread-safe: both the global nothrow `operator new` and the C allocation functions are.
  */
 class heap_source_t final : public block_source_t {
    public:
@@ -291,12 +303,31 @@ class heap_source_t final : public block_source_t {
      * @retval nullptr Exhaustion.
      */
     [[nodiscard]] static void* acquire(std::size_t bytes, std::size_t align) noexcept {
+        if constexpr (!kCxxExceptions) {
+            // What the runtime's `operator new` does underneath, without the step that can
+            // throw: a zero-byte request still gets a block of its own, and the aligned
+            // form's size is rounded up to the alignment, which `aligned_alloc` requires. A
+            // size whose rounding would wrap is one no heap can serve, so it is refused here.
+            const std::size_t n = bytes + std::size_t{bytes == 0};
+            if (align <= __STDCPP_DEFAULT_NEW_ALIGNMENT__) return std::malloc(n);
+            if (n > SIZE_MAX - (align - 1)) return nullptr;
+            // The C library's own declaration, not `std::aligned_alloc`: libstdc++ exports the
+            // `std::` name only where its configure step found the function, which it does not
+            // on newlib toolchains (arm-none-eabi, ESP-IDF), while newlib's <stdlib.h> declares
+            // `aligned_alloc` for C++11 and later and its libc defines it. `std::free` releases
+            // either block.
+            return ::aligned_alloc(align, (n + align - 1) & ~(align - 1));
+        }
         if (align <= __STDCPP_DEFAULT_NEW_ALIGNMENT__) return ::operator new(bytes, std::nothrow);
         return ::operator new(bytes, std::align_val_t{align}, std::nothrow);
     }
 
     /** @brief The sized-reclaim twin of @ref acquire, on whichever arm served the block. */
     static void reclaim(void* p, std::size_t bytes, std::size_t align) noexcept {
+        if constexpr (!kCxxExceptions) {
+            std::free(p);
+            return;
+        }
         if (align <= __STDCPP_DEFAULT_NEW_ALIGNMENT__) {
             ::operator delete(p, bytes);
             return;
