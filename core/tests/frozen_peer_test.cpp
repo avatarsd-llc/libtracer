@@ -436,11 +436,17 @@ void test_ws_server() {
     check(server.sweep(100, 50) == 0 && server.sweep(200, 150) == 0 && server.frozen_closed() == 1,
           "an idle, open peer owes nothing: kept, and nothing is due");
     // Two records a window, each sent once the client has taken the one before (#2928).
+    // The client receives into its default rx backend, which a heap-rooted build bounds
+    // (`kRxMaxSegment`), so a record is sized to what this client takes: at most its
+    // effective cap. A larger frame would be refused and the connection failed, which is a
+    // different property from the one this case pins.
+    const std::span<const std::byte> record(kSmall.data(),
+                                            std::min(kSmall.size(), client.effective_max_frame()));
     bool kept_up = true;
     for (int now = 1; now <= 10 && kept_up; ++now) {
-        server.send(std::span(kSmall));
+        server.send(record);
         kept_up = reaches(taken, 2 * now - 1);
-        server.send(std::span(kSmall));
+        server.send(record);
         kept_up = kept_up && reaches(taken, 2 * now);
         const auto at = static_cast<std::uint64_t>(1000 + now * 10);
         (void)server.sweep(at, at - 5);
