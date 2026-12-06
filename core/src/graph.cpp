@@ -1188,7 +1188,7 @@ std::optional<vertex_handle_t> graph_t::deref_vertex_slot(std::uint32_t index,
     return vertex_handle_t{v};
 }
 
-result_t<void> graph_t::retire(vertex_handle_t vh) {
+result_t<void> graph_t::retire(vertex_handle_t vh, std::size_t reserved) {
     vertex_t* root = vh.get();
     // The graph root has no parent and is not a retirable vertex.
     if (root == nullptr || root->parent() == nullptr)
@@ -1205,13 +1205,23 @@ result_t<void> graph_t::retire(vertex_handle_t vh) {
     gone_edges_t gone(*tables_);  // the slot tables the retirement dropped (#1816, #1778)
     {
         const auto lock = lock_map_exclusive();
+        // The caller's reserved park slots become this retirement's room; a refusal below
+        // hands them back, so they are consumed exactly when the call succeeds.
+        assert(park_tail_.reserved >= reserved && "retire: more slots named than reserved");
+        park_tail_.reserved -= reserved;
         // Idempotent (§B.4): an already-retired / never-filled placeholder is a no-op.
         if (!root->registered()) return {};
-        // One entry per vertex the walk can visit, reserved BEFORE anything changes, so a
-        // refusal retires nothing and the walk below cannot fail halfway (#1778).
+        // One edge-table entry per vertex the walk can visit and one park entry per value seam
+        // it will detach, reserved BEFORE anything changes, so a refusal retires nothing and the
+        // walk below cannot fail halfway (#1778). Under the unique map lock no seam can come or go.
         std::size_t n = 1;
-        root->for_each_descendant([&n](vertex_t&) { ++n; });
-        if (!gone.reserve(n) || !park_room(n)) {
+        std::size_t seams = std::size_t{root->has_value_seam()};
+        root->for_each_descendant([&n, &seams](vertex_t& x) {
+            ++n;
+            seams += std::size_t{x.has_value_seam()};
+        });
+        if (!gone.reserve(n) || !park_room(seams)) {
+            park_tail_.reserved += reserved;
             refused_retire_.fetch_add(1, std::memory_order_relaxed);
             return std::unexpected(status_t::BACKPRESSURE);
         }
@@ -1316,27 +1326,31 @@ bool graph_t::park_room(std::size_t n) noexcept {
     // least twice its capacity, so a run of retires (or of per-connection reservations)
     // between two collect() calls copies the park a logarithmic number of times, not once
     // each (#2845); a need that fits draws nothing. The fallback to exact growth means a
-    // refusal comes only where exact growth would be refused too. Every growth of the park
-    // is drawn here, from the source the constructor gave it.
+    // source refusal comes only where exact growth would be refused too. Every growth of the
+    // park is drawn here, from the source the constructor gave it.
+    // The bound (`kParkEntries`) is checked here and nowhere else: past it the growth is
+    // refused, never served by evicting an entry. Doubling never grows the block past it.
     const std::size_t want = park_.size() + park_tail_.reserved + n;
     const std::size_t cap = park_.capacity();
-    return park_.reserve(std::max(want, std::size_t{want > cap} * 2 * cap)) || park_.reserve(want);
+    const std::size_t grown =
+        std::min(kParkEntries, std::max(want, std::size_t{want > cap} * 2 * cap));
+    return want <= kParkEntries && (park_.reserve(grown) || park_.reserve(want));
 }
 
-result_t<void> graph_t::reserve_park() {
+result_t<void> graph_t::reserve_park(std::size_t n) {
     const auto lock = lock_map_exclusive();
-    if (!park_room(1)) {
+    if (!park_room(n)) {
         refused_park_.fetch_add(1, std::memory_order_relaxed);
         return std::unexpected(status_t::BACKPRESSURE);
     }
-    ++park_tail_.reserved;
+    park_tail_.reserved += n;
     return {};
 }
 
-void graph_t::unreserve_park() noexcept {
+void graph_t::unreserve_park(std::size_t n) noexcept {
     const auto lock = lock_map_exclusive();
-    assert(park_tail_.reserved != 0 && "unreserve_park without a reservation");
-    --park_tail_.reserved;
+    assert(park_tail_.reserved >= n && "unreserve_park without as many reservations");
+    park_tail_.reserved -= n;
 }
 
 void graph_t::park_reserved(retired_callback_t release) noexcept {

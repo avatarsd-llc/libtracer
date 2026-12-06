@@ -327,6 +327,12 @@ if(CONFIG_COMPILER_CXX_EXCEPTIONS)
 else()
     set(LIBTRACER_CXX_EXCEPTIONS false)
 endif()
+# The retire park's bound (kParkEntries): the same two-pass fallback, to the Kconfig default.
+if(CONFIG_LIBTRACER_PARK_ENTRIES)
+    set(LIBTRACER_PARK_ENTRIES ${CONFIG_LIBTRACER_PARK_ENTRIES})
+else()
+    set(LIBTRACER_PARK_ENTRIES 64)
+endif()
 # The thread-stack region (#2288): THREAD_STACKS default-sized stacks plus each one's task
 # block (640 B covers the record, StaticTask_t and the done semaphore on every chip), apart from
 # the arena above. Same two-pass fallback; the heap-rooted opt-out and the linux target bind 0.
@@ -575,6 +581,7 @@ struct esp_config_t : default_config_t {
     static constexpr std::size_t kArenaBytes = ${LIBTRACER_ARENA_BYTES};
     static constexpr std::size_t kRxMaxSegment = ${LIBTRACER_RX_MAX_SEGMENT};
     static constexpr bool kCxxExceptions = ${LIBTRACER_CXX_EXCEPTIONS};
+    static constexpr std::size_t kParkEntries = ${LIBTRACER_PARK_ENTRIES};
     static constexpr std::size_t kThreadStackArenaBytes = ${LIBTRACER_THREAD_STACK_ARENA_BYTES};
     static constexpr share_hint_t kDefaultShareHint = share_hint_t::${LIBTRACER_DEFAULT_SHARE_HINT};
 ${LIBTRACER_SLOT_BINDING}${LIBTRACER_SYNC_BINDING}${LIBTRACER_FRAME_OBSERVER_BINDING}};

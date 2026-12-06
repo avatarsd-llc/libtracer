@@ -228,6 +228,11 @@ void parse_config(const tlv_node_t* config, conn_settings_t& s) {
     return view_t::over(std::move(seg));
 }
 
+/** @brief The park entries a creator endpoint reserves when its module is declared: its
+ *         context's own, plus its seam's, so the destructor's retire never meets the park's
+ *         bound (`kParkEntries`). */
+constexpr std::size_t kEndpointSlots = 2;
+
 /** @brief The plane's join notice: set once the grace point passes, after the pair whose
  *         slot it rode (if the table was full) has been released. */
 struct grace_notice_t {
@@ -289,6 +294,12 @@ struct transport_vertex_t::conn_park_t {
     bus_link_t* bus = nullptr;                // the link's bus facet, iff it is a bus
     mem::bytes_t config{mem::null_source()};  // the link's config copy; destructs after it
     transport_ptr_t link{};                   // the shut-down link; empty for a provided one
+
+    /** @brief The park entries a connection reserves at creation: its own, plus its identity
+     *         vertex's seam when it is a bus (so its removal never meets `kParkEntries`). */
+    static constexpr std::size_t slots(const bus_link_t* bus) noexcept {
+        return 1 + std::size_t{bus != nullptr};
+    }
 
     /** @brief A bus link's `:children[]` hook: its live peer listing. */
     static result_t<view_t> children(void* c);
@@ -378,7 +389,10 @@ result_t<void> transport_vertex_t::ctl_txn_t::discharge() {
     if (retire_) {
         const vertex_handle_t vertex = *retire_;
         retire_.reset();
-        out = owner_.graph_.retire(vertex);
+        // Every retire here comes with its connection's park. A bus connection reserved its
+        // identity seam's entry at creation; the retire consumes it, a refused one leaves it.
+        assert(park_ != nullptr && "ctl_txn_t: a connection's retire comes with its park");
+        out = owner_.graph_.retire(vertex, conn_park_t::slots(park_->bus) - 1);
         retired = out.has_value();
     }
     // Every step below waits on the link's own callbacks, and one of them may be inside a
@@ -401,14 +415,15 @@ result_t<void> transport_vertex_t::ctl_txn_t::discharge() {
         // there.
         if (p->link) p->link->shut_down();
         // Its entry was reserved at creation, so this park cannot be refused. A refused retire
-        // (counted and returned in `out`) keeps the block for the graph's lifetime instead.
+        // (counted and returned in `out`) keeps the block for the graph's lifetime instead, and
+        // gives back every entry the connection reserved.
         if (retired)
             owner_.graph_.park_reserved({p, [](void* c) {
                                              auto* const park = static_cast<conn_park_t*>(c);
                                              mem::drop_in(park->graph->table_source(), park);
                                          }});
         else
-            owner_.graph_.unreserve_park();
+            owner_.graph_.unreserve_park(conn_park_t::slots(p->bus));
     }
     destroy_.reset();  // a transaction with no park: the destructor joins — not under a lock
     // The config the socket (or its engine's settings) viewed goes only after the socket.
@@ -520,8 +535,9 @@ transport_vertex_t::~transport_vertex_t() {
             e->self = nullptr;
             e->cv.wait(lock, [e] { return e->calls == 0; });
         }
-        if (!graph_.retire(*e->vertex)) {
-            graph_.unreserve_park();
+        // Into the entry reserved for its seam; a refused retire gives both entries back.
+        if (!graph_.retire(*e->vertex, kEndpointSlots - 1)) {
+            graph_.unreserve_park(kEndpointSlots);
             continue;
         }
         graph_.park_reserved({e, [](void* c) {
@@ -761,10 +777,10 @@ result_t<void> transport_vertex_t::mint_module_locked(std::string_view module,
     mem::block_source_t& ctx_src = graph_.table_source();
     mem::string_t ctx_module(ctx_src);
     if (!ctx_module.assign(module)) return std::unexpected(status_t::BACKPRESSURE);
-    endpoint_ctx_t* const ctx =
-        graph_.make_parked<endpoint_ctx_t>(this, std::move(ctx_module), catalog, &ctx_src);
+    endpoint_ctx_t* const ctx = graph_.make_parked<endpoint_ctx_t>(
+        kEndpointSlots, this, std::move(ctx_module), catalog, &ctx_src);
     if (ctx == nullptr || !endpoints_.push_back(ctx)) {
-        graph_.drop_parked(ctx);
+        graph_.drop_parked(ctx, kEndpointSlots);
         return std::unexpected(status_t::BACKPRESSURE);
     }
     graph::handlers_t handlers;
@@ -805,7 +821,7 @@ result_t<void> transport_vertex_t::mint_module_locked(std::string_view module,
         // above would otherwise let a retried declaration's catalog check find it. No seam
         // was published, so nothing but this frame can reach it.
         endpoints_.pop_back();
-        graph_.drop_parked(ctx);
+        graph_.drop_parked(ctx, kEndpointSlots);
         return std::unexpected(endpoint.error());
     }
     ctx->vertex = *endpoint;
@@ -1182,9 +1198,12 @@ result_t<vertex_handle_t> transport_vertex_t::make_connection_locked(
     // past the point it frees this vertex's seam.
     // The park's entry for this block is reserved here too, where a refusal still changes
     // nothing, so the removal that parks it cannot be refused (#2117).
-    conn_park_t* const park = graph_.make_parked<conn_park_t>(&graph_);
+    // A bus connection's identity vertex bears a seam that its removal's retire parks, so that
+    // entry is reserved now as well: the removal never meets the park's bound (`kParkEntries`).
+    bus_link_t* const bus = bus_of(*link);
+    conn_park_t* const park = graph_.make_parked<conn_park_t>(conn_park_t::slots(bus), &graph_);
     if (park == nullptr) return std::unexpected(status_t::BACKPRESSURE);
-    if (bus_link_t* const bus = bus_of(*link)) {
+    if (bus != nullptr) {
         park->bus = bus;
         handlers.on_children = {&conn_park_t::children, park};
     }
@@ -1195,7 +1214,7 @@ result_t<vertex_handle_t> transport_vertex_t::make_connection_locked(
     result_t<vertex_handle_t> v =
         graph_.register_vertex_key(mem::as_span(mount_key), graph::role_t::STORED_VALUE, handlers);
     if (!v) {
-        graph_.drop_parked(park);
+        graph_.drop_parked(park, conn_park_t::slots(bus));
         return v;  // PATH_IN_USE on a duplicate connection name
     }
 

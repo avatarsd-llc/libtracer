@@ -33,7 +33,9 @@
  *   (e) the graph keeps ONE park for every kind (#2118): seams, a removed link's block, a
  *       creator endpoint's context and an embedder's release, all drained by one collect();
  *   (f) collect() gives the park's own capacity back once it is down to a quarter, keeps the
- *       room a reservation promised, and keeps its block when the smaller one is refused.
+ *       room a reservation promised, and keeps its block when the smaller one is refused;
+ *   (g) the park is bounded at compile time (kParkEntries): past it, growth is refused and
+ *       counted; collect() makes room; a reserved teardown still succeeds at the bound.
  */
 
 #include <algorithm>
@@ -434,16 +436,20 @@ void test_collect_gives_capacity_back() {
     (void)g.register_vertex(path_t("/dev"), role_t::STORED_VALUE);
     check(g.park_capacity() == 0, "a fresh graph's park holds no block");
 
-    const auto burst = [&g] {
+    // Half the build's park bound at most, so the burst fits a NARROW park too.
+    const int kBurst = static_cast<int>(std::min<std::size_t>(100, tr::graph::kParkEntries / 2));
+    const auto burst = [&g, kBurst] {
         bool ok = true;
-        for (int i = 0; i < 100; ++i)
+        for (int i = 0; i < kBurst; ++i)
             ok = ok && g.retire(make_handler_vertex(g, "/dev/b" + std::to_string(i))).has_value();
         return ok;
     };
 
-    check(burst(), "a burst of 100 seam-bearing retirements");
+    check(burst(), "a burst of seam-bearing retirements");
     const std::size_t high = g.park_capacity();
-    check(g.parked_seam_count() == 100 && high >= 100, "parks 100 seams");
+    check(g.parked_seam_count() == static_cast<std::size_t>(kBurst) &&
+              high >= static_cast<std::size_t>(kBurst),
+          "parks every one of their seams");
     g.collect();
     check(g.parked_seam_count() == 0 && g.park_capacity() == high,
           "collect() drains the park; the interval used the block, so it is kept");
@@ -455,7 +461,8 @@ void test_collect_gives_capacity_back() {
     check(burst(), "a second burst beside the reservation");
     g.collect();
     const std::size_t again = g.park_capacity();
-    check(g.parked_seam_count() == 0 && again >= 100, "drained, the block kept for one call");
+    check(g.parked_seam_count() == 0 && again >= static_cast<std::size_t>(kBurst),
+          "drained, the block kept for one call");
     src.refuse = true;
     g.collect();
     check(g.park_capacity() == again, "a refused smaller block leaves the park as it is");
@@ -489,6 +496,71 @@ void test_collect_gives_capacity_back() {
     g.unreserve_park();
 }
 
+// ---------------------------------------------------------------------------
+// (g) The park is bounded at compile time (kParkEntries): past it, growth is refused and
+// counted, never served by eviction; collect() makes room again; and a bus connection's
+// teardown, whose entries were reserved at its creation, still succeeds at the bound.
+
+/** @brief Reserve park slots until the bound refuses one; answers how many were taken. */
+std::size_t fill_park(graph_t& g) {
+    std::size_t taken = 0;
+    while (g.reserve_park().has_value()) ++taken;
+    return taken;
+}
+
+/** @brief Give back @p n reservations. */
+void unfill_park(graph_t& g, std::size_t n) {
+    for (; n != 0; --n) g.unreserve_park();
+}
+
+void test_park_is_bounded() {
+    std::printf("(g): the park is bounded at kParkEntries = %zu:\n", tr::graph::kParkEntries);
+    {
+        graph_t g;
+        (void)g.register_vertex(path_t("/dev"), role_t::STORED_VALUE);
+        const vertex_handle_t seam = make_handler_vertex(g, "/dev/seam");
+        const std::size_t taken = fill_park(g);
+        check(taken == tr::graph::kParkEntries, "exactly kParkEntries reservations fit");
+        check(g.reclaim_refusals().park_refused == 1, "the one past it is refused and counted");
+        check(g.park_capacity() <= tr::graph::kParkEntries, "the block never grows past the bound");
+        const auto r = g.retire(seam);
+        check(!r && r.error() == status_t::BACKPRESSURE, "a seam retire at the bound is refused");
+        check(g.reclaim_refusals().retire_refused == 1, "and counted");
+        check(g.find(path_t("/dev/seam").key()).has_value(), "and retires nothing");
+        const vertex_handle_t plain = g.register_vertex(path_t("/dev/plain"), role_t::STORED_VALUE);
+        check(g.retire(plain).has_value(), "a seamless retire needs no entry and still succeeds");
+
+        unfill_park(g, 1);
+        check(g.retire(seam).has_value(), "one slot given back: the seam retire fits");
+        check(!g.reserve_park().has_value(), "and the park is full again");
+        g.collect();
+        check(g.parked_seam_count() == 0, "collect() frees the seam");
+        check(g.reserve_park().has_value(), "and its room comes back");
+        unfill_park(g, taken);
+    }
+    {
+        graph_t g;
+        fwd_router_t router(g);
+        transport_vertex_t net(g, router);
+        bus_capable_link_t link;
+        p2p_link_t p2p;
+        check(create_conn(g, net, link, "bus"), "created a bus connection");
+        check(create_conn(g, net, p2p, "p2p"), "and a point-to-point one");
+        const std::size_t taken = fill_park(g);
+        bus_capable_link_t late;
+        check(!create_conn(g, net, late, "late"), "at the bound a further create is refused");
+        check(net.remove_connection(mount_of("bus")).has_value(),
+              "a bus teardown at the bound still succeeds");
+        check(g.parked_seam_count() == 1, "and parks its identity seam");
+        check(net.remove_connection(mount_of("p2p")).has_value(),
+              "a point-to-point teardown at the bound succeeds too");
+        unfill_park(g, taken);
+        g.collect();
+        check(g.parked_seam_count() == 0, "collect() drains both teardowns");
+        check(create_conn(g, net, late, "late"), "and a create fits again");
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -499,6 +571,7 @@ int main() {
     test_churn_is_bounded_by_collect();
     test_one_park_drains_every_kind();
     test_collect_gives_capacity_back();
+    test_park_is_bounded();
 
     return tr::testing::summary("collect");
 }

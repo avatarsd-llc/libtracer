@@ -1173,8 +1173,19 @@ class graph_t {
      * already-retired or unregistered vertex succeeds and does nothing. The root cannot be
      * retired. There is **no wire operation** that reaches here — a peer goes through the
      * device's own logic (§A.1 / §A.1.1), which is what calls this.
+     *
+     * Each retired vertex that bore a value seam takes one park entry until @ref collect
+     * (see @ref park_capacity). An owner that must be able to retire without meeting the
+     * park's bound (`kParkEntries`) reserves those entries ahead with @ref reserve_park and
+     * names them here.
+     *
+     * @param reserved Park slots the caller reserved with @ref reserve_park for this
+     *        retirement's seams. Consumed when the call succeeds (a no-op success included);
+     *        still the caller's, to park or give back, when it fails.
+     * @retval BACKPRESSURE A table could not grow, or the park would pass `kParkEntries`;
+     *         nothing is retired. Counted in @ref reclaim_refusals_t::retire_refused.
      */
-    [[nodiscard]] result_t<void> retire(vertex_handle_t vh);
+    [[nodiscard]] result_t<void> retire(vertex_handle_t vh, std::size_t reserved = 0);
 
     /**
      * @brief @p vh's retirement generation — the stamp a cached resolution carries (ADR-0062).
@@ -1646,30 +1657,31 @@ class graph_t {
      * A null `release.release` has nothing to run, so nothing is parked and the call answers
      * `{}`; the graph never frees `release.ctx` itself.
      *
-     * @retval BACKPRESSURE The park could not grow; nothing is parked and @p release will
+     * @retval BACKPRESSURE The park could not grow, or would pass `kParkEntries`; nothing is
+     *         parked and @p release will
      *         never run, so the context must stay valid for as long as the graph lives.
      *         Counted in @ref reclaim_refusals_t::park_refused.
      */
     [[nodiscard]] result_t<void> park_release(retired_callback_t release);
 
     /**
-     * @brief Reserve room in the park for one later @ref park_reserved, so the teardown that
-     *        parks it cannot be refused (#2117).
+     * @brief Reserve room in the park for @p n later entries (a @ref park_reserved, or the seams
+     *        a @ref retire names), so the teardown that parks them cannot be refused (#2117).
      *
      * Taken when an owner creates a context it will one day hand to the park, at the point its
      * creation can still be refused with nothing changed. The reservation holds park capacity,
-     * not an entry: it costs one park slot of the graph's table source while it is held, and
-     * @ref collect frees nothing for it. Give it back with @ref unreserve_park when the context
-     * is never parked.
+     * not an entry: it costs one park slot each of the graph's table source while it is held,
+     * and @ref collect frees nothing for it. Give it back with @ref unreserve_park when the
+     * context is never parked.
      *
-     * @retval BACKPRESSURE The park could not grow; nothing is reserved. Counted in
-     *         @ref reclaim_refusals_t::park_refused.
+     * @retval BACKPRESSURE The park could not grow, or would pass `kParkEntries`; nothing is
+     *         reserved. Counted in @ref reclaim_refusals_t::park_refused.
      */
-    [[nodiscard]] result_t<void> reserve_park();
+    [[nodiscard]] result_t<void> reserve_park(std::size_t n = 1);
 
-    /** @brief Give back one reservation @ref reserve_park took, for a context that will never
+    /** @brief Give back @p n reservations @ref reserve_park took, for a context that will never
      *         be parked (a creation rolled back, or a retirement refused). */
-    void unreserve_park() noexcept;
+    void unreserve_park(std::size_t n = 1) noexcept;
 
     /**
      * @brief @ref park_release into a slot @ref reserve_park reserved: the same epoch and the
@@ -1681,30 +1693,32 @@ class graph_t {
     void park_reserved(retired_callback_t release) noexcept;
 
     /**
-     * @brief Make a `T` in @ref table_source together with the park reservation it will be
-     *        parked into: both, or neither.
+     * @brief Make a `T` in @ref table_source together with the @p slots park reservations
+     *        its teardown will use: both, or neither.
      *
      * The one way an owner creates a context its teardown hands to @ref park_reserved, so a
-     * creation answers one refusal for either shortage. Undo it with @ref drop_parked.
+     * creation answers one refusal for either shortage. One slot is the context's own; an
+     * owner whose teardown also retires a seam-bearing vertex reserves one more per seam and
+     * names them in @ref retire. Undo it with @ref drop_parked and the same @p slots.
      *
      * @return The new object, or null when the park could not grow (counted in
      *         @ref reclaim_refusals_t::park_refused) or the source refused the block.
      */
     template <class T, class... Args>
-    [[nodiscard]] T* make_parked(Args&&... args) noexcept {
-        if (!reserve_park()) return nullptr;
+    [[nodiscard]] T* make_parked(std::size_t slots, Args&&... args) noexcept {
+        if (!reserve_park(slots)) return nullptr;
         T* const made = mem::make_in<T>(table_source(), std::forward<Args>(args)...);
-        if (made == nullptr) unreserve_park();
+        if (made == nullptr) unreserve_park(slots);
         return made;
     }
 
     /** @brief Undo one @ref make_parked that will never be parked: free @p made and give back
-     *         its reservation. A null @p made is a no-op. */
+     *         its @p slots reservations. A null @p made is a no-op. */
     template <class T>
-    void drop_parked(T* made) noexcept {
+    void drop_parked(T* made, std::size_t slots) noexcept {
         if (made == nullptr) return;
         mem::drop_in(table_source(), made);
-        unreserve_park();
+        unreserve_park(slots);
     }
 
     /**
@@ -3889,9 +3903,9 @@ class graph_t {
     // other end of the class, so the drain runs before any other member is destroyed.
     //
     // Its source is chosen in ONE place, the constructor's initializer, and it grows in ONE
-    // place, `park_room`; collect() is where it shrinks. A seam entry is freed into that same
-    // source, so a park given a source other than the table source would have to free its
-    // seams into the table source instead.
+    // place, `park_room`, never past `kParkEntries`; collect() is where it shrinks. A seam entry is
+    // freed into that same source, so a park given a source other than the table source would have
+    // to free its seams into the table source instead.
     /** @brief One parked entry and the epoch it was parked at. */
     struct parked_t {
         /** @brief A release to run, or `{seam, nullptr}` for a value seam to free. */

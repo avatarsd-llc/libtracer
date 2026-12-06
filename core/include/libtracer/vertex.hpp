@@ -1022,6 +1022,16 @@ class vertex_t {
         return effective_share_hint(
             static_cast<share_hint_t>(e->share_hint.load(std::memory_order_relaxed)));
     }
+    /**
+     * @brief Whether this vertex bears a value seam: the block retirement detaches and parks.
+     *
+     * Stable only under the graph's unique map lock, which every writer of the seam holds;
+     * the graph counts it there to size the park before a retirement.
+     */
+    [[nodiscard]] bool has_value_seam() const noexcept {
+        const vertex_ext_t* e = ext_.load(std::memory_order_acquire);
+        return e != nullptr && e->handlers.load(std::memory_order_relaxed) != nullptr;
+    }
     /** @brief This vertex's user handlers (Handler role behavior + the `on_children` seam);
      *         an all-empty shared constant when no extension block. */
     [[nodiscard]] const value_handlers_t& handlers() const noexcept {
