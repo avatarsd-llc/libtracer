@@ -545,10 +545,12 @@ namespace {
  */
 struct graph_t::field_surface_t {
     /** @brief A field's read: the composed value, or why there is none. `walk` is the source a
-     *         walk's tables draw from (#2872): the receiving link's, or null for a local read. */
+     *         walk's tables draw from (#2872): the receiving link's, or null for a local read.
+     *         `reg` is the registration the read resolved: a row runs an owner seam only while
+     *         it holds, and @ref graph_t::read_field_composed re-tests it once for every row. */
     using read_fn_t = result_t<value_ref_t> (*)(const graph_t& g, vertex_t* v,
                                                 const field_path_t& field, std::string_view caller,
-                                                mem::block_source_t* walk);
+                                                mem::block_source_t* walk, const reg_read_t& reg);
     /** @brief A field's write; a row without one has no write surface (SCHEMA_NOT_FOUND). */
     using write_fn_t = result_t<void> (*)(graph_t& g, vertex_t* v, const field_path_t& field,
                                           const view::view_t& value, const write_ctx_t& ctx);
@@ -586,11 +588,12 @@ struct graph_t::field_surface_t {
     static result_t<value_ref_t> read_subscribers(const graph_t& g, vertex_t* v,
                                                   const field_path_t& field,
                                                   std::string_view caller,
-                                                  mem::block_source_t* /*walk*/) {
+                                                  mem::block_source_t* /*walk*/,
+                                                  const reg_read_t& /*reg*/) {
         const field_sel_t sel = field_selector(field);
         if (sel == field_sel_t::WHOLE || sel == field_sel_t::TAIL)
             return std::unexpected(status_t::SCHEMA_NOT_FOUND);
-        if (!g.acl_allows(v, caller, acl_right_t::READ))
+        if (g.subject_lookup_.installed() && !g.acl_judge(v, caller, acl_right_t::READ))
             return std::unexpected(status_t::PERMISSION_DENIED);
         if (sel != field_sel_t::SLOT) return std::unexpected(status_t::SCHEMA_NOT_FOUND);
         if (std::optional<view::view_t> sv = v->edge_source(field.steps[0].index))
@@ -630,15 +633,24 @@ struct graph_t::field_surface_t {
         const field_sel_t sel = field_selector(field);
         std::optional<std::size_t> slot;
         remote_ptr_t edge;  // the edge the `[N]` gate checked; the slot verb lands only on it
+        // The registration a `[N]` write resolved (RFC-0009 §B.6.1). The slot verb is pinned to
+        // `edge`, which a retire clears, so a `[N]` write that overlaps a retire and a new
+        // registration lands nothing; the gate's, the clear's and the admission's refusals then
+        // answer NOT_FOUND, as the append does, rather than their own status (or a clear's OK):
+        // each picks its answer from a pair indexed by whether the registration moved.
+        std::uint32_t gen = 0;
         if (sel == field_sel_t::SLOT) {
+            gen = v->retire_gen();
             // `[N]` is the owner's, or its holder's with READ (RFC-0036 §3.4), and is gated
             // before its payload is looked at (`graph_t::may_write_slot`). The rule holds with
             // no resolver installed too (§12 Q2): the holder test then compares the stored
             // contexts byte for byte. The append is gated by the READ gate inside
             // `admit_subscriber` alone, as it always was.
             slot = field.steps[0].index;
-            if (!g.may_write_slot(v, *slot, ctx.subject, edge))
-                return std::unexpected(status_t::PERMISSION_DENIED);
+            if (!g.may_write_slot(v, *slot, ctx.subject, edge)) {
+                constexpr status_t kDenied[] = {status_t::PERMISSION_DENIED, status_t::NOT_FOUND};
+                return std::unexpected(kDenied[v->retire_gen() != gen]);
+            }
             // §D.1 is payload-DISCRIMINATING. Before it, every indexed write cleared the slot
             // payload-blind, so a peer writing a SUBSCRIBER to slot N — plainly meaning to
             // replace that edge — silently destroyed it and was told RESULT. The eviction
@@ -649,9 +661,12 @@ struct graph_t::field_surface_t {
                 tlv && tlv->type() == type_t::STATUS && tlv->body().empty()) {
                 // Clear-and-report through the ONE slot-clear door `unsubscribe` also runs: the
                 // observer's view is taken before the clear, the RFC-0005 counters unwind, and
-                // only a slot that WAS active is reported as a removal.
-                (void)g.clear_subscriber_slot(v, *slot, ctx.subject, nullptr, edge.get());
-                return {};
+                // only a slot that WAS active is reported as a removal. Clearing an empty slot
+                // of the registration it resolved answers OK, as it always has.
+                const bool cleared =
+                    g.clear_subscriber_slot(v, *slot, ctx.subject, nullptr, edge.get());
+                constexpr result_t<void> kCleared[] = {{}, std::unexpected(status_t::NOT_FOUND)};
+                return kCleared[!cleared && v->retire_gen() != gen];
             }
         } else if (sel != field_sel_t::APPEND) {
             // A tail and the bare name name nothing: SCHEMA_NOT_FOUND, ungated.
@@ -673,8 +688,9 @@ struct graph_t::field_surface_t {
             // where the field chain's first step is subscribers" and reads it as "every slot",
             // which points at an enumerating READ rather than at either error — so unifying it
             // needs an RFC, not this refactor. `field_wildcard_divergence` pins both answers.
-            return std::unexpected(sel == field_sel_t::WILDCARD ? status_t::INVALID_PATH
-                                                                : status_t::SCHEMA_NOT_FOUND);
+            constexpr status_t kNamesNothing[] = {status_t::SCHEMA_NOT_FOUND,
+                                                  status_t::INVALID_PATH};
+            return std::unexpected(kNamesNothing[sel == field_sel_t::WILDCARD]);
         }
         subscriber_t s;
         // The shared door parse (ADR-0049, #869): decode, type check, parse and retain — the
@@ -719,8 +735,10 @@ struct graph_t::field_surface_t {
         // subscribe returns no host handle — discard it.
         if (const auto r =
                 g.admit_subscriber(v, std::move(s), ctx.subject, slot, {}, edge.get(), session);
-            !r)
-            return std::unexpected(r.error());
+            !r) {
+            const status_t refused[] = {r.error(), status_t::NOT_FOUND};
+            return std::unexpected(refused[slot && v->retire_gen() != gen]);
+        }
         return {};
     }
 
@@ -737,8 +755,9 @@ struct graph_t::field_surface_t {
      * `field_shape_matrix`).
      */
     static result_t<value_ref_t> read_acl(const graph_t& g, vertex_t* v, const field_path_t& field,
-                                          std::string_view caller, mem::block_source_t* /*walk*/) {
-        if (!g.acl_allows(v, caller, acl_right_t::READ))
+                                          std::string_view caller, mem::block_source_t* /*walk*/,
+                                          const reg_read_t& /*reg*/) {
+        if (g.subject_lookup_.installed() && !g.acl_judge(v, caller, acl_right_t::READ))
             return std::unexpected(status_t::PERMISSION_DENIED);
         if (!whole_field(field)) return std::unexpected(status_t::SCHEMA_NOT_FOUND);
         return single_link(g, g.read_acl(v));
@@ -807,13 +826,13 @@ struct graph_t::field_surface_t {
      */
     static result_t<value_ref_t> read_children(const graph_t& g, vertex_t* v,
                                                const field_path_t& field, std::string_view caller,
-                                               mem::block_source_t* walk) {
-        if (!g.acl_allows(v, caller, acl_right_t::READ))
+                                               mem::block_source_t* walk, const reg_read_t& reg) {
+        if (g.subject_lookup_.installed() && !g.acl_judge(v, caller, acl_right_t::READ))
             return std::unexpected(status_t::PERMISSION_DENIED);
         const field_sel_t sel = field_selector(field);
         if (sel != field_sel_t::WHOLE && sel != field_sel_t::APPEND)
             return std::unexpected(status_t::SCHEMA_NOT_FOUND);
-        return g.read_children_folded(vertex_handle_t{v}, walk);
+        return g.read_children_folded(vertex_handle_t{v}, walk, reg);
     }
 
     /**
@@ -881,11 +900,14 @@ struct graph_t::field_surface_t {
      */
     static result_t<value_ref_t> read_settings(const graph_t& g, vertex_t* v,
                                                const field_path_t& field, std::string_view caller,
-                                               mem::block_source_t* /*walk*/) {
+                                               mem::block_source_t* /*walk*/,
+                                               const reg_read_t& reg) {
         app_field_key_t key;
         const app_sel_t app = app_field_sel(field, key);
         if (app == app_sel_t::CORE_KNOB) return std::unexpected(status_t::SCHEMA_NOT_FOUND);
-        if (!g.acl_allows(v, caller, acl_right_t::READ))
+        // No re-test here: @ref graph_t::read_field_composed re-tests `reg` for every row.
+        reg_read_t gate{};
+        if (!g.acl_allows(v, caller, acl_right_t::READ, gate))
             return std::unexpected(status_t::PERMISSION_DENIED);
         if (!plain_step(field.steps[0])) return std::unexpected(status_t::SCHEMA_NOT_FOUND);
         if (app == app_sel_t::NONE) return single_link(g, g.read_settings(v));
@@ -899,12 +921,15 @@ struct graph_t::field_surface_t {
         // back) — the same caller-independent identity, deliberately indistinguishable. Both
         // answer before the owner's read seam is asked, so it never runs on a field without a
         // read surface and is never an existence oracle.
-        if (got == vertex_t::app_read_t::UNDECLARED || got == vertex_t::app_read_t::WRITE_ONLY)
+        // UNDECLARED and WRITE_ONLY, the two outcomes with no read surface, lead the enum.
+        static_assert(vertex_t::app_read_t::UNDECLARED < vertex_t::app_read_t::WRITE_ONLY);
+        static_assert(vertex_t::app_read_t::WRITE_ONLY < vertex_t::app_read_t::UNSET);
+        if (got <= vertex_t::app_read_t::WRITE_ONLY)
             return std::unexpected(status_t::SCHEMA_NOT_FOUND);
         // The owner's LIVE value (#1878, RFC-0010 Amendment 4) wins over the stored bytes, so
         // a write the owner did not adopt never reads back as state. A decline reads the
         // stored bytes; an empty answer is the owner's refused allocation.
-        if (const app_field_read_hook_t live = g.app_field_reader(v); live)
+        if (const app_field_read_hook_t live = g.app_field_reader(v); live && reg.holds(v))
             if (std::optional<value_ref_t> owner = live(key.view()))
                 return *owner ? result_t<value_ref_t>{std::move(*owner)}
                               : std::unexpected(status_t::BACKPRESSURE);
@@ -936,6 +961,9 @@ struct graph_t::field_surface_t {
      */
     static result_t<void> write_settings(graph_t& g, vertex_t* v, const field_path_t& field,
                                          const view::view_t& value, const write_ctx_t& ctx) {
+        // The registration this write resolved: the store below lands only while it still is,
+        // so the write never acts on a later registration at this address (RFC-0009 §B.6.1).
+        const std::uint32_t gen = v->retire_gen();
         app_field_key_t key;
         if (app_field_sel(field, key) != app_sel_t::NAMED)
             return std::unexpected(status_t::SCHEMA_NOT_FOUND);
@@ -948,7 +976,9 @@ struct graph_t::field_surface_t {
         // name set nor which spellings exist. The read door has the same order (its READ
         // gate sits above `settings.app.` resolution); #430's write-side hoist left this
         // branch answering SCHEMA_NOT_FOUND pre-gate, which leaked field existence.
-        if (!ctx.is_local_owner() && !g.acl_allows(v, ctx.subject, acl_right_t::WRITE))
+        // The store below re-tests `gen` under the vertex lock.
+        if (!ctx.is_local_owner() && g.subject_lookup_.installed() &&
+            !g.acl_judge(v, ctx.subject, acl_right_t::WRITE))
             return std::unexpected(status_t::PERMISSION_DENIED);
         const std::optional<app_access_t> access = v->app_field_access(key.view());
         if (!access)  // undeclared stays ENOTTY — the table opens only its own names
@@ -989,17 +1019,19 @@ struct graph_t::field_surface_t {
         // Store (§D — bytes in, bytes out). SCHEMA_NOT_FOUND means a concurrent table
         // replacement un-declared the name between gate and store; BACKPRESSURE means the
         // value's bytes did not fit the table source (#1778).
-        if (const result_t<void> stored = v->app_field_store(key.view(), admitted.bytes()); !stored)
-            return std::unexpected(stored.error());
+        const result_t<app_field_write_hook_t> seam =
+            v->app_field_store(key.view(), admitted.bytes(), gen);
+        if (!seam) return std::unexpected(seam.error());
         // The owner apply seam (§A.3), OUTSIDE the vertex lock — it may re-enter the
         // graph (apply the config, restructure children, then ANNOUNCE per §C). The
         // field write itself deliberately neither wakes `await` nor propagates:
         // the property plane is silent (ADR-0021 / RFC-0010 §C).
-        // Snapshot the seam under the vertex lock (ADR-0058 Step 2 moved it to the lazy
-        // app-field group), then fire the copy here, unlocked.
+        // The seam was snapshotted under the vertex lock by the store itself (ADR-0058 Step 2
+        // moved it to the lazy app-field group), so it is the seam of the registration the
+        // bytes landed in; fire the copy here, unlocked.
         // Fired with the ADMITTED bytes — what actually landed, which is what an apply seam
         // must act on. Absent a filter that is the written value, byte-for-byte as before.
-        if (auto seam = v->on_app_field_write(); seam) seam(key.view(), admitted);
+        if (*seam) (*seam)(key.view(), admitted);
         return {};
     }
 
@@ -1007,8 +1039,9 @@ struct graph_t::field_surface_t {
      *         the READ gate. The shared `whole_field` shape rule (#869). */
     static result_t<value_ref_t> read_schema(const graph_t& g, vertex_t* v,
                                              const field_path_t& field, std::string_view caller,
-                                             mem::block_source_t* /*walk*/) {
-        if (!g.acl_allows(v, caller, acl_right_t::READ))
+                                             mem::block_source_t* /*walk*/,
+                                             const reg_read_t& /*reg*/) {
+        if (g.subject_lookup_.installed() && !g.acl_judge(v, caller, acl_right_t::READ))
             return std::unexpected(status_t::PERMISSION_DENIED);
         if (!whole_field(field)) return std::unexpected(status_t::SCHEMA_NOT_FOUND);
         return single_link(g, g.read_schema(v));
@@ -1030,7 +1063,8 @@ struct graph_t::field_surface_t {
     static result_t<value_ref_t> read_identity(const graph_t& g, vertex_t* /*v*/,
                                                const field_path_t& field,
                                                std::string_view /*caller*/,
-                                               mem::block_source_t* /*walk*/) {
+                                               mem::block_source_t* /*walk*/,
+                                               const reg_read_t& /*reg*/) {
         if (!whole_field(field)) return std::unexpected(status_t::SCHEMA_NOT_FOUND);
         return single_link(g, g.read_identity());
     }
@@ -1058,7 +1092,8 @@ struct graph_t::field_surface_t {
     static result_t<value_ref_t> read_stats_field(const graph_t& g, vertex_t* v,
                                                   const field_path_t& field,
                                                   std::string_view caller,
-                                                  mem::block_source_t* /*walk*/) {
+                                                  mem::block_source_t* /*walk*/,
+                                                  const reg_read_t& /*reg*/) {
         const stats_seam_t seam = stats_seam(field);
         if (seam == stats_seam_t::NONE) return std::unexpected(status_t::SCHEMA_NOT_FOUND);
         if (seam == stats_seam_t::NET &&
@@ -1070,7 +1105,7 @@ struct graph_t::field_surface_t {
         if (seam >= stats_seam_t::MEM_VALUES && seam <= stats_seam_t::MEM_NET &&
             !g.derives_sub_pools())
             return std::unexpected(status_t::SCHEMA_NOT_FOUND);
-        if (!g.acl_allows(v, caller, acl_right_t::READ))
+        if (g.subject_lookup_.installed() && !g.acl_judge(v, caller, acl_right_t::READ))
             return std::unexpected(status_t::PERMISSION_DENIED);
         return single_link(g, read_stats(g, field, seam));
     }
@@ -1118,10 +1153,19 @@ result_t<value_ref_t> graph_t::read_field_composed(vertex_handle_t vh, const fie
     // A field read serves a control TLV; it crosses back as one value (RFC-0028 D11 — every
     // value read answers `value_ref_t`), single-link for every field but the folded
     // `:children` listing.
-    // Field reads are gated like data reads (#81) — each row states its own gate.
+    // Field reads are gated like data reads (#81) — each row states its own gate. What a row
+    // composed belongs to the registration this read resolved, so it is served only while that
+    // registration still holds (RFC-0009 §B.6.1): read here, before any row runs, and re-tested
+    // once for every row. A row hands it to an owner seam it runs, which runs only while it
+    // holds.
     const field_surface_t::row_t* row = field_surface_t::find(field.steps[0].name);
     if (row == nullptr) return std::unexpected(status_t::SCHEMA_NOT_FOUND);
-    return row->read(*this, vh.get(), field, caller, walk);
+    vertex_t* const v = vh.get();
+    const bool checked = subject_lookup_.installed() && !caller.empty();
+    // The generation is read only when a re-test is due.
+    const reg_read_t reg{.gen = checked ? v->retire_gen() : 0, .checked = checked};
+    result_t<value_ref_t> r = row->read(*this, v, field, caller, walk, reg);
+    return reg.holds(v) ? std::move(r) : std::unexpected(status_t::NOT_FOUND);
 }
 
 result_t<void> graph_t::create_child(vertex_t* parent, const view::view_t& spec_value) {

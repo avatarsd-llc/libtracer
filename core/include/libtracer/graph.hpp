@@ -2454,7 +2454,9 @@ class graph_t {
      *             receiving link's own for a peer's request, null for the graph's table source.
      */
     [[nodiscard]] result_t<value_ref_t> read_children_folded(
-        vertex_handle_t v, mem::block_source_t* walk = nullptr) const;
+        vertex_handle_t v, mem::block_source_t* walk = nullptr) const {
+        return read_children_folded(v, walk, reg_read_t{});
+    }
 
     /**
      * @brief COMPOSED BRANCH READ (RFC-0005 §C follow-on): the POINT tree of @p v's
@@ -3168,7 +3170,8 @@ class graph_t {
      */
     struct delivery_drops_t {
         /** @brief A subscription edge's target PATH resolved to no live vertex (retired, or
-         *         never created). */
+         *         never created), or a store whose vertex was retired after the write resolved
+         *         it (RFC-0009 §B.6.1): one per such store, which stores and delivers nothing. */
         std::uint64_t no_target = 0;
         /** @brief A WRITE was refused by the target's `:acl` (#81, #1068). Counted on EVERY
          *         plane the value-write path is entered from — an API `write`, a
@@ -3286,7 +3289,8 @@ class graph_t {
                                             std::string_view caller, const net::link_kind_t* link);
     // write_impl's `retention_t::NONE` arm (RFC-0028 §5.4): admit, bump the sequence, and
     // deliver from the stack — no block, nothing retained.
-    [[nodiscard]] result_t<void> relay_write(vertex_t* v, view::rope_t value,
+    // `gen` is write_impl's `retire_gen()` reading, as for `store_value`.
+    [[nodiscard]] result_t<void> relay_write(vertex_t* v, std::uint32_t gen, view::rope_t value,
                                              std::string_view caller, const net::link_kind_t* link);
     // The store half of a write (LKV/history/handler + seq bump + await wake),
     // WITHOUT fan-out — shared by write_impl and the branch-write apply (RFC-0005).
@@ -3321,7 +3325,10 @@ class graph_t {
     // a second time: a retire-and-revive can flip the role between two reads, and a caller that
     // read a storing role and got the HANDLER leg's empty "consumed" result back would
     // dereference it as the stored value.
-    [[nodiscard]] result_t<value_ref_t> store_value(vertex_t* v, role_t role, view::rope_t&& value,
+    // `gen` is the caller's reading of `v->retire_gen()`, taken when it resolved `v` and before
+    // its gates: a store a retire overtook since is dropped at the slot (`vertex_t::store`).
+    [[nodiscard]] result_t<value_ref_t> store_value(vertex_t* v, role_t role, std::uint32_t gen,
+                                                    view::rope_t&& value,
                                                     vertex_t::store_drops_t& drops,
                                                     std::string_view caller,
                                                     const net::link_kind_t* link,
@@ -3343,7 +3350,8 @@ class graph_t {
      * @return The published reference (the same block as @p value on the adopting arm), the
      *         empty "consumed" sentinel on a HANDLER, or the refusal by value.
      */
-    [[nodiscard]] result_t<value_ref_t> store_value(vertex_t* v, const value_t& value,
+    [[nodiscard]] result_t<value_ref_t> store_value(vertex_t* v, std::uint32_t gen,
+                                                    const value_t& value,
                                                     vertex_t::store_drops_t& drops,
                                                     std::string_view caller,
                                                     const net::link_kind_t* link);
@@ -3356,19 +3364,24 @@ class graph_t {
     [[nodiscard]] admission_t admit(vertex_t* v, const value_t& value, std::string_view caller,
                                     const net::link_kind_t* link) const;
     /**
-     * @brief The HANDLER leg of both `store_value` overloads: hand @p value to @p v's
-     *        `on_write` by reference (RFC-0028 D10) and store nothing.
-     * @return The empty "consumed" sentinel, `NOT_FOUND` when no `on_write` is installed, or
-     *         the handler's own refusal.
+     * @brief The HANDLER leg of both `store_value` overloads and of the write arm: hand
+     *        @p value to @p v's `on_write` by reference (RFC-0028 D10) and store nothing.
+     * @param gen The caller's `retire_gen()` reading: the seam runs only while @p v is still
+     *            that registration, so a retire and a new registration never hand this write
+     *            to the next owner's `on_write`.
+     * @return The `deliver_written` of the seam snapshot that ran (the write arm delivers by
+     *         it), the handler's own refusal, or `NOT_FOUND` —
+     *         counted as a missing target — when no `on_write` is installed or @p v is no
+     *         longer the registration @p gen names.
      */
-    [[nodiscard]] result_t<value_ref_t> handler_write(vertex_t* v, const value_t& value,
-                                                      std::string_view caller,
-                                                      const net::link_kind_t* link);
+    [[nodiscard]] result_t<bool> handler_write(vertex_t* v, std::uint32_t gen, const value_t& value,
+                                               const write_ctx_t& ctx);
     /**
      * @brief The rope arm's HANDLER leg: move a local write's links into stack storage (or,
      *        past `kUnstoredInline` links, one block) and run %handler_write over it.
      */
-    [[nodiscard]] result_t<value_ref_t> handler_write_rope(vertex_t* v, view::rope_t&& value,
+    [[nodiscard]] result_t<value_ref_t> handler_write_rope(vertex_t* v, std::uint32_t gen,
+                                                           view::rope_t&& value,
                                                            std::string_view caller,
                                                            const net::link_kind_t* link);
     /**
@@ -3376,7 +3389,8 @@ class graph_t {
      *        or one block past `kUnstoredInline` links), hand it to `on_write`, then deliver the
      *        same value to the vertex's own subscribers (#1505: no clone).
      */
-    [[nodiscard]] result_t<void> handler_write_deliver(vertex_t* v, view::rope_t&& value,
+    [[nodiscard]] result_t<void> handler_write_deliver(vertex_t* v, std::uint32_t gen,
+                                                       view::rope_t&& value,
                                                        std::string_view caller,
                                                        const net::link_kind_t* link);
     /**
@@ -3385,12 +3399,14 @@ class graph_t {
      * @param role The store's ONE reading of `v->role()` (#2115): it alone decides whether
      *           the ring admission runs, so a write that read a storing role and raced a revive
      *           as STREAM neither queues an entry nor delivers it twice.
+     * @param gen The caller's `retire_gen()` reading, handed to `vertex_t::store`.
      * @param sp The value to publish; EMPTY means the block could not be minted, and is
      *           answered as BACKPRESSURE like a declined slot.
      * @param take Optional (#1713): the stack-first buffer the ring admission takes the
      *           unflushed window into, in the SAME stripe section — the write path's one lock.
      */
-    [[nodiscard]] result_t<value_ref_t> publish_value(vertex_t* v, role_t role, value_ref_t sp,
+    [[nodiscard]] result_t<value_ref_t> publish_value(vertex_t* v, role_t role, std::uint32_t gen,
+                                                      value_ref_t sp,
                                                       vertex_t::store_drops_t& drops,
                                                       vertex_t::ring_take_t* take = nullptr);
     // Branch-write decomposition (RFC-0005): a POINT payload written to `v` lands
@@ -3403,9 +3419,11 @@ class graph_t {
     // value-carrying node at the corresponding descendant vertex. `notify` picks the
     // half: true (the `write` path) delivers each covered site + bubbles; false (the
     // `assign` path) marks each landed vertex for the next sweep and delivers nothing.
-    [[nodiscard]] result_t<void> write_branch(vertex_t* v, const view::rope_t& value,
-                                              std::string_view caller, const net::link_kind_t* link,
-                                              bool notify);
+    // `gen` is the caller's `v->retire_gen()` reading, as for `store_value`; every other
+    // landing site's is read where admission resolves it.
+    [[nodiscard]] result_t<void> write_branch(vertex_t* v, std::uint32_t gen,
+                                              const view::rope_t& value, std::string_view caller,
+                                              const net::link_kind_t* link, bool notify);
     void fan_out(vertex_t* v, const value_t& value);
     // The same fan-out over a SLICE no vertex stored (a branch write's per-site cut): the view
     // is wrapped in stack storage for the duration of the dispatch. @p caller is the branch
@@ -3650,7 +3668,39 @@ class graph_t {
     // EVERY gated data op (read/write/await), and evaluates ONE list under one
     // vertex mutex — the ancestor mutex-walk happens only inside the lazy rebuild
     // of a dirty cache (after a :acl write marked the written vertex's subtree).
-    [[nodiscard]] bool acl_allows(vertex_t* v, std::string_view caller, acl_right_t right) const;
+    //
+    // A read re-tests the registration it read when it resolved `v`, so it never serves a later
+    // registration at this address (RFC-0009 §B.6.1). The four-argument form fills `reg` with
+    // `v->retire_gen()` and with whether a re-test is due; the read then tests `reg.holds(v)`
+    // after what it read or ran. A write re-tests a reading of its own where it stores. With no
+    // resolver installed the presence test is all there is, inline: nothing is read or re-tested,
+    // and no call is made.
+    /** @brief The registration a read resolved, and whether it re-tests it before serving. */
+    struct reg_read_t {
+        std::uint32_t gen;    /**< @brief `retire_gen()` at resolution; set when `checked`. */
+        bool checked = false; /**< @brief A re-test is due for this read. */
+        /** @brief Is @p v still the registration read? Always, when no re-test is due; the
+         *         root, never registered and never retired, always is. */
+        [[nodiscard]] bool holds(const vertex_t* v) const noexcept {
+            if (!checked) return true;
+            std::atomic_thread_fence(std::memory_order_acquire);  // after the read's snapshot
+            return v->same_registration(gen) || v->parent() == nullptr;
+        }
+    };
+    [[nodiscard]] bool acl_allows(vertex_t* v, std::string_view caller, acl_right_t right,
+                                  reg_read_t& reg) const {
+        if (!subject_lookup_.installed()) return true;  // enforcement disabled — the hot-path check
+        reg = {.gen = v->retire_gen(), .checked = !caller.empty()};
+        return acl_judge(v, caller, right);
+    }
+    // The form for a caller that acts on nothing after this call: it re-tests here.
+    [[nodiscard]] bool acl_allows(vertex_t* v, std::string_view caller, acl_right_t right) const {
+        reg_read_t reg;
+        return acl_allows(v, caller, right, reg) && reg.holds(v);
+    }
+    // The policy itself, past the presence test. Its closing check refuses a vertex no longer
+    // registered (a retire reverts the ACEs it read).
+    [[nodiscard]] bool acl_judge(vertex_t* v, std::string_view caller, acl_right_t right) const;
     // The `:subscribers[N]` gate (RFC-0036 §3.4): the owner (an empty `caller`) passes; anyone
     // else needs READ on `v`, tested first, and must then hold slot `slot`. A slot past the
     // end, a cleared slot and an edge with an empty stored context have no holder, so each is
@@ -3683,12 +3733,20 @@ class graph_t {
     // ADR-0017). Composes the child key (parent key + the SPEC `name` NAME), dispatches
     // on the SPEC `type`. Unknown type => SCHEMA_NOT_FOUND; duplicate name => PATH_IN_USE.
     [[nodiscard]] result_t<void> create_child(vertex_t* parent, const view::view_t& spec_value);
+    /** @brief @ref read_children_folded, with the `on_children` seam run only while @p reg
+     *         holds (the `:children` row). */
+    [[nodiscard]] result_t<value_ref_t> read_children_folded(vertex_handle_t v,
+                                                             mem::block_source_t* walk,
+                                                             const reg_read_t& reg) const;
     // The HANDLER-role arm of the read contract (compose from `on_read`, else NOT_FOUND),
     // shared by BOTH read doors — `read` and, per RFC-0008 Amendment 2, `await` — so the
     // readiness form cannot drift from the form it names. ALREADY-GATED: each door checks
     // acl_right_t::READ up front and this arm does not re-check. Out of line so the
     // retaining arm of either door keeps its `read_stored()` fast path unencumbered.
-    [[nodiscard]] result_t<value_ref_t> read_handler_gated(vertex_t* v) const;
+    // `reg` is the read's: the seam runs only while it holds. `await` passes an empty one (it
+    // checks once at arm time).
+    [[nodiscard]] result_t<value_ref_t> read_handler_gated(vertex_t* v,
+                                                           const reg_read_t& reg) const;
     // A COMPOSED read's value (a folded listing, a folded subtree, a field TLV) given a
     // published value's shape: one block from the graph's value source (#2052), whose refusal
     // is BACKPRESSURE by value (#477), never a throw.

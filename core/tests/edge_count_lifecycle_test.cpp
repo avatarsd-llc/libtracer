@@ -18,6 +18,9 @@
  *   3. An append decided before a retire and a re-registration lands nothing on the new
  *      registration. The subject seam is the fixed point between the decision and the landing:
  *      this test's seam retires and re-registers the vertex once, from inside the admission.
+ *   3b. A `[N]` clear or replace held while its vertex is retired and registered again answers
+ *      NOT_FOUND and lands nothing on the new registration; a clear of an empty slot on a live
+ *      registration still answers OK.
  *   4. One thread admits and clears while another retires and re-registers. Every retired state
  *      the retirer looks at holds no edge and a zero count, and afterwards the count, the
  *      published edges and the descendant's ancestor count are all zero.
@@ -39,6 +42,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <span>
 #include <string_view>
 #include <thread>
 #include <vector>
@@ -116,6 +120,21 @@ field_path_t append_field() {
     (void)field.steps.push_back(
         field_step_t{.name = "subscribers", .indexed = true, .append = true});
     return field;
+}
+
+/** @brief The `:subscribers[N]` field. */
+field_path_t slot_field(std::uint16_t n) {
+    field_path_t field;
+    (void)field.steps.push_back(field_step_t{.name = "subscribers", .indexed = true, .index = n});
+    return field;
+}
+
+/** @brief The `:subscribers[N]` clear sentinel: an empty STATUS (`09 00 00 00`). */
+tr::view::view_t clear_sentinel() {
+    std::vector<std::byte> out;
+    tr::wire::emit_tlv(out, tr::wire::type_t::STATUS, tr::wire::opt_t{},
+                       std::span<const std::byte>{});
+    return make_value(out);
 }
 
 /** @brief A `SUBSCRIBER{PATH <target>}` record, the value an append writes. */
@@ -226,6 +245,42 @@ void test_decision_does_not_cross_a_retire() {
     g.set_hook(&tr::graph::graph_hooks_t::subject_lookup, {nullptr, nullptr});
 }
 
+/** @brief (3b) A `[N]` clear or replace held while its vertex is retired and registered again
+ *         answers NOT_FOUND and lands nothing on the new registration. */
+void test_slot_write_does_not_cross_a_retire() {
+    std::printf("a [N] write held across a retire and a new registration answers NOT_FOUND:\n");
+    graph_t g;
+    const vertex_handle_t v = g.register_vertex(path_t("/c/s"), role_t::STORED_VALUE);
+    (void)g.register_vertex(path_t("/c/w"), role_t::STORED_VALUE);
+    const field_path_t append = append_field();
+    const field_path_t at0 = slot_field(0);
+    const tr::view::view_t record = subscriber_record(path_t("/c/w"));
+    const tr::view::view_t clear = clear_sentinel();
+    reregister_t seam{.g = &g, .v = v, .path = "/c/s"};
+    g.set_hook(&tr::graph::graph_hooks_t::subject_lookup, {reregister_once, &seam});
+
+    check(g.write(v, append, record, "peer").has_value() && g.own_subs(v) == 1,
+          "the peer holds slot 0");
+    seam.armed = true;
+    const auto cleared = g.write(v, at0, clear, "peer");
+    check(!cleared && cleared.error() == tr::graph::status_t::NOT_FOUND,
+          "a [N] clear held while the vertex is retired and registered again answers NOT_FOUND");
+    check(g.own_subs(v) == 0 && published(v) == 0, "... and the new registration has no edges");
+
+    check(g.write(v, append, record, "peer").has_value() && g.own_subs(v) == 1,
+          "the peer holds slot 0 of the new registration");
+    seam.armed = true;
+    const auto replaced = g.write(v, at0, record, "peer");
+    check(!replaced && replaced.error() == tr::graph::status_t::NOT_FOUND,
+          "a [N] replace held while the vertex is retired and registered again answers NOT_FOUND");
+    check(seam.calls >= 2 && g.own_subs(v) == 0 && published(v) == 0,
+          "... and the registration after it has no edges");
+
+    check(g.write(v, at0, clear).has_value(),
+          "a [N] clear of an empty slot on a live registration answers OK");
+    g.set_hook(&tr::graph::graph_hooks_t::subject_lookup, {nullptr, nullptr});
+}
+
 /** @brief (5) An admission refuses a vertex at the ceiling generation. */
 void test_saturated_generation_takes_no_edge() {
     std::printf("an admission refuses a vertex whose retire generation is saturated:\n");
@@ -309,6 +364,7 @@ int main(int argc, char** argv) {
     test_count_follows_edges();
     test_retired_vertex_takes_no_edge();
     test_decision_does_not_cross_a_retire();
+    test_slot_write_does_not_cross_a_retire();
     test_concurrent_lifecycle(iterations);
     test_saturated_generation_takes_no_edge();
     return tr::testing::summary("edge_count_lifecycle");
