@@ -326,9 +326,11 @@ INSTRUMENTS: tuple[instrument_t, ...] = (
         "ns/op · ns p50 / p99 · churn bytes"),
     instrument_t(
         "bench_retire_park.cpp", "inproc", (),
-        "Retires and revives one vertex with no `collect()` between, in windows of 5,000 "
-        "cycles up to 50,000 parked entries: a park that grows geometrically keeps the cycle "
-        "rate flat as it fills. A diagnostic, not a gate.",
+        "Retires and revives one vertex with no `collect()` between, in ten windows up to "
+        "the park's bound (`kParkEntries`): a park that grows geometrically keeps the cycle "
+        "rate flat as it fills. A diagnostic, not a gate. The series breaks where the window "
+        "became a tenth of the bound: rows recorded with windows of 5,000 cycles up to 50,000 "
+        "entries are not comparable with these.",
         "cycles/s per window · last/first"),
     instrument_t(
         "bench_walk_writer.cpp", "inproc", (),

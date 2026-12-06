@@ -1747,9 +1747,10 @@ class graph_t {
      * @brief How many entries the park's current block holds, parked or not: the memory the
      *        park keeps between two @ref collect calls, in entries.
      *
-     * It grows with retirement and @ref reserve_park, and @ref collect gives it back once
-     * the park is down to a quarter of it, so a burst shows here as a rise and the next
-     * collect as a fall. Beside @ref parked_seam_count, the number a soak test or a health
+     * It grows with retirement and @ref reserve_park. A @ref collect call gives it back once
+     * the most the park held during that call is at most a quarter of it, so a burst shows
+     * here as a rise, the collect that drains it leaves the block, and the collect after
+     * that shows the fall. Beside @ref parked_seam_count, the number a soak test or a health
      * field watches.
      */
     [[nodiscard]] std::size_t park_capacity() const;

@@ -592,8 +592,9 @@ menu "libtracer"
             graph_t::reclaim_refusals().park_refused, and a retirement that
             would park a seam is refused and counted in retire_refused.
             collect() makes room again. One slot is 12 bytes on a 32-bit
-            target; the park's block holds as many as were last needed, and
-            collect() gives it back.
+            target, drawn from the graph's table source as the park fills.
+            The collect() after the one that drains a burst gives the block
+            back.
 
             Binds tr::graph::config_t::kParkEntries.
 
