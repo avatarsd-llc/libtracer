@@ -93,7 +93,9 @@ STACK_PINS = {
     # #2872 (Ruling 166): +32 B in resolve_terminus_rope (576 -> 608 B), the walk tables'
     # receiver source: 16 B for inbound_ref_t::walk (24 -> 28 B on rv32, a 16 B frame step)
     # and 16 B for rx_for evaluated before the resolve call.
-    "owning": 6624,
+    # #3070: +16 B in on_frame_rope_impl (608 -> 624 B), the mount descent carries the resolved
+    # session to the egress. Measured in the pinned IDF image (transport_footprint, esp32c6).
+    "owning": 6640,
 }
 
 ROOT = r"^tr::net::esp_ws_client_link_t::recv_loop\(\)$"
