@@ -202,7 +202,7 @@ void test_write_between_arm_and_wait_is_seen() {
     const std::uint64_t now = tr::testing::now_ns();
     tr::graph::await_deadline_t d{.owner = &g, .deadline = now + 5'000'000'000ull};
     tr::graph::await_waiter_t w{.ctx = &d};
-    v.arm_waiter(w);
+    v.arm_waiter(w, v.retire_gen());
     v.wake_waiters();  // the write's wake, after the arm, before the wait
     const bool changed =
         tr::testing::with_expiry(g, d.deadline, [&] { return vertex_t::wait_for_change(w); });

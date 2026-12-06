@@ -274,7 +274,7 @@ void test_none_vertex_relays() {
     tr::graph::await_waiter_t w{
         .fire = [](void* ctx, tr::graph::await_waiter_t&) noexcept { ++*static_cast<int*>(ctx); },
         .ctx = &fired};
-    vx(d)->arm_waiter(w);
+    vx(d)->arm_waiter(w, vx(d)->retire_gen());
     check(g.write(s, make_value({0x05})).has_value(), "the source write lands");
     check(fired == 1, "the delivery reached the NONE target (its awaiter woke)");
     if (fired == 0) (void)tr::graph::vertex_t::disarm_waiter(w);

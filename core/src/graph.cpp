@@ -3298,21 +3298,28 @@ result_t<value_ref_t> graph_t::await(vertex_handle_t vh, std::uint64_t now, std:
     // ARM FIRST (#2655): the arm is where this await begins. Nothing before it reads the
     // vertex, so a write ordered before it is exactly a write before the call, and every write
     // after it unlinks the waiter, the gate below included (the subject seam is application
-    // code and may write). Disarmed on every exit, a throwing wait included.
+    // code and may write). Disarmed on every exit, a throwing wait included. The generation is
+    // read here too, ahead of the gate: the gate's answer and the value served after the wake
+    // then belong to one registration (RFC-0009 §B.6.2).
+    const reg_read_t reg{.gen = v->retire_gen(), .checked = true};
     await_deadline_t d{.owner = this, .deadline = deadline};
     await_waiter_t w{.ctx = &d};
-    v->arm_waiter(w);
+    v->arm_waiter(w, reg.gen);
     struct disarm_on_exit_t {
         await_waiter_t& w;
         ~disarm_on_exit_t() { (void)vertex_t::disarm_waiter(w); }
     } const disarm{w};
+    // A vertex that is not registered has no registration to await under: NOT_FOUND, as a read
+    // of it answers (§C.2). One test suffices: a retire after it moves the generation, which the
+    // wake re-tests.
+    if (!reg.holds(v)) return std::unexpected(status_t::NOT_FOUND);
     // await is the readiness form of a data READ — same gate, and a denied caller never
     // sleeps: it leaves before the wait, its waiter unlinked on the way out.
     if (!acl_allows(v, caller, acl_right_t::READ))
         return std::unexpected(status_t::PERMISSION_DENIED);
     if (deadline <= now) return std::unexpected(status_t::TIMEOUT);
     if (!vertex_t::wait_for_change(w)) return std::unexpected(status_t::TIMEOUT);
-    return await_value(vh);
+    return await_value(vh, w);
 }
 
 std::uint64_t graph_t::expire_awaits(std::uint64_t now) noexcept {
@@ -3347,8 +3354,12 @@ std::uint64_t graph_t::expire_awaits(std::uint64_t now) noexcept {
     return next == kNoDeadline ? 0 : next;
 }
 
-result_t<value_ref_t> graph_t::await_value(vertex_handle_t vh) const {
+result_t<value_ref_t> graph_t::await_value(vertex_handle_t vh, const await_waiter_t& w) const {
     vertex_t* v = vh.get();
+    // The registration the await was armed under, re-tested after what is read or run below, as
+    // `read` re-tests its own: a waiter stays armed across a retire, and the write that wakes it
+    // may belong to a later registration at this address (RFC-0009 §B.6.2). Local awaits too.
+    const reg_read_t reg{.gen = w.gen, .checked = true};
     // Serve the woken value through the SAME ROLE DISPATCH `read` runs (RFC-0008 Amendment 2).
     // A HANDLER vertex answers `read` from its `on_read` seam and stores nothing, so the old
     // `read_stored()` here answered NOT_FOUND *after* the awaited write landed — await
@@ -3360,21 +3371,26 @@ result_t<value_ref_t> graph_t::await_value(vertex_handle_t vh) const {
     // untouched — the branch/leaf fork `read` takes is deliberately NOT mirrored here: await
     // observes assigns at ITS OWN vertex (RFC-0008 §A), so a branch vertex's await hands back
     // that vertex's own last-known-value, as it always has, not the composed subtree fold.
-    if (v->role() == role_t::HANDLER) return read_handler_gated(v, reg_read_t{});
+    if (v->role() == role_t::HANDLER) return read_handler_gated(v, reg);
     value_ref_t sp = v->read_stored();
-    if (!sp) return std::unexpected(status_t::NOT_FOUND);  // never assigned
+    // never assigned, or assigned under a registration this await did not begin under
+    if (!sp || !reg.holds(v)) return std::unexpected(status_t::NOT_FOUND);
     return sp;
 }
 
 result_t<void> graph_t::arm_await(vertex_handle_t vh, await_waiter_t& w, std::string_view caller) {
     vertex_t* v = vh.get();
+    // Read before the gate, so the gate's answer is never recorded under a later registration.
+    // A vertex that is not registered parks nothing: NOT_FOUND, as `await` answers.
+    const reg_read_t reg{.gen = v->retire_gen(), .checked = true};
+    if (!reg.holds(v)) return std::unexpected(status_t::NOT_FOUND);
     // The same up-front gate `await` runs: a denied caller cannot park a waiter either.
     if (!acl_allows(v, caller, acl_right_t::READ))
         return std::unexpected(status_t::PERMISSION_DENIED);
     // A waiter with no fire is a blocking await's (#2579): armed here it would be read as one,
     // its ctx taken for an await_deadline_t, and never fired.
     if (w.fire == nullptr) return std::unexpected(status_t::TYPE_MISMATCH);
-    v->arm_waiter(w);
+    v->arm_waiter(w, reg.gen);
     return {};
 }
 

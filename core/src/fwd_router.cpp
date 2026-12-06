@@ -2913,7 +2913,7 @@ void fwd_router_t::answer_await(pending_await_t& p) {
     const graph::reply_route_t route{
         .dst_wire = p.dst(), .src_wire = p.src(), .echo_ts = p.echo_ts};
     view::rope_t reply;
-    const graph::result_t<graph::value_ref_t> v = graph_.await_value(p.vertex);
+    const graph::result_t<graph::value_ref_t> v = graph_.await_value(p.vertex, p.waiter);
     if (v) {
         const graph::value_t& val = **v;
         reply = graph::assemble_reply(route, graph::reply_kind_t::RESULT, {}, val.links(),

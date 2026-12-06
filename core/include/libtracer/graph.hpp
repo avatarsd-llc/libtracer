@@ -2275,6 +2275,12 @@ class graph_t {
      * the composed subtree fold. The READ gate is checked BEFORE the wait, so a denied caller
      * cannot camp on the condition variable.
      *
+     * An await is answered against the registration of @p v it began under (RFC-0009 §B.6.2).
+     * A retire does not wake it; the first write after a new registration at the address does,
+     * and it then answers `NOT_FOUND`, as a read of the retired address would have. The caller
+     * may await again. An await begun on a vertex that is not registered (a handle kept across
+     * a retire) answers `NOT_FOUND` at once.
+     *
      * @return The value, or a `status_t` (`TIMEOUT`, `PERMISSION_DENIED`, `NOT_FOUND`).
      */
     [[nodiscard]] result_t<value_ref_t> await(vertex_handle_t v, std::uint64_t now,
@@ -2300,9 +2306,11 @@ class graph_t {
      * landed; the callee then serves the value with @ref await_value. The graph allocates
      * nothing: @p w is the caller's, and must stay alive until it fires or @ref disarm_await
      * returns true for it. There is no deadline here — a timeout is the caller's to run, by
-     * calling @ref disarm_await.
-     * @return `PERMISSION_DENIED` when the READ gate refuses, `TYPE_MISMATCH` when @p w has
-     *         no `fire` (the blocking form's shape, #2579); nothing is armed either way.
+     * calling @ref disarm_await. @p w records the registration of @p v it was armed under, read
+     * before the gate ran; @ref await_value answers against it.
+     * @return `NOT_FOUND` when @p v is not registered (a handle kept across a retire),
+     *         `PERMISSION_DENIED` when the READ gate refuses, `TYPE_MISMATCH` when @p w has
+     *         no `fire` (the blocking form's shape, #2579); nothing is armed in any of them.
      */
     [[nodiscard]] result_t<void> arm_await(vertex_handle_t v, await_waiter_t& w,
                                            std::string_view caller = {});
@@ -2316,10 +2324,17 @@ class graph_t {
      * @brief Serve a woken await's value: the role dispatch @ref await runs after its wake,
      *        shared so the blocking and the armed forms answer alike.
      *
-     * The READ gate is the caller's to have checked (@ref arm_await checks it).
-     * @return The value, or `NOT_FOUND` (never assigned / a handler with no `on_read`).
+     * The READ gate is the caller's to have checked (@ref arm_await checks it). It was checked
+     * against the registration @p w was armed under, so the value is served only while that
+     * registration holds (RFC-0009 §B.6.2): after a retire of @p v, with or without a new
+     * registration at its address, the answer is `NOT_FOUND`.
+     * @param v The awaited vertex.
+     * @param w The waiter that woke, as @ref arm_await armed it on @p v.
+     * @return The value, or `NOT_FOUND` (never assigned / a handler with no `on_read` / the
+     *         registration @p w was armed under is gone).
      */
-    [[nodiscard]] result_t<value_ref_t> await_value(vertex_handle_t v) const;
+    [[nodiscard]] result_t<value_ref_t> await_value(vertex_handle_t v,
+                                                    const await_waiter_t& w) const;
     /**
      * @brief Field-read by handle (the read dual of the field-write overload).
      *
@@ -3743,8 +3758,8 @@ class graph_t {
     // readiness form cannot drift from the form it names. ALREADY-GATED: each door checks
     // acl_right_t::READ up front and this arm does not re-check. Out of line so the
     // retaining arm of either door keeps its `read_stored()` fast path unencumbered.
-    // `reg` is the read's: the seam runs only while it holds. `await` passes an empty one (it
-    // checks once at arm time).
+    // `reg` is the read's: the seam runs only while it holds. `await` passes the registration
+    // its waiter was armed under.
     [[nodiscard]] result_t<value_ref_t> read_handler_gated(vertex_t* v,
                                                            const reg_read_t& reg) const;
     // A COMPOSED read's value (a folded listing, a folded subtree, a field TLV) given a

@@ -1536,7 +1536,8 @@ class vertex_t {
      * @retval PUBLISHED Published.
      * @retval DROPPED   A retire overtook the store: the slot released the value and nothing is
      *         held. Awaiters are still woken (RFC-0009 §B.6.2: a waiter stays armed on the
-     *         address), and the graph counts the store and delivers nothing.
+     *         address, and answers `NOT_FOUND` once its registration is gone), and the graph
+     *         counts the store and delivers nothing.
      * @retval DECLINED  The slot declined (a lazily-reclaiming policy could not obtain its
      *         node): NOTHING was published and @p value is still only the caller's (#477 nothrow
      *         soft-fail — the graph maps this to `BACKPRESSURE`; the store verb never aborts
@@ -1850,13 +1851,17 @@ class vertex_t {
      * argued on @ref wake_waiters. The waiter count is raised (seq_cst) under the stripe mutex
      * before this returns, so a write ordered after the arm takes the slow path and finds
      * @p w, and a write ordered before it is a change that preceded the wait.
-     * @param w An unarmed waiter whose `fire` is set; it must stay alive until it fires or
-     *          @ref disarm_waiter returns true for it.
+     * @param w   An unarmed waiter whose `fire` is set; it must stay alive until it fires or
+     *            @ref disarm_waiter returns true for it.
+     * @param gen The @ref retire_gen the caller read when the await began, before anything it
+     *            decided about this vertex (its gate included). Recorded in @p w: a woken await
+     *            is answered only while that registration holds (RFC-0009 §B.6.2).
      */
-    void arm_waiter(await_waiter_t& w) noexcept {
+    void arm_waiter(await_waiter_t& w, std::uint32_t gen) noexcept {
         vertex_stripe_t& st = vertex_stripe_of(this);
         const std::lock_guard lock(st.m);
         w.vertex = this;
+        w.gen = gen;
         w.next = st.armed;
         w.armed = true;
         st.armed = &w;

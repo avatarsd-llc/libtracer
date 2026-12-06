@@ -71,6 +71,9 @@ using await_fire_fn_t = void (*)(void* ctx, await_waiter_t& waiter) noexcept;
  * stripe's @ref vertex_stripe_t::waiters, so a publish on a stripe with no waiter of either kind
  * keeps the lock-free path (#555).
  *
+ * It also records the registration of the vertex it was armed under (@ref gen), which is what
+ * its answer is tested against when it wakes (RFC-0009 §B.6.2).
+ *
  * Every field but @ref fire / @ref ctx is the graph's, written under the stripe mutex.
  */
 struct await_waiter_t {
@@ -82,7 +85,10 @@ struct await_waiter_t {
     void* ctx = nullptr;
     const void* vertex = nullptr;   /**< @brief The watched vertex (its pinned address). */
     await_waiter_t* next = nullptr; /**< @brief Stripe list link (graph-owned). */
-    bool armed = false;             /**< @brief Linked into a stripe list (graph-owned). */
+    /** @brief The watched vertex's retirement generation when the await began (graph-owned):
+     *         the registration its answer belongs to. */
+    std::uint32_t gen = 0;
+    bool armed = false; /**< @brief Linked into a stripe list (graph-owned). */
 };
 
 /** @brief A deadline no `now` reaches short of the teardown value: the await ends only on a

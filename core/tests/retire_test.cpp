@@ -19,12 +19,16 @@
  * and before its store, while the vertex is retired (and revived): the store must not survive
  * into the next registration (§B.6.1, §C.2).
  *
+ * Three cases keep an await armed across a retire and a new registration: the first write
+ * after it wakes the await, which answers not_found (§B.6.2, §C.2).
+ *
  * The final test races a lock-free :children reader against a retire on the same vertex
  * — the case the atomic-swap-and-park handler machinery exists for. It carries its own
  * weight under ThreadSanitizer (core-ci.yml `tsan` gate).
  */
 
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
@@ -47,6 +51,7 @@
 #include "libtracer/security_acl.hpp"
 #include "libtracer/tlv_emit.hpp"
 #include "libtracer/tracer.hpp"
+#include "test_await.hpp"
 #include "test_support.hpp"
 #include "test_values.hpp"
 #include "tlv_tree.hpp"  // host-only owning tree (#1829)
@@ -711,6 +716,165 @@ void test_read_across_retire() {
         return g.read(s, children.field(), "p0");
     });
 }
+
+// ---------------------------------------------------------------------------
+// §B.6.2 — an await is answered against the registration it was armed under.
+
+/** @brief A one-shot waiter (ADR-0084) that counts its fires; it fires on the writer's thread. */
+struct counted_waiter_t {
+    int fired = 0; /**< @brief Times the waiter fired. */
+    /** @brief The waiter: its ctx is @ref fired. */
+    tr::graph::await_waiter_t w{
+        .fire = [](void* ctx, tr::graph::await_waiter_t&) noexcept { ++*static_cast<int*>(ctx); },
+        .ctx = &fired};
+};
+
+/** @brief Does @p r hold the one byte @p b? */
+bool holds_u8(const tr::graph::result_t<tr::graph::value_ref_t>& r, std::uint8_t b) {
+    if (!r.has_value()) return false;
+    const tr::view::view_t f = (*r)->flatten();
+    return f.bytes().size() == 1 && f.bytes()[0] == std::byte{b};
+}
+
+void test_armed_await_across_retire() {
+    std::printf("§B.6.2: an armed await is answered against its registration:\n");
+    graph_t g;
+    const path_t at("/dev/a");
+    (void)g.register_vertex(path_t("/dev"), role_t::STORED_VALUE);
+    const vertex_handle_t a = g.register_vertex(at, role_t::STORED_VALUE);
+
+    counted_waiter_t same;
+    check(g.arm_await(a, same.w).has_value(), "armed on /dev/a");
+    check(g.write(a, val_u8(0x11)).has_value(), "a write lands");
+    check(same.fired == 1, "it wakes the waiter");
+    check(holds_u8(g.await_value(a, same.w), 0x11),
+          "the registration holds: the await answers the written value");
+
+    counted_waiter_t across;
+    check(g.arm_await(a, across.w).has_value(), "armed on /dev/a again");
+    check(g.retire(a).has_value(), "retire(/dev/a)");
+    check(across.fired == 0, "the retire wakes nothing (§B.5)");
+    const auto next = g.try_register_vertex(at, role_t::STORED_VALUE);
+    check(next.has_value(), "/dev/a is registered again");
+    if (!next.has_value()) {
+        (void)graph_t::disarm_await(across.w);
+        return;
+    }
+    check(across.fired == 0, "the registration wakes nothing either");
+    check(g.write(*next, val_u8(0x22)).has_value(), "the first write after it lands");
+    check(across.fired == 1, "and wakes the waiter, still armed on the address");
+    const auto answer = g.await_value(a, across.w);
+    check(!answer.has_value() && answer.error() == status_t::NOT_FOUND,
+          "the await answers NOT_FOUND: its registration was retired (§C.2)");
+    check(holds_u8(g.read(*next), 0x22), "a read of the new registration sees the value");
+
+    counted_waiter_t again;
+    check(g.arm_await(*next, again.w).has_value(), "the caller awaits again");
+    check(g.write(*next, val_u8(0x33)).has_value(), "the next write lands");
+    check(again.fired == 1 && holds_u8(g.await_value(*next, again.w), 0x33),
+          "that await answers the value");
+}
+
+void test_await_on_retired_handle() {
+    std::printf("§C.2: an await begun through a handle kept across a retire:\n");
+    graph_t g;
+    const path_t at("/dev/a");
+    (void)g.register_vertex(path_t("/dev"), role_t::STORED_VALUE);
+    const vertex_handle_t a = g.register_vertex(at, role_t::STORED_VALUE);
+    (void)g.write(a, val_u8(0x11));
+    check(g.retire(a).has_value(), "retire(/dev/a)");
+
+    counted_waiter_t stale;
+    const auto armed = g.arm_await(a, stale.w);
+    check(!armed.has_value() && armed.error() == status_t::NOT_FOUND,
+          "arm_await by the kept handle answers NOT_FOUND");
+    check(!graph_t::disarm_await(stale.w), "and armed nothing");
+    // A deadline of the suite's own, so a wait that did begin ends as TIMEOUT.
+    const auto blocking = tr::testing::await_within(g, a, std::chrono::seconds(2));
+    check(!blocking.has_value() && blocking.error() == status_t::NOT_FOUND,
+          "a blocking await by it answers NOT_FOUND at once");
+
+    const auto next = g.try_register_vertex(at, role_t::STORED_VALUE);
+    check(next.has_value(), "/dev/a is registered again");
+    if (!next.has_value()) return;
+    counted_waiter_t fresh;
+    check(g.arm_await(*next, fresh.w).has_value(), "an await on the new registration arms");
+    check(g.write(*next, val_u8(0x22)).has_value(), "a write lands");
+    check(fresh.fired == 1 && holds_u8(g.await_value(*next, fresh.w), 0x22),
+          "and that await answers the value");
+}
+
+void test_armed_handler_await_across_retire() {
+    std::printf("§B.6.2: an armed await on a handler vertex, across a retire:\n");
+    graph_t g;
+    const path_t at("/dev/h");
+    (void)g.register_vertex(path_t("/dev"), role_t::STORED_VALUE);
+    auto accept = [](const tr::graph::value_t&,
+                     const tr::graph::write_ctx_t&) -> tr::graph::result_t<void> { return {}; };
+    auto first_read = [] { return tr::graph::value_ref_t::composed(val_u8(0x0A)); };
+    std::size_t next = 0;
+    auto next_read = [&next] {
+        ++next;
+        return tr::graph::value_ref_t::composed(val_u8(0x0B));
+    };
+    tr::graph::handlers_t h1;
+    h1.on_read = tr::graph::thunk(first_read);
+    h1.on_write = tr::graph::thunk(accept);
+    const vertex_handle_t h = g.register_vertex(at, role_t::HANDLER, std::move(h1));
+
+    counted_waiter_t across;
+    check(g.arm_await(h, across.w).has_value(), "armed on /dev/h");
+    check(g.retire(h).has_value(), "retire(/dev/h)");
+    tr::graph::handlers_t h2;
+    h2.on_read = tr::graph::thunk(next_read);
+    h2.on_write = tr::graph::thunk(accept);
+    const auto revived = g.try_register_vertex(at, role_t::HANDLER, std::move(h2));
+    check(revived.has_value(), "/dev/h is registered again with seams of its own");
+    if (!revived.has_value()) {
+        (void)graph_t::disarm_await(across.w);
+        return;
+    }
+    check(g.write(*revived, val_u8(0x01)).has_value(), "a write to it lands");
+    check(across.fired == 1, "and wakes the waiter");
+    const auto answer = g.await_value(h, across.w);
+    check(!answer.has_value() && answer.error() == status_t::NOT_FOUND,
+          "the await answers NOT_FOUND");
+    check(next == 0, "the new registration's on_read never ran for it");
+    check(holds_u8(g.read(*revived), 0x0B) && next == 1, "a read of the new registration runs it");
+}
+
+void test_blocking_await_across_retire() {
+    std::printf("§B.6.2: a blocking await, across a retire:\n");
+    graph_t g;
+    const path_t at("/dev/b");
+    (void)g.register_vertex(path_t("/dev"), role_t::STORED_VALUE);
+    const vertex_handle_t b = g.register_vertex(at, role_t::STORED_VALUE);
+    (void)g.write(b, val_u8(0x11));
+
+    // The await arms before anything else it does, and every write after the arm ends it, so
+    // "armed" is all this needs to see: the stripe's waiter count.
+    const std::atomic<int>& waiters =
+        tr::graph::vertex_stripe_of(std::bit_cast<const tr::graph::vertex_t*>(b)).waiters;
+    const int before = waiters.load();
+    tr::graph::result_t<tr::graph::value_ref_t> r{};
+    std::thread t([&] { r = g.await(b, 0, tr::graph::kNoDeadline); });
+    while (waiters.load() == before) std::this_thread::yield();
+
+    check(g.retire(b).has_value(), "retired /dev/b while the await was armed");
+    const auto next = g.try_register_vertex(at, role_t::STORED_VALUE);
+    check(next.has_value(), "/dev/b is registered again");
+    // Ends the wait whether or not the registration succeeded: a write, else the teardown expiry.
+    if (next.has_value()) {
+        check(g.write(*next, val_u8(0x22)).has_value(), "the first write after it lands");
+    } else {
+        (void)g.expire_awaits(tr::graph::kNoDeadline);
+    }
+    t.join();
+    check(!r.has_value() && r.error() == status_t::NOT_FOUND,
+          "the await wakes and answers NOT_FOUND");
+    if (next.has_value())
+        check(holds_u8(g.read(*next), 0x22), "a read of the new registration sees the value");
+}
 }  // namespace
 
 int main() {
@@ -726,6 +890,10 @@ int main() {
     test_handler_write_across_retire();
     test_relay_write_across_retire();
     test_read_across_retire();
+    test_armed_await_across_retire();
+    test_await_on_retired_handle();
+    test_armed_handler_await_across_retire();
+    test_blocking_await_across_retire();
     test_concurrent_read_vs_retire();
 
     return tr::testing::summary("retire");
