@@ -228,7 +228,12 @@ count; the link-level tallies above are the right altitude.
 The ESP-IDF WebSocket server link (`httpd_ws_link_t`,
 [`integrations/esp-idf/libtracer/`](https://github.com/avatarsd-llc/libtracer/blob/main/integrations/esp-idf/libtracer/httpd_ws_link.cpp))
 implements this: `set_auth_cb` installs the check, `sweep` carries the deadline,
-and the close codes are `kCloseAuthFailed` / `kCloseAuthTimeout`. The three-valued handshake
+and the close codes are `kCloseAuthFailed` / `kCloseAuthTimeout`. A session before admission
+carries only its credential, so a session that has not been admitted yet assembles at most a bounded message,
+`kWsPendingMaxMessage` bytes (4096 by default; `CONFIG_LIBTRACER_WS_SERVER_PENDING_MAX_MESSAGE`
+on ESP-IDF), unfragmented or fragmented alike, judged before any receive buffer is drawn for
+the frame. Past it the frame is counted in `stats_t::rx_dropped_oversize` and the session
+closes. The three-valued handshake
 verdict is `set_admission_verdict_cb` with `admission_verdict_t::ADMIT_AUTHENTICATED`. Its
 host suite (`httpd_ws_auth_test`) pins each property above against the real translation unit.
 

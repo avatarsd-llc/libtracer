@@ -225,7 +225,9 @@ FOOTPRINT_PINS = {
     # 34,299 -> 34,419 B (+120): #2835, the ESP client reports its link up at every reconnect,
     # and a flat httpd link reports it up at its first claimed session and answers link_up()
     # from its open-session count. Static RAM unchanged.
-    "WebSocket (httpd server + client link)": 34419,
+    # 34,419 -> 34,541 B (+122, #3067): a session not yet admitted assembles at most a bounded
+    # message; receive drops are counted by cause. Static RAM unchanged (component 50,244 B).
+    "WebSocket (httpd server + client link)": 34541,
 }
 
 

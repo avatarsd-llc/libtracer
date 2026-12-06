@@ -47,6 +47,11 @@
  *      regression 10's machinery caused), its `max_peers` slot is charged and refused at the
  *      upgrade rather than one frame later, and the slot is released on close even though the
  *      peer never spoke.
+ *  13. (#3067) a session that has not been admitted yet assembles at most
+ *      `kWsPendingMaxMessage` bytes as one message, unfragmented or fragmented: up to it the
+ *      credential reaches the hook whole, past it the frame is counted in
+ *      `rx_dropped_oversize` and the session is given up, while an admitted session is held
+ *      to the per-frame cap as before.
  *
  * What this suite deliberately does NOT claim: anything about a particular credential
  * scheme. The payload is opaque to the link by design, so what is provable here is the
@@ -65,8 +70,12 @@
 #include <vector>
 
 #include "fake_httpd.hpp"
+#include "gated_source.hpp"
+#include "libtracer/config.hpp"
 #include "libtracer/mem_heap.hpp"
 #include "libtracer/mem_poly_ptr.hpp"
+#include "libtracer/mem_source_backend.hpp"
+#include "libtracer/ws_assembler.hpp"
 #include "libtracer_esp/httpd_ws_link.hpp"
 
 namespace {
@@ -1016,6 +1025,113 @@ void test_hook_arms_no_timer() {
     run_server();
 }
 
+/** @brief A session that has not been admitted yet assembles at most a bounded message
+ *         (#3067): a session before admission carries only its credential. */
+void test_pending_session_message_is_bounded() {
+    std::printf("#3067 a session not yet admitted assembles at most kWsPendingMaxMessage:\n");
+    reset_server();
+    auto link = tr::mem::make_poly<httpd_ws_link_t>(tr::mem::net_source(), handle(), "/ws",
+                                                    tr::net::httpd_ws_config_t{.peer_named = true});
+    link->set_auth_cb(&recording_auth, nullptr);
+    reset_hook({httpd_ws_link_t::auth_verdict_t::CONTINUE});
+    constexpr std::size_t kCap = tr::net::kWsPendingMaxMessage;
+    constexpr std::size_t kCost = tr::net::ws_assembler_t::kFragmentCost;
+    const std::vector<std::byte> at_cap(kCap, std::byte{0x41});
+    const std::vector<std::byte> over_cap(kCap + 1, std::byte{0x42});
+    const std::vector<std::byte> half(kCap / 2, std::byte{0x43});
+
+    // An unfragmented frame up to the cap is a credential like any other.
+    constexpr int kFd = 910;
+    check(fake_httpd::instance().open_session(kFd), "the handshake was answered");
+    check(fake_httpd::instance().deliver_frame(kFd, at_cap) == ESP_OK,
+          "a frame of exactly the cap dispatched");
+    check(g_seen.size() == 1 && g_seen[0].size() == kCap, "and reached the hook whole");
+
+    // A fragmented credential under the cap still reassembles: a handshake message may need it.
+    check(fake_httpd::instance().deliver_frame(kFd, kCredential, /*final=*/false) == ESP_OK &&
+              fake_httpd::instance().deliver_frame(kFd, kChallenge, /*final=*/true,
+                                                   HTTPD_WS_TYPE_CONTINUE) == ESP_OK,
+          "a fragmented credential under the cap dispatched");
+    check(g_seen.size() == 2 && g_seen[1].size() == sizeof(kCredential) + sizeof(kChallenge),
+          "and reached the hook joined");
+
+    // Fragments whose charged cost passes the cap: the second half plus two chain slots.
+    static_assert(2 * (kCap / 2 + kCost) > kCap);
+    const auto before = link->stats();
+    check(fake_httpd::instance().deliver_frame(kFd, half, /*final=*/false) == ESP_OK,
+          "the first half of a message dispatched");
+    check(fake_httpd::instance().deliver_frame(kFd, half, /*final=*/false,
+                                               HTTPD_WS_TYPE_CONTINUE) == ESP_FAIL,
+          "the fragment that passes the cap gives the session up");
+    check(link->stats().rx_dropped_oversize == before.rx_dropped_oversize + 1,
+          "counted in rx_dropped_oversize");
+    check(link->stats().rx_dropped_alloc == before.rx_dropped_alloc &&
+              link->stats().rx_dropped_pool == before.rx_dropped_pool,
+          "and in no other drop counter");
+    check(g_seen.size() == 2, "the hook was handed nothing of it");
+    fake_httpd::instance().close_session(kFd);
+    run_server();
+
+    // One unfragmented frame past the cap, as a session's first frame.
+    constexpr int kFd2 = 911;
+    const auto before2 = link->stats();
+    check(fake_httpd::instance().open_session(kFd2), "a second handshake was answered");
+    check(fake_httpd::instance().deliver_frame(kFd2, over_cap) == ESP_FAIL,
+          "a first frame one byte past the cap gives the session up");
+    check(link->stats().rx_dropped_oversize == before2.rx_dropped_oversize + 1,
+          "counted in rx_dropped_oversize");
+    check(g_seen.size() == 2, "and the hook was handed nothing of it");
+    fake_httpd::instance().close_session(kFd2);
+    run_server();
+
+    // Once admitted, a session is held to the per-frame cap instead.
+    reset_hook({httpd_ws_link_t::auth_verdict_t::ACCEPT});
+    constexpr int kFd3 = 912;
+    check(fake_httpd::instance().open_session(kFd3), "a third handshake was answered");
+    check(
+        fake_httpd::instance().deliver_frame(kFd3, kCredential) == ESP_OK && peer_count(*link) == 1,
+        "its credential admitted it");
+    const auto before3 = link->stats();
+    check(fake_httpd::instance().deliver_frame(kFd3, over_cap) == ESP_OK,
+          "an admitted session's frame past the pending cap dispatched");
+    check(fake_httpd::instance().deliver_frame(kFd3, half, /*final=*/false) == ESP_OK &&
+              fake_httpd::instance().deliver_frame(kFd3, half, /*final=*/true,
+                                                   HTTPD_WS_TYPE_CONTINUE) == ESP_OK,
+          "and so did a fragmented message past it");
+    check(link->stats().rx_dropped_oversize == before3.rx_dropped_oversize,
+          "with nothing counted in rx_dropped_oversize");
+    check(g_seen.size() == 1, "and neither went to the hook");
+    fake_httpd::instance().close_session(kFd3);
+    run_server();
+}
+
+/** @brief A session's over-cap frame before admission is judged before anything is drawn for
+ *         it (#3067): on an owning link, the injected receive source serves no draw. */
+void test_pending_over_cap_frame_draws_nothing() {
+    std::printf("#3067 an over-cap frame before admission draws nothing from the rx source:\n");
+    reset_server();
+    gated_source_t rx_src;  // counts every block it serves
+    tr::mem::source_backend_t rx(rx_src);
+    auto link = tr::mem::make_poly<httpd_ws_link_t>(
+        tr::mem::net_source(), handle(), "/ws",
+        tr::net::httpd_ws_config_t{.peer_named = true, .memory = {.rx = &rx}});
+    link->set_auth_cb(&recording_auth, nullptr);
+    reset_hook({httpd_ws_link_t::auth_verdict_t::CONTINUE});
+    const std::vector<std::byte> over_cap(tr::net::kWsPendingMaxMessage + 1, std::byte{0x44});
+    constexpr int kFd = 913;
+    check(fake_httpd::instance().open_session(kFd), "the handshake was answered");
+    const std::size_t served = rx_src.served.load();
+    const auto before = link->stats();
+    check(fake_httpd::instance().deliver_frame(kFd, over_cap) == ESP_FAIL,
+          "a first frame past the cap gives the session up");
+    check(link->stats().rx_dropped_oversize == before.rx_dropped_oversize + 1,
+          "counted in rx_dropped_oversize");
+    check(rx_src.served.load() == served, "and the rx source served no draw for it");
+    check(g_seen.empty(), "the hook was handed nothing of it");
+    fake_httpd::instance().close_session(kFd);
+    run_server();
+}
+
 }  // namespace
 
 int main() {
@@ -1042,6 +1158,8 @@ int main() {
     test_hook_sees_the_admission_key();
     test_subject_is_bound_only_by_accept();
     test_subject_does_not_survive_slot_reuse();
+    test_pending_session_message_is_bounded();
+    test_pending_over_cap_frame_draws_nothing();
     if (g_failures != 0) {
         std::printf("FAILED: %d check(s)\n", g_failures);
         return 1;

@@ -33,7 +33,9 @@
  *      pool, not from the heap;
  *   4. an exhausted pool is a NAMED DROP — `rx_dropped_pool`, and `dropped_rx` through the
  *      generic `transport_drop_stats_t` view — with no heap fallback, and the SESSION SURVIVES
- *      it: the stream stays framed and the next frame is served;
+ *      it: the stream stays framed and the next frame is served. The pool is named by its
+ *      census: a refusal by a source that reports no capacity (an unbounded, heap-backed one)
+ *      is the heap failing, `rx_dropped_alloc` (#3067);
  *   5. a FRAGMENTED message reaches the same owning sink, chained from the segments its
  *      fragments were received into with zero copies (#2483). Without this, turning the mode
  *      on would silently starve a rope-only sink of every message a browser split in two.
@@ -55,6 +57,7 @@
 #include "gated_source.hpp"
 #include "libtracer/mem_heap.hpp"
 #include "libtracer/mem_poly_ptr.hpp"
+#include "libtracer/mem_pool.hpp"
 #include "libtracer/mem_source.hpp"
 #include "libtracer/mem_source_backend.hpp"
 #include "libtracer_esp/httpd_ws_link.hpp"
@@ -486,7 +489,8 @@ void test_a_kept_fragmented_message_outlives_the_state_store() {
 // ---------------------------------------------------------------------------
 // 7 — a span-only sink on an owning link, and a pool that cannot flatten.
 // ---------------------------------------------------------------------------
-/** @brief A heap source that refuses any block wider than @ref cap. */
+/** @brief A heap source that refuses any block wider than @ref cap, and reports that ceiling
+ *         as its capacity, as a bounded pool does (#3067). */
 class capped_source_t final : public tr::mem::block_source_t {
    public:
     capped_source_t() noexcept : block_source_t("capped") {}
@@ -497,6 +501,10 @@ class capped_source_t final : public tr::mem::block_source_t {
     /** @brief Return a block to the heap. */
     void release(void* p, std::size_t bytes, std::size_t align) noexcept override {
         tr::mem::heap_source().release(p, bytes, align);
+    }
+    /** @brief A bounded source's census: @ref cap as its capacity. */
+    [[nodiscard]] tr::mem::source_stats_t stats() const noexcept override {
+        return tr::mem::source_stats_t{.capacity = cap};
     }
     std::size_t cap = 0; /**< @brief The widest block served. */
 };
@@ -531,6 +539,79 @@ void test_a_refused_flatten_is_counted() {
     reset(link);
 }
 
+// ---------------------------------------------------------------------------
+// 8 — a refusal by an unbounded source is the heap failing, not the pool.
+// ---------------------------------------------------------------------------
+/**
+ * @brief #3067: an owning link whose injected source reports no capacity (unbounded, drawing
+ *        from the heap) and refuses a frame too wide for the scratch counts it as
+ *        `rx_dropped_alloc`, never `rx_dropped_pool`, and gives the session up.
+ *
+ * The receive-drop counters name the cause: `rx_dropped_pool` says "grow the pool", which
+ * means nothing for a source with no capacity to grow. Before, every refusal by the injected
+ * source counted `rx_dropped_pool`.
+ */
+void test_an_unbounded_source_refusal_is_an_alloc_drop() {
+    std::printf("an owning link whose unbounded source refuses a frame past the scratch:\n");
+    gated_source_t src;  // heap-backed, reports no capacity
+    tr::mem::source_backend_t backend{src};
+    auto link = make_link(&backend);
+    rope_sink_t sink;
+    link->set_peer_rope_receiver(sink);
+    fake_httpd::instance().open_session(kFd);
+    check(src.stats().capacity == 0, "the source reports no capacity");
+    const std::vector<std::byte> body =
+        body_of(httpd_ws_link_t::kDefaultRxScratchBytes + 1024, std::byte{0x55});
+
+    src.refusing = true;
+    const esp_err_t verdict = fake_httpd::instance().deliver_frame(kFd, body);
+    src.refusing = false;
+    check(src.refused.load() > 0, "the refusal came from the injected source");
+    check(verdict == ESP_FAIL, "a refused frame too wide for the scratch gives the session up");
+    check_eq(link->stats().rx_dropped_alloc, 1, "counted as rx_dropped_alloc");
+    check_eq(link->stats().rx_dropped_pool, 0, "and not as rx_dropped_pool");
+    check_eq(link->stats().rx_dropped_oversize, 0, "nor as rx_dropped_oversize");
+    check_eq(link->drop_stats().dropped_rx, 1, "a transport_t* holder still sees one dropped_rx");
+    check_eq(sink.calls, 0, "and the frame never reached the sink");
+    sink.kept.clear();
+    reset(link);
+}
+
+/**
+ * @brief #3067: a REAL slot pool (`tr::mem::pool_t`) is bounded by its slot payload, which it
+ *        answers as `max_segment_size()`, though its census reports no capacity. Exhausted, it
+ *        refuses a frame too wide for the scratch: `rx_dropped_pool`, not `rx_dropped_alloc`.
+ */
+void test_an_exhausted_slot_pool_is_a_pool_drop() {
+    std::printf("an owning link whose slot pool is exhausted, a frame past the scratch:\n");
+    constexpr std::size_t kSlot = 4096;
+    std::vector<std::byte> slab(4 * (kSlot + 256));
+    tr::mem::pool_t pool({slab.data(), slab.size()}, kSlot);
+    check(pool.capacity() >= 1, "the pool carved at least one slot");
+    check(pool.max_segment_size() == kSlot && pool.stats().capacity == 0,
+          "it states its bound as a segment ceiling, not in its census");
+    auto link = make_link(&pool);
+    rope_sink_t sink;
+    link->set_peer_rope_receiver(sink);
+    fake_httpd::instance().open_session(kFd);
+    const std::vector<std::byte> body =
+        body_of(httpd_ws_link_t::kDefaultRxScratchBytes + 1024, std::byte{0x66});
+
+    // The sink keeps every rope, so each frame holds its slot: the pool runs dry.
+    for (std::size_t i = 0; i < pool.capacity(); ++i)
+        (void)fake_httpd::instance().deliver_frame(kFd, body);
+    check_eq(sink.calls, pool.capacity(), "every slot went to a kept frame");
+    check(pool.available() == 0, "and the pool is exhausted");
+
+    const esp_err_t verdict = fake_httpd::instance().deliver_frame(kFd, body);
+    check(verdict == ESP_FAIL, "a refused frame too wide for the scratch gives the session up");
+    check_eq(link->stats().rx_dropped_pool, 1, "counted as rx_dropped_pool");
+    check_eq(link->stats().rx_dropped_alloc, 0, "and not as rx_dropped_alloc");
+    check_eq(sink.calls, pool.capacity(), "and the frame never reached the sink");
+    sink.kept.clear();
+    reset(link);
+}
+
 }  // namespace
 
 int main() {
@@ -541,6 +622,8 @@ int main() {
     test_a_fragmented_message_arrives_owning();
     test_a_kept_fragmented_message_outlives_the_state_store();
     test_a_refused_flatten_is_counted();
+    test_an_unbounded_source_refusal_is_an_alloc_drop();
+    test_an_exhausted_slot_pool_is_a_pool_drop();
     std::printf("%s\n", g_failures == 0 ? "OK" : "FAILED");
     return g_failures == 0 ? 0 : 1;
 }

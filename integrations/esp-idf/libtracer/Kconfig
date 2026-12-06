@@ -168,6 +168,25 @@ menu "libtracer"
             Same requirement as the frame budget: 0 unless the core idles or the
             application calls sweep() or flush_held().
 
+    config LIBTRACER_WS_SERVER_PENDING_MAX_MESSAGE
+        int "WebSocket server: largest message a session not yet admitted may send (bytes)"
+        depends on LIBTRACER_WS_SERVER
+        range 256 32768
+        default 4096
+        help
+            A session before admission carries only its credential, so a
+            session that has not been admitted yet assembles at most this
+            many bytes as one message: an unfragmented frame, or a fragmented
+            message with each fragment's chain cost included. Past it the frame is counted in
+            rx_dropped_oversize and the session closes. An admitted session is
+            held to the link's per-frame cap (32768) instead.
+            The library's own largest message before admission is the first
+            Noise NNpsk0 handshake message (58 bytes); a credential checked by
+            the application's auth hook is opaque to the library; a dialer's
+            token rides the opening request header, not a frame. 4096 leaves
+            wide margin for an application credential. Raise it if yours is
+            larger. Binds tr::graph::config_t::kWsPendingMaxMessage.
+
     # WebSocket CLIENT timing (#1160). These three are the esp_ws_client_link_t recv
     # loop's cadence and its re-dial policy: POLICY, not derivations, and with no
     # per-link RAM behind them — so they are per-IMAGE Kconfig rather than constructor
