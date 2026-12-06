@@ -1602,6 +1602,16 @@ class graph_t {
      * A node that removes links and creates others calls this after each removal, so a held
      * link and the next one do not add up.
      *
+     * The call also gives the park's own capacity back. Once the most the park held during
+     * the call (what was parked when it began, plus the room @ref reserve_park promised) is
+     * at most a quarter of the park's block, the park moves into a block of twice that, or
+     * returns its block when that is 0. So a burst of retirements does not keep its
+     * high-water block for the life of the graph: the call after the burst gives it back. A
+     * park that fills to the same level between every two calls keeps its block rather than
+     * regrowing it each time. Best effort: when the source refuses the smaller block the park
+     * keeps the one it has, and the call still frees everything ripe. @ref park_capacity
+     * makes the result observable.
+     *
      * @note Whatever is still parked when the graph is destroyed is freed by the graph's
      *       own teardown, ripe or not — a backstop against unbounded growth, NOT a substitute
      *       for this call; by then the embedder has stopped every frame. The park is
@@ -1718,6 +1728,17 @@ class graph_t {
      * so this walks it and counts the seams only: linear in what is parked.
      */
     [[nodiscard]] std::size_t parked_seam_count() const;
+
+    /**
+     * @brief How many entries the park's current block holds, parked or not: the memory the
+     *        park keeps between two @ref collect calls, in entries.
+     *
+     * It grows with retirement and @ref reserve_park, and @ref collect gives it back once
+     * the park is down to a quarter of it, so a burst shows here as a rise and the next
+     * collect as a fall. Beside @ref parked_seam_count, the number a soak test or a health
+     * field watches.
+     */
+    [[nodiscard]] std::size_t park_capacity() const;
 
     /**
      * @brief Evict every subscriber edge a departed link left behind — the graph half
@@ -3866,12 +3887,24 @@ class graph_t {
     // reserve_park holds room for a later park_reserved, so the array always keeps capacity for
     // `size() + park_tail_.reserved` (#1778, #2117). It is drained by `park_tail_t`, at the
     // other end of the class, so the drain runs before any other member is destroyed.
+    //
+    // Its source is chosen in ONE place, the constructor's initializer, and it grows in ONE
+    // place, `park_room`; collect() is where it shrinks. A seam entry is freed into that same
+    // source, so a park given a source other than the table source would have to free its
+    // seams into the table source instead.
     /** @brief One parked entry and the epoch it was parked at. */
     struct parked_t {
         /** @brief A release to run, or `{seam, nullptr}` for a value seam to free. */
         retired_callback_t release;
         std::uint32_t epoch = 0; /**< @brief Ripe once every participant is past this. */
     };
+    /**
+     * @brief Make room in the park for every entry parked or reserved plus @p n more: the one
+     *        place the park grows, drawing from the source the constructor gave it. Under
+     *        `map_mutex_` (unique).
+     * @retval false The source refused; the park is unchanged.
+     */
+    [[nodiscard]] bool park_room(std::size_t n) noexcept;
     /** @brief Free one parked entry into @p src: run its release, or free its seam. */
     static void free_parked(mem::block_source_t& src, const retired_callback_t& e) noexcept {
         if (e.release != nullptr)

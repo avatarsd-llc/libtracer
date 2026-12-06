@@ -10,7 +10,7 @@
  * and the retiring thread cannot free a block a reader may still hold. Until #576 the park
  * had ONE append site and ZERO release sites, so a BUS node's connection teardown
  * (`transport_vertex_t::remove_connection` retires the `/net/<module>/<name>` identity
- * vertex) leaked its seam block (then ~96 B of `std::function`) permanently. Four properties are
+ * vertex) leaked its seam block (then ~96 B of `std::function`) permanently. The properties
  * asserted here:
  *
  *   (a) the park is BOUNDED and OBSERVABLE — N retired seam-bearing vertices show as N
@@ -31,7 +31,9 @@
  *       ZERO. Both halves matter: a default-transport embedder needs no quiescent point, and
  *       a bus node is the one that leaks without one;
  *   (e) the graph keeps ONE park for every kind (#2118): seams, a removed link's block, a
- *       creator endpoint's context and an embedder's release, all drained by one collect().
+ *       creator endpoint's context and an embedder's release, all drained by one collect();
+ *   (f) collect() gives the park's own capacity back once it is down to a quarter, keeps the
+ *       room a reservation promised, and keeps its block when the smaller one is refused.
  */
 
 #include <algorithm>
@@ -368,6 +370,7 @@ class counting_source_t final : public tr::mem::block_source_t {
    public:
     counting_source_t() noexcept : tr::mem::block_source_t("counting") {}
     [[nodiscard]] void* try_alloc(std::size_t bytes, std::size_t align) noexcept override {
+        if (refuse) return nullptr;
         void* const p = ::operator new(bytes, std::align_val_t{align}, std::nothrow);
         live += p != nullptr;
         return p;
@@ -378,6 +381,7 @@ class counting_source_t final : public tr::mem::block_source_t {
     }
     [[nodiscard]] tr::mem::source_stats_t stats() const noexcept override { return {}; }
     std::size_t live = 0; /**< @brief Blocks handed out and not given back. */
+    bool refuse = false;  /**< @brief Refuse every request while set. */
 };
 
 /** @brief A release that counts its runs. */
@@ -418,6 +422,73 @@ void test_one_park_drains_every_kind() {
     check(src.live == after && runs == 1, "a second collect() finds nothing left");
 }
 
+// ---------------------------------------------------------------------------
+// (f) collect() gives the park's capacity back: a burst of retirements does not keep its
+// high-water block, the room a reservation promised survives, and a refused smaller block
+// changes nothing but the capacity.
+void test_collect_gives_capacity_back() {
+    std::printf("(f): collect() gives the park's capacity back:\n");
+    counting_source_t src;
+    graph_t g(src);
+    int runs = 0;
+    (void)g.register_vertex(path_t("/dev"), role_t::STORED_VALUE);
+    check(g.park_capacity() == 0, "a fresh graph's park holds no block");
+
+    const auto burst = [&g] {
+        bool ok = true;
+        for (int i = 0; i < 100; ++i)
+            ok = ok && g.retire(make_handler_vertex(g, "/dev/b" + std::to_string(i))).has_value();
+        return ok;
+    };
+
+    check(burst(), "a burst of 100 seam-bearing retirements");
+    const std::size_t high = g.park_capacity();
+    check(g.parked_seam_count() == 100 && high >= 100, "parks 100 seams");
+    g.collect();
+    check(g.parked_seam_count() == 0 && g.park_capacity() == high,
+          "collect() drains the park; the interval used the block, so it is kept");
+    g.collect();
+    check(g.park_capacity() == 0, "the next collect() finds it unused and returns it");
+
+    // A reservation is room the park must keep: collect() shrinks to twice it, not below.
+    check(g.reserve_park().has_value(), "reserve one park slot");
+    check(burst(), "a second burst beside the reservation");
+    g.collect();
+    const std::size_t again = g.park_capacity();
+    check(g.parked_seam_count() == 0 && again >= 100, "drained, the block kept for one call");
+    src.refuse = true;
+    g.collect();
+    check(g.park_capacity() == again, "a refused smaller block leaves the park as it is");
+    src.refuse = false;
+    g.collect();
+    check(g.park_capacity() == 2, "the next collect() shrinks to twice the reservation");
+
+    // The kept room is real: the reserved park cannot be refused, the source refusing or not.
+    src.refuse = true;
+    g.park_reserved({&runs, &count_runs});
+    src.refuse = false;
+    g.collect();
+    check(runs == 1, "the reserved release ran");
+    g.collect();
+    check(g.park_capacity() == 0, "and with nothing reserved the block goes back");
+
+    // A park that fills to the same level between calls keeps its block: no regrowth.
+    check(g.reserve_park().has_value(), "reserve one park slot again");
+    const auto cycle = [&g] {
+        bool ok = true;
+        for (int i = 0; i < 3; ++i)
+            ok = ok && g.retire(make_handler_vertex(g, "/dev/c" + std::to_string(i))).has_value();
+        g.collect();
+        return ok;
+    };
+    check(cycle(), "one cycle of 3 retirements and a collect()");
+    const std::size_t steady = g.park_capacity();
+    bool same = true;
+    for (int i = 0; i < 8; ++i) same = cycle() && same && g.park_capacity() == steady;
+    check(same && steady >= 4, "eight more cycles keep the same block");
+    g.unreserve_park();
+}
+
 }  // namespace
 
 int main() {
@@ -427,6 +498,7 @@ int main() {
     test_remove_connection_parks_only_over_a_bus_link();
     test_churn_is_bounded_by_collect();
     test_one_park_drains_every_kind();
+    test_collect_gives_capacity_back();
 
     return tr::testing::summary("collect");
 }

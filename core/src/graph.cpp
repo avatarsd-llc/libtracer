@@ -1211,16 +1211,7 @@ result_t<void> graph_t::retire(vertex_handle_t vh) {
         // refusal retires nothing and the walk below cannot fail halfway (#1778).
         std::size_t n = 1;
         root->for_each_descendant([&n](vertex_t&) { ++n; });
-        // Past the entries other owners hold reservations for, grown as `reserve_park` grows
-        // the park: a park that must grow takes at least twice its capacity, so a run of
-        // retires between two collect() calls copies the park a logarithmic number of times,
-        // not once each (#2845). Retire falls back to exact growth when the doubled request is
-        // refused, so it is refused only where exact growth would be.
-        const std::size_t want = park_.size() + park_tail_.reserved + n;
-        const std::size_t cap = park_.capacity();
-        if (!gone.reserve(n) ||
-            (!park_.reserve(std::max(want, std::size_t{want > cap} * 2 * cap)) &&
-             !park_.reserve(want))) {
+        if (!gone.reserve(n) || !park_room(n)) {
             refused_retire_.fetch_add(1, std::memory_order_relaxed);
             return std::unexpected(status_t::BACKPRESSURE);
         }
@@ -1288,6 +1279,7 @@ void graph_t::collect() {
         const std::shared_lock lock(map_mutex_);
         return park_.size() != 0 && h0.past(park_[0].epoch);
     });
+    std::size_t used = 0;  // the most the park held, parked or reserved, during this call
     for (;;) {
         std::array<retired_callback_t, kBatch> taken{};
         std::size_t n = 0;
@@ -1296,8 +1288,15 @@ void graph_t::collect() {
             // serialises us against retire_subtree's append; no user code runs under it.
             const auto lock = lock_map_exclusive();
             auto& p = park_;
+            used = std::max(used, p.size() + park_tail_.reserved);
             for (; n < kBatch && n < p.size() && h.past(p[n].epoch); ++n) taken[n] = p[n].release;
             p.erase_front(n);
+            // The last batch gives back what the interval since the previous call did not use:
+            // a burst of retires does not hold its high-water block for the life of the graph,
+            // and a park that fills to the same level between every two calls keeps its block
+            // instead of regrowing it each time. `used` covers the room promised to a later
+            // park_reserved; a refused smaller block keeps the park as it is.
+            if (n < kBatch) p.shrink(used);
         }
         // Freed HERE — outside every graph lock, on the caller's thread. So a release may
         // re-enter the graph, and a slow one blocks no reader or writer.
@@ -1312,15 +1311,21 @@ result_t<void> graph_t::park_release(retired_callback_t release) {
     return {};
 }
 
+bool graph_t::park_room(std::size_t n) noexcept {
+    // Room for every entry parked or reserved, plus @p n more. A park that must grow takes at
+    // least twice its capacity, so a run of retires (or of per-connection reservations)
+    // between two collect() calls copies the park a logarithmic number of times, not once
+    // each (#2845); a need that fits draws nothing. The fallback to exact growth means a
+    // refusal comes only where exact growth would be refused too. Every growth of the park
+    // is drawn here, from the source the constructor gave it.
+    const std::size_t want = park_.size() + park_tail_.reserved + n;
+    const std::size_t cap = park_.capacity();
+    return park_.reserve(std::max(want, std::size_t{want > cap} * 2 * cap)) || park_.reserve(want);
+}
+
 result_t<void> graph_t::reserve_park() {
     const auto lock = lock_map_exclusive();
-    // Room for every entry parked or reserved, plus this one. A park that must grow takes at
-    // least twice its capacity (as `retire` grows it), so an owner that reserves per context
-    // (one per connection) does not regrow the park per context; a need that fits reserves
-    // nothing.
-    const std::size_t want = park_.size() + park_tail_.reserved + 1;
-    const std::size_t cap = park_.capacity();
-    if (!park_.reserve(std::max(want, std::size_t{want > cap} * 2 * cap))) {
+    if (!park_room(1)) {
         refused_park_.fetch_add(1, std::memory_order_relaxed);
         return std::unexpected(status_t::BACKPRESSURE);
     }
@@ -1351,6 +1356,11 @@ std::size_t graph_t::parked_seam_count() const {
     std::size_t n = 0;
     for (const parked_t& e : park_) n += e.release.release == nullptr;
     return n;
+}
+
+std::size_t graph_t::park_capacity() const {
+    const std::shared_lock lock(map_mutex_);
+    return park_.capacity();
 }
 
 // ---- The per-link departure index's doors (#1071). The index itself — its slots, the

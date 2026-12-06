@@ -389,9 +389,11 @@ void test_null_hook_is_never_freed() {
         check(g.reserve_park().has_value(), "a reservation ...");
         g.park_reserved({&not_from_the_pool, nullptr});
         check(g.parked_seam_count() == 0, "... and park_reserved with one: neither parks a seam");
-        const std::size_t live = src.live();
+        // collect() gives the park's own emptied block back (one block); nothing else.
+        const std::size_t live = src.live() - std::size_t{g.park_capacity() != 0};
         g.collect();
-        check(src.live() == live, "collect() frees nothing into the table source");
+        check(src.live() == live && g.park_capacity() == 0,
+              "collect() frees nothing into the table source but the park's emptied block");
     }
     check(src.live() == 0, "the graph gave back every block it drew");
 }
