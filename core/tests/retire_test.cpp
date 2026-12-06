@@ -15,6 +15,10 @@
  *   - §B.3 retiring a vertex retires its whole subtree;
  *   - §B.4 idempotent; §B.5 delivers nothing.
  *
+ * Two ordering cases hold a write inside its admission filter, after it resolved the vertex
+ * and before its store, while the vertex is retired (and revived): the store must not survive
+ * into the next registration (§B.6.1, §C.2).
+ *
  * The final test races a lock-free :children reader against a retire on the same vertex
  * — the case the atomic-swap-and-park handler machinery exists for. It carries its own
  * weight under ThreadSanitizer (core-ci.yml `tsan` gate).
@@ -22,16 +26,21 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <expected>
+#include <functional>
+#include <initializer_list>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "graph_sinks.hpp"
@@ -375,6 +384,333 @@ void test_retire_generation() {
     check(g.retire_generation(revived) != after, "each retirement moves it again");
 }
 
+// ---------------------------------------------------------------------------
+// §B.6.1 / §C.2 — a store that a retire overtook does not survive into the next registration.
+
+/** @brief An admission filter that holds one write inside it, after the write resolved. */
+struct admit_park_t {
+    std::mutex m;               /**< @brief Guards the two flags. */
+    std::condition_variable cv; /**< @brief Signals each flag change. */
+    bool parked = false;        /**< @brief The write is inside the filter. */
+    bool released = false;      /**< @brief The write may go on. */
+
+    /** @brief The filter: park until released, then admit unchanged. */
+    tr::graph::admission_t operator()(const tr::graph::value_t&, const tr::graph::write_ctx_t&) {
+        std::unique_lock lk(m);
+        parked = true;
+        cv.notify_all();
+        cv.wait(lk, [this] { return released; });
+        return std::nullopt;
+    }
+};
+
+/**
+ * @brief Write 0x0A to `/dev/b` with the write held in its filter while @p meanwhile runs, then
+ *        @p after; answer whether the next registration at `/dev/b` reads NOT_FOUND.
+ */
+void store_overtaken_by_retire(const char* what, const std::function<void(graph_t&)>& meanwhile,
+                               const std::function<void(graph_t&)>& after) {
+    std::printf("§B.6.1: a store overtaken by a retire, %s:\n", what);
+    graph_t g;
+    const path_t at("/dev/b");
+    (void)g.register_vertex(path_t("/dev"), role_t::STORED_VALUE);
+    admit_park_t park;
+    tr::graph::handlers_t h;
+    h.on_admit = tr::graph::thunk(park);
+    const vertex_handle_t b = g.register_vertex(at, role_t::STORED_VALUE, std::move(h));
+    tr::graph::result_t<void> r{};
+    std::thread t([&] { r = g.write(b, val_u8(0x0A)); });
+    {
+        std::unique_lock lk(park.m);
+        park.cv.wait(lk, [&park] { return park.parked; });
+    }
+    meanwhile(g);
+    {
+        const std::lock_guard lk(park.m);
+        park.released = true;
+    }
+    park.cv.notify_all();
+    t.join();
+    after(g);
+    check(r.has_value(), "the overtaken write answers success (ordered before the retire)");
+    const auto read = g.read(at);
+    check(!read.has_value() && read.error() == status_t::NOT_FOUND,
+          "the next registration reads NOT_FOUND, not the overtaken store");
+    check(g.delivery_drops().no_target == 1, "the overtaken store is counted once");
+}
+
+void test_store_overtaken_by_retire() {
+    const auto retire = [](graph_t& g) {
+        const auto v = g.find(path_t("/dev/b").key());
+        check(v.has_value() && g.retire(*v).has_value(), "retired /dev/b under the held write");
+    };
+    const auto revive = [](graph_t& g) {
+        check(g.try_register_vertex(path_t("/dev/b"), role_t::STORED_VALUE).has_value(),
+              "registered /dev/b again");
+    };
+    store_overtaken_by_retire(
+        "landing after the next registration",
+        [&](graph_t& g) {
+            retire(g);
+            revive(g);
+        },
+        [](graph_t&) {});
+    store_overtaken_by_retire("landing before the next registration", retire, revive);
+}
+
+/**
+ * @brief `POINT{NAME b, POINT{NAME <leaf>, VALUE byte}...}`: a branch write to `/dev/b` landing
+ *        @p byte on each of @p leaves, in order.
+ */
+std::vector<std::byte> branch_to(std::initializer_list<std::string_view> leaves,
+                                 std::uint8_t byte) {
+    const std::byte one{byte};
+    std::vector<std::byte> b_body;
+    tr::wire::emit_name(b_body, "b");
+    for (const std::string_view leaf : leaves) {
+        std::vector<std::byte> leaf_body;
+        tr::wire::emit_name(leaf_body, leaf);
+        tr::wire::emit_tlv(leaf_body, type_t::VALUE, opt_t{}, std::span<const std::byte>(&one, 1));
+        tr::wire::emit_tlv(b_body, type_t::POINT, opt_t{.pl = true}, leaf_body);
+    }
+    std::vector<std::byte> out;
+    tr::wire::emit_tlv(out, type_t::POINT, opt_t{.pl = true}, b_body);
+    return out;
+}
+
+/**
+ * @brief Branch-write 0x0A to `/dev/b/x` and `/dev/b/y`, held inside `x`'s admission filter while
+ *        the site @p overtaken is retired, registered again and subscribed; then check that the
+ *        overtaken slice reached nobody there, and that a later branch write notifies once.
+ *
+ * Holding `x` while `y` is retired puts the retire between `y`'s admission and its store, which
+ * is the window a generation read only at the store would miss.
+ */
+void branch_site_overtaken(const char* overtaken) {
+    std::printf("§B.6.1: a branch landing-site store overtaken by a retire (/dev/b/%s):\n",
+                overtaken);
+    graph_t g;
+    const path_t site(std::string("/dev/b/") + overtaken);
+    (void)g.register_vertex(path_t("/dev"), role_t::STORED_VALUE);
+    const vertex_handle_t b = g.register_vertex(path_t("/dev/b"), role_t::STORED_VALUE);
+    admit_park_t park;
+    tr::graph::handlers_t h;
+    h.on_admit = tr::graph::thunk(park);
+    (void)g.register_vertex(path_t("/dev/b/x"), role_t::STORED_VALUE, std::move(h));
+    (void)g.register_vertex(path_t("/dev/b/y"), role_t::STORED_VALUE);
+    std::size_t seen = 0;
+    auto on_value = [&seen](const tr::graph::value_t&) { ++seen; };
+    std::optional<tr::graph::subscription_t> sub;
+    const std::vector<std::byte> first = branch_to({"x", "y"}, 0x0A);
+    tr::graph::result_t<void> r{};
+    std::thread t([&] { r = g.write(b, make_value(first)); });
+    {
+        std::unique_lock lk(park.m);
+        park.cv.wait(lk, [&park] { return park.parked; });
+    }
+    const auto v = g.find(site.key());
+    check(v.has_value() && g.retire(*v).has_value(), "retired the site under the held write");
+    check(g.try_register_vertex(site, role_t::STORED_VALUE).has_value(), "registered it again");
+    auto s = g.subscribe(site, on_value);
+    check(s.has_value(), "subscribed to the next registration");
+    if (s) sub.emplace(std::move(*s));
+    {
+        const std::lock_guard lk(park.m);
+        park.released = true;
+    }
+    park.cv.notify_all();
+    t.join();
+    check(r.has_value(), "the branch write answers success");
+    check(seen == 0, "the overtaken slice reached nobody at the next registration");
+    const auto read = g.read(site);
+    check(!read.has_value() && read.error() == status_t::NOT_FOUND,
+          "the next registration reads NOT_FOUND");
+    check(g.delivery_drops().no_target == 1, "the overtaken store is counted once");
+    // Control: a branch write after the revive lands and notifies as usual.
+    check(g.write(b, make_value(branch_to({std::string_view(overtaken)}, 0x0B))).has_value(),
+          "a later branch write succeeds");
+    check(seen == 1, "and notifies the next registration once");
+}
+
+void test_branch_site_store_overtaken_by_retire() {
+    branch_site_overtaken("x");  // retired while its own store is held
+    branch_site_overtaken("y");  // retired between its admission and its store
+}
+
+// ---------------------------------------------------------------------------
+// §B.6.1 — a write that began against one registration does not run against the next.
+
+/** @brief Holds the first lookup of `p0` until released; the caller IS the subject. */
+struct lookup_park_t {
+    std::mutex m;               /**< @brief Guards the two flags. */
+    std::condition_variable cv; /**< @brief Signals each flag change. */
+    bool parked = false;        /**< @brief A lookup is parked. */
+    bool released = false;      /**< @brief The parked lookup may go on. */
+};
+
+std::expected<void, tr::wire::err_t> park_then_name(void* ctx, std::string_view caller,
+                                                    tr::mem::bytes_t& out, std::uint64_t&) {
+    auto& p = *static_cast<lookup_park_t*>(ctx);
+    {
+        std::unique_lock lk(p.m);
+        if (!p.parked && caller == "p0") {
+            p.parked = true;
+            p.cv.notify_all();
+            p.cv.wait(lk, [&p] { return p.released; });
+        }
+    }
+    return tr::testing::subject_into(out, caller);
+}
+
+void test_handler_write_across_retire() {
+    std::printf("§B.6.1: a handler write that began against one registration:\n");
+    graph_t g;
+    lookup_park_t park;
+    g.set_hook(&tr::graph::graph_hooks_t::subject_lookup, {park_then_name, &park});
+    const path_t at("/dev/h");
+    (void)g.register_vertex(path_t("/dev"), role_t::STORED_VALUE);
+    std::size_t first = 0;
+    std::size_t next = 0;
+    auto first_write = [&first](const tr::graph::value_t&,
+                                const tr::graph::write_ctx_t&) -> tr::graph::result_t<void> {
+        ++first;
+        return {};
+    };
+    auto next_write = [&next](const tr::graph::value_t&,
+                              const tr::graph::write_ctx_t&) -> tr::graph::result_t<void> {
+        ++next;
+        return {};
+    };
+    tr::graph::handlers_t h1;
+    h1.on_write = tr::graph::thunk(first_write);
+    const vertex_handle_t h = g.register_vertex(at, role_t::HANDLER, std::move(h1));
+    std::size_t seen = 0;
+    auto on_value = [&seen](const tr::graph::value_t&) { ++seen; };
+    std::optional<tr::graph::subscription_t> sub;
+    tr::graph::result_t<void> r{};
+    std::thread t([&] { r = g.write(h, val_u8(0x0A), "p0"); });
+    {
+        std::unique_lock lk(park.m);
+        park.cv.wait(lk, [&park] { return park.parked; });
+    }
+    check(g.retire(h).has_value(), "retired /dev/h while the write was held");
+    tr::graph::handlers_t h2;
+    h2.on_write = tr::graph::thunk(next_write);
+    check(g.try_register_vertex(at, role_t::HANDLER, std::move(h2)).has_value(),
+          "registered /dev/h again with a handler of its own");
+    auto s = g.subscribe(at, on_value);
+    check(s.has_value(), "subscribed to the next registration");
+    if (s) sub.emplace(std::move(*s));
+    {
+        const std::lock_guard lk(park.m);
+        park.released = true;
+    }
+    park.cv.notify_all();
+    t.join();
+    check(!r.has_value(), "the write is refused");
+    check(first == 0 && next == 0, "neither registration's handler ran it");
+    check(seen == 0, "and the next registration's subscriber got nothing");
+}
+
+void test_relay_write_across_retire() {
+    std::printf("§B.6.1: a relay write overtaken by a retire and a new registration:\n");
+    graph_t g;
+    const path_t at("/dev/r");
+    (void)g.register_vertex(path_t("/dev"), role_t::STORED_VALUE);
+    admit_park_t park;
+    tr::graph::handlers_t h;
+    h.on_admit = tr::graph::thunk(park);
+    const vertex_handle_t r_v = g.register_vertex(at, role_t::STORED_VALUE, std::move(h));
+    check(g.set_policy(r_v, {.retention = tr::graph::retention_t::NONE}).has_value(),
+          "/dev/r retains nothing");
+    std::size_t seen = 0;
+    auto on_value = [&seen](const tr::graph::value_t&) { ++seen; };
+    std::optional<tr::graph::subscription_t> sub;
+    tr::graph::result_t<void> r{};
+    std::thread t([&] { r = g.write(r_v, val_u8(0x0A)); });
+    {
+        std::unique_lock lk(park.m);
+        park.cv.wait(lk, [&park] { return park.parked; });
+    }
+    check(g.retire(r_v).has_value(), "retired /dev/r under the held write");
+    check(g.try_register_vertex(at, role_t::STORED_VALUE).has_value(), "registered it again");
+    auto s = g.subscribe(at, on_value);
+    check(s.has_value(), "subscribed to the next registration");
+    if (s) sub.emplace(std::move(*s));
+    {
+        const std::lock_guard lk(park.m);
+        park.released = true;
+    }
+    park.cv.notify_all();
+    t.join();
+    check(!r.has_value() && r.error() == status_t::NOT_FOUND, "the write answers NOT_FOUND");
+    check(seen == 0, "the next registration's subscriber got nothing");
+    check(g.delivery_drops().no_target == 1, "the refused write is counted once");
+}
+
+// ---------------------------------------------------------------------------
+// §B.6.1 — a read that began against one registration does not read the next.
+
+/**
+ * @brief Run @p op (a read as `p0`) on a thread, held while `/dev/s` is retired
+ *        and registered again as a HANDLER whose seams count their calls; then check the read is
+ *        refused and the new registration's seams never ran.
+ */
+void read_across_retire(
+    const char* what,
+    const std::function<tr::graph::result_t<tr::graph::value_ref_t>(graph_t&, vertex_handle_t)>&
+        op) {
+    std::printf("§B.6.1: %s that began against one registration:\n", what);
+    graph_t g;
+    lookup_park_t park;
+    g.set_hook(&tr::graph::graph_hooks_t::subject_lookup, {park_then_name, &park});
+    const path_t at("/dev/s");
+    (void)g.register_vertex(path_t("/dev"), role_t::STORED_VALUE);
+    auto old_read = [] { return tr::graph::value_ref_t::composed(val_u8(0x0A)); };
+    auto old_children = []() -> tr::graph::result_t<tr::view::view_t> { return val_u8(0x0A); };
+    tr::graph::handlers_t h1;
+    h1.on_read = tr::graph::thunk(old_read);
+    h1.on_children = tr::graph::thunk(old_children);
+    const vertex_handle_t s = g.register_vertex(at, role_t::HANDLER, std::move(h1));
+    std::size_t next = 0;
+    auto next_read = [&next] {
+        ++next;
+        return tr::graph::value_ref_t::composed(val_u8(0x0B));
+    };
+    auto next_children = [&next]() -> tr::graph::result_t<tr::view::view_t> {
+        ++next;
+        return val_u8(0x0B);
+    };
+    tr::graph::result_t<tr::graph::value_ref_t> r{};
+    std::thread t([&] { r = op(g, s); });
+    {
+        std::unique_lock lk(park.m);
+        park.cv.wait(lk, [&park] { return park.parked; });
+    }
+    check(g.retire(s).has_value(), "retired /dev/s while the read was held");
+    tr::graph::handlers_t h2;
+    h2.on_read = tr::graph::thunk(next_read);
+    h2.on_children = tr::graph::thunk(next_children);
+    check(g.try_register_vertex(at, role_t::HANDLER, std::move(h2)).has_value(),
+          "registered /dev/s again with seams of its own");
+    {
+        const std::lock_guard lk(park.m);
+        park.released = true;
+    }
+    park.cv.notify_all();
+    t.join();
+    check(!r.has_value(), "the read is refused");
+    check(next == 0, "the next registration's seam never ran for it");
+}
+
+void test_read_across_retire() {
+    read_across_retire("a handler read",
+                       [](graph_t& g, vertex_handle_t s) { return g.read(s, "p0"); });
+    read_across_retire("a :children read", [](graph_t& g, vertex_handle_t s) {
+        const path_t children("/dev/s:children");
+        return g.read(s, children.field(), "p0");
+    });
+}
 }  // namespace
 
 int main() {
@@ -385,6 +721,11 @@ int main() {
     test_subtree();
     test_idempotent_and_silent();
     test_retire_generation();
+    test_store_overtaken_by_retire();
+    test_branch_site_store_overtaken_by_retire();
+    test_handler_write_across_retire();
+    test_relay_write_across_retire();
+    test_read_across_retire();
     test_concurrent_read_vs_retire();
 
     return tr::testing::summary("retire");

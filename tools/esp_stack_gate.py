@@ -84,7 +84,13 @@ STACK_PINS = {
     # so the pin moves to 5,392 B; no frame that was pinned before grew. The path through a
     # branch write fell from 9,536 B to 5,392 B. Then cut by 96 B: the decode is scoped and
     # parse_branch_node kept out of line, so write_branch's frame is 288 B, not 384 B.
-    "borrowed": 5296,
+    # #3060: +80 B. One 4-byte word, the registration generation, is carried down the write
+    # path and rounds four frames up by 16 B each: dispatch_edge_target (80 -> 96 B),
+    # store_value's rope overload (96 -> 112 B), handler_write_rope, and handler_write net of
+    # the write context, whose 32 B moved from handler_write (80 -> 64 B) into
+    # handler_write_rope (144 -> 208 B). The last 16 B is one more saved register in
+    # handler_write_rope. Measured in the pinned IDF image (transport_footprint, esp32c6).
+    "borrowed": 5376,
     # #2871: 6,864 B at 9964668f0, cut by 352 B by the same reply table and framing merges; the
     # multi-link terminus (rope tier) keeps its name copy. (Receive and terminus path alone:
     # 5,776 B at v0.21.0, 6,048 B at 9964668f0, 5,792 B here.)
@@ -95,7 +101,8 @@ STACK_PINS = {
     # and 16 B for rx_for evaluated before the resolve call.
     # #3070: +16 B in on_frame_rope_impl (608 -> 624 B), the mount descent carries the resolved
     # session to the egress. Measured in the pinned IDF image (transport_footprint, esp32c6).
-    "owning": 6640,
+    # #3060: +80 B, the same five frames as the borrowed row.
+    "owning": 6720,
 }
 
 ROOT = r"^tr::net::esp_ws_client_link_t::recv_loop\(\)$"
