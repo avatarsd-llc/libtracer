@@ -2074,7 +2074,7 @@ void fwd_router_t::refuse_unserved_type(std::byte type, std::string_view inbound
 template <class Cursor>
 void fwd_router_t::route_fwd_forward(std::string_view inbound_name,
                                      const child_rx_ctx_t* inbound_ctx, bool from_peer,
-                                     const Cursor& cur_src, peer_route_t child,
+                                     const Cursor& cur_src, const peer_route_t& child,
                                      const fwd_pre_t& pre) {
     // Who this frame is for: the session the hop named, or on a flat link the connection present
     // here. Read before anything below can wait on a draw; at most one of the two is valid (a

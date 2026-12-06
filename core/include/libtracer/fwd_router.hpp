@@ -1700,7 +1700,7 @@ class fwd_router_t {
      */
     template <class Cursor>
     void route_fwd_forward(std::string_view inbound_name, const child_rx_ctx_t* inbound_ctx,
-                           bool from_peer, const Cursor& cur, peer_route_t child,
+                           bool from_peer, const Cursor& cur, const peer_route_t& child,
                            const fwd_pre_t& pre);
     /**
      * @brief What an escape-headed `dst`'s head arm — RFC-0029's PAIR (`route_pair_forward`)
