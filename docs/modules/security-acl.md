@@ -75,6 +75,11 @@ typed parse/build pair lives with the policy rather than in the codec:
 back into bytes. Keeping them here is why an ACE test needs no hand-rolled byte
 builder.
 
+The same section states where a subscription is authorized: once, at the vertex
+it sits on, so a descendant's stricter ACEs do not hide its values from a
+subscriber admitted at an ancestor (§`0x0A`, *Where a subscription is
+authorized*).
+
 An `ace_t` views its subject rather than owning it, so an ACE is a plain value
 that copies for free. What owns the bytes depends on where the ACE came from:
 `parse_acl` writes its ACEs into a core array the caller supplies, and their

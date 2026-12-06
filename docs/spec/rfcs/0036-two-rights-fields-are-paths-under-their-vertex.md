@@ -215,7 +215,8 @@ the owner's.
 
 - **Why READ is enough for the caller's own entry.** A subscription delivers what a read of `v`
   would return, when it changes. Requiring READ means a caller cannot subscribe to data it may not
-  read. Clearing or toggling one's own entry gives no power beyond what the caller already had,
+  read (scoped by §Erratum (2026-12-06): the test is at the vertex the subscription sits on).
+  Clearing or toggling one's own entry gives no power beyond what the caller already had,
   because it could let the edge lapse by leaving.
 - **Why everyone else's is the owner's.** Clearing, suspending or retargeting another party's
   subscription decides what that party receives. No right on `v` should carry that decision. The
@@ -518,3 +519,32 @@ The maintainer's direction of 2026-10-10 is "two rights, and `:` fields are path
 vertex". This document turned it into normative text and mapped it onto every gate in the
 reference core. The maintainer accepted it on 2026-10-10 and ruled "all rec" on the seven
 questions in §12.
+
+## Erratum (2026-12-06) — §3.4's "cannot subscribe to data it may not read" is scoped to the vertex the subscription sits on ([#3058](https://github.com/avatarsd-llc/libtracer/issues/3058))
+
+**What the text said.** §3.4, "Why READ is enough for the caller's own entry": *"A subscription
+delivers what a read of `v` would return, when it changes. Requiring READ means a caller cannot
+subscribe to data it may not read."* Read alone, the second sentence covers every value the
+subscription delivers.
+
+**What the behaviour is.** A subscription is authorized at the vertex it sits on: the
+`:subscribers[]` append needs READ on `v`, and that is the whole test. Every subscription is a
+subtree subscription (RFC-0005), so a write to `v` or to any descendant of `v` is delivered to it
+as written. Delivery of a descendant's value is not re-checked against that descendant's own ACEs,
+and an owner's `propagate` sweep delivers the same way. A descendant whose own ACEs are stricter
+than `v`'s therefore does not hide its values from a subscriber authorized at `v`. The composed
+branch read is the operation that does test each descendant: it prunes every one the caller may
+not READ (RFC-0016 §B).
+
+**Which change made them diverge.** None did: the sentence was wider than the behaviour when it
+was written. Vertical bubbling of the written TLV is RFC-0005's rule and predates this RFC, and
+§4 lists every gate this RFC changed. No delivery gate is among them.
+
+**The correction.** The sentence reads: a subscription is authorized at the vertex it sits on;
+delivery of descendants' values is not re-checked against their own ACEs. Reference/05 §`0x0A`
+carries the same statement as an informative paragraph, with the layout advice that follows from
+it. Nothing else in §3.4 changes: the holder test, the table and the target's fan-in gate stand.
+
+**Instrument: erratum, not amendment** ([GOVERNANCE.md](../../../.github/GOVERNANCE.md)). **No
+wire surface moves**: no TLV, verb, right, gate, error code or conformance vector changes, and a
+conforming implementation does exactly what it did before.
