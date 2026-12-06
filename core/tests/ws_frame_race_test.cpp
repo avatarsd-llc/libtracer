@@ -37,6 +37,11 @@
  *
  * Run under TSan (`setarch $(uname -m) -R`) and ASan+UBSan as well as plain: the queue's
  * slots and the writer role cross threads.
+ *
+ * The receiving end of each arm draws from a `source_backend_t` over the platform heap, which
+ * serves every frame size here. The frames run past the receive-source capacity a heap-rooted
+ * build gives its default rx backend (`config_t::kRxMaxSegment`, 32 KiB on the NARROW preset),
+ * and what is under test is the egress race, not that capacity.
  */
 
 #include <array>
@@ -57,6 +62,7 @@
 
 #include "libtracer/mem_heap.hpp"
 #include "libtracer/mem_source.hpp"
+#include "libtracer/mem_source_backend.hpp"
 #include "libtracer/transport_ws.hpp"
 #include "test_support.hpp"
 
@@ -298,7 +304,8 @@ void test_client_queue_race() {
     std::printf("client -> server: two publishers, one queued link, frames stay whole:\n");
     live_count_source_t egress;  // outlives the client, which returns its blocks on the way out
     race_sink_t sink;  // before the transports: they join their recv threads before it dies
-    tr::net::ws_server_transport_t server(0);
+    tr::mem::source_backend_t rx(tr::mem::heap_source());  // serves every size (file header)
+    tr::net::ws_server_transport_t server(0, {.memory = {.rx = &rx}});
     check(server.ok(), "server listening");
     server.set_receiver(sink);
     tr::net::ws_client_transport_t client("127.0.0.1", server.local_port(),
@@ -344,7 +351,9 @@ void test_server_two_doors_race() {
     // tests frame integrity, not liveness, so the cap of 1 gives each door the whole window.
     tr::net::ws_server_transport_t server(0, {.max_peers = 1, .peer_named = tr::net::kBusLinks});
     check(server.ok(), "server listening");
-    tr::net::ws_client_transport_t client("127.0.0.1", server.local_port());
+    tr::mem::source_backend_t rx(tr::mem::heap_source());  // serves every size (file header)
+    tr::net::ws_client_transport_t client("127.0.0.1", server.local_port(),
+                                          {.memory = {.rx = &rx}});
     check(client.ok(), "client connected");
     client.set_receiver(sink);
     client.start_receiving();

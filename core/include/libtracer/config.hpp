@@ -529,7 +529,8 @@ struct default_config_t {
      * no static byte, and `tr::mem::default_root()`, `value_source()`, `table_source()` and
      * `net_source()` are `tr::mem::heap_source()`, `heap_backend()` and `net_backend()` the
      * platform heap. The trade-off: every default the application has not redirected draws
-     * from the heap, unbounded, and the no-heap link check (ADR-0083 Decision 1) does not hold
+     * from the heap, unbounded except for a received frame's segment (@ref kRxMaxSegment), and
+     * the no-heap link check (ADR-0083 Decision 1) does not hold
      * for that image; it is a deliberate exception for an application that injects its own
      * sources everywhere. A nonzero value is at least the smallest row of
      * @ref default_config_t::kSizeClasses.
@@ -544,6 +545,36 @@ struct default_config_t {
      * the heap-rooted build.
      */
     static constexpr std::size_t kArenaBytes = 32768;
+
+    /**
+     * @brief The receive-source capacity of a heap-rooted build: the largest receive segment
+     *        its default rx backend draws (`%tr::mem::heap_backend()`, which is also
+     *        `%tr::mem::net_backend()` there).
+     *
+     * Read only where `%tr::mem::kHeapRoot` is `true`. There the platform heap is the default
+     * root and reports no capacity of its own, so the build states one here:
+     * `%tr::mem::heap_backend_t::max_segment_size()` answers this value. A frame above it is a
+     * resource refusal, in the same class as an exhausted source: nothing is drawn for it, and
+     * the peer is not told. A length-prefixed stream link (TCP) reads the body past, counts it
+     * in `dropped_rx` and stays up. A UDP link refuses the datagram whole and counts it in
+     * `malformed_rx`, as for any datagram over its cap. A WebSocket link already caps a frame
+     * at the smaller of its `max_frame` and the backend's capacity, so a frame over this
+     * receiver's capacity is counted in `malformed_rx` and the connection fails, as for any
+     * frame over its cap. No frame is ever truncated.
+     *
+     * It is this receiver's capacity, not a protocol limit, and changes no wire byte: the TLV
+     * length bound and each link's configured `max_frame` are untouched. An application that
+     * injects its own rx backend is bounded by that backend's own capacity instead, unless
+     * what it injects is the heap root's own `%tr::mem::heap_backend()`. Not read on a
+     * slab-pool or static-arena build: a static arena refuses an oversized draw by value, and
+     * the host slab pool remains unbounded, as it always was.
+     *
+     * Default 16 MiB, the length-prefix framer's default frame cap, so a hosted heap-rooted
+     * build receives what it did before. The ESP-IDF component binds
+     * `CONFIG_LIBTRACER_RX_MAX_SEGMENT` (default 32 KiB). Override fragment:
+     * `static constexpr std::size_t kRxMaxSegment = 32768;`
+     */
+    static constexpr std::size_t kRxMaxSegment = std::size_t{16} * 1024 * 1024;
 
     /**
      * @brief Bytes of the static THREAD-STACK arena behind `tr::mem::stack_source()` on a
@@ -1629,6 +1660,9 @@ inline constexpr std::size_t kThreadStackArenaBytes = tr::graph::config_t::kThre
  *        `tr::mem::default_root()` is `tr::mem::heap_source()`.
  */
 inline constexpr bool kHeapRoot = !kSlabPool && kArenaBytes == 0;
+/** @brief @ref tr::graph::default_config_t::kRxMaxSegment for this build. */
+inline constexpr std::size_t kRxMaxSegment = tr::graph::config_t::kRxMaxSegment;
+static_assert(kRxMaxSegment != 0, "kRxMaxSegment 0 would refuse every received frame");
 
 /** @brief @ref tr::graph::default_config_t::kCxxExceptions for this build. */
 inline constexpr bool kCxxExceptions = tr::graph::config_t::kCxxExceptions;

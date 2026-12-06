@@ -458,6 +458,14 @@ segment_ptr_t segment_alloc(mem::mem_backend_t& backend, std::size_t size) {
 }
 
 rx_block_t alloc_rx(mem::mem_backend_t& backend, std::size_t len) noexcept {
+    // On a heap-rooted build the platform heap refuses by value only when exhausted, so a
+    // frame above the backend's capacity is refused here, before anything is drawn: a
+    // resource refusal, like an exhausted source. On other builds alloc_rx is unchanged: a
+    // bounded source (a pool, an arena) refuses an oversized draw by value, and the host
+    // default remains unbounded.
+    if constexpr (mem::kHeapRoot) {
+        if (len > backend.max_segment_size()) return {};
+    }
     // The loan is taken only where it is free (the reserve lands in the frame's own size
     // class), and only on memory the graph can lay a record in: host bytes, aligned for the
     // record's words, with room for both.

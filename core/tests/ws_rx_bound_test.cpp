@@ -49,6 +49,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -418,7 +419,9 @@ void test_partial_frame_under_the_cap_is_held_then_delivered() {
 
     const std::size_t rss_before = peak_rss_bytes();
 
-    std::vector<std::byte> payload(kSmallCap);
+    // The honored cap: `max_frame`, or the default rx backend's capacity where that is smaller
+    // (a heap-rooted build's `config_t::kRxMaxSegment`).
+    std::vector<std::byte> payload(server.effective_max_frame());
     for (std::size_t i = 0; i < payload.size(); ++i) payload[i] = static_cast<std::byte>(i * 7);
     check(write_bytes(cfd, masked_client_header(ws::opcode_t::BINARY, payload.size())),
           "the at-the-cap header was written");
@@ -661,17 +664,57 @@ void test_effective_cap_is_the_min_of_the_two_seams() {
     const tr::net::ws_server_transport_t tight(0, {.max_frame = 1024});
     check(tight.effective_max_frame() == 1024, "a max_frame narrower than the backend wins");
 
+    // The default rx backend's capacity: unbounded on a slab-pool or arena build, the
+    // receive-source capacity `config_t::kRxMaxSegment` on a heap-rooted one.
+    const std::size_t default_cap = std::min(tr::net::ws_server_transport_t::kMaxFrame,
+                                             tr::mem::net_backend().max_segment_size());
     const tr::net::ws_server_transport_t plain(0);
-    check(plain.effective_max_frame() == tr::net::ws_server_transport_t::kMaxFrame,
-          "and the default is the shared kMaxFrame, one home with tcp/quic/webtransport");
+    check(plain.effective_max_frame() == default_cap,
+          "and the default is the shared kMaxFrame, one home with tcp/quic/webtransport, bounded "
+          "by the default rx backend's capacity");
 
     // Tighten-only (#1035): a configured value ABOVE the protocol default cannot widen the
-    // ingress cap — it is clamped to kMaxFrame at assignment (configured_cap). Non-vacuous:
-    // without the clamp the heap backend's unbounded max_segment_size lets 32 MiB through.
+    // ingress cap — it is clamped to kMaxFrame at assignment (configured_cap). Non-vacuous
+    // wherever the default rx backend is unbounded: without the clamp its max_segment_size
+    // lets 32 MiB through.
     const tr::net::ws_server_transport_t wide(
         0, {.max_frame = 2 * tr::net::ws_server_transport_t::kMaxFrame});
-    check(wide.effective_max_frame() == tr::net::ws_server_transport_t::kMaxFrame,
+    check(wide.effective_max_frame() == default_cap,
           "a max_frame ABOVE the default is clamped to kMaxFrame — tighten-only, never raise");
+}
+
+/**
+ * @brief A frame over the rx backend's capacity is over the link's cap: counted in
+ *        `malformed_rx`, nothing delivered, and the connection fails.
+ *
+ * `max_frame` is left wide, so the only bound the 1 KiB-slot pool can impose is its
+ * `max_segment_size`, which the cap takes as `min(max_frame, max_segment_size())`. A
+ * heap-rooted build's default rx backend reports `config_t::kRxMaxSegment` the same way, so
+ * this is the path a frame above that capacity takes on a WebSocket link.
+ */
+void test_header_above_receive_capacity_fails_the_connection() {
+    std::printf("ws server — a header above the rx backend's capacity fails the connection:\n");
+    std::vector<std::byte> slab(4u * (1024u + 512u));
+    tr::mem::pool_t pool(slab, /*slot_payload=*/1024);
+    frame_sink_t sink;
+    tr::net::ws_server_transport_t server(0, {.memory = {.rx = &pool}, .max_frame = 1u << 20});
+    check(server.effective_max_frame() == pool.max_segment_size(), "the pool bounds the cap");
+    server.set_receiver(sink);
+    const int cfd = tcp_connect(server.local_port());
+    check(cfd >= 0 && raw_handshake(cfd), "raw client handshaken");
+    check(wait_for_peers(server, 1, 2s), "the server registered the peer as open");
+
+    const std::vector<std::byte> header =
+        masked_client_header(ws::opcode_t::BINARY, pool.max_segment_size() + 1);
+    check(write_bytes(cfd, header), "a header declaring one byte above the capacity was written");
+    check(wait_until([&] { return server.drop_stats().malformed_rx == 1; }, 2s),
+          "malformed_rx ticked exactly once");
+    check(server.drop_stats().dropped_rx == 0, "and nothing was counted as backpressure");
+    check(sink.count() == 0, "nothing was delivered");
+    bool closed = false;
+    (void)read_until(cfd, [](const std::vector<std::byte>& b) { return !b.empty(); }, 2s, &closed);
+    check(closed, "the server failed the connection");
+    ::close(cfd);
 }
 
 /**
@@ -953,6 +996,7 @@ int main() {
     test_tiny_fragments_are_charged_their_segment();
     test_assembly_draws_no_heap_per_fragment();
     test_effective_cap_is_the_min_of_the_two_seams();
+    test_header_above_receive_capacity_fails_the_connection();
     test_backend_exhaustion_is_counted_backpressure();
     test_delivered_rope_table_comes_from_the_rx_source();
     test_refused_materialize_is_counted(false);

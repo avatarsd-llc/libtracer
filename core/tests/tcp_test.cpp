@@ -319,8 +319,9 @@ void test_settings_max_frame() {
  * @brief A :settings max_frame is TIGHTEN-ONLY (#1035): a configured value ABOVE kMaxFrame is
  *        clamped to it, so a prefix just past the 16 MiB protocol default stays malformed even
  *        under a 32 MiB config — a config-writable key cannot widen the ingress buffering bound.
- *        Non-vacuous: without the clamp the 32 MiB cap ACCEPTS the prefix (the heap backend's
- *        max_segment_size is unbounded) and drop_stats().malformed_rx never ticks.
+ *        Non-vacuous on every build: the TCP header compares the length only against max_frame,
+ *        so without the clamp the 32 MiB cap ACCEPTS the prefix and drop_stats().malformed_rx
+ *        never ticks.
  */
 void test_settings_max_frame_cannot_raise_the_cap() {
     std::printf("TCP transport — a :settings max_frame above the default is clamped:\n");
@@ -353,12 +354,17 @@ void test_settings_max_frame_cannot_raise_the_cap() {
  *        instrument for "the refusal happened BEFORE any allocation proportional to the declared
  *        length", which a `drop_stats().malformed_rx` count alone cannot show.
  *
+ * An optional @p cap is its capacity: it reports it (`max_segment_size`) and refuses a larger
+ * draw by value, as a bounded source does. Every request is recorded before that refusal, so
+ * a frame above the capacity that still reached `alloc` would be seen.
+ *
  * @note `alloc` runs on the transport's recv thread while the test reads the counters, so both are
  *       atomics rather than a plain size/count pair.
  */
 class alloc_watch_backend_t final : public tr::mem::mem_backend_t {
    public:
-    alloc_watch_backend_t() noexcept : mem_backend_t("alloc_watch") {}
+    explicit alloc_watch_backend_t(std::size_t cap = ~std::size_t{0}) noexcept
+        : mem_backend_t("alloc_watch"), cap_(cap) {}
 
     tr::view::segment_t* alloc(std::size_t size,
                                tr::mem::alloc_hint_t hint = tr::mem::alloc_hint_t::NONE) override {
@@ -367,13 +373,14 @@ class alloc_watch_backend_t final : public tr::mem::mem_backend_t {
         while (size > seen) {
             if (largest_.compare_exchange_weak(seen, size, std::memory_order_relaxed)) break;
         }
+        if (size > cap_) return nullptr;
         return tr::mem::heap_backend().alloc(size, hint);
     }
     void destroy(tr::view::segment_t* seg) noexcept override {
         tr::mem::heap_backend().destroy(seg);
     }
     [[nodiscard]] std::size_t max_segment_size() const noexcept override {
-        return tr::mem::heap_backend().max_segment_size();
+        return std::min(cap_, tr::mem::heap_backend().max_segment_size());
     }
 
     /** @brief How many allocations have been asked of this backend so far. */
@@ -386,6 +393,7 @@ class alloc_watch_backend_t final : public tr::mem::mem_backend_t {
     }
 
    private:
+    std::size_t cap_;
     std::atomic<std::size_t> calls_{0};
     std::atomic<std::size_t> largest_{0};
 };
@@ -568,6 +576,50 @@ void test_backpressure_drain() {
           "framing sync survived the drained frames (byte-identical delivery)");
     check(listener.drop_stats().malformed_rx == 0,
           "no malformed prefixes — the stream never desynced");
+}
+
+/**
+ * @brief A frame above the receive source's capacity is a resource refusal: nothing is drawn
+ *        for it, its body is read past and counted in `dropped_rx`, the link stays up and the
+ *        next frame within the capacity is delivered. The peer is not told.
+ *
+ * The backend's capacity is 1 KiB. On every build the frame above it is shed the same way. On a
+ * heap-rooted build the refusal is `view::alloc_rx`'s, made before any draw, so the backend is
+ * never even asked (`largest()`); elsewhere the backend refuses it by value. On a heap-rooted
+ * build the default rx backend reports `config_t::kRxMaxSegment` the same way.
+ */
+void test_frame_above_receive_capacity_is_shed() {
+    std::printf("TCP transport — a frame above the receive source's capacity is shed whole:\n");
+    constexpr std::size_t kCap = 1024;
+    frame_sink_t sink;
+    auto rx = [&](std::span<const std::byte> f) { sink.push(f); };
+    alloc_watch_backend_t watch(kCap);
+    tcp_transport_t listener(std::uint16_t{0}, {.memory = {.rx = &watch}});
+    check(listener.ok(), "listener bound over a 1 KiB receive source");
+    listener.set_receiver(rx);
+    tcp_transport_t dialer("127.0.0.1", listener.local_port());
+    dialer.start_receiving();
+
+    const auto over = test_frame(kCap + 1, 0x11);
+    const auto next = test_frame(kCap, 0x22);
+    dialer.send(over);
+    dialer.send(next);
+
+    check(sink.wait_for_count(1, 3000ms), "the next frame within the capacity is delivered");
+    check(listener.drop_stats().dropped_rx == 1, "the frame above it is counted in dropped_rx");
+    check(listener.drop_stats().malformed_rx == 0, "never as malformed: the stream kept framing");
+    check(sink.count() == 1 && sink.at(0) == next, "byte-identical delivery after the shed frame");
+    if constexpr (tr::mem::kHeapRoot)
+        check(watch.largest() <= kCap, "nothing was drawn for the frame above the capacity");
+    check(listener.link_up() && dialer.link_up(), "the link stayed up");
+    if constexpr (tr::mem::kHeapRoot) {
+        check(tr::mem::heap_backend().max_segment_size() == tr::mem::kRxMaxSegment &&
+                  tr::mem::net_backend().max_segment_size() == tr::mem::kRxMaxSegment,
+              "the heap root's default rx backend reports kRxMaxSegment");
+    } else {
+        check(tr::mem::heap_backend().max_segment_size() == ~std::size_t{0},
+              "elsewhere the heap backend keeps the unbounded default");
+    }
 }
 
 void test_scatter_gather() {
@@ -1855,6 +1907,7 @@ int main() {
     test_settings_max_frame_boundary();
     test_view_delivery_segment_identity();
     test_backpressure_drain();
+    test_frame_above_receive_capacity_is_shed();
     test_scatter_gather();
     test_two_nodes_over_tcp();
     test_config_constructed_tcp();

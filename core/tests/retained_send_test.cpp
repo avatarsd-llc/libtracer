@@ -13,6 +13,11 @@
  *    whole, in per-thread order, and accounted for. The retained path is proven taken (a send
  *    returned with the queue still holding its value). Once the link drains, every value is
  *    back to its caller's one reference.
+ *
+ * The listener draws from a `source_backend_t` over the platform heap, which serves every frame
+ * size here. The frames run past the receive-source capacity a heap-rooted build gives its
+ * default rx backend (`config_t::kRxMaxSegment`, 32 KiB on the NARROW preset), and what is under
+ * test is the sender's retention, not that capacity.
  */
 
 #include <array>
@@ -28,6 +33,7 @@
 #include <utility>
 #include <vector>
 
+#include "libtracer/mem_source_backend.hpp"
 #include "libtracer/tracer.hpp"
 #include "test_support.hpp"
 
@@ -158,7 +164,8 @@ void test_tcp_retained_race() {
     std::size_t retained_queued = 0;
     for (int round = 0; round < 12; ++round) {
         race_sink_t sink;
-        tcp_transport_t listener(std::uint16_t{0});
+        tr::mem::source_backend_t rx_src(tr::mem::heap_source());  // serves every size (header)
+        tcp_transport_t listener(std::uint16_t{0}, {.memory = {.rx = &rx_src}});
         auto rx = [&sink](span_t f) { sink.on_frame(f); };
         listener.set_receiver(rx);
         tcp_transport_t dialer("127.0.0.1", listener.local_port());

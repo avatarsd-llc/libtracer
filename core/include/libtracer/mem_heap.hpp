@@ -342,6 +342,39 @@ inline void value_block_release(void* p, std::size_t bytes, std::size_t align) n
     }
 }
 
+/**
+ * @brief The heap-rooted base of @ref tr::mem::heap_backend_t: the receive-source capacity,
+ *        `kRxMaxSegment`.
+ *
+ * Only a heap-rooted build gives the backend a receive-source capacity. A template, so that
+ * every other build never instantiates it: there the class does not exist, the backend derives
+ * from @ref mem_backend_t directly, exactly as before the capacity existed, and a receive path
+ * that reads `max_segment_size` through a `mem_backend_t` sees the one default it always saw.
+ *
+ * @tparam HeapRoot `kHeapRoot`. It only defers the class to the build that names it.
+ */
+template <bool HeapRoot>
+class heap_root_backend_base_t : public mem_backend_t {
+   public:
+    /**
+     * @brief The largest segment a receive draws from this backend: the build's receive-source
+     *        capacity `%tr::graph::default_config_t::kRxMaxSegment`.
+     *
+     * On the heap root this backend is the default rx backend (`%tr::mem::net_backend()` is
+     * this one), and the platform heap reports no capacity of its own, so the build states it.
+     * A frame above it is a resource refusal: `%tr::view::alloc_rx` draws nothing for it.
+     */
+    [[nodiscard]] std::size_t max_segment_size() const noexcept override { return kRxMaxSegment; }
+
+   protected:
+    using mem_backend_t::mem_backend_t;
+};
+
+/** @brief @ref tr::mem::heap_backend_t's base: @ref heap_root_backend_base_t on a heap-rooted
+ *         build, the plain @ref mem_backend_t on every other. */
+using heap_backend_base_t =
+    std::conditional_t<kHeapRoot, heap_root_backend_base_t<kHeapRoot>, mem_backend_t>;
+
 }  // namespace detail
 
 /**
@@ -367,10 +400,14 @@ inline void value_block_release(void* p, std::size_t bytes, std::size_t align) n
  * draw this backend no longer makes on a host. The slab pool's classes have no such cliff: a
  * 1024 B value's 1072 B block is one 1152 B class block, from the same cache a 1000 B one comes
  * from. `bench_forward_heap`'s `allocs=` pins count the small-value case.
+ *
+ * @par Receive capacity
+ * On a heap-rooted build it reports `%tr::graph::default_config_t::kRxMaxSegment` as its
+ * receive capacity (`max_segment_size()`); every other build keeps the unbounded default.
  */
-class heap_backend_t final : public mem_backend_t {
+class heap_backend_t final : public detail::heap_backend_base_t {
    public:
-    heap_backend_t() noexcept : mem_backend_t("mem_heap") {}
+    heap_backend_t() noexcept : detail::heap_backend_base_t("mem_heap") {}
 
     /** @brief The block alignment a heap segment is drawn at. */
     static constexpr std::size_t kBlockAlign = segment_block_align(alignof(std::max_align_t));
@@ -407,6 +444,7 @@ class heap_backend_t final : public mem_backend_t {
     /** @brief The payload follows a header padded to @ref kBlockAlign. */
     [[nodiscard]] std::size_t alignment() const noexcept override { return kBlockAlign; }
 
+    /** @brief The module-set tag: `%backend_tag::HEAP`. */
     [[nodiscard]] backend_tag tag() const noexcept override { return backend_tag::HEAP; }
 
     // Module-set traits (ADR-0047 §2). `needs_cache_ops` is read by `mem::transfer`.
@@ -549,9 +587,14 @@ struct rx_block_t {
  *   under its `max_segment_size`.
  * Anywhere else it draws a plain `len`-byte block at offset 0, still a correct frame for every
  * reader. Either way it makes ONE request: a backend that refuses the reserved block is
- * backpressure, not a cue to ask again smaller.
+ * backpressure, not a cue to ask again smaller. On a heap-rooted build a frame longer than the
+ * backend's `max_segment_size` makes none: it is above this receiver's capacity, a resource
+ * refusal in the same class as an exhausted source. Elsewhere this path is unchanged: a bounded
+ * source (a pool, an arena) refuses an oversized draw by value, and the host default remains
+ * unbounded.
  *
- * @retval rx_block_t{} (empty `seg`) The backend refused the block — backpressure.
+ * @retval rx_block_t{} (empty `seg`) The backend refused the block, or (heap-rooted build)
+ *         @p len is above its `max_segment_size` — backpressure either way.
  */
 [[nodiscard]] rx_block_t alloc_rx(mem::mem_backend_t& backend, std::size_t len) noexcept;
 

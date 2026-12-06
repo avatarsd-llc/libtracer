@@ -190,7 +190,15 @@ class mem_backend_t : public block_source_t {
     [[nodiscard]] virtual std::size_t alignment() const noexcept {
         return alignof(std::max_align_t);
     }
-    /** @brief The largest single segment this backend can produce. */
+    /**
+     * @brief The largest single segment this backend can produce.
+     *
+     * Read only by receive paths, as this receiver's capacity; `alloc` itself does not
+     * consult it. `%tr::mem::heap_backend_t` reports the receive-source capacity
+     * `%tr::graph::default_config_t::kRxMaxSegment` on a heap-rooted build, where a frame
+     * above a backend's capacity is refused before anything is drawn, and every other
+     * default is unbounded.
+     */
     [[nodiscard]] virtual std::size_t max_segment_size() const noexcept { return ~std::size_t{0}; }
 
     /**
