@@ -371,29 +371,29 @@ void transport_vertex_t::ctl_txn_t::destroy_link(transport_ptr_t link, mem::byte
     destroy_config_ = std::move(config);
 }
 
-void transport_vertex_t::ctl_txn_t::retire(vertex_handle_t vertex) { retire_ = vertex; }
+result_t<void> transport_vertex_t::ctl_txn_t::retire(vertex_handle_t vertex, std::size_t reserved) {
+    // Not under `ctl_m_`: a retirement gives back link holds through the `LOOKUP` doors.
+    release_lock();
+    const result_t<void> out = owner_.graph_.retire(vertex, reserved);
+    lock_.lock();
+    owner_.ctl_owner_.store(detail::this_thread_id(), std::memory_order_relaxed);
+    return out;
+}
 
-void transport_vertex_t::ctl_txn_t::park(conn_park_t* park) { park_ = park; }
+void transport_vertex_t::ctl_txn_t::park(conn_park_t* park, bool retired) {
+    park_ = park;
+    park_retired_ = retired;
+}
 
 result_t<void> transport_vertex_t::ctl_txn_t::discharge() {
     release_lock();
     result_t<void> out{};
-    // Teardown order, unchanged from when these lines ran under the lock (#494): un-route
-    // FIRST so the NAME stops resolving before anything is destroyed, then retire, then shut
-    // the socket down (an engine stops with it; its publishes already find no connection).
+    // Teardown order (#494): the identity vertex was retired in phase 1 (`retire`); here the
+    // un-route comes FIRST so the NAME stops resolving before anything is destroyed, then the
+    // socket is shut down (an engine stops with it; its publishes already find no connection).
     if (!unroute_.empty()) {
         (void)owner_.router_.remove_child(unroute_.view());
         unroute_.clear();
-    }
-    bool retired = false;
-    if (retire_) {
-        const vertex_handle_t vertex = *retire_;
-        retire_.reset();
-        // Every retire here comes with its connection's park. A bus connection reserved its
-        // identity seam's entry at creation; the retire consumes it, a refused one leaves it.
-        assert(park_ != nullptr && "ctl_txn_t: a connection's retire comes with its park");
-        out = owner_.graph_.retire(vertex, conn_park_t::slots(park_->bus) - 1);
-        retired = out.has_value();
     }
     // Every step below waits on the link's own callbacks, and one of them may be inside a
     // control-plane operation waiting for `ops_m_` (a SPEC or removal that arrived on that
@@ -415,9 +415,9 @@ result_t<void> transport_vertex_t::ctl_txn_t::discharge() {
         // there.
         if (p->link) p->link->shut_down();
         // Its entry was reserved at creation, so this park cannot be refused. A refused retire
-        // (counted and returned in `out`) keeps the block for the graph's lifetime instead, and
-        // gives back every entry the connection reserved.
-        if (retired)
+        // (counted by the graph) keeps the block for the graph's lifetime instead, and gives
+        // back every entry the connection reserved.
+        if (park_retired_)
             owner_.graph_.park_reserved({p, [](void* c) {
                                              auto* const park = static_cast<conn_park_t*>(c);
                                              mem::drop_in(park->graph->table_source(), park);
@@ -552,7 +552,7 @@ transport_vertex_t::~transport_vertex_t() {
     // connection, because each collects one connection's phase 2.
     for (bool more = true; more;) {
         ctl_txn_t txn(*this, ctl_scope_t::OPERATION);
-        more = !conns_.empty() && remove_connection_locked(txn, conns_.at(0).key).has_value();
+        more = !conns_.empty() && remove_connection_locked(txn, conns_.at(0).key, true).has_value();
     }
     // Then the links' join (#2813). Each link removed above is shut down and parked, and the
     // graph's collect() destroys it, joining its threads. The plane's end is that point: once
@@ -872,7 +872,7 @@ result_t<void> transport_vertex_t::endpoint_write(std::string_view module, conn_
             const result_t<void> removed =
                 endpoint_remove_locked(txn, module, detail::as_string_view(payload->payload()));
             if (!removed) return removed;
-            // A removal's verdict IS the retire's, which phase 2 performs.
+            // A removal's verdict IS the retire's, which ran first; phase 2 has the rest.
             return txn.discharge();
         }
         default:
@@ -1230,8 +1230,7 @@ result_t<vertex_handle_t> transport_vertex_t::make_connection_locked(
         // The table could not grow: the rollback a refused `add_child` takes below, minus the
         // table entry. A refused emplace moves nothing out of its arguments, so `made` still
         // owns the socket, which goes to phase 2 like every other join.
-        txn.retire(*v);
-        txn.park(park);
+        txn.park(park, txn.retire(*v, conn_park_t::slots(bus) - 1).has_value());
         txn.destroy_link(std::move(made.owned), std::move(made.config));
         return std::unexpected(status_t::BACKPRESSURE);
     }
@@ -1263,8 +1262,7 @@ result_t<vertex_handle_t> transport_vertex_t::make_connection_locked(
     // string the router's (owning) name parameter is built from.
     if (!router_.add_child(qv.data(), *link, nullptr,
                            link_kind_t{.kind = conn->settings.kind, .role = effective_role})) {
-        txn.retire(*v);
-        txn.park(park);
+        txn.park(park, txn.retire(*v, conn_park_t::slots(bus) - 1).has_value());
         // The config-constructed socket's destructor JOINS its receive thread, so it is
         // handed to phase 2 like every other join (S6, #492) instead of running here under
         // `ctl_m_`; the map entry itself goes now, so nothing observes a half-built
@@ -1295,7 +1293,7 @@ result_t<vertex_handle_t> transport_vertex_t::make_connection_locked(
     // `remove_connection` takes any connection down, and the creation answers the exhausted-
     // resource status, as a refused `add_child` does above. `qv` is not read after this.
     if (!link->start_receiving()) {
-        (void)remove_connection_locked(txn, qv);
+        (void)remove_connection_locked(txn, qv, true);
         return std::unexpected(status_t::BACKPRESSURE);
     }
     // An engine-managed connection is born RESTING (RFC-0014 §4: vertex exists, no
@@ -1360,29 +1358,36 @@ result_t<void> transport_vertex_t::remove_connection(std::string_view name) {
 }
 
 /** @brief `remove_connection`'s body, for a caller that already holds `ctl_m_`. */
-result_t<void> transport_vertex_t::remove_connection_locked(ctl_txn_t& txn, std::string_view name) {
+result_t<void> transport_vertex_t::remove_connection_locked(ctl_txn_t& txn, std::string_view name,
+                                                            bool forced) {
     const std::size_t at = conns_.lower_bound(name);
     if (at == conns_.size() || conns_.at(at).key != name)
         return std::unexpected(status_t::NOT_FOUND);
     auto& entry = conns_.at(at);
-    // Everything below is COLLECTED, in the order #494 fixed and phase 2 replays:
+    // The steps, in order. The first runs now; the rest are COLLECTED and phase 2 replays them
+    // in the order #494 fixed:
     //
-    //  1. Un-route BEFORE anything is destroyed: after this the NAME resolves to nothing,
-    //     so the socket can go without a forward ever reaching freed memory.
-    //  2. Erase the entry (below, under the lock): an S5 engine's worker resolves its
-    //     connection through it on every publish (`publish_engine_state`), so from here on
-    //     it publishes nothing, and the engine stops with its link in step 4.
-    //  3. Retire the identity vertex (RFC-0009 §B.6): /net/<name> re-virginizes, so a later
+    //  1. Retire the identity vertex (RFC-0009 §B.6): /net/<name> re-virginizes, so a later
     //     connection may take the same name — which is exactly the tombstone the registry
     //     reuses. Retiring an already-retired or unregistered vertex is a no-op, so a
-    //     half-built connection tears down cleanly too.
+    //     half-built connection tears down cleanly too. It is the one step that can be
+    //     refused (a table that cannot grow, or the park at its bound: a retire takes one
+    //     slot per value seam in the subtree, and the connection reserved only its own), so
+    //     it comes first: a refusal leaves the entry, the route, the link and the
+    //     reservations as they were, and the removal can be asked again. `ops_m_` is held
+    //     across it, so `entry` and `at` still name this connection afterwards.
+    //  2. Un-route BEFORE anything is destroyed: after this the NAME resolves to nothing,
+    //     so the socket can go without a forward ever reaching freed memory.
+    //  3. Erase the entry (below, under the lock): an S5 engine's worker resolves its
+    //     connection through it on every publish (`publish_engine_state`), so from here on
+    //     it publishes nothing, and the engine stops with its link in step 4.
     //  4. Shut the owned socket down, with both locks down: it waits for no thread (#2813),
     //     and its threads are joined where it is destroyed. Then park it until a collect() that
     //     no router frame open now is still inside, so a frame already on its way into it
     //     finds a valid object. The plane's destructor is such a collect() for what it removes.
     //     A provided link is borrowed and left untouched.
     //
-    // #576: step 3 is the peer-driven append site of the value-seam park — but only for a
+    // #576: step 1 is the peer-driven append site of the value-seam park — but only for a
     // BUS link. The identity vertex bears a value seam iff it was given one at creation, and
     // that happens only when `link->bus() != nullptr` (CAN; a tcp/ws server wired
     // `peer_named = true`). Tearing down a point-to-point connection — every dial link, UDP,
@@ -1393,16 +1398,17 @@ result_t<void> transport_vertex_t::remove_connection_locked(ctl_txn_t& txn, std:
     // there: this runs on whatever thread the teardown arrived on, which is precisely the free
     // location graph_t::collect() exists to take out of the library's hands. The embedder
     // calls collect() where it knows no reader holds a seam.
+    const result_t<void> retired =
+        txn.retire(entry.value.vertex, conn_park_t::slots(entry.value.park->bus) - 1);
+    if (!retired && !forced) return retired;
     // The routing name is handed over with the entry's own key: the entry goes below, the
     // un-route happens in phase 2, and nothing is copied to bridge the two.
     txn.unroute(std::move(entry.key));
-    txn.retire(entry.value.vertex);
-    txn.park(entry.value.park);
+    txn.park(entry.value.park, retired.has_value());
     txn.destroy_link(std::move(entry.value.owned), std::move(entry.value.config));
-    // The map entry goes NOW, under the lock, while the identity vertex is still registered
-    // — so a same-name creation racing this teardown is refused `PATH_IN_USE` by
-    // `register_vertex_key` until phase 2's retire lands, and by then phase 2's un-route has
-    // landed too. There is no window in which two connections own one routing NAME.
+    // The map entry goes NOW, under the lock. A same-name creation is an `OPERATION` like
+    // this one, so it waits on `ops_m_` until phase 2's un-route has landed. There is no
+    // window in which two connections own one routing NAME.
     conns_.erase_at(at);
     return {};
 }

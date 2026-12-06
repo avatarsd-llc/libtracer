@@ -103,8 +103,9 @@ keep those two namespaces in agreement by hand.
 
 Creation and removal are ordinary writes, gated by the ordinary write path, and they collapse
 onto one control distinguished by the written TLV's type
-(`core/src/transport_vertex.cpp:transport_vertex_t::endpoint_write`). Removal un-routes first, then retires the identity
-vertex, then destroys the socket — so a forward can never reach freed memory, and the path
+(`core/src/transport_vertex.cpp:transport_vertex_t::endpoint_write`). Removal retires the identity vertex first (the one step that can be refused, and a refusal
+leaves the connection as it was), then un-routes,
+then destroys the socket — so a forward can never reach freed memory, and the path
 re-virginizes for a later connection of the same name
 ([RFC-0009](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0009-vertex-removal-and-subscriber-eviction.md) §B.6).
 
@@ -125,7 +126,7 @@ flowchart TD
     W["write /net/ws-server/conn = SPEC{name, config}"] --> G["graph_t: WRITE gate admits, then on_write"]
     G --> D{"payload TLV type"}
     D -->|"SPEC"| C["resolve the module's declaration: it fixes kind and role"]
-    D -->|"NAME"| R["remove: un-route, retire the vertex, close the socket"]
+    D -->|"NAME"| R["remove: retire the vertex, un-route, close the socket"]
     D -->|"anything else"| E["ERROR type_mismatch — never an ordinary assign"]
     C --> S{"a link staged for this module/name?"}
     S -->|"yes"| L["use the staged transport (borrowed; the caller owns it)"]

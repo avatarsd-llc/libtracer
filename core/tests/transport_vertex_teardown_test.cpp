@@ -528,8 +528,32 @@ void full_table_destruction_joins_its_links() {
     }
 }
 
-/** @brief A removal whose retire is refused keeps the shut-down link for the graph's life. */
-void refused_retire_keeps_the_link() {
+/** @brief A removal whose retire is refused changes nothing, and can be asked again. */
+void refused_retire_refuses_the_removal() {
+    gate_source_t gate;
+    graph_t g(gate);
+    fwd_router_t router(g);
+    probe_t p;
+    auto net = plane_owning_x(g, router, p);
+    const path_t x("/net/m/x");
+    gate.closed = true;
+    const auto refused = net->remove_connection("net/m/x");
+    gate.closed = false;
+    check(!refused && refused.error() == tr::graph::status_t::BACKPRESSURE,
+          "the removal answers the refused retire's status");
+    check(g.find(x.key()).has_value(), "the vertex is still registered");
+    check(net->settings_of("net/m/x").has_value() && !p.shut.load(),
+          "the connection is still listed and its link was not shut down");
+    check(net->remove_connection("net/m/x").has_value(), "asked again, the removal succeeds");
+    check(!g.find(x.key()).has_value() && p.shut.load(), "the vertex is retired, the link shut");
+    net.reset();
+    g.collect();
+    check(p.closed.load(), "and a collect() destroys it");
+}
+
+/** @brief A plane destroyed while a retire is refused keeps the shut-down link for the
+ *         graph's life. */
+void refused_retire_at_destruction_keeps_the_link() {
     gate_source_t gate;
     graph_t g(gate);
     fwd_router_t router(g);
@@ -543,10 +567,10 @@ void refused_retire_keeps_the_link() {
     }
     const path_t x("/net/m/x");
     gate.closed = true;
-    (void)net->remove_connection("net/m/x");
+    net.reset();
     gate.closed = false;
     check(g.find(x.key()).has_value(), "the retire was refused (the vertex is still registered)");
-    check(p.shut.load(), "the removal shut the link down anyway");
+    check(p.shut.load(), "the destruction shut the link down anyway");
     g.collect();
     g.collect();
     check(!p.closed.load(), "and collect() keeps it, since the vertex still names it");
@@ -570,7 +594,8 @@ int main() {
         forward_held_across_collects();
         origination_held_across_collects();
         listing_in_flight_across_removal();
-        refused_retire_keeps_the_link();
+        refused_retire_refuses_the_removal();
+        refused_retire_at_destruction_keeps_the_link();
     }
     return tr::testing::summary("transport_vertex_teardown");
 }

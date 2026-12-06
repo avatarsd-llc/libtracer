@@ -1170,11 +1170,14 @@ struct default_config_t {
      *
      * The park holds what retirement unpublished until no reader can still reach it: a
      * retired value seam, a removed connection's link, a creator endpoint's context. Every
-     * live owner also holds its slots from creation, so its teardown is never refused: a
+     * live owner also holds its slots from creation, for the vertices it registers itself: a
      * point-to-point connection 1, a bus connection 2 (its identity seam parks too), a
      * declared module's creator endpoint 2. The bound therefore also caps the connections a
-     * node keeps live at once. Over it, the growth is refused: `graph_t::reserve_park` (and so
-     * a connection create) answers `BACKPRESSURE`, counted in `park_refused`;
+     * node keeps live at once. A retire needs one slot per value seam in the subtree, and
+     * the transport plane reserves only its own: retire the application's vertices beneath a
+     * connection first, or raise the count. Over the bound, the growth is refused:
+     * `graph_t::reserve_park` (and so a connection create) answers `BACKPRESSURE`, counted in
+     * `park_refused`;
      * `graph_t::retire` answers `BACKPRESSURE`, counted in `retire_refused`. Nothing is evicted
      * and nothing waits; `collect()` makes room. One slot is 12 B on a 32-bit target, 24 B on
      * a 64-bit one. A NARROW build binds 64, a WIDE one 16384. Override fragment:

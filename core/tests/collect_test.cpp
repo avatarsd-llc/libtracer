@@ -36,7 +36,8 @@
  *       quarter of it (so on the call after the one that drains a burst), keeps the
  *       room a reservation promised, and keeps its block when the smaller one is refused;
  *   (g) the park is bounded at compile time (kParkEntries): past it, growth is refused and
- *       counted; collect() makes room; a reserved teardown still succeeds at the bound.
+ *       counted; collect() makes room; a reserved teardown still succeeds at the bound, and
+ *       one that needs more than it reserved is refused whole and can be asked again.
  */
 
 #include <algorithm>
@@ -261,6 +262,13 @@ class bus_capable_link_t : public tr::net::transport_t, public bus_link_t {
                                              std::span<char>) const override {
         return peer.valid() ? "p0" : std::string_view{};
     }
+};
+
+/** @brief A bus-capable link the plane owns, counting its shut-downs. */
+class counted_bus_link_t final : public bus_capable_link_t {
+   public:
+    void shut_down() override { ++shut_downs; }
+    static inline int shut_downs = 0; /**< @brief `shut_down` calls, all instances. */
 };
 
 /** @brief SPEC{ name } with no config — the provide_link-staged connection form. */
@@ -561,6 +569,52 @@ void test_park_is_bounded() {
         g.collect();
         check(g.parked_seam_count() == 0, "collect() drains both teardowns");
         check(create_conn(g, net, late, "late"), "and a create fits again");
+    }
+    {
+        // A retire takes one slot per value seam in the subtree and the plane reserves only
+        // its own, so with an application seam beneath the connection and no room for it the
+        // removal is refused whole: the connection stays as it was and can be removed later.
+        graph_t g;
+        fwd_router_t router(g);
+        transport_vertex_t net(g, router);
+        (void)net.register_module("own", "counted", tr::net::conn_role_t::DIAL);
+        net.register_transport_type(
+            "counted",
+            [](const tr::net::conn_settings_t&, const tr::wire::tlv_node_t*,
+               tr::mem::block_source_t& src) -> tr::graph::result_t<tr::net::transport_ptr_t> {
+                return tr::net::make_transport<counted_bus_link_t>(src);
+            });
+        const path_t endpoint("/net/own/conn");
+        const std::string mount = "net/own/c";
+        counted_bus_link_t::shut_downs = 0;
+        check(g.write(endpoint, conn_spec("c")).has_value(), "created an owned bus connection");
+        (void)make_handler_vertex(g, "/" + mount + "/app");
+        const std::size_t taken = fill_park(g);
+        const auto intact = [&] {
+            return net.settings_of(mount).has_value() &&
+                   router.registry().by_name(mount) != nullptr &&
+                   g.find(path_t("/" + mount).key()).has_value() &&
+                   g.find(path_t("/" + mount + "/app").key()).has_value() &&
+                   counted_bus_link_t::shut_downs == 0 && g.parked_seam_count() == 0;
+        };
+        const auto first = net.remove_connection(mount);
+        check(!first && first.error() == status_t::BACKPRESSURE,
+              "a removal whose retire does not fit is refused");
+        check(intact(), "and leaves the entry, the route, the link and the subtree in place");
+        const auto again = g.write(endpoint, tr::net::conn_remove("c"));
+        check(!again && again.error() == status_t::BACKPRESSURE,
+              "asked again through the endpoint, it is refused again");
+        check(intact(), "and still changes nothing");
+        check(g.reserve_park().has_value() == false, "the connection's reservations are kept");
+        unfill_park(g, 1);
+        check(net.remove_connection(mount).has_value(), "with room for the seam it succeeds");
+        check(!net.settings_of(mount).has_value() && router.registry().by_name(mount) == nullptr,
+              "the entry and the route are gone");
+        check(counted_bus_link_t::shut_downs == 1, "the link was shut down once");
+        check(g.parked_seam_count() == 2, "the identity seam and the application's are parked");
+        unfill_park(g, taken - 1);
+        g.collect();
+        check(g.parked_seam_count() == 0, "collect() drains the teardown");
     }
 }
 

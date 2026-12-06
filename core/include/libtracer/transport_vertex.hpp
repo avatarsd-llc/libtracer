@@ -681,17 +681,18 @@ class transport_vertex_t {
     [[nodiscard]] graph::result_t<void> set_link_state(std::string_view name, link_state_t state);
 
     /**
-     * @brief Remove connection @p name — un-route it, retire its vertex, shut its socket down.
+     * @brief Remove connection @p name — retire its vertex, un-route it, shut its socket down.
      *
      * The teardown counterpart of creation (#494), in the order the invariants require:
-     * `fwd_router_t::remove_child` first (the name stops resolving, so no NEW forward
-     * reaches the link), then `graph.retire()` on the identity vertex (RFC-0009 §B.6 —
-     * the path re-virginizes), then the owned transport is shut down
+     * `graph.retire()` on the identity vertex first (RFC-0009 §B.6 — the path
+     * re-virginizes), the one step that can be refused: a refusal answers `BACKPRESSURE` and
+     * leaves the connection exactly as it was, so the removal can be asked again. Then
+     * `fwd_router_t::remove_child` (the name stops resolving, so no NEW forward reaches the
+     * link) before anything is destroyed, then the owned transport is shut down
      * (@ref transport_t::shut_down, which waits for nothing) and parked: it is destroyed by
      * the first `graph_t::collect()` that no router frame open at the removal is still
      * inside, so a frame (a forward, an origination, a wire listing) that reached it just
-     * before the removal always finds a valid object. If the retire or the park is refused, the
-     * shut-down transport is kept for the graph's lifetime instead. A connection whose link
+     * before the removal always finds a valid object. A connection whose link
      * was staged via @ref provide_link leaves that borrowed link alone (see its lifetime
      * note); only the routing entry and the vertex go.
      *
@@ -712,6 +713,11 @@ class transport_vertex_t {
      *             and the doc did not, so a caller following the old wording got a silent
      *             `NOT_FOUND` / `nullptr` (#605).
      * @return NotFound if @p name names no created connection.
+     * @retval BACKPRESSURE The identity vertex could not be retired (a table could not grow,
+     *         or the graph's park is at `kParkEntries`: the retire takes one slot per value
+     *         seam in the connection's subtree, and the connection reserved only its own).
+     *         Nothing changed. Retire the application's own vertices beneath the connection
+     *         first, or call `graph_t::collect()`, and remove again.
      */
     [[nodiscard]] graph::result_t<void> remove_connection(std::string_view name);
 
@@ -903,17 +909,28 @@ class transport_vertex_t {
          *         @p config, the connection's config copy the link's settings view. */
         void destroy_link(transport_ptr_t link, mem::bytes_t config);
 
-        /** @brief Collect `graph_t::retire(vertex)` — the connection's identity goes. */
-        void retire(graph::vertex_handle_t vertex);
+        /**
+         * @brief `graph_t::retire(vertex, reserved)`, run at once with `ctl_m_` down for the
+         *        call and taken again after it: the connection's identity goes.
+         *
+         * A teardown's first step, and the only one that can be refused, so a refusal is
+         * known while everything else about the connection is still in place. `ctl_m_` is
+         * down because a retirement gives back link holds through the `LOOKUP` doors;
+         * `ops_m_` stays held, so no other operation changes `conns_` meanwhile.
+         */
+        [[nodiscard]] graph::result_t<void> retire(graph::vertex_handle_t vertex,
+                                                   std::size_t reserved);
 
         /** @brief Collect @p park: the collected link is shut down into it and it is handed
-         *         to the graph to free, instead of the link being destroyed. */
-        void park(conn_park_t* park);
+         *         to the graph to free, instead of the link being destroyed. @p retired says
+         *         whether the identity vertex went; if not, the block is kept and its
+         *         reservations are given back. */
+        void park(conn_park_t* park, bool retired);
 
         /**
          * @brief Phase 2: drop `ctl_m_`, then run the collected work in teardown order —
-         *        un-route, stop the engine, retire the vertex, shut the socket down and
-         *        park it, publish, let a new engine's worker run.
+         *        un-route, stop the engine, shut the socket down and park it, publish, let a
+         *        new engine's worker run.
          *
          * `ops_m_`, if this is an `OPERATION`, is NOT dropped here: it is the destructor's,
          * so the whole mutation stays one serialized step, except before a teardown's waits on
@@ -921,10 +938,8 @@ class transport_vertex_t {
          *
          * Idempotent (a second call has nothing left to do), so the destructor may run it
          * again harmlessly after an explicit call.
-         * @return The status of whichever of the two failable actions was collected — a
-         *         retire (teardown) or a publish (creation, liveness). They are mutually
-         *         exclusive by construction: a teardown publishes nothing and a publish
-         *         retires nothing. A transaction that collected neither answers success.
+         * @return The status of the collected publish (creation, liveness). A transaction that
+         *         collected none, a teardown included, answers success.
          */
         graph::result_t<void> discharge();
 
@@ -945,9 +960,9 @@ class transport_vertex_t {
         // Engaged = collected. `vertex_handle_t` has no default state to spell (ADR-0056 —
         // it is exactly a pointer, constructible only by the graph), so the optional IS the
         // armed flag rather than riding beside a synthetic null handle.
-        std::optional<graph::vertex_handle_t> retire_;  /**< @brief The vertex to retire. */
         std::optional<graph::vertex_handle_t> publish_; /**< @brief The vertex to write. */
         conn_park_t* park_ = nullptr;  /**< @brief Null = destroy the link here instead. */
+        bool park_retired_ = false;    /**< @brief `park_`'s identity vertex was retired. */
         link_state_t publish_state_{}; /**< @brief The value to write. */
     };
 
@@ -989,14 +1004,22 @@ class transport_vertex_t {
      *        plain, NON-RECURSIVE `std::mutex` a public entry acquires (ADR-0063 erratum 1),
      *        so an internal caller cannot reach the public entry without self-deadlocking.
      *
-     * Phase 1 only: the `conns_` entry goes here, and the un-route / engine stop / vertex
-     * retire / socket destruction are collected on @p txn for phase 2. Erasing the entry
-     * before the vertex retires cannot let a same-name creation slip in between: the
-     * identity vertex is still registered, so `register_vertex_key` refuses it
-     * `PATH_IN_USE` until phase 2's retire has run — and by then the un-route has too.
+     * The identity vertex is retired first (@ref ctl_txn_t::retire, `ctl_m_` down for that
+     * call only). Then the `conns_` entry goes, and the un-route / engine stop / socket
+     * shut-down are collected on @p txn for phase 2. A same-name creation cannot slip in
+     * between: creation and removal are both `OPERATION`s, and `ops_m_` is held until phase 2
+     * has un-routed.
+     *
+     * @param forced What a refused retire does. `false`: the removal is refused with the
+     *        retire's status and the connection is left exactly as it was (entry, route,
+     *        link, reservations), so the caller may retry. `true` (a teardown that cannot be
+     *        put off: the plane's destructor, a creation's rollback): the connection is taken
+     *        down anyway, its park block kept for the graph's lifetime.
+     * @retval BACKPRESSURE (`forced = false`) the retire was refused; nothing changed.
      */
     [[nodiscard]] graph::result_t<void> remove_connection_locked(ctl_txn_t& txn,
-                                                                 std::string_view name);
+                                                                 std::string_view name,
+                                                                 bool forced = false);
 
     /**
      * @brief Register `<net_root>/<module>` and its `conn` creator endpoint, idempotently.
