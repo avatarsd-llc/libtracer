@@ -447,9 +447,9 @@ class tcp_server_transport_t final : public stream_server_base_t {
     void send(std::span<const std::span<const std::byte>> head, const graph::value_t& value,
               const graph::delivery_lane_t& lane) override;
 
-    /** @brief The retained broadcast for the link's epoch @p to carries (@ref link_epoch), 0
-     *         for the one the call is made in: once its last session has departed, nobody
-     *         takes it, counted. */
+    /** @brief The retained broadcast for the link's epoch @p to carries
+     *         (@ref transport_t::link_epoch), 0 for the one the call is made in: once its
+     *         last session has departed, nobody takes it, counted. */
     void send_to(std::uint64_t to, std::span<const std::span<const std::byte>> head,
                  const graph::value_t& value, const graph::delivery_lane_t& lane) override;
     /** @brief A forwarded frame broadcast for the link's epoch @p to, as the retained
@@ -495,7 +495,7 @@ class tcp_server_transport_t final : public stream_server_base_t {
         void send_to(std::uint64_t reply_to,
                      std::span<const std::span<const std::byte>> iov) override;
 
-        /** @brief A frame forwarded to the session @p to: as @ref send_to. */
+        /** @brief A frame forwarded to the session @p to: as `send_to`. */
         void send_on(std::uint64_t to, std::span<const std::span<const std::byte>> iov) override {
             send_to(to, iov);
         }
