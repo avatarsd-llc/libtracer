@@ -1490,7 +1490,7 @@ class vertex_t {
     // `history`, handle-based. The `friend class graph_t` above is the sole exemption; no new
     // friend was added, deliberately — a friend named in an installed public header is
     // claimable by any user who defines a class of that name.
-    /** @brief What @ref store did with the value it was handed. */
+    /** @brief What `store()` did with the value it was handed. */
     enum class store_result_t : std::uint8_t {
         DECLINED,  /**< @brief The slot could not take it; the reference is the caller's. */
         DROPPED,   /**< @brief A retire overtook the store; nothing is held. */
