@@ -2412,15 +2412,18 @@ result_t<value_ref_t> graph_t::store_value(vertex_t* v, role_t role, std::uint32
     // shape; a chain past the inline bound takes one block from the graph's source instead.
     // Out of line so the 200-odd bytes of storage stay off `store_value`'s own frame.
     // The storing tail delivers what it is handed back: the empty "consumed" sentinel.
-    const auto consumed = [](bool) { return value_ref_t{}; };
     const write_ctx_t ctx{.subject = caller, .link = link, .session = {}};
     if (value.link_count() <= kUnstoredInline) {
         const value_storage_t<kUnstoredInline> sv{std::move(value)};
-        return handler_write(v, gen, sv.get(), ctx).transform(consumed);
+        const result_t<bool> written = handler_write(v, gen, sv.get(), ctx);
+        if (!written) return std::unexpected(written.error());
+        return value_ref_t{};
     }
     const value_ref_t block = value_ref_t::adopt(value_t::make(std::move(value), *values_));
     if (!block) return std::unexpected(status_t::BACKPRESSURE);
-    return handler_write(v, gen, *block, ctx).transform(consumed);
+    const result_t<bool> written = handler_write(v, gen, *block, ctx);
+    if (!written) return std::unexpected(written.error());
+    return value_ref_t{};
 }
 
 result_t<value_ref_t> graph_t::store_value(vertex_t* v, std::uint32_t gen, const value_t& value,
@@ -2437,9 +2440,9 @@ result_t<value_ref_t> graph_t::store_value(vertex_t* v, std::uint32_t gen, const
         drops = vertex_t::store_drops_t{};
         // A delivery terminates at its target: nothing re-delivers, so the flag is unused.
         const write_ctx_t ctx{.subject = caller, .link = link, .session = {}};
-        return handler_write(v, gen, value, ctx).transform([](bool) {
-            return value_ref_t{};  // the "consumed" sentinel
-        });
+        const result_t<bool> written = handler_write(v, gen, value, ctx);
+        if (!written) return std::unexpected(written.error());
+        return value_ref_t{};  // the "consumed" sentinel
     }
     // A value with no source is CALLER-OWNED storage (`value_storage_t`, the slice a branch
     // write delivers without storing): a reference kept past the call would outlive the frame
