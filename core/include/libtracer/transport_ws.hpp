@@ -313,6 +313,20 @@ class ws_server_transport_t final : public stream_server_base_t {
     void send(std::span<const std::span<const std::byte>> head, const graph::value_t& value,
               const graph::delivery_lane_t& lane) override;
 
+    /** @brief The retained broadcast for the link's epoch @p to carries
+     *         (@ref transport_t::link_epoch), 0 for the one the call is made in: once its
+     *         last session has departed, nobody takes it, counted. */
+    void send_to(std::uint64_t to, std::span<const std::span<const std::byte>> head,
+                 const graph::value_t& value, const graph::delivery_lane_t& lane) override;
+    /** @brief A forwarded frame broadcast for the link's epoch @p to, as the retained
+     *         @ref send_to. */
+    void send_on(std::uint64_t to, std::span<const std::span<const std::byte>> iov) override;
+    /// @cond
+    // The reply to one session keeps the base's; hidden from the API docs, which would list
+    // the retained override twice.
+    using stream_server_base_t::send_to;
+    /// @endcond
+
     /** @brief True — WS reassembles fragmented messages into ropes (ADR-0053 §5):
      *         each message crosses the seam as a `rope_t`, one owning link per WS
      *         fragment (a single link for an unfragmented message), chained by
@@ -367,9 +381,15 @@ class ws_server_transport_t final : public stream_server_base_t {
 
         /** @brief A reply to this facade's peer (#2911): a nonzero @p reply_to is the
          *         session's handle, and a slot another session took since sheds the frame,
-         *         counted. Zero sends to whichever session holds the slot, as `send` does. */
+         *         counted. Zero sends to whichever session holds the slot when the call is
+         *         made, as `send` does. */
         void send_to(std::uint64_t reply_to,
                      std::span<const std::span<const std::byte>> iov) override;
+
+        /** @brief A frame forwarded to the session @p to: as `send_to`. */
+        void send_on(std::uint64_t to, std::span<const std::span<const std::byte>> iov) override {
+            send_to(to, iov);
+        }
 
         /** @brief A push to this facade's peer (#2923): as the iovec form, for the retained
          *         send, so a slot another session took since sheds the push, counted. */
@@ -387,17 +407,13 @@ class ws_server_transport_t final : public stream_server_base_t {
         session_t* slot_ = nullptr;
     };
 
+    friend class slot_server_t;  // send_delivery calls send_record
+
     /** @brief The one send body: frame @p parts as one BINARY message, then to every open
      *         peer (@p to null) or to @p to alone, in @p lane, keeping @p value if it waits. */
     void send_record(session_base_t* to, std::span<const std::span<const std::byte>> parts,
                      const graph::value_t* value, const graph::delivery_lane_t& lane,
-                     std::uint32_t tenancy = 0);
-
-    /** @brief A retained send's message laid out on the stack for `send_record`; a value
-     *         too wide for that takes the base's copy path. */
-    void send_retained(session_base_t* to, std::span<const std::span<const std::byte>> head,
-                       const graph::value_t& value, const graph::delivery_lane_t& lane,
-                       std::uint32_t tenancy = 0);
+                     std::uint32_t tenancy);
 
     /** @brief One fresh slot with its handshake buffer, frame-ingress state, reassembler and
      *         facade. */

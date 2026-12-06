@@ -16,6 +16,14 @@
  * sleeps as rendezvous). Built under the sanitizer set like every threaded test here.
  */
 
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -958,6 +966,108 @@ void test_builtin_tcp_kind_runs_through_the_engine() {
           "and its link is the real listener — the flip is DIAL-only");
 }
 
+/** @brief A loopback listener the test accepts on by hand, so it can drop one connection
+ *         while the listener stays up. */
+struct loopback_listener_t {
+    int fd = -1;            /**< @brief The listening socket. */
+    std::uint16_t port = 0; /**< @brief Its bound port. */
+    loopback_listener_t() {
+        fd = ::socket(AF_INET, SOCK_STREAM, 0);
+        sockaddr_in a{};
+        a.sin_family = AF_INET;
+        a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        (void)::bind(fd, reinterpret_cast<sockaddr*>(&a), sizeof(a));
+        (void)::listen(fd, 4);
+        socklen_t len = sizeof(a);
+        (void)::getsockname(fd, reinterpret_cast<sockaddr*>(&a), &len);
+        port = ntohs(a.sin_port);
+    }
+    ~loopback_listener_t() {
+        if (fd >= 0) ::close(fd);
+    }
+    loopback_listener_t(const loopback_listener_t&) = delete;
+    loopback_listener_t& operator=(const loopback_listener_t&) = delete;
+
+    /** @brief The next connection, or -1 if none arrives within @p ms. */
+    [[nodiscard]] int accept_within(int ms) const {
+        pollfd p{.fd = fd, .events = POLLIN, .revents = 0};
+        return ::poll(&p, 1, ms) == 1 ? ::accept(fd, nullptr, nullptr) : -1;
+    }
+};
+
+/** @brief True once @p want has arrived on @p fd; the 10 s cap is a backstop. */
+[[nodiscard]] bool receives(int fd, std::span<const std::byte> want) {
+    std::vector<std::byte> got;
+    std::array<std::byte, 4096> buf{};
+    const auto deadline = std::chrono::steady_clock::now() + 10s;
+    while (std::chrono::steady_clock::now() < deadline) {
+        pollfd p{.fd = fd, .events = POLLIN, .revents = 0};
+        if (::poll(&p, 1, 100) != 1) continue;
+        const ssize_t r = ::recv(fd, buf.data(), buf.size(), 0);
+        if (r <= 0) return false;
+        got.insert(got.end(), buf.begin(), buf.begin() + r);
+        if (std::search(got.begin(), got.end(), want.begin(), want.end()) != got.end()) return true;
+    }
+    return false;
+}
+
+/**
+ * @brief RFC-0014 §Teardown, the soft half: a subscriber edge survives a transient loss. A
+ *        subscription bound over an UP `tcp` link, the connection lost and redialed under its
+ *        standing binding, then the producer written: the record arrives on the new connection,
+ *        and nothing is dropped.
+ *
+ * The far end is a plain loopback listener: the test closes the accepted connection while the
+ * listener stays up, so the redial lands on it. The application's clock (`sweep`) drives the
+ * retries; its deadline is 0, so no idle connection is closed for lack of progress.
+ */
+void test_subscription_is_delivered_after_a_heal() {
+    std::printf("RFC-0014 §Teardown: a subscription over the link is delivered after a heal:\n");
+    const loopback_listener_t far;
+    graph_t node;
+    fwd_router_t router(node);
+    transport_vertex_t net(node, router);
+    check(net.register_module("tcp-client", "tcp", conn_role_t::DIAL).has_value(),
+          "the application declares the tcp DIAL module");
+    tr::net::conn_spec_t spec("a");
+    spec.kind("tcp").addr("127.0.0.1").port(far.port).backoff_ms(5).connect_timeout_ms(4000);
+    check(node.write(path_t("/net/tcp-client/conn"), spec.view()).has_value(),
+          "SPEC{a, kind=tcp} creates the connection");
+    (void)node.register_vertex(path_t("/sensor"), tr::graph::role_t::STORED_VALUE);
+
+    check(net.acquire_link("net/tcp-client/a").has_value(), "acquire_link takes the standing hold");
+    int conn = far.accept_within(10000);
+    check(conn >= 0, "the far end accepts the first connection");
+    check(await_state(node, "/net/tcp-client/a", link_state_t::UP), "the link comes UP");
+    check(
+        router.subscribe_toward(path_t("/sensor"), path_t("/net/tcp-client/a/display")).has_value(),
+        "a subscription is bound over the UP link");
+
+    // The loss: the far end closes its connection; the listener stays up for the redial.
+    if (conn >= 0) ::close(conn);
+    conn = -1;
+    for (std::uint64_t now = 1000; conn < 0 && now < 1000 + 2000 * 5; now += 5) {
+        (void)net.sweep(now, 0);
+        conn = far.accept_within(5);
+    }
+    check(conn >= 0, "the heal redials, and the far end accepts the new connection");
+    check(await_state(node, "/net/tcp-client/a", link_state_t::UP), "the link is UP again");
+
+    std::vector<std::byte> record;
+    const std::array<std::byte, 6> payload{std::byte{'h'}, std::byte{'e'}, std::byte{'a'},
+                                           std::byte{'l'}, std::byte{'e'}, std::byte{'d'}};
+    tr::wire::emit_tlv(record, tr::wire::type_t::VALUE, tr::wire::opt_t{}, payload);
+    const std::uint64_t drops_before = dropped_tx(net, "net/tcp-client/a");
+    check(node.write(path_t("/sensor"), tr::testing::make_value(record)).has_value(),
+          "the producer is written after the heal");
+    check(conn >= 0 && receives(conn, payload),
+          "the subscription's record arrives on the new connection");
+    check(dropped_tx(net, "net/tcp-client/a") == drops_before, "and the link dropped nothing");
+
+    (void)net.release_link("net/tcp-client/a");
+    if (conn >= 0) ::close(conn);
+}
+
 using tr::testing::vector_bytes;
 
 /** @brief The whole published VALUE TLV at @p path — the bytes a peer's read serves. */
@@ -1283,6 +1393,7 @@ int main() {
     test_each_routed_subscription_is_one_hold();
     test_retiring_the_producer_releases_its_holds();
     test_builtin_tcp_kind_runs_through_the_engine();
+    test_subscription_is_delivered_after_a_heal();
     test_conformance_vectors();
     test_socket_ref_outlives_engine();
     test_last_socket_hold_is_never_a_callback_send();

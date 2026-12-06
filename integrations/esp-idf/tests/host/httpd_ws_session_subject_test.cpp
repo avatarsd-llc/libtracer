@@ -251,8 +251,9 @@ void no_hook_keeps_the_link_name() {
     (void)fake_httpd::instance().open_session(kFd);
     (void)fake_httpd::instance().deliver_frame(kFd, write_knob());
     run_server();
-    check(g_writers.size() == 1 && g_writers[0] == "p0~1",
-          "the WRITE ran under the peer's session name p0~1, unchanged");
+    const std::string session = fake_httpd::session_in_slot(*link, 0);
+    check(!session.empty() && g_writers.size() == 1 && g_writers[0] == session,
+          "the WRITE ran under the peer's session name, unchanged");
     fake_httpd::instance().close_session(kFd);
     run_server();
 }

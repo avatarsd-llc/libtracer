@@ -140,6 +140,7 @@ struct seg_reader_t {
 /** @brief What the mount descent resolved: where to send, and how much of `dst` it ate. */
 struct mount_hit_t {
     transport_t* link = nullptr; /**< @brief The egress link, or nullptr ⇒ this node terminates. */
+    peer_handle_t session{};     /**< @brief The session @ref peer was resolved to, if any. */
     std::string_view peer;       /**< @brief The resolved bus PEER segment, if any. */
     std::size_t strip_k = 0;     /**< @brief Leading dst segments this hop consumes. */
     /** @brief The link's REGISTRY identity — the qualified `"<module>/<name>"` of the matched
@@ -277,9 +278,11 @@ template <class SegAt, class Retain>
     const child_registry_t::egress_t eg = c->egress();
     if (eg.multi_peer) {
         if (!next->empty()) {
-            if (transport_t* const p = child_registry_t::resolve_peer(*c, *next)) {
+            const peer_route_t p = child_registry_t::resolve_peer(eg, *next);
+            if (p.link != nullptr) {
                 const std::string_view peer = retain(k);
-                return mount_hit_t{.link = p,
+                return mount_hit_t{.link = p.link,
+                                   .session = p.session,
                                    .peer = peer,
                                    .strip_k = k + 1,
                                    .link_name = peer,
@@ -1551,7 +1554,7 @@ fwd_router_t::head_dst_t fwd_router_t::route_pair_forward(std::string_view inbou
     // `NOT_FOUND`, below.
     const std::optional<graph::graph_t::session_anchor_route_t> ar =
         op == fwd_op_t::WRITE ? graph_.session_anchor_route(*v) : std::nullopt;
-    transport_t* egress = nullptr;
+    peer_route_t egress;
     if (ar) {
         const child_rx_ctx_t* const mount = ctx_by_name(ar->mount);
         const child_registry_t::child_t* const door = mount != nullptr ? mount->entry : nullptr;
@@ -1561,16 +1564,17 @@ fwd_router_t::head_dst_t fwd_router_t::route_pair_forward(std::string_view inbou
         // moved the generation, so a word read here that is not the minted tenancy's fails
         // the re-check, and so does a session that departed since. The delivery never reaches
         // a tenancy the element was not minted for.
-        const peer_handle_t tenant = anchor_tenant(mount, ar->peer, *v, pair.generation);
-        egress = tenant.valid() ? child_registry_t::resolve_peer(*door, tenant) : nullptr;
+        egress.session = anchor_tenant(mount, ar->peer, *v, pair.generation);
+        egress.link = egress.session.valid() ? child_registry_t::resolve_peer(*door, egress.session)
+                                             : nullptr;
     } else if (!last) {
         // A door is a HOP: `bound_egress` runs the ONE gate the NAME spelling runs
         // (`door_allows`, §6.4) and refuses a shared (bus) mount's door as an egress,
         // `NOT_FOUND` (§10). A tail below a vertex that is no door names nothing below itself,
         // `INVALID_PATH` (§6 step 3) — asked only once the hop has refused, so a forwarded
         // hop scans the registry once.
-        egress = bound_egress(pair, inbound_name, fwd_op_right(op_byte));
-        if (egress == nullptr && registry_.by_conn_slot(pair.index) == nullptr) {
+        egress.link = bound_egress(pair, inbound_name, fwd_op_right(op_byte));
+        if (egress.link == nullptr && registry_.by_conn_slot(pair.index) == nullptr) {
             reject(graph::status_t::INVALID_PATH, pre);
             return head_dst_t::HANDLED;
         }
@@ -1582,7 +1586,7 @@ fwd_router_t::head_dst_t fwd_router_t::route_pair_forward(std::string_view inbou
         out_target = pair;
         return head_dst_t::TERMINUS;
     }
-    if (egress == nullptr) {
+    if (egress.link == nullptr) {
         reject(graph::status_t::NOT_FOUND, pre);
         return head_dst_t::HANDLED;
     }
@@ -1593,7 +1597,7 @@ fwd_router_t::head_dst_t fwd_router_t::route_pair_forward(std::string_view inbou
     // always got — and otherwise the origin's own `src` residual.
     fwd_pre_t hop = pre;
     hop.strip_at = head_end;
-    route_fwd_forward(inbound_name, inbound_ctx, from_peer, cur, *egress, hop);
+    route_fwd_forward(inbound_name, inbound_ctx, from_peer, cur, egress, hop);
     return head_dst_t::HANDLED;
 }
 
@@ -1656,15 +1660,19 @@ graph::carried_link_t fwd_router_t::link_id_of(void* ctx, const graph::inbound_r
         if (fresh.valid()) cache->put(inbound.peer, fresh);
         return {fresh, at};
     }
-    // The FLAT tier: one link, one name, one word — and a pair with no peer in it.
+    // The FLAT tier: one link, one name, one word — and a pair with the link's epoch in it,
+    // never a session's handle. Read on the link's own receive thread, inside the delivery this
+    // subscribe arrived in: the connection that is delivering has not departed yet, so the
+    // epoch is its own (`terminus_peer` on the binding).
+    const graph::link_pair_t at{.conn = conn, .peer = rx->entry->bound().link->link_epoch()};
     if (const std::uint64_t bits = rx->link_token.load(std::memory_order_relaxed); bits != 0)
-        return {graph::link_id_t::from_bits(bits), {.conn = conn}};
+        return {graph::link_id_t::from_bits(bits), at};
     // An empty name mints nothing (`link_index_t`'s #1056 empty-key rule), so neither tier
     // tests for one. A refused mint answers the invalid id, whose bits are this word's own
     // "no token" (0), so it is stored as is: the next subscribe asks again.
     const graph::link_id_t fresh = self->graph_.intern_link(inbound.link);
     rx->link_token.store(fresh.bits(), std::memory_order_relaxed);
-    return {fresh, {.conn = conn}};
+    return {fresh, at};
 }
 
 std::string_view fwd_router_t::link_name_of(graph::link_pair_t link,
@@ -1892,7 +1900,8 @@ template <class Cursor, class Reject, class Terminus, class Reply>
         else
             hit.refuse_unless(door_allows(hit.mount, inbound_name, fwd_op_right(op_byte)));
         if (hit.link != nullptr) {
-            route_fwd_forward(inbound_name, inbound_ctx, from_peer, cur, *hit.link, pre);
+            route_fwd_forward(inbound_name, inbound_ctx, from_peer, cur,
+                              {.link = hit.link, .session = hit.session}, pre);
             return true;
         }
         // A bus NAME + residual (never broadcast, never terminus), or a hop its mount refuses.
@@ -2065,8 +2074,12 @@ void fwd_router_t::refuse_unserved_type(std::byte type, std::string_view inbound
 template <class Cursor>
 void fwd_router_t::route_fwd_forward(std::string_view inbound_name,
                                      const child_rx_ctx_t* inbound_ctx, bool from_peer,
-                                     const Cursor& cur_src, transport_t& child,
+                                     const Cursor& cur_src, const peer_route_t& child,
                                      const fwd_pre_t& pre) {
+    // Who this frame is for: the session the hop named, or on a flat link the connection present
+    // here. Read before anything below can wait on a draw; at most one of the two is valid (a
+    // per-session endpoint has no epoch).
+    const std::uint64_t to = child.session.bits() | child.link->link_epoch().bits();
     // All offsets, no decoded tree: the shrunk-dst / grown-src head rebuild lives in
     // fwd_frame_view.hpp (rebuild_fwd_forward — unit-tested directly); this hop only
     // resolves the child and scatter-gathers the result. Reads AND the egress go
@@ -2164,7 +2177,7 @@ void fwd_router_t::route_fwd_forward(std::string_view inbound_name,
             return;
         }
         if (n <= iov.size()) {
-            child.send(std::span<const std::span<const std::byte>>(iov.data(), n));
+            child.link->send_on(to, std::span<const std::span<const std::byte>>(iov.data(), n));
             return;
         }
     }
@@ -2198,7 +2211,8 @@ void fwd_router_t::route_fwd_forward(std::string_view inbound_name,
             count_drop(ok ? malformed_rx_ : forward_iov_dropped_);
             return;
         }
-        child.send(std::span<const std::span<const std::byte>>(iov.data(), iov.size()));
+        child.link->send_on(to,
+                            std::span<const std::span<const std::byte>>(iov.data(), iov.size()));
     };
     send_spilled();
 }
@@ -2473,6 +2487,9 @@ graph::wire_target_split_t fwd_router_t::split_subscriber_target(
         return s ? *s : std::string_view{};
     };
 
+    // Bracketed as `link_name_of` is: `subscribe_toward` gets here with no frame open, and the
+    // descent and the epoch below read the link itself.
+    const frame_scope_t scope;
     const mount_hit_t hit = resolve_mount_by(registry_, key_at, key_retain);
     // NO mount at all is the one outcome that is not an error: the target names something
     // this node terminates, which each caller answers for itself (RFC-0021 §4.B.2 / §7 q3 at
@@ -2486,10 +2503,18 @@ graph::wire_target_split_t fwd_router_t::split_subscriber_target(
     if (hit.link == nullptr || !hit.peer.empty() || walk.end_of(hit.strip_k) >= key.size())
         return graph::wire_target_split_t{.unroutable = true};
     // The residual packed records are reused verbatim: the key suffix IS the route payload.
-    return graph::wire_target_split_t{.link = hit.link_name,
-                                      .residual = key.subspan(walk.end_of(hit.strip_k)),
-                                      .token = mount_token(graph_, hit),
-                                      .pair = {.conn = hit.mount->conn_slot}};
+    // The link's epoch is read on the SUBSCRIBING thread, outside the mount's own delivery: it
+    // names the epoch now, whether or not anybody is connected.
+    // Not asked again once the edge is in: a departure between this read and the append leaves
+    // an edge of the passed epoch, whose deliveries are shed, counted, until the link's next
+    // departure takes it. Withdrawing it would need a seam for the graph to ask the link here
+    // (the wire door appends inside `graph_t`), one more word per graph, and the graph's map and
+    // stripe locks taken a second time; an answer read before the append proves nothing.
+    return graph::wire_target_split_t{
+        .link = hit.link_name,
+        .residual = key.subspan(walk.end_of(hit.strip_k)),
+        .token = mount_token(graph_, hit),
+        .pair = {.conn = hit.mount->conn_slot, .peer = hit.link->link_epoch()}};
 }
 
 graph::result_t<void> fwd_router_t::subscribe_toward(const graph::path_t& producer,
@@ -2561,8 +2586,8 @@ void fwd_router_t::deliver_remote(const graph::remote_delivery_t& sub, const gra
     // (`sub.return_route`) stays alive for this call even if the slot is concurrently
     // unsubscribed.
     transport_t* out = link;
-    // The session the edge was made with (#2923): its handle, checked where the push enters
-    // that session's egress. A link with no per-session endpoint ignores it.
+    // The session the edge was made with (#2923), or on a flat link the epoch: checked where the
+    // push enters the egress. A link with neither ignores it.
     std::uint64_t to = sub.link.peer.bits();
     std::span<const std::byte> dst = route;
     stack_writer_t<6> ref_head;  // the PAIR-chain form's PATH header; empty for the full route
@@ -2573,9 +2598,9 @@ void fwd_router_t::deliver_remote(const graph::remote_delivery_t& sub, const gra
     // subject) and egressing through the vertex it names. The rest goes on the wire verbatim
     // as the delivery's `dst` body: a `PATH` body of each hop's PAIR (else its NAME run) and
     // the origin's own `src`, stored pre-spelled at subscribe, so this leg re-spells nothing
-    // and writes only the shrunk `PATH` header. ANY refusal — the link re-dialled (generation
-    // moved), the child gone, the ACL revoked — keeps the canonical route above, which is stored
-    // alongside precisely so this binding is an optimisation plus a liveness check and never the
+    // and writes only the shrunk `PATH` header. ANY refusal — the connection's vertex
+    // retired (generation moved), the child gone, the ACL revoked — keeps the canonical route
+    // above, which is stored alongside precisely so this binding is an optimisation and never the
     // only way home.
     const std::span<const std::byte> rev = sub.reverse_route.bytes();
     const std::optional<wire::path_pair_t> e0 = rev.size() > 4u + wire::kPathPairRecordBytes
@@ -2584,7 +2609,7 @@ void fwd_router_t::deliver_remote(const graph::remote_delivery_t& sub, const gra
     if (e0) {
         if (transport_t* const bound = bound_egress(*e0, sub.caller, graph::acl_right_t::WRITE)) {
             out = bound;
-            to = 0;  // the bound vertex's link is not the edge's session endpoint
+            if (bound != link) to = 0;  // another link's token is not this one's
             dst = rev.subspan(4u + wire::kPathPairRecordBytes);
             // Six bytes hold either header width: a hop leaves off a list past 0xFFFF
             // (`fwd_frame_view.hpp`), and a peer's own oversized child widens to `LL`.

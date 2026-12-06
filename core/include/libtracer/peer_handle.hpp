@@ -19,6 +19,9 @@
  */
 #pragma once
 
+#include <atomic>
+#include <cstdint>
+
 #include "libtracer/pair.hpp"
 
 namespace tr::net {
@@ -33,5 +36,70 @@ namespace tr::net {
  * every consumer.
  */
 inline constexpr peer_handle_t kSolePeerHandle{0, 1};
+
+/**
+ * @brief A generation no link and no session of this process has drawn: never 0, which names
+ *        no peer.
+ *
+ * One counter for the process, so a link made again does not start at a value the one before it
+ * used, nor does a session. Drawn on cold paths only; a send loads the word it was drawn into. A
+ * value repeats after 2^32 draws process-wide, shared by all links and their sessions.
+ */
+[[nodiscard]] inline std::uint32_t draw_generation() noexcept {
+    static constinit std::atomic<std::uint32_t> next{1};
+    std::uint32_t gen = 0;
+    do gen = next.fetch_add(1, std::memory_order_relaxed);
+    while (gen == 0);
+    return gen;
+}
+
+/**
+ * @brief The generation a send is for: the one token @p to carries, or for a token that
+ *        carries none @p word's now. Read at the send's entry, and compared with @p word where
+ *        the frame enters the egress.
+ */
+[[nodiscard]] inline std::uint32_t generation_for(const std::atomic<std::uint32_t>& word,
+                                                  std::uint64_t to) noexcept {
+    const std::uint32_t gen = peer_handle_t::from_bits(to).generation;
+    return gen != 0 ? gen : word.load(std::memory_order_acquire);
+}
+
+/**
+ * @brief A link's epoch: which of its successive connections a send, a reply or an edge is for.
+ *
+ * One word per link. It moves when the link's connection departs (a flat server: when its
+ * last open session does) and at no other time, so an arrival does not change it and what was
+ * made while nobody was connected belongs to the epoch of the connection that follows. Every value
+ * is drawn from the process's one counter (@ref draw_generation), so a link made again has another
+ * one. The owner moves it before the departed connection's egress closes; a sender compares it
+ * where the frame enters the egress.
+ */
+class link_epoch_t {
+   public:
+    /** @brief The @ref handle index: no session slot's, so an epoch never equals a session's
+     *         handle. */
+    static constexpr std::uint32_t kIndex = 0xFFFFFFFFu;
+
+    /** @brief The epoch as the handle a reply token or an edge carries. Read inside a receive
+     *         callback it is the delivering connection's: its departure follows on. */
+    [[nodiscard]] peer_handle_t handle() const noexcept {
+        return peer_handle_t{wire::pair_t{.index = kIndex, .generation = of(0)}};
+    }
+
+    /** @brief The epoch a send is for (@ref generation_for). */
+    [[nodiscard]] std::uint32_t of(std::uint64_t to) const noexcept {
+        return generation_for(word_, to);
+    }
+
+    /** @brief The connection departed. One mover at a time: the owner serializes its
+     *         departures. */
+    void move() noexcept { word_.store(draw_generation(), std::memory_order_release); }
+
+    /** @brief The word @ref of compares with, for a sender inside the egress. */
+    [[nodiscard]] const std::atomic<std::uint32_t>& word() const noexcept { return word_; }
+
+   private:
+    std::atomic<std::uint32_t> word_{draw_generation()}; /**< @brief Never 0. */
+};
 
 }  // namespace tr::net

@@ -776,7 +776,8 @@ void test_multi_peer_bus() {
         check(all_legal, "every enumerated peer name is a legal path segment (#426)");
         check(!names.empty() && tr::testing::is_session_name(names[0]),
               "the fallback name is the p<slot>~<gen> spelling");
-        check(name_a == "p0~1" || name_a == "p1~1",
+        check(tr::testing::is_session_name(name_a) &&
+                  (name_a.starts_with("p0~") || name_a.starts_with("p1~")),
               "the DELIVERY TAG is the p<slot>~<gen> name (the return route is addressable)");
     }
 
@@ -1078,7 +1079,8 @@ void test_peer_named_server_does_not_downgrade_to_flat() {
         check(peer_sink.frames.size() == 1 &&
                   peer_sink.frames[0].second ==
                       std::vector<std::byte>(second.begin(), second.end()) &&
-                  peer_sink.frames[0].first == "p0~1",
+                  peer_sink.frames[0].first.starts_with("p0~") &&
+                  tr::testing::is_session_name(peer_sink.frames[0].first),
               "the delivered frame is intact and tagged with the p<slot>~<gen> peer name");
     }
     {

@@ -25,6 +25,7 @@
 #include <memory>
 #include <mutex>
 #include <span>
+#include <string>
 #include <string_view>
 #include <thread>
 #include <utility>
@@ -59,6 +60,7 @@ using tr::testing::b_fwd;
 using tr::testing::b_path;
 using tr::testing::check;
 using tr::testing::make_value;
+using tr::testing::session_in_slot;
 
 using namespace std::chrono_literals;
 
@@ -161,6 +163,7 @@ struct kind_state_t {
     static inline frame_sink_t* rx_c = nullptr;
     static inline Server* server = nullptr;
     static inline std::uint16_t port = 0;
+    static inline std::string a_name; /**< @brief A's session name, read once A is open. */
 };
 
 template <class Server, class Client, class Config>
@@ -191,6 +194,7 @@ void push_to_a_reused_slot(const char* kind) {
         st::a->set_receiver(rx_a);
         (void)st::a->start_receiving();
         check(answered(*st::a, rx_a), "  session A is open and answered");
+        st::a_name = session_in_slot(server, 0);
         st::a->send(b_subscribe());
         check(eventually(
                   [&] {
@@ -207,9 +211,9 @@ void push_to_a_reused_slot(const char* kind) {
                     st::c = std::make_unique<Client>("127.0.0.1", st::port);
                     st::c->set_receiver(*st::rx_c);
                     (void)st::c->start_receiving();
-                    const tr::net::peer_handle_t next{
-                        tr::wire::pair_t{.index = 0, .generation = 2}};
-                    return answered(*st::c, *st::rx_c) && st::server->peer_link_of(next) != nullptr;
+                    if (!answered(*st::c, *st::rx_c)) return false;
+                    const std::string now = session_in_slot(*st::server, 0);
+                    return !now.empty() && now != st::a_name;
                 },
         };
         tr::net::detail::directed_send_hook_t::hook = [] {

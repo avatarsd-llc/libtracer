@@ -34,6 +34,7 @@
 #include <memory>
 #include <mutex>
 #include <span>
+#include <string>
 #include <string_view>
 #include <thread>
 #include <utility>
@@ -73,6 +74,7 @@ using tr::testing::b_fwd;
 using tr::testing::b_path;
 using tr::testing::check;
 using tr::testing::make_value;
+using tr::testing::session_in_slot;
 
 using namespace std::chrono_literals;
 
@@ -283,6 +285,7 @@ struct slot_reuse_t {
     frame_sink_t* rx_c = nullptr;
     tr::net::tcp_server_transport_t* server = nullptr;
     std::uint16_t port = 0;
+    std::string a_name; /**< @brief A's session name, read once A is open. */
     bool fired = false;
     bool reused = false;
 };
@@ -320,20 +323,25 @@ void slot_reuse_between_resolve_and_send(bool peer_named) {
         a->send(b_await("sink"));
         check(eventually([&] { return n.router.pending_awaits() == 1; }, 2s), "  A's AWAIT parks");
 
-        g_reuse = slot_reuse_t{.a = &a, .c = &c, .rx_c = &rx_c, .server = &server, .port = port};
+        g_reuse = slot_reuse_t{.a = &a,
+                               .c = &c,
+                               .rx_c = &rx_c,
+                               .server = &server,
+                               .port = port,
+                               .a_name = session_in_slot(server, 0)};
         tr::net::detail::directed_send_hook_t::hook = [] {
             if (std::exchange(g_reuse.fired, true)) return;
             g_reuse.a->reset();  // A leaves ...
             *g_reuse.c = std::make_unique<tr::net::tcp_transport_t>("127.0.0.1", g_reuse.port);
             (*g_reuse.c)->set_receiver(*g_reuse.rx_c);
             (void)(*g_reuse.c)->start_receiving();
-            // ... and C, answered once, holds A's slot in the next tenancy.
-            const tr::net::peer_handle_t next{tr::wire::pair_t{.index = 0, .generation = 2}};
+            // ... and C, answered once, holds A's slot under a session name that is not A's.
             g_reuse.reused = eventually(
                 [&] {
                     (*g_reuse.c)->send(b_read("other"));
-                    return g_reuse.rx_c->wait_count(1, 50ms) &&
-                           g_reuse.server->peer_link_of(next) != nullptr;
+                    if (!g_reuse.rx_c->wait_count(1, 50ms)) return false;
+                    const std::string now = session_in_slot(*g_reuse.server, 0);
+                    return !now.empty() && now != g_reuse.a_name;
                 },
                 3s);
         };

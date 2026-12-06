@@ -46,6 +46,13 @@ namespace tr::net {
 class transport_t;
 class fwd_router_t;
 
+/** @brief A resolved directed egress: the link a frame leaves on, and the session it is for
+ *         (not valid: the link itself). */
+struct peer_route_t {
+    transport_t* link = nullptr; /**< @brief The egress; null: nothing resolved. */
+    peer_handle_t session{};     /**< @brief Carried to `transport_t::send_on`. */
+};
+
 /**
  * @brief The optional multi-peer (bus) capability of a transport link (ADR-0044).
  *
@@ -150,6 +157,19 @@ class bus_link_t {
      * @retval nullptr @p peer names no currently-known bus peer.
      */
     [[nodiscard]] virtual transport_t* peer_link(std::string_view peer) = 0;
+
+    /**
+     * @brief @ref peer_link with the session the name resolved to: what a forward carries to
+     *        the endpoint's @ref transport_t::send_on.
+     *
+     * The default answers no session, which is right for a kind whose endpoint is one peer's
+     * for good: a send through it ignores the token. A kind whose endpoint outlives
+     * a session overrides it and answers both from one look at its table; that endpoint has no
+     * @ref transport_t::link_epoch.
+     */
+    [[nodiscard]] virtual peer_route_t peer_route(std::string_view peer) {
+        return {.link = peer_link(peer), .session = {}};
+    }
 
     /**
      * @brief Resolve a peer HANDLE to a directed sending endpoint on this bus — the
@@ -1002,14 +1022,31 @@ class transport_t {
      *
      * @p to is the session's handle as `peer_handle_t::bits()`, read off the push edge. The
      * DEFAULT ignores it and calls the retained @ref send, which is right for a link that is
-     * one session. A link's per-session endpoint checks it where the frame enters the
-     * session's egress, and drops and counts the frame (`dropped_tx`) when another session
-     * has taken the slot since. 0 sends to whichever session holds the slot.
+     * one session for its whole life. A link whose connections follow one another takes
+     * @ref link_epoch's handle and checks it the same way. A link's per-session endpoint checks it
+     * where the frame enters the session's egress, and drops and counts the frame (`dropped_tx`)
+     * when the slot no longer holds that session. 0 sends to whichever session holds the slot
+     * when the call is made, or on a link with an epoch to the connection the call was made in.
      */
     virtual void send_to(std::uint64_t to, std::span<const std::span<const std::byte>> head,
                          const graph::value_t& value, const graph::delivery_lane_t& lane) {
         (void)to;
         send(head, value, lane);
+    }
+
+    /**
+     * @brief The gathered @ref send of a frame forwarded over this link: to the session @p to
+     *        the hop resolved (@ref bus_link_t::peer_route), in the epoch @p to (@ref link_epoch),
+     *        or for 0 to the link itself.
+     *
+     * The DEFAULT ignores @p to and is @ref send(std::span<const std::span<const std::byte>>): a
+     * kind whose connections or sessions follow one another overrides it, and sheds the frame,
+     * counted, when the epoch or session @p to names has passed. A link that wraps another one
+     * forwards this and @ref link_epoch together.
+     */
+    virtual void send_on(std::uint64_t to, std::span<const std::span<const std::byte>> iov) {
+        (void)to;
+        send(iov);
     }
 
     /**
@@ -1298,7 +1335,8 @@ class transport_t {
      * A link that carries several sessions answers a request to the session that sent it, not
      * to all of them. The DEFAULT is @ref inbound_peer's handle as one integer, which is the
      * session on a stream listener and 0 (the link itself) on a link with no per-peer
-     * identity. A UDP listener answers the datagram's source instead. Valid on the same terms
+     * identity. A UDP listener answers the datagram's source instead, and a link with one
+     * connection at a time its @ref link_epoch. Valid on the same terms
      * as @ref inbound_peer, that is only inside a receive callback, on the thread running it.
      */
     [[nodiscard]] virtual std::uint64_t inbound_reply_to() const noexcept {
@@ -1306,12 +1344,27 @@ class transport_t {
     }
 
     /**
+     * @brief This link's epoch as a handle: which of its successive connections is the one
+     *        now, for an edge made on the link itself rather than on one of its sessions.
+     *
+     * A link whose connection can be followed by another one answers it. @ref send_on and the
+     * retained @ref send_to take it as a token and refuse a frame whose epoch has passed; on a
+     * link that carries several sessions the gathered @ref send_to takes a session's handle,
+     * never an epoch. The DEFAULT, not valid, is a
+     * link that has none. A kind that overrides it overrides @ref send_on too, whose default
+     * ignores the token. Read inside a receive callback it is the delivering connection's;
+     * elsewhere the one now, connected or not: an arrival does not change it.
+     */
+    [[nodiscard]] virtual peer_handle_t link_epoch() const noexcept { return {}; }
+
+    /**
      * @brief Send @p iov as one frame to the session @p reply_to names (#2911): the reply to
      *        a request, which goes to the session that asked.
      *
      * @p reply_to is a token @ref inbound_reply_to answered while the request was delivered.
-     * The DEFAULT ignores it and calls @ref send, which is right for a link that is one
-     * session. A link that carries several sends to that session alone, and drops and counts
+     * The DEFAULT ignores it and calls @ref send, which is right for a link that is
+     * one session for its whole life. A link that carries several, at once or one after
+     * another, sends to that session alone, and drops and counts
      * the frame (`dropped_tx`) when that session has gone, so a reply never reaches another
      * session.
      */

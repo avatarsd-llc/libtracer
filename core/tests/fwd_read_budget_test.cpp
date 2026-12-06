@@ -506,7 +506,7 @@ void tcp_slots(std::size_t n, bool peer_named) {
     check(wait_until([&] { return listed(*server).size() == 2; }), "  a new client is admitted");
     const std::vector<listed_t> after = listed(*server);
     const listed_t& fresh = after[0].slot == kept.slot ? after[1] : after[0];
-    check(fresh.slot == gone.slot && fresh.gen > gone.gen && fresh.name != gone.name,
+    check(fresh.slot == gone.slot && fresh.gen != gone.gen && fresh.name != gone.name,
           "  it takes q's slot as a new tenancy");
     check(fresh.refused == 0, "  the new tenancy's count starts at zero");
     const listed_t& still = after[0].slot == kept.slot ? after[0] : after[1];

@@ -202,7 +202,8 @@ void test_the_registry_follows_the_gate() {
           "the mount records the BUS shape iff the module is present (kBusShapeBit)");
 
     const bool scoped =
-        mount != nullptr && child_registry_t::resolve_peer(*mount, "n7") == &bus.peer_endpoint;
+        mount != nullptr &&
+        child_registry_t::resolve_peer(mount->egress(), "n7").link == &bus.peer_endpoint;
     check(scoped == kBusLinks, "resolve_peer reaches the directed peer endpoint iff present");
     check((registry.by_name("n7") == &bus.peer_endpoint) == kBusLinks,
           "by_name's peer fallback answers iff present");

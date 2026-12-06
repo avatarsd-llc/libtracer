@@ -87,7 +87,7 @@ struct stall_probe_t : tr::net::stream_endpoint_t {
         const ::iovec v{const_cast<std::byte*>(rec.data()), rec.size()};
         const std::span<const ::iovec> vec(&v, 1);
         tr::net::egress_once_t once([&] { return frame_of(vec); });
-        egress_send(once, [&](int fd) { return write_gather(fd, vec); });
+        egress_send(once, [&](int fd) { return write_gather(fd, vec); }, epoch_.of(0));
     }
 };
 
@@ -354,7 +354,7 @@ void test_concurrent_directed_sends_cost_no_wait() {
     std::vector<std::thread> senders;
     for (std::size_t i = 0; i < peers; ++i)
         senders.emplace_back([&server, &frame, &ready, &go, frames_per_peer, i] {
-            const std::string name = "p" + std::to_string(i) + "~1";  // first tenancy
+            const std::string name = tr::testing::session_in_slot(*server.bus(), i);
             ready.fetch_add(1, std::memory_order_relaxed);
             while (!go.load(std::memory_order_acquire)) std::this_thread::yield();
             for (int n = 0; n < frames_per_peer; ++n) {

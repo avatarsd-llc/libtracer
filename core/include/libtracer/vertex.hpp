@@ -2290,8 +2290,11 @@ class vertex_t {
      *        link @p link — the per-vertex half of peer-departure eviction (RFC-0009
      *        §D, extended to link teardown).
      *
+     * An edge made on a flat link carries that link's epoch, and the departure, which names the
+     * link alone, takes it whichever epoch it is: the link's departures come one at a time.
+     *
      * Matches each active slot on the link it was ADMITTED over: the cold half's
-     * `subscriber_remote_t::link` when it carries one (compared to @p pair by `same_link`,
+     * `subscriber_remote_t::link` when it carries one (asked of @p pair by `belongs_to`,
      * #1941), and otherwise its `subscriber_remote_t::caller` (compared to @p link) — the
      * two spellings the two admission doors leave behind for the SAME fact. `subscribe_wire` (the
      * `SUBSCRIBE` op and the wire `:subscribers[]` append) stores both; `graph_t::field_write`'s
@@ -2346,7 +2349,7 @@ class vertex_t {
                 // The link this edge was ADMITTED over — see the declaration comment: the
                 // stored link's pair (#1941), or the caller of a field-write that named none
                 // (#943).
-                if (e.remote->link.valid() ? !same_link(e.remote->link, pair)
+                if (e.remote->link.valid() ? !e.remote->link.belongs_to(pair)
                                            : e.remote->caller() != link)
                     continue;
                 routed += static_cast<std::size_t>(!e.remote->return_route.empty());
@@ -2379,8 +2382,8 @@ class vertex_t {
      * that is not valid, or an EMPTY @p route, matches nothing, as in @ref evict_link_edges
      * (#1056).
      *
-     * @param link  The pair of the link the refusal arrived on (`same_link` as the edge's
-     *              delivery link).
+     * @param link  The pair of the link the refusal arrived on (the edge's
+     *              delivery link `belongs_to` it, whichever epoch of a flat link it carries).
      * @param route The refused route — the whole TLV bytes echoed by the rejecting hop: a
      *              canonical PATH, or (RFC-0024 §7.1 amendment 1) the PAIR-spelled `PATH` a
      *              reverse-list delivery was refused as (RFC-0029 §4.2).
@@ -2410,7 +2413,7 @@ class vertex_t {
                 // a field-write edge stores its arrival link with none (#2135). Such an edge
                 // never matches below — its empty route is never byte-equal to a refused
                 // one, and the bound arm needs a stored reverse route.
-                if (!same_link(e.remote->link, link)) continue;
+                if (!e.remote->link.belongs_to(link)) continue;
                 bool hit = false;
                 if (!bound_echo) {
                     const std::span<const std::byte> stored = e.remote->return_route.bytes();

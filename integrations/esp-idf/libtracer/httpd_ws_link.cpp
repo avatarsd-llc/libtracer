@@ -40,6 +40,7 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "libtracer/egress.hpp"
+#include "libtracer/peer_handle.hpp"
 #include "libtracer/sync.hpp"
 #include "libtracer/wait.hpp"
 #include "libtracer/ws_assembler.hpp"
@@ -1018,8 +1019,8 @@ struct httpd_ws_link_t::session_t {
     gate_t* gate = nullptr;
     int fd = -1; /**< @brief Peer socket; -1 => free slot. */
     /**
-     * @brief Bumped every time this slot is CLAIMED — the half of a session's identity a
-     *        descriptor number cannot supply (peers_m_).
+     * @brief Drawn anew every time this slot is CLAIMED (`draw_generation`) — the half of a
+     * session's identity a descriptor number cannot supply (peers_m_).
      *
      * A socket NUMBER does not identify a session over time and neither does this slot's
      * ADDRESS: lwIP hands a closed descriptor's number straight back to the next accept,
@@ -1030,8 +1031,8 @@ struct httpd_ws_link_t::session_t {
      * pair (slot, gen) and not either half alone (#954). Compared, never interpreted.
      *
      * Wrapping is not a hazard worth spending a wider counter on: aliasing would need
-     * 2^32 reconnections onto this one slot while a single work item sits in the control
-     * queue, and that item drains within one pass of the httpd task's loop.
+     * 2^32 draws of the process's one counter, shared by all links, while a single work item sits
+     * in the control queue, and that item drains within one pass of the httpd task's loop.
      */
     std::uint32_t gen = 0;
     /**
@@ -1319,7 +1320,7 @@ struct httpd_ws_link_t::session_t {
  *
  * Together they are unique for as long as any work item can run, because slot addresses
  * are stable for the link's life (grown, never shrunk; the abandon path leaks rather than
- * frees precisely so that stays true) and a claim always bumps the generation. Validated
+ * frees precisely so that stays true) and a claim always draws a new generation. Validated
  * at every TX site through @ref httpd_ws_link_t::live_fd, and a reference that has gone
  * stale SINCE IT WAS MINTED always FAILS the check rather than resolving to whoever now
  * holds the descriptor.
@@ -2390,7 +2391,7 @@ httpd_ws_link_t::session_t* httpd_ws_link_t::claim_session(int fd, bool authenti
     // ONE claim body, TWO edges (#1334) — the lazy first-frame one every ordinary session
     // takes, and the eager pre-handshake one an already-authenticated session takes. Factored
     // rather than duplicated because everything below is an INVARIANT of a claimed slot (the
-    // generation bump and the handle minted from it, the retired resolution, the positional
+    // generation drawn and the handle minted from it, the retired resolution, the positional
     // name, the cleared subject); a second copy is a second place for one of them to rot.
     //
     // The caller holds `peers_m_`. It is not taken here, because both callers need a wider
@@ -2446,12 +2447,12 @@ httpd_ws_link_t::session_t* httpd_ws_link_t::claim_session(int fd, bool authenti
     // Belt and braces: every path that frees a slot retires its handle first, so
     // this is a no-op — but a slot must NEVER carry a handle stamped at a
     // generation it is about to leave behind, and that invariant belongs at the
-    // claim, next to the bump that would break it.
+    // claim, next to the draw that would break it.
     retire_resolution(slot, /*inert=*/false);
-    ++slot->gen;  // a NEW session in a recycled slot: fail every stale ref (#954)
-    // The seam's handle is minted from that same bump (#1294) — one identity for
+    slot->gen = draw_generation();  // a NEW session in a recycled slot: fail every stale ref (#954)
+    // The seam's handle is minted from that same draw (#1294) — one identity for
     // the TX path and the routing plane, never two that could disagree. `gen` is
-    // never 0 after the increment on a claim, so the handle is always valid.
+    // never 0 after the draw, so the handle is always valid.
     slot->handle = peer_handle_t{static_cast<std::uint32_t>(idx), slot->gen};
     slot->read_tally = session_read_tally_t{};  // a new tenancy has read nothing (#2774)
     slot->drain = session_drain_tally_t{};      // nor drained anything (#2891)
@@ -3266,6 +3267,11 @@ httpd_ws_link_t::slot_name_t httpd_ws_link_t::reclaim_slot(session_t* slot, peer
         slot->open = false;
         slot->fd = -1;
         slot->name = {};
+        // The last open session: the link's epoch moves under the lock that a claim and a
+        // broadcast's scan take too: a broadcast belongs to the epoch it was entered in.
+        bool open_left = false;
+        for (const session_t* const s : slots_) open_left |= s->open;
+        if (was_open && !open_left) epoch_.move();
         // The session this slot carried is over, so the handle that NAMED that session is
         // spent: back to the pool, where it waits out the quarantine before it can be
         // restamped (#1013). Anyone still holding it now fails the generation test rather
@@ -3883,12 +3889,6 @@ void httpd_ws_link_t::send_in_call(const session_ref_t& to,
     const std::lock_guard lock(to.slot->tx_m);
     to.slot->tx_stalled = stall;
     to.slot->tx_moved |= !stall;
-}
-
-void httpd_ws_link_t::queue_send(const session_ref_t& to, std::span<const std::byte> frame) {
-    // One-span sugar over the gather form — the single copy/backpressure locus.
-    const std::span<const std::byte> one[] = {frame};
-    queue_send(to, std::span<const std::span<const std::byte>>(one));
 }
 
 httpd_ws_link_t::stats_t httpd_ws_link_t::stats() const noexcept {
@@ -4659,9 +4659,14 @@ void httpd_ws_link_t::queue_send_retained(const session_ref_t& to,
 
 void httpd_ws_link_t::send(std::span<const std::span<const std::byte>> head,
                            const graph::value_t& value, const graph::delivery_lane_t& lane) {
+    send_to(0, head, value, lane);
+}
+
+void httpd_ws_link_t::send_to(std::uint64_t to, std::span<const std::span<const std::byte>> head,
+                              const graph::value_t& value, const graph::delivery_lane_t& lane) {
     // The broadcast's fan-out with the retained block in place of the gathered one, waiting
     // in each peer's queue by its lane: per path, never across paths (#2195).
-    fan_out([&] { return make_retained(head, value); }, value.total_length(), lane);
+    fan_out([&] { return make_retained(head, value); }, value.total_length(), lane, epoch_.of(to));
 }
 
 void httpd_ws_link_t::send(std::span<const std::byte> frame) {
@@ -4669,18 +4674,21 @@ void httpd_ws_link_t::send(std::span<const std::byte> frame) {
     send(std::span<const std::span<const std::byte>>(one));
 }
 
-void httpd_ws_link_t::send(std::span<const std::span<const std::byte>> iov) {
+void httpd_ws_link_t::send(std::span<const std::span<const std::byte>> iov) { send_on(0, iov); }
+
+void httpd_ws_link_t::send_on(std::uint64_t to, std::span<const std::span<const std::byte>> iov) {
     // A broadcast: the iovec gathered ONCE for every peer, straight into the shared block
     // (see fan_out). Overriding the iovec entry point is what keeps the base default's
     // gather-into-a-temporary away: it would double-buffer a large reply (flatten temp + tx
     // copy live simultaneously), the heap spike behind the on-device OOM abort.
     std::size_t total = 0;
     for (const auto& part : iov) total += part.size();
-    fan_out([&] { return make_block({}, iov, nullptr); }, total, graph::delivery_lane_t{});
+    fan_out([&] { return make_block({}, iov, nullptr); }, total, graph::delivery_lane_t{},
+            epoch_.of(to));
 }
 
 void httpd_ws_link_t::fan_out(function_ref_t<tx_block_t*()> build, std::size_t total,
-                              const graph::delivery_lane_t& lane) {
+                              const graph::delivery_lane_t& lane, std::uint32_t epoch) {
     // Broadcast: snapshot the destinations under the lock, then enqueue unlocked — the
     // per-session drop accounting inside stage takes peers_m_ itself — and ring the
     // doorbell ONCE, after every destination's frame is stored (#2146).
@@ -4701,7 +4709,9 @@ void httpd_ws_link_t::fan_out(function_ref_t<tx_block_t*()> build, std::size_t t
     // twice, and a departed slot is a hole the scan steps over. A peer that ARRIVES
     // mid-fan-out lands past `next` and is simply included, which a broadcast (already
     // non-atomic: every enqueue happens outside the lock, and the writes later still) has
-    // never promised either way.
+    // never promised either way — unless the last open session left first. That moves the
+    // epoch under this lock, so the compare below ends the scan: what is left of the frame is
+    // one counted drop.
     session_ref_t targets[kFanoutChunk];
     std::size_t next = 0;
     tx_block_t* blk = nullptr;
@@ -4711,6 +4721,10 @@ void httpd_ws_link_t::fan_out(function_ref_t<tx_block_t*()> build, std::size_t t
         std::size_t n = 0;
         {
             const std::lock_guard lock(peers_m_);
+            if (epoch_.of(0) != epoch) {
+                tx_to_dead_peer_.fetch_add(1, std::memory_order_relaxed);
+                break;
+            }
             // A condemned peer is skipped from the lock the snapshot already holds, so the
             // fan-out never even offers it a frame (queue_send would refuse it anyway).
             while (next < slots_.size() && n < kFanoutChunk) {

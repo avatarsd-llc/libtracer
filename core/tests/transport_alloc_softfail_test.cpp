@@ -572,7 +572,7 @@ void test_ws_peer_endpoint_send_iov_overflow_drops() {
 
     tr::net::transport_t* peer = nullptr;
     for (int i = 0; i < 200 && peer == nullptr; ++i) {
-        peer = server.peer_link("p0~1");
+        peer = server.peer_link(tr::testing::session_in_slot(server, 0));
         if (peer == nullptr) std::this_thread::sleep_for(10ms);
     }
     check(peer != nullptr, "the peer resolved by name");
@@ -1075,7 +1075,7 @@ void test_ws_server_iov_uses_injected_egress_source() {
     // The directed facade draws from its OWNER's store — the same one injection.
     tr::net::transport_t* peer = nullptr;
     for (int i = 0; i < 200 && peer == nullptr; ++i) {
-        peer = server.peer_link("p0~1");
+        peer = server.peer_link(tr::testing::session_in_slot(server, 0));
         if (peer == nullptr) std::this_thread::sleep_for(10ms);
     }
     check(peer != nullptr, "the peer resolved by name");

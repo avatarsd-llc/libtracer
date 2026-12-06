@@ -1,7 +1,7 @@
 /**
  * @file
  * @brief #2911: on a FLAT `httpd_ws_link_t`, a reply goes to the WebSocket session that sent
- *        the request.
+ *        the request, and a push to the sessions connected.
  *
  * SPDX-License-Identifier: Apache-2.0
  * SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
@@ -17,6 +17,8 @@
  *      in A's slot does not receive it either;
  *   4. (#2910) a session that leaves with AWAITs parked, and never comes back, has its waiters
  *      released at its departure, while another session's waiter stays parked.
+ *   5. a push, and a frame sent on the link itself, reach whoever is connected: the first
+ *      session, the next one after the last has left, and one that stays when another leaves.
  *
  * Ablation: `httpd_ws_link_t::send_to` calling `send` (the broadcast) reddens 1 and 2;
  * dropping its handle compare reddens 3; not firing the departure on a flat link reddens 4.
@@ -206,11 +208,83 @@ void a_departed_session_releases_its_awaits() {
     run_server();
 }
 
+/** @brief A push reaches the sessions connected, before and after the link was empty. */
+void pushes_reach_the_connected_sessions() {
+    std::printf("flat httpd WS link: a push reaches the sessions that are connected:\n");
+    fake_httpd::instance().close_all();
+    run_server();
+    fake_httpd::instance().clear_sent_frames();
+
+    graph_t g;
+    const auto sink = g.register_vertex(*path_t::parse("/sink"), role_t::STORED_VALUE);
+    (void)g.write(sink, make_value(b_value_u32(1)));
+    fwd_router_t router(g);
+    auto link = tr::mem::make_poly<httpd_ws_link_t>(
+        tr::mem::net_source(), handle(), "/ws", tr::net::httpd_ws_config_t{.peer_named = false});
+    check(router.attach_link("cli", *link), "the link is a routed child");
+
+    const std::vector<std::byte> read = b_fwd(fwd_op_t::READ, b_path({"sink"}), b_path({"cli"}));
+    const auto join = [&](int fd) {
+        (void)fake_httpd::instance().open_session(fd);
+        (void)fake_httpd::instance().deliver_frame(fd, read);
+        run_server();
+    };
+    const auto subscribe = [&] {
+        check(
+            router.subscribe_toward(*path_t::parse("/sink"), *path_t::parse("/cli/x")).has_value(),
+            "an edge toward the link is admitted");
+    };
+    std::uint32_t value = 1;
+    // Each way a broadcast leaves: the edge's push, and the link's own two sends.
+    const auto reached = [&](int fd) {
+        bool all = true;
+        for (int way = 0; way < 3; ++way) {
+            clear_sends({fd});
+            const std::vector<std::byte> frame = b_value_u32(++value);
+            const std::span<const std::byte> one[] = {frame};
+            if (way == 0) (void)g.write(sink, make_value(frame));
+            if (way == 1) link->send(std::span<const std::byte>(frame));
+            if (way == 2) link->send_on(0, one);
+            run_server();
+            all = all && received(fd) != 0;
+        }
+        return all;
+    };
+
+    constexpr int kA = 950;
+    constexpr int kB = 951;
+    constexpr int kC = 952;
+    join(kA);
+    subscribe();
+    const tr::net::peer_handle_t first = link->link_epoch();
+    check(first.valid() && reached(kA), "the connected session receives each one");
+
+    join(kB);
+    fake_httpd::instance().close_session(kA);
+    run_server();
+    check(link->link_epoch() == first, "a session that leaves another behind moves no epoch");
+    check(reached(kB), "and the one that stayed receives each one");
+
+    fake_httpd::instance().close_session(kB);
+    run_server();
+    const tr::net::peer_handle_t second = link->link_epoch();
+    check(second.valid() && second != first, "the last session leaving moves the epoch");
+    subscribe();  // with nobody connected: for whoever connects next
+    join(kC);
+    check(link->link_epoch() == second, "an arrival does not");
+    check(reached(kC), "the next session receives each one, over an edge made before it came");
+    check(link->stats().tx_to_dead_peer == 0, "and nothing was counted as a departed session's");
+
+    fake_httpd::instance().close_all();
+    run_server();
+}
+
 }  // namespace
 
 int main() {
     replies_go_to_the_asking_session();
     a_departed_session_releases_its_awaits();
+    pushes_reach_the_connected_sessions();
     if (g_failures == 0) {
         std::printf("httpd_ws_flat_reply: OK\n");
         return 0;

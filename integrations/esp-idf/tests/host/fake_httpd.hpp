@@ -26,6 +26,8 @@
 #include <map>
 #include <mutex>
 #include <span>
+#include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -438,5 +440,19 @@ route_t registered_route();
 
 /** @brief Record (or, with a null handler, drop) the route — called by the fake C API. */
 void set_registered_route(route_t route);
+
+/**
+ * @brief The name @p link lists for the session in slot @p slot, or empty when it lists none. The
+ *        generation in it is not a stable identity, so a test reads the name and does not spell it.
+ */
+template <typename Link>
+std::string session_in_slot(const Link& link, std::size_t slot) {
+    const std::string prefix = "p" + std::to_string(slot) + "~";
+    std::string name;
+    link.enumerate_peers([&](std::string_view p) {
+        if (p.starts_with(prefix)) name = std::string(p);
+    });
+    return name;
+}
 
 }  // namespace fake_httpd

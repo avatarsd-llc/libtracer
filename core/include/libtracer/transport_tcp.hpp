@@ -244,6 +244,28 @@ class tcp_transport_t final : public transport_t, private stream_endpoint_t {
     void send(std::span<const std::span<const std::byte>> head, const graph::value_t& value,
               const graph::delivery_lane_t& lane) override;
 
+    /** @brief The gathered @ref send for the connection token @p to names
+     *         (@ref inbound_reply_to), 0 for the one the call is made in: a frame whose
+     *         connection has departed is dropped and counted. */
+    void send_to(std::uint64_t to, std::span<const std::span<const std::byte>> iov) override;
+
+    /** @brief The retained @ref send, for the connection token @p to names, as above. */
+    void send_to(std::uint64_t to, std::span<const std::span<const std::byte>> head,
+                 const graph::value_t& value, const graph::delivery_lane_t& lane) override;
+
+    /** @brief A frame forwarded for the epoch @p to: as the gathered @ref send_to. */
+    void send_on(std::uint64_t to, std::span<const std::span<const std::byte>> iov) override {
+        send_to(to, iov);
+    }
+
+    /** @brief The connection delivering now: this link carries one at a time. */
+    [[nodiscard]] std::uint64_t inbound_reply_to() const noexcept override {
+        return link_epoch().bits();
+    }
+
+    /** @brief The link's epoch: it moves when the one connection departs. */
+    [[nodiscard]] peer_handle_t link_epoch() const noexcept override { return epoch_.handle(); }
+
     /**
      * @brief Put the connection on the wait the DIAL constructor held back (#1045).
      *
@@ -324,9 +346,10 @@ class tcp_transport_t final : public transport_t, private stream_endpoint_t {
     /** @brief The LISTEN socket's wait callback: one accept. */
     static void on_listen(void* ctx, wait_source_t& self, std::uint8_t ready);
     /** @brief The one send body: prefix @p parts into one record and put it through the
-     *         egress, in @p lane, keeping @p value (whose links end @p parts) if it waits. */
+     *         egress, in @p lane, keeping @p value (whose links end @p parts) if it waits. Shed,
+     *         counted, once the connection of @p epoch has departed. */
     void send_record(std::span<const std::span<const std::byte>> parts, const graph::value_t* value,
-                     const graph::delivery_lane_t& lane);
+                     const graph::delivery_lane_t& lane, std::uint32_t epoch);
 
     bool listen_ = false;
     int listen_fd_ = -1;  // LISTEN mode only
@@ -424,6 +447,20 @@ class tcp_server_transport_t final : public stream_server_base_t {
     void send(std::span<const std::span<const std::byte>> head, const graph::value_t& value,
               const graph::delivery_lane_t& lane) override;
 
+    /** @brief The retained broadcast for the link's epoch @p to carries
+     *         (@ref transport_t::link_epoch), 0 for the one the call is made in: once its
+     *         last session has departed, nobody takes it, counted. */
+    void send_to(std::uint64_t to, std::span<const std::span<const std::byte>> head,
+                 const graph::value_t& value, const graph::delivery_lane_t& lane) override;
+    /** @brief A forwarded frame broadcast for the link's epoch @p to, as the retained
+     *         @ref send_to. */
+    void send_on(std::uint64_t to, std::span<const std::span<const std::byte>> iov) override;
+    /// @cond
+    // The reply to one session keeps the base's; hidden from the API docs, which would list
+    // the retained override twice.
+    using stream_server_base_t::send_to;
+    /// @endcond
+
     /** @brief True — every frame reassembles into ONE refcounted segment from
      *         the injected backend, handed up owning (ADR-0042); a span-only
      *         sink gets the same bytes borrowed.  Covers both facets. */
@@ -453,9 +490,15 @@ class tcp_server_transport_t final : public stream_server_base_t {
 
         /** @brief A reply to this facade's peer (#2911): a nonzero @p reply_to is the
          *         session's handle, and a slot another session took since sheds the frame,
-         *         counted. Zero sends to whichever session holds the slot, as `send` does. */
+         *         counted. Zero sends to whichever session holds the slot when the call is
+         *         made, as `send` does. */
         void send_to(std::uint64_t reply_to,
                      std::span<const std::span<const std::byte>> iov) override;
+
+        /** @brief A frame forwarded to the session @p to: as `send_to`. */
+        void send_on(std::uint64_t to, std::span<const std::span<const std::byte>> iov) override {
+            send_to(to, iov);
+        }
 
         /** @brief A push to this facade's peer (#2923): as the iovec form, for the retained
          *         send, so a slot another session took since sheds the push, counted. */
@@ -473,17 +516,14 @@ class tcp_server_transport_t final : public stream_server_base_t {
         session_t* slot_ = nullptr;
     };
 
+    friend class slot_server_t;  // send_delivery calls send_record
+
     /** @brief The one send body: prefix @p parts into one record, then to every open peer
-     *         (@p to null) or to @p to alone, in @p lane, keeping @p value if it waits. */
+     *         (@p to null) or to @p to alone, in @p lane, keeping @p value if it waits. With
+     *         @p to, @p tenancy is the session's generation; with none, the link's epoch. */
     void send_record(session_base_t* to, std::span<const std::span<const std::byte>> parts,
                      const graph::value_t* value, const graph::delivery_lane_t& lane,
-                     std::uint32_t tenancy = 0);
-
-    /** @brief A retained send's record laid out on the stack for `send_record`; a value
-     *         too wide for that takes the base's copy path. */
-    void send_retained(session_base_t* to, std::span<const std::span<const std::byte>> head,
-                       const graph::value_t& value, const graph::delivery_lane_t& lane,
-                       std::uint32_t tenancy = 0);
+                     std::uint32_t tenancy);
 
     /** @brief One fresh slot with its frame-ingress state and directed facade. */
     mem::poly_ptr_t<session_base_t> make_session() override;

@@ -440,6 +440,7 @@ class esp_ws_client_link_t final : public transport_t {
     void send(std::span<const std::span<const std::byte>> head, const graph::value_t& value,
               const graph::delivery_lane_t& lane) override;
     using transport_t::send;
+    using transport_t::send_on;
 
     /**
      * @brief Open this link's delivery gate: set the dial latch and spawn the recv thread,

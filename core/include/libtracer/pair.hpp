@@ -112,6 +112,9 @@ namespace tr::net {
  * link-up and hands that down for every frame, so no consumer of that seam needs a "handle
  * absent" branch (#1294 ruling 3). A DEFAULT-constructed handle is still the "no peer here"
  * value, and is what a link with no per-peer identity at all reports.
+ *
+ * One other value has this shape and no bus mints it: a link's epoch (`link_epoch_t`,
+ * peer_handle.hpp), whose index no link uses for a peer.
  */
 struct peer_handle_t : wire::pair_t {
     /** @brief True iff this handle names a peer (a zero generation never does). */

@@ -541,7 +541,7 @@ class httpd_ws_link_t final : public transport_t, public bus_link_t {
      * reused by a later session once it departs — which is exactly why `gen` is here.
      * It is the SAME generation the link uses internally to tell one session's claim of
      * a slot from the next (it is half of the identity a queued frame carries), and it
-     * increments on every CLAIM, so a consumer computing rates from successive snapshots
+     * is a new value at every CLAIM, so a consumer computing rates from successive snapshots
      * can tell "same connection, N more frames" from "a different peer landed on that
      * slot and its counters started over".
      *
@@ -551,7 +551,7 @@ class httpd_ws_link_t final : public transport_t, public bus_link_t {
     struct peer_stats_t {
         std::string_view name; /**< @brief The routable `p<slot>`, valid during the visit only. */
         std::size_t slot = 0;  /**< @brief Slot index, stable while the session is open. */
-        std::uint32_t gen = 0; /**< @brief Bumped on every claim of this slot. */
+        std::uint32_t gen = 0; /**< @brief A new one at every claim of this slot. */
         link_counters_t c;     /**< @brief Traffic counters (see link_stats.hpp). */
         /**
          * @brief The peer's `<ip>:<port>`, valid during the visit only — DIAGNOSTICS.
@@ -618,11 +618,21 @@ class httpd_ws_link_t final : public transport_t, public bus_link_t {
      * queued.
      */
     void send_to(std::uint64_t reply_to, std::span<const std::span<const std::byte>> iov) override;
-    /// @cond
-    // The retained send to one session keeps the base's (#2923); hidden from the
-    // API docs, which would list the iovec override twice.
-    using transport_t::send_to;
-    /// @endcond
+
+    /**
+     * @brief The retained broadcast in the epoch @p to, a @ref link_epoch handle (0: the one
+     *        now): once the last open session of that epoch has departed, what is left of the
+     *        fan-out is dropped, counted as `tx_to_dead_peer`.
+     */
+    void send_to(std::uint64_t to, std::span<const std::span<const std::byte>> head,
+                 const graph::value_t& value, const graph::delivery_lane_t& lane) override;
+
+    /** @brief The gathered broadcast in the epoch @p to, as the retained @ref send_to. */
+    void send_on(std::uint64_t to, std::span<const std::span<const std::byte>> iov) override;
+
+    /** @brief The epoch of the link as a whole: it moves when the last open session departs,
+     *         not with each one. A reply still goes to the one session that asked. */
+    [[nodiscard]] peer_handle_t link_epoch() const noexcept override { return epoch_.handle(); }
 
     /**
      * @brief Resolve an inbound handle back to its `p<slot>~<gen>` peer name (#1294).
@@ -853,7 +863,8 @@ class httpd_ws_link_t final : public transport_t, public bus_link_t {
          * Not a fault: it is the normal race between a fan-out that already snapshotted
          * its destinations and a peer leaving underneath it. It is counted because a
          * silent drop here is indistinguishable from a delivery, and because a LARGE
-         * count means the producer is pushing to sessions long dead.
+         * count means the producer is pushing to sessions long dead. A broadcast whose
+         * @ref link_epoch has passed is one such frame.
          */
         std::uint32_t tx_to_dead_peer = 0;
         /**
@@ -1745,8 +1756,6 @@ class httpd_ws_link_t final : public transport_t, public bus_link_t {
      *         (#2971). */
     void queue_send(const session_ref_t& to, std::span<const std::span<const std::byte>> iov,
                     bool in_call = false);
-    void queue_send(const session_ref_t& to,
-                    std::span<const std::byte> frame);  // one-span sugar over the gather
     /**
      * @brief Queue a RETAINED frame to @p to (RFC-0028 §6.9): the WebSocket header and
      *        @p head are copied into the peer's waiting frame's inline buffer, and the frame
@@ -1781,10 +1790,12 @@ class httpd_ws_link_t final : public transport_t, public bus_link_t {
     /**
      * @brief The broadcast: snapshot every open, authenticated peer in on-stack chunks,
      *        store one shared block, built by @p build on the first destination, behind each
-     *        one's waiting frames, then @ref ring_doorbell once.
+     *        one's waiting frames, then @ref ring_doorbell once. @p epoch is the link's epoch
+     *        the frame is for, read at the send's entry and compared under the lock of each
+     *        chunk's snapshot: in another one the rest of the fan-out is shed, counted.
      */
     void fan_out(function_ref_t<tx_block_t*()> build, std::size_t total,
-                 const graph::delivery_lane_t& lane);
+                 const graph::delivery_lane_t& lane, std::uint32_t epoch);
     /** @brief Gather @p prefix then @p iov once into a new block (one reference, the
      *         caller's), keeping @p value when given; null when the large class is spent
      *         (counted) or `memory.io` refuses. */
@@ -2389,6 +2400,9 @@ class httpd_ws_link_t final : public transport_t, public bus_link_t {
      *         reads (enumerate_peers / peer_link / a send's fd snapshot) against the
      *         httpd task's accept/close. The fragment assembler is httpd-task-only. */
     mutable tr::mutex_t peers_m_;
+    /** @brief The link's epoch: moved under @ref peers_m_ by the departure of the last open
+     *         session, and compared under it by @ref fan_out. */
+    link_epoch_t epoch_;
     /**
      * @brief The session table, grown on demand from `memory.state` and recycled in place.
      *

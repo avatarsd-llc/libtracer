@@ -75,7 +75,9 @@ TRANSPORT_ROWS = (
     # 2,472 -> 2,476 B (+4): #2923, a subscription push to a peer-named session checks
     # that session's tenancy (item 108).
     # 2,476 -> 2,480 B (+4): #2910, the session-departure vtable slot (default no-op).
-    ("datagram (UDP)", ("transport_udp", "builtin_transport_udp"), 2480, None),
+    # 2,480 -> 2,488 B (+8): #3070, the virtuals a link inherits from transport_t:
+    # link_epoch, send_on and peer_route (defaults: no epoch, no session).
+    ("datagram (UDP)", ("transport_udp", "builtin_transport_udp"), 2488, None),
     # 9,216 -> 9,446 B (#2147): a frame read resumes across readiness turns, so frame ingress is
     # out of line and the connection and listener each gain a callback (maintainer ruling 60).
     # 9,446 -> 9,422 B (#2830): image-only re-pin; no byte from the image, 24 B of old slack.
@@ -93,7 +95,10 @@ TRANSPORT_ROWS = (
     # through the facet's departure slot (the override and its vtable slots).
     # 9,390 -> 9,430 B (+40): #2835, a one-peer listener reports its link up at every accept
     # (accept_one returns whether it came up). Static RAM unchanged.
-    ("stream (TCP)", ("transport_tcp", "builtin_transport_tcp"), 9430, None),
+    # 9,430 -> 9,882 B (+452): #3070, a stream link answers its link epoch and a send,
+    # reply or delivery carries the epoch it is for (send_on, the retained send_to).
+    # Component static RAM +4 B.
+    ("stream (TCP)", ("transport_tcp", "builtin_transport_tcp"), 9882, None),
     # 8,896 -> 9,080 B (#2147): the poll loops give way to turn functions, the write-interest
     # arm and disarm, and the thread-per-link fallback's block (maintainer ruling 60).
     # 9,080 -> 9,262 B: ruling 73 (2026-11-11), #2751 teardown fix; follow-up #2801 buys back
@@ -126,7 +131,9 @@ TRANSPORT_ROWS = (
     # 9,682 -> 9,726 B (+44): #2147, the endpoint orders a link's first attach against a
     # shut-down (seq_cst on the module pointer, a refused attach returns before any disarm),
     # and a session opens only on a link not marked shut, read under peers_m_.
-    ("socket endpoint (shared by UDP and TCP)", ("posix_endpoint",), 9726, None),
+    # 9,726 -> 9,888 B (+162): #3070, the servers' shared retained send (send_delivery) and
+    # its session generation.
+    ("socket endpoint (shared by UDP and TCP)", ("posix_endpoint",), 9888, None),
     ("CAN (transport_can + TWAI link)", ("transport_can", "twai_link", "socketcan_link_stub"),
      None, "compiled, not linked: full_node creates no CAN connection, so --gc-sections drops it"),
     ("WebSocket (httpd server + client link)", ("httpd_ws_link", "esp_ws_client_link"),
@@ -159,7 +166,9 @@ FOOTPRINT_PINS = {
     # 14,434 -> 14,510 B (+76): #2923, a subscription push to a peer-named session checks
     # that session's tenancy (item 108).
     # 14,510 -> 14,524 B (+14): #2910, the session-departure vtable slot. RAM unchanged.
-    "CAN (transport_can + TWAI link)": 14524,
+    # 14,524 -> 14,628 B (+104): #3070, the virtuals a link inherits from transport_t:
+    # link_epoch, send_on and peer_route (defaults: no epoch, no session).
+    "CAN (transport_can + TWAI link)": 14628,
     # 33,387 -> 33,513 B: ruling 73 (2026-11-11), #2751 teardown fix; follow-up #2801 buys
     # back ~110 B.
     # 33,513 -> 33,511 B (#2830): image-only re-pin. GCC 15.3.0 adds 2 B (33,509 on 15.2.0),
@@ -227,7 +236,9 @@ FOOTPRINT_PINS = {
     # from its open-session count. Static RAM unchanged.
     # 34,419 -> 34,541 B (+122, #3067): a session not yet admitted assembles at most a bounded
     # message; receive drops are counted by cause. Static RAM unchanged (component 50,244 B).
-    "WebSocket (httpd server + client link)": 34541,
+    # 34,541 -> 34,785 B (+244): #3070, a flat httpd link answers its link epoch and its
+    # pushes carry it (send_on, the retained send_to). Component static RAM +4 B (50,248 B).
+    "WebSocket (httpd server + client link)": 34785,
 }
 
 

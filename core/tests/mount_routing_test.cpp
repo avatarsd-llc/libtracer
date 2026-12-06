@@ -215,16 +215,16 @@ void test_scoped_peer_resolution() {
     check(ws != nullptr && ws->egress().multi_peer, "a bus child records multi_peer at add time");
     check(p2p != nullptr && !p2p->egress().multi_peer, "a point-to-point child does not");
 
-    check(child_registry_t::resolve_peer(*ws, "alice") == &alice_ws,
+    check(child_registry_t::resolve_peer(ws->egress(), "alice").link == &alice_ws,
           "/net/ws-server/s/alice reaches the ws peer");
-    check(child_registry_t::resolve_peer(*tcp, "alice") == &alice_tcp,
+    check(child_registry_t::resolve_peer(tcp->egress(), "alice").link == &alice_tcp,
           "the tcp server's OWN alice is a different endpoint");
-    check(child_registry_t::resolve_peer(*ws, "alice") !=
-              child_registry_t::resolve_peer(*tcp, "alice"),
+    check(child_registry_t::resolve_peer(ws->egress(), "alice").link !=
+              child_registry_t::resolve_peer(tcp->egress(), "alice").link,
           "two servers' same-named peers never collide");
-    check(child_registry_t::resolve_peer(*ws, "zzz") == nullptr,
+    check(child_registry_t::resolve_peer(ws->egress(), "zzz").link == nullptr,
           "an unknown peer is a clean miss, not a black hole");
-    check(child_registry_t::resolve_peer(*p2p, "alice") == nullptr,
+    check(child_registry_t::resolve_peer(p2p->egress(), "alice").link == nullptr,
           "a point-to-point child resolves no peer at all");
 }
 

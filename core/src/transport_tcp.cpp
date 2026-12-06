@@ -256,26 +256,38 @@ void tcp_transport_t::send(std::span<const std::byte> frame) {
     send(std::span<const std::span<const std::byte>>(one));
 }
 
-void tcp_transport_t::send(std::span<const std::span<const std::byte>> iov) {
-    send_record(iov, nullptr, {});
-}
+void tcp_transport_t::send(std::span<const std::span<const std::byte>> iov) { send_to(0, iov); }
 
 void tcp_transport_t::send(std::span<const std::span<const std::byte>> head,
                            const graph::value_t& value, const graph::delivery_lane_t& lane) {
+    send_to(0, head, value, lane);
+}
+
+void tcp_transport_t::send_to(std::uint64_t to, std::span<const std::span<const std::byte>> iov) {
+    send_record(iov, nullptr, {}, epoch_.of(to));
+}
+
+void tcp_transport_t::send_to(std::uint64_t to, std::span<const std::span<const std::byte>> head,
+                              const graph::value_t& value, const graph::delivery_lane_t& lane) {
+    const std::uint32_t epoch = epoch_.of(to);  // before anything is drawn
     // The record's spans on the stack: a delivery's head is two or three spans and a value one
     // or two links, so an unusually wide one takes the base's general lowering (the copy path)
     // rather than growing a table here.
     std::array<std::span<const std::byte>, kMaxInlineIov> parts;
     const std::size_t n = retained_parts(parts, head, value);
     if (n > parts.size()) {
-        transport_t::send(head, value, lane);
+        lower_retained(egress_source(), head, value,
+                       [&](std::span<const std::span<const std::byte>> iov) {
+                           send_record(iov, nullptr, {}, epoch);
+                       });
         return;
     }
-    send_record(std::span<const std::span<const std::byte>>(parts.data(), n), &value, lane);
+    send_record(std::span<const std::span<const std::byte>>(parts.data(), n), &value, lane, epoch);
 }
 
 void tcp_transport_t::send_record(std::span<const std::span<const std::byte>> parts,
-                                  const graph::value_t* value, const graph::delivery_lane_t& lane) {
+                                  const graph::value_t* value, const graph::delivery_lane_t& lane,
+                                  std::uint32_t epoch) {
     const prefixed_iov_t rec(parts, kMaxFrame, egress_source());
     // Oversize for the cap, or a refused gather store: shed it, but COUNT it (#932) —
     // an egress drop used to be a bare return no observer could see.
@@ -290,7 +302,7 @@ void tcp_transport_t::send_record(std::span<const std::span<const std::byte>> pa
     // reference to the value. The writer never waits (#2252): what the socket did not take is
     // held and resumed on writability.
     egress_once_t once([&] { return frame_of(rec.span(), value); });
-    egress_send(once, [&](int fd) { return write_gather(fd, rec.span()); }, lane);
+    egress_send(once, [&](int fd) { return write_gather(fd, rec.span()); }, epoch, lane);
 }
 
 void tcp_transport_t::on_conn(void* ctx, wait_source_t& self, std::uint8_t ready) {
@@ -378,7 +390,7 @@ transport_t& tcp_server_transport_t::endpoint_of(session_base_t& s) noexcept {
 }
 
 transport_drop_stats_t tcp_server_transport_t::peer_endpoint_t::drop_stats() const noexcept {
-    return slot_ == nullptr ? transport_drop_stats_t{} : server_of(*slot_).drop_stats();
+    return server_of(*slot_).drop_stats();
 }
 
 bool tcp_server_transport_t::on_accept(session_base_t& s, int fd) {
@@ -406,30 +418,24 @@ void tcp_server_transport_t::send(std::span<const std::byte> frame) {
 }
 
 void tcp_server_transport_t::send(std::span<const std::span<const std::byte>> iov) {
-    send_record(nullptr, iov, nullptr, {});
+    send_on(0, iov);
+}
+
+void tcp_server_transport_t::send_on(std::uint64_t to,
+                                     std::span<const std::span<const std::byte>> iov) {
+    send_record(nullptr, iov, nullptr, {}, epoch_.of(to));
 }
 
 void tcp_server_transport_t::send(std::span<const std::span<const std::byte>> head,
                                   const graph::value_t& value, const graph::delivery_lane_t& lane) {
-    send_retained(nullptr, head, value, lane);
+    send_to(0, head, value, lane);
 }
 
-void tcp_server_transport_t::send_retained(session_base_t* to,
-                                           std::span<const std::span<const std::byte>> head,
-                                           const graph::value_t& value,
-                                           const graph::delivery_lane_t& lane,
-                                           std::uint32_t tenancy) {
-    std::array<std::span<const std::byte>, kMaxInlineIov> parts;
-    const std::size_t n = retained_parts(parts, head, value);
-    if (n > parts.size()) {  // too wide for the stack table: the base's copy path
-        lower_retained(egress_source(), head, value,
-                       [&](std::span<const std::span<const std::byte>> iov) {
-                           send_record(to, iov, nullptr, {}, tenancy);
-                       });
-        return;
-    }
-    send_record(to, std::span<const std::span<const std::byte>>(parts.data(), n), &value, lane,
-                tenancy);
+void tcp_server_transport_t::send_to(std::uint64_t to,
+                                     std::span<const std::span<const std::byte>> head,
+                                     const graph::value_t& value,
+                                     const graph::delivery_lane_t& lane) {
+    send_delivery(*this, nullptr, head, value, lane, epoch_.of(to));
 }
 
 void tcp_server_transport_t::send_record(session_base_t* to,
@@ -446,9 +452,9 @@ void tcp_server_transport_t::send_record(session_base_t* to,
         return;
     }
     if (to == nullptr)
-        broadcast(rec.span(), value, lane);
-    else
-        send_to(*to, rec.span(), value, lane, tenancy);  // a departed or reused slot: shed
+        broadcast(rec.span(), value, lane, tenancy);
+    else  // shed unless it is still this generation
+        send_session(*to, rec.span(), value, lane, tenancy);
 }
 
 void tcp_server_transport_t::peer_endpoint_t::send(std::span<const std::byte> frame) {
@@ -458,32 +464,26 @@ void tcp_server_transport_t::peer_endpoint_t::send(std::span<const std::byte> fr
 
 void tcp_server_transport_t::peer_endpoint_t::send(
     std::span<const std::span<const std::byte>> iov) {
-    if (slot_ != nullptr)
-        static_cast<tcp_server_transport_t&>(server_of(*slot_))
-            .send_record(slot_, iov, nullptr, {});
+    send_to(0, iov);
 }
 
 void tcp_server_transport_t::peer_endpoint_t::send_to(
     std::uint64_t reply_to, std::span<const std::span<const std::byte>> iov) {
-    if (slot_ != nullptr)
-        static_cast<tcp_server_transport_t&>(server_of(*slot_))
-            .send_record(slot_, iov, nullptr, {}, peer_handle_t::from_bits(reply_to).generation);
+    static_cast<tcp_server_transport_t&>(server_of(*slot_))
+        .send_record(slot_, iov, nullptr, {}, generation_for(slot_->gen_seq, reply_to));
 }
 
 void tcp_server_transport_t::peer_endpoint_t::send_to(
     std::uint64_t to, std::span<const std::span<const std::byte>> head, const graph::value_t& value,
     const graph::delivery_lane_t& lane) {
-    if (slot_ != nullptr)
-        static_cast<tcp_server_transport_t&>(server_of(*slot_))
-            .send_retained(slot_, head, value, lane, peer_handle_t::from_bits(to).generation);
+    send_delivery(static_cast<tcp_server_transport_t&>(server_of(*slot_)), slot_, head, value, lane,
+                  generation_for(slot_->gen_seq, to));
 }
 
 void tcp_server_transport_t::peer_endpoint_t::send(std::span<const std::span<const std::byte>> head,
                                                    const graph::value_t& value,
                                                    const graph::delivery_lane_t& lane) {
-    if (slot_ != nullptr)
-        static_cast<tcp_server_transport_t&>(server_of(*slot_))
-            .send_retained(slot_, head, value, lane);
+    send_to(0, head, value, lane);
 }
 
 void tcp_server_transport_t::on_readable(session_base_t& base, int fd) {

@@ -14,7 +14,8 @@ that is where the two naming regimes part company.
 - **CAN names by IDENTITY, a slot server names by SLOT AND TENANCY.** `n<node-id>` is derived
   from the peer's own bus id, so the name, the table key and the endpoint are one thing no other
   peer can inherit. `p<slot>~<gen>` carries the slot's tenancy generation, so a reused slot gets a
-  fresh name and a stale name resolves nothing. The ENDPOINT is still the slot's: after that
+  fresh name and a stale name resolves nothing; the generation is not a stable identity, so a program
+  reads the name from `enumerate_peers` and never spells it. The ENDPOINT is still the slot's: after that
   peer departs, a pointer resolved for it addresses whatever session inherits the slot, and the endpoint's own liveness check is
   satisfied by that stranger. The pointer never dangles; it silently changes who it means
   ([#1153](https://github.com/avatarsd-llc/libtracer/issues/1153)).
@@ -26,7 +27,7 @@ that is where the two naming regimes part company.
   once at construction (a request of `0` takes `kDefaultMaxPeers`), so the
   example reads back what the server *enforces* instead of assuming it got what it asked for.
 - **One object, two addressing surfaces.** `server.send(frame)` fans out to every open peer;
-  `facet.peer_link("p1~1")->send(frame)` reaches exactly one. The example checks the directed send
+  `facet.peer_link(names[1])->send(frame)` reaches exactly one. The example checks the directed send
   arrived at p1 **and** that p0 and p2 got nothing.
 - **A name outside the live slot set resolves to `nullptr`.** Endpoints are not synthesized on
   demand, so a stale name cannot be sent to.
