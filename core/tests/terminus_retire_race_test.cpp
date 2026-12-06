@@ -364,6 +364,10 @@ void no_terminus_mid_retire(bool pair) {
         gate.window.store(0, std::memory_order_release);
         seq.fetch_add(1, std::memory_order_acq_rel);  // even: it has returned
         revive();
+        // Each retire parks a seam and the park is bounded (kParkEntries). An entry is ripe
+        // only once the other thread has left the frame it was in, so wait for room.
+        for (g.collect(); g.parked_seam_count() > tr::graph::kParkEntries / 2; g.collect())
+            std::this_thread::yield();
     }
     stop.store(true, std::memory_order_release);
     sender.join();
@@ -416,6 +420,10 @@ void write_across_role_flip() {
         const std::size_t before = writes.load(std::memory_order_acquire);
         while (writes.load(std::memory_order_acquire) < before + 2) std::this_thread::yield();
         revive();
+        // Each retire parks a seam and the park is bounded (kParkEntries). An entry is ripe
+        // only once the other thread has left the frame it was in, so wait for room.
+        for (g.collect(); g.parked_seam_count() > tr::graph::kParkEntries / 2; g.collect())
+            std::this_thread::yield();
     }
     stop.store(true, std::memory_order_release);
     writer.join();

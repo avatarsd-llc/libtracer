@@ -213,6 +213,7 @@ void transport_vertex_control_plane_churn() {
                 if (net.remove_connection(qualified[i]))
                     removed.fetch_add(1, std::memory_order_relaxed);
             }
+            g.collect();  // each removal parks its link; the park is bounded (kParkEntries)
         }
     };
 
@@ -329,6 +330,7 @@ void settings_read_vs_create_remove() {
                 if (g.write(conn_endpoint, spec.view()) && net.remove_connection(qualified[i]))
                     cycles.fetch_add(1, std::memory_order_relaxed);
             }
+            g.collect();  // each removal parks its link; the park is bounded (kParkEntries)
         }
     };
 

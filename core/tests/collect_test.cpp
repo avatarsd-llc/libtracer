@@ -32,7 +32,8 @@
  *       a bus node is the one that leaks without one;
  *   (e) the graph keeps ONE park for every kind (#2118): seams, a removed link's block, a
  *       creator endpoint's context and an embedder's release, all drained by one collect();
- *   (f) collect() gives the park's own capacity back once it is down to a quarter, keeps the
+ *   (f) collect() gives the park's own capacity back once a call's peak use is at most a
+ *       quarter of it (so on the call after the one that drains a burst), keeps the
  *       room a reservation promised, and keeps its block when the smaller one is refused;
  *   (g) the park is bounded at compile time (kParkEntries): past it, growth is refused and
  *       counted; collect() makes room; a reserved teardown still succeeds at the bound.
@@ -419,9 +420,11 @@ void test_one_park_drains_every_kind() {
     // The two seam blocks, the link's park block and the endpoint's context (its module
     // string included) are back in the source.
     check(before - src.live >= seams + 2, "and frees the link block and the endpoint context");
-    const std::size_t after = src.live;
+    // The first collect() drained the park, the second gives its unused block back.
+    const std::size_t after = src.live - std::size_t{g.park_capacity() != 0};
     g.collect();
-    check(src.live == after && runs == 1, "a second collect() finds nothing left");
+    check(src.live == after && g.park_capacity() == 0 && runs == 1,
+          "a second collect() finds nothing left but the park's own block");
 }
 
 // ---------------------------------------------------------------------------
