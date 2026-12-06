@@ -453,6 +453,19 @@ they are the reason a new binding is small.
 :members:
 ```
 
+```{doxygenclass} tr::net::link_epoch_t
+:project: libtracer
+:members:
+```
+
+```{doxygenfunction} tr::net::draw_generation
+:project: libtracer
+```
+
+```{doxygenfunction} tr::net::generation_for
+:project: libtracer
+```
+
 ```{doxygenclass} tr::net::bus_link_t
 :project: libtracer
 :members:
