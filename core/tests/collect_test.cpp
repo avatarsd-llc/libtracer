@@ -550,6 +550,58 @@ void test_park_is_bounded() {
         unfill_park(g, taken);
     }
     {
+        // Filled with parked entries, not reservations: one path retired and revived with no
+        // collect() until the bound refuses, then drained and given back.
+        graph_t g;
+        (void)g.register_vertex(path_t("/dev"), role_t::STORED_VALUE);
+        std::size_t parked = 0;
+        while (g.retire(make_handler_vertex(g, "/dev/fill")).has_value()) ++parked;
+        check(parked == tr::graph::kParkEntries, "exactly kParkEntries retirements park");
+        check(g.parked_seam_count() == parked && g.reclaim_refusals().retire_refused == 1,
+              "every one is parked, and the one past the bound is refused and counted");
+        const std::size_t full = g.park_capacity();
+        check(full >= parked && full <= tr::graph::kParkEntries,
+              "the block holds them and is no larger than the bound");
+        g.collect();
+        check(g.parked_seam_count() == 0 && g.park_capacity() == full,
+              "collect() drains the full park and keeps the block it used");
+        g.collect();
+        check(g.park_capacity() == 0, "and the next collect() returns it");
+        const auto last = g.find(path_t("/dev/fill").key());
+        check(last && g.retire(*last).has_value(), "the refused retirement fits now");
+    }
+    {
+        // A plane destroyed with a connection whose retire does not fit collects once and
+        // asks again: what was ripe makes room, and the connection is retired, not forced.
+        graph_t g;
+        fwd_router_t router(g);
+        (void)g.register_vertex(path_t("/dev"), role_t::STORED_VALUE);
+        counted_bus_link_t::shut_downs = 0;
+        {
+            transport_vertex_t net(g, router);
+            (void)net.register_module("own", "counted", tr::net::conn_role_t::DIAL);
+            net.register_transport_type(
+                "counted",
+                [](const tr::net::conn_settings_t&, const tr::wire::tlv_node_t*,
+                   tr::mem::block_source_t& src) -> tr::graph::result_t<tr::net::transport_ptr_t> {
+                    return tr::net::make_transport<counted_bus_link_t>(src);
+                });
+            check(g.write(path_t("/net/own/conn"), conn_spec("c")).has_value(),
+                  "created an owned bus connection");
+            (void)make_handler_vertex(g, "/net/own/c/app");
+            while (g.retire(make_handler_vertex(g, "/dev/fill")).has_value()) {
+            }
+            check(g.reclaim_refusals().retire_refused == 1, "the park is full of parked seams");
+        }
+        check(g.reclaim_refusals().retire_refused == 2,
+              "the destruction's first retire was refused, and no other");
+        check(!g.find(path_t("/net/own/c").key()).has_value(),
+              "after its collect() the connection's vertex was retired");
+        check(counted_bus_link_t::shut_downs == 1, "and its link shut down once");
+        g.collect();
+        check(g.parked_seam_count() == 0, "a collect() drains what the destruction parked");
+    }
+    {
         graph_t g;
         fwd_router_t router(g);
         transport_vertex_t net(g, router);

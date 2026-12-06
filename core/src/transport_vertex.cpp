@@ -280,7 +280,8 @@ void await_grace() {
  * it is destroyed) and moved here, and the block is handed to `graph_t::park_reserved`, so the link
  * is destroyed at the same point the retired seam is freed. A call that reaches it in between finds
  * a valid, shut-down object. If the retire is refused, the block and the link stay for the graph's
- * lifetime rather than being freed under such a call.
+ * lifetime rather than being freed under such a call, and the block stops naming the link's bus
+ * facet (`bus` is cleared), so the listing hook of the vertex that stayed names no link.
  *
  * Drawn from the graph's table source when the connection is created, together with its
  * entry in the graph's park (`graph_t::make_parked`), so a removal never allocates either and
@@ -290,8 +291,10 @@ void await_grace() {
  * lives exactly as long as the link, and names the graph whose sources a listing draws (#2052).
  */
 struct transport_vertex_t::conn_park_t {
-    const graph::graph_t* graph;              // the owning graph: this block's source
-    bus_link_t* bus = nullptr;                // the link's bus facet, iff it is a bus
+    const graph::graph_t* graph;  // the owning graph: this block's source
+    // The link's bus facet, iff it is a bus. Read by the listing hook on any thread; cleared
+    // when the connection is taken down under a refused retire.
+    std::atomic<bus_link_t*> bus{nullptr};
     mem::bytes_t config{mem::null_source()};  // the link's config copy; destructs after it
     transport_ptr_t link{};                   // the shut-down link; empty for a provided one
 
@@ -423,7 +426,11 @@ result_t<void> transport_vertex_t::ctl_txn_t::discharge() {
                                              mem::drop_in(park->graph->table_source(), park);
                                          }});
         else
-            owner_.graph_.unreserve_park(conn_park_t::slots(p->bus));
+            // The vertex stayed and its listing hook still reads this block: from here it
+            // names no link. A listing already inside the link finishes against a valid
+            // object (an owned link is kept in the block).
+            owner_.graph_.unreserve_park(
+                conn_park_t::slots(p->bus.exchange(nullptr, std::memory_order_acq_rel)));
     }
     destroy_.reset();  // a transaction with no park: the destructor joins — not under a lock
     // The config the socket (or its engine's settings) viewed goes only after the socket.
@@ -550,9 +557,21 @@ transport_vertex_t::~transport_vertex_t() {
     // socket closed — so neither a forward from a link that outlives this object nor a read
     // of the connection vertex reaches a socket that is gone. One transaction per
     // connection, because each collects one connection's phase 2.
-    for (bool more = true; more;) {
-        ctl_txn_t txn(*this, ctl_scope_t::OPERATION);
-        more = !conns_.empty() && remove_connection_locked(txn, conns_.at(0).key, true).has_value();
+    // A removal whose retire is refused is asked once more after a collect() has made what
+    // room it can, and that second time it is forced: the connection goes whatever the retire
+    // answers. The collect() runs with no transaction open, as the one below does.
+    for (bool forced = false;;) {
+        result_t<void> removed{};
+        {
+            ctl_txn_t txn(*this, ctl_scope_t::OPERATION);
+            if (conns_.empty()) break;
+            removed = remove_connection_locked(txn, conns_.at(0).key, forced);
+        }
+        forced = !removed.has_value();
+        if (forced) {
+            await_grace();
+            graph_.collect();
+        }
     }
     // Then the links' join (#2813). Each link removed above is shut down and parked, and the
     // graph's collect() destroys it, joining its threads. The plane's end is that point: once
@@ -1045,14 +1064,17 @@ namespace {
  * graph given its own source takes nothing from the default root here. `ok` collects every
  * refusal: one refused record anywhere refuses the read as BACKPRESSURE.
  */
-result_t<view_t> bus_children(bus_link_t& bus, const graph::graph_t& graph) {
+result_t<view_t> bus_children(bus_link_t* bus, const graph::graph_t& graph) {
     mem::bytes_t members(graph.table_source());
     bool ok = true;
-    bus.enumerate_peers([&](std::string_view peer) {
-        mem::bytes_t body(members.source());
-        ok &= put_tlv(body, type_t::NAME, wire::opt_t{}, text_bytes(peer)) &&
-              put_tlv(members, type_t::POINT, wire::opt_t{.pl = true}, mem::as_span(body));
-    });
+    // A null @p bus (the block names no link) lists no peer: the vertex is still
+    // there, so the read answers an empty listing rather than an absent vertex.
+    if (bus != nullptr)
+        bus->enumerate_peers([&](std::string_view peer) {
+            mem::bytes_t body(members.source());
+            ok &= put_tlv(body, type_t::NAME, wire::opt_t{}, text_bytes(peer)) &&
+                  put_tlv(members, type_t::POINT, wire::opt_t{.pl = true}, mem::as_span(body));
+        });
     mem::bytes_t out(members.source());
     if (!ok || !put_tlv(out, type_t::POINT, wire::opt_t{.pl = true}, mem::as_span(members)))
         return std::unexpected(status_t::BACKPRESSURE);
@@ -1067,7 +1089,7 @@ result_t<view_t> bus_children(bus_link_t& bus, const graph::graph_t& graph) {
 
 result_t<view_t> transport_vertex_t::conn_park_t::children(void* c) {
     const auto& park = *static_cast<const conn_park_t*>(c);
-    return bus_children(*park.bus, *park.graph);
+    return bus_children(park.bus.load(std::memory_order_acquire), *park.graph);
 }
 
 result_t<vertex_handle_t> transport_vertex_t::make_connection_locked(
@@ -1204,7 +1226,7 @@ result_t<vertex_handle_t> transport_vertex_t::make_connection_locked(
     conn_park_t* const park = graph_.make_parked<conn_park_t>(conn_park_t::slots(bus), &graph_);
     if (park == nullptr) return std::unexpected(status_t::BACKPRESSURE);
     if (bus != nullptr) {
-        park->bus = bus;
+        park->bus.store(bus, std::memory_order_release);
         handlers.on_children = {&conn_park_t::children, park};
     }
 
@@ -1399,7 +1421,8 @@ result_t<void> transport_vertex_t::remove_connection_locked(ctl_txn_t& txn, std:
     // location graph_t::collect() exists to take out of the library's hands. The embedder
     // calls collect() where it knows no reader holds a seam.
     const result_t<void> retired =
-        txn.retire(entry.value.vertex, conn_park_t::slots(entry.value.park->bus) - 1);
+        txn.retire(entry.value.vertex,
+                   conn_park_t::slots(entry.value.park->bus.load(std::memory_order_relaxed)) - 1);
     if (!retired && !forced) return retired;
     // The routing name is handed over with the entry's own key: the entry goes below, the
     // un-route happens in phase 2, and nothing is copied to bridge the two.

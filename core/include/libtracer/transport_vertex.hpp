@@ -1013,8 +1013,9 @@ class transport_vertex_t {
      * @param forced What a refused retire does. `false`: the removal is refused with the
      *        retire's status and the connection is left exactly as it was (entry, route,
      *        link, reservations), so the caller may retry. `true` (a teardown that cannot be
-     *        put off: the plane's destructor, a creation's rollback): the connection is taken
-     *        down anyway, its park block kept for the graph's lifetime.
+     *        put off: the plane's destructor on its second try, a creation's rollback): the
+     *        connection is taken down anyway, its park block kept for the graph's lifetime,
+     *        and the `:children[]` listing of the vertex that stays names no link.
      * @retval BACKPRESSURE (`forced = false`) the retire was refused; nothing changed.
      */
     [[nodiscard]] graph::result_t<void> remove_connection_locked(ctl_txn_t& txn,
