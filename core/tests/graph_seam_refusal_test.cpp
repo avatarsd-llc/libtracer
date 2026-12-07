@@ -895,6 +895,62 @@ void test_acl_merge() {
     report(drive<ctx_t>(setup, op, nothing), "acl merge");
 }
 
+/** @brief The `now` the subject hook of @ref test_expire_subscriptions supplies. */
+std::uint64_t g_expire_now = 0;
+
+/**
+ * @brief `expire_subscriptions`: a refused vertex list answers BACKPRESSURE, and a refused
+ *        rebuild of the effective ACE list leaves the gate with no answer, so the door answers
+ *        0. Either way the edge is kept, and the door clears it once the source has room.
+ */
+void test_expire_subscriptions() {
+    std::printf("expire_subscriptions — the vertex list and the effective-ACE merge:\n");
+    using tr::graph::acl_right_t;
+    struct ctx_t {
+        vertex_handle_t src;
+    };
+    static std::size_t refused_list = 0;  // BACKPRESSURE answers
+    static std::size_t undecided = 0;     // 0 answers
+    const auto setup = [](graph_t& g) {
+        g.set_hook(&tr::graph::graph_hooks_t::subject_lookup,
+                   {+[](void*, std::string_view caller, tr::mem::bytes_t& out,
+                        std::uint64_t& now) -> std::expected<void, tr::wire::err_t> {
+                        now = g_expire_now;
+                        return tr::testing::subject_into(out, caller);
+                    },
+                    nullptr});
+        const vertex_handle_t src = g.register_vertex(*path_t::parse("/src"), role_t::STORED_VALUE);
+        (void)g.register_vertex(*path_t::parse("/sink"), role_t::STORED_VALUE);
+        tr::graph::ace_t lease = ace_for("party", mask_of(acl_right_t::READ));
+        lease.expires_ns = 100;
+        const std::vector<std::byte> acl =
+            tr::graph::encode_acl(std::span<const tr::graph::ace_t>(&lease, 1));
+        g_expire_now = 10;  // the lease is live: the subscribe is admitted
+        (void)g.write(*path_t::parse("/src:acl"), make_value(acl));
+        const auto field = path_t::parse("/src:subscribers[]");
+        (void)g.write(src, field->field(), make_value(subscriber_record("/sink")), "party");
+        // The lease has passed, and the `:acl` write leaves the cached merge to be rebuilt by
+        // the door's own judgement.
+        g_expire_now = 200;
+        (void)g.write(*path_t::parse("/src:acl"), make_value(acl));
+        return ctx_t{src};
+    };
+    // Clearing the one edge completes. BACKPRESSURE and a count of 0 are the two refusals.
+    const auto op = [](graph_t& g, ctx_t&) {
+        const auto r = g.expire_subscriptions();
+        if (r) {
+            undecided += *r == 0;
+            return *r <= 1 ? static_cast<int>(*r) : -1;
+        }
+        refused_list += r.error() == status_t::BACKPRESSURE;
+        return r.error() == status_t::BACKPRESSURE ? 0 : -1;
+    };
+    const auto kept = [](graph_t& g, ctx_t& c) { return g.own_subs(c.src) == 1; };
+    report(drive<ctx_t>(setup, op, kept), "expire_subscriptions");
+    check(refused_list > 0, "a refused vertex list answers BACKPRESSURE");
+    check(undecided > 0, "a refused effective-ACE merge keeps the edge: the door answers 0");
+}
+
 /**
  * @brief A wide fan-out's snapshot (#1885): the writing call's stack frame first, the table
  *        source past it, and a counted truncation when that is dry. No thread keeps a buffer.
@@ -1114,6 +1170,7 @@ int main() {
     test_ace_table_append();
     test_acl_write();
     test_acl_merge();
+    test_expire_subscriptions();
 #if defined(__unix__)
     test_init_exhaustion_message();
 #endif

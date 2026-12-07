@@ -43,11 +43,12 @@
 namespace tr::testing {
 
 /** @brief Write @p token into a subject seam's caller buffer — the one step every test subject
- *         seam ends in (@ref tr::graph::subject_lookup_fn_t). A refused append fails closed. */
+ *         seam ends in (@ref tr::graph::subject_lookup_fn_t). A refused append answers
+ *         a code other than `ACCESS_DENIED`: the operation is refused all the same. */
 inline std::expected<void, tr::wire::err_t> subject_into(tr::mem::bytes_t& out,
                                                          std::span<const std::byte> token) {
     if (!out.append(token.data(), token.size()))
-        return std::unexpected(tr::wire::err_t::ACCESS_DENIED);
+        return std::unexpected(tr::wire::err_t::FLOW_BACKPRESSURE);
     return {};
 }
 

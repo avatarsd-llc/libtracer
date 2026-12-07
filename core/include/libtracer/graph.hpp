@@ -262,7 +262,8 @@ struct subscription_address_t {
  *          caller returns `std::unexpected(wire::err_t::ACCESS_DENIED)` and the operation
  *          fails `status_t::PERMISSION_DENIED` at every gate — READ, WRITE, the
  *          `:subscribers[N]` holder test, and remote-edge fan-in delivery. A refused append
- *          (the source is exhausted) should answer the same: an unnamed caller fails closed.
+ *          (the source is exhausted) answers another code, such as `FLOW_BACKPRESSURE`: the
+ *          operation is refused the same, and `expire_subscriptions` keeps the caller's edges.
  *          It is never invoked with an empty caller: the empty (local API) context is the
  *          trusted-by-convention channel and `graph_t::acl_allows` short-circuits it BEFORE
  *          the seam, so a remote identity — which always carries a non-empty inbound link
@@ -2358,7 +2359,12 @@ class graph_t {
      * past its expiry stays in `:acl` and still closes an otherwise open vertex. An edge is
      * kept whenever the gate reached no answer for its holder: the hook was being replaced,
      * it answered an error other than `ACCESS_DENIED`, or the table source refused the
-     * effective list. The next call judges it again.
+     * effective list. The next call judges it again. A subject hook that supplies no `now`
+     * leaves every leased grant granting nothing (@ref subject_lookup_fn_t), so the edges held
+     * under one are cleared.
+     *
+     * An application that mirrors subscriptions from the observer's `ADDED` events re-reads
+     * `:subscribers[]` after a non-zero return: the door sends no `REMOVED`.
      *
      * CONTROL-PLANE ONLY: one walk of the vertex tree under the shared map hold, which draws a
      * list of the vertices that have edges from the graph's table source for the length of the
@@ -4138,7 +4144,8 @@ class graph_t {
      * @brief How many threads are blocked waiting to take `map_mutex_` exclusively (#2846).
      *
      * Every exclusive hold goes through `lock_map_exclusive`, which counts itself here while
-     * it waits. A subtree walk (`:children`, the composed read, @ref for_each_vertex) takes
+     * it waits. A subtree walk (`:children`, the composed read, @ref for_each_vertex,
+     * @ref expire_subscriptions) takes
      * its hold through `lock_map_walk`, which takes none while the count is set (#2900), and
      * reads it again after each node; seeing a writer, the walk drops what it built and
      * answers `BACKPRESSURE`. So no walk joins the read phase a writer is waiting out, and

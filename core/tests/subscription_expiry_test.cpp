@@ -21,7 +21,10 @@
  *   - a subject hook answering any other error has them kept, and judged again later;
  *   - a slot cleared and filled again while the door was judging it is left alone;
  *   - an edge the owner made itself, and an edge whose holder still has READ, are untouched,
- *     and the door walks every vertex of a tree.
+ *     and the door walks every vertex of a tree;
+ *   - the root is walked too, and holds no edge: no door admits one on `/`;
+ *   - while a thread waits to take the map lock exclusively the door answers BACKPRESSURE and
+ *     clears nothing, and a later call clears.
  */
 
 #include <algorithm>
@@ -33,10 +36,12 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
 #include "fwd_frame_builder.hpp"
+#include "graph_children_test_door.hpp"
 #include "graph_sinks.hpp"
 #include "libtracer/fwd_router.hpp"
 #include "libtracer/security_acl.hpp"
@@ -431,6 +436,59 @@ void test_reused_slot_is_left_alone() {
           "a write reaches `other`'s target alone");
 }
 
+/** @brief A writer waiting for the map lock: the door yields to it and clears nothing. */
+void test_yields_to_a_waiting_writer() {
+    std::printf("a thread waits to take the map lock exclusively:\n");
+    graph_t g;
+    seam_t seam;
+    g.set_hook(&tr::graph::graph_hooks_t::subject_lookup, {subject_at, &seam});
+    const vertex_handle_t src = g.register_vertex(path_t("/src"), role_t::STORED_VALUE);
+    (void)g.register_vertex(path_t("/sink"), role_t::STORED_VALUE);
+    check(put(g, src, 0x01) && subscribe(g, src, "sink", "party"), "`party` subscribes");
+    seam.unnamed = "party";  // the door would clear the edge
+
+    // The test holds the lock exclusively, so the registration below waits and is counted.
+    tr::shared_mutex_t& m = tr::graph::graph_children_test_door_t::map_mutex(g);
+    m.lock();
+    std::thread writer([&g] {
+        check(g.try_register_vertex(path_t("/late"), role_t::STORED_VALUE).has_value(),
+              "the waiting registration lands once the lock is free");
+    });
+    while (tr::graph::graph_children_test_door_t::map_writers_waiting(g) == 0)
+        std::this_thread::yield();
+    std::thread door([&g] {
+        const auto r = g.expire_subscriptions();
+        check(!r.has_value() && r.error() == status_t::BACKPRESSURE,
+              "the door answers BACKPRESSURE without taking its hold");
+    });
+    door.join();  // returns only because the door took no shared hold
+    m.unlock();
+    writer.join();
+    check(edges(g, src) == 1, "the edge is still there");
+    check(cleared(g.expire_subscriptions(), 1), "a later call clears it");
+}
+
+/** @brief The root is visited by the walk like any vertex; no door admits an edge on it. */
+void test_root_holds_no_edge() {
+    std::printf("the root:\n");
+    graph_t g;
+    seam_t seam;
+    g.set_hook(&tr::graph::graph_hooks_t::subject_lookup, {subject_at, &seam});
+    (void)g.register_vertex(path_t("/sink"), role_t::STORED_VALUE);
+    int local = 0;
+    const auto own = g.subscribe(
+        path_t("/"), [](void* ctx, const tr::graph::value_t&) { ++*static_cast<int*>(ctx); },
+        &local);
+    check(!own.has_value() && own.error() == status_t::NOT_FOUND,
+          "a callback subscribe on `/` answers NOT_FOUND");
+    const auto field = path_t::parse("/:subscribers[]");
+    check(field.has_value() && !g.write(*field, make_value(b_subscriber("sink"))).has_value(),
+          "a `/:subscribers[]` append is refused");
+    check(!g.find(path_t("/").key()).has_value(), "`/` resolves to no handle");
+    seam.unnamed = "party";
+    check(cleared(g.expire_subscriptions(), 0), "the door walks the root and clears nothing");
+}
+
 }  // namespace
 
 int main() {
@@ -442,5 +500,7 @@ int main() {
     test_hook_denies_the_holder();
     test_hook_error_keeps_the_edge();
     test_reused_slot_is_left_alone();
+    test_yields_to_a_waiting_writer();
+    test_root_holds_no_edge();
     return tr::testing::summary("subscription_expiry");
 }

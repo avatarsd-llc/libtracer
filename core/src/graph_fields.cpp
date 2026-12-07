@@ -1478,10 +1478,12 @@ result_t<std::size_t> graph_t::expire_subscriptions() {
     {
         const auto lock = lock_map_walk();  // none while a writer waits (#2900)
         if (!lock) return std::unexpected(status_t::BACKPRESSURE);
-        root()->for_each_descendant([this, &subscribed, &ok](vertex_t& c) {
+        const auto take = [this, &subscribed, &ok](vertex_t& c) {
             ok &= !map_writer_waiting();  // yields to a waiting writer (#2846)
             if (ok && c.has_edges()) ok = subscribed.push_back(&c);
-        });
+        };
+        take(*root());
+        root()->for_each_descendant(take);
     }
     if (!ok) return std::unexpected(status_t::BACKPRESSURE);
     std::size_t cleared = 0;

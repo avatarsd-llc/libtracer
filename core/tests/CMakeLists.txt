@@ -2190,7 +2190,7 @@ if(LIBTRACER_NET_PLANE)
     # READ (graph_t::expire_subscriptions): a leased grant that has passed, an :acl write that
     # withdrew it, what the door reads from the subject hook's answer, and what it leaves alone.
     add_executable(subscription_expiry_test subscription_expiry_test.cpp)
-    target_link_libraries(subscription_expiry_test PRIVATE libtracer)
+    target_link_libraries(subscription_expiry_test PRIVATE libtracer Threads::Threads)
     libtracer_test_warnings(subscription_expiry_test)
     add_test(NAME subscription_expiry COMMAND subscription_expiry_test)
 endif()

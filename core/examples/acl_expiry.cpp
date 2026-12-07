@@ -63,10 +63,11 @@ std::vector<std::byte> as_bytes(std::string_view s) {
     return out;
 }
 
-/** @brief Append @p subject to the gate's buffer @p out; a refused append fails closed. */
+/** @brief Append @p subject to the gate's buffer @p out. A refused append answers a code other
+ *         than `ACCESS_DENIED`: the operation is refused, and the caller is still a subject. */
 std::expected<void, tr::wire::err_t> put_subject(tr::mem::bytes_t& out, std::string_view subject) {
     if (!out.append(reinterpret_cast<const std::byte*>(subject.data()), subject.size()))
-        return std::unexpected(tr::wire::err_t::ACCESS_DENIED);
+        return std::unexpected(tr::wire::err_t::FLOW_BACKPRESSURE);
     return {};
 }
 
