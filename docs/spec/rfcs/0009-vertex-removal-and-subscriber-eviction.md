@@ -343,10 +343,13 @@ carries: as if `fill` had never run. It MUST clear, at retire time:
 below — this sentence first kept a per-vertex write sequence, which no vertex carries any
 more). A waiter whose `await` began before the retire stays armed on the address, so the
 first write after a revival wakes it: every write on the address, across retire and revival,
-is a change to any waiter, which is what keeping the sequence was for. Nothing here is
-wire-observable, so §C.4's collapse is preserved. The vertex's allocation, its extension block, its name, and
-its parent/child links also survive, by §B.1 / ADR-0057 (the block is emptied, never
-freed).
+is a change to any waiter, which is what keeping the sequence was for. An `await` is answered
+against the registration it was armed under: one that a write wakes after its vertex was
+retired answers `tr::path::not_found`, as §C.2 requires of an `await` addressing a retired
+vertex, and the requester may `await` again (stated 2026-12-06 by erratum, below). Nothing
+here adds a wire-observable distinction, so §C.4's collapse is preserved. The vertex's
+allocation, its extension block, its name, and its parent/child links also survive, by §B.1 /
+ADR-0057 (the block is emptied, never freed).
 
 **B.6.3** — The reset happens **at retire, not at revive.** Revival is an ordinary
 `register_vertex` that finds an unregistered placeholder and fills it; it inherits
@@ -870,3 +873,31 @@ the same host-side seam (`fwd_router_t::link_down`), wired onto the same transpo
 **Instrument: erratum, not amendment** ([GOVERNANCE.md](../../../.github/GOVERNANCE.md)). **No
 wire surface moves**: no TLV, verb, delivery, error code or conformance vector changes, and the
 departure a host observes is the one the text promised, reported by the connection itself.
+
+## Erratum (2026-12-06) — §B.6.2 does not say what an `await` armed before a retire answers ([#3061](https://github.com/avatarsd-llc/libtracer/issues/3061))
+
+**What the text said.** §B.6.2: a waiter whose `await` began before the retire stays armed on
+the address, so the first write after a revival wakes it. It did not say what the woken `await`
+answers.
+
+**What the behaviour is.** An `await` is the readiness form of a `read`
+([RFC-0008](0008-vertex-operations-assign-propagate.md) §A), and it is answered against the
+registration of its path that it was armed under. A retire wakes nothing (§B.5) and the waiter
+stays armed, so the first write after a revival still wakes it. The woken `await` then answers
+`tr::path::not_found`: its vertex was retired, and §C.2 already requires exactly that reply of an
+`await` addressing a retired vertex. The requester may `await` again, and that `await` is armed
+under the new registration. An `await` whose vertex was not retired answers the value. Local
+and remote awaits answer alike.
+
+**Which change made them diverge.** The 2026-11-08 erratum above described the armed waiter
+up to the wake and stopped there; this erratum states the answer. It is §B.6.1's rule for every
+other operation: one that began against a registration is never applied to the next one at the
+same address.
+
+**The correction.** §B.6.2 keeps its sentence about the wake and adds the answer. §B.5 and §C.2
+are unchanged.
+
+**Instrument: erratum, not amendment** ([GOVERNANCE.md](../../../.github/GOVERNANCE.md)). **No
+wire surface moves**: `tr::path::not_found` is already a reply an `AWAIT` may receive
+([reference 05](../../reference/05-protocol-tlvs.md)), and no TLV, verb, error code or conformance
+vector changes.

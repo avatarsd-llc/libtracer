@@ -2666,7 +2666,6 @@ static_assert(graph::config_t::kMaxAwaitsPerLink >= 1,
 struct fwd_router_t::pending_await_t {
     graph::await_waiter_t waiter;   /**< @brief Armed on the vertex; its ctx is this. */
     fwd_router_t* router = nullptr; /**< @brief The owner the fire thunk calls back. */
-    std::size_t block_bytes = 0;    /**< @brief The block's size, for its release. */
     /** @brief Where the reply goes on its link (#2911): the session's handle when
      *         `reply_is_peer`, else the link's own token (a UDP source, or 0). Held as the
      *         pair `bits()` round-trips, which keeps the block 4-byte aligned on rv32. */
@@ -2688,6 +2687,11 @@ struct fwd_router_t::pending_await_t {
     /** @brief The session it arrived with; not valid ⇒ the link's own (the cap's key). */
     [[nodiscard]] peer_handle_t peer() const noexcept {
         return reply_is_peer ? reply_to : peer_handle_t{};
+    }
+
+    /** @brief The block's size, for its release: this header and its trailing bytes. */
+    [[nodiscard]] std::size_t block_bytes() const noexcept {
+        return sizeof(pending_await_t) + name_len + dst_len + src_len;
     }
 
     /** @brief The trailing byte region: name, dst, src, in that order. */
@@ -2799,7 +2803,6 @@ graph::result_t<void> fwd_router_t::defer_await(const graph::deferred_await_t& r
     p->waiter.fire = &fwd_router_t::await_fired_thunk;
     p->waiter.ctx = p;
     p->router = this;
-    p->block_bytes = bytes;
     // The reply goes to the session that asked (#2911): its handle when it has one, else
     // the link's own answer, read now while the request is still being delivered.
     p->reply_is_peer = req.inbound->peer.valid();
@@ -2858,7 +2861,7 @@ void fwd_router_t::retire_await_locked(pending_await_t* p) noexcept {
     if (p->next != nullptr) p->next->prev = p->prev;
     if (awaits_.head == p) awaits_.head = p->next;
     --awaits_.count;
-    const std::size_t bytes = p->block_bytes;
+    const std::size_t bytes = p->block_bytes();
     p->~pending_await_t();
     link_src_->release(p, bytes, alignof(pending_await_t));
     awaits_.cv.notify_all();  // teardown waits for the list to drain
@@ -2913,7 +2916,7 @@ void fwd_router_t::answer_await(pending_await_t& p) {
     const graph::reply_route_t route{
         .dst_wire = p.dst(), .src_wire = p.src(), .echo_ts = p.echo_ts};
     view::rope_t reply;
-    const graph::result_t<graph::value_ref_t> v = graph_.await_value(p.vertex);
+    const graph::result_t<graph::value_ref_t> v = graph_.await_value(p.vertex, p.waiter);
     if (v) {
         const graph::value_t& val = **v;
         reply = graph::assemble_reply(route, graph::reply_kind_t::RESULT, {}, val.links(),

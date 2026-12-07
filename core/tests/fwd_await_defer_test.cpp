@@ -22,7 +22,9 @@
  * - **the waiter lives on the link plane.** It outlives the frame that parked it, so it is a
  *   block of the router's long-lived link plane, never of the child's per-frame rx source: it is
  *   held while the AWAIT is pending and given back to the link plane once it is answered (from
- *   the writer's thread), cancelled or torn down, and the rx source keeps no draw (#2902).
+ *   the writer's thread), cancelled or torn down, and the rx source keeps no draw (#2902);
+ * - **across a retire.** An AWAIT armed before its path is retired and registered again answers
+ *   `tr::path::not_found` on the first write after it (RFC-0009 §B.6.2).
  */
 
 #include <array>
@@ -679,6 +681,49 @@ void concurrent_writes_race_arming() {
 
 }  // namespace
 
+/**
+ * @brief An AWAIT is answered against the registration it was armed under (RFC-0009 §B.6.2):
+ *        after a retire and a new registration of its path, the first write wakes it and its
+ *        reply is `tr::path::not_found`, as a read of the retired path answers (§C.2).
+ */
+void await_across_retire_answers_not_found() {
+    std::printf("an AWAIT armed before a retire answers not_found on the next write:\n");
+    node_t n;
+    void* const waiter = park(n, "sink");
+    check(waiter != nullptr && n.router->pending_awaits() == 1, "  one AWAIT is pending");
+
+    check(n.graph.retire(n.sink).has_value(), "  /sink is retired");
+    check(n.link.count() == 0 && n.router->pending_awaits() == 1,
+          "  the retire answers nothing and the AWAIT stays pending");
+    const auto next = n.graph.try_register_vertex(*path_t::parse("/sink"), role_t::STORED_VALUE);
+    check(next.has_value(), "  /sink is registered again");
+    if (!next.has_value()) return;
+    check(n.link.count() == 0, "  which answers nothing either");
+
+    (void)n.graph.write(*next, make_value(b_value_u32(kChanged)));
+    check(n.link.wait_for(1, 2s), "  the first write after it sends the AWAIT's reply");
+    const auto reply = parse_reply(n.link.frames().at(0));
+    check(reply && reply->kind == reply_kind_t::ERROR && reply->code == std::uint16_t{0x0020},
+          "  the reply is ERROR tr::path::not_found");
+    check(n.router->pending_awaits() == 0 && !n.plane.holds(waiter),
+          "  and the waiter went back to the link plane");
+
+    n.link.inject(b_await("sink", 10s));
+    check(n.router->pending_awaits() == 1, "  the requester awaits again");
+    (void)n.graph.write(*next, make_value(b_value_u32(kOther)));
+    check(n.link.wait_for(2, 2s), "  the next write answers it");
+    const auto second = parse_reply(n.link.frames().at(1));
+    check(second && second->kind == reply_kind_t::RESULT && second->value == kOther,
+          "  with the value");
+
+    check(n.graph.retire(*next).has_value(), "  /sink is retired again");
+    n.link.inject(b_await("sink", 10s));
+    check(n.router->pending_awaits() == 0, "  an AWAIT of the retired path parks nothing");
+    const auto third = n.link.count() == 3 ? parse_reply(n.link.frames().at(2)) : std::nullopt;
+    check(third && third->kind == reply_kind_t::ERROR && third->code == std::uint16_t{0x0020},
+          "  and is answered tr::path::not_found at once");
+}
+
 int main() {
     read_after_pending_await_is_answered_first();
     receiver_ignores_await_timeout();
@@ -693,5 +738,6 @@ int main() {
     reclaim_counts_a_firing_waiter_once();
     late_departure_spares_the_successor();
     concurrent_writes_race_arming();
+    await_across_retire_answers_not_found();
     return tr::testing::summary("fwd_await_defer");
 }

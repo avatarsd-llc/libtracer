@@ -93,7 +93,7 @@ inline bool wait_for_change_within(tr::graph::graph_t& g, tr::graph::vertex_t& v
     tr::graph::await_deadline_t d{
         .owner = &g, .deadline = now_ns() + static_cast<std::uint64_t>(within.count())};
     tr::graph::await_waiter_t w{.ctx = &d};
-    v.arm_waiter(w);
+    v.arm_waiter(w, v.retire_gen());
     const bool changed =
         with_expiry(g, d.deadline, [&] { return tr::graph::vertex_t::wait_for_change(w); });
     (void)tr::graph::vertex_t::disarm_waiter(w);
