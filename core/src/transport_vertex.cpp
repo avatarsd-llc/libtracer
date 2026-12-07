@@ -376,6 +376,8 @@ void transport_vertex_t::ctl_txn_t::destroy_link(transport_ptr_t link, mem::byte
 
 result_t<void> transport_vertex_t::ctl_txn_t::retire(vertex_handle_t vertex, std::size_t reserved) {
     // Not under `ctl_m_`: a retirement gives back link holds through the `LOOKUP` doors.
+    // `ops_m_` is what keeps `conns_` still while it is down.
+    assert(ops_lock_.owns_lock());
     release_lock();
     const result_t<void> out = owner_.graph_.retire(vertex, reserved);
     lock_.lock();
@@ -552,8 +554,8 @@ transport_vertex_t::~transport_vertex_t() {
                                   mem::drop_in(*ctx->src, ctx);
                               }});
     }
-    // Then every connection, through the same removal a peer's `remove` takes: un-routed
-    // from the router, its engine stopped, its identity vertex retired, and only then its
+    // Then every connection, through the same removal a peer's `remove` takes: its identity
+    // vertex retired, un-routed from the router, its engine stopped, and only then its
     // socket closed — so neither a forward from a link that outlives this object nor a read
     // of the connection vertex reaches a socket that is gone. One transaction per
     // connection, because each collects one connection's phase 2.
@@ -1268,10 +1270,9 @@ result_t<vertex_handle_t> transport_vertex_t::make_connection_locked(
     // `dst` resolves, no inbound frame lands on, and no `remove_child` can take down. Peer-
     // drivable on a bounded node, by creating connections until the slab exhausts.
     //
-    // Roll the creation back in the reverse order it was built — the same order
-    // `remove_connection` uses, and for the same reason: retire the identity vertex FIRST so
-    // the address stops resolving (and its `:children[]` seam stops naming the link) before
-    // erasing the `conns_` entry, which destroys the config-constructed socket. There is
+    // Roll the creation back: the table entry goes first, while `ctl_m_` is still held, then
+    // the identity vertex is retired so the address stops resolving, and the
+    // config-constructed socket is destroyed in phase 2, after both. There is
     // nothing to un-route: the registry holds no entry to remove. BACKPRESSURE is the
     // exhausted-resource status the rest of the failable seam answers with (ADR-0065), so a
     // wiring refusal surfaces as an error the peer can retry rather than as a live-looking
@@ -1284,13 +1285,13 @@ result_t<vertex_handle_t> transport_vertex_t::make_connection_locked(
     // string the router's (owning) name parameter is built from.
     if (!router_.add_child(qv.data(), *link, nullptr,
                            link_kind_t{.kind = conn->settings.kind, .role = effective_role})) {
-        txn.park(park, txn.retire(*v, conn_park_t::slots(bus) - 1).has_value());
         // The config-constructed socket's destructor JOINS its receive thread, so it is
         // handed to phase 2 like every other join (S6, #492) instead of running here under
-        // `ctl_m_`; the map entry itself goes now, so nothing observes a half-built
-        // connection once the lock drops.
+        // `ctl_m_`; the map entry itself goes now, before the retire lets `ctl_m_` down, so
+        // nothing observes a half-built connection.
         txn.destroy_link(std::move(conn->owned), std::move(conn->config));
         conns_.erase(qv);
+        txn.park(park, txn.retire(*v, conn_park_t::slots(bus) - 1).has_value());
         return std::unexpected(status_t::BACKPRESSURE);
     }
     // The staged link is CONSUMED only once the connection is fully wired. Erasing it before
@@ -1409,7 +1410,7 @@ result_t<void> transport_vertex_t::remove_connection_locked(ctl_txn_t& txn, std:
     //     finds a valid object. The plane's destructor is such a collect() for what it removes.
     //     A provided link is borrowed and left untouched.
     //
-    // #576: step 1 is the peer-driven append site of the value-seam park — but only for a
+    // #576: step 1 is where a removal appends to the value-seam park — but only for a
     // BUS link. The identity vertex bears a value seam iff it was given one at creation, and
     // that happens only when `link->bus() != nullptr` (CAN; a tcp/ws server wired
     // `peer_named = true`). Tearing down a point-to-point connection — every dial link, UDP,

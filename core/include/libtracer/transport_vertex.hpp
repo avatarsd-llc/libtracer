@@ -848,7 +848,10 @@ class transport_vertex_t {
      *        control-plane lock is taken, and the thing that makes the discharge unskippable.
      *
      * **Phase 1** — construction takes the locks its `%ctl_scope_t` asks for; the decision
-     * runs under them and touches only this class's own maps. **Phase 2** — `%discharge`
+     * runs under them and touches only this class's own maps. One step is the exception: a
+     * teardown's `%retire` runs in phase 1, with `ctl_m_` released for the call and taken
+     * again after it, because its answer decides whether the teardown goes on; `ops_m_` stays
+     * held across it, so no other operation changes the maps meanwhile. **Phase 2** — `%discharge`
      * (or, as the backstop, the destructor) drops `ctl_m_` FIRST and only then performs the
      * collected work against the graph, the router and the sockets. Nothing between the two
      * phases can skip the release: there is no hand-written unlock path to forget, and an
@@ -1004,7 +1007,7 @@ class transport_vertex_t {
      *        plain, NON-RECURSIVE `std::mutex` a public entry acquires (ADR-0063 erratum 1),
      *        so an internal caller cannot reach the public entry without self-deadlocking.
      *
-     * The identity vertex is retired first (@ref ctl_txn_t::retire, `ctl_m_` down for that
+     * The identity vertex is retired first (`%ctl_txn_t::retire`, `ctl_m_` down for that
      * call only). Then the `conns_` entry goes, and the un-route / engine stop / socket
      * shut-down are collected on @p txn for phase 2. A same-name creation cannot slip in
      * between: creation and removal are both `OPERATION`s, and `ops_m_` is held until phase 2

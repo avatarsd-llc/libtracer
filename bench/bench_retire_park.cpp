@@ -14,9 +14,8 @@
  * flat.
  *
  * The park is bounded (`kParkEntries`), so a round fills it in `kWindows` windows and stops
- * there; the rounds are many because a window is short. The series breaks where the
- * window became a tenth of the bound: rows recorded with windows of 5,000 cycles up to 50,000
- * entries are not comparable with these.
+ * there; the rounds are many because a window is short. A window is a tenth of
+ * the bound: rows recorded with other window sizes are not comparable with these.
  *
  * Rows: cycles per second in each window of `kWindow` cycles, the best of `kRounds` fresh
  * graphs, then the last window's rate over the first's. Diagnostic, not a perf gate. Run it

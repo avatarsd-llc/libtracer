@@ -10,7 +10,7 @@
  * and the retiring thread cannot free a block a reader may still hold. Until #576 the park
  * had ONE append site and ZERO release sites, so a BUS node's connection teardown
  * (`transport_vertex_t::remove_connection` retires the `/net/<module>/<name>` identity
- * vertex) leaked its seam block (then ~96 B of `std::function`) permanently. The properties
+ * vertex) leaked its seam block (then ~96 B of `std::function`) permanently. Four properties are
  * asserted here:
  *
  *   (a) the park is BOUNDED and OBSERVABLE — N retired seam-bearing vertices show as N
