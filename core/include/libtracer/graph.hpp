@@ -269,6 +269,10 @@ struct subscription_address_t {
  *          NAME — cannot reach the trusted arm. A token spelling `EVERYONE@` is refused at
  *          every gate (#908).
  *
+ * Every gate refuses the operation on any error code. @ref graph_t::expire_subscriptions
+ * also reads the code: on `ACCESS_DENIED` it clears the edges that caller holds, and on any
+ * other code it keeps them and judges them again on its next call.
+ *
  * @note The ADR-0047 `{fn, ctx}` shape, NOT a `std::function` (#1049): assigning a
  *       `std::function` destroys the old target, so a setter racing a gate would free the
  *       seam's captured state while a reader was inside the call. A bare function pointer is
@@ -2335,6 +2339,39 @@ class graph_t {
      */
     std::uint64_t expire_awaits(std::uint64_t now) noexcept;
     /**
+     * @brief Clear every subscription edge whose holder no longer has READ on the vertex the
+     *        edge is on.
+     *
+     * READ is tested when a subscription is admitted and on every read. An admitted edge then
+     * delivers until it is cleared or its link departs, so a grant that ends afterwards (an
+     * ACE whose `expires_ns` has passed, or an `:acl` write that withdraws it) is applied to
+     * the edges already admitted by calling this. Each edge is judged as its admission was:
+     * for the context it was admitted under, by the same gate, which takes the application's
+     * `now` from the subject hook (@ref subject_lookup_fn_t). The library reads no clock and
+     * runs no timer for it; the application calls this from its own expiry or housekeeping
+     * tick, and after an `:acl` write that withdraws READ.
+     *
+     * An edge is cleared exactly as its owner clears it with `:subscribers[N]`: the same
+     * counters, the same release of what its admission held, and no event to
+     * @ref graph_hooks_t::subscription_observer, as for any owner's clear. An edge the owner
+     * made itself has no holder and is never cleared. No ACE is removed or rewritten: one
+     * past its expiry stays in `:acl` and still closes an otherwise open vertex. An edge is
+     * kept whenever the gate reached no answer for its holder: the hook was being replaced,
+     * it answered an error other than `ACCESS_DENIED`, or the table source refused the
+     * effective list. The next call judges it again.
+     *
+     * CONTROL-PLANE ONLY: one walk of the vertex tree under the shared map hold, which draws a
+     * list of the vertices that have edges from the graph's table source for the length of the
+     * call, then one READ judgement per held edge outside that hold. Nothing is added to a
+     * write, a read or a delivery, and nothing is stored per edge or per vertex.
+     *
+     * @return The number of edges cleared; 0 when no subject hook is installed, where no gate
+     *         is evaluated at all. `BACKPRESSURE` when the table source refused the list, or
+     *         a thread was waiting to take the map lock exclusively (#2846): nothing was
+     *         judged or cleared, and a later call may succeed.
+     */
+    [[nodiscard]] result_t<std::size_t> expire_subscriptions();
+    /**
      * @brief The non-blocking form of @ref await (ADR-0084): gate @p caller for READ, then arm
      *        the one-shot waiter @p w on @p v and return at once.
      *
@@ -3231,7 +3268,9 @@ class graph_t {
          * `PERMISSION_DENIED` and counts here. Deliberately NOT counted: `assign` (the no-delivery
          * state half), a control-plane field write, and a denied READ — each a different right or
          *         a different path, and folding them in would make one number mean four
-         *         things. */
+         *         things. A producer's choice between an edge's chain and its canonical return
+         *         route drops nothing and counts nothing, and an edge cleared by
+         *         `graph_t::expire_subscriptions` is counted as an owner's clear is: not here. */
         std::uint64_t denied = 0;
         /** @brief The nothrow delivery clone / edge-view copy could not be allocated
          *         (#477) — one count per delivery shed, whatever the fan-out width. A
@@ -3726,6 +3765,15 @@ class graph_t {
     // after what it read or ran. A write re-tests a reading of its own where it stores. With no
     // resolver installed the presence test is all there is, inline: nothing is read or re-tested,
     // and no call is made.
+    /** @brief What the ACL gate answers for one caller, right and vertex. */
+    enum class gate_verdict_t : std::uint8_t {
+        REFUSED = 0, /**< @brief The right is not held. */
+        ALLOWED = 1, /**< @brief The right is held. */
+        /** @brief No answer was reached: the subject hook was being replaced or answered an
+         *         error other than `ACCESS_DENIED`, or the table source refused the effective
+         *         list. A gate refuses the operation; a later call may answer. */
+        UNDECIDED = 2,
+    };
     /** @brief The registration a read resolved, and whether it re-tests it before serving. */
     struct reg_read_t {
         std::uint32_t gen;    /**< @brief `retire_gen()` at resolution; set when `checked`. */
@@ -3742,7 +3790,7 @@ class graph_t {
                                   reg_read_t& reg) const {
         if (!subject_lookup_.installed()) return true;  // enforcement disabled — the hot-path check
         reg = {.gen = v->retire_gen(), .checked = !caller.empty()};
-        return acl_judge(v, caller, right);
+        return acl_judge(v, caller, right) == gate_verdict_t::ALLOWED;
     }
     // The form for a caller that acts on nothing after this call: it re-tests here.
     [[nodiscard]] bool acl_allows(vertex_t* v, std::string_view caller, acl_right_t right) const {
@@ -3750,8 +3798,10 @@ class graph_t {
         return acl_allows(v, caller, right, reg) && reg.holds(v);
     }
     // The policy itself, past the presence test. Its closing check refuses a vertex no longer
-    // registered (a retire reverts the ACEs it read).
-    [[nodiscard]] bool acl_judge(vertex_t* v, std::string_view caller, acl_right_t right) const;
+    // registered (a retire reverts the ACEs it read). Every gate acts on ALLOWED alone; only
+    // `expire_subscriptions` tells the other two apart.
+    [[nodiscard]] gate_verdict_t acl_judge(vertex_t* v, std::string_view caller,
+                                           acl_right_t right) const;
     // The `:subscribers[N]` gate (RFC-0036 §3.4): the owner (an empty `caller`) passes; anyone
     // else needs READ on `v`, tested first, and must then hold slot `slot`. A slot past the
     // end, a cleared slot and an edge with an empty stored context have no holder, so each is

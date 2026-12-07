@@ -11,7 +11,7 @@ SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
 | ---- | ---- |
 | **RFC** | 0035 |
 | **Title** | `:subscribers[N]` as one surface: list, create, suspend, resume and clear any subscription |
-| **Status** | **accepted** (2026-10-10; proposed the same day), maintainer-approved with every §12 recommendation ("all rec"), except that §12 Q2 is answered by [RFC-0036](0036-two-rights-fields-are-paths-under-their-vertex.md) §3.4. Comment window waived by default and not invoked. §12 records each ruling. |
+| **Status** | **accepted** (2026-10-10; proposed the same day), maintainer-approved with every §12 recommendation ("all rec"), except that §12 Q2 is answered by [RFC-0036](0036-two-rights-fields-are-paths-under-their-vertex.md) §3.4. Comment window waived by default and not invoked. §12 records each ruling. **Erratum (2026-12-07)**: §7.2's "delivers what a read of `v` would return" holds while the edge stands, and §7.3's second step. |
 | **Author(s)** | AvatarSD (maintainer), with AI drafting |
 | **Created** | 2026-10-10 |
 | **Comment window** | Waived by default while the project is solo-maintained ([GOVERNANCE.md](../../../.github/GOVERNANCE.md) §"Errata, amendments, and the comment window"). Invoke it explicitly if outside input is wanted. `docs/implementations.md` lists no registered implementation, so the waiver's revert trigger has not fired. |
@@ -273,7 +273,8 @@ A delivery into a local target still needs WRITE on the target under the holder'
 (ADR-0026's second gate). The toggle adds nothing to RFC-0036's table: it is one more `[N]` arm
 under the same test, which runs before the payload is classified.
 
-**Why READ is enough for the holder.** A subscription delivers what a read of `v` would return.
+**Why READ is enough for the holder.** A subscription delivers what a read of `v` would return,
+while the edge stands (§Erratum (2026-12-07)).
 Suspending, resuming or clearing one's own edge gives no power beyond what the holder already
 had, since it could let the edge lapse by leaving. A consumer that holds only READ can now
 manage its own subscription, which today needs WRITE.
@@ -295,7 +296,7 @@ tells it the same, and a node that wants to hide it withholds READ.
   where the vertex delivers. Hiding the list is a matter of withholding READ on the vertex.
 - **A suspension by the owner is not a ban.** The holder keeps READ, so it can resume its edge or
   append a fresh one. A node that wants a party to stop receiving revokes that party's READ and
-  clears the edge. A remote edge is also cleared when its link departs (§9), so a suspension
+  clears the edge: two steps (§Erratum (2026-12-07) names the second). A remote edge is also cleared when its link departs (§9), so a suspension
   never outlives the session that made the edge.
 - **The subscription observer.** A toggle is not an admission, so the host observer seam
   reports no `ADDED` or `REMOVED` for it (§4.4). An implementation MAY give its host an audit
@@ -491,3 +492,36 @@ right access can list, create, suspend, resume and clear any vertex's subscripti
 ordinary element reads and writes. Accepted the same day: the maintainer ruled "all rec" on §12,
 with Q2 answered by RFC-0036, and asked for the duplicate-append rule of §6.2 to stand as
 written.
+
+
+## Erratum (2026-12-07) — §7.2's "delivers what a read of `v` would return" holds while the edge stands; §7.3's "clears the edge" is a step of its own
+
+**What the text said.** §7.2: *"A subscription delivers what a read of `v` would return."* §7.3:
+*"A node that wants a party to stop receiving revokes that party's READ and clears the edge."*
+The first sentence does not say for how long, and the second does not say that the clear is a
+separate act from the revoke.
+
+**What the behaviour is.** READ is tested when a subscription is admitted
+([RFC-0036](0036-two-rights-fields-are-paths-under-their-vertex.md) §3.4) and on every read. An
+admitted edge then delivers until it is cleared or its link departs (§9): READ is not evaluated
+again when it delivers, and the gate a delivery passes is WRITE on the target. So
+the sentence of §7.2 describes the value a delivery carries, for as long as the edge stands. A
+holder whose READ ends afterwards, because an ACE's expiry passed
+([RFC-0037](0037-ace-expiry-takes-the-applications-now.md)) or an `:acl` write withdrew it, is
+refused its next read and its next subscribe, and its admitted edges stand until they are
+cleared. Clearing them is the second step of §7.3, and it is the node's to take. The reference
+implementation gives the application one call for it, `graph_t::expire_subscriptions()`, which
+clears every edge whose holder no longer has READ on the edge's vertex, for every holder at
+once, judged by the gate a read passes and the application's own `now`. It reads no clock and
+removes no ACE.
+
+**Which change made them diverge.** None did: §7.2's sentence is about what is delivered, and
+§7.3 already lists two acts. Neither sentence was written to state a duration.
+
+**The correction.** §7.2's sentence gains "while the edge stands", and §7.3 says the two acts are
+two steps. RFC-0036 §8's restatement of §7.3 points here. Reference/05 §`0x0A` carries the same
+statement as an informative paragraph.
+
+**Instrument: erratum, not amendment** ([GOVERNANCE.md](../../../.github/GOVERNANCE.md)). **No
+wire surface moves**: no TLV, verb, error code or conformance vector changes. The call named
+above is the reference implementation's host API, not a protocol operation.

@@ -2185,6 +2185,14 @@ if(LIBTRACER_NET_PLANE)
     target_link_libraries(link_token_carry_test PRIVATE libtracer)
     libtracer_test_warnings(link_token_carry_test)
     add_test(NAME link_token_carry COMMAND link_token_carry_test)
+
+    # The application's door that clears the subscription edges whose holder no longer has
+    # READ (graph_t::expire_subscriptions): a leased grant that has passed, an :acl write that
+    # withdrew it, what the door reads from the subject hook's answer, and what it leaves alone.
+    add_executable(subscription_expiry_test subscription_expiry_test.cpp)
+    target_link_libraries(subscription_expiry_test PRIVATE libtracer)
+    libtracer_test_warnings(subscription_expiry_test)
+    add_test(NAME subscription_expiry COMMAND subscription_expiry_test)
 endif()
 
 if(LIBTRACER_NET_PLANE)

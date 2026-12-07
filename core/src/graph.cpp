@@ -1850,7 +1850,8 @@ constexpr std::size_t kSubjectFrameBytes = 64;
 constexpr std::uint32_t kHookSettleReads = 1U << 16;
 }  // namespace
 
-bool graph_t::acl_judge(vertex_t* v, std::string_view caller, acl_right_t right) const {
+graph_t::gate_verdict_t graph_t::acl_judge(vertex_t* v, std::string_view caller,
+                                           acl_right_t right) const {
     // ONE coherent read of the {fn, ctx} pair for the whole gate (#1049) — never a
     // re-read at the call below, which is what let a concurrent install free the
     // std::function predecessor's captures under a gate that was already inside it.
@@ -1859,11 +1860,12 @@ bool graph_t::acl_judge(vertex_t* v, std::string_view caller, acl_right_t right)
     //
     // Installed, the gate reads a SETTLED slot: a reader that overlaps a `set_hook` republish
     // waits the publish out rather than reading the slot as unset. A slot that does not settle
-    // within the bound refuses the caller.
+    // within the bound refuses the caller, and is no answer about the caller's rights.
     const auto settled = subject_lookup_.get_settled(kHookSettleReads);
-    if (!settled) return false;
+    if (!settled) return gate_verdict_t::UNDECIDED;
     const auto lookup = *settled;
-    if (lookup.fn == nullptr) return true;  // cleared by the republish it waited out
+    if (lookup.fn == nullptr)
+        return gate_verdict_t::ALLOWED;  // cleared by the republish it waited out
     // The trusted channel is the EMPTY caller context — a local API call — settled HERE,
     // before the resolver runs (#905). It used to be a resolver return value (`nullopt`),
     // whose natural reading ("I cannot name this caller") meant "grant everything", every
@@ -1872,7 +1874,7 @@ bool graph_t::acl_judge(vertex_t* v, std::string_view caller, acl_right_t right)
     // since-deleted net-plane write path (the COMPACT terminus, #1951) that once carried none:
     // unattributed, it landed here and was waved through every ACE. Any net-plane write path
     // must carry a caller for that reason.
-    if (caller.empty()) return true;
+    if (caller.empty()) return gate_verdict_t::ALLOWED;
     // The token lands in a stack frame first (#1781): a subject is a short name or id, so a
     // gated operation allocates nothing for it, and a longer one spills to the table source.
     std::array<std::byte, kSubjectFrameBytes> frame_bytes;
@@ -1881,7 +1883,12 @@ bool graph_t::acl_judge(vertex_t* v, std::string_view caller, acl_right_t right)
     // The application's `now` for ACE expiry rides beside the token (RFC-0037): the library
     // reads no clock. A seam that leaves the sentinel supplies none, and leases fail closed.
     std::uint64_t now = kAceNowUnknown;
-    if (!lookup.fn(lookup.ctx, caller, token, now)) return false;  // DENIED — PERMISSION_DENIED
+    // Every error refuses the caller (PERMISSION_DENIED). `ACCESS_DENIED` says the caller is
+    // not a subject; any other code says the seam reached no answer this time.
+    if (const auto named = lookup.fn(lookup.ctx, caller, token, now); !named) {
+        constexpr gate_verdict_t kUnnamed[] = {gate_verdict_t::UNDECIDED, gate_verdict_t::REFUSED};
+        return kUnnamed[named.error() == wire::err_t::ACCESS_DENIED];
+    }
     const std::span<const std::byte> subject = mem::as_span(token);
     // The wildcard spelling is RESERVED in the subject-token space (#908): the wire has one
     // spelling for a subject, so a principal that could BE `EVERYONE@` is indistinguishable
@@ -1890,7 +1897,7 @@ bool graph_t::acl_judge(vertex_t* v, std::string_view caller, acl_right_t right)
     // BEFORE the bearing-ancestor walk,
     // so a misconfigured resolver is refused at an unguarded vertex too. Fail closed, exactly
     // like the resolver's own error arm above.
-    if (is_reserved_subject(subject)) return false;
+    if (is_reserved_subject(subject)) return gate_verdict_t::REFUSED;
     const auto bit = static_cast<std::uint32_t>(right);
     // #361 §3: ACL state lives only on BEARING vertices (those with own ACEs). A bare
     // vertex walks the immutable parent chain LOCK-FREE (has_own_aces is an atomic;
@@ -1903,7 +1910,8 @@ bool graph_t::acl_judge(vertex_t* v, std::string_view caller, acl_right_t right)
     // at the root, so it never steps past one either.
     vertex_t* bearer = v;
     while (bearer->parent() != nullptr && !bearer->has_own_aces()) bearer = bearer->parent();
-    bool allowed = true;  // no ACL anywhere up the chain (root excluded): open by default
+    // No ACL anywhere up the chain (root excluded): open by default.
+    gate_verdict_t verdict = gate_verdict_t::ALLOWED;
     if (bearer->parent() != nullptr) {
         const bool self = bearer == v;
 
@@ -1917,9 +1925,9 @@ bool graph_t::acl_judge(vertex_t* v, std::string_view caller, acl_right_t right)
         // the empty key); placeholder intermediates hold empty ACE lists, so merging them is
         // the no-op the old walk's skip was.
         // The merge arrives seeded with the bearer's own ACEs; each ancestor adds its
-        // INHERIT-flagged ones, nearest first. A refused table answers DENY (#2287): the
-        // cache stays stale and the next check rebuilds.
-        allowed =
+        // INHERIT-flagged ones, nearest first. A refused table refuses the caller (#2287): the
+        // cache stays stale and the next check rebuilds, so it is no answer about the rights.
+        verdict =
             bearer
                 ->with_effective_aces(
                     *tables_,
@@ -1947,10 +1955,11 @@ bool graph_t::acl_judge(vertex_t* v, std::string_view caller, acl_right_t right)
                         // A bare descendant evaluates the INHERITABLE SUBSEQUENCE of the bearer's
                         // merge. Filtered in place (order-identical) rather than against a second,
                         // projected vector — see effective_acl_t::allows.
-                        return effective_acl_t::allows(merged, subject, bit, leased ? now : 0,
-                                                       self ? std::uint8_t{0} : kAceInherit);
+                        return static_cast<gate_verdict_t>(
+                            effective_acl_t::allows(merged, subject, bit, leased ? now : 0,
+                                                    self ? std::uint8_t{0} : kAceInherit));
                     })
-                .value_or(false);
+                .value_or(gate_verdict_t::UNDECIDED);
     }
     // Recheck the vertex's registration after the gate, on the vertex in hand (vertices are
     // insert-only, so the pointer is still the caller's). Every operation found `v` registered
@@ -1962,7 +1971,8 @@ bool graph_t::acl_judge(vertex_t* v, std::string_view caller, acl_right_t right)
     // and refuses. The root is the one vertex asked unregistered on purpose: it is the parent
     // of a top-level creation, and it is never registered and never retired.
     std::atomic_thread_fence(std::memory_order_acquire);
-    return allowed && (v->registered() || v->parent() == nullptr);
+    if (!v->registered() && v->parent() != nullptr) return gate_verdict_t::REFUSED;
+    return verdict;
 }
 
 bool graph_t::may_write_slot(vertex_t* v, std::size_t slot, std::string_view caller,
@@ -1974,7 +1984,9 @@ bool graph_t::may_write_slot(vertex_t* v, std::size_t slot, std::string_view cal
     // READ first, so a caller without it learns nothing about slot N (§3.4, Order).
     // The slot verb lands only on `edge`, which a retire clears: the slot verb is this write's
     // re-test.
-    if (subject_lookup_.installed() && !acl_judge(v, caller, acl_right_t::READ)) return false;
+    if (subject_lookup_.installed() &&
+        acl_judge(v, caller, acl_right_t::READ) != gate_verdict_t::ALLOWED)
+        return false;
     // Rule 1: a slot past the end, a cleared slot and an edge with an empty stored context
     // have no holder, so each is the owner's alone, and the lookup never runs on it (#905).
     if (edge == nullptr || edge->caller().empty()) return false;
@@ -2113,7 +2125,8 @@ result_t<value_ref_t> graph_t::read(vertex_handle_t vh, std::string_view caller,
     // here, at +36 B of spill, which is the wrong side of the trade for a leg whose byte pin
     // is otherwise unmoved by this change.
     // The store below re-tests `gen` (`store_value`).
-    if (subject_lookup_.installed() && !acl_judge(target, e.caller(), acl_right_t::WRITE)) {
+    if (subject_lookup_.installed() &&
+        acl_judge(target, e.caller(), acl_right_t::WRITE) != gate_verdict_t::ALLOWED) {
         count_drop(drop_reason_t::DENIED, 1);
         return;
     }
@@ -2645,7 +2658,8 @@ result_t<void> graph_t::write_impl(vertex_t* v, view::rope_t value, std::string_
     // of RFC-0014 Amendment 2 is gone, so the gate reads nothing of the value.
     // Every arm below re-tests `gen` where it lands (the slot's guarded store, the handler and
     // relay arms).
-    if (subject_lookup_.installed() && !acl_judge(v, caller, acl_right_t::WRITE)) {
+    if (subject_lookup_.installed() &&
+        acl_judge(v, caller, acl_right_t::WRITE) != gate_verdict_t::ALLOWED) {
         count_drop(drop_reason_t::DENIED, 1);
         return std::unexpected(status_t::PERMISSION_DENIED);
     }
@@ -2779,7 +2793,8 @@ result_t<void> graph_t::assign(vertex_handle_t vh, view::rope_t value, std::stri
     vertex_t* v = vh.get();
     // Read when assign resolves v, as `write_impl` reads it.
     const std::uint32_t gen = v->retire_gen();
-    if (subject_lookup_.installed() && !acl_judge(v, caller, acl_right_t::WRITE))
+    if (subject_lookup_.installed() &&
+        acl_judge(v, caller, acl_right_t::WRITE) != gate_verdict_t::ALLOWED)
         return std::unexpected(status_t::PERMISSION_DENIED);
     // A non-retaining vertex has no state plane for the STATE half to land in (RFC-0008
     // Amendment 2). AFTER the ACL gate, so the refusal discloses the role only to a caller
@@ -3424,7 +3439,8 @@ result_t<std::size_t> graph_t::history(vertex_handle_t vh, std::span<value_ref_t
     vertex_t* v = vh.get();
     if (v->role() != role_t::STREAM) return std::unexpected(status_t::SCHEMA_NOT_FOUND);
     // local-only helper => local (empty) context, which re-tests nothing
-    if (subject_lookup_.installed() && !acl_judge(v, {}, acl_right_t::READ))
+    if (subject_lookup_.installed() &&
+        acl_judge(v, {}, acl_right_t::READ) != gate_verdict_t::ALLOWED)
         return std::unexpected(status_t::PERMISSION_DENIED);
     return v->history_into(out);  // one refcount share per entry, no allocation
 }
@@ -3437,7 +3453,8 @@ result_t<std::size_t> graph_t::drain_unflushed(vertex_handle_t vh,
     // Same gate as `history`, for the same reason: a drain hands back the same ring entries a
     // history read serves, so an ungated drain would be a READ-gate bypass (local-only helper
     // => local (empty) context).
-    if (subject_lookup_.installed() && !acl_judge(v, {}, acl_right_t::READ))
+    if (subject_lookup_.installed() &&
+        acl_judge(v, {}, acl_right_t::READ) != gate_verdict_t::ALLOWED)
         return std::unexpected(status_t::PERMISSION_DENIED);
     return v->drain_unflushed(out, gap_before);
 }

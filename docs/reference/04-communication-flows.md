@@ -228,6 +228,8 @@ After a clear:
 - Slot index N may be reallocated by a future `subscribers[]` append.
 - In-flight TLVs dispatched before the clear but not yet consumed from the subscriber's queue are NOT recalled. A subscriber may receive a few more TLVs after the unsubscribe call returns.
 
+The subscribe write needs `READ` on the publisher's vertex, tested once, when the edge is admitted. The edge then delivers until it is cleared or its link departs. When a holder's `READ` ends afterwards (an ACE's `expires_ns` passes, or an `:acl` write withdraws it), the application clears that holder's edges with `graph_t::expire_subscriptions()`, which judges each edge as a read by its holder would be judged and needs no slot numbers ([05-protocol-tlvs.md](05-protocol-tlvs.md) §`0x0A`, What an expiry bounds).
+
 ---
 
 ## Storage policy is declared owner-side — there is no flow

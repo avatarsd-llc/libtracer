@@ -399,7 +399,8 @@ this RFC, and it lands after it (#2088 blocks #2019):
 - **§7.2's order paragraph** reads "a non-owner without READ" in place of "a caller that holds
   neither SUBSCRIBE nor WRITE_ACL". The disclosure argument is unchanged.
 - **§7.3**: the holder keeps READ, where RFC-0035 says SUBSCRIBE, so it can resume or re-append.
-  A node that wants a party to stop receiving revokes its READ and clears the edge.
+  A node that wants a party to stop receiving revokes its READ and clears the edge: two steps
+  ([RFC-0035](0035-subscribers-slot-surface-suspend-and-manage.md) §Erratum (2026-12-07)).
 - **§12 Q2 is answered**: neither WRITE_ACL nor a `MANAGE_SUBSCRIBERS` bit. Other parties' slots
   are the owner's. Remote management goes through an owner-app vertex, and the selector is the
   first one.
