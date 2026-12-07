@@ -35,7 +35,9 @@ libtracer does **authorization**, and the transport does authentication.
   needs travels in `ctx`, which the caller owns and must keep alive across every gated operation.
 - **The token goes into the gate's buffer.** The seam appends the subject to the `out` buffer the
   gate hands it, a stack frame that spills to the graph's own source only past 64 bytes, so a
-  gated operation allocates nothing for its subject. A refused append is a deny too.
+  gated operation allocates nothing for its subject. A refused append answers
+  a code other than `ACCESS_DENIED`, such as `FLOW_BACKPRESSURE`: the operation is refused, and
+  the caller is still a subject.
 - **It also carries the application's `now`.** The seam's last argument is the `now` an ACE's
   `expires_ns` is compared against. This resolver issues no leases, so it leaves it alone, and a
   lease would then fail closed
