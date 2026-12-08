@@ -2625,6 +2625,15 @@ class vertex_t {
         return b->published()[at].remote;
     }
 
+    /** @brief How many `:subscribers[N]` slots this vertex has handed out: one past the highest
+     *         slot ever occupied. Cleared slots are counted, because the count never shrinks.
+     *         0 when nothing was ever subscribed. */
+    [[nodiscard]] std::size_t edge_slots() {
+        const std::lock_guard lock(vertex_stripe_of(this).m);
+        const edge_block_t* b = edges_locked();
+        return b == nullptr ? 0 : b->slot_count;
+    }
+
     /** @brief Every active slot's stored SUBSCRIBER view, in slot order (the
      *         `:subscribers[]` array read) — each a refcount clone. */
     [[nodiscard]] std::vector<view::view_t> edge_sources() {

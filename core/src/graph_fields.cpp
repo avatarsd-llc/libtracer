@@ -593,7 +593,8 @@ struct graph_t::field_surface_t {
         const field_sel_t sel = field_selector(field);
         if (sel == field_sel_t::WHOLE || sel == field_sel_t::TAIL)
             return std::unexpected(status_t::SCHEMA_NOT_FOUND);
-        if (g.subject_lookup_.installed() && !g.acl_judge(v, caller, acl_right_t::READ))
+        if (g.subject_lookup_.installed() &&
+            g.acl_judge(v, caller, acl_right_t::READ) != gate_verdict_t::ALLOWED)
             return std::unexpected(status_t::PERMISSION_DENIED);
         if (sel != field_sel_t::SLOT) return std::unexpected(status_t::SCHEMA_NOT_FOUND);
         if (std::optional<view::view_t> sv = v->edge_source(field.steps[0].index))
@@ -757,7 +758,8 @@ struct graph_t::field_surface_t {
     static result_t<value_ref_t> read_acl(const graph_t& g, vertex_t* v, const field_path_t& field,
                                           std::string_view caller, mem::block_source_t* /*walk*/,
                                           const reg_read_t& /*reg*/) {
-        if (g.subject_lookup_.installed() && !g.acl_judge(v, caller, acl_right_t::READ))
+        if (g.subject_lookup_.installed() &&
+            g.acl_judge(v, caller, acl_right_t::READ) != gate_verdict_t::ALLOWED)
             return std::unexpected(status_t::PERMISSION_DENIED);
         if (!whole_field(field)) return std::unexpected(status_t::SCHEMA_NOT_FOUND);
         return single_link(g, g.read_acl(v));
@@ -827,7 +829,8 @@ struct graph_t::field_surface_t {
     static result_t<value_ref_t> read_children(const graph_t& g, vertex_t* v,
                                                const field_path_t& field, std::string_view caller,
                                                mem::block_source_t* walk, const reg_read_t& reg) {
-        if (g.subject_lookup_.installed() && !g.acl_judge(v, caller, acl_right_t::READ))
+        if (g.subject_lookup_.installed() &&
+            g.acl_judge(v, caller, acl_right_t::READ) != gate_verdict_t::ALLOWED)
             return std::unexpected(status_t::PERMISSION_DENIED);
         const field_sel_t sel = field_selector(field);
         if (sel != field_sel_t::WHOLE && sel != field_sel_t::APPEND)
@@ -978,7 +981,7 @@ struct graph_t::field_surface_t {
         // branch answering SCHEMA_NOT_FOUND pre-gate, which leaked field existence.
         // The store below re-tests `gen` under the vertex lock.
         if (!ctx.is_local_owner() && g.subject_lookup_.installed() &&
-            !g.acl_judge(v, ctx.subject, acl_right_t::WRITE))
+            g.acl_judge(v, ctx.subject, acl_right_t::WRITE) != gate_verdict_t::ALLOWED)
             return std::unexpected(status_t::PERMISSION_DENIED);
         const std::optional<app_access_t> access = v->app_field_access(key.view());
         if (!access)  // undeclared stays ENOTTY — the table opens only its own names
@@ -1041,7 +1044,8 @@ struct graph_t::field_surface_t {
                                              const field_path_t& field, std::string_view caller,
                                              mem::block_source_t* /*walk*/,
                                              const reg_read_t& /*reg*/) {
-        if (g.subject_lookup_.installed() && !g.acl_judge(v, caller, acl_right_t::READ))
+        if (g.subject_lookup_.installed() &&
+            g.acl_judge(v, caller, acl_right_t::READ) != gate_verdict_t::ALLOWED)
             return std::unexpected(status_t::PERMISSION_DENIED);
         if (!whole_field(field)) return std::unexpected(status_t::SCHEMA_NOT_FOUND);
         return single_link(g, g.read_schema(v));
@@ -1105,7 +1109,8 @@ struct graph_t::field_surface_t {
         if (seam >= stats_seam_t::MEM_VALUES && seam <= stats_seam_t::MEM_NET &&
             !g.derives_sub_pools())
             return std::unexpected(status_t::SCHEMA_NOT_FOUND);
-        if (g.subject_lookup_.installed() && !g.acl_judge(v, caller, acl_right_t::READ))
+        if (g.subject_lookup_.installed() &&
+            g.acl_judge(v, caller, acl_right_t::READ) != gate_verdict_t::ALLOWED)
             return std::unexpected(status_t::PERMISSION_DENIED);
         return single_link(g, read_stats(g, field, seam));
     }
@@ -1460,6 +1465,45 @@ result_t<view::view_t> graph_t::read_acl(vertex_t* v) const {
     if (!ok) return std::unexpected(status_t::BACKPRESSURE);
     if (acl.empty()) return std::unexpected(status_t::NOT_FOUND);
     return over_or_backpressure(mem::as_span(acl), *value_backend_);
+}
+
+result_t<std::size_t> graph_t::expire_subscriptions() {
+    // With no subject hook no gate is evaluated, so no holder can have lost READ.
+    if (!subject_lookup_.installed()) return 0;
+    // Two-phase, as `for_each_vertex` and `evict_link_edges` are: the vertices that have edges
+    // are listed under ONE shared map hold, and each edge is judged and cleared outside it.
+    // The judgement runs the subject hook, and the clear takes its own shared hold.
+    mem::block_array_t<vertex_t*> subscribed(*tables_);
+    bool ok = true;
+    {
+        const auto lock = lock_map_walk();  // none while a writer waits (#2900)
+        if (!lock) return std::unexpected(status_t::BACKPRESSURE);
+        const auto take = [this, &subscribed, &ok](vertex_t& c) {
+            ok &= !map_writer_waiting();  // yields to a waiting writer (#2846)
+            if (ok && c.has_edges()) ok = subscribed.push_back(&c);
+        };
+        take(*root());
+        root()->for_each_descendant(take);
+    }
+    if (!ok) return std::unexpected(status_t::BACKPRESSURE);
+    std::size_t cleared = 0;
+    for (vertex_t* v : subscribed) {
+        for (std::size_t slot = 0, end = v->edge_slots(); slot < end; ++slot) {
+            // The holder's share keeps the record alive, and the clear lands only on that
+            // record: a slot cleared and filled again since this read is left alone. An edge
+            // with no holder is the owner's own, and an empty stored context is the owner's
+            // too (the gate allows it). Only a definite refusal clears: an edge whose holder
+            // the gate reached no answer for is judged again by the next call.
+            const remote_ptr_t holder = v->edge_holder(slot);
+            if (holder == nullptr ||
+                acl_judge(v, holder->caller(), acl_right_t::READ) != gate_verdict_t::REFUSED)
+                continue;
+            // As the owner: the empty context, so the counters unwind and the admission is
+            // released exactly as a `:subscribers[N]` clear by the owner does it.
+            cleared += clear_subscriber_slot(v, slot, {}, nullptr, holder.get());
+        }
+    }
+    return cleared;
 }
 
 }  // namespace tr::graph

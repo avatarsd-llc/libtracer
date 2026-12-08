@@ -376,7 +376,9 @@ routing semantics are in [05-protocol-tlvs.md](05-protocol-tlvs.md) §`0x06` §p
 
 A PAIR is an **address, never a capability**: the authorization check at every hop is a function of
 the dereferenced vertex, the caller and the right, never of how the element was spelled, so a PAIR
-reaches nothing its holder could not reach by name.
+reaches nothing its holder could not reach by name. A hop is a host that receives a `FWD`; a
+producer originating a delivery is not one, and its delivery is authorized by WRITE on the target
+([05-protocol-tlvs.md](05-protocol-tlvs.md) §path element PAIR).
 
 *Implementation status:* the reference implementation refuses `PATH_REF` as an address (S1) and
 treats the RFC-0027 4-byte label as malformed (S3); it still honours the RFC-0024 mint request
