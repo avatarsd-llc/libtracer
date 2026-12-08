@@ -1165,6 +1165,27 @@ struct default_config_t {
     static constexpr std::uint32_t kMaxTlvBytes = 16u * 1024u * 1024u;
 
     /**
+     * @brief The most slots the graph's retire park may hold, parked or reserved, between
+     *        two `graph_t::collect()` calls.
+     *
+     * The park holds what retirement unpublished until no reader can still reach it: a
+     * retired value seam, a removed connection's link, a creator endpoint's context. Every
+     * live owner also holds its slots from creation, for the vertices it registers itself: a
+     * point-to-point connection 1, a bus connection 2 (its identity seam parks too), a
+     * declared module's creator endpoint 2. The bound therefore also caps the connections a
+     * node keeps live at once. A retire needs one slot per value seam in the subtree, and
+     * the transport plane reserves only its own: retire the application's vertices beneath a
+     * connection first, or raise the count. Over the bound, the growth is refused:
+     * `graph_t::reserve_park` (and so a connection create) answers `BACKPRESSURE`, counted in
+     * `park_refused`;
+     * `graph_t::retire` answers `BACKPRESSURE`, counted in `retire_refused`. Nothing is evicted
+     * and nothing waits; `collect()` makes room. One slot is 12 B on a 32-bit target, 24 B on
+     * a 64-bit one. A NARROW build binds 64, a WIDE one 16384. Override fragment:
+     * `static constexpr std::size_t kParkEntries = 64;`
+     */
+    static constexpr std::size_t kParkEntries = 1024;
+
+    /**
      * @brief Frames a link's receive context may consume back to back before it waits for
      *        its core to go idle once; `0` = no frame budget (ADR-0085).
      *
@@ -1559,6 +1580,10 @@ static_assert(
     kMaxTlvBytes < 0xFFFFFFFFu,
     "kMaxTlvBytes is below 0xFFFFFFFF: an LL length of 0xFFFFFFFF is always FRAME_INVALID "
     "(framing/length-oversize-reject)");
+/** @brief @ref default_config_t::kParkEntries for this build. */
+inline constexpr std::size_t kParkEntries = config_t::kParkEntries;
+static_assert(kParkEntries >= 4,
+              "kParkEntries holds at least a creator endpoint's two slots and one connection's");
 
 namespace detail_guard {
 

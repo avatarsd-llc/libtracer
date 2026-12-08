@@ -134,6 +134,51 @@ void test_array_trivial() {
     }
 }
 
+/** @brief Fill @p a with 0..99 (requests 8, 16, 32, 64, 128 elements: five draws). */
+void fill_hundred(tr::mem::block_array_t<int>& a) {
+    for (int i = 0; i < 100; ++i) (void)a.push_back(i);
+}
+
+/** @brief `shrink`: capacity comes back at a quarter, to twice what is kept, or all of it at
+ *         zero; a refused smaller block leaves the array as it was. */
+void test_array_shrink() {
+    refuse_nth_source_t src(0);
+    {
+        tr::mem::block_array_t<int> a(src);
+        fill_hundred(a);
+        check(a.size() == 100 && a.capacity() == 128, "shrink: a hundred fill 128 slots");
+        a.shrink(a.size());
+        check(a.capacity() == 128, "shrink: above a quarter the block is kept");
+        a.erase_front(90);
+        a.shrink(a.size());
+        bool kept = a.size() == 10;
+        for (std::size_t k = 0; kept && k < a.size(); ++k) kept = a[k] == int(90 + k);
+        check(kept && a.capacity() == 20, "shrink: at a quarter, twice the kept elements");
+        check(src.blocks_out_ == 1 && src.bytes_out_ == 20 * sizeof(int),
+              "shrink: the old block went back");
+        a.shrink(16);
+        check(a.capacity() == 20, "shrink: room promised past the size is kept");
+        a.erase_front(a.size());
+        a.shrink(0);
+        check(a.capacity() == 0 && src.blocks_out_ == 0, "shrink: empty returns the block");
+        a.shrink(0);
+        check(a.capacity() == 0 && a.empty(), "shrink: shrinking nothing is a no-op");
+        check(a.push_back(7) && a[0] == 7, "shrink: the array grows again after");
+    }
+    refuse_nth_source_t refusing(6);  // the five fill draws pass, the shrink's is refused
+    {
+        tr::mem::block_array_t<int> a(refusing);
+        fill_hundred(a);
+        a.erase_front(95);
+        a.shrink(a.size());
+        check(refusing.refused_ == 1 && a.capacity() == 128 && a.size() == 5 && a[0] == 95,
+              "shrink: a refused smaller block keeps the array whole");
+        a.shrink(a.size());
+        check(a.capacity() == 10 && a[4] == 99, "shrink: the next try moves it");
+    }
+    check(refusing.blocks_out_ == 0 && refusing.bytes_out_ == 0, "shrink: every byte returned");
+}
+
 /** @brief The vector over a non-trivial element: lives balance, refusal consumes nothing. */
 void test_array_nontrivial() {
     for (int nth = 1; nth <= 3; ++nth) {
@@ -501,6 +546,7 @@ void test_heap_source_refuses_by_value() {
 /** @brief Run every section; the exit code is the failure count. */
 int main() {
     test_array_trivial();
+    test_array_shrink();
     test_array_nontrivial();
     test_string();
     test_sorted_map();

@@ -27,6 +27,8 @@ struct ci_wide_config_t : default_config_t {
     static constexpr bool kSelfHealLinks = true;
     /** @brief A POSIX host receives a borrowed UDP datagram on the stack (#2142). */
     static constexpr std::size_t kUdpStackScratchBytes = 16384;
+    /** @brief The park bound of a WIDE node. */
+    static constexpr std::size_t kParkEntries = 16384;
 };
 
 using config_t = ci_wide_config_t;

@@ -315,13 +315,13 @@ class gate_source_t final : public tr::mem::block_source_t {
     gate_source_t() noexcept : tr::mem::block_source_t("gate") {}
     /** @brief Serve from the heap unless closed. */
     [[nodiscard]] void* try_alloc(std::size_t bytes, std::size_t align) noexcept override {
-        return closed ? nullptr : tr::mem::heap_source().try_alloc(bytes, align);
+        return closed.load() ? nullptr : tr::mem::heap_source().try_alloc(bytes, align);
     }
     /** @brief Return to the heap. */
     void release(void* ptr, std::size_t bytes, std::size_t align) noexcept override {
         tr::mem::heap_source().release(ptr, bytes, align);
     }
-    bool closed = false; /**< @brief Refuse every request while set. */
+    std::atomic<bool> closed{false}; /**< @brief Refuse every request while set. */
 };
 
 /**
@@ -528,8 +528,37 @@ void full_table_destruction_joins_its_links() {
     }
 }
 
-/** @brief A removal whose retire is refused keeps the shut-down link for the graph's life. */
-void refused_retire_keeps_the_link() {
+/** @brief A removal whose retire is refused changes nothing, and can be asked again. */
+void refused_retire_refuses_the_removal() {
+    gate_source_t gate;
+    graph_t g(gate);
+    fwd_router_t router(g);
+    probe_t p;
+    auto net = plane_owning_x(g, router, p);
+    const path_t x("/net/m/x");
+    gate.closed.store(true);
+    const auto refused = net->remove_connection("net/m/x");
+    gate.closed.store(false);
+    check(!refused && refused.error() == tr::graph::status_t::BACKPRESSURE,
+          "the removal answers the refused retire's status");
+    check(g.find(x.key()).has_value(), "the vertex is still registered");
+    check(net->settings_of("net/m/x").has_value() && !p.shut.load(),
+          "the connection is still listed and its link was not shut down");
+    check(net->remove_connection("net/m/x").has_value(), "asked again, the removal succeeds");
+    check(!g.find(x.key()).has_value() && p.shut.load(), "the vertex is retired, the link shut");
+    net.reset();
+    g.collect();
+    check(p.closed.load(), "and a collect() destroys it");
+}
+
+/**
+ * @brief A plane destroyed under a refused retire leaves a listing that names no link.
+ *
+ * The vertex stays registered, so its `:children[]` hook stays installed; the shut-down link
+ * is kept for the graph's life, and from the destruction on the hook does not call into it.
+ * A reader lists the vertex the whole time, on another thread, across the destruction.
+ */
+void refused_retire_at_destruction_leaves_an_empty_listing() {
     gate_source_t gate;
     graph_t g(gate);
     fwd_router_t router(g);
@@ -542,16 +571,36 @@ void refused_retire_keeps_the_link() {
         net = plane_owning_x(g, router, p);
     }
     const path_t x("/net/m/x");
-    gate.closed = true;
-    (void)net->remove_connection("net/m/x");
-    gate.closed = false;
+    const path_t listing = *path_t::parse("/net/m/x:children[]");
+    const auto listed = g.read(listing);
+    const std::size_t with_peer = listed ? (*listed)->materialize().bytes().size() : 0;
+    check(with_peer != 0, "before, the listing names the link's peer");
+    std::atomic<bool> stop{false};
+    std::atomic<long> reads{0};
+    std::thread reader([&] {
+        while (!stop.load()) {
+            (void)g.read(listing);
+            reads.fetch_add(1);
+        }
+    });
+    while (reads.load() == 0) std::this_thread::yield();
+    gate.closed.store(true);
+    net.reset();
+    gate.closed.store(false);
+    const long at_reset = reads.load();
+    while (reads.load() < at_reset + 2) std::this_thread::yield();
+    stop.store(true);
+    reader.join();
     check(g.find(x.key()).has_value(), "the retire was refused (the vertex is still registered)");
-    check(p.shut.load(), "the removal shut the link down anyway");
+    check(p.shut.load(), "the destruction shut the link down anyway");
     g.collect();
     g.collect();
-    check(!p.closed.load(), "and collect() keeps it, since the vertex still names it");
-    check(g.read(*path_t::parse("/net/m/x:children[]")).has_value(),
-          "so a :children[] read is still served, by the shut-down link");
+    check(!p.closed.load(), "and collect() keeps it");
+    const int reached = p.reached.load();
+    const auto after = g.read(listing);
+    check(after.has_value(), "a :children[] read of the vertex that stayed is still served");
+    check(after && (*after)->materialize().bytes().size() < with_peer, "and it names no peer");
+    check(p.reached.load() == reached, "without a call into the link");
 }
 
 }  // namespace
@@ -570,7 +619,8 @@ int main() {
         forward_held_across_collects();
         origination_held_across_collects();
         listing_in_flight_across_removal();
-        refused_retire_keeps_the_link();
+        refused_retire_refuses_the_removal();
+        refused_retire_at_destruction_leaves_an_empty_listing();
     }
     return tr::testing::summary("transport_vertex_teardown");
 }

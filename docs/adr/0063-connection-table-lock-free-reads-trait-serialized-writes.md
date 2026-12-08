@@ -166,6 +166,14 @@ Erratum 4's warning generalises here: a naive test passes. Both regressions are 
 than data races, so a sanitizer is the second net, not the first — the test that fails is one that
 runs each exercise behind a watchdog and holds the worker's fan-out open while the teardown lands.
 
+**Note (2026-12-07) — a teardown's retire is decided in phase 1.** Erratum 7 places the retire in
+phase 2. A connection's removal calls `graph_t::retire` first, from phase 1, because a refused
+retire answers `BACKPRESSURE` with the connection intact: `ctl_txn_t::retire` releases `ctl_m_` for
+the call and takes it again after it, and the operation mutex stays held across it. Erratum 7's rule
+is unchanged, `ctl_m_` is never held across a call that can re-enter `transport_vertex_t`; what
+changes is that phase 1 is not one unbroken hold of `ctl_m_` for a teardown. Un-routing, stopping,
+destroying and publishing stay in phase 2.
+
 ## Considered options
 
 - **A `std::mutex` control-plane lock.** Originally rejected on embedded cost — an uncontended host lock/unlock is **3 ns**, but ADR-0060 §2 measures a **FreeRTOS semaphore round-trip at ~2 µs**, and a second mechanism beside an established trait looked incoherent. **This rejection is withdrawn (Erratum 1):** the trait was never built, cannot wrap a section that blocks on sockets and `map_mutex_`, and a spinlock there risks unbounded priority inversion. The 2 µs figure is also a data-path number applied to a control plane this ADR calls non-hot — ~0.1% of a multi-millisecond connection setup. **This is now the decision.**

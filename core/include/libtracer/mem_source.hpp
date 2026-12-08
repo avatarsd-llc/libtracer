@@ -1085,6 +1085,21 @@ class block_array_t {
         }
         end_ = kept_end;
     }
+    /**
+     * @brief Give capacity back once @p keep is at most a quarter of it: move into a block of
+     *        `2 * keep` elements, or return the block when @p keep is 0. Never fails.
+     *
+     * @p keep is the room the caller must still hold (at least `size()`; more when it has
+     * promised later appends that must not fail). The factor-2 gap on both sides (grow at
+     * full, shrink at a quarter, to half) keeps a size that oscillates from regrowing on
+     * every turn. Best effort: when the source refuses the smaller block, the array keeps
+     * the block it has and is unchanged.
+     */
+    void shrink(std::size_t keep) noexcept {
+        if (4 * keep > capacity()) return;
+        if (keep == 0) return adopt(nullptr, 0, 0);
+        (void)regrow(2 * keep);
+    }
     /** @brief Destroy every element; the block is kept for reuse. */
     void clear() noexcept {
         destroy_all();

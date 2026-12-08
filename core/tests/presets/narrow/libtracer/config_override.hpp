@@ -32,6 +32,8 @@ struct ci_narrow_config_t : default_config_t {
     static constexpr bool kSelfHealLinks = true;
     /** @brief A POSIX host receives a borrowed UDP datagram on the stack (#2142). */
     static constexpr std::size_t kUdpStackScratchBytes = 16384;
+    /** @brief The park bound of a NARROW node. */
+    static constexpr std::size_t kParkEntries = 64;
     static constexpr bool kFaultInjection = true;
     static constexpr bool kCreationHooks = true;
 };

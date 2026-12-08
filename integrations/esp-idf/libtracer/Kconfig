@@ -572,6 +572,32 @@ menu "libtracer"
 
             Binds tr::graph::config_t::kArenaBytes.
 
+    config LIBTRACER_PARK_ENTRIES
+        int "Retire park: most slots held between two collect() calls"
+        range 4 65536
+        default 64
+        help
+            Counted in slots. The graph parks what a retirement unpublished
+            (a retired value seam, a removed connection's link, a creator
+            endpoint's context) until graph_t::collect() finds no reader can
+            still reach it. Every live connection holds its slots from
+            creation, so its removal is never refused: a point-to-point
+            connection 1, a bus connection 2, each declared module's creator
+            endpoint 2. The bound therefore also caps how many connections
+            the node keeps live at once: with one declared module and the
+            default, 62 point-to-point or 31 bus connections.
+
+            Past the bound the growth is refused, not served by evicting an
+            entry: a connection create answers BACKPRESSURE, counted in
+            graph_t::reclaim_refusals().park_refused, and a retirement that
+            would park a seam is refused and counted in retire_refused.
+            collect() makes room again. One slot is 12 bytes on a 32-bit
+            target, drawn from the graph's table source as the park fills.
+            The collect() after the one that drains a burst gives the block
+            back.
+
+            Binds tr::graph::config_t::kParkEntries.
+
     config LIBTRACER_THREAD_STACKS
         int "Thread-stack region: library threads it holds"
         depends on !LIBTRACER_DEFAULT_ROOT_HEAP
