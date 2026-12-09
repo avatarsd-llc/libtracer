@@ -167,9 +167,10 @@ queue or shed — and what every other stage does instead.
   block, whatever the peer count. A slow peer holds only its own slot and never the httpd
   task: its flush writes without waiting, only a newer SAMPLE of the same path replaces a
   waiting frame (counted in `tx_conflated`), and a frame offered to its full queue is refused
-  and counted. A held frame resumes on the link's own events (a
-  flush that still moves bytes re-posts itself; the next post, an inbound frame, or the app's
-  `sweep(now)` or `flush_held()` resumes it), never on a timer, and a full queue never strikes
+  and counted. A push made on the httpd task itself (from a frame handler or a work item) is
+  staged the same way and flushed in the call, with no control-queue post (#3091). A held frame
+  resumes on the link's own events (the next push, an inbound frame, or the app's
+  `sweep(now)` or `flush_held()`), a bounded number of writes per event, never on a timer, and a full queue never strikes
   a peer. On an otherwise quiet link the app's sweep cadence bounds how long a refused frame
   waits (#2979). A peer
   holds at most `kTxLargePerPeer` (1) block of the large class; a further large frame for it is
