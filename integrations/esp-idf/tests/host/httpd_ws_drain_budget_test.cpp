@@ -489,6 +489,17 @@ tr::net::transport_t* newest_peer(httpd_ws_link_t& link) {
     return name.empty() ? nullptr : link.peer_link(name);
 }
 
+/** @brief Writes on @p fd so far, split by how they were made: in-call, within the send
+ *         bound, and by a flush, without waiting (a reply past its session's bound, #2942). */
+struct writes_t {
+    std::size_t in_call = 0; /**< @brief Writes without `MSG_DONTWAIT`. */
+    std::size_t flushed = 0; /**< @brief Writes with it. */
+};
+writes_t writes_on(int fd) {
+    const std::size_t flushed = fake_httpd::instance().nonblocking_writes(fd);
+    return {fake_httpd::instance().writes(fd) - flushed, flushed};
+}
+
 /** @brief An application that answers every frame in-call to one fixed peer. */
 class forwarder_t {
    public:
@@ -517,6 +528,7 @@ void test_an_in_call_reply_counts_for_a_stale_destination() {
     (void)fake_httpd::run_idle_hooks();
     app.arm(b);
     fake_httpd::instance().clear_sent_frames();
+    const writes_t before = writes_on(831);
     std::atomic<int> step{0};
     std::thread httpd([&] {
         // A's frames, each answered in-call to B: eight reach B's reply bound, the ninth waits.
@@ -529,13 +541,12 @@ void test_an_in_call_reply_counts_for_a_stale_destination() {
     });
     check(wait_until([&] { return step.load() == 2; }), "every frame is read, with no idle step");
     httpd.join();
-    check(fake_httpd::instance().sent_frames().size() == 8,
+    check(writes_on(831).in_call - before.in_call == 8,
           "eight replies were written in-call: B's tally was joined to this drain and counted");
     check(link->stats().rx_drain_waits == 0, "and nothing parked for them (#2942)");
-    while (fake_httpd::instance().run_pending() != 0) {
-    }
-    check(fake_httpd::instance().sent_frames().size() == 9,
-          "the ninth went out through B's own queue");
+    check(writes_on(831).flushed - before.flushed == 1 &&
+              fake_httpd::instance().sent_frames().size() == 9,
+          "the ninth went out through B's own queue, flushed in the call");
     app.arm(nullptr);
     finish(std::move(link));
 }
@@ -626,14 +637,15 @@ void test_in_call_reply_bytes_end_a_drain() {
     const std::vector<std::byte> reply(kReply, std::byte{0x7E});
     app.arm(peer, std::span<const std::byte>(reply));
     fake_httpd::instance().clear_sent_frames();
+    const writes_t before = writes_on(809);
     check(read_without_idle(809, kFrames), "every frame is read with no idle step");
-    check(fake_httpd::instance().sent_frames().size() == kInCall,
+    check(writes_on(809).in_call - before.in_call == kInCall,
           "two replies were written in-call: the session's bound (ADR-0085 §7)");
     check(link->stats().rx_drain_waits == 0, "the drain did not park for the replies (#2942)");
-    while (fake_httpd::instance().run_pending() != 0) {
-    }
-    check(fake_httpd::instance().sent_frames().size() == kFrames,
-          "the rest went out through the session's own queue; nothing was dropped");
+    check(writes_on(809).flushed - before.flushed == kFrames - kInCall &&
+              fake_httpd::instance().sent_frames().size() == kFrames,
+          "the rest went out through the session's own queue, without waiting; nothing was "
+          "dropped");
     app.arm(nullptr, {});
     finish(std::move(link));
 }
@@ -671,17 +683,17 @@ void test_reply_sizes_park_where_the_bound_says() {
         const std::vector<std::byte> reply(c.reply, std::byte{0x7E});
         app.arm(peer, std::span<const std::byte>(reply));
         fake_httpd::instance().clear_sent_frames();
+        const writes_t before = writes_on(fd);
         const bool read = read_without_idle(fd, c.frames + 2);
         char what[96];
         std::snprintf(what, sizeof(what), "%zu B replies: %zu written in-call, no park", c.reply,
                       c.frames);
-        check(read && fake_httpd::instance().sent_frames().size() == c.frames &&
+        check(read && writes_on(fd).in_call - before.in_call == c.frames &&
                   link->stats().rx_drain_waits == 0,
               what);
-        while (fake_httpd::instance().run_pending() != 0) {
-        }
-        check(fake_httpd::instance().sent_frames().size() == c.frames + 2,
-              "  then the queued ones go out");
+        check(writes_on(fd).flushed - before.flushed == 2 &&
+                  fake_httpd::instance().sent_frames().size() == c.frames + 2,
+              "  then the two past it go out through the session's queue");
         app.arm(nullptr, {});
         finish(std::move(link));
         ++fd;
@@ -712,6 +724,8 @@ void test_replies_past_the_bound_do_not_hold_other_sessions() {
     (void)fake_httpd::run_idle_hooks();
     const std::vector<std::byte> reply(kReply, std::byte{0x7E});
     fake_httpd::instance().clear_sent_frames();
+    const writes_t a_before = writes_on(860);
+    const writes_t b_before = writes_on(861);
     const std::byte body[8] = {};
     std::atomic<int> step{0};
     std::thread httpd([&] {
@@ -730,19 +744,13 @@ void test_replies_past_the_bound_do_not_hold_other_sessions() {
     httpd.join();
     check(read, "A's frames and B's frame are all read with no idle step");
     check(link->stats().rx_drain_waits == 0, "the shared task never parked for A's replies");
+    check(writes_on(861).in_call - b_before.in_call == 1, "B's reply was written in-call");
+    check(writes_on(860).in_call - a_before.in_call == 3,
+          "A's first three replies were written in-call: its bound");
     std::size_t to_a = 0;
-    std::size_t to_b = 0;
-    for (const auto& f : fake_httpd::instance().sent_frames()) {
-        to_a += f.fd == 860;
-        to_b += f.fd == 861;
-    }
-    check(to_b == 1, "B's reply was written in-call, ahead of A's waiting replies");
-    check(to_a == 3, "A's first three replies were written in-call: its bound");
-    while (fake_httpd::instance().run_pending() != 0) {
-    }
-    to_a = 0;
     for (const auto& f : fake_httpd::instance().sent_frames()) to_a += f.fd == 860;
-    check(to_a == kAsks, "the other three waited in A's own queue and went out after");
+    check(writes_on(860).flushed - a_before.flushed == 3 && to_a == kAsks,
+          "the other three went through A's own queue, written without waiting");
     app.arm(nullptr, {});
     finish(std::move(link));
 }

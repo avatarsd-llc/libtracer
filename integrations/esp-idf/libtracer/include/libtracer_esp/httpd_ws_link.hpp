@@ -53,12 +53,14 @@
  *     ctor configures that stack itself; the ADOPTING ctor cannot — the task belongs
  *     to the server it adopts — so the embedder must size it, which is why the figure
  *     is a public constant rather than a number in the .cpp.
- *   - TX marshals every outbound frame onto the httpd task (httpd_queue_work(), the
- *     documented async-send pattern), so every socket write happens on the one httpd
- *     task: NO cross-thread write to a socket the task may be closing, and no write
- *     interleave. Since #2095 each PEER owns its TX slot: one frame on the wire and
- *     up to `kTxWaitDepth` waiting behind it, by lane (#2195). A newer SAMPLE of a
- *     path REPLACES that path's waiting frame (latest wins, counted per peer as
+ *   - TX writes every outbound frame on the httpd task, so every socket write happens on
+ *     the one httpd task: NO cross-thread write to a socket the task may be closing, and no
+ *     write interleave. A send from another task is staged and marshalled there by a posted
+ *     flush (httpd_queue_work(), the documented async-send pattern); a send made on the
+ *     httpd task is staged the same way and flushed in the call (#3091), and an in-call
+ *     reply is written directly (#1494). Since #2095 each PEER owns its TX slot: one frame on the
+ * wire and up to `kTxWaitDepth` waiting behind it, by lane (#2195). A newer SAMPLE of a path
+ * REPLACES that path's waiting frame (latest wins, counted per peer as
  *     `link_counters_t::tx_conflated`); frames of other paths, STREAM frames and frames
  *     from no vertex wait in order. The httpd task writes each peer's frame
  *     WITHOUT WAITING (`MSG_DONTWAIT`): a socket with no room keeps its frame held, a
@@ -69,8 +71,8 @@
  *     idle, is the send-complete signal that moves a held frame on. No timer, no clock
  *     read. send() may be called from any task (subscription pushes on the io/event
  *     threads, a reply on the httpd task itself). Every enqueue failure is OBSERVABLE, which is a
- *     property of the ESP-IDF floor this component requires (>=5.5.5, see
- *     idf_component.yml) and not of this file: below it a full control mbox
+ *     property of the ESP-IDF versions this component requires (idf_component.yml) and
+ *     not of this file: below 5.5.5 a full control mbox
  *     discarded the datagram inside lwIP with ESP_OK returned, and the link carried
  *     compensation for that until #949 deleted it with the floor raised. Each
  *     failure kind is aimed at what it is actually evidence about (#835): a failed
@@ -692,17 +694,15 @@ class httpd_ws_link_t final : public transport_t, public bus_link_t {
      * @brief Close one peer's session by NAME — the "revoke this controller" action
      *        (#1146), callable from any task.
      *
-     * The base contract holds honestly here, and only because of the component's ESP-IDF
-     * floor: `true` means the teardown really was initiated. The close cannot run in-call
-     * — `esp_http_server` owns the descriptor's lifetime on its own task, and an off-task
+     * The base contract holds honestly here, and only because of the ESP-IDF versions the
+     * component requires: `true` means the teardown really was initiated. Called on the
+     * httpd task, the close runs in the call (#3091). From any other task it cannot —
+     * `esp_http_server` owns the descriptor's lifetime on its own task, and an off-task
      * `shutdown` of a stale fd lands on whoever inherited the number (#954), the exact
      * hazard @ref condemn's precondition exists for — so this marshals a work item onto
-     * the httpd task, exactly as every send does. Above the floor (>=5.5.5,
-     * idf_component.yml) `httpd_queue_work`'s verdict is trustworthy: the mbox slot is
-     * reserved before the control-socket `sendto`, so ESP_OK means the item WILL run and
-     * ESP_FAIL is a refusal the caller sees — the pre-floor silent bin, which would have
-     * made `true` a lie precisely when the queue is fullest (i.e. when a stalling peer
-     * most deserves revoking), does not exist any more (#949).
+     * the httpd task, exactly as a send from another task does. On the required versions
+     * (idf_component.yml) `httpd_queue_work`'s verdict is trustworthy: ESP_OK means the item
+     * WILL run and ESP_FAIL is a refusal the caller sees (#949).
      *
      * The work item carries the session's `(slot, generation)` identity minted at THIS
      * call, never a descriptor: if the named session departs — or its slot is reclaimed
@@ -714,13 +714,17 @@ class httpd_ws_link_t final : public transport_t, public bus_link_t {
      * that gets the session reaped and its departure notified through the ordinary
      * free_ctx seam.
      *
-     * @retval true  @p peer named an open, served session and the close work item was
-     *               accepted by the control queue — the teardown will run.
+     * @retval true  @p peer named an open, served session and its close has run (on the
+     *               httpd task) or its work item was accepted by the control queue (from any
+     *               other task) — the teardown will run. Called from inside the named
+     *               session's own handler frame, the close goes out ahead of the reply to that
+     *               frame, which is then counted in `tx_to_dead_peer`.
      * @retval false @p peer names no served session (unknown, departed, condemned, or
      *               still unauthenticated — an unauthenticated session is not a peer,
      *               same visibility rule as @ref enumerate_peers), this link is FLAT
      *               (per-peer naming does not exist), the control queue refused the
-     *               enqueue, or the work item could not be allocated. Nothing happened;
+     *               enqueue, the work item could not be allocated, or the call was made on
+     *               the httpd task from inside one of this link's flushes. Nothing happened;
      *               the caller may retry.
      */
     [[nodiscard]] bool close_peer(std::string_view peer) override;
@@ -1144,12 +1148,18 @@ class httpd_ws_link_t final : public transport_t, public bus_link_t {
      * @brief Offer every frame held on a full socket its socket again (#2095); any task.
      *
      * ESP-IDF's server selects for read only, so the link has no writable event to wait on.
-     * A held frame moves on with this link's own events: a write that took bytes re-posts the
-     * flush, and the next frame posted to any peer, the next frame any peer sends and a
-     * parked drain each flush too. A link that goes quiet with a frame still held needs one
-     * more event: this call, or @ref sweep, which makes the same offer (#2979). The
-     * application makes either on its own tick, and the link reads no clock. A no-op when
-     * nothing is held.
+     * A held frame moves on with this link's own events: the next frame staged for any peer,
+     * the next frame any peer sends and a parked drain each flush. A link that goes quiet with
+     * a frame still held needs one more event: this call, or @ref sweep, which makes the same
+     * offer (#2979). The application makes either on its own tick, and the link reads no
+     * clock. On the httpd task the flush runs in the call; from any other task it is posted.
+     * A no-op when nothing is held.
+     *
+     * A frame a write left partly written completes the same way (#3091): the flush keeps
+     * writing while the socket takes whole frames, up to its round bound, and stops at the
+     * first write the socket refuses or takes only part of. The rest of that frame goes out on
+     * the link's next event or the application's @ref sweep or @ref flush_held; nothing inside
+     * the link waits for it.
      */
     void flush_held();
 
@@ -1160,7 +1170,8 @@ class httpd_ws_link_t final : public transport_t, public bus_link_t {
      *
      * The verdict is reached here, on the caller's task, under each session's own `tx_m`;
      * the close itself runs on the httpd task, the one that owns the descriptors, through
-     * the flush this call posts — the same one @ref flush_held posts. That flush also offers
+     * the same flush @ref flush_held makes: in the call when the caller is the httpd task,
+     * posted to it otherwise. That flush also offers
      * every frame held on a full socket its socket again (#2979), so the sweep cadence bounds
      * how long a refused frame waits on an otherwise quiet link, and an application that
      * sweeps needs no @ref flush_held call of its own. Counted in
@@ -1170,8 +1181,8 @@ class httpd_ws_link_t final : public transport_t, public bus_link_t {
      * The one RX a session owes is its auth handshake (#2257, @ref set_auth_cb): the server
      * reads each frame whole itself. An unauthenticated session, or an upgraded socket that
      * has not spoken, is stamped with the first @p now that sees it, and once that stamp
-     * falls below @p deadline it is closed with @ref kCloseAuthTimeout, through a sweep this
-     * call posts to the httpd task, and counted in @ref stats_t::auth_expired.
+     * falls below @p deadline it is closed with @ref kCloseAuthTimeout, by a sweep run on the
+     * httpd task the same way, and counted in @ref stats_t::auth_expired.
      *
      * @return The earliest time a session that owes TX, or a stamp still inside the auth
      *         window, is next due (one window, `now - deadline`, after its record); 0 when
@@ -1224,9 +1235,9 @@ class httpd_ws_link_t final : public transport_t, public bus_link_t {
          * verdict gives it a code it can read, such as "busy, retry later". It is a refusal
          * in every other respect: no peer slot is claimed, no pending-handshake row is
          * written, no deadline is armed, no frame from the socket is handled, and it is
-         * counted in @ref stats_t::peers_refused. The close is queued onto the httpd task at
-         * the handshake and written there once the 101 is out. If that queue refuses the
-         * item, the verdict falls back to a plain @ref REFUSE.
+         * counted in @ref stats_t::peers_refused. The close is written on the httpd task
+         * right after the 101, from the server's `ws_post_handshake_cb`, and the server then
+         * closes the socket.
          */
         REFUSE_AFTER_UPGRADE,
     };
@@ -1511,7 +1522,6 @@ class httpd_ws_link_t final : public transport_t, public bus_link_t {
     struct tx_wait_t;         // one frame waiting behind a peer's wire frame (the .cpp)
     struct detach_req_t;      // the teardown session-detach work item (defined in the .cpp)
     struct close_req_t;       // the close_peer work item (defined in the .cpp)
-    struct refusal_req_t;     // a refusal-after-upgrade work item (defined in the .cpp)
     class peer_resolution_t;  // one RESOLUTION's directed endpoint (defined in the .cpp)
 
     /** @brief Bytes a peer's routable name needs, NUL included: `p`, up to the 10 digits of
@@ -1570,25 +1580,16 @@ class httpd_ws_link_t final : public transport_t, public bus_link_t {
      */
     static esp_err_t ws_pre_handshake(httpd_req_t* req);
     /**
-     * @brief Turn @p req's handshake into a refusal AFTER the upgrade (#1857): queue the
-     *        close onto the httpd task and mark the socket with the gate as its session ctx.
+     * @brief `ws_post_handshake_cb`: the server's call right after it writes the 101. For a
+     *        handshake @ref ws_pre_handshake refused after the upgrade (#1857) it writes the
+     *        close and answers `ESP_FAIL`, which has the server close the socket; for any
+     *        other it answers `ESP_OK`.
      *
-     * The mark is how the queued close and @ref on_data_frame recognise the socket without
-     * any state of this link's: no slot, no ledger row, no deadline. Called on the httpd
-     * task from @ref ws_pre_handshake, before the 101 is written.
-     *
-     * @return False when the item could not be allocated or queued; the caller then refuses
-     *         the handshake outright instead, as @ref admission_verdict_t::REFUSE does.
+     * Registered at both construction sites beside @ref ws_pre_handshake, and resolved
+     * through the gate and registered on its barrier the same way.
      */
-    static bool queue_refusal(gate_t* gate, httpd_req_t* req);
-    /** @brief `httpd_queue_work` fn: write one queued refusal's close (see @ref
-     *         queue_refusal). */
-    static void refusal_work(void* req_arg);
-    /**
-     * @brief Write the refusal close on @p fd and shut it down, if @p fd is still an upgraded
-     *        socket carrying this link's refusal mark; clears the mark so a second call does
-     *        nothing (httpd task only).
-     */
+    static esp_err_t ws_post_handshake(httpd_req_t* req);
+    /** @brief Write the refusal close on the just-upgraded @p fd (httpd task only). */
     void refuse_upgraded(int fd);
     static void on_session_closed(void* slot_ctx);  // free_ctx_fn: a peer departed
     /** @brief The httpd_queue_work fn: flush the link behind @p gate_arg (its gate, never a
@@ -1606,17 +1607,34 @@ class httpd_ws_link_t final : public transport_t, public bus_link_t {
                 *          and the session condemned (#2921, #951). */
     };
     /**
-     * @brief Offer every session its turn on the wire (httpd task only: from @ref tx_work, or
-     *        from a drain parked inside @ref pace_rx).
+     * @brief Offer every session its turn on the wire, or @p only when given, never waiting on
+     *        a socket; a session with frames still waiting goes round again, up to the bound
+     *        the definition gives (httpd task only: from @ref tx_work, from a drain parked
+     *        inside @ref pace_rx, from the handler entry, or from @ref run_here).
      * @return Whether any frame moved — written, finished, or released as a skip.
      */
-    bool flush_egress();
+    bool flush_egress(session_t* only = nullptr);
     /**
      * @brief Write @p s's frame on the wire and then at most one newer, never waiting on its
-     *        socket; re-posts a flush when a third is waiting (httpd task only).
+     *        socket; sets @p backlog when a third is waiting (httpd task only).
      * @return Whether any frame of this session moved.
      */
-    bool flush_peer(session_t* s);
+    bool flush_peer(session_t* s, bool& backlog);
+    /** @brief What @ref run_here did with its work. */
+    enum class here_t : std::uint8_t {
+        OFF_TASK, /**< @brief The caller is not the httpd task: nothing ran, post it. */
+        RAN,      /**< @brief The work ran in the call. */
+        DEFERRED  /**< @brief On the httpd task inside a flush, or the gate is shut: nothing
+                   *          ran, and nothing is to be posted. */
+    };
+    /**
+     * @brief Run @p work in the call when the caller is the httpd task (#3091), registered on
+     *        the gate's depth unless inside this link's handler frame, as @ref tx_work is.
+     *
+     * Inside a running flush the work does not run and a flush is owed to the link's next
+     * event (@ref tx_held_). Any other task gets @ref here_t::OFF_TASK and posts the work.
+     */
+    here_t run_here(function_ref_t<void()> work);
     /** @brief Condemn the session @p to names as frozen (#2198), counted; httpd task only. */
     void close_frozen(const session_ref_t& to);
     /** @brief Write @p f to @p fd from `f.sent` on, inside one frame bracket: without waiting
@@ -1782,11 +1800,13 @@ class httpd_ws_link_t final : public transport_t, public bus_link_t {
     [[nodiscard]] bool stage(const session_ref_t& to, tx_block_t* blk, std::size_t total,
                              const graph::delivery_lane_t& lane, bool in_call = false);
     /**
-     * @brief A burst's ONE doorbell (#2146), after every frame of it is stored: wake a
-     *        parked drain and post the link's flush. When the control queue refuses the
-     *        flush, every waiting frame still holding @p blk is taken back and counted.
+     * @brief A burst's ONE doorbell (#2146), after every frame of it is stored. On the httpd
+     *        task it flushes in place (#3091): @p s after a directed send, every session
+     *        after a broadcast (@p s null). From any other task it wakes a parked drain and
+     *        posts the link's flush; when the control queue refuses the flush, every waiting
+     *        frame still holding @p blk is taken back and counted.
      */
-    void ring_doorbell(tx_block_t* blk, std::size_t total);
+    void ring_doorbell(session_t* s, tx_block_t* blk, std::size_t total);
     /**
      * @brief The broadcast: snapshot every open, authenticated peer in on-stack chunks,
      *        store one shared block, built by @p build on the first destination, behind each
@@ -1830,10 +1850,10 @@ class httpd_ws_link_t final : public transport_t, public bus_link_t {
      *
      * That holds up to the session's per-drain reply bound (ADR-0085 §7, #2942). A reply
      * past it goes through @ref queue_send like any other send, so it can be refused and
-     * counted in @ref stats_t::enqueue_drops: by a full control lane, by a second large
-     * block for the session, or by a flush that could not be posted (@ref ring_doorbell
-     * takes the reply back). On a core whose idle hook is not installed there is no drain
-     * and no bound: every reply is written in-call.
+     * counted in @ref stats_t::enqueue_drops: by a full control lane or by a second large
+     * block for the session. Staged, it is flushed in the call (@ref ring_doorbell). On a core
+     * whose idle hook is not installed there is no drain and no bound: every reply is written
+     * in-call.
      *
      * Accounted exactly as @ref flush_peer accounts a held frame: the same two liveness
      * tests, @ref note_tx_skip for a peer that is gone and @ref note_tx_result for a
@@ -2351,8 +2371,9 @@ class httpd_ws_link_t final : public transport_t, public bus_link_t {
     std::atomic<std::uint32_t> peers_frozen_{0};
     /** @brief See @ref stats_t::work_post_refused. Bumped by @ref post_flush and @ref sweep. */
     std::atomic<std::uint32_t> work_post_refused_{0};
-    /** @brief A frame was left held on a full socket by the last flush (httpd task writes,
-     *         any task reads): what @ref flush_held and the handler entry test first. */
+    /** @brief A frame was left held on a full socket or still waiting after the last flush,
+     *         or a flush is owed (httpd task writes, any task reads): what @ref sweep,
+     *         @ref flush_held and the handler entry test first. */
     std::atomic<bool> tx_held_{false};
     /**
      * @brief A flush is posted to the httpd task and has not started its walk (#2095). Set by
@@ -2369,6 +2390,17 @@ class httpd_ws_link_t final : public transport_t, public bus_link_t {
     std::atomic<std::uint32_t> rx_dropped_alloc_{0};
     const bool peer_named_;
     bool owns_httpd_ = true;  // false when adopting an external server (dtor must not httpd_stop)
+    /**
+     * @brief A flush is running on the httpd task (httpd task only). A doorbell or a
+     *        @ref sweep / @ref flush_held reached from inside it (an application log sink that
+     *        publishes) leaves its frames staged for that flush or the link's next event
+     *        instead of starting a second flush on the same stack.
+     */
+    bool flushing_ = false;
+    /** @brief The handshake @ref ws_pre_handshake last answered `ESP_OK` for is refused after
+     *         its upgrade; read and cleared by @ref ws_post_handshake (httpd task, under the
+     *         gate's mutex). */
+    bool refusing_upgrade_ = false;
     /** @brief Set at destructor entry: refuses new TX frames so nothing is held past the
      *         destructor. The RX side needs no such flag — @ref close_gate stops
      *         dispatch outright, and stopping it any earlier would only lose frames

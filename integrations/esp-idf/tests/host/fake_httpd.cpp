@@ -26,6 +26,7 @@
 
 #include "esp_freertos_hooks.h"
 #include "freertos/semphr.h"
+#include "freertos/task.h"
 
 namespace fake_httpd {
 
@@ -55,6 +56,29 @@ struct request_scope_t {
 };
 
 thread_local request_scope_t t_req;
+
+/** @brief How deep the calling thread is in the fake's server-task entry points (see
+ *         server_t::server_thread_posts). */
+thread_local unsigned t_server_depth = 0;
+
+/** @brief The calling thread's identity as its httpd task (see fake_task_override). */
+thread_local char t_server_task = 0;
+
+/** @brief RAII: the calling thread is its httpd task for the scope, under that task's
+ *         identity, and restores the identity it had on entry. */
+struct server_scope_t {
+    server_scope_t() noexcept : prev(fake_task_override()) {
+        ++t_server_depth;
+        fake_task_override() = &t_server_task;
+    }
+    ~server_scope_t() {
+        fake_task_override() = prev;
+        --t_server_depth;
+    }
+    server_scope_t(const server_scope_t&) = delete;
+    server_scope_t& operator=(const server_scope_t&) = delete;
+    TaskHandle_t prev; /**< @brief The identity on entry. */
+};
 
 /** @brief The route the last httpd_register_uri_handler installed (see the header). */
 route_t g_route;
@@ -114,6 +138,7 @@ server_t& instance() {
 }
 
 bool server_t::open_session(int fd, void* ctx, httpd_free_ctx_fn_t free_fn) {
+    const server_scope_t serving;
     const route_t route = g_route;
     {
         const std::lock_guard lock(m_);
@@ -154,13 +179,28 @@ bool server_t::open_session(int fd, void* ctx, httpd_free_ctx_fn_t free_fn) {
             return false;
         }
     }
-    const std::lock_guard lock(m_);
-    const auto it = sessions_.find(fd);
-    if (it == sessions_.end()) return false;  // a predicate that closed its own socket
-    // The handshake latches the route INTO the session; nothing later can revoke it.
-    it->second.ws_handler = route.handler;
-    it->second.ws_user_ctx = route.user_ctx;
-    it->second.websocket = true;
+    {
+        const std::lock_guard lock(m_);
+        const auto it = sessions_.find(fd);
+        if (it == sessions_.end()) return false;  // a predicate that closed its own socket
+        // The handshake latches the route INTO the session; nothing later can revoke it.
+        it->second.ws_handler = route.handler;
+        it->second.ws_user_ctx = route.user_ctx;
+        it->second.websocket = true;
+    }
+    // httpd_uri.c: right after the 101 and the latch, on the same request, outside m_ for the
+    // reason the predicate above is. A non-ESP_OK answer has the server close the socket.
+    if (route.post_handshake != nullptr) {
+        httpd_req_t req = {};
+        req.handle = static_cast<httpd_handle_t>(this);
+        req.method = HTTP_GET;
+        req.user_ctx = route.user_ctx;
+        req.fd = fd;
+        if (route.post_handshake(&req) != ESP_OK) {
+            close_session(fd);
+            return false;
+        }
+    }
     return true;
 }
 
@@ -359,9 +399,27 @@ std::size_t server_t::waited_writes(int fd) const {
     return it == waited_.end() ? 0 : it->second;
 }
 
+std::size_t server_t::nonblocking_writes(int fd) const {
+    const std::lock_guard lock(m_);
+    const auto it = nonblocking_.find(fd);
+    return it == nonblocking_.end() ? 0 : it->second;
+}
+
+void server_t::set_write_hook(std::function<void(int)> hook) {
+    const std::lock_guard lock(m_);
+    write_hook_ = std::move(hook);
+}
+
 int server_t::raw_send(int fd, std::size_t buf_len, int flags) {
+    std::function<void(int)> hook;
+    {
+        const std::lock_guard lock(m_);
+        hook = std::exchange(write_hook_, {});
+    }
+    if (hook) hook(fd);  // unlocked: it may re-enter the link, or drive a teardown
     const std::lock_guard lock(m_);
     ++writes_[fd];
+    nonblocking_[fd] += (flags & MSG_DONTWAIT) != 0;
     const auto it = sessions_.find(fd);
     if (it == sessions_.end()) {
         errno = EBADF;
@@ -542,6 +600,7 @@ bool server_t::enqueue_locked(std::function<void()> item) {
 esp_err_t server_t::queue_work(httpd_work_fn_t work, void* arg) {
     {
         const std::lock_guard lock(m_);
+        server_thread_posts_ += t_server_depth != 0;
         if (!enqueue_locked([work, arg]() { work(arg); })) return ESP_FAIL;
         ++work_posted_;
     }
@@ -559,8 +618,14 @@ std::size_t server_t::work_posted() const {
     return work_posted_;
 }
 
+std::size_t server_t::server_thread_posts() const {
+    const std::lock_guard lock(m_);
+    return server_thread_posts_;
+}
+
 esp_err_t server_t::trigger_close(int fd) {
     const std::lock_guard lock(m_);
+    server_thread_posts_ += t_server_depth != 0;
     if (sessions_.find(fd) == sessions_.end()) return ESP_ERR_NOT_FOUND;
     // `httpd_sess_trigger_close` IS `httpd_queue_work(httpd_sess_close, sd)`
     // (httpd_sess.c:476-481) — the same socket, the same queue, the same refusal.
@@ -574,6 +639,7 @@ void server_t::post(std::function<void()> action) {
 }
 
 bool server_t::run_one() {
+    const server_scope_t serving;
     std::function<void()> item;
     {
         const std::lock_guard lock(m_);
@@ -586,6 +652,7 @@ bool server_t::run_one() {
 }
 
 std::size_t server_t::run_pending() {
+    const server_scope_t serving;
     std::size_t ran = 0;
     while (run_one()) ++ran;
     return ran + reap_shut();
@@ -625,6 +692,7 @@ void server_t::set_sustained_ingress(bool sustained) { sustained_ingress_.store(
 
 esp_err_t server_t::deliver_frame(int fd, std::span<const std::byte> body, bool final,
                                   httpd_ws_type_t type) {
+    const server_scope_t serving;
     // The route comes from the SESSION (httpd_parse.c:796,824), so this dispatches
     // whether or not the URI is still registered — the reachability an unregister does
     // not close.
@@ -703,7 +771,8 @@ esp_err_t httpd_stop(httpd_handle_t handle) {
 
 esp_err_t httpd_register_uri_handler(httpd_handle_t handle, const httpd_uri_t* uri) {
     (void)handle;
-    fake_httpd::set_registered_route({uri->handler, uri->user_ctx, uri->ws_pre_handshake_cb});
+    fake_httpd::set_registered_route(
+        {uri->handler, uri->user_ctx, uri->ws_pre_handshake_cb, uri->ws_post_handshake_cb});
     return ESP_OK;
 }
 

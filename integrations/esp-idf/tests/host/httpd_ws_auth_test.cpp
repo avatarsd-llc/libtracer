@@ -951,31 +951,28 @@ void test_refusal_after_upgrade_closes_with_a_code() {
     g_admission_verdict = httpd_ws_link_t::admission_verdict_t::REFUSE_AFTER_UPGRADE;
     constexpr int kBusy = 750;
 
-    check(fake_httpd::instance().open_session(kBusy), "the handshake was answered with a 101");
-    check(httpd_ws_get_fd_info(handle(), kBusy) == HTTPD_WS_CLIENT_WEBSOCKET,
-          "and the socket is upgraded");
-    check(frames_for(kBusy).empty(), "nothing was written before the upgrade completed");
-    check(peer_count(*link) == 0, "no peer slot was claimed");
-    check(link->stats().peers_refused == 1, "the refusal was counted");
-    run_server();
+    const std::size_t posted = fake_httpd::instance().work_posted();
+    // The 101 goes out, then the post-handshake callback writes the close and answers
+    // ESP_FAIL, and the server closes the socket: the handshake leaves no session behind.
+    check(!fake_httpd::instance().open_session(kBusy),
+          "the upgrade completed and the server closed the socket after the callback");
     const auto frames = frames_for(kBusy);
     check(frames.size() == 1 && is_close(frames[0], httpd_ws_link_t::kCloseTryAgainLater, "busy"),
-          "then the queued close went out: code 1013, reason \"busy\"");
-    check(!fake_httpd::instance().has_session(kBusy), "and the socket was shut and reaped");
+          "the close went out in the handshake: code 1013, reason \"busy\"");
+    check(!fake_httpd::instance().has_session(kBusy), "and the socket is gone");
+    check(peer_count(*link) == 0, "no peer slot was claimed");
+    check(link->stats().peers_refused == 1, "the refusal was counted");
+    check(
+        fake_httpd::instance().work_posted() == posted && fake_httpd::instance().queue_depth() == 0,
+        "and nothing was posted to the httpd task");
 
-    // A peer that speaks before its close is written gets the same close, and its frame is
-    // handled no further: neither the auth hook nor the graph sees it.
+    // A refused socket is closed before it can speak: a frame finds no session to reach.
     constexpr int kEager = 751;
-    check(fake_httpd::instance().open_session(kEager), "an eager peer's 101 was answered");
-    check(fake_httpd::instance().deliver_frame(kEager, kCredential) == ESP_OK,
-          "its first frame was drained");
-    check(g_seen.empty(), "and handed to nobody");
-    check(frames_for(kEager).size() == 1 &&
-              is_close(frames_for(kEager)[0], httpd_ws_link_t::kCloseTryAgainLater, "busy"),
-          "it was closed 1013 on that frame");
-    run_server();
-    check(frames_for(kEager).size() == 1, "and the queued close found nothing left to do");
-    check(!fake_httpd::instance().has_session(kEager), "the socket was reaped");
+    check(!fake_httpd::instance().open_session(kEager), "an eager peer is refused the same way");
+    check(fake_httpd::instance().deliver_frame(kEager, kCredential) == ESP_ERR_NOT_FOUND,
+          "and its frame reaches no handler");
+    check(g_seen.empty(), "nor the auth hook");
+    check(frames_for(kEager).size() == 1, "it got its one close");
 
     // No ledger row: fill more than the whole ledger with refusals that have not been closed
     // yet, and an ordinary handshake still finds room.
@@ -1019,15 +1016,15 @@ void test_refusal_after_upgrade_custom_code_and_long_reason() {
     link->set_admission_verdict_cb(&preauth_admission, nullptr);
     g_admission_verdict = httpd_ws_link_t::admission_verdict_t::REFUSE_AFTER_UPGRADE;
     constexpr int kFd = 800;
-    check(fake_httpd::instance().open_session(kFd), "the 101 was answered");
-    run_server();
+    check(!fake_httpd::instance().open_session(kFd),
+          "the 101 was answered, then the socket closed");
     const auto frames = frames_for(kFd);
     check(frames.size() == 1 &&
               is_close(
                   frames[0], 4503,
                   std::string_view(long_reason).substr(0, httpd_ws_link_t::kMaxCloseReasonBytes)),
           "the close carried code 4503 and the reason cut to 123 bytes");
-    check(!fake_httpd::instance().has_session(kFd), "and the socket was reaped");
+    check(!fake_httpd::instance().has_session(kFd), "and the socket is gone");
 }
 
 /** @brief Installing a hook arms no timer: the deadline is the application's (#2257). */

@@ -31,10 +31,25 @@
 /** @brief Opaque task identity, as FreeRTOS spells it. */
 typedef void* TaskHandle_t;
 
-/** @brief The calling thread's identity — distinct per thread, stable within one. */
+/** @brief The identity the fake server's task scope puts on the calling thread, or null
+ *         (fake_httpd.cpp: a thread inside `open_session`, `deliver_frame`, `run_one` or
+ *         `run_pending` is that thread's httpd task). */
+inline TaskHandle_t& fake_task_override() {
+    static thread_local TaskHandle_t token = nullptr;
+    return token;
+}
+
+/**
+ * @brief The calling thread's identity — distinct per thread, stable within one.
+ *
+ * Inside the fake server's task scope a thread is its httpd task, a second identity of its
+ * own: the link latches that one, and a send the same thread makes outside the scope is a
+ * send from another task, as an application task's is on the chip.
+ */
 inline TaskHandle_t xTaskGetCurrentTaskHandle() {
     static thread_local char self = 0;
-    return static_cast<TaskHandle_t>(&self);
+    return fake_task_override() != nullptr ? fake_task_override()
+                                           : static_cast<TaskHandle_t>(&self);
 }
 
 /**

@@ -1,0 +1,501 @@
+/**
+ * @file
+ * @brief #3091 — a push made on the server task is staged, then flushed in the call: no
+ *        control-queue post, the same staging and lane rules as a push from any other task.
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ * SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
+ *
+ * Same construction as the #2095 per-peer TX suite: the REAL chip translation unit
+ * (`integrations/esp-idf/libtracer/httpd_ws_link.cpp`) compiled against the host fake of
+ * `esp_http_server` (fake_httpd.hpp). The fake makes a thread the server task only inside its
+ * own server entry points (a delivered frame, a run work item, a session open), so the same
+ * test thread is a producer outside them. What is pinned:
+ *   1. a push from inside a frame handler to ANOTHER session is on its wire when the handler
+ *      returns, and nothing was posted to the control queue;
+ *   2. parity: the same push from another task posts one flush and puts the same bytes on the
+ *      wire once the queue runs; a socket with no room holds the frame either way;
+ *   3. lane order: a frame already staged on a lane goes out before the in-frame push behind
+ *      it (STREAM), and a SAMPLE still replaces the one waiting on its path;
+ *   4. a gathered frame of more than eight parts from inside a frame goes out whole;
+ *   5. a socket that takes nothing: the push holds, nothing waits, nothing is posted, and the
+ *      link's next event (the session's next frame) sends it;
+ *   6. nine frames for one session are flushed by one call, in order, and a frame a write
+ *      left part-way resumes on the link's own events, a bounded number of writes each;
+ *      A flush writes while the socket takes whole frames and stops at the first refused or
+ *      partial write; on a quiet link the application's sweep alone finishes the frame;
+ *   7. a push made while a flush is inside a write is staged and goes out in that flush;
+ *   8. close_peer on the server task closes in the call; a reply to the closed session from
+ *      the same handler is counted as sent to a dead peer;
+ *   9. no server-task path posts: frames, work items, sweep and flush_held;
+ */
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <functional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "fake_httpd.hpp"
+#include "libtracer/egress.hpp"
+#include "libtracer/mem_heap.hpp"
+#include "libtracer/mem_poly_ptr.hpp"
+#include "libtracer/value.hpp"
+#include "libtracer_esp/httpd_ws_link.hpp"
+
+namespace {
+
+using fake_httpd::send_result_t;
+using tr::net::httpd_ws_link_t;
+
+int g_failures = 0;
+
+/** @brief Record one assertion's verdict. */
+void check(bool ok, std::string_view what) {
+    std::printf("  [%s] %.*s\n", ok ? "PASS" : "FAIL", static_cast<int>(what.size()), what.data());
+    if (!ok) ++g_failures;
+}
+
+/** @brief The fake server's handle, as the adopting constructor takes it. */
+httpd_handle_t handle() { return static_cast<httpd_handle_t>(&fake_httpd::instance()); }
+
+/** @brief A minimal frame body: the link only has to accept and route it. */
+const std::byte kBody[] = {std::byte{0x01}, std::byte{0x02}, std::byte{0x03}};
+
+constexpr int kFrom = 720; /**< @brief The session whose frame the handler is serving. */
+constexpr int kTo = 721;   /**< @brief The session the handler pushes to. */
+
+/** @brief Drain the control queue to quiescence, as the httpd task does. */
+void drain() {
+    while (fake_httpd::instance().run_pending() != 0) {
+    }
+}
+
+/** @brief A link that adopts the fake server, peer-named so each peer has a name. */
+tr::mem::poly_ptr_t<httpd_ws_link_t> make_link() {
+    return tr::mem::make_poly<httpd_ws_link_t>(tr::mem::net_source(), handle(), "/ws",
+                                               tr::net::httpd_ws_config_t{.peer_named = true});
+}
+
+/** @brief Admit @p fd and claim it as a peer (the lazy first-data-frame claim). */
+void claim(int fd) {
+    fake_httpd::instance().open_session(fd);
+    (void)fake_httpd::instance().deliver_frame(fd, kBody);
+}
+
+/** @brief The slot a session of the rig sits in: claimed in order, so @ref kFrom is 0. */
+std::size_t slot_of(int fd) { return fd == kFrom ? 0 : 1; }
+
+/** @brief The name the link lists for the rig's session on @p fd. */
+std::string name_of(httpd_ws_link_t& link, int fd) {
+    return fake_httpd::session_in_slot(link, slot_of(fd));
+}
+
+/** @brief The directed endpoint of the rig's session on @p fd. */
+tr::net::transport_t* peer_of(httpd_ws_link_t& link, int fd) {
+    return link.peer_link(name_of(link, fd));
+}
+
+/** @brief The binary frames fully written to @p fd since the last clear, in send order. */
+std::vector<std::vector<std::byte>> frames_to(int fd) {
+    std::vector<std::vector<std::byte>> out;
+    for (const auto& f : fake_httpd::instance().sent_frames())
+        if (f.fd == fd && f.type == HTTPD_WS_TYPE_BINARY) out.push_back(f.payload);
+    return out;
+}
+
+/** @brief A one-byte frame carrying @p tag. */
+std::array<std::byte, 1> tagged(std::size_t tag) { return {static_cast<std::byte>(tag & 0xFF)}; }
+
+/** @brief Push @p bytes to @p to as a subscription delivery does: the retained directed send,
+ *         staged by its lane. (A plain span send from a handler is a REPLY, written in-call
+ *         by send_in_call, and not what this suite is about.) */
+void push(tr::net::transport_t& to, std::span<const std::byte> bytes,
+          const tr::graph::delivery_lane_t& lane = {},
+          std::span<const std::span<const std::byte>> head = {}) {
+    const tr::graph::value_ref_t v =
+        tr::graph::value_ref_t::adopt(tr::graph::value_t::make_copy(bytes, tr::mem::heap_source()));
+    to.send(head, *v, lane);
+}
+
+const int kPaths[2] = {}; /**< @brief Lane keys: compared, never dereferenced. */
+
+/** @brief Deliver the one-byte value @p tag to every peer on @p lane (the retained send). */
+void vertex_value(httpd_ws_link_t& link, std::size_t tag, const tr::graph::delivery_lane_t& lane) {
+    const auto b = tagged(tag);
+    const tr::graph::value_ref_t v =
+        tr::graph::value_ref_t::adopt(tr::graph::value_t::make_copy(b, tr::mem::heap_source()));
+    link.send(std::span<const std::span<const std::byte>>(), *v, lane);
+}
+
+/** @brief The handler: on each frame from @ref kFrom, run what the case armed. */
+class app_t {
+   public:
+    std::function<void()> on_frame; /**< @brief The case's push, on the server task. */
+
+    /** @brief The peer-named receiver, on the httpd task. */
+    void operator()(tr::net::peer_handle_t, std::span<const std::byte>) {
+        if (on_frame) on_frame();
+    }
+};
+
+/** @brief Retire the link and the fake's sessions between cases. */
+void reset(tr::mem::poly_ptr_t<httpd_ws_link_t>& link) {
+    link.reset();
+    fake_httpd::instance().set_write_hook({});
+    fake_httpd::instance().set_queue_capacity(0);
+    fake_httpd::instance().close_all();
+    fake_httpd::instance().clear_sent_frames();
+    drain();
+}
+
+/** @brief Two claimed sessions, @ref kFrom and @ref kTo, and the handler wired. */
+struct rig_t {
+    tr::mem::poly_ptr_t<httpd_ws_link_t> link = make_link();
+    app_t app;
+    tr::net::transport_t* to = nullptr;
+
+    rig_t() {
+        claim(kFrom);
+        claim(kTo);
+        drain();
+        link->set_peer_receiver(app);
+        to = peer_of(*link, kTo);
+        fake_httpd::instance().clear_sent_frames();
+    }
+    ~rig_t() { reset(link); }
+    rig_t(const rig_t&) = delete;
+    rig_t& operator=(const rig_t&) = delete;
+
+    /** @brief One frame from @ref kFrom: the handler runs on the server task. */
+    void frame() { (void)fake_httpd::instance().deliver_frame(kFrom, kBody); }
+};
+
+// ---------------------------------------------------------------------------
+// 1, 9 — in-frame push to another session: on the wire, nothing posted.
+// ---------------------------------------------------------------------------
+void test_in_frame_push_to_another_session() {
+    std::printf("in-frame push to another session:\n");
+    rig_t r;
+    check(r.to != nullptr, "the second session resolves to a directed endpoint");
+    const auto v = tagged(0x31);
+    r.app.on_frame = [&] { push(*r.to, v); };
+    const std::size_t posts = fake_httpd::instance().server_thread_posts();
+    const std::size_t posted = fake_httpd::instance().work_posted();
+    r.frame();
+    const auto got = frames_to(kTo);
+    check(got.size() == 1 && got[0].size() == 1 && got[0][0] == v[0],
+          "the frame is on the second session's wire when the handler returns");
+    check(
+        fake_httpd::instance().work_posted() == posted && fake_httpd::instance().queue_depth() == 0,
+        "nothing was posted to the control queue");
+    check(fake_httpd::instance().server_thread_posts() == posts,
+          "and the server task posted nothing at all");
+
+    // The fan-out from inside a frame takes the same path.
+    fake_httpd::instance().clear_sent_frames();
+    const auto all = tagged(0x32);
+    r.app.on_frame = [&] { vertex_value(*r.link, std::to_integer<std::size_t>(all[0]), {}); };
+    r.frame();
+    check(frames_to(kTo).size() == 1 && frames_to(kFrom).size() == 1,
+          "an in-frame fan-out reaches both sessions in the call");
+    check(fake_httpd::instance().work_posted() == posted, "still nothing posted");
+}
+
+// ---------------------------------------------------------------------------
+// 2 — parity with a push from another task.
+// ---------------------------------------------------------------------------
+void test_parity_with_another_task() {
+    std::printf("parity, in-frame vs another task:\n");
+    rig_t r;
+    const auto v = tagged(0x41);
+    const std::size_t posted = fake_httpd::instance().work_posted();
+    push(*r.to, v);  // the test thread, outside any server entry
+    check(fake_httpd::instance().work_posted() == posted + 1,
+          "from another task the push posts one flush");
+    drain();
+    const auto off = fake_httpd::instance().wire(kTo);
+    fake_httpd::instance().clear_wire(kTo);
+    r.app.on_frame = [&] { push(*r.to, v); };
+    r.frame();
+    check(!off.empty() && fake_httpd::instance().wire(kTo) == off,
+          "the in-frame push puts the same bytes on the wire");
+
+    // No room: either path holds the frame and counts nothing lost.
+    fake_httpd::instance().clear_sent_frames();
+    fake_httpd::instance().set_send_script(kTo, {send_result_t::TIMEOUT});
+    r.frame();
+    check(frames_to(kTo).empty(), "with no room the in-frame push holds");
+    push(*r.to, v);
+    drain();
+    check(frames_to(kTo).empty(), "and so does the other task's, after its flush ran");
+    check(r.link->stats().tx_to_dead_peer == 0 && r.link->stats().sessions_condemned == 0,
+          "neither is a drop or a condemnation");
+    fake_httpd::instance().set_send_script(kTo, {send_result_t::FULL});
+    r.link->flush_held();
+    drain();
+    check(frames_to(kTo).size() == 2, "room again: both held frames go out");
+}
+
+// ---------------------------------------------------------------------------
+// 3 — lane order behind a frame already staged.
+// ---------------------------------------------------------------------------
+void test_lane_order() {
+    std::printf("lane order behind a staged frame:\n");
+    for (const bool sample : {false, true}) {
+        rig_t r;
+        const tr::graph::delivery_lane_t lane{.key = &kPaths[0],
+                                              .depth = static_cast<std::uint16_t>(sample ? 1 : 3)};
+        fake_httpd::instance().set_send_script(kTo, {send_result_t::TIMEOUT});
+        vertex_value(*r.link, 0x51, lane);  // another task: staged, its flush finds no room
+        drain();
+        fake_httpd::instance().clear_sent_frames();
+        // The frame's own entry still finds no room (its resume of held frames writes
+        // nothing); the in-frame push is staged on the same lane, and the in-place flush
+        // behind it finds room.
+        fake_httpd::instance().set_send_script(kTo, {send_result_t::TIMEOUT, send_result_t::FULL});
+        r.app.on_frame = [&] { vertex_value(*r.link, 0x52, lane); };
+        r.frame();
+        const auto got = frames_to(kTo);
+        if (sample) {
+            check(got.size() == 1 && got[0][0] == std::byte{0x52} &&
+                      r.link->stats().tx_conflated >= 1,
+                  "SAMPLE: the in-frame value replaced the one waiting on its path, in the call");
+        } else {
+            check(got.size() == 2 && got[0][0] == std::byte{0x51} && got[1][0] == std::byte{0x52},
+                  "STREAM: the staged frame went first, the in-frame one behind it, in the call");
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 4 — more than eight parts from inside a frame.
+// ---------------------------------------------------------------------------
+void test_many_parts() {
+    std::printf("a gathered frame of twelve parts, in-frame:\n");
+    rig_t r;
+    std::array<std::array<std::byte, 3>, 12> parts{};
+    std::array<std::span<const std::byte>, 12> iov{};
+    std::vector<std::byte> want;
+    for (std::size_t i = 0; i < parts.size(); ++i) {
+        parts[i] = {std::byte(i), std::byte(i + 0x40), std::byte(i + 0x80)};
+        iov[i] = parts[i];
+        want.insert(want.end(), parts[i].begin(), parts[i].end());
+    }
+    // Eleven parts of head and the value as the twelfth.
+    r.app.on_frame = [&] {
+        push(*r.to, iov[11], {}, std::span<const std::span<const std::byte>>(iov.data(), 11));
+    };
+    r.frame();
+    const auto got = frames_to(kTo);
+    check(got.size() == 1 && got[0] == want, "the twelve parts arrive as one whole frame");
+}
+
+// ---------------------------------------------------------------------------
+// 5 — a socket that takes nothing.
+// ---------------------------------------------------------------------------
+void test_socket_takes_nothing() {
+    std::printf("a socket that takes nothing:\n");
+    rig_t r;
+    fake_httpd::instance().set_send_script(kTo, {send_result_t::TIMEOUT});
+    const auto v = tagged(0x61);
+    r.app.on_frame = [&] { push(*r.to, v); };
+    const std::size_t posts = fake_httpd::instance().server_thread_posts();
+    const std::size_t waited = fake_httpd::instance().waited_writes(kTo);
+    r.frame();
+    check(frames_to(kTo).empty(), "the frame holds");
+    check(fake_httpd::instance().waited_writes(kTo) == waited, "no write waited on the socket");
+    check(fake_httpd::instance().server_thread_posts() == posts &&
+              fake_httpd::instance().queue_depth() == 0,
+          "and nothing was posted");
+    fake_httpd::instance().set_send_script(kTo, {send_result_t::FULL});
+    r.app.on_frame = nullptr;
+    (void)fake_httpd::instance().deliver_frame(kTo, kBody);  // the link's next event
+    check(frames_to(kTo).size() == 1, "the session's next frame sends what it held");
+    check(fake_httpd::instance().server_thread_posts() == posts, "still without a post");
+}
+
+// ---------------------------------------------------------------------------
+// 6 — nine frames in one flush; a partial write resumes on events.
+// ---------------------------------------------------------------------------
+void test_nine_frames_and_partial_resume() {
+    std::printf("nine frames in one flush, then a partial write:\n");
+    rig_t r;
+    r.app.on_frame = [&] {
+        for (std::size_t i = 0; i < 9; ++i) {
+            const auto v = tagged(0x70 + i);
+            push(*r.to, v);
+        }
+    };
+    r.frame();
+    const auto got = frames_to(kTo);
+    bool ordered = got.size() == 9;
+    for (std::size_t i = 0; ordered && i < 9; ++i) ordered = got[i][0] == std::byte(0x70 + i);
+    check(ordered, "all nine are on the wire after the handler, in push order");
+
+    // A socket that takes half of each write: the frame finishes over the link's events.
+    fake_httpd::instance().clear_sent_frames();
+    fake_httpd::instance().set_send_script(kTo, {send_result_t::SHORT, send_result_t::SHORT,
+                                                 send_result_t::SHORT, send_result_t::FULL});
+    const std::vector<std::byte> big(1024, std::byte{0x5A});
+    r.app.on_frame = [&] { push(*r.to, big); };
+    const std::size_t w0 = fake_httpd::instance().writes(kTo);
+    r.frame();
+    const std::size_t first = fake_httpd::instance().writes(kTo) - w0;
+    check(first == 1 && frames_to(kTo).empty(),
+          "a write that took part of the frame ends the call's flush; the rest is held");
+    r.app.on_frame = nullptr;
+    std::size_t events = 0;
+    while (frames_to(kTo).empty() && events < 64) {
+        fake_httpd::instance().post([&] { r.link->flush_held(); });
+        drain();
+        ++events;
+    }
+    check(frames_to(kTo).size() == 1 && frames_to(kTo)[0] == big && events == 3,
+          "flush_held on the server task resumes it, one write per event, byte-exact");
+    check(fake_httpd::instance().queue_depth() == 0, "and leaves nothing queued behind it");
+}
+
+// ---------------------------------------------------------------------------
+// 6b — the flush writes until the socket refuses; only sweep finishes a quiet link's frame.
+// ---------------------------------------------------------------------------
+void test_flush_writes_until_refused() {
+    std::printf("the flush writes until the socket refuses:\n");
+    rig_t r;
+    fake_httpd::instance().set_send_script(kTo, {send_result_t::TIMEOUT});
+    r.app.on_frame = [&] {
+        for (std::size_t i = 0; i < 4; ++i) {
+            const auto v = tagged(0xB0 + i);
+            push(*r.to, v);
+        }
+    };
+    r.frame();  // four frames held: the first write found no room
+    check(frames_to(kTo).empty(), "four frames are held behind a refused write");
+    // Room for two whole frames, then part of the third.
+    fake_httpd::instance().set_send_script(
+        kTo, {send_result_t::FULL, send_result_t::FULL, send_result_t::SHORT, send_result_t::FULL});
+    const std::size_t w0 = fake_httpd::instance().writes(kTo);
+    r.app.on_frame = nullptr;
+    (void)fake_httpd::instance().deliver_frame(kTo, kBody);  // one link event
+    check(fake_httpd::instance().writes(kTo) - w0 == 3 && frames_to(kTo).size() == 2,
+          "one event writes both whole frames and stops at the partial third");
+    (void)fake_httpd::instance().deliver_frame(kTo, kBody);  // the next event
+    const auto got = frames_to(kTo);
+    bool ordered = got.size() == 4;
+    for (std::size_t i = 0; ordered && i < 4; ++i) ordered = got[i][0] == std::byte(0xB0 + i);
+    check(ordered, "the next event finishes the third and writes the fourth, in order");
+}
+
+void test_sweep_finishes_a_quiet_link() {
+    std::printf("only sweep finishes a partly written frame on a quiet link:\n");
+    rig_t r;
+    fake_httpd::instance().set_send_script(kTo, {send_result_t::SHORT, send_result_t::FULL});
+    const std::vector<std::byte> big(2048, std::byte{0x6E});
+    r.app.on_frame = [&] { push(*r.to, big); };
+    r.frame();
+    r.app.on_frame = nullptr;
+    check(frames_to(kTo).empty(), "the frame is partly written and held");
+    drain();
+    check(frames_to(kTo).empty() && fake_httpd::instance().queue_depth() == 0,
+          "nothing inside the link finishes it: no post, no wait");
+    (void)r.link->sweep(1, 0);  // the application's tick, from its own task
+    drain();
+    check(frames_to(kTo).size() == 1 && frames_to(kTo)[0] == big,
+          "the application's sweep finishes it, byte-exact");
+    check(r.link->stats().sessions_condemned == 0, "and the session is not condemned");
+}
+
+// ---------------------------------------------------------------------------
+// 7 — a push while a flush is inside a write.
+// ---------------------------------------------------------------------------
+void test_push_inside_a_flush() {
+    std::printf("a push while a flush is writing:\n");
+    rig_t r;
+    const auto a = tagged(0x81);
+    const auto b = tagged(0x82);
+    fake_httpd::instance().set_write_hook(
+        [&](int) { push(*r.to, b); });  // inside the flush's write
+    r.app.on_frame = [&] { push(*r.to, a); };
+    const std::size_t posts = fake_httpd::instance().server_thread_posts();
+    r.frame();
+    const auto got = frames_to(kTo);
+    check(got.size() == 2 && got[0][0] == a[0] && got[1][0] == b[0],
+          "the nested push went out in the same flush, behind the first");
+    check(fake_httpd::instance().server_thread_posts() == posts, "with nothing posted");
+}
+
+// ---------------------------------------------------------------------------
+// 8 — close_peer on the server task.
+// ---------------------------------------------------------------------------
+void test_close_peer_in_call() {
+    std::printf("close_peer on the server task:\n");
+    rig_t r;
+    const std::string to_name = name_of(*r.link, kTo);
+    bool closed = false;
+    r.app.on_frame = [&] { closed = r.link->bus()->close_peer(to_name); };
+    const std::size_t posts = fake_httpd::instance().server_thread_posts();
+    r.frame();
+    check(closed, "close_peer answered true");
+    check(!fake_httpd::instance().has_session(kTo) || fake_httpd::instance().is_shut(kTo),
+          "the session is closed when the handler returns");
+    check(fake_httpd::instance().server_thread_posts() == posts, "nothing was posted");
+
+    // The session being served, closed from its own handler, then answered: the reply is a
+    // send to a dead peer, counted, never a write.
+    tr::net::transport_t* const self = peer_of(*r.link, kFrom);
+    const std::string self_name = name_of(*r.link, kFrom);
+    const auto v = tagged(0x91);
+    const std::uint32_t dead = r.link->stats().tx_to_dead_peer;
+    fake_httpd::instance().clear_sent_frames();
+    r.app.on_frame = [&] {
+        closed = r.link->bus()->close_peer(self_name);
+        if (self != nullptr) self->send(std::span<const std::byte>(v));
+    };
+    r.frame();
+    check(closed && frames_to(kFrom).empty(), "the self-close went first, the reply was not sent");
+    check(r.link->stats().tx_to_dead_peer == dead + 1, "and is counted in tx_to_dead_peer");
+}
+
+// ---------------------------------------------------------------------------
+// 9 — no server-task path posts.
+// ---------------------------------------------------------------------------
+void test_no_server_task_posts() {
+    std::printf("no server-task path posts:\n");
+    rig_t r;
+    const auto v = tagged(0xA1);
+    const std::size_t posts = fake_httpd::instance().server_thread_posts();
+    fake_httpd::instance().set_send_script(kTo, {send_result_t::TIMEOUT});
+    r.app.on_frame = [&] { push(*r.to, v); };
+    r.frame();  // a held frame: tx_held_ is set
+    fake_httpd::instance().post([&] {
+        push(*r.to, v);
+        r.link->flush_held();
+        (void)r.link->sweep(1, 0);
+    });
+    drain();
+    check(fake_httpd::instance().server_thread_posts() == posts,
+          "a frame, a work item, flush_held and sweep on the server task posted nothing");
+}
+
+}  // namespace
+
+int main() {
+    test_in_frame_push_to_another_session();
+    test_parity_with_another_task();
+    test_lane_order();
+    test_many_parts();
+    test_socket_takes_nothing();
+    test_nine_frames_and_partial_resume();
+    test_flush_writes_until_refused();
+    test_sweep_finishes_a_quiet_link();
+    test_push_inside_a_flush();
+    test_close_peer_in_call();
+    test_no_server_task_posts();
+    std::printf("%s (%d failure%s)\n", g_failures == 0 ? "OK" : "FAILED", g_failures,
+                g_failures == 1 ? "" : "s");
+    return g_failures == 0 ? 0 : 1;
+}

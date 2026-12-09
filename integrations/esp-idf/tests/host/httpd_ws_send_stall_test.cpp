@@ -185,9 +185,7 @@ void test_short_write_closes_immediately() {
     // Since #2095 that is not a fault on the push path: the frame is held part-written and
     // the session's next flush writes the rest. Here the rest meets a hard error, which
     // leaves the peer holding a frame that never ends.
-    // (The TIMEOUT is the re-post a partial write makes, finding the socket full.)
-    fake_httpd::instance().set_send_script(
-        600, {send_result_t::SHORT, send_result_t::TIMEOUT, send_result_t::FAIL});
+    fake_httpd::instance().set_send_script(600, {send_result_t::SHORT, send_result_t::FAIL});
 
     const std::size_t sent_before = fake_httpd::instance().frames_sent();
     broadcast(*link);
@@ -291,8 +289,9 @@ void test_jammed_queue_still_closes_the_doomed_fd() {
     check(doomed != nullptr, "the doomed peer resolves through the bus facet");
     for (int i = 0; i < 4; ++i) doomed->send(std::span<const std::byte>(kBody));
     // The first flush puts HALF the oldest frame on the socket (a frame is one write since
-    // #2891) and re-posts itself, which fills the control queue again.
+    // #2891) and holds the rest; the application's own work fills the control queue again.
     check(fake_httpd::instance().run_one(), "the first flush ran");
+    fake_httpd::instance().post([] {});
     check(fake_httpd::instance().queue_depth() == kCtrlDepth, "the control queue is full");
 
     // From here the control socket takes NOTHING. That is not a contrived extreme: the
@@ -303,8 +302,10 @@ void test_jammed_queue_still_closes_the_doomed_fd() {
     // link REQUESTS of this queue.
     fake_httpd::instance().set_queue_refusing(true);
 
-    // ONE step: the flush meets a hard error on the frame's rest, and the link decides to close.
-    check(fake_httpd::instance().run_one(), "the queued flush ran");
+    // ONE step: the next frame from the healthy peer offers the held frame its socket, the
+    // write of its rest meets a hard error, and the link decides to close.
+    check(fake_httpd::instance().deliver_frame(701, kBody) == ESP_OK,
+          "an inbound frame on the link resumed the held frame");
     check(fake_httpd::instance().writes(700) == 2, "it reached the socket and was cut off");
 
     // (a) a NEW frame to that fd must be refused AT THE LINK, before the control socket
@@ -482,6 +483,7 @@ void test_truncated_frame_closes_the_session() {
 
     const std::size_t sent_before = fake_httpd::instance().frames_sent();
     broadcast(*link);
+    link->flush_held();  // the application's tick resumes the held rest
     drain();
 
     check(fake_httpd::instance().writes(900) == 2,
@@ -626,6 +628,8 @@ void test_retained_frame_cut_off_closes() {
         fake_httpd::instance().set_send_script(911, {send_result_t::SHORT, cut});
 
         send_retained(*link, *v);
+        link->flush_held();  // the application's tick resumes the held rest
+        drain();
         const std::vector<std::byte> seen = fake_httpd::instance().wire(911);
         check(!fake_httpd::instance().has_session(911),
               "the announced, unfinished frame closes the session (#951)");
