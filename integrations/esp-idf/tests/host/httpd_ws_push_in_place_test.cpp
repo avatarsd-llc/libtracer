@@ -17,7 +17,8 @@
  *      wire once the queue runs; a socket with no room holds the frame either way;
  *   3. lane order: a frame already staged on a lane goes out before the in-frame push behind
  *      it (STREAM), and a SAMPLE still replaces the one waiting on its path;
- *   4. a gathered frame of more than eight parts from inside a frame goes out whole;
+ *   4. a gathered frame of eight parts, of nine and of twelve from inside a frame goes out
+ *      whole;
  *   5. a socket that takes nothing: the push holds, nothing waits, nothing is posted, and the
  *      link's next event (the session's next frame) sends it;
  *   6. nine frames for one session are flushed by one call, in order, and a frame a write
@@ -28,16 +29,22 @@
  *   8. close_peer on the server task closes in the call; a reply to the closed session from
  *      the same handler is counted as sent to a dead peer;
  *   9. no server-task path posts: frames, work items, sweep and flush_held;
+ *  10. a destructor on another task joins a work item's in-place flush (the TSan lane).
  */
 
 #include <array>
+#include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <functional>
+#include <memory>
+#include <new>
 #include <span>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 #include "fake_httpd.hpp"
@@ -273,26 +280,39 @@ void test_lane_order() {
 }
 
 // ---------------------------------------------------------------------------
-// 4 — more than eight parts from inside a frame.
+// 4 — gathered frames at, and past, eight parts from inside a frame.
 // ---------------------------------------------------------------------------
-void test_many_parts() {
-    std::printf("a gathered frame of twelve parts, in-frame:\n");
+/** @brief Push a frame of @p n three-byte parts from a handler (head of n-1, the value last)
+ *         and report whether it arrived as one whole frame. */
+bool gathered_arrives_whole(std::size_t n) {
     rig_t r;
-    std::array<std::array<std::byte, 3>, 12> parts{};
-    std::array<std::span<const std::byte>, 12> iov{};
+    std::vector<std::array<std::byte, 3>> parts(n);
+    std::vector<std::span<const std::byte>> iov(n);
     std::vector<std::byte> want;
-    for (std::size_t i = 0; i < parts.size(); ++i) {
+    for (std::size_t i = 0; i < n; ++i) {
         parts[i] = {std::byte(i), std::byte(i + 0x40), std::byte(i + 0x80)};
         iov[i] = parts[i];
         want.insert(want.end(), parts[i].begin(), parts[i].end());
     }
-    // Eleven parts of head and the value as the twelfth.
     r.app.on_frame = [&] {
-        push(*r.to, iov[11], {}, std::span<const std::span<const std::byte>>(iov.data(), 11));
+        push(*r.to, iov[n - 1], {}, std::span<const std::span<const std::byte>>(iov.data(), n - 1));
     };
     r.frame();
     const auto got = frames_to(kTo);
-    check(got.size() == 1 && got[0] == want, "the twelve parts arrive as one whole frame");
+    return got.size() == 1 && got[0] == want;
+}
+
+/** @brief Eight parts: the most an in-frame gathered send ever held in a fixed array. */
+void test_eight_parts() {
+    std::printf("a gathered frame of eight parts, in-frame:\n");
+    check(gathered_arrives_whole(8), "the eight parts arrive as one whole frame");
+    check(gathered_arrives_whole(9), "and nine, one past it");
+}
+
+/** @brief Well past eight: the frame is staged as a block, with no array of parts. */
+void test_many_parts() {
+    std::printf("a gathered frame of twelve parts, in-frame:\n");
+    check(gathered_arrives_whole(12), "the twelve parts arrive as one whole frame");
 }
 
 // ---------------------------------------------------------------------------
@@ -481,12 +501,68 @@ void test_no_server_task_posts() {
           "a frame, a work item, flush_held and sweep on the server task posted nothing");
 }
 
+// ---------------------------------------------------------------------------
+// 10 — a push from a work item against a destructor on another task.
+// ---------------------------------------------------------------------------
+/**
+ * @brief A push made from an httpd work item flushes in the call, registered on the handler
+ *        gate; a destructor started on another task while that flush is inside its write
+ *        joins it and returns only after it. The link lives in storage the test owns, so the
+ *        push's own return path after the flush reads no freed memory (the contract every
+ *        caller already has: no call into a link racing its destruction past the gate). Run
+ *        under TSan in CI.
+ */
+void test_work_item_push_against_destructor() {
+    std::printf("a work-item push against a destructor on another task:\n");
+    alignas(httpd_ws_link_t) static std::byte storage[sizeof(httpd_ws_link_t)];
+    auto* const link = new (storage)
+        httpd_ws_link_t(handle(), "/ws", tr::net::httpd_ws_config_t{.peer_named = true});
+    claim(kFrom);
+    claim(kTo);
+    drain();
+    fake_httpd::instance().clear_sent_frames();
+    std::atomic<bool> started{false};
+    std::atomic<bool> done{false};
+    std::atomic<bool> done_during_write{true};
+    std::thread destroyer;
+    fake_httpd::instance().set_write_hook([&](int) {
+        // Inside the in-place flush's first write: start the destructor elsewhere, give it
+        // time to reach the gate, and see that it has not finished.
+        destroyer = std::thread([&] {
+            started.store(true);
+            std::destroy_at(link);
+            done.store(true);
+        });
+        while (!started.load()) std::this_thread::yield();
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        done_during_write.store(done.load());
+    });
+    const std::size_t posts = fake_httpd::instance().server_thread_posts();
+    fake_httpd::instance().post([link] { vertex_value(*link, 0xC1, {}); });
+    drain();  // the work item runs here, on the server task
+    destroyer.join();
+    check(!done_during_write.load(), "the destructor waited while the in-place flush wrote");
+    check(done.load(), "and returned once the flush left the gate");
+    std::size_t written = 0;
+    for (const auto& f : fake_httpd::instance().sent_frames())
+        written += f.type == HTTPD_WS_TYPE_BINARY && f.payload.size() == 1 &&
+                   f.payload[0] == std::byte{0xC1};
+    check(written >= 1, "the frame the flush was writing reached the wire");
+    check(fake_httpd::instance().server_thread_posts() == posts,
+          "the work item's push posted nothing");
+    fake_httpd::instance().set_write_hook({});
+    fake_httpd::instance().close_all();
+    fake_httpd::instance().clear_sent_frames();
+    drain();
+}
+
 }  // namespace
 
 int main() {
     test_in_frame_push_to_another_session();
     test_parity_with_another_task();
     test_lane_order();
+    test_eight_parts();
     test_many_parts();
     test_socket_takes_nothing();
     test_nine_frames_and_partial_resume();
@@ -495,6 +571,7 @@ int main() {
     test_push_inside_a_flush();
     test_close_peer_in_call();
     test_no_server_task_posts();
+    test_work_item_push_against_destructor();
     std::printf("%s (%d failure%s)\n", g_failures == 0 ? "OK" : "FAILED", g_failures,
                 g_failures == 1 ? "" : "s");
     return g_failures == 0 ? 0 : 1;
