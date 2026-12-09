@@ -13,21 +13,24 @@
  * test thread is a producer outside them. What is pinned:
  *   1. a push from inside a frame handler to ANOTHER session is on its wire when the handler
  *      returns, and nothing was posted to the control queue;
- *   2. parity: the same push from another task posts one flush and puts the same bytes on the
- *      wire once the queue runs; a socket with no room holds the frame either way;
+ *   2. parity: the same pushes from another task (each flush run before the next) give the
+ *      same wire bytes, link counters and per-peer counters, tx_conflated included, with room
+ *      and without;
  *   3. lane order: a frame already staged on a lane goes out before the in-frame push behind
  *      it (STREAM), and a SAMPLE still replaces the one waiting on its path;
  *   4. a gathered frame of eight parts, of nine and of twelve from inside a frame goes out
  *      whole;
  *   5. a socket that takes nothing: the push holds, nothing waits, nothing is posted, and the
  *      link's next event (the session's next frame) sends it;
- *   6. nine frames for one session are flushed by one call, in order, and a frame a write
- *      left part-way resumes on the link's own events, a bounded number of writes each;
- *      A flush writes while the socket takes whole frames and stops at the first refused or
- *      partial write; on a quiet link the application's sweep alone finishes the frame;
+ *   6. one event with room writes a full queue (one frame on the wire, eight waiting) in a
+ *      single flush, two frames a round up to the 5-round bound; a frame staged during the
+ *      last round stays held until flush_held. A flush writes while the socket takes whole
+ *      frames and stops at the first refused or partial write; the rest of a partly written
+ *      frame goes out on the link's next event, and on a quiet link the application's sweep
+ *      alone finishes it;
  *   7. a push made while a flush is inside a write is staged and goes out in that flush;
- *   8. close_peer on the server task closes in the call; a reply to the closed session from
- *      the same handler is counted as sent to a dead peer;
+ *   8. close_peer on the server task closes in the call, and answers false inside a flush; a
+ *      reply to the closed session from the same handler is counted as sent to a dead peer;
  *   9. no server-task path posts: frames, work items, sweep and flush_held;
  *  10. a destructor on another task joins a work item's in-place flush (the TSan lane).
  */
@@ -38,6 +41,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <functional>
 #include <memory>
 #include <new>
@@ -216,36 +220,71 @@ void test_in_frame_push_to_another_session() {
 // ---------------------------------------------------------------------------
 // 2 — parity with a push from another task.
 // ---------------------------------------------------------------------------
+/** @brief What one parity run left behind: the wire, the link's counters and the peer's. */
+struct parity_t {
+    std::vector<std::byte> wire;      /**< @brief Every byte written to kTo. */
+    httpd_ws_link_t::stats_t stats{}; /**< @brief The link-wide counters. */
+    tr::net::link_counters_t peer{};  /**< @brief kTo's per-peer counters. */
+    std::size_t frames = 0;           /**< @brief Whole frames on kTo's wire. */
+};
+
+/** @brief One frame from kFrom, and three SAMPLE pushes of one path to kTo (two conflate
+ *         when the socket holds them): inside the handler, or from this thread after it,
+ *         each flushed before the next. */
+parity_t parity_run(bool in_frame, bool room) {
+    rig_t r;
+    if (!room) fake_httpd::instance().set_send_script(kTo, {send_result_t::TIMEOUT});
+    const tr::graph::delivery_lane_t lane{.key = &kPaths[1], .depth = 1};
+    // Off the task each push's posted flush runs before the next push, the interleaving the
+    // in-place flush gives a handler's pushes.
+    const auto pushes = [&] {
+        for (std::size_t i = 0; i < 3; ++i) {
+            push(*r.to, tagged(0x41 + i), lane);
+            if (!in_frame) drain();
+        }
+    };
+    if (in_frame) r.app.on_frame = pushes;
+    r.frame();
+    r.app.on_frame = nullptr;
+    if (!in_frame) pushes();
+    drain();
+    parity_t out;
+    out.wire = fake_httpd::instance().wire(kTo);
+    out.stats = r.link->stats();
+    r.link->enumerate_peer_stats([&](const httpd_ws_link_t::peer_stats_t& p) {
+        if (p.slot == slot_of(kTo)) out.peer = p.c;
+    });
+    out.frames = frames_to(kTo).size();
+    return out;
+}
+
+/** @brief The per-peer counters this build keeps, timestamps aside (the traffic half is off
+ *         in the host build). */
+bool same_peer_counters(const tr::net::link_counters_t& a, const tr::net::link_counters_t& b) {
+    return a.tx_conflated == b.tx_conflated && a.tx_queue_peak == b.tx_queue_peak;
+}
+
 void test_parity_with_another_task() {
     std::printf("parity, in-frame vs another task:\n");
-    rig_t r;
-    const auto v = tagged(0x41);
-    const std::size_t posted = fake_httpd::instance().work_posted();
-    push(*r.to, v);  // the test thread, outside any server entry
-    check(fake_httpd::instance().work_posted() == posted + 1,
-          "from another task the push posts one flush");
-    drain();
-    const auto off = fake_httpd::instance().wire(kTo);
-    fake_httpd::instance().clear_wire(kTo);
-    r.app.on_frame = [&] { push(*r.to, v); };
-    r.frame();
-    check(!off.empty() && fake_httpd::instance().wire(kTo) == off,
-          "the in-frame push puts the same bytes on the wire");
-
-    // No room: either path holds the frame and counts nothing lost.
-    fake_httpd::instance().clear_sent_frames();
-    fake_httpd::instance().set_send_script(kTo, {send_result_t::TIMEOUT});
-    r.frame();
-    check(frames_to(kTo).empty(), "with no room the in-frame push holds");
-    push(*r.to, v);
-    drain();
-    check(frames_to(kTo).empty(), "and so does the other task's, after its flush ran");
-    check(r.link->stats().tx_to_dead_peer == 0 && r.link->stats().sessions_condemned == 0,
-          "neither is a drop or a condemnation");
-    fake_httpd::instance().set_send_script(kTo, {send_result_t::FULL});
-    r.link->flush_held();
-    drain();
-    check(frames_to(kTo).size() == 2, "room again: both held frames go out");
+    {
+        rig_t r;
+        const std::size_t posted = fake_httpd::instance().work_posted();
+        push(*r.to, tagged(0x40));  // the test thread, outside any server entry
+        check(fake_httpd::instance().work_posted() == posted + 1,
+              "from another task the push posts one flush");
+    }
+    for (const bool room : {true, false}) {
+        const parity_t off = parity_run(false, room);
+        const parity_t in = parity_run(true, room);
+        std::printf("    %s: %zu frames, conflated %u\n", room ? "room" : "no room", in.frames,
+                    static_cast<unsigned>(in.peer.tx_conflated));
+        check(in.wire == off.wire && in.frames == off.frames,
+              room ? "with room: the same bytes on the wire" : "without room: the same (none)");
+        check(std::memcmp(&in.stats, &off.stats, sizeof(in.stats)) == 0,
+              "  and the same link counters, every one");
+        check(same_peer_counters(in.peer, off.peer), "  and the same per-peer counters");
+        if (!room) check(in.peer.tx_conflated == 2, "  the held SAMPLEs conflated, counted alike");
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -343,19 +382,41 @@ void test_socket_takes_nothing() {
 // 6 — nine frames in one flush; a partial write resumes on events.
 // ---------------------------------------------------------------------------
 void test_nine_frames_and_partial_resume() {
-    std::printf("nine frames in one flush, then a partial write:\n");
+    std::printf("one flush writes a full queue, up to its round bound; then a partial write:\n");
     rig_t r;
+    // Nine frames behind a socket with no room: one on the wire, kTxWaitDepth (8) waiting.
+    fake_httpd::instance().set_send_script(kTo, {send_result_t::TIMEOUT});
     r.app.on_frame = [&] {
-        for (std::size_t i = 0; i < 9; ++i) {
-            const auto v = tagged(0x70 + i);
-            push(*r.to, v);
-        }
+        for (std::size_t i = 0; i < 9; ++i) push(*r.to, tagged(0x70 + i));
     };
     r.frame();
-    const auto got = frames_to(kTo);
-    bool ordered = got.size() == 9;
-    for (std::size_t i = 0; ordered && i < 9; ++i) ordered = got[i][0] == std::byte(0x70 + i);
-    check(ordered, "all nine are on the wire after the handler, in push order");
+    r.app.on_frame = nullptr;
+    check(frames_to(kTo).empty(), "nine frames staged behind a full socket");
+    // One event with room. A session writes two frames a round, so the flush's five rounds
+    // write ten: a frame staged while round 1 writes (0x79) goes out in round 5, and one
+    // staged while round 5 writes its second frame (0x7A) is left held for the next event.
+    fake_httpd::instance().set_send_script(kTo, {send_result_t::FULL});
+    std::size_t to_writes = 0;
+    std::function<void(int)> hook = [&](int fd) {
+        if (fd == kTo) ++to_writes;
+        if (to_writes == 2) push(*r.to, tagged(0x79));
+        if (to_writes == 10) push(*r.to, tagged(0x7A));
+        if (to_writes < 10) fake_httpd::instance().set_write_hook(hook);
+    };
+    fake_httpd::instance().set_write_hook(hook);
+    const std::size_t w0 = fake_httpd::instance().writes(kTo);
+    (void)fake_httpd::instance().deliver_frame(kTo, kBody);  // the one event
+    auto got = frames_to(kTo);
+    bool ordered = got.size() == 10;
+    for (std::size_t i = 0; ordered && i < 10; ++i) ordered = got[i][0] == std::byte(0x70 + i);
+    check(ordered && fake_httpd::instance().writes(kTo) - w0 == 10,
+          "the one flush wrote ten frames in order, five rounds of two");
+    check(fake_httpd::instance().queue_depth() == 0, "with nothing posted");
+    r.link->flush_held();  // from this thread: posts one flush
+    drain();
+    got = frames_to(kTo);
+    check(got.size() == 11 && got[10][0] == std::byte{0x7A},
+          "the frame staged in the last round was held, and flush_held sent it");
 
     // A socket that takes half of each write: the frame finishes over the link's events.
     fake_httpd::instance().clear_sent_frames();
@@ -363,9 +424,9 @@ void test_nine_frames_and_partial_resume() {
                                                  send_result_t::SHORT, send_result_t::FULL});
     const std::vector<std::byte> big(1024, std::byte{0x5A});
     r.app.on_frame = [&] { push(*r.to, big); };
-    const std::size_t w0 = fake_httpd::instance().writes(kTo);
+    const std::size_t w1 = fake_httpd::instance().writes(kTo);
     r.frame();
-    const std::size_t first = fake_httpd::instance().writes(kTo) - w0;
+    const std::size_t first = fake_httpd::instance().writes(kTo) - w1;
     check(first == 1 && frames_to(kTo).empty(),
           "a write that took part of the frame ends the call's flush; the rest is held");
     r.app.on_frame = nullptr;
@@ -446,6 +507,21 @@ void test_push_inside_a_flush() {
     check(got.size() == 2 && got[0][0] == a[0] && got[1][0] == b[0],
           "the nested push went out in the same flush, behind the first");
     check(fake_httpd::instance().server_thread_posts() == posts, "with nothing posted");
+}
+
+void test_close_peer_inside_a_flush() {
+    std::printf("close_peer inside a flush:\n");
+    // Inside a flush (an application sink called from a write), close_peer answers false and
+    // closes nothing; the caller may retry once the flush is done.
+    rig_t q;
+    const std::string name = name_of(*q.link, kTo);
+    bool inside = true;
+    fake_httpd::instance().set_write_hook([&](int) { inside = q.link->bus()->close_peer(name); });
+    q.app.on_frame = [&] { push(*q.to, tagged(0x92)); };
+    q.frame();
+    check(
+        !inside && fake_httpd::instance().has_session(kTo) && !fake_httpd::instance().is_shut(kTo),
+        "inside a flush close_peer answers false and the session stays open");
 }
 
 // ---------------------------------------------------------------------------
@@ -570,6 +646,7 @@ int main() {
     test_sweep_finishes_a_quiet_link();
     test_push_inside_a_flush();
     test_close_peer_in_call();
+    test_close_peer_inside_a_flush();
     test_no_server_task_posts();
     test_work_item_push_against_destructor();
     std::printf("%s (%d failure%s)\n", g_failures == 0 ? "OK" : "FAILED", g_failures,

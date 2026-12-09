@@ -58,9 +58,9 @@
  *     write interleave. A send from another task is staged and marshalled there by a posted
  *     flush (httpd_queue_work(), the documented async-send pattern); a send made on the
  *     httpd task is staged the same way and flushed in the call (#3091), and an in-call
- *     reply is written directly (#1494). Since #2095 each PEER owns its TX slot: one frame on the
- * wire and up to `kTxWaitDepth` waiting behind it, by lane (#2195). A newer SAMPLE of a path
- * REPLACES that path's waiting frame (latest wins, counted per peer as
+ *     reply is written directly (#1494). Since #2095 each PEER owns its TX slot: one frame on
+ *     the wire and up to `kTxWaitDepth` waiting behind it, by lane (#2195). A newer SAMPLE of a
+ *     path REPLACES that path's waiting frame (latest wins, counted per peer as
  *     `link_counters_t::tx_conflated`); frames of other paths, STREAM frames and frames
  *     from no vertex wait in order. The httpd task writes each peer's frame
  *     WITHOUT WAITING (`MSG_DONTWAIT`): a socket with no room keeps its frame held, a
@@ -1148,18 +1148,19 @@ class httpd_ws_link_t final : public transport_t, public bus_link_t {
      * @brief Offer every frame held on a full socket its socket again (#2095); any task.
      *
      * ESP-IDF's server selects for read only, so the link has no writable event to wait on.
-     * A held frame moves on with this link's own events: the next frame staged for any peer,
-     * the next frame any peer sends and a parked drain each flush. A link that goes quiet with
-     * a frame still held needs one more event: this call, or @ref sweep, which makes the same
-     * offer (#2979). The application makes either on its own tick, and the link reads no
+     * A held frame moves on with this link's own events: a broadcast, a push from another
+     * task, the next frame any peer sends and a parked drain each flush every session; a
+     * directed push made on the httpd task flushes its own session only. A link that goes quiet
+     * with a frame still held needs one more event: this call, or @ref sweep, which makes the
+     * same offer (#2979). The application makes either on its own tick, and the link reads no
      * clock. On the httpd task the flush runs in the call; from any other task it is posted.
      * A no-op when nothing is held.
      *
      * A frame a write left partly written completes the same way (#3091): the flush keeps
      * writing while the socket takes whole frames, up to its round bound, and stops at the
-     * first write the socket refuses or takes only part of. The rest of that frame goes out on
-     * the link's next event or the application's @ref sweep or @ref flush_held; nothing inside
-     * the link waits for it.
+     * first write the socket refuses or takes only part of; nothing inside the link waits for
+     * the rest. Call @ref sweep or flush_held from the application's loop: a frame larger than
+     * the socket's free send buffer completes only on the link's next event or those calls.
      */
     void flush_held();
 
@@ -1633,6 +1634,11 @@ class httpd_ws_link_t final : public transport_t, public bus_link_t {
      *
      * Inside a running flush the work does not run and a flush is owed to the link's next
      * event (@ref tx_held_). Any other task gets @ref here_t::OFF_TASK and posts the work.
+     *
+     * The httpd task is known once the link has run on it: its first handshake, frame or work
+     * item. Before that, a call from an application's own work item on the httpd task reads as
+     * another task's and posts once, as it would have before #3091; the link has no earlier
+     * point that is certain without a post of its own.
      */
     here_t run_here(function_ref_t<void()> work);
     /** @brief Condemn the session @p to names as frozen (#2198), counted; httpd task only. */
@@ -2375,6 +2381,10 @@ class httpd_ws_link_t final : public transport_t, public bus_link_t {
      *         or a flush is owed (httpd task writes, any task reads): what @ref sweep,
      *         @ref flush_held and the handler entry test first. */
     std::atomic<bool> tx_held_{false};
+    /** @brief An in-call reply past its session's per-drain bound is staged (ADR-0085 §7,
+     *         #2942): set by queue_send in a handler frame, and the frame's own return flushes
+     *         it (ws_handler), in place and without waiting (#3091). Cleared by a full flush. */
+    std::atomic<bool> replies_held_{false};
     /**
      * @brief A flush is posted to the httpd task and has not started its walk (#2095). Set by
      *        the poster (@ref post_flush), cleared by the flush before it walks, so the link

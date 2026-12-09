@@ -44,6 +44,7 @@
 #include <sys/socket.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
@@ -546,7 +547,7 @@ void test_an_in_call_reply_counts_for_a_stale_destination() {
     check(link->stats().rx_drain_waits == 0, "and nothing parked for them (#2942)");
     check(writes_on(831).flushed - before.flushed == 1 &&
               fake_httpd::instance().sent_frames().size() == 9,
-          "the ninth went out through B's own queue, flushed in the call");
+          "the ninth went out through B's own queue as the handler returned");
     app.arm(nullptr);
     finish(std::move(link));
 }
@@ -702,57 +703,81 @@ void test_reply_sizes_park_where_the_bound_says() {
 
 // ---------------------------------------------------------------------------
 // 13 — replies past a session's bound wait in that session's own queue (#2942): the drain is
-//      not parked for them, so another session is read and answered without waiting.
+//      not parked for them, and they hold no other session's reply. They go out when the
+//      handler that made them returns, in place, with nothing posted (#3091). With A's socket
+//      refusing that flush, they stay staged, and B's reply is still written in its own call.
 // ---------------------------------------------------------------------------
 void test_replies_past_the_bound_do_not_hold_other_sessions() {
     constexpr std::size_t kReply = 480;  // a third of the byte half: three fit in-call
     constexpr std::size_t kAsks = 6;
-    std::printf("a session whose replies pass its bound holds no other session back:\n");
-    auto link = fresh_link(860);  // A
-    (void)fake_httpd::instance().run_pending();
-    replier_t app;
-    link->set_peer_receiver(app);
-    tr::net::transport_t* const a = only_peer(*link);
-    claimed_session(861);  // B
-    (void)fake_httpd::instance().run_pending();
-    tr::net::transport_t* const b = newest_peer(*link);
-    check(a != nullptr && b != nullptr, "both sessions resolved to directed endpoints");
-    if (a == nullptr || b == nullptr) {
+    for (const bool a_refuses : {false, true}) {
+        std::printf("a session whose replies pass its bound holds no other session back%s:\n",
+                    a_refuses ? " (its socket refusing the flush)" : "");
+        auto link = fresh_link(860);  // A
+        (void)fake_httpd::instance().run_pending();
+        replier_t app;
+        link->set_peer_receiver(app);
+        tr::net::transport_t* const a = only_peer(*link);
+        claimed_session(861);  // B
+        (void)fake_httpd::instance().run_pending();
+        tr::net::transport_t* const b = newest_peer(*link);
+        check(a != nullptr && b != nullptr, "both sessions resolved to directed endpoints");
+        if (a == nullptr || b == nullptr) {
+            finish(std::move(link));
+            return;
+        }
+        (void)fake_httpd::run_idle_hooks();
+        const std::vector<std::byte> reply(kReply, std::byte{0x7E});
+        fake_httpd::instance().clear_sent_frames();
+        if (a_refuses) fake_httpd::instance().set_nonblock_refusals(860, 1000);
+        const writes_t a_before = writes_on(860);
+        const writes_t b_before = writes_on(861);
+        const std::size_t posted = fake_httpd::instance().work_posted();
+        const std::byte body[8] = {};
+        std::array<std::size_t, kAsks> flushed_after{};  // A's flushed writes after each frame
+        std::atomic<int> step{0};
+        std::thread httpd([&] {
+            // A asks six times, each answered in-call with 480 B: twice what its bound holds.
+            app.arm(a, std::span<const std::byte>(reply));
+            for (std::size_t i = 0; i < kAsks; ++i) {
+                (void)fake_httpd::instance().deliver_frame(860, std::span<const std::byte>(body));
+                flushed_after[i] = writes_on(860).flushed - a_before.flushed;
+            }
+            step.store(1);
+            // B asks once, in the same drain, and is answered.
+            app.arm(b, std::span<const std::byte>(reply));
+            (void)fake_httpd::instance().deliver_frame(861, std::span<const std::byte>(body));
+            step.store(2);
+        });
+        const bool read = wait_until([&] { return step.load() == 2; });
+        if (!read) (void)fake_httpd::run_idle_hooks();  // unpark so the join returns
+        httpd.join();
+        check(read, "A's frames and B's frame are all read with no idle step");
+        check(link->stats().rx_drain_waits == 0, "the shared task never parked for A's replies");
+        check(writes_on(861).in_call - b_before.in_call == 1,
+              "B's reply was written in its own handler call, whatever A had staged");
+        check(writes_on(860).in_call - a_before.in_call == 3,
+              "A's first three replies were written in-call: its bound");
+        check(fake_httpd::instance().work_posted() == posted, "nothing was posted for them");
+        std::size_t to_a = 0;
+        for (const auto& f : fake_httpd::instance().sent_frames()) to_a += f.fd == 860;
+        if (!a_refuses) {
+            check(flushed_after[2] == 0 && flushed_after[3] == 1 && flushed_after[4] == 2 &&
+                      flushed_after[5] == 3 && to_a == kAsks,
+                  "each past-bound reply went out through A's queue as its handler returned");
+        } else {
+            check(to_a == 3, "A's past-bound replies stay staged while its socket refuses");
+            fake_httpd::instance().set_nonblock_refusals(860, 0);
+            link->flush_held();
+            while (fake_httpd::instance().run_pending() != 0) {
+            }
+            to_a = 0;
+            for (const auto& f : fake_httpd::instance().sent_frames()) to_a += f.fd == 860;
+            check(to_a == kAsks, "and go out, in order, on the application's flush_held");
+        }
+        app.arm(nullptr, {});
         finish(std::move(link));
-        return;
     }
-    (void)fake_httpd::run_idle_hooks();
-    const std::vector<std::byte> reply(kReply, std::byte{0x7E});
-    fake_httpd::instance().clear_sent_frames();
-    const writes_t a_before = writes_on(860);
-    const writes_t b_before = writes_on(861);
-    const std::byte body[8] = {};
-    std::atomic<int> step{0};
-    std::thread httpd([&] {
-        // A asks six times, each answered in-call with 480 B: twice what its bound holds.
-        app.arm(a, std::span<const std::byte>(reply));
-        for (std::size_t i = 0; i < kAsks; ++i)
-            (void)fake_httpd::instance().deliver_frame(860, std::span<const std::byte>(body));
-        step.store(1);
-        // B asks once, in the same drain, and is answered.
-        app.arm(b, std::span<const std::byte>(reply));
-        (void)fake_httpd::instance().deliver_frame(861, std::span<const std::byte>(body));
-        step.store(2);
-    });
-    const bool read = wait_until([&] { return step.load() == 2; });
-    if (!read) (void)fake_httpd::run_idle_hooks();  // unpark so the join returns
-    httpd.join();
-    check(read, "A's frames and B's frame are all read with no idle step");
-    check(link->stats().rx_drain_waits == 0, "the shared task never parked for A's replies");
-    check(writes_on(861).in_call - b_before.in_call == 1, "B's reply was written in-call");
-    check(writes_on(860).in_call - a_before.in_call == 3,
-          "A's first three replies were written in-call: its bound");
-    std::size_t to_a = 0;
-    for (const auto& f : fake_httpd::instance().sent_frames()) to_a += f.fd == 860;
-    check(writes_on(860).flushed - a_before.flushed == 3 && to_a == kAsks,
-          "the other three went through A's own queue, written without waiting");
-    app.arm(nullptr, {});
-    finish(std::move(link));
 }
 
 // ---------------------------------------------------------------------------

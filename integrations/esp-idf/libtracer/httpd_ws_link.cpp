@@ -2151,7 +2151,16 @@ esp_err_t httpd_ws_link_t::ws_handler(httpd_req_t* req) {
     }
     // `self` may be DESTROYED by now: the delivery above runs the app in-call and the app
     // may tear this link down (#814). Only `gate`, which deliberately outlives it, may be
-    // touched from here on.
+    // touched from here on, until it says the link is still there: an in-call teardown nulls
+    // `gate->link`, and this frame's depth keeps any other task's destructor waiting.
+    // The handler has returned, so in-call replies the frame staged past their session's bound
+    // go out now, in place and without waiting (queue_send, #2942, #3091).
+    bool alive = false;
+    {
+        const std::lock_guard lock(gate->m);
+        alive = gate->link != nullptr;
+    }
+    if (alive && self->replies_held_.load(std::memory_order_relaxed)) (void)self->flush_egress();
     {
         const std::lock_guard lock(gate->m);
         --gate->depth;
@@ -2886,6 +2895,7 @@ void httpd_ws_link_t::auth_sweep_work(void* arg) {
         self = gate->link;
         ++gate->depth;
     }
+    self->server_task_.store(current_task(), std::memory_order_relaxed);  // as tx_work does
     self->sweep_auth_deadlines();
     {
         const std::lock_guard lock(gate->m);
@@ -3484,8 +3494,15 @@ void httpd_ws_link_t::queue_send(const session_ref_t& to,
     std::size_t total = 0;
     for (const auto& part : iov) total += part.size();
     tx_block_t* const blk = make_block({}, iov, nullptr);
-    if (stage(to, blk, total, graph::delivery_lane_t{}, in_call))
-        ring_doorbell(to.slot, blk, total);
+    if (stage(to, blk, total, graph::delivery_lane_t{}, in_call)) {
+        // An in-call reply past its session's per-drain bound (ADR-0085 §7, #2942) is staged and
+        // goes out when the handler that made it returns (ws_handler), written without waiting:
+        // not inside the app's call, and not by a post from the httpd task to itself (#3091).
+        if (in_call)
+            replies_held_.store(true, std::memory_order_relaxed);
+        else
+            ring_doorbell(to.slot, blk, total);
+    }
     drop_block(blk);
 }
 
@@ -4338,6 +4355,9 @@ void httpd_ws_link_t::tx_work(void* arg) {
         if (owner == nullptr) return;
         ++gate->depth;
     }
+    // The httpd task, provably: latched at the link's first work item as at its first handshake
+    // or frame, so run_here knows it from the earliest of the three.
+    owner->server_task_.store(current_task(), std::memory_order_relaxed);
     // Cleared BEFORE the walk: a frame stored after the walk has passed its session sees the
     // flag clear and posts the next flush itself (post_flush).
     owner->flush_posted_.store(false, std::memory_order_seq_cst);
@@ -4365,7 +4385,10 @@ bool httpd_ws_link_t::flush_egress(session_t* only) {
     // bound only leaves waiting what arrived during the walk from here, held for the link's
     // next event. A walk for @p only takes the same rounds over that one session.
     static constexpr std::size_t kFlushRounds = (kTxWaitDepth + 1 + 1) / 2;
-    if (only == nullptr) tx_held_.store(false, std::memory_order_relaxed);
+    if (only == nullptr) {
+        tx_held_.store(false, std::memory_order_relaxed);
+        replies_held_.store(false, std::memory_order_relaxed);
+    }
     flushing_ = true;
     session_t* batch[kFanoutChunk];
     bool progress = false;
@@ -5086,8 +5109,8 @@ bool httpd_ws_link_t::close_peer(std::string_view peer) {
     // mbox slot through a counting semaphore BEFORE its `sendto`, so ESP_OK implies the item will
     // run and a full queue is a visible ESP_FAIL. Below that floor the enqueue was a bare
     // non-blocking `sendto` whose datagram lwIP could bin while still reporting success (#944/#949)
-    // — on which a `true` here would have been a security-relevant lie, told precisely when the
-    // queue is fullest, which is when a stalling peer most needs revoking.
+    // — on which a `true` here would have reported a state that is not true, and would have done
+    // so when the queue is fullest, which is when a stalling peer most needs revoking.
     if (httpd_queue_work(h, &httpd_ws_link_t::close_work, req) != ESP_OK) {
         mem::drop_in(*g->src, req);
         return false;  // refused: nothing was initiated, and the caller may retry
@@ -5116,6 +5139,7 @@ void httpd_ws_link_t::close_work(void* req_arg) {
         if (owner == nullptr) return;  // the link is gone; the session is not ours to close
         ++req->gate->depth;
     }
+    owner->server_task_.store(current_task(), std::memory_order_relaxed);  // as tx_work does
     owner->close_ref(req->to);
     {
         // `owner` may be DESTROYED by now — the departure this close provokes reaches the
