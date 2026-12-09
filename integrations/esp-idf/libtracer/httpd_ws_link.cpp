@@ -34,6 +34,7 @@
 #include <utility>
 
 #include "esp_freertos_hooks.h"
+#include "esp_idf_version.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -64,6 +65,22 @@ static_assert(kBusLinks,
               "CONFIG_LIBTRACER_WS_SERVER, which selects CONFIG_LIBTRACER_BUS_LINKS. Otherwise "
               "bind `static constexpr bool kBusLinks = true;` in libtracer/config_override.hpp, "
               "or do not compile this TU.");
+
+// The ESP-IDF versions this link is built for: 5.5.5 and later in 5.5, 6.0.3 and later from 6.0
+// (idf_component.yml states the same range for the component manager; this covers a build that
+// compiles the file by other means).
+#if ESP_IDF_VERSION < ESP_IDF_VERSION_VAL(5, 5, 5) ||   \
+    (ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 0, 0) && \
+     ESP_IDF_VERSION < ESP_IDF_VERSION_VAL(6, 0, 3))
+#error "libtracer httpd_ws_link_t requires ESP-IDF 5.5.5 or later in 5.5, or 6.0.3 or later"
+#endif
+// The link posts to the server's work queue only from tasks other than the server's own, and
+// is built for the non-blocking form of that queue. The option is per image and the link may
+// adopt a server the application started, so the build is the one place it can be checked.
+#if defined(CONFIG_HTTPD_QUEUE_WORK_BLOCKING) && CONFIG_HTTPD_QUEUE_WORK_BLOCKING
+#error \
+    "libtracer httpd_ws_link_t requires the non-blocking work queue (CONFIG_HTTPD_QUEUE_WORK_BLOCKING=n)"
+#endif
 
 // stats_t's layout is what a dashboard or a pinned integrator reads (#2195). Sixteen
 // 32-bit tallies, in this order, a new one only ever appended (#2198's peers_frozen, #2943's

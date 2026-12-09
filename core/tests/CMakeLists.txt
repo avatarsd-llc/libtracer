@@ -683,6 +683,17 @@ using config_t = drain_frames_3_config_t;
     set_tests_properties(httpd_ws_push_in_place
         PROPERTIES ENVIRONMENT "LSAN_OPTIONS=detect_leaks=0")
 
+    # #3091 — the link's build requirements: a build outside the supported ESP-IDF versions,
+    # or with the blocking work queue, is refused by name (cmake/httpd_ws_build_guard.cmake).
+    string(REPLACE " " "|" _lt_guard_flags "${CMAKE_CXX_FLAGS}")
+    add_test(NAME httpd_ws_build_guard
+        COMMAND "${CMAKE_COMMAND}"
+            "-DLT_CXX=${CMAKE_CXX_COMPILER}"
+            "-DLT_INCLUDES=${LIBTRACER_ESP_DIR}/tests/host|${LIBTRACER_ESP_DIR}/tests/host/fake_idf|${LIBTRACER_ESP_DIR}/libtracer/include|${CMAKE_CURRENT_SOURCE_DIR}/../include|${CMAKE_CURRENT_SOURCE_DIR}/instrumented"
+            "-DLT_FLAGS=${_lt_guard_flags}"
+            "-DLT_PROBE=${LIBTRACER_ESP_DIR}/libtracer/httpd_ws_link.cpp"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/httpd_ws_build_guard.cmake")
+
     # #1146 — close_peer: the administrative teardown of ONE inbound session, on the same
     # fake. The subject here is the CONTROL QUEUE rather than the socket: the close must be
     # marshalled onto the httpd task (the task that owns the descriptor's lifetime), so the
@@ -3007,6 +3018,7 @@ set(LIBTRACER_BUS_TESTS
     httpd_ws_auth
     httpd_ws_close_peer
     httpd_ws_push_in_place
+    httpd_ws_build_guard
     httpd_ws_departure_cost
     httpd_ws_read_budget
     httpd_ws_drain_budget

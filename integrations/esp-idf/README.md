@@ -4,7 +4,7 @@ Packages the libtracer C++ reference core as an [ESP-IDF](https://docs.espressif
 
 ## Supported ESP-IDF versions
 
-**ESP-IDF `>=5.5.5`** (`idf_component.yml`). This is a TX-path correctness floor, not a packaging preference ([#949](https://github.com/avatarsd-llc/libtracer/issues/949)): below it `httpd_queue_work` is a bare non-blocking `sendto` on `esp_http_server`'s loopback control socket, so an enqueue past `CONFIG_LWIP_UDP_RECVMBOX_SIZE` is discarded inside lwIP while the call still reports success — a WebSocket frame lost with nothing observable anywhere. From 5.5.5 the mbox slot is reserved through a counting semaphore before the `sendto` (`httpd_main.c`), so a full control queue is an `ESP_FAIL` the caller sees and `httpd_ws_link_t` can report every dropped frame on `enqueue_drops()`. The link is written for that guarantee and carries no compensation for its absence, so 5.3.x, 5.4.x and 5.5.0–5.5.4 are **not** supported.
+**ESP-IDF 5.5.5 or later in 5.5, and 6.0.3 or later from 6.0** (`idf_component.yml`). Earlier versions are not supported: 5.3.x, 5.4.x, 5.5.0–5.5.4 and 6.0.0–6.0.2. `httpd_ws_link.cpp` repeats the range as a compile-time check, for a build that compiles it without the component manager. With `CONFIG_LIBTRACER_WS_SERVER=y` the build also requires `CONFIG_HTTPD_QUEUE_WORK_BLOCKING=n`, the default.
 
 ## Use
 
@@ -136,6 +136,7 @@ CONFIG_LWIP_NETIF_LOOPBACK=y
 | --- | --- | --- |
 | `httpd_ws_link_t` inbound frame (4 `lwip_recv`: 3 for the header and mask, 1 for the payload, plus the `select` wake) | about 9 | about 1 (the `select` wake) |
 | `httpd_ws_link_t` frame queued from another task, per peer (`httpd_queue_work` control `sendto`, then 2 `lwip_send`) | 7 to 8 | about 1 to 2 |
+| `httpd_ws_link_t` push on the httpd task, per peer (no control message, one gathered `lwip_sendmsg`) | about 2 | about 0 to 1 |
 | `esp_ws_client_link_t` (dialer), each way (2 transport reads or writes) | 4 | about 2 |
 
 The number of socket calls does not change; each one becomes an uncontended mutex pair in place of a cross-task round trip. The cost is that the core mutex is now shared by the httpd task, the driver input path and the application's socket tasks. FreeRTOS mutexes have priority inheritance, so a low-priority task holding it is boosted rather than starving the input path. The latency at 64 B, 1 KiB and 4 KiB and the switch count per frame on silicon have not been measured yet: that run is part of the next hardware bench batch.
@@ -288,7 +289,7 @@ The type must be `static void on_frame(std::string_view) noexcept`; `fwd_router.
 
 ## Requirements
 
-- **ESP-IDF v6.0** (tested in CI; matches the origin firmware's IDF v6.0-dev / GCC 15 toolchain) — libtracer's core is **C++23** (`std::expected`, `std::span`), which needs GCC 13+; CI pins `release-v6.0` for the chip targets and `release-v5.5` for the two `linux`-target jobs. The **component's** floor is `idf >=5.5.5` (see *Supported ESP-IDF versions* above) — above both the C++23 compiler floor and the `esp_driver_twai` node API's IDF ≥ 5.5.
+- **ESP-IDF v6.0** (tested in CI; matches the origin firmware's IDF v6.0-dev / GCC 15 toolchain) — libtracer's core is **C++23** (`std::expected`, `std::span`), which needs GCC 13+; CI pins `release-v6.0` for the chip targets and `release-v5.5` for the two `linux`-target jobs. The **component** requires ESP-IDF 5.5.5 or later in 5.5 and 6.0.3 or later from 6.0 (see *Supported ESP-IDF versions* above) — above both the C++23 compiler floor and the `esp_driver_twai` node API's IDF ≥ 5.5.
 - `PRIV_REQUIRES pthread, lwip, esp_driver_twai` (chip targets) — all **private**: libtracer's public headers expose only libstdc++ headers, never `<pthread.h>` or lwIP/driver headers, so nothing propagates to dependents. On the `linux` target only pthread is required (sockets come from glibc).
 - **Exceptions / RTTI** stay at the ESP-IDF default (**OFF**). Two of the three parts of that are true and one is not, and the distinction matters most on exactly this target:
   - **RTTI-free — true.** No `typeid`, no `dynamic_cast` anywhere in `core/include` or `core/src`.
