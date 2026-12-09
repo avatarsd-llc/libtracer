@@ -251,10 +251,9 @@ std::array<std::byte, 64> payload(std::uint8_t seed) {
 }
 
 /**
- * @brief The socket takes half the frame, then nothing (the re-post that a
- *        partial write makes finds it full). A blocking write would have counted that as the
- *        #951 desync and condemned the session; a non-blocking one owes the rest, and writes
- *        it before the next frame.
+ * @brief The socket takes half the frame and the flush holds the rest. A blocking write would
+ *        have counted that as the #951 desync and condemned the session; a non-blocking one
+ *        owes the rest, and writes it before the next frame.
  */
 void test_a_part_written_frame_is_finished_first() {
     std::printf("a frame the socket took only part of:\n");
@@ -263,8 +262,7 @@ void test_a_part_written_frame_is_finished_first() {
     drain();
     const auto a = payload(0x10);
     const auto b = payload(0x80);
-    fake_httpd::instance().set_send_script(
-        kStalled, {send_result_t::SHORT, send_result_t::TIMEOUT, send_result_t::FULL});
+    fake_httpd::instance().set_send_script(kStalled, {send_result_t::SHORT, send_result_t::FULL});
     fake_httpd::instance().clear_wire(kStalled);
     link->send(std::span<const std::byte>(a));
     drain();
@@ -295,8 +293,7 @@ void test_a_close_finishes_the_part_written_frame() {
     claim(kStalled);
     drain();
     const auto a = payload(0x20);
-    fake_httpd::instance().set_send_script(
-        kStalled, {send_result_t::SHORT, send_result_t::TIMEOUT, send_result_t::FULL});
+    fake_httpd::instance().set_send_script(kStalled, {send_result_t::SHORT, send_result_t::FULL});
     fake_httpd::instance().clear_wire(kStalled);
     link->send(std::span<const std::byte>(a));
     drain();
@@ -462,9 +459,9 @@ void test_the_ram_is_reported_and_binds() {
 /**
  * @brief Nothing more is posted after the one frame, and it still reaches the slow peer
  *        whole. ESP-IDF's server selects for read only, so what moves a held frame is the
- *        link's own events: (a) a write that took bytes re-posts the flush, so a socket that
- *        drains piecemeal is written to the end; (b) an inbound frame from any peer; (c) the
- *        application's flush_held() on its own tick, for a link with no traffic at all.
+ *        link's own events: (a) the application's flush_held() on its own tick, each of which
+ *        offers a socket that drains piecemeal the rest; (b) an inbound frame from any peer;
+ *        (c) the same tick, for a link with no traffic at all.
  */
 void test_a_quiet_producer_still_delivers_the_newest_frame() {
     std::printf("one frame, then a quiet producer:\n");
@@ -486,8 +483,13 @@ void test_a_quiet_producer_still_delivers_the_newest_frame() {
             ->send(std::span<const std::span<const std::byte>>(one));
     }
     drain();
+    check(fake_httpd::instance().wire(kStalled) != want, "(a) one pass writes a part of it");
+    for (int tick = 0; tick < 3; ++tick) {
+        link->flush_held();
+        drain();
+    }
     check(fake_httpd::instance().wire(kStalled) == want,
-          "(a) a socket that drains piecemeal gets the whole frame with nothing more posted");
+          "    and each of the application's ticks the next: the whole frame after three");
 
     // (b) the socket takes nothing, then drains; the next event is a frame from ANOTHER peer.
     fake_httpd::instance().set_send_script(kStalled, {send_result_t::TIMEOUT});
@@ -661,8 +663,7 @@ void test_a_hard_error_mid_frame_condemns_at_once() {
     claim(kStalled);
     claim(kHealthy);
     drain();
-    fake_httpd::instance().set_send_script(
-        kStalled, {send_result_t::SHORT, send_result_t::TIMEOUT, send_result_t::FAIL});
+    fake_httpd::instance().set_send_script(kStalled, {send_result_t::SHORT, send_result_t::FAIL});
     const auto a = payload(0x10);
     link->send(std::span<const std::byte>(a));
     drain();

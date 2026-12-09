@@ -34,6 +34,7 @@
 #include <utility>
 
 #include "esp_freertos_hooks.h"
+#include "esp_idf_version.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -64,6 +65,22 @@ static_assert(kBusLinks,
               "CONFIG_LIBTRACER_WS_SERVER, which selects CONFIG_LIBTRACER_BUS_LINKS. Otherwise "
               "bind `static constexpr bool kBusLinks = true;` in libtracer/config_override.hpp, "
               "or do not compile this TU.");
+
+// The ESP-IDF versions this link is built for: 5.5.5 and later in 5.5, 6.0.3 and later from 6.0
+// (idf_component.yml states the same range for the component manager; this covers a build that
+// compiles the file by other means).
+#if ESP_IDF_VERSION < ESP_IDF_VERSION_VAL(5, 5, 5) ||   \
+    (ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 0, 0) && \
+     ESP_IDF_VERSION < ESP_IDF_VERSION_VAL(6, 0, 3))
+#error "libtracer httpd_ws_link_t requires ESP-IDF 5.5.5 or later in 5.5, or 6.0.3 or later"
+#endif
+// The link posts to the server's work queue only from tasks other than the server's own, and
+// is built for the non-blocking form of that queue. The option is per image and the link may
+// adopt a server the application started, so the build is the one place it can be checked.
+#if defined(CONFIG_HTTPD_QUEUE_WORK_BLOCKING) && CONFIG_HTTPD_QUEUE_WORK_BLOCKING
+#error \
+    "libtracer httpd_ws_link_t requires the non-blocking work queue (CONFIG_HTTPD_QUEUE_WORK_BLOCKING=n)"
+#endif
 
 // stats_t's layout is what a dashboard or a pinned integrator reads (#2195). Sixteen
 // 32-bit tallies, in this order, a new one only ever appended (#2198's peers_frozen, #2943's
@@ -636,13 +653,6 @@ constexpr std::uint64_t kAuthUnseen = ~std::uint64_t{0};
 }
 
 /**
- * @brief The session destructor a refused-after-upgrade socket carries (#1857). Its ctx is
- *        the link's gate, which the session does not own, so there is nothing to free — and a
- *        null destructor would not do, because httpd answers a null one with `free(ctx)`.
- */
-void keep_refusal_mark(void* /*gate*/) {}
-
-/**
  * @brief Resolve one of the three buffer-sizing constructor arguments (#1160): @p want,
  *        or @p fallback when the caller left it 0.
  *
@@ -830,12 +840,16 @@ constexpr std::size_t kEndpointChars = kAddrChars + 6;
  * `handler`/`user_ctx` were copied into each session and survive. So it needs the gate for
  * the SAME reason — it dereferences the link, and only the barrier makes that safe against
  * a concurrent destructor — but unlike the handler it cannot outlive the URI, so it is not
- * part of what makes the gate's lifetime longer than the link's.
+ * part of what makes the gate's lifetime longer than the link's. @ref
+ * httpd_ws_link_t::ws_post_handshake, registered beside it, is the same kind.
  *
  * LOCK ORDER, recorded because it was previously established only by code (#960):
- * `m` may be taken while holding nothing, and `peers_m_` may be taken under it — never
- * the reverse. NO callback installed from outside this link runs while `m` is held —
- * neither the routing plane's departure notifier nor an app sink. (The IDF calls
+ * `m` may be taken while holding nothing of this link's, and `peers_m_` may be taken under
+ * it — never the reverse. A send made on the httpd task registers on it in the call
+ * (@ref httpd_ws_link_t::run_here, #3091), and its caller may hold the routing plane's
+ * locks: that `graph → m` edge is the other reason the rule below admits no edge back. NO callback
+ * installed from outside this link runs while `m` is held — neither the routing plane's departure
+ * notifier nor an app sink. (The IDF calls
  * @ref httpd_ws_link_t::condemn makes under it are not an exception to that: they go
  * *into* the server, are bounded by it, and re-enter nothing of ours.) That is a rule,
  * not an accident: `m` is what each of the four callbacks the server latched resolves the
@@ -1480,20 +1494,6 @@ struct httpd_ws_link_t::close_req_t {
     session_ref_t to;       /**< @brief The session to close, identified as (slot, gen). */
 };
 
-/**
- * @brief One @ref httpd_ws_link_t::queue_refusal work item: the socket to close and the gate
- *        to reach the link through.
- *
- * Drawn per refusal from `memory.state` and returned by @ref httpd_ws_link_t::refusal_work, like
- * @ref close_req_t and for the same reasons: it is not a frame-path allocation, and the gate is the
- * one object that outlives the link. It lives from the handshake until the close is written, and it
- * is the only thing the refusal costs that is not the httpd session itself.
- */
-struct httpd_ws_link_t::refusal_req_t {
-    gate_t* gate = nullptr; /**< @brief The owning link's gate. */
-    int fd = -1;            /**< @brief The refused socket. */
-};
-
 httpd_ws_link_t::httpd_ws_link_t(std::uint16_t bind_port, const httpd_ws_config_t& config)
     : port_(bind_port),
       max_peers_(config.max_peers),
@@ -1561,6 +1561,7 @@ httpd_ws_link_t::httpd_ws_link_t(std::uint16_t bind_port, const httpd_ws_config_
     // here or it never sees a peer's credentials at all. Present unconditionally — the
     // component's Kconfig selects CONFIG_HTTPD_WS_PRE_HANDSHAKE_CB_SUPPORT.
     uri.ws_pre_handshake_cb = &httpd_ws_link_t::ws_pre_handshake;
+    uri.ws_post_handshake_cb = &httpd_ws_link_t::ws_post_handshake;
     uri.handle_ws_control_frames = false;  // httpd answers PING/PONG and tracks CLOSE
     if (httpd_register_uri_handler(handle_.load(std::memory_order_relaxed), &uri) != ESP_OK) {
         httpd_stop(handle_.load(std::memory_order_relaxed));
@@ -1637,6 +1638,7 @@ httpd_ws_link_t::httpd_ws_link_t(httpd_handle_t external, const char* uri_patter
     // handshake for THIS link's WS URI only, leaving the adopted server's other routes
     // exactly as its owner configured them.
     uri.ws_pre_handshake_cb = &httpd_ws_link_t::ws_pre_handshake;
+    uri.ws_post_handshake_cb = &httpd_ws_link_t::ws_post_handshake;
     uri.handle_ws_control_frames = false;  // httpd answers PING/PONG and tracks CLOSE
     if (httpd_register_uri_handler(external, &uri) != ESP_OK) {
         handle_.store(nullptr, std::memory_order_relaxed);  // ok() stays false; do NOT httpd_stop —
@@ -1933,9 +1935,11 @@ void httpd_ws_link_t::detach_work(void* req_arg) {
         httpd_sess_set_ctx(req->handle, fd, nullptr, nullptr);
         // Now that nothing can call back, closing is what finally retires the session's
         // latched WS route as well — the peer's socket would otherwise sit open on a URI
-        // that no longer exists. Asynchronous, and we deliberately do NOT drain it: with
-        // the gate shut, neither the close nor any frame that beats it can reach a link.
-        (void)httpd_sess_trigger_close(req->handle, fd);
+        // that no longer exists. The `shutdown` condemn makes: the server reaps the session
+        // on its next pass, and with the gate shut, nothing that beats it can reach a link.
+        // This runs on the server task and the descriptor's identity was checked above, so
+        // the number cannot be reused under it.
+        (void)::shutdown(fd, SHUT_RDWR);
     }
     // The handed-over gate (#2202). The route is unregistered, so no handshake can latch it
     // again, and this runs behind every item queued before it, the flush that carries the
@@ -2131,8 +2135,8 @@ esp_err_t httpd_ws_link_t::ws_handler(httpd_req_t* req) {
     // not a peer — httpd_ws_recv_frame answers ESP_ERR_INVALID_STATE on a socket with no
     // handshake done, which fails the handler and closes it. That is the right answer and
     // it costs no branch of ours.
-    // Mark the frame: every send issued BENEATH this call is a reply serviced in-call, and
-    // takes the fork that keeps it off the control queue (#1494 — see t_serving_link and
+    // Mark the frame: every reply issued BENEATH this call is serviced in-call, and takes
+    // the fork that keeps it off the control queue (#1494 — see t_serving_link and
     // @ref httpd_ws_link_t::send_in_call). The scope restores the previous value on the way
     // out and never touches `self`, which the next comment explains may be gone by then.
     // An inbound frame is the one socket event ESP-IDF's server hands this link (it selects
@@ -2147,7 +2151,16 @@ esp_err_t httpd_ws_link_t::ws_handler(httpd_req_t* req) {
     }
     // `self` may be DESTROYED by now: the delivery above runs the app in-call and the app
     // may tear this link down (#814). Only `gate`, which deliberately outlives it, may be
-    // touched from here on.
+    // touched from here on, until it says the link is still there: an in-call teardown nulls
+    // `gate->link`, and this frame's depth keeps any other task's destructor waiting.
+    // The handler has returned, so in-call replies the frame staged past their session's bound
+    // go out now, in place and without waiting (queue_send, #2942, #3091).
+    bool alive = false;
+    {
+        const std::lock_guard lock(gate->m);
+        alive = gate->link != nullptr;
+    }
+    if (alive && self->replies_held_.load(std::memory_order_relaxed)) (void)self->flush_egress();
     {
         const std::lock_guard lock(gate->m);
         --gate->depth;
@@ -2213,10 +2226,9 @@ esp_err_t httpd_ws_link_t::ws_pre_handshake(httpd_req_t* req) {
     // A refusal that still lets the upgrade complete (#1857), so the peer reads a close code
     // instead of the bare 1006 a refused upgrade shows a browser. Nothing below runs for it:
     // `admit` is false, so it claims no slot and writes no ledger row, and it is counted with
-    // every other refusal at the end. What it does get is a queued close and a mark on its
-    // session; if either cannot be had, it is refused before the upgrade like REFUSE.
-    const bool upgrade_refused =
-        verdict == admission_verdict_t::REFUSE_AFTER_UPGRADE && queue_refusal(gate, req);
+    // every other refusal at the end. Its close is written by ws_post_handshake, which the
+    // server calls on this task right after it writes the 101.
+    const bool upgrade_refused = verdict == admission_verdict_t::REFUSE_AFTER_UPGRADE;
     // TWO SHAPES OF ADMISSION, and which one this is was decided by the predicate above.
     //
     // (a) ADMIT_AUTHENTICATED — CLAIM THE SESSION HERE (#1334). The ledger below exists to
@@ -2315,76 +2327,54 @@ esp_err_t httpd_ws_link_t::ws_pre_handshake(httpd_req_t* req) {
         // The raised `depth` above already guarantees the link outlives the predicate, but
         // re-resolving under the lock is the idiom every other latched callback uses and
         // costs nothing on a mutex this function was taking anyway.
-        if (!admit && gate->link != nullptr)
-            gate->link->peers_refused_.fetch_add(1, std::memory_order_relaxed);
+        //
+        // The verdict ws_post_handshake reads. It runs right after this returns ESP_OK, on this
+        // task and for this request, and only then, so each handshake writes the mark before
+        // the one call that reads it: an unanswered upgrade leaves it for the next handshake
+        // to overwrite. On a call that answers ESP_OK, a refusal is the after-upgrade one.
+        httpd_ws_link_t* const self = gate->link;
+        if (self != nullptr) {
+            self->refusing_upgrade_ = !admit;
+            if (!admit) self->peers_refused_.fetch_add(1, std::memory_order_relaxed);
+        }
         --gate->depth;
     }
     gate->cv.notify_all();
     return admit || upgrade_refused ? ESP_OK : ESP_FAIL;
 }
 
-bool httpd_ws_link_t::queue_refusal(gate_t* gate, httpd_req_t* req) {
-    const int fd = httpd_req_to_sockfd(req);
-    // From the gate's store (`memory.state`): this is a static callback, and the gate is the
-    // one object that both reaches the link's source and outlives the link.
-    auto* const item = mem::make_in<refusal_req_t>(*gate->src, gate, fd);
-    if (item == nullptr) return false;
-    // Queued from the httpd task, so it cannot run before this handshake returns and the
-    // server writes the 101: the close always follows the upgrade on the wire.
-    if (httpd_queue_work(req->handle, &httpd_ws_link_t::refusal_work, item) != ESP_OK) {
-        mem::drop_in(*gate->src, item);
-        return false;
-    }
-    // The mark: the gate as the session ctx. The session exists already (httpd seats it at
-    // accept), and this is a request-scoped set that httpd copies into the session when the
-    // handshake request completes, as the #1334 claim above relies on. The gate is compared,
-    // never freed through this session — see keep_refusal_mark.
-    httpd_sess_set_ctx(req->handle, fd, gate, &keep_refusal_mark);
-    return true;
-}
-
-void httpd_ws_link_t::refusal_work(void* req_arg) {
-    auto* const raw = static_cast<refusal_req_t*>(req_arg);
-    const mem::block_ptr_t<refusal_req_t> req(*raw->gate->src, raw);
-    httpd_ws_link_t* owner = nullptr;
+esp_err_t httpd_ws_link_t::ws_post_handshake(httpd_req_t* req) {
+    // The server's call right after it writes the 101 and latches this route into the session,
+    // on the server task. A session the pre-handshake admitted goes on; one it refused after
+    // the upgrade gets its close code here, and ESP_FAIL has the server close the socket.
+    auto* const gate = static_cast<gate_t*>(req->user_ctx);
+    if (gate == nullptr) return ESP_FAIL;
+    httpd_ws_link_t* self = nullptr;
     {
-        // Resolved through the gate and held by `depth`, exactly as close_work does. A link
-        // already gone leaves the socket to its server: its latched handler finds the gate
-        // shut and fails the next frame, which closes it.
-        const std::lock_guard lock(req->gate->m);
-        owner = req->gate->link;
-        if (owner == nullptr) return;
-        ++req->gate->depth;
+        const std::lock_guard lock(gate->m);
+        self = gate->link;
+        if (self == nullptr) return ESP_FAIL;  // the link is gone: as its handler answers
+        if (!std::exchange(self->refusing_upgrade_, false)) return ESP_OK;
+        ++gate->depth;
     }
-    owner->refuse_upgraded(req->fd);
+    self->refuse_upgraded(httpd_req_to_sockfd(req));
     {
-        const std::lock_guard lock(req->gate->m);
-        --req->gate->depth;
+        const std::lock_guard lock(gate->m);
+        --gate->depth;
     }
-    req->gate->cv.notify_all();
+    gate->cv.notify_all();
+    return ESP_FAIL;
 }
 
 void httpd_ws_link_t::refuse_upgraded(int fd) {
-    const httpd_handle_t h = handle_.load(std::memory_order_relaxed);
-    // The identity test. The item was queued at the handshake and runs a select round or more
-    // later; by then the peer may have hung up and its descriptor been reused. Only a socket
-    // that is upgraded AND still carries this link's mark is the one refused: a stranger on
-    // the reused number has another ctx, and a socket this already closed has none.
-    if (h == nullptr || httpd_ws_get_fd_info(h, fd) != HTTPD_WS_CLIENT_WEBSOCKET ||
-        httpd_sess_get_ctx(h, fd) != gate_.load(std::memory_order_relaxed))
-        return;
-    // Clear the mark first, so the other caller (a queued item after a frame-path refusal, or
-    // the reverse) finds nothing to do.
-    httpd_sess_set_ctx(h, fd, nullptr, &keep_refusal_mark);
-    // RFC 6455 §5.5.1: the 2-byte code in network order, then the UTF-8 reason. Then the
-    // shutdown, in that order for close_session's reason: after it no write gets out.
+    // RFC 6455 §5.5.1: the 2-byte code in network order, then the UTF-8 reason. The server
+    // closes the socket after it, when ws_post_handshake answers ESP_FAIL.
     std::array<std::byte, 2 + kMaxCloseReasonBytes> payload{};
     payload[0] = static_cast<std::byte>((refusal_code_ >> 8) & 0xFF);
     payload[1] = static_cast<std::byte>(refusal_code_ & 0xFF);
     std::memcpy(payload.data() + 2, refusal_reason_.data(), refusal_reason_len_);
     (void)send_now(nullptr, fd, HTTPD_WS_TYPE_CLOSE,
                    std::span<const std::byte>(payload.data(), 2 + refusal_reason_len_));
-    condemn(fd);
 }
 
 httpd_ws_link_t::session_t* httpd_ws_link_t::claim_session(int fd, bool authenticated) {
@@ -2508,9 +2498,9 @@ void httpd_ws_link_t::pace_rx(void* sess_ctx, std::size_t frame_bytes) {
     if (!gate.hooked.load(std::memory_order_acquire)) return;
     // The frame joins its session to the drain, on the session httpd hands the request
     // (`req->sess_ctx`), so its in-call replies are charged in this drain (#2891). A socket
-    // whose session is not claimed yet (its first frame claims it) or that was refused after
-    // its upgrade has no tally: that one frame is not paced, and every frame after it is.
-    if (sess_ctx == nullptr || sess_ctx == gate_.load(std::memory_order_relaxed)) return;
+    // whose session is not claimed yet (its first frame claims it) has no tally: that one
+    // frame is not paced, and every frame after it is.
+    if (sess_ctx == nullptr) return;
     session_t& s = *static_cast<session_t*>(sess_ctx);
     std::uint32_t epoch = gate.epoch.load(std::memory_order_seq_cst);
     // The drain is the run of frames since this core last idled; an epoch that moved since
@@ -2637,7 +2627,6 @@ esp_err_t httpd_ws_link_t::on_data_frame(httpd_req_t* req) {
     peer_handle_t handle;
     bool newly_claimed = false;
     bool pending = false;  // this session has not authenticated yet — see session_t::auth_pending
-    bool refused = false;  // refused after its upgrade (#1857) — see queue_refusal
     if (data) {
         const std::lock_guard lock(peers_m_);
         for (session_t* const s : slots_)
@@ -2645,12 +2634,7 @@ esp_err_t httpd_ws_link_t::on_data_frame(httpd_req_t* req) {
                 slot = s;
                 break;
             }
-        // A socket refused after its upgrade (#1857) that spoke before its queued close went
-        // out. It has no slot, so this costs served sessions nothing; it gets the close here
-        // instead, and its frame, already drained, is handled no further.
-        refused = slot == nullptr &&
-                  httpd_sess_get_ctx(req->handle, fd) == gate_.load(std::memory_order_relaxed);
-        if (slot == nullptr && !refused) {
+        if (slot == nullptr) {
             // Consume the pending-handshake row HERE, ahead of the cap test, because this
             // socket has now spoken and the ledger only ever bounded silent ones (#1247).
             // Consuming it also HANDS THE BOUND OVER: past this point the connection is either
@@ -2676,11 +2660,9 @@ esp_err_t httpd_ws_link_t::on_data_frame(httpd_req_t* req) {
             }
             newly_claimed = true;
         }
-        if (!refused) {
-            peer = slot->name;
-            handle = slot->handle;
-            pending = slot->auth_pending;
-        }
+        peer = slot->name;
+        handle = slot->handle;
+        pending = slot->auth_pending;
     }
     // Reclaim the slot on close — armed once, when first claimed (the free_ctx fires on the
     // httpd task at close). Outside peers_m_ so no httpd lock nests under ours.
@@ -2804,10 +2786,6 @@ esp_err_t httpd_ws_link_t::on_data_frame(httpd_req_t* req) {
     // handle_.load(std::memory_order_relaxed)ws_control_frames is off); a stray TEXT/PONG is now
     // drained and ignored.
     if (!data) return ESP_OK;
-    if (refused) {
-        refuse_upgraded(fd);
-        return ESP_OK;  // the shutdown above closes it, as an auth REJECT does
-    }
 
     // Reassembly — the assembler is httpd-task-only, so no lock. The SPA sends one whole TLV
     // per unfragmented BINARY frame (the fast path); a fragmented message chains here.
@@ -2917,6 +2895,7 @@ void httpd_ws_link_t::auth_sweep_work(void* arg) {
         self = gate->link;
         ++gate->depth;
     }
+    self->server_task_.store(current_task(), std::memory_order_relaxed);  // as tx_work does
     self->sweep_auth_deadlines();
     {
         const std::lock_guard lock(gate->m);
@@ -3515,7 +3494,15 @@ void httpd_ws_link_t::queue_send(const session_ref_t& to,
     std::size_t total = 0;
     for (const auto& part : iov) total += part.size();
     tx_block_t* const blk = make_block({}, iov, nullptr);
-    if (stage(to, blk, total, graph::delivery_lane_t{}, in_call)) ring_doorbell(blk, total);
+    if (stage(to, blk, total, graph::delivery_lane_t{}, in_call)) {
+        // An in-call reply past its session's per-drain bound (ADR-0085 §7, #2942) is staged and
+        // goes out when the handler that made it returns (ws_handler), written without waiting:
+        // not inside the app's call, and not by a post from the httpd task to itself (#3091).
+        if (in_call)
+            replies_held_.store(true, std::memory_order_relaxed);
+        else
+            ring_doorbell(to.slot, blk, total);
+    }
     drop_block(blk);
 }
 
@@ -3658,13 +3645,18 @@ void httpd_ws_link_t::note_tx_conflated(const session_ref_t& to) {
     if (to.slot->gen == to.gen) ++to.slot->st.tx_conflated;
 }
 
-void httpd_ws_link_t::ring_doorbell(tx_block_t* blk, std::size_t total) {
-    // The burst's ONE doorbell (#2146), rung after every destination's frame is stored: a
-    // parked drain is woken once and the flush posted once, whatever the peer count. Rung
-    // per frame, as it was, each store could hand the core to the httpd task (higher
-    // priority than most producers) and back: a broadcast to 8 peers cost about 24 task
-    // switches where it now costs about 3 (the post, the httpd task's flush of all 8, the
-    // return to the producer).
+void httpd_ws_link_t::ring_doorbell(session_t* s, tx_block_t* blk, std::size_t total) {
+    // On the httpd task the burst is flushed here (#3091): the staged session after a directed
+    // send, every session once after a broadcast, written without waiting exactly as a posted
+    // flush writes them. The frames were staged by lane first, so the order, the replacements
+    // and the counters are the ones a push from any other task gets.
+    if (run_here([this, s] { (void)flush_egress(s); }) != here_t::OFF_TASK) return;
+    // From any other task, the burst's ONE doorbell (#2146), rung after every destination's
+    // frame is stored: a parked drain is woken once and the flush posted once, whatever the
+    // peer count. Rung per frame, as it was, each store could hand the core to the httpd task
+    // (higher priority than most producers) and back: a broadcast to 8 peers cost about 24
+    // task switches where it now costs about 3 (the post, the httpd task's flush of all 8,
+    // the return to the producer).
     egress_posted();  // a parked drain flushes them now rather than hold them
     const httpd_handle_t h = handle_.load(std::memory_order_relaxed);
     if (h != nullptr && post_flush(h)) return;
@@ -3725,6 +3717,35 @@ bool httpd_ws_link_t::post_flush(httpd_handle_t h) {
     return false;
 }
 
+httpd_ws_link_t::here_t httpd_ws_link_t::run_here(function_ref_t<void()> work) {
+    // Relaxed: a match can only be observed by the task that stored it, and a stale miss on any
+    // other task is the post that task makes anyway.
+    if (server_task_.load(std::memory_order_relaxed) != current_task()) return here_t::OFF_TASK;
+    // Reached from inside a flush (an application log sink that publishes): the frames stay
+    // staged, and the running flush or the link's next event carries them.
+    if (flushing_) {
+        tx_held_.store(true, std::memory_order_relaxed);
+        return here_t::DEFERRED;
+    }
+    // Inside this link's handler frame the frame holds the gate's depth. Anywhere else on the
+    // task (a work item, another link's frame) the work registers on it as tx_work does, so a
+    // destructor on another task joins it; a gate already shut is that destructor's to finish.
+    gate_t* const g = t_serving_link == this ? nullptr : gate_.load(std::memory_order_relaxed);
+    if (g != nullptr) {
+        const std::lock_guard lock(g->m);
+        if (g->link == nullptr) return here_t::DEFERRED;
+        ++g->depth;
+    }
+    work();
+    if (g == nullptr) return here_t::RAN;
+    {
+        const std::lock_guard lock(g->m);
+        --g->depth;
+    }
+    g->cv.notify_all();
+    return here_t::RAN;
+}
+
 void httpd_ws_link_t::send_in_call(const session_ref_t& to,
                                    std::span<const std::span<const std::byte>> iov) {
     // The #1494 fork: a reply serviced ON the httpd task writes to the socket HERE, and the
@@ -3747,17 +3768,18 @@ void httpd_ws_link_t::send_in_call(const session_ref_t& to,
     // below, and that path's refusals, #2942.)
     //
     // It is also the shape that cannot strand a slot in ANY ESP-IDF, which is the other
-    // half of #1494's report. Above this component's floor (`idf: ">=5.5.5"`) the enqueue
-    // verdict is trustworthy — `httpd_queue_work` reserves its mbox slot through a counting
-    // semaphore before the `sendto`, so ESP_OK means the item will run and release its slot
-    // (#949; @ref condemn records the same floor, and the pre-floor ESP_OK-that-lies it
-    // displaced). Below it, the silent bin was real, and a dropped work item stranded the
-    // buffer it carried. A reply that holds no frame of the session's is immune to that
-    // whether the verdict lies or not.
+    // half of #1494's report. On the ESP-IDF versions this component requires
+    // (idf_component.yml) the enqueue verdict is trustworthy: `httpd_queue_work` reserves its
+    // mbox slot through a counting semaphore before the `sendto`, so ESP_OK means the item will
+    // run and release its slot (#949; @ref condemn records the same floor, and the pre-floor
+    // ESP_OK-that-lies it displaced). Below it, the silent bin was real, and a dropped work item
+    // stranded the buffer it carried. A reply that holds no frame of the session's is immune to
+    // that whether the verdict lies or not.
     //
-    // The fan-out/push path is NOT rerouted here. It is issued from producer tasks, which
-    // is precisely the case the queue exists for, and it is conflated per peer (#2095),
-    // which a reply must never be: the requester is waiting for THIS frame.
+    // A push (the fan-out, a retained directed send) does not come here. It is staged in
+    // the session's queue by its lane, conflated per peer (#2095), which a reply must never
+    // be: the requester is waiting for THIS frame. Made on this task, it is then flushed in
+    // the call (ring_doorbell, #3091).
     const httpd_handle_t h = handle_.load(std::memory_order_relaxed);
     if (h == nullptr) return;
     // The same re-resolve @ref queue_send opens with, for the same reason: a departed or
@@ -3979,9 +4001,9 @@ void httpd_ws_link_t::condemn(int fd) {
     // entry ahead of it costs a full send bound on a stalled socket. On silicon the close
     // was asked for repeatedly and never took effect; the fd kept failing for two minutes.
     //
-    // The FIFO argument is the WHOLE of it: this component's floor is `idf: ">=5.5.5"`
-    // (#949), where `httpd_queue_work` reserves its mbox slot through a counting semaphore
-    // before the `sendto`, so a full queue is an ESP_FAIL the caller sees and an ESP_OK
+    // The FIFO argument is the WHOLE of it: on the ESP-IDF versions this component requires
+    // (idf_component.yml, #949) `httpd_queue_work` reserves its mbox slot through a counting
+    // semaphore before the `sendto`, so a full queue is an ESP_FAIL the caller sees and an ESP_OK
     // means the item will run. The older reading — an ESP_OK that lies, because the bare
     // non-blocking `sendto` overflowed into lwIP's silent bin — describes the PRE-floor
     // server only, and an audit of #1494 that took it as current derived a permanently
@@ -4007,11 +4029,6 @@ void httpd_ws_link_t::condemn(int fd) {
     // the one that cannot lean on live_fd for identity; it tests the server's own
     // `httpd_ws_get_fd_info` before reaching here instead. See sweep_pending_handshakes.
     if (::shutdown(fd, SHUT_RDWR) != 0) ESP_LOGW(kTag, "shutdown failed fd=%d (%d)", fd, errno);
-    // Best-effort belt: if the control socket does have room, this reaps the session a
-    // select cycle sooner. Its return is deliberately not trusted — see above — so a
-    // failure is logged at debug and nothing depends on it.
-    if (httpd_sess_trigger_close(handle_.load(std::memory_order_relaxed), fd) != ESP_OK)
-        ESP_LOGD(kTag, "trigger_close not queued fd=%d (the shutdown carries the close)", fd);
 }
 
 void httpd_ws_link_t::note_tx_skip(const session_ref_t& to) {
@@ -4338,6 +4355,9 @@ void httpd_ws_link_t::tx_work(void* arg) {
         if (owner == nullptr) return;
         ++gate->depth;
     }
+    // The httpd task, provably: latched at the link's first work item as at its first handshake
+    // or frame, so run_here knows it from the earliest of the three.
+    owner->server_task_.store(current_task(), std::memory_order_relaxed);
     // Cleared BEFORE the walk: a frame stored after the walk has passed its session sees the
     // flag clear and posts the next flush itself (post_flush).
     owner->flush_posted_.store(false, std::memory_order_seq_cst);
@@ -4349,30 +4369,53 @@ void httpd_ws_link_t::tx_work(void* arg) {
     gate->cv.notify_all();
 }
 
-bool httpd_ws_link_t::flush_egress() {
-    // Runs on the httpd task only — from tx_work, from a drain parked for idle (pace_rx), or
-    // from the handler entry when a frame is held (ws_handler), where nothing of this task's
-    // is mid-write. Every session is offered its turn; one whose socket is full returns at
-    // once, so no peer's socket is waited on here and the slowest peer sets nobody's rate but
-    // its own. The same fixed on-stack chunk and resumable scan the broadcast walks
-    // (kFanoutChunk), for the same reasons.
-    tx_held_.store(false, std::memory_order_relaxed);
-    session_t* batch[kFanoutChunk];
-    std::size_t next = 0;
-    bool progress = false;
-    for (bool more = true; more;) {
-        std::size_t n = 0;
-        {
-            const std::lock_guard lock(peers_m_);
-            while (next < slots_.size() && n < kFanoutChunk) batch[n++] = slots_[next++];
-            more = next < slots_.size();
-        }
-        for (std::size_t i = 0; i < n; ++i) progress = flush_peer(batch[i]) || progress;
+bool httpd_ws_link_t::flush_egress(session_t* only) {
+    // Runs on the httpd task only — from tx_work, from a drain parked for idle (pace_rx), from
+    // the handler entry when a frame is held (ws_handler), or in place of a post (run_here),
+    // where nothing of this task's is mid-write. Every session is offered its turn, or @p only;
+    // one whose socket is full returns at once, so no peer's socket is waited on here and the
+    // slowest peer sets nobody's rate but its own. The same fixed on-stack chunk and resumable
+    // scan the broadcast walks (kFanoutChunk), for the same reasons.
+    //
+    // A session writes at most two frames per turn, so a walk goes round again while one still
+    // has frames waiting. kFlushRounds rounds write everything staged when the flush began: a
+    // session holds one frame on the wire and at most kTxWaitDepth waiting, two per round. A
+    // frame staged later on another task posts its own flush (tx_work cleared flush_posted_
+    // before this walk) and one staged on this task is flushed where it is staged, so the
+    // bound only leaves waiting what arrived during the walk from here, held for the link's
+    // next event. A walk for @p only takes the same rounds over that one session.
+    static constexpr std::size_t kFlushRounds = (kTxWaitDepth + 1 + 1) / 2;
+    if (only == nullptr) {
+        tx_held_.store(false, std::memory_order_relaxed);
+        replies_held_.store(false, std::memory_order_relaxed);
     }
+    flushing_ = true;
+    session_t* batch[kFanoutChunk];
+    bool progress = false;
+    bool backlog = true;
+    for (std::size_t round = 0; backlog && round < kFlushRounds; ++round) {
+        backlog = false;
+        std::size_t next = 0;
+        for (bool more = true; more;) {
+            std::size_t n = 0;
+            if (only != nullptr) {
+                batch[n++] = only;
+                more = false;
+            } else {
+                const std::lock_guard lock(peers_m_);
+                while (next < slots_.size() && n < kFanoutChunk) batch[n++] = slots_[next++];
+                more = next < slots_.size();
+            }
+            for (std::size_t i = 0; i < n; ++i)
+                progress = flush_peer(batch[i], backlog) || progress;
+        }
+    }
+    flushing_ = false;
+    if (backlog) tx_held_.store(true, std::memory_order_relaxed);
     return progress;
 }
 
-bool httpd_ws_link_t::flush_peer(session_t* s) {
+bool httpd_ws_link_t::flush_peer(session_t* s, bool& backlog) {
     const httpd_handle_t h = handle_.load(std::memory_order_relaxed);
     bool progress = false;
     // The frame on the wire, then at most one newer: a peer whose producer outpaces its
@@ -4439,12 +4482,10 @@ bool httpd_ws_link_t::flush_peer(session_t* s) {
         if (out == tx_outcome_t::HELD) {
             // The socket is full: the frame stays where it is. ESP-IDF's server selects for
             // READ only, so there is no writable event to wait on; what moves a held frame on
-            // is this link's own events, and no timer or clock read: a socket that took bytes
-            // now is offered the rest on the next pass (the re-post below); otherwise the next
-            // frame posted on this link, the next frame any of its peers sends (ws_handler), a
-            // parked drain, or the application's flush_held().
+            // is this link's own events, and no timer or clock read: the next frame staged on
+            // this link, the next frame any of its peers sends (ws_handler), a parked drain, or
+            // the application's sweep() or flush_held().
             tx_held_.store(true, std::memory_order_relaxed);
-            if (moved && h != nullptr) (void)post_flush(h);
             return progress || moved;
         }
         if (out == tx_outcome_t::SENT && !owns_httpd_) {
@@ -4467,13 +4508,11 @@ bool httpd_ws_link_t::flush_peer(session_t* s) {
         progress = true;
     }
     // Two frames out and a third may be waiting: the other peers take their turn first, and
-    // a re-posted flush brings this one back.
-    bool more = false;
+    // the flush's next round brings this one back (flush_egress).
     {
         const std::lock_guard lock(s->tx_m);
-        more = s->tx_head != nullptr;
+        backlog |= s->tx_head != nullptr;
     }
-    if (more && h != nullptr) (void)post_flush(h);
     return progress;
 }
 
@@ -4529,14 +4568,19 @@ std::uint64_t httpd_ws_link_t::sweep(std::uint64_t now, std::uint64_t deadline) 
     // socket offered its socket again (#2979), so an application that only sweeps never leaves
     // a refused frame waiting on a quiet link longer than its own sweep cadence.
     const httpd_handle_t h = handle_.load(std::memory_order_relaxed);
-    if (((frozen != 0) | tx_held_.load(std::memory_order_relaxed)) && h != nullptr)
-        (void)post_flush(h);
+    const bool flush = (frozen != 0) | tx_held_.load(std::memory_order_relaxed);
     auth_cutoff_.store(deadline, std::memory_order_relaxed);
+    // Called on the httpd task, both run here; from any other task they are posted to it.
+    if (h == nullptr || run_here([this, flush, expired] {
+                            if (flush) (void)flush_egress();
+                            if (expired != 0) sweep_auth_deadlines();
+                        }) != here_t::OFF_TASK)
+        return sw.next;
+    if (flush) (void)post_flush(h);
     // A refused submit is counted with the link's other refused work (#2954); the next check finds
     // the same sessions still expired and posts again.
-    if (expired != 0 && h != nullptr &&
-        httpd_queue_work(h, &httpd_ws_link_t::auth_sweep_work,
-                         gate_.load(std::memory_order_relaxed)) != ESP_OK)
+    if (expired != 0 && httpd_queue_work(h, &httpd_ws_link_t::auth_sweep_work,
+                                         gate_.load(std::memory_order_relaxed)) != ESP_OK)
         work_post_refused_.fetch_add(1, std::memory_order_relaxed);
     return sw.next;
 }
@@ -4561,10 +4605,12 @@ void httpd_ws_link_t::flush_held() {
     // The application's own tick, for a link that has gone quiet with a frame still held on a
     // full socket: nothing else would offer it the socket again. sweep() does the same
     // (#2979); this is the call for an application that wants it without the liveness check.
-    // No clock is read here; the caller's cadence is the whole policy. One flush, as any post
-    // makes.
+    // No clock is read here; the caller's cadence is the whole policy. One flush: in place on
+    // the httpd task, posted from any other.
     const httpd_handle_t h = handle_.load(std::memory_order_relaxed);
-    if (tx_held_.load(std::memory_order_relaxed) && h != nullptr) (void)post_flush(h);
+    if (tx_held_.load(std::memory_order_relaxed) && h != nullptr &&
+        run_here([this] { (void)flush_egress(); }) == here_t::OFF_TASK)
+        (void)post_flush(h);
     release_drain();  // and end a parked drain the idle pass has not ended (#2958)
 }
 
@@ -4653,7 +4699,8 @@ void httpd_ws_link_t::queue_send_retained(const session_ref_t& to,
                                           const graph::value_t& value,
                                           const graph::delivery_lane_t& lane) {
     tx_block_t* const blk = make_retained(head, value);
-    if (stage(to, blk, value.total_length(), lane)) ring_doorbell(blk, value.total_length());
+    if (stage(to, blk, value.total_length(), lane))
+        ring_doorbell(to.slot, blk, value.total_length());
     drop_block(blk);
 }
 
@@ -4746,7 +4793,7 @@ void httpd_ws_link_t::fan_out(function_ref_t<tx_block_t*()> build, std::size_t t
         }
         for (std::size_t i = 0; i < n; ++i) staged = stage(targets[i], blk, total, lane) || staged;
     }
-    if (staged) ring_doorbell(blk, total);
+    if (staged) ring_doorbell(nullptr, blk, total);
     drop_block(blk);
 }
 
@@ -4823,20 +4870,8 @@ void httpd_ws_link_t::peer_resolution_t::send(std::span<const std::span<const st
         }
         to = session_ref_t{slot, gen_};
     }
-    if (t_serving_link == owner) {
-        // In-call (#1494): the socket write happens now, from memory alive for the call, so
-        // there is nothing to retain — the gathered in-call path, over head ++ links.
-        std::array<std::span<const std::byte>, 8> iov;
-        if (head.size() + value.link_count() > iov.size()) {
-            owner->note_enqueue_drop(owner->live_fd(to), value.total_length());
-            return;
-        }
-        std::size_t n = 0;
-        for (const auto& part : head) iov[n++] = part;
-        for (const view::view_t& l : value.links()) iov[n++] = l.bytes();
-        owner->send_in_call(to, std::span<const std::span<const std::byte>>(iov.data(), n));
-        return;
-    }
+    // Staged by lane on every task, and on the httpd task flushed where it is staged
+    // (ring_doorbell, #3091).
     owner->queue_send_retained(to, head, value, lane);
 }
 
@@ -5056,20 +5091,26 @@ bool httpd_ws_link_t::close_peer(std::string_view peer) {
         }
     }
     if (to.slot == nullptr) return false;  // no served session answers to that name
-    // From `memory.state`, failable, one per call: this is an administrative action, not a
-    // data-path one, so it does not draw on the frame path's storage. A revocation competing
-    // with the fan-out for TX memory would be exactly backwards — it is most needed when the
-    // frame path is under pressure.
+    // On the httpd task the close runs here (#3091), and `true` means it has run. Inside the
+    // named session's own handler frame it goes ahead of the reply to that frame, which then
+    // finds the session closed and is counted in `tx_to_dead_peer`. Reached from inside a
+    // flush, nothing was initiated.
+    const here_t here = run_here([this, to] { close_ref(to); });
+    if (here != here_t::OFF_TASK) return here == here_t::RAN;
+    // From any other task, a work item. From `memory.state`, failable, one per call: this is an
+    // administrative action, not a data-path one, so it does not draw on the frame path's storage.
+    // A revocation competing with the fan-out for TX memory would be exactly backwards — it is most
+    // needed when the frame path is under pressure.
     auto* const req = mem::make_in<close_req_t>(*g->src, g, to);
     if (req == nullptr) return false;
     // The honest half of the contract, and the whole reason #1146 was blocked on a transport
-    // fact rather than on effort. Above the component's ESP-IDF floor (>=5.5.5) this verdict
-    // means what it says: `httpd_queue_work` reserves the control mbox slot through a
-    // counting semaphore BEFORE its `sendto`, so ESP_OK implies the item will run and a full
-    // queue is a visible ESP_FAIL. Below that floor the enqueue was a bare non-blocking
-    // `sendto` whose datagram lwIP could bin while still reporting success (#944/#949) — on
-    // which a `true` here would have been a security-relevant lie, told precisely when the
-    // queue is fullest, which is when a stalling peer most needs revoking.
+    // fact rather than on effort. On the ESP-IDF versions the component requires
+    // (idf_component.yml) this verdict means what it says: `httpd_queue_work` reserves the control
+    // mbox slot through a counting semaphore BEFORE its `sendto`, so ESP_OK implies the item will
+    // run and a full queue is a visible ESP_FAIL. Below that floor the enqueue was a bare
+    // non-blocking `sendto` whose datagram lwIP could bin while still reporting success (#944/#949)
+    // — on which a `true` here would have reported a state that is not true, and would have done
+    // so when the queue is fullest, which is when a stalling peer most needs revoking.
     if (httpd_queue_work(h, &httpd_ws_link_t::close_work, req) != ESP_OK) {
         mem::drop_in(*g->src, req);
         return false;  // refused: nothing was initiated, and the caller may retry
@@ -5098,6 +5139,7 @@ void httpd_ws_link_t::close_work(void* req_arg) {
         if (owner == nullptr) return;  // the link is gone; the session is not ours to close
         ++req->gate->depth;
     }
+    owner->server_task_.store(current_task(), std::memory_order_relaxed);  // as tx_work does
     owner->close_ref(req->to);
     {
         // `owner` may be DESTROYED by now — the departure this close provokes reaches the

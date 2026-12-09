@@ -120,6 +120,10 @@ class server_t {
      * @param ctx      Optional pre-existing session context — a CO-TENANT's, when the
      *                 test is exercising descriptor reuse on the shared server.
      * @param free_fn  Its destructor, run when that session closes or changes ctx.
+     *
+     * After the upgrade the registered `ws_post_handshake_cb` runs, as `httpd_uri.c` calls it
+     * once the route is latched; a non-`ESP_OK` answer closes the session again.
+     *
      * @return True when the handshake was answered and the session exists. Ignorable: the
      *         suites that predate the predicate register none, and a route without one
      *         admits unconditionally, exactly as an unset `ws_pre_handshake_cb` does.
@@ -185,6 +189,14 @@ class server_t {
     void set_preempting(bool on);
     /** @brief Items `httpd_queue_work` has accepted, ever: the link's doorbells. */
     [[nodiscard]] std::size_t work_posted() const;
+    /**
+     * @brief Enqueues (`httpd_queue_work` and `httpd_sess_trigger_close`, accepted or not)
+     *        made, ever, by a thread while it was acting as the server task: inside
+     *        @ref open_session, @ref deliver_frame, @ref run_one or @ref run_pending.
+     *
+     * The observable for "the link makes no control-queue post from the server task".
+     */
+    [[nodiscard]] std::size_t server_thread_posts() const;
 
     /**
      * @brief Deliver one WebSocket frame to @p fd's LATCHED handler, as the server task
@@ -327,6 +339,17 @@ class server_t {
      */
     [[nodiscard]] std::size_t waited_writes(int fd) const;
     /**
+     * @brief Writes on @p fd made with `MSG_DONTWAIT`, whatever they returned: a flush's
+     *        writes, as against an in-call write within the send bound.
+     */
+    [[nodiscard]] std::size_t nonblocking_writes(int fd) const;
+    /**
+     * @brief Run @p hook once, on the writing thread, at the start of the next raw socket
+     *        write, before it is counted or scripted: the instant a flush is inside a write.
+     *        One-shot; an empty function disarms it.
+     */
+    void set_write_hook(std::function<void(int fd)> hook);
+    /**
      * @brief The RAW `shutdown` on @p fd, reached through `--wrap=shutdown`.
      *
      * Marks the socket shut (see @ref session_t::shut). It does NOT free the descriptor:
@@ -364,11 +387,13 @@ class server_t {
     std::map<int, session_t> sessions_;
     std::deque<std::function<void()>> queue_;
     std::function<void()> frame_hook_;
+    std::function<void(int)> write_hook_; /**< @brief See @ref set_write_hook. */
     std::size_t free_ctx_calls_ = 0;
     std::size_t frames_sent_ = 0;
     std::vector<sent_frame_t> sent_frames_; /**< @brief See @ref sent_frames. */
     std::map<int, std::size_t> writes_;
     std::map<int, std::size_t> waited_;          /**< @brief See @ref waited_writes. */
+    std::map<int, std::size_t> nonblocking_;     /**< @brief See @ref nonblocking_writes. */
     std::map<int, std::vector<std::byte>> wire_; /**< @brief See @ref wire. */
     std::map<int, std::size_t> parsed_; /**< @brief Wire bytes already parsed into frames. */
     bool queue_refusing_ = false;
@@ -377,6 +402,7 @@ class server_t {
     std::size_t queue_drops_ = 0;         /**< @brief Enqueues a full mbox refused. */
     std::uint64_t lru_clock_ = 0;         /**< @brief httpd's `httpd_data::lru_counter`. */
     std::size_t work_posted_ = 0;         /**< @brief See @ref work_posted. */
+    std::size_t server_thread_posts_ = 0; /**< @brief See @ref server_thread_posts. */
     std::atomic<bool> preempting_{false}; /**< @brief See @ref set_preempting. */
 };
 
@@ -433,6 +459,9 @@ struct route_t {
      * asymmetry is why it lives on the route and is consulted only at open time.
      */
     esp_err_t (*pre_handshake)(httpd_req_t*) = nullptr;
+    /** @brief The registration's `ws_post_handshake_cb`, run by @ref server_t::open_session
+     *         right after the upgrade; read from the route the same way. */
+    esp_err_t (*post_handshake)(httpd_req_t*) = nullptr;
 };
 
 /** @brief The route a handshake would latch right now (null handler => unregistered). */

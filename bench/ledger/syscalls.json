@@ -206,6 +206,15 @@
       "goal": 2,
       "moved_by": "#2137 (seeded from the peer-cost study)",
       "basis": "httpd_queue_work: sendto + recvfrom on the control socket (2), then httpd_ws_send_frame_async: 2 lwip_send (header, payload). Goal: one doorbell per burst (#2136 egress), leaving the 2 lwip_send."
+    },
+    {
+      "id": "httpd-ws push on the server task, per peer",
+      "target": "MID",
+      "source": "static",
+      "value": 1,
+      "goal": null,
+      "moved_by": "#3091 (a push on the server task is flushed in the call)",
+      "basis": "No control message: the frame is staged, then flushed in the call, one gathered sendmsg with MSG_DONTWAIT (header and payload, #2891)."
     }
   ],
   "_counted": "The wrappers interposed are read, write, readv, writev, recv, recvfrom, recvmsg, send, sendto, sendmsg, poll, ppoll, select and epoll_wait (and the fortified _chk forms). A syscall outside that set (epoll_pwait, accept4, recvmmsg, futex, ...) is not counted: futex is a disclosed gap (the peer-cost study measured 0.00 per frame), and a link moving to an uncounted call would read as a fall here, so such a change must extend the wrapper set."

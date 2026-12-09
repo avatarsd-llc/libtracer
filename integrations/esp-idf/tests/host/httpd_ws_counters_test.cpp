@@ -292,6 +292,8 @@ void test_condemn_is_counted() {
     if (to != nullptr) {
         to->send(std::span<const std::byte>(kBody));
         drain();
+        link->flush_held();  // the application's tick offers the held rest its socket
+        drain();
     }
     check(link->stats().sessions_condemned == 1, "the cut-off-frame teardown IS counted");
 
@@ -321,21 +323,20 @@ void test_condemned_peer_leaves_the_facet() {
     tr::net::transport_t* const to = link->peer_link(name);
     if (to != nullptr) {
         to->send(std::span<const std::byte>(kBody));
-        // EXACTLY the flush items, and the count matters. The last is the flush whose
-        // cut-off frame condemns the peer; condemn() then enqueues httpd_sess_trigger_close
-        // BEHIND it, and running that second item deletes the session, runs free_ctx ->
-        // reclaim_slot, and clears `open` — closing the very gap under test.
-        //
-        // Both earlier versions of this case got that wrong and were caught by ablation,
-        // not by review: drain() reaped through reap_shut(), and a run_one() LOOP ran the
-        // queued close. Each passed with the fix reverted, because by the time they
-        // looked, the slot was no longer `open` and the `!dead` filter was irrelevant.
-        // Those steps leave the session exactly where condemn() leaves it on silicon: shut
-        // and dead, still holding its slot, waiting for a select round that has not come.
+        // EXACTLY the flush items, and the count matters: no reap. drain() reaps through
+        // reap_shut(), which deletes the session, runs free_ctx -> reclaim_slot and clears
+        // `open` — closing the very gap under test. An earlier version of this case got that
+        // wrong and was caught by ablation, not by review: it passed with the fix reverted,
+        // because by the time it looked, the slot was no longer `open` and the `!dead`
+        // filter was irrelevant. These steps leave the session exactly where condemn()
+        // leaves it on silicon: shut and dead, still holding its slot, waiting for a select
+        // round that has not come.
         // TWO items since a frame is one write (#2891): the first flush puts part of the
-        // frame on the socket and re-posts itself, the second meets the hard error.
+        // frame on the socket and holds the rest, and the flush the application's tick posts
+        // meets the hard error.
         check(fake_httpd::instance().run_one(), "the queued send ran");
-        check(fake_httpd::instance().run_one(), "and its re-posted rest ran");
+        link->flush_held();
+        check(fake_httpd::instance().run_one(), "and the held rest ran on the application's tick");
     }
     check(link->stats().sessions_condemned == 1, "the peer was condemned");
 

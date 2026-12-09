@@ -238,7 +238,11 @@ FOOTPRINT_PINS = {
     # message; receive drops are counted by cause. Static RAM unchanged (component 50,244 B).
     # 34,541 -> 34,785 B (+244): #3070, a flat httpd link answers its link epoch and its
     # pushes carry it (send_on, the retained send_to). Component static RAM +4 B (50,248 B).
-    "WebSocket (httpd server + client link)": 34785,
+    # 34,785 -> 34,949 B (+164, #3091): a push on the httpd task is flushed in the call, the
+    # refused upgrade's close moves to the post-handshake callback, and in-call replies past
+    # their session's bound go out as their handler returns. Static RAM unchanged (component
+    # 50,248 B).
+    "WebSocket (httpd server + client link)": 34949,
 }
 
 

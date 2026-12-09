@@ -45,6 +45,7 @@ menu "libtracer"
         select LIBTRACER_BUS_LINKS
         select HTTPD_WS_SUPPORT
         select HTTPD_WS_PRE_HANDSHAKE_CB_SUPPORT if HTTPD_WS_SUPPORT
+        select HTTPD_WS_POST_HANDSHAKE_CB_SUPPORT if HTTPD_WS_SUPPORT
         help
             Compile httpd_ws_link_t, the esp_http_server-backed WebSocket SERVER
             link (e.g. the SPA at /tracer-ws). It serves many inbound sessions
@@ -79,6 +80,16 @@ menu "libtracer"
             because the upstream symbol depends on it and because that same
             config already gates whether httpd_ws_link.cpp compiles at all; a
             build without it selects nothing.
+
+            CONFIG_HTTPD_WS_POST_HANDSHAKE_CB_SUPPORT is selected the same way:
+            a peer refused after its upgrade (admission_verdict_t::
+            REFUSE_AFTER_UPGRADE) reads its close code from the frame the link
+            writes in ws_post_handshake_cb, which the server calls right after
+            it writes the 101.
+
+            The link also requires CONFIG_HTTPD_QUEUE_WORK_BLOCKING=n (the
+            default); a build with it set stops at compile time with that
+            message.
 
             WHICH plane you get is decided by the TARGET, not by this bool (#947):
 
