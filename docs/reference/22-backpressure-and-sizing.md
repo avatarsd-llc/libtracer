@@ -168,9 +168,12 @@ queue or shed — and what every other stage does instead.
   task: its flush writes without waiting, only a newer SAMPLE of the same path replaces a
   waiting frame (counted in `tx_conflated`), and a frame offered to its full queue is refused
   and counted. A push made on the httpd task itself (from a frame handler or a work item) is
-  staged the same way and flushed in the call, with no control-queue post (#3091). A held frame
-  resumes on the link's own events (the next push, an inbound frame, or the app's
-  `sweep(now)` or `flush_held()`), a bounded number of writes per event, never on a timer, and a full queue never strikes
+  staged the same way and flushed in the call, with no control-queue post (#3091): a broadcast
+  flushes every session, a directed push its own session only. A held frame, or one a write
+  left partly written, resumes on the link's own events (a broadcast or a push from another
+  task, an inbound frame, or the app's `sweep(now)` or `flush_held()`), at most 5 rounds of
+  writes per flush, never on a timer; a frame larger than the socket's free send buffer
+  completes only on those events, so an app calls `sweep` or `flush_held` from its loop, and a full queue never strikes
   a peer. On an otherwise quiet link the app's sweep cadence bounds how long a refused frame
   waits (#2979). A peer
   holds at most `kTxLargePerPeer` (1) block of the large class; a further large frame for it is
@@ -178,7 +181,8 @@ queue or shed — and what every other stage does instead.
   reading is closed only by the application's liveness check (`sweep`, #2198). In-call replies
   bypass the slots up to the session's per-drain reply bound (a quarter of lwIP's send buffer);
   past it they take the session's own control lane, so one session's replies never hold the
-  shared httpd task (#2942); that lane is flushed in the same call, without waiting (#3091). While that lane holds such a reply, every later in-call reply to
+  shared httpd task (#2942); they go out when the handler that made them returns, written in
+  place without waiting, never by a post from the httpd task (#3091). While that lane holds such a reply, every later in-call reply to
   the session queues behind it, so this link's in-call replies to one session leave in the
   order they were made (#2971). That is a property of this link, not a protocol promise:
   deferred `AWAIT` replies, replies from other tasks and forwarded replies are not ordered by
