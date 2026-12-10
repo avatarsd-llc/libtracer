@@ -607,6 +607,10 @@ owner wired was the owner's alone. §12 Q2 kept that test in force on a node wit
 5. **With no resolver installed every caller has both rights**, as at every other gate of the open
    default. This **reverses §12 Q2 for `:subscribers[]`**: the identity rule that held without
    enforcement is gone there. It still holds for `:acl` (§3.3).
+6. **A clear or replace MUST land only on the entry that was judged.** If slot `N` no longer holds
+   the entry its rights were judged against, a replace is refused `tr::access::denied`, and a
+   clear clears nothing and answers as a clear of an empty slot. The same applies to a slot that
+   was judged empty and has been filled since.
 
 **Why.** The creator of an entry is not the party the entry acts on. The rights that a subscription
 exercises are reading A and writing B, so the ACLs on A and B are where a deployment says who may
