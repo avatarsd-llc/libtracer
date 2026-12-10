@@ -14,17 +14,19 @@ than for nothing.
 
 - **A `:` field is a path under its vertex.** It has no ACL of its own: reading any field, `:acl`
   included, needs READ on the vertex, and writing one needs WRITE.
-- **Subscribing is a read.** Appending to `:subscribers[]` needs READ on the **source** vertex,
-  because a subscription delivers what a read would. The dual question, "who may write into
-  me?", is the *target's* WRITE bit, evaluated at delivery
+- **Subscribing is a read of the source and a write of the target.** Appending to
+  `:subscribers[]` needs READ on the **source** vertex, because a subscription delivers what a
+  read would, and WRITE on the **target**, the dual question "who may write into me?", which is
+  evaluated again at every delivery
   ([reference/13 §Delivery and the two ACLs](../reference/13-network-formation.md)).
 - **Creating is a write to the parent.** `:children[]` creation, a creation hook and the creator
   endpoint all ask for WRITE.
 - **Writing `:acl` is not a right.** Only the owner, the empty local caller, may do it, so a
   subject holding both bits still cannot rewrite the policy. Remote administration goes through
   an owner-app vertex ([reference/13](../reference/13-network-formation.md)).
-- **A `:subscribers[N]` slot is its holder's.** A subject with READ may clear or replace its own
-  slot, never another's or the owner's.
+- **Any party clears a subscription it could have made.** A subject with READ on the source and
+  WRITE on the target may clear or replace a `:subscribers[N]` slot, whoever made it; without
+  WRITE on the target it may not, not even its own.
 - **A bit outside READ|WRITE is refused at install** with `TYPE_MISMATCH`, so a retired right is
   never stored and left inert.
 - **Nothing here is conditional** — the target builds and runs under every CI leg.

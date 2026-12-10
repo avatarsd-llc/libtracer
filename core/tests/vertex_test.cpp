@@ -212,7 +212,7 @@ void test_edges_snapshot_clear_latch() {
 
 /**
  * @brief A slot write is checked against the edge it lands on (RFC-0036 §3.4): the identity
- *        @ref vertex_t::edge_holder hands back is what `replace_edge` and `clear_edge` compare
+ *        @ref vertex_t::edge_at hands back is what `replace_edge` and `clear_edge` compare
  *        under their own lock, so a slot cleared and reused between the check and the write
  *        refuses the write and keeps the edge that now occupies it.
  */
@@ -225,7 +225,7 @@ void test_slot_write_checked_against_its_edge() {
         return s;
     };
     check(v.add_edge(mk_edge("a")) == 0, "a's edge lands in slot 0");
-    const tr::graph::remote_ptr_t seen = v.edge_holder(0);  // the holder check
+    const tr::graph::remote_ptr_t seen = v.edge_at(0).remote;  // the slot gate
     check(seen != nullptr && seen->caller() == "a", "the check sees a's edge");
     check(v.clear_edge(0), "a clears its own slot");
     check(v.add_edge(mk_edge("b")) == 0, "b's append reuses the cleared slot 0");
@@ -233,15 +233,15 @@ void test_slot_write_checked_against_its_edge() {
     check(v.replace_edge(0, mk_edge("a"), seen.get()) == vertex_t::edge_replace_t::EDGE_CHANGED,
           "a replace checked against a's edge does not land on b's");
     check(!v.clear_edge(0, nullptr, nullptr, nullptr, seen.get()), "…and neither does a clear");
-    const tr::graph::remote_ptr_t now = v.edge_holder(0);
+    const tr::graph::remote_ptr_t now = v.edge_at(0).remote;
     check(now != nullptr && now->caller() == "b", "b's edge still holds slot 0");
 
     check(v.replace_edge(0, mk_edge("b"), now.get()) == vertex_t::edge_replace_t::REPLACED_ACTIVE,
           "a replace checked against the edge it lands on proceeds");
-    const tr::graph::remote_ptr_t after = v.edge_holder(0);
+    const tr::graph::remote_ptr_t after = v.edge_at(0).remote;
     check(v.clear_edge(0, nullptr, nullptr, nullptr, after.get()), "…and so does a clear");
-    check(v.edge_holder(0) == nullptr, "a cleared slot has no holder");
-    check(v.edge_holder(9) == nullptr, "nor does a slot past the end");
+    check(v.edge_at(0).remote == nullptr, "a cleared slot has no edge");
+    check(v.edge_at(9).remote == nullptr, "nor does a slot past the end");
 }
 
 void test_snapshot_under_concurrent_add() {

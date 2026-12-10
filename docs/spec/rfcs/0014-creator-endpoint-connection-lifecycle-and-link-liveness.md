@@ -520,6 +520,13 @@ of owner-mediated d2d therefore has a **hard dependency** on a remote-owned-subs
 surface (existing multi-hop `SUBSCRIBER` semantics, or a companion RFC). This RFC's #407 claim is
 scoped to the link plane accordingly.
 
+> **Forward note ([RFC-0036](0036-two-rights-fields-are-paths-under-their-vertex.md) Amendment 1,
+> 2026-12-10).** Who may originate or remove such a subscription is no longer tied to who made it:
+> any party with READ on the producer and WRITE on the target creates, toggles or clears it through
+> the producer's `:subscribers[]`, the orchestrator included. For a target on another node, WRITE is
+> judged on the connection vertex the subscription delivers through. The origination surface itself
+> (which multi-hop `SUBSCRIBER` spelling an orchestrator writes) is still outside this RFC.
+
 **Teardown, soft vs hard.** *Soft* = drop the last binding → the `DIAL` link goes dormant, the vertex
 persists, self-heals on next use (the orchestrator-facing act is removing the routed subscription —
 see the dependency above). *Hard* = `NAME` → `retire()` → the vertex is gone. On a hard retire, any

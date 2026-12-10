@@ -1980,42 +1980,6 @@ graph_t::gate_verdict_t graph_t::acl_judge(vertex_t* v, std::string_view caller,
     return verdict;
 }
 
-bool graph_t::may_write_slot(vertex_t* v, std::size_t slot, std::string_view caller,
-                             remote_ptr_t& edge) const {
-    // The edge the slot verb is checked against, the owner's included. The share keeps the
-    // record, and so the identity the verb compares, alive. Nothing is disclosed before READ.
-    edge = v->edge_holder(slot);
-    if (caller.empty()) return true;  // Rule 2: the owner passes as the owner
-    // READ first, so a caller without it learns nothing about slot N (§3.4, Order).
-    // The slot verb lands only on `edge`, which a retire clears: the slot verb is this write's
-    // re-test.
-    if (subject_lookup_.installed() &&
-        acl_judge(v, caller, acl_right_t::READ) != gate_verdict_t::ALLOWED)
-        return false;
-    // Rule 1: a slot past the end, a cleared slot and an edge with an empty stored context
-    // have no holder, so each is the owner's alone, and the lookup never runs on it (#905).
-    if (edge == nullptr || edge->caller().empty()) return false;
-    const std::string_view held = edge->caller();
-    const auto settled = subject_lookup_.get_settled(kHookSettleReads);
-    if (!settled) return false;
-    const auto lookup = *settled;
-    // Rule 4: with no resolver, the stored contexts are compared byte for byte (§12 Q1).
-    if (lookup.fn == nullptr) return held == caller;
-    // Rule 3: both resolve, to the same unreserved token. A failure on either side is "not the
-    // holder", so an edge whose creator no longer resolves is the owner's.
-    std::array<std::byte, kSubjectFrameBytes> a_bytes;
-    std::array<std::byte, kSubjectFrameBytes> b_bytes;
-    mem::bump_source_t a_frame(a_bytes, *tables_);
-    mem::bump_source_t b_frame(b_bytes, *tables_);
-    mem::bytes_t a(a_frame);
-    mem::bytes_t b(b_frame);
-    // The holder test compares identities only; the `now` each lookup supplies goes unused.
-    std::uint64_t now = kAceNowUnknown;
-    return lookup.fn(lookup.ctx, held, a, now) && lookup.fn(lookup.ctx, caller, b, now) &&
-           !is_reserved_subject(mem::as_span(a)) &&
-           std::ranges::equal(mem::as_span(a), mem::as_span(b));
-}
-
 void graph_t::mark_subtree_acl_dirty(vertex_t* v) {
     // Iterative (#690). Reached from the `:acl` write, so its depth is peer-chosen.
     v->mark_acl_cache_dirty();
@@ -3479,10 +3443,12 @@ result_t<subscription_t> graph_t::admit_subscriber(
     // The single admission step (ADR-0049): every door lands here, so the READ gate
     // and the transient-local durability latch apply UNIFORMLY — which invariants fire no
     // longer depends on which door an edge entered through.
-    // Producer fan-out gate (#81, ADR-0026, RFC-0036 §3.4): appending a subscriber edge
-    // requires READ on this (the producer's) :acl, under the door's caller context — a
-    // subscription delivers what a read would. A replace (`slot`) was gated by its own door,
-    // the `:subscribers[N]` arm, before the slot was looked up; the same test is not run twice.
+    // The subscription gate (#81, ADR-0026, RFC-0036 Amendment 1), one for every party:
+    // appending a subscriber edge requires READ on this (the producer's) :acl, under the
+    // door's caller context — a subscription delivers what a read would — and WRITE on the
+    // edge's target. A replace (`slot`) passed READ and WRITE on the displaced edge's target at
+    // its own door, the `:subscribers[N]` arm, before the slot was looked up; READ is not run
+    // twice, and the new edge's target is judged here.
     //
     // The verdict is about THIS registration of `v`, so its retirement generation is read
     // first (ADR-0062): the slot verb below lands only while it is still the same one.
@@ -3490,7 +3456,7 @@ result_t<subscription_t> graph_t::admit_subscriber(
     // registration answers NOT_FOUND there. The gate re-reads the generation it judges and
     // re-tests nothing, so the landing below is held to the gate's own reading.
     reg_read_t gate{.gen = v->retire_gen()};
-    if (!slot && !acl_allows(v, caller, acl_right_t::READ, gate))
+    if (!may_subscribe(v, !slot, s.callback != nullptr, s.target_key, s.remote.get(), caller, gate))
         return std::unexpected(status_t::PERMISSION_DENIED);
     const std::uint32_t generation = gate.gen;
 

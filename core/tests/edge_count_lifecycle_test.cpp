@@ -232,8 +232,9 @@ void test_decision_does_not_cross_a_retire() {
     check(!crossed && crossed.error() == tr::graph::status_t::NOT_FOUND,
           "an append whose vertex was retired and registered again under it answers NOT_FOUND");
     check(
-        seam.calls == 1 && g.retire_generation(v) == generation + 1 && g.find(path_t("/c/d").key()),
-        "... the seam ran once, and /c/d is registered again, one generation on");
+        seam.calls == 2 && g.retire_generation(v) == generation + 1 && g.find(path_t("/c/d").key()),
+        "... the seam ran twice (READ on /c/d, then WRITE on the target /c/u), and /c/d is "
+        "registered again, one generation on");
     check(g.own_subs(v) == 0 && published(v) == 0, "... and the new registration has no edges");
     (void)g.write(v, byte_value(1));
     check(held(g, path_t("/c/u")) == -1, "... and a write to it reaches no target");

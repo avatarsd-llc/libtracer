@@ -2144,7 +2144,7 @@ class vertex_t {
      *        (#1533), in which case it was not counted and the caller owes the RFC-0005
      *        bookkeeping nothing. Same write rule as @p retired_ctx.
      * @param expect Optional: the cold half of the edge a check saw in slot @p idx (from
-     *        @ref edge_holder). When given, the clear lands only on that edge, compared under
+     *        @ref edge_at). When given, the clear lands only on that edge, compared under
      *        this lock, so a slot cleared and reused after the check is left alone. Null leaves
      *        the clear unchecked: an `unsubscribe`, or a check that saw no remote edge. The
      *        caller keeps its share alive across the call, so the address cannot be reused.
@@ -2195,7 +2195,7 @@ class vertex_t {
         REFUSED,         /**< @brief The array carrying the replacement could not be published; the
                           *   slot and its edge are exactly as they were (#1622). */
         EDGE_CHANGED,    /**< @brief The slot no longer carries the edge the write was checked
-                          *   against (RFC-0036 §3.4); nothing was written. */
+                          *   against (RFC-0036 §3.4, Amendment 1); nothing was written. */
         FILLED_EMPTY,    /**< @brief The slot existed but was cleared — this is an ADD. */
         REPLACED_ACTIVE, /**< @brief A live edge was swapped out; the listener count is unchanged.
                           */
@@ -2229,7 +2229,7 @@ class vertex_t {
      * @param idx   The `:subscribers[N]` slot number.
      * @param s     The replacing edge.
      * @param expect The cold half of the edge the `[N]` check saw in slot @p idx (from
-     *              @ref edge_holder; null for a slot it saw empty or holding an in-process
+     *              @ref edge_at; null for a slot it saw empty or holding an in-process
      *              edge). The replace lands only while the slot still carries it, compared
      *              under this lock; otherwise it answers @ref edge_replace_t::EDGE_CHANGED. The
      *              caller keeps its share alive across the call, so the address cannot be reused.
@@ -2611,19 +2611,24 @@ class vertex_t {
     }
 
     /**
-     * @brief A share of the cold half of the edge in active slot @p idx: its `caller` is the
-     *        context the slot's HOLDER is judged by (RFC-0036 §3.4), and the record itself is
-     *        the edge's identity, which @ref replace_edge and @ref clear_edge compare against.
-     *        The record is immutable once published, so it is read after the lock is released.
-     * @return Empty for a slot past the end, a cleared slot and an edge the owner made in
-     *         process: none has a holder, so each is the owner's.
+     * @brief The dispatch view of the edge in active slot @p idx: where it delivers (its
+     *        callback, its local target key, or the link its cold half names) and that cold
+     *        half itself. The `:subscribers[N]` gate judges the right to write the edge's
+     *        target from it (RFC-0036 Amendment 1), the expiry sweep reads the subject the
+     *        edge was admitted under from the cold half's `caller`, and the cold half is the
+     *        edge's identity, which @ref replace_edge and @ref clear_edge compare against.
+     *        Every member is a refcount share of an immutable record, so it is read after the
+     *        lock is released.
+     * @return An all-empty view for a slot past the end and a cleared slot. Its `remote` is
+     *         empty for an edge the owner made in process too.
      */
-    [[nodiscard]] remote_ptr_t edge_holder(std::size_t idx) {
+    [[nodiscard]] edge_view_t edge_at(std::size_t idx) {
         const std::lock_guard lock(vertex_stripe_of(this).m);
         const edge_block_t* b = edges_locked();
         const std::size_t at = b == nullptr ? kNoSlot : live_entry(*b, idx);
-        if (at == kNoSlot) return {};
-        return b->published()[at].remote;
+        edge_view_t out;
+        if (at != kNoSlot) copy_entry(b->published()[at], out);
+        return out;
     }
 
     /** @brief How many `:subscribers[N]` slots this vertex has handed out: one past the highest

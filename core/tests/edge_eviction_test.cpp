@@ -683,7 +683,7 @@ void test_stale_index_entries_are_harmless() {
  * is the caller fallback. Ablating the fallback to `s.remote->link` turns the two assertions
  * below red — that is the check that this test is not decorative.
  */
-/** @brief A resolver naming every caller as one principal, `fleet`: two links, one holder. */
+/** @brief A resolver naming every caller as one principal, `fleet`: two links, one subject. */
 std::expected<void, tr::wire::err_t> one_principal(void*, std::string_view, tr::mem::bytes_t& out,
                                                    std::uint64_t&) {
     constexpr std::string_view kFleet = "fleet";
@@ -694,8 +694,8 @@ std::expected<void, tr::wire::err_t> one_principal(void*, std::string_view, tr::
 void test_field_write_admitted_edge_is_indexed_under_its_caller() {
     std::printf("#1071/#943 — a field-write-admitted edge is indexed by its CALLER:\n");
     graph_t g;
-    // 'seed' and 'cli' are one principal, so 'cli' holds the slot 'seed' made and may replace it
-    // (RFC-0036 §3.4); with no ACE anywhere the resolver gates nothing else.
+    // 'seed' and 'cli' are one principal; with no ACE anywhere every caller may replace any
+    // slot (RFC-0036 Amendment 1), whoever made it.
     g.set_hook(&tr::graph::graph_hooks_t::subject_lookup, {one_principal, nullptr});
     fwd_router_t router(g);
     fake_link_t seed_link;

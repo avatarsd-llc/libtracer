@@ -13,7 +13,8 @@
  * everything allowed (today's behavior); an empty effective ACL => open. With a
  * resolver installed the gates are READ (reads, `:` field reads, subscribe) and WRITE
  * (writes, `:` field writes, creation); `:acl` writes are the owner's alone and
- * `:subscribers[N]` its holder's (RFC-0036); denial = PERMISSION_DENIED, and fan-in
+ * every `:subscribers` write needs READ on the producer and WRITE on the target, for every
+ * party (RFC-0036 Amendment 1); denial = PERMISSION_DENIED, and fan-in
  * re-dispatch is gated by the TARGET's WRITE right under the edge's stored
  * caller context. The remote path (op_resolver_t with an inbound_link) replies
  * kind=ERROR STATUS{ERROR{VALUE 0x0050 tr::access::denied}}.
@@ -958,46 +959,69 @@ void test_inheritance() {
 }
 
 void test_two_acl_fan_in() {
-    std::printf("two-ACL gating (ADR-0026) — fan-out READ + fan-in WRITE:\n");
+    std::printf(
+        "two-ACL gating (ADR-0026, RFC-0036 Amendment 1) — READ + WRITE at the create, "
+        "WRITE at fan-in:\n");
     graph_t g;
     g.set_hook(&tr::graph::graph_hooks_t::subject_lookup, {caller_is_subject, nullptr});
     vertex_handle_t src = g.register_vertex(path_t("/src"), role_t::STORED_VALUE);
     vertex_handle_t dst = g.register_vertex(path_t("/dst"), role_t::STORED_VALUE);
+    vertex_handle_t dst2 = g.register_vertex(path_t("/dst2"), role_t::STORED_VALUE);
 
-    // The producer authorizes its subscribers: /src:acl grants READ to link-a (writes arrive
-    // under the trusted local context here, so only READ matters for the edge).
+    // The producer authorizes its subscribers: /src:acl grants READ to link-a.
     (void)g.write(path_t("/src:acl"),
                   make_value(make_acl({{.subject = "link-a", .mask = bit(acl_right_t::READ)}})));
     // The target authorizes its writers: /dst:acl grants WRITE to link-b ONLY.
     (void)g.write(path_t("/dst:acl"),
                   make_value(make_acl({{.subject = "link-b", .mask = bit(acl_right_t::WRITE)}})));
 
-    // Subscribe /src -> /dst as link-a (allowed by the producer's READ grant).
     std::vector<std::byte> sub;
     tr::wire::emit_tlv(sub, type_t::SUBSCRIBER, opt_t{.pl = true}, b_path({"dst"}));
     const auto sub_field = path_t::parse("/src:subscribers[]");
-    check(g.write(src, sub_field->field(), make_value(sub), "link-a").has_value(),
-          "fan-out gate: link-a may subscribe (producer's :acl READ)");
+    check(denied(g.write(src, sub_field->field(), make_value(sub), "link-a")),
+          "the create needs WRITE on the target: link-a has READ on /src but not WRITE on /dst");
     check(denied(g.write(src, sub_field->field(), make_value(sub), "link-z")),
           "fan-out gate: link-z may not subscribe");
 
-    // Fan-in gate: a write to /src re-dispatches to /dst under the edge's stored
-    // caller (link-a) — which /dst's :acl does NOT grant WRITE ⇒ delivery dropped.
-    check(write_u8(g, src, 42).has_value(), "trusted local write to the producer succeeds");
-    check(!g.read(dst).has_value(),
-          "fan-in gate: delivery into /dst dropped (edge caller lacks the target's WRITE)");
-
-    // Open the target to link-a ⇒ the next delivery lands.
+    // Open the target to link-a: the create is admitted, and the delivery lands.
     (void)g.write(path_t("/dst:acl"),
                   make_value(make_acl({{.subject = "link-a", .mask = bit(acl_right_t::WRITE)}})));
-    check(write_u8(g, src, 43).has_value(), "second write to the producer succeeds");
-    const auto delivered = g.read(dst);
-    check(delivered.has_value(), "fan-in gate: delivery lands once the target grants WRITE");
+    check(g.write(src, sub_field->field(), make_value(sub), "link-a").has_value(),
+          "with READ on /src and WRITE on /dst, link-a subscribes");
+    check(write_u8(g, src, 43).has_value(), "a write to the producer succeeds");
+    check(g.read(dst).has_value(), "fan-in gate: the delivery lands under link-a's WRITE");
 
-    // The local subscribe() sugar is gated too (empty context is trusted under this
-    // resolver, so it passes; a resolver may map local callers to a subject instead).
+    // The fan-in gate still runs per delivery: WRITE withdrawn after the create drops it.
+    std::vector<std::byte> sub2;
+    tr::wire::emit_tlv(sub2, type_t::SUBSCRIBER, opt_t{.pl = true}, b_path({"dst2"}));
+    (void)g.write(path_t("/dst2:acl"),
+                  make_value(make_acl({{.subject = "link-a", .mask = bit(acl_right_t::WRITE)}})));
+    check(g.write(src, sub_field->field(), make_value(sub2), "link-a").has_value(),
+          "link-a subscribes /src -> /dst2 while it may write /dst2");
+    (void)g.write(path_t("/dst2:acl"),
+                  make_value(make_acl({{.subject = "link-b", .mask = bit(acl_right_t::WRITE)}})));
+    check(write_u8(g, src, 44).has_value() && !g.read(dst2).has_value(),
+          "fan-in gate: once /dst2 withdraws link-a's WRITE, its delivery is dropped");
+
+    // The local subscribe() sugar passes as the trusted local caller.
     check(g.subscribe(path_t("/src"), path_t("/dst")).has_value(),
           "local subscribe() sugar passes as the trusted local caller");
+}
+
+/** @brief The links a router-less test's resolver carries: every name arrives over one
+ *         connection vertex, whose graph slot the test registers and stores here. */
+struct conn_links_t {
+    std::uint32_t ok_conn = 0; /**< @brief The connection vertex slot every link arrives over. */
+};
+
+/** @brief Install on @p r a link supplier that answers @p links's one connection vertex. */
+void carry_conn_links(op_resolver_t& r, const conn_links_t& links) {
+    r.on_link_id(
+        [](void* ctx, const tr::graph::inbound_ref_t&) {
+            return tr::graph::carried_link_t{
+                .link = {.conn = static_cast<const conn_links_t*>(ctx)->ok_conn, .peer = {}}};
+        },
+        const_cast<conn_links_t*>(&links));
 }
 
 void test_remote_path() {
@@ -1005,7 +1029,11 @@ void test_remote_path() {
     graph_t g;
     g.set_hook(&tr::graph::graph_hooks_t::subject_lookup, {caller_is_subject, nullptr});
     op_resolver_t resolver(g);
-    tr::testing::carry_test_links(resolver);  // a remote subscribe needs its link's pairs (#1941)
+    // A remote subscribe needs its link's pairs (#1941), and its create is judged on the
+    // connection vertex they name (RFC-0036 Amendment 1): an open one here.
+    conn_links_t links;
+    carry_conn_links(resolver, links);
+    links.ok_conn = g.vertex_slot(g.register_vertex(path_t("/net/l"), role_t::STORED_VALUE))->index;
     vertex_handle_t v = g.register_vertex(path_t("/x"), role_t::STORED_VALUE);
     (void)write_u8(g, v, 7);
     (void)g.write(
@@ -1110,22 +1138,22 @@ void test_gates_no_test_defended() {
     }
 
     // The `:subscribers[N]` INDEXED write (RFC-0009 D.1 clear/replace). Distinct from the
-    // `[]` append gate, which rides READ and is already covered: this one is READ plus the
-    // holder test (RFC-0036 §3.4), and it is what stops an unauthorized peer from clearing a
-    // subscriber slot out from under its holder.
+    // `[]` append gate, which is already covered: this one is READ on the producer plus WRITE on
+    // the slot's target (RFC-0036 Amendment 1), and it is what stops an unauthorized peer from
+    // clearing a subscriber slot.
     {
         std::vector<std::byte> sub;
         tr::wire::emit_tlv(sub, type_t::SUBSCRIBER, opt_t{.pl = true}, b_path({"sink"}));
         check(g.write(v, path_t::parse("/g:subscribers[]")->field(), make_value(sub), "peer-a")
                   .has_value(),
-              "peer-a holds slot 0");
+              "peer-a appends slot 0");
         const auto slot = path_t::parse("/g:subscribers[0]");
         std::vector<std::byte> evict;  // the empty-STATUS eviction sentinel
         tr::wire::emit_tlv(evict, type_t::STATUS, opt_t{}, std::span<const std::byte>{});
         check(denied(g.write(v, slot->field(), make_value(evict), "peer-b")),
               "an indexed :subscribers[N] write is DENIED without the READ bit");
         check(!denied(g.write(v, slot->field(), make_value(evict), "peer-a")),
-              "and is not denied for its READ-granted holder");
+              "and is not denied for a READ-granted caller (its target is unregistered, so open)");
     }
 
     // graph.cpp:1945 — read_subtree_folded's ROOT gate. The composed branch read walks
@@ -1418,7 +1446,7 @@ void test_reserved_wildcard_subject_is_refused() {
           "…and DENIED on the BARE vertex, before the bearing-ancestor walk");
 }
 
-// --- RFC-0036: two rights, `:acl` is the owner's, `:subscribers[N]` is its holder's ---------
+// --- RFC-0036: two rights, `:acl` is the owner's, `:subscribers` takes READ + target WRITE ----
 
 /** @brief The `:subscribers[N]` clear sentinel: an empty STATUS (`09 00 00 00`). */
 std::vector<std::byte> empty_status() {
@@ -1449,70 +1477,227 @@ bool slot_live(graph_t& g, vertex_handle_t v, std::size_t n) {
 }
 
 /**
- * @brief RFC-0036 §3.4 under the identity resolver: the caller's own slot needs READ, everyone
- *        else's is the owner's, and READ is checked before slot N is looked up.
+ * @brief RFC-0036 §3.4 as amended (Amendment 1) under the identity resolver: one gate for every
+ *        party. A create, clear or replace needs READ on the producer and WRITE on the target,
+ *        whoever made the edge, and READ is checked before slot N is looked up.
  */
-void test_subscribers_slot_is_its_holders() {
+void test_subscribers_slot_gate_is_the_same_for_every_party() {
     std::printf(
-        ":subscribers[N] is its holder's with READ, everyone else's the owner's "
-        "(RFC-0036 §3.4):\n");
+        ":subscribers[N] needs READ on the producer and WRITE on the target, for every party "
+        "(RFC-0036 Amendment 1):\n");
     graph_t g;
     g.set_hook(&tr::graph::graph_hooks_t::subject_lookup, {caller_is_subject, nullptr});
     const vertex_handle_t v = g.register_vertex(path_t("/s"), role_t::STORED_VALUE);
     (void)g.register_vertex(path_t("/sink"), role_t::STORED_VALUE);
+    (void)g.register_vertex(path_t("/other"), role_t::STORED_VALUE);
     check(g.write(path_t("/s:acl"),
                   make_value(make_acl({{.subject = "peer-r", .mask = bit(acl_right_t::READ)},
                                        {.subject = "peer-o", .mask = bit(acl_right_t::READ)},
+                                       {.subject = "peer-x", .mask = bit(acl_right_t::READ)},
                                        {.subject = "peer-w", .mask = bit(acl_right_t::WRITE)}})))
               .has_value(),
-          "the owner installs READ for peer-r and peer-o, WRITE alone for peer-w");
+          "the owner installs READ for peer-r, peer-o and peer-x, WRITE alone for peer-w");
+    check(g.write(path_t("/sink:acl"),
+                  make_value(make_acl({{.subject = "peer-r", .mask = bit(acl_right_t::WRITE)},
+                                       {.subject = "peer-o", .mask = bit(acl_right_t::WRITE)},
+                                       {.subject = "peer-w", .mask = bit(acl_right_t::WRITE)}})))
+              .has_value(),
+          "…and WRITE on /sink for peer-r, peer-o and peer-w, not peer-x");
+    check(g.write(path_t("/other:acl"),
+                  make_value(make_acl({{.subject = "peer-o", .mask = bit(acl_right_t::WRITE)}})))
+              .has_value(),
+          "…and WRITE on /other for peer-o alone");
     const std::vector<std::byte> sub = subscriber_to("sink");
+    const std::vector<std::byte> other = subscriber_to("other");
     const std::vector<std::byte> clear = empty_status();
 
     check(write_subscribers(g, v, "/s:subscribers[]", sub, {}).has_value(),
           "the owner wires slot 0");
-    check(write_subscribers(g, v, "/s:subscribers[]", sub, "peer-r").has_value(),
-          "READ alone appends: slot 1 is peer-r's");
+    check(write_subscribers(g, v, "/s:subscribers[]", other, "peer-o").has_value(),
+          "READ on /s and WRITE on /other: peer-o appends slot 1");
     check(denied(write_subscribers(g, v, "/s:subscribers[]", sub, "peer-w")),
-          "WRITE without READ does not append");
+          "WRITE on the target without READ on the producer does not append");
+    check(denied(write_subscribers(g, v, "/s:subscribers[]", sub, "peer-x")),
+          "READ on the producer without WRITE on the target does not append");
 
-    check(denied(write_subscribers(g, v, "/s:subscribers[1]", clear, "peer-o")),
-          "another READ holder cannot clear peer-r's slot");
-    check(denied(write_subscribers(g, v, "/s:subscribers[1]", sub, "peer-o")), "…or replace it");
-    check(denied(write_subscribers(g, v, "/s:subscribers[1]", clear, "peer-w")),
-          "WRITE no longer clears another party's slot");
-    check(slot_live(g, v, 1), "peer-r's slot survived every refusal");
-    check(denied(write_subscribers(g, v, "/s:subscribers[0]", clear, "peer-r")),
-          "peer-r cannot clear the owner's slot");
+    check(denied(write_subscribers(g, v, "/s:subscribers[1]", clear, "peer-r")),
+          "peer-r lacks WRITE on /other, so it cannot clear peer-o's slot");
+    check(denied(write_subscribers(g, v, "/s:subscribers[0]", clear, "peer-x")),
+          "peer-x lacks WRITE on /sink, so it cannot clear the owner's slot");
+    check(denied(write_subscribers(g, v, "/s:subscribers[0]", clear, "peer-w")),
+          "peer-w lacks READ on /s, so it cannot clear it either");
     check(denied(write_subscribers(g, v, "/s:subscribers[7]", clear, "peer-n")),
           "a caller without READ is refused before slot N is looked up");
-    check(denied(write_subscribers(g, v, "/s:subscribers[7]", clear, "peer-r")),
-          "a slot past the end has no holder, so it is the owner's: peer-r cannot clear it");
-    check(denied(write_subscribers(g, v, "/s:subscribers[7]", sub, "peer-r")), "…or replace it");
-    check(fails_with(write_subscribers(g, v, "/s:subscribers[7]", sub, {}), status_t::INVALID_PATH),
-          "the owner's replace past the end answers as the slot verb does: INVALID_PATH");
+    check(slot_live(g, v, 0) && slot_live(g, v, 1), "both slots survived every refusal");
 
-    check(write_subscribers(g, v, "/s:subscribers[1]", sub, "peer-r").has_value(),
-          "peer-r replaces its own slot with READ");
-    check(write_subscribers(g, v, "/s:subscribers[1]", clear, "peer-r").has_value(),
-          "…and clears it with READ");
-    check(!slot_live(g, v, 1), "the slot is gone");
-    check(denied(write_subscribers(g, v, "/s:subscribers[1]", sub, "peer-r")),
-          "a cleared slot is held by nobody, so it is the owner's: peer-r cannot refill it");
-    check(!slot_live(g, v, 1), "…and it stays empty");
-    check(write_subscribers(g, v, "/s:subscribers[0]", clear, {}).has_value(),
-          "the owner clears its own slot");
+    check(denied(write_subscribers(g, v, "/s:subscribers[0]", other, "peer-r")),
+          "a replace needs WRITE on the new target too: peer-r may write /sink, not /other");
+    check(write_subscribers(g, v, "/s:subscribers[0]", other, "peer-o").has_value(),
+          "peer-o has WRITE on both targets, so it replaces the owner's slot 0");
+    check(write_subscribers(g, v, "/s:subscribers[0]", clear, "peer-o").has_value(),
+          "…and clears it");
+    check(write_subscribers(g, v, "/s:subscribers[1]", clear, {}).has_value(),
+          "the owner clears peer-o's slot 1");
+    check(!slot_live(g, v, 0) && !slot_live(g, v, 1), "both slots are gone");
+    check(fails_with(write_subscribers(g, v, "/s:subscribers[7]", sub, "peer-r"),
+                     status_t::INVALID_PATH),
+          "a replace past the end answers as the slot verb does, for any party with the rights");
+}
+
+/** @brief The callback the owner's in-process subscriptions below deliver to; it counts. */
+void count_delivery(void* ctx, const tr::graph::value_t&) { ++*static_cast<int*>(ctx); }
+
+/**
+ * @brief The issue's acceptance (#2253): the subscriber, the publisher and a third party each
+ *        create and clear an edge through the same path, whoever made it; a principal without
+ *        READ on the source or WRITE on the target is refused at both; an in-process callback
+ *        edge is the owner's alone; and a target that does not exist yet is judged once it does.
+ */
+void test_any_party_creates_and_clears() {
+    std::printf("any party creates and clears A->B with READ on A and WRITE on B (#2253):\n");
+    graph_t g;
+    g.set_hook(&tr::graph::graph_hooks_t::subject_lookup, {caller_is_subject, nullptr});
+    const vertex_handle_t a = g.register_vertex(path_t("/a"), role_t::STORED_VALUE);
+    const vertex_handle_t b1 = g.register_vertex(path_t("/b1"), role_t::STORED_VALUE);
+    const vertex_handle_t b2 = g.register_vertex(path_t("/b2"), role_t::STORED_VALUE);
+    const vertex_handle_t b3 = g.register_vertex(path_t("/b3"), role_t::STORED_VALUE);
+    const auto rw = bit(acl_right_t::READ) | bit(acl_right_t::WRITE);
+    check(g.write(path_t("/a:acl"),
+                  make_value(make_acl({{.subject = "subscriber", .mask = rw},
+                                       {.subject = "publisher", .mask = rw},
+                                       {.subject = "third", .mask = bit(acl_right_t::READ)},
+                                       {.subject = "nowrite", .mask = bit(acl_right_t::READ)}})))
+              .has_value(),
+          "/a grants READ to the subscriber, the publisher, a third party and nowrite");
+    for (const char* b : {"/b1:acl", "/b2:acl", "/b3:acl"})
+        (void)g.write(
+            path_t(b),
+            make_value(make_acl({{.subject = "subscriber", .mask = rw},
+                                 {.subject = "publisher", .mask = bit(acl_right_t::WRITE)},
+                                 {.subject = "third", .mask = bit(acl_right_t::WRITE)},
+                                 {.subject = "noread", .mask = bit(acl_right_t::WRITE)}})));
+    const std::vector<std::byte> clear = empty_status();
+
+    check(
+        write_subscribers(g, a, "/a:subscribers[]", subscriber_to("b1"), "subscriber").has_value(),
+        "the subscriber creates /a -> /b1 (slot 0)");
+    check(write_subscribers(g, a, "/a:subscribers[]", subscriber_to("b2"), "publisher").has_value(),
+          "the publisher creates /a -> /b2 (slot 1)");
+    check(write_subscribers(g, a, "/a:subscribers[]", subscriber_to("b3"), "third").has_value(),
+          "a third party creates /a -> /b3 (slot 2)");
+    check(write_u8(g, a, 9).has_value() && g.read(b1).has_value() && g.read(b2).has_value() &&
+              g.read(b3).has_value(),
+          "each edge delivers under the subject it was admitted under");
+
+    check(denied(write_subscribers(g, a, "/a:subscribers[]", subscriber_to("b1"), "noread")),
+          "no READ on /a: the create is refused");
+    check(denied(write_subscribers(g, a, "/a:subscribers[]", subscriber_to("b1"), "nowrite")),
+          "no WRITE on /b1: the create is refused");
+    check(denied(write_subscribers(g, a, "/a:subscribers[0]", clear, "noread")),
+          "no READ on /a: the clear is refused");
+    check(denied(write_subscribers(g, a, "/a:subscribers[0]", clear, "nowrite")),
+          "no WRITE on /b1: the clear is refused");
+
+    check(write_subscribers(g, a, "/a:subscribers[0]", clear, "third").has_value(),
+          "the third party clears the subscriber's edge");
+    check(write_subscribers(g, a, "/a:subscribers[1]", clear, "subscriber").has_value(),
+          "the subscriber clears the publisher's edge");
+    check(write_subscribers(g, a, "/a:subscribers[2]", clear, "publisher").has_value(),
+          "the publisher clears the third party's edge");
+    check(!slot_live(g, a, 0) && !slot_live(g, a, 1) && !slot_live(g, a, 2),
+          "every edge is gone, whoever made it");
+
+    // An in-process callback delivers into the owner's own process: no ACE names it.
+    const vertex_handle_t cb = g.register_vertex(path_t("/cb"), role_t::STORED_VALUE);
+    int calls = 0;
+    const auto cb_sub = g.subscribe(path_t("/cb"), count_delivery, &calls);
+    check(cb_sub.has_value(), "the owner subscribes /cb to an in-process callback (slot 0)");
+    check(denied(write_subscribers(g, cb, "/cb:subscribers[0]", clear, "subscriber")),
+          "a caller with READ and WRITE everywhere cannot clear the owner's callback edge");
+    check(write_u8(g, cb, 1).has_value() && calls == 1, "…which still delivers");
+
+    // A target that does not exist yet: admitted, then judged by the delivery gate once it binds.
+    check(write_subscribers(g, a, "/a:subscribers[]", subscriber_to("later"), "third").has_value(),
+          "subscribe-before-create: the third party subscribes /a -> /later before /later exists");
+    const vertex_handle_t later = g.register_vertex(path_t("/later"), role_t::STORED_VALUE);
+    (void)g.write(path_t("/later:acl"),
+                  make_value(make_acl({{.subject = "subscriber", .mask = rw}})));
+    check(write_u8(g, a, 10).has_value() && !g.read(later).has_value(),
+          "…once /later exists, its delivery is refused: the third party may not write it");
+    check(denied(write_subscribers(g, a, "/a:subscribers[0]", clear, "third")),
+          "…and its clear is judged on /later now, so the third party cannot clear it");
+    check(write_subscribers(g, a, "/a:subscribers[0]", clear, "subscriber").has_value(),
+          "…while the subscriber, with WRITE on /later, can");
 }
 
 /**
- * @brief RFC-0036 §3.3 / §3.4 hold with no resolver installed (§12 Q2): a remote `:acl` write
- *        is refused, and the holder test falls back to a byte compare (§12 Q1).
+ * @brief A remote target is judged on the connection vertex its edge delivers through
+ *        (RFC-0036 Amendment 1), at the create and at a third party's clear.
+ */
+void test_remote_target_is_judged_on_its_connection_vertex() {
+    std::printf("a remote target is judged on the connection vertex it delivers through:\n");
+    graph_t g;
+    g.set_hook(&tr::graph::graph_hooks_t::subject_lookup, {caller_is_subject, nullptr});
+    op_resolver_t resolver(g);
+    conn_links_t links;
+    carry_conn_links(resolver, links);
+    const vertex_handle_t conn = g.register_vertex(path_t("/net/l"), role_t::STORED_VALUE);
+    links.ok_conn = g.vertex_slot(conn)->index;
+    const vertex_handle_t x = g.register_vertex(path_t("/x"), role_t::STORED_VALUE);
+    (void)g.write(
+        path_t("/x:acl"),
+        make_value(make_acl({{.subject = "link-ok", .mask = bit(acl_right_t::READ)},
+                             {.subject = "link-other", .mask = bit(acl_right_t::READ)}})));
+    (void)g.write(path_t("/net/l:acl"),
+                  make_value(make_acl({{.subject = "link-ok", .mask = bit(acl_right_t::READ)}})));
+
+    std::vector<std::byte> field_body;
+    tr::wire::emit_name(field_body, "subscribers");
+    const std::byte mode[1] = {std::byte{1}};  // index_mode ELEMENT (append)
+    tr::wire::emit_tlv(field_body, type_t::VALUE, opt_t{}, mode);
+    std::vector<std::byte> field;
+    tr::wire::emit_tlv(field, type_t::FIELD, opt_t{.pl = true}, field_body);
+    std::vector<std::byte> sub;
+    tr::wire::emit_tlv(sub, type_t::SUBSCRIBER, opt_t{.pl = true}, b_path({"sink"}));
+    const std::vector<std::byte> fwd =
+        b_fwd(fwd_op_t::WRITE, b_path({"x"}), b_path({"ret"}), field, sub);
+
+    const auto refused = resolve_bytes(resolver, fwd, "link-ok");
+    const reply_info_t info = reply_info(*refused);
+    check(refused.has_value() && info.kind == reply_kind_t::ERROR && info.code == 0x0050,
+          "READ on /x but no WRITE on its connection vertex: the remote subscribe is 0x0050");
+    (void)g.write(
+        path_t("/net/l:acl"),
+        make_value(make_acl(
+            {{.subject = "link-ok", .mask = bit(acl_right_t::READ) | bit(acl_right_t::WRITE)}})));
+    const auto admitted = resolve_bytes(resolver, fwd, "link-ok");
+    check(admitted.has_value() && reply_info(*admitted).kind == reply_kind_t::RESULT,
+          "with WRITE on the connection vertex it is admitted");
+
+    const std::vector<std::byte> clear = empty_status();
+    check(denied(write_subscribers(g, x, "/x:subscribers[0]", clear, "link-other")),
+          "a third party without WRITE on that connection vertex cannot clear the edge");
+    (void)g.write(
+        path_t("/net/l:acl"),
+        make_value(make_acl({{.subject = "link-other", .mask = bit(acl_right_t::WRITE)}})));
+    check(write_subscribers(g, x, "/x:subscribers[0]", clear, "link-other").has_value(),
+          "with WRITE on it, the third party clears the remote subscriber's edge");
+    check(!slot_live(g, x, 0), "…and the edge is gone");
+}
+
+/**
+ * @brief RFC-0036 §3.3 holds with no resolver installed (§12 Q2): a remote `:acl` write is
+ *        refused. The `:subscribers` gate does not (Amendment 1): every caller has READ and
+ *        WRITE, so any peer clears any slot, the owner's included, except an in-process callback.
  */
 void test_owner_rules_hold_without_a_resolver() {
-    std::printf("the owner rules hold with no resolver installed (RFC-0036 §12 Q1/Q2):\n");
+    std::printf(
+        "with no resolver installed, :acl stays the owner's and :subscribers is open "
+        "(RFC-0036 §12 Q2, Amendment 1):\n");
     graph_t g;
     const vertex_handle_t v = g.register_vertex(path_t("/s"), role_t::STORED_VALUE);
     (void)g.register_vertex(path_t("/sink"), role_t::STORED_VALUE);
+    (void)g.register_vertex(path_t("/sink2"), role_t::STORED_VALUE);
     const std::vector<std::byte> acl =
         make_acl({{.subject = "peer-a", .mask = bit(acl_right_t::READ)}});
     check(denied(g.write(v, path_t::parse("/s:acl")->field(), make_value(acl), "link-a")),
@@ -1524,76 +1709,19 @@ void test_owner_rules_hold_without_a_resolver() {
     const std::vector<std::byte> clear = empty_status();
     check(write_subscribers(g, v, "/s:subscribers[]", sub, {}).has_value(),
           "the owner wires slot 0");
-    check(write_subscribers(g, v, "/s:subscribers[]", sub, "link-a").has_value(),
+    check(write_subscribers(g, v, "/s:subscribers[]", subscriber_to("sink2"), "link-a").has_value(),
           "link-a appends slot 1");
-    check(denied(write_subscribers(g, v, "/s:subscribers[1]", clear, "link-b")),
-          "link-b cannot clear link-a's slot: the stored contexts differ byte for byte");
-    check(denied(write_subscribers(g, v, "/s:subscribers[0]", clear, "link-a")),
-          "link-a cannot clear the owner's slot");
-    check(write_subscribers(g, v, "/s:subscribers[1]", clear, "link-a").has_value(),
-          "link-a clears its own slot");
-}
+    check(write_subscribers(g, v, "/s:subscribers[1]", clear, "link-b").has_value(),
+          "link-b clears link-a's slot: who made it plays no part");
+    check(write_subscribers(g, v, "/s:subscribers[0]", clear, "link-a").has_value(),
+          "link-a clears the owner's slot");
 
-/** @brief The links a @ref known_links_are_guest resolver still names. */
-struct known_links_t {
-    std::vector<std::string> names; /**< @brief Every link this resolver can name. */
-};
-
-/** @brief Maps every KNOWN link to the one token `guest`, and refuses any other caller. */
-std::expected<void, tr::wire::err_t> known_links_are_guest(void* ctx, std::string_view caller,
-                                                           tr::mem::bytes_t& out, std::uint64_t&) {
-    const auto& known = static_cast<const known_links_t*>(ctx)->names;
-    if (std::find(known.begin(), known.end(), caller) == known.end())
-        return std::unexpected(tr::wire::err_t::ACCESS_DENIED);
-    return tr::testing::subject_into(out, "guest");
-}
-
-/**
- * @brief The holder test under a resolver that maps every link to one token (RFC-0036 §3.4,
- *        §13 item 1): rule 1 (an owner-wired edge is the owner's alone), rule 3 (an edge whose
- *        stored context no longer resolves is owner-only) and "same token, same holder".
- */
-void test_holder_test_under_one_token() {
-    std::printf(
-        "the holder test under a resolver mapping every link to one token "
-        "(RFC-0036 §3.4):\n");
-    graph_t g;
-    known_links_t known{{"link-1", "link-2", "link-3"}};
-    g.set_hook(&tr::graph::graph_hooks_t::subject_lookup, {known_links_are_guest, &known});
-    const vertex_handle_t v = g.register_vertex(path_t("/s"), role_t::STORED_VALUE);
-    (void)g.register_vertex(path_t("/sink"), role_t::STORED_VALUE);
-    check(g.write(path_t("/s:acl"),
-                  make_value(make_acl({{.subject = "guest", .mask = bit(acl_right_t::READ)}})))
-              .has_value(),
-          "the owner grants READ to guest");
-    const std::vector<std::byte> sub = subscriber_to("sink");
-    const std::vector<std::byte> clear = empty_status();
-    check(write_subscribers(g, v, "/s:subscribers[]", sub, {}).has_value(),
-          "the owner wires slot 0");
-    check(write_subscribers(g, v, "/s:subscribers[]", sub, "link-1").has_value(),
-          "link-1 appends slot 1");
-    check(write_subscribers(g, v, "/s:subscribers[]", sub, "link-3").has_value(),
-          "link-3 appends slot 2");
-
-    // Rule 1: the owner's empty context is never resolved, so `guest` does not hold slot 0.
-    check(denied(write_subscribers(g, v, "/s:subscribers[0]", clear, "link-2")),
-          "rule 1: an owner-wired edge refuses a READ-only remote clear");
-    check(denied(write_subscribers(g, v, "/s:subscribers[0]", sub, "link-2")),
-          "rule 1: …and a replace");
-    check(slot_live(g, v, 0), "the owner's slot survived");
-
-    // Same token, same holder.
-    check(write_subscribers(g, v, "/s:subscribers[1]", sub, "link-2").has_value(),
-          "link-2 resolves to link-1's token, so it holds slot 1 and replaces it");
-    check(write_subscribers(g, v, "/s:subscribers[1]", clear, "link-1").has_value(),
-          "…and link-1 still holds the replaced slot, so it clears it");
-
-    // Rule 3: link-3 is forgotten, so its edge's stored context no longer resolves.
-    known.names.pop_back();
-    check(denied(write_subscribers(g, v, "/s:subscribers[2]", clear, "link-1")),
-          "rule 3: an edge whose stored context no longer resolves is owner-only");
-    check(write_subscribers(g, v, "/s:subscribers[2]", clear, {}).has_value(),
-          "the owner still clears it");
+    const vertex_handle_t cb = g.register_vertex(path_t("/cb"), role_t::STORED_VALUE);
+    int calls = 0;
+    check(g.subscribe(path_t("/cb"), count_delivery, &calls).has_value(),
+          "the owner subscribes /cb to an in-process callback");
+    check(denied(write_subscribers(g, cb, "/cb:subscribers[0]", clear, "link-a")),
+          "an in-process callback edge stays the owner's alone, resolver or not");
 }
 
 /**
@@ -1652,9 +1780,10 @@ int main() {
     test_deny_arm_stops_remote_fan_in();
     test_empty_caller_is_trusted_without_the_resolver();
     test_reserved_wildcard_subject_is_refused();
-    test_subscribers_slot_is_its_holders();
+    test_subscribers_slot_gate_is_the_same_for_every_party();
+    test_any_party_creates_and_clears();
+    test_remote_target_is_judged_on_its_connection_vertex();
     test_owner_rules_hold_without_a_resolver();
-    test_holder_test_under_one_token();
     test_retired_bits_are_refused_at_install();
     return tr::testing::summary("acl");
 }

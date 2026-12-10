@@ -1,7 +1,7 @@
 /**
  * @file
  * @brief `graph_t::expire_subscriptions`: the application's door that clears the subscription
- *        edges whose holder no longer has READ.
+ *        edges whose admitting subject no longer has READ.
  *
  * SPDX-License-Identifier: Apache-2.0
  * SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC

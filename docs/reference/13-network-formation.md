@@ -289,8 +289,14 @@ ACLs, with no extra machinery:
 
 So "multiple publishers will not feed a single sink" is enforced **device-locally**,
 even with no orchestrator present — a single-input sink rejects a second writer via its
-own ACL. Rejection lands at **delivery time on the consumer** (REST-server-auth shape),
-not at bind time on the producer.
+own ACL. Rejection lands at **delivery time on the consumer** (REST-server-auth shape).
+The producer also judges the target's `WRITE` when the edge is created, as far as its own node
+can see the target: on the target vertex when it is local, and on the connection vertex the
+edge delivers through when it is remote. The same two rights, `READ` on the producer and `WRITE`
+on the target, let any party, the orchestrator included, create or clear an edge, whoever made
+it ([RFC-0036](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0036-two-rights-fields-are-paths-under-their-vertex.md)
+Amendment 1). With no resolver installed every caller has both, so a node that untrusted peers
+can reach installs one.
 
 ### Departure
 
