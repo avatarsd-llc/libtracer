@@ -3689,8 +3689,11 @@ class vertex_t {
     }
 
     /** @brief Is @p e the edge @p seen was read from? Its whole identity: the callback and its
-     *         context, the target key's record and the cold half's record. */
-    [[nodiscard]] static bool same_edge(const pub_edge_t& e, const edge_view_t& seen) noexcept {
+     *         context, the target key's record and the cold half's record. Out of line and cold:
+     *         only the `:subscribers[N]` slot verbs call it, and inlined into the always-inlined
+     *         replace it moved the delivery path's code in the same translation unit. */
+    [[nodiscard, gnu::noinline, gnu::cold]] static bool same_edge(
+        const pub_edge_t& e, const edge_view_t& seen) noexcept {
         return e.callback == seen.callback && e.callback_ctx == seen.callback_ctx &&
                same_record(e.target_key, seen.target_key) && e.remote.get() == seen.remote.get();
     }
