@@ -61,6 +61,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -545,6 +546,57 @@ void test_a_subscribe_for_a_session_the_bus_let_go_lands_nothing() {
 }
 
 /**
+ * @brief What an admitted edge took, counted through the two seams that give it back: the
+ *        link hold (`graph_hooks_t::link_hold`) and, on a build that has it, the session
+ *        charge (`graph_hooks_t::session_admission`). An evicted edge returns both to zero.
+ */
+struct refund_ledger_t {
+    int holds = 0;                      /**< @brief Link holds taken less those given back. */
+    int holds_taken = 0;                /**< @brief Link holds taken, ever. */
+    std::map<std::string, int> charged; /**< @brief Charges per session; END zeroes one. */
+    int admits = 0;                     /**< @brief ADMITs granted, ever. */
+
+    /** @brief Install both seams on @p g, pointing at this ledger. */
+    void install(graph_t& g) {
+        g.set_hook(&tr::graph::graph_hooks_t::link_hold,
+                   {[](void* ctx, tr::graph::link_pair_t, bool held) {
+                        auto& self = *static_cast<refund_ledger_t*>(ctx);
+                        self.holds += held ? 1 : -1;
+                        self.holds_taken += held ? 1 : 0;
+                    },
+                    this});
+        [&g, this](const auto& hook) {
+            using hook_t = std::remove_cvref_t<decltype(hook)>;
+            if constexpr (requires { hook.fn; })
+                g.set_hook(&tr::graph::graph_hooks_t::session_admission,
+                           hook_t{&refund_ledger_t::on_session, this});
+        }(tr::graph::graph_hooks_t{}.session_admission);
+    }
+
+    /** @brief The installed session-admission hook. */
+    static bool on_session(void* ctx, const tr::graph::session_event_t& e) {
+        auto& self = *static_cast<refund_ledger_t*>(ctx);
+        int& n = self.charged[std::string(e.session)];
+        using kind_t = tr::graph::session_event_t::kind_t;
+        if (e.kind == kind_t::ADMIT) ++n, ++self.admits;
+        if (e.kind == kind_t::RELEASE) --n;
+        if (e.kind == kind_t::END) n = 0;
+        return true;
+    }
+
+    /** @brief Was something taken, and has all of it come back? */
+    void check_balanced() const {
+        check(holds_taken > 0, "the admitted edge took a link hold");
+        check(holds == 0, "the link hold was given back");
+        if constexpr (tr::graph::kSessionAdmission) {
+            check(admits > 0, "the admitted edge charged its session");
+            for (const auto& [session, n] : charged)
+                check(n == 0, "every session's charge is back to balance");
+        }
+    }
+};
+
+/**
  * @brief A session that leaves WHILE its subscribe is being admitted leaves no edge behind.
  *
  * The departure runs inside the admission, after the index entry is made and before the edge
@@ -563,7 +615,9 @@ void test_a_session_leaving_during_its_admission_leaves_no_edge() {
         std::printf("  SKIP: this build binds no fault-injection seam\n");
         return;
     }
+    refund_ledger_t ledger;  // outlives the graph
     graph_t g;
+    ledger.install(g);
     fwd_router_t router(g);
     census_bus_t bus;
     check(router.attach_link("can", bus), "the census bus mounts");
@@ -591,6 +645,7 @@ void test_a_session_leaving_during_its_admission_leaves_no_edge() {
     check(g.write(path_t("/s"), tr::view::rope_t{make_value(b_value_u8(0x07))}).has_value(),
           "write the vertex it subscribed to");
     check(tried == 0, "no edge was left for the departed session: no delivery was even tried");
+    ledger.check_balanced();
 }
 
 /**
