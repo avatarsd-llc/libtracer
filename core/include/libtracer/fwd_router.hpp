@@ -1196,9 +1196,10 @@ class fwd_router_t {
          * Held HERE, on the allocation only a bus mount makes, rather than on every child's
          * ctx (#2413): a point-to-point child has no session slots, so an 8 B word on its ctx
          * was pure overhead on every link. The cache lives as long as the ctx and is reused
-         * across every re-add, which is the lifetime the words need: a slot anchor outlives
-         * its mount's registration, and the word is what the next arrival in that slot finds
-         * its predecessor by. `clear` leaves it alone for that reason.
+         * across every re-add. While the mount is registered, the word is what the next
+         * arrival in that slot finds its predecessor by. Removing the mount runs the
+         * departure of every session still holding a word, so no word outlives its mount's
+         * registration. `clear` leaves the words to that departure.
          *
          * OWNED with every table it replaced (`session_tenancy_t::parked`), returned by the
          * router's destructor. Written under `tenancy_m_`, read lock-free.

@@ -123,10 +123,12 @@ class bus_sink_link_t : public sink_link_t, public tr::net::bus_link_t {
     using tr::net::bus_link_t::notify_peer_up;
     void enumerate_peers(const peer_visitor_t&) const override {}
     tr::net::transport_t* peer_link(std::string_view) override { return nullptr; }
-    /** @brief No peers to name — this double never delivers through the seam (#1294). */
-    [[nodiscard]] std::string_view peer_name(tr::net::peer_handle_t,
+    /** @brief Names the one session the bus tests seat (slot 1, generation 2) by its routable
+     *         name, as a listener does; this double never delivers through the seam (#1294). */
+    [[nodiscard]] std::string_view peer_name(tr::net::peer_handle_t peer,
                                              std::span<char>) const override {
-        return {};
+        return peer.index == 1 && peer.generation == 2 ? std::string_view("p1~2")
+                                                       : std::string_view{};
     }
 };
 
@@ -290,15 +292,15 @@ bool anchored(const graph_t& g) {
 }
 
 /**
- * @brief A bus mount re-added point-to-point names no slot holder, and re-added as a bus
- *        mount again it has its tenancy words back (#2413).
+ * @brief Removing a bus mount departs the sessions it still seats, and the name re-added
+ *        point-to-point and then as a bus mount again finds no holder (#2413).
  *
- * The words live on the bus token cache, which the ctx keeps across every re-add. A route
- * asks through the facet, so the point-to-point life answers nothing; the cache itself still
- * holds the word, so the next bus life finds the session it seated.
+ * The words live on the bus token cache, which the ctx keeps across every re-add, so a word
+ * left behind by a removal would come back with the next bus life. The removal runs each
+ * seated session's departure instead: the anchor retires and the word clears.
  */
-void test_bus_p2p_bus_keeps_the_words() {
-    std::printf("bus -> point-to-point -> bus: no holder in between, the words come back\n");
+void test_bus_p2p_bus_removal_departs_the_session() {
+    std::printf("bus -> point-to-point -> bus: the removal departed the session\n");
     graph_t g;
     fwd_router_t router(g);
     make_conn_vertex(g);
@@ -311,27 +313,28 @@ void test_bus_p2p_bus_keeps_the_words() {
     check(anchored(g), "and anchored it");
 
     check(router.remove_child(kMount), "removed the bus mount");
+    check(!anchored(g), "the removal retired the session's anchor");
     check(router.attach_link(std::string(kMount), p2p), "re-added the NAME point-to-point");
     check(!door_t::holder(router, kMount, 1).valid(),
           "a point-to-point child names no slot holder");
-    check(door_t::owned_holder(router, kMount, 1) == kSession,
-          "the cache still holds the word underneath");
+    check(!door_t::owned_holder(router, kMount, 1).valid(),
+          "and the cache holds no word underneath");
 
     check(router.remove_child(kMount), "removed the point-to-point child");
     check(router.attach_link(std::string(kMount), bus), "re-added the NAME as a bus mount");
-    check(door_t::holder(router, kMount, 1) == kSession, "the bus mount has its words back");
+    check(!door_t::holder(router, kMount, 1).valid(), "no word came back with the bus mount");
 }
 
 /**
- * @brief A departure that lands while the name is point-to-point still retires the anchor and
- *        clears the word, so no stale word comes back on a later bus re-add (#2413).
+ * @brief A departure that lands after the removal, while the name is point-to-point, finds
+ *        nothing left to do (#2413).
  *
- * The departing bus still holds the ctx as its notifier context. The departure seam reads the
- * holder through the OWNING pointer: through the facet it would see no holder, skip the
- * retire, and hand the next bus life a word for a session that is gone.
+ * The departing bus still holds the ctx as its notifier context. The removal already ran the
+ * session's departure, so the late one changes nothing, and no stale word comes back on a
+ * later bus re-add.
  */
 void test_late_departure_while_p2p() {
-    std::printf("a late departure while point-to-point clears the word\n");
+    std::printf("a late departure while point-to-point is a no-op\n");
     graph_t g;
     fwd_router_t router(g);
     make_conn_vertex(g);
@@ -342,12 +345,12 @@ void test_late_departure_while_p2p() {
     bus.notify_peer_up(kSession, kSessionName);
     check(router.remove_child(kMount), "removed the bus mount");
     check(router.attach_link(std::string(kMount), p2p), "re-added the NAME point-to-point");
-    check(anchored(g), "control: the anchor outlived the registration");
-    check(door_t::owned_holder(router, kMount, 1) == kSession, "control: the word is held");
+    check(!anchored(g), "the removal retired the anchor");
+    check(!door_t::owned_holder(router, kMount, 1).valid(), "and cleared the word");
 
     bus.notify_peer_down(kSession, kSessionName);
-    check(!anchored(g), "the late departure retired the anchor");
-    check(!door_t::owned_holder(router, kMount, 1).valid(), "and cleared the word");
+    check(!anchored(g), "the late departure leaves no anchor");
+    check(!door_t::owned_holder(router, kMount, 1).valid(), "and no word");
 
     check(router.remove_child(kMount), "removed the point-to-point child");
     check(router.attach_link(std::string(kMount), bus), "re-added the NAME as a bus mount");
@@ -447,7 +450,7 @@ int main() {
     test_removed_child_stops_referencing();
     test_readd_resolves_the_new_tenancy();
     test_readd_as_bus_drops_the_slot();
-    test_bus_p2p_bus_keeps_the_words();
+    test_bus_p2p_bus_removal_departs_the_session();
     test_late_departure_while_p2p();
     test_churn_does_not_grow_the_chain();
     test_duplicate_add_rebinds();
