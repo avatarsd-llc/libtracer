@@ -219,29 +219,54 @@ void test_edges_snapshot_clear_latch() {
 void test_slot_write_checked_against_its_edge() {
     std::printf("a slot write is checked against the edge it lands on:\n");
     vertex_t v{role_t::STORED_VALUE, key_of({0x05}), {}};
+    using tr::graph::edge_view_t;
     const auto mk_edge = [](std::string_view caller) {
         subscriber_t s;
         (void)s.make_remote(tr::mem::heap_source(), caller);
         return s;
     };
     check(v.add_edge(mk_edge("a")) == 0, "a's edge lands in slot 0");
-    const tr::graph::remote_ptr_t seen = v.edge_at(0).remote;  // the slot gate
-    check(seen != nullptr && seen->caller() == "a", "the check sees a's edge");
+    const edge_view_t seen = v.edge_at(0);  // the slot gate
+    check(seen.remote != nullptr && seen.remote->caller() == "a", "the check sees a's edge");
     check(v.clear_edge(0), "a clears its own slot");
     check(v.add_edge(mk_edge("b")) == 0, "b's append reuses the cleared slot 0");
 
-    check(v.replace_edge(0, mk_edge("a"), seen.get()) == vertex_t::edge_replace_t::EDGE_CHANGED,
+    check(v.replace_edge(0, mk_edge("a"), seen) == vertex_t::edge_replace_t::EDGE_CHANGED,
           "a replace checked against a's edge does not land on b's");
-    check(!v.clear_edge(0, nullptr, nullptr, nullptr, seen.get()), "…and neither does a clear");
-    const tr::graph::remote_ptr_t now = v.edge_at(0).remote;
-    check(now != nullptr && now->caller() == "b", "b's edge still holds slot 0");
+    check(!v.clear_edge(0, nullptr, nullptr, nullptr, &seen), "…and neither does a clear");
+    const edge_view_t now = v.edge_at(0);
+    check(now.remote != nullptr && now.remote->caller() == "b", "b's edge still holds slot 0");
 
-    check(v.replace_edge(0, mk_edge("b"), now.get()) == vertex_t::edge_replace_t::REPLACED_ACTIVE,
+    check(v.replace_edge(0, mk_edge("b"), now) == vertex_t::edge_replace_t::REPLACED_ACTIVE,
           "a replace checked against the edge it lands on proceeds");
-    const tr::graph::remote_ptr_t after = v.edge_at(0).remote;
-    check(v.clear_edge(0, nullptr, nullptr, nullptr, after.get()), "…and so does a clear");
-    check(v.edge_at(0).remote == nullptr, "a cleared slot has no edge");
-    check(v.edge_at(9).remote == nullptr, "nor does a slot past the end");
+    const edge_view_t after = v.edge_at(0);
+    check(v.clear_edge(0, nullptr, nullptr, nullptr, &after), "…and so does a clear");
+    check(v.edge_at(0).empty(), "a cleared slot has no edge");
+    check(v.edge_at(9).empty(), "nor does a slot past the end");
+
+    // The whole identity is compared, not the cold half alone: an edge with none (an
+    // in-process callback, a local target the owner made) reusing the slot is not the edge
+    // seen, and neither is a slot the check saw cleared.
+    const edge_view_t empty = v.edge_at(0);
+    subscriber_t cb;
+    cb.callback = [](void*, const tr::graph::value_t&) {};
+    check(v.add_edge(std::move(cb)) == 0, "an in-process callback reuses slot 0");
+    check(v.replace_edge(0, mk_edge("c"), empty) == vertex_t::edge_replace_t::EDGE_CHANGED,
+          "a replace checked against a cleared slot does not land on the callback");
+    check(!v.clear_edge(0, nullptr, nullptr, nullptr, &seen),
+          "a clear checked against a remote edge does not land on the callback");
+    check(v.edge_at(0).callback != nullptr, "the callback still holds slot 0");
+    const edge_view_t cb_seen = v.edge_at(0);
+    check(v.clear_edge(0, nullptr, nullptr, nullptr, &cb_seen), "the callback, seen, clears");
+    subscriber_t local;
+    local.target_key = tr::graph::try_make_target_key(tr::mem::heap_source(), key_of({0x07}));
+    check(v.add_edge(std::move(local)) == 0, "a local-target edge reuses slot 0");
+    check(!v.clear_edge(0, nullptr, nullptr, nullptr, &cb_seen),
+          "a clear checked against the callback does not land on the local edge");
+    const edge_view_t local_seen = v.edge_at(0);
+    check(v.clear_edge(0, nullptr, nullptr, nullptr, &local_seen), "the local edge, seen, clears");
+    check(v.replace_edge(0, mk_edge("d"), v.edge_at(0)) == vertex_t::edge_replace_t::FILLED_EMPTY,
+          "a replace checked against a slot still cleared fills it");
 }
 
 void test_snapshot_under_concurrent_add() {

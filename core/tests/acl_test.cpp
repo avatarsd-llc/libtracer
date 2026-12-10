@@ -1683,6 +1683,206 @@ void test_remote_target_is_judged_on_its_connection_vertex() {
     check(write_subscribers(g, x, "/x:subscribers[0]", clear, "link-other").has_value(),
           "with WRITE on it, the third party clears the remote subscriber's edge");
     check(!slot_live(g, x, 0), "…and the edge is gone");
+
+    (void)g.write(
+        path_t("/net/l:acl"),
+        make_value(make_acl(
+            {{.subject = "link-ok", .mask = bit(acl_right_t::READ) | bit(acl_right_t::WRITE)},
+             {.subject = "link-other", .mask = bit(acl_right_t::WRITE)}})));
+    const auto again = resolve_bytes(resolver, fwd, "link-ok");
+    check(
+        again.has_value() && reply_info(*again).kind == reply_kind_t::RESULT && slot_live(g, x, 0),
+        "the remote subscriber subscribes again");
+    check(g.retire(conn).has_value(), "its connection vertex retires");
+    check(denied(write_subscribers(g, x, "/x:subscribers[0]", clear, "link-other")),
+          "a clear judged on a retired connection vertex is refused");
+    check(slot_live(g, x, 0), "…and the edge stays");
+}
+
+/** @brief What @ref racing_subject does once, inside a gate's subject lookup. */
+struct slot_race_t {
+    graph_t* g = nullptr;
+    std::optional<vertex_handle_t> v;
+    std::string_view who;    /**< @brief The caller whose lookup triggers the race. */
+    std::size_t slot = 0;    /**< @brief The slot the owner clears first. */
+    bool clear_first = true; /**< @brief Clear @ref slot before subscribing the callback. */
+    bool armed = false;
+    int fired = 0;
+    int calls = 0;      /**< @brief The callback edge's delivery count. */
+    int* sink = &calls; /**< @brief The count the next callback the owner subscribes bumps. */
+};
+
+/**
+ * @brief A subject resolver that, the first time it resolves @ref slot_race_t::who once armed,
+ *        has the owner clear slot N and subscribe an in-process callback, which reuses the
+ *        lowest cleared slot: the slot changes between a `:subscribers[N]` gate and its verb.
+ */
+std::expected<void, tr::wire::err_t> racing_subject(void* ctx, std::string_view caller,
+                                                    tr::mem::bytes_t& out, std::uint64_t&) {
+    auto* r = static_cast<slot_race_t*>(ctx);
+    if (r->armed && caller == r->who) {
+        r->armed = false;
+        if (r->clear_first) {
+            const std::string spelled = "/s:subscribers[" + std::to_string(r->slot) + "]";
+            (void)write_subscribers(*r->g, *r->v, spelled, empty_status(), {});
+        }
+        r->fired += r->g->subscribe(path_t("/s"), count_delivery, r->sink).has_value();
+    }
+    return tr::testing::subject_into(out, caller);
+}
+
+/**
+ * @brief A `:subscribers[N]` clear or replace lands only on the edge its gate judged
+ *        (RFC-0036 Amendment 1): its whole identity is compared under the slot lock, so an edge
+ *        the owner put in the slot between the gate and the verb, an in-process callback
+ *        included, is left alone; and a slot the gate saw empty is cleared of nothing and
+ *        filled only while still empty.
+ */
+void test_slot_verb_lands_only_on_the_edge_judged() {
+    std::printf("a :subscribers[N] verb lands only on the edge its gate judged:\n");
+    graph_t g;
+    slot_race_t race;
+    g.set_hook(&tr::graph::graph_hooks_t::subject_lookup, {racing_subject, &race});
+    const vertex_handle_t v = g.register_vertex(path_t("/s"), role_t::STORED_VALUE);
+    (void)g.register_vertex(path_t("/dst"), role_t::STORED_VALUE);
+    race.g = &g;
+    race.v = v;
+    race.who = "peer-x";
+    const auto rw = bit(acl_right_t::READ) | bit(acl_right_t::WRITE);
+    (void)g.write(path_t("/s:acl"), make_value(make_acl({{.subject = "peer-a", .mask = rw},
+                                                         {.subject = "peer-x", .mask = rw}})));
+    (void)g.write(path_t("/dst:acl"), make_value(make_acl({{.subject = "peer-a", .mask = rw},
+                                                           {.subject = "peer-x", .mask = rw}})));
+    const std::vector<std::byte> clear = empty_status();
+    const auto owner_clear = [&](std::size_t n) {
+        const std::string spelled = "/s:subscribers[" + std::to_string(n) + "]";
+        return write_subscribers(g, v, spelled, clear, {}).has_value();
+    };
+    const auto callback_delivers = [&] {
+        const int before = race.calls;
+        return write_u8(g, v, 1).has_value() && race.calls == before + 1;
+    };
+
+    // A slot holding peer-a's edge, reused by the owner's callback mid-verb.
+    check(write_subscribers(g, v, "/s:subscribers[]", subscriber_to("dst"), "peer-a").has_value(),
+          "peer-a creates /s -> /dst in slot 0");
+    race.armed = true;
+    check(write_subscribers(g, v, "/s:subscribers[0]", clear, "peer-x").has_value(),
+          "peer-x's clear of slot 0 answers OK...");
+    check(race.fired == 1, "the owner's clear and callback ran inside peer-x's gate");
+    check(callback_delivers(), "...and leaves the owner's callback that reused slot 0 in place");
+    check(owner_clear(0), "the owner clears its callback");
+    check(write_subscribers(g, v, "/s:subscribers[]", subscriber_to("dst"), "peer-a").has_value(),
+          "peer-a creates /s -> /dst in slot 0 again");
+    race.armed = true;
+    check(denied(write_subscribers(g, v, "/s:subscribers[0]", subscriber_to("dst"), "peer-x")),
+          "peer-x's replace of slot 0 is refused once the slot changed under it...");
+    check(race.fired == 2 && callback_delivers(), "...and the owner's callback stays in slot 0");
+
+    // An owner-made local edge has no cold half, as the callback has none: the whole identity
+    // is what tells them apart.
+    check(owner_clear(0) && g.subscribe(path_t("/s"), path_t("/dst")).has_value(),
+          "the owner replaces its callback with a local edge /s -> /dst in slot 0");
+    race.armed = true;
+    check(write_subscribers(g, v, "/s:subscribers[0]", clear, "peer-x").has_value(),
+          "peer-x's clear of the owner's local edge answers OK...");
+    check(race.fired == 3 && callback_delivers(),
+          "...and leaves the owner's callback that replaced it in place");
+    check(owner_clear(0) && g.subscribe(path_t("/s"), path_t("/dst")).has_value(),
+          "the owner puts the local edge back in slot 0");
+    race.armed = true;
+    check(denied(write_subscribers(g, v, "/s:subscribers[0]", subscriber_to("dst"), "peer-x")),
+          "peer-x's replace of the owner's local edge is refused once a callback replaced it...");
+    check(race.fired == 4 && callback_delivers(), "...and the callback stays in slot 0");
+
+    // A slot the gate saw cleared, filled by the owner's callback mid-verb.
+    check(write_subscribers(g, v, "/s:subscribers[]", subscriber_to("dst"), "peer-a").has_value() &&
+              owner_clear(1),
+          "slot 1 exists and is cleared");
+    int calls_1 = 0;
+    race.sink = &calls_1;  // slot 0 keeps the first callback; slot 1's counts apart
+    const auto slot_1_delivers = [&] {
+        const int before = calls_1;
+        return write_u8(g, v, 1).has_value() && calls_1 == before + 1;
+    };
+    race.clear_first = false;
+    race.armed = true;
+    check(write_subscribers(g, v, "/s:subscribers[1]", clear, "peer-x").has_value(),
+          "peer-x's clear of slot 1, seen empty, answers OK...");
+    check(race.fired == 5 && slot_1_delivers(), "...and clears nothing put there since");
+    check(owner_clear(1), "the owner clears slot 1 again");
+    race.armed = true;
+    check(denied(write_subscribers(g, v, "/s:subscribers[1]", subscriber_to("dst"), "peer-x")),
+          "peer-x's replace of slot 1, seen empty, is refused once something filled it...");
+    check(race.fired == 6 && slot_1_delivers(), "...and the owner's callback stays in slot 1");
+    check(owner_clear(1) &&
+              write_subscribers(g, v, "/s:subscribers[1]", subscriber_to("dst"), "peer-x")
+                  .has_value(),
+          "with no race, peer-x fills the cleared slot 1");
+}
+
+/**
+ * @brief A replace needs WRITE on the target it displaces as well as on the one it installs
+ *        (RFC-0036 Amendment 1): WRITE on the new target alone is refused.
+ */
+void test_replace_needs_write_on_both_targets() {
+    std::printf("a :subscribers[N] replace needs WRITE on both targets:\n");
+    graph_t g;
+    g.set_hook(&tr::graph::graph_hooks_t::subject_lookup, {caller_is_subject, nullptr});
+    const vertex_handle_t v = g.register_vertex(path_t("/s"), role_t::STORED_VALUE);
+    (void)g.register_vertex(path_t("/old"), role_t::STORED_VALUE);
+    (void)g.register_vertex(path_t("/new"), role_t::STORED_VALUE);
+    const auto rw = bit(acl_right_t::READ) | bit(acl_right_t::WRITE);
+    (void)g.write(path_t("/s:acl"), make_value(make_acl({{.subject = "peer-a", .mask = rw},
+                                                         {.subject = "peer-x", .mask = rw}})));
+    (void)g.write(path_t("/old:acl"), make_value(make_acl({{.subject = "peer-a", .mask = rw}})));
+    (void)g.write(path_t("/new:acl"), make_value(make_acl({{.subject = "peer-a", .mask = rw},
+                                                           {.subject = "peer-x", .mask = rw}})));
+    check(write_subscribers(g, v, "/s:subscribers[]", subscriber_to("old"), "peer-a").has_value(),
+          "peer-a creates /s -> /old in slot 0");
+    check(denied(write_subscribers(g, v, "/s:subscribers[0]", subscriber_to("new"), "peer-x")),
+          "WRITE on /new but not on the displaced /old: the replace is refused");
+    check(slot_live(g, v, 0), "...and slot 0 still holds /s -> /old");
+    check(write_subscribers(g, v, "/s:subscribers[0]", subscriber_to("new"), "peer-a").has_value(),
+          "with WRITE on both, peer-a replaces it");
+}
+
+/** @brief The last subscription event an observer saw, copied out of the callback. */
+struct seen_event_t {
+    int removed = 0;
+    std::string link;
+};
+
+void record_removal(void* ctx, const tr::graph::sub_event_t& e) {
+    auto* seen = static_cast<seen_event_t*>(ctx);
+    if (e.kind != tr::graph::sub_event_t::kind_t::REMOVED) return;
+    ++seen->removed;
+    seen->link = std::string(e.link);
+}
+
+/**
+ * @brief A third party's clear is reported as a removal attributed to the party that cleared it
+ *        (RFC-0036 Amendment 1), not to the subject the edge was admitted under.
+ */
+void test_third_party_clear_is_reported_under_the_clearer() {
+    std::printf("a third party's clear reports REMOVED under the clearer:\n");
+    graph_t g;
+    seen_event_t seen;
+    g.set_hook(&tr::graph::graph_hooks_t::subject_lookup, {caller_is_subject, nullptr});
+    g.set_hook(&tr::graph::graph_hooks_t::subscription_observer, {record_removal, &seen});
+    const vertex_handle_t v = g.register_vertex(path_t("/s"), role_t::STORED_VALUE);
+    (void)g.register_vertex(path_t("/dst"), role_t::STORED_VALUE);
+    const auto rw = bit(acl_right_t::READ) | bit(acl_right_t::WRITE);
+    (void)g.write(path_t("/s:acl"), make_value(make_acl({{.subject = "peer-a", .mask = rw},
+                                                         {.subject = "peer-x", .mask = rw}})));
+    (void)g.write(path_t("/dst:acl"), make_value(make_acl({{.subject = "peer-a", .mask = rw},
+                                                           {.subject = "peer-x", .mask = rw}})));
+    check(write_subscribers(g, v, "/s:subscribers[]", subscriber_to("dst"), "peer-a").has_value(),
+          "peer-a creates /s -> /dst");
+    check(write_subscribers(g, v, "/s:subscribers[0]", empty_status(), "peer-x").has_value(),
+          "peer-x clears it");
+    check(seen.removed == 1 && seen.link == "peer-x",
+          "the observer sees one REMOVED, attributed to peer-x");
 }
 
 /**
@@ -1783,6 +1983,9 @@ int main() {
     test_subscribers_slot_gate_is_the_same_for_every_party();
     test_any_party_creates_and_clears();
     test_remote_target_is_judged_on_its_connection_vertex();
+    test_slot_verb_lands_only_on_the_edge_judged();
+    test_replace_needs_write_on_both_targets();
+    test_third_party_clear_is_reported_under_the_clearer();
     test_owner_rules_hold_without_a_resolver();
     test_retired_bits_are_refused_at_install();
     return tr::testing::summary("acl");

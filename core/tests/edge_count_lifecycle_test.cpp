@@ -261,7 +261,7 @@ void test_slot_write_does_not_cross_a_retire() {
     g.set_hook(&tr::graph::graph_hooks_t::subject_lookup, {reregister_once, &seam});
 
     check(g.write(v, append, record, "peer").has_value() && g.own_subs(v) == 1,
-          "the peer holds slot 0");
+          "the peer subscribes into slot 0");
     seam.armed = true;
     const auto cleared = g.write(v, at0, clear, "peer");
     check(!cleared && cleared.error() == tr::graph::status_t::NOT_FOUND,
@@ -269,7 +269,7 @@ void test_slot_write_does_not_cross_a_retire() {
     check(g.own_subs(v) == 0 && published(v) == 0, "... and the new registration has no edges");
 
     check(g.write(v, append, record, "peer").has_value() && g.own_subs(v) == 1,
-          "the peer holds slot 0 of the new registration");
+          "the peer subscribes into slot 0 of the new registration");
     seam.armed = true;
     const auto replaced = g.write(v, at0, record, "peer");
     check(!replaced && replaced.error() == tr::graph::status_t::NOT_FOUND,

@@ -266,8 +266,8 @@ void test_refused_landing_is_released() {
           "a replace naming no slot is refused at the block");
     check(budget.callers.empty(), "…and never offered to the hook");
 
-    // The peer holds slot 0 and replaces it. Inside the replace's ADMIT, after the slot gate,
-    // the owner clears slot 0 and another peer's append reuses it: the replace is checked
+    // The peer made the edge in slot 0 and replaces it. Inside the replace's ADMIT, after the slot
+    // gate, the owner clears slot 0 and another peer's append reuses it: the replace is checked
     // against the edge it lands on, refused, and its charge given back.
     check(sub(std::nullopt, "peer").has_value(), "the peer's append lands in slot 0");
     budget.race_at = 2;

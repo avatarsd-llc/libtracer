@@ -1638,7 +1638,7 @@ void graph_t::note_subscribers(vertex_t* v, std::int32_t delta) {
 }
 
 bool graph_t::clear_subscriber_slot(vertex_t* v, std::size_t slot, std::string_view caller,
-                                    void** retired_ctx, const subscriber_remote_t* expect) {
+                                    void** retired_ctx, const edge_view_t* expect) {
     // ONE out-of-line clear for both doors, so `vertex_t::clear_edge` is compiled once rather
     // than inlined here and again out of line in graph_fields.cpp (#1711, rv32 flash).
     //
@@ -3437,9 +3437,11 @@ result_t<void> graph_t::mark_flushed(vertex_handle_t vh) {
     return {};
 }
 
-result_t<subscription_t> graph_t::admit_subscriber(
-    vertex_t* v, subscriber_t s, std::string_view caller, std::optional<std::size_t> slot,
-    link_id_t link_token, const subscriber_remote_t* expect, std::string_view session) {
+result_t<subscription_t> graph_t::admit_subscriber(vertex_t* v, subscriber_t s,
+                                                   std::string_view caller,
+                                                   std::optional<std::size_t> slot,
+                                                   link_id_t link_token, const edge_view_t* expect,
+                                                   std::string_view session) {
     // The single admission step (ADR-0049): every door lands here, so the READ gate
     // and the transient-local durability latch apply UNIFORMLY — which invariants fire no
     // longer depends on which door an edge entered through.
@@ -3615,7 +3617,7 @@ result_t<subscription_t> graph_t::admit_subscriber(
                 // An index no slot answers to is a malformed address, not a silent no-op — and
                 // refusing it is what stops a wire-supplied `:subscribers[65535]` from growing
                 // the slot vector.
-                r = v->replace_edge(*slot, std::move(s), expect, &latch, &displaced);
+                r = v->replace_edge(*slot, std::move(s), *expect, &latch, &displaced);
                 idx = *slot;
             } else {
                 idx = v->add_edge(std::move(s), &latch, *tables_);

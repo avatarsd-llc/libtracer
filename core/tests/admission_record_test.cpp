@@ -363,7 +363,8 @@ void test_refused_slot_verb() {
 }
 
 /**
- * @brief Vector 3: a holder's replace of its own routed edge, delivering or suspended.
+ * @brief Vector 3: a replace of a routed edge by the session it was admitted over, delivering or
+ *        suspended.
  *
  * The replacement is a field-write edge carried over the same session: it delivers locally, so
  * it holds no link, and it is charged to that session. The displaced edge's whole record goes
@@ -409,7 +410,7 @@ void test_replace_is_net_zero(bool suspended) {
     g.set_hook(&tr::graph::graph_hooks_t::subscription_observer,
                {&count_watch_t::on_event, &watch});
     check(slot_write(g, p, 0, b_subscriber("t"), "alice", "s1").has_value(),
-          "its holder replaces it over the same session");
+          "the session it was admitted over replaces it");
     check(ledger.reads(g, p, c, 1, 0, "s1", 1), "the ledger reads the replacement's record alone");
     check(watch.seen == std::vector<std::uint32_t>{1, 1},
           "...and so did the observer's count, at the REMOVED and at the ADDED");

@@ -133,7 +133,7 @@ this sense the fields form the vertex's ACL subtree.
 | `v:children[]` append (creation) | WRITE |
 | write of `v:acl` | the owner only (§3.3) |
 | `v:subscribers[]` append | READ, and WRITE on the entry's target (§3.4) |
-| write of `v:subscribers[N]` | READ, and WRITE on the entry's target (§3.4) |
+| write of `v:subscribers[N]` | READ, and WRITE on slot N's target, and the new entry's for a replace (§3.4) |
 
 `v:schema`, `v:stats` and `v:identity` have no write surface, and that does not change.
 `:identity` stays readable above the READ gate (RFC-0011; reference/05 §`0x0B`). A shape that names
@@ -231,6 +231,11 @@ decide who may clear the entry.
   refused `tr::access::denied` before slot `N` is looked up. A caller with READ then learns whether
   slot `N` exists. A READ of the list tells it the same, as RFC-0035 §7.2 already argues. A caller
   without WRITE on slot `N`'s target is refused `tr::access::denied` and the slot is untouched.
+- **The write lands only on the entry that was judged.** A clear or replace of slot `N` MUST act
+  only if the slot still holds the entry its rights were judged against, or is still empty when it
+  was judged empty. A replace that finds a different entry is refused `tr::access::denied`. A clear
+  that finds a different entry, or that judged an empty slot, clears nothing and answers as a clear
+  of an empty slot does. No party can clear or replace an entry it was not judged against.
 - **What a clear reports, and to whom.** The caller gets the ordinary reply to its write. A host
   that observes external subscription changes sees the removal attributed to the caller that made
   it, not to the party whose entry it was. Nothing is sent to the entry's subscriber: a remote
@@ -512,6 +517,10 @@ text above already states each ruling, and this section records the question and
 
 ## 13. Implementation (follows acceptance)
 
+> **Superseded by Amendment 1 (2026-12-10)** wherever these items name the holder test: the core
+> implements §3.4 as amended, one gate of READ on `v` and WRITE on the target, and its tests cover
+> that gate. The items below are kept as the plan this RFC was accepted with.
+
 1. **Core.** Apply the gates of §4, the install refusal of §3.1, the deletion of the payload-right
    table, and the holder test. Rewrite `acl_right_bits` and the affected tests. Add a CHANGELOG
    entry with the upgrade table. Build the CI matrix, including `acl_full` ON and OFF, and record
@@ -624,10 +633,9 @@ resolver installed.
 **Compatibility.** A breaking change before 1.0.
 
 - A peer with READ on A and WRITE on B can now clear, toggle or replace an entry another party made,
-  the owner's included.
+  the owner's included, except an in-process callback.
 - A peer that made an entry but lacks WRITE on its target cannot clear it.
-- A create whose caller lacks WRITE on the target is refused where it used to be admitted and
-  then had every delivery dropped.
+- A create without WRITE on the target is refused at admission.
 - A node with no resolver admits every such write from every peer.
 
 **RAM, perf and size.** No byte is added per vertex, per edge or per ACE on any class; the stored

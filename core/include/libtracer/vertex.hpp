@@ -2143,18 +2143,19 @@ class vertex_t {
      * @param was_suspended Optional out-parameter: whether the cleared edge was suspended
      *        (#1533), in which case it was not counted and the caller owes the RFC-0005
      *        bookkeeping nothing. Same write rule as @p retired_ctx.
-     * @param expect Optional: the cold half of the edge a check saw in slot @p idx (from
-     *        @ref edge_at). When given, the clear lands only on that edge, compared under
-     *        this lock, so a slot cleared and reused after the check is left alone. Null leaves
-     *        the clear unchecked: an `unsubscribe`, or a check that saw no remote edge. The
-     *        caller keeps its share alive across the call, so the address cannot be reused.
+     * @param expect Optional: the edge a check saw in slot @p idx (from @ref edge_at). When
+     *        given, the clear lands only on that edge, its whole identity compared under this
+     *        lock (`same_edge`), so a slot cleared and reused after the check is left alone,
+     *        whatever reused it. A view that names no edge matches no live slot. Null leaves the
+     *        clear unchecked: an `unsubscribe` by its host handle. The caller's view holds a
+     *        share of every record it names, so no address in it can be reused meanwhile.
      * @return true iff the slot existed, was active and (with @p expect) still carried that
      *         edge (the caller then adjusts the RFC-0005 listener bookkeeping, unless
      *         @p was_suspended).
      */
     bool clear_edge(std::size_t idx, void** retired_ctx = nullptr,
                     remote_ptr_t* retired_remote = nullptr, bool* was_suspended = nullptr,
-                    const subscriber_remote_t* expect = nullptr) {
+                    const edge_view_t* expect = nullptr) {
         edge_block_t* b = nullptr;
         {
             const std::lock_guard lock(vertex_stripe_of(this).m);
@@ -2164,7 +2165,7 @@ class vertex_t {
             if (at == kNoSlot) return false;
             edge_pub_t* const p = b->pub.load(std::memory_order_relaxed);
             pub_edge_t& e = p->entries()[at];
-            if (expect != nullptr && e.remote.get() != expect) return false;
+            if (expect != nullptr && !same_edge(e, *expect)) return false;
             if (retired_ctx != nullptr) *retired_ctx = e.callback_ctx;
             if (retired_remote != nullptr) *retired_remote = e.remote;  // a share of the record
             if (was_suspended != nullptr)
@@ -2228,11 +2229,12 @@ class vertex_t {
      *
      * @param idx   The `:subscribers[N]` slot number.
      * @param s     The replacing edge.
-     * @param expect The cold half of the edge the `[N]` check saw in slot @p idx (from
-     *              @ref edge_at; null for a slot it saw empty or holding an in-process
-     *              edge). The replace lands only while the slot still carries it, compared
-     *              under this lock; otherwise it answers @ref edge_replace_t::EDGE_CHANGED. The
-     *              caller keeps its share alive across the call, so the address cannot be reused.
+     * @param expect The edge the `[N]` check saw in slot @p idx (from @ref edge_at). The
+     *              replace lands only while the slot still carries it, its whole identity
+     *              compared under this lock (`same_edge`), and a view that names no edge
+     *              lands only while the slot is still cleared; otherwise it answers
+     *              @ref edge_replace_t::EDGE_CHANGED. The caller's view holds a share of every
+     *              record it names, so no address in it can be reused meanwhile.
      * @param latch Optional durability latch; snapshotted iff the REPLACING subscriber
      *              requested durability (RFC-0022 §3.A) and the vertex holds an LKV.
      * @param displaced_remote Optional out-parameter receiving the displaced edge's cold
@@ -2245,7 +2247,7 @@ class vertex_t {
     // it once the #1533 suspended case grew its result, which makes the slot reclaim's heap
     // reach a NEW function to the MCU link check rather than the pinned caller it was (#1783).
     [[gnu::always_inline]] edge_replace_t replace_edge(std::size_t idx, subscriber_t s,
-                                                       const subscriber_remote_t* expect,
+                                                       const edge_view_t& expect,
                                                        edge_latch_t* latch = nullptr,
                                                        remote_ptr_t* displaced_remote = nullptr) {
         edge_block_t* b = nullptr;
@@ -2263,10 +2265,12 @@ class vertex_t {
             remote_ptr_t displaced;
             if (was_active) {
                 const pub_edge_t& old = b->published()[at];
+                if (!same_edge(old, expect)) return edge_replace_t::EDGE_CHANGED;
                 was_suspended = !old.active.load(std::memory_order_relaxed);
                 displaced = old.remote;
+            } else if (!expect.empty()) {
+                return edge_replace_t::EDGE_CHANGED;
             }
-            if (displaced.get() != expect) return edge_replace_t::EDGE_CHANGED;
             if (!try_publish_edges(*b, &s, idx)) return edge_replace_t::REFUSED;
             if (displaced_remote != nullptr) *displaced_remote = std::move(displaced);
             if (latch != nullptr && s.policy.durability_request()) {
@@ -3682,6 +3686,13 @@ class vertex_t {
             ++n;
         }
         return n;
+    }
+
+    /** @brief Is @p e the edge @p seen was read from? Its whole identity: the callback and its
+     *         context, the target key's record and the cold half's record. */
+    [[nodiscard]] static bool same_edge(const pub_edge_t& e, const edge_view_t& seen) noexcept {
+        return e.callback == seen.callback && e.callback_ctx == seen.callback_ctx &&
+               same_record(e.target_key, seen.target_key) && e.remote.get() == seen.remote.get();
     }
 
     /**

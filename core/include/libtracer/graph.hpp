@@ -3667,7 +3667,7 @@ class graph_t {
     // vertex_t::clear_edge.
     [[nodiscard]] bool clear_subscriber_slot(vertex_t* v, std::size_t slot, std::string_view caller,
                                              void** retired_ctx = nullptr,
-                                             const subscriber_remote_t* expect = nullptr);
+                                             const edge_view_t* expect = nullptr);
     // The single SUBSCRIBER admission step (ADR-0049): READ gate under `caller` →
     // slot append → transient-local durability latch (delivered outside the lock, per
     // the edge's kind) → RFC-0005 bookkeeping. Every door — the two subscribe() sugars,
@@ -3678,8 +3678,9 @@ class graph_t {
     // `link_token` is the carried interned identity (#1417), forwarded verbatim to
     // `link_index_t::index_vertex` — which ignores it unless it names a live slot spelling the key
     // this admission actually indexes under. Defaulted, so the three local doors that carry
-    // none are unchanged. `expect` is the edge the `[N]` gate checked, handed to
-    // vertex_t::replace_edge so a replace lands only on it. `session` is the NAME the edge's
+    // none are unchanged. `expect` is the edge the `[N]` gate checked, required with `slot`
+    // and handed to vertex_t::replace_edge so a replace lands only on it (or, for a slot the
+    // gate saw cleared, only while it is still cleared). `session` is the NAME the edge's
     // stored pair stands for — the key the departure index files it under and the session
     // seam is offered (#1941): the edge itself keeps only the pair. A field write no link
     // carried passes the edge's caller context, which is what its departure finds it by
@@ -3690,7 +3691,7 @@ class graph_t {
     [[nodiscard]] result_t<subscription_t> admit_subscriber(
         vertex_t* v, subscriber_t s, std::string_view caller,
         std::optional<std::size_t> slot = std::nullopt, link_id_t link_token = {},
-        const subscriber_remote_t* expect = nullptr, std::string_view session = {});
+        const edge_view_t* expect = nullptr, std::string_view session = {});
     // Fire the external-subscription observer for ONE slot mutation
     // (graph_hooks_t::subscription_observer). Returns immediately when no observer is installed or
     // `caller` is EMPTY — the latter is the whole external/local discrimination, in one place.
@@ -3819,12 +3820,12 @@ class graph_t {
     // The `:subscribers[N]` gate (RFC-0036 Amendment 1): the owner (an empty `caller`) passes;
     // anyone else needs READ on `v`, tested first, and then WRITE on the target of the edge in
     // slot `slot` (@ref may_subscribe). Who made the edge plays no part. `edge` is left
-    // holding the cold half of the edge slot `slot` carried at the check, for the owner too;
-    // the slot verb is handed it and lands only on that edge, so a slot whose remote edge was
-    // cleared and reused after the check is not written. Runs on the `:subscribers[N]` control
-    // path only, never on delivery.
+    // holding the edge slot `slot` carried at the check (empty for a cleared slot), for the
+    // owner too; the slot verb is handed it and lands only on that edge, its whole identity
+    // compared, so a slot cleared and reused after the check is not written, whatever reused
+    // it. Runs on the `:subscribers[N]` control path only, never on delivery.
     [[nodiscard]] bool may_write_slot(vertex_t* v, std::size_t slot, std::string_view caller,
-                                      remote_ptr_t& edge) const;
+                                      edge_view_t& edge) const;
     // The subscription gate (RFC-0036 Amendment 1), one for every party and every
     // `:subscribers` write; who made an edge plays no part. The owner (an empty `caller`)
     // passes. Anyone else needs READ on `v` when `read` (a replace's admission was judged at its

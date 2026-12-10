@@ -485,6 +485,11 @@ class target_key_t {
     [[nodiscard]] friend bool operator==(const target_key_t& h, std::nullptr_t) noexcept {
         return h.p_ == nullptr;
     }
+    /** @brief Do @p a and @p b share one key record? An identity test, not a spelling
+     *         compare: two keys made from the same bytes are different records. */
+    [[nodiscard]] friend bool same_record(const target_key_t& a, const target_key_t& b) noexcept {
+        return a.p_ == b.p_;
+    }
 
    private:
     /** @brief The block's head: the count and the source the block returns to. */
@@ -757,6 +762,11 @@ struct edge_view_t {
     [[nodiscard]] bool has_remote_leg() const noexcept {
         const subscriber_remote_t* r = remote.get();
         return r != nullptr && !r->return_route.empty();
+    }
+    /** @brief Does this view name no edge? What a cleared slot or one past the end reads as:
+     *         every edge delivers somewhere, through a callback, a local target or a cold half. */
+    [[nodiscard]] bool empty() const noexcept {
+        return callback == nullptr && !target_key && remote.get() == nullptr;
     }
 };
 
