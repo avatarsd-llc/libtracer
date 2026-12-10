@@ -242,7 +242,10 @@ FOOTPRINT_PINS = {
     # refused upgrade's close moves to the post-handshake callback, and in-call replies past
     # their session's bound go out as their handler returns. Static RAM unchanged (component
     # 50,248 B).
-    "WebSocket (httpd server + client link)": 34949,
+    # 34,949 -> 35,045 B (+96, #3092): the httpd link's keep of a stack-delivered value
+    # (`value_ref_t::keep`, inlined in make_block) shares the block the first keep promoted,
+    # through one compare-and-swap. Static RAM unchanged (component 50,248 B).
+    "WebSocket (httpd server + client link)": 35045,
 }
 
 
