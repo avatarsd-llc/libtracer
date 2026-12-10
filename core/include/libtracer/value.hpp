@@ -725,18 +725,48 @@ class value_ref_t {
      * A value drawn from a source (a published block — what a subscription edge delivers) is
      * SHARED: one refcount bump, no allocation. A value with no source is caller-owned storage
      * on the writer's stack (`value_storage_t`, the relay and local-handler shape), which dies
-     * when the call returns, so its links are cloned into ONE fresh block from @p source — the
-     * payload bytes are never copied, only the links' references.
+     * when the call returns, so its links are cloned into ONE block — the payload bytes are
+     * never copied, only the links' references.
+     *
+     * Storage the graph built carries the graph's value source, and that block is PROMOTED
+     * once per storage: the first keep draws it from that source and records it in the
+     * storage, and every later keep — from any thread, during the call — shares it with one
+     * refcount bump. Two first keeps that race both draw; the one that records its block
+     * wins, and the other gives its block back and shares the winner's. Storage given no
+     * source draws a block per keep from @p source.
      *
      * Never keep the reference itself, or its address: a stack value's storage asserts, on the
      * way out, that nothing did.
      *
-     * @return The reference, or an EMPTY one when @p source refused the block (#477).
+     * @return The reference, or an EMPTY one when the source refused the block and no other
+     *         keep had recorded one (#477).
      */
     [[nodiscard]] static value_ref_t keep(
         const value_t& v, mem::block_source_t& source = mem::value_source()) noexcept {
         if (v.source() != nullptr) return share(&v);
-        return value_ref_t{value_t::make(v.links(), source)};
+        // The storage's promotion word sits right before its value (`value_storage_t`): the
+        // source to draw from, or the promoted block tagged in bit 0, or 0 for no source.
+        auto& word = *reinterpret_cast<std::atomic<std::uintptr_t>*>(
+            reinterpret_cast<std::uintptr_t>(&v) - sizeof(std::atomic<std::uintptr_t>));
+        std::uintptr_t w = word.load(std::memory_order_acquire);
+        if (w == 0) return value_ref_t{value_t::make(v.links(), source)};
+        if ((w & 1U) == 0) {
+            value_t* const mine =
+                value_t::make(v.links(), *reinterpret_cast<mem::block_source_t*>(w));
+            if (mine == nullptr) {
+                w = word.load(std::memory_order_acquire);  // refused: another keep may have won
+            } else {
+                mine->retain();  // the storage's reference, dropped as the storage dies
+                if (word.compare_exchange_strong(w, reinterpret_cast<std::uintptr_t>(mine) | 1U,
+                                                 std::memory_order_acq_rel,
+                                                 std::memory_order_acquire))
+                    return value_ref_t{mine};
+                value_t::release(mine);  // lost the race: both references, block given back
+                value_t::release(mine);
+            }
+            if ((w & 1U) == 0) return value_ref_t{};
+        }
+        return share(reinterpret_cast<const value_t*>(w & ~std::uintptr_t{1}));
     }
 
     /** @brief A copy is one more reference to the same value. */
@@ -789,26 +819,37 @@ class value_ref_t {
  * The value lives in this object, so no source is drawn from and nothing is released: the
  * header's `source` is null. It holds the ONE reference the storage owns; a consumer must not
  * keep a reference past the storage's lifetime (asserted in debug builds).
+ *
+ * One word before the value is its PROMOTION word (@ref value_ref_t::keep): the source a keep
+ * draws the value's one shared block from (the graph passes its value source), then that
+ * block, tagged in bit 0, with the reference the storage drops as it dies. A storage nothing
+ * keeps pays that word and nothing else.
  */
 template <std::size_t N>
 class value_storage_t {
    public:
-    /** @brief Build over a copy of @p links (one refcount clone per link). Precondition:
+    /** @brief Build over a copy of @p links (one refcount clone per link); a keep draws from
+     *         @p source, or from its own argument when it is null. Precondition:
      *         `links.size() <= N`. */
-    explicit value_storage_t(std::span<const view::view_t> links) noexcept {
+    explicit value_storage_t(std::span<const view::view_t> links,
+                             mem::block_source_t* source = nullptr) noexcept
+        : promotion_(reinterpret_cast<std::uintptr_t>(source)) {
         assert(links.size() <= N);
         auto* v = new (buf_) value_t(static_cast<std::uint32_t>(links.size()), nullptr);
         view::view_t* out = v->slots();
         for (std::size_t i = 0; i < links.size(); ++i) new (out + i) view::view_t(links[i]);
     }
     /** @brief Build over one link. */
-    explicit value_storage_t(const view::view_t& link) noexcept
-        : value_storage_t(std::span<const view::view_t>(&link, 1)) {}
+    explicit value_storage_t(const view::view_t& link,
+                             mem::block_source_t* source = nullptr) noexcept
+        : value_storage_t(std::span<const view::view_t>(&link, 1), source) {}
     /** @brief Build over a rope's chain. Precondition: `r.link_count() <= N`. */
-    explicit value_storage_t(const view::rope_t& r) noexcept : value_storage_t(r.links()) {}
+    explicit value_storage_t(const view::rope_t& r, mem::block_source_t* source = nullptr) noexcept
+        : value_storage_t(r.links(), source) {}
     /** @brief Build over a rope's chain by MOVING its links in — no refcount traffic; @p r is
      *         left empty. Precondition: `r.link_count() <= N`. */
-    explicit value_storage_t(view::rope_t&& r) noexcept {
+    explicit value_storage_t(view::rope_t&& r, mem::block_source_t* source = nullptr) noexcept
+        : promotion_(reinterpret_cast<std::uintptr_t>(source)) {
         const std::span<view::view_t> in = r.links();
         assert(in.size() <= N);
         auto* v = new (buf_) value_t(static_cast<std::uint32_t>(in.size()), nullptr);
@@ -821,7 +862,12 @@ class value_storage_t {
     value_storage_t& operator=(const value_storage_t&) = delete;
 
     ~value_storage_t() {
+        static_assert(offsetof(value_storage_t, buf_) == sizeof(promotion_),
+                      "value_ref_t::keep finds the promotion word right before the value");
         assert(get().use_count() == 1 && "a reference to a stack value outlived its storage");
+        const std::uintptr_t w = promotion_.load(std::memory_order_acquire);
+        if ((w & 1U) != 0) [[unlikely]]
+            drop_promoted(w);
         value_t::release(&get());  // the last reference: destroys the links, frees nothing
     }
 
@@ -833,6 +879,21 @@ class value_storage_t {
     [[nodiscard]] operator const value_t&() const noexcept { return get(); }
 
    private:
+    static_assert(alignof(mem::block_source_t) > 1, "bit 0 of the promotion word is the tag");
+
+    /**
+     * @brief Drop the storage's reference to the block a keep promoted it to.
+     *
+     * Out of line and cold, as `value_t::destroy` is: the storage is built on every
+     * delivery from the stack, and a keep is the uncommon outcome, so the destructor at each
+     * of those sites carries one test and a call, not an inlined release.
+     */
+    [[gnu::noinline, gnu::cold]] static void drop_promoted(std::uintptr_t w) noexcept {
+        value_t::release(reinterpret_cast<const value_t*>(w - 1));
+    }
+
+    /** @brief The source a keep draws from, or the promoted block tagged in bit 0. */
+    std::atomic<std::uintptr_t> promotion_;
     alignas(value_t::kAlign) std::byte buf_[value_t::bytes_for(N)]; /**< @brief In-place block. */
 };
 
