@@ -1045,6 +1045,7 @@ bool fwd_router_t::remove_child(std::string_view name) {
     // races `add_child(name)` against this call can see the departing eviction reach the
     // re-added child's edges. `transport_vertex_t` serializes both under its `ops_m_`.
     graph::link_pair_t gone;  // the departing slot's pair, off its receive ctx (#1941)
+    child_rx_ctx_t* ctx = nullptr;
     {
         const std::lock_guard ctl(ctl_m_);  // pairs with add_child (ADR-0063 §3)
         if (!registry_.erase(name)) return false;
@@ -1056,7 +1057,8 @@ bool fwd_router_t::remove_child(std::string_view name) {
         // re-add resolved the DEAD context — bound routes for the re-created child were minted
         // against the retired tenancy and never validated. A `release` store, paired with the
         // acquire each walk performs, so a reader either skips this node or has already passed it.
-        if (child_rx_ctx_t* const ctx = ctl_ctx_by_name(name)) {
+        ctx = ctl_ctx_by_name(name);
+        if (ctx != nullptr) {
             ctx->retired.store(true, std::memory_order_release);
             gone.conn = ctx->entry->conn_slot;
             // The interned link token goes with the tenancy too (#1417): `link_down` below
@@ -1064,6 +1066,21 @@ bool fwd_router_t::remove_child(std::string_view name) {
             ctx->link_token.store(0, std::memory_order_relaxed);
             if (ctx->peer_tokens_own != nullptr) ctx->peer_tokens_own->clear();
         }
+    }
+    // A bus mount's sessions leave with it. Each one still holding a slot's tenancy word gets
+    // its own departure, the one its link would have announced: its edges, deferred AWAITs,
+    // index entry and anchor go, as at a session's hangup. The mount-level eviction below
+    // reaches none of them, because they are filed under each session's own name. A link
+    // that announced its sessions' departures itself has cleared their words, and with the
+    // mount tombstoned no new arrival can set one. Outside `ctl_m_`, as every departure runs.
+    bus_token_cache_t* const cache = ctx != nullptr ? ctx->peer_tokens_own : nullptr;
+    session_tenancy_t* const words =
+        cache != nullptr ? cache->tenancy.load(std::memory_order_acquire) : nullptr;
+    for (std::uint32_t slot = 0; words != nullptr && slot < words->size; ++slot) {
+        const peer_handle_t tenant = session_tenant(cache, slot);
+        std::array<char, kPeerNameChars> scratch{};
+        if (tenant.valid())
+            (void)bus_peer_down(*ctx, tenant, resolve_peer_name(*ctx->entry, tenant, scratch));
     }
     link_gone(name, gone);
     return true;

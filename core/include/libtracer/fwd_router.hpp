@@ -664,7 +664,10 @@ class fwd_router_t {
      *
      * The teardown counterpart of @ref add_child (#494). Tombstones the registry entry
      * (@ref child_registry_t::erase) and then runs the full @ref link_down eviction, so
-     * the subscriber edges bound to the name leave with it.
+     * the subscriber edges bound to the name leave with it. On a bus mount every session that
+     * still holds a slot leaves first, through the departure its link would have announced,
+     * so the edges, deferred AWAITs, index entries and anchors filed under each session's own
+     * name go too.
      *
      * **This is removal, not departure.** @ref link_down alone is the right hook for a
      * link that merely dropped: under RFC-0014 a DIAL connection's *vertex* outlives its
