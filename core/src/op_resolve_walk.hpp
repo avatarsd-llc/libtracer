@@ -811,6 +811,14 @@ template <class N, class ReplyError>
         // the edge keeps three windows into it. Each TLV is copied once, trailer-sliced (ADR-0041
         // §2; ADR-0042 §3 pinning applies to the value store only). A refused block refuses the
         // subscribe with BACKPRESSURE: there is no second source to fall back to.
+        // The writer's session, asked once for a subscribe or a field write, the two writes
+        // that can store one (a value write asks nothing). The carried link token (#1417) is
+        // asked for HERE and only here — lazily, at the one branch that can use it.
+        // `subject_for` is resolved once per resolve because every op needs a subject; a
+        // token is needed by these writes alone, and a control-plane saving charged to every
+        // terminus frame is the mistake #1290's prototype was killed for.
+        const graph::carried_link_t carried = link_token.ask(!field.empty());
+        result_t<void> w{};
         if (remote_sub) {
             // A SUBSCRIBE is a standing request for future frames, so "no reply
             // requested" and "subscribe" are contradictory asks on one frame: the edge
@@ -871,48 +879,38 @@ template <class N, class ReplyError>
             // without making any of them individually routable. The subject is passed
             // as it is: `subscribe_wire` already falls back to the link for an empty
             // one, so blanking a subject equal to the link here only made it rebuild
-            // the same string.
-            // The carried link token (#1417), asked for HERE and only here — lazily, at
-            // the one branch that can use it. `subject_for` is resolved once per resolve
-            // because every op needs a subject; a token is needed by remote SUBSCRIBE
-            // alone, and a control-plane saving charged to every terminus frame is the
-            // mistake #1290's prototype was killed for.
-            const graph::carried_link_t carried = link_token.ask();
-            result_t<void> w = graph.subscribe_wire(
+            // the same string. A subscribe with no pair is refused there.
+            w = graph.subscribe_wire(
                 v, view::view_t{block, 0, sub_n}, view::view_t{block, sub_n, route_n}, inbound_link,
                 std::move(reverse_route), subject, carried.token, carried.link);
-            if (!w) return error_reply(route, w.error(), egress);
-            // The session is asked again now that the edge has landed: a departure that ran
-            // while it was admitted may have found nothing to evict yet, and an edge left
-            // behind it would be held for a session that no longer exists. The answer is no
-            // pair exactly when that session has left, and the edges it still holds then go
-            // the way its departure takes them, this vertex's included. (An admission with no
-            // pair was refused above, so the first answer was a pair.)
-            if (!link_token.ask().link.valid())
-                (void)graph.evict_link_edges(inbound_link, carried.link, v);
-            return or_backpressure(assemble_reply(ok, reply_kind_t::RESULT, {}, {}, 0, ack), route,
-                                   egress);  // OK, empty payload: the ack (#1658)
+        } else {
+            // The stored written value, by the vertex's copy-or-share hint and the build's
+            // block source (RFC-0022 Amendment 3): copied, ONE inline block holding a
+            // trailer-sliced copy (RFC-0028 §4 — an arriving CRC/TS trailer is NOT stored;
+            // stored TLVs are trailer-less at rest, ADR-0035); shared, an ADR-0042 §3 subrope
+            // of the frame (refcount, zero copy; multi-link on the rope tier). An empty rope is
+            // an allocation failure.
+            const stored_tlv_t value = share_or_copy_tlv(
+                payload_node, frame_view, graph.share_hint(v), graph.value_source(), flat);
+            if (value.rope.total_length() == 0) return reply_error(status_t::BACKPRESSURE);
+
+            // The arrival link's catalog identity (#1650) rides the token seam the walk already
+            // carries into this frame — no parameter of its own, no lookup, no branch. The
+            // arrival link is the writer's session (#2135): a `:subscribers[N]` replace stores
+            // its PAIR (#1941) so the edge leaves with that session, whatever subject it bound,
+            // and one that names its link with no pair is refused there. (A field write interns
+            // its link's token as a subscribe would; the link's departure releases it.)
+            w = graph.write(v, field, value.rope, subject, link_token.link_kind, inbound_link,
+                            carried.link);
         }
-
-        // The stored written value, by the vertex's copy-or-share hint and the build's
-        // block source (RFC-0022 Amendment 3): copied, ONE inline block holding a
-        // trailer-sliced copy (RFC-0028 §4 — an arriving CRC/TS trailer is NOT stored;
-        // stored TLVs are trailer-less at rest, ADR-0035); shared, an ADR-0042 §3 subrope
-        // of the frame (refcount, zero copy; multi-link on the rope tier). An empty rope is
-        // an allocation failure.
-        const stored_tlv_t value = share_or_copy_tlv(payload_node, frame_view, graph.share_hint(v),
-                                                     graph.value_source(), flat);
-        if (value.rope.total_length() == 0) return reply_error(status_t::BACKPRESSURE);
-
-        // The arrival link's catalog identity (#1650) rides the token seam the walk already
-        // carries into this frame — no parameter of its own, no lookup, no branch. The
-        // arrival link is the writer's session (#2135): a `:subscribers[N]` replace stores
-        // its PAIR (#1941) so the edge leaves with that session, whatever subject it bound.
-        // A value write asks nothing: only a field write can store a session. (A field write
-        // that asks interns its link's token as a subscribe would; the link's departure
-        // releases it.)
-        result_t<void> w = graph.write(v, field, value.rope, subject, link_token.link_kind,
-                                       inbound_link, link_token.ask(!field.empty()).link);
+        // The session is asked again now that the write has landed: a departure that ran while
+        // a subscribe or a `:subscribers[N]` replace was admitted may have found nothing to
+        // evict yet, and an edge left behind it would be held for a session that no longer
+        // exists. The answer is no pair exactly when that session has left, and the edges it
+        // still holds then go the way its departure takes them, this vertex's included. A
+        // write that carried no pair asked nothing to re-test.
+        if (carried.link.valid() && !link_token.ask().link.valid())
+            (void)graph.evict_link_edges(inbound_link, carried.link, v);
         // RFC-0004 Amendment 2's whole effect, in one line: the write ran (or was
         // refused by the ACL, or failed) and the terminus stays silent either way. The
         // origin loses per-write backpressure feedback — `or_backpressure` never runs on

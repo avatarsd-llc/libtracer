@@ -724,12 +724,20 @@ struct graph_t::field_surface_t {
         // Only an edge with that cold half has a session (#2814): a local edge is handed none,
         // so the admission step never offers it to the session seam nor indexes it, even when
         // the write carried a link.
+        //
+        // A write that names the link it arrived over and carries no pair for it is refused,
+        // as `subscribe_wire` refuses a subscribe with none: the transport plane answers no
+        // pair for a session it no longer resolves, and an edge stored for one would hold a
+        // name no departure evicts. `named > paired` is that one combination.
+        const bool named = !ctx.session.empty();
+        if (named > ctx.session_link.valid()) return std::unexpected(status_t::INVALID_PATH);
         std::string_view session;
         if (!ctx.subject.empty()) {
             subscriber_remote_t* const r = s.make_remote(g.table_source(), ctx.subject);
             if (r == nullptr) return std::unexpected(status_t::BACKPRESSURE);
             r->link = ctx.session_link;
-            session = ctx.session_link.valid() ? ctx.session : ctx.subject;
+            const std::string_view keys[] = {ctx.subject, ctx.session};
+            session = keys[ctx.session_link.valid()];
         }
         // The single admission step (ADR-0049): READ gate → append (or replace at
         // `slot` — §D.1's "admitted through the same admission door") → latch. A field-write

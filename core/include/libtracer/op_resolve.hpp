@@ -208,10 +208,10 @@ struct link_token_seam_t {
     /**
      * @brief Ask for the token — the ONE place the seam is consulted.
      *
-     * Called from the subscribe branch alone, so an un-installed seam costs one predictable
-     * branch on a path that is already building an owned SUBSCRIBER copy, and an installed
-     * one costs two indirect calls per remote subscribe (the admission, then the re-test
-     * once the edge has landed) and nothing per frame.
+     * Called from the WRITE arm's subscribe and field-write branches alone, so an
+     * un-installed seam costs one predictable branch, and an installed one costs two
+     * indirect calls per remote subscribe or field write that it answers with a pair (the
+     * admission, then the re-test once the write has landed) and nothing per value frame.
      *
      * @param wanted False asks nothing, as an uninstalled seam does — how a caller that
      *               needs an answer only sometimes (a field write, not a value write) asks.
