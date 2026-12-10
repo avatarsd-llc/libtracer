@@ -739,7 +739,7 @@ class value_ref_t {
      * way out, that nothing did.
      *
      * @return The reference, or an EMPTY one when the source refused the block and no other
-     *         keep had recorded one (#477).
+     *         keep had recorded one (#477, exhaustion by value).
      */
     [[nodiscard]] static value_ref_t keep(
         const value_t& v, mem::block_source_t& source = mem::value_source()) noexcept {
@@ -880,6 +880,7 @@ class value_storage_t {
 
    private:
     static_assert(alignof(mem::block_source_t) > 1, "bit 0 of the promotion word is the tag");
+    static_assert(value_t::kAlign > 1, "bit 0 of a promoted block is the tag");
 
     /**
      * @brief Drop the storage's reference to the block a keep promoted it to.
@@ -892,8 +893,10 @@ class value_storage_t {
         value_t::release(reinterpret_cast<const value_t*>(w - 1));
     }
 
-    /** @brief The source a keep draws from, or the promoted block tagged in bit 0. */
-    std::atomic<std::uintptr_t> promotion_;
+    /** @brief The source a keep draws from, or the promoted block tagged in bit 0. Mutable:
+     *         a keep records the block through a `const` storage's value, as a retain bumps
+     *         a `const` value's count. */
+    mutable std::atomic<std::uintptr_t> promotion_;
     alignas(value_t::kAlign) std::byte buf_[value_t::bytes_for(N)]; /**< @brief In-place block. */
 };
 
