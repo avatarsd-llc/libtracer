@@ -2147,11 +2147,13 @@ class graph_t {
      *
      * @p session is this node's name for the link the write arrived over, and
      * @p session_link that link's pair, as `write_ctx_t::session` and
-     * `write_ctx_t::session_link` (#2135, #1941). A `:subscribers[N]` replace stores the pair
-     * as the edge's session and files it under the name, so the edge is evicted with that
-     * session even when @p caller is a subject the session bound. Without a pair the replace
-     * falls back to @p caller, which is the key an embedder that names its inbound link as
-     * the caller has always got.
+     * `write_ctx_t::session_link` (#2135, #1941). A `:subscribers` write (an append or an
+     * `[N]` replace) stores the pair as the edge's session and files it under the name, so the
+     * edge is evicted with that session even when @p caller is a subject the session bound.
+     * A `:subscribers` write with a non-empty @p session and no pair is refused with
+     * `INVALID_PATH`, as `subscribe_wire` refuses a subscribe with no pair. Only an empty
+     * @p session falls back to @p caller, which is the key an embedder that names its inbound
+     * link as the caller has always got.
      */
     [[nodiscard]] result_t<void> write(vertex_handle_t v, const field_path_t& field,
                                        view::rope_t value, std::string_view caller = {},

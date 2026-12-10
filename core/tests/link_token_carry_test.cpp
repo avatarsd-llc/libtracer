@@ -760,6 +760,8 @@ void test_a_session_leaving_during_its_slot_write_leaves_no_edge() {
           "write the vertex");
     check(tried == 0, "the replace took slot 0 from the other session");
     check(holds_nothing(g, "/t"), "and its edge went with its session: the target got nothing");
+    check(holds_nothing(g, "/s:subscribers[0]"),
+          "slot 0 holds no edge: the landed one was evicted");
     ledger.check_balanced();
 }
 
