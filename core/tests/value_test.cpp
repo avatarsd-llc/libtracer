@@ -34,11 +34,13 @@
 #include <cstring>
 #include <new>
 #include <span>
+#include <string_view>
 #include <thread>
 #include <type_traits>
 #include <vector>
 
 #include "libtracer/graph.hpp"
+#include "libtracer/tlv_emit.hpp"
 #include "test_support.hpp"
 #include "test_values.hpp"
 
@@ -474,19 +476,21 @@ void test_storage_without_source() {
 
 /**
  * @brief A source that, on its first draw, lets ANOTHER keep promote the same storage, then
- *        refuses: the refused keep must find that block and share it.
+ *        refuses that first draw (@ref refuse) or serves it: the outer keep either finds the
+ *        recorded block after a refusal, or loses the compare-and-swap with a block in hand.
  */
 class publish_then_refuse_t final : public tr::mem::block_source_t {
    public:
     publish_then_refuse_t() noexcept : block_source_t("publish-then-refuse") {}
     const value_t* target = nullptr; /**< @brief The stack value the nested keep promotes. */
     value_ref_t winner;              /**< @brief What the nested keep took. */
+    bool refuse = true;              /**< @brief Refuse the outer draw, or serve it. */
     [[nodiscard]] void* try_alloc(std::size_t bytes, std::size_t align) noexcept override {
         if (target != nullptr) {
             const value_t* const t = target;
             target = nullptr;
             winner = value_ref_t::keep(*t);  // draws through this source (served below)
-            return nullptr;                  // ... and the outer keep is refused
+            if (refuse) return nullptr;      // ... and the outer keep is refused
         }
         ++served;
         return ::operator new(bytes, std::align_val_t{align}, std::nothrow);
@@ -518,6 +522,70 @@ void test_refused_keep_shares_a_promoted_block() {
         check(!value_ref_t::keep(empty.get()), "refused with nothing promoted: an empty reference");
     }
     check(src.served == 1 && src.released == 1, "one block drawn, given back once");
+}
+
+/** @brief A keep that loses the compare-and-swap gives its block back and shares the winner's. */
+void test_losing_keep_shares_the_winner() {
+    std::printf("losing keep:\n");
+    publish_then_refuse_t src;
+    src.refuse = false;
+    const view_t link = make_value({0x43});
+    {
+        const value_storage_t<1> st{link, &src};
+        src.target = &st.get();
+        const value_ref_t mine = value_ref_t::keep(st.get());
+        check(mine && mine == src.winner, "the losing keep shares the winner's block");
+        check(src.served == 2 && src.released == 1,
+              "both keeps drew; the loser's block went back while the storage is alive");
+        src.winner.reset();
+        check(mine->use_count() == 2, "its reference and the storage's, nothing of the loser's");
+    }
+    check(src.served == 2 && src.released == 2, "the winner's block goes back once as well");
+}
+
+/**
+ * @brief A branch write's slice (`fan_out_slice`) kept by two sinks is promoted once: the
+ *        keeps add one draw to the write, not one per sink.
+ */
+void test_branch_slice_promoted_once() {
+    std::printf("branch slice promoted once:\n");
+    // POINT{ NAME "b", POINT{ NAME "t", VALUE 5E } } written at /b: /b/t gets its slice.
+    const auto tlv = [](tr::wire::type_t type, std::span<const std::byte> body) {
+        std::vector<std::byte> out;
+        tr::wire::emit_tlv(out, type, tr::wire::opt_t{.pl = type == tr::wire::type_t::POINT}, body);
+        return out;
+    };
+    const auto point = [&tlv](std::string_view name, std::span<const std::byte> children) {
+        std::vector<std::byte> body;
+        tr::wire::emit_name(body, name);
+        body.insert(body.end(), children.begin(), children.end());
+        return tlv(tr::wire::type_t::POINT, body);
+    };
+    const std::array<std::byte, 1> payload{std::byte{0x5E}};
+    const std::vector<std::byte> branch =
+        point("b", point("t", tlv(tr::wire::type_t::VALUE, payload)));
+
+    std::size_t draws[2] = {0, 0};
+    for (const std::size_t keepers : {std::size_t{0}, std::size_t{2}}) {
+        value_meter_t src;
+        graph_t g(src);
+        const auto b = g.register_vertex(path_t("/b"), role_t::STORED_VALUE);
+        (void)g.register_vertex(path_t("/b/t"), role_t::STORED_VALUE);
+        std::vector<value_ref_t> kept;
+        kept.reserve(keepers);
+        auto keep = [&kept](const value_t& v) { kept.push_back(value_ref_t::keep(v)); };
+        std::vector<tr::graph::subscription_t> subs;
+        for (std::size_t i = 0; i < keepers; ++i)
+            subs.push_back(*g.subscribe(path_t("/b/t"), keep));
+        src.watch(1);
+        check(g.write(b, make_value(branch)).has_value(), "the branch write lands");
+        draws[keepers == 0 ? 0 : 1] = src.served();
+        if (keepers != 0) {
+            check(kept.size() == 2 && kept[0] == kept[1] && kept[0]->source() == &src,
+                  "both sinks share one block, drawn from the graph's value source");
+        }
+    }
+    check(draws[1] == draws[0] + 1, "two keeping sinks add ONE draw to the branch write");
 }
 
 /**
@@ -598,6 +666,8 @@ int main() {
     test_stack_value_promoted_once();
     test_storage_without_source();
     test_refused_keep_shares_a_promoted_block();
+    test_losing_keep_shares_the_winner();
+    test_branch_slice_promoted_once();
     test_promoted_block_outlives_storage();
     test_two_thread_keep();
     return tr::testing::summary("value");
