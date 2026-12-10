@@ -1651,6 +1651,9 @@ graph::carried_link_t fwd_router_t::link_id_of(void* ctx, const graph::inbound_r
     // The BUS tier. `peer_tokens` is non-null exactly when this ctx was registered as a bus
     // mount, so the facet test IS the tier test — no kind check, no branch on the handle.
     if (bus_token_cache_t* const cache = rx->peer_tokens.load(std::memory_order_acquire)) {
+        // The session is asked of the link before anything is minted for it, by the test a
+        // delivery makes: one that has left, or whose mount was removed, names no pair.
+        if (child_registry_t::resolve_peer(*rx->entry, inbound.peer) == nullptr) return {};
         const graph::link_pair_t at{.conn = conn, .peer = inbound.peer};
         if (const graph::link_id_t hit = cache->peek(inbound.peer); hit.valid()) return {hit, at};
         // The census-bus fallback, and it is load-bearing (see the header): a bus that never
@@ -2571,7 +2574,12 @@ void fwd_router_t::deliver_remote(const graph::remote_delivery_t& sub, const gra
     const child_registry_t::child_t* const door = registry_.by_conn_slot(sub.link.conn);
     transport_t* const link =
         door != nullptr ? child_registry_t::resolve_peer(*door, sub.link.peer) : nullptr;
-    if (link == nullptr) return;  // link torn down between subscribe and this write
+    // The link or its session is gone: an edge its departure has not reached yet. Counted, as
+    // every delivery this router loses is.
+    if (link == nullptr) {
+        count_drop(delivery_iov_dropped_);
+        return;
+    }
     const std::span<const std::byte> route = sub.return_route.bytes();  // the stored PATH TLV
 
     // ONE frame build for both delivery forms (#1795): `FWD{ op=WRITE, dst, src=<empty PATH>,

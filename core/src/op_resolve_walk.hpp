@@ -882,6 +882,14 @@ template <class N, class ReplyError>
                 v, view::view_t{block, 0, sub_n}, view::view_t{block, sub_n, route_n}, inbound_link,
                 std::move(reverse_route), subject, carried.token, carried.link);
             if (!w) return error_reply(route, w.error(), egress);
+            // The session is asked again now that the edge has landed: a departure that ran
+            // while it was admitted may have found nothing to evict yet, and an edge left
+            // behind it would be held for a session that no longer exists. The answer is no
+            // pair exactly when that session has left, and the edges it still holds then go
+            // the way its departure takes them, this vertex's included. (An admission with no
+            // pair was refused above, so the first answer was a pair.)
+            if (!link_token.ask().link.valid())
+                (void)graph.evict_link_edges(inbound_link, carried.link, v);
             return or_backpressure(assemble_reply(ok, reply_kind_t::RESULT, {}, {}, 0, ack), route,
                                    egress);  // OK, empty payload: the ack (#1658)
         }

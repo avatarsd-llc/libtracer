@@ -1395,7 +1395,8 @@ std::size_t graph_t::link_edge_candidates(std::string_view link_name) const {
     return link_index_.candidate_count(link_name);
 }
 
-std::size_t graph_t::evict_link_edges(std::string_view link_name, link_pair_t link) {
+std::size_t graph_t::evict_link_edges(std::string_view link_name, link_pair_t link,
+                                      std::optional<vertex_handle_t> landed) {
     // Two-phase, per the graph.hpp lock-order docs — but the first phase is now an INDEX
     // LOOKUP rather than a walk of the whole vertex tree (#1071). What it replaced collected
     // every vertex in the graph holding any subscriber edge, into a global-heap vector sized
@@ -1422,7 +1423,7 @@ std::size_t graph_t::evict_link_edges(std::string_view link_name, link_pair_t li
         link_index_.candidates(link_name, /*take=*/true);
     std::size_t total = 0;
     std::size_t routed = 0;  // the edges that held `link` (#1816), given back below
-    for (vertex_t* v : candidates) {
+    const auto evict_at = [&](vertex_t* v) {
         const std::shared_lock lock(map_mutex_);
         std::size_t quiet = 0;  // suspended edges were never counted (#1533)
         const std::size_t k = v->evict_link_edges(link_name, link, routed, quiet);
@@ -1431,7 +1432,11 @@ std::size_t graph_t::evict_link_edges(std::string_view link_name, link_pair_t li
         // vertex's edges went individually, evicts nothing and moves nothing.
         note_subscribers(v, -static_cast<std::int32_t>(k - quiet));
         total += k;
-    }
+    };
+    for (vertex_t* v : candidates) evict_at(v);
+    // The landed vertex last, and unconditionally: a vertex the walk above already evicted
+    // finds nothing left to clear, and one the index no longer names is the case it is for.
+    if (landed) evict_at(landed->get());
     // Outside every graph lock: the receiver takes its own control-plane lock (#1816).
     hold_link(link, false, routed);
     // The session's teardown event (#1841), once per departure and whatever it held: the

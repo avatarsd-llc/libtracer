@@ -2212,7 +2212,7 @@ if(LIBTRACER_NET_PLANE)
     # Deliberately its own file: edge_eviction_test.cpp stays UNMODIFIED by the carry, and
     # that it does is half the evidence that the name doors did not move.
     add_executable(link_token_carry_test link_token_carry_test.cpp)
-    target_link_libraries(link_token_carry_test PRIVATE libtracer)
+    target_link_libraries(link_token_carry_test PRIVATE libtracer Threads::Threads)
     libtracer_test_warnings(link_token_carry_test)
     add_test(NAME link_token_carry COMMAND link_token_carry_test)
 

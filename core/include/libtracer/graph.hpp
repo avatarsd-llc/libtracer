@@ -1791,11 +1791,16 @@ class graph_t {
      * coincidence of the comparison — a LOCAL admission stores the empty caller
      * context, so before #1056 an empty key compared equal to every local edge that
      * carried a cold half and reclaimed it graph-wide.
+     * @p landed names one more vertex to evict at, whether or not the index files it: the
+     * vertex an admission landed an edge on after the departure had already taken the
+     * index entry that named it. The admission's own re-test of its session passes it.
      * @param link_name This node's NAME for the departed link; empty ⇒ no-op, 0.
      * @param link      The departed link's pair; not valid ⇒ only the caller-keyed edges match.
+     * @param landed    A vertex evicted at as well; none by default.
      * @return The number of edges evicted, summed over the graph.
      */
-    std::size_t evict_link_edges(std::string_view link_name, link_pair_t link);
+    std::size_t evict_link_edges(std::string_view link_name, link_pair_t link,
+                                 std::optional<vertex_handle_t> landed = std::nullopt);
 
     /**
      * @brief How many vertices a @ref evict_link_edges for @p link_name would EXAMINE — the

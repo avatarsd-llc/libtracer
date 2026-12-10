@@ -176,6 +176,8 @@ struct inbound_ref_t {
  *
  * The PAIR is the link's `{connection slot, peer}` (#1941) — the session a remote edge
  * stores instead of the link's name. It is read off the registration, beside the token.
+ * A supplier that answers no pair refuses the admission; asked again once the edge has
+ * landed, the same answer releases the edges that session holds, as its departure would.
  *
  * @param ctx     The caller-owned context handed to `op_resolver_t::on_link_id`.
  * @param inbound The request's inbound identity — `peer` is the handle whose link is wanted
@@ -208,7 +210,8 @@ struct link_token_seam_t {
      *
      * Called from the subscribe branch alone, so an un-installed seam costs one predictable
      * branch on a path that is already building an owned SUBSCRIBER copy, and an installed
-     * one costs an indirect call per remote subscribe and nothing per frame.
+     * one costs two indirect calls per remote subscribe (the admission, then the re-test
+     * once the edge has landed) and nothing per frame.
      *
      * @param wanted False asks nothing, as an uninstalled seam does — how a caller that
      *               needs an answer only sometimes (a field write, not a value write) asks.
