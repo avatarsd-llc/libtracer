@@ -67,6 +67,35 @@ The transports compile against lwIP's BSD-socket layer **unmodified — no shim 
 
 **One audited item was wrong, and is now known-wrong:** this list used to claim `MSG_NOSIGNAL` was fine because lwIP defines it and has no SIGPIPE. It defines it and then *refuses* it — `lwip_sendmsg` returns `EOPNOTSUPP` for it. `lwip_send` ignores unknown flags, so single-buffer writes are unaffected and only the **gather** path breaks. That is what removed WebSocket from this list; `transport_tcp` still rides the same `write_all_iov` and remains on ESP-IDF pending a separate ruling ([#948](https://github.com/avatarsd-llc/libtracer/issues/948)).
 
+### Why the WebSocket server link copies each payload into lwIP
+
+Line references below are to ESP-IDF v6.0.3, the release line the `esp-idf` workflow's on-chip builds use (`espressif/idf:release-v6.0`), paths relative to the ESP-IDF root.
+
+**Where the copy is.** A retained push on `httpd_ws_link_t` is written from the block the value was published in: the link gathers no payload, and `write_rest` hands the frame header, the staged bytes and the value's own links to `sendmsg` as separate iovec parts, one write for up to `kWriteParts` parts (`integrations/esp-idf/libtracer/httpd_ws_link.cpp:httpd_ws_link_t::write_rest`, which calls `send_gathered`, whose `::sendmsg` is the write). On the httpd task the staged frames are flushed in place; from another task one flush is posted (`httpd_ws_link_t::ring_doorbell`). Either way each destination session gets its own write on the socket `esp_http_server` owns, and lwIP's BSD socket layer copies the bytes into that connection's send buffer. The cost is therefore one copy per destination session, bounded per connection by `TCP_SND_BUF` (`components/lwip/port/include/lwipopts.h:627`, from `CONFIG_LWIP_TCP_SND_BUF_DEFAULT`, default 5760 at `components/lwip/Kconfig:671-673`).
+
+**Why the socket layer copies.**
+
+- `lwip_send` and `lwip_sendmsg` build their write flags with `NETCONN_COPY` unconditionally (`components/lwip/lwip/src/api/sockets.c:1453` and `:1496`).
+- They accept no zero-copy flag: `lwip_sendmsg` rejects any flag outside `MSG_DONTWAIT | MSG_MORE` with `EOPNOTSUPP` (`sockets.c:1487`), and `lwip_send` only reads `MSG_MORE` and `MSG_DONTWAIT` (`sockets.c:1453-1455`).
+- ESP-IDF's lwIP port sets `LWIP_NETIF_TX_SINGLE_PBUF` to 1 (`components/lwip/port/include/lwipopts.h:765`), and with it `tcp_write` adds `TCP_WRITE_FLAG_COPY` to whatever flags it is given (`components/lwip/lwip/src/core/tcp_out.c:425-428`).
+- lwIP's TCP write call, `tcp_write`, takes a data pointer and a length (`tcp_out.c:392-393`); the netconn layer calls it with the flags it was handed (`components/lwip/lwip/src/api/api_msg.c:1795`).
+
+**What the copy gives.** The bytes a peer has not acknowledged live in that peer's own connection, which is the receiver-pays rule of [ADR-0087](../../docs/adr/0087-the-peer-path-is-one-frame-ingress-one-shared-egress-frame-one-wait-module-per-node.md). A by-reference send would keep the published block referenced until the peer acknowledges the bytes.
+
+**The decision for this link.** `httpd_ws_link_t` uses only public socket calls on the socket `esp_http_server` owns. It does not depend on a modified lwIP or on lwIP's internal headers, and it offers no build option that does.
+
+**Where a by-reference send belongs.** On the own-server link of ADR-0087 section 4, which owns its connections, as a compile-time policy that is off by default. A size threshold selects the frames sent by reference. A per-session bound limits the bytes a session keeps referenced. A build-time check confirms that the lwIP configuration in use sends without copying.
+
+**A configuration knob that exists now.** `CONFIG_LWIP_TCP_OVERSIZE` is a choice of three options (`components/lwip/Kconfig:789-809`), which the port maps to `TCP_OVERSIZE`, the most bytes `tcp_write` may allocate ahead of time (`components/lwip/port/include/lwipopts.h:636-650`):
+
+| Option | `TCP_OVERSIZE` |
+| --- | --- |
+| `CONFIG_LWIP_TCP_OVERSIZE_MSS` (the default) | `TCP_MSS` |
+| `CONFIG_LWIP_TCP_OVERSIZE_QUARTER_MSS` | `TCP_MSS/4` |
+| `CONFIG_LWIP_TCP_OVERSIZE_DISABLE` | `0` |
+
+A smaller setting is the application's knob for small frames: its Kconfig help says 25% MSS may save some RAM when only small amounts of data are transmitted, and that the setting makes no difference to sockets with Nagle's algorithm disabled (`components/lwip/Kconfig:795-802`). This page gives no recommendation between the three options.
+
 ### TWAI `can_link_t` (`include/libtracer_esp/twai_link.hpp`)
 
 `tr::net::twai_link_t` implements the same seam `socketcan_link_t` implements, over the `esp_driver_twai` node API: **classic CAN 2.0 only** (TWAI has no FD — configure `transport_can` as `CLASSIC`), 29-bit extended IDs (the CAN-ID *is* the path, ADR-0022). The driver's RX-done callback runs in ISR context and only copies the frame into a FreeRTOS queue; a dispatch thread pops and feeds `transport_can` — user code never runs in the ISR. That dispatch thread is spawned by `start()`, the seam's second phase ([#1186](https://github.com/avatarsd-llc/libtracer/issues/1186)), not by the constructor: the controller comes up at construction and the ISR fills the queue, but nothing is delivered until the owner has registered its sink and started the link (`transport_can` does both for a link handed to it). The framing/advertise/reassembly layers above the seam are covered by the host test suite (`core/tests/transport_can_test.cpp` over a fake link); **bus-level validation on a real transceiver is an on-silicon checklist item on #183**, not a CI gate.
