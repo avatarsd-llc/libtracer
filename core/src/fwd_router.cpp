@@ -1073,8 +1073,8 @@ bool fwd_router_t::remove_child(std::string_view name) {
     // reaches none of them, because they are filed under each session's own name. A link
     // that announced its sessions' departures itself has cleared their words, and with the
     // mount tombstoned no new arrival can set one. Outside `ctl_m_`, as every departure runs.
-    // An arrival already past its tombstone test when the mount is retired can still set a
-    // word after this scan; that narrow window is older than this loop and stays open here.
+    // An arrival already past its tombstone test can set a word after this scan; its next
+    // arrival departs it.
     bus_token_cache_t* const cache = ctx != nullptr ? ctx->peer_tokens_own : nullptr;
     session_tenancy_t* const words =
         cache != nullptr ? cache->tenancy.load(std::memory_order_acquire) : nullptr;
