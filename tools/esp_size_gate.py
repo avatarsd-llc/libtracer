@@ -133,7 +133,10 @@ TRANSPORT_ROWS = (
     # and a session opens only on a link not marked shut, read under peers_m_.
     # 9,726 -> 9,888 B (+162): #3070, the servers' shared retained send (send_delivery) and
     # its session generation.
-    ("socket endpoint (shared by UDP and TCP)", ("posix_endpoint",), 9888, None),
+    # 9,888 -> 9,962 B (+74): #3092 (stack value promoted once), the stream endpoint's queued
+    # frame keeps a stack-delivered value through egress_frame_t::make, whose inlined keep
+    # shares the block the first keep promoted (one compare-and-swap). Static RAM unchanged.
+    ("socket endpoint (shared by UDP and TCP)", ("posix_endpoint",), 9962, None),
     ("CAN (transport_can + TWAI link)", ("transport_can", "twai_link", "socketcan_link_stub"),
      None, "compiled, not linked: full_node creates no CAN connection, so --gc-sections drops it"),
     ("WebSocket (httpd server + client link)", ("httpd_ws_link", "esp_ws_client_link"),
@@ -242,7 +245,10 @@ FOOTPRINT_PINS = {
     # refused upgrade's close moves to the post-handshake callback, and in-call replies past
     # their session's bound go out as their handler returns. Static RAM unchanged (component
     # 50,248 B).
-    "WebSocket (httpd server + client link)": 34949,
+    # 34,949 -> 35,045 B (+96, #3092): the httpd link's keep of a stack-delivered value
+    # (`value_ref_t::keep`, inlined in make_block) shares the block the first keep promoted,
+    # through one compare-and-swap. Static RAM unchanged (component 50,248 B).
+    "WebSocket (httpd server + client link)": 35045,
 }
 
 

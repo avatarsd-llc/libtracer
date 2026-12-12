@@ -381,8 +381,9 @@ struct handlers_t {
      *          published (RFC-0028 D2: a HANDLER target adopts like a stored target, no
      *          per-handler copy); for a relay or a local write it may be storage on the
      *          writer's stack. A handler that keeps the value past its return takes
-     *          `value_ref_t::keep(value)` — a refcount share of a published block, a copy of
-     *          the links out of stack storage — and NEVER keeps the reference or its address.
+     *          `value_ref_t::keep(value)` — a refcount share of a published block, or of the
+     *          one block stack storage is promoted to, drawn from the graph's value source on
+     *          the first keep — and NEVER keeps the reference or its address.
      */
     hook_t<result_t<void>(const value_t& value, const write_ctx_t& ctx)> on_write;
     /** @brief Synthesized `:children[]` listing. */
