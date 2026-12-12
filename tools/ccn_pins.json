@@ -3,7 +3,7 @@
   "functions": {
     "tr::graph::apply_op": {
       "ccn": [
-        31
+        32
       ],
       "file": "core/src/op_resolve_walk.hpp"
     },

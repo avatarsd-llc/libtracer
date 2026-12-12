@@ -1045,6 +1045,7 @@ bool fwd_router_t::remove_child(std::string_view name) {
     // races `add_child(name)` against this call can see the departing eviction reach the
     // re-added child's edges. `transport_vertex_t` serializes both under its `ops_m_`.
     graph::link_pair_t gone;  // the departing slot's pair, off its receive ctx (#1941)
+    child_rx_ctx_t* ctx = nullptr;
     {
         const std::lock_guard ctl(ctl_m_);  // pairs with add_child (ADR-0063 §3)
         if (!registry_.erase(name)) return false;
@@ -1056,7 +1057,8 @@ bool fwd_router_t::remove_child(std::string_view name) {
         // re-add resolved the DEAD context — bound routes for the re-created child were minted
         // against the retired tenancy and never validated. A `release` store, paired with the
         // acquire each walk performs, so a reader either skips this node or has already passed it.
-        if (child_rx_ctx_t* const ctx = ctl_ctx_by_name(name)) {
+        ctx = ctl_ctx_by_name(name);
+        if (ctx != nullptr) {
             ctx->retired.store(true, std::memory_order_release);
             gone.conn = ctx->entry->conn_slot;
             // The interned link token goes with the tenancy too (#1417): `link_down` below
@@ -1064,6 +1066,24 @@ bool fwd_router_t::remove_child(std::string_view name) {
             ctx->link_token.store(0, std::memory_order_relaxed);
             if (ctx->peer_tokens_own != nullptr) ctx->peer_tokens_own->clear();
         }
+    }
+    // A bus mount's sessions leave with it. Each one still holding a slot's tenancy word gets
+    // its own departure, the one its link would have announced: its edges, deferred AWAITs,
+    // index entry and anchor go, as at a session's hangup. The mount-level eviction below
+    // reaches none of them, because they are filed under each session's own name. A link
+    // that announced its sessions' departures itself has cleared their words, and with the
+    // mount tombstoned no new arrival can set one. Outside `ctl_m_`, as every departure runs.
+    // An arrival already past its tombstone test can set a word after this scan; its next
+    // arrival departs it.
+    bus_token_cache_t* const cache = ctx != nullptr ? ctx->peer_tokens_own : nullptr;
+    session_tenancy_t* const words =
+        cache != nullptr ? cache->tenancy.load(std::memory_order_acquire) : nullptr;
+    for (std::uint32_t slot = 0; words != nullptr && slot < words->size; ++slot) {
+        const peer_handle_t tenant = session_tenant(cache, slot);
+        if (!tenant.valid()) continue;
+        std::array<char, kPeerNameChars> scratch{};
+        const std::string_view peer_name = resolve_peer_name(*ctx->entry, tenant, scratch);
+        if (!peer_name.empty()) (void)bus_peer_down(*ctx, tenant, peer_name);
     }
     link_gone(name, gone);
     return true;
@@ -1651,6 +1671,9 @@ graph::carried_link_t fwd_router_t::link_id_of(void* ctx, const graph::inbound_r
     // The BUS tier. `peer_tokens` is non-null exactly when this ctx was registered as a bus
     // mount, so the facet test IS the tier test — no kind check, no branch on the handle.
     if (bus_token_cache_t* const cache = rx->peer_tokens.load(std::memory_order_acquire)) {
+        // The session is asked of the link before anything is minted for it, by the test a
+        // delivery makes: one that has left, or whose mount was removed, names no pair.
+        if (child_registry_t::resolve_peer(*rx->entry, inbound.peer) == nullptr) return {};
         const graph::link_pair_t at{.conn = conn, .peer = inbound.peer};
         if (const graph::link_id_t hit = cache->peek(inbound.peer); hit.valid()) return {hit, at};
         // The census-bus fallback, and it is load-bearing (see the header): a bus that never
@@ -2571,7 +2594,12 @@ void fwd_router_t::deliver_remote(const graph::remote_delivery_t& sub, const gra
     const child_registry_t::child_t* const door = registry_.by_conn_slot(sub.link.conn);
     transport_t* const link =
         door != nullptr ? child_registry_t::resolve_peer(*door, sub.link.peer) : nullptr;
-    if (link == nullptr) return;  // link torn down between subscribe and this write
+    // The link or its session is gone: an edge its departure has not reached yet. Counted, as
+    // every delivery this router loses is.
+    if (link == nullptr) {
+        count_drop(delivery_iov_dropped_);
+        return;
+    }
     const std::span<const std::byte> route = sub.return_route.bytes();  // the stored PATH TLV
 
     // ONE frame build for both delivery forms (#1795): `FWD{ op=WRITE, dst, src=<empty PATH>,

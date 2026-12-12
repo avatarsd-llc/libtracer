@@ -142,11 +142,13 @@ struct router_stats_t {
      *         from the per-owner receive source (#1570). The request is lost; the client
      *         retries — at any reply size, including a composed root's. */
     std::size_t reply_iov_dropped = 0;
-    /** @brief Remote DELIVERIES dropped because the delivery's head could not be built
-     *         (`deliver_remote`, full-route arm). Since RFC-0028 slice 9 the delivery draws
-     *         no iov table (the head rides stack spans and the value goes to the link by
-     *         reference), so this stays 0 unless a head outgrows its fixed stack buffer. A
-     *         link that refuses the frame counts it in its own `dropped_tx`. */
+    /** @brief Remote DELIVERIES dropped before they reached a link (`deliver_remote`): the
+     *         edge's link or session no longer resolves (an edge its departure has not
+     *         reached yet), or the delivery's head could not be built. Since RFC-0028 slice 9
+     *         the delivery draws no iov table (the head rides stack spans and the value goes to
+     *         the link by reference), so the second cause stays 0 unless a head outgrows its
+     *         fixed stack buffer. A link that refuses the frame counts it in its own
+     *         `dropped_tx`. */
     std::size_t delivery_iov_dropped = 0;
     /** @brief Frames dropped as MALFORMED — a failed decode, a failed root CRC, an oversized
      *         or non-forwardable op, an unknown/unauthorized opcode. ONE bucket by ruling:
@@ -662,7 +664,10 @@ class fwd_router_t {
      *
      * The teardown counterpart of @ref add_child (#494). Tombstones the registry entry
      * (@ref child_registry_t::erase) and then runs the full @ref link_down eviction, so
-     * the subscriber edges bound to the name leave with it.
+     * the subscriber edges bound to the name leave with it. On a bus mount every session that
+     * still holds a slot leaves first, through the departure its link would have announced,
+     * so the edges, deferred AWAITs, index entries and anchors filed under each session's own
+     * name go too.
      *
      * **This is removal, not departure.** @ref link_down alone is the right hook for a
      * link that merely dropped: under RFC-0014 a DIAL connection's *vertex* outlives its
@@ -1191,9 +1196,10 @@ class fwd_router_t {
          * Held HERE, on the allocation only a bus mount makes, rather than on every child's
          * ctx (#2413): a point-to-point child has no session slots, so an 8 B word on its ctx
          * was pure overhead on every link. The cache lives as long as the ctx and is reused
-         * across every re-add, which is the lifetime the words need: a slot anchor outlives
-         * its mount's registration, and the word is what the next arrival in that slot finds
-         * its predecessor by. `clear` leaves it alone for that reason.
+         * across every re-add. While the mount is registered, the word is what the next
+         * arrival in that slot finds its predecessor by. Removing the mount runs the
+         * departure of every session still holding a word, so no word outlives its mount's
+         * registration. `clear` leaves the words to that departure.
          *
          * OWNED with every table it replaced (`session_tenancy_t::parked`), returned by the
          * router's destructor. Written under `tenancy_m_`, read lock-free.
@@ -1513,6 +1519,11 @@ class fwd_router_t {
      * and under it the peer on the bus tier, the link's epoch on the flat one. The tier test is the
      * only shape test, so a flat child's per-session handle (`transport_t::inbound_peer`) never
      * reaches a pair.
+     *
+     * On the bus tier the peer is asked of the link first, the way a delivery asks it: a
+     * session the link no longer resolves (it has left, or its mount was removed) answers no
+     * pair, so an admission for it is refused, and the resolver's second ask after the edge
+     * lands tells it to release that edge.
      *
      * It IS the `graph::link_id_fn_t` the resolver calls: @p ctx is the router (this supplier
      * has state, unlike the subject one), and the receive context comes back out of the

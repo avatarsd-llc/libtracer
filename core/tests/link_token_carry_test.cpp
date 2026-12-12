@@ -34,8 +34,9 @@
  *     key it is about to index under, so the two admissions whose key is NOT the arrival link
  *     — a mount-routed target, and the `caller` fallback #943 needs — index where they always
  *     did.
- *   - **The seam is asked LAZILY.** Exactly once per remote subscribe and ZERO times for a
- *     read, a write, an await or a forwarding hop. A control-plane saving charged to every
+ *   - **The seam is asked LAZILY.** Only by a remote subscribe (to admit, then to re-test the
+ *     session once the edge has landed) and ZERO times for a read, a write, an await or a
+ *     forwarding hop. A control-plane saving charged to every
  *     terminus frame is what killed #1290's prototype, so this is a gate and not a note.
  *   - **A census-bus peer is indexed and evicts.** An announce-census bus never calls
  *     `set_peer_up_notifier`, so nothing ever fills its per-peer token cache eagerly; the
@@ -59,6 +60,8 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <thread>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -116,6 +119,23 @@ std::vector<std::byte> b_value_u8(std::uint8_t v) {
     std::vector<std::byte> out;
     tr::wire::emit_tlv(out, type_t::VALUE, opt_t{}, std::span(&b, 1));
     return out;
+}
+
+/** @brief FIELD{ NAME "subscribers", VALUE u8 @p n, VALUE u8 ELEMENT } — `:subscribers[n]`. */
+std::vector<std::byte> b_field_subscribers_at(std::uint8_t n) {
+    std::vector<std::byte> body;
+    append(body, b_name("subscribers"));
+    append(body, b_value_u8(n));
+    append(body, b_value_u8(1));
+    std::vector<std::byte> out;
+    tr::wire::emit_tlv(out, type_t::FIELD, opt_t{.pl = true}, body);
+    return out;
+}
+
+/** @brief Does the vertex at @p p hold no stored value? */
+bool holds_nothing(const graph_t& g, const char* p) {
+    const auto r = g.read(path_t(p));
+    return !r || !*r || (*r)->only().bytes().empty();
 }
 
 /** @brief PATH{ NAME @p seg, ... } — a canonical path TLV over @p segs. */
@@ -237,6 +257,28 @@ class census_bus_t : public transport_t, public bus_link_t {
     }
     /** @brief Simulate the bus observing @p name's session dead. */
     void peer_die(std::string_view name) { notify_peer_down(mint(name), name); }
+    /** @brief @p name's session ends: the bus stops resolving it, then reports the departure
+     *         (the order a slot server tears a session down in). */
+    void peer_leave(std::string_view name) {
+        peers_.erase(std::string(name));
+        peer_die(name);
+    }
+    /** @brief The bus stops resolving @p name, and no departure is reported (yet). */
+    void peer_forget(std::string_view name) { peers_.erase(std::string(name)); }
+    /** @brief Poke one inbound frame tagged with @p name's handle WITHOUT making the peer
+     *         resolvable: a frame still in flight for a session the bus has let go. */
+    void inject_unresolved(std::string_view name, std::span<const std::byte> frame) {
+        peer_rx_.deliver_borrowed(mint(name), frame);
+    }
+
+    /** @brief Every peer's subject when set, as a bound identity two sessions share would be;
+     *         unset, each peer is gated under its own name. */
+    std::string shared_subject;
+    /** @brief @ref shared_subject, or no per-peer subject (the inbound link's name). */
+    [[nodiscard]] std::string_view peer_subject(tr::net::peer_handle_t,
+                                                std::span<char>) const override {
+        return shared_subject;
+    }
 
    private:
     std::map<std::string, std::unique_ptr<peer_ep_t>> peers_; /**< @brief name → endpoint. */
@@ -372,7 +414,7 @@ void test_a_wrong_token_cannot_mis_index() {
 }
 
 /**
- * @brief The seam is asked LAZILY: once per remote subscribe, never on any other frame.
+ * @brief The seam is asked LAZILY: only by a remote subscribe, never on any other frame.
  *
  * The gate, not a note. #1290's prototype was killed for paying a control-plane saving on
  * every frame, and `op_resolver_t` already resolves the ACL subject once per resolve — so a
@@ -416,7 +458,8 @@ void test_the_token_seam_is_asked_only_at_a_subscribe() {
     const std::size_t fallbacks_before = g.link_index_name_lookups();
     run(b_fwd(fwd_op_t::WRITE, b_path_of({"s"}), b_path_of({"cli"}), b_field_subscribers_append(),
               b_subscriber_at({"ui"})));
-    check(counter.asks == 1, "a remote SUBSCRIBE asks exactly once");
+    // Twice: once to admit, and once more after the edge lands, to re-test the session.
+    check(counter.asks == 2, "a remote SUBSCRIBE asks twice, and only a subscribe asks");
     check(g.link_edge_candidates("cli") == 1, "and the vertex is indexed under the link");
     // The carry, OBSERVED. A valid token and a name lookup leave byte-identical index state,
     // which is what makes a wrong token harmless and also what makes a MISSING carry
@@ -426,7 +469,7 @@ void test_the_token_seam_is_asked_only_at_a_subscribe() {
           "THE CARRY FIRED: the index reached its entry by SUBSCRIPT, not by name");
 
     run(b_fwd(fwd_op_t::READ, b_path_of({"s"}), b_path_of({"cli"}), {}, {}));
-    check(counter.asks == 1, "a later READ still does not ask");
+    check(counter.asks == 2, "a later READ still does not ask");
 }
 
 /**
@@ -498,6 +541,256 @@ void test_a_census_bus_peer_is_indexed_and_evicts() {
     check(g.link_edge_candidates("n9") == 1, "a redial at the same peer index is indexed again");
     check(g.evict_link_edges("n9", router_link(g, router, "can", bus.mint("n9"))) == 1,
           "and is evictable — the cache healed, not stranded");
+}
+
+/**
+ * @brief A subscribe the bus no longer resolves the session of is admitted nowhere.
+ *
+ * The frame was read before the session ended and is resolved after: the supplier asks the
+ * link the way a delivery does, finds no session, and the admission is refused, so no edge
+ * and no index entry outlives a session that has gone.
+ *
+ * @note Bus-gated with the census case (see `main`).
+ */
+void test_a_subscribe_for_a_session_the_bus_let_go_lands_nothing() {
+    std::printf("a subscribe for a session the bus no longer resolves lands nothing:\n");
+    graph_t g;
+    fwd_router_t router(g);
+    census_bus_t bus;
+    check(router.attach_link("can", bus), "the census bus mounts");
+    vertex_handle_t s = g.register_vertex(path_t("/s"), role_t::STORED_VALUE);
+    (void)s;
+    bus.inject_unresolved("n5", b_fwd(fwd_op_t::WRITE, b_path_of({"s"}), b_path_of({"n5"}),
+                                      b_field_subscribers_append(), b_subscriber_at({"ui"})));
+    check(g.link_edge_candidates("n5") == 0, "nothing is indexed for it");
+    std::size_t tried = 0;
+    const tr::testing::remote_sink_guard_t sink(
+        g, [&](const tr::graph::remote_delivery_t&, const tr::graph::value_t&) { ++tried; });
+    check(g.write(path_t("/s"), tr::view::rope_t{make_value(b_value_u8(0x07))}).has_value(),
+          "write the vertex it asked for");
+    check(tried == 0, "and no edge was there to try a delivery: the admission was refused");
+}
+
+/**
+ * @brief What an admitted edge took, counted through the two seams that give it back: the
+ *        link hold (`graph_hooks_t::link_hold`) and, on a build that has it, the session
+ *        charge (`graph_hooks_t::session_admission`). An evicted edge returns both to zero.
+ */
+struct refund_ledger_t {
+    int holds = 0;                      /**< @brief Link holds taken less those given back. */
+    int holds_taken = 0;                /**< @brief Link holds taken, ever. */
+    std::map<std::string, int> charged; /**< @brief Charges per session; END zeroes one. */
+    int admits = 0;                     /**< @brief ADMITs granted, ever. */
+
+    /** @brief Install both seams on @p g, pointing at this ledger. */
+    void install(graph_t& g) {
+        g.set_hook(&tr::graph::graph_hooks_t::link_hold,
+                   {[](void* ctx, tr::graph::link_pair_t, bool held) {
+                        auto& self = *static_cast<refund_ledger_t*>(ctx);
+                        self.holds += held ? 1 : -1;
+                        self.holds_taken += held ? 1 : 0;
+                    },
+                    this});
+        [&g, this](const auto& hook) {
+            using hook_t = std::remove_cvref_t<decltype(hook)>;
+            if constexpr (requires { hook.fn; })
+                g.set_hook(&tr::graph::graph_hooks_t::session_admission,
+                           hook_t{&refund_ledger_t::on_session, this});
+        }(tr::graph::graph_hooks_t{}.session_admission);
+    }
+
+    /** @brief The installed session-admission hook. */
+    static bool on_session(void* ctx, const tr::graph::session_event_t& e) {
+        auto& self = *static_cast<refund_ledger_t*>(ctx);
+        int& n = self.charged[std::string(e.session)];
+        using kind_t = tr::graph::session_event_t::kind_t;
+        if (e.kind == kind_t::ADMIT) ++n, ++self.admits;
+        if (e.kind == kind_t::RELEASE) --n;
+        if (e.kind == kind_t::END) n = 0;
+        return true;
+    }
+
+    /** @brief Was something taken, and has all of it come back? */
+    void check_balanced() const {
+        check(holds_taken > 0, "the admitted edge took a link hold");
+        check(holds == 0, "the link hold was given back");
+        if constexpr (tr::graph::kSessionAdmission) {
+            check(admits > 0, "the admitted edge charged its session");
+            for (const auto& [session, n] : charged)
+                check(n == 0, "every session's charge is back to balance");
+        }
+    }
+};
+
+/**
+ * @brief A session that leaves WHILE its subscribe is being admitted leaves no edge behind.
+ *
+ * The departure runs inside the admission, after the index entry is made and before the edge
+ * lands (`tr::detail::admit_count_raised_hook_t`, on a thread of its own because the seam runs
+ * under the graph's shared map hold). It takes the entry and finds no edge to evict, so the
+ * edge lands after it. The resolver's second ask of the session then finds it gone and evicts
+ * that edge at the vertex it landed on. Without that re-test the edge stays, and the write
+ * below still tries a delivery to it. A build without the fault-injection
+ * seam cannot drive it and says so.
+ *
+ * @note Bus-gated with the census case (see `main`).
+ */
+void test_a_session_leaving_during_its_admission_leaves_no_edge() {
+    std::printf("a session leaving during its own admission leaves no edge:\n");
+    if constexpr (!tr::graph::kFaultInjection) {
+        std::printf("  SKIP: this build binds no fault-injection seam\n");
+        return;
+    }
+    refund_ledger_t ledger;  // outlives the graph
+    graph_t g;
+    ledger.install(g);
+    fwd_router_t router(g);
+    census_bus_t bus;
+    check(router.attach_link("can", bus), "the census bus mounts");
+    vertex_handle_t s = g.register_vertex(path_t("/s"), role_t::STORED_VALUE);
+    (void)s;
+    (void)bus.peer("n7");  // the session is up when its frame is read
+    static census_bus_t* leaving = nullptr;
+    static int runs = 0;
+    leaving = &bus;
+    runs = 0;
+    tr::detail::admit_count_raised_hook_t::hook = []() noexcept {
+        std::thread t([] { leaving->peer_leave("n7"); });
+        t.join();
+        ++runs;
+    };
+    bus.inject_unresolved("n7", b_fwd(fwd_op_t::WRITE, b_path_of({"s"}), b_path_of({"n7"}),
+                                      b_field_subscribers_append(), b_subscriber_at({"ui"})));
+    tr::detail::admit_count_raised_hook_t::hook = nullptr;
+    leaving = nullptr;
+    check(runs == 1, "the departure ran inside the admission");
+    check(g.link_edge_candidates("n7") == 0, "nothing stays indexed for the departed session");
+    std::size_t tried = 0;
+    const tr::testing::remote_sink_guard_t sink(
+        g, [&](const tr::graph::remote_delivery_t&, const tr::graph::value_t&) { ++tried; });
+    check(g.write(path_t("/s"), tr::view::rope_t{make_value(b_value_u8(0x07))}).has_value(),
+          "write the vertex it subscribed to");
+    check(tried == 0, "no edge was left for the departed session: no delivery was even tried");
+    ledger.check_balanced();
+}
+
+/**
+ * @brief A `:subscribers[N]` replace from a session the bus no longer resolves stores nothing.
+ *
+ * The session subscribed, so it holds slot 0. Its replace of that slot, naming a local target,
+ * is read after the bus let the session go and before its departure arrives: the supplier
+ * answers no pair, and the door refuses a write that names its link with no pair, as a
+ * subscribe is refused. The slot keeps the edge it had, and the local target gets nothing.
+ *
+ * @note Bus-gated with the census case (see `main`).
+ */
+void test_a_slot_write_for_a_session_the_bus_let_go_stores_nothing() {
+    std::printf(
+        "a :subscribers[N] write for a session the bus no longer resolves stores nothing:\n");
+    graph_t g;
+    fwd_router_t router(g);
+    census_bus_t bus;
+    check(router.attach_link("can", bus), "the census bus mounts");
+    (void)g.register_vertex(path_t("/s"), role_t::STORED_VALUE);
+    (void)g.register_vertex(path_t("/t"), role_t::STORED_VALUE);
+    bus.inject_peer("n7", b_fwd(fwd_op_t::WRITE, b_path_of({"s"}), b_path_of({"n7"}),
+                                b_field_subscribers_append(), b_subscriber_at({"ui"})));
+    check(g.link_edge_candidates("n7") == 1, "the session's subscribe holds slot 0");
+    bus.peer_forget("n7");
+    bus.inject_unresolved("n7", b_fwd(fwd_op_t::WRITE, b_path_of({"s"}), b_path_of({"n7"}),
+                                      b_field_subscribers_at(0), b_subscriber_at({"t"})));
+    std::size_t tried = 0;
+    const tr::testing::remote_sink_guard_t sink(
+        g, [&](const tr::graph::remote_delivery_t&, const tr::graph::value_t&) { ++tried; });
+    check(g.write(path_t("/s"), tr::view::rope_t{make_value(b_value_u8(0x07))}).has_value(),
+          "write the vertex");
+    check(tried == 1, "slot 0 still holds the session's own edge: the replace was refused");
+    check(holds_nothing(g, "/t"), "and the local target it named got nothing");
+}
+
+/**
+ * @brief A session that leaves WHILE its `:subscribers[N]` replace is admitted leaves no edge.
+ *
+ * The same race as the subscribe's. Two sessions share one identity, so one may replace the
+ * slot the other holds. The departure runs inside the replace's admission, after the index
+ * entry and before the edge lands, and finds nothing of the session's to take. The resolver's
+ * second ask finds the session gone and evicts the edge that landed after it, which gives back
+ * its link hold and its session charge.
+ *
+ * @note Bus-gated with the census case (see `main`).
+ */
+void test_a_session_leaving_during_its_slot_write_leaves_no_edge() {
+    std::printf("a session leaving during its own :subscribers[N] write leaves no edge:\n");
+    if constexpr (!tr::graph::kFaultInjection) {
+        std::printf("  SKIP: this build binds no fault-injection seam\n");
+        return;
+    }
+    refund_ledger_t ledger;  // outlives the graph
+    graph_t g;
+    ledger.install(g);
+    fwd_router_t router(g);
+    census_bus_t bus;
+    bus.shared_subject = "id";  // n7 and n8 are one identity, so n7 may replace n8's slot
+    check(router.attach_link("can", bus), "the census bus mounts");
+    (void)g.register_vertex(path_t("/s"), role_t::STORED_VALUE);
+    (void)g.register_vertex(path_t("/t"), role_t::STORED_VALUE);
+    bus.inject_peer("n8", b_fwd(fwd_op_t::WRITE, b_path_of({"s"}), b_path_of({"n8"}),
+                                b_field_subscribers_append(), b_subscriber_at({"ui"})));
+    check(g.link_edge_candidates("n8") == 1, "the other session's subscribe holds slot 0");
+    (void)bus.peer("n7");
+    static census_bus_t* leaving = nullptr;
+    static int runs = 0;
+    leaving = &bus;
+    runs = 0;
+    tr::detail::admit_count_raised_hook_t::hook = []() noexcept {
+        std::thread t([] { leaving->peer_leave("n7"); });
+        t.join();
+        ++runs;
+    };
+    bus.inject_peer("n7", b_fwd(fwd_op_t::WRITE, b_path_of({"s"}), b_path_of({"n7"}),
+                                b_field_subscribers_at(0), b_subscriber_at({"t"})));
+    tr::detail::admit_count_raised_hook_t::hook = nullptr;
+    leaving = nullptr;
+    check(runs == 1, "the departure ran inside the replace's admission");
+    check(g.link_edge_candidates("n7") == 0, "nothing stays indexed for the departed session");
+    std::size_t tried = 0;
+    const tr::testing::remote_sink_guard_t sink(
+        g, [&](const tr::graph::remote_delivery_t&, const tr::graph::value_t&) { ++tried; });
+    check(g.write(path_t("/s"), tr::view::rope_t{make_value(b_value_u8(0x07))}).has_value(),
+          "write the vertex");
+    check(tried == 0, "the replace took slot 0 from the other session");
+    check(holds_nothing(g, "/t"), "and its edge went with its session: the target got nothing");
+    check(holds_nothing(g, "/s:subscribers[0]"),
+          "slot 0 holds no edge: the landed one was evicted");
+    ledger.check_balanced();
+}
+
+/**
+ * @brief A delivery over an edge whose session the bus no longer resolves is a COUNTED drop.
+ *
+ * The bus lets the session go and its departure has not reached the router yet, so the edge
+ * is still there when the vertex is written. The delivery finds no link and drops, and the
+ * router counts it with its other lost deliveries rather than losing it silently.
+ *
+ * @note Bus-gated with the census case (see `main`).
+ */
+void test_a_delivery_with_no_session_left_is_counted() {
+    std::printf("a delivery over an edge whose session is gone is counted:\n");
+    graph_t g;
+    fwd_router_t router(g);
+    census_bus_t bus;
+    check(router.attach_link("can", bus), "the census bus mounts");
+    vertex_handle_t s = g.register_vertex(path_t("/s"), role_t::STORED_VALUE);
+    (void)s;
+    bus.inject_peer("n3", b_fwd(fwd_op_t::WRITE, b_path_of({"s"}), b_path_of({"n3"}),
+                                b_field_subscribers_append(), b_subscriber_at({"ui"})));
+    check(g.link_edge_candidates("n3") == 1, "the live session subscribed");
+    bus.peer_forget("n3");
+    const std::size_t dropped = router.drop_stats().delivery_iov_dropped;
+    check(g.write(path_t("/s"), tr::view::rope_t{make_value(b_value_u8(0x07))}).has_value(),
+          "write the vertex while the edge outlives its session");
+    check(router.drop_stats().delivery_iov_dropped == dropped + 1,
+          "the delivery with no session to reach is dropped AND counted");
 }
 
 /**
@@ -768,6 +1061,11 @@ int main() {
         test_a_field_writing_peer_releases_its_slot_at_departure();
         test_an_arrival_evicts_its_predecessor_by_pair();
         test_an_arrival_after_a_skipped_generation_evicts_its_predecessor();
+        test_a_subscribe_for_a_session_the_bus_let_go_lands_nothing();
+        test_a_session_leaving_during_its_admission_leaves_no_edge();
+        test_a_slot_write_for_a_session_the_bus_let_go_stores_nothing();
+        test_a_session_leaving_during_its_slot_write_leaves_no_edge();
+        test_a_delivery_with_no_session_left_is_counted();
     } else {
         // Not a gap in the carry's coverage — the census bus is the ONE case here that needs a
         // module this build compiled out (#375 deliverable 3), and its every assertion is about

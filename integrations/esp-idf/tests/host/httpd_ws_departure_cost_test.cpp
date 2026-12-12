@@ -236,6 +236,70 @@ void test_departure_cost_is_bounded_by_the_departing_peer() {
 }
 
 /**
+ * @brief Removing the link's mount runs every open session's departure.
+ *
+ * The sessions are filed under their own names, so the mount-level eviction alone reaches
+ * none of their state. With the link still up and both sessions open, the removal must
+ * evict each session's edge and index entry and retire its anchor, as a hangup would; and
+ * a session that closes after the removal finds nothing left to do.
+ */
+void test_removing_the_mount_runs_each_sessions_departure() {
+    std::printf("removing the link's mount runs each open session's departure:\n");
+    server_task_t task;
+    graph_t g;
+    fwd_router_t router(g);
+    auto link = tr::mem::make_poly<httpd_ws_link_t>(tr::mem::net_source(), handle(), "/ws",
+                                                    tr::net::httpd_ws_config_t{.peer_named = true});
+    check(link->ok(), "the adopting link registered its URI");
+    check(router.attach_link("ws", *link), "the link is registered as a routed bus child");
+    claim_session(task, 720);  // slot 0
+    claim_session(task, 721);  // slot 1
+    std::string names[2];
+    std::uint32_t gens[2] = {};
+    link->enumerate_peer_stats([&](const httpd_ws_link_t::peer_stats_t& p) {
+        if (p.slot < 2) {
+            names[p.slot] = std::string(p.name);
+            gens[p.slot] = p.gen;
+        }
+    });
+    check(gens[0] != 0 && gens[1] != 0, "both sessions are listed");
+    const auto* const door = router.registry().entry_by_name("ws");
+    check(door != nullptr, "the bus mount has a registry slot");
+    const std::uint32_t conn = door != nullptr ? door->conn_slot : tr::graph::link_pair_t::kNoConn;
+    std::size_t hits = 0;
+    const tr::testing::remote_sink_guard_t sink_guard(
+        g, [&](const tr::graph::remote_delivery_t&, const tr::graph::value_t&) { ++hits; });
+    vertex_handle_t v = g.register_vertex(path_t("/v"), role_t::STORED_VALUE);
+    for (std::uint32_t i = 0; i < 2; ++i) {
+        const tr::graph::link_pair_t pair{.conn = conn,
+                                          .peer = {{.index = i, .generation = gens[i]}}};
+        check(wire_sub(g, v, names[i], "m", pair), "a session subscribes on /v");
+        check(g.link_edge_candidates(names[i]) == 1, "and is indexed under its own name");
+        check(g.find_session_anchor(fwd_router_t::session_anchor_id("ws", names[i])).has_value(),
+              "its anchor is live");
+    }
+    check(g.write(path_t("/v"), rope_t{make_value({0x01})}).has_value(), "write /v");
+    check(hits == 2, "both sessions' edges deliver (the test is not vacuous)");
+
+    // THE REMOVAL, with both sessions still open on the link.
+    check(router.remove_child("ws"), "the mount is removed");
+    for (std::uint32_t i = 0; i < 2; ++i) {
+        check(g.link_edge_candidates(names[i]) == 0, "the session's index entry went with it");
+        check(!g.find_session_anchor(fwd_router_t::session_anchor_id("ws", names[i])).has_value(),
+              "and its anchor was retired");
+    }
+    hits = 0;
+    check(g.write(path_t("/v"), rope_t{make_value({0x02})}).has_value(), "write /v again");
+    check(hits == 0, "no edge of a removed mount's session is left to deliver");
+
+    // The sessions close after the removal: their departures find nothing left.
+    task.run_on_task([] { fake_httpd::instance().close_all(); });
+    check(g.link_edge_candidates(names[0]) == 0 && g.link_edge_candidates(names[1]) == 0,
+          "a hangup after the removal changes nothing");
+    link.reset();
+}
+
+/**
  * @brief #2202, the other half: a WebSocket client still open at teardown (one that upgraded
  *        and never sent a frame, or a client of another route on a shared server) may have
  *        latched the gate, so the adopted teardown keeps it — exactly one block.
@@ -260,6 +324,7 @@ void test_a_client_left_open_keeps_the_gate() {
 int main() {
     std::printf("== httpd_ws_departure_cost_test ==\n");
     test_departure_cost_is_bounded_by_the_departing_peer();
+    test_removing_the_mount_runs_each_sessions_departure();
     test_a_client_left_open_keeps_the_gate();
     std::printf("%s\n", g_failures == 0 ? "httpd_ws_departure_cost: ALL PASS (0 failures)"
                                         : "httpd_ws_departure_cost: FAILURES");
