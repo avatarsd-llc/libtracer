@@ -237,6 +237,16 @@ class subscription_t {
 static_assert(std::is_trivially_copyable_v<subscription_t>);
 
 /**
+ * @brief A `:subscribers[]` entry's identity, the result of an append (RFC-0030 §9.7): its slot
+ *        and its generation. On the wire it is one `VALUE` of 8 bytes, the `u32` slot then the
+ *        `u32` generation, little-endian. Generation 0 means the entry has no cold half.
+ */
+struct subscriber_entry_t {
+    std::uint32_t slot = 0;       /**< @brief The `:subscribers[N]` slot index. */
+    std::uint32_t generation = 0; /**< @brief The entry's generation, never reused in its slot. */
+};
+
+/**
  * @brief Where a subscription lives: the address `<producer>:subscribers[N]` a
  *        @ref subscription_t stands for, as @ref graph_t::subscription_address reads it back.
  */
@@ -2154,12 +2164,16 @@ class graph_t {
      * `INVALID_PATH`, as `subscribe_wire` refuses a subscribe with no pair. Only an empty
      * @p session falls back to @p caller, which is the key an embedder that names its inbound
      * link as the caller has always got.
+     *
+     * A `:subscribers` append or `[N]` replace that installs an edge writes the entry's identity
+     * to @p entry when it is given: its slot and its generation, 0 for an owner's edge
+     * (RFC-0030 §9.7). A clear, a refusal and every other field leave it as it was.
      */
     [[nodiscard]] result_t<void> write(vertex_handle_t v, const field_path_t& field,
                                        view::rope_t value, std::string_view caller = {},
                                        const net::link_kind_t* link = nullptr,
-                                       std::string_view session = {},
-                                       link_pair_t session_link = {});
+                                       std::string_view session = {}, link_pair_t session_link = {},
+                                       subscriber_entry_t* entry = nullptr);
     /**
      * @brief Assign a vertex's value — the STATE transition only, sends NOTHING (RFC-0008).
      *
@@ -2984,6 +2998,13 @@ class graph_t {
      * `delivery_policy_t` sets `durability_request` and @p v holds a value, the LKV is
      * latched to this subscriber — one synchronous sink call, RFC-0004 §D / RFC-0022 §3.A).
      *
+     * It writes the entry's identity, its slot and generation (RFC-0030 §9.7), to @p entry when
+     * it is given, which the wire door returns as the append's result; a refusal leaves it as
+     * it was. An append that names the same subscription as a live
+     * entry (the same return route over the same link, the same record target and the same
+     * delivery policy) installs nothing and answers that entry, so a retry after a lost reply
+     * adds no second edge.
+     *
      * @p return_route and @p link MUST both be non-empty — either empty is `INVALID_PATH`
      * (#1055, #2135). This door is the only one that binds a route for delivery, so it is where
      * the two fields are held to ONE meaning: an edge that carries a route carries the link to
@@ -3038,12 +3059,10 @@ class graph_t {
      * (`%wire_target_split_t::pair`), as it replaces @p link_token. @p link stays the name the
      * departure index and the session seam key the edge by.
      */
-    [[nodiscard]] result_t<void> subscribe_wire(vertex_handle_t v, view::view_t source_view,
-                                                view::view_t return_route, std::string_view link,
-                                                view::view_t reverse_route = {},
-                                                std::string_view caller = {},
-                                                link_id_t link_token = {},
-                                                link_pair_t link_pair = {});
+    [[nodiscard]] result_t<void> subscribe_wire(
+        vertex_handle_t v, view::view_t source_view, view::view_t return_route,
+        std::string_view link, view::view_t reverse_route = {}, std::string_view caller = {},
+        link_id_t link_token = {}, link_pair_t link_pair = {}, subscriber_entry_t* entry = nullptr);
 
     /**
      * @brief Read by path — resolve the path key once (guarded map lookup), then the hot path.
@@ -3687,11 +3706,16 @@ class graph_t {
     // (#943). An edge with no remote half has no session, so its door passes nothing: an
     // empty `session` is never offered to the session seam and never indexed. The step takes
     // the edge's charges as one admission record and gives every one back on a refusal
-    // (#2814, @ref release_admission).
+    // (#2814, @ref release_admission). An append whose record names the same subscription as a
+    // live entry installs nothing and answers that entry (RFC-0030 §9.7 rule 2): its slot, its
+    // generation written to `generation` (required from a door whose edge carries a record), no
+    // observer event and no replay. The door that builds an edge's cold half mints its
+    // generation (@ref mint_entry_generation).
     [[nodiscard]] result_t<subscription_t> admit_subscriber(
         vertex_t* v, subscriber_t s, std::string_view caller,
         std::optional<std::size_t> slot = std::nullopt, link_id_t link_token = {},
-        const edge_view_t* expect = nullptr, std::string_view session = {});
+        const edge_view_t* expect = nullptr, std::string_view session = {},
+        std::uint32_t* generation = nullptr);
     // Fire the external-subscription observer for ONE slot mutation
     // (graph_hooks_t::subscription_observer). Returns immediately when no observer is installed or
     // `caller` is EMPTY — the latter is the whole external/local discrimination, in one place.
@@ -3761,8 +3785,10 @@ class graph_t {
     // Field surface: ":settings.<f>", ":settings.app.<name…>" (RFC-0010),
     // ":subscribers[]" / "[N]", ":children[]". `ctx.subject` is the ACL caller context every
     // row gates on; the whole context reaches the app-field admission filter (#1832).
+    // A write that installs a `:subscribers` entry names it in `*entry` (RFC-0030 §9.7).
     [[nodiscard]] result_t<void> field_write(vertex_t* v, const field_path_t& field,
-                                             const view::view_t& value, const write_ctx_t& ctx);
+                                             const view::view_t& value, const write_ctx_t& ctx,
+                                             subscriber_entry_t* entry = nullptr);
     // The ACL gate (#81, ADR-0018/0020): true iff `caller` may exercise `right` on
     // `v`. True with no resolver installed (one null check — enforcement off), for the
     // trusted EMPTY (local) caller — settled before the resolver runs, #905 — or when
@@ -4173,6 +4199,24 @@ class graph_t {
      * count is a liveness hint, never a guard of data.
      */
     mutable std::atomic<std::uint32_t> map_writers_waiting_{0};
+    /**
+     * @brief The next subscriber-entry generation (RFC-0030 §9.7), one counter for the whole
+     *        graph: every admitted edge with a cold half takes the next value, so no two
+     *        entries a slot has held share one.
+     *
+     * It wraps rather than saturates, skipping 0, which means "no generation". A saturated
+     * graph-wide counter would hand every later entry the same generation forever, while a
+     * wrap lets an identity held across 2^32 admissions on this graph name a later entry in
+     * the same slot. Relaxed: the value is an identity, and the slot verb that publishes the
+     * entry orders it.
+     */
+    std::atomic<std::uint32_t> entry_gen_{1};
+    /** @brief The next entry generation: never 0. */
+    [[nodiscard]] std::uint32_t mint_entry_generation() noexcept {
+        std::uint32_t g = entry_gen_.fetch_add(1, std::memory_order_relaxed);
+        if (g == 0) g = entry_gen_.fetch_add(1, std::memory_order_relaxed);
+        return g;
+    }
     /** @brief Take `map_mutex_` exclusively, counted in `map_writers_waiting_` while it
      *         waits (#2846). Every unique hold of the map lock is taken here. */
     [[nodiscard]] std::unique_lock<tr::shared_mutex_t> lock_map_exclusive() const;

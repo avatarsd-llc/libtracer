@@ -2187,6 +2187,14 @@ if(LIBTRACER_NET_PLANE)
     libtracer_test_warnings(fwd_fanout_test)
     # Feeds the RFC-0032 retired-code and retired-key vectors' own bytes to the router.
     add_test(NAME fwd_fanout COMMAND fwd_fanout_test)
+
+    # RFC-0030 §9.7 (#1932): a `:subscribers[]` append answers its entry's slot and generation, a
+    # duplicate append is idempotent (a lost-reply retry and two racing appenders), and an
+    # address that carries a generation names that entry for a read, a replace and a clear.
+    add_executable(subscriber_identity_test subscriber_identity_test.cpp)
+    target_link_libraries(subscriber_identity_test PRIVATE libtracer)
+    libtracer_test_warnings(subscriber_identity_test)
+    add_test(NAME subscriber_identity COMMAND subscriber_identity_test)
 endif()
 
 # RFC-0009 §D extended to peer departure — subscriber-edge eviction on link teardown:

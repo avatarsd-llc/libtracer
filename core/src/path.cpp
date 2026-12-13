@@ -132,6 +132,15 @@ const field_path_t& path_t::field() const noexcept {
     return has_field_ ? *std::launder(reinterpret_cast<const field_path_t*>(block_)) : kNoField;
 }
 
+bool path_t::set_generation(std::uint32_t generation) noexcept {
+    if (!has_field_) return false;
+    field_path_t& f = *std::launder(reinterpret_cast<field_path_t*>(block_));
+    const bool element = std::ranges::any_of(
+        f.steps, [](const field_step_t& s) { return s.indexed && !s.append && !s.wildcard; });
+    if (element) f.steps.set_generation(generation);
+    return element;
+}
+
 tr::mem::block_source_t& path_t::source() const noexcept {
     return src_ != nullptr ? *src_ : tr::mem::table_source();
 }

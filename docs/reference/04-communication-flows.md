@@ -190,7 +190,7 @@ Effects once the subscribe write returns:
 
 The SUBSCRIBER TLV layout is defined in [05-protocol-tlvs.md](05-protocol-tlvs.md) §`SUBSCRIBER`.
 
-There is no `subscribe()` verb — a subscription **is** a control-plane field-write of a `SUBSCRIBER` into `:subscribers[]`. Over a transport the same write arrives as an `FWD{WRITE}` and binds a *remote* subscriber, after which the producer fan-out streams deliveries back (see [05 §Producer fan-out](05-protocol-tlvs.md#producer-fan-out-to-remote-subscribers)):
+There is no `subscribe()` verb — a subscription **is** a control-plane field-write of a `SUBSCRIBER` into `:subscribers[]`. A remote append answers the entry's identity, its slot and a generation (a replace answers the identity it installed), and a retry of the same append answers the same entry instead of adding a second one, so subscribing, retrying and unsubscribing by identity each take one round trip ([05-protocol-tlvs.md](05-protocol-tlvs.md) §entry identity). Over a transport the same write arrives as an `FWD{WRITE}` and binds a *remote* subscriber, after which the producer fan-out streams deliveries back (see [05 §Producer fan-out](05-protocol-tlvs.md#producer-fan-out-to-remote-subscribers)):
 
 ```{mermaid}
 sequenceDiagram
@@ -201,7 +201,7 @@ sequenceDiagram
     App->>N: write("/sensor/temp:subscribers[]",<br/>SUBSCRIBER{ target, qos })
     N->>V: field_write → store SUBSCRIBER at slot N
     V-->>N: ok
-    N-->>App: ack (FWD{REPLY} when remote)
+    N-->>App: ack (FWD{REPLY} when remote: the entry's slot and generation)
     Note over App,V: future writes to /sensor/temp fan out to the slot —<br/>local re-dispatch, or FWD{WRITE} (chain delivery) to a remote subscriber
 ```
 
@@ -226,6 +226,7 @@ After a clear:
 
 - A cleared slot receives no further fan-out from the parent vertex.
 - Slot index N may be reallocated by a future `subscribers[]` append.
+- An address that names the entry by its generation, `:subscribers[N]` plus the generation the append answered, no longer reaches slot N: a read, a replace or a clear through it answers `tr::path::not_found` ([05-protocol-tlvs.md](05-protocol-tlvs.md) §entry identity).
 - In-flight TLVs dispatched before the clear but not yet consumed from the subscriber's queue are NOT recalled. A subscriber may receive a few more TLVs after the unsubscribe call returns.
 
 The subscribe write needs `READ` on the publisher's vertex and `WRITE` on the target, tested once, when the edge is admitted; the same two rights let any party clear it ([RFC-0036](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0036-two-rights-fields-are-paths-under-their-vertex.md) §3.4, as amended). The edge then delivers until it is cleared or its link departs, and each delivery into a local target is gated by `WRITE` under the subject the edge was admitted under. When that subject's `READ` ends afterwards (an ACE's `expires_ns` passes, or an `:acl` write withdraws it), the application clears the edges admitted under it with `graph_t::expire_subscriptions()`, which judges each edge as a read under that subject would be judged and needs no slot numbers ([05-protocol-tlvs.md](05-protocol-tlvs.md) §`0x0A`, What an expiry bounds).

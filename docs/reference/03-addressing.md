@@ -102,6 +102,10 @@ level spells its index form with an optional trailing 1-byte `index_mode` VALUE
 | `:name[N]` | `NAME`, `VALUE` u32 = N, `VALUE` u8 | `ELEMENT` (1) |
 | `:name[]` | `NAME`, `VALUE` u8 | `ELEMENT` (1), no index |
 | `:name[*]` | `NAME`, `VALUE` u8 | `WILDCARD` (2) |
+| `:subscribers[N]`, naming one entry | `NAME`, `VALUE` u32 = N, `VALUE` u32 = generation, `VALUE` u8 | `ELEMENT` (1) |
+
+The generation has no text spelling: an append answers it, and only the wire form carries it
+([RFC-0030](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0030-host-api-walks-the-graph-reply-is-a-remote-write.md) §9.7).
 
 `index_mode` is **optional and defaults to `SCALAR`**, so `:name` and `:name[N]`
 each have one canonical spelling while the mode byte is what separates `[]` from

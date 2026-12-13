@@ -67,17 +67,23 @@ std::byte* put_value(std::byte* p, std::uint32_t v) noexcept {
 /**
  * @brief The FIELD selector body of @p field (RFC-0004 §C), the inverse of the terminus's
  *        `selector_to_field`: per step a NAME, then nothing (SCALAR), `u8 1` (`[]`, ELEMENT),
- *        `u8 2` (`[*]`, WILDCARD) or `u32 N, u8 1` (`[N]`). With @p out null it only sizes.
+ *        `u8 2` (`[*]`, WILDCARD) or `u32 N, u8 1` (`[N]`). A path that carries a generation
+ *        spells it after the first `[N]` index, `u32 N, u32 generation, u8 1` (RFC-0030 §9.7).
+ *        With @p out null it only sizes.
  */
 std::size_t put_field_body(std::byte* out, const graph::field_path_t& field) noexcept {
     constexpr std::size_t kU8 = 5;   // VALUE header + 1
     constexpr std::size_t kU32 = 8;  // VALUE header + 4
     std::size_t n = 0;
+    std::optional<std::uint32_t> gen = field.steps.generation();
     for (const graph::field_step_t& s : field.steps) {
+        const bool element = s.indexed && !s.append && !s.wildcard;
+        const bool with_gen = element && gen.has_value();
         const std::size_t step = tlv_head_bytes(s.name.size()) + s.name.size() +
                                  (s.append || s.wildcard ? kU8
                                   : s.indexed            ? kU32 + kU8
-                                                         : 0u);
+                                                         : 0u) +
+                                 (with_gen ? kU32 : 0u);
         if (out != nullptr) {
             std::byte* p =
                 put_leaf(out + n, wire::type_t::NAME, std::as_bytes(std::span<const char>(s.name)));
@@ -87,9 +93,11 @@ std::size_t put_field_body(std::byte* out, const graph::field_path_t& field) noe
                 p = put_value<1>(p, 1);
             } else if (s.indexed) {
                 p = put_value<4>(p, s.index);
+                if (with_gen) p = put_value<4>(p, *gen);
                 p = put_value<1>(p, 1);
             }
         }
+        if (with_gen) gen.reset();  // one entry per selector
         n += step;
     }
     return n;

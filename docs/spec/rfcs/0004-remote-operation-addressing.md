@@ -134,6 +134,8 @@ where each level =
                                 ;   WILDCARD=2 ("[*]"); default SCALAR
 ```
 
+> **Amended by [RFC-0030](0030-host-api-walks-the-graph-reply-is-a-remote-write.md) §9.7 ([#1932](https://github.com/avatarsd-llc/libtracer/issues/1932), subscriber entry identity):** an `ELEMENT` level MAY carry one more `VALUE`, a `u32` generation, between `index` and `index_mode`. It names one `:subscribers[N]` entry.
+
 `:subscribers[3]` → `FIELD{ NAME "subscribers", VALUE u32=3, VALUE u8 index_mode=ELEMENT }`.
 `:subscribers[]` (append) → `FIELD{ NAME "subscribers", VALUE u8 index_mode=ELEMENT }` (no index VALUE).
 `:settings.app` → `FIELD{ NAME "settings", NAME "app" }` (the example changed with [RFC-0022](0022-delivery-policy-is-per-subscription-vertex-keeps-storage.md), which emptied the flat `settings.<knob>` namespace; the FIELD grammar did not).

@@ -233,6 +233,18 @@ struct subscriber_remote_t {
      */
     link_pair_t link{};
     /**
+     * @brief The entry's generation, the second half of its `(slot, generation)` identity
+     *        (RFC-0030 §9.7): minted from the graph's counter when the edge is admitted, never
+     *        0, and never written after.
+     *
+     * An append answers it with the slot, and a `:subscribers[N]` address that carries a
+     * generation names this entry only while the two match, so an address held across a clear
+     * cannot reach an edge that reused the slot. An edge with no cold half has no generation
+     * and answers 0. It rides the padding after @ref link on a 64-bit target (+0 B) and costs
+     * 4 B on ILP32.
+     */
+    std::uint32_t generation = 0;
+    /**
      * @brief The consumer's accumulated return route (a complete PATH TLV's bytes — the FWD
      *        `src` the subscribe arrived with).
      *
@@ -374,6 +386,10 @@ class remote_ptr_t {
 
     /** @brief The shared record, read-only; null when this edge carries no cold half. */
     [[nodiscard]] const subscriber_remote_t* get() const noexcept { return p_; }
+    /** @brief The record's entry generation (RFC-0030 §9.7), 0 with no record. */
+    [[nodiscard]] std::uint32_t generation() const noexcept {
+        return p_ != nullptr ? p_->generation : 0u;
+    }
     /** @brief Member access on the shared record (read-only). */
     [[nodiscard]] const subscriber_remote_t* operator->() const noexcept { return p_; }
     /** @brief True iff this handle names a record. */
@@ -670,7 +686,9 @@ struct subscriber_t {
  * count fits the cold record's pre-existing padding. #2737 replaced the caller's
  * `mem::string_t` (32 B and a block of its own) with a source pointer and a length, the bytes
  * riding the record's own block: 104 -> 88 B plus the caller. A member that does not fit the
- * remaining 5 B of tail padding costs 8 — that is the growth this pin is here to price.
+ * remaining 5 B of tail padding costs 8 — that is the growth this pin is here to price. #1932
+ * (subscriber entry identity) put the entry's generation in the padding after `link`: +0 B on
+ * LP64, 52 -> 56 B on ILP32.
  */
 static_assert(sizeof(void*) != 8 || sizeof(subscriber_t) == 80,
               "the door's edge record is 80 B — see #380 §3; move new members to the cold half");
@@ -680,9 +698,10 @@ static_assert(sizeof(void*) != 8 || sizeof(subscriber_remote_t) == 88,
 static_assert(sizeof(void*) != 8 || alignof(subscriber_remote_t) == 8,
               "the COLD edge half is 8-aligned; it is refcount-owned off to the side, so its "
               "address is stable across a slot-vector reallocation");
-static_assert(sizeof(void*) != 4 || sizeof(subscriber_remote_t) == 52,
-              "the COLD edge half is 52 B on ILP32 plus its caller bytes (#2737) — price any "
-              "growth against the per-edge RAM");
+static_assert(
+    sizeof(void*) != 4 || sizeof(subscriber_remote_t) == 56,
+    "the COLD edge half is 56 B on ILP32 plus its caller bytes (#2737, #1932) — price any "
+    "growth against the per-edge RAM");
 static_assert(sizeof(void*) != 8 || sizeof(remote_ptr_t) == 8,
               "the cold-half handle is ONE pointer — a wider one (a std::shared_ptr) is paid "
               "for out of pub_edge_t, on the delivery path");
@@ -749,6 +768,9 @@ struct edge_view_t {
         const subscriber_remote_t* r = remote.get();
         return r != nullptr ? r->caller() : std::string_view{};
     }
+    /** @brief The entry's generation (`subscriber_remote_t::generation`, RFC-0030 §9.7), 0 for
+     *         an edge with no cold half. */
+    [[nodiscard]] std::uint32_t generation() const noexcept { return remote.generation(); }
     /**
      * @brief Does this edge have a REMOTE-delivery leg — i.e. a stored return route?
      *

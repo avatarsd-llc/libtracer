@@ -574,7 +574,8 @@ void subscription_observer_flip_race() {
     g.set_hook(&tr::graph::graph_hooks_t::subscription_observer, {&observer_a, &a});
     const long before = a.hits.load();
     for (int i = 0; i < kSettled; ++i)
-        (void)wire_sub(g, vs[static_cast<std::size_t>(i) % vs.size()], "cli", "c");
+        (void)wire_sub(g, vs[static_cast<std::size_t>(i) % vs.size()], "cli",
+                       "settled" + std::to_string(i));  // each a new subscription, not a retry
     check(a.hits.load() - before == kSettled, "settled: every subscribe reaches the observer");
 }
 
