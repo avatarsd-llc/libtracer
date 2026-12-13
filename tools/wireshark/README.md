@@ -101,7 +101,7 @@ The frame is codec-valid either way: a packed `PATH` body is `opt.PL = 0` and
 opaque to the codec, so a malformed element raises the *Malformed path PAIR element*
 expert info (`libtracer.path.pair.invalid`) and never flags the frame itself invalid.
 
-### Telling the four FIELD forms apart
+### Telling the FIELD forms apart
 
 `libtracer.field.selector` renders a FIELD selector the way you would write it,
 including the 1-byte `index_mode` (RFC-0004 §C) that decides what the frame
@@ -111,6 +111,7 @@ actually does:
 | --- | --- | --- |
 | `:subscribers` | absent ⇒ `SCALAR` | the whole array |
 | `:subscribers[3]` | `ELEMENT` + index | one slot |
+| `:subscribers[3] (generation 1)` | `ELEMENT` + index + generation | one subscriber entry: slot 3 while it holds generation 1 |
 | `:subscribers[]` | `ELEMENT`, no index | append (subscribe) |
 | `:subscribers[*]` | `WILDCARD` | every slot |
 
@@ -119,6 +120,8 @@ so filter on the selector, not `libtracer.field.name` (which is still the plain
 first-level name). Nested selectors join with `.` — `:settings.app.kp`. An
 `index_mode` byte outside `{0,1,2}` renders as `[mode?N]` and raises the
 malformed expert info; the reference resolver rejects it with `INVALID_PATH`.
+So does a generation VALUE that is not exactly 4 bytes, or one on a level
+whose mode is not `ELEMENT`.
 
 ## Tests
 
