@@ -346,7 +346,10 @@ POINTS = [
     # so a slower store read or write merged without the gate saying anything. The workload's
     # value is 32 B, the only size the sweep has: no row above 1 KiB exists to gate. Blocking
     # like every POINT: an A/A null of 40 runs on one pinned CPU put every row's robust spread
-    # (MAD) under 1.3% of its median and failed 0 of 160 four-pair A/A verdicts at +15%.
+    # (MAD) under 1.3% of its median and failed 0 of 160 four-pair A/A verdicts at +15%. That
+    # null is one binary; across layouts the cap catches net-fwd, full and NARROW graph-read,
+    # and those rows are gated on instructions per op with a x1.5 timed backstop (#3108,
+    # @ref layout_bound).
     ("store", "store-lat-narrow-net-fwd", 32, 1, 1),
     ("store", "store-lat-narrow-graph-write", 32, 1, 1),
     ("store", "store-lat-narrow-graph-read", 32, 1, 1),
@@ -943,13 +946,48 @@ LAYOUT_BOUND_STORE_ROWS = (("lkv-store-heap", 64), ("lkv-store-heap", 1024),
                            ("lkv-store-pool", 64))
 
 
-def layout_bound(k: str) -> bool:
-    """@brief Whether row key @p k (`mode/size/fan/ep`) is gated by instructions, not time."""
+# The row families whose every row has an instruction count, so the cap alone decides which of
+# them are layout-bound (#3108): `bench_store_sweep instr` counts every leg of every arm.
+COUNTED_PREFIXES = (STORE_LAT_PREFIX,)
+
+
+def layout_listed(k: str) -> bool:
+    """@brief Whether row key @p k is layout-bound by name: the allocator and copy-store rows
+    (#2030, #2039), whose membership came from a layout replay rather than from the bank.
+    `aa_null.py` banks no spread for these; it keeps banking every other row's, since the
+    spread is what @ref layout_bound reads for the counted families."""
     mode, _, rest = k.partition("/")
     if mode in LAYOUT_BOUND_MODES:
         return True
     size = rest.split("/")[0]
     return size.isdigit() and (mode, int(size)) in LAYOUT_BOUND_STORE_ROWS
+
+
+def null_capped(k: str, leg: str, null: dict) -> bool:
+    """@brief Whether the banked spread of row @p k on @p leg puts its null threshold at or past
+    the leg's flat factor, so @ref leg_factor would cap it: a row code placement alone can move
+    past the flat threshold."""
+    s = (null.get(k) or {}).get(leg)
+    if s is None:
+        return False
+    t = max(NULL_FLOOR, (CLIFF_NULL_K if k.split("/")[0] in CLIFF_MODES else NULL_K) * s)
+    return t >= ((1 / _FLAT[leg] - 1) if leg == "deliv_s" else (_FLAT[leg] - 1))
+
+
+def layout_bound(k: str, null: dict | None = None) -> bool:
+    """@brief Whether row key @p k (`mode/size/fan/ep`) is gated by instructions, not time.
+
+    Listed rows (@ref layout_listed), and every row of a counted family (@ref COUNTED_PREFIXES)
+    that the cap catches on any leg (#3108): capped means instruction-gated, so no counted row
+    keeps a timed verdict that code placement alone can fail. Membership is the bank's: an
+    empty or absent @p null (an unpinned run, which gates on flat thresholds) reads the bank.
+    """
+    if layout_listed(k):
+        return True
+    if not k.startswith(COUNTED_PREFIXES):
+        return False
+    null = null or load_null()
+    return any(null_capped(k, leg, null) for leg in LEGS)
 
 
 LAYOUT_BACKSTOP = 1.5
@@ -1039,17 +1077,16 @@ def leg_factor(k: str, leg: str, null: dict[str, dict[str, float]]) -> tuple[flo
     """
     s = (null.get(k) or {}).get(leg)
     lower = leg == "deliv_s"
-    if layout_bound(k):
+    if layout_bound(k, null):
         size = int(k.split("/")[1])
         b = (HOST_SERVED_BACKSTOP if size > INSTR_LAST_CLASS
              else ROW_BACKSTOPS.get(k.rsplit("/", 2)[0], LAYOUT_BACKSTOP))
         return (1 / b if lower else b), False, "layout"
     if s is None:
         return _FLAT[leg], not lower, "flat"
-    t = max(NULL_FLOOR, (CLIFF_NULL_K if k.split("/")[0] in CLIFF_MODES else NULL_K) * s)
-    flat_t = (1 / _FLAT[leg] - 1) if lower else (_FLAT[leg] - 1)
-    if t >= flat_t:
+    if null_capped(k, leg, null):
         return _FLAT[leg], not lower, "cap"
+    t = max(NULL_FLOOR, (CLIFF_NULL_K if k.split("/")[0] in CLIFF_MODES else NULL_K) * s)
     return (1 / (1 + t) if lower else 1 + t), False, "null"
 
 
@@ -1721,12 +1758,16 @@ INSTR_REGRESS = 1.02
 INSTR_TICK = 2.0
 _INSTR_RE = re.compile(r"^RESULT instr S=(\d+) x100=(\d+)")
 _INSTR_STORE_RE = re.compile(r"^RESULT instr-store B=(\w+) S=(\d+) x100=(\d+)")
+# `bench_store_sweep instr` (#3108): `RESULT_STORE_INSTR <arm> <leg> <x100>`, keyed as the
+# timed row it stands in for, so @ref layout_bound decides which of them the ratchet reads.
+_INSTR_SWEEP_RE = re.compile(r"^RESULT_STORE_INSTR\t(\S+)\t(\S+)\t(\d+)$")
 
 
 def instr_parse(out: str) -> dict:
-    """@brief The instruction rows of one `bench_forward_heap` run: {size: instructions x100}
-    for the alloc/free pair and {"store-<heap|pool>/<size>": instructions x100} for the
-    copy-store (#2039)."""
+    """@brief The instruction rows of one `bench_forward_heap` run and one `bench_store_sweep
+    instr` run: {size: instructions x100} for the alloc/free pair,
+    {"store-<heap|pool>/<size>": instructions x100} for the copy-store (#2039) and
+    {"store-lat-<arm>-<leg>/32/1/1": instructions x100} per store-sweep op (#3108)."""
     got: dict = {}
     for line in out.splitlines():
         m = _INSTR_RE.match(line)
@@ -1735,25 +1776,48 @@ def instr_parse(out: str) -> dict:
         m = _INSTR_STORE_RE.match(line)
         if m:
             got[f"store-{m.group(1)}/{m.group(2)}"] = int(m.group(3))
+        m = _INSTR_SWEEP_RE.match(line)
+        if m:
+            key = f"{STORE_LAT_PREFIX}{m.group(1).lower()}-{m.group(2)}/{STORE_LAT_VALUE_BYTES}/1/1"
+            got[key] = int(m.group(3))
     return got
 
 
 def instr_probe(bench_fwd: pathlib.Path) -> dict:
-    """@brief The instruction rows of @p bench_fwd; empty when it cannot be run or the host
-    has no counter, which @ref instr_gate reports instead of passing in silence."""
+    """@brief The instruction rows of @p bench_fwd and of its sibling `bench_store_sweep`
+    (#3108); empty when they cannot be run or the host has no counter, which @ref instr_gate
+    reports instead of passing in silence. A sibling that has no `instr` mode (a baseline from
+    before #3108) prints usage and contributes no rows."""
+    out = ""
     try:
-        return instr_parse(fwd_output(bench_fwd))
+        out = fwd_output(bench_fwd)
     except (OSError, subprocess.TimeoutExpired):
-        return {}
+        pass
+    sweep = bench_fwd.parent / BENCH_BY_KEY["store"]
+    try:
+        out += subprocess.run([str(sweep), "instr"], capture_output=True, text=True,
+                              timeout=180).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return instr_parse(out)
 
 
 def _instr_label(key) -> str:
-    """@brief `S=64` for an alloc/free size, `store-heap/64` for a copy-store row."""
+    """@brief `S=64` for an alloc/free size, `store-heap/64` for a copy-store row, the row key
+    for a store-sweep op."""
     return f"S={key}" if isinstance(key, int) else str(key)
 
 
 def _instr_unit(key) -> str:
-    return "alloc/free pair" if isinstance(key, int) else "copy-store"
+    if isinstance(key, int):
+        return "alloc/free pair"
+    return "op" if key.startswith(STORE_LAT_PREFIX) else "copy-store"
+
+
+def _instr_gated(key) -> bool:
+    """@brief Whether the ratchet reads instruction row @p key: every allocator and copy-store
+    row, and a store-sweep op only where its timed row is layout-bound (#3108)."""
+    return not (isinstance(key, str) and key.startswith(STORE_LAT_PREFIX)) or layout_bound(key)
 
 
 def instr_gate(cur: dict, base: dict | None) -> list[str]:
@@ -1763,7 +1827,15 @@ def instr_gate(cur: dict, base: dict | None) -> list[str]:
     A size main counts and the candidate does not is a FAIL (#1847's rule); with no rows on
     either arm the ratchet is said not to have run (the host has no counter)."""
     fails: list[str] = []
-    base = base or {}
+    counted = any(isinstance(k, str) and k.startswith(STORE_LAT_PREFIX) for k in cur)
+    cur = {k: v for k, v in cur.items() if _instr_gated(k)}
+    base = {k: v for k, v in (base or {}).items() if _instr_gated(k)}
+    if (cur and not counted and os.environ.get("PERF_GATE_REQUIRE_INSTR") == "1"
+            and any(layout_bound(k) for k in load_null() if k.startswith(COUNTED_PREFIXES))):
+        fails.append("instruction ratchet (#3108): the candidate's bench_store_sweep emitted no "
+                     "instruction rows on a runner required to have the counter "
+                     "(PERF_GATE_REQUIRE_INSTR=1); the layout-bound store-lat rows have no other "
+                     "10% guard")
     if not cur and not base:
         if os.environ.get("PERF_GATE_REQUIRE_INSTR") == "1":
             return [f"instruction ratchet (#2030): no instruction rows on either arm, but this "

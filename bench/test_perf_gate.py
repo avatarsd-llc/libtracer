@@ -2409,5 +2409,100 @@ class LayoutBoundRows(unittest.TestCase):
         self.assertIn("store-pool/64", fails[0])
 
 
+class StoreLatLayoutBoundRows(unittest.TestCase):
+    """@brief #3108: a store-lat row the cap catches is instruction-gated, computed from the bank."""
+
+    NET = "store-lat-narrow-net-fwd/32/1/1"
+    WRITE = "store-lat-narrow-graph-write/32/1/1"
+    SWEEP_OUT = ("RESULT_STORE_INSTR\tNARROW\tnet-fwd\t404301\n"
+                 "RESULT_STORE_INSTR\tNARROW\tgraph-write\t84101\n")
+
+    def test_the_bank_puts_exactly_the_capped_rows_on_instructions(self):
+        null = pg.load_null()
+        got = sorted(k for k in null if k.startswith(pg.STORE_LAT_PREFIX)
+                     and pg.layout_bound(k, null))
+        self.assertEqual(got, sorted(f"store-lat-{p}/32/1/1" for p in (
+            "narrow-net-fwd", "wide-net-fwd", "narrow-full", "wide-full", "narrow-graph-read")))
+        for k in got:
+            self.assertEqual(pg.leg_factor(k, "p50_ns", null), (pg.LAYOUT_BACKSTOP, False, "layout"))
+
+    def test_membership_follows_the_cap(self):
+        flat_t = pg.LAT_REGRESS - 1
+        capped = {self.NET: {"p50_ns": flat_t / pg.NULL_K}}
+        under = {self.NET: {"p50_ns": flat_t / pg.NULL_K * 0.9}}
+        self.assertTrue(pg.layout_bound(self.NET, capped))
+        self.assertFalse(pg.layout_bound(self.NET, under))
+        self.assertEqual(pg.leg_factor(self.NET, "p50_ns", under)[2], "null")
+
+    def test_a_capped_row_of_a_family_with_no_count_stays_capped(self):
+        k = "inproc/64/1/1"
+        null = {k: {"p50_ns": 0.2}}
+        self.assertFalse(pg.layout_bound(k, null))
+        self.assertEqual(pg.leg_factor(k, "p50_ns", null)[2], "cap")
+
+    def test_a_layout_move_of_the_3105_size_passes_and_a_gross_one_fails(self):
+        null = {self.NET: {"p50_ns": 0.24}}
+        base = [230.0] * 8
+        v, _f, _s = pg.leg_verdict(self.NET, "p50_ns", [230.0 * 1.23] * 8, base, null, False)
+        self.assertFalse(v["fail"])
+        v, _f, _s = pg.leg_verdict(self.NET, "p50_ns", [230.0 * 1.6] * 8, base, null, False)
+        self.assertTrue(v["fail"])
+
+    def test_an_unpinned_run_keeps_the_banks_membership(self):
+        self.assertEqual(pg.leg_factor(self.NET, "p50_ns", {}), (pg.LAYOUT_BACKSTOP, False, "layout"))
+        self.assertTrue(pg.layout_bound(self.NET, {}))
+        self.assertEqual(pg.leg_factor(self.WRITE, "p50_ns", {})[2], "flat")
+
+    def test_a_required_counter_with_no_sweep_rows_fails(self):
+        fwd = {64: 10300}
+        with unittest.mock.patch.dict("os.environ", {"PERF_GATE_REQUIRE_INSTR": "1"}):
+            fails = self._gate(fwd, fwd, pg.load_null())
+        self.assertEqual(len(fails), 1, fails)
+        self.assertIn("bench_store_sweep", fails[0])
+        with unittest.mock.patch.dict("os.environ", {"PERF_GATE_REQUIRE_INSTR": "1"}):
+            both = dict(fwd, **pg.instr_parse(self.SWEEP_OUT))
+            self.assertEqual(self._gate(both, both, pg.load_null()), [])
+
+    def test_sweep_rows_parse_under_the_timed_row_key(self):
+        got = pg.instr_parse(self.SWEEP_OUT)
+        self.assertEqual(got, {self.NET: 404301, self.WRITE: 84101})
+
+    def _gate(self, cur, base, null):
+        with unittest.mock.patch.object(pg, "load_null", return_value=null), \
+                contextlib.redirect_stdout(io.StringIO()):
+            return pg.instr_gate(cur, base)
+
+    def test_added_work_on_the_forward_hop_fails_the_ratchet(self):
+        null = {self.NET: {"p50_ns": 0.24}, self.WRITE: {"p50_ns": 0.015}}
+        base = pg.instr_parse(self.SWEEP_OUT)
+        cand = dict(base)
+        cand[self.NET] += 130 * 100  # 130 instructions on a ~4043-instruction forward, +3.2%
+        fails = self._gate(cand, base, null)
+        self.assertEqual(len(fails), 1, fails)
+        self.assertIn(self.NET, fails[0])
+        self.assertIn("per op", fails[0])
+
+    def test_a_row_on_the_null_is_not_read_by_the_ratchet(self):
+        null = {self.NET: {"p50_ns": 0.24}, self.WRITE: {"p50_ns": 0.015}}
+        base = pg.instr_parse(self.SWEEP_OUT)
+        cand = dict(base)
+        cand[self.WRITE] *= 2
+        self.assertEqual(self._gate(cand, base, null), [])
+
+    def test_a_baseline_without_the_instr_mode_is_a_bootstrap(self):
+        null = {self.NET: {"p50_ns": 0.24}}
+        self.assertEqual(self._gate(pg.instr_parse(self.SWEEP_OUT), {}, null), [])
+
+    def test_the_probe_reads_the_sibling_sweep(self):
+        with tempfile.TemporaryDirectory() as d:
+            fwd = pathlib.Path(d, "bench_forward_heap")
+            sweep = pathlib.Path(d, "bench_store_sweep")
+            sweep.write_text("#!/bin/sh\nprintf '" + self.SWEEP_OUT.replace("\t", "\\t")
+                             .replace("\n", "\\n") + "'\n")
+            sweep.chmod(0o755)
+            with unittest.mock.patch.object(pg, "fwd_output", side_effect=OSError):
+                self.assertEqual(pg.instr_probe(fwd), pg.instr_parse(self.SWEEP_OUT))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

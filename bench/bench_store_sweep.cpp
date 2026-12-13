@@ -49,6 +49,7 @@
  *     RESULT_STORE_TPUT  round tag arm leg threads per_thread_ops_s agg_ops_s ns_per_op
  *     RESULT_STORE_HWM   arm threads store idx used capacity classes overflow
  *     RESULT_STORE_CHAN  arm threads channel blocks bytes peak_live refusals
+ *     RESULT_STORE_INSTR arm leg x100                                 (the `instr` mode)
  *
  * Own tags, never `RESULT`: every parser in the tree gates on the `RESULT` line's exact
  * 12-field arity (`bench/bench_common.hpp`), so a differently-shaped row under that tag would
@@ -68,6 +69,7 @@
 
 #include "bench_common.hpp"
 #include "bench_process.hpp"
+#include "instr_count.hpp"
 #include "store_sweep_node.hpp"
 
 namespace {
@@ -209,6 +211,37 @@ void emit_chan(const char* arm, std::size_t threads, const char* channel,
         emit_lat(round, tag, name_of(arm), name_of(leg), t);
     }
     return n.faults("latency", 1);
+}
+
+/**
+ * @brief Instructions per op of every leg of one arm (#3108):
+ *        `RESULT_STORE_INSTR <arm> <leg> <instructions per op x 100>`.
+ *
+ * The timed `store-lat` rows the A/A null caps move with code placement alone (a pad ahead of
+ * the library moved the forward hop ±15-35% with no code change), so `perf_gate.py` gates
+ * those rows on this count, which placement does not move. The node and the op are the
+ * `latency` mode's. Each of five windows of 4096 ops follows a warm window; the row is the
+ * SMALLEST window, which drops an interrupt that landed in one. Nothing is printed for an arm
+ * when the host has no counter.
+ */
+[[nodiscard]] bool run_instr_arm(bench::instr_counter_t& counter, arm_t arm) {
+    constexpr std::size_t kOps = 4096, kWindows = 5;
+    node_t n(arm, /*lanes=*/1, /*count_channels=*/false, nullptr, nullptr,
+             bench_store::graph_store_use_t::ONE_THREAD);
+    bench_store::lane_t& l = n.lane(0);
+    for (const leg_t leg : kLegs) {
+        std::uint64_t best = ~std::uint64_t{0};
+        for (std::size_t w = 0; w <= kWindows; ++w) {  // window 0 is the warm-up
+            counter.start();
+            for (std::size_t i = 0; i < kOps; ++i) step(n, l, leg);
+            const std::uint64_t got = counter.stop();
+            if (w != 0 && got != 0 && got < best) best = got;
+        }
+        if (best == ~std::uint64_t{0}) continue;
+        std::printf("RESULT_STORE_INSTR\t%s\t%s\t%llu\n", name_of(arm), name_of(leg),
+                    static_cast<unsigned long long>(best * 100 / kOps));
+    }
+    return n.faults("instr", 1);
 }
 
 /** @brief Sink for the sink counters, so no lane's work is optimised away. */
@@ -439,6 +472,20 @@ int main(int argc, char** argv) {
             if (!run_latency_arm(round0, tag, arm, fwd_payload)) ++faults;
         }
         bench::emit_family_rss("store-lat", start_kb);  // after the last row (#1908)
+    } else if (mode == "instr") {
+        // The same allocator state as the timed rows it stands in for.
+        bench::pin_allocator_state(argv);
+        bench::instr_counter_t counter;
+        if (!counter.available()) {
+            std::printf(
+                "INSTR-UNAVAILABLE: perf_event_open refused; the layout-bound store-lat "
+                "rows are not gated by instruction count\n");
+            return 0;
+        }
+        std::printf("# RESULT_STORE_INSTR arm leg x100\n");
+        for (const arm_t arm : kArms) {
+            if (!run_instr_arm(counter, arm)) ++faults;
+        }
     } else if (mode == "throughput") {
         std::printf(
             "# RESULT_STORE_TPUT round tag arm leg threads per_thread_ops_s agg_ops_s "
@@ -461,7 +508,7 @@ int main(int argc, char** argv) {
         }
     } else {
         std::fprintf(stderr,
-                     "usage: %s latency|throughput|hwm|calibrate [--round0=N] [--tag=X] "
+                     "usage: %s latency|instr|throughput|hwm|calibrate [--round0=N] [--tag=X] "
                      "[--fwd-payload=N]\n",
                      argv[0]);
         return 2;
