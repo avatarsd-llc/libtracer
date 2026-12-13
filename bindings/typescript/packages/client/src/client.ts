@@ -647,7 +647,9 @@ export class LibtracerClient {
    * @returns the producer's entry for it (its slot and generation, RFC-0030 §9.7) and a
    *   function that locally detaches `handler`
    * @throws {FwdError} when the subscribe-write is rejected
-   * @throws {RangeError} when the producer's RESULT carries no entry identity
+   * @throws {RangeError} when the producer's RESULT carries no entry identity. The handler is
+   *   detached then, but the producer may still hold an entry for the subscribe; with no
+   *   identity there is no generation to clear it by.
    */
   async subscribe(
     producerPath: string | string[],

@@ -143,10 +143,9 @@ export interface FieldLevel {
   /** @brief The level's field name (e.g. `"subscribers"`, `"settings"`). */
   readonly name: string;
   /**
-   * @brief The index when this level is an element selector (`[N]`).
-   *
-   * When set, the level is encoded as `ELEMENT` regardless of
-   * {@link FieldLevel.mode}.
+   * @brief The level's index: an element selector's `[N]`. A level with an index and no
+   * {@link FieldLevel.mode} is `ELEMENT`; a `SCALAR` level decoded off the wire may carry one
+   * too, and encodes it back.
    */
   readonly index?: number;
   /**
@@ -255,17 +254,19 @@ function fieldTlv(levels: FieldLevel[]): Tlv {
   for (const level of levels) {
     children.push(nameTlv(level.name));
     const mode = level.mode ?? (level.index !== undefined ? 'ELEMENT' : 'SCALAR');
+    if (level.generation !== undefined && (mode !== 'ELEMENT' || level.index === undefined)) {
+      throw new RangeError('a FIELD generation goes only on an ELEMENT level with an [N] index');
+    }
     if (mode === 'WILDCARD') {
       children.push(valueU8(2)); // index_mode=WILDCARD
     } else if (mode === 'ELEMENT') {
       if (level.index !== undefined) children.push(valueU32(level.index)); // [N]
-      if (level.generation !== undefined) {
-        if (level.index === undefined) throw new RangeError('a FIELD generation needs an [N] index');
-        children.push(valueU32(level.generation)); // RFC-0030 §9.7
-      }
+      if (level.generation !== undefined) children.push(valueU32(level.generation)); // RFC-0030 §9.7
       children.push(valueU8(1)); // index_mode=ELEMENT (append "[]" when no index)
+    } else if (level.index !== undefined) {
+      children.push(valueU32(level.index), valueU8(0)); // a SCALAR level that carries an index
     }
-    // SCALAR: just the NAME (index_mode default 0).
+    // SCALAR with no index: just the NAME (index_mode default 0).
   }
   return { type: TYPE.FIELD, opt: opt({ pl: true }), payload: new Uint8Array(0), children, trailer: null };
 }
@@ -282,10 +283,11 @@ function fieldTlv(levels: FieldLevel[]): Tlv {
  *
  * @param tlv a decoded FIELD node
  * @returns the levels
- * @throws {FieldError} with INVALID_PATH for a level that does not start with a `NAME`, an
+ * @throws {FieldError} with INVALID_PATH for a level that does not start with a `NAME` (a
+ *   fourth `VALUE` included), a name over 64 bytes or not UTF-8, more than 8 levels, an
  *   `index_mode` outside 0..2, a generation off an `ELEMENT` index, one that is not 4 bytes, or
  *   a second one; then with NOT_FOUND for an index above {@link MAX_FIELD_INDEX} or wider than
- *   4 bytes
+ *   4 bytes. Where a `WILDCARD` is served is the resolver's rule, not this codec's.
  */
 export function decodeField(tlv: Tlv): FieldLevel[] {
   const invalid = (why: string) => new FieldError(FWD_ERROR.INVALID_PATH, why);
@@ -298,7 +300,14 @@ export function decodeField(tlv: Tlv): FieldLevel[] {
   const ch = tlv.children;
   for (let i = 0; i < ch.length; ) {
     if (ch[i].type !== TYPE.NAME) throw invalid('a FIELD level starts with a NAME');
-    const name = new TextDecoder('utf-8', { fatal: true }).decode(ch[i++].payload);
+    if (ch[i].payload.length > 64) throw invalid('a FIELD name is at most 64 bytes');
+    if (levels.length === 8) throw invalid('a FIELD selector has at most 8 levels');
+    let name: string;
+    try {
+      name = new TextDecoder('utf-8', { fatal: true }).decode(ch[i++].payload);
+    } catch {
+      throw invalid('a FIELD name is UTF-8');
+    }
     const vals: Tlv[] = [];
     while (vals.length < 3 && ch[i]?.type === TYPE.VALUE) vals.push(ch[i++]);
     const last = vals[vals.length - 1];

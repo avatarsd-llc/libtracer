@@ -22,7 +22,7 @@ use libtracer::field::{FieldLevel, FieldMode, SubscriberEntry};
 use libtracer::fwd::{fwd_kind, fwd_op, FieldSel};
 use libtracer::structured::{self, Ace, DeliveryPolicy, SettingValue};
 use libtracer::{
-    decode, decode_fwd, encode, encode_field, encode_fwd, error_code, field_tlv, name, parse_error,
+    decode, decode_fwd, encode, encode_field, encode_fwd, error_code, field_tlv, parse_error,
     parse_field_tlv, path_ref_element, reply_error_code, status_ok, status_with_errors, subscriber,
     subscriber_entry, subscriber_entry_value, type_code, value, value_opts, value_u32, BuildError,
     ErrCode, FwdRequest, Opt, PathRefElement, Tlv, ValueOptions,
@@ -963,7 +963,9 @@ fn field_nested() {
 fn raw_field(levels: &[(&str, &[&[u8]])]) -> Tlv {
     let mut children = Vec::new();
     for (level, values) in levels {
-        children.push(name(level).unwrap());
+        let mut head = value(level.as_bytes());
+        head.type_code = type_code::NAME;
+        children.push(head);
         children.extend(values.iter().map(|v| value(v)));
     }
     Tlv {
@@ -1030,6 +1032,33 @@ fn field_generation_and_index_rules() {
     );
     let top = parse(&[("subscribers", &[&[0xFF, 0xFF], ELEMENT])]).unwrap();
     assert_eq!(top[0].index, Some(0xFFFF));
+    // The C++ reference's other refusals: a fourth VALUE, a name past its bound, a ninth level.
+    // and `[*]` anywhere but under `:subscribers`.
+    assert_eq!(
+        parse(&[("subscribers", &[&[0], G, ELEMENT, ELEMENT])]),
+        Err(BuildError::InvalidField)
+    );
+    let long = "n".repeat(65);
+    assert_eq!(
+        parse(&[(long.as_str(), &[])]),
+        Err(BuildError::InvalidField)
+    );
+    let nine: Vec<(&str, &[&[u8]])> = vec![("a", &[]); 9];
+    assert_eq!(parse(&nine), Err(BuildError::InvalidField));
+    // A scalar level that carries an index survives a round trip.
+    let scalar = parse(&[("settings", &[&[0, 0, 0, 0], &[0]])]).unwrap();
+    assert_eq!(
+        (scalar[0].index, scalar[0].mode),
+        (Some(0), FieldMode::Scalar)
+    );
+    assert_eq!(
+        parse_field_tlv(&decode(&encode(&field_tlv(&scalar).unwrap())).unwrap()).unwrap(),
+        scalar
+    );
+    // A generation is built only on an Element level that has an index.
+    let mut stray = FieldLevel::scalar("settings");
+    stray.generation = Some(1);
+    assert_eq!(field_tlv(&[stray]), Err(BuildError::InvalidField));
     // A malformed generation outranks an index that names nothing.
     assert_eq!(
         parse(&[("subscribers", &[&[0, 0, 1, 0], &[1], ELEMENT])]),

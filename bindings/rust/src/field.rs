@@ -17,7 +17,7 @@
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-use crate::tlv_builders::{name, value, value_u32, value_u8, BuildError};
+use crate::tlv_builders::{name, value, value_u32, value_u8, BuildError, MAX_SEGMENT_BYTES};
 use crate::{type_code, Opt, Tlv};
 
 /** @brief Max levels in a `:field` selector (`core` `kMaxFieldDepth`). */
@@ -92,8 +92,9 @@ pub struct FieldLevel {
     /** @brief The level's field name (e.g. `"subscribers"`, `"settings"`). */
     pub name: String,
     /**
-     * @brief The `[N]` index when this is an element selector; `None` for `[]` append,
-     * scalar, or wildcard.
+     * @brief The `[N]` index of an element selector; `None` for `[]` append or wildcard. A
+     * scalar level has none from [`parse_field`], but one decoded off the wire may carry one,
+     * and [`field_tlv`] encodes it back.
      */
     pub index: Option<u32>,
     /**
@@ -216,13 +217,13 @@ fn parse_level(part: &str) -> Result<FieldLevel, BuildError> {
 
 /**
  * @brief Build a FIELD TLV node (`type=0x10`, `PL=1`) from its levels. Each level emits
- * a `NAME`, then (for `Element` with an index) a u32 index VALUE and the u32 generation
- * VALUE when it carries one, then the `index_mode` VALUE (`Element`=1, `Wildcard`=2;
- * `Scalar` emits neither).
+ * a `NAME`, then its u32 index VALUE when it has one, the u32 generation VALUE when it
+ * carries one, and the `index_mode` VALUE (`Element`=1, `Wildcard`=2, `Scalar`=0). A scalar
+ * level with no index emits neither VALUE.
  *
  * # Errors
- * [`BuildError::InvalidField`] on zero levels or a generation without an index on an
- * `Element` level, [`BuildError::TooManySegments`]
+ * [`BuildError::InvalidField`] on zero levels or a generation anywhere but an `Element` level
+ * with an index, [`BuildError::TooManySegments`]
  * beyond [`MAX_FIELD_DEPTH`], or a per-name segment error.
  */
 pub fn field_tlv(levels: &[FieldLevel]) -> Result<Tlv, BuildError> {
@@ -234,6 +235,10 @@ pub fn field_tlv(levels: &[FieldLevel]) -> Result<Tlv, BuildError> {
     }
     let mut children = Vec::new();
     for level in levels {
+        if level.generation.is_some() && (level.mode != FieldMode::Element || level.index.is_none())
+        {
+            return Err(BuildError::InvalidField);
+        }
         children.push(name(&level.name)?);
         match level.mode {
             FieldMode::Wildcard => children.push(value_u8(2)),
@@ -242,14 +247,16 @@ pub fn field_tlv(levels: &[FieldLevel]) -> Result<Tlv, BuildError> {
                     children.push(value_u32(index));
                 }
                 if let Some(generation) = level.generation {
-                    if level.index.is_none() {
-                        return Err(BuildError::InvalidField);
-                    }
                     children.push(value_u32(generation));
                 }
                 children.push(value_u8(1));
             }
-            FieldMode::Scalar => {}
+            FieldMode::Scalar => {
+                if let Some(index) = level.index {
+                    children.push(value_u32(index));
+                    children.push(value_u8(0));
+                }
+            }
         }
     }
     Ok(Tlv {
@@ -282,10 +289,14 @@ pub fn encode_field(field: &str) -> Result<Tlv, BuildError> {
  * 4 bytes, and appears at most once in a selector (RFC-0030 §9.7).
  *
  * # Errors
- * - [`BuildError::TypeMismatch`] if the TLV is not a FIELD or a level does not start with a
- *   `NAME`, or [`BuildError::InvalidUtf8`] on a non-UTF-8 name.
- * - [`BuildError::InvalidField`] on an `index_mode` outside `0..=2`, a generation on a level
- *   that is not `Element`, a generation that is not 4 bytes, or a second generation.
+ * - [`BuildError::TypeMismatch`] if the TLV is not a FIELD, or [`BuildError::InvalidUtf8`] on
+ *   a non-UTF-8 name.
+ * - [`BuildError::InvalidField`], as the C++ reference answers `tr::path::invalid`: a level
+ *   that does not start with a `NAME` (a fourth `VALUE` included), a name over
+ *   [`MAX_SEGMENT_BYTES`], more than [`MAX_FIELD_DEPTH`] levels, an `index_mode` outside
+ *   `0..=2`, a generation on a level that is not `Element`, a generation that is not 4 bytes,
+ *   or a second generation. Where a `Wildcard` is served is the resolver's rule, not this
+ *   codec's.
  * - [`BuildError::NoEntry`] on an index above [`MAX_FIELD_INDEX`] or wider than 4 bytes,
  *   reported only when the selector is otherwise well formed.
  */
@@ -298,8 +309,11 @@ pub fn parse_field_tlv(tlv: &Tlv) -> Result<Vec<FieldLevel>, BuildError> {
     let mut no_entry = false;
     let mut ch = tlv.children.iter().peekable();
     while let Some(head) = ch.next() {
-        if head.type_code != type_code::NAME {
-            return Err(BuildError::TypeMismatch);
+        if head.type_code != type_code::NAME
+            || head.payload.len() > MAX_SEGMENT_BYTES
+            || levels.len() == MAX_FIELD_DEPTH
+        {
+            return Err(BuildError::InvalidField);
         }
         let name = head.payload_str()?.to_string();
         let mut vals: Vec<&Tlv> = Vec::new();

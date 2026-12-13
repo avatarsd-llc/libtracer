@@ -417,6 +417,17 @@ test('decodeField applies the RFC-0030 §9.7 generation and index rules', () => 
   refused([['subscribers', [[1, 0, 0, 0, 0], E]]], FWD_ERROR.NOT_FOUND); // wider than a u32
   assert.equal(decodeField(rawField([['subscribers', [[0xff, 0xff], E]]]))[0].index, 0xffff);
   refused([['subscribers', [[0, 0, 1, 0], [1], E]]], FWD_ERROR.INVALID_PATH); // malformed first
+  // The C++ reference's other refusals: a fourth VALUE, a name past its bound, a ninth level.
+  refused([['subscribers', [[0], G, E, E]]], FWD_ERROR.INVALID_PATH);
+  refused([['n'.repeat(65), []]], FWD_ERROR.INVALID_PATH);
+  refused(Array(9).fill(['a', []]), FWD_ERROR.INVALID_PATH);
+  // A SCALAR level that carries an index survives a round trip.
+  const scalar = decodeField(rawField([['settings', [[0, 0, 0, 0], [0]]]]));
+  assert.deepEqual(scalar, [{ name: 'settings', index: 0, mode: 'SCALAR' }]);
+  assert.deepEqual(decodeField(decode(encodeField(scalar))), scalar);
+  // A generation is built only on an ELEMENT level that has an index.
+  assert.throws(() => encodeField([{ name: 'settings', generation: 1 }]), RangeError);
+  assert.throws(() => encodeField([{ name: 'subscribers', mode: 'ELEMENT', generation: 1 }]), RangeError);
 });
 
 test('subscriber/append-returns-identity: the RESULT payload is the entry identity', () => {

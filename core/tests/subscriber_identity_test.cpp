@@ -503,8 +503,6 @@ void test_malformed_generation_is_refused() {
     check(!two.ok && two.error == code(err_t::PATH_INVALID), "  a second generation");
 }
 
-}  // namespace
-
 /**
  * @brief The three RFC-0030 §9.7 vectors are the reference's own bytes: the append request,
  *        the REPLY it draws, and the `[N]` selector that carries the generation it answered.
@@ -544,6 +542,8 @@ void test_conformance_vectors() {
     const answer_t again = n.op(n.a, fwd_op_t::READ, field);
     check(!again.ok && again.error == code(err_t::PATH_NOT_FOUND), "  and then names nothing");
 }
+
+}  // namespace
 
 int main() {
     test_append_answers_its_identity();
