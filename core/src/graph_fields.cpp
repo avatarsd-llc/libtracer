@@ -596,9 +596,11 @@ struct graph_t::field_surface_t {
     using read_fn_t = result_t<value_ref_t> (*)(const graph_t& g, vertex_t* v,
                                                 const field_path_t& field, std::string_view caller,
                                                 mem::block_source_t* walk, const reg_read_t& reg);
-    /** @brief A field's write; a row without one has no write surface (SCHEMA_NOT_FOUND). */
+    /** @brief A field's write; a row without one has no write surface (SCHEMA_NOT_FOUND).
+     *         A write that installs a `:subscribers` entry names it in @p entry. */
     using write_fn_t = result_t<void> (*)(graph_t& g, vertex_t* v, const field_path_t& field,
-                                          const view::view_t& value, const write_ctx_t& ctx);
+                                          const view::view_t& value, const write_ctx_t& ctx,
+                                          subscriber_entry_t& entry);
 
     /**
      * @brief A contiguous control TLV as the one read type (RFC-0028 D11): a single-link
@@ -675,7 +677,8 @@ struct graph_t::field_surface_t {
      * SCHEMA_NOT_FOUND) is what each arm below states.
      */
     static result_t<void> write_subscribers(graph_t& g, vertex_t* v, const field_path_t& field,
-                                            const view::view_t& value, const write_ctx_t& ctx) {
+                                            const view::view_t& value, const write_ctx_t& ctx,
+                                            subscriber_entry_t& entry) {
         // `[]` appends and `[N]` clears or replaces (RFC-0009 §D.1); the two share ONE parse
         // and admission tail below, and `slot` is the only thing that tells them apart.
         const field_sel_t sel = field_selector(field);
@@ -788,10 +791,13 @@ struct graph_t::field_surface_t {
         const bool named = !ctx.session.empty();
         if (named > ctx.session_link.valid()) return std::unexpected(status_t::INVALID_PATH);
         std::string_view session;
+        // The entry's identity (RFC-0030 §9.7): minted into its cold half, and 0 for an owner's
+        // edge, which has none.
+        std::uint32_t generation = 0;
         if (!ctx.subject.empty()) {
             subscriber_remote_t* const r = s.make_remote(g.table_source(), ctx.subject);
             if (r == nullptr) return std::unexpected(status_t::BACKPRESSURE);
-            r->generation = g.mint_entry_generation();  // the entry's identity (RFC-0030 §9.7)
+            generation = r->generation = g.mint_entry_generation();
             r->link = ctx.session_link;
             const std::string_view keys[] = {ctx.subject, ctx.session};
             session = keys[ctx.session_link.valid()];
@@ -799,13 +805,15 @@ struct graph_t::field_surface_t {
         // The single admission step (ADR-0049): READ gate → append (or replace at
         // `slot` — §D.1's "admitted through the same admission door") → latch. A field-write
         // subscribe returns no host handle — discard it.
-        std::uint32_t generation = 0;  // a duplicate's, which this door does not answer
-        if (const auto r = g.admit_subscriber(v, std::move(s), ctx.subject, slot, {}, &edge,
-                                              session, &generation);
-            !r) {
+        // An append or a replace that installs an edge names it (§9.7 items 1 and 3): its slot and
+        // its generation, a duplicate's when the append was one.
+        const auto r =
+            g.admit_subscriber(v, std::move(s), ctx.subject, slot, {}, &edge, session, &generation);
+        if (!r) {
             const status_t refused[] = {r.error(), status_t::NOT_FOUND};
             return std::unexpected(refused[slot && v->retire_gen() != gen]);
         }
+        entry = {.slot = static_cast<std::uint32_t>(r->slot_), .generation = generation};
         return {};
     }
 
@@ -855,7 +863,8 @@ struct graph_t::field_surface_t {
      * changes a code that leaves the device; `field_shape_matrix` pins both answers.
      */
     static result_t<void> write_acl(graph_t& g, vertex_t* v, const field_path_t& field,
-                                    const view::view_t& value, const write_ctx_t& ctx) {
+                                    const view::view_t& value, const write_ctx_t& ctx,
+                                    subscriber_entry_t& /*entry*/) {
         if (!whole_field(field)) return std::unexpected(status_t::SCHEMA_NOT_FOUND);
         if (!ctx.is_local_owner()) return std::unexpected(status_t::PERMISSION_DENIED);
         const auto acl = wire::tlv_node_t::over(value);
@@ -925,7 +934,8 @@ struct graph_t::field_surface_t {
      * and `:children` bare has no write surface at all.
      */
     static result_t<void> write_children(graph_t& g, vertex_t* v, const field_path_t& field,
-                                         const view::view_t& value, const write_ctx_t& ctx) {
+                                         const view::view_t& value, const write_ctx_t& ctx,
+                                         subscriber_entry_t& /*entry*/) {
         if (field_selector(field) != field_sel_t::APPEND)
             return std::unexpected(status_t::SCHEMA_NOT_FOUND);
         if (!g.acl_allows(v, ctx.subject, acl_right_t::WRITE))
@@ -1029,7 +1039,8 @@ struct graph_t::field_surface_t {
      * to what leaves the device for that spelling; `field_shape_matrix` pins both answers.
      */
     static result_t<void> write_settings(graph_t& g, vertex_t* v, const field_path_t& field,
-                                         const view::view_t& value, const write_ctx_t& ctx) {
+                                         const view::view_t& value, const write_ctx_t& ctx,
+                                         subscriber_entry_t& /*entry*/) {
         // The registration this write resolved: the store below lands only while it still is,
         // so the write never acts on a later registration at this address (RFC-0009 §B.6.1).
         const std::uint32_t gen = v->retire_gen();
@@ -1222,11 +1233,13 @@ struct graph_t::field_surface_t {
 };
 
 result_t<void> graph_t::field_write(vertex_t* v, const field_path_t& field,
-                                    const view::view_t& value, const write_ctx_t& ctx) {
+                                    const view::view_t& value, const write_ctx_t& ctx,
+                                    subscriber_entry_t* entry) {
     const field_surface_t::row_t* row = field_surface_t::find(field.steps[0].name);
     if (row == nullptr || row->write == nullptr) return std::unexpected(status_t::SCHEMA_NOT_FOUND);
     if (field_surface_t::names_no_entry(*row, field)) return std::unexpected(status_t::NOT_FOUND);
-    return row->write(*this, v, field, value, ctx);
+    subscriber_entry_t unasked;
+    return row->write(*this, v, field, value, ctx, entry != nullptr ? *entry : unasked);
 }
 
 result_t<value_ref_t> graph_t::read_field_composed(vertex_handle_t vh, const field_path_t& field,

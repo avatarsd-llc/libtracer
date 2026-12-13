@@ -190,7 +190,7 @@ Effects once the subscribe write returns:
 
 The SUBSCRIBER TLV layout is defined in [05-protocol-tlvs.md](05-protocol-tlvs.md) §`SUBSCRIBER`.
 
-There is no `subscribe()` verb — a subscription **is** a control-plane field-write of a `SUBSCRIBER` into `:subscribers[]`. A remote append answers the entry's identity, its slot and a generation, and a retry of the same append answers the same entry instead of adding a second one, so subscribing, retrying and unsubscribing by identity each take one round trip ([05-protocol-tlvs.md](05-protocol-tlvs.md) §entry identity). Over a transport the same write arrives as an `FWD{WRITE}` and binds a *remote* subscriber, after which the producer fan-out streams deliveries back (see [05 §Producer fan-out](05-protocol-tlvs.md#producer-fan-out-to-remote-subscribers)):
+There is no `subscribe()` verb — a subscription **is** a control-plane field-write of a `SUBSCRIBER` into `:subscribers[]`. A remote append answers the entry's identity, its slot and a generation (a replace answers the identity it installed), and a retry of the same append answers the same entry instead of adding a second one, so subscribing, retrying and unsubscribing by identity each take one round trip ([05-protocol-tlvs.md](05-protocol-tlvs.md) §entry identity). Over a transport the same write arrives as an `FWD{WRITE}` and binds a *remote* subscriber, after which the producer fan-out streams deliveries back (see [05 §Producer fan-out](05-protocol-tlvs.md#producer-fan-out-to-remote-subscribers)):
 
 ```{mermaid}
 sequenceDiagram

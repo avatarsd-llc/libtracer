@@ -85,7 +85,7 @@ bytes_t b_path(std::initializer_list<std::string_view> segs) {
 
 bytes_t b_value(std::uint32_t v, std::size_t width) {
     bytes_t raw(width);
-    tr::detail::store_le(std::span<std::byte>(raw), v, width);
+    tr::detail::store_le(std::span<std::byte>(raw), std::uint64_t{v}, width);
     bytes_t out;
     tr::wire::emit_tlv(out, type_t::VALUE, opt_t{}, raw);
     return out;
@@ -373,7 +373,13 @@ void test_generation_names_the_entry_for_every_verb() {
     check(!rep_off.ok && rep_off.error == code(err_t::PATH_NOT_FOUND), "  replace, mismatch");
     const answer_t rep_on =
         n.op(n.a, fwd_op_t::WRITE, f_entry(id.index, id.generation), replacement);
-    check(rep_on.ok, "  replace, match");
+    check(rep_on.ok && rep_on.identity && rep_on.identity->index == id.index &&
+              rep_on.identity->generation != id.generation,
+          "  replace, match: answers the slot and the new entry's generation");
+    const pair_t fresh = rep_on.identity.value_or(pair_t{});
+    const answer_t read_new = n.op(n.a, fwd_op_t::READ, f_entry(fresh.index, fresh.generation));
+    check(read_new.ok && read_new.payload_type == type_t::SUBSCRIBER,
+          "  the new generation names the replacement");
 
     // The replace installed a new entry: the old generation names nothing now, for every verb.
     const answer_t read_old = n.op(n.a, fwd_op_t::READ, f_entry(id.index, id.generation));
@@ -386,6 +392,9 @@ void test_generation_names_the_entry_for_every_verb() {
     const answer_t read_slot = n.op(n.a, fwd_op_t::READ, f_slot(id.index));
     check(read_slot.ok && read_slot.payload_type == type_t::SUBSCRIBER,
           "  the slot itself still holds the replacement");
+    const answer_t clear_new =
+        n.op(n.a, fwd_op_t::WRITE, f_entry(fresh.index, fresh.generation), b_clear());
+    check(clear_new.ok && !clear_new.identity, "  a clear by the new generation: the empty result");
 }
 
 void test_generation_zero_names_nothing() {
@@ -413,6 +422,35 @@ void test_generation_on_another_field_names_nothing() {
     const answer_t with =
         n.op(n.a, fwd_op_t::READ, b_field("acl", {{0, 4}, {1, 4}, {kElement, 1}}));
     check(!with.ok && with.error == code(err_t::PATH_NOT_FOUND), "  :acl[0] with one: not_found");
+}
+
+void test_index_outside_the_slot_range_names_nothing() {
+    std::printf("an index outside the slot range names no entry\n");
+    node_t n;
+    (void)n.subscribe(n.a, "x");  // slot 0, which 0x10000's low 16 bits would spell
+    const answer_t read =
+        n.op(n.a, fwd_op_t::READ, b_field("subscribers", {{0x10000u, 4}, {kElement, 1}}));
+    check(!read.ok && read.error == code(err_t::PATH_NOT_FOUND), "  read [0x10000]: not_found");
+    const answer_t wide =
+        n.op(n.a, fwd_op_t::READ, b_field("subscribers", {{0u, 8}, {kElement, 1}}));
+    check(!wide.ok && wide.error == code(err_t::PATH_NOT_FOUND),
+          "  an index wider than its u32 names no slot either");
+    const answer_t clear = n.op(n.a, fwd_op_t::WRITE,
+                                b_field("subscribers", {{0x10000u, 4}, {kElement, 1}}), b_clear());
+    check(!clear.ok && clear.error == code(err_t::PATH_NOT_FOUND), "  clear [0x10000]: not_found");
+    check(n.publish(1) == std::pair<std::size_t, std::size_t>{1, 0}, "  and slot 0 still delivers");
+}
+
+void test_generation_of_another_width_is_malformed() {
+    std::printf("a generation VALUE that is not 4 bytes is malformed\n");
+    node_t n;
+    const pair_t id = *n.subscribe(n.a, "x").identity;
+    for (const std::size_t width : {std::size_t{1}, std::size_t{2}, std::size_t{8}}) {
+        const answer_t r =
+            n.op(n.a, fwd_op_t::READ,
+                 b_field("subscribers", {{id.index, 4}, {id.generation, width}, {kElement, 1}}));
+        check(!r.ok && r.error == code(err_t::PATH_INVALID), "  a generation of another width");
+    }
 }
 
 void test_malformed_generation_is_refused() {
@@ -448,6 +486,8 @@ int main() {
     test_removal_by_identity();
     test_generation_names_the_entry_for_every_verb();
     test_generation_zero_names_nothing();
+    test_index_outside_the_slot_range_names_nothing();
+    test_generation_of_another_width_is_malformed();
     test_generation_on_another_field_names_nothing();
     test_malformed_generation_is_refused();
     return tr::testing::summary("subscriber_identity");

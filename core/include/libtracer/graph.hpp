@@ -2164,12 +2164,16 @@ class graph_t {
      * `INVALID_PATH`, as `subscribe_wire` refuses a subscribe with no pair. Only an empty
      * @p session falls back to @p caller, which is the key an embedder that names its inbound
      * link as the caller has always got.
+     *
+     * A `:subscribers` append or `[N]` replace that installs an edge writes the entry's identity
+     * to @p entry when it is given: its slot and its generation, 0 for an owner's edge
+     * (RFC-0030 §9.7). A clear, a refusal and every other field leave it as it was.
      */
     [[nodiscard]] result_t<void> write(vertex_handle_t v, const field_path_t& field,
                                        view::rope_t value, std::string_view caller = {},
                                        const net::link_kind_t* link = nullptr,
-                                       std::string_view session = {},
-                                       link_pair_t session_link = {});
+                                       std::string_view session = {}, link_pair_t session_link = {},
+                                       subscriber_entry_t* entry = nullptr);
     /**
      * @brief Assign a vertex's value — the STATE transition only, sends NOTHING (RFC-0008).
      *
@@ -3780,8 +3784,10 @@ class graph_t {
     // Field surface: ":settings.<f>", ":settings.app.<name…>" (RFC-0010),
     // ":subscribers[]" / "[N]", ":children[]". `ctx.subject` is the ACL caller context every
     // row gates on; the whole context reaches the app-field admission filter (#1832).
+    // A write that installs a `:subscribers` entry names it in `*entry` (RFC-0030 §9.7).
     [[nodiscard]] result_t<void> field_write(vertex_t* v, const field_path_t& field,
-                                             const view::view_t& value, const write_ctx_t& ctx);
+                                             const view::view_t& value, const write_ctx_t& ctx,
+                                             subscriber_entry_t* entry = nullptr);
     // The ACL gate (#81, ADR-0018/0020): true iff `caller` may exercise `right` on
     // `v`. True with no resolver installed (one null check — enforcement off), for the
     // trusted EMPTY (local) caller — settled before the resolver runs, #905 — or when

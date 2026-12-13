@@ -3277,7 +3277,8 @@ result_t<void> graph_t::write(vertex_handle_t v, view::rope_t value, std::string
 
 result_t<void> graph_t::write(vertex_handle_t vh, const field_path_t& field, view::rope_t value,
                               std::string_view caller, const net::link_kind_t* link,
-                              std::string_view session, link_pair_t session_link) {
+                              std::string_view session, link_pair_t session_link,
+                              subscriber_entry_t* entry) {
     vertex_t* v = vh.get();
     if (field.empty()) return write_impl(v, std::move(value), caller, link);
     // A field write targets a contiguous control TLV (settings / acl / subscribers);
@@ -3297,7 +3298,8 @@ result_t<void> graph_t::write(vertex_handle_t vh, const field_path_t& field, vie
     return field_write(
         v, field, *head,
         write_ctx_t{
-            .subject = caller, .link = link, .session = session, .session_link = session_link});
+            .subject = caller, .link = link, .session = session, .session_link = session_link},
+        entry);
 }
 
 result_t<value_ref_t> graph_t::await(vertex_handle_t vh, std::uint64_t now, std::uint64_t deadline,

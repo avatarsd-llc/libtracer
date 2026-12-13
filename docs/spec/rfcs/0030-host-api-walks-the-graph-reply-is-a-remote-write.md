@@ -633,8 +633,12 @@ request whose idempotence the protocol, rather than the application, owns:
    removal can never clear an entry that reused the slot. Only a `:subscribers` entry has a
    generation: one on any other field names nothing and resolves `tr::path::not_found` too. A
    selector carries at most one generation; a second one, or one that does not follow an `ELEMENT`
-   index, is `tr::path::invalid`. This amends RFC-0004 §C's `FIELD` grammar by one optional child.
-   (Amendment 1 made this rule uniform across verbs.)
+   index, is `tr::path::invalid`, and so is a generation `VALUE` that is not exactly 4 bytes. An
+   `index` outside the slot range, or wider than its `u32`, names no entry and resolves
+   `tr::path::not_found`; it never names the lower slot its low bits would spell. A replace that
+   installs an edge answers that entry's identity, its slot and its new generation, as the same
+   8-byte `VALUE` an append answers; a clear answers the empty result. This amends RFC-0004 §C's
+   `FIELD` grammar by one optional child. (Amendment 1 made this rule uniform across verbs.)
 
 ## 10. `AWAIT` and `REPLY` retire
 
@@ -1017,6 +1021,13 @@ route, and it answers that entry even when the producer would refuse a new edge 
 parties that append the same record each hold an entry, so one party's departure never removes
 another's subscription. No minted generation is 0, so an address carrying generation 0 names
 nothing.
+
+**What a replace answers, and which index names nothing.** A replace that installs an edge answers
+the entry it installed, its slot and the generation minted for it, as the same 8-byte `VALUE` an
+append answers (§9.7 items 1 and 3), so a requester that replaces by identity learns the identity
+that now holds the slot; a clear still answers the empty result. An `index` outside the slot range,
+or wider than its `u32`, names no entry and resolves `tr::path::not_found`, and a generation
+`VALUE` of any width but 4 bytes is `tr::path::invalid`.
 
 **Compatibility.** No requester that sends no generation sees any change. The accepted text left a
 generation on a read or a replace unspecified, and the reference core implemented §9.7 with this

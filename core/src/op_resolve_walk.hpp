@@ -431,6 +431,8 @@ template <class N>
                                                field_path_t& fp) {
     std::size_t gens = 0;   // levels that carried a generation
     std::uint32_t gen = 0;  // the generation, when exactly one did
+    bool odd = false;       // a generation VALUE that is not 4 bytes
+    bool wide = false;      // an index past the slot range
     [[maybe_unused]] char* at = names.data();
     auto ch = field.children();
     std::optional<N> cur = ch.next();
@@ -454,11 +456,17 @@ template <class N>
         // reads the absent bytes as zero), so one load width serves all of them. The mode is
         // the last VALUE read, `vals[2]` (still 0) when there was none, and the index the
         // first of two or three.
+        // Each VALUE's width, 4 bits per position (15 standing for any wider), kept beside the
+        // values: an index wider than its u32 names no slot, and a generation is exactly 4 bytes.
         std::array<std::uint32_t, 3> vals{};
+        std::uint32_t widths = 0;
         std::size_t n_vals = 0;
         std::optional<N> next = ch.next();
         while (n_vals < vals.size() && next && next->type() == type_t::VALUE) {
-            vals[n_vals++] = detail::load_le<std::uint32_t>(next->body());
+            const std::span<const std::byte> body = next->body();
+            widths |= static_cast<std::uint32_t>(std::min<std::size_t>(body.size(), 15))
+                      << (4 * n_vals);
+            vals[n_vals++] = detail::load_le<std::uint32_t>(body);
             next = ch.next();
         }
         const bool has_index = n_vals >= 2;
@@ -470,6 +478,10 @@ template <class N>
         const bool carries = n_vals == 3;
         gens += carries;
         gen |= vals[1] * carries;
+        // A generation is a u32: any other width is malformed. An index past the slot range
+        // names no entry, rather than the lower slot its low bits would spell.
+        odd |= carries & (((widths >> 4) & 0xFu) != 4);
+        wide |= has_index & ((vals[0] > 0xFFFFu) | ((widths & 0xFu) > 4));
         const auto element = std::to_underlying(index_mode_t::ELEMENT);
         // The high bit takes a carrying non-ELEMENT level to the default arm, whatever its mode.
         switch (static_cast<index_mode_t>(mode | (0x80u * (carries & (mode != element))))) {
@@ -498,7 +510,15 @@ template <class N>
         }
         cur = std::move(next);  // the lookahead item is the next level's NAME (or end)
     }
-    if (gens > 1) return std::unexpected(status_t::INVALID_PATH);
+    // One refusal, indexed: a malformed selector (two generations, or one of another width)
+    // first, then an index that names no entry.
+    const bool malformed = (gens > 1) | odd;
+    const std::size_t refusal = malformed + 2u * (wide & !malformed);
+    if (refusal != 0) {
+        constexpr status_t kRefused[] = {status_t::INVALID_PATH /*unused*/, status_t::INVALID_PATH,
+                                         status_t::NOT_FOUND};
+        return std::unexpected(kRefused[refusal]);
+    }
     if (gens == 1) fp.steps.set_generation(gen);
     return {};
 }
@@ -836,10 +856,12 @@ template <class N, class ReplyError>
         // terminus frame is the mistake #1290's prototype was killed for.
         const graph::carried_link_t carried = link_token.ask(!field.empty());
         result_t<void> w{};
-        // An append's result: the entry's identity as ONE `VALUE` of 8 bytes, the u32 slot then
-        // the u32 generation, little-endian (RFC-0030 §9.7 rule 1). Empty for every other write.
-        std::array<std::byte, 4 + wire::kPairBytes> identity{};
-        std::span<const std::byte> result_tail;
+        // The result of a write that installs a `:subscribers` entry, an append or an `[N]`
+        // replace: the entry's identity as ONE `VALUE` of 8 bytes, the u32 slot then the u32
+        // generation, little-endian (RFC-0030 §9.7 items 1 and 3). No entry is minted
+        // generation 0, so a 0 here (every other write, a clear, an owner's edge) answers the
+        // empty result.
+        graph::subscriber_entry_t id{};
         if (remote_sub) {
             // A SUBSCRIBE is a standing request for future frames, so "no reply
             // requested" and "subscribe" are contradictory asks on one frame: the edge
@@ -905,12 +927,7 @@ template <class N, class ReplyError>
                 v, view::view_t{block, 0, sub_n}, view::view_t{block, sub_n, route_n}, inbound_link,
                 std::move(reverse_route), subject, carried.token, carried.link);
             w = entry.transform([](const graph::subscriber_entry_t&) {});
-            const graph::subscriber_entry_t id = entry.value_or(graph::subscriber_entry_t{});
-            wire::store_header(identity, type_t::VALUE, wire::opt_t{}, wire::kPairBytes);
-            wire::pair_store_le(std::span<std::byte>(identity).subspan(4),
-                                {.index = id.slot, .generation = id.generation});
-            result_tail =
-                std::span<const std::byte>(identity).first(identity.size() * entry.has_value());
+            id = entry.value_or(graph::subscriber_entry_t{});
         } else {
             // The stored written value, by the vertex's copy-or-share hint and the build's
             // block source (RFC-0022 Amendment 3): copied, ONE inline block holding a
@@ -929,8 +946,14 @@ template <class N, class ReplyError>
             // and one that names its link with no pair is refused there. (A field write interns
             // its link's token as a subscribe would; the link's departure releases it.)
             w = graph.write(v, field, value.rope, subject, link_token.link_kind, inbound_link,
-                            carried.link);
+                            carried.link, &id);
         }
+        std::array<std::byte, 4 + wire::kPairBytes> identity{};
+        wire::store_header(identity, type_t::VALUE, wire::opt_t{}, wire::kPairBytes);
+        wire::pair_store_le(std::span<std::byte>(identity).subspan(4),
+                            {.index = id.slot, .generation = id.generation});
+        const std::span<const std::byte> result_tail =
+            std::span<const std::byte>(identity).first(identity.size() * (id.generation != 0));
         // The session is asked again now that the write has landed: a departure that ran while
         // a subscribe or a `:subscribers[N]` replace was admitted may have found nothing to
         // evict yet, and an edge left behind it would be held for a session that no longer
@@ -949,7 +972,7 @@ template <class N, class ReplyError>
         // The acknowledgement is built through `ack` (#1658): the caller's reply store when it
         // passed one, so an acked write allocates no reply head; `egress` otherwise.
         return or_backpressure(assemble_reply(ok, reply_kind_t::RESULT, result_tail, {}, 0, ack),
-                               route, egress);  // OK: empty, or an append's identity
+                               route, egress);  // OK: empty, or the installed entry's identity
     }
     // A FIELD selector has no await surface, and silently dropping it was a lie
     // (#585). The selector is decoded and validated above and was then discarded,
