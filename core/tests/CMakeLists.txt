@@ -2581,6 +2581,16 @@ if(LIBTRACER_ANY_SOCKET_TRANSPORT)
     target_link_libraries(write_fault_class_test PRIVATE libtracer)
     libtracer_test_warnings(write_fault_class_test)
     add_test(NAME write_fault_class COMMAND write_fault_class_test)
+    # #3130 — on a real tcp link: a write refused partway through a record fails the
+    # connection (the peer reads the cut, then EOF, and nothing after it); one refused before
+    # the record's first byte costs only that record.
+    if(LIBTRACER_TRANSPORT_TCP)
+        add_executable(stream_partial_fault_test stream_partial_fault_test.cpp)
+        target_link_libraries(stream_partial_fault_test PRIVATE libtracer)
+        libtracer_test_warnings(stream_partial_fault_test)
+        add_test(NAME stream_partial_fault COMMAND stream_partial_fault_test)
+        set_tests_properties(stream_partial_fault PROPERTIES TIMEOUT 60)
+    endif()
 endif()
 
 if(LIBTRACER_TRANSPORT_WS)
