@@ -662,7 +662,8 @@ Details that make these trustworthy:
   both `eptype-stream` rows, all three `fwd-demux-*` rows, both
   `inproc-borrow` rows, `inproc-mt4`, `inproc-path/64/1/8192`, `inproc/16384`,
   `lkv-alloc-heap/1024`, `mixed`, `poolalloc-mt4`, and the `store-lat` full, net-fwd and
-  narrow graph-read rows. `fold-b4/512/1/1` is tightened on p50 only (x1.113). The `chain-*`
+  narrow graph-read rows (these five are instruction-gated since #3108, see **The layout-bound
+  rows** below). `fold-b4/512/1/1` is tightened on p50 only (x1.113). The `chain-*`
   rows are not in this bank, so they are decided flat. 97 of the 98
   cliff rows hold at least one leg at the cap. The held-out window gave no A/A false fail in
   18 sessions, and an injected 10% slowdown failed 12 of the 133 rows in every session.
@@ -696,6 +697,30 @@ Details that make these trustworthy:
   identical on all nine layouts, and the gate fails a row more than 2% and two instructions over main. Their 16 KiB
   twins are copy-dominated and stay on the null. Replaying the nine layouts of one source (216 gate sessions) with the banked null, the three rows false-failed 20, 24 and 7 sessions; with the instruction gate and the x1.5 timed backstop they false-fail none, and an injected +9-11% of instructions (26 added instructions on the store path) fails all three rows on every layout. A host with no hardware counter emits no rows and the gate says the ratchet did not run, except on the self-hosted bench runner, where `perf.yml` sets `PERF_GATE_REQUIRE_INSTR=1` and a missing counter fails the gate.
 
+  **Capped means instruction-gated (#3108).** A row in a family that counts instructions for
+  every row is layout-bound whenever the cap catches it on any leg: three times its banked
+  spread reaches the flat threshold, so code placement alone can fail it. `perf_gate.py`
+  computes this from `aa_null.json` (`layout_bound`, `COUNTED_PREFIXES`), with no hand list,
+  so the next capped row of such a family is assigned the same way when the null is re-banked.
+  `aa_null.py` keeps banking those rows' spreads, because the spread is what puts them there;
+  it banks none for the listed allocator and copy-store rows above. A capped row in a family
+  with no count stays on the capped flat threshold until its family gains one. The first
+  counted family is `store-lat`: `bench_store_sweep instr` counts the user-mode instructions
+  per op of every leg of every store profile (`RESULT_STORE_INSTR`, the smallest of five
+  4096-op windows after a warm one), and the 2026-10-09 bank caps `store-lat-narrow-net-fwd`
+  (spread 24%), `store-lat-wide-net-fwd` (39%), `store-lat-narrow-full` (23%),
+  `store-lat-wide-full` (18%) and `store-lat-narrow-graph-read` (6%). Those five take the
+  instruction ratchet (more than 2% and two instructions over main per op) and the x1.5 timed
+  backstop; their timed x1.15 verdict is gone. `wide-graph-read` and both `graph-write` rows
+  stay on the null, and the ratchet does not read their counts. The counts per op (NARROW /
+  WIDE: net-fwd 4043 / 4214, full 8079 / 10068, NARROW graph-read 3119) were identical on the
+  default build, on builds at `-falign-functions=16/32/64`, and on relinks with 0, 1088, 2112
+  and 3136 B of code ahead of the library. A never-called function added to `fwd_router.cpp`
+  ahead of the forward hop moved net-fwd by one instruction (0.02%), and the gate passed it.
+  130 added instructions at the forward hop's entry (`on_frame_rope_impl`) moved both net-fwd
+  rows x1.03 and failed both. Both arms must be linked the same way: a pad object without the
+  CET property note drops the IBT PLT and moves every count by up to 0.6%, which is a link
+  difference, not a layout one. The added gate time is one `instr` run per arm, 0.1 s on the bench host's class of CPU.
   **What this gives up.** The count is of user-mode instructions only. A slowdown that adds none
   (kernel work, since kernel mode is excluded, cache misses, an atomic or fence in place of a
   plain store, mispredicts) is not held at the flat 15%: it passes up to **x1.5**. The
@@ -707,6 +732,8 @@ Details that make these trustworthy:
   page behaviour in the copy, a slower kernel path, an atomic in place of a plain store) passes up to its backstop
   on `lkv-store-heap/64`, `lkv-store-heap/1024` and `lkv-store-pool/64` (table below). The payload copy is `memcpy`, whose instruction count does not follow its time at 1 KiB, so a
   copy that gets slower per byte is seen only by the backstop.
+  The five instruction-gated `store-lat` rows give up the same: a forward hop, write or read
+  that gets slower without adding user-mode instructions passes up to x1.5.
   **Backstop per row.** The same nine-layout campaign (10 rounds, 216 sessions per row) gives each
   `lkv` row its own backstop. "Spread" is the largest, over the p50, mean and throughput legs, of the worst-to-best
   per-layout median. The "smallest clean bound" is the lowest backstop, found by a sweep in steps of 0.01

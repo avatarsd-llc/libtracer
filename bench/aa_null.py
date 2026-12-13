@@ -192,8 +192,9 @@ def bank(raw: dict, width: int = pg.PAIRS_DEFAULT, held_out: dict | None = None)
     rows: dict[str, dict[str, float]] = {}
     windows = split_windows(raw)
     for k in sorted(raw["samples"]):
-        if pg.layout_bound(k):
-            continue  # gated by instructions, not by a null (#2030)
+        if pg.layout_listed(k):
+            continue  # gated by instructions, not by a null (#2030). A counted row the cap
+            # catches (#3108) keeps its spread banked: that spread is what puts it there.
         for leg in pg.LEGS:
             spreads = []
             for w in windows:
@@ -258,7 +259,7 @@ def evaluate(raw: dict, null: dict, width: int = pg.PAIRS_DEFAULT) -> dict:
                 if failed:
                     sessions[(x, y, s)].append(f"{k} {'+'.join(failed)}")
                     false_by_key[k] = false_by_key.get(k, 0) + 1
-                if pg.layout_bound(k):
+                if pg.layout_bound(k, null):
                     continue  # its timed legs are a backstop; the 10% is caught by instr_gate
                 d = detect.setdefault(k, [0, 0])
                 d[1] += 1
