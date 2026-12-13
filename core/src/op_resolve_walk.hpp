@@ -338,17 +338,25 @@ struct parsed_fwd_t {
  *        [payload | await_timeout]) by FORWARD iteration over @p root's children.
  *
  * Returns INVALID_PATH for a structurally malformed frame (the resolver turns
- * that into the error side, not a reply).
+ * that into the error side, not a reply). The request is parsed straight into the returned
+ * object, which every path returns by name: building it as a local and returning that cost a
+ * 32-bit `-Os` build a `memcpy` of the whole request into the `result_t` on every write.
  */
 template <class N>
 [[nodiscard]] result_t<parsed_fwd_t<N>> parse_fwd(const N& root) {
-    if (root.type() != type_t::FWD || !root.structured())
-        return std::unexpected(status_t::INVALID_PATH);
+    result_t<parsed_fwd_t<N>> out{std::in_place};
+    parsed_fwd_t<N>& p = *out;
+    if (root.type() != type_t::FWD || !root.structured()) {
+        out = std::unexpected(status_t::INVALID_PATH);
+        return out;
+    }
     auto ch = root.children();
-    parsed_fwd_t<N> p;
 
     const std::optional<N> op = ch.next();
-    if (!op || op->type() != type_t::VALUE) return std::unexpected(status_t::INVALID_PATH);
+    if (!op || op->type() != type_t::VALUE) {
+        out = std::unexpected(status_t::INVALID_PATH);
+        return out;
+    }
     // The opcode is the whole byte: bits 7-6 are reserved and MUST be zero (RFC-0029 §5.3,
     // retiring RFC-0024's bit-7 flag), so a byte with either set names no operation. It is
     // recorded rather than rejected here: a FORWARDER must stay opcode-agnostic (an
@@ -364,7 +372,10 @@ template <class N>
     // elements. The bare `PATH_REF` (`0x14`) array is retired as an address (§5.3) and refused
     // here like any other non-`PATH` `dst` — the router refuses it first, addressed, so this is
     // the terminus tier's own guard for a caller that is not the router.
-    if (!dst || dst->type() != type_t::PATH) return std::unexpected(status_t::INVALID_PATH);
+    if (!dst || dst->type() != type_t::PATH) {
+        out = std::unexpected(status_t::INVALID_PATH);
+        return out;
+    }
     p.dst = *dst;
 
     std::optional<N> next = ch.next();
@@ -372,7 +383,10 @@ template <class N>
         p.selector = *next;
         next = ch.next();
     }
-    if (!next || next->type() != type_t::PATH) return std::unexpected(status_t::INVALID_PATH);
+    if (!next || next->type() != type_t::PATH) {
+        out = std::unexpected(status_t::INVALID_PATH);
+        return out;
+    }
     p.src = *next;
 
     std::optional<N> tail = ch.next();
@@ -391,7 +405,7 @@ template <class N>
         tail = ch.next();
     }
     if (tail && tail->type() == type_t::PATH_REF_REVERSE) p.reverse = *tail;
-    return p;
+    return out;
 }
 
 /** @brief FIELD index_mode (RFC-0004 §C, the optional u8 index_mode VALUE). */
@@ -774,7 +788,7 @@ template <class N, class ReplyError>
     //
     // An unacknowledged write (empty `src`) emits no reply, so it asks for no slot either: the
     // lookup takes the graph's shared lock, which a delivery that answers nothing never needs.
-    std::array<std::byte, 4 + wire::kPathPairRecordBytes> seed{};
+    std::array<std::byte, 4 + wire::kPathPairRecordBytes> seed;  // written whole before it is read
     reply_route_t ok = route;
     if (const std::optional<vertex_slot_t> slot =
             req.no_reply ? std::nullopt : graph.vertex_slot(v)) {
@@ -946,7 +960,7 @@ template <class N, class ReplyError>
             w = graph.write(v, field, value.rope, subject, link_token.link_kind, inbound_link,
                             carried.link, &id);
         }
-        std::array<std::byte, 4 + wire::kPairBytes> identity{};
+        std::array<std::byte, 4 + wire::kPairBytes> identity;  // written whole just below
         wire::store_header(identity, type_t::VALUE, wire::opt_t{}, wire::kPairBytes);
         wire::pair_store_le(std::span<std::byte>(identity).subspan(4),
                             {.index = id.slot, .generation = id.generation});

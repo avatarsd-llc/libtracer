@@ -200,7 +200,8 @@ void test_parse_header_maps_latch_to_truncated() {
     put(static_cast<std::uint8_t>((sum >> 8) & 0xFFu));
 
     const span_cursor_t whole{std::span<const std::byte>(frame)};
-    const auto good = tr::wire::grammar::parse_header(whole);
+    tr::wire::grammar::header_t good_h;
+    const auto good = tr::wire::grammar::parse_header(whole, good_h);
     check(good.has_value(), "the well-formed frame still parses (the guard does not over-fire)");
     check(!whole.poisoned(), "and parsing it latches nothing");
 
@@ -208,7 +209,8 @@ void test_parse_header_maps_latch_to_truncated() {
     // already refuses this before any feed runs — asserted here as the PARITY baseline
     // the rope source must match below, not as a #986 behaviour.
     const span_cursor_t clipped{std::span<const std::byte>(frame).first(frame.size() - 1)};
-    const auto clipped_head = tr::wire::grammar::parse_header(clipped);
+    tr::wire::grammar::header_t clipped_head_h;
+    const auto clipped_head = tr::wire::grammar::parse_header(clipped, clipped_head_h);
     check(!clipped_head.has_value(), "a frame whose trailer is outside the window is rejected");
 
     // The rope source must answer the same way for the same bytes — one grammar, two
@@ -216,12 +218,14 @@ void test_parse_header_maps_latch_to_truncated() {
     std::vector<std::byte> storage(frame.begin(), frame.end());
     rope_t r(borrowed_view(std::span<std::byte>(storage)));
     const rope_cursor_t rope_whole{r};
-    const auto rope_good = tr::wire::grammar::parse_header(rope_whole);
+    tr::wire::grammar::header_t rope_good_h;
+    const auto rope_good = tr::wire::grammar::parse_header(rope_whole, rope_good_h);
     check(rope_good.has_value() && !rope_whole.poisoned(),
           "the rope source parses the same frame with no latch");
 
     const rope_cursor_t rope_clipped = rope_cursor_t{r}.region(0, storage.size() - 1);
-    const auto rope_head = tr::wire::grammar::parse_header(rope_clipped);
+    tr::wire::grammar::header_t rope_head_h;
+    const auto rope_head = tr::wire::grammar::parse_header(rope_clipped, rope_head_h);
     check(!rope_head.has_value(), "and rejects the clipped window exactly as the span source does");
 }
 

@@ -834,9 +834,10 @@ class noise_link_t final : public transport_t {
 
     /** @brief Whether @p pt is exactly one complete Tracer frame, nothing left over (§3). */
     [[nodiscard]] static bool one_frame(std::span<const std::byte> pt) {
-        const auto h = wire::grammar::parse_header(wire::grammar::span_cursor_t{pt},
-                                                   wire::grammar::crc_check_t::DEFER);
-        return h.has_value() && h->total == pt.size();
+        wire::grammar::header_t h;
+        return wire::grammar::parse_header(wire::grammar::span_cursor_t{pt}, h,
+                                           wire::grammar::crc_check_t::DEFER) &&
+               h.total == pt.size();
     }
 
     /** @brief The session a key phase names, if this side holds one (§6: never two). */

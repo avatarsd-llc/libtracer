@@ -520,10 +520,12 @@ void test_retired_route_handle_vectors_skip_by_length() {
 
         std::vector<std::byte> buf = frame;
         buf.insert(buf.end(), after.begin(), after.end());
-        const auto hdr = tr::wire::grammar::parse_header(tr::wire::grammar::span_cursor_t{buf});
-        check(hdr && hdr->total == frame.size(), "its header declares exactly its own length");
-        if (!hdr) continue;
-        const auto next = tr::wire::decode(std::span<const std::byte>(buf).subspan(hdr->total));
+        tr::wire::grammar::header_t hdr;
+        const bool parsed =
+            tr::wire::grammar::parse_header(tr::wire::grammar::span_cursor_t{buf}, hdr).has_value();
+        check(parsed && hdr.total == frame.size(), "its header declares exactly its own length");
+        if (!parsed) continue;
+        const auto next = tr::wire::decode(std::span<const std::byte>(buf).subspan(hdr.total));
         check(next && next->type == type_t::VALUE && next->payload.size() == 4 &&
                   tr::detail::load_le<std::uint32_t>(next->payload) == 0x0A0B0C0Du,
               "and the frame after it still parses");
@@ -552,9 +554,11 @@ void test_unknown_type_vectors_skip_by_length() {
     const std::vector<std::byte> after = b_value_u32(0x0A0B0C0Du);
     std::vector<std::byte> buf = outer;
     buf.insert(buf.end(), after.begin(), after.end());
-    const auto hdr = tr::wire::grammar::parse_header(tr::wire::grammar::span_cursor_t{buf});
-    check(hdr && hdr->total == outer.size(), "its header declares exactly its own length");
-    const std::size_t skip = hdr ? hdr->total : buf.size();
+    tr::wire::grammar::header_t hdr;
+    const bool parsed =
+        tr::wire::grammar::parse_header(tr::wire::grammar::span_cursor_t{buf}, hdr).has_value();
+    check(parsed && hdr.total == outer.size(), "its header declares exactly its own length");
+    const std::size_t skip = parsed ? hdr.total : buf.size();
     const auto next = tr::wire::decode(std::span<const std::byte>(buf).subspan(skip));
     check(next && next->type == type_t::VALUE &&
               tr::detail::load_le<std::uint32_t>(next->payload) == 0x0A0B0C0Du,

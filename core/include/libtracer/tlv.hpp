@@ -127,8 +127,13 @@ struct opt_t {
         return (b & kReservedMask) != 0;
     }
 
-    /** @brief Unpack a raw `opt` byte @p b (reserved bits are checked separately). */
-    [[nodiscard]] static constexpr opt_t decode(std::uint8_t b) noexcept {
+    /**
+     * @brief Unpack a raw `opt` byte @p b (reserved bits are checked separately).
+     *
+     * Always inlined: six byte stores where the result lands. Out of line, a 32-bit `-Os`
+     * build returns the six flags through memory and the caller copies them again.
+     */
+    [[nodiscard, gnu::always_inline]] static constexpr opt_t decode(std::uint8_t b) noexcept {
         return opt_t{
             .pl = (b & 0x40) != 0,
             .ts = (b & 0x20) != 0,
@@ -137,6 +142,26 @@ struct opt_t {
             .cw = (b & 0x04) != 0,
             .tf = (b & 0x02) != 0,
         };
+    }
+
+    /**
+     * @brief Take @p o's six flags.
+     *
+     * What a hot path uses instead of `= o`. On a 32-bit target, a whole-struct copy at `-Os`
+     * is a `memcpy` call, so the flags are stored one by one. A 64-bit target copies the struct
+     * in two moves, cheaper than six stores. Always inlined, for the same reason as @ref decode.
+     */
+    [[gnu::always_inline]] constexpr void assign(const opt_t& o) noexcept {
+        if constexpr (sizeof(std::uintptr_t) == 4) {
+            pl = o.pl;
+            ts = o.ts;
+            cr = o.cr;
+            ll = o.ll;
+            cw = o.cw;
+            tf = o.tf;
+        } else {
+            *this = o;
+        }
     }
 
     /** @brief Pack back into the raw `opt` byte (reserved bits always zero). */

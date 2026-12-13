@@ -84,7 +84,7 @@ struct arena_sink {
             return;
         }
         n->type = h.type;
-        n->opt = h.opt;
+        n->opt.assign(h.opt);
         n->wire = bytes.first(h.header + h.length);
         n->body = bytes.subspan(h.header, h.length);
         n->end = static_cast<std::uint32_t>(nodes_.size());  // opaque default: own index + 1

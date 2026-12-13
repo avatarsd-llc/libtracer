@@ -305,7 +305,7 @@ result_t<view::rope_t> op_resolver_t::resolve(const wire::tlv_view_t& fwd,
                                               bool* deferred, std::span<std::byte> reply_store) {
     // The terminus subject derivation, identical to the arena tier's — one helper, so the
     // two tiers cannot answer one logical request under two different principals.
-    std::array<char, net::kPeerNameChars> subject_scratch{};
+    std::array<char, net::kPeerNameChars> subject_scratch;  // uninitialised, as the arena tier's
     const std::string_view subject = subject_for(inbound, subject_scratch);
     // The owning rope-tier instantiation: the lazy view root read through the
     // node-reader concept. Same walk as the arena tier — nothing here names a

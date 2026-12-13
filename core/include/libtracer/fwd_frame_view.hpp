@@ -127,14 +127,15 @@ template <class Cursor>
     const Cursor& cur, std::size_t pos,
     wire::grammar::crc_check_t crc = wire::grammar::crc_check_t::DEFER) {
     if (pos > cur.size()) return std::nullopt;
-    const auto h = wire::grammar::parse_header(cur.region(pos, cur.size() - pos), crc);
-    if (!h) return std::nullopt;
-    return fwd_hdr_t{.type = h->type,
-                     .opt = h->opt,
-                     .header_len = h->header,
-                     .body_off = pos + h->header,
-                     .body_len = h->length,
-                     .total = h->total};
+    wire::grammar::header_t h;
+    if (!wire::grammar::parse_header(cur.region(pos, cur.size() - pos), h, crc))
+        return std::nullopt;
+    return fwd_hdr_t{.type = h.type,
+                     .opt = h.opt,
+                     .header_len = h.header,
+                     .body_off = pos + h.header,
+                     .body_len = h.length,
+                     .total = h.total};
 }
 
 /**

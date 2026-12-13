@@ -21,6 +21,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <new>
 #include <optional>
 #include <span>
 #include <string>
@@ -104,29 +105,41 @@ struct field_step_t {
  */
 class field_steps_t {
    public:
+    /**
+     * @brief No steps. The step slots stay uninitialised at run time; a constant-initialised
+     *        path (`constinit`) has them zero-filled, as a constant needs every byte set.
+     */
+    constexpr field_steps_t() noexcept {
+        if consteval {
+            for (std::byte& b : s_) b = std::byte{0};
+        }
+    }
     /** @brief The number of steps. */
     [[nodiscard]] std::size_t size() const noexcept { return n_; }
     /** @brief True when there are no steps. */
     [[nodiscard]] bool empty() const noexcept { return n_ == 0; }
     /** @brief Step @p i; @p i MUST be below @ref size. */
-    [[nodiscard]] const field_step_t& operator[](std::size_t i) const noexcept { return s_[i]; }
+    [[nodiscard]] const field_step_t& operator[](std::size_t i) const noexcept {
+        return slots()[i];
+    }
     /** @brief Step @p i, mutable; @p i MUST be below @ref size. */
-    [[nodiscard]] field_step_t& operator[](std::size_t i) noexcept { return s_[i]; }
+    [[nodiscard]] field_step_t& operator[](std::size_t i) noexcept { return slots()[i]; }
     /** @brief First step. */
-    [[nodiscard]] const field_step_t* begin() const noexcept { return s_.data(); }
+    [[nodiscard]] const field_step_t* begin() const noexcept { return slots(); }
     /** @brief One past the last step. */
-    [[nodiscard]] const field_step_t* end() const noexcept { return s_.data() + n_; }
+    [[nodiscard]] const field_step_t* end() const noexcept { return slots() + n_; }
     /** @brief First step, mutable. */
-    [[nodiscard]] field_step_t* begin() noexcept { return s_.data(); }
+    [[nodiscard]] field_step_t* begin() noexcept { return slots(); }
     /** @brief One past the last step, mutable. */
-    [[nodiscard]] field_step_t* end() noexcept { return s_.data() + n_; }
+    [[nodiscard]] field_step_t* end() noexcept { return slots() + n_; }
     /**
      * @brief Append @p step.
      * @return false, appending nothing, when @ref kMaxFieldDepth steps are already held.
      */
     [[nodiscard]] bool push_back(const field_step_t& step) noexcept {
         if (n_ == kMaxFieldDepth) return false;
-        s_[n_++] = step;
+        // A step is an aggregate, so the byte storage implicitly creates the slot it lands in.
+        slots()[n_++] = step;
         return true;
     }
     /**
@@ -151,7 +164,16 @@ class field_steps_t {
     }
 
    private:
-    std::array<field_step_t, kMaxFieldDepth> s_{};
+    [[nodiscard]] field_step_t* slots() noexcept {
+        return std::launder(reinterpret_cast<field_step_t*>(s_));
+    }
+    [[nodiscard]] const field_step_t* slots() const noexcept {
+        return std::launder(reinterpret_cast<const field_step_t*>(s_));
+    }
+    // The step slots, left uninitialised: only the first `n_` are ever read, and zeroing all
+    // of them cost every field path a `memset` of the whole array, on the write path too. Bytes,
+    // so a copy moves them as they are.
+    alignas(field_step_t) std::byte s_[kMaxFieldDepth * sizeof(field_step_t)];
     std::uint8_t n_ = 0;
     bool has_gen_ = false;
     std::uint32_t gen_ = 0;
