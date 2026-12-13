@@ -127,8 +127,13 @@ struct opt_t {
         return (b & kReservedMask) != 0;
     }
 
-    /** @brief Unpack a raw `opt` byte @p b (reserved bits are checked separately). */
-    [[nodiscard]] static constexpr opt_t decode(std::uint8_t b) noexcept {
+    /**
+     * @brief Unpack a raw `opt` byte @p b (reserved bits are checked separately).
+     *
+     * Always inlined: six byte stores where the result lands. Out of line, a 32-bit `-Os`
+     * build returns the six flags through memory and the caller copies them again.
+     */
+    [[nodiscard, gnu::always_inline]] static constexpr opt_t decode(std::uint8_t b) noexcept {
         return opt_t{
             .pl = (b & 0x40) != 0,
             .ts = (b & 0x20) != 0,

@@ -259,17 +259,22 @@ struct header_t {
  * the trailer has already been CRC-verified; the caller only re-reads the stored
  * timestamp/CRC bytes it wants to model.
  *
+ * The header is written into the caller's @p h rather than returned: a by-value
+ * `header_t` inside a `std::expected` is a 28-byte object that a 32-bit `-Os` build
+ * moves with a `memcpy` per TLV, and the walk parses one header per node.
+ *
  * @tparam Cursor A byte-source cursor (@ref span_cursor_t, or the rope cursor).
  * @param  cur    The cursor positioned at the TLV's first byte.
+ * @param  h      Receives the validated header; untouched when the grammar rejects.
  * @param  crc_policy CRC-trailer policy (@ref crc_check_t). Defaults to `VERIFY`
  *                (the eager decoders' behavior); the lazy tier passes `DEFER`
  *                so skipping a sibling never walks its payload (ADR-0053 §4).
- * @return The validated @ref header_t, or the `err_t` the grammar rejects with
+ * @return Nothing, or the `err_t` the grammar rejects with
  *         (`FRAME_TRUNCATED` / `FRAME_INVALID` / `FRAME_CRC_FAIL`).
  */
 template <class Cursor>
-[[nodiscard]] std::expected<header_t, err_t> parse_header(
-    const Cursor& cur, crc_check_t crc_policy = crc_check_t::VERIFY) {
+[[nodiscard]] std::expected<void, err_t> parse_header(
+    const Cursor& cur, header_t& h, crc_check_t crc_policy = crc_check_t::VERIFY) {
     // The cursor's own size type: `std::size_t` for every shipped cursor, so the bound below
     // runs at the target's width; a test cursor with a 32-bit `size()` runs rv32's arithmetic
     // on a 64-bit host (`grammar_bounds_test`).
@@ -349,15 +354,16 @@ template <class Cursor>
             return std::unexpected(err_t::FRAME_TRUNCATED);
     }
 
-    return header_t{
-        .type = static_cast<type_t>(type_b),
-        .opt = opt,
-        .header = header,
-        .length = static_cast<std::size_t>(length),
-        .ts_size = ts_size,
-        .crc_size = crc_size,
-        .total = total,
-    };
+    h.type = static_cast<type_t>(type_b);
+    // Decoded again from its byte, not copied from `opt`: a 32-bit `-Os` build lowers a copy of
+    // the six flags to a `memcpy` call, and six byte stores are shorter than the call.
+    h.opt = opt_t::decode(opt_b);
+    h.header = header;
+    h.length = static_cast<std::size_t>(length);
+    h.ts_size = ts_size;
+    h.crc_size = crc_size;
+    h.total = total;
+    return {};
 }
 
 /**
@@ -502,15 +508,15 @@ template <class Cursor, class Sink>
 [[nodiscard]] std::expected<void, err_t> walk(const Cursor& root, Sink& sink,
                                               walk_stack_t<Cursor>& stack,
                                               crc_check_t crc_policy = crc_check_t::VERIFY) {
-    const auto rh = parse_header(root, crc_policy);
-    if (!rh) return std::unexpected(rh.error());
-    if (rh->total != root.size()) return std::unexpected(err_t::FRAME_INVALID);  // trailing bytes
-    if (!rh->opt.pl) {
-        sink.on_leaf(*rh, root);  // opaque root: done
+    header_t h;  // one header, rewritten by every parse below
+    if (const auto r = parse_header(root, h, crc_policy); !r) return r;
+    if (h.total != root.size()) return std::unexpected(err_t::FRAME_INVALID);  // trailing bytes
+    if (!h.opt.pl) {
+        sink.on_leaf(h, root);  // opaque root: done
         return {};
     }
-    sink.on_open(*rh, root);
-    if (!stack.push({root.region(rh->header, rh->length), 0})) {
+    sink.on_open(h, root);
+    if (!stack.push({root.region(h.header, h.length), 0})) {
         return std::unexpected(err_t::TLV_NESTING_TOO_DEEP);  // exceeds decode resources
     }
 
@@ -521,18 +527,19 @@ template <class Cursor, class Sink>
             stack.pop();
             continue;
         }
-        const auto ch =
-            parse_header(top.body.region(top.pos, top.body.size() - top.pos), crc_policy);
-        if (!ch) return std::unexpected(ch.error());
-        const Cursor node = top.body.region(top.pos, ch->total);  // the child's own bytes
-        top.pos += ch->total;
-        if (ch->opt.pl) {
-            sink.on_open(*ch, node);
-            if (!stack.push({node.region(ch->header, ch->length), 0})) {
+        if (const auto r =
+                parse_header(top.body.region(top.pos, top.body.size() - top.pos), h, crc_policy);
+            !r)
+            return r;
+        const Cursor node = top.body.region(top.pos, h.total);  // the child's own bytes
+        top.pos += h.total;
+        if (h.opt.pl) {
+            sink.on_open(h, node);
+            if (!stack.push({node.region(h.header, h.length), 0})) {
                 return std::unexpected(err_t::TLV_NESTING_TOO_DEEP);  // exceeds decode resources
             }
         } else {
-            sink.on_leaf(*ch, node);
+            sink.on_leaf(h, node);
         }
     }
     return {};

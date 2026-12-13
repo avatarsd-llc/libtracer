@@ -145,7 +145,10 @@ struct narrow_cursor_t : tr::wire::grammar::span_cursor_t {
 template <class Cursor>
 std::expected<tr::wire::grammar::header_t, tr::wire::err_t> parse_at(
     const std::vector<std::byte>& buf) {
-    return tr::wire::grammar::parse_header(Cursor{std::span<const std::byte>(buf)});
+    tr::wire::grammar::header_t h;
+    const auto r = tr::wire::grammar::parse_header(Cursor{std::span<const std::byte>(buf)}, h);
+    if (!r) return std::unexpected(r.error());
+    return h;
 }
 
 /**
@@ -218,8 +221,9 @@ int main() {
         // type=0x01, opt = TS|CR|LL (0x38): header 6, ts 8, crc 4 (CRC-32C).
         const auto buf = hostile_frame(0x01, 0x38, 0xFFFFFFFFu, 32);
         const tr::wire::grammar::span_cursor_t cur{std::span<const std::byte>(buf)};
-        const auto h = tr::wire::grammar::parse_header(cur);
-        check(!h && h.error() == tr::wire::err_t::FRAME_INVALID,
+        tr::wire::grammar::header_t h;
+        const auto r = tr::wire::grammar::parse_header(cur, h);
+        check(!r && r.error() == tr::wire::err_t::FRAME_INVALID,
               "the hostile frame is refused on this host too (FRAME_INVALID: oversize, #2885)");
     }
     {
@@ -228,8 +232,9 @@ int main() {
                                          std::byte{0x00}, std::byte{0xAA}, std::byte{0xBB},
                                          std::byte{0xCC}};
         const tr::wire::grammar::span_cursor_t cur{std::span<const std::byte>(b)};
-        const auto h = tr::wire::grammar::parse_header(cur);
-        check(h.has_value() && h->total == 7 && h->header == 4 && h->length == 3,
+        tr::wire::grammar::header_t h;
+        check(tr::wire::grammar::parse_header(cur, h).has_value() && h.total == 7 &&
+                  h.header == 4 && h.length == 3,
               "a well-formed TLV still parses (total = 7)");
     }
 

@@ -107,15 +107,14 @@ std::expected<tlv_node_t, err_t> tlv_node_t::over(std::span<const std::byte> inp
 
 void tlv_children_t::iterator::load() noexcept {
     if (rest_.empty()) return;
-    const auto h =
-        grammar::parse_header(grammar::span_cursor_t{rest_}, grammar::crc_check_t::DEFER);
+    grammar::header_t h;
     // Unreachable for a region `tlv_node_t::over` accepted; ending the walk keeps a broken
     // invariant from reading past the region.
-    if (!h) {
+    if (!grammar::parse_header(grammar::span_cursor_t{rest_}, h, grammar::crc_check_t::DEFER)) {
         rest_ = {};
         return;
     }
-    front_ = tlv_node_t(*h, rest_);
+    front_ = tlv_node_t(h, rest_);
 }
 
 std::optional<trailer_t> tlv_node_t::trailer() const noexcept {

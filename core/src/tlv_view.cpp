@@ -48,12 +48,14 @@ std::expected<tlv_view_t, err_t> tlv_view_t::over(view::rope_t frame) {
 
     // The bounds anchor (ADR-0053 §4): root header with the CRC walk DEFERRED,
     // then the exact-total check tlv_node_t::over applies ("trailing bytes").
-    const auto h =
-        grammar::parse_header(grammar::rope_cursor_t{frame}, grammar::crc_check_t::DEFER);
-    if (!h) return std::unexpected(h.error());
-    if (h->total != frame.total_length()) return std::unexpected(err_t::FRAME_INVALID);
+    grammar::header_t h;
+    if (const auto r =
+            grammar::parse_header(grammar::rope_cursor_t{frame}, h, grammar::crc_check_t::DEFER);
+        !r)
+        return std::unexpected(r.error());
+    if (h.total != frame.total_length()) return std::unexpected(err_t::FRAME_INVALID);
 
-    return tlv_view_t(std::move(frame), *h);
+    return tlv_view_t(std::move(frame), h);
 }
 
 std::expected<std::optional<tlv_view_t>, err_t> tlv_view_t::children_t::next() {
@@ -69,18 +71,18 @@ std::expected<std::optional<tlv_view_t>, err_t> tlv_view_t::children_t::next() {
     // call left, so it re-enters the chain at this child instead of walking to it
     // from link 0 (#917).
     const grammar::rope_cursor_t cur = grammar::rope_cursor_t::at(links, li_, intra_, len_ - pos_);
-    const auto h = grammar::parse_header(cur, grammar::crc_check_t::DEFER);
-    if (!h) {
+    grammar::header_t h;
+    if (const auto r = grammar::parse_header(cur, h, grammar::crc_check_t::DEFER); !r) {
         // Child boundaries beyond a malformed header are unknowable: poison.
-        poisoned_ = h.error();
+        poisoned_ = r.error();
         return std::unexpected(*poisoned_);
     }
 
-    tlv_view_t child(subrope_at(links, li_, intra_, h->total), *h);
+    tlv_view_t child(subrope_at(links, li_, intra_, h.total), h);
     // Step the anchor over the child just yielded — the only walk this call pays,
     // and it visits each link at most once across the whole sweep.
-    pos_ += h->total;
-    intra_ += h->total;
+    pos_ += h.total;
+    intra_ += h.total;
     while (li_ < links.size() && intra_ >= links[li_].length) {
         intra_ -= links[li_].length;
         ++li_;
@@ -94,10 +96,8 @@ std::expected<void, err_t> tlv_view_t::verify() const {
     // link-by-link, no concatenation) plus the stored-value compare live once,
     // in the grammar core — this is that same code path, just deferred to the
     // access point (ADR-0053 §4).
-    const auto h =
-        grammar::parse_header(grammar::rope_cursor_t{wire_}, grammar::crc_check_t::VERIFY);
-    if (!h) return std::unexpected(h.error());
-    return {};
+    grammar::header_t h;
+    return grammar::parse_header(grammar::rope_cursor_t{wire_}, h, grammar::crc_check_t::VERIFY);
 }
 
 std::optional<timestamp_t> tlv_view_t::timestamp() const {

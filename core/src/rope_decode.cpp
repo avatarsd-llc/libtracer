@@ -37,9 +37,9 @@ std::expected<void, err_t> check_frame(const view::rope_t& r) {
     const grammar::rope_cursor_t rc{r};
     // VERIFY (the default) = the root trailer CRC when opt.CR is set — a linear
     // link-by-link scan through the incremental CRC feed, never a tree walk.
-    const auto root = grammar::parse_header(rc);
-    if (!root) return std::unexpected(root.error());
-    if (root->total != rc.size()) return std::unexpected(err_t::FRAME_INVALID);  // trailing bytes
+    grammar::header_t root;
+    if (const auto r = grammar::parse_header(rc, root); !r) return r;
+    if (root.total != rc.size()) return std::unexpected(err_t::FRAME_INVALID);  // trailing bytes
     return {};
 }
 
