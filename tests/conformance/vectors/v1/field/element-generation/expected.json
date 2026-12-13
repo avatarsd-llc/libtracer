@@ -1,0 +1,13 @@
+{
+  "name": "element-generation",
+  "category": "field",
+  "hex": "1040240002000B007375627363726962657273010004000000000001000400010000000100010001",
+  "total_bytes": 40,
+  "decoded": {
+    "type": "0x10 FIELD",
+    "structured": true,
+    "field": ":subscribers[0] (generation 1)",
+    "meaning": "FIELD{ NAME \"subscribers\", VALUE u32=0, VALUE u32=1, index_mode=ELEMENT } — :subscribers[0] naming the entry of generation 1",
+    "note": "RFC-0030 §9.7 item 3 (one optional VALUE after the ELEMENT index); structured TLV, opt.PL=1, no trailers"
+  }
+}

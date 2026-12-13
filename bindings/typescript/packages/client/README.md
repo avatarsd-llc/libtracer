@@ -21,7 +21,7 @@ in-memory fake with no socket.
 ## What it does
 
 ```ts
-import { LibtracerClient, encodeValue } from '@avatarsd-llc/libtracer-client';
+import { LibtracerClient, encodeValue, entryLevel } from '@avatarsd-llc/libtracer-client';
 import { TransportWs } from '@avatarsd-llc/libtracer-ws';
 
 const transport = new TransportWs('ws://robot.local:9000');
@@ -35,8 +35,12 @@ const next = await client.await_('/sensor/temp', 1_000_000_000n); // block for t
 const subs = await client.readField('/sensor/temp', ':subscribers[]'); // -> POINT of SUBSCRIBER slots
 
 // subscribe = a field-write of a SUBSCRIBER into :subscribers[]; deliveries fire the handler.
-const unsubscribe = await client.subscribe('/sensor/temp', (value) => render(value));
-unsubscribe(); // local detach
+// It resolves with the producer's entry for it: { slot, generation } (RFC-0030 §9.7).
+const { entry, unsubscribe } = await client.subscribe('/sensor/temp', (value) => render(value));
+unsubscribe(); // local detach; the producer's entry stays
+// Clearing that entry writes the empty STATUS (09 00 00 00) to the level naming it by generation;
+// once the slot holds another entry, the same write answers NOT_FOUND.
+await client.writeField('/sensor/temp', [entryLevel(entry)], Uint8Array.of(0x09, 0, 0, 0));
 
 // A kind=ERROR reply rejects with a typed FwdError (.code / .codeName, e.g. "NOT_FOUND").
 client.onError((err) => console.error('inbound decode error', err));

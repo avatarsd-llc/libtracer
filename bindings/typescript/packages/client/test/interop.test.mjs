@@ -154,7 +154,7 @@ test(
           res();
         };
       });
-      const unsubscribe = await client.subscribe(
+      const { entry, unsubscribe } = await client.subscribe(
         '/sensor/temp',
         (value) => {
           deliveries.push(value);
@@ -167,6 +167,7 @@ test(
       await gotTwo;
       assert.ok(sameBytes(deliveries[0], le32(PUSHED_SAMPLE)), 'durability_request latch on subscribe');
       assert.ok(sameBytes(deliveries[1], le32(SECOND_SAMPLE)), 'live write-driven fan-out delivery');
+      assert.ok(entry.generation !== 0, 'the producer answers the entry it installed');
       unsubscribe();
 
       // 4) readField :subscribers[] — a POINT wrapper holding the registered SUBSCRIBER.

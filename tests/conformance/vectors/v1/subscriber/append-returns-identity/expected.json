@@ -1,0 +1,12 @@
+{
+  "name": "append-returns-identity",
+  "category": "subscriber",
+  "hex": "0F402B00010001000306000200017806000B0000160802000000000000000100010000010008000000000001000000",
+  "total_bytes": 47,
+  "decoded": {
+    "type": "0x0F FWD",
+    "structured": true,
+    "meaning": "FWD{ op=REPLY, dst=/x, src=<pair 2:0>, kind=RESULT, payload=VALUE{ u32 slot=0, u32 generation=1 } } — the terminus's answer to subscriber/append-idempotent: the new entry's identity",
+    "note": "RFC-0030 §9.7 item 1; the bytes the C++ terminus emits (core/tests/subscriber_identity_test.cpp)"
+  }
+}

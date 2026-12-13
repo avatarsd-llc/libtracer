@@ -488,15 +488,19 @@ function M._semantics(b, node)
     end
     node.fwd = fwd
 
-  elseif t == 0x10 then -- FIELD: one or more levels, each NAME + 0/1/2 VALUE
+  elseif t == 0x10 then -- FIELD: one or more levels, each NAME + 0..3 VALUEs
     -- Mirrors the reference resolver's `selector_to_field`
-    -- (core/src/op_resolve_walk.hpp:326-384) level for level: a NAME, then
+    -- (core/src/op_resolve_walk.hpp) level for level: a NAME, then
     -- 0 VALUEs => SCALAR, 1 VALUE => index_mode only ("[]" / "[*]"),
-    -- 2 VALUEs => [index u32, index_mode u8] ("[N]"). Reading only the u32
+    -- 2 VALUEs => [index u32, index_mode u8] ("[N]"),
+    -- 3 VALUEs => [index u32, generation u32, index_mode u8] ("[N] (generation G)"),
+    -- which names one subscriber entry; the generation is exactly 4 bytes and
+    -- only an ELEMENT level carries one. Reading only the u32
     -- (as this branch once did) makes ":subscribers", ":subscribers[]" and
     -- ":subscribers[*]" render identically — three operations with wholly
     -- different effects on the target vertex.
     local fld = { steps = {} }
+    local gens = 0 -- a selector names at most one entry
     local kids = node.children
     local i = 1
     while i <= #kids do
@@ -507,17 +511,16 @@ function M._semantics(b, node)
       end
       local step = { name = string.sub(b, c.payload_off + 1, c.payload_off + c.length) }
       i = i + 1
-      local v0, v1
-      if kids[i] and kids[i].type == 0x01 then v0 = kids[i]; i = i + 1 end
-      if v0 and kids[i] and kids[i].type == 0x01 then v1 = kids[i]; i = i + 1 end
-      local mode_val
-      if v0 and v1 then
+      local vals = {}
+      while #vals < 3 and kids[i] and kids[i].type == 0x01 do
+        vals[#vals + 1] = kids[i]
+        i = i + 1
+      end
+      local mode_val = vals[#vals]
+      if #vals >= 2 then
         -- Tolerant width, matching tr::detail::load_le (byteorder.hpp:27): a
         -- VALUE narrower than 4 bytes zero-extends rather than being ignored.
-        step.index = uxle(b, v0.payload_off, v0.length, 4)
-        mode_val = v1
-      elseif v0 then
-        mode_val = v0
+        step.index = uxle(b, vals[1].payload_off, vals[1].length, 4)
       end
       step.mode = mode_val and uxle(b, mode_val.payload_off, mode_val.length, 1) or 0
       step.mode_name = M.INDEX_MODE[step.mode]
@@ -525,9 +528,22 @@ function M._semantics(b, node)
         step.mode_name = "mode?" .. step.mode
         fld.malformed = "FIELD index_mode " .. step.mode .. " outside {0,1,2}"
       end
+      if #vals == 3 then
+        local g = vals[2]
+        if g.length ~= 4 then
+          fld.malformed = "FIELD generation is " .. g.length .. " bytes, not 4"
+        elseif step.mode_name ~= "ELEMENT" then
+          fld.malformed = "FIELD generation on a non-ELEMENT level"
+        elseif gens > 0 then
+          fld.malformed = "FIELD carries more than one generation"
+        else
+          step.generation = u32le(b, g.payload_off)
+          gens = gens + 1
+        end
+      end
       fld.steps[#fld.steps + 1] = step
-      -- `i` already points at the next level's NAME: the NAME and its 0/1/2
-      -- VALUEs were each consumed above.
+      -- `i` already points at the next level's NAME (a fourth VALUE is
+      -- reported there as a level that does not start with NAME).
     end
     fld.str = M.field_str(fld)
     -- Back-compat: the first level's plain name/index, as this branch used to expose.
@@ -576,6 +592,7 @@ end
   they are four different operations on the target vertex (RFC-0004 §C):
   `:name` (scalar), `:name[N]` (one slot), `:name[]` (append), `:name[*]`
   (wildcard — subscriber-path targets only, INVALID_PATH anywhere else).
+  `:name[N] (generation G)` names one subscriber entry: slot N, generation G.
   Levels join with `.`, matching the `:settings.app.kp` spelling.
 ]]--
 function M.field_str(fld)
@@ -586,6 +603,7 @@ function M.field_str(fld)
       part = part .. "[*]"
     elseif s.mode_name == "ELEMENT" then
       part = part .. (s.index and ("[" .. s.index .. "]") or "[]")
+      if s.generation then part = part .. " (generation " .. s.generation .. ")" end
     elseif s.mode_name == "SCALAR" then
       -- A bare index with mode=SCALAR still selects one slot (the resolver's
       -- `step.indexed = has_index` leg); only an index-less SCALAR is plain.
@@ -683,8 +701,9 @@ local function node_to_json(n)
   if n.field then
     local sp = {}
     for _, s in ipairs(n.field.steps or {}) do
-      sp[#sp + 1] = string.format('{"name":%s,"index":%s,"mode":%s,"mode_name":%s}',
-        jstr(s.name or ""), tostring(s.index or "null"),
+      sp[#sp + 1] = string.format(
+        '{"name":%s,"index":%s,"generation":%s,"mode":%s,"mode_name":%s}',
+        jstr(s.name or ""), tostring(s.index or "null"), tostring(s.generation or "null"),
         tostring(s.mode or "null"), jstr(s.mode_name or ""))
     end
     parts[#parts + 1] = string.format(

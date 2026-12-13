@@ -50,6 +50,15 @@ function sameBytes(a, b) {
   return a.length === b.length && a.every((x, i) => x === b[i]);
 }
 
+/** @brief The 8-byte VALUE a subscriber append answers: the u32 slot, then the u32 generation. */
+function entryValue(slot, generation) {
+  const raw = new Uint8Array(8);
+  const v = new DataView(raw.buffer);
+  v.setUint32(0, slot, true);
+  v.setUint32(4, generation, true);
+  return encodeValue(raw);
+}
+
 /** @brief A source-routed FWD{REPLY, RESULT} the responder sends back (default reply-ep "client"). */
 function resultReply(payload) {
   return encodeFwd({
@@ -194,9 +203,11 @@ test('subscribe emits a FWD{WRITE} to :subscribers[] and delivers injected VALUE
     `sent ${Buffer.from(t.sent[0]).toString('hex')} != ${Buffer.from(expected).toString('hex')}`,
   );
 
-  // Ack the subscribe-write so subscribe() resolves with its local unsubscribe.
-  t.inject(resultReply());
-  const unsubscribe = await subP;
+  // Ack the subscribe-write with the entry it installed: subscribe() resolves with that
+  // identity and its local unsubscribe.
+  t.inject(resultReply(entryValue(0, 7)));
+  const { entry, unsubscribe } = await subP;
+  assert.deepEqual(entry, { slot: 0, generation: 7 });
   assert.equal(typeof unsubscribe, 'function');
 
   // A delivery (FWD{WRITE}+VALUE) fires the handler with the decoded payload.
@@ -209,6 +220,17 @@ test('subscribe emits a FWD{WRITE} to :subscribers[] and delivers injected VALUE
   unsubscribe();
   t.inject(delivery(new Uint8Array([0xbe, 0xef])));
   assert.equal(got.length, 1);
+});
+
+test('a subscribe whose RESULT carries no entry identity rejects and detaches its handler', async () => {
+  const t = new FakeTransport();
+  const client = new LibtracerClient(t);
+  const got = [];
+  const p = client.subscribe('/sensor/temp', (value) => got.push(value[0]));
+  t.inject(resultReply(encodeValue(new Uint8Array([0x01, 0x00, 0x00, 0x00]))));
+  await assert.rejects(p, RangeError);
+  t.inject(delivery(new Uint8Array([0x05])));
+  assert.deepEqual(got, [], 'the handler was detached');
 });
 
 test('two subscriptions to two producers: each handler gets only its own deliveries (#2240)', async () => {
@@ -237,12 +259,13 @@ test('two subscriptions to two producers: each handler gets only its own deliver
     ),
     'the second subscription targets its own path',
   );
-  const ack = (dst, src) =>
-    encodeFwd({ op: FWD_OP.REPLY, dst, src, kind: FWD_KIND.RESULT });
-  t.inject(ack(['client', 'sub2'], ['sensor', 'hum']));
-  t.inject(ack(['client', 'sub1'], ['sensor', 'temp']));
-  const unsubTemp = await tempP;
-  await humP;
+  const ack = (dst, src, slot) =>
+    encodeFwd({ op: FWD_OP.REPLY, dst, src, kind: FWD_KIND.RESULT, payload: entryValue(slot, 1) });
+  t.inject(ack(['client', 'sub2'], ['sensor', 'hum'], 4));
+  t.inject(ack(['client', 'sub1'], ['sensor', 'temp'], 3));
+  const { entry: tempEntry, unsubscribe: unsubTemp } = await tempP;
+  const { entry: humEntry } = await humP;
+  assert.deepEqual([tempEntry.slot, humEntry.slot], [3, 4], 'each resolves with its own entry');
 
   t.inject(delivery(new Uint8Array([0x01]), ['client', 'sub1'], ['sensor', 'temp']));
   t.inject(delivery(new Uint8Array([0x02]), ['client', 'sub2'], ['sensor', 'hum']));
@@ -265,7 +288,7 @@ test('a delivery routes by its dst tail; one naming no live subscription reaches
   const all = [];
   client.onValue((value) => all.push(value[0]));
   const p = client.subscribe('/sensor/temp', (value) => sub.push(value[0]));
-  t.inject(resultReply());
+  t.inject(resultReply(entryValue(0, 1)));
   await p;
 
   // dst shrinks per hop: a node whose link is also named "client" consumes that segment,

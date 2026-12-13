@@ -45,6 +45,7 @@
 #include "libtracer/tracer.hpp"
 #include "test_support.hpp"
 #include "test_values.hpp"
+#include "test_vectors.hpp"
 #include "tlv_tree.hpp"  // host-only owning tree (#1829)
 
 namespace {
@@ -195,6 +196,25 @@ answer_t answer_of(fake_link_t& link) {
 }
 
 constexpr std::uint16_t code(err_t e) { return static_cast<std::uint16_t>(e); }
+
+/** @brief The REPLY among the frames @p link sent, as sent; empty when there was none. */
+bytes_t reply_frame(fake_link_t& link) {
+    for (bytes_t& f : link.drain()) {
+        const auto d = tr::wire::decode(f);
+        if (d && d->type == type_t::FWD && !d->children.empty() &&
+            std::to_integer<std::uint8_t>(d->children[0].payload[0]) ==
+                static_cast<std::uint8_t>(fwd_op_t::REPLY))
+            return std::move(f);
+    }
+    return {};
+}
+
+/** @brief Print @p b as one hex line, so a vector that disagrees shows the bytes it should hold. */
+void print_hex(const char* what, const bytes_t& b) {
+    std::printf("    %s: ", what);
+    for (const std::byte x : b) std::printf("%02X", std::to_integer<unsigned>(x));
+    std::printf("\n");
+}
 
 /** @brief A node with one producer `/sensor/temp` and two links, `a` and `b`. */
 struct node_t {
@@ -483,6 +503,46 @@ void test_malformed_generation_is_refused() {
     check(!two.ok && two.error == code(err_t::PATH_INVALID), "  a second generation");
 }
 
+/**
+ * @brief The three RFC-0030 §9.7 vectors are the reference's own bytes: the append request,
+ *        the REPLY it draws, and the `[N]` selector that carries the generation it answered.
+ */
+void test_conformance_vectors() {
+    std::printf("the RFC-0030 §9.7 vectors, against the reference implementation\n");
+    node_t n;
+    const bytes_t request = tr::testing::vector_bytes("subscriber/append-idempotent");
+    const bytes_t built = b_fwd(fwd_op_t::WRITE, b_path({"sensor", "temp"}), b_path({"x"}),
+                                f_append(), b_subscriber(b_path({"x"})));
+    check(request == built, "  append-idempotent: an append of SUBSCRIBER{/x} from /x");
+    if (request != built) print_hex("built", built);
+
+    n.a.inject(request);
+    const bytes_t reply = reply_frame(n.a);
+    const bytes_t want = tr::testing::vector_bytes("subscriber/append-returns-identity");
+    check(reply == want, "  append-returns-identity: the terminus's REPLY to it");
+    if (reply != want) print_hex("reply", reply);
+    n.a.inject(request);
+    check(reply_frame(n.a) == reply, "  the same append again answers the same bytes");
+    check(n.publish(1).first == 1, "  and installs no second edge");
+
+    const auto d = tr::wire::decode(reply);
+    const bool has_id = d && d->children.size() >= 5 && d->children[4].type == type_t::VALUE &&
+                        d->children[4].payload.size() == tr::wire::kPairBytes;
+    check(has_id, "  the REPLY's payload is one 8-byte VALUE");
+    if (!has_id) return;
+    const pair_t id = tr::wire::pair_load_le(d->children[4].payload);
+    const bytes_t field = tr::testing::vector_bytes("field/element-generation");
+    const bytes_t entry = f_entry(id.index, id.generation);
+    check(field == entry, "  element-generation: :subscribers[slot] carrying that generation");
+    if (field != entry) print_hex("entry", entry);
+    const answer_t read = n.op(n.a, fwd_op_t::READ, field);
+    check(read.ok && read.payload_type == type_t::SUBSCRIBER, "  it reads the entry");
+    const answer_t clear = n.op(n.a, fwd_op_t::WRITE, field, b_clear());
+    check(clear.ok, "  it clears the entry");
+    const answer_t again = n.op(n.a, fwd_op_t::READ, field);
+    check(!again.ok && again.error == code(err_t::PATH_NOT_FOUND), "  and then names nothing");
+}
+
 }  // namespace
 
 int main() {
@@ -497,5 +557,6 @@ int main() {
     test_generation_of_another_width_is_malformed();
     test_generation_on_another_field_names_nothing();
     test_malformed_generation_is_refused();
+    test_conformance_vectors();
     return tr::testing::summary("subscriber_identity");
 }

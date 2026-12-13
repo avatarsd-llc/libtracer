@@ -5,16 +5,19 @@
  * @brief `:field` selector — FIELD TLV (`0x10`) build/parse (Unit 5).
  *
  * The control-plane `:field` selector (RFC-0004 §C, ADR-0035): a structured TLV
- * whose children are per-level `NAME [+ VALUE index] [+ VALUE index_mode]`
- * triples. Mirrors `bindings/typescript/packages/client/src/fwd.ts` `fieldTlv` /
- * `parseField` and the step grammar of `core/src/path.cpp`. Vector-pinned:
- * `field-append`, `field-indexed`, `field-nested`.
+ * whose children are per-level `NAME [+ VALUE index [+ VALUE generation]] [+ VALUE index_mode]`
+ * runs. Mirrors `bindings/typescript/packages/client/src/fwd.ts` `fieldTlv` /
+ * `decodeField` and the C++ `selector_to_field` (`core/src/op_resolve_walk.hpp`).
+ * Vector-pinned: `field-append`, `field-indexed`, `field-nested`, `element-generation`.
+ *
+ * A `:subscribers` entry's identity, [`SubscriberEntry`], is what an append or a replace
+ * answers (RFC-0030 §9.7) and what a level's generation names.
  */
 
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-use crate::tlv_builders::{name, value_u32, value_u8, BuildError};
+use crate::tlv_builders::{name, value, value_u32, value_u8, BuildError, MAX_SEGMENT_BYTES};
 use crate::{type_code, Opt, Tlv};
 
 /** @brief Max levels in a `:field` selector (`core` `kMaxFieldDepth`). */
@@ -37,16 +40,68 @@ pub enum FieldMode {
     Wildcard,
 }
 
+/** @brief The largest slot a `FIELD` index addresses (RFC-0030 §9.7). */
+pub const MAX_FIELD_INDEX: u32 = 0xFFFF;
+
+/**
+ * @brief One `:subscribers` entry's identity: its slot and the generation it was minted
+ * (RFC-0030 §9.7).
+ *
+ * An append or a replace that installs an edge answers it, as one 8-byte `VALUE`
+ * ([`subscriber_entry`]), and an `[N]` level that carries the generation names that one entry
+ * ([`FieldLevel::entry`]).
+ */
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SubscriberEntry {
+    /** @brief The slot index, the `N` of `:subscribers[N]`. */
+    pub slot: u32,
+    /** @brief The generation the entry was minted; never 0 for an entry the wire installed. */
+    pub generation: u32,
+}
+
+/**
+ * @brief Read an append's or a replace's result payload: one `VALUE` of exactly 8 bytes, the
+ * `u32` slot then the `u32` generation, little-endian. Vector-pinned:
+ * `subscriber/append-returns-identity`.
+ *
+ * # Errors
+ * [`BuildError::TypeMismatch`] when the payload is not a `VALUE` of 8 bytes.
+ */
+pub fn subscriber_entry(tlv: &Tlv) -> Result<SubscriberEntry, BuildError> {
+    if tlv.type_code != type_code::VALUE || tlv.payload.len() != 8 {
+        return Err(BuildError::TypeMismatch);
+    }
+    let word = |at: usize| u32::from_le_bytes(tlv.payload[at..at + 4].try_into().unwrap());
+    Ok(SubscriberEntry {
+        slot: word(0),
+        generation: word(4),
+    })
+}
+
+/** @brief The 8-byte `VALUE` an append or a replace answers for @p entry. */
+pub fn subscriber_entry_value(entry: SubscriberEntry) -> Tlv {
+    let mut raw = [0u8; 8];
+    raw[..4].copy_from_slice(&entry.slot.to_le_bytes());
+    raw[4..].copy_from_slice(&entry.generation.to_le_bytes());
+    value(&raw)
+}
+
 /** @brief One level of a `:field` selector chain. */
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FieldLevel {
     /** @brief The level's field name (e.g. `"subscribers"`, `"settings"`). */
     pub name: String,
     /**
-     * @brief The `[N]` index when this is an element selector; `None` for `[]` append,
-     * scalar, or wildcard.
+     * @brief The `[N]` index of an element selector; `None` for `[]` append or wildcard. A
+     * scalar level has none from [`parse_field`], but one decoded off the wire may carry one,
+     * and [`field_tlv`] encodes it back.
      */
     pub index: Option<u32>,
+    /**
+     * @brief The generation an `[N]` level names (RFC-0030 §9.7): the level then reaches the
+     * entry in slot `N` only while it holds this generation. `None` names whatever is there.
+     */
+    pub generation: Option<u32>,
     /** @brief The level's mode. */
     pub mode: FieldMode,
 }
@@ -57,6 +112,7 @@ impl FieldLevel {
         FieldLevel {
             name: name.to_string(),
             index: None,
+            generation: None,
             mode: FieldMode::Scalar,
         }
     }
@@ -66,6 +122,17 @@ impl FieldLevel {
         FieldLevel {
             name: name.to_string(),
             index: Some(index),
+            generation: None,
+            mode: FieldMode::Element,
+        }
+    }
+
+    /** @brief The level naming one entry by its identity (`name[slot]`, carrying its generation). */
+    pub fn entry(name: &str, entry: SubscriberEntry) -> FieldLevel {
+        FieldLevel {
+            name: name.to_string(),
+            index: Some(entry.slot),
+            generation: Some(entry.generation),
             mode: FieldMode::Element,
         }
     }
@@ -75,6 +142,7 @@ impl FieldLevel {
         FieldLevel {
             name: name.to_string(),
             index: None,
+            generation: None,
             mode: FieldMode::Element,
         }
     }
@@ -84,6 +152,7 @@ impl FieldLevel {
         FieldLevel {
             name: name.to_string(),
             index: None,
+            generation: None,
             mode: FieldMode::Wildcard,
         }
     }
@@ -148,11 +217,13 @@ fn parse_level(part: &str) -> Result<FieldLevel, BuildError> {
 
 /**
  * @brief Build a FIELD TLV node (`type=0x10`, `PL=1`) from its levels. Each level emits
- * a `NAME`, then (for `Element` with an index) a u32 index VALUE, then the
- * `index_mode` VALUE (`Element`=1, `Wildcard`=2; `Scalar` emits neither).
+ * a `NAME`, then its u32 index VALUE when it has one, the u32 generation VALUE when it
+ * carries one, and the `index_mode` VALUE (`Element`=1, `Wildcard`=2, `Scalar`=0). A scalar
+ * level with no index emits neither VALUE.
  *
  * # Errors
- * [`BuildError::InvalidField`] on zero levels, [`BuildError::TooManySegments`]
+ * [`BuildError::InvalidField`] on zero levels or a generation anywhere but an `Element` level
+ * with an index, [`BuildError::TooManySegments`]
  * beyond [`MAX_FIELD_DEPTH`], or a per-name segment error.
  */
 pub fn field_tlv(levels: &[FieldLevel]) -> Result<Tlv, BuildError> {
@@ -164,6 +235,10 @@ pub fn field_tlv(levels: &[FieldLevel]) -> Result<Tlv, BuildError> {
     }
     let mut children = Vec::new();
     for level in levels {
+        if level.generation.is_some() && (level.mode != FieldMode::Element || level.index.is_none())
+        {
+            return Err(BuildError::InvalidField);
+        }
         children.push(name(&level.name)?);
         match level.mode {
             FieldMode::Wildcard => children.push(value_u8(2)),
@@ -171,9 +246,17 @@ pub fn field_tlv(levels: &[FieldLevel]) -> Result<Tlv, BuildError> {
                 if let Some(index) = level.index {
                     children.push(value_u32(index));
                 }
+                if let Some(generation) = level.generation {
+                    children.push(value_u32(generation));
+                }
                 children.push(value_u8(1));
             }
-            FieldMode::Scalar => {}
+            FieldMode::Scalar => {
+                if let Some(index) = level.index {
+                    children.push(value_u32(index));
+                    children.push(value_u8(0));
+                }
+            }
         }
     }
     Ok(Tlv {
@@ -197,42 +280,78 @@ pub fn encode_field(field: &str) -> Result<Tlv, BuildError> {
 }
 
 /**
- * @brief Parse a FIELD TLV back into its levels (the inverse of [`field_tlv`]).
+ * @brief Parse a FIELD TLV back into its levels (the inverse of [`field_tlv`]), as the C++
+ * `selector_to_field` reads them.
+ *
+ * Each level is a `NAME` and then up to three `VALUE`s, read by position: none is a scalar;
+ * one is the `index_mode`; two are the index and the mode; three are the index, the generation
+ * and the mode. A generation is legal only between an index and an `Element` mode, is exactly
+ * 4 bytes, and appears at most once in a selector (RFC-0030 §9.7).
  *
  * # Errors
- * [`BuildError::TypeMismatch`] if the TLV is not a FIELD or a child sequence is
- * malformed, or a non-UTF-8 name.
+ * - [`BuildError::TypeMismatch`] if the TLV is not a FIELD, or [`BuildError::InvalidUtf8`] on
+ *   a non-UTF-8 name.
+ * - [`BuildError::InvalidField`], as the C++ reference answers `tr::path::invalid`: a level
+ *   that does not start with a `NAME` (a fourth `VALUE` included), a name over
+ *   [`MAX_SEGMENT_BYTES`], more than [`MAX_FIELD_DEPTH`] levels, an `index_mode` outside
+ *   `0..=2`, a generation on a level that is not `Element`, a generation that is not 4 bytes,
+ *   or a second generation. Where a `Wildcard` is served is the resolver's rule, not this
+ *   codec's.
+ * - [`BuildError::NoEntry`] on an index above [`MAX_FIELD_INDEX`] or wider than 4 bytes,
+ *   reported only when the selector is otherwise well formed.
  */
 pub fn parse_field_tlv(tlv: &Tlv) -> Result<Vec<FieldLevel>, BuildError> {
     if tlv.type_code != type_code::FIELD {
         return Err(BuildError::TypeMismatch);
     }
     let mut levels = Vec::new();
-    let mut i = 0;
-    let ch = &tlv.children;
-    while i < ch.len() {
-        if ch[i].type_code != type_code::NAME {
-            return Err(BuildError::TypeMismatch);
+    let mut generations = 0;
+    let mut no_entry = false;
+    let mut ch = tlv.children.iter().peekable();
+    while let Some(head) = ch.next() {
+        if head.type_code != type_code::NAME
+            || head.payload.len() > MAX_SEGMENT_BYTES
+            || levels.len() == MAX_FIELD_DEPTH
+        {
+            return Err(BuildError::InvalidField);
         }
-        let name = ch[i].payload_str()?.to_string();
-        i += 1;
-        // Optional index VALUE (u32) then optional index_mode VALUE (u8).
-        let mut index: Option<u32> = None;
-        let mut mode = FieldMode::Scalar;
-        // An index (>1 byte VALUE) precedes the 1-byte index_mode.
-        if i < ch.len() && ch[i].type_code == type_code::VALUE && ch[i].payload.len() >= 2 {
-            index = Some(ch[i].payload_uint() as u32);
-            i += 1;
+        let name = head.payload_str()?.to_string();
+        let mut vals: Vec<&Tlv> = Vec::new();
+        while vals.len() < 3 {
+            match ch.next_if(|t| t.type_code == type_code::VALUE) {
+                Some(v) => vals.push(v),
+                None => break,
+            }
         }
-        if i < ch.len() && ch[i].type_code == type_code::VALUE && ch[i].payload.len() == 1 {
-            mode = match ch[i].payload[0] {
-                2 => FieldMode::Wildcard,
-                1 => FieldMode::Element,
-                _ => FieldMode::Scalar,
-            };
-            i += 1;
+        let mode = match vals.last().map_or(0, |m| m.payload_uint() as u8) {
+            0 => FieldMode::Scalar,
+            1 => FieldMode::Element,
+            2 => FieldMode::Wildcard,
+            _ => return Err(BuildError::InvalidField),
+        };
+        let index = (vals.len() >= 2).then(|| vals[0]);
+        let generation = (vals.len() == 3).then(|| vals[1]);
+        if let Some(g) = generation {
+            if mode != FieldMode::Element || g.payload.len() != 4 {
+                return Err(BuildError::InvalidField);
+            }
+            generations += 1;
         }
-        levels.push(FieldLevel { name, index, mode });
+        if let Some(i) = index {
+            no_entry |= i.payload.len() > 4 || i.payload_uint() > u64::from(MAX_FIELD_INDEX);
+        }
+        levels.push(FieldLevel {
+            name,
+            index: index.map(|i| i.payload_uint() as u32),
+            generation: generation.map(|g| g.payload_uint() as u32),
+            mode,
+        });
+    }
+    if generations > 1 {
+        return Err(BuildError::InvalidField);
+    }
+    if no_entry {
+        return Err(BuildError::NoEntry);
     }
     Ok(levels)
 }

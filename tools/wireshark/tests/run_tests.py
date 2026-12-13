@@ -100,6 +100,28 @@ SYNTHETIC_FRAMES = [
     ),
 ]
 
+# FIELD selectors with a generation VALUE that the reference decoder refuses with
+# INVALID_PATH (`selector_to_field`): the dissector flags the selector malformed.
+# (name, hex, rendered selector, a substring of the malformed reason)
+SYNTHETIC_FIELDS = [
+    # The generation VALUE is 3 bytes; it must be exactly 4.
+    ("field-generation-short",
+     "1040230002000B0073756273637269626572730100040000000000010003000100000100010001",
+     ":subscribers[0]", "generation is 3 bytes"),
+    # A generation on a SCALAR level; only an ELEMENT level names an entry.
+    ("field-generation-on-scalar",
+     "1040240002000B007375627363726962657273010004000000000001000400010000000100010000",
+     ":subscribers[0]", "non-ELEMENT"),
+    # A generation on a WILDCARD level.
+    ("field-generation-on-wildcard",
+     "1040240002000B007375627363726962657273010004000000000001000400010000000100010002",
+     ":subscribers[*]", "non-ELEMENT"),
+    # A generation on two levels; a selector names at most one entry.
+    ("field-generation-twice",
+     "10403E0002000B0073756273637269626572730100040000000000010004000100000001000100010200010078010004000000000001000400010000000100010001",
+     ":subscribers[0] (generation 1).x[0]", "more than one generation"),
+]
+
 
 # --------------------------------------------------------------------------- #
 # Lua backend
@@ -381,6 +403,23 @@ def main() -> int:
                 print(f"     - {msg}")
         elif args.verbose:
             print(f"  [PASS] synthetic/{name}: {got['summary']}")
+
+    for name, hexstr, want_str, want_reason in SYNTHETIC_FIELDS:
+        total += 1
+        try:
+            fld = backend.decode(hexstr)["frame"].get("field") or {}
+            fails = []
+            if fld.get("str") != want_str:
+                fails.append(f"field {fld.get('str')!r} != {want_str!r}")
+            if want_reason not in (fld.get("malformed") or ""):
+                fails.append(f"malformed {fld.get('malformed')!r} lacks {want_reason!r}")
+        except Exception as e:
+            fails = [f"decoder raised: {e}"]
+        if fails:
+            failed += 1
+            print(f"FAIL synthetic/{name}")
+            for msg in fails:
+                print(f"     - {msg}")
 
     # A rendering expectation that never ran is a deleted assertion wearing a
     # green tick — the vector it names was renamed, moved or removed.
