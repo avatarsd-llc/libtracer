@@ -384,7 +384,7 @@ test('mesh testbed: form a cyclic multi-node mesh in band, then route across it'
       });
     const has = (seen, want) => seen.some((v) => v.every((x, i) => x === le32(want)[i]));
 
-    const unsubC = await cli.a.subscribe([...via('b', 'c'), 'sensor', 'temp'], (value) =>
+    const { unsubscribe: unsubC } = await cli.a.subscribe([...via('b', 'c'), 'sensor', 'temp'], (value) =>
       fromC.push(new Uint8Array(value)),
     );
     await cli.a.subscribe([...via('b'), 'sensor', 'temp'], (value) => fromB.push(new Uint8Array(value)));

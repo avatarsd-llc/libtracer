@@ -9,7 +9,8 @@
  * a request. So that each example can stay on its one concept and still run with no
  * C++ build, this answers the three operations they use, in memory: READ (or
  * `NOT_FOUND`), WRITE (store, then deliver to subscribers) and a `:subscribers[]`
- * write. Against a real node the same client code runs unchanged.
+ * append, answered with the new entry's slot and generation. Against a real node the same
+ * client code runs unchanged.
  */
 
 import { encode, TYPE } from '@avatarsd-llc/libtracer';
@@ -28,10 +29,19 @@ const node = (type, payload, children = []) => ({
 const errorStatus = (code) =>
   encode(node(TYPE.STATUS, null, [node(TYPE.ERROR, null, [node(TYPE.VALUE, Uint8Array.of(code & 0xff, code >> 8))])]));
 
+/** @brief The 8-byte VALUE an append answers: the entry's u32 slot, then its u32 generation (RFC-0030 §9.7). */
+const entryValue = (slot, generation) => {
+  const raw = new Uint8Array(8);
+  new DataView(raw.buffer).setUint32(0, slot, true);
+  new DataView(raw.buffer).setUint32(4, generation, true);
+  return encode(node(TYPE.VALUE, raw));
+};
+
 /** @brief Create an empty stand-in node. */
 export function standInNode() {
   const store = new Map(); // '/sensor/temp' -> encoded VALUE
   const subscribers = new Map(); // '/sensor/temp' -> [{ target, send }]
+  let generations = 0; // the last entry generation minted; never 0 for an entry
 
   /** @brief Answer one inbound frame from a peer; `send` puts a frame back on that peer's link. */
   function handle(bytes, send) {
@@ -47,8 +57,9 @@ export function standInNode() {
     }
     if (req.op === FWD_OP.WRITE && req.field) {
       const target = pathSegments(req.payload.children.find((c) => c.type === TYPE.PATH));
-      subscribers.set(key, [...(subscribers.get(key) ?? []), { target, send }]);
-      return reply(FWD_KIND.RESULT);
+      const subs = subscribers.get(key) ?? [];
+      subscribers.set(key, [...subs, { target, send }]);
+      return reply(FWD_KIND.RESULT, entryValue(subs.length, ++generations));
     }
     if (req.op === FWD_OP.WRITE) {
       const value = encode(req.payload);

@@ -36,6 +36,10 @@ import {
   deliveryClassOf,
   encodeFwd,
   encodeField,
+  decodeField,
+  decodeSubscriberEntry,
+  entryLevel,
+  FieldError,
   decodeFwd,
   firstChild,
   replyErrorCode,
@@ -363,6 +367,78 @@ test('encodeField matches the field-indexed / field-nested / field-append vector
   assert.ok(sameBytes(encodeField(':subscribers[3]'), vector('field/field-indexed')), 'field-indexed');
   assert.ok(sameBytes(encodeField(':settings.app'), vector('field/field-nested')), 'field-nested');
   assert.ok(sameBytes(encodeField(':subscribers[]'), vector('field/field-append')), 'field-append');
+});
+
+test('decodeField reads the field vectors back, by position', () => {
+  assert.deepEqual(decodeField(decode(vector('field/field-indexed'))), [
+    { name: 'subscribers', index: 3, mode: 'ELEMENT' },
+  ]);
+  assert.deepEqual(decodeField(decode(vector('field/field-append'))), [
+    { name: 'subscribers', mode: 'ELEMENT' },
+  ]);
+  assert.deepEqual(decodeField(decode(vector('field/field-nested'))), [
+    { name: 'settings', mode: 'SCALAR' },
+    { name: 'app', mode: 'SCALAR' },
+  ]);
+});
+
+test('field/element-generation: an [N] level that names one entry by its generation', () => {
+  const bin = vector('field/element-generation');
+  const level = entryLevel({ slot: 0, generation: 1 });
+  assert.ok(sameBytes(encodeField([level]), bin), 'encodeField emits the vector');
+  assert.deepEqual(decodeField(decode(bin)), [level]);
+});
+
+/** @brief A FIELD node of NAME levels, each followed by VALUEs with the raw bodies given. */
+function rawField(levels) {
+  const te = new TextEncoder();
+  const node = (type, payload) => ({ type, opt: { pl: false, ts: false, cr: false, ll: false, cw: false, tf: false }, payload, children: [], trailer: null });
+  const children = levels.flatMap(([name, values]) => [
+    node(TYPE.NAME, te.encode(name)),
+    ...values.map((v) => node(TYPE.VALUE, Uint8Array.from(v))),
+  ]);
+  return decode(encode({ type: TYPE.FIELD, opt: { pl: true, ts: false, cr: false, ll: false, cw: false, tf: false }, payload: new Uint8Array(0), children, trailer: null }));
+}
+
+test('decodeField applies the RFC-0030 §9.7 generation and index rules', () => {
+  const G = [1, 0, 0, 0];
+  const E = [1];
+  const refused = (levels, code) =>
+    assert.throws(() => decodeField(rawField(levels)), (e) => e instanceof FieldError && e.code === code);
+  // An index of any width up to 4 bytes is read by position, not by its width.
+  assert.deepEqual(decodeField(rawField([['subscribers', [[7], E]]])), [
+    { name: 'subscribers', index: 7, mode: 'ELEMENT' },
+  ]);
+  refused([['subscribers', [[0], [1, 0], E]]], FWD_ERROR.INVALID_PATH); // generation not 4 bytes
+  refused([['subscribers', [[0], G, E]], ['x', [[0], G, E]]], FWD_ERROR.INVALID_PATH); // two
+  refused([['subscribers', [[0], G, [2]]]], FWD_ERROR.INVALID_PATH); // not an ELEMENT index
+  refused([['subscribers', [[9]]]], FWD_ERROR.INVALID_PATH); // index_mode outside 0..2
+  refused([['subscribers', [[0, 0, 1, 0], E]]], FWD_ERROR.NOT_FOUND); // above 65535
+  refused([['subscribers', [[1, 0, 0, 0, 0], E]]], FWD_ERROR.NOT_FOUND); // wider than a u32
+  assert.equal(decodeField(rawField([['subscribers', [[0xff, 0xff], E]]]))[0].index, 0xffff);
+  refused([['subscribers', [[0, 0, 1, 0], [1], E]]], FWD_ERROR.INVALID_PATH); // malformed first
+});
+
+test('subscriber/append-returns-identity: the RESULT payload is the entry identity', () => {
+  const reply = decodeFwd(vector('subscriber/append-returns-identity'));
+  assert.equal(reply.op, FWD_OP.REPLY);
+  assert.equal(reply.kind, FWD_KIND.RESULT);
+  assert.deepEqual(decodeSubscriberEntry(reply.payload), { slot: 0, generation: 1 });
+  assert.throws(() => decodeSubscriberEntry(decode(encodeValue(new Uint8Array(4)))), RangeError);
+  assert.throws(() => decodeSubscriberEntry(null), RangeError);
+});
+
+test('subscriber/append-idempotent: an append the client builds byte for byte', () => {
+  const bin = vector('subscriber/append-idempotent');
+  const built = encodeFwd({
+    op: FWD_OP.WRITE,
+    dst: ['sensor', 'temp'],
+    field: ':subscribers[]',
+    src: ['x'],
+    payload: encodeSubscriber(['x']),
+  });
+  assert.ok(sameBytes(built, bin), 'encodeFwd emits the vector');
+  assert.deepEqual(decodeField(decodeFwd(bin).field), [{ name: 'subscribers', mode: 'ELEMENT' }]);
 });
 
 /** @brief The NAME segments of a decoded PATH TLV, as strings. */

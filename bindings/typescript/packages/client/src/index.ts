@@ -24,6 +24,7 @@ export type {
   ClientTransport,
   ValueHandler,
   Unsubscribe,
+  Subscription,
   ClientOptions,
 } from './client.js';
 
@@ -64,9 +65,14 @@ export {
   encodeFwd,
   encodeField,
   parseField,
+  decodeField,
+  decodeSubscriberEntry,
+  entryLevel,
+  FieldError,
+  MAX_FIELD_INDEX,
   decodeFwd,
   parseFwdTlv,
   replyErrorCode,
   replyErrorPath,
 } from './fwd.js';
-export type { FwdRequest, ParsedFwd, FieldLevel } from './fwd.js';
+export type { FwdRequest, ParsedFwd, FieldLevel, SubscriberEntry } from './fwd.js';

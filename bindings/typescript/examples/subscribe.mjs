@@ -20,8 +20,8 @@ const producer = new LibtracerClient(node.loopback());
 
 // The handler fires inline, once per delivered VALUE.
 const seen = [];
-const unsubscribe = await consumer.subscribe('/sensor/temp', (value) => seen.push(value[0]));
-console.log('subscribed to /sensor/temp');
+const { entry, unsubscribe } = await consumer.subscribe('/sensor/temp', (value) => seen.push(value[0]));
+console.log(`subscribed to /sensor/temp: entry slot ${entry.slot}, generation ${entry.generation}`);
 
 // Two writes by another client -> two deliveries, in order.
 await producer.write('/sensor/temp', encodeValue(Uint8Array.of(20)));

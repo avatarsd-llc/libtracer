@@ -45,8 +45,9 @@ import {
   fwdErrorName,
   fwdErrorPath,
   fwdErrorCodeForPath,
+  decodeSubscriberEntry,
 } from './fwd.js';
-import type { ParsedFwd, FieldLevel } from './fwd.js';
+import type { ParsedFwd, FieldLevel, SubscriberEntry } from './fwd.js';
 
 /**
  * @brief The minimal connection seam the client drives.
@@ -73,6 +74,17 @@ export type ValueHandler = (value: Uint8Array, tlv: Tlv) => void;
 
 /** @brief Detach a {@link LibtracerClient.subscribe} handler (a local detach — see its docs). */
 export type Unsubscribe = () => void;
+
+/** @brief What {@link LibtracerClient.subscribe} resolves to once the producer accepted it. */
+export interface Subscription {
+  /**
+   * @brief The producer's entry for this subscription (RFC-0030 §9.7): its slot and generation.
+   * A `:subscribers[N]` write through {@link entryLevel} reaches this entry only.
+   */
+  readonly entry: SubscriberEntry;
+  /** @brief Locally detach the handler. */
+  readonly unsubscribe: Unsubscribe;
+}
 
 /** @brief Options for {@link LibtracerClient}. */
 export interface ClientOptions {
@@ -538,17 +550,21 @@ export class LibtracerClient {
    *
    * Vector-pinned by `fwd-write-subscriber-field`.
    *
+   * The RESULT's payload is returned: a `:subscribers` append or replace that installed an
+   * edge answers its entry's identity (RFC-0030 §9.7), which {@link decodeSubscriberEntry}
+   * reads; most other writes answer none.
+   *
    * @param path     the destination path (string or segments)
    * @param selector the field selector (e.g. `":children[]"`, or parsed {@link FieldLevel}s)
    * @param valueTLV a complete payload TLV's bytes (e.g. from {@link encodeConnSpec})
-   * @returns once the responder acks `kind=RESULT`
+   * @returns the RESULT's payload TLV, or `null` when it carried none
    * @throws {FwdError} when the responder replies `kind=ERROR`
    */
   async writeField(
     path: string | string[],
     selector: string | FieldLevel[],
     valueTLV: Uint8Array,
-  ): Promise<void> {
+  ): Promise<Tlv | null> {
     const dst = splitPath(path);
     const reply = await this.request(
       (src) =>
@@ -561,7 +577,7 @@ export class LibtracerClient {
       }),
       dst,
     );
-    this.result(reply); // throws on ERROR; RESULT carries no payload
+    return this.result(reply); // throws on ERROR
   }
 
   /**
@@ -619,23 +635,25 @@ export class LibtracerClient {
    * additionally needs the producer auto-promote / flush seam (#136 / RFC-0004 §E)
    * — out of scope for this client slice. `unsubscribe()` is a LOCAL detach: it
    * stops firing `handler`, leaves every other subscription working, and does not
-   * clear the remote slot (an indexed
-   * `:subscribers[N]` field-write, which REPLACES that slot rather than adding
-   * to it — RFC-0009 §D.1).
+   * clear the remote entry. Clearing it is a write of the empty `STATUS` to
+   * `writeField(producerPath, [entryLevel(entry)], …)`, which reaches this entry only and
+   * answers NOT_FOUND once the slot holds another (RFC-0030 §9.7).
    *
    * @param producerPath the producer vertex path (string or segments)
    * @param handler      invoked with each inbound VALUE delivery
    * @param opts         the SUBSCRIBER's optional children — notably RFC-0022 §3.A's
    *                     `deliveryPolicy`, whose bit 5 asks the producer to deliver its
    *                     latched last value on join (omitted ⇒ today's behaviour)
-   * @returns a function that locally detaches `handler`
+   * @returns the producer's entry for it (its slot and generation, RFC-0030 §9.7) and a
+   *   function that locally detaches `handler`
    * @throws {FwdError} when the subscribe-write is rejected
+   * @throws {RangeError} when the producer's RESULT carries no entry identity
    */
   async subscribe(
     producerPath: string | string[],
     handler: ValueHandler,
     opts: SubscriberOptions = {},
-  ): Promise<Unsubscribe> {
+  ): Promise<Subscription> {
     const dst = splitPath(producerPath);
     const key = `sub${this.nextSubscription++}`;
     const target = [...this.replyEndpoint, key];
@@ -644,6 +662,7 @@ export class LibtracerClient {
     // first delivery before its subscribe REPLY is seen on the wire, and we must
     // not drop it. On a rejected subscribe we detach again.
     this.subscriptions.set(key, handler);
+    let entry: SubscriberEntry;
     try {
       const reply = await this.request(
         (src) =>
@@ -659,13 +678,16 @@ export class LibtracerClient {
         undefined,
         key,
       );
-      this.result(reply); // throws on ERROR
+      entry = decodeSubscriberEntry(this.result(reply)); // throws on ERROR
     } catch (err) {
       this.subscriptions.delete(key);
       throw err;
     }
-    return () => {
-      this.subscriptions.delete(key);
+    return {
+      entry,
+      unsubscribe: () => {
+        this.subscriptions.delete(key);
+      },
     };
   }
 

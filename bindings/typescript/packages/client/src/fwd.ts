@@ -150,10 +150,73 @@ export interface FieldLevel {
    */
   readonly index?: number;
   /**
+   * @brief The generation an `[N]` level names (RFC-0030 §9.7): the level then reaches the
+   * entry in slot `N` only while it holds this generation. Absent, it names whatever is there.
+   * Encoded only with an {@link FieldLevel.index}.
+   */
+  readonly generation?: number;
+  /**
    * @brief `SCALAR` (no brackets, default), `ELEMENT` (`[N]` / append `[]`), or
    * `WILDCARD` (`[*]` — subscriber-path targets only).
    */
   readonly mode?: 'SCALAR' | 'ELEMENT' | 'WILDCARD';
+}
+
+/** @brief The largest slot a `FIELD` index addresses (RFC-0030 §9.7). */
+export const MAX_FIELD_INDEX = 0xffff;
+
+/**
+ * @brief One `:subscribers` entry's identity: its slot and the generation it was minted
+ * (RFC-0030 §9.7). An append or a replace that installs an edge answers it, and an `[N]` level
+ * carrying the generation ({@link entryLevel}) names that one entry.
+ */
+export interface SubscriberEntry {
+  /** @brief The slot index, the `N` of `:subscribers[N]`. */
+  readonly slot: number;
+  /** @brief The generation the entry was minted; never 0 for an entry the wire installed. */
+  readonly generation: number;
+}
+
+/** @brief The `:subscribers[slot]` level naming `entry` by its generation. */
+export function entryLevel(entry: SubscriberEntry): FieldLevel {
+  return { name: 'subscribers', index: entry.slot, generation: entry.generation, mode: 'ELEMENT' };
+}
+
+/**
+ * @brief Read an append's or a replace's result payload: one `VALUE` of exactly 8 bytes, the
+ * `u32` slot then the `u32` generation, little-endian.
+ *
+ * Vector-pinned: `subscriber/append-returns-identity`.
+ *
+ * @param tlv the RESULT payload
+ * @returns the entry identity
+ * @throws {RangeError} when the payload is not an 8-byte `VALUE`
+ */
+export function decodeSubscriberEntry(tlv: Tlv | null): SubscriberEntry {
+  if (!tlv || tlv.type !== TYPE.VALUE || tlv.payload.length !== 8) {
+    throw new RangeError('a subscriber entry is one 8-byte VALUE');
+  }
+  const v = new DataView(tlv.payload.buffer, tlv.payload.byteOffset, 8);
+  return { slot: v.getUint32(0, true), generation: v.getUint32(4, true) };
+}
+
+/**
+ * @brief A `FIELD` selector {@link decodeField} refuses, with the registered code the C++
+ * terminus answers for it: {@link FWD_ERROR}.INVALID_PATH for a malformed selector, NOT_FOUND
+ * for an index that names no entry.
+ */
+export class FieldError extends RangeError {
+  /** @brief The registered u16 ERROR code (a {@link FWD_ERROR} value). */
+  readonly code: number;
+  /**
+   * @param code the {@link FWD_ERROR} value
+   * @param message what was refused
+   */
+  constructor(code: number, message: string) {
+    super(message);
+    this.name = 'FieldError';
+    this.code = code;
+  }
 }
 
 /**
@@ -196,11 +259,69 @@ function fieldTlv(levels: FieldLevel[]): Tlv {
       children.push(valueU8(2)); // index_mode=WILDCARD
     } else if (mode === 'ELEMENT') {
       if (level.index !== undefined) children.push(valueU32(level.index)); // [N]
+      if (level.generation !== undefined) {
+        if (level.index === undefined) throw new RangeError('a FIELD generation needs an [N] index');
+        children.push(valueU32(level.generation)); // RFC-0030 §9.7
+      }
       children.push(valueU8(1)); // index_mode=ELEMENT (append "[]" when no index)
     }
     // SCALAR: just the NAME (index_mode default 0).
   }
   return { type: TYPE.FIELD, opt: opt({ pl: true }), payload: new Uint8Array(0), children, trailer: null };
+}
+
+/**
+ * @brief Read a FIELD TLV back into its levels, as the C++ `selector_to_field` reads them.
+ *
+ * Each level is a `NAME` and then up to three `VALUE`s, read by position: none is a scalar;
+ * one is the `index_mode`; two are the index and the mode; three are the index, the
+ * generation and the mode. A generation is legal only between an index and an `ELEMENT`
+ * mode, is exactly 4 bytes, and appears at most once in a selector (RFC-0030 §9.7).
+ *
+ * Vector-pinned: `field-indexed`, `field-nested`, `field-append`, `element-generation`.
+ *
+ * @param tlv a decoded FIELD node
+ * @returns the levels
+ * @throws {FieldError} with INVALID_PATH for a level that does not start with a `NAME`, an
+ *   `index_mode` outside 0..2, a generation off an `ELEMENT` index, one that is not 4 bytes, or
+ *   a second one; then with NOT_FOUND for an index above {@link MAX_FIELD_INDEX} or wider than
+ *   4 bytes
+ */
+export function decodeField(tlv: Tlv): FieldLevel[] {
+  const invalid = (why: string) => new FieldError(FWD_ERROR.INVALID_PATH, why);
+  if (tlv.type !== TYPE.FIELD) throw invalid('not a FIELD');
+  const uint = (v: Tlv) => v.payload.reduce((acc, b, i) => (i < 4 ? acc + b * 2 ** (8 * i) : acc), 0);
+  const modes = ['SCALAR', 'ELEMENT', 'WILDCARD'] as const;
+  const levels: FieldLevel[] = [];
+  let generations = 0;
+  let noEntry = false;
+  const ch = tlv.children;
+  for (let i = 0; i < ch.length; ) {
+    if (ch[i].type !== TYPE.NAME) throw invalid('a FIELD level starts with a NAME');
+    const name = new TextDecoder('utf-8', { fatal: true }).decode(ch[i++].payload);
+    const vals: Tlv[] = [];
+    while (vals.length < 3 && ch[i]?.type === TYPE.VALUE) vals.push(ch[i++]);
+    const last = vals[vals.length - 1];
+    const mode = modes[last ? last.payload[0] ?? 0 : 0];
+    if (mode === undefined) throw invalid('an index_mode outside 0..2');
+    const index = vals.length >= 2 ? vals[0] : undefined;
+    const generation = vals.length === 3 ? vals[1] : undefined;
+    if (generation) {
+      if (mode !== 'ELEMENT') throw invalid('a generation follows an ELEMENT index');
+      if (generation.payload.length !== 4) throw invalid('a generation is exactly 4 bytes');
+      generations += 1;
+    }
+    if (index) noEntry ||= index.payload.length > 4 || uint(index) > MAX_FIELD_INDEX;
+    levels.push({
+      name,
+      ...(index ? { index: uint(index) } : {}),
+      ...(generation ? { generation: uint(generation) } : {}),
+      mode,
+    });
+  }
+  if (generations > 1) throw invalid('a selector carries at most one generation');
+  if (noEntry) throw new FieldError(FWD_ERROR.NOT_FOUND, 'the index names no entry');
+  return levels;
 }
 
 /**
