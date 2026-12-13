@@ -2235,8 +2235,15 @@ void test_client_close_behind_a_held_frame_does_not_hold_the_connection() {
     const auto bytes =
         read_until(cfd, [](const std::vector<std::byte>&) { return false; }, 2s, &closed);
     check(closed, "the server saw the connection end");
-    check(decode_all(bytes).empty(),
-          "no whole frame reached the server: no CLOSE was written into the held frame");
+    // The bytes are the start of the held frame: its header, then masked payload. Unmasked,
+    // every payload byte that arrived must be the frame's own: a CLOSE spliced in would not be.
+    const ws::header_t h = ws::detail::decode_header(bytes, false, ws::kNoPayloadCap);
+    bool own = h.status == ws::decode_status_t::OK && h.op == ws::opcode_t::BINARY && h.masked &&
+               h.len == big.size() && bytes.size() > h.size;
+    for (std::size_t i = h.size; own && i < bytes.size(); ++i)
+        own = (std::to_integer<std::uint8_t>(bytes[i]) ^ h.mask_key[(i - h.size) % 4]) == 0x11u;
+    std::printf("       the server read %zu bytes of the held frame\n", bytes.size());
+    check(own, "every byte the server read is the held frame's own: no CLOSE was written into it");
     ::close(cfd);
     ::close(lfd);
 }
