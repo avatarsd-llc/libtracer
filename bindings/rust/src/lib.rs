@@ -45,7 +45,9 @@ pub use error_registry::{
     status_with_errors, Disposition, ErrCode, ErrorId, ParsedError, Severity,
 };
 pub use field::{
-    encode_field, field_tlv, parse_field, parse_field_tlv, FieldLevel, FieldMode, MAX_FIELD_DEPTH,
+    encode_field, field_tlv, parse_field, parse_field_tlv, subscriber_entry,
+    subscriber_entry_value, FieldLevel, FieldMode, SubscriberEntry, MAX_FIELD_DEPTH,
+    MAX_FIELD_INDEX,
 };
 pub use fwd::{
     decode_fwd, encode_fwd, encode_fwd_bytes, parse_fwd_tlv, reply_error_code, reply_error_path,

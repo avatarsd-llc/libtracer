@@ -62,6 +62,11 @@ pub enum BuildError {
     /** @brief A `:field` selector was empty or malformed (`tr::path::invalid`). */
     InvalidField,
     /**
+     * @brief A `:field` index names no entry: it is above 65535, the largest slot a `FIELD`
+     * index addresses, or wider than its `u32` (`tr::path::not_found`, RFC-0030 §9.7).
+     */
+    NoEntry,
+    /**
      * @brief A structured TLV did not match its expected shape / a child had the wrong
      * type code (`tr::schema::type_mismatch`).
      */

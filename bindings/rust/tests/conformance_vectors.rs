@@ -18,13 +18,14 @@ use std::fs;
 use std::path::PathBuf;
 
 use libtracer::error_registry::ErrorId;
-use libtracer::field::FieldMode;
+use libtracer::field::{FieldLevel, FieldMode, SubscriberEntry};
 use libtracer::fwd::{fwd_kind, fwd_op, FieldSel};
 use libtracer::structured::{self, Ace, DeliveryPolicy, SettingValue};
 use libtracer::{
-    decode, decode_fwd, encode, encode_field, encode_fwd, error_code, parse_error, parse_field_tlv,
-    path_ref_element, reply_error_code, status_ok, status_with_errors, subscriber, value,
-    value_opts, value_u32, BuildError, ErrCode, FwdRequest, Opt, PathRefElement, Tlv, ValueOptions,
+    decode, decode_fwd, encode, encode_field, encode_fwd, error_code, field_tlv, name, parse_error,
+    parse_field_tlv, path_ref_element, reply_error_code, status_ok, status_with_errors, subscriber,
+    subscriber_entry, subscriber_entry_value, type_code, value, value_opts, value_u32, BuildError,
+    ErrCode, FwdRequest, Opt, PathRefElement, Tlv, ValueOptions,
 };
 
 /* ----------------------------------------------------------------- helpers --- */
@@ -956,6 +957,116 @@ fn field_nested() {
     assert_eq!(levels[1].name, "app");
     assert_eq!(levels[0].mode, FieldMode::Scalar);
     assert_eq!(levels[1].mode, FieldMode::Scalar);
+}
+
+/** @brief A FIELD TLV of `NAME` levels, each followed by the raw `VALUE` bodies given. */
+fn raw_field(levels: &[(&str, &[&[u8]])]) -> Tlv {
+    let mut children = Vec::new();
+    for (level, values) in levels {
+        children.push(name(level).unwrap());
+        children.extend(values.iter().map(|v| value(v)));
+    }
+    Tlv {
+        type_code: type_code::FIELD,
+        opt: Opt::structured(),
+        payload: Vec::new(),
+        children,
+        trailer: None,
+    }
+}
+
+#[test]
+fn field_element_generation() {
+    let bin = assert_vector_consistent("field/element-generation");
+    let entry = SubscriberEntry {
+        slot: 0,
+        generation: 1,
+    };
+    assert_eq!(
+        encode(&field_tlv(&[FieldLevel::entry("subscribers", entry)]).unwrap()),
+        bin
+    );
+    let levels = parse_field_tlv(&decode(&bin).unwrap()).unwrap();
+    assert_eq!(levels, vec![FieldLevel::entry("subscribers", entry)]);
+}
+
+/** @brief RFC-0030 §9.7's rules on a generation and an index, as the C++ decoder applies them. */
+#[test]
+fn field_generation_and_index_rules() {
+    const G: &[u8] = &[1, 0, 0, 0];
+    const ELEMENT: &[u8] = &[1];
+    let parse = |levels: &[(&str, &[&[u8]])]| parse_field_tlv(&raw_field(levels));
+    // An index of any width up to 4 bytes is read by position, not by its width.
+    let one = parse(&[("subscribers", &[&[7], ELEMENT])]).unwrap();
+    assert_eq!((one[0].index, one[0].generation), (Some(7), None));
+    // A generation that is not 4 bytes, a second one, or one before a non-ELEMENT mode.
+    assert_eq!(
+        parse(&[("subscribers", &[&[0], &[1, 0], ELEMENT])]),
+        Err(BuildError::InvalidField)
+    );
+    assert_eq!(
+        parse(&[
+            ("subscribers", &[&[0], G, ELEMENT]),
+            ("x", &[&[0], G, ELEMENT])
+        ]),
+        Err(BuildError::InvalidField)
+    );
+    assert_eq!(
+        parse(&[("subscribers", &[&[0], G, &[2]])]),
+        Err(BuildError::InvalidField)
+    );
+    assert_eq!(
+        parse(&[("subscribers", &[&[9]])]),
+        Err(BuildError::InvalidField)
+    );
+    // An index past the slot range, or wider than its u32, names no entry.
+    assert_eq!(
+        parse(&[("subscribers", &[&[0, 0, 1, 0], ELEMENT])]),
+        Err(BuildError::NoEntry)
+    );
+    assert_eq!(
+        parse(&[("subscribers", &[&[1, 0, 0, 0, 0], ELEMENT])]),
+        Err(BuildError::NoEntry)
+    );
+    let top = parse(&[("subscribers", &[&[0xFF, 0xFF], ELEMENT])]).unwrap();
+    assert_eq!(top[0].index, Some(0xFFFF));
+    // A malformed generation outranks an index that names nothing.
+    assert_eq!(
+        parse(&[("subscribers", &[&[0, 0, 1, 0], &[1], ELEMENT])]),
+        Err(BuildError::InvalidField)
+    );
+}
+
+#[test]
+fn subscriber_append_returns_identity() {
+    let bin = assert_vector_consistent("subscriber/append-returns-identity");
+    let reply = decode_fwd(&bin).unwrap();
+    assert_eq!(reply.op, fwd_op::REPLY);
+    let payload = reply.payload.unwrap();
+    let entry = subscriber_entry(&payload).unwrap();
+    assert_eq!(
+        entry,
+        SubscriberEntry {
+            slot: 0,
+            generation: 1
+        }
+    );
+    assert_eq!(subscriber_entry_value(entry), payload);
+    assert_eq!(
+        subscriber_entry(&value_u32(1)),
+        Err(BuildError::TypeMismatch)
+    );
+}
+
+#[test]
+fn subscriber_append_idempotent() {
+    let bin = assert_vector_consistent("subscriber/append-idempotent");
+    let append = decode_fwd(&bin).unwrap();
+    assert_eq!(append.op, fwd_op::WRITE);
+    let levels = parse_field_tlv(append.field.as_ref().unwrap()).unwrap();
+    assert_eq!(levels, vec![FieldLevel::append("subscribers")]);
+    let target = structured::subscriber_target_path(append.payload.as_ref().unwrap()).unwrap();
+    assert_eq!(target.as_deref(), Some("/x"));
 }
 
 /* ----------------------------------------------------- Unit 6 — structured --- */
