@@ -60,6 +60,16 @@ template <std::unsigned_integral T = std::uint64_t>
     }
 }
 
+// Checked wherever the header is compiled, so a 32-bit build checks its own branch of load_le:
+// byte order, and zero-fill past a short span.
+static_assert([] {
+    constexpr std::byte b[8] = {std::byte{0x11}, std::byte{0x22}, std::byte{0x33}, std::byte{0x44},
+                                std::byte{0x55}, std::byte{0x66}, std::byte{0x77}, std::byte{0x88}};
+    const std::span<const std::byte> s(b);
+    return load_le(s) == 0x8877665544332211ull && load_le(s.first(3)) == 0x332211ull &&
+           load_le(s.first(5)) == 0x5544332211ull;
+}());
+
 /**
  * @brief Store the low `width` bytes of `value`, little-endian, into `out[0..width)`.
  *
