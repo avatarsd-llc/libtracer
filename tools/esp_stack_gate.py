@@ -90,7 +90,12 @@ STACK_PINS = {
     # the write context, whose 32 B moved from handler_write (80 -> 64 B) into
     # handler_write_rope (144 -> 208 B). The last 16 B is one more saved register in
     # handler_write_rope. Measured in the pinned IDF image (transport_footprint, esp32c6).
-    "borrowed": 5376,
+    # #1932: +16 B in op_resolver_t::resolve's arena instantiation (880 -> 896 B): the 12-byte
+    # identity VALUE an append's RESULT carries, plus field_path_t +4 B on ILP32 (its entry
+    # generation). The selector now decodes into the caller's field_path_t, which removed a
+    # whole copy and returned 48 B of that frame's growth. Measured in the pinned IDF image
+    # (transport_footprint, esp32c6).
+    "borrowed": 5392,
     # #2871: 6,864 B at 9964668f0, cut by 352 B by the same reply table and framing merges; the
     # multi-link terminus (rope tier) keeps its name copy. (Receive and terminus path alone:
     # 5,776 B at v0.21.0, 6,048 B at 9964668f0, 5,792 B here.)
@@ -102,7 +107,10 @@ STACK_PINS = {
     # #3070: +16 B in on_frame_rope_impl (608 -> 624 B), the mount descent carries the resolved
     # session to the egress. Measured in the pinned IDF image (transport_footprint, esp32c6).
     # #3060: +80 B, the same five frames as the borrowed row.
-    "owning": 6720,
+    # #1932: +48 B in op_resolver_t::resolve's view instantiation (2,032 -> 2,080 B), for the
+    # same two causes as the borrowed row: the 12-byte identity VALUE and field_path_t +4 B on
+    # ILP32.
+    "owning": 6768,
 }
 
 ROOT = r"^tr::net::esp_ws_client_link_t::recv_loop\(\)$"

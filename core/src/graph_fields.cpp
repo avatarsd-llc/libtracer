@@ -531,6 +531,50 @@ namespace {
     return {};
 }
 
+namespace {
+
+/** @brief The two things a SUBSCRIBER record says that make it a distinct subscription:
+ *         its first `PATH` child's bytes and its delivery policy word. */
+struct subscription_key_t {
+    std::span<const std::byte> path;
+    std::uint16_t policy = 0;
+    bool operator==(const subscription_key_t& o) const noexcept {
+        return policy == o.policy && std::ranges::equal(path, o.path);
+    }
+};
+
+/** @brief @p record's subscription key, read the way `parse_subscriber_tlv` reads it. */
+[[nodiscard]] subscription_key_t subscription_key(const view::view_t& record) noexcept {
+    subscription_key_t k;
+    const auto tlv = wire::tlv_node_t::over(record);
+    if (!tlv) return k;
+    bool named = false;
+    for (const tlv_node_t child : tlv->children()) {
+        if (child.type() == type_t::PATH && !named) {
+            k.path = child.body();
+            named = true;
+        } else if (child.type() == type_t::SETTINGS) {
+            const wire::config_reader_t qos(&child);
+            if (const std::optional<std::uint16_t> word = qos.u16("delivery_policy"))
+                k.policy = *word;
+        }
+    }
+    return k;
+}
+
+/** @brief Whether @p edge is the entry @p field names: any edge when the address carries no
+ *         generation, else only a live edge with that generation (RFC-0030 §9.7). */
+[[nodiscard]] bool names_entry(const field_path_t& field, const edge_view_t& edge) noexcept {
+    const std::optional<std::uint32_t> want = field.steps.generation();
+    return !want || (!edge.empty() && edge.generation() == *want);
+}
+
+}  // namespace
+
+bool same_subscription(const view::view_t& live, const view::view_t& offered) noexcept {
+    return subscription_key(live) == subscription_key(offered);
+}
+
 /**
  * @brief The `:`-field surface: one handler pair per colon field, and the ONE table both doors
  *        dispatch on (#1711).
@@ -597,7 +641,9 @@ struct graph_t::field_surface_t {
             g.acl_judge(v, caller, acl_right_t::READ) != gate_verdict_t::ALLOWED)
             return std::unexpected(status_t::PERMISSION_DENIED);
         if (sel != field_sel_t::SLOT) return std::unexpected(status_t::SCHEMA_NOT_FOUND);
-        if (std::optional<view::view_t> sv = v->edge_source(field.steps[0].index))
+        // An address with a generation names that entry only (RFC-0030 §9.7).
+        if (std::optional<view::view_t> sv =
+                v->edge_source(field.steps[0].index, field.steps.generation()))
             return g.composed_or_backpressure(view::rope_t{*sv});  // clone, no byte copy
         return std::unexpected(status_t::NOT_FOUND);
     }
@@ -647,9 +693,19 @@ struct graph_t::field_surface_t {
             // (`graph_t::may_write_slot`). The append is gated inside `admit_subscriber`
             // alone, by the same two rights.
             slot = field.steps[0].index;
-            if (!g.may_write_slot(v, *slot, ctx.subject, edge)) {
-                constexpr status_t kDenied[] = {status_t::PERMISSION_DENIED, status_t::NOT_FOUND};
-                return std::unexpected(kDenied[v->retire_gen() != gen]);
+            // An address that carries a generation names one entry (RFC-0030 §9.7): the edge
+            // the gate judged, only while its generation is that one. Any other slot content,
+            // a cleared slot included, is NOT_FOUND for the clear and the replace alike. One
+            // refusal, indexed: the gate's verdict first (DENIED, or NOT_FOUND once the
+            // registration moved), so the generation tells a caller without the rights nothing.
+            const bool allowed = g.may_write_slot(v, *slot, ctx.subject, edge);
+            const std::size_t refusal = !allowed * (1u + (v->retire_gen() != gen)) +
+                                        allowed * 2u * !names_entry(field, edge);
+            if (refusal != 0) {
+                // Entry 0 is never read: it is the admitted case.
+                constexpr status_t kRefused[] = {status_t::NOT_FOUND, status_t::PERMISSION_DENIED,
+                                                 status_t::NOT_FOUND};
+                return std::unexpected(kRefused[refusal]);
             }
             // §D.1 is payload-DISCRIMINATING. Before it, every indexed write cleared the slot
             // payload-blind, so a peer writing a SUBSCRIBER to slot N — plainly meaning to
@@ -734,6 +790,7 @@ struct graph_t::field_surface_t {
         if (!ctx.subject.empty()) {
             subscriber_remote_t* const r = s.make_remote(g.table_source(), ctx.subject);
             if (r == nullptr) return std::unexpected(status_t::BACKPRESSURE);
+            r->generation = g.mint_entry_generation();  // the entry's identity (RFC-0030 §9.7)
             r->link = ctx.session_link;
             const std::string_view keys[] = {ctx.subject, ctx.session};
             session = keys[ctx.session_link.valid()];
@@ -741,8 +798,9 @@ struct graph_t::field_surface_t {
         // The single admission step (ADR-0049): READ gate → append (or replace at
         // `slot` — §D.1's "admitted through the same admission door") → latch. A field-write
         // subscribe returns no host handle — discard it.
-        if (const auto r =
-                g.admit_subscriber(v, std::move(s), ctx.subject, slot, {}, &edge, session);
+        std::uint32_t generation = 0;  // a duplicate's, which this door does not answer
+        if (const auto r = g.admit_subscriber(v, std::move(s), ctx.subject, slot, {}, &edge,
+                                              session, &generation);
             !r) {
             const status_t refused[] = {r.error(), status_t::NOT_FOUND};
             return std::unexpected(refused[slot && v->retire_gen() != gen]);
@@ -1150,12 +1208,23 @@ struct graph_t::field_surface_t {
             if (row.name == head) return &row;
         return nullptr;
     }
+
+    /**
+     * @brief True when @p field carries a generation that @p row has no entry for: only a
+     *        `:subscribers` entry has one (RFC-0030 §9.7), so on every other field the address
+     *        names nothing, NOT_FOUND on both doors. Above every gate, like the NAME check:
+     *        no field but `:subscribers` holds a generation, whoever asks.
+     */
+    [[nodiscard]] static bool names_no_entry(const row_t& row, const field_path_t& field) noexcept {
+        return field.steps.generation().has_value() && row.write != &write_subscribers;
+    }
 };
 
 result_t<void> graph_t::field_write(vertex_t* v, const field_path_t& field,
                                     const view::view_t& value, const write_ctx_t& ctx) {
     const field_surface_t::row_t* row = field_surface_t::find(field.steps[0].name);
     if (row == nullptr || row->write == nullptr) return std::unexpected(status_t::SCHEMA_NOT_FOUND);
+    if (field_surface_t::names_no_entry(*row, field)) return std::unexpected(status_t::NOT_FOUND);
     return row->write(*this, v, field, value, ctx);
 }
 
@@ -1172,6 +1241,7 @@ result_t<value_ref_t> graph_t::read_field_composed(vertex_handle_t vh, const fie
     // holds.
     const field_surface_t::row_t* row = field_surface_t::find(field.steps[0].name);
     if (row == nullptr) return std::unexpected(status_t::SCHEMA_NOT_FOUND);
+    if (field_surface_t::names_no_entry(*row, field)) return std::unexpected(status_t::NOT_FOUND);
     vertex_t* const v = vh.get();
     const bool checked = subject_lookup_.installed() && !caller.empty();
     // The generation is read only when a re-test is due.

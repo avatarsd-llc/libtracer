@@ -29,6 +29,7 @@
 #include <deque>
 #include <optional>
 #include <span>
+#include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -241,6 +242,71 @@ void remote_append() {
     check(stored_u32(n.ga, n.probe) == 31u, "  a write at B lands on A's /probe");
 }
 
+/** @brief An append's RESULT: its entry identity, one 8-byte VALUE (RFC-0030 §9.7). */
+std::optional<tr::wire::pair_t> identity_of(const got_t& g) {
+    if (!g.reply || g.reply->children.size() < 5) return std::nullopt;
+    const auto& p = g.reply->children[4];
+    if (p.type != type_t::VALUE || p.payload.size() != tr::wire::kPairBytes) return std::nullopt;
+    return tr::wire::pair_load_le(p.payload);
+}
+
+void remote_unsubscribe_by_identity() {
+    std::printf("append answers its identity; a retry finds it; a clear by identity removes it\n");
+    pair_t n;
+    const path_t reply_to("/probe");
+    const auto sub = b_subscriber(b_path({"probe"}));
+    const path_t append("/net/mem/b/sensor/temp:subscribers[]");
+    got_t got;
+    fwd_router_t::origin_t slot{&on_got, &got};
+    check(n.a.originate(slot, fwd_op_t::WRITE, append, sub, &reply_to).has_value(),
+          "  append accepted");
+    n.to_b();
+    n.to_a();
+    const auto id = identity_of(got);
+    check(id && id->generation != 0, "  the RESULT is the entry's slot and generation");
+    // The same append again, as a requester whose first reply was lost would send it.
+    got_t again;
+    fwd_router_t::origin_t retry{&on_got, &again};
+    check(n.a.originate(retry, fwd_op_t::WRITE, append, sub, &reply_to).has_value(),
+          "  retry accepted");
+    n.to_b();
+    n.to_a();
+    check(id && identity_of(again) && identity_of(again)->index == id->index &&
+              identity_of(again)->generation == id->generation,
+          "  the retry answers the same entry");
+    (void)n.gb.write(n.temp, make_value(b_value_u32(41)));
+    check(n.b_to_a.q_.size() == 1, "  one delivery per write");
+    n.to_a();
+    if (!id) return;
+    // Removal by identity, one round trip. A stale generation first: not_found, nothing goes.
+    const auto entry =
+        path_t::parse("/net/mem/b/sensor/temp:subscribers[" + std::to_string(id->index) + "]");
+    check(entry.has_value(), "  the entry's address parses");
+    if (!entry) return;
+    path_t stale = *entry;
+    check(stale.set_generation(id->generation + 1), "  a [N] address takes a generation");
+    const std::vector<std::byte> clear{std::byte{0x09}, std::byte{0}, std::byte{0}, std::byte{0}};
+    got_t refused;
+    fwd_router_t::origin_t s2{&on_got, &refused};
+    check(n.a.originate(s2, fwd_op_t::WRITE, stale, clear).has_value(), "  stale clear sent");
+    n.to_b();
+    n.to_a();
+    check(kind_of(refused) == static_cast<std::uint8_t>(reply_kind_t::ERROR),
+          "  a stale generation is refused");
+    path_t exact = *entry;
+    check(exact.set_generation(id->generation), "  the exact identity");
+    got_t cleared;
+    fwd_router_t::origin_t s3{&on_got, &cleared};
+    check(n.a.originate(s3, fwd_op_t::WRITE, exact, clear).has_value(), "  clear sent");
+    n.to_b();
+    n.to_a();
+    check(kind_of(cleared) == static_cast<std::uint8_t>(reply_kind_t::RESULT), "  cleared");
+    (void)n.gb.write(n.temp, make_value(b_value_u32(42)));
+    check(n.b_to_a.q_.empty(), "  nothing delivers once it is gone");
+    check(!path_t("/net/mem/b/sensor/temp").set_generation(1),
+          "  a path with no [N] step takes no generation");
+}
+
 void reordered_replies() {
     std::printf("two outstanding READs answered in reverse order\n");
     pair_t n;
@@ -323,6 +389,7 @@ int main() {
     remote_read();
     remote_write();
     remote_append();
+    remote_unsubscribe_by_identity();
     reordered_replies();
     cancelled();
     local_terminus();

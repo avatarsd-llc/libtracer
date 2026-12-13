@@ -2068,6 +2068,43 @@ class vertex_t {
     // -- subscription edges -----------------------------------------------------------
 
     /**
+     * @brief Whether a live entry's retained SUBSCRIBER record names the same target and
+     *        delivery policy as an offered one (RFC-0030 §9.7 rule 2).
+     *
+     * Supplied by the graph, which owns the record grammar: the vertex compares what it holds
+     * itself (the local target and the return route) and asks this for the rest.
+     */
+    using same_subscription_fn_t = bool (*)(const view::view_t& live,
+                                            const view::view_t& offered) noexcept;
+    /** @brief What @ref add_edge found instead of appending: a live entry the append
+     *         duplicates, and that entry's generation. */
+    struct edge_match_t {
+        bool found = false;           /**< @brief A live entry matched; nothing was appended. */
+        std::uint32_t generation = 0; /**< @brief Its generation (0: it has no cold half). */
+    };
+
+    /**
+     * @brief The live entry an append of @p s duplicates (RFC-0030 §9.7 rule 2), read under the
+     *        vertex lock: its slot, with @p match filled, or @ref kNoSlot.
+     *
+     * For an append refused before @ref add_edge runs: a retry of a live subscription still
+     * answers that entry's identity. A null @p same looks nothing up. Cold, like the check
+     * @ref add_edge makes.
+     */
+    [[nodiscard, gnu::noinline, gnu::cold]] std::size_t duplicate_of(const subscriber_t& s,
+                                                                     same_subscription_fn_t same,
+                                                                     edge_match_t& match) noexcept {
+        const std::lock_guard lock(vertex_stripe_of(this).m);
+        const edge_block_t* const b = edges_locked();
+        const std::size_t at =
+            b != nullptr && same != nullptr ? live_duplicate(*b, s, same) : kNoSlot;
+        if (at == kNoSlot) return kNoSlot;
+        const pub_edge_t& e = b->published()[at];
+        match = {.found = true, .generation = e.remote.generation()};
+        return e.slot;
+    }
+
+    /**
      * @brief Append a subscription edge; atomically snapshot the transient-local
      *        durability latch when @p latch is non-null.
      *
@@ -2092,6 +2129,11 @@ class vertex_t {
      * ADR-0049's Dekker pairing against a skipping publisher is byte-for-byte the one #708
      * landed. Displaced arrays are scanned AFTER the lock is dropped, on this thread.
      *
+     * With @p same given, an append that names the same subscription as a live entry (the
+     * same target and, by @p same, the same SUBSCRIBER record target and delivery policy)
+     * installs nothing (RFC-0030 §9.7 rule 2): it answers that entry's slot and fills
+     * @p match, which must then be non-null, with its generation. No latch is taken for it.
+     *
      * @return The occupied slot's index (the `:subscribers[N]` slot number), or @ref kNoSlot
      *         when the edge array could not be allocated, or when every slot up to
      *         `pub_edge_t::kMaxSlot` is taken (an ILP32 cap, #1533) — nothing was admitted
@@ -2099,13 +2141,23 @@ class vertex_t {
      *         (an append may leave one more cleared slot at the end of the table).
      */
     std::size_t add_edge(subscriber_t s, edge_latch_t* latch = nullptr,
-                         tr::mem::block_source_t& tables = tr::mem::table_source()) {
+                         tr::mem::block_source_t& tables = tr::mem::table_source(),
+                         same_subscription_fn_t same = nullptr, edge_match_t* match = nullptr) {
         edge_block_t* b = nullptr;
         std::size_t idx = kNoSlot;
         {
             const std::lock_guard lock(vertex_stripe_of(this).m);
             b = ensure_edges(tables);
             if (b == nullptr) return kNoSlot;  // OOM on the block itself: admit nothing
+            // A duplicate append installs nothing and answers the live entry (RFC-0030 §9.7
+            // rule 2), decided under this lock so two identical appends cannot both land.
+            if (same != nullptr) {
+                if (const std::size_t at = live_duplicate(*b, s, same); at != kNoSlot) {
+                    const pub_edge_t& e = b->published()[at];
+                    *match = {.found = true, .generation = e.remote.generation()};
+                    return e.slot;
+                }
+            }
             // The lowest free slot: the first index the live entries, in slot order, skip — or
             // one past the end of the table (#2737: there is no table to search).
             idx = 0;
@@ -2601,15 +2653,19 @@ class vertex_t {
     /**
      * @brief The stored SUBSCRIBER TLV view of the active slot @p idx (a `:subscribers[N]`
      *        read) — a refcount clone, no byte copy; `nullopt` for a missing / inactive /
-     *        TLV-less (in-process sugar) slot.
+     *        TLV-less (in-process sugar) slot, and, when @p generation is given, for an entry
+     *        whose generation is another (RFC-0030 §9.7), compared under the same lock.
      */
-    [[nodiscard]] std::optional<view::view_t> edge_source(std::size_t idx) {
+    [[nodiscard]] std::optional<view::view_t> edge_source(
+        std::size_t idx, std::optional<std::uint32_t> generation = std::nullopt) {
         const std::lock_guard lock(vertex_stripe_of(this).m);
         const edge_block_t* b = edges_locked();
         if (b == nullptr) return std::nullopt;
         const std::size_t at = live_entry(*b, idx);
         if (at == kNoSlot) return std::nullopt;
-        const view::view_t& v = b->pub.load(std::memory_order_relaxed)->views()[at];
+        const edge_pub_t* const p = b->pub.load(std::memory_order_relaxed);
+        if (generation && p->entries()[at].remote.generation() != *generation) return std::nullopt;
+        const view::view_t& v = p->views()[at];
         if (v.owner) return v;  // clone (refcount bump)
         return std::nullopt;
     }
@@ -3686,6 +3742,38 @@ class vertex_t {
             ++n;
         }
         return n;
+    }
+
+    /**
+     * @brief The published position of a live entry that @p s duplicates, or @ref kNoSlot.
+     *
+     * The same subscription is no callback on the live entry (an offered edge that carries a
+     * record never has one), the same local target, the same
+     * return route bytes over the same link when there is a route, and a SUBSCRIBER record
+     * that @p same judges to name the same target and policy. A suspended entry is live and
+     * matches; a cleared one does not. Out of line and cold: only an append that carries a
+     * record runs it, and it walks every entry.
+     */
+    [[nodiscard, gnu::noinline, gnu::cold]] static std::size_t live_duplicate(
+        const edge_block_t& b, const subscriber_t& s, same_subscription_fn_t same) noexcept {
+        if (s.source_view.empty()) return kNoSlot;  // only an append with a record is checked
+        const std::span<const pub_edge_t> live = b.published();
+        const view::view_t* const views = b.published_views();
+        const subscriber_remote_t* const ours = s.remote.get();
+        const std::span<const std::byte> route =
+            ours != nullptr ? ours->return_route.bytes() : std::span<const std::byte>{};
+        for (std::size_t i = 0; i < live.size(); ++i) {
+            const pub_edge_t& e = live[i];
+            const subscriber_remote_t* const theirs = e.remote.get();
+            const std::span<const std::byte> their_route =
+                theirs != nullptr ? theirs->return_route.bytes() : std::span<const std::byte>{};
+            if (e.cleared || e.callback != nullptr || !same_record(e.target_key, s.target_key) ||
+                !std::ranges::equal(route, their_route) ||
+                (!route.empty() && theirs->link != ours->link) || !same(views[i], s.source_view))
+                continue;
+            return i;
+        }
+        return kNoSlot;
     }
 
     /** @brief Is @p e the edge @p seen was read from? Its whole identity: the callback and its

@@ -35,4 +35,13 @@ namespace tr::graph {
 [[nodiscard]] result_t<void> parse_wire_subscriber(const view::view_t& record, subscriber_t& s,
                                                    mem::block_source_t& src);
 
+/**
+ * @brief Whether two SUBSCRIBER records name the same target and the same delivery policy
+ *        (RFC-0030 §9.7 rule 2): the first `PATH` child's bytes, and the `delivery_policy`
+ *        the admission parse reads (the last `SETTINGS` one, 0 when absent). Every other
+ *        child is ignored, as the parse ignores it. Defined in `graph_fields.cpp`.
+ */
+[[nodiscard]] bool same_subscription(const view::view_t& live,
+                                     const view::view_t& offered) noexcept;
+
 }  // namespace tr::graph

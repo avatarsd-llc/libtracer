@@ -3441,7 +3441,8 @@ result_t<subscription_t> graph_t::admit_subscriber(vertex_t* v, subscriber_t s,
                                                    std::string_view caller,
                                                    std::optional<std::size_t> slot,
                                                    link_id_t link_token, const edge_view_t* expect,
-                                                   std::string_view session) {
+                                                   std::string_view session,
+                                                   std::uint32_t* generation_out) {
     // The single admission step (ADR-0049): every door lands here, so the READ gate
     // and the transient-local durability latch apply UNIFORMLY — which invariants fire no
     // longer depends on which door an edge entered through.
@@ -3499,6 +3500,9 @@ result_t<subscription_t> graph_t::admit_subscriber(vertex_t* v, subscriber_t s,
             ? observed_t{s.source_view,
                          v->edge_source(slot.value_or(vertex_t::kNoSlot)).value_or(view::view_t{})}
             : observed_t{};
+    // An append that carries a SUBSCRIBER record is checked for a duplicate under the slot
+    // verb's lock (RFC-0030 §9.7 rule 2); a replace names its slot and never is.
+    vertex_t::edge_match_t match;
     // The link hold (#1816): a clone of the admitted edge's cold half, so its delivery link
     // can be named after `s` is moved into the slot, and the cold half a replace displaces.
     const remote_ptr_t admitted = s.remote;
@@ -3566,8 +3570,17 @@ result_t<subscription_t> graph_t::admit_subscriber(vertex_t* v, subscriber_t s,
                                      status_t::PERMISSION_DENIED, status_t::NOT_FOUND};
     if (slot ? !v->has_edges() : !v->reserve_edges(*tables_))
         return std::unexpected(kRefusal[!slot]);
-    if (!session_event(session_event_t::kind_t::ADMIT, session, v, caller))
-        return std::unexpected(status_t::BACKPRESSURE);
+    // A refused ADMIT has taken nothing. An append that retries a live subscription still
+    // answers that entry (RFC-0030 §9.7 rule 2), so the refusal looks for it first; a replace
+    // names its own slot and is not looked up.
+    if (!session_event(session_event_t::kind_t::ADMIT, session, v, caller)) {
+        constexpr vertex_t::same_subscription_fn_t kLookup[] = {&same_subscription, nullptr};
+        const std::size_t live = v->duplicate_of(s, kLookup[slot.has_value()], match);
+        *generation_out = match.generation;
+        const result_t<subscription_t> answer[] = {std::unexpected(status_t::BACKPRESSURE),
+                                                   subscription_t{v, live}};
+        return answer[live != vertex_t::kNoSlot];
+    }
     hold_link(delivery_link(admitted), true);
     // A refused entry runs no slot verb: the landing below is held to the ceiling generation,
     // which `bound_generation_matches` never accepts (vertex_handle.hpp pins that clause with a
@@ -3580,8 +3593,11 @@ result_t<subscription_t> graph_t::admit_subscriber(vertex_t* v, subscriber_t s,
     // could not carry the edge (#477 / #635: publishing the new edge array is the one
     // allocation an append now makes), BACKPRESSURE being the injected-resource status
     // (ADR-0060 §3), the same one the store leg answers on exhaustion.
+    // A duplicate (RFC-0030 §9.7 rule 2) swapped nothing in and added no listener, which is
+    // how a swap of a live edge is counted: its speculative raise goes back.
     constexpr vertex_t::edge_replace_t kAppended[] = {vertex_t::edge_replace_t::FILLED_EMPTY,
-                                                      vertex_t::edge_replace_t::REFUSED};
+                                                      vertex_t::edge_replace_t::REFUSED,
+                                                      vertex_t::edge_replace_t::REPLACED_ACTIVE};
     // What each outcome gives back of the speculative count, indexed by `edge_replace_t`. Only
     // filling a CLEARED slot is genuinely a new listener, and a displaced SUSPENDED edge was
     // never counted (#1533), so it is an add too. Swapping a live one leaves the count be, and
@@ -3620,8 +3636,8 @@ result_t<subscription_t> graph_t::admit_subscriber(vertex_t* v, subscriber_t s,
                 r = v->replace_edge(*slot, std::move(s), *expect, &latch, &displaced);
                 idx = *slot;
             } else {
-                idx = v->add_edge(std::move(s), &latch, *tables_);
-                r = kAppended[idx == vertex_t::kNoSlot];
+                idx = v->add_edge(std::move(s), &latch, *tables_, &same_subscription, &match);
+                r = kAppended[(idx == vertex_t::kNoSlot) + 2u * match.found];
             }
             refusal = std::to_underlying(r);
             note_subscribers(v, -kGiveBack[refusal]);
@@ -3632,6 +3648,14 @@ result_t<subscription_t> graph_t::admit_subscriber(vertex_t* v, subscriber_t s,
     if (r <= vertex_t::edge_replace_t::EDGE_CHANGED) {
         release_admission(admitted, v);
         return std::unexpected(kRefusal[refusal]);
+    }
+    // A duplicate landed nothing: its record goes back whole, as a refusal's does, and it
+    // answers the live entry it matched, which changed in no way an observer could see. Only
+    // an append that carries a record can be one, and its door passes `generation_out`.
+    if (match.found) {
+        release_admission(admitted, v);
+        *generation_out = match.generation;
+        return subscription_t{v, idx};
     }
     // The displaced edge's record goes back next, right behind the slot verb as a clear's does,
     // so a replace is net zero on every charge before the observer's two calls or the latched
@@ -3899,10 +3923,12 @@ bool graph_t::sample_stats(std::string_view seam_class, std::string_view seam_na
     return sink.fn(sink.ctx, seam_class, seam_name, out);
 }
 
-result_t<void> graph_t::subscribe_wire(vertex_handle_t vh, view::view_t source_view,
-                                       view::view_t return_route, std::string_view link,
-                                       view::view_t reverse_route, std::string_view caller,
-                                       link_id_t link_token, link_pair_t link_pair) {
+result_t<subscriber_entry_t> graph_t::subscribe_wire(vertex_handle_t vh, view::view_t source_view,
+                                                     view::view_t return_route,
+                                                     std::string_view link,
+                                                     view::view_t reverse_route,
+                                                     std::string_view caller, link_id_t link_token,
+                                                     link_pair_t link_pair) {
     vertex_t* v = vh.get();
     // The route is this door's precondition, not an optional extra (#1055). This door's edge
     // delivers over the RETURN ROUTE and nowhere else: when `dispatch_edge` gated its remote
@@ -4000,6 +4026,7 @@ result_t<void> graph_t::subscribe_wire(vertex_handle_t vh, view::view_t source_v
     // The link is a pair, not a name (#1941): delivery resolves it without a string compare.
     subscriber_remote_t* const r = s.make_remote(*tables_, gate_ctx);
     if (r == nullptr) return std::unexpected(status_t::BACKPRESSURE);
+    r->generation = mint_entry_generation();  // the entry's identity (RFC-0030 §9.7)
     r->link = link_pair;
     r->return_route = std::move(return_route);
     // The completed reverse bound route (RFC-0024 §7.1 amendment 1) — empty for every
@@ -4012,13 +4039,15 @@ result_t<void> graph_t::subscribe_wire(vertex_handle_t vh, view::view_t source_v
     r->lane_depth = static_cast<std::uint16_t>(
         std::min<std::uint32_t>(v->retention_depth(), std::numeric_limits<std::uint16_t>::max()));
     r->lane_reliable = v->ring_reliable();
-    // A wire subscribe carries no host handle back — discard the slot (unsubscribe is the
-    // wire :subscribers[N] clear, not this door's return).
-    if (const auto r2 = admit_subscriber(v, std::move(s), gate_ctx, std::nullopt, link_token,
-                                         nullptr, delivery_link);
-        !r2)
-        return std::unexpected(r2.error());
-    return {};
+    // A wire subscribe carries no host handle back: it answers the entry's identity, which a
+    // `:subscribers[N]` address carrying that generation names (RFC-0030 §9.7).
+    // Its own generation, unless the append duplicated a live entry, whose it then answers.
+    std::uint32_t generation = r->generation;
+    const auto r2 = admit_subscriber(v, std::move(s), gate_ctx, std::nullopt, link_token, nullptr,
+                                     delivery_link, &generation);
+    if (!r2) return std::unexpected(r2.error());
+    return subscriber_entry_t{.slot = static_cast<std::uint32_t>(r2->slot_),
+                              .generation = generation};
 }
 
 result_t<view::view_t> graph_t::read_children(vertex_t* v) const {

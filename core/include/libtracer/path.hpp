@@ -21,6 +21,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -128,12 +129,32 @@ class field_steps_t {
         s_[n_++] = step;
         return true;
     }
-    /** @brief Equality over the held steps (unused slots never compare). */
-    bool operator==(const field_steps_t& o) const noexcept { return std::ranges::equal(*this, o); }
+    /**
+     * @brief The entry generation an `ELEMENT` level carried after its index (RFC-0030 §9.7),
+     *        or none.
+     *
+     * One per path, not one per step: only a `:subscribers[N]` entry has a generation, and the
+     * wire decode refuses a second one. It sits in the padding after the step count, so a field
+     * path is no wider on a 64-bit target.
+     */
+    [[nodiscard]] std::optional<std::uint32_t> generation() const noexcept {
+        return has_gen_ ? std::optional<std::uint32_t>{gen_} : std::nullopt;
+    }
+    /** @brief Set the generation @ref generation answers. */
+    void set_generation(std::uint32_t g) noexcept {
+        gen_ = g;
+        has_gen_ = true;
+    }
+    /** @brief Equality over the held steps (unused slots never compare) and the generation. */
+    bool operator==(const field_steps_t& o) const noexcept {
+        return generation() == o.generation() && std::ranges::equal(*this, o);
+    }
 
    private:
     std::array<field_step_t, kMaxFieldDepth> s_{};
     std::uint8_t n_ = 0;
+    bool has_gen_ = false;
+    std::uint32_t gen_ = 0;
 };
 
 /**
@@ -241,6 +262,16 @@ class path_t {
      * long as the field path is used (`auto f = path_t::parse(t)->field();` dangles).
      */
     [[nodiscard]] const field_path_t& field() const noexcept;
+    /**
+     * @brief Name one `:subscribers[N]` entry by its generation (RFC-0030 §9.7): the address
+     *        then reaches that entry only while it still holds the slot, and resolves NOT_FOUND
+     *        once the slot was cleared or reused, for a read, a replace and a clear alike.
+     *
+     * The generation is the one an append answered with the slot. The text form has no
+     * spelling for it; on the wire it follows the `[N]` index in the `FIELD` level.
+     * @return false, changing nothing, when the path has no `[N]` field step to carry it.
+     */
+    [[nodiscard]] bool set_generation(std::uint32_t generation) noexcept;
     /** @brief The number of segments in the path. */
     [[nodiscard]] std::size_t segment_count() const noexcept { return segments_; }
 

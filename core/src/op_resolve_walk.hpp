@@ -40,6 +40,7 @@
 #include "libtracer/mem_heap.hpp"
 #include "libtracer/op_resolve.hpp"
 #include "libtracer/packed_path.hpp"
+#include "libtracer/pair.hpp"
 #include "libtracer/path_pair.hpp"
 #include "libtracer/pin_instrument.hpp"
 #include "libtracer/tlv_emit.hpp"
@@ -397,16 +398,19 @@ template <class N>
 enum class index_mode_t : std::uint8_t { SCALAR = 0, ELEMENT = 1, WILDCARD = 2 };
 
 /**
- * @brief Decode a FIELD selector node into the graph's field_path_t, refusing a wildcard the
+ * @brief Decode a FIELD selector node into the caller's field_path_t @p fp, refusing a wildcard the
  *        terminus does not serve.
  *
- * Each level is a NAME followed by 0/1/2 VALUE children: 0 => SCALAR; 1 => index_mode only
- * (ELEMENT append "[]" or WILDCARD "[*]"); 2 => [index u32, index_mode u8] ("[N]").
+ * Each level is a NAME followed by 0 to 3 VALUE children: 0 => SCALAR; 1 => index_mode only
+ * (ELEMENT append "[]" or WILDCARD "[*]"); 2 => [index u32, index_mode u8] ("[N]"); 3 =>
+ * [index u32, generation u32, index_mode u8], an ELEMENT `[N]` naming one entry by its
+ * generation (RFC-0030 §9.7).
  *
- * The VALUEs are shifted through a two-slot register as they are read, so the LAST one read
- * is always the index_mode and the one before it the index: zero VALUEs leave both at 0
- * (SCALAR, no index) and one leaves the index at 0. One read loop then serves all three
- * shapes instead of one arm per shape.
+ * The VALUEs are read in order, so the LAST one read is always the index_mode and the first
+ * of two or three the index: zero VALUEs leave both at 0 (SCALAR, no index) and one leaves the
+ * index at 0. One read loop then serves every shape instead of one arm per shape. A generation
+ * is legal only between an index and an ELEMENT mode, and only once per selector: anything
+ * else is INVALID_PATH.
  *
  * The `[*]` deferral lives here, with the decode that sees it: a WILDCARD level is served only
  * under a `:subscribers` head and answers INVALID_PATH anywhere else, as a malformed index_mode
@@ -423,8 +427,10 @@ using field_names_t =
     std::array<char, N::kBodyOutlivesNode ? 0 : kMaxFieldDepth * kMaxSegmentBytes>;
 
 template <class N>
-[[nodiscard]] result_t<field_path_t> selector_to_field(const N& field, field_names_t<N>& names) {
-    field_path_t fp;
+[[nodiscard]] result_t<void> selector_to_field(const N& field, field_names_t<N>& names,
+                                               field_path_t& fp) {
+    std::size_t gens = 0;   // levels that carried a generation
+    std::uint32_t gen = 0;  // the generation, when exactly one did
     [[maybe_unused]] char* at = names.data();
     auto ch = field.children();
     std::optional<N> cur = ch.next();
@@ -443,21 +449,30 @@ template <class N>
             step.name = {at, name.size()};
             at = std::ranges::copy(name, at).out;
         }
-        // vals[1] is the index_mode, vals[0] the u32 index; each VALUE read shifts in from the
-        // right. The u8 index_mode is the low byte of its u32 load (`load_le` is LE and reads
-        // the absent bytes as zero), so one load width serves both.
-        std::array<std::uint32_t, 2> vals{};
+        // In wire order: the u32 index, then the u32 generation when there are three, and the
+        // u8 index_mode last. The mode is the low byte of its u32 load (`load_le` is LE and
+        // reads the absent bytes as zero), so one load width serves all of them. The mode is
+        // the last VALUE read, `vals[2]` (still 0) when there was none, and the index the
+        // first of two or three.
+        std::array<std::uint32_t, 3> vals{};
         std::size_t n_vals = 0;
         std::optional<N> next = ch.next();
-        while (n_vals < 2 && next && next->type() == type_t::VALUE) {
-            vals[0] = vals[1];
-            vals[1] = detail::load_le<std::uint32_t>(next->body());
-            ++n_vals;
+        while (n_vals < vals.size() && next && next->type() == type_t::VALUE) {
+            vals[n_vals++] = detail::load_le<std::uint32_t>(next->body());
             next = ch.next();
         }
-        const bool has_index = n_vals == 2;
-        const auto index = static_cast<std::uint16_t>(vals[0]);  // 0 when absent: the default
-        switch (static_cast<index_mode_t>(static_cast<std::uint8_t>(vals[1]))) {
+        const bool has_index = n_vals >= 2;
+        const auto index = static_cast<std::uint16_t>(vals[0] * has_index);  // 0 when absent
+        const auto mode = static_cast<std::uint8_t>(vals[(n_vals + 2) % vals.size()]);
+        // A generation names one entry (RFC-0030 §9.7): it follows an ELEMENT index, so three
+        // VALUEs with any other mode are malformed (the default arm below), and a selector
+        // names at most one entry (tested once, after the last level).
+        const bool carries = n_vals == 3;
+        gens += carries;
+        gen |= vals[1] * carries;
+        const auto element = std::to_underlying(index_mode_t::ELEMENT);
+        // The high bit takes a carrying non-ELEMENT level to the default arm, whatever its mode.
+        switch (static_cast<index_mode_t>(mode | (0x80u * (carries & (mode != element))))) {
             case index_mode_t::ELEMENT:
                 step.indexed = true;
                 step.index = index;
@@ -483,7 +498,9 @@ template <class N>
         }
         cur = std::move(next);  // the lookahead item is the next level's NAME (or end)
     }
-    return fp;
+    if (gens > 1) return std::unexpected(status_t::INVALID_PATH);
+    if (gens == 1) fp.steps.set_generation(gen);
+    return {};
 }
 
 /** @brief True for a whole-array ":subscribers[]" read (vs. a single "[N]" slot). */
@@ -819,6 +836,10 @@ template <class N, class ReplyError>
         // terminus frame is the mistake #1290's prototype was killed for.
         const graph::carried_link_t carried = link_token.ask(!field.empty());
         result_t<void> w{};
+        // An append's result: the entry's identity as ONE `VALUE` of 8 bytes, the u32 slot then
+        // the u32 generation, little-endian (RFC-0030 §9.7 rule 1). Empty for every other write.
+        std::array<std::byte, 4 + wire::kPairBytes> identity{};
+        std::span<const std::byte> result_tail;
         if (remote_sub) {
             // A SUBSCRIBE is a standing request for future frames, so "no reply
             // requested" and "subscribe" are contradictory asks on one frame: the edge
@@ -880,9 +901,16 @@ template <class N, class ReplyError>
             // as it is: `subscribe_wire` already falls back to the link for an empty
             // one, so blanking a subject equal to the link here only made it rebuild
             // the same string. A subscribe with no pair is refused there.
-            w = graph.subscribe_wire(
+            const auto entry = graph.subscribe_wire(
                 v, view::view_t{block, 0, sub_n}, view::view_t{block, sub_n, route_n}, inbound_link,
                 std::move(reverse_route), subject, carried.token, carried.link);
+            w = entry.transform([](const graph::subscriber_entry_t&) {});
+            const graph::subscriber_entry_t id = entry.value_or(graph::subscriber_entry_t{});
+            wire::store_header(identity, type_t::VALUE, wire::opt_t{}, wire::kPairBytes);
+            wire::pair_store_le(std::span<std::byte>(identity).subspan(4),
+                                {.index = id.slot, .generation = id.generation});
+            result_tail =
+                std::span<const std::byte>(identity).first(identity.size() * entry.has_value());
         } else {
             // The stored written value, by the vertex's copy-or-share hint and the build's
             // block source (RFC-0022 Amendment 3): copied, ONE inline block holding a
@@ -920,8 +948,8 @@ template <class N, class ReplyError>
         if (!w) return error_reply(route, w.error(), egress);
         // The acknowledgement is built through `ack` (#1658): the caller's reply store when it
         // passed one, so an acked write allocates no reply head; `egress` otherwise.
-        return or_backpressure(assemble_reply(ok, reply_kind_t::RESULT, {}, {}, 0, ack), route,
-                               egress);  // OK, empty payload
+        return or_backpressure(assemble_reply(ok, reply_kind_t::RESULT, result_tail, {}, 0, ack),
+                               route, egress);  // OK: empty, or an append's identity
     }
     // A FIELD selector has no await surface, and silently dropping it was a lie
     // (#585). The selector is decoded and validated above and was then discarded,
@@ -1114,9 +1142,11 @@ template <class N>
 
     // Decode the optional :field selector (its `[*]` deferral included). A request without
     // one decodes to the empty path, which is the vertex value itself.
-    field_names_t<N> names;  // the selector's step names, held for the resolve
-    const result_t<field_path_t> field = req.selector ? selector_to_field(*req.selector, names)
-                                                      : result_t<field_path_t>{field_path_t{}};
+    field_names_t<N> names;   // the selector's step names, held for the resolve
+    field_path_t field_path;  // decoded in place: the selector's levels, or none
+    const result_t<void> decoded =
+        req.selector ? selector_to_field(*req.selector, names, field_path) : result_t<void>{};
+    const field_path_t& field = field_path;
 
     // #766, guard 2 of 2 — the ONE check of everything the walk read before it touches the
     // graph. The selector's names and indices are the last span reads the walk makes (the
@@ -1129,7 +1159,7 @@ template <class N>
     // an OOM'd reply assembly does (the client falls back on the same link rather than
     // presuming the node dead).
     if (!req.dst.spans_intact()) return reply_error(status_t::BACKPRESSURE);
-    if (!field) return reply_error(field.error());
+    if (!decoded) return reply_error(decoded.error());
 
     // The ELEMENT-spelled terminus: an RFC-0029 PAIR that the router already dereferenced as
     // the `dst`'s last element and hands in as @p dst_target. An element is not a key and is not
@@ -1173,12 +1203,12 @@ template <class N>
         // default) the graph answers NOT_FOUND without asking for the payload, so a refusal
         // draws nothing.
         const result_t<vertex_handle_t> found =
-            find_dst(req, *field, *dst_key, subject, frame_view, graph, flat);
+            find_dst(req, field, *dst_key, subject, frame_view, graph, flat);
         if (!found) return reply_error(found.error());
         v = *found;
     }
     return apply_op(graph, req, *v, inbound_link, subject, frame_view, flat, egress, ack, retained,
-                    route, reply_error, *field, reverse_ref_fn, reverse_ref_ctx, link_token,
+                    route, reply_error, field, reverse_ref_fn, reverse_ref_ctx, link_token,
                     await_defer);
 }
 

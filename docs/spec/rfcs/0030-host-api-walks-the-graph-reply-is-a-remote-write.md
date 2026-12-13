@@ -623,10 +623,16 @@ request whose idempotence the protocol, rather than the application, owns:
    identity. A retry after a lost reply therefore creates no second edge. The duplicate check is the
    producer's own subscriber list, so hops still hold nothing.
 3. **Removal by identity.** A `FIELD` level with `index_mode = ELEMENT` MAY carry a second `VALUE`
-   after `index`: a `u32` generation. A write of the empty `STATUS` to `:subscribers[N]` that carries
-   a generation clears the slot only if its entry's generation matches. Otherwise it answers
-   `tr::path::not_found`, so a removal can never clear an entry that reused the slot. This amends
-   RFC-0004 §C's `FIELD` grammar by one optional child.
+   after `index`: a `u32` generation. An address that carries a generation names that one entry: it
+   resolves only while the entry in slot N has that generation, and otherwise resolves
+   `tr::path::not_found`, for **every** verb. A read, a replace (a `SUBSCRIBER` written to
+   `:subscribers[N]`) and a clear (the empty `STATUS` written there) all answer `tr::path::not_found`
+   for an entry that was cleared or whose slot was reused, so no verb ignores a generation and a
+   removal can never clear an entry that reused the slot. Only a `:subscribers` entry has a
+   generation: one on any other field names nothing and resolves `tr::path::not_found` too. A
+   selector carries at most one generation; a second one, or one that does not follow an `ELEMENT`
+   index, is `tr::path::invalid`. This amends RFC-0004 §C's `FIELD` grammar by one optional child.
+   (Amendment 1 made this rule uniform across verbs.)
 
 ## 10. `AWAIT` and `REPLY` retire
 
@@ -987,3 +993,22 @@ set, not as a byte vector.
 Per [GOVERNANCE.md](../../../.github/GOVERNANCE.md), the comment window is waived by default while the
 project is solo-maintained, and it is not invoked here. Sustained objections and their resolution are
 recorded in this section as they arrive.
+
+## Amendment 1 (2026-12-13) — a generation names one entry for every verb ([#1932](https://github.com/avatarsd-llc/libtracer/issues/1932))
+
+**Instrument: amendment** ([GOVERNANCE.md](../../../.github/GOVERNANCE.md)). A conforming peer can
+observe the change: §9.7 item 3 as accepted gave a generation meaning only on the empty-`STATUS`
+clear, which left a replace or a read carrying one free to reach whatever entry held the slot. Ruled
+by the maintainer while #1932 was implemented, and the ruling is the maintainer approval. The comment
+window is **waived by default** under the solo-maintainer clause and is not invoked.
+
+**The rule.** §9.7 item 3 now states it in full: a generation on an `ELEMENT` level names that one
+entry, and an address whose generation does not match resolves `tr::path::not_found` for a read, a
+replace and a clear alike. A generation on a field that holds none (every field but `:subscribers`)
+names nothing. A selector carries at most one generation, and one that does not follow an `ELEMENT`
+index is `tr::path::invalid`. The `FIELD` grammar change, one optional `VALUE` after `index`, is the
+one §9.7 already made to RFC-0004 §C.
+
+**Compatibility.** No requester that sends no generation sees any change. The accepted text left a
+generation on a read or a replace unspecified, and the reference core implemented §9.7 with this
+amendment, so no shipped behaviour moves.

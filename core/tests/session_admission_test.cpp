@@ -94,11 +94,16 @@ std::vector<std::byte> b_route(std::string_view link) {
 
 /**
  * @brief One wire subscribe at @p v over session @p link, as subject @p subject.
+ *
+ * Each call names a target of its own, so it is a new subscription and not a retry of an
+ * earlier one (a retry installs nothing, RFC-0030 §9.7 rule 2); @p target names one instead.
  * @return The admission's status; `nullopt` for an admitted subscription.
  */
 std::optional<status_t> wire_sub(graph_t& g, vertex_handle_t v, std::string_view link,
-                                 std::string_view subject) {
-    const auto r = g.subscribe_wire(v, make_value(b_subscriber("t")), make_value(b_route(link)),
+                                 std::string_view subject, std::string target = {}) {
+    static int next = 0;
+    if (target.empty()) target = "t" + std::to_string(next++);
+    const auto r = g.subscribe_wire(v, make_value(b_subscriber(target)), make_value(b_route(link)),
                                     link, {}, subject, {}, tr::testing::test_link(link));
     if (r) return std::nullopt;
     return r.error();
@@ -359,6 +364,22 @@ void test_local_subscription_is_not_offered() {
     check(budget.callers.empty(), "and never offered to the hook");
 }
 
+/** @brief A retry of an admitted subscription answers its entry, even past the budget. */
+void test_retry_past_budget_answers_its_entry() {
+    graph_t g;
+    const vertex_handle_t p = g.register_vertex(path_t("/p"), role_t::STORED_VALUE);
+    budget_t budget;
+    install(g, &budget);
+    check(!wire_sub(g, p, "s1", "alice", "kept"), "retry: the subscription is admitted");
+    for (int i = 1; i < kBudget; ++i) check(!wire_sub(g, p, "s1", "alice"), "retry: fill");
+    check(wire_sub(g, p, "s1", "alice") == status_t::BACKPRESSURE, "retry: the budget is spent");
+    check(!wire_sub(g, p, "s1", "alice", "kept"),
+          "retry: the retried subscription answers its entry, not BACKPRESSURE");
+    check(budget.charged["s1"] == kBudget, "retry: the retry charged nothing");
+    check(tr::testing::evict_test_link(g, "s1") == static_cast<std::size_t>(kBudget),
+          "retry: no second edge was installed");
+}
+
 }  // namespace
 
 int main() {
@@ -372,6 +393,7 @@ int main() {
         test_replace_is_net_zero();
         test_route_refusal_and_retire_give_back();
         test_local_subscription_is_not_offered();
+        test_retry_past_budget_answers_its_entry();
         return tr::testing::summary("session_admission");
     }
 }

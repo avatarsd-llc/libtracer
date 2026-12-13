@@ -393,8 +393,10 @@ int main() {
             [&](graph_t& g) {
                 const std::optional<vertex_handle_t> v = g.find(path_t("/s").key());
                 if (!v) return result_t<void>(std::unexpect, status_t::NOT_FOUND);
-                return g.subscribe_wire(*v, owned(sub), owned(route), "arrival", view_t{}, "",
-                                        tr::graph::link_id_t{}, tr::testing::test_link("arrival"));
+                return g
+                    .subscribe_wire(*v, owned(sub), owned(route), "arrival", view_t{}, "",
+                                    tr::graph::link_id_t{}, tr::testing::test_link("arrival"))
+                    .transform([](const tr::graph::subscriber_entry_t&) {});
             });
     }
 
