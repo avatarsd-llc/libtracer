@@ -174,7 +174,9 @@ void test_a_fault_resuming_a_held_record_fails_the_connection() {
     rig_t r;
     check(r.link->ok() && r.peer >= 0, "the tcp link dialled and the peer accepted");
     const std::vector<std::byte> big(8u * 1024u * 1024u, std::byte{0x44});
-    arm(2);  // the send moves what fits, then stalls; the resume after that is refused
+    // Attempt 1 moves what the loopback window takes of 8 MiB, and attempt 2 finds the socket
+    // full (EAGAIN), so the record is held part-sent; attempt 3 is the resume, and is refused.
+    arm(2);
     r.link->send(big);
     check(g_fired.load() == 0 && r.link->link_up(), "the record is held part-sent, link up");
     // The peer reads, the socket turns writable, and the driving thread resumes the record.
