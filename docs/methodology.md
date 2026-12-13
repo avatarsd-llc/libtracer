@@ -718,9 +718,12 @@ Details that make these trustworthy:
   and 3136 B of code ahead of the library. A never-called function added to `fwd_router.cpp`
   ahead of the forward hop moved net-fwd by one instruction (0.02%), and the gate passed it.
   130 added instructions at the forward hop's entry (`on_frame_rope_impl`) moved both net-fwd
-  rows x1.03 and failed both. Both arms must be linked the same way: a pad object without the
+  rows x1.03 and failed both; the full rows, which contain the hop, moved +1.6%, under the
+  2%, and passed. Both arms must be linked the same way: a pad object without the
   CET property note drops the IBT PLT and moves every count by up to 0.6%, which is a link
-  difference, not a layout one. The added gate time is one `instr` run per arm, 0.1 s on the bench host's class of CPU.
+  difference, not a layout one. Membership is the bank's even where a run gates on flat
+  thresholds (an unpinned runner), and on the bench runner (`PERF_GATE_REQUIRE_INSTR=1`) a
+  candidate whose sweep emits no instruction rows fails. The added gate time is one `instr` run per arm, 0.1 s on the bench host's class of CPU.
   **What this gives up.** The count is of user-mode instructions only. A slowdown that adds none
   (kernel work, since kernel mode is excluded, cache misses, an atomic or fence in place of a
   plain store, mispredicts) is not held at the flat 15%: it passes up to **x1.5**. The

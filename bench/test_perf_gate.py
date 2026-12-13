@@ -2433,7 +2433,6 @@ class StoreLatLayoutBoundRows(unittest.TestCase):
         self.assertTrue(pg.layout_bound(self.NET, capped))
         self.assertFalse(pg.layout_bound(self.NET, under))
         self.assertEqual(pg.leg_factor(self.NET, "p50_ns", under)[2], "null")
-        self.assertFalse(pg.layout_bound(self.NET, {}))
 
     def test_a_capped_row_of_a_family_with_no_count_stays_capped(self):
         k = "inproc/64/1/1"
@@ -2448,6 +2447,21 @@ class StoreLatLayoutBoundRows(unittest.TestCase):
         self.assertFalse(v["fail"])
         v, _f, _s = pg.leg_verdict(self.NET, "p50_ns", [230.0 * 1.6] * 8, base, null, False)
         self.assertTrue(v["fail"])
+
+    def test_an_unpinned_run_keeps_the_banks_membership(self):
+        self.assertEqual(pg.leg_factor(self.NET, "p50_ns", {}), (pg.LAYOUT_BACKSTOP, False, "layout"))
+        self.assertTrue(pg.layout_bound(self.NET, {}))
+        self.assertEqual(pg.leg_factor(self.WRITE, "p50_ns", {})[2], "flat")
+
+    def test_a_required_counter_with_no_sweep_rows_fails(self):
+        fwd = {64: 10300}
+        with unittest.mock.patch.dict("os.environ", {"PERF_GATE_REQUIRE_INSTR": "1"}):
+            fails = self._gate(fwd, fwd, pg.load_null())
+        self.assertEqual(len(fails), 1, fails)
+        self.assertIn("bench_store_sweep", fails[0])
+        with unittest.mock.patch.dict("os.environ", {"PERF_GATE_REQUIRE_INSTR": "1"}):
+            both = dict(fwd, **pg.instr_parse(self.SWEEP_OUT))
+            self.assertEqual(self._gate(both, both, pg.load_null()), [])
 
     def test_sweep_rows_parse_under_the_timed_row_key(self):
         got = pg.instr_parse(self.SWEEP_OUT)

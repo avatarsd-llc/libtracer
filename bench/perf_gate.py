@@ -979,13 +979,14 @@ def layout_bound(k: str, null: dict | None = None) -> bool:
 
     Listed rows (@ref layout_listed), and every row of a counted family (@ref COUNTED_PREFIXES)
     that the cap catches on any leg (#3108): capped means instruction-gated, so no counted row
-    keeps a timed verdict that code placement alone can fail. @p null defaults to the bank.
+    keeps a timed verdict that code placement alone can fail. Membership is the bank's: an
+    empty or absent @p null (an unpinned run, which gates on flat thresholds) reads the bank.
     """
     if layout_listed(k):
         return True
     if not k.startswith(COUNTED_PREFIXES):
         return False
-    null = load_null() if null is None else null
+    null = null or load_null()
     return any(null_capped(k, leg, null) for leg in LEGS)
 
 
@@ -1826,8 +1827,15 @@ def instr_gate(cur: dict, base: dict | None) -> list[str]:
     A size main counts and the candidate does not is a FAIL (#1847's rule); with no rows on
     either arm the ratchet is said not to have run (the host has no counter)."""
     fails: list[str] = []
+    counted = any(isinstance(k, str) and k.startswith(STORE_LAT_PREFIX) for k in cur)
     cur = {k: v for k, v in cur.items() if _instr_gated(k)}
     base = {k: v for k, v in (base or {}).items() if _instr_gated(k)}
+    if (cur and not counted and os.environ.get("PERF_GATE_REQUIRE_INSTR") == "1"
+            and any(layout_bound(k) for k in load_null() if k.startswith(COUNTED_PREFIXES))):
+        fails.append("instruction ratchet (#3108): the candidate's bench_store_sweep emitted no "
+                     "instruction rows on a runner required to have the counter "
+                     "(PERF_GATE_REQUIRE_INSTR=1); the layout-bound store-lat rows have no other "
+                     "10% guard")
     if not cur and not base:
         if os.environ.get("PERF_GATE_REQUIRE_INSTR") == "1":
             return [f"instruction ratchet (#2030): no instruction rows on either arm, but this "
