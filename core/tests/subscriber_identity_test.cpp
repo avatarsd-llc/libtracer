@@ -422,6 +422,10 @@ void test_generation_on_another_field_names_nothing() {
     const answer_t with =
         n.op(n.a, fwd_op_t::READ, b_field("acl", {{0, 4}, {1, 4}, {kElement, 1}}));
     check(!with.ok && with.error == code(err_t::PATH_NOT_FOUND), "  :acl[0] with one: not_found");
+    // The range check runs at the decode, before any field is looked up: an index no slot can
+    // take names nothing on any field.
+    const answer_t far = n.op(n.a, fwd_op_t::READ, b_field("acl", {{70000u, 4}, {kElement, 1}}));
+    check(!far.ok && far.error == code(err_t::PATH_NOT_FOUND), "  :acl[70000]: not_found");
 }
 
 void test_index_outside_the_slot_range_names_nothing() {

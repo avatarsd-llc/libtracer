@@ -634,10 +634,11 @@ request whose idempotence the protocol, rather than the application, owns:
    generation: one on any other field names nothing and resolves `tr::path::not_found` too. A
    selector carries at most one generation; a second one, or one that does not follow an `ELEMENT`
    index, is `tr::path::invalid`, and so is a generation `VALUE` that is not exactly 4 bytes. An
-   `index` outside the slot range, or wider than its `u32`, names no entry and resolves
-   `tr::path::not_found`; it never names the lower slot its low bits would spell. A replace that
-   installs an edge answers that entry's identity, its slot and its new generation, as the same
-   8-byte `VALUE` an append answers; a clear answers the empty result. This amends RFC-0004 §C's
+   `index` outside the slot range (above 65535, the largest slot a `FIELD` index addresses), or
+   wider than its `u32`, names no entry and resolves `tr::path::not_found`; it never names the
+   lower slot its low bits would spell. A replace that installs an edge answers that entry's
+   identity, its slot and its new generation, as the same 8-byte `VALUE` an append answers; a
+   clear answers the empty result. This amends RFC-0004 §C's
    `FIELD` grammar by one optional child. (Amendment 1 made this rule uniform across verbs.)
 
 ## 10. `AWAIT` and `REPLY` retire
@@ -1029,6 +1030,11 @@ that now holds the slot; a clear still answers the empty result. An `index` outs
 or wider than its `u32`, names no entry and resolves `tr::path::not_found`, and a generation
 `VALUE` of any width but 4 bytes is `tr::path::invalid`.
 
-**Compatibility.** No requester that sends no generation sees any change. The accepted text left a
-generation on a read or a replace unspecified, and the reference core implemented §9.7 with this
-amendment, so no shipped behaviour moves.
+**Compatibility.** Two answers change for a requester that sends no generation. A
+`:subscribers[N]` replace that installs an edge answers the 8-byte identity `VALUE` where it
+answered an empty `RESULT`, and a requester that ignores a `RESULT` payload sees no difference. An
+`index` above 65535, or wider than its `u32`, resolves `tr::path::not_found` where it reached the
+slot its low 16 bits spell; no slot above 65535 is addressable by a `FIELD` index, so such an
+index never named the entry it spelled. Everything else a requester without a generation sends
+answers as before: the accepted text left a generation on a read or a replace unspecified, and the
+reference core implemented §9.7 with this amendment.
