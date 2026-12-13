@@ -728,7 +728,9 @@ class esp_ws_client_link_t final : public transport_t {
     /** @brief What one dial attempt ended as (#1058). */
     enum class dial_outcome_t {
         UP,       /**< @brief A handshake completed; the link is connected. */
-        FAILED,   /**< @brief No handshake; the caller decides on a backoff. */
+        FAILED,   /**< @brief Not connected: no handshake, or one that landed after
+                   *          @ref shut_down and was never published. The caller decides on a
+                   *          backoff. */
         ORPHANED, /**< @brief The link was destroyed during this dial. The dial released
                    *          its own transport pair and the caller must touch NOTHING on
                    *          this object — it is gone. */

@@ -822,8 +822,14 @@ esp_ws_client_link_t::dial_outcome_t esp_ws_client_link_t::connect_once() {
         // The lock is brief: with `connected_` false a sender holds it only to read that and
         // leave (write_locked), and the recv loop, the other holder, is this thread.
         const std::lock_guard<tr::mutex_t> lk(write_m_);
-        if (!stop_.load(std::memory_order_acquire))
-            connected_.store(true, std::memory_order_release);
+        if (stop_.load(std::memory_order_acquire)) {
+            // Not published, so not up: the bytes the peer pipelined behind its 101 go with
+            // the handshake block, so no frame starts delivery after shut_down() returned
+            // (transport_t::shut_down). The adopted connection is the recv loop's last drop()'s.
+            slot->hs.reset();
+            return dial_outcome_t::FAILED;
+        }
+        connected_.store(true, std::memory_order_release);
     }
     ESP_LOGI(kTag, "connected ws://%s:%u%s", dial_->host.c_str(),
              static_cast<unsigned>(dial_->port), dial_->ws_path.c_str());
