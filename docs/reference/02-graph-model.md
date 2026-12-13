@@ -516,7 +516,7 @@ An indexed write is resolved by **what it carries** ([RFC-0009 §D.1](https://gi
 | anything else, a `SUBSCRIBER` without a `target_path` included | `TYPE_MISMATCH`; the slot is untouched |
 | an `N` no slot answers to | `INVALID_PATH` — the slot vector is never grown to reach a wire-supplied index |
 
-**Who may write slot `N`** ([RFC-0036](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0036-two-rights-fields-are-paths-under-their-vertex.md) §3.4). The owner (the empty caller context of a local call) may clear or replace any slot. Anyone else needs `READ` on the vertex **and** must hold slot `N`: the caller whose subscription made that edge. With a subject resolver installed, two callers are the same holder when both resolve to the same unreserved token, so a peer that reconnects on a new link keeps its own edge; a failed or reserved lookup is not the holder. With no resolver, the stored caller bytes are compared exactly. A slot nobody holds — an owner-wired edge, or a cleared slot — is the owner's alone. A refused write answers `PermissionDenied` and the slot is untouched. This holds on every node, with or without ACL enforcement.
+**Who may write slot `N`** ([RFC-0036](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0036-two-rights-fields-are-paths-under-their-vertex.md) §3.4, as amended by its Amendment 1). The owner (the empty caller context of a local call) may clear, toggle or replace any slot. Anyone else needs `READ` on the vertex **and** `WRITE` on the slot's target, whoever made the edge: the subscriber, the publisher and a third party take the same path, and an append needs the same two rights. `WRITE` is judged on this node: on the target vertex when it is local, on the connection vertex the edge delivers through when the target is remote, and an in-process callback edge is the owner's alone. A replace needs `WRITE` on the target it displaces and on the one it installs. A refused write answers `PermissionDenied` and the slot is untouched. With no resolver installed every caller has both rights, so a node that untrusted peers can reach installs one.
 
 A `[*]` selector is **not a write selector**: `:subscribers[*]` on a write answers `INVALID_PATH`, because the `WRITE` grammar has no wildcard axis.
 
@@ -853,7 +853,7 @@ This shedding rule is what keeps the global topology safe for any shape — see 
 
 **A second route to the same failure.** `[*]` sets both the wildcard and the indexed marker but never assigns an index. An implementation that tests "indexed" alone therefore reads the default index `0`, clears **slot 0**, and answers `RESULT`. The `WRITE` grammar has no wildcard axis, so `[*]` on a write is a malformed address (`INVALID_PATH`), not a selector.
 
-**A third.** Admitting a write of slot `N` from anyone who holds a right on the vertex. Rights are per vertex, but an edge belongs to the party that made it, so a caller holding `READ`, or even `WRITE`, must still hold slot `N`; otherwise one subscriber can clear or retarget another's edge and get a `RESULT` for it.
+**A third.** Admitting a write of slot `N` on a right on the producer alone. Clearing or retargeting an edge decides what its target receives, so the caller needs `WRITE` on the slot's target as well as `READ` on the vertex; with the producer's right alone, any reader could clear or retarget an edge into a vertex it may not write and get a `RESULT` for it (RFC-0036 Amendment 1).
 
 ### A multi-step selector under `:subscribers`
 

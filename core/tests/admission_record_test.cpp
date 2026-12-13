@@ -318,7 +318,7 @@ void test_refused_admit() {
  * and the owner's edge is local, so this one is a count alone. Its write carries a link, which
  * is what vector 2 reads: no ADMIT and no index entry. The block refusal of a replace is the
  * same write at a vertex with no edges. The edge-changed refusal is a race: inside the
- * replace's ADMIT, after the holder check, the owner clears the slot and another peer's append
+ * replace's ADMIT, after the slot gate, the owner clears the slot and another peer's append
  * reuses it.
  */
 void test_refused_slot_verb() {
@@ -355,7 +355,7 @@ void test_refused_slot_verb() {
     const auto changed = slot_write(g, p, 0, sub, "peer", {});
     ledger.race = nullptr;
     check(!changed && changed.error() == status_t::PERMISSION_DENIED,
-          "a replace whose slot was reused after the holder check is refused");
+          "a replace whose slot was reused after the slot gate is refused");
     check(ledger.reads(g, p, c, 1, 0, "other", 1),
           "...and only the edge that reused the slot is charged");
     check(slot_write(g, p, 0, b_clear(), {}, {}).has_value() && ledger.clear(g, p, c),
@@ -363,7 +363,8 @@ void test_refused_slot_verb() {
 }
 
 /**
- * @brief Vector 3: a holder's replace of its own routed edge, delivering or suspended.
+ * @brief Vector 3: a replace of a routed edge by the session it was admitted over, delivering or
+ *        suspended.
  *
  * The replacement is a field-write edge carried over the same session: it delivers locally, so
  * it holds no link, and it is charged to that session. The displaced edge's whole record goes
@@ -409,7 +410,7 @@ void test_replace_is_net_zero(bool suspended) {
     g.set_hook(&tr::graph::graph_hooks_t::subscription_observer,
                {&count_watch_t::on_event, &watch});
     check(slot_write(g, p, 0, b_subscriber("t"), "alice", "s1").has_value(),
-          "its holder replaces it over the same session");
+          "the session it was admitted over replaces it");
     check(ledger.reads(g, p, c, 1, 0, "s1", 1), "the ledger reads the replacement's record alone");
     check(watch.seen == std::vector<std::uint32_t>{1, 1},
           "...and so did the observer's count, at the REMOVED and at the ADDED");

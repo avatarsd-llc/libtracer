@@ -502,7 +502,7 @@ namespace {
  *
  * The three doors are `graph_t::subscribe_wire` and the `:subscribers[]` append and
  * `:subscribers[N]` replace of the field surface (graph_fields.cpp). What is deliberately NOT
- * in here is everything the doors disagree about: the `[N]` arm's owner-or-holder gate and
+ * in here is everything the doors disagree about: the `[N]` arm's READ-and-target gate and
  * its empty-STATUS eviction sentinel (both of which run before this), the field-write
  * door's `require a PATH child` rule, and `subscribe_wire`'s inverse — it CLEARS `target_key`,
  * because a PATH child there names the consumer at ITS origin and delivery rides the return route.
@@ -633,7 +633,7 @@ struct graph_t::field_surface_t {
         // and admission tail below, and `slot` is the only thing that tells them apart.
         const field_sel_t sel = field_selector(field);
         std::optional<std::size_t> slot;
-        remote_ptr_t edge;  // the edge the `[N]` gate checked; the slot verb lands only on it
+        edge_view_t edge;  // the edge the `[N]` gate checked; the slot verb lands only on it
         // The registration a `[N]` write resolved (RFC-0009 §B.6.1). The slot verb is pinned to
         // `edge`, which a retire clears, so a `[N]` write that overlaps a retire and a new
         // registration lands nothing; the gate's, the clear's and the admission's refusals then
@@ -642,11 +642,10 @@ struct graph_t::field_surface_t {
         std::uint32_t gen = 0;
         if (sel == field_sel_t::SLOT) {
             gen = v->retire_gen();
-            // `[N]` is the owner's, or its holder's with READ (RFC-0036 §3.4), and is gated
-            // before its payload is looked at (`graph_t::may_write_slot`). The rule holds with
-            // no resolver installed too (§12 Q2): the holder test then compares the stored
-            // contexts byte for byte. The append is gated by the READ gate inside
-            // `admit_subscriber` alone, as it always was.
+            // `[N]` needs READ on `v` and WRITE on the target of the edge in it, for every
+            // party (RFC-0036 Amendment 1), and is gated before its payload is looked at
+            // (`graph_t::may_write_slot`). The append is gated inside `admit_subscriber`
+            // alone, by the same two rights.
             slot = field.steps[0].index;
             if (!g.may_write_slot(v, *slot, ctx.subject, edge)) {
                 constexpr status_t kDenied[] = {status_t::PERMISSION_DENIED, status_t::NOT_FOUND};
@@ -662,10 +661,10 @@ struct graph_t::field_surface_t {
                 tlv && tlv->type() == type_t::STATUS && tlv->body().empty()) {
                 // Clear-and-report through the ONE slot-clear door `unsubscribe` also runs: the
                 // observer's view is taken before the clear, the RFC-0005 counters unwind, and
-                // only a slot that WAS active is reported as a removal. Clearing an empty slot
-                // of the registration it resolved answers OK, as it always has.
-                const bool cleared =
-                    g.clear_subscriber_slot(v, *slot, ctx.subject, nullptr, edge.get());
+                // only a slot that WAS active is reported as a removal. Clearing a slot the gate
+                // saw empty, of the registration it resolved, answers OK and clears nothing: an
+                // empty `edge` matches no live slot, so an edge added to it since is left alone.
+                const bool cleared = g.clear_subscriber_slot(v, *slot, ctx.subject, nullptr, &edge);
                 constexpr result_t<void> kCleared[] = {{}, std::unexpected(status_t::NOT_FOUND)};
                 return kCleared[!cleared && v->retire_gen() != gen];
             }
@@ -695,7 +694,7 @@ struct graph_t::field_surface_t {
         }
         subscriber_t s;
         // The shared door parse (ADR-0049, #869): decode, type check, parse and retain — the
-        // same steps `subscribe_wire` runs. On `[N]` it sits AFTER the holder gate and AFTER the
+        // same steps `subscribe_wire` runs. On `[N]` it sits AFTER the slot gate and AFTER the
         // sentinel discrimination above, which are that arm's alone. A record with no PATH
         // child names no local target, and this door has nowhere else to deliver.
         if (const auto parsed = parse_wire_subscriber(value, s, g.table_source()); !parsed)
@@ -743,7 +742,7 @@ struct graph_t::field_surface_t {
         // `slot` — §D.1's "admitted through the same admission door") → latch. A field-write
         // subscribe returns no host handle — discard it.
         if (const auto r =
-                g.admit_subscriber(v, std::move(s), ctx.subject, slot, {}, edge.get(), session);
+                g.admit_subscriber(v, std::move(s), ctx.subject, slot, {}, &edge, session);
             !r) {
             const status_t refused[] = {r.error(), status_t::NOT_FOUND};
             return std::unexpected(refused[slot && v->retire_gen() != gen]);
@@ -1475,8 +1474,43 @@ result_t<view::view_t> graph_t::read_acl(vertex_t* v) const {
     return over_or_backpressure(mem::as_span(acl), *value_backend_);
 }
 
+bool graph_t::may_write_slot(vertex_t* v, std::size_t slot, std::string_view caller,
+                             edge_view_t& edge) const {
+    // The edge the slot verb is checked against, the owner's included. Its shares keep every
+    // record it names, and so the identity the verb compares, alive. Nothing is disclosed
+    // before READ. The slot verb lands only on `edge`, which a retire clears: the slot verb is
+    // this write's re-test, so the registration READ was judged on is not tested again here.
+    edge = v->edge_at(slot);
+    reg_read_t reg{.gen = 0};
+    return may_subscribe(v, true, edge.callback != nullptr, edge.target_key, edge.remote.get(),
+                         caller, reg);
+}
+
+bool graph_t::may_subscribe(vertex_t* v, bool read, bool callback, const target_key_t& key,
+                            const subscriber_remote_t* remote, std::string_view caller,
+                            reg_read_t& reg) const {
+    // One gate for every party (RFC-0036 Amendment 1); who made the edge plays no part. The
+    // owner passes. READ on `v` comes first, so a caller without it learns nothing about a slot.
+    if (caller.empty()) return true;
+    if (read && !acl_allows(v, caller, acl_right_t::READ, reg)) return false;
+    // An in-process callback delivers into the owner's own process, which no ACE grants.
+    if (callback) return false;
+    if (!subject_lookup_.installed()) return true;  // enforcement disabled: every gate is open
+    // WRITE on the target as this node can judge it: a local vertex by its key, and a remote one
+    // by the connection vertex the edge delivers through, the door a forwarded WRITE crosses
+    // (`fwd_router_t::door_allows`), failing closed on one that retired. A local target that
+    // does not exist yet is judged when it binds, by the delivery gate.
+    vertex_t* target = key ? find_ptr(*key) : nullptr;
+    if (!key && remote != nullptr && remote->link.valid()) {
+        const std::optional<vertex_handle_t> conn = registered_vertex_at(remote->link.conn);
+        if (!conn) return false;
+        target = conn->get();
+    }
+    return target == nullptr || acl_allows(target, caller, acl_right_t::WRITE);
+}
+
 result_t<std::size_t> graph_t::expire_subscriptions() {
-    // With no subject hook no gate is evaluated, so no holder can have lost READ.
+    // With no subject hook no gate is evaluated, so no edge's subject can have lost READ.
     if (!subject_lookup_.installed()) return 0;
     // Two-phase, as `for_each_vertex` and `evict_link_edges` are: the vertices that have edges
     // are listed under ONE shared map hold, and each edge is judged and cleared outside it.
@@ -1497,18 +1531,19 @@ result_t<std::size_t> graph_t::expire_subscriptions() {
     std::size_t cleared = 0;
     for (vertex_t* v : subscribed) {
         for (std::size_t slot = 0, end = v->edge_slots(); slot < end; ++slot) {
-            // The holder's share keeps the record alive, and the clear lands only on that
-            // record: a slot cleared and filled again since this read is left alone. An edge
-            // with no holder is the owner's own, and an empty stored context is the owner's
-            // too (the gate allows it). Only a definite refusal clears: an edge whose holder
-            // the gate reached no answer for is judged again by the next call.
-            const remote_ptr_t holder = v->edge_holder(slot);
-            if (holder == nullptr ||
-                acl_judge(v, holder->caller(), acl_right_t::READ) != gate_verdict_t::REFUSED)
+            // Judged for the subject the edge was admitted under (RFC-0036 Amendment 1). The
+            // view's shares keep its records alive, and the clear lands only on that edge: a
+            // slot cleared and filled again since this read is left alone. An edge
+            // with no cold half was made by the owner in process, and an empty stored context
+            // is the owner's too (the gate allows it). Only a definite refusal clears: an edge
+            // whose subject the gate reached no answer for is judged again by the next call.
+            const edge_view_t admitted = v->edge_at(slot);
+            if (admitted.remote == nullptr ||
+                acl_judge(v, admitted.caller(), acl_right_t::READ) != gate_verdict_t::REFUSED)
                 continue;
             // As the owner: the empty context, so the counters unwind and the admission is
             // released exactly as a `:subscribers[N]` clear by the owner does it.
-            cleared += clear_subscriber_slot(v, slot, {}, nullptr, holder.get());
+            cleared += clear_subscriber_slot(v, slot, {}, nullptr, &admitted);
         }
     }
     return cleared;

@@ -20,7 +20,7 @@
  *    the session can subscribe again;
  * 4. every edge that ends one at a time gives its charge back with one `RELEASE`: an admission
  *    the graph then refused (a `:subscribers[N]` replace whose slot was cleared and reused after
- *    the holder check), a clear, a replace's
+ *    the slot gate), a clear, a replace's
  *    displaced edge, a route refusal and the producer's retirement — so subscribe/unsubscribe
  *    churn and repeated `[0]` replaces never exhaust the budget;
  * 5. a local subscription has no session and is never offered;
@@ -258,15 +258,16 @@ void test_refused_landing_is_released() {
                        caller);
     };
 
-    // A peer's `:subscribers[99]` replace names a slot nobody holds, so the `[N]` gate refuses
-    // it (RFC-0036 §3.4) before the hook is offered anything.
+    // A peer's `:subscribers[99]` replace passes the open `[N]` gate (no resolver, RFC-0036
+    // Amendment 1) and names a slot the vertex never handed out: the edgeless vertex refuses it
+    // at the block, before the hook is offered anything.
     const auto none = sub(99, "peer");
-    check(!none && none.error() == status_t::PERMISSION_DENIED,
-          "a replace naming no slot is refused at the gate");
+    check(!none && none.error() == status_t::INVALID_PATH,
+          "a replace naming no slot is refused at the block");
     check(budget.callers.empty(), "…and never offered to the hook");
 
-    // The peer holds slot 0 and replaces it. Inside the replace's ADMIT, after the holder check,
-    // the owner clears slot 0 and another peer's append reuses it: the replace is checked
+    // The peer made the edge in slot 0 and replaces it. Inside the replace's ADMIT, after the slot
+    // gate, the owner clears slot 0 and another peer's append reuses it: the replace is checked
     // against the edge it lands on, refused, and its charge given back.
     check(sub(std::nullopt, "peer").has_value(), "the peer's append lands in slot 0");
     budget.race_at = 2;
@@ -292,8 +293,8 @@ void test_churn_gives_back() {
     install(g, &budget);
     for (int i = 0; i < 2 * kBudget; ++i) {
         check(!wire_sub(g, p, "s1", "alice"), "churn: the subscribe is admitted");
-        // The freed slot is reused, so the one live edge is always at [0]. Its holder clears it:
-        // `alice`, the subject the subscribe was admitted under (RFC-0036 §3.4).
+        // The freed slot is reused, so the one live edge is always at [0]. `alice` clears it, as
+        // any party may on a node with no resolver (RFC-0036 Amendment 1).
         check(g.write(p, subscribers(0), tr::view::rope_t{make_value(b_clear())}, "alice")
                   .has_value(),
               "churn: the :subscribers[0] clear lands");

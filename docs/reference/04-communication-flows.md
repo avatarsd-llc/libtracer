@@ -228,7 +228,7 @@ After a clear:
 - Slot index N may be reallocated by a future `subscribers[]` append.
 - In-flight TLVs dispatched before the clear but not yet consumed from the subscriber's queue are NOT recalled. A subscriber may receive a few more TLVs after the unsubscribe call returns.
 
-The subscribe write needs `READ` on the publisher's vertex, tested once, when the edge is admitted. The edge then delivers until it is cleared or its link departs. When a holder's `READ` ends afterwards (an ACE's `expires_ns` passes, or an `:acl` write withdraws it), the application clears that holder's edges with `graph_t::expire_subscriptions()`, which judges each edge as a read by its holder would be judged and needs no slot numbers ([05-protocol-tlvs.md](05-protocol-tlvs.md) §`0x0A`, What an expiry bounds).
+The subscribe write needs `READ` on the publisher's vertex and `WRITE` on the target, tested once, when the edge is admitted; the same two rights let any party clear it ([RFC-0036](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0036-two-rights-fields-are-paths-under-their-vertex.md) §3.4, as amended). The edge then delivers until it is cleared or its link departs, and each delivery into a local target is gated by `WRITE` under the subject the edge was admitted under. When that subject's `READ` ends afterwards (an ACE's `expires_ns` passes, or an `:acl` write withdraws it), the application clears the edges admitted under it with `graph_t::expire_subscriptions()`, which judges each edge as a read under that subject would be judged and needs no slot numbers ([05-protocol-tlvs.md](05-protocol-tlvs.md) §`0x0A`, What an expiry bounds).
 
 ---
 

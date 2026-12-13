@@ -1510,7 +1510,7 @@ void test_subscription_observer() {
           "an append that FILLS an empty slot is one ADDED, no REMOVED");
 
     // --- the external REPLACE (§D.1) is two events, in causal order ---------------------
-    // link-c replaces the slot it holds (RFC-0036 §3.4).
+    // link-c replaces the slot it made (RFC-0036 §3.4).
     const std::size_t before_replace = seen.size();
     {
         const auto fwd = b_fwd(fwd_op_t::WRITE, b_path({"sensor", "temp"}), b_path({"reply-ep"}),
@@ -1523,19 +1523,22 @@ void test_subscription_observer() {
               render(seen.back()) == "ADDED /sensor/temp -> /ui/other via link-c [2]",
           "... REMOVED (displaced) then ADDED (incoming), same slot");
 
-    // A replace of a slot the caller does not hold (slot 0 is the owner's) is refused and
-    // reports nothing.
+    // A replace of a slot another party made (slot 0 is the owner's) takes the same gate as
+    // the caller's own (RFC-0036 Amendment 1): with no resolver installed it is admitted, and
+    // both events name the caller that made the change, not the party whose edge it was.
     const std::size_t before_foreign = seen.size();
     {
         const auto fwd = b_fwd(fwd_op_t::WRITE, b_path({"sensor", "temp"}), b_path({"reply-ep"}),
                                b_field_subs_at(0), b_subscriber({"ui", "other"}));
         auto reply = resolve_bytes(resolver, fwd, "link-c");
         const auto d = decode_reply(*reply);
-        check(value_u8(d.tlv.children[3]) == static_cast<std::uint8_t>(reply_kind_t::ERROR) &&
-                  status_error_code(d.tlv.children[4]) == 0x0050 /*tr::access::denied*/,
-              "a replace of the owner's slot 0 is refused (PERMISSION_DENIED)");
+        check(value_u8(d.tlv.children[3]) == static_cast<std::uint8_t>(reply_kind_t::RESULT),
+              "a third party's replace of the owner's slot 0 is admitted (no resolver)");
     }
-    check(seen.size() == before_foreign, "... and fires nothing");
+    check(seen.size() == before_foreign + 2 &&
+              render(seen[seen.size() - 2]) == "REMOVED /sensor/temp -> /ui/panel via link-c [0]" &&
+              render(seen.back()) == "ADDED /sensor/temp -> /ui/other via link-c [0]",
+          "... and reports REMOVED then ADDED, both attributed to the caller");
 
     // --- a REFUSED external subscribe reports nothing -----------------------------------
     const std::size_t before_refused = seen.size();

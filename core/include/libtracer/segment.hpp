@@ -97,8 +97,10 @@ class basic_ref_count_t {
     basic_ref_count_t(const basic_ref_count_t&) = delete;
     basic_ref_count_t& operator=(const basic_ref_count_t&) = delete;
 
-    /** @brief Add one reference (relaxed: a new reference orders nothing). */
-    void inc_relaxed() noexcept {
+    /** @brief Add one reference (relaxed: a new reference orders nothing). Always inlined: a
+     *         clone on the delivery path must not pay a call because its TU's inline budget
+     *         moved. */
+    [[gnu::always_inline]] void inc_relaxed() noexcept {
         if constexpr (kNative) {
             if (process_single_threaded())  // no other thread exists to race (#1912)
                 count_.store(count_.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);

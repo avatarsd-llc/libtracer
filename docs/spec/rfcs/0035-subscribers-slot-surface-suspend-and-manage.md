@@ -11,7 +11,7 @@ SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
 | ---- | ---- |
 | **RFC** | 0035 |
 | **Title** | `:subscribers[N]` as one surface: list, create, suspend, resume and clear any subscription |
-| **Status** | **accepted** (2026-10-10; proposed the same day), maintainer-approved with every §12 recommendation ("all rec"), except that §12 Q2 is answered by [RFC-0036](0036-two-rights-fields-are-paths-under-their-vertex.md) §3.4. Comment window waived by default and not invoked. §12 records each ruling. **Erratum (2026-12-07)**: §7.2's "delivers what a read of `v` would return" holds while the edge stands, and §7.3's second step. |
+| **Status** | **accepted** (2026-10-10; proposed the same day), maintainer-approved with every §12 recommendation ("all rec"), except that §12 Q2 is answered by [RFC-0036](0036-two-rights-fields-are-paths-under-their-vertex.md) §3.4. Comment window waived by default and not invoked. §12 records each ruling. **Revised by [RFC-0036](0036-two-rights-fields-are-paths-under-their-vertex.md) Amendment 1 (2026-12-10)**: §7's holder is gone, and every `:subscribers` write, the toggle included, needs READ on `v` and WRITE on the entry's target, for every party ([#2253](https://github.com/avatarsd-llc/libtracer/issues/2253)). **Erratum (2026-12-07)**: §7.2's "delivers what a read of `v` would return" holds while the edge stands, and §7.3's second step. |
 | **Author(s)** | AvatarSD (maintainer), with AI drafting |
 | **Created** | 2026-10-10 |
 | **Comment window** | Waived by default while the project is solo-maintained ([GOVERNANCE.md](../../../.github/GOVERNANCE.md) §"Errata, amendments, and the comment window"). Invoke it explicitly if outside input is wanted. `docs/implementations.md` lists no registered implementation, so the waiver's revert trigger has not fired. |
@@ -19,7 +19,7 @@ SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
 | **Tracking issue** | [#2019](https://github.com/avatarsd-llc/libtracer/issues/2019) (wire spelling for a suspended subscriber slot). The core half is [#1533](https://github.com/avatarsd-llc/libtracer/issues/1533) (suspend a subscription in place), landed in [#2045](https://github.com/avatarsd-llc/libtracer/pull/2045). |
 | **Target spec version** | v1 itself. `docs/spec/v1.md` still reads "(DRAFT)". |
 | **Amends** | [RFC-0022](0022-delivery-policy-is-per-subscription-vertex-keeps-storage.md) §3.A (one reserved bit); [RFC-0030](0030-host-api-walks-the-graph-reply-is-a-remote-write.md) §10.4 ("bits 9–15 stay reserved") and §9.7 items 2 and 3; [RFC-0009](0009-vertex-removal-and-subscriber-eviction.md) §D.1 (the `[N]` arms and their gate) and §D.2 (what a read shows for a cleared slot); [RFC-0005](0005-subtree-subscriptions.md) §A (a suspended edge is not delivered to). |
-| **Relies on, unchanged** | [RFC-0036](0036-two-rights-fields-are-paths-under-their-vertex.md) §3.3–§3.4 (the owner, the holder and the `:subscribers` gate), [RFC-0034](0034-subscription-selector-fields.md) §2.3 (who owns a selector ref's suspend bit), [RFC-0021](0021-wire-subscriber-target-frame-of-reference.md) §E (the gate is the writer's), [RFC-0014](0014-creator-endpoint-connection-lifecycle-and-link-liveness.md) §4 (the standing-binding hold), [RFC-0017](0017-element-addressing-value-plane-index.md) §B (`[n]` is structural). |
+| **Relies on, unchanged** | [RFC-0036](0036-two-rights-fields-are-paths-under-their-vertex.md) §3.3–§3.4 (the owner and the `:subscribers` gate, as amended by its Amendment 1), [RFC-0034](0034-subscription-selector-fields.md) §2.3 (who owns a selector ref's suspend bit), [RFC-0021](0021-wire-subscriber-target-frame-of-reference.md) §E (the gate is the writer's), [RFC-0014](0014-creator-endpoint-connection-lifecycle-and-link-liveness.md) §4 (the standing-binding hold), [RFC-0017](0017-element-addressing-value-plane-index.md) §B (`[n]` is structural). |
 
 > **Numbering note.** RFC-0034 is the subscription selector, merged in
 > [#2068](https://github.com/avatarsd-llc/libtracer/pull/2068). RFC-0036 (two ACL rights,
@@ -43,8 +43,9 @@ the whole set coherent:
   installs a second edge to the same target.
 - **Read-back shows the live state**, and the `:subscribers[]` read keeps each record at its
   slot's position, so the list can be used to address `[N]`.
-- **One gate rule for the `[N]` write, RFC-0036's.** A holder manages its own subscription with
-  READ on the vertex. Only the node's owner manages someone else's.
+- **One gate rule for the `[N]` write, RFC-0036's.** Any party with READ on the vertex and
+  WRITE on the subscription's target manages it, whoever made it (RFC-0036 §3.4, as amended by
+  its Amendment 1).
 - **A normative reaping rule.** A suspended slot goes only by the triggers that remove any
   slot, and no reaping may count its silence.
 
@@ -237,9 +238,9 @@ once the first edge is resumed. Leaving the state alone keeps the duplicate chec
 a resume that bypasses §7's rule for someone else's edge. The appender learns the identity and
 can read `[N]` and toggle it, if §7 lets it.
 
-Across holders this means: when B appends a duplicate of A's suspended edge, B gets A's identity
-and receives nothing, and B cannot resume an edge it does not hold. B sees why by reading `[N]`,
-which shows bit 9 set.
+Across parties this means: when B appends a duplicate of A's suspended edge, B gets A's identity
+and receives nothing. B sees why by reading `[N]`, which shows bit 9 set, and it can resume the
+edge if §7 lets it.
 
 The mask is bit 9 alone. `one_shot` (bit 8) and every other bit still take part in the
 comparison, so a one-shot append beside a standing edge to the same target is not a duplicate.
@@ -252,55 +253,61 @@ it is anything else. **Normative; amends RFC-0009 §D.1's gate.** The rule is
 adopts for the toggle and does not restate. The access mask has two rights, READ and WRITE, and
 the **owner** is the node's local host, the empty caller context (RFC-0036 §3.3).
 
-### 7.1 Who holds an edge
+### 7.1 Who may manage an edge
 
-A slot's **holder**, and the test that decides whether a caller is it, are defined by
-[RFC-0036](0036-two-rights-fields-are-paths-under-their-vertex.md) §3.4 ("The holder test"),
-which is the normative home of the rule. This RFC adds nothing to it. The toggle arm of §4.4 runs
-the same test as the clear and the replace arms.
+> **Revised by [RFC-0036](0036-two-rights-fields-are-paths-under-their-vertex.md) Amendment 1
+> (2026-12-10).** This section named the slot's **holder**, defined by RFC-0036 §3.4's holder
+> test, and gave the holder alone, beside the owner, the `[N]` arms. That test is withdrawn.
+
+There is no holder. A caller manages an edge, whoever made it, when it has READ on `v` and WRITE
+on the edge's target, judged as RFC-0036 §3.4 says: on a local target vertex, on the connection
+vertex a remote edge delivers through, and an in-process callback by the owner alone. The toggle
+arm of §4.4 runs the same gate as the clear and the replace arms.
 
 ### 7.2 The gate per operation
 
-| Operation on `v:subscribers` | The caller holds the slot | The caller does not |
-| ---- | ---- | ---- |
-| `read :subscribers[]`, `read :subscribers[N]` | READ on `v` | READ on `v` |
-| `write :subscribers[]` (create, suspended or not) | READ on `v`; the new entry is the caller's own | — |
-| `[N]` clear | READ on `v` | owner only |
-| `[N]` toggle (suspend, resume, §4.4) | READ on `v` | owner only |
-| `[N]` replace | READ on `v`; the new edge is the caller's own too | owner only |
+| Operation on `v:subscribers` | Rights the caller needs |
+| ---- | ---- |
+| `read :subscribers[]`, `read :subscribers[N]` | READ on `v` |
+| `write :subscribers[]` (create, suspended or not) | READ on `v` and WRITE on the new entry's target |
+| `[N]` clear | READ on `v` and WRITE on slot N's target |
+| `[N]` toggle (suspend, resume, §4.4) | READ on `v` and WRITE on slot N's target |
+| `[N]` replace | READ on `v`, WRITE on slot N's target and WRITE on the new entry's target |
 
-A delivery into a local target still needs WRITE on the target under the holder's context
-(ADR-0026's second gate). The toggle adds nothing to RFC-0036's table: it is one more `[N]` arm
-under the same test, which runs before the payload is classified.
+The owner passes every row. A delivery into a local target still needs WRITE on the target under
+the subject the edge was admitted under (ADR-0026's second gate). The toggle adds nothing to
+RFC-0036's table: it is one more `[N]` arm under the same gate, which runs before the payload is
+classified.
 
-**Why READ is enough for the holder.** A subscription delivers what a read of `v` would return,
-while the edge stands (§Erratum (2026-12-07)).
-Suspending, resuming or clearing one's own edge gives no power beyond what the holder already
-had, since it could let the edge lapse by leaving. A consumer that holds only READ can now
-manage its own subscription, which today needs WRITE.
+**Why READ on the source.** A subscription delivers what a read of `v` would return, while the
+edge stands (§Erratum (2026-12-07)).
 
-**Why everyone else's is the owner's.** Suspending, clearing or retargeting another party's
-subscription decides what that party receives, and no right on `v` carries that decision. A
-deployment that wants a remote peer to do it registers an owner-app vertex (RFC-0036 §3.3). The
-RFC-0034 selector is the first one: it toggles as the owner, and the ACL on the selector's own
-vertex is the delegation (RFC-0036 §9).
+**Why WRITE on the target, and not who made the edge.** Suspending, clearing or retargeting a
+subscription decides what its target receives, and the right that decides what a vertex receives
+is the right to write it. A party that may write the target gains nothing by also stopping a
+subscription into it. A deployment that wants a party to manage subscriptions it may not write
+into still registers an owner-app vertex (RFC-0036 §3.3); the RFC-0034 selector is the first one:
+it toggles as the owner, and the ACL on the selector's own vertex is the delegation (RFC-0036 §9).
 
 **Order and what a refusal tells.** The shape checks stay ahead of every gate, as today. A
 non-owner without READ on `v` MUST be refused `tr::access::denied` before slot N is looked up.
-A caller with READ then learns whether slot N exists and whether it holds it. A READ of the list
-tells it the same, and a node that wants to hide it withholds READ.
+A caller with READ then learns whether slot N exists. A READ of the list tells it the same, and a
+node that wants to hide it withholds READ.
 
 ### 7.3 What stays as it is
 
 - **Listing discloses targets under READ.** Each record names its target, so a READ holder sees
   where the vertex delivers. Hiding the list is a matter of withholding READ on the vertex.
-- **A suspension by the owner is not a ban.** The holder keeps READ, so it can resume its edge or
-  append a fresh one. A node that wants a party to stop receiving revokes that party's READ and
-  clears the edge: two steps (§Erratum (2026-12-07) names the second). A remote edge is also cleared when its link departs (§9), so a suspension
-  never outlives the session that made the edge.
+- **A suspension is not a ban.** Any party with READ on `v` and WRITE on the target can resume the
+  edge or append a fresh one. A node that wants a party to stop receiving revokes that party's READ
+  and clears the edge: two steps (§Erratum (2026-12-07) names the second). A remote edge is also
+  cleared when its link departs (§9), so a suspension never outlives the session that made the
+  edge.
 - **The subscription observer.** A toggle is not an admission, so the host observer seam
   reports no `ADDED` or `REMOVED` for it (§4.4). An implementation MAY give its host an audit
-  hook for toggles. Nothing about that is on the wire.
+  hook for toggles. Nothing about that is on the wire. A clear reports `REMOVED` to the host
+  attributed to the caller that cleared it, whoever made the edge, and sends nothing to the
+  edge's subscriber.
 
 ## 8. A selector that owns a ref's bit (RFC-0034)
 
@@ -394,7 +401,8 @@ a fixed RX pool), MID and WIDE (host, thousands of edges).
 2. **The gate for someone else's edge: RFC-0036 §3.4.** Neither `WRITE_ACL` nor a new
    `MANAGE_SUBSCRIBERS` bit, since only READ and WRITE remain. The holder manages its own slot with
    READ, and other parties' slots are the owner's (§7). The holder test is one comparison on a
-   cold control-plane path and needs no RAM.
+   cold control-plane path and needs no RAM. *(Superseded by RFC-0036 Amendment 1: any party with
+   READ on `v` and WRITE on the target manages a slot.)*
 3. **An equal record sets the state** (§4.4). A retried toggle is a no-op rather than a
    re-admission with a re-mint, observer events and a possible latch.
 4. **Read-back renders the slot's live bit** (§5.1). The toggle stays a 0-allocation flip, and a
@@ -449,8 +457,8 @@ toggle that allocates nothing. Compacting the array on every toggle would remove
 the price of a republish (one allocation) per toggle. That is implementation, not wire, so this
 RFC leaves it to #2045's ruling.
 
-- **NARROW:** no RAM, no allocation on a toggle, and the holder check is a subject compare on
-  a cold path. The rendered read's copy comes from the reply source, so the receiver pays.
+- **NARROW:** no RAM, no allocation on a toggle, and the gate is one READ and one WRITE check on
+  a cold path (RFC-0036 Amendment 1). The rendered read's copy comes from the reply source, so the receiver pays.
 - **MID / WIDE:** a switch among thousands of staged edges stays O(1) per edge. The positional
   list adds at most 4 bytes per hole to a read that already carries tens of bytes per edge.
 
@@ -463,6 +471,8 @@ RFC leaves it to #2045's ruling.
 - **BREAKING, the gate (§7.2), shared with RFC-0036.** A peer that is not the owner and clears
   or replaces a slot it does not hold is refused `tr::access::denied` where it used to succeed.
   In the other direction, a holder with READ gains the clear. Local callers are unaffected.
+  *(RFC-0036 Amendment 1 replaces this gate: READ on `v` and WRITE on the target decide, for every
+  party.)*
 - **BREAKING, the list (§5.2).** A `:subscribers[]` reader sees empty-`STATUS` elements where
   cleared slots are. A reader that assumed every child is a `SUBSCRIBER` must skip them. The
   in-tree readers are the two binding codecs and the core's own tests.
@@ -525,3 +535,7 @@ statement as an informative paragraph.
 **Instrument: erratum, not amendment** ([GOVERNANCE.md](../../../.github/GOVERNANCE.md)). **No
 wire surface moves**: no TLV, verb, error code or conformance vector changes. The call named
 above is the reference implementation's host API, not a protocol operation.
+
+*Under [RFC-0036](0036-two-rights-fields-are-paths-under-their-vertex.md) Amendment 1
+(2026-12-10), "holder" in this erratum reads "the subject the edge was admitted under": the sweep
+judges that subject, and who may clear the edge is §7's gate.*

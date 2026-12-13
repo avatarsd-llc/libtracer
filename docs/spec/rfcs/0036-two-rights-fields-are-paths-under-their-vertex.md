@@ -11,7 +11,7 @@ SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
 | ---- | ---- |
 | **RFC** | 0036 |
 | **Title** | Two rights, and `:` fields are paths under their vertex |
-| **Status** | **accepted** (2026-10-10, maintainer approval; proposed the same day). The maintainer set the direction on 2026-10-10 and ruled **"all rec"** on every §12 question the same day. The rulings are folded into the text, and §12 records them. Comment window waived by the sole maintainer. |
+| **Status** | **accepted** (2026-10-10, maintainer approval; proposed the same day). The maintainer set the direction on 2026-10-10 and ruled **"all rec"** on every §12 question the same day. The rulings are folded into the text, and §12 records them. Comment window waived by the sole maintainer. **Amendment 1 (2026-12-10, §3.4)** replaces the holder test: any party creates, toggles, replaces or clears a subscription A→B with READ on A and WRITE on B, judged on this node (a remote B by the connection vertex the entry delivers through, an in-process callback by the owner alone), and §12 Q2's no-resolver rule no longer covers `:subscribers[]`. Ruled by the maintainer ([#2253](https://github.com/avatarsd-llc/libtracer/issues/2253)); comment window waived. |
 | **Author(s)** | AvatarSD (maintainer), with AI drafting |
 | **Created** | 2026-10-10 |
 | **Comment window** | Waived by the maintainer, as is the default while the project is solo-maintained ([GOVERNANCE.md](../../../.github/GOVERNANCE.md) §"Errata, amendments, and the comment window"). Invoke it explicitly if outside input is wanted. `docs/implementations.md` lists no registered implementation, so the waiver's revert trigger has not fired. |
@@ -38,8 +38,9 @@ is a path under its vertex and is governed by the vertex's own ACL:
 - Writing a `:` field needs WRITE on the vertex. Two fields have their own rule:
   - **`v:acl` is written by the owner only.** The owner is the empty local caller. No ACE can
     grant a remote peer write on `:acl`.
-  - **`v:subscribers[]`:** a caller may create, toggle or clear an entry that it holds itself if it
-    has READ on `v`. Only the owner can change an entry held by someone else.
+  - **`v:subscribers[]`:** any caller may create, toggle, replace or clear an entry if it has READ
+    on `v` and WRITE on the entry's target, whoever made the entry (§3.4, as amended by
+    Amendment 1).
 - `v:children[]` creation, write-creates and a creator endpoint's `SPEC` are all WRITE.
 
 An ACE that carries any bit other than READ or WRITE is refused when it is installed, with
@@ -131,8 +132,8 @@ this sense the fields form the vertex's ACL subtree.
 | write of `v:settings.app.<name>` | WRITE (unchanged; RFC-0010 §A.3's declaration gate still follows it) |
 | `v:children[]` append (creation) | WRITE |
 | write of `v:acl` | the owner only (§3.3) |
-| `v:subscribers[]` append | READ (§3.4) |
-| write of `v:subscribers[N]` | the holder with READ, or the owner (§3.4) |
+| `v:subscribers[]` append | READ, and WRITE on the entry's target (§3.4) |
+| write of `v:subscribers[N]` | READ, and WRITE on slot N's target, and the new entry's for a replace (§3.4) |
 
 `v:schema`, `v:stats` and `v:identity` have no write surface, and that does not change.
 `:identity` stays readable above the READ gate (RFC-0011; reference/05 §`0x0B`). A shape that names
@@ -172,62 +173,74 @@ what gets audited lives in the application, where ADR-0086 puts identity. The pr
 admin vertex type. Reference/13 gains an informative recipe for one when the documentation for
 this RFC lands (§12 Q7, §13).
 
-### 3.4 `v:subscribers[]`: your own entry needs READ, everyone else's is the owner's
+### 3.4 `v:subscribers[]`: READ on the source and WRITE on the target decide, for every party
 
-An entry's **holder** is the subject that its admission was made under. That is the writer of the
-append (RFC-0021 §E, "the gate is the writer's"), and not necessarily the target. A replace makes
-the replacer the holder. An edge admitted by a local host call is held by the owner. The core
-already stores the context per edge (`subscriber_remote_t::caller`,
-`core/include/libtracer/subscriber.hpp:subscriber_remote_t`), so the holder costs no new state.
-**The holder test.** This RFC is the normative home of the rule. RFC-0035 §7.1 cites it. A caller
-is an entry's holder if and only if all of the following hold:
+> **As amended by Amendment 1 (2026-12-10).** This section is the rule as it now stands. It
+> replaces the holder test that the section stated at acceptance; §Amendment 1 records what changed
+> and why.
 
-1. **The entry's stored context is non-empty.** An entry with an empty stored context was made by
-   the owner, and it is **held by the owner alone**. It MUST NOT match any remote caller, whatever
-   the resolver maps either side to. The subject lookup MUST NOT be run on an empty context, just as
-   ACL evaluation never runs it there (#905).
-2. **The caller's context is non-empty.** The owner needs no holder test, because it passes as the
-   owner.
-3. **With a resolver installed, both contexts resolve, and to the same token.** The lookup runs at
-   check time on both stored contexts. If the lookup fails on either side, or either side returns
-   a reserved token such as `EVERYONE@`, the caller is **not** the holder. So an entry whose stored
-   context no longer resolves is owner-only. Two callers that resolve to the same token are the
-   same holder. This is what keeps a peer's entry its own when it comes back over a new link under
-   the same key (§12 Q1).
-4. **With no resolver installed, the two stored contexts are equal byte for byte** (§12 Q1).
+Creating, clearing, suspending, resuming and replacing a subscription A→B are one operation,
+whoever performs it: the subscriber, the publisher or a third party. Only the caller's rights decide.
+Who made the edge plays no part, and there is no holder test.
 
-Rule 1 is what keeps READ from turning into authority over the owner's subscriptions. Take a
-resolver that maps every unauthenticated link to one token, `guest`. If the owner's empty context
-were resolved too, it could come out as `guest`. A peer holding only READ would then count as the
-holder of every edge the owner wired, and could clear, retarget or suspend them. Rule 1 refuses
-that, and so does rule 3 for any edge whose creator is gone.
+| Write | Rights the caller needs |
+| ---- | ---- |
+| `:subscribers[]` append (create) | READ on `v` and WRITE on the new entry's target |
+| `[N]` clear (empty `STATUS`) | READ on `v` and WRITE on slot `N`'s target |
+| `[N]` toggle (RFC-0035) | READ on `v` and WRITE on slot `N`'s target |
+| `[N]` replace (a `SUBSCRIBER`) | READ on `v`, WRITE on slot `N`'s target and WRITE on the new entry's target |
 
-A shared token does make its callers one holder. That is intended: a deployment that maps many
-links to one token has said they are one principal. They can manage each other's entries, never
-the owner's.
+The owner, the empty caller context (§3.3), passes every row, as it passes every gate.
 
-| Write | The caller holds the entry | The caller does not |
-| ---- | ---- | ---- |
-| `:subscribers[]` append (create) | READ. The new entry is the caller's own | — |
-| `[N]` clear (empty `STATUS`) | READ | owner only |
-| `[N]` toggle (RFC-0035) | READ | owner only |
-| `[N]` replace (a `SUBSCRIBER`) | READ. The new edge is the caller's own too | owner only |
+**What "WRITE on the target" is judged on.** A node judges it on its own vertices:
 
-- **Why READ is enough for the caller's own entry.** A subscription delivers what a read of `v`
-  would return, when it changes. Requiring READ means a caller cannot subscribe to data it may not
-  read (scoped by §Erratum (2026-12-06): the test is at the vertex the subscription sits on).
-  Clearing or toggling one's own entry gives no power beyond what the caller already had,
-  because it could let the edge lapse by leaving.
-- **Why everyone else's is the owner's.** Clearing, suspending or retargeting another party's
-  subscription decides what that party receives. No right on `v` should carry that decision. The
-  owner can still do it, and through an owner-app vertex (§3.3) it can let a remote peer do it
-  under the application's policy. The RFC-0034 selector is exactly such a vertex (§9).
-- **The target's fan-in gate does not change.** A delivery into a local target still needs WRITE
-  on the target under the holder's context (ADR-0026's second gate).
+- **A local target** (the entry's `PATH` names a vertex of this node) is judged on that vertex.
+  A target that does not exist yet is not judged at the write: the entry is admitted, and the
+  delivery gate below judges it once the target exists.
+- **A remote target** (the entry delivers over a return route) is judged on the **connection
+  vertex the entry delivers through**. That is the door a forwarded `WRITE` toward the same peer
+  crosses ([RFC-0029](0029-one-path-primitive.md) §6.4). A connection vertex that has retired grants
+  nothing, so the write is refused.
+- **An in-process callback** is the owner's own process, which no ACE names. Only the owner
+  creates, clears, toggles or replaces such an entry.
+
+**The subject an entry is admitted under.** An entry stores the subject of the write that admitted
+it: the append's writer, or the replace's writer for a replaced entry. This is the context the core
+already stores per edge (`subscriber_remote_t::caller`,
+`core/include/libtracer/subscriber.hpp:subscriber_remote_t`), so the rule costs no new state. That
+subject is what the entry stands on afterwards. Each delivery into a local target needs WRITE on the
+target under it (ADR-0026's second gate), and READ on `v` that ends later is applied by clearing the
+entries admitted under that subject
+([RFC-0035](0035-subscribers-slot-surface-suspend-and-manage.md) §Erratum (2026-12-07)). It does not
+decide who may clear the entry.
+
+- **Why READ on the source.** A subscription delivers what a read of `v` would return. Requiring
+  READ means a caller cannot subscribe to data it may not read (scoped by §Erratum (2026-12-06): the
+  test is at the vertex the subscription sits on).
+- **Why WRITE on the target.** A delivery is a write to the target, and creating, clearing or
+  suspending an entry decides what the target receives. So the right that decides it is the right
+  to write the target. A party that may write B may already put anything into B, so it gains
+  nothing it did not have when it subscribes B to a source it may read, or stops such a
+  subscription.
+- **With no resolver installed, every caller passes both rights,** as at every other gate of the
+  open default (reference/05 §`0x0A`). Any peer can then create, clear, toggle or replace any entry
+  except an in-process callback. A node reachable by peers it does not trust installs a resolver.
+- **The target's fan-in gate does not change.** A delivery into a local target still needs WRITE on
+  the target under the entry's admitting subject (ADR-0026's second gate).
 - **Order.** The shape checks stay ahead of every gate. A non-owner without READ on `v` MUST be
   refused `tr::access::denied` before slot `N` is looked up. A caller with READ then learns whether
-  slot `N` exists and whether it holds it. A READ of the list tells it the same, as RFC-0035 §7.2
-  already argues.
+  slot `N` exists. A READ of the list tells it the same, as RFC-0035 §7.2 already argues. A caller
+  without WRITE on slot `N`'s target is refused `tr::access::denied` and the slot is untouched.
+- **The write lands only on the entry that was judged.** A clear or replace of slot `N` MUST act
+  only if the slot still holds the entry its rights were judged against, or is still empty when it
+  was judged empty. A replace that finds a different entry is refused `tr::access::denied`. A clear
+  that finds a different entry, or that judged an empty slot, clears nothing and answers as a clear
+  of an empty slot does. No party can clear or replace an entry it was not judged against.
+- **What a clear reports, and to whom.** The caller gets the ordinary reply to its write. A host
+  that observes external subscription changes sees the removal attributed to the caller that made
+  it, not to the party whose entry it was. Nothing is sent to the entry's subscriber: a remote
+  subscriber stops receiving, and it sees the removal in its next read of `:subscribers[]`
+  (RFC-0035 §9.1). It can subscribe again if it still has the rights.
 
 ### 3.5 In-tree access is the owner's
 
@@ -294,13 +307,13 @@ administration, because there is no administration right left to inherit.
 
 | | Effect |
 | ---- | ---- |
-| RAM per vertex, per edge, per ACE | **none**. The holder is the context each edge already stores, and the mask stays u32 in memory. Narrowing `ace_t::access_mask` to a byte would save 8 B per ACE on LP64 and ILP32 alike, but it would break user code that brace-initializes a mask from a `std::uint32_t`, for a control-plane structure that is counted in tens. It is not proposed |
+| RAM per vertex, per edge, per ACE | **none**. The subject an entry is admitted under is the context each edge already stores, and the mask stays u32 in memory. Narrowing `ace_t::access_mask` to a byte would save 8 B per ACE on LP64 and ILP32 alike, but it would break user code that brace-initializes a mask from a `std::uint32_t`, for a control-plane structure that is counted in tens. It is not proposed |
 | RAM per creator endpoint | **one table-source draw fewer** (the two `payload_right_t` rows) and the array header inside the declaration node. That is tens of bytes per transport module. The node and its flag stay, for the catalog |
 | value-write hot path (`write_impl`) | **one relaxed flag-bit test fewer on every value write**, on every class. That test is the `has_payload_rights()` check, which was taken only by creator endpoints |
 | fan-out and delivery | unchanged |
 | subscribe admission | unchanged: one `acl_allows` for a different bit |
 | `:acl` write | cheaper: an empty-context test instead of an ACE walk and a resolver call |
-| `[N]` write by a non-owner | one holder comparison on a cold control-plane path: up to two subject lookups with a resolver installed, a byte compare without one (§12 Q1) |
+| `[N]` write by a non-owner | as amended by Amendment 1: one READ gate and one WRITE gate on a cold control-plane path, and nothing without a resolver installed |
 | code size | an indicative figure from a RelWithDebInfo x86-64 build of a 2026-10-09 branch (`c75583e2`): `graph_t::declared_write_right` (81 B) goes, `declare_payload_rights` (506 B) loses its rows half, and the `write_acl` door (779 B) loses an `acl_allows` call. That is roughly **0.3–0.5 KB less `.text`** on x86-64. The implementation PR measures it on the ESP32 size gate |
 | gate decision points | counted by reading `origin/main`, to be confirmed by the complexity ratchet (#1790): `graph.cpp` **−11** (`write_impl` −2, `declared_write_right` −4, `leading_type` −3, `declare_payload_rights` −2), `graph_fields.cpp` **+1** (`read_acl` −1, the `[N]` holder-or-owner test +2), `security_acl.hpp` **+1** (the mask term). **About −9 net**, all by deletion and merging; no function is split |
 
@@ -329,7 +342,9 @@ upgrade note in §7.
   never subscribe" grant is no longer expressible. That was accepted (§12 Q6). An owner-declared
   "no remote subscribers" flag is added only if a deployment asks for one.
 - **A peer with WRITE can no longer clear or replace another party's slot.** A holder with READ
-  can now clear its own slot without WRITE.
+  can now clear its own slot without WRITE. *(Superseded by Amendment 1: any party with READ on
+  `v` and WRITE on the entry's target clears or replaces it, and a party without WRITE on the
+  target cannot clear even an entry it made.)*
 - **Creating through a creator endpoint needs WRITE** on the endpoint, and WRITE now also removes.
   Create-only and remove-only are no longer separately grantable through the ACL. A deployment
   that needs create-only refuses `NAME` from non-owners in the endpoint's admission filter, which
@@ -383,6 +398,9 @@ Then check three things:
    it has to set.
 
 ## 8. How RFC-0035 changes
+
+> **Amendment 1 (2026-12-10).** The holder this section names is gone: RFC-0035 §7 now cites the
+> one gate of §3.4 as amended, and §Amendment 1 lists what changed there.
 
 RFC-0035 ([PR #2086](https://github.com/avatarsd-llc/libtracer/pull/2086)) is revised to cite
 this RFC, and it lands after it (#2088 blocks #2019):
@@ -475,9 +493,12 @@ text above already states each ruling, and this section records the question and
 
 1. **How two holders are compared.** Ruled: through the subject lookup at check time, falling back
    to a byte compare of the stored contexts when no resolver is installed (§3.4). Rejected: a byte
-   compare always, which would make a peer that reconnects lose its own edge.
+   compare always, which would make a peer that reconnects lose its own edge. *(Moot under
+   Amendment 1: no holder is compared.)*
 2. **Whether the owner-only rules hold without enforcement.** Ruled: always (§3.3). They cost one
-   branch and need no resolver. Rejected: only once a resolver is installed.
+   branch and need no resolver. Rejected: only once a resolver is installed. *(Amendment 1 reverses
+   this for `:subscribers[]`: with no resolver installed every caller may write any entry but an
+   in-process callback. The `:acl` rule of §3.3 still holds always.)*
 3. **What install refuses.** Ruled: every bit outside `0x03`, with `type_mismatch` (§3.1).
    Rejected: refusing only the six retired bits, and a new error identity.
 4. **Create versus remove on a creator endpoint.** Ruled: WRITE allows both, and the endpoint's
@@ -495,6 +516,10 @@ text above already states each ruling, and this section records the question and
    one.
 
 ## 13. Implementation (follows acceptance)
+
+> **Superseded by Amendment 1 (2026-12-10)** wherever these items name the holder test: the core
+> implements §3.4 as amended, one gate of READ on `v` and WRITE on the target, and its tests cover
+> that gate. The items below are kept as the plan this RFC was accepted with.
 
 1. **Core.** Apply the gates of §4, the install refusal of §3.1, the deletion of the payload-right
    table, and the holder test. Rewrite `acl_right_bits` and the affected tests. Add a CHANGELOG
@@ -549,3 +574,75 @@ it. Nothing else in §3.4 changes: the holder test, the table and the target's f
 **Instrument: erratum, not amendment** ([GOVERNANCE.md](../../../.github/GOVERNANCE.md)). **No
 wire surface moves**: no TLV, verb, right, gate, error code or conformance vector changes, and a
 conforming implementation does exactly what it did before.
+
+## Amendment 1 (2026-12-10) — any party creates or clears a subscription; READ on the source and WRITE on the target decide ([#2253](https://github.com/avatarsd-llc/libtracer/issues/2253))
+
+**Instrument: amendment** ([GOVERNANCE.md](../../../.github/GOVERNANCE.md)). A conforming peer
+can observe the change: a `:subscribers[]` write that §3.4's holder test refused is now admitted,
+and one it admitted can now be refused. No TLV, verb, right, error code or conformance vector
+changes. The refusal is `tr::access::denied` (`0x0050`), as before; only which caller receives it
+changes. Ruled by the maintainer ([#2253](https://github.com/avatarsd-llc/libtracer/issues/2253)),
+and the ruling is the maintainer approval. The comment window is **waived by default** under the
+solo-maintainer clause and is not invoked.
+
+**What it replaces.** §3.4 as accepted made an entry's **holder**, the subject its admission was
+made under, the only non-owner who could clear, toggle or replace it. The holder test compared
+subjects through the resolver, or stored contexts byte for byte with none installed. An entry the
+owner wired was the owner's alone. §12 Q2 kept that test in force on a node with no resolver.
+
+**The rule.** §3.4 now states it in full:
+
+1. Creating, clearing, toggling and replacing an entry A→B are **one operation for every party**:
+   the subscriber, the publisher and a third party. The caller needs **READ on A** and **WRITE on
+   B**. A replace needs WRITE on the displaced entry's target and on the new one's. The owner
+   passes.
+2. **Holding an entry plays no part.** No core compares the caller with the subject an entry was
+   admitted under.
+3. **WRITE on B is judged on this node:** on B for a local target; on the connection vertex the
+   entry delivers through for a remote one; and an in-process callback is the owner's alone. A local
+   target that does not exist yet is judged by the delivery gate once it exists.
+4. **A third party's clear of another principal's entry** needs exactly rule 1's rights, and nothing
+   that names the entry's maker. The caller gets the ordinary reply. A host observer sees the removal
+   attributed to the caller, and nothing is sent to the entry's subscriber (RFC-0035 §9.1).
+5. **With no resolver installed every caller has both rights**, as at every other gate of the open
+   default. This **reverses §12 Q2 for `:subscribers[]`**: the identity rule that held without
+   enforcement is gone there. It still holds for `:acl` (§3.3).
+6. **A clear or replace MUST land only on the entry that was judged.** If slot `N` no longer holds
+   the entry its rights were judged against, a replace is refused `tr::access::denied`, and a
+   clear clears nothing and answers as a clear of an empty slot. The same applies to a slot that
+   was judged empty and has been filled since.
+
+**Why.** The creator of an entry is not the party the entry acts on. The rights that a subscription
+exercises are reading A and writing B, so the ACLs on A and B are where a deployment says who may
+start or stop it. Third-party formation then needs no owner-app vertex for the common case: an
+orchestrator with READ on A and WRITE on B wires and unwires A→B directly. The holder test also
+cost two subject lookups on every non-owner `[N]` write, and its byte-compare fallback with no
+resolver installed.
+
+**What else changes.**
+
+- **The create gains WRITE on B**, judged at admission for a local or remote target, where
+  [ADR-0026](../../adr/0026-consumer-initiated-subscription-client-write.md) judged it only at
+  delivery. The delivery gate stays as it was, so a right withdrawn later still drops deliveries.
+- **A remote consumer subscribing itself** needs WRITE on the connection vertex it arrived over.
+  On a flat listener every peer shares that vertex, so the grant is per listener.
+- **What an entry stands on** is unchanged: the subject it was admitted under. Deliveries test WRITE
+  on B under it, and READ that ends later is applied to it (RFC-0035 §Erratum (2026-12-07)).
+- **RFC-0035 §7** is revised to cite this rule; its holder section is withdrawn.
+- **reference/05 §`0x0A`** states the gate in its enforcement paragraph, and reference/02 and
+  reference/04 follow.
+- **[RFC-0014](0014-creator-endpoint-connection-lifecycle-and-link-liveness.md)** gains a forward
+  note: the third-party subscription it scopes out needs no rule beyond this one.
+
+**Compatibility.** A breaking change before 1.0.
+
+- A peer with READ on A and WRITE on B can now clear, toggle or replace an entry another party made,
+  the owner's included, except an in-process callback.
+- A peer that made an entry but lacks WRITE on its target cannot clear it.
+- A create without WRITE on the target is refused at admission.
+- A node with no resolver admits every such write from every peer.
+
+**RAM, perf and size.** No byte is added per vertex, per edge or per ACE on any class; the stored
+subject was already there. The append gains one WRITE gate on a cold control-plane path. The `[N]`
+gate loses the two subject lookups and their stack frames. Nothing on the write, fan-out or delivery
+path changes.

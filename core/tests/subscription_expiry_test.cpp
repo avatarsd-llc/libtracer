@@ -1,7 +1,7 @@
 /**
  * @file
  * @brief `graph_t::expire_subscriptions`: the application's door that clears the subscription
- *        edges whose holder no longer has READ.
+ *        edges whose admitting subject no longer has READ.
  *
  * SPDX-License-Identifier: Apache-2.0
  * SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
@@ -420,7 +420,7 @@ void test_reused_slot_is_left_alone() {
     const vertex_handle_t sink = g.register_vertex(path_t("/sink"), role_t::STORED_VALUE);
     const vertex_handle_t sink2 = g.register_vertex(path_t("/sink2"), role_t::STORED_VALUE);
     check(put(g, src, 0x01), "the producer holds a value");
-    check(subscribe(g, src, "sink", "party"), "`party` holds slot 0");
+    check(subscribe(g, src, "sink", "party"), "`party` subscribes into slot 0");
 
     // The hook is run by the door's judgement of slot 0, outside every graph lock. Before it
     // answers, the owner clears the slot and `other` is admitted into it.

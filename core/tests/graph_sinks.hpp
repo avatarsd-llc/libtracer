@@ -92,10 +92,11 @@ inline tr::graph::result_t<std::size_t> drain_unflushed(tr::graph::graph_t& g,
  * @brief The pairs a test with no transport plane admits a remote edge over @p name with
  *        (#1941) — what the router would mint, without the router.
  *
- * The graph stores a remote edge's link as pairs and never dereferences them, so any value
- * works as long as two names get two links and one name always gets the same: the index is
- * the name's FNV-1a hash (top bit clear, so it is never `link_pair_t::kNoConn`). A sink compares
- * `d.link == test_link("a")`, and an eviction passes the same value beside the name.
+ * The graph stores a remote edge's link as pairs and dereferences the connection slot only to
+ * judge WRITE on a remote target when a resolver is installed (RFC-0036 Amendment 1), so with no
+ * resolver any value works as long as two names get two links and one name always gets the same:
+ * the index is the name's FNV-1a hash (top bit clear, so it is never `link_pair_t::kNoConn`). A
+ * sink compares `d.link == test_link("a")`, and an eviction passes the same value beside the name.
  */
 constexpr tr::graph::link_pair_t test_link(std::string_view name) noexcept {
     std::uint32_t h = 2166136261u;

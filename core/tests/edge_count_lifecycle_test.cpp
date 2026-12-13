@@ -232,8 +232,9 @@ void test_decision_does_not_cross_a_retire() {
     check(!crossed && crossed.error() == tr::graph::status_t::NOT_FOUND,
           "an append whose vertex was retired and registered again under it answers NOT_FOUND");
     check(
-        seam.calls == 1 && g.retire_generation(v) == generation + 1 && g.find(path_t("/c/d").key()),
-        "... the seam ran once, and /c/d is registered again, one generation on");
+        seam.calls == 2 && g.retire_generation(v) == generation + 1 && g.find(path_t("/c/d").key()),
+        "... the seam ran twice (READ on /c/d, then WRITE on the target /c/u), and /c/d is "
+        "registered again, one generation on");
     check(g.own_subs(v) == 0 && published(v) == 0, "... and the new registration has no edges");
     (void)g.write(v, byte_value(1));
     check(held(g, path_t("/c/u")) == -1, "... and a write to it reaches no target");
@@ -260,7 +261,7 @@ void test_slot_write_does_not_cross_a_retire() {
     g.set_hook(&tr::graph::graph_hooks_t::subject_lookup, {reregister_once, &seam});
 
     check(g.write(v, append, record, "peer").has_value() && g.own_subs(v) == 1,
-          "the peer holds slot 0");
+          "the peer subscribes into slot 0");
     seam.armed = true;
     const auto cleared = g.write(v, at0, clear, "peer");
     check(!cleared && cleared.error() == tr::graph::status_t::NOT_FOUND,
@@ -268,7 +269,7 @@ void test_slot_write_does_not_cross_a_retire() {
     check(g.own_subs(v) == 0 && published(v) == 0, "... and the new registration has no edges");
 
     check(g.write(v, append, record, "peer").has_value() && g.own_subs(v) == 1,
-          "the peer holds slot 0 of the new registration");
+          "the peer subscribes into slot 0 of the new registration");
     seam.armed = true;
     const auto replaced = g.write(v, at0, record, "peer");
     check(!replaced && replaced.error() == tr::graph::status_t::NOT_FOUND,

@@ -199,8 +199,9 @@ struct subscriber_remote_t {
      * The inbound link NAME for a remote subscribe, empty for a locally-wired edge. A
      * fan-out re-dispatch into a LOCAL target vertex is gated by the TARGET's `:acl` WRITE
      * right under this context — the subscription's creator is the "writer" the target
-     * authorizes. A REMOTE subscriber's fan-in gate runs on the peer instead (its
-     * `FWD{WRITE}` terminus checks the same right).
+     * authorizes. It is not who may clear the edge: any party with READ on the producer and
+     * WRITE on the target may (RFC-0036 Amendment 1). A REMOTE subscriber's fan-in gate runs on the
+     * peer instead (its `FWD{WRITE}` terminus checks the same right).
      *
      * The bytes sit in the record's own block, right after it (#2737): until then they were a
      * `mem::string_t` with a block of its own, the remote subscription's fifth.
@@ -484,6 +485,11 @@ class target_key_t {
     [[nodiscard]] friend bool operator==(const target_key_t& h, std::nullptr_t) noexcept {
         return h.p_ == nullptr;
     }
+    /** @brief Do @p a and @p b share one key record? An identity test, not a spelling
+     *         compare: two keys made from the same bytes are different records. */
+    [[nodiscard]] friend bool same_record(const target_key_t& a, const target_key_t& b) noexcept {
+        return a.p_ == b.p_;
+    }
 
    private:
     /** @brief The block's head: the count and the source the block returns to. */
@@ -756,6 +762,11 @@ struct edge_view_t {
     [[nodiscard]] bool has_remote_leg() const noexcept {
         const subscriber_remote_t* r = remote.get();
         return r != nullptr && !r->return_route.empty();
+    }
+    /** @brief Does this view name no edge? What a cleared slot or one past the end reads as:
+     *         every edge delivers somewhere, through a callback, a local target or a cold half. */
+    [[nodiscard]] bool empty() const noexcept {
+        return callback == nullptr && !target_key && remote.get() == nullptr;
     }
 };
 
