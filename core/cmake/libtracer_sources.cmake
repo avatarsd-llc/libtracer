@@ -153,6 +153,15 @@ set(LIBTRACER_SOURCES_WAIT_POLL
     "${_libtracer_src}/wait_poll.cpp"
 )
 
+# The socket write's two layers (#3127), one per target, picked by which TU compiles: the C
+# library's sockets on a host (with MSG_NOSIGNAL), lwIP's on a chip (whose sendmsg refuses it).
+set(LIBTRACER_SOURCES_SOCKET_SEND_POSIX
+    "${_libtracer_src}/socket_send_posix.cpp"
+)
+set(LIBTRACER_SOURCES_SOCKET_SEND_LWIP
+    "${_libtracer_src}/socket_send_lwip.cpp"
+)
+
 # The CAN transport (portable framing/reassembly), plus its two can_link_t platform
 # bindings: the real SocketCAN link (Linux only) and the always-off stub for elsewhere.
 set(LIBTRACER_SOURCES_TRANSPORT_CAN

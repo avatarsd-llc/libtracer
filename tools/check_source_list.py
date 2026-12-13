@@ -15,7 +15,7 @@ This check fails when:
   or a file is in two groups;
 * either CMake consumer names a core source itself instead of using a group, or
   leaves a group unmentioned (every group is a decision each consumer makes; the
-  ESP-IDF opt-outs are listed in ``ESP_IDF_OPT_OUT`` below);
+  opt-outs are listed in ``CORE_OPT_OUT`` and ``ESP_IDF_OPT_OUT`` below);
 * a PlatformIO ``DENY_*`` list does not name exactly the files of the groups it
   stands for (``PIO_DENY`` below), or the script carries a ``-<file.cpp>`` filter
   outside those lists.
@@ -36,6 +36,11 @@ CORE_CMAKE = ROOT / "core" / "CMakeLists.txt"
 ESP_CMAKE = ROOT / "integrations" / "esp-idf" / "libtracer" / "CMakeLists.txt"
 PIO_SCRIPT = ROOT / "integrations" / "platformio" / "pio_esp32_can.py"
 
+# Groups core's own CMake deliberately never compiles.
+CORE_OPT_OUT = {
+    "SOCKET_SEND_LWIP",  # lwIP's socket write (#3127): a chip's, and core's CMake builds no chip
+}
+
 # Groups the ESP-IDF component deliberately never compiles.
 ESP_IDF_OPT_OUT = {
     "QUIC",  # the msquic-backed libtracer_quic module: host-only, never on a chip
@@ -50,8 +55,16 @@ PIO_DENY = {
     "DENY_WITHOUT_BUS_LINKS": {"TRANSPORT_CAN", "SOCKETCAN_STUB"},
     # The self-heal-links opt-in (#1670) is off.
     "DENY_WITHOUT_SELF_HEAL_LINKS": {"SELF_HEAL_LINKS"},
-    # espressif32 (#984): no portable WS pair (its generated dispatcher lists no ws).
-    "DENY_ESPRESSIF32": {"TRANSPORT_WS", "BUILTIN_WS_DIAL", "BUILTIN_WS_LISTEN"},
+    # espressif32 (#984): no portable WS pair (its generated dispatcher lists no ws), and
+    # lwIP's socket write in place of the C library's (#3127).
+    "DENY_ESPRESSIF32": {
+        "TRANSPORT_WS",
+        "BUILTIN_WS_DIAL",
+        "BUILTIN_WS_LISTEN",
+        "SOCKET_SEND_POSIX",
+    },
+    # Every other platform: the C library's sockets, so not lwIP's socket write (#3127).
+    "DENY_NOT_ESPRESSIF32": {"SOCKET_SEND_LWIP"},
 }
 
 _SET_RE = re.compile(r"\bset\(\s*LIBTRACER_SOURCES_(\w+)\s+(.*?)\)", re.S)
@@ -185,7 +198,7 @@ def main() -> int:
     errors: list[str] = []
     groups = parse_groups(errors)
     check_groups(groups, errors)
-    check_cmake_consumer(CORE_CMAKE, groups, set(), errors)
+    check_cmake_consumer(CORE_CMAKE, groups, CORE_OPT_OUT, errors)
     check_cmake_consumer(ESP_CMAKE, groups, ESP_IDF_OPT_OUT, errors)
     check_platformio(groups, errors)
 

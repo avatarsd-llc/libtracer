@@ -24,15 +24,11 @@
 #include "libtracer/iov_table.hpp"
 #include "libtracer/mem_source.hpp"
 #include "libtracer/static_thread.hpp"
+#include "socket_send.hpp"
 
 namespace tr::net {
 
 namespace {
-/** @brief SIGPIPE would otherwise kill the process if the peer vanishes
- *         mid-write (platforms without the flag fall back to 0). */
-#ifndef MSG_NOSIGNAL
-constexpr int MSG_NOSIGNAL = 0;
-#endif
 
 /**
  * @brief How a failed `send(2)`/`sendmsg(2)` attempt is classified (#903 / #948).
@@ -69,13 +65,13 @@ std::atomic<int> g_last_malformed_errno{0};
  * - **STALLED.** `EAGAIN`/`EWOULDBLOCK`: the socket is full, because the peer's receive
  *   window is. Nothing is wrong with the call OR the socket — the PEER is not taking bytes
  *   right now. It used to land in MALFORMED_CALL below, which would both mis-file a stalled
- *   peer as a libtracer defect and abandon the record after one re-attempt; it is its own
- *   arm so the egress keeps the frame and its offset, resumes it on writability, and
- *   attributes the stall to the peer that earned it.
+ *   peer as a libtracer defect and abandon the record; it is its own arm so the egress keeps
+ *   the frame and its offset, resumes it on writability, and attributes the stall to the
+ *   peer that earned it.
  * - **MALFORMED_CALL.** Everything else: the kernel rejected the ARGUMENTS (`EOPNOTSUPP`,
- *   `EINVAL`, …) or ran short of buffers (`ENOBUFS`). The socket is fine and the bytes are
- *   still deliverable, so this must never be read as a disconnect — it is counted, its errno
- *   is recorded, and the write is re-attempted rather than silently truncated.
+ *   `EINVAL`, …) or ran short of buffers (`ENOBUFS`). The socket is fine, so this must never
+ *   be read as a disconnect: it is counted and its errno recorded, so the defect is visible,
+ *   and the record is abandoned, because the same call would be refused again.
  *
  * @param n The `send(2)` / `sendmsg(2)` return value (must be `<= 0`).
  */
@@ -107,27 +103,11 @@ write_fault_t classify_write_fault(ssize_t n) {
     }
 }
 
-/**
- * @brief Count one malformed-call fault and answer whether to re-attempt the write (#948).
- *
- * The re-attempt allowance is ONE per stretch of progress, and that is a proof rather than a
- * tunable: a call malformed in its arguments is deterministic, so a second identical result
- * PROVES the defect is real (count it, abandon) while a first-and-only failure was a
- * transient rejection the frame can still survive. Zero re-attempts would silently truncate a
- * framed stream exactly as #903 did; an unbounded retry would spin forever on the deterministic
- * case. @p spent is cleared by every byte of progress, so the loop still terminates — each
- * re-attempt is either the last or is followed by at least one byte written, and a frame is
- * finite.
- *
- * @param spent Whether this write has already used its re-attempt (updated in place).
- * @return true to re-attempt the write, false to abandon the rest.
- */
-bool retry_malformed_call(bool& spent) {
+/** @brief Count one malformed-call fault (#948): the call is abandoned, since a call malformed
+ *         in its arguments is refused again however often it is made. */
+void count_malformed_call() {
     g_malformed_calls.fetch_add(1, std::memory_order_relaxed);
     g_last_malformed_errno.store(errno, std::memory_order_relaxed);
-    if (spent) return false;
-    spent = true;
-    return true;
 }
 
 /** @brief The errno the #948 injection seam wants this attempt to fail with, or 0. */
@@ -136,18 +116,14 @@ int injected_write_errno() {
     return tr::detail::fire_fault_hook<tr::detail::write_fault_inject_hook_t>();
 }
 
-/** @brief One `sendmsg(2)` attempt through the #948 injection seam. */
-ssize_t send_gather(int fd, const msghdr* msg, int flags) {
+/** @brief One nonblocking write attempt through the #948 injection seam, with the socket
+ *         layer's flags (`socket_send.hpp`, #3127). */
+ssize_t send_gather(int fd, const msghdr& msg) {
     if (const int fake = injected_write_errno(); fake != 0) {
         errno = fake;
         return -1;
     }
-    // One entry with no address and no ancillary data goes out as send(2): the kernel's
-    // sendmsg path first copies the msghdr and imports the iovec from user memory, a cost a
-    // small record pays in full.
-    if (msg->msg_iovlen == 1 && msg->msg_name == nullptr && msg->msg_controllen == 0)
-        return ::send(fd, msg->msg_iov[0].iov_base, msg->msg_iov[0].iov_len, MSG_NOSIGNAL | flags);
-    return ::sendmsg(fd, msg, MSG_NOSIGNAL | flags);
+    return detail::socket_send(fd, msg);
 }
 
 }  // namespace
@@ -288,9 +264,8 @@ write_result_t stream_endpoint_t::write_all(int fd, std::span<const std::byte> b
 write_result_t stream_endpoint_t::write_all_iov(int fd, std::span<const ::iovec> vec) {
     if (fd < 0) return {write_outcome_t::FAILED, 0};
     std::size_t moved = 0;  // bytes of this record on the socket
-    bool retry_spent = false;
-    std::size_t i = 0;     // the first entry not yet fully written
-    std::size_t skip = 0;  // bytes of entry i already written
+    std::size_t i = 0;      // the first entry not yet fully written
+    std::size_t skip = 0;   // bytes of entry i already written
     while (i < vec.size()) {
         msghdr msg{};
         // sendmsg does not modify the iovec array; the cast is the C API's missing const,
@@ -307,16 +282,15 @@ write_result_t stream_endpoint_t::write_all_iov(int fd, std::span<const ::iovec>
         }
         // Nonblocking (#2252): a full socket refuses the call at once, so no caller waits on
         // a peer that stopped reading.
-        const ssize_t n = send_gather(fd, &msg, MSG_DONTWAIT);
+        const ssize_t n = send_gather(fd, msg);
         if (n <= 0) {
             const write_fault_t fault = classify_write_fault(n);
             if (fault == write_fault_t::STALLED) return {write_outcome_t::STALLED, moved};
             if (fault == write_fault_t::PEER_GONE)
                 return {write_outcome_t::FAILED, moved};  // dead socket → drop the rest
-            if (!retry_malformed_call(retry_spent)) return {write_outcome_t::FAILED, moved};
-            continue;  // our call, not the peer: the bytes are still deliverable
+            count_malformed_call();  // our call, not the peer: counted, never a disconnect
+            return {write_outcome_t::FAILED, moved};
         }
-        retry_spent = false;
         moved += static_cast<std::size_t>(n);
         // Advance past every fully-written entry — the stream may stop at any byte boundary.
         skip += static_cast<std::size_t>(n);

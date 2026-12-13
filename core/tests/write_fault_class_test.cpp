@@ -1,7 +1,7 @@
 /**
  * @file
- * @brief #948 — a malformed `send`/`sendmsg` call is NOT a dead socket, and must not
- *        silently swallow the rest of the frame.
+ * @brief #948, #3127 — a malformed `send`/`sendmsg` call is NOT a dead socket: it is
+ *        counted, never read as a disconnect, and costs only the record it was making.
  *
  * SPDX-License-Identifier: Apache-2.0
  * SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
@@ -14,19 +14,22 @@
  * vanished. An `EOPNOTSUPP`/`EINVAL` means *our call was malformed*; the socket is healthy
  * and the bytes are still deliverable.
  *
- * The instrument is the `tr::detail::write_fault_inject_hook_t::hook` seam, because a host kernel
- * emits none of these errnos here — glibc honours every flag the helpers pass, so a test
- * that only drove real sockets would be vacuous by construction (it would classify nothing).
- * The hook fakes ONE rejected attempt; the helpers then run for real over a socketpair, and
- * the reader is the judge: a fixed implementation delivers the whole frame and books the
- * fault as malformed-call, the old one delivers nothing and books it as a disconnect.
+ * The flag that caused it is gone (#3127: a chip's socket write never passes lwIP a flag its
+ * `sendmsg` refuses, `lwip_send_flags_test`), and the re-attempt #948 added is gone with it: a
+ * call malformed in its arguments is refused again however often it is made, so a retry only
+ * doubled the count. What stays is the classification.
+ *
+ * The instrument is the `tr::detail::write_fault_inject_hook_t::hook` seam, because a host
+ * kernel emits none of these errnos here. The hook rejects attempts; the helpers then run for
+ * real over a socketpair, and the reader is the judge.
  *
  * Four arms:
- *   1. `sendmsg` rejected once  → the multi-span frame still lands, counted malformed.
- *   2. `send` rejected once     → same, on the symmetric single-buffer helper.
+ *   1. `sendmsg` rejected       → the record is abandoned and counted once, never retried,
+ *                                 and the next record on the same socket lands whole.
+ *   2. `send` rejected          → same, on the symmetric single-buffer helper.
  *   3. a REAL dead socket       → drops silently and is NOT counted (the split is a split,
  *                                 not a rename of every failure to "malformed").
- *   4. a PERSISTENT rejection   → terminates (bounded re-attempt), counted twice.
+ *   4. a PERSISTENT rejection   → one attempt, one count: no spin.
  */
 
 #include <sys/socket.h>
@@ -106,7 +109,8 @@ std::vector<std::byte> make_payload() {
     return out;
 }
 
-/** @brief What one write arm delivered, and what the write-fault tally made of it. */
+/** @brief What one write arm delivered, and what the write-fault tally made of the first
+ *         write. */
 struct arm_result_t {
     std::size_t received = 0;    /**< @brief Bytes the peer read before EOF. */
     bool pattern_ok = false;     /**< @brief Whether bytes arrived AND every one matched —
@@ -120,11 +124,15 @@ struct arm_result_t {
 /**
  * @brief Drive one full-write helper across a socketpair and read back what arrived.
  *
+ * The first write runs under whatever the seam is armed with; with @p follow_up the seam is
+ * then disarmed and the same payload written again on the same socket.
+ *
  * @param use_iov false drives `write_all` (`send`), true drives `write_all_iov` (`sendmsg`).
  * @param kill_peer true closes the reading end BEFORE the write — a REAL dead socket, no
  *        injection involved.
+ * @param follow_up true writes the payload a second time, unarmed.
  */
-arm_result_t run_arm(bool use_iov, bool kill_peer = false) {
+arm_result_t run_arm(bool use_iov, bool kill_peer = false, bool follow_up = false) {
     const std::vector<std::byte> payload = make_payload();
     arm_result_t res;
 
@@ -135,18 +143,26 @@ arm_result_t run_arm(bool use_iov, bool kill_peer = false) {
     const tr::net::write_fault_stats_t before = tr::net::write_fault_stats();
 
     std::vector<std::byte> copy = payload;
-    if (use_iov) {
-        std::array<::iovec, kSpans> vec{};
-        for (std::size_t i = 0; i < kSpans; ++i) vec[i] = {copy.data() + i * kSpanLen, kSpanLen};
-        write_probe_t::write_all_iov(sv[0], std::span<const ::iovec>(vec));
-    } else {
-        write_probe_t::write_all(sv[0], std::span<const std::byte>(copy));
-    }
+    const auto write_once = [&] {
+        if (use_iov) {
+            std::array<::iovec, kSpans> vec{};
+            for (std::size_t i = 0; i < kSpans; ++i)
+                vec[i] = {copy.data() + i * kSpanLen, kSpanLen};
+            write_probe_t::write_all_iov(sv[0], std::span<const ::iovec>(vec));
+        } else {
+            write_probe_t::write_all(sv[0], std::span<const std::byte>(copy));
+        }
+    };
+    write_once();
 
     const tr::net::write_fault_stats_t after = tr::net::write_fault_stats();
     res.malformed = after.malformed_calls - before.malformed_calls;
     res.last_errno = after.last_errno;
     res.injected = g_fake_fired;
+    if (follow_up) {
+        disarm_injection();
+        write_once();
+    }
 
     ::shutdown(sv[0], SHUT_WR);
     if (!kill_peer) {
@@ -181,49 +197,48 @@ int main() {
     const std::size_t total = kSpans * kSpanLen;
     std::printf("write-fault classification (#948)\n");
 
-    // 1. sendmsg rejected ONCE with EOPNOTSUPP — the lwIP shape exactly.
-    arm_injection(EOPNOTSUPP, 1);
-    const arm_result_t iov = run_arm(true);
-    disarm_injection();
-    std::printf("  sendmsg/EOPNOTSUPP x1: %zu/%zu bytes, %llu malformed, errno %d, %d injected\n",
+    // 1. sendmsg rejected with EOPNOTSUPP — the lwIP shape exactly.
+    arm_injection(EOPNOTSUPP, -1);
+    const arm_result_t iov = run_arm(true, false, /*follow_up=*/true);
+    std::printf("  sendmsg/EOPNOTSUPP: %zu/%zu bytes, %llu malformed, errno %d, %d injected\n",
                 iov.received, total, static_cast<unsigned long long>(iov.malformed), iov.last_errno,
                 iov.injected);
-    check(iov.injected == 1, "instrument live: the seam rejected exactly one sendmsg");
-    check(iov.received == total, "write_all_iov does NOT drop the frame on a malformed call");
-    check(iov.pattern_ok, "write_all_iov delivers the multi-span payload byte-for-byte");
+    check(iov.injected == 1, "one attempt: the malformed call is not re-attempted");
     check(iov.malformed == 1, "the fault is classified malformed-call (counted), not peer-gone");
     check(iov.last_errno == EOPNOTSUPP, "the surfaced errno names the defect (EOPNOTSUPP)");
+    check(iov.received == total && iov.pattern_ok,
+          "the socket was not read as dead: the next multi-span record landed whole, and "
+          "nothing of the abandoned one");
 
     // 2. The symmetric single-buffer helper: one policy, both syscalls.
-    arm_injection(EOPNOTSUPP, 1);
-    const arm_result_t plain = run_arm(false);
-    disarm_injection();
-    std::printf("  send/EOPNOTSUPP x1:    %zu/%zu bytes, %llu malformed\n", plain.received, total,
+    arm_injection(EOPNOTSUPP, -1);
+    const arm_result_t plain = run_arm(false, false, /*follow_up=*/true);
+    std::printf("  send/EOPNOTSUPP:    %zu/%zu bytes, %llu malformed\n", plain.received, total,
                 static_cast<unsigned long long>(plain.malformed));
-    check(plain.injected == 1, "instrument live: the seam rejected exactly one send");
-    check(plain.received == total, "write_all does NOT drop the buffer on a malformed call");
-    check(plain.pattern_ok, "write_all delivers the payload byte-for-byte");
-    check(plain.malformed == 1, "write_all books the same malformed-call classification");
+    check(plain.injected == 1 && plain.malformed == 1,
+          "write_all books the same malformed-call classification, once");
+    check(plain.received == total && plain.pattern_ok,
+          "and the next buffer on the same socket landed whole");
 
     // 3. A REAL dead socket (peer closed, no injection): still silent, still NOT a defect.
     const arm_result_t dead_iov = run_arm(true, /*kill_peer=*/true);
     const arm_result_t dead_send = run_arm(false, /*kill_peer=*/true);
-    std::printf("  dead peer:             %llu / %llu malformed\n",
+    std::printf("  dead peer:          %llu / %llu malformed\n",
                 static_cast<unsigned long long>(dead_iov.malformed),
                 static_cast<unsigned long long>(dead_send.malformed));
     check(dead_iov.malformed == 0, "a dead socket is peer-gone, NOT counted as a malformed call");
     check(dead_send.malformed == 0, "same for write_all — the split is a split, not a rename");
 
-    // 4. A PERSISTENT rejection must terminate (bounded re-attempt) and be counted every time.
+    // 4. A PERSISTENT rejection ends at once and is counted once.
     arm_injection(EINVAL, -1);
     const arm_result_t stuck = run_arm(true);
     disarm_injection();
     std::printf("  sendmsg/EINVAL always: %zu/%zu bytes, %llu malformed, errno %d\n",
                 stuck.received, total, static_cast<unsigned long long>(stuck.malformed),
                 stuck.last_errno);
-    check(stuck.malformed == 2,
-          "a deterministic malformed call is re-attempted ONCE, then given up");
-    check(stuck.received == 0, "a persistently malformed call abandons the frame (no spin)");
+    check(stuck.injected == 1 && stuck.malformed == 1,
+          "a persistently malformed call is made once and counted once (no spin)");
+    check(stuck.received == 0, "and abandons its record");
     check(stuck.last_errno == EINVAL, "the surfaced errno tracks the latest defect");
 
     check(tr::detail::write_fault_inject_hook_t::hook == nullptr,

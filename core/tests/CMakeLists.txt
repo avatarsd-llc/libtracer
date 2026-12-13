@@ -2451,7 +2451,8 @@ using config_t = listed_wait_config_t;
 ")
     add_library(libtracer_listed_wait STATIC ${LIBTRACER_SOURCES_REQUIRED}
         ${LIBTRACER_SOURCES_POSIX_ENDPOINT} ${LIBTRACER_SOURCES_TRANSPORT_TCP}
-        ${LIBTRACER_SOURCES_TRANSPORT_UDP} ${LIBTRACER_SOURCES_WAIT_POLL})
+        ${LIBTRACER_SOURCES_TRANSPORT_UDP} ${LIBTRACER_SOURCES_WAIT_POLL}
+        ${LIBTRACER_SOURCES_SOCKET_SEND_POSIX})
     target_include_directories(libtracer_listed_wait BEFORE PUBLIC
         ${CMAKE_CURRENT_BINARY_DIR}/listed-wait)
     target_include_directories(libtracer_listed_wait PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/../include)
@@ -2516,6 +2517,21 @@ if(LIBTRACER_TRANSPORT_TCP)
     set_tests_properties(send_stall PROPERTIES TIMEOUT 60)
 endif()
 
+if(LIBTRACER_TRANSPORT_TCP AND LIBTRACER_TRANSPORT_UDP)
+    # #3127 — the socket write a chip compiles (socket_send_lwip.cpp), linked AHEAD of the
+    # libtracer archive so the archive's C-library write is never pulled in, under lwIP's
+    # sendmsg flag rule (-Wl,--wrap=sendmsg): the real tcp and udp transports' gathered frames
+    # must reach a loopback peer whole.
+    add_executable(lwip_send_flags_test lwip_send_flags_test.cpp
+        "${PROJECT_SOURCE_DIR}/src/socket_send_lwip.cpp")
+    target_include_directories(lwip_send_flags_test PRIVATE "${PROJECT_SOURCE_DIR}/src")
+    target_link_libraries(lwip_send_flags_test PRIVATE libtracer)
+    target_link_options(lwip_send_flags_test PRIVATE "-Wl,--wrap=sendmsg")
+    libtracer_test_warnings(lwip_send_flags_test)
+    add_test(NAME lwip_send_flags COMMAND lwip_send_flags_test)
+    set_tests_properties(lwip_send_flags PROPERTIES TIMEOUT 60)
+endif()
+
 if(LIBTRACER_TRANSPORT_TCP)
     # #2263 — a stream server's broadcast holds no lock across its writes: with one write
     # parked by the link-time wrap, name resolution, a second broadcast, a directed send, an
@@ -2557,8 +2573,8 @@ endif()
 
 if(LIBTRACER_ANY_SOCKET_TRANSPORT)
     # #948 — the write-fault classification: a malformed send/sendmsg call (EOPNOTSUPP,
-    # EINVAL) is OUR defect, not a dead socket, so it must be re-attempted and counted
-    # rather than swallowed as a disconnect. Driven through the
+    # EINVAL) is OUR defect, not a dead socket, so it is counted and costs only its record
+    # (#3127: never re-attempted), rather than being swallowed as a disconnect. Driven through the
     # tr::detail::write_fault_inject_hook_t::hook seam, since a host kernel emits none of those
     # errnos here — a real-socket-only test would classify nothing.
     add_executable(write_fault_class_test write_fault_class_test.cpp)

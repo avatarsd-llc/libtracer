@@ -138,7 +138,8 @@ struct write_fault_stats_t {
      *        was malformed", not "this socket is dead".
      *
      * Non-zero is ALWAYS a libtracer defect (or an unsupported platform syscall surface):
-     * the frame's bytes were still deliverable. Zero on every supported host.
+     * the frame was abandoned on a socket that was still alive. Zero on every supported
+     * target.
      */
     std::uint64_t malformed_calls = 0;
     int last_errno = 0; /**< @brief The errno of the most recent such fault (0 = none yet) —
@@ -184,8 +185,7 @@ enum class write_outcome_t : std::uint8_t {
     STALLED,  /**< @brief The socket filled with the record unfinished — the peer is not
                           taking bytes right now. */
     FAILED,   /**< @brief Abandoned: the socket is dead (#66 lifecycle), or the call itself
-                          was rejected past its one re-attempt (counted in
-                          `write_fault_stats`). */
+                          was rejected (counted in `write_fault_stats`). */
 };
 
 /**
@@ -439,12 +439,14 @@ class stream_endpoint_t : protected posix_endpoint_t {
     /**
      * @brief Write what the socket takes now of @p bytes to @p fd, never waiting (#2252).
      *
-     * `send(2)` with `MSG_DONTWAIT` (and MSG_NOSIGNAL — a vanished peer must not SIGPIPE the
-     * process), looped while the socket keeps taking bytes. A full socket ends the write as
+     * One nonblocking write per call, with the flags of the build's socket layer (#3127:
+     * `MSG_DONTWAIT`, plus `MSG_NOSIGNAL` where the C library's sockets can raise SIGPIPE),
+     * looped while the socket keeps taking bytes. A full socket ends the write as
      * `STALLED` with the bytes it took, so no caller waits on a peer that stopped reading,
      * and no write reads a clock. A socket-dead errno drops the rest silently (link-down is
-     * #66 lifecycle); every OTHER errno means the call itself was malformed, is re-attempted
-     * once and counted in `write_fault_stats()` rather than mistaken for a disconnect (#948).
+     * #66 lifecycle); every OTHER errno means the call itself was malformed: it abandons the
+     * rest too, and is counted in `write_fault_stats()` rather than mistaken for a
+     * disconnect (#948).
      *
      * @param fd    The destination fd; a negative fd is a no-op.
      * @param bytes The bytes to write.
