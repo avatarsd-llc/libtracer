@@ -1000,9 +1000,10 @@ void test_shut_down_stops_now_and_the_destructor_frees() {
  * The dial is held inside `esp_transport_get_socket` (`fake_ws::park_get_socket`), where it
  * applies the socket policy — past the resolve, so it is not in flight and shut_down() cannot
  * condemn it — while shut_down() runs its `connected_` clear and returns (it waits for nothing,
- * #2813). Released, the dial stores `true` and the thread exits on `stop_` without a departure
- * arm. The receive loop releases the connection and clears `connected_` as it ends (drop()), so
- * link_up() answers false again within that turn. Run under TSan as well.
+ * #2813). Released, the dial sees `stop_` under `write_m_` and never publishes `connected_`
+ * (#3109), and the thread exits on `stop_` without a departure arm. The receive loop releases
+ * the connection as it ends (drop()), which the fake observes as drained. link_up() reads
+ * false at every point after shut_down() returned. Run under TSan as well.
  */
 void test_shut_down_racing_a_resolved_dial_leaves_the_link_down() {
     std::printf("#1606 shut_down() racing a resolved dial leaves the link down:\n");
@@ -1018,9 +1019,18 @@ void test_shut_down_racing_a_resolved_dial_leaves_the_link_down() {
         link->shut_down();
         check(!link->link_up(), "link_up() is false once shut_down() returns");
         fake_ws::park_get_socket(false);
-        check(wait_until([&] { return !link->link_up(); }, 2s),
-              "and is false again once the stopped receive loop ends");
-        check(!link->stats().up, "and so is stats().up");
+        // Sampled until the receive loop has released the connection: the window this case
+        // pins is between the dial's resume and that release.
+        bool ever_up = false;
+        const bool ended = wait_until(
+            [&] {
+                ever_up = ever_up || link->link_up() || link->stats().up;
+                return fake_ws::live_handles() == 0;
+            },
+            2s);
+        check(ended, "the stopped receive loop released the connection");
+        check(!ever_up, "and link_up() and stats().up read false throughout");
+        check(!link->link_up() && !link->stats().up, "and still do after it");
     }
     check(drained_fake(), "the transport was released");
 }

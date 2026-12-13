@@ -248,7 +248,10 @@ FOOTPRINT_PINS = {
     # 34,949 -> 35,045 B (+96, #3092): the httpd link's keep of a stack-delivered value
     # (`value_ref_t::keep`, inlined in make_block) shares the block the first keep promoted,
     # through one compare-and-swap. Static RAM unchanged (component 50,248 B).
-    "WebSocket (httpd server + client link)": 35045,
+    # 35,045 -> 35,103 B (+58, #3109): a dial publishes connected only under write_m_ and while
+    # stop_ is clear; a late dial drops its pipelined bytes. Static RAM unchanged (component
+    # 50,248 B).
+    "WebSocket (httpd server + client link)": 35103,
 }
 
 

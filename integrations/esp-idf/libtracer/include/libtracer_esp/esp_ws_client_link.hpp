@@ -503,7 +503,8 @@ class esp_ws_client_link_t final : public transport_t {
 
     /**
      * @brief Liveness (the @ref transport_t::link_up contract): true while a handshaken
-     *        connection is standing, cleared by every path that takes it down.
+     *        connection is standing, cleared by every path that takes it down, and false
+     *        for good once @ref shut_down has returned, even if a dial resolves after it.
      *
      * A POLL, not a notification — and bounded in staleness only by what the stack can
      * detect: a peer that vanishes without a FIN is noticed by the keepalive probes the
@@ -727,7 +728,9 @@ class esp_ws_client_link_t final : public transport_t {
     /** @brief What one dial attempt ended as (#1058). */
     enum class dial_outcome_t {
         UP,       /**< @brief A handshake completed; the link is connected. */
-        FAILED,   /**< @brief No handshake; the caller decides on a backoff. */
+        FAILED,   /**< @brief Not connected: no handshake, or one that landed after
+                   *          @ref shut_down and was never published. The caller decides on a
+                   *          backoff. */
         ORPHANED, /**< @brief The link was destroyed during this dial. The dial released
                    *          its own transport pair and the caller must touch NOTHING on
                    *          this object — it is gone. */
