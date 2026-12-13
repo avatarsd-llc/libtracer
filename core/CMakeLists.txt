@@ -149,7 +149,8 @@ if(LIBTRACER_NET_PLANE)
         target_sources(libtracer PRIVATE ${LIBTRACER_SOURCES_SELF_HEAL_LINKS})
     endif()
     # The built-in transport-factory registrations transport_vertex_t wires up. One glue
-    # TU per enabled builtin (udp/tcp/ws), plus the dispatcher (register_builtin_transports)
+    # TU per enabled builtin (udp/tcp, and ws as its dial and listen halves, #2816), plus
+    # the dispatcher (register_builtin_transports)
     # generated from the one template, src/builtin_transports.cpp.in (#2439), calling
     # exactly the enabled ones. The ESP-IDF component generates it with the same function,
     # and PlatformIO with its build script. No preprocessor macros: a disabled transport
@@ -164,8 +165,9 @@ if(LIBTRACER_NET_PLANE)
         list(APPEND _libtracer_builtin_kinds tcp)
     endif()
     if(LIBTRACER_TRANSPORT_WS)
-        target_sources(libtracer PRIVATE ${LIBTRACER_SOURCES_BUILTIN_WS})
-        list(APPEND _libtracer_builtin_kinds ws)
+        target_sources(libtracer PRIVATE ${LIBTRACER_SOURCES_BUILTIN_WS_DIAL}
+                                         ${LIBTRACER_SOURCES_BUILTIN_WS_LISTEN})
+        list(APPEND _libtracer_builtin_kinds ws_listen ws_dial)
     endif()
     libtracer_generate_builtin_transports(
         ${CMAKE_CURRENT_BINARY_DIR}/generated/builtin_transports.cpp ${_libtracer_builtin_kinds})

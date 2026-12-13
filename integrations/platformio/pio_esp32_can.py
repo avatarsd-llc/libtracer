@@ -64,9 +64,10 @@ DENY_WITHOUT_BUS_LINKS = [  # LIBTRACER_SOURCES_TRANSPORT_CAN + LIBTRACER_SOURCE
 DENY_WITHOUT_SELF_HEAL_LINKS = [  # LIBTRACER_SOURCES_SELF_HEAL_LINKS
     "self_heal_link.cpp",
 ]
-DENY_ESPRESSIF32 = [  # TRANSPORT_WS + BUILTIN_WS (see #984 below)
+DENY_ESPRESSIF32 = [  # TRANSPORT_WS + BUILTIN_WS_DIAL + BUILTIN_WS_LISTEN (see #984 below)
     "transport_ws.cpp",
-    "builtin_transport_ws.cpp",
+    "builtin_transport_ws_dial.cpp",
+    "builtin_transport_ws_listen.cpp",
 ]
 
 
@@ -201,7 +202,7 @@ _gen_spec.loader.exec_module(_gen)
 with open(os.path.join(_pkg, "core", "src", "builtin_transports.cpp.in"),
           encoding="utf-8") as _f:
     _template = _f.read()
-_builtin_kinds = ["udp", "tcp"] if _espressif32 else ["udp", "tcp", "ws"]
+_builtin_kinds = ["udp", "tcp"] if _espressif32 else ["udp", "tcp", "ws_listen", "ws_dial"]
 _disp_dir = env.subst(os.path.join("$BUILD_DIR", "libtracer_generated"))  # noqa: F821
 _disp_path = os.path.join(_disp_dir, "builtin_transports.cpp")
 _disp_text = _gen.render(_template, _builtin_kinds)
@@ -232,7 +233,7 @@ if _espressif32:
     # with MSG_NOSIGNAL, `lwip_sendmsg` rejects that flag with EOPNOTSUPP, the helper
     # reads it as peer-gone, and every scatter-gather data frame silently vanishes
     # while the handshake and PING/PONG still work (#948). Exclude the pair; the
-    # generated dispatcher above lists no ws here, since a register_ws_transport call is
+    # generated dispatcher above lists no ws here, since a register_ws_dial_transport call is
     # the reference that would keep the WS objects reachable past --gc-sections.
     # Selection by which TU compiles — the no-feature-macro doctrine — same as the
     # ESP-IDF component's CMake does it. Net effect, documented in this directory's

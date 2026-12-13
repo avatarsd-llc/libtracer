@@ -824,7 +824,7 @@ std::vector<std::byte> fwd_write(std::initializer_list<std::string_view> dst, st
  * `ws_transport_test` constructs `ws_client_transport_t` DIRECTLY, so the factory's argument list
  * is never read; `test_link_is_armed_after_wiring` above goes in through `provide_link`, which
  * takes the staged-link branch and never calls a factory at all. The built-in `ws` factory
- * (`core/src/builtin_transport_ws.cpp`) sits between them: were its link to start receiving
+ * (`core/src/builtin_transport_ws_dial.cpp`) sits between them: were its link to start receiving
  * inside the constructor, it would race whoever installs the receiver —
  * silently, because a decode into an empty `receiver_slot_t` moves no counter at all.
  *
@@ -944,7 +944,7 @@ void test_factory_built_ws_dial_delivers_push_on_connect() {
 
     {
         // The FULL ctor — the one that installs the built-in `kind` catalog, so `kind=ws`
-        // below is served by core/src/builtin_transport_ws.cpp and by nothing else. Declared
+        // below is served by core/src/builtin_transport_ws_dial.cpp and by nothing else. Declared
         // in its own scope so the socket (and its recv thread) is torn down before the router
         // and graph it delivers into.
         transport_vertex_t net(node, router);
@@ -997,6 +997,139 @@ void test_factory_built_ws_dial_delivers_push_on_connect() {
 
     test_done.set_value();
     pusher.join();
+    ::close(lfd);
+}
+
+/**
+ * @brief Read @p cfd 's client opening handshake and answer a valid `101` (a test peer).
+ */
+bool answer_ws_handshake(int cfd) {
+    const auto req = read_until(
+        cfd,
+        [](const std::vector<std::byte>& b) {
+            return std::string_view(reinterpret_cast<const char*>(b.data()), b.size())
+                       .find("\r\n\r\n") != std::string_view::npos;
+        },
+        2s);
+    const std::string_view text(reinterpret_cast<const char*>(req.data()), req.size());
+    const std::size_t kpos = text.find("Sec-WebSocket-Key: ");
+    if (kpos == std::string_view::npos) return false;
+    const std::size_t vstart = kpos + std::string_view("Sec-WebSocket-Key: ").size();
+    const std::string key(text.substr(vstart, text.find("\r\n", vstart) - vstart));
+    std::string head =
+        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+        "Sec-WebSocket-Accept: ";
+    head += ws::accept_key(key);
+    head += "\r\n\r\n";
+    return ::send(cfd, head.data(), head.size(), MSG_NOSIGNAL) == static_cast<ssize_t>(head.size());
+}
+
+/**
+ * @brief #2816 (#2787's re-dial half, on the core client): a frame cut short on a connection
+ *        that dies never finishes on the next one. A SPEC-created `kind=ws` DIAL under a
+ *        standing binding has an 8 MiB frame held on a server that reads nothing; the server
+ *        drops that connection, the self-heal engine re-dials, and the first bytes the new
+ *        connection carries are one whole fresh frame and nothing else.
+ */
+void test_ws_dial_frame_cut_short_never_crosses_a_redial() {
+    std::printf("a ws frame cut short never reaches the re-dialled connection (#2816):\n");
+    if constexpr (!kBuiltinDialIsEngineManaged) {
+        std::printf("  skipped: this build closed the self-heal engine out\n");
+        return;
+    }
+    const int lfd = ::socket(AF_INET, SOCK_STREAM, 0);
+    check(lfd >= 0, "raw listener created");
+    if (lfd < 0) return;
+    const int one = 1;
+    ::setsockopt(lfd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+    const int small = 4096;  // inherited by each accepted socket: a window that fills
+    ::setsockopt(lfd, SOL_SOCKET, SO_RCVBUF, &small, sizeof(small));
+    sockaddr_in local{};
+    local.sin_family = AF_INET;
+    local.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    check(::bind(lfd, reinterpret_cast<sockaddr*>(&local), sizeof(local)) == 0 &&
+              ::listen(lfd, 2) == 0,
+          "listener bound and listening");
+    sockaddr_in bound{};
+    socklen_t blen = sizeof(bound);
+    ::getsockname(lfd, reinterpret_cast<sockaddr*>(&bound), &blen);
+
+    std::promise<bool> first_up;
+    std::promise<void> drop_first;
+    std::promise<bool> second_up;
+    std::promise<std::vector<std::byte>> second_bytes;
+    std::promise<void> test_done;
+    auto first_up_fut = first_up.get_future();
+    auto drop_fut = drop_first.get_future();
+    auto second_up_fut = second_up.get_future();
+    auto second_bytes_fut = second_bytes.get_future();
+    auto done_fut = test_done.get_future();
+
+    std::thread server([&] {
+        const int c1 = ::accept(lfd, nullptr, nullptr);
+        first_up.set_value(c1 >= 0 && answer_ws_handshake(c1));
+        drop_fut.wait();
+        if (c1 >= 0) ::close(c1);  // unread bytes queued: the client sees a reset
+        const int c2 = ::accept(lfd, nullptr, nullptr);
+        second_up.set_value(c2 >= 0 && answer_ws_handshake(c2));
+        // Everything the new connection carries: until one whole frame has arrived, then a
+        // further quiet window in which nothing else may.
+        auto got = read_until(
+            c2,
+            [](const std::vector<std::byte>& b) {
+                std::vector<std::byte> copy = b;
+                return ws::decode_frame(copy).has_value();
+            },
+            5s);
+        const auto tail =
+            read_until(c2, [](const std::vector<std::byte>&) { return false; }, 300ms);
+        got.insert(got.end(), tail.begin(), tail.end());
+        second_bytes.set_value(std::move(got));
+        done_fut.wait();
+        if (c2 >= 0) ::close(c2);
+    });
+
+    graph_t node;
+    fwd_router_t router(node);
+    {
+        // The heap as the egress store, so the factory-built client can build an 8 MiB frame.
+        transport_vertex_t net(node, router, "/net", &tr::mem::net_backend(),
+                               &tr::mem::heap_source());
+        declare_builtin_modules(net);
+        const auto w = node.write(path_t("/net/ws-client/conn"),
+                                  conn_spec("up", ntohs(bound.sin_port), "ws", "127.0.0.1"));
+        check(w.has_value(), "the SPEC created the ws DIAL");
+        check(net.acquire_link("net/ws-client/up").has_value(),
+              "a standing binding: the engine dials, and re-dials on a loss");
+        check(first_up_fut.wait_for(5s) == std::future_status::ready && first_up_fut.get(),
+              "the first connection completed its handshake");
+        check(await_link_state_byte(node, "/net/ws-client/up", 3), "the link is UP");
+        tr::net::transport_t* const link = tr::testing::link_of(net, "net/ws-client/up");
+        check(link != nullptr, "the connection's link is reachable");
+        if (link != nullptr) {
+            const std::vector<std::byte> big(8u * 1024u * 1024u, std::byte{0x11});
+            link->send(big);  // cut short: the server reads nothing
+        }
+        drop_first.set_value();
+        check(second_up_fut.wait_for(10s) == std::future_status::ready && second_up_fut.get(),
+              "the server dropped the first connection and the engine re-dialled");
+        check(await_link_state_byte(node, "/net/ws-client/up", 3), "the link is UP again");
+        const std::vector<std::byte> fresh(16, std::byte{0x77});
+        if (link != nullptr) link->send(fresh);
+
+        std::vector<std::byte> got;
+        if (second_bytes_fut.wait_for(10s) == std::future_status::ready)
+            got = second_bytes_fut.get();
+        const auto dec = ws::decode_frame(got);
+        check(dec.has_value() && dec->first.op == ws::opcode_t::BINARY &&
+                  std::ranges::equal(dec->first.payload, fresh),
+              "the new connection's first frame is the fresh one, whole");
+        check(dec.has_value() && dec->second == got.size(),
+              "and nothing of the frame cut short on the old connection followed it");
+        (void)net.release_link("net/ws-client/up");
+    }
+    test_done.set_value();
+    server.join();
     ::close(lfd);
 }
 
@@ -1232,6 +1365,49 @@ void test_creation_errors() {
     check(!node.find(path_t::parse("/net/bare-dial/w")->key()).has_value() &&
               !node.find(path_t::parse("/net/bare-listen/v")->key()).has_value(),
           "no vertices were created for the kind-less configs");
+}
+
+/**
+ * @brief #2816: the `ws` kind is two glue TUs, and a build with only the DIAL half answers a
+ *        `ws` LISTEN with SCHEMA_NOT_FOUND, while its DIAL is served as before.
+ *
+ * A slim vertex carries no built-in catalog, so the case registers the kind itself, first as
+ * a chip build does (no listen half), then as the host does (both halves), and the LISTEN
+ * SPEC is the one claim that differs.
+ */
+void test_ws_listen_half_is_optional() {
+    std::printf("the ws kind's LISTEN half is its own TU; without it LISTEN is unknown (#2816):\n");
+    const auto run = [](bool with_listen, std::string_view srv, std::string_view cli) {
+        graph_t node;
+        fwd_router_t router(node);
+        transport_vertex_t net(node, router, "/net", &tr::mem::net_backend(), tr::net::slim_net);
+        tr::net::ws_halves_t ws{};
+        if (with_listen) tr::net::register_ws_listen_transport(ws);
+        tr::net::register_ws_dial_transport(net, &tr::mem::net_backend(), &net.egress_source(), ws);
+        declare_builtin_modules(net);
+        const auto wl = node.write(path_t("/net/ws-server/conn"), conn_spec(srv, kEphemeral, "ws"));
+        const auto wd = node.write(path_t("/net/ws-client/conn"),
+                                   conn_spec(cli, kNeverBound, "ws", "127.0.0.1"));
+        struct out_t {
+            bool listen_ok;
+            std::optional<status_t> listen_error;
+            bool listen_vertex;
+            bool dial_ok;
+        };
+        const std::string srv_path = "/net/ws-server/" + std::string(srv);
+        return out_t{wl.has_value(), wl.has_value() ? std::nullopt : std::optional(wl.error()),
+                     node.find(path_t::parse(srv_path)->key()).has_value(), wd.has_value()};
+    };
+    const auto dial_only = run(false, "srv", "cli");
+    check(!dial_only.listen_ok && dial_only.listen_error == status_t::SCHEMA_NOT_FOUND,
+          "dial half only: a ws LISTEN is SCHEMA_NOT_FOUND");
+    check(!dial_only.listen_vertex, "and no listener vertex was created");
+    if constexpr (kBuiltinDialIsEngineManaged)
+        check(dial_only.dial_ok, "while a ws DIAL is still created (engine-managed)");
+    const auto both = run(true, "srv", "cli");
+    check(both.listen_ok && both.listen_vertex, "both halves: the same LISTEN SPEC binds a server");
+    if constexpr (kBuiltinDialIsEngineManaged)
+        check(both.dial_ok, "and the DIAL is created exactly as with the dial half alone");
 }
 
 void test_with_link_accessor() {
@@ -2670,9 +2846,11 @@ int main() {
     test_kind_module_beats_unrelated_staging();
     test_link_is_armed_after_wiring();
     test_factory_built_ws_dial_delivers_push_on_connect();
+    test_ws_dial_frame_cut_short_never_crosses_a_redial();
     test_factory_built_tcp_dial_delivers_push_on_connect();
     test_creation_errors();
     test_with_link_accessor();
+    test_ws_listen_half_is_optional();
     test_link_name_collision_rejected();
     test_link_name_collision_placeholder_parent();
     test_udp_max_frame_reaches_the_transport();

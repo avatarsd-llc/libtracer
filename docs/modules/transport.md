@@ -782,8 +782,22 @@ computation — is pure and lives in `tr::net::ws`:
 :project: libtracer
 ```
 
-```{doxygenfunction} tr::net::register_ws_transport
+```{doxygenfunction} tr::net::register_ws_dial_transport
 :project: libtracer
+```
+
+```{doxygenfunction} tr::net::register_ws_listen_transport
+:project: libtracer
+```
+
+```{doxygenstruct} tr::net::ws_halves_t
+:project: libtracer
+:members:
+```
+
+```{doxygenstruct} tr::net::ws_listen_args_t
+:project: libtracer
+:members:
 ```
 
 ```{doxygenfunction} tr::net::with_egress_source

@@ -97,7 +97,7 @@ endif()
 # `linux` (POSIX host) target keeps the portable pair: it has glibc's sendmsg, and it
 # has no esp_http_server to host the native links.
 #
-# Consequence on a chip target: no register_ws_transport call is generated, so a
+# Consequence on a chip target: no register_ws_dial_transport call is generated, so a
 # `:children[]` SPEC carrying `kind=ws` and NO staged link resolves to
 # SCHEMA_NOT_FOUND — the same answer any un-registered kind gets. A node serving
 # WebSocket on silicon stages an IDF-native link with provide_link instead, which
@@ -120,8 +120,9 @@ endif()
 # The portable WS pair rides LIBTRACER_PORTABLE_WS on top of its module bool (see above):
 # ON only where POSIX sockets are the right answer, i.e. the `linux` target.
 if(CONFIG_LIBTRACER_TRANSPORT_WS AND LIBTRACER_PORTABLE_WS)
-    list(APPEND LIBTRACER_SRCS ${LIBTRACER_SOURCES_BUILTIN_WS} ${LIBTRACER_SOURCES_TRANSPORT_WS})
-    list(APPEND LIBTRACER_BUILTIN_KINDS ws)
+    list(APPEND LIBTRACER_SRCS ${LIBTRACER_SOURCES_BUILTIN_WS_DIAL}
+         ${LIBTRACER_SOURCES_BUILTIN_WS_LISTEN} ${LIBTRACER_SOURCES_TRANSPORT_WS})
+    list(APPEND LIBTRACER_BUILTIN_KINDS ws_listen ws_dial)
 endif()
 
 # posix_endpoint_t — the recv-thread/endpoint scaffold shared by every socket transport.
@@ -153,7 +154,7 @@ endif()
 # register_builtin_transports dispatcher, generated from core's one template
 # (src/builtin_transports.cpp.in, #2439) by the function core/CMakeLists.txt uses, so it
 # calls ONLY the enabled register_*_transport and passes the same arguments a core build
-# does. A chip target never lists ws (LIBTRACER_PORTABLE_WS): a register_ws_transport call
+# does. A chip target never lists ws (LIBTRACER_PORTABLE_WS): a register_ws_dial_transport call
 # is exactly the reference that would drag the portable WS objects back into the image.
 libtracer_generate_builtin_transports(
     "${CMAKE_CURRENT_BINARY_DIR}/generated/builtin_transports.cpp" ${LIBTRACER_BUILTIN_KINDS})
