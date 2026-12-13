@@ -1951,6 +1951,19 @@ std::vector<wire_frame_t> read_frames(int fd, std::size_t n, std::chrono::millis
     return out;
 }
 
+/** @brief The frames in @p bytes, unmasked, in wire order; stops at the first partial one. */
+std::vector<std::pair<ws::opcode_t, std::vector<std::byte>>> decode_all(
+    std::vector<std::byte> bytes) {
+    std::vector<std::pair<ws::opcode_t, std::vector<std::byte>>> out;
+    std::span<std::byte> rest(bytes);
+    while (const auto dec = ws::decode_frame(rest)) {
+        out.emplace_back(dec->first.op, std::vector<std::byte>(dec->first.payload.begin(),
+                                                               dec->first.payload.end()));
+        rest = rest.subspan(dec->second);
+    }
+    return out;
+}
+
 /** @brief A record big enough that no loopback window takes it whole, even with the kernel's
  *         send buffer grown to its usual ceiling: the write is held. */
 constexpr std::size_t kHeldFrameBytes = 32u * 1024u * 1024u;
@@ -2110,6 +2123,124 @@ void test_client_pong_waits_behind_a_held_frame() {
           "with the connection up and nothing dropped");
 }
 
+/** @brief A CLOSE payload: status @p code big-endian, then @p reason. */
+std::vector<std::byte> close_payload(std::uint16_t code, std::string_view reason = {}) {
+    std::vector<std::byte> p{static_cast<std::byte>(code >> 8),
+                             static_cast<std::byte>(code & 0xFF)};
+    for (const char c : reason) p.push_back(static_cast<std::byte>(c));
+    return p;
+}
+
+/**
+ * @brief #3126 — the client answers the server's CLOSE with one masked CLOSE that echoes its
+ *        status code (RFC 6455 §5.5.1), then closes; a CLOSE with no status gets an empty one.
+ */
+void test_client_answers_a_close_with_a_close() {
+    std::printf(
+        "transport_ws client — a CLOSE is answered with one CLOSE, echoing its code (#3126):\n");
+    std::vector<std::byte> close_frame;
+    append_server_frame(close_frame, ws::opcode_t::CLOSE, close_payload(1000, "bye"));
+    const auto got = drive_control_breach(close_frame);
+    check(got.handshaken, "the client completed its opening handshake");
+    const auto frames = decode_all(got.reply);
+    check(frames.size() == 1 && frames[0].first == ws::opcode_t::CLOSE,
+          "the client wrote back exactly one frame, a CLOSE: no second CLOSE");
+    check(frames.size() == 1 && frames[0].second == close_payload(1000),
+          "carrying the status code 1000 and no reason");
+    check(got.reply.size() >= 2 && (std::to_integer<std::uint8_t>(got.reply[1]) & 0x80u) != 0,
+          "masked, as every client frame is");
+    check(got.peer_closed && got.link_down, "and the client then closed the connection");
+    check(got.malformed_after == got.malformed_before, "a CLOSE is no breach");
+
+    std::vector<std::byte> bare;
+    append_server_frame(bare, ws::opcode_t::CLOSE, {});
+    const auto none = drive_control_breach(bare);
+    const auto bare_frames = decode_all(none.reply);
+    check(bare_frames.size() == 1 && bare_frames[0].first == ws::opcode_t::CLOSE &&
+              bare_frames[0].second.empty(),
+          "a CLOSE with no status code is answered with an empty CLOSE");
+}
+
+/**
+ * @brief #3126 — the server answers a peer's CLOSE with one unmasked CLOSE echoing its status
+ *        code, then closes that session.
+ */
+void test_server_answers_a_close_with_a_close() {
+    std::printf(
+        "transport_ws server — a CLOSE is answered with one CLOSE, echoing its code (#3126):\n");
+    tr::net::ws_server_transport_t server(0);
+    check(server.ok(), "listen socket bound");
+    const int cfd = tcp_connect(server.local_port());
+    check(cfd >= 0 && raw_handshake(cfd), "a raw client completed the opening handshake");
+    const auto close_bytes = masked_client_frame(ws::opcode_t::CLOSE, close_payload(1001, "away"),
+                                                 {0x11, 0x22, 0x33, 0x44});
+    write_bytes(cfd, close_bytes);
+    bool closed = false;
+    const auto reply =
+        read_until(cfd, [](const std::vector<std::byte>&) { return false; }, 3s, &closed);
+    const auto frames = decode_all(reply);
+    check(frames.size() == 1 && frames[0].first == ws::opcode_t::CLOSE,
+          "the server wrote back exactly one frame, a CLOSE");
+    check(frames.size() == 1 && frames[0].second == close_payload(1001),
+          "carrying the status code 1001 and no reason");
+    check(reply.size() >= 2 && (std::to_integer<std::uint8_t>(reply[1]) & 0x80u) == 0,
+          "unmasked, as every server frame is");
+    check(closed, "and the server then closed the session");
+    ::close(cfd);
+}
+
+/**
+ * @brief #3126 — a peer that sends CLOSE while it is not reading does not hold the connection:
+ *        behind a frame its window still holds, the reply is dropped with the connection, and
+ *        nothing is written into the middle of that frame.
+ */
+void test_client_close_behind_a_held_frame_does_not_hold_the_connection() {
+    std::printf("transport_ws client — a CLOSE behind a held frame closes at once (#3126):\n");
+    std::uint16_t port = 0;
+    const int lfd = bind_ephemeral_listener(port);
+    check(lfd >= 0, "raw listener bound");
+    if (lfd < 0) return;
+    const int small = 4096;
+    ::setsockopt(lfd, SOL_SOCKET, SO_RCVBUF, &small, sizeof(small));
+    int cfd = -1;
+    std::thread accepter([&] {
+        cfd = ::accept(lfd, nullptr, nullptr);
+        if (cfd >= 0 && !answer_opening_handshake(cfd)) {
+            ::close(cfd);
+            cfd = -1;
+        }
+    });
+    down_latch_t latch;
+    frame_sink_t sink;
+    tr::net::ws_client_config_t cfg{};
+    cfg.memory.io = &tr::mem::heap_source();
+    tr::net::ws_client_transport_t client("127.0.0.1", port, cfg);
+    accepter.join();
+    check(client.ok() && cfd >= 0, "the client dialled and the server answered");
+    if (!client.ok() || cfd < 0) {
+        ::close(lfd);
+        return;
+    }
+    client.set_receiver(sink);
+    client.set_link_state_notifier(&down_latch_t::notify, &latch);
+    client.start_receiving();
+    const std::vector<std::byte> big(32u * 1024u * 1024u, std::byte{0x11});
+    client.send(big);  // held: the server reads nothing
+    std::vector<std::byte> close_frame;
+    append_server_frame(close_frame, ws::opcode_t::CLOSE, close_payload(1000));
+    write_bytes(cfd, close_frame);
+    check(latch.wait(4s), "the client closed the connection on the CLOSE, held frame or not");
+    // What reached the server: the start of the held frame and no CLOSE inside it.
+    bool closed = false;
+    const auto bytes =
+        read_until(cfd, [](const std::vector<std::byte>&) { return false; }, 2s, &closed);
+    check(closed, "the server saw the connection end");
+    check(decode_all(bytes).empty(),
+          "no whole frame reached the server: no CLOSE was written into the held frame");
+    ::close(cfd);
+    ::close(lfd);
+}
+
 int main() {
     // #1438 — see tcp_test's twin of this guard: the `bus`-labelled cases below reach the
     // peer-named tier through `bus()`, which a build with no bus module answers null, so
@@ -2143,5 +2274,8 @@ int main() {
     test_client_fails_the_connection_on_a_reserved_control_opcode();
     test_client_full_window_is_counted_drops_not_a_teardown();
     test_client_pong_waits_behind_a_held_frame();
+    test_client_answers_a_close_with_a_close();
+    test_server_answers_a_close_with_a_close();
+    test_client_close_behind_a_held_frame_does_not_hold_the_connection();
     return tr::testing::summary("ws_transport");
 }

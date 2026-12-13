@@ -41,7 +41,7 @@ struct ws_rx_frame_t {
  * Core's WS server and dial-out client and the ESP-IDF client link frame their streams with
  * it. What differs between them is reached through @p End, the end's own adapter: `cap()`
  * (the live receive cap), `malformed()` and `dropped()` (its counters), `pong(bytes)` (its
- * PONG, masked or not), `closing(bytes)` (its answer to a CLOSE, which may be none) and
+ * PONG, masked or not), `closing(bytes)` (its answer to a CLOSE) and
  * `hand_up(message)` (its delivery), plus the `frame` (@ref ws_rx_frame_t) and `assembler`
  * (@ref ws_assembler_t) state of the stream being read.
  *
