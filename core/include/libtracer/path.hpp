@@ -155,7 +155,13 @@ class field_steps_t {
     // of them cost every field path a `memset` of the whole array, on the write path too. A
     // union, so the slots have no initialiser and a copy moves their bytes as they are.
     union slots_t {
-        constexpr slots_t() noexcept {}
+        // A constant-initialised field path (a `constinit` empty path) needs every slot set,
+        // so constant evaluation fills them; at run time they stay as they are.
+        constexpr slots_t() noexcept {
+            if consteval {
+                for (field_step_t& s : a) s = field_step_t{};
+            }
+        }
         field_step_t a[kMaxFieldDepth];
     } s_;
     std::uint8_t n_ = 0;

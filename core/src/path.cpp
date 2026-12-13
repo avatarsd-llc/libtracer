@@ -48,7 +48,7 @@ namespace {
 }
 
 /** @brief The field path of a path that has none: what @ref path_t::field answers then. */
-const field_path_t kNoField{};
+constinit const field_path_t kNoField{};
 
 /** @brief Every block a path draws is aligned for the field path it may lead with. */
 constexpr std::size_t kBlockAlign = alignof(field_path_t);
