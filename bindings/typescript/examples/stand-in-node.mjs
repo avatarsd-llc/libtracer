@@ -15,7 +15,7 @@
  */
 
 import { encode, TYPE } from '@avatarsd-llc/libtracer';
-import { decodeFwd, decodeField, encodeFwd, pathSegments, FWD_OP, FWD_KIND, FWD_ERROR } from '@avatarsd-llc/libtracer-client';
+import { decodeFwd, decodeField, encodeFwd, FieldError, pathSegments, FWD_OP, FWD_KIND, FWD_ERROR } from '@avatarsd-llc/libtracer-client';
 
 /** @brief A TLV node literal: structured when it has children. */
 const node = (type, payload, children = []) => ({
@@ -60,10 +60,20 @@ export function standInNode() {
       // Two field writes are served: `:subscribers[]` appends a SUBSCRIBER into the first free
       // slot, and `:subscribers[N]` carrying a generation clears that one entry (the payload
       // is the empty STATUS). Anything else names nothing here.
-      const [level, ...rest] = decodeField(req.field);
+      let levels;
+      try {
+        levels = decodeField(req.field);
+      } catch (e) {
+        if (e instanceof FieldError) return reply(FWD_KIND.ERROR, errorStatus(e.code));
+        throw e;
+      }
+      const [level, ...rest] = levels;
+      if (rest.length > 0 || level.name !== 'subscribers') {
+        return reply(FWD_KIND.ERROR, errorStatus(FWD_ERROR.NOT_FOUND));
+      }
       const subs = subscribers.get(key) ?? [];
-      const append = level.name === 'subscribers' && level.mode === 'ELEMENT' && level.index === undefined;
-      if (rest.length === 0 && append && req.payload?.type === TYPE.SUBSCRIBER) {
+      const append = level.mode === 'ELEMENT' && level.index === undefined;
+      if (append && req.payload?.type === TYPE.SUBSCRIBER) {
         const target = pathSegments(req.payload.children.find((c) => c.type === TYPE.PATH));
         const free = subs.indexOf(null);
         const slot = free === -1 ? subs.length : free;
@@ -73,7 +83,7 @@ export function standInNode() {
       }
       const entry = subs[level.index];
       const clear = req.payload?.type === TYPE.STATUS && req.payload.children.length === 0;
-      if (rest.length === 0 && clear && entry && entry.generation === level.generation) {
+      if (clear && entry && entry.generation === level.generation) {
         subs[level.index] = null;
         return reply(FWD_KIND.RESULT);
       }
