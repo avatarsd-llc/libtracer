@@ -144,6 +144,26 @@ struct opt_t {
         };
     }
 
+    /**
+     * @brief Take @p o's six flags.
+     *
+     * What a hot path uses instead of `= o`. On a 32-bit target, a whole-struct copy at `-Os`
+     * is a `memcpy` call, so the flags are stored one by one. A 64-bit target copies the struct
+     * in two moves, cheaper than six stores. Always inlined, for the same reason as @ref decode.
+     */
+    [[gnu::always_inline]] constexpr void assign(const opt_t& o) noexcept {
+        if constexpr (sizeof(std::uintptr_t) == 4) {
+            pl = o.pl;
+            ts = o.ts;
+            cr = o.cr;
+            ll = o.ll;
+            cw = o.cw;
+            tf = o.tf;
+        } else {
+            *this = o;
+        }
+    }
+
     /** @brief Pack back into the raw `opt` byte (reserved bits always zero). */
     [[nodiscard]] constexpr std::uint8_t encode() const noexcept {
         return static_cast<std::uint8_t>((pl ? 0x40 : 0) | (ts ? 0x20 : 0) | (cr ? 0x10 : 0) |

@@ -355,9 +355,7 @@ template <class Cursor>
     }
 
     h.type = static_cast<type_t>(type_b);
-    // Decoded again from its byte, not copied from `opt`: a 32-bit `-Os` build lowers a copy of
-    // the six flags to a `memcpy` call, and six byte stores are shorter than the call.
-    h.opt = opt_t::decode(opt_b);
+    h.opt.assign(opt);
     h.header = header;
     h.length = static_cast<std::size_t>(length);
     h.ts_size = ts_size;

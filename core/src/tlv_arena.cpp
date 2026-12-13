@@ -84,9 +84,7 @@ struct arena_sink {
             return;
         }
         n->type = h.type;
-        // From the node's own opt byte, as the grammar read it, rather than a copy of `h.opt`: a
-        // 32-bit `-Os` build lowers that six-flag copy to a `memcpy` call per node.
-        n->opt = opt_t::decode(std::to_integer<std::uint8_t>(bytes[1]));
+        n->opt.assign(h.opt);
         n->wire = bytes.first(h.header + h.length);
         n->body = bytes.subspan(h.header, h.length);
         n->end = static_cast<std::uint32_t>(nodes_.size());  // opaque default: own index + 1
