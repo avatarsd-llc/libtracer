@@ -177,7 +177,8 @@ endif()
 # Socket transports — tcp/udp/ws share posix_endpoint_t (the recv-thread/endpoint
 # scaffold), compiled when ANY of them is on.
 if(LIBTRACER_TRANSPORT_TCP OR LIBTRACER_TRANSPORT_UDP OR LIBTRACER_TRANSPORT_WS)
-    target_sources(libtracer PRIVATE ${LIBTRACER_SOURCES_POSIX_ENDPOINT})
+    target_sources(libtracer PRIVATE ${LIBTRACER_SOURCES_POSIX_ENDPOINT}
+                                     ${LIBTRACER_SOURCES_SOCKET_SEND_POSIX})
     # The wait module's adapter (#2147): a TU choice by platform, as socketcan_link's is.
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         target_sources(libtracer PRIVATE ${LIBTRACER_SOURCES_WAIT_EPOLL})

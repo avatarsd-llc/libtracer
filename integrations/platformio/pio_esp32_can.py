@@ -65,9 +65,14 @@ DENY_WITHOUT_SELF_HEAL_LINKS = [  # LIBTRACER_SOURCES_SELF_HEAL_LINKS
     "self_heal_link.cpp",
 ]
 DENY_ESPRESSIF32 = [  # TRANSPORT_WS + BUILTIN_WS_DIAL + BUILTIN_WS_LISTEN (see #984 below)
+    # + SOCKET_SEND_POSIX (#3127)
     "transport_ws.cpp",
     "builtin_transport_ws_dial.cpp",
     "builtin_transport_ws_listen.cpp",
+    "socket_send_posix.cpp",
+]
+DENY_NOT_ESPRESSIF32 = [  # SOCKET_SEND_LWIP: lwIP's socket write is a chip's (#3127)
+    "socket_send_lwip.cpp",
 ]
 
 
@@ -277,3 +282,7 @@ if _espressif32:
                 _twai_dir,
                 src_filter=["-<*>", "+<twai_link.cpp>"],
             )
+else:
+    # Every other platform's sockets are the C library's: the write that passes MSG_NOSIGNAL
+    # (#3127), never lwIP's.
+    env.Append(SRC_FILTER=_deny(DENY_NOT_ESPRESSIF32))  # noqa: F821

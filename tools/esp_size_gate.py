@@ -77,7 +77,9 @@ TRANSPORT_ROWS = (
     # 2,476 -> 2,480 B (+4): #2910, the session-departure vtable slot (default no-op).
     # 2,480 -> 2,488 B (+8): #3070, the virtuals a link inherits from transport_t:
     # link_epoch, send_on and peer_route (defaults: no epoch, no session).
-    ("datagram (UDP)", ("transport_udp", "builtin_transport_udp"), 2488, None),
+    # 2,488 -> 2,476 B (-12): #3127, the datagram goes out through the socket write the
+    # endpoint row counts (socket_send_lwip), not a sendto/sendmsg pair of its own.
+    ("datagram (UDP)", ("transport_udp", "builtin_transport_udp"), 2476, None),
     # 9,216 -> 9,446 B (#2147): a frame read resumes across readiness turns, so frame ingress is
     # out of line and the connection and listener each gain a callback (maintainer ruling 60).
     # 9,446 -> 9,422 B (#2830): image-only re-pin; no byte from the image, 24 B of old slack.
@@ -136,7 +138,11 @@ TRANSPORT_ROWS = (
     # 9,888 -> 9,962 B (+74): #3092 (stack value promoted once), the stream endpoint's queued
     # frame keeps a stack-delivered value through egress_frame_t::make, whose inlined keep
     # shares the block the first keep promoted (one compare-and-swap). Static RAM unchanged.
-    ("socket endpoint (shared by UDP and TCP)", ("posix_endpoint",), 9962, None),
+    # 9,962 -> 9,968 B (+6): #3127, the row now counts socket_send_lwip, the chip's socket
+    # write UDP shares too: its send/sendto/sendmsg choice is one out-of-line call, and the
+    # malformed-call re-attempt is gone. Component flash -6 B, static RAM unchanged.
+    ("socket endpoint (shared by UDP and TCP)", ("posix_endpoint", "socket_send_lwip"), 9968,
+     None),
     ("CAN (transport_can + TWAI link)", ("transport_can", "twai_link", "socketcan_link_stub"),
      None, "compiled, not linked: full_node creates no CAN connection, so --gc-sections drops it"),
     ("WebSocket (httpd server + client link)", ("httpd_ws_link", "esp_ws_client_link"),

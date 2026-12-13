@@ -132,12 +132,17 @@ set(LIBTRACER_LISTED_WAIT_SOURCES false)
 if(CONFIG_LIBTRACER_TRANSPORT_UDP OR CONFIG_LIBTRACER_TRANSPORT_TCP
    OR (CONFIG_LIBTRACER_TRANSPORT_WS AND LIBTRACER_PORTABLE_WS))
     list(APPEND LIBTRACER_SRCS ${LIBTRACER_SOURCES_POSIX_ENDPOINT})
-    # The wait module's adapter (#2147): epoll on the `linux` target, select(2) over lwIP on a
-    # chip. A TU choice, as the WS plane's is.
+    # The wait module's adapter (#2147) and the socket write (#3127): epoll and the C
+    # library's sockets on the `linux` target, select(2) and lwIP's sockets on a chip. TU
+    # choices, as the WS plane's is.
     if(IDF_TARGET STREQUAL "linux")
-        list(APPEND LIBTRACER_SRCS ${LIBTRACER_SOURCES_WAIT_EPOLL})
+        list(APPEND LIBTRACER_SRCS ${LIBTRACER_SOURCES_WAIT_EPOLL}
+             ${LIBTRACER_SOURCES_SOCKET_SEND_POSIX})
     else()
-        list(APPEND LIBTRACER_SRCS ${LIBTRACER_SOURCES_WAIT_POLL})
+        # lwIP's socket write (#3127): its sendmsg refuses MSG_NOSIGNAL, so a chip compiles
+        # the write that never passes it.
+        list(APPEND LIBTRACER_SRCS ${LIBTRACER_SOURCES_WAIT_POLL}
+             ${LIBTRACER_SOURCES_SOCKET_SEND_LWIP})
         # Its sources are linked through their own records (#2147, receiver pays): the
         # fragment below binds kListedWaitSources, and wait_poll.cpp refuses to compile without.
         set(LIBTRACER_LISTED_WAIT_SOURCES true)

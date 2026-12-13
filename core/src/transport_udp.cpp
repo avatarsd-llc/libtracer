@@ -19,15 +19,9 @@
 
 #include "libtracer/config.hpp"
 #include "libtracer/iov_table.hpp"
+#include "socket_send.hpp"
 
 namespace tr::net {
-
-namespace {
-/** @brief A send to a shut socket must not raise SIGPIPE (platforms without the flag use 0). */
-#ifndef MSG_NOSIGNAL
-constexpr int MSG_NOSIGNAL = 0;
-#endif
-}  // namespace
 
 namespace {
 /** @brief Pack a peer endpoint as (ip << 16) | port; 0 means "no peer known yet". */
@@ -179,12 +173,10 @@ void udp_transport_t::send_to(std::uint64_t address,
     // A refused or short datagram (a full socket buffer, EMSGSIZE, a shut socket) is lost and
     // counted, never retried: the link carries no acks, and the next value supersedes it (#2279).
     // Nonblocking (#2252): a full send buffer refuses the datagram instead of parking the sender.
-    // A one-span datagram goes out through `sendto`, which skips the kernel's msghdr and iovec
-    // copy-in that measured 35-45 ns per send over a one-entry `sendmsg` (#2723).
-    constexpr int kFlags = MSG_NOSIGNAL | MSG_DONTWAIT;
-    const ssize_t sent = n == 1 ? ::sendto(fd_, vec[0].iov_base, total, kFlags,
-                                           reinterpret_cast<sockaddr*>(&peer), sizeof(peer))
-                                : ::sendmsg(fd_, &msg, kFlags);
+    // The socket layer's flags (#3127); a one-span datagram goes out through `sendto`, which
+    // skips the kernel's msghdr and iovec copy-in that measured 35-45 ns per send over a
+    // one-entry `sendmsg` (#2723).
+    const ssize_t sent = detail::socket_send(fd_, msg);
     if (sent != static_cast<ssize_t>(total)) drops_.count_dropped_tx();
 }
 
