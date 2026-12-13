@@ -2095,13 +2095,7 @@ class vertex_t {
                                                                      same_subscription_fn_t same,
                                                                      edge_match_t& match) noexcept {
         const std::lock_guard lock(vertex_stripe_of(this).m);
-        const edge_block_t* const b = edges_locked();
-        const std::size_t at =
-            b != nullptr && same != nullptr ? live_duplicate(*b, s, same) : kNoSlot;
-        if (at == kNoSlot) return kNoSlot;
-        const pub_edge_t& e = b->published()[at];
-        match = {.found = true, .generation = e.remote.generation()};
-        return e.slot;
+        return live_duplicate(edges_locked(), s, same, &match);
     }
 
     /**
@@ -2151,13 +2145,7 @@ class vertex_t {
             if (b == nullptr) return kNoSlot;  // OOM on the block itself: admit nothing
             // A duplicate append installs nothing and answers the live entry (RFC-0030 §9.7
             // rule 2), decided under this lock so two identical appends cannot both land.
-            if (same != nullptr) {
-                if (const std::size_t at = live_duplicate(*b, s, same); at != kNoSlot) {
-                    const pub_edge_t& e = b->published()[at];
-                    *match = {.found = true, .generation = e.remote.generation()};
-                    return e.slot;
-                }
-            }
+            if (const std::size_t at = live_duplicate(b, s, same, match); at != kNoSlot) return at;
             // The lowest free slot: the first index the live entries, in slot order, skip — or
             // one past the end of the table (#2737: there is no table to search).
             idx = 0;
@@ -2664,7 +2652,9 @@ class vertex_t {
         const std::size_t at = live_entry(*b, idx);
         if (at == kNoSlot) return std::nullopt;
         const edge_pub_t* const p = b->pub.load(std::memory_order_relaxed);
-        if (generation && p->entries()[at].remote.generation() != *generation) return std::nullopt;
+        // No entry is minted generation 0, so an address carrying 0 names nothing.
+        if (generation && (p->entries()[at].remote.generation() != *generation || *generation == 0))
+            return std::nullopt;
         const view::view_t& v = p->views()[at];
         if (v.owner) return v;  // clone (refcount bump)
         return std::nullopt;
@@ -3745,33 +3735,39 @@ class vertex_t {
     }
 
     /**
-     * @brief The published position of a live entry that @p s duplicates, or @ref kNoSlot.
+     * @brief The slot of a live entry that @p s duplicates, with @p match filled, or
+     *        @ref kNoSlot (RFC-0030 §9.7 rule 2).
      *
-     * The same subscription is no callback on the live entry (an offered edge that carries a
-     * record never has one), the same local target, the same
-     * return route bytes over the same link when there is a route, and a SUBSCRIBER record
-     * that @p same judges to name the same target and policy. A suspended entry is live and
-     * matches; a cleared one does not. Out of line and cold: only an append that carries a
-     * record runs it, and it walks every entry.
+     * Only an append that a link or a caller admitted (one with a cold half) can duplicate: an
+     * owner's local doors hand back their own handles and are never merged. The same subscription
+     * is then the same party and the same record: no callback on the live entry, a cold half
+     * that names the same link, the same caller and the same return route bytes, and a
+     * SUBSCRIBER record that @p same judges to name the same target and policy. The target is
+     * compared by spelling, not by key record (each admission makes its own): the key bytes
+     * first, which turns another target away before the record is parsed. Two sessions, or a
+     * session and the owner, that append the same record therefore hold an edge each. A
+     * suspended entry is live and matches; a cleared one does not. Nothing is looked up
+     * without a table or @p same; @p match is written only on a match. Out of line and cold: only
+     * an append that carries a record runs it, and it walks every entry.
      */
     [[nodiscard, gnu::noinline, gnu::cold]] static std::size_t live_duplicate(
-        const edge_block_t& b, const subscriber_t& s, same_subscription_fn_t same) noexcept {
-        if (s.source_view.empty()) return kNoSlot;  // only an append with a record is checked
-        const std::span<const pub_edge_t> live = b.published();
-        const view::view_t* const views = b.published_views();
+        const edge_block_t* b, const subscriber_t& s, same_subscription_fn_t same,
+        edge_match_t* match) noexcept {
         const subscriber_remote_t* const ours = s.remote.get();
-        const std::span<const std::byte> route =
-            ours != nullptr ? ours->return_route.bytes() : std::span<const std::byte>{};
+        if (b == nullptr || same == nullptr || s.source_view.empty() || ours == nullptr)
+            return kNoSlot;
+        const std::span<const pub_edge_t> live = b->published();
+        const view::view_t* const views = b->published_views();
         for (std::size_t i = 0; i < live.size(); ++i) {
             const pub_edge_t& e = live[i];
             const subscriber_remote_t* const theirs = e.remote.get();
-            const std::span<const std::byte> their_route =
-                theirs != nullptr ? theirs->return_route.bytes() : std::span<const std::byte>{};
-            if (e.cleared || e.callback != nullptr || !same_record(e.target_key, s.target_key) ||
-                !std::ranges::equal(route, their_route) ||
-                (!route.empty() && theirs->link != ours->link) || !same(views[i], s.source_view))
+            if (e.cleared || e.callback != nullptr || theirs == nullptr ||
+                ours->link != theirs->link || ours->caller() != theirs->caller() ||
+                !std::ranges::equal(ours->return_route.bytes(), theirs->return_route.bytes()) ||
+                !std::ranges::equal(*e.target_key, *s.target_key) || !same(views[i], s.source_view))
                 continue;
-            return i;
+            *match = {.found = true, .generation = e.remote.generation()};
+            return e.slot;
         }
         return kNoSlot;
     }

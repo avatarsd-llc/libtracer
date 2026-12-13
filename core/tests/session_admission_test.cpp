@@ -371,13 +371,35 @@ void test_retry_past_budget_answers_its_entry() {
     budget_t budget;
     install(g, &budget);
     check(!wire_sub(g, p, "s1", "alice", "kept"), "retry: the subscription is admitted");
+    check(!wire_sub(g, p, "s1", "alice", "kept"), "retry: a retry within budget answers its entry");
+    check(budget.charged["s1"] == 1 && budget.releases == 1,
+          "retry: the retry's charge went back, one live charge stays");
     for (int i = 1; i < kBudget; ++i) check(!wire_sub(g, p, "s1", "alice"), "retry: fill");
     check(wire_sub(g, p, "s1", "alice") == status_t::BACKPRESSURE, "retry: the budget is spent");
     check(!wire_sub(g, p, "s1", "alice", "kept"),
           "retry: the retried subscription answers its entry, not BACKPRESSURE");
-    check(budget.charged["s1"] == kBudget, "retry: the retry charged nothing");
+    check(budget.charged["s1"] == kBudget, "retry: the retry past the budget charged nothing");
     check(tr::testing::evict_test_link(g, "s1") == static_cast<std::size_t>(kBudget),
           "retry: no second edge was installed");
+}
+
+/** @brief Two sessions appending the same record each hold an entry: a duplicate is one
+ *         party's retry, never another party's subscription. */
+void test_same_record_two_sessions_two_entries() {
+    graph_t g;
+    const vertex_handle_t p = g.register_vertex(path_t("/p"), role_t::STORED_VALUE);
+    (void)g.register_vertex(path_t("/t"), role_t::STORED_VALUE);
+    budget_t budget;
+    install(g, &budget);
+    const auto append = [&](std::string_view session) {
+        return g.write(p, subscribers(std::nullopt),
+                       tr::view::rope_t{make_value(b_subscriber("t"))}, session);
+    };
+    check(append("s1").has_value() && append("s2").has_value(), "parties: both appends land");
+    check(budget.charged["s1"] == 1 && budget.charged["s2"] == 1 && budget.releases == 0,
+          "parties: each session holds its own entry");
+    check(append("s1").has_value() && budget.charged["s1"] == 1 && budget.releases == 1,
+          "parties: s1's retry is a duplicate of its own entry only");
 }
 
 }  // namespace
@@ -394,6 +416,7 @@ int main() {
         test_route_refusal_and_retire_give_back();
         test_local_subscription_is_not_offered();
         test_retry_past_budget_answers_its_entry();
+        test_same_record_two_sessions_two_entries();
         return tr::testing::summary("session_admission");
     }
 }

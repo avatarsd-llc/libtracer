@@ -28,12 +28,14 @@
 #include <mutex>
 #include <optional>
 #include <span>
+#include <string>
 #include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
 
 #include "fwd_frame_builder.hpp"
+#include "graph_sinks.hpp"
 #include "libtracer/byteorder.hpp"
 #include "libtracer/error.hpp"
 #include "libtracer/frame.hpp"
@@ -302,6 +304,37 @@ void test_concurrent_appenders_each_get_their_own() {
     check(retried == kRounds, "  every round: each retry answers its own entry, one edge each");
 }
 
+void test_identical_appends_racing_land_once() {
+    std::printf("the same append racing from two contexts on one link lands as one entry\n");
+    constexpr int kRounds = 64;
+    static const std::vector<std::string> kLinks{"a"};
+    const bytes_t sub = b_subscriber(b_path({"x"}));
+    const bytes_t route = b_path({"x"});
+    int once = 0;
+    for (int round = 0; round < kRounds; ++round) {
+        graph_t g;
+        tr::testing::name_test_links(g, kLinks);
+        const tr::graph::vertex_handle_t p =
+            g.register_vertex(*path_t::parse("/p"), role_t::STORED_VALUE);
+        tr::graph::result_t<tr::graph::subscriber_entry_t> r1;
+        tr::graph::result_t<tr::graph::subscriber_entry_t> r2;
+        const auto append_once = [&](tr::graph::result_t<tr::graph::subscriber_entry_t>& r) {
+            r = g.subscribe_wire(p, make_value(sub), make_value(route), "a", {}, "a", {},
+                                 tr::testing::test_link("a"));
+        };
+        {
+            std::thread t1([&] { append_once(r1); });
+            std::thread t2([&] { append_once(r2); });
+            t1.join();
+            t2.join();
+        }
+        if (r1 && r2 && r1->slot == r2->slot && r1->generation == r2->generation &&
+            tr::testing::evict_test_link(g, "a") == 1)
+            ++once;
+    }
+    check(once == kRounds, "  every round: one entry, and both appends answer it");
+}
+
 void test_removal_by_identity() {
     std::printf("a clear that carries a generation removes that entry only\n");
     node_t n;
@@ -355,6 +388,22 @@ void test_generation_names_the_entry_for_every_verb() {
           "  the slot itself still holds the replacement");
 }
 
+void test_generation_zero_names_nothing() {
+    std::printf("generation 0 is never minted, so it names nothing, not an owner's edge\n");
+    node_t n;
+    (void)n.graph.register_vertex(*path_t::parse("/sensor/copy"), role_t::STORED_VALUE);
+    check(n.graph.subscribe(*path_t::parse("/sensor/temp"), *path_t::parse("/sensor/copy"))
+              .has_value(),
+          "  an owner's local edge, which has no cold half, in slot 0");
+    const answer_t read = n.op(n.a, fwd_op_t::READ, f_entry(0, 0));
+    check(!read.ok && read.error == code(err_t::PATH_NOT_FOUND), "  read with 0: not_found");
+    const answer_t clear = n.op(n.a, fwd_op_t::WRITE, f_entry(0, 0), b_clear());
+    check(!clear.ok && clear.error == code(err_t::PATH_NOT_FOUND), "  clear with 0: not_found");
+    check(n.publish(1) == std::pair<std::size_t, std::size_t>{0, 0} &&
+              n.graph.read(*path_t::parse("/sensor/copy")).has_value(),
+          "  the owner's edge still delivers");
+}
+
 void test_generation_on_another_field_names_nothing() {
     std::printf("a generation on any field but :subscribers names nothing\n");
     node_t n;
@@ -395,8 +444,10 @@ int main() {
     test_append_answers_its_identity();
     test_retry_is_idempotent();
     test_concurrent_appenders_each_get_their_own();
+    test_identical_appends_racing_land_once();
     test_removal_by_identity();
     test_generation_names_the_entry_for_every_verb();
+    test_generation_zero_names_nothing();
     test_generation_on_another_field_names_nothing();
     test_malformed_generation_is_refused();
     return tr::testing::summary("subscriber_identity");

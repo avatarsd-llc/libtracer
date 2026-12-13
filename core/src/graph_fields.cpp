@@ -563,10 +563,11 @@ struct subscription_key_t {
 }
 
 /** @brief Whether @p edge is the entry @p field names: any edge when the address carries no
- *         generation, else only a live edge with that generation (RFC-0030 §9.7). */
+ *         generation, else only a live edge with that generation (RFC-0030 §9.7). No entry is
+ *         minted generation 0 (an edge without a cold half reports it), so 0 names nothing. */
 [[nodiscard]] bool names_entry(const field_path_t& field, const edge_view_t& edge) noexcept {
     const std::optional<std::uint32_t> want = field.steps.generation();
-    return !want || (!edge.empty() && edge.generation() == *want);
+    return !want || (*want != 0 && !edge.empty() && edge.generation() == *want);
 }
 
 }  // namespace

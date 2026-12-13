@@ -618,9 +618,11 @@ request whose idempotence the protocol, rather than the application, owns:
    an edge answers with a result payload of one `VALUE` holding the entry's `u32` slot index then its
    `u32` generation, little-endian (8 bytes, the same shape as a PAIR). The pending handle resolves to
    it.
-2. **A duplicate append is idempotent.** An append whose `SUBSCRIBER` names the same target and the
-   same `delivery_policy` as a live entry MUST NOT install a second edge. It answers that entry's
-   identity. A retry after a lost reply therefore creates no second edge. The duplicate check is the
+2. **A duplicate append is idempotent.** An append by the same party whose `SUBSCRIBER` names the
+   same target and the same `delivery_policy` as a live entry MUST NOT install a second edge. It
+   answers that entry's identity, also when the producer would refuse a new edge for admission. The
+   same party is the same arrival link, the same caller and the same return route; two parties that
+   append the same record each hold an entry. A retry after a lost reply therefore creates no second edge. The duplicate check is the
    producer's own subscriber list, so hops still hold nothing.
 3. **Removal by identity.** A `FIELD` level with `index_mode = ELEMENT` MAY carry a second `VALUE`
    after `index`: a `u32` generation. An address that carries a generation names that one entry: it
@@ -750,7 +752,7 @@ It now gets the same outcome from its own waiter.
 ### 12.2 `docs/reference/05-protocol-tlvs.md` (normative annex)
 
 - **§`0x04` SUBSCRIBER:** `delivery_policy` bit 8 `one_shot` (§10.4). The append's result carries the
-  entry identity, and appends are idempotent (§9.7, if adopted).
+  entry identity, and appends are idempotent (§9.7).
 - **§`0x06` §path element PAIR, routing semantics:** the per-hop algorithm's `REPLY` sentence goes,
   because a reply is a `WRITE`. §learning moves from the reply `src` to the reply's `0x15` child (§8.7),
   and the stamping rule is §8.4.
@@ -759,7 +761,7 @@ It now gets the same outcome from its own waiter.
   reply frame is §8.3, the empty-`src` marker is multi-hop (§8.5), and the reply-correlation paragraph
   ("per-hop multiplexing of a reply to a specific request remains the transport's concern") becomes
   §9's token rule.
-- **§`0x10` FIELD:** the optional generation `VALUE` on an `ELEMENT` level (§9.7, if adopted).
+- **§`0x10` FIELD:** the optional generation `VALUE` on an `ELEMENT` level (§9.7).
 - **§`0x15` PATH_REF_REVERSE:** "the chain back to the sender, stamped by every receiving node".
   It appears on subscribe requests (RFC-0029 §7.1) and on every reply write (§8.7).
 
@@ -869,7 +871,7 @@ change.
 | [#1943](https://github.com/avatarsd-llc/libtracer/issues/1943) **path object** | §5: graph-owned object, canonical bytes plus inline chain, seam-drawn, compile-time capacity; host API entry points take it; `path_t`'s label and binding slots fold in. Blocked by #1941 (stage 3) and this RFC. | local read/write A/B against today's handle: §17 clause 1 |
 | [#1944](https://github.com/avatarsd-llc/libtracer/issues/1944) **host API into doors** | §6: the walk hands the remainder to the door; no shadow vertex; `originate` deleted. | host-API seam tests of #1938 (write below a door reaches the remote, no shadow) |
 | [#1945](https://github.com/avatarsd-llc/libtracer/issues/1945) **creation refused by default** | §7: delete the write-create walk (`graph_t::ensure_vertex_ptr`'s create arm), add the compile-time hook policy and installer, branch-write admission refuses a miss. Independent of #1943. | refused creation and opt-in creation tests; `graph_seam_refusal_test` extended |
-| [#1946](https://github.com/avatarsd-llc/libtracer/issues/1946) **reply as a remote write, AWAIT/REPLY retired** | §8–§10: reply endpoint, tokens, pending index, matching, stamping rule, `0x15` learning, empty-`src` multi-hop, op retirement, `one_shot`, waiter seam; delete the ADR-0084 machinery and the await wake; bindings (§14); §9.7 if adopted. | §15.2 vectors; the matching tests below; the `reply-spread` bench row inside the A/A band |
+| [#1946](https://github.com/avatarsd-llc/libtracer/issues/1946) **reply as a remote write, AWAIT/REPLY retired** | §8–§10: reply endpoint, tokens, pending index, matching, stamping rule, `0x15` learning, empty-`src` multi-hop, op retirement, `one_shot`, waiter seam; delete the ADR-0084 machinery and the await wake; bindings (§14); §9.7. | §15.2 vectors; the matching tests below; the `reply-spread` bench row inside the A/A band |
 
 #1946's matching tests are each asserted on the wire and at the handle:
 
@@ -1008,6 +1010,13 @@ replace and a clear alike. A generation on a field that holds none (every field 
 names nothing. A selector carries at most one generation, and one that does not follow an `ELEMENT`
 index is `tr::path::invalid`. The `FIELD` grammar change, one optional `VALUE` after `index`, is the
 one §9.7 already made to RFC-0004 §C.
+
+**Who duplicates.** §9.7 item 2 now names the party as well as the record: an append duplicates a
+live entry only when it arrives over the same link, from the same caller, with the same return
+route, and it answers that entry even when the producer would refuse a new edge for admission. Two
+parties that append the same record each hold an entry, so one party's departure never removes
+another's subscription. No minted generation is 0, so an address carrying generation 0 names
+nothing.
 
 **Compatibility.** No requester that sends no generation sees any change. The accepted text left a
 generation on a read or a replace unspecified, and the reference core implemented §9.7 with this

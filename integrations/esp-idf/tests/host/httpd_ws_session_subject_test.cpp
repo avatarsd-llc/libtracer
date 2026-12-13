@@ -337,19 +337,22 @@ void slot_edge_leaves_with_its_session() {
     (void)g.register_vertex(*path_t::parse("/a"), role_t::HANDLER, record_as("a"));
     (void)g.register_vertex(*path_t::parse("/b"), role_t::HANDLER, record_as("b"));
     (void)g.register_vertex(*path_t::parse("/c"), role_t::HANDLER, record_as("c"));
+    (void)g.register_vertex(*path_t::parse("/d"), role_t::HANDLER, record_as("d"));
     auto link = tr::mem::make_poly<httpd_ws_link_t>(tr::mem::net_source(), handle(), "/ws",
                                                     tr::net::httpd_ws_config_t{.peer_named = true});
     link->set_auth_cb(&accept_as, nullptr);
     check(router.attach_link("ws", *link), "the link is a routed child");
-    // Two edges, both to `/c`, held by `role:operator`: the slots the sessions replace (a
+    // Two edges, to `/c` and `/d`, held by `role:operator`: the slots the sessions replace (a
     // replace needs an active slot the caller holds), so a delivery to `/a` or `/b` can only
-    // come from a session's edge.
+    // come from a session's edge. Two targets, because one party appending one record twice
+    // holds one entry (RFC-0030 §9.7 rule 2).
     const std::vector<std::byte> to_c = subscriber_to("c");
-    const auto seed = [&] {
+    const std::vector<std::byte> to_d = subscriber_to("d");
+    const auto seed = [&](const std::vector<std::byte>& record) {
         return g.write(src, path_t::parse("/src:subscribers[]")->field(),
-                       tr::view::rope_t{*tr::view::over_bytes(to_c)}, "role:operator");
+                       tr::view::rope_t{*tr::view::over_bytes(record)}, "role:operator");
     };
-    check(seed().has_value() && seed().has_value(), "role:operator holds slots 0 and 1");
+    check(seed(to_c).has_value() && seed(to_d).has_value(), "role:operator holds slots 0 and 1");
 
     constexpr int kFirst = 840;
     constexpr int kSecond = 841;
@@ -364,7 +367,7 @@ void slot_edge_leaves_with_its_session() {
         run_server();
     }
     std::vector<std::string> got = publish_src(g);
-    check(reached(got, "a") && reached(got, "b") && !reached(got, "c"),
+    check(reached(got, "a") && reached(got, "b") && !reached(got, "c") && !reached(got, "d"),
           "both slots were replaced, and both edges deliver while both sessions are in");
 
     fake_httpd::instance().close_session(kFirst);
