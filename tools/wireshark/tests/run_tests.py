@@ -116,6 +116,10 @@ SYNTHETIC_FIELDS = [
     ("field-generation-on-wildcard",
      "1040240002000B007375627363726962657273010004000000000001000400010000000100010002",
      ":subscribers[*]", "non-ELEMENT"),
+    # A generation on two levels; a selector names at most one entry.
+    ("field-generation-twice",
+     "10403E0002000B0073756273637269626572730100040000000000010004000100000001000100010200010078010004000000000001000400010000000100010001",
+     ":subscribers[0] (generation 1).x[0]", "more than one generation"),
 ]
 
 

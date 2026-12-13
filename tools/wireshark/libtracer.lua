@@ -500,6 +500,7 @@ function M._semantics(b, node)
     -- ":subscribers[*]" render identically — three operations with wholly
     -- different effects on the target vertex.
     local fld = { steps = {} }
+    local gens = 0 -- a selector names at most one entry
     local kids = node.children
     local i = 1
     while i <= #kids do
@@ -533,8 +534,11 @@ function M._semantics(b, node)
           fld.malformed = "FIELD generation is " .. g.length .. " bytes, not 4"
         elseif step.mode_name ~= "ELEMENT" then
           fld.malformed = "FIELD generation on a non-ELEMENT level"
+        elseif gens > 0 then
+          fld.malformed = "FIELD carries more than one generation"
         else
           step.generation = u32le(b, g.payload_off)
+          gens = gens + 1
         end
       end
       fld.steps[#fld.steps + 1] = step
