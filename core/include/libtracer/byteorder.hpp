@@ -37,14 +37,27 @@ namespace tr::wire {
  *
  * Tolerant by design — a payload may be narrower than the widest integer (e.g. a 1-byte
  * hop_count loaded as a u64).
+ *
+ * A u64 on a 32-bit target is gathered into two u32 halves: a 64-bit shift by a variable count
+ * is a libgcc call there (`__ashldi3`) for every byte, and a field of 4 bytes or less then
+ * never touches the high half.
  */
 template <std::unsigned_integral T = std::uint64_t>
 [[nodiscard]] constexpr T load_le(std::span<const std::byte> in) noexcept {
-    T value = 0;
     const std::size_t n = in.size() < sizeof(T) ? in.size() : sizeof(T);
-    for (std::size_t i = 0; i < n; ++i)
-        value |= static_cast<T>(std::to_integer<std::uint8_t>(in[i])) << (8 * i);
-    return value;
+    if constexpr (sizeof(T) == 8 && sizeof(std::uintptr_t) == 4) {
+        std::uint32_t lo = 0;
+        std::uint32_t hi = 0;
+        for (std::size_t i = 0; i < n; ++i)
+            (i < 4 ? lo : hi) |= static_cast<std::uint32_t>(std::to_integer<std::uint8_t>(in[i]))
+                                 << (8 * (i % 4));
+        return static_cast<T>(lo) | (static_cast<T>(hi) << 32);
+    } else {
+        T value = 0;
+        for (std::size_t i = 0; i < n; ++i)
+            value |= static_cast<T>(std::to_integer<std::uint8_t>(in[i])) << (8 * i);
+        return value;
+    }
 }
 
 /**
