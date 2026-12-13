@@ -2998,8 +2998,9 @@ class graph_t {
      * `delivery_policy_t` sets `durability_request` and @p v holds a value, the LKV is
      * latched to this subscriber — one synchronous sink call, RFC-0004 §D / RFC-0022 §3.A).
      *
-     * It answers the entry's identity, its slot and generation (RFC-0030 §9.7), which the wire
-     * door returns as the append's result. An append that names the same subscription as a live
+     * It writes the entry's identity, its slot and generation (RFC-0030 §9.7), to @p entry when
+     * it is given, which the wire door returns as the append's result; a refusal leaves it as
+     * it was. An append that names the same subscription as a live
      * entry (the same return route over the same link, the same record target and the same
      * delivery policy) installs nothing and answers that entry, so a retry after a lost reply
      * adds no second edge.
@@ -3058,10 +3059,10 @@ class graph_t {
      * (`%wire_target_split_t::pair`), as it replaces @p link_token. @p link stays the name the
      * departure index and the session seam key the edge by.
      */
-    [[nodiscard]] result_t<subscriber_entry_t> subscribe_wire(
+    [[nodiscard]] result_t<void> subscribe_wire(
         vertex_handle_t v, view::view_t source_view, view::view_t return_route,
         std::string_view link, view::view_t reverse_route = {}, std::string_view caller = {},
-        link_id_t link_token = {}, link_pair_t link_pair = {});
+        link_id_t link_token = {}, link_pair_t link_pair = {}, subscriber_entry_t* entry = nullptr);
 
     /**
      * @brief Read by path — resolve the path key once (guarded map lookup), then the hot path.

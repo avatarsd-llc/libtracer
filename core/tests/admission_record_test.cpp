@@ -143,10 +143,8 @@ field_path_t subscribers(std::optional<std::uint16_t> slot) {
 /** @brief One wire subscribe at @p v over session @p link as @p subject: a routed edge. */
 tr::graph::result_t<void> wire_sub(graph_t& g, vertex_handle_t v, std::string_view link,
                                    std::string_view subject) {
-    return g
-        .subscribe_wire(v, make_value(b_subscriber("t")), make_value(b_route(link)), link, {},
-                        subject, {}, test_link(link))
-        .transform([](const tr::graph::subscriber_entry_t&) {});
+    return g.subscribe_wire(v, make_value(b_subscriber("t")), make_value(b_route(link)), link, {},
+                            subject, {}, test_link(link));
 }
 
 /**

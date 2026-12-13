@@ -225,8 +225,7 @@ void bracketed_terminus_ops() {
     }
     {
         bracket_node_t n;
-        tr::graph::result_t<tr::graph::subscriber_entry_t>
-            r{};  // a value: it must become the refusal
+        tr::graph::result_t<void> r{};  // a value: it must become the refusal
         bracket(n.g, n.park, [&] {
             r = n.g.subscribe_wire(*n.h, tr::testing::make_value({0x04, 0x40, 0x00, 0x00}),
                                    tr::testing::make_value({0x06, 0x00, 0x00, 0x00}), "p0",

@@ -923,14 +923,9 @@ template <class N, class ReplyError>
             // as it is: `subscribe_wire` already falls back to the link for an empty
             // one, so blanking a subject equal to the link here only made it rebuild
             // the same string. A subscribe with no pair is refused there.
-            const auto entry = graph.subscribe_wire(
+            w = graph.subscribe_wire(
                 v, view::view_t{block, 0, sub_n}, view::view_t{block, sub_n, route_n}, inbound_link,
-                std::move(reverse_route), subject, carried.token, carried.link);
-            if (entry) {
-                id = *entry;
-            } else {
-                w = std::unexpected(entry.error());
-            }
+                std::move(reverse_route), subject, carried.token, carried.link, &id);
         } else {
             // The stored written value, by the vertex's copy-or-share hint and the build's
             // block source (RFC-0022 Amendment 3): copied, ONE inline block holding a

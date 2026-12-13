@@ -316,19 +316,22 @@ void test_identical_appends_racing_land_once() {
         tr::testing::name_test_links(g, kLinks);
         const tr::graph::vertex_handle_t p =
             g.register_vertex(*path_t::parse("/p"), role_t::STORED_VALUE);
-        tr::graph::result_t<tr::graph::subscriber_entry_t> r1;
-        tr::graph::result_t<tr::graph::subscriber_entry_t> r2;
-        const auto append_once = [&](tr::graph::result_t<tr::graph::subscriber_entry_t>& r) {
+        tr::graph::subscriber_entry_t e1;
+        tr::graph::subscriber_entry_t e2;
+        tr::graph::result_t<void> r1;
+        tr::graph::result_t<void> r2;
+        const auto append_once = [&](tr::graph::result_t<void>& r,
+                                     tr::graph::subscriber_entry_t& e) {
             r = g.subscribe_wire(p, make_value(sub), make_value(route), "a", {}, "a", {},
-                                 tr::testing::test_link("a"));
+                                 tr::testing::test_link("a"), &e);
         };
         {
-            std::thread t1([&] { append_once(r1); });
-            std::thread t2([&] { append_once(r2); });
+            std::thread t1([&] { append_once(r1, e1); });
+            std::thread t2([&] { append_once(r2, e2); });
             t1.join();
             t2.join();
         }
-        if (r1 && r2 && r1->slot == r2->slot && r1->generation == r2->generation &&
+        if (r1 && r2 && e1.slot == e2.slot && e1.generation == e2.generation &&
             tr::testing::evict_test_link(g, "a") == 1)
             ++once;
     }

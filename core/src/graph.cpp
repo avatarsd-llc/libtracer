@@ -3925,12 +3925,11 @@ bool graph_t::sample_stats(std::string_view seam_class, std::string_view seam_na
     return sink.fn(sink.ctx, seam_class, seam_name, out);
 }
 
-result_t<subscriber_entry_t> graph_t::subscribe_wire(vertex_handle_t vh, view::view_t source_view,
-                                                     view::view_t return_route,
-                                                     std::string_view link,
-                                                     view::view_t reverse_route,
-                                                     std::string_view caller, link_id_t link_token,
-                                                     link_pair_t link_pair) {
+result_t<void> graph_t::subscribe_wire(vertex_handle_t vh, view::view_t source_view,
+                                       view::view_t return_route, std::string_view link,
+                                       view::view_t reverse_route, std::string_view caller,
+                                       link_id_t link_token, link_pair_t link_pair,
+                                       subscriber_entry_t* entry) {
     vertex_t* v = vh.get();
     // The route is this door's precondition, not an optional extra (#1055). This door's edge
     // delivers over the RETURN ROUTE and nowhere else: when `dispatch_edge` gated its remote
@@ -4048,8 +4047,10 @@ result_t<subscriber_entry_t> graph_t::subscribe_wire(vertex_handle_t vh, view::v
     const auto r2 = admit_subscriber(v, std::move(s), gate_ctx, std::nullopt, link_token, nullptr,
                                      delivery_link, &generation);
     if (!r2) return std::unexpected(r2.error());
-    return subscriber_entry_t{.slot = static_cast<std::uint32_t>(r2->slot_),
-                              .generation = generation};
+    subscriber_entry_t unasked;
+    (entry != nullptr ? *entry : unasked) =
+        subscriber_entry_t{.slot = static_cast<std::uint32_t>(r2->slot_), .generation = generation};
+    return {};
 }
 
 result_t<view::view_t> graph_t::read_children(vertex_t* v) const {
