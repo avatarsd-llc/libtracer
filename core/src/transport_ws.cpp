@@ -34,6 +34,20 @@ namespace tr::net {
 
 namespace {
 
+/**
+ * @brief What a CLOSE reply carries (RFC 6455 §5.5.1, #3126): the status code of the CLOSE it
+ *        answers, its first two bytes, or nothing when that CLOSE had none.
+ *
+ * The reply goes through the egress control lane and the connection is torn down on the same
+ * turn, as before. The driving thread has flushed any held frame on that turn already, so with
+ * room in the peer's window the reply goes out whole at once; behind a frame the window still
+ * holds, it is dropped with the connection rather than held for a peer that is not reading.
+ * Neither core end sends a CLOSE of its own, so no CLOSE is ever answered twice.
+ */
+std::span<const std::byte> ws_close_echo(std::span<const std::byte> payload) noexcept {
+    return payload.size() >= 2 ? payload.first(2) : std::span<const std::byte>{};
+}
+
 /** @brief The bytes of @p b as text. */
 std::string_view as_text(const mem::bytes_t& b) noexcept {
     return {reinterpret_cast<const char*>(b.data()), b.size()};
@@ -161,19 +175,23 @@ struct ws_server_transport_t::framing_t {
     /** @brief Count a body the source refused. */
     void dropped() const { link.drops_.count_dropped_rx(); }
 
-    /** @brief Answer a PING with a PONG built on the STACK: the payload is <= 125 bytes, so
-     *         the reply cannot fail to be built (#848). */
-    void pong(std::span<const std::byte> payload) const {
-        std::array<std::byte, ws::kMaxServerControlFrame> pong{};
-        const std::size_t plen = ws::encode_server_control(pong, ws::opcode_t::PONG, payload);
-        // Through the session's egress like any other frame (#2144): never a wait on the
-        // driving thread, and never interleaved with a frame in flight.
-        const ::iovec pv{pong.data(), plen};
-        link.send_session(s, std::span<const ::iovec>(&pv, 1), nullptr, {},
+    /** @brief Send one control frame built on the STACK: the payload is <= 125 bytes, so it
+     *         cannot fail to be built (#848). Through the session's egress like any other
+     *         frame (#2144): never a wait on the driving thread, and never interleaved with a
+     *         frame in flight. */
+    void reply(ws::opcode_t op, std::span<const std::byte> payload) const {
+        std::array<std::byte, ws::kMaxServerControlFrame> frame_bytes{};
+        const std::size_t len = ws::encode_server_control(frame_bytes, op, payload);
+        const ::iovec v{frame_bytes.data(), len};
+        link.send_session(s, std::span<const ::iovec>(&v, 1), nullptr, {},
                           s.gen_seq.load(std::memory_order_relaxed));
     }
-    /** @brief A CLOSE is not answered: the connection is torn down at once. */
-    void closing(std::span<const std::byte>) const {}
+    /** @brief Answer a PING with a PONG carrying its payload. */
+    void pong(std::span<const std::byte> payload) const { reply(ws::opcode_t::PONG, payload); }
+    /** @brief Answer a CLOSE with a CLOSE (RFC 6455 §5.5.1, #3126): see @ref ws_close_echo. */
+    void closing(std::span<const std::byte> payload) const {
+        reply(ws::opcode_t::CLOSE, ws_close_echo(payload));
+    }
 
     /**
      * @brief Hand one whole message up.
@@ -712,22 +730,25 @@ struct ws_client_transport_t::framing_t {
     /** @brief Count a body the source refused (receiver pays). */
     void dropped() const { link.drops_.count_dropped_rx(); }
 
-    /** @brief Answer a PING: a client PONG is masked like client data frames, and built on
-     *         the STACK, so the reply cannot fail to be built (#848). */
-    void pong(std::span<const std::byte> payload) const {
-        std::array<std::byte, ws::kMaxClientControlFrame> pong{};
-        const std::size_t plen =
-            ws::encode_client_control(pong, ws::opcode_t::PONG, payload, link.next_mask_key());
-        // Through the egress like any frame (#2144): never interleaved with a publisher's
-        // record, and never waiting (#2252).
-        const ::iovec pv{pong.data(), plen};
-        const std::span<const ::iovec> rec(&pv, 1);
+    /** @brief Send one control frame, masked like client data frames, and built on the
+     *         STACK, so it cannot fail to be built (#848). Through the egress like any frame
+     *         (#2144): never interleaved with a publisher's record, and never waiting (#2252). */
+    void reply(ws::opcode_t op, std::span<const std::byte> payload) const {
+        std::array<std::byte, ws::kMaxClientControlFrame> frame_bytes{};
+        const std::size_t len =
+            ws::encode_client_control(frame_bytes, op, payload, link.next_mask_key());
+        const ::iovec v{frame_bytes.data(), len};
+        const std::span<const ::iovec> rec(&v, 1);
         egress_once_t once([&] { return link.frame_of(rec); });
         link.egress_send(
             once, [&](int wfd) { return link.write_gather(wfd, rec); }, link.epoch_.of(0));
     }
-    /** @brief A CLOSE is not answered: the connection is torn down at once. */
-    void closing(std::span<const std::byte>) const {}
+    /** @brief Answer a PING with a PONG carrying its payload. */
+    void pong(std::span<const std::byte> payload) const { reply(ws::opcode_t::PONG, payload); }
+    /** @brief Answer a CLOSE with a CLOSE (RFC 6455 §5.5.1, #3126): see @ref ws_close_echo. */
+    void closing(std::span<const std::byte> payload) const {
+        reply(ws::opcode_t::CLOSE, ws_close_echo(payload));
+    }
 
     /** @brief Hand one whole message up: a single-link rope reaches a span-only sink
      *         borrowed, a fragmented one materializes once, in the slot, from this link's rx
