@@ -19,8 +19,9 @@ result_t<view::rope_t> op_resolver_t::resolve(const tlv_arena_t& fwd, const inbo
     // never carried down the routing path as a string (#375 Part 2 ruling). The scratch
     // outlives the whole walk, which is what lets the supplier format into it and hand back
     // a view; with no supplier, no handle, or a declining supplier this IS `inbound.link`,
-    // so an un-injected resolve is byte-unchanged.
-    std::array<char, net::kPeerNameChars> subject_scratch{};
+    // so an un-injected resolve is byte-unchanged. Left uninitialised: the supplier's answer
+    // views only the bytes it wrote, and zeroing the rest cost every write a `memset`.
+    std::array<char, net::kPeerNameChars> subject_scratch;
     const std::string_view subject = subject_for(inbound, subject_scratch);
     // The span-tier instantiation: the arena root (index 0) read through the
     // node-reader concept. Byte-identical to the pre-templating resolver.

@@ -338,14 +338,15 @@ struct parsed_fwd_t {
  *        [payload | await_timeout]) by FORWARD iteration over @p root's children.
  *
  * Returns INVALID_PATH for a structurally malformed frame (the resolver turns
- * that into the error side, not a reply).
+ * that into the error side, not a reply). The request is parsed into the caller's @p p, not
+ * returned: a `parsed_fwd_t` by value inside a `result_t` is a struct a 32-bit `-Os` build
+ * zeroes and then copies with `memset` + `memcpy` on every write.
  */
 template <class N>
-[[nodiscard]] result_t<parsed_fwd_t<N>> parse_fwd(const N& root) {
+[[nodiscard]] result_t<void> parse_fwd(const N& root, parsed_fwd_t<N>& p) {
     if (root.type() != type_t::FWD || !root.structured())
         return std::unexpected(status_t::INVALID_PATH);
     auto ch = root.children();
-    parsed_fwd_t<N> p;
 
     const std::optional<N> op = ch.next();
     if (!op || op->type() != type_t::VALUE) return std::unexpected(status_t::INVALID_PATH);
@@ -391,7 +392,7 @@ template <class N>
         tail = ch.next();
     }
     if (tail && tail->type() == type_t::PATH_REF_REVERSE) p.reverse = *tail;
-    return p;
+    return {};
 }
 
 /** @brief FIELD index_mode (RFC-0004 §C, the optional u8 index_mode VALUE). */
@@ -774,7 +775,7 @@ template <class N, class ReplyError>
     //
     // An unacknowledged write (empty `src`) emits no reply, so it asks for no slot either: the
     // lookup takes the graph's shared lock, which a delivery that answers nothing never needs.
-    std::array<std::byte, 4 + wire::kPathPairRecordBytes> seed{};
+    std::array<std::byte, 4 + wire::kPathPairRecordBytes> seed;  // written whole before it is read
     reply_route_t ok = route;
     if (const std::optional<vertex_slot_t> slot =
             req.no_reply ? std::nullopt : graph.vertex_slot(v)) {
@@ -946,7 +947,7 @@ template <class N, class ReplyError>
             w = graph.write(v, field, value.rope, subject, link_token.link_kind, inbound_link,
                             carried.link, &id);
         }
-        std::array<std::byte, 4 + wire::kPairBytes> identity{};
+        std::array<std::byte, 4 + wire::kPairBytes> identity;  // written whole just below
         wire::store_header(identity, type_t::VALUE, wire::opt_t{}, wire::kPairBytes);
         wire::pair_store_le(std::span<std::byte>(identity).subspan(4),
                             {.index = id.slot, .generation = id.generation});
@@ -1072,9 +1073,9 @@ template <class N>
     op_resolver_t::reverse_ref_fn_t reverse_ref_fn, void* reverse_ref_ctx,
     const wire::path_ref_element_t* dst_target, link_token_seam_t link_token,
     await_defer_seam_t await_defer) {
-    result_t<parsed_fwd_t<N>> parsed = parse_fwd(root);
-    if (!parsed) return std::unexpected(parsed.error());
-    parsed_fwd_t<N>& req = *parsed;
+    parsed_fwd_t<N> req;
+    if (const result_t<void> parsed = parse_fwd(root, req); !parsed)
+        return std::unexpected(parsed.error());
     if (req.op == fwd_op_t::REPLY) return std::unexpected(status_t::INVALID_PATH);
 
     // The reply's route is the request's routes swapped: reply dst = request src (the

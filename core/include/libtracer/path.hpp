@@ -109,24 +109,24 @@ class field_steps_t {
     /** @brief True when there are no steps. */
     [[nodiscard]] bool empty() const noexcept { return n_ == 0; }
     /** @brief Step @p i; @p i MUST be below @ref size. */
-    [[nodiscard]] const field_step_t& operator[](std::size_t i) const noexcept { return s_[i]; }
+    [[nodiscard]] const field_step_t& operator[](std::size_t i) const noexcept { return s_.a[i]; }
     /** @brief Step @p i, mutable; @p i MUST be below @ref size. */
-    [[nodiscard]] field_step_t& operator[](std::size_t i) noexcept { return s_[i]; }
+    [[nodiscard]] field_step_t& operator[](std::size_t i) noexcept { return s_.a[i]; }
     /** @brief First step. */
-    [[nodiscard]] const field_step_t* begin() const noexcept { return s_.data(); }
+    [[nodiscard]] const field_step_t* begin() const noexcept { return s_.a; }
     /** @brief One past the last step. */
-    [[nodiscard]] const field_step_t* end() const noexcept { return s_.data() + n_; }
+    [[nodiscard]] const field_step_t* end() const noexcept { return s_.a + n_; }
     /** @brief First step, mutable. */
-    [[nodiscard]] field_step_t* begin() noexcept { return s_.data(); }
+    [[nodiscard]] field_step_t* begin() noexcept { return s_.a; }
     /** @brief One past the last step, mutable. */
-    [[nodiscard]] field_step_t* end() noexcept { return s_.data() + n_; }
+    [[nodiscard]] field_step_t* end() noexcept { return s_.a + n_; }
     /**
      * @brief Append @p step.
      * @return false, appending nothing, when @ref kMaxFieldDepth steps are already held.
      */
     [[nodiscard]] bool push_back(const field_step_t& step) noexcept {
         if (n_ == kMaxFieldDepth) return false;
-        s_[n_++] = step;
+        s_.a[n_++] = step;  // a built-in subscript assignment: it begins `a`'s lifetime
         return true;
     }
     /**
@@ -151,7 +151,13 @@ class field_steps_t {
     }
 
    private:
-    std::array<field_step_t, kMaxFieldDepth> s_{};
+    // The step slots, left uninitialised: only the first `n_` are ever read, and zeroing all
+    // of them cost every field path a `memset` of the whole array, on the write path too. A
+    // union, so the slots have no initialiser and a copy moves their bytes as they are.
+    union slots_t {
+        constexpr slots_t() noexcept {}
+        field_step_t a[kMaxFieldDepth];
+    } s_;
     std::uint8_t n_ = 0;
     bool has_gen_ = false;
     std::uint32_t gen_ = 0;
