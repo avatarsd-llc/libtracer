@@ -8,13 +8,14 @@
  * The TypeScript packages are a codec and a client: there is no TS node to answer
  * a request. So that each example can stay on its one concept and still run with no
  * C++ build, this answers the three operations they use, in memory: READ (or
- * `NOT_FOUND`), WRITE (store, then deliver to subscribers) and a `:subscribers[]`
- * append, answered with the new entry's slot and generation. Against a real node the same
- * client code runs unchanged.
+ * `NOT_FOUND`), WRITE (store, then deliver to subscribers), a `:subscribers[]` append,
+ * answered with the new entry's slot and generation, and a clear of one entry by that identity
+ * (every other field write is `NOT_FOUND`). Against a real node the same client code runs
+ * unchanged.
  */
 
 import { encode, TYPE } from '@avatarsd-llc/libtracer';
-import { decodeFwd, encodeFwd, pathSegments, FWD_OP, FWD_KIND, FWD_ERROR } from '@avatarsd-llc/libtracer-client';
+import { decodeFwd, decodeField, encodeFwd, pathSegments, FWD_OP, FWD_KIND, FWD_ERROR } from '@avatarsd-llc/libtracer-client';
 
 /** @brief A TLV node literal: structured when it has children. */
 const node = (type, payload, children = []) => ({
@@ -40,7 +41,7 @@ const entryValue = (slot, generation) => {
 /** @brief Create an empty stand-in node. */
 export function standInNode() {
   const store = new Map(); // '/sensor/temp' -> encoded VALUE
-  const subscribers = new Map(); // '/sensor/temp' -> [{ target, send }]
+  const subscribers = new Map(); // '/sensor/temp' -> [{ target, send, generation } | null], by slot
   let generations = 0; // the last entry generation minted; never 0 for an entry
 
   /** @brief Answer one inbound frame from a peer; `send` puts a frame back on that peer's link. */
@@ -56,16 +57,33 @@ export function standInNode() {
       return value ? reply(FWD_KIND.RESULT, value) : reply(FWD_KIND.ERROR, errorStatus(FWD_ERROR.NOT_FOUND));
     }
     if (req.op === FWD_OP.WRITE && req.field) {
-      const target = pathSegments(req.payload.children.find((c) => c.type === TYPE.PATH));
+      // Two field writes are served: `:subscribers[]` appends a SUBSCRIBER into the first free
+      // slot, and `:subscribers[N]` carrying a generation clears that one entry (the payload
+      // is the empty STATUS). Anything else names nothing here.
+      const [level, ...rest] = decodeField(req.field);
       const subs = subscribers.get(key) ?? [];
-      subscribers.set(key, [...subs, { target, send }]);
-      return reply(FWD_KIND.RESULT, entryValue(subs.length, ++generations));
+      const append = level.name === 'subscribers' && level.mode === 'ELEMENT' && level.index === undefined;
+      if (rest.length === 0 && append && req.payload?.type === TYPE.SUBSCRIBER) {
+        const target = pathSegments(req.payload.children.find((c) => c.type === TYPE.PATH));
+        const free = subs.indexOf(null);
+        const slot = free === -1 ? subs.length : free;
+        subs[slot] = { target, send, generation: ++generations };
+        subscribers.set(key, subs);
+        return reply(FWD_KIND.RESULT, entryValue(slot, generations));
+      }
+      const entry = subs[level.index];
+      const clear = req.payload?.type === TYPE.STATUS && req.payload.children.length === 0;
+      if (rest.length === 0 && clear && entry && entry.generation === level.generation) {
+        subs[level.index] = null;
+        return reply(FWD_KIND.RESULT);
+      }
+      return reply(FWD_KIND.ERROR, errorStatus(FWD_ERROR.NOT_FOUND));
     }
     if (req.op === FWD_OP.WRITE) {
       const value = encode(req.payload);
       store.set(key, value);
       reply(FWD_KIND.RESULT);
-      for (const sub of subscribers.get(key) ?? [])
+      for (const sub of (subscribers.get(key) ?? []).filter(Boolean))
         sub.send(encodeFwd({ op: FWD_OP.WRITE, dst: sub.target, src: dst, payload: value }));
     }
   }

@@ -11,7 +11,7 @@
  */
 
 import assert from 'node:assert/strict';
-import { LibtracerClient, encodeValue } from '@avatarsd-llc/libtracer-client';
+import { LibtracerClient, encodeValue, entryLevel } from '@avatarsd-llc/libtracer-client';
 import { standInNode } from './stand-in-node.mjs';
 
 const node = standInNode();
@@ -34,3 +34,10 @@ unsubscribe();
 await producer.write('/sensor/temp', encodeValue(Uint8Array.of(22)));
 assert.deepEqual(seen, [20, 21]);
 console.log('after unsubscribe: nothing more delivered');
+
+// The producer still holds the entry. Clearing it writes the empty STATUS to the level that
+// names it by its identity; a second clear names nothing, so it answers NOT_FOUND.
+const emptyStatus = Uint8Array.of(0x09, 0x00, 0x00, 0x00);
+await consumer.writeField('/sensor/temp', [entryLevel(entry)], emptyStatus);
+await assert.rejects(consumer.writeField('/sensor/temp', [entryLevel(entry)], emptyStatus), { codeName: 'NOT_FOUND' });
+console.log(`cleared entry ${entry.slot}; clearing it again: NOT_FOUND`);
