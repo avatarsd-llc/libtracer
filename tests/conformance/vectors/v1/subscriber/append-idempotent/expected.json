@@ -1,0 +1,12 @@
+{
+  "name": "append-idempotent",
+  "category": "subscriber",
+  "hex": "0F403D00010001000106000C000673656E736F720474656D701040140002000B007375627363726962657273010001000106000200017804400600060002000178",
+  "total_bytes": 65,
+  "decoded": {
+    "type": "0x0F FWD",
+    "structured": true,
+    "meaning": "FWD{ op=WRITE, dst=/sensor/temp, FIELD :subscribers[], src=/x, SUBSCRIBER{ target=/x } } — an append that, sent twice by the same party, installs one edge and answers the same entry both times",
+    "note": "RFC-0030 §9.7 item 2; behaviour bound by the C++ suite (HARNESS.md)"
+  }
+}
