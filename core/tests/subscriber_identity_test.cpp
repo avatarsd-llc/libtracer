@@ -526,8 +526,8 @@ void test_conformance_vectors() {
     check(n.publish(1).first == 1, "  and installs no second edge");
 
     const auto d = tr::wire::decode(reply);
-    const bool has_id =
-        d && d->children.size() >= 5 && d->children[4].payload.size() == tr::wire::kPairBytes;
+    const bool has_id = d && d->children.size() >= 5 && d->children[4].type == type_t::VALUE &&
+                        d->children[4].payload.size() == tr::wire::kPairBytes;
     check(has_id, "  the REPLY's payload is one 8-byte VALUE");
     if (!has_id) return;
     const pair_t id = tr::wire::pair_load_le(d->children[4].payload);

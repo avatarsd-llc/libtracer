@@ -1033,7 +1033,6 @@ fn field_generation_and_index_rules() {
     let top = parse(&[("subscribers", &[&[0xFF, 0xFF], ELEMENT])]).unwrap();
     assert_eq!(top[0].index, Some(0xFFFF));
     // The C++ reference's other refusals: a fourth VALUE, a name past its bound, a ninth level.
-    // and `[*]` anywhere but under `:subscribers`.
     assert_eq!(
         parse(&[("subscribers", &[&[0], G, ELEMENT, ELEMENT])]),
         Err(BuildError::InvalidField)
