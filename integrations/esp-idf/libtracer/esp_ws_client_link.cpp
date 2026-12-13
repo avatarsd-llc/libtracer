@@ -567,8 +567,9 @@ void esp_ws_client_link_t::shut_down() {
             // makes link_up() honest for the rest of teardown; the recv loop's own stop_
             // re-check keeps it from reading that as "re-dial" (see recv_loop). The wait is a
             // sender's one non-blocking send() at most (#2787). A load and a store, not an
-            // exchange: with `connected_` true no dial is in flight to set it, and this lock
-            // keeps the recv thread's own drop() out.
+            // exchange: a dial publishes `connected_` only under this lock and only while
+            // `stop_` is clear (#3109), so with the stop stored above no dial can set it once
+            // this lock is released, and the lock keeps the recv thread's own drop() out.
             const std::lock_guard<tr::mutex_t> lk(write_m_);
             if (connected_.load(std::memory_order_acquire))
                 (void)::shutdown(esp_transport_get_socket(tcp_), SHUT_RDWR);
@@ -746,7 +747,9 @@ esp_ws_client_link_t::dial_outcome_t esp_ws_client_link_t::connect_once() {
     // Adopted with no lock, deliberately: taking `write_m_` here would put this in front of
     // every sender, which is the stall #952 is about. The handle is
     // PUBLISHED by the `connected_` release store at the end of this function, and nothing
-    // off this thread may read them without first observing that store (see send()).
+    // off this thread may read them without first observing that store (see send()). If
+    // that store never happens (shut_down() came first), the recv loop's last drop() releases
+    // it.
     tcp_ = slot->tcp;
     slot->tcp = nullptr;
     // Disable Nagle on the freshly connected socket, symmetric with the server side
@@ -811,7 +814,17 @@ esp_ws_client_link_t::dial_outcome_t esp_ws_client_link_t::connect_once() {
     // but stored ahead of the RELEASE publication below, so any observer that acquires
     // `connected_ == true` necessarily also sees the came-up fact.
     came_up_.store(true, std::memory_order_relaxed);
-    connected_.store(true, std::memory_order_release);
+    {
+        // Published under `write_m_`, re-reading `stop_` under it (#3109): shut_down() stores
+        // `stop_` before it takes this lock and clears `connected_` under it, so either this
+        // store lands first and that clear follows it, or the stop is seen here and the link
+        // is never published. So link_up() never reads true once shut_down() has returned.
+        // The lock is brief: with `connected_` false a sender holds it only to read that and
+        // leave (write_locked), and the recv loop, the other holder, is this thread.
+        const std::lock_guard<tr::mutex_t> lk(write_m_);
+        if (!stop_.load(std::memory_order_acquire))
+            connected_.store(true, std::memory_order_release);
+    }
     ESP_LOGI(kTag, "connected ws://%s:%u%s", dial_->host.c_str(),
              static_cast<unsigned>(dial_->port), dial_->ws_path.c_str());
     return dial_outcome_t::UP;

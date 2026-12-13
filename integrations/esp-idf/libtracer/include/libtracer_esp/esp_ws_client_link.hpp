@@ -503,7 +503,8 @@ class esp_ws_client_link_t final : public transport_t {
 
     /**
      * @brief Liveness (the @ref transport_t::link_up contract): true while a handshaken
-     *        connection is standing, cleared by every path that takes it down.
+     *        connection is standing, cleared by every path that takes it down, and false
+     *        for good once @ref shut_down has returned, even if a dial resolves after it.
      *
      * A POLL, not a notification — and bounded in staleness only by what the stack can
      * detect: a peer that vanishes without a FIN is noticed by the keepalive probes the
