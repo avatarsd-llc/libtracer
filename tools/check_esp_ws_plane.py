@@ -16,7 +16,7 @@ The component's CMakeLists therefore compiles the portable pair only on the ``li
 target. This script is the gate that the exclusion REALLY happened, checked two ways
 because either alone is weak:
 
-* **Nothing compiled them** — ``transport_ws.cpp.obj`` / ``builtin_transport_ws.cpp.obj``
+* **Nothing compiled them** — ``transport_ws.cpp.obj`` / ``builtin_transport_ws_*.cpp.obj``
   are absent from the build tree (the archive-side proof).
 * **Nothing links them** — ``nm`` on the final ELF reports ZERO
   ``ws_server_transport_t`` / ``ws_client_transport_t`` symbols (the image-side proof).
@@ -69,7 +69,7 @@ PORTABLE_WS_SYMBOLS = ("ws_server_transport_t", "ws_client_transport_t")
 NATIVE_WS_SYMBOLS = ("httpd_ws_link", "esp_ws_client_link")
 
 # TUs whose object file in the build tree means the portable pair was compiled.
-PORTABLE_WS_TUS = ("transport_ws.cpp", "builtin_transport_ws.cpp")
+PORTABLE_WS_TUS = ("transport_ws.cpp", "builtin_transport_ws_dial.cpp", "builtin_transport_ws_listen.cpp")
 
 # The IDF-native WS links that replace them in the ESP-IDF component (--ws-plane native).
 NATIVE_WS_TUS = ("httpd_ws_link.cpp", "esp_ws_client_link.cpp")

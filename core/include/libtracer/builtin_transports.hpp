@@ -192,10 +192,38 @@ void register_udp_transport(transport_vertex_t& vertex, mem::mem_backend_t* rx_b
 void register_tcp_transport(transport_vertex_t& vertex, mem::mem_backend_t* rx_backend,
                             mem::block_source_t* egress_src = &mem::net_source());
 
-/** @brief Register the built-in `ws` transport factory on @p vertex (needs transport_ws).
+/** @brief What the `ws` kind parsed for one LISTEN connection, handed to its listen half. */
+struct ws_listen_args_t {
+    mem::block_source_t& src;         ///< The connection's state source.
+    const conn_settings_t& settings;  ///< The parsed universal settings (port, max_frame).
+    link_memory_t memory;             ///< The link's memory (`builtin_link_memory`).
+    wait_module_t* wait;              ///< The node's wait module, or null.
+    std::size_t max_peers;            ///< The `max_peers` key (0: the default cap).
+    bool peer_named;                  ///< The `peer_named` key.
+    std::size_t max_handshake;        ///< The `max_handshake` key (0: the default budget).
+};
+
+/**
+ * @brief The `ws` kind's optional halves (#2816). The DIAL half is always the one
+ *        @ref register_ws_dial_transport carries; the LISTEN half is present only where a build
+ *        compiles builtin_transport_ws_listen.cpp, and a null @ref listen answers a `ws` LISTEN
+ *        with SCHEMA_NOT_FOUND.
+ */
+struct ws_halves_t {
+    /** @brief Build the core WS server for one LISTEN connection, or null. */
+    graph::result_t<transport_ptr_t> (*listen)(const ws_listen_args_t&) = nullptr;
+};
+
+/** @brief Put the core WS server into @p ws as the `ws` kind's LISTEN half (needs
+ *         transport_ws). The generated dispatcher calls it before
+ *         @ref register_ws_dial_transport. */
+void register_ws_listen_transport(ws_halves_t& ws);
+
+/** @brief Register the built-in `ws` kind on @p vertex: its DIAL half (the core WS client,
+ *         needs transport_ws) and @p ws's LISTEN half when it has one.
  *         @p egress_src is the ADR-0079 egress store — see `with_egress_source`. */
-void register_ws_transport(transport_vertex_t& vertex, mem::mem_backend_t* rx_backend,
-                           mem::block_source_t* egress_src = &mem::net_source());
+void register_ws_dial_transport(transport_vertex_t& vertex, mem::mem_backend_t* rx_backend,
+                                mem::block_source_t* egress_src, const ws_halves_t& ws);
 
 /**
  * @brief Register every built-in transport factory compiled into this build.

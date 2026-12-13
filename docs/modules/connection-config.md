@@ -206,7 +206,7 @@ check (#2198), not by a send timeout.
 
 ### `ws` — the same keys, verbatim
 
-<!-- config-keys:begin core/src/builtin_transport_ws.cpp -->
+<!-- config-keys:begin core/src/builtin_transport_ws_dial.cpp -->
 
 | key | value | applies to | default | meaning |
 | --- | --- | --- | --- | --- |

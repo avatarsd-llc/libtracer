@@ -1,14 +1,17 @@
 /**
  * @file
- * @brief The built-in `ws` transport-factory registration.
+ * @brief The built-in `ws` kind and its DIAL half (#2816).
  *
  * SPDX-License-Identifier: Apache-2.0
  * SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
  *
- * Compiled only when the
- * LIBTRACER_TRANSPORT_WS module option (and the net plane) is ON; the full-node /
- * generated register_builtin_transports() calls register_ws_transport only then, so a
- * WS-less build carries no reference to the ws transports. See builtin_transports.hpp.
+ * Every build that has WebSocket compiles this TU; the LISTEN half is its own TU,
+ * builtin_transport_ws_listen.cpp, which a build compiles only where the core WS server is the
+ * one it serves (the host; a chip target serves WebSocket through its own server link until
+ * #2152). The generated register_builtin_transports() calls register_ws_listen_transport
+ * first, when that TU is listed, and then this, so a build without the listen TU carries no
+ * reference to ws_server_transport_t and answers a `ws` LISTEN with SCHEMA_NOT_FOUND, the
+ * answer any kind it does not serve gets. See builtin_transports.hpp.
  */
 #include <cstddef>
 #include <utility>
@@ -20,12 +23,13 @@
 
 namespace tr::net {
 
-void register_ws_transport(transport_vertex_t& vertex, mem::mem_backend_t* rx_backend,
-                           mem::block_source_t* egress_src) {
+void register_ws_dial_transport(transport_vertex_t& vertex, mem::mem_backend_t* rx_backend,
+                                mem::block_source_t* egress_src, const ws_halves_t& ws) {
     // Built-in `ws`: DIAL = ws_client_transport_t(addr, port) — a SYNCHRONOUS TCP connect +
     // RFC 6455 opening handshake, run on the engine's first dial rather than at creation
     // (see the S5 note below); LISTEN = ws_server_transport_t(port), serving MANY
-    // concurrent inbound peers (#362). `keepalive` is ignored by both (PING/PONG is
+    // concurrent inbound peers (#362), built by the listen half in @p ws when this build has
+    // one (#2816). `keepalive` is ignored by both (PING/PONG is
     // handled at the ws protocol layer).
     //
     // Both halves take the SAME (rx_backend, max_frame) seam tcp/quic/webtransport take,
@@ -86,10 +90,15 @@ void register_ws_transport(transport_vertex_t& vertex, mem::mem_backend_t* rx_ba
     // sockets on it and owns no thread of its own.
     vertex.register_transport_type(
         "ws",
-        [rx_backend, egress = builtin_egress(egress_src, vertex.link_memory()),
-         node = vertex.link_memory(),
-         wait = vertex.wait_module()](const conn_settings_t& s, const wire::tlv_node_t* raw_config,
-                                      mem::block_source_t& src) {
+        [rx_backend, egress = builtin_egress(egress_src, vertex.link_memory()), v = &vertex,
+         listen = ws.listen](const conn_settings_t& s, const wire::tlv_node_t* raw_config,
+                             mem::block_source_t& src) {
+            // Four pointers, the factory's inline capacity: the vertex stands in for its
+            // node link memory and wait module, both fixed at its construction, which leaves
+            // room for the listen half (#2816). The vertex is pinned (non-copyable, so not
+            // movable) and owns this factory, so it outlives every run.
+            const link_memory_t* node = v->link_memory();
+            wait_module_t* wait = v->wait_module();
             const wire::config_reader_t cfg(raw_config);
             const bool peer_named = cfg.flag("peer_named").value_or(false);
             // The bus-module refusal (#375 deliverable 3). TYPE_MISMATCH, the status this
@@ -129,15 +138,17 @@ void register_ws_transport(transport_vertex_t& vertex, mem::mem_backend_t* rx_ba
                                            .wait = wait,
                                            .max_handshake = max_handshake});
                 },
-                [&] {
-                    return make_checked<ws_server_transport_t>(
-                        src, s.port,
-                        ws_server_config_t{.memory = builtin_link_memory(rx_backend, egress, node),
-                                           .max_frame = s.max_frame,
-                                           .max_peers = max_peers,
-                                           .peer_named = peer_named,
-                                           .wait = wait,
-                                           .max_handshake = max_handshake});
+                [&]() -> graph::result_t<transport_ptr_t> {
+                    if (listen == nullptr)
+                        return std::unexpected(graph::status_t::SCHEMA_NOT_FOUND);
+                    return listen(
+                        ws_listen_args_t{.src = src,
+                                         .settings = s,
+                                         .memory = builtin_link_memory(rx_backend, egress, node),
+                                         .wait = wait,
+                                         .max_peers = max_peers,
+                                         .peer_named = peer_named,
+                                         .max_handshake = max_handshake});
                 });
             // The ADR-0079 egress store, wired before the link is handed to the router
             // (#873).

@@ -51,7 +51,7 @@ PIO_DENY = {
     # The self-heal-links opt-in (#1670) is off.
     "DENY_WITHOUT_SELF_HEAL_LINKS": {"SELF_HEAL_LINKS"},
     # espressif32 (#984): no portable WS pair (its generated dispatcher lists no ws).
-    "DENY_ESPRESSIF32": {"TRANSPORT_WS", "BUILTIN_WS"},
+    "DENY_ESPRESSIF32": {"TRANSPORT_WS", "BUILTIN_WS_DIAL", "BUILTIN_WS_LISTEN"},
 }
 
 _SET_RE = re.compile(r"\bset\(\s*LIBTRACER_SOURCES_(\w+)\s+(.*?)\)", re.S)

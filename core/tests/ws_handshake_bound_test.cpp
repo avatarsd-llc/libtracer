@@ -344,7 +344,7 @@ void test_client_refuses_an_endless_server_header_block() {
  *
  * Both servers see byte-identical input, so the only thing that can explain the two answers is
  * the constructor argument — which is what the `ws`-private `max_handshake` key feeds through
- * (`builtin_transport_ws.cpp`). The tighten-only clamp is asserted on the accessor, on both
+ * (`builtin_transport_ws_dial.cpp`). The tighten-only clamp is asserted on the accessor, on both
  * roles, so a config-writable key provably cannot RAISE a pre-auth bound.
  */
 void test_the_budget_is_the_configured_one() {

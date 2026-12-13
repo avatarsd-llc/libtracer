@@ -32,7 +32,10 @@ void register_builtin_transports(transport_vertex_t& vertex, mem::mem_backend_t*
     (void)egress_src;
     register_udp_transport(vertex, rx_backend, egress_src);  // builtin: udp
     register_tcp_transport(vertex, rx_backend, egress_src);  // builtin: tcp
-    register_ws_transport(vertex, rx_backend, egress_src);  // builtin: ws
+    ws_halves_t ws{};  // the `ws` kind's optional LISTEN half (#2816)
+    (void)ws;
+    register_ws_listen_transport(ws);  // builtin: ws_listen
+    register_ws_dial_transport(vertex, rx_backend, egress_src, ws);  // builtin: ws_dial
 }
 
 }  // namespace tr::net

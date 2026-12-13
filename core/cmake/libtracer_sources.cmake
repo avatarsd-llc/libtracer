@@ -73,7 +73,7 @@ set(LIBTRACER_BUILTIN_DISPATCHER_TEMPLATE "${_libtracer_src}/builtin_transports.
 
 # libtracer_generate_builtin_transports(<out_file> [<kind>...])
 #
-# Write the dispatcher for the built-in transports <kind>... (udp, tcp, ws: the glue TUs
+# Write the dispatcher for the built-in transports <kind>... (udp, tcp, ws_dial, ws_listen: the glue TUs
 # the caller compiles) to <out_file>. Each template call carries a `// builtin: <kind>`
 # marker: the call of a listed kind is kept with its marker dropped, every other marked
 # line is deleted. A kind the template does not know is a configure error. The file is
@@ -130,8 +130,13 @@ set(LIBTRACER_SOURCES_BUILTIN_UDP
 set(LIBTRACER_SOURCES_BUILTIN_TCP
     "${_libtracer_src}/builtin_transport_tcp.cpp"
 )
-set(LIBTRACER_SOURCES_BUILTIN_WS
-    "${_libtracer_src}/builtin_transport_ws.cpp"
+# The `ws` kind is two glue TUs (#2816): its DIAL half, which registers the kind, and its LISTEN
+# half, which a build lists only where the core WS server is its WebSocket server.
+set(LIBTRACER_SOURCES_BUILTIN_WS_DIAL
+    "${_libtracer_src}/builtin_transport_ws_dial.cpp"
+)
+set(LIBTRACER_SOURCES_BUILTIN_WS_LISTEN
+    "${_libtracer_src}/builtin_transport_ws_listen.cpp"
 )
 
 # posix_endpoint_t, the recv-thread/endpoint scaffold every socket-owning transport shares.

@@ -48,6 +48,8 @@
 #include <utility>
 #include <vector>
 
+#include "libtracer/egress.hpp"
+#include "libtracer/mem_source.hpp"
 #include "libtracer/path.hpp"
 #include "libtracer/rope.hpp"
 #include "libtracer/transport_ws.hpp"
@@ -1916,6 +1918,193 @@ void test_flat_server_up_on_first_session() {
     check(log.wait_for("UDUD", 2s), "and its departure a new down");
 }
 
+/** @brief One frame a test peer read off the wire, unmasked. */
+struct wire_frame_t {
+    ws::opcode_t op;             /**< @brief The frame's opcode. */
+    std::vector<std::byte> body; /**< @brief Its unmasked payload. */
+};
+
+/**
+ * @brief Read @p fd until @p n whole client frames have arrived, or @p budget passes, and
+ *        return them in wire order. A stream that does not split cleanly into frames (an
+ *        interleaved or cut record) stops the decode, so the count comes back short.
+ */
+std::vector<wire_frame_t> read_frames(int fd, std::size_t n, std::chrono::milliseconds budget) {
+    std::vector<wire_frame_t> out;
+    std::vector<std::byte> buf;
+    std::vector<std::byte> chunk(64 * 1024);
+    const auto deadline = std::chrono::steady_clock::now() + budget;
+    while (out.size() < n && std::chrono::steady_clock::now() < deadline) {
+        pollfd pfd{.fd = fd, .events = POLLIN, .revents = 0};
+        if (::poll(&pfd, 1, 50) <= 0) continue;
+        const ssize_t got = ::recv(fd, chunk.data(), chunk.size(), 0);
+        if (got <= 0) break;
+        buf.insert(buf.end(), chunk.data(), chunk.data() + got);
+        while (out.size() < n) {
+            const auto dec = ws::decode_frame(buf);
+            if (!dec) break;
+            out.push_back({dec->first.op, std::vector<std::byte>(dec->first.payload.begin(),
+                                                                 dec->first.payload.end())});
+            buf.erase(buf.begin(), buf.begin() + static_cast<std::ptrdiff_t>(dec->second));
+        }
+    }
+    return out;
+}
+
+/** @brief A record big enough that no loopback window takes it whole: the write is held. */
+constexpr std::size_t kHeldFrameBytes = 8u * 1024u * 1024u;
+
+/**
+ * @brief A dialled client whose server answers the handshake and then reads nothing until
+ *        told to: its window fills, and the test decides when it drains.
+ */
+struct parked_server_t {
+    int lfd = -1;           /**< @brief The listener. */
+    int cfd = -1;           /**< @brief The accepted connection, once accepted. */
+    std::uint16_t port = 0; /**< @brief The listener's port. */
+
+    parked_server_t() {
+        lfd = bind_ephemeral_listener(port);
+        // A small receive buffer, inherited by the accepted socket, and no reader: the window
+        // stays full until `cfd` is read.
+        const int small = 4096;
+        if (lfd >= 0) ::setsockopt(lfd, SOL_SOCKET, SO_RCVBUF, &small, sizeof(small));
+    }
+    /** @brief Accept and answer the handshake on a thread, since the dial blocks on it. */
+    std::thread serve() {
+        return std::thread([this] {
+            cfd = ::accept(lfd, nullptr, nullptr);
+            if (cfd >= 0 && !answer_opening_handshake(cfd)) {
+                ::close(cfd);
+                cfd = -1;
+            }
+        });
+    }
+    ~parked_server_t() {
+        if (cfd >= 0) ::close(cfd);
+        if (lfd >= 0) ::close(lfd);
+    }
+    parked_server_t(const parked_server_t&) = delete;
+    parked_server_t& operator=(const parked_server_t&) = delete;
+};
+
+/** @brief A client whose egress draws from the heap, so an 8 MiB frame can be built. */
+tr::net::ws_client_config_t heap_egress_config() {
+    tr::net::ws_client_config_t cfg{};
+    cfg.memory.io = &tr::mem::heap_source();
+    return cfg;
+}
+
+/**
+ * @brief #2816 (#2787's acceptance, now on the core client): with the server's window held
+ *        full, the client's sends return at once, the ones past the control lane's depth are
+ *        counted drops, and the connection stays up; once the server reads, the held frame
+ *        and then the newest frames arrive whole and in order.
+ *
+ * No send timeout exists to expire: the socket is nonblocking and nothing judges a peer that
+ * stopped reading (that is the application's liveness check, `frozen_peer_test`).
+ */
+void test_client_full_window_is_counted_drops_not_a_teardown() {
+    std::printf(
+        "transport_ws client — a full window is counted drops, never a teardown (#2816):\n");
+    parked_server_t srv;
+    check(srv.lfd >= 0, "raw listener bound on an ephemeral loopback port");
+    if (srv.lfd < 0) return;
+    std::thread accepter = srv.serve();
+    down_latch_t latch;
+    frame_sink_t sink;
+    tr::net::ws_client_transport_t client("127.0.0.1", srv.port, heap_egress_config());
+    accepter.join();
+    check(client.ok() && srv.cfd >= 0, "the client dialled and the server answered the handshake");
+    if (!client.ok() || srv.cfd < 0) return;
+    client.set_receiver(sink);
+    client.set_link_state_notifier(&down_latch_t::notify, &latch);
+    client.start_receiving();
+
+    const std::vector<std::byte> big(kHeldFrameBytes, std::byte{0x11});
+    auto t0 = std::chrono::steady_clock::now();
+    client.send(big);
+    check(std::chrono::steady_clock::now() - t0 < 250ms,
+          "an 8 MiB send into a full window returned at once");
+    check(client.drop_stats().dropped_tx == 0, "and its frame is held, not dropped");
+
+    constexpr int kSends = 64;
+    t0 = std::chrono::steady_clock::now();
+    for (int i = 0; i < kSends; ++i) {
+        std::vector<std::byte> f(64, std::byte{static_cast<std::uint8_t>(i)});
+        client.send(f);
+    }
+    check(std::chrono::steady_clock::now() - t0 < 250ms, "64 more sends returned at once");
+    const std::uint64_t drops = client.drop_stats().dropped_tx;
+    std::printf("       %d sends behind the held frame, %llu counted drops\n", kSends,
+                static_cast<unsigned long long>(drops));
+    check(drops == kSends - tr::net::kEgressControlDepth,
+          "the sends past the control lane's depth are counted drops, the rest wait");
+    check(client.link_up() && !latch.fired_now(),
+          "and the connection stayed up: a full window is no verdict on the peer");
+
+    const auto got = read_frames(srv.cfd, 1 + tr::net::kEgressControlDepth, 20s);
+    check(got.size() == 1 + tr::net::kEgressControlDepth,
+          "once the server reads, the held frame and the lane's frames arrive whole");
+    check(!got.empty() && got[0].op == ws::opcode_t::BINARY && got[0].body == big,
+          "the held 8 MiB frame first, byte for byte");
+    bool newest = got.size() == 1 + tr::net::kEgressControlDepth;
+    for (std::size_t i = 1; newest && i < got.size(); ++i)
+        newest = got[i].body.size() == 64 &&
+                 got[i].body[0] ==
+                     static_cast<std::byte>(kSends - tr::net::kEgressControlDepth + (i - 1));
+    check(newest, "then the newest frames in order: the lane shed its oldest");
+    check(client.link_up() && !latch.fired_now() && client.drop_stats().dropped_tx == drops,
+          "on the same connection, with no further drop");
+}
+
+/**
+ * @brief #2816 (#2265's behaviour, on the core client): a PONG is a frame from no vertex, so
+ *        it waits in the control lane behind a held write and goes out whole after it, never
+ *        written into the middle of a frame from the receive path.
+ */
+void test_client_pong_waits_behind_a_held_frame() {
+    std::printf(
+        "transport_ws client — a PONG queues behind a held frame, never inside it (#2816):\n");
+    parked_server_t srv;
+    check(srv.lfd >= 0, "raw listener bound on an ephemeral loopback port");
+    if (srv.lfd < 0) return;
+    std::thread accepter = srv.serve();
+    down_latch_t latch;
+    frame_sink_t sink;
+    tr::net::ws_client_transport_t client("127.0.0.1", srv.port, heap_egress_config());
+    accepter.join();
+    check(client.ok() && srv.cfd >= 0, "the client dialled and the server answered the handshake");
+    if (!client.ok() || srv.cfd < 0) return;
+    client.set_receiver(sink);
+    client.set_link_state_notifier(&down_latch_t::notify, &latch);
+    client.start_receiving();
+
+    const std::vector<std::byte> big(kHeldFrameBytes, std::byte{0x22});
+    client.send(big);
+    const std::array<std::byte, 4> ping_body{std::byte{0x50}, std::byte{0x51}, std::byte{0x52},
+                                             std::byte{0x53}};
+    std::vector<std::byte> ping;
+    append_server_frame(ping, ws::opcode_t::PING, ping_body);
+    write_bytes(srv.cfd, ping);
+    // A liveness probe behind the PING: once it is delivered, the PING was read and answered.
+    const std::array<std::byte, 2> probe{std::byte{0x01}, std::byte{0x02}};
+    std::vector<std::byte> msg;
+    append_server_frame(msg, ws::opcode_t::BINARY, probe);
+    write_bytes(srv.cfd, msg);
+    check(sink.wait_count(1, 4s), "the client read the PING and the message behind it");
+
+    const auto got = read_frames(srv.cfd, 2, 20s);
+    check(got.size() == 2, "the server read two whole frames: the stream never desynced");
+    check(got.size() == 2 && got[0].op == ws::opcode_t::BINARY && got[0].body == big,
+          "the held data frame first, whole");
+    check(got.size() == 2 && got[1].op == ws::opcode_t::PONG &&
+              std::ranges::equal(got[1].body, ping_body),
+          "then the PONG, echoing the PING's payload");
+    check(client.link_up() && !latch.fired_now() && client.drop_stats().dropped_tx == 0,
+          "with the connection up and nothing dropped");
+}
+
 int main() {
     // #1438 — see tcp_test's twin of this guard: the `bus`-labelled cases below reach the
     // peer-named tier through `bus()`, which a build with no bus module answers null, so
@@ -1947,5 +2136,7 @@ int main() {
     test_client_link_up_clears_on_peer_close();
     test_client_fails_the_connection_on_a_reserved_data_opcode();
     test_client_fails_the_connection_on_a_reserved_control_opcode();
+    test_client_full_window_is_counted_drops_not_a_teardown();
+    test_client_pong_waits_behind_a_held_frame();
     return tr::testing::summary("ws_transport");
 }
