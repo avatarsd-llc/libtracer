@@ -459,7 +459,8 @@ void test_partial_frame_under_the_cap_is_held_then_delivered() {
  *
  * Both servers see byte-identical input, so the only thing that can explain the two answers
  * is the constructor argument — which is what `:settings max_frame` feeds through
- * `conn_settings_t` (`builtin_transport_ws_dial.cpp`).
+ * `conn_settings_t` (parsed in `builtin_transport_ws_dial.cpp`, the server built in
+ * `builtin_transport_ws_listen.cpp`).
  */
 void test_the_cap_is_the_configured_one() {
     std::printf("ws server — the refused length tracks `max_frame`, not a built-in number:\n");

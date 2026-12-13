@@ -1951,8 +1951,9 @@ std::vector<wire_frame_t> read_frames(int fd, std::size_t n, std::chrono::millis
     return out;
 }
 
-/** @brief A record big enough that no loopback window takes it whole: the write is held. */
-constexpr std::size_t kHeldFrameBytes = 8u * 1024u * 1024u;
+/** @brief A record big enough that no loopback window takes it whole, even with the kernel's
+ *         send buffer grown to its usual ceiling: the write is held. */
+constexpr std::size_t kHeldFrameBytes = 32u * 1024u * 1024u;
 
 /**
  * @brief A dialled client whose server answers the handshake and then reads nothing until
@@ -1988,7 +1989,7 @@ struct parked_server_t {
     parked_server_t& operator=(const parked_server_t&) = delete;
 };
 
-/** @brief A client whose egress draws from the heap, so an 8 MiB frame can be built. */
+/** @brief A client whose egress draws from the heap, so a 32 MiB frame can be built. */
 tr::net::ws_client_config_t heap_egress_config() {
     tr::net::ws_client_config_t cfg{};
     cfg.memory.io = &tr::mem::heap_source();
@@ -2025,7 +2026,7 @@ void test_client_full_window_is_counted_drops_not_a_teardown() {
     auto t0 = std::chrono::steady_clock::now();
     client.send(big);
     check(std::chrono::steady_clock::now() - t0 < 250ms,
-          "an 8 MiB send into a full window returned at once");
+          "a 32 MiB send into a full window returned at once");
     check(client.drop_stats().dropped_tx == 0, "and its frame is held, not dropped");
 
     constexpr int kSends = 64;
@@ -2040,14 +2041,18 @@ void test_client_full_window_is_counted_drops_not_a_teardown() {
                 static_cast<unsigned long long>(drops));
     check(drops == kSends - tr::net::kEgressControlDepth,
           "the sends past the control lane's depth are counted drops, the rest wait");
-    check(client.link_up() && !latch.fired_now(),
-          "and the connection stayed up: a full window is no verdict on the peer");
+    // Held full for seconds, not milliseconds: a send bound or a write timeout would end the
+    // connection inside this window.
+    std::this_thread::sleep_for(2s);
+    check(client.link_up() && !latch.fired_now() && client.drop_stats().dropped_tx == drops,
+          "and the connection stayed up through 2 s of a full window: no send timeout judges "
+          "the peer");
 
     const auto got = read_frames(srv.cfd, 1 + tr::net::kEgressControlDepth, 20s);
     check(got.size() == 1 + tr::net::kEgressControlDepth,
           "once the server reads, the held frame and the lane's frames arrive whole");
     check(!got.empty() && got[0].op == ws::opcode_t::BINARY && got[0].body == big,
-          "the held 8 MiB frame first, byte for byte");
+          "the held 32 MiB frame first, byte for byte");
     bool newest = got.size() == 1 + tr::net::kEgressControlDepth;
     for (std::size_t i = 1; newest && i < got.size(); ++i)
         newest = got[i].body.size() == 64 &&

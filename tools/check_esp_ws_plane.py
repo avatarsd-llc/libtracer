@@ -69,7 +69,11 @@ PORTABLE_WS_SYMBOLS = ("ws_server_transport_t", "ws_client_transport_t")
 NATIVE_WS_SYMBOLS = ("httpd_ws_link", "esp_ws_client_link")
 
 # TUs whose object file in the build tree means the portable pair was compiled.
-PORTABLE_WS_TUS = ("transport_ws.cpp", "builtin_transport_ws_dial.cpp", "builtin_transport_ws_listen.cpp")
+PORTABLE_WS_TUS = (
+    "transport_ws.cpp",
+    "builtin_transport_ws_dial.cpp",
+    "builtin_transport_ws_listen.cpp",
+)
 
 # The IDF-native WS links that replace them in the ESP-IDF component (--ws-plane native).
 NATIVE_WS_TUS = ("httpd_ws_link.cpp", "esp_ws_client_link.cpp")
