@@ -45,7 +45,7 @@ using tr::testing::check;
 using namespace std::chrono_literals;
 
 std::atomic<int> g_pass{0};  /**< @brief Write attempts to let through before the fault. */
-std::atomic<int> g_fired{0}; /**< @brief Faults injected. */
+std::atomic<int> g_fired{1}; /**< @brief Faults injected; nonzero keeps the hook inert. */
 
 /** @brief Let @ref g_pass attempts through, then fail exactly one with EINVAL. */
 int fault_after_pass() noexcept {
@@ -55,11 +55,15 @@ int fault_after_pass() noexcept {
     return EINVAL;
 }
 
-/** @brief Arm the seam to fail the attempt after @p pass real ones. */
+/**
+ * @brief Arm the seam to fail the attempt after @p pass real ones.
+ *
+ * The hook itself is installed once, before any endpoint thread starts, and stays installed:
+ * it is inert once it has fired, so no test writes it while a driving thread may read it.
+ */
 void arm(int pass) {
     g_pass.store(pass);
     g_fired.store(0);
-    tr::detail::write_fault_inject_hook_t::hook = &fault_after_pass;
 }
 
 /** @brief The link-down notification, latched. */
@@ -153,7 +157,6 @@ void test_a_fault_partway_fails_the_connection() {
     const std::vector<std::byte> big(8u * 1024u * 1024u, std::byte{0x11});
     arm(1);  // the first attempt moves what the window takes; the next one is refused
     r.link->send(big);
-    tr::detail::write_fault_inject_hook_t::hook = nullptr;
     check(g_fired.load() == 1, "instrument live: the attempt after the first was refused");
     check(r.latch.wait(4s) && !r.link->link_up(), "the link went down, as for a dead peer");
     const std::vector<std::byte> later(16, std::byte{0x77});
@@ -182,7 +185,6 @@ void test_a_fault_resuming_a_held_record_fails_the_connection() {
     // The peer reads, the socket turns writable, and the driving thread resumes the record.
     bool eof = false;
     const auto got = r.drain(2s, eof);
-    tr::detail::write_fault_inject_hook_t::hook = nullptr;
     check(g_fired.load() == 1, "instrument live: the resume was refused");
     check(r.latch.wait(4s) && !r.link->link_up(), "the link went down, as for a dead peer");
     std::printf("       the peer read %zu of the record's %zu bytes, then %s\n", got.size(),
@@ -199,7 +201,6 @@ void test_a_fault_before_any_byte_costs_only_the_record() {
     const std::vector<std::byte> lost(32, std::byte{0x22});
     arm(0);  // the first attempt is refused
     r.link->send(lost);
-    tr::detail::write_fault_inject_hook_t::hook = nullptr;
     check(g_fired.load() == 1, "instrument live: the record's first attempt was refused");
     check(tr::net::write_fault_stats().malformed_calls == before.malformed_calls + 1,
           "counted as one malformed call");
@@ -218,6 +219,7 @@ int main() {
     if constexpr (!tr::graph::config_t::kFaultInjection)
         return tr::testing::skipped("stream_partial_fault",
                                     "this build compiled the fault-injection hooks out");
+    tr::detail::write_fault_inject_hook_t::hook = &fault_after_pass;
     test_a_fault_partway_fails_the_connection();
     test_a_fault_resuming_a_held_record_fails_the_connection();
     test_a_fault_before_any_byte_costs_only_the_record();
