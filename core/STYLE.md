@@ -76,7 +76,7 @@ Every bounded resource in the tree (a block source, a pool, a link's TX slots, a
 
 ### The snapshot-coherence clause (stated here once; cite it, don't restate it)
 
-> Introspection counters are **monotonic since construction and sampled without synchronization**. A multi-field snapshot is read one relaxed load at a time, so a reader racing a mutating thread may see a torn total. That is deliberate: making the snapshot atomic would put a lock (or a seq-lock's fences) on the refusal path in order to serve a diagnostic. The intended use is the **difference between two snapshots**, never the instant.
+> Introspection counters are **monotonic since construction, and a snapshot is not promised to be a consistent cut**. Each counter is read in one of two forms: a relaxed load of an atomic the reader samples without the writer's lock, or a plain read under the lock its writer already holds. A multi-field snapshot of the first form may tear against a mutating thread. That is deliberate: making such a snapshot atomic would put a lock (or a seq-lock's fences) on the refusal path in order to serve a diagnostic. The intended use is the **difference between two snapshots**, never the instant.
 >
 > **An unlocked read is of a relaxed atomic, never a plain field.** A plain field written under a lock and read without it is a data race, which is undefined behaviour in C++ however benign the torn value would be. A counter sampled outside its writer's discipline is a word-sized `std::atomic` read with `memory_order_relaxed`; a writer that is already serialized stores a loaded value back (`x.store(x.load(relaxed) + 1, relaxed)`, no RMW), which compiles to the same plain load and store.
 

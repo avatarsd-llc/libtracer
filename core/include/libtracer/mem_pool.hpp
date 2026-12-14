@@ -222,11 +222,6 @@ class synchronized_pool_t final : public mem_backend_t {
     /**
      * @brief Slots handed out and not yet returned (delegated to the inner @ref pool_t).
      *
-     * The wrapper used to forward @ref capacity and STOP there, so wrapping a bounded
-     * resource in its thread-safe form lost half its census: a host could read the ceiling
-     * it had injected but not how much of it was gone — on precisely the pool that is
-     * shared, i.e. the one whose occupancy is hardest to reason about (#1503 finding 4).
-     *
      * Read under @p Sync: the count is a plain word the free-list ops write inside the
      * section, and a plain field is read under its writer's lock (`core/STYLE.md`
      * §Introspection, counting doctrine 5). The diagnostic read pays one critical section;
