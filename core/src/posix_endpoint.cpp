@@ -288,7 +288,10 @@ write_result_t stream_endpoint_t::write_all_iov(int fd, std::span<const ::iovec>
             if (fault == write_fault_t::STALLED) return {write_outcome_t::STALLED, moved};
             if (fault == write_fault_t::PEER_GONE)
                 return {write_outcome_t::FAILED, moved};  // dead socket → drop the rest
-            count_malformed_call();  // our call, not the peer: counted, never a disconnect
+            // Our call, not the peer: counted. Before the record's first byte that costs the
+            // record alone; after it, the egress condemns the peer, since half a record leaves
+            // the peer's framing out of step (#3130).
+            count_malformed_call();
             return {write_outcome_t::FAILED, moved};
         }
         moved += static_cast<std::size_t>(n);
