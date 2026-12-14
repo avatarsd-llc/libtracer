@@ -586,7 +586,7 @@ Five traps this loop has to name, because each one has produced a wrong size:
   ceiling — the injected slab, not a compile-time constant — which is the only number a sizing
   decision can be made against.
 
-Beyond the block sources, the same loop reads: `synchronized_pool_t`'s `in_use()` / `available()`
+Beyond the block sources, the same loop reads: `synchronized_pool_t`'s `in_use()`
 beside `capacity()` for the shared-pool archetype; `transport_t::drop_stats()` for every link kind
 (both ESP WebSocket links answer it, so a kind-agnostic supervisor no longer reads zero from a
 link that was counting); and `graph_t::delivery_drops()` for the fan-out plane.

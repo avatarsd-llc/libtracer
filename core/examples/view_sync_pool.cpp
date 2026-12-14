@@ -62,7 +62,7 @@ bool run_sync_pool() {
     a.join();
     b.join();
 
-    // The free list has no `available()` counter through the synchronized facade, so the
+    // A balanced `in_use()` says the counts match, not that the list is intact, so the
     // honest check is to drain it: every slot must still be reachable afterwards.
     std::vector<tr::view::segment_ptr_t> drained;
     while (auto seg = tr::view::segment_alloc(pool, 8)) drained.push_back(std::move(seg));

@@ -47,7 +47,7 @@ int main() {
     check(ok, static_cast<bool>(seg), "the pool handed out a segment");
     if (!seg) return 1;
     std::printf("fresh segment: use_count=%u, pool has %zu/%zu slots free\n", seg.use_count(),
-                pool.available(), pool.capacity());
+                pool.capacity() - pool.in_use(), pool.capacity());
     check(ok, seg.use_count() == 1, "a fresh segment starts at one reference");
 
     {
@@ -61,11 +61,11 @@ int main() {
         std::printf("two views later: use_count=%u\n", seg.use_count());
     }
     check(ok, seg.use_count() == 1, "the views went out of scope and released");
-    check(ok, pool.available() == pool.capacity() - 1, "the slot is still held — one ref remains");
+    check(ok, pool.in_use() == 1, "the slot is still held — one ref remains");
 
     seg.reset();  // the LAST reference: this is what fires the backend's destroy
-    std::printf("after the last drop: pool has %zu/%zu slots free\n", pool.available(),
-                pool.capacity());
-    check(ok, pool.available() == pool.capacity(), "the bytes are reclaimed at the last drop");
+    std::printf("after the last drop: pool has %zu/%zu slots free\n",
+                pool.capacity() - pool.in_use(), pool.capacity());
+    check(ok, pool.in_use() == 0, "the bytes are reclaimed at the last drop");
     return ok ? 0 : 1;
 }

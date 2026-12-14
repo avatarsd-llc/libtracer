@@ -47,7 +47,7 @@ int main() {
     tr::mem::pool_t pool{slab, 32};  // 32 usable payload bytes per slot
     std::printf("pool over a %zu-byte stack slab: %zu slots of %zu bytes\n", slab.size(),
                 pool.capacity(), pool.max_segment_size());
-    check(ok, pool.capacity() > 0 && pool.available() == pool.capacity(), "a fresh pool is empty");
+    check(ok, pool.capacity() > 0 && pool.in_use() == 0, "a fresh pool is empty");
 
     check(ok, !tr::view::segment_alloc(pool, pool.max_segment_size() + 1),
           "an oversize request is refused permanently — no slot can ever serve it");
@@ -55,9 +55,10 @@ int main() {
     // Drain it. Each handle holds one slot until the LAST reference to it drops.
     std::vector<tr::view::segment_ptr_t> held;
     while (auto seg = tr::view::segment_alloc(pool, 8)) held.push_back(std::move(seg));
-    std::printf("drained: %zu segments held, %zu slots free\n", held.size(), pool.available());
+    std::printf("drained: %zu segments held, %zu slots free\n", held.size(),
+                pool.capacity() - pool.in_use());
     check(ok, held.size() == pool.capacity(), "every slot handed out exactly once");
-    check(ok, pool.available() == 0, "and the pool is dry");
+    check(ok, pool.in_use() == pool.capacity(), "and the pool is dry");
     check(ok, !tr::view::segment_alloc(pool, 8), "a dry pool answers nullptr, never an OOM");
 
     // A multi-link rope needs one fresh segment to flatten into; the dry pool cannot give it.
@@ -69,7 +70,7 @@ int main() {
           "try_flatten names its cause: NO_MEMORY is TRANSIENT backpressure");
 
     held.pop_back();  // give one slot back
-    check(ok, pool.available() == 1, "dropping the last reference returns the slot");
+    check(ok, pool.capacity() - pool.in_use() == 1, "dropping the last reference returns the slot");
     check(ok, rope.try_flatten(pool).has_value(), "and the very same rope now flattens");
     return ok ? 0 : 1;
 }

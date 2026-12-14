@@ -601,7 +601,7 @@ void test_an_exhausted_slot_pool_is_a_pool_drop() {
     for (std::size_t i = 0; i < pool.capacity(); ++i)
         (void)fake_httpd::instance().deliver_frame(kFd, body);
     check_eq(sink.calls, pool.capacity(), "every slot went to a kept frame");
-    check(pool.available() == 0, "and the pool is exhausted");
+    check(pool.in_use() == pool.capacity(), "and the pool is exhausted");
 
     const esp_err_t verdict = fake_httpd::instance().deliver_frame(kFd, body);
     check(verdict == ESP_FAIL, "a refused frame too wide for the scratch gives the session up");

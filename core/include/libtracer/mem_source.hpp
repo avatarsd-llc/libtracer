@@ -703,10 +703,16 @@ class pool_source_t final : public block_source_t {
     }
 
     /** @brief Bytes carved from the slab so far, recycled blocks included (diagnostics). */
-    [[nodiscard]] std::size_t used() const noexcept { return used_; }
+    [[nodiscard]] std::size_t used() const noexcept {
+        const guard_t g{sync_};
+        return used_;
+    }
 
     /** @brief Class slots in use — the number to size the injected span against. */
-    [[nodiscard]] std::size_t classes_used() const noexcept { return n_; }
+    [[nodiscard]] std::size_t classes_used() const noexcept {
+        const guard_t g{sync_};
+        return n_;
+    }
 
     /**
      * @brief Blocks lost because the class table was full; non-zero means the span is too
@@ -717,15 +723,24 @@ class pool_source_t final : public block_source_t {
      *       bounded and safe — and the caller that freed it was never refused anything.
      *       The refusal number is @ref refused.
      */
-    [[nodiscard]] std::size_t overflowed() const noexcept { return overflow_; }
+    [[nodiscard]] std::size_t overflowed() const noexcept {
+        const guard_t g{sync_};
+        return overflow_;
+    }
 
     /** @brief @ref try_alloc calls this pool answered `nullptr` — primary slab exhaustion
      *         (#1492). Also reachable via @ref stats. */
-    [[nodiscard]] std::size_t refused() const noexcept { return refused_; }
+    [[nodiscard]] std::size_t refused() const noexcept {
+        const guard_t g{sync_};
+        return refused_;
+    }
 
     /** @brief Bytes of the largest request in @ref refused — the number to grow the slab to
      *         (#1492: the tail is what refuses). */
-    [[nodiscard]] std::size_t largest_refused() const noexcept { return largest_refused_; }
+    [[nodiscard]] std::size_t largest_refused() const noexcept {
+        const guard_t g{sync_};
+        return largest_refused_;
+    }
 
     /**
      * @brief This pool's census (@ref source_stats_t; `core/STYLE.md` §Introspection).
@@ -738,15 +753,17 @@ class pool_source_t final : public block_source_t {
      *
      * Plain counters under the existing @p Sync section, not atomics: the refusal bump sits
      * inside the same `guard_t` `try_alloc` already holds, so a shared pool's counters are
-     * as synchronized as its free lists are and nothing new is locked. On rv32 an atomic
-     * wide enough to matter is not lock-free anyway — it takes a hidden libatomic lock per
-     * access (`core/STYLE.md` §Introspection, counting doctrine 5).
+     * as synchronized as its free lists are and the allocation path locks nothing new. Being
+     * plain, they are read under that section too, here and in every accessor above — the
+     * diagnostic read pays for the lock, the free-list op does not (`core/STYLE.md`
+     * §Introspection, counting doctrine 5). Free under the default `tr::no_guard_t`.
      *
      * @note @ref overflowed is NOT in this block. It counts a recycling degrade rather than
      *       a refusal, so it is neither `refused` nor `dropped` in the shared vocabulary,
      *       and it stays this type's own named accessor.
      */
     [[nodiscard]] source_stats_t stats() const noexcept override {
+        const guard_t g{sync_};
         return source_stats_t{buf_.size(), used_, used_, refused_, largest_refused_};
     }
 
@@ -815,7 +832,7 @@ class pool_source_t final : public block_source_t {
     std::size_t overflow_ = 0;
     std::size_t refused_ = 0;         /**< @brief `try_alloc` answers of `nullptr`. */
     std::size_t largest_refused_ = 0; /**< @brief Bytes of the largest of those. */
-    [[no_unique_address]] Sync sync_{};
+    [[no_unique_address]] mutable Sync sync_{};
 };
 
 /**

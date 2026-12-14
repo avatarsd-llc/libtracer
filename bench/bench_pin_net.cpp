@@ -18,11 +18,11 @@
  * the second: `heap_backend` never refuses, so no arm can ever show the cost of holding a
  * segment. Backing the receiver with `synchronized_pool_t<>` over a fixed slab makes the first
  * observable on the host too: a shared value holds its whole RX slot for its lifetime, so
- * `available()` is a free-slot floor and `drop_stats().dropped_rx` is backpressure onset, both
- * sampled while the load runs. It also puts the RX segment size under the bench's control, because
- * the transport sizes it at `min(kMaxDatagram, backend->max_segment_size())` — on the default heap
- * backend it is 65,536 B whatever the datagram's length, which is the hold a share of even a
- * small payload costs (RFC-0028 §5.3's retention hazard, the consumer's number to price).
+ * `capacity() - in_use()` is a free-slot floor and `drop_stats().dropped_rx` is backpressure onset,
+ * both sampled while the load runs. It also puts the RX segment size under the bench's control,
+ * because the transport sizes it at `min(kMaxDatagram, backend->max_segment_size())` — on the
+ * default heap backend it is 65,536 B whatever the datagram's length, which is the hold a share of
+ * even a small payload costs (RFC-0028 §5.3's retention hazard, the consumer's number to price).
  *
  * One recv thread allocates from the pool, so the pool's guard is uncontended here and
  * ADR-0060 Erratum 1's multi-thread pool collapse is not in play — and it is identical in
@@ -181,10 +181,11 @@ class recording_pool_t final : public tr::mem::mem_backend_t {
         const std::lock_guard<std::mutex> g(m_);
         return issued_.count(p) != 0;
     }
-    /** @brief Free slots right now — sampled during the load, so the MINIMUM is a real floor. */
-    [[nodiscard]] std::size_t available() {
+    /** @brief Slots in use right now — sampled during the load, so the MAXIMUM is a real
+     *         ceiling and `capacity() - in_use()` a real free floor. */
+    [[nodiscard]] std::size_t in_use() {
         const std::lock_guard<std::mutex> g(m_);
-        return inner_.available();
+        return inner_.in_use();
     }
     [[nodiscard]] std::size_t capacity() const noexcept { return inner_.capacity(); }
 
@@ -257,7 +258,7 @@ int run_sub(int argc, char** argv) {
     auto last_change = t0;
     while (std::chrono::steady_clock::now() < deadline) {
         std::this_thread::sleep_for(1ms);
-        free_floor = std::min(free_floor, pool.available());
+        free_floor = std::min(free_floor, pool.capacity() - pool.in_use());
         const std::uint64_t d = delivered.load(std::memory_order_relaxed);
         if (d != last) {
             last = d;

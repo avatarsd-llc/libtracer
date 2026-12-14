@@ -215,17 +215,17 @@ void test_bounded_pool() {
     tr::mem::pool_t pool(slab, 16);
     const std::size_t cap = pool.capacity();
     check(cap > 0, "pool carved at least one slot from the slab");
-    check(pool.available() == cap, "all slots free initially");
+    check(pool.in_use() == 0, "all slots free initially");
 
     std::vector<tr::view::segment_ptr_t> held;
     while (tr::view::segment_t* s = pool.alloc(16))
         held.push_back(tr::view::segment_ptr_t::adopt(s));
     check(held.size() == cap, "pool hands out exactly capacity slots");
     check(pool.alloc(16) == nullptr, "an exhausted pool returns nullptr (BACKPRESSURE)");
-    check(pool.available() == 0, "no slots available when full");
+    check(pool.in_use() == cap, "no slots available when full");
 
     held.pop_back();  // releases one segment -> destroy returns its slot
-    check(pool.available() == 1, "freeing a segment returns its slot to the pool");
+    check(pool.in_use() == cap - 1, "freeing a segment returns its slot to the pool");
     tr::view::segment_t* again = pool.alloc(16);
     check(again != nullptr, "alloc succeeds again after a free");
     const tr::view::segment_ptr_t reclaim = tr::view::segment_ptr_t::adopt(again);
