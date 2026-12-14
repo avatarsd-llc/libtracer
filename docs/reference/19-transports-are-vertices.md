@@ -192,9 +192,12 @@ engine (`kSelfHealLinks = true`, opt-in since v0.17.0,
 [#1670](https://github.com/avatarsd-llc/libtracer/issues/1670)) their DIAL connections are
 engine-managed, so creation does not fail when the peer is down. Everywhere
 else the value is still written by whoever knows: an eagerly-constructed socket (every LISTEN
-link, every bus kind, a stock `kSelfHealLinks = false` build) publishes `UP` or `LISTENING` at
-creation (`core/src/transport_vertex.cpp:else if (conn->owned)`, `core/src/transport_vertex.cpp:effective_role == conn_role_t::LISTEN`), and a provided link reports through
-`set_link_state`.
+link, every bus kind, a stock `kSelfHealLinks = false` build) publishes `LISTENING`, `UP`, or
+`DIALING` for a dial whose connect is still in flight, at creation
+(`core/src/transport_vertex.cpp:else if (conn->owned)`, `core/src/transport_vertex.cpp:kBirth`).
+A dial then publishes `UP` when its connect completes and `DORMANT` when it fails or the
+connection is lost ([#2857](https://github.com/avatarsd-llc/libtracer/issues/2857)). A provided
+link reports through `set_link_state`.
 
 ### 3. Structural vertices nobody declared
 

@@ -15,17 +15,17 @@
  * (a corrupt or hostile prefix): counted and the connection is torn down, since a
  * stream that has lost framing sync cannot be resynchronized.
  *
- * Three shapes: tcp_transport_t DIAL (connect out to host:port, synchronously
- * at construction), tcp_transport_t LISTEN (accept ONE inbound peer at a time,
- * re-accepting after a peer departs), and tcp_server_transport_t (the MULTI-peer
+ * Three shapes: tcp_transport_t DIAL (connect out to host:port; the connect starts at
+ * construction and completes on the wait, #2857), tcp_transport_t LISTEN (accept ONE inbound peer
+ * at a time, re-accepting after a peer departs), and tcp_server_transport_t (the MULTI-peer
  * listener — the shared slot_server_t slot/poll machinery (`%posix_endpoint.hpp`,
  * one home with ws_server_transport_t since #871) over raw length-prefix framing,
  * with the ADR-0044 bus_link_t facet; the `kind=tcp` listener factory builds
  * this one). POSIX sockets; a receive thread reassembles each frame and
  * delivers it. Per ADR-0042 §4 a stream frame is reassembled into ONE contiguous
  * segment (the rope overload arrives with rope-aware decode, not before).
- * Reconnect is out of scope — link-down is a torn connection reported via
- * ok()/link state (#66 owns lifecycle).
+ * Reconnect is out of scope — link-down is a torn or failed connection reported through the
+ * link-state notifier and link_up() (#66 owns lifecycle).
  */
 #pragma once
 
@@ -166,12 +166,14 @@ class tcp_transport_t final : public transport_t, private stream_endpoint_t {
     static constexpr std::size_t kMaxFrame = length_prefix_framer_t::kDefaultMaxFrame;
 
     /**
-     * @brief DIAL mode: connect to @p peer_host:@p peer_port (synchronous).
+     * @brief DIAL mode: start connecting to @p peer_host:@p peer_port; never waits (#2857).
      *
-     * The TCP connect happens in the constructor (the ws_client_transport_t
-     * shape) — confirm with ok(); on failure no thread is spawned. The receive
-     * thread is NOT spawned here (#1045, #2247): the owner installs its receivers,
-     * then calls @ref start_receiving, so no frame can land in an empty sink.
+     * The constructor begins a nonblocking connect and returns. ok() says the dial started;
+     * the connect completes on the wait once @ref start_receiving puts the socket there, and
+     * @ref link_up rises with it, reported through the link-state notifier as an up. A connect
+     * that fails, or that the application's @ref sweep abandons, is a link-down. A send before
+     * then is held and goes out when the connect completes. The owner installs its receivers,
+     * then calls @ref start_receiving, so no frame can land in an empty sink (#1045, #2247).
      *
      * @param peer_host Dotted-quad IPv4 address of the peer (e.g. "127.0.0.1").
      * @param peer_port TCP port of the peer (host byte order).
@@ -269,15 +271,16 @@ class tcp_transport_t final : public transport_t, private stream_endpoint_t {
     /**
      * @brief Put the connection on the wait the DIAL constructor held back (#1045).
      *
-     * The second phase of the two-phase bring-up: the socket is connected and NOTHING has
-     * been read off it, so a sink installed before this call cannot have missed a frame.
+     * The second phase of the two-phase bring-up: NOTHING has been read off the socket, so
+     * a sink installed before this call cannot have missed a frame. The connect completes on
+     * the wait from here (#2857).
      *
      * IDEMPOTENT, and a no-op wherever there is nothing to arm — an armed DIAL link
      * (its thread is already running), a LISTEN link (its accept loop started in the
      * constructor), and a link whose dial failed (`ok()` false, no socket to serve) — so an
      * owner may call it unconditionally on every link it wires, which is what
-     * `%transport_vertex_t::make_connection` does. A DIAL link that is never armed
-     * never receives and never reports the link down; it is simply an open socket until it
+     * `%transport_vertex_t::make_connection` does. A DIAL link that is never armed never
+     * comes up, never receives and never reports the link down; it is simply a socket until it
      * is destroyed.
      */
     bool start_receiving() override;
@@ -287,20 +290,22 @@ class tcp_transport_t final : public transport_t, private stream_endpoint_t {
      *         handed up owning; a span-only sink gets the same bytes borrowed. */
     [[nodiscard]] bool delivers_ropes() const override { return true; }
 
-    /** @brief The came-up predicate (#1059) — DIAL: the connect succeeded; LISTEN: the
-     *         listen socket is bound. Answered at construction and never reverting (this
-     *         accessor used to read the live fd on a DIAL link, i.e. it doubled as
-     *         liveness; that is @ref link_up now). */
+    /** @brief The constructed predicate (#1059) — DIAL: the dial started (the address
+     *         parsed and the connect was not refused at once, #2857); LISTEN: the listen
+     *         socket is bound. Answered at construction and never reverting; whether the
+     *         connection is up is @ref link_up. */
     [[nodiscard]] bool ok() const noexcept { return listen_ ? listen_fd_ >= 0 : came_up_; }
 
     /** @brief Liveness (the @ref transport_t::link_up contract): true while the ONE
-     *         connection is live — DIAL: from the connect until the recv loop's teardown;
-     *         LISTEN: while an accepted peer is connected (false between peers). Derived
-     *         from the connection fd, which the teardown path already resets under the
-     *         write lock — state that is already atomic (relaxed; a hint, not a
-     *         synchronisation point). */
+     *         connection is live — DIAL: from the connect's completion until the teardown;
+     *         LISTEN: while an accepted peer is connected (false between peers). Read from
+     *         the connection fd and the dial state. A dial sets its state before its fd, and
+     *         a teardown resets the fd before the state, so the fd is read on both sides of
+     *         the state: neither a dial in flight nor one that failed reads as up. */
     [[nodiscard]] bool link_up() const noexcept override {
-        return conn_fd_.load(std::memory_order_relaxed) >= 0;
+        return conn_fd_.load(std::memory_order_acquire) >= 0 &&
+               dial_.load(std::memory_order_acquire) == kDialNone &&
+               conn_fd_.load(std::memory_order_acquire) >= 0;
     }
 
     /** @brief LISTEN mode: the actual bound TCP port (resolves an ephemeral 0). */
@@ -314,11 +319,15 @@ class tcp_transport_t final : public transport_t, private stream_endpoint_t {
     }
 
     /** @brief The application's liveness check (#2198, @ref transport_t::sweep):
-     *         a frame held on the wire, or a frame of the peer's begun and not finished
-     *         (#2812), that moved no byte since @p deadline shuts the connection down,
-     *         counted in @ref frozen_closed. */
+     *         a frame held on the wire, a frame of the peer's begun and not finished
+     *         (#2812), or a connect still in flight (#2857), that moved no byte since
+     *         @p deadline shuts the connection down, counted in @ref frozen_closed. An
+     *         abandoned connect reports the link down from this call. */
     std::uint64_t sweep(std::uint64_t now, std::uint64_t deadline) override {
-        return sweep_one(now, deadline);
+        bool abandoned = false;
+        const std::uint64_t next = sweep_one(now, deadline, &abandoned);
+        if (abandoned) notify_down();  // the link is down now, whatever its socket does
+        return next;
     }
 
     /** @brief Connections the application's liveness check closed as frozen (#2198). */
@@ -333,7 +342,8 @@ class tcp_transport_t final : public transport_t, private stream_endpoint_t {
      * ADR-0039 §4 / ADR-0042 §2), drained off the stream, never an OOM. `malformed_rx`: length
      * prefixes announcing more than the frame cap; each tears the connection down, since the
      * stream has lost framing sync. `dropped_tx`: a record over the cap, a refused gather
-     * store, or no live peer to write to (dialing / torn down).
+     * store, or no peer to write to (the dial failed, or the connection was torn down); a
+     * send while the connect is in flight is held, not dropped.
      */
     [[nodiscard]] transport_drop_stats_t drop_stats() const noexcept override {
         return drops_.snapshot();
@@ -354,7 +364,7 @@ class tcp_transport_t final : public transport_t, private stream_endpoint_t {
     bool listen_ = false;
     int listen_fd_ = -1;  // LISTEN mode only
     std::uint16_t bound_port_ = 0;
-    /** @brief The came-up fact `ok()` reports on a DIAL link (#1059): written once, in
+    /** @brief The dial-started fact `ok()` reports on a DIAL link (#1059): written once, in
      *         the constructor, before any thread this object owns exists — a plain bool
      *         is race-free here. */
     bool came_up_ = false;

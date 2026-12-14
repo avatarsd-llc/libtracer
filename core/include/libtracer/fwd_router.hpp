@@ -695,6 +695,22 @@ class fwd_router_t {
      */
     bool remove_child(std::string_view name);
 
+    /** @brief A child link's connection came up (@p up) or went down, by its mount name. */
+    using link_edge_fn_t = void (*)(void* ctx, std::string_view name, bool up);
+
+    /**
+     * @brief Install the one observer of every child link's up and down (#2857), or clear
+     *        it with null: the owner that publishes each connection's state hears the edges
+     *        the router's own notifier receives, with no lock held.
+     *
+     * One per router, not per child: the owner resolves the connection by @p name. A down
+     * reaches it after the router's own departure eviction.
+     */
+    void set_link_edge_observer(link_edge_fn_t fn, void* ctx) noexcept {
+        edge_ctx_.store(ctx, std::memory_order_relaxed);
+        edge_fn_.store(fn, std::memory_order_release);
+    }
+
     /**
      * @brief Bind a local producer's subscription toward a MOUNT-PATH target — the
      *        locally-initiated dual of the wire `:subscribers[]` append (#739).
@@ -2076,6 +2092,10 @@ class fwd_router_t {
      * is held: `transport_vertex_t::ctl_m_` → this → `graph_t::map_mutex_` → the vertex stripe.
      */
     mutable tr::mutex_t ctl_m_;
+    /** @brief The owner's edge observer (@ref set_link_edge_observer), or null. */
+    std::atomic<link_edge_fn_t> edge_fn_{nullptr};
+    /** @brief Its context. */
+    std::atomic<void*> edge_ctx_{nullptr};
     /**
      * @brief Serializes the reply-sink SETTER — never taken by a reader (#914).
      *

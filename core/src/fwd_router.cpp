@@ -982,14 +982,19 @@ bool fwd_router_t::add_child(std::string_view name, transport_t& link, mem::bloc
     // Departure seam (RFC-0009 §D extended): the same stable ctx carries the child's
     // NAME to link_down when the transport reports its one connection dead.
     constexpr transport_t::link_state_fn_t gone = [](void* c, bool up) {
-        if (up) return;  // an up evicts nothing; the edges come back on the next subscribe
         auto* const cc = static_cast<child_rx_ctx_t*>(c);
-        cc->self->link_gone(cc->name, {.conn = cc->entry->conn_slot});
-        // The eviction released this child's index slot, so the cached token is spent
-        // (#1417). Dropped here rather than inside `link_down`, which is also a public
-        // by-NAME door with no ctx in hand; a reconnect over the same registration mints
-        // a fresh token on its first subscribe.
-        cc->link_token.store(0, std::memory_order_relaxed);
+        // An up evicts nothing; the edges come back on the next subscribe.
+        if (!up) {
+            cc->self->link_gone(cc->name, {.conn = cc->entry->conn_slot});
+            // The eviction released this child's index slot, so the cached token is spent
+            // (#1417). Dropped here rather than inside `link_down`, which is also a public
+            // by-NAME door with no ctx in hand; a reconnect over the same registration mints
+            // a fresh token on its first subscribe.
+            cc->link_token.store(0, std::memory_order_relaxed);
+        }
+        // The owner hears the edge last (#2857), the eviction already done.
+        if (const link_edge_fn_t fn = cc->self->edge_fn_.load(std::memory_order_acquire))
+            fn(cc->self->edge_ctx_.load(std::memory_order_relaxed), cc->name, up);
     };
     // A link that went down before this install (a QUIC dial whose handshake failed at
     // once, #2306) is evicted below, once the control lock is let go: the eviction takes

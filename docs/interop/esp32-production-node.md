@@ -345,6 +345,13 @@ without the project-side symbol, the line is inert.
 - **Backpressure beats buffering.** Where a node buffers for a slow subscriber, the
   buffer is bounded and newest-wins. An unbounded egress queue on a 512 KB-RAM chip
   is a crash with extra steps.
+- **A tcp dial never blocks the calling task, and lwIP keeps an abandoned connect's socket.**
+  The connect completes on the node's wait. One the network never answers is abandoned by the
+  application's `sweep(now, deadline)`. lwIP cannot shut a connect in flight down, so the
+  abandon does not end the socket. It does close the link for libtracer at once: the link-down
+  is reported, and later sends are dropped and counted. The socket itself lingers until lwIP's
+  own connect retries (`TCP_SYNMAXRTX`) run out, and is closed then, with no second report.
+  Budget that socket against `CONFIG_LWIP_MAX_SOCKETS` while it lingers.
 
 ## 6. Observability vertices
 

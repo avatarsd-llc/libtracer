@@ -1765,7 +1765,9 @@ void test_ws_peer_named_config() {
  * address was indistinguishable from a link that was momentarily down.
  *
  * The dial is a real loopback connect to a port `free_port()` reserved and released, so
- * nothing is listening and the connect is REFUSED — the same `!ok()` a peer-not-up dial hits.
+ * nothing is listening and the connect is REFUSED. Since #2857 the connect completes on the
+ * wait, so the refusal arrives there as a link-down; `!ok()` is a dial that never started, and
+ * the factory's mapping of it is asserted on an address that cannot be dialled at all.
  */
 void test_refused_dial_is_transport_down() {
     std::printf("#929: a refused dial reports TRANSPORT_DOWN (transient), not NOT_FOUND:\n");
@@ -1785,9 +1787,9 @@ void test_refused_dial_is_transport_down() {
     // this factory on the CREATION path, so a creating write is no longer where the mapping is
     // observable on a stock build.
     const auto direct =
-        tr::net::make_checked<tr::net::tcp_transport_t>(tr::mem::net_source(), "127.0.0.1", dead);
+        tr::net::make_checked<tr::net::tcp_transport_t>(tr::mem::net_source(), "999.0.0.1", dead);
     check(!direct.has_value() && direct.error() == status_t::TRANSPORT_DOWN,
-          "a refused tcp dial => TRANSPORT_DOWN (the pre-#929 answer was NOT_FOUND)");
+          "a tcp dial that cannot start => TRANSPORT_DOWN (the pre-#929 answer was NOT_FOUND)");
 
     const auto w =
         node.write(path_t("/net/tcp-client/conn"), conn_spec("refused", dead, "tcp", "127.0.0.1"));
@@ -1798,11 +1800,15 @@ void test_refused_dial_is_transport_down() {
         check(w.has_value(), "engine build: the creating write does not dial, so it succeeds");
         check(read_link_state_byte(node, "/net/tcp-client/refused") == 0,
               "and the connection rests DORMANT with the peer down");
-    } else {
-        check(!w.has_value() && w.error() == status_t::TRANSPORT_DOWN,
-              "eager build: the refused dial fails the creating write with TRANSPORT_DOWN");
+    } else if (!w.has_value()) {
+        check(w.error() == status_t::TRANSPORT_DOWN,
+              "eager build: a dial refused at once fails the creating write with TRANSPORT_DOWN");
         check(!node.find(path_t::parse("/net/tcp-client/refused")->key()).has_value(),
               "and the refused dial left no connection vertex behind");
+    } else {
+        check(await_link_state_byte(node, "/net/tcp-client/refused",
+                                    static_cast<std::uint8_t>(link_state_t::DORMANT)),
+              "eager build: a dial refused on the wait (#2857) publishes DORMANT");
     }
 
     // The wire disposition this status now carries — the consequence the collapse inverted.
@@ -1954,11 +1960,113 @@ void test_builtin_dial_traits_track_the_build_knob() {
         check(w.has_value(), "engine build: creation with the peer DOWN succeeds (#1548)");
         check(read_link_state_byte(node, "/net/tcp-client/a") == 0,
               "... and the vertex is minted DORMANT (0x00) — no socket at creation");
-    } else {
-        check(!w.has_value() && w.error() == status_t::TRANSPORT_DOWN,
-              "closed-out build: the built-in declares eager, so a dead peer fails at creation");
+    } else if (!w.has_value()) {
+        // The connect was refused before the constructor returned: the dial never started.
+        check(w.error() == status_t::TRANSPORT_DOWN,
+              "closed-out build: a dial refused at once fails at creation (the factory's own)");
         check(!node.find(path_t::parse("/net/tcp-client/a")->key()).has_value(),
               "... and nothing landed");
+    } else {
+        // The connect started and the refusal came back on the wait (#2857): a link-down.
+        check(await_link_state_byte(node, "/net/tcp-client/a",
+                                    static_cast<std::uint8_t>(link_state_t::DORMANT)),
+              "closed-out build: a dial refused on the wait publishes DORMANT (0x00)");
+    }
+}
+
+/**
+ * @brief #2857: with the engine compiled out, a config-constructed tcp DIAL link's vertex
+ *        follows its connection: `DIALING` until the connect completes, `UP` when it does,
+ *        `DORMANT` when the connection is lost; a refused connect never reads `UP`.
+ */
+/** @brief A link that went down before anything was wired to it: its down is kept for the
+ *         router's notifier, which replays it inside the creating operation. */
+struct gone_at_birth_link_t : tr::net::transport_t {
+    gone_at_birth_link_t() { notify_down(); }
+    /** @brief Egress is not what this test measures. */
+    void send(std::span<const std::byte> /*frame*/) override {}
+};
+
+/**
+ * @brief #2857 — a down replayed at creation makes a DIAL connection DORMANT, and leaves a
+ *        LISTEN connection LISTENING (a listener's sessions come and go before it is wired).
+ */
+void test_down_replayed_at_birth() {
+    std::printf("#2857: a down replayed at creation: DIAL is DORMANT, LISTEN stays LISTENING:\n");
+    graph_t node;
+    fwd_router_t router(node);
+    transport_vertex_t net(node, router);
+    net.register_transport_type(
+        "gone",
+        [](const tr::net::conn_settings_t&, const tr::wire::tlv_node_t*,
+           tr::mem::block_source_t& src) -> tr::graph::result_t<tr::net::transport_ptr_t> {
+            return tr::net::make_transport<gone_at_birth_link_t>(src);
+        });
+    (void)net.register_module("gone-listen", "gone", conn_role_t::LISTEN);
+    (void)net.register_module("gone-dial", "gone", conn_role_t::DIAL);
+    check(node.write(path_t("/net/gone-listen/conn"), conn_spec("l", 9)).has_value(),
+          "the LISTEN connection was created");
+    check(read_link_state_byte(node, "/net/gone-listen/l") ==
+              static_cast<std::uint8_t>(link_state_t::LISTENING),
+          "a listener is born LISTENING whatever its sessions did before it was wired");
+    check(node.write(path_t("/net/gone-dial/conn"), conn_spec("d", 9)).has_value(),
+          "the DIAL connection was created");
+    check(read_link_state_byte(node, "/net/gone-dial/d") ==
+              static_cast<std::uint8_t>(link_state_t::DORMANT),
+          "a dial whose down was replayed at creation is born DORMANT, never UP");
+}
+
+void test_eager_dial_state_follows_its_connection() {
+    std::printf("#2857: an eager tcp dial publishes UP on its connect and DORMANT on loss:\n");
+    if constexpr (kBuiltinDialIsEngineManaged) {
+        std::printf("  [SKIP] this build's tcp dial is engine-managed (link_liveness covers it)\n");
+        return;
+    }
+    graph_t node;
+    fwd_router_t router(node);
+    transport_vertex_t net(node, router);
+    check(net.register_module("tcp-client", "tcp", conn_role_t::DIAL).has_value(),
+          "declare the tcp dial module");
+    const int lfd = ::socket(AF_INET, SOCK_STREAM, 0);
+    sockaddr_in a{};
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    (void)::bind(lfd, reinterpret_cast<sockaddr*>(&a), sizeof(a));
+    (void)::listen(lfd, 4);
+    socklen_t len = sizeof(a);
+    (void)::getsockname(lfd, reinterpret_cast<sockaddr*>(&a), &len);
+    const auto w =
+        node.write(path_t("/net/tcp-client/conn"),
+                   conn_spec_t("s").kind("tcp").addr("127.0.0.1").port(ntohs(a.sin_port)).view());
+    check(w.has_value(), "the dial was created");
+    const std::uint8_t birth = read_link_state_byte(node, "/net/tcp-client/s");
+    check(birth == static_cast<std::uint8_t>(link_state_t::DIALING) ||
+              birth == static_cast<std::uint8_t>(link_state_t::UP),
+          "born DIALING, or UP if the connect already completed: never UP before it");
+    check(await_link_state_byte(node, "/net/tcp-client/s",
+                                static_cast<std::uint8_t>(link_state_t::UP)),
+          "UP once the connect completed");
+    const int peer = ::accept(lfd, nullptr, nullptr);
+    ::close(peer);  // the server drops the connection
+    check(await_link_state_byte(node, "/net/tcp-client/s",
+                                static_cast<std::uint8_t>(link_state_t::DORMANT)),
+          "DORMANT once the connection was lost");
+    ::close(lfd);
+
+    std::uint16_t dead_port = 0;
+    {
+        const tr::net::tcp_server_transport_t probe(0);
+        dead_port = probe.local_port();
+    }
+    const auto r =
+        node.write(path_t("/net/tcp-client/conn"),
+                   conn_spec_t("r").kind("tcp").addr("127.0.0.1").port(dead_port).view());
+    if (r.has_value()) {
+        check(await_link_state_byte(node, "/net/tcp-client/r",
+                                    static_cast<std::uint8_t>(link_state_t::DORMANT)),
+              "a refused connect publishes DORMANT, never UP");
+    } else {
+        check(r.error() == status_t::TRANSPORT_DOWN, "a connect refused at once fails creation");
     }
 }
 
@@ -2862,6 +2970,8 @@ int main() {
     test_conn_endpoint_spec_creates();
     test_conn_endpoint_constructs_socket();
     test_builtin_dial_traits_track_the_build_knob();
+    test_eager_dial_state_follows_its_connection();
+    test_down_replayed_at_birth();
     test_conn_endpoint_malformed_refuses();
     test_conn_endpoint_spec_in_use_is_idempotent_safe();
     test_conn_endpoint_name_removes();

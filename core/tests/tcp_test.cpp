@@ -1580,9 +1580,13 @@ void test_start_receiving_is_idempotent() {
         check(listener.ok(), "listener bound (ephemeral port)");
         listener.start_receiving();  // before any peer at all
         tcp_transport_t dialer("127.0.0.1", listener.local_port());
-        check(dialer.ok(), "dialer connected");
+        check(dialer.ok(), "dialer started");
         listener.set_receiver(listener_rx);
         dialer.set_receiver(dialer_rx);
+        // The connect completes on the wait (#2857), so the dialer is armed once here; the
+        // repeated arming below is what this case is about.
+        dialer.start_receiving();
+        check(tr::testing::wait_until_up(dialer), "dialer connected");
 
         // Round-trip FIRST, so the listener has demonstrably ACCEPTED its peer (its accept
         // loop polls on a 100 ms grain, so calling straight after the connect would find
@@ -1625,11 +1629,12 @@ void test_start_receiving_is_idempotent() {
     std::atomic<int> delivered{0};
     auto rx = [&](std::span<const std::byte>) { delivered.fetch_add(1); };
     {
+        // Refused at once (the dial never started), or on the wait (#2857): never up.
         tcp_transport_t bad("127.0.0.1", dead_port);
-        check(!bad.ok(), "the dial to a closed port failed");
         bad.set_receiver(rx);
         bad.start_receiving();
         bad.start_receiving();
+        check(!tr::testing::wait_until_up(bad, 500ms), "the dial to a closed port failed");
     }
     check(delivered.load() == 0, "arming a failed dial delivered nothing and did not crash");
 }

@@ -213,6 +213,9 @@ struct tcp_dial_rig_t : io_rig_t {
         peer_->set_receiver(heard_rx_);
         link_ = std::make_unique<tr::net::tcp_transport_t>(
             "127.0.0.1", peer_->local_port(), tr::net::tcp_config_t{.wait = m_.wait()});
+        // The connect completes on the wait (#2857): armed, then up, before anything is sent.
+        (void)link_->start_receiving();
+        (void)tr::testing::wait_until_up(*link_);
         // The listener sends only once its accept has finished: a frame it heard from the link
         // was read on the session that accept opened.
         up_ = tr::testing::teardown::eventually([&] {

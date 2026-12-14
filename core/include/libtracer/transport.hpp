@@ -1290,13 +1290,14 @@ class transport_t {
      *
      * The uniform PULL-side liveness query, the poll twin of @ref set_link_state_notifier's push
      * — an owner can ask any link the same question. It is deliberately NOT the concrete
-     * types' `ok()`: `ok()` is the CONSTRUCTED predicate (did construction succeed — the
-     * bind, the connect, or for a QUIC or WebTransport dial only the start of its
-     * handshake, #2306), answered once, right after construction (the `make_checked`
-     * gate), and it never reverts; THIS is the runtime state, set when the connection
-     * comes up and cleared by the transport's own teardown path when its one connection
-     * dies. The two diverge: a QUIC dial is `ok()` before it is up, and after a teardown
-     * `ok()` stays true while `link_up()` answers false.
+     * types' `ok()`: `ok()` is the CONSTRUCTED predicate (did construction succeed — a
+     * listener's bind, or that a dial STARTED: a tcp dial's connect in flight (#2857), a QUIC
+     * or WebTransport dial's handshake begun, #2306), answered once, right after construction
+     * (the `make_checked` gate), and it never reverts; THIS is the runtime state, set when the
+     * connection comes up — the up the link-state notifier reports — and cleared by the
+     * transport's own teardown path when its one connection dies or its dial fails. The two
+     * diverge: a dial is `ok()` before it is up, a failed dial stays `ok()` with `link_up()`
+     * never true, and after a teardown `ok()` stays true while `link_up()` answers false.
      *
      * The default is TRUE: a connectionless (UDP) or bus (CAN) kind has no closure
      * concept — its link is as up as it ever is — and a multi-peer server outlives any

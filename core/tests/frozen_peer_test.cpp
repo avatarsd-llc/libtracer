@@ -268,7 +268,8 @@ void test_tcp_dialer() {
         tr::net::tcp_transport_t link("127.0.0.1", l.port, {});
         link.start_receiving();
         const int peer = ::accept(l.fd, nullptr, nullptr);
-        check(link.ok() && peer >= 0, "dialed, and the peer never reads");
+        check(link.ok() && peer >= 0 && tr::testing::wait_until_up(link),
+              "dialed, and the peer never reads");
         check(link.sweep(100, 50) == 0 && link.frozen_closed() == 0,
               "an idle peer owes nothing: kept, and nothing is due");
         link.send(std::span(kBig));  // cut short: the rest is held on the wire

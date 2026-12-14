@@ -48,6 +48,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -122,6 +123,26 @@ std::string session_in_slot(const Link& link, std::size_t slot) {
         if (p.starts_with(prefix)) name = std::string(p);
     });
     return name;
+}
+
+/**
+ * @brief Wait, bounded, until @p link reports its connection up (#2857): a dial's connect
+ *        completes on the wait module, after the constructor has returned.
+ *
+ * A bounded poll of `link_up()`, a millisecond between reads, never one fixed sleep: a fast box
+ * returns at once and a slow one waits its turn, up to @p limit, generous on purpose so a
+ * loaded CI runner is not read as a failure.
+ * @return True once the link is up; false when @p limit passed first.
+ */
+template <typename Link>
+[[nodiscard]] bool wait_until_up(const Link& link,
+                                 std::chrono::milliseconds limit = std::chrono::seconds(10)) {
+    const auto until = std::chrono::steady_clock::now() + limit;
+    while (!link.link_up()) {
+        if (std::chrono::steady_clock::now() >= until) return false;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return true;
 }
 
 /**

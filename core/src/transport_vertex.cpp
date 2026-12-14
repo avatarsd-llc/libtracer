@@ -521,6 +521,9 @@ transport_vertex_t::transport_vertex_t(graph::graph_t& graph, fwd_router_t& rout
         graph_.set_hook(&graph::graph_hooks_t::link_hold,
                         {&transport_vertex_t::link_hold_thunk, this});
     }
+    // A config-constructed DIAL link with no engine reports its own state from its edges
+    // (#2857): up when its connect completes, down when it fails or the connection is lost.
+    router_.set_link_edge_observer(&transport_vertex_t::link_edge_thunk, this);
 }
 
 transport_vertex_t::~transport_vertex_t() {
@@ -529,6 +532,8 @@ transport_vertex_t::~transport_vertex_t() {
     // own: fail loudly instead of hanging.
     assert(!ops_held_by_this_thread() &&
            "transport_vertex_t destroyed from inside its own control-plane operation");
+    // First: every connection goes below, and its last edges publish to nothing.
+    router_.set_link_edge_observer(nullptr, nullptr);
     // The creator endpoints first, so no connection can be created while the rest goes. Each
     // context is cut loose from this object under its own lock, after every call already
     // inside `endpoint_write` has returned; a call that comes in afterwards finds no plane and
@@ -588,6 +593,27 @@ transport_vertex_t::~transport_vertex_t() {
     // evicted edge's hold through this seam. Cleared only if it is still this plane's, so a
     // plane wired later onto the same graph keeps its own.
     if constexpr (kSelfHealLinks) graph_.clear_hook(&graph::graph_hooks_t::link_hold, this);
+}
+
+void transport_vertex_t::link_edge_thunk(void* ctx, std::string_view name, bool up) {
+    auto* const self = static_cast<transport_vertex_t*>(ctx);
+    // On the thread inside an operation (a creation's `add_child` replaying a down), `ops_m_`
+    // is this thread's own: the creation's birth publish reads the down instead. A removal
+    // shuts its link down with `ops_m_` already released, so its edge takes the path below
+    // and finds no connection.
+    if (self->ops_held_by_this_thread()) {
+        self->down_in_op_ = self->down_in_op_ || !up;
+        return;
+    }
+    // One operation, as the engine's publish is: a removal of this connection either ran
+    // first (nothing to publish to) or runs after, and the write lands before it.
+    ctl_txn_t txn(*self, ctl_scope_t::OPERATION);
+    const std::size_t at = self->conns_.lower_bound(name);
+    if (at == self->conns_.size() || self->conns_.at(at).key != name) return;
+    const conn_t& c = self->conns_.at(at).value;
+    if (!c.owned || c.engine != nullptr || c.settings.role != conn_role_t::DIAL) return;
+    txn.publish(c.vertex, up ? link_state_t::UP : link_state_t::DORMANT);
+    (void)txn.discharge();
 }
 
 void transport_vertex_t::link_hold_thunk(void* ctx, graph::link_pair_t link, bool held) {
@@ -1283,6 +1309,7 @@ result_t<vertex_handle_t> transport_vertex_t::make_connection_locked(
     // session it came from. The pair is the module's own declaration, held nowhere new.
     // `qv` views the table key, a `string_t`, which keeps a terminator: its `data()` is the C
     // string the router's (owning) name parameter is built from.
+    down_in_op_ = false;  // only a down this add_child replays counts for the birth (#2857)
     if (!router_.add_child(qv.data(), *link, nullptr,
                            link_kind_t{.kind = conn->settings.kind, .role = effective_role})) {
         // The config-constructed socket's destructor JOINS its receive thread, so it is
@@ -1324,11 +1351,11 @@ result_t<vertex_handle_t> transport_vertex_t::make_connection_locked(
     // COLLECTED here, before any op can reach the link, and written by phase 2 once
     // `ctl_m_` is down: a birth publish fans out like any other (S6, #492).
     //
-    // Otherwise a config-constructed socket is live once built: publish its liveness so an
-    // awaiter on /net/<name> sees the bring-up. A DIAL socket is `UP`; a LISTEN socket that
-    // bound is `LISTENING` (a bind failure returns an error from the factory above, so a
-    // constructed LISTEN is always bound). Provided links (`owned` empty) report via
-    // set_link_state.
+    // Otherwise publish a config-constructed socket's liveness so an awaiter on /net/<name>
+    // sees the bring-up. A DIAL socket is `UP` once connected and `DIALING` before (#2857); a
+    // LISTEN socket that bound is `LISTENING` (a bind failure returns an error from the factory
+    // above, so a constructed LISTEN is always bound). Provided links (`owned` empty) report
+    // via set_link_state.
     //
     // The role read here is the EFFECTIVE one — the same field the factory was handed. Since
     // S7 that is always the endpoint module's declared role and nothing else can move it; the
@@ -1352,10 +1379,24 @@ result_t<vertex_handle_t> transport_vertex_t::make_connection_locked(
         }
         (void)set_link_state_locked(txn, qv, link_state_t::DORMANT);
         txn.born_engine(engine);
-    } else if (conn->owned)
-        (void)set_link_state_locked(
-            txn, qv,
-            effective_role == conn_role_t::LISTEN ? link_state_t::LISTENING : link_state_t::UP);
+    } else if (conn->owned) {
+        // A DIAL link is UP only once its connect has completed (#2857); until then it is
+        // DIALING, and its edges publish the rest (`link_edge_thunk`): an edge that raced
+        // this read waits on this operation, so it is written after the birth, never under it.
+        // A down `add_child` replayed makes a DIAL DORMANT; a LISTEN socket is LISTENING
+        // whatever its sessions did. Indexed by role, then by `link_up()` plus twice that down.
+        static_assert(static_cast<int>(conn_role_t::DIAL) == 0);
+        static_assert(static_cast<int>(conn_role_t::LISTEN) == 1);
+        static constexpr link_state_t kBirth[2][4] = {
+            {link_state_t::DIALING, link_state_t::UP, link_state_t::DORMANT,
+             link_state_t::DORMANT},  // conn_role_t::DIAL
+            {link_state_t::LISTENING, link_state_t::LISTENING, link_state_t::LISTENING,
+             link_state_t::LISTENING}};  // conn_role_t::LISTEN
+        const std::size_t edge = static_cast<std::size_t>(link->link_up()) +
+                                 2 * static_cast<std::size_t>(std::exchange(down_in_op_, false));
+        (void)set_link_state_locked(txn, qv,
+                                    kBirth[static_cast<std::size_t>(effective_role)][edge]);
+    }
     return v;
 }
 

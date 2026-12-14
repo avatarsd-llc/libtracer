@@ -94,7 +94,7 @@
     },
     "tr::net::transport_vertex_t::make_connection_locked": {
       "ccn": [
-        25
+        24
       ],
       "file": "core/src/transport_vertex.cpp"
     },

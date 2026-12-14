@@ -78,20 +78,17 @@ int fake_write_fault() noexcept {
 }
 
 /**
- * @brief Arm the seam for @p attempts rejections with @p err (negative = unbounded).
+ * @brief Arm the seam for @p attempts rejections with @p err (negative = unbounded). The hook
+ *        itself is installed once, in `main`, and never written again (its documented rule).
  */
 void arm_injection(int err, int attempts) {
     g_fake_errno = err;
     g_fake_left = attempts;
     g_fake_fired = 0;
-    tr::detail::write_fault_inject_hook_t::hook = &fake_write_fault;
 }
 
-/** @brief Disarm the seam (production state — no test may leave it installed). */
-void disarm_injection() {
-    tr::detail::write_fault_inject_hook_t::hook = nullptr;
-    g_fake_left = 0;
-}
+/** @brief Disarm the seam: the installed hook goes inert and lets every syscall run. */
+void disarm_injection() { g_fake_left = 0; }
 
 constexpr std::size_t kSpans = 3;    /**< @brief Gather entries in the multi-span arm. */
 constexpr std::size_t kSpanLen = 64; /**< @brief Bytes per gather entry (one frame fits the
@@ -196,6 +193,7 @@ arm_result_t run_arm(bool use_iov, bool kill_peer = false, bool follow_up = fals
 int main() {
     const std::size_t total = kSpans * kSpanLen;
     std::printf("write-fault classification (#948)\n");
+    tr::detail::write_fault_inject_hook_t::hook = &fake_write_fault;  // inert until armed
 
     // 1. sendmsg rejected with EOPNOTSUPP — the lwIP shape exactly.
     arm_injection(EOPNOTSUPP, -1);
@@ -241,8 +239,7 @@ int main() {
     check(stuck.received == 0, "and abandons its record");
     check(stuck.last_errno == EINVAL, "the surfaced errno tracks the latest defect");
 
-    check(tr::detail::write_fault_inject_hook_t::hook == nullptr,
-          "the injection seam is left disarmed");
+    check(fake_write_fault() == 0, "the injection seam is left inert");
 
     return tr::testing::summary("write_fault_class");
 }

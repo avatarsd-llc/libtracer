@@ -1088,6 +1088,10 @@ class transport_vertex_t {
      *        arrives as its pair (#1941) and is named through the router's registry.
      */
     static void link_hold_thunk(void* ctx, graph::link_pair_t link, bool held);
+    /** @brief The router's link-edge observer (#2857): a config-constructed DIAL link with no
+     *         engine publishes `UP` when its connection comes up and `DORMANT` when it fails or
+     *         is lost. Every other connection's state has its own writer, and is left. */
+    static void link_edge_thunk(void* ctx, std::string_view name, bool up);
 
     /**
      * @brief `set_link_state`'s body, for a caller that ALREADY holds `ctl_m_`.
@@ -1194,6 +1198,11 @@ class transport_vertex_t {
     /** @brief The same stamp for `ops_m_` — the thread inside an `OPERATION` transaction,
      *         across both its phases. This is the one a re-entrant mutation trips. */
     mutable std::atomic<detail::thread_id_t> ops_owner_{};
+    /** @brief A link's down reported on the thread inside an `OPERATION`, which cannot take
+     *         `ops_m_` again (#2857): a dial that failed before its router's notifier was in,
+     *         replayed by `add_child`. Read, and cleared, by the birth publish of the same
+     *         operation; only the `ops_m_` holder touches it. */
+    bool down_in_op_ = false;
 
     graph::graph_t& graph_;
     fwd_router_t& router_;
