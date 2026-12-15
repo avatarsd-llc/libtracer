@@ -582,6 +582,7 @@ struct dialed_t {
     int peer = -1;              /**< @brief The far end, raw. */
     std::unique_ptr<Link> link; /**< @brief The link under test. */
     std::atomic<int> downs{0};  /**< @brief Link-down reports. */
+    bool connected = false;     /**< @brief The dial connected before the arm began. */
     explicit dialed_t(bool ws) {
         std::thread srv([&] { peer = ws ? ws_accept(l, {}) : ::accept(l.fd, nullptr, nullptr); });
         link.reset(new Link("127.0.0.1", l.port, {}));
@@ -593,6 +594,9 @@ struct dialed_t {
             downs.fetch_add(1);
         link->start_receiving();
         srv.join();
+        // A connect in flight holds a send and sheds the rest (#2857): every arm starts from a
+        // connected link, so a burst lands on the socket, not on a dial.
+        connected = tr::testing::wait_until_up(*link);
     }
     ~dialed_t() {
         link.reset();
@@ -620,7 +624,7 @@ struct dialed_t {
 template <class Link>
 void burst_against_a_slow_reader(bool ws) {
     dialed_t<Link> d(ws);
-    check(d.link->ok() && d.peer >= 0, "  dialed, and the reader reads slowly");
+    check(d.connected && d.peer >= 0, "  dialed, and the reader reads slowly");
     std::atomic<bool> stop{false};
     std::atomic<std::size_t> read{0};
     std::thread reader([&] {
@@ -666,7 +670,7 @@ void stopped_reader_closed_by_the_sweep_alone(bool ws) {
         };
     {
         dialed_t<Link> d(ws);
-        check(d.link->ok() && d.peer >= 0, "  dialed, and the reader never reads");
+        check(d.connected && d.peer >= 0, "  dialed, and the reader never reads");
         d.burst();
         check(d.stays_up(), "  the burst alone closes nothing");
         check(d.link->frozen_closed() == 0 && d.link->drop_stats().dropped_tx > 0,
@@ -687,7 +691,7 @@ void stopped_reader_closed_by_the_sweep_alone(bool ws) {
 template <class Link>
 void socket_error_condemns_at_once(bool ws) {
     dialed_t<Link> d(ws);
-    check(d.link->ok() && d.peer >= 0, "  dialed");
+    check(d.connected && d.peer >= 0, "  dialed");
     d.link->send(std::span(kBig));  // cut short: the rest is held on the wire
     const ::linger rst{.l_onoff = 1, .l_linger = 0};
     ::setsockopt(d.peer, SOL_SOCKET, SO_LINGER, &rst, sizeof(rst));
