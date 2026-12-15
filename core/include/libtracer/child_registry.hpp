@@ -732,7 +732,7 @@ class child_registry_t {
     bool erase(std::string_view name) {
         // One live slot per name: `add` rebinds a tombstone rather than appending a shadow.
         const child_t* const c = entry_by_name(name);
-        if (c == nullptr) return false;
+        if (c == nullptr || !c->live()) return false;
         // Mark it dead, KEEP the shape bit: a tombstoned BUS mount must still reject a
         // residual segment rather than fall through to the local terminus (ADR-0073 §3). The
         // pointer stays for `child_t::bound` alone. Writers are serialized by the caller, so
@@ -744,49 +744,28 @@ class child_registry_t {
     }
 
     /**
-     * @brief The link addressed by @p name (nullptr if none).
+     * @brief The slot registered under exactly @p name, live OR tombstoned; nullptr for a name
+     *        this table never held.
      *
-     * Resolution order (ADR-0044): an exact static child NAME wins; otherwise each
-     * registered BUS child (a link exposing @ref transport_t::bus) is asked to
-     * resolve @p name as a currently-audible peer (@ref bus_link_t::peer_link),
-     * yielding a DIRECTED per-peer endpoint. So an announced bus peer's name is a
-     * routable next-hop segment with no registry mutation and no stored peer state
-     * — the peer table lives inside the bus transport and expires with its traffic.
-     */
-    /**
-     * @brief The live child slot registered under exactly @p name (nullptr if none).
+     * One slot per name for the table's life (@ref add rebinds a tombstone, @ref erase marks
+     * one in place), so this one scan answers all three states a caller can ask about: live
+     * (@ref child_t::live), removed (a tombstone), or never registered (nullptr). A caller
+     * that wants only a live child tests @ref child_t::live on the result.
      *
-     * Kept out of line and cold: on the forward path it is the no-ctx fallback only, and
-     * inlined it grew every `route_fwd_forward` instantiation by its whole scan (#1779).
+     * Kept out of line and cold: on the forward path it is the no-ctx door only, and inlined
+     * it grew every `route_fwd_forward` instantiation by its whole scan (#1779).
      */
     [[nodiscard, gnu::cold, gnu::noinline]] const child_t* entry_by_name(
         std::string_view name) const {
         const child_t* hit = nullptr;
         for_each([&](const child_t& c) {
-            if (c.live() && c.name == name) {
+            if (c.name == name) {
                 hit = &c;
                 return true;
             }
             return false;
         });
         return hit;
-    }
-
-    /**
-     * @brief True when @p name was registered and @ref erase has since removed it — a TOMBSTONE,
-     *        not a name this table never held (#2302).
-     *
-     * Cold for the reason @ref entry_by_name is: the router asks it only for a frame that
-     * carries no receive context, which is the public by-name door.
-     */
-    [[nodiscard, gnu::cold, gnu::noinline]] bool tombstoned(std::string_view name) const {
-        bool dead = false;
-        for_each([&](const child_t& c) {
-            if (c.name != name) return false;
-            dead = !c.live();
-            return true;
-        });
-        return dead;
     }
 
     /**
@@ -819,7 +798,8 @@ class child_registry_t {
      * @ref resolve_peer for scoped peer resolution.
      */
     [[nodiscard]] transport_t* by_name(std::string_view name) const {
-        if (const child_t* const c = entry_by_name(name)) return c->link();
+        if (const child_t* const c = entry_by_name(name); c != nullptr && c->live())
+            return c->link();
         transport_t* hit = nullptr;
         for_each([&](const child_t& c) {
             transport_t* const l = c.link();

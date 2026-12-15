@@ -1506,12 +1506,10 @@ std::optional<graph::acl_right_t> fwd_router_t::fwd_op_right(std::uint8_t op_byt
 }
 
 template <class Cursor, class Reject>
-fwd_router_t::head_dst_t fwd_router_t::route_pair_forward(std::string_view inbound_name,
-                                                          const child_rx_ctx_t* inbound_ctx,
-                                                          bool from_peer, const Cursor& cur,
-                                                          const fwd_pre_t& pre,
-                                                          std::uint8_t op_byte, Reject&& reject,
-                                                          wire::path_pair_t& out_target) {
+fwd_router_t::head_dst_t fwd_router_t::route_pair_forward(
+    std::string_view inbound_name, const child_rx_ctx_t* inbound_ctx,
+    const child_registry_t::child_t* door, bool from_peer, const Cursor& cur, const fwd_pre_t& pre,
+    std::uint8_t op_byte, Reject&& reject, wire::path_pair_t& out_target) {
     // The head element, read off the window the peek already opened. Only the HEAD can be this
     // hop's (RFC-0029 §4.2: element k is read by node k and by no other), so nothing past it is
     // looked at. The peek answered `PATH_ESCAPE`, so the head IS an escape record (`00` first)
@@ -1617,7 +1615,7 @@ fwd_router_t::head_dst_t fwd_router_t::route_pair_forward(std::string_view inbou
     // always got — and otherwise the origin's own `src` residual.
     fwd_pre_t hop = pre;
     hop.strip_at = head_end;
-    route_fwd_forward(inbound_name, inbound_ctx, from_peer, cur, egress, hop);
+    route_fwd_forward(inbound_name, inbound_ctx, door, from_peer, cur, egress, hop);
     return head_dst_t::HANDLED;
 }
 
@@ -1852,9 +1850,14 @@ template <class Cursor, class Reject, class Terminus, class Reply>
     // dead child's mount run in `src`, and the second fell into the fallback for a name never
     // registered, growing `src` by the whole name packed as ONE segment. The reply side already
     // answers a tombstoned ctx "not at all" (`reply_link`); this is the request side catching
-    // up. A frame with a ctx pays one acquire load; only the ctx-less door asks the registry.
-    if (inbound_ctx != nullptr ? inbound_ctx->retired.load(std::memory_order_acquire)
-                               : registry_.tombstoned(inbound_name))
+    // up. A frame with a ctx pays one acquire load. The ctx-less door asks the registry ONCE
+    // (#2328): the slot it answers is live, a tombstone, or absent for a name never registered,
+    // and the forward hop below reads its mount run from that same slot rather than scanning
+    // again.
+    const child_registry_t::child_t* door = nullptr;
+    if (inbound_ctx != nullptr
+            ? inbound_ctx->retired.load(std::memory_order_acquire)
+            : (door = registry_.entry_by_name(inbound_name)) != nullptr && !door->live())
         return true;
     // ONE peek classifies the `dst` and opens its window: canonical PATH, bound PATH_REF, or
     // neither. Its verdict is kept, because `resolve_mount_at` overwrites `pre.valid` to mean
@@ -1891,8 +1894,8 @@ template <class Cursor, class Reject, class Terminus, class Reply>
     // and the terminus refuses it as a malformed address (RFC-0029 §5.1, §5.3).
     if (kind == fwd_dst_kind_t::PATH_ESCAPE) {
         wire::path_pair_t head_target{};
-        const head_dst_t d = route_pair_forward(inbound_name, inbound_ctx, from_peer, cur, pre,
-                                                op_byte, reject, head_target);
+        const head_dst_t d = route_pair_forward(inbound_name, inbound_ctx, door, from_peer, cur,
+                                                pre, op_byte, reject, head_target);
         // TERMINUS: the head element dereferenced to a LOCAL vertex and was the last one, so
         // this node is the terminus and the frame stops here. It does NOT pass through the
         // REPLY test at the bottom of this driver, and must not: the arm already refused a
@@ -1923,7 +1926,7 @@ template <class Cursor, class Reject, class Terminus, class Reply>
         else
             hit.refuse_unless(door_allows(hit.mount, inbound_name, fwd_op_right(op_byte)));
         if (hit.link != nullptr) {
-            route_fwd_forward(inbound_name, inbound_ctx, from_peer, cur,
+            route_fwd_forward(inbound_name, inbound_ctx, door, from_peer, cur,
                               {.link = hit.link, .session = hit.session}, pre);
             return true;
         }
@@ -2096,7 +2099,8 @@ void fwd_router_t::refuse_unserved_type(std::byte type, std::string_view inbound
 
 template <class Cursor>
 void fwd_router_t::route_fwd_forward(std::string_view inbound_name,
-                                     const child_rx_ctx_t* inbound_ctx, bool from_peer,
+                                     const child_rx_ctx_t* inbound_ctx,
+                                     const child_registry_t::child_t* door, bool from_peer,
                                      const Cursor& cur_src, const peer_route_t& child,
                                      const fwd_pre_t& pre) {
     // Who this frame is for: the session the hop named, or on a flat link the connection present
@@ -2126,19 +2130,18 @@ void fwd_router_t::route_fwd_forward(std::string_view inbound_name,
     // fetching this same run out of the table); `docs/performance.md` §2b measures it. The
     // ctx is created once per child in add_child and lives on the router's chain, so its
     // address is stable for the router's lifetime, and its bytes are its registry slot's
-    // immutable text (#1779). A frame delivered through the public on_frame (no
-    // ctx: tests, SDK hosts, a link wired outside add_child) still resolves by name.
+    // immutable text (#1779). A frame delivered through the public on_frame (no ctx: tests,
+    // SDK hosts, a link wired outside add_child) reads the run off the slot @p door the
+    // ingress gate already found by name (#2328), so no hop scans the registry twice.
     //
     // ONE rebuild call, whichever of those supplied the mount (#1794). The three spellings
     // used to be three calls of the `[[gnu::flatten]]` rebuild, each flattened in full. A
     // link with no mount run at all — a name the registry does not hold — grows `src` by
     // the bare inbound name instead, as the one dynamic segment; so does a bus PEER, on top
     // of its bus child's run. (`from_peer` frames always carry a ctx.)
-    const child_registry_t::child_t* const inbound =
-        inbound_ctx != nullptr ? nullptr : registry_.entry_by_name(inbound_name);
     const std::span<const std::byte> mount =
         inbound_ctx != nullptr ? std::span<const std::byte>(inbound_ctx->mount_tlv)
-        : inbound != nullptr   ? std::span<const std::byte>(inbound->mount_tlv)
+        : door != nullptr      ? std::span<const std::byte>(door->mount_tlv)
                                : std::span<const std::byte>{};
     const std::string_view peer_seg =
         from_peer || mount.empty() ? inbound_name : std::string_view{};

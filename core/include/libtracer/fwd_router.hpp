@@ -1542,8 +1542,9 @@ class fwd_router_t {
                                                   peer_handle_t peer) const {
         const child_registry_t::child_t* const door =
             ctx != nullptr ? ctx->entry : registry_.entry_by_name(name);
-        return door != nullptr ? graph::link_pair_t{.conn = door->conn_slot, .peer = peer}
-                               : graph::link_pair_t{};
+        return door != nullptr && door->live()
+                   ? graph::link_pair_t{.conn = door->conn_slot, .peer = peer}
+                   : graph::link_pair_t{};
     }
     /** @brief @ref link_down with the departed link's pair in hand — the body every
      *         departure seam runs. Returns the number of edges the eviction reclaimed. */
@@ -1704,6 +1705,8 @@ class fwd_router_t {
      * failable-seam gather (#596, #1570)).
      *
      * @tparam Cursor A grammar byte-source cursor (span or rope).
+     * @param door    The registry slot the ingress gate found by name for a frame with no
+     *                receive context (#2328), nullptr otherwise: its mount run grows `src`.
      * @param cur     The cursor positioned at the inbound FWD frame's first byte.
      * @param child   The egress the hop resolved, and the session it is for if it named one.
      * @param pre     The routing peek's offsets, with the strip and the outgoing `dst` type
@@ -1711,8 +1714,8 @@ class fwd_router_t {
      */
     template <class Cursor>
     void route_fwd_forward(std::string_view inbound_name, const child_rx_ctx_t* inbound_ctx,
-                           bool from_peer, const Cursor& cur, const peer_route_t& child,
-                           const fwd_pre_t& pre);
+                           const child_registry_t::child_t* door, bool from_peer, const Cursor& cur,
+                           const peer_route_t& child, const fwd_pre_t& pre);
     /**
      * @brief What an escape-headed `dst`'s head arm — RFC-0029's PAIR (`route_pair_forward`)
      *        — decided about one inbound frame.
@@ -1758,10 +1761,11 @@ class fwd_router_t {
      */
     template <class Cursor, class Reject>
     [[nodiscard]] head_dst_t route_pair_forward(std::string_view inbound_name,
-                                                const child_rx_ctx_t* inbound_ctx, bool from_peer,
-                                                const Cursor& cur, const fwd_pre_t& pre,
-                                                std::uint8_t op_byte, Reject&& reject,
-                                                wire::path_pair_t& out_target);
+                                                const child_rx_ctx_t* inbound_ctx,
+                                                const child_registry_t::child_t* door,
+                                                bool from_peer, const Cursor& cur,
+                                                const fwd_pre_t& pre, std::uint8_t op_byte,
+                                                Reject&& reject, wire::path_pair_t& out_target);
     /**
      * @brief The right a `FWD` op byte carries at a hop's gate — READ for READ/AWAIT, WRITE
      *        for WRITE, `nullopt` for a REPLY or an opcode this build cannot name (masked,
