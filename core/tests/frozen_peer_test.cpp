@@ -283,6 +283,8 @@ void test_tcp_dialer() {
         tr::net::tcp_transport_t link("127.0.0.1", l.port, {});
         link.start_receiving();
         const int peer = ::accept(l.fd, nullptr, nullptr);
+        // A connect in flight is owed (#2857): every verdict below starts from a connected link.
+        check(tr::testing::wait_until_up(link), "  the dial connected");
         // Two records a window, the second sent once the reader has the first, and the check
         // once it has the second: a write of the first finished and recorded its progress
         // before the second's began, so every window moved bytes, however the threads are
@@ -311,6 +313,8 @@ void test_tcp_dialer() {
         tr::net::tcp_transport_t link("127.0.0.1", l.port, {});
         link.start_receiving();
         const int peer = ::accept(l.fd, nullptr, nullptr);
+        // A connect in flight is owed (#2857): every verdict below starts from a connected link.
+        check(tr::testing::wait_until_up(link), "  the dial connected");
         std::array<std::byte, 9> part{};
         std::copy(kPrefix16.begin(), kPrefix16.end(), part.begin());
         (void)::send(peer, part.data(), sent, MSG_NOSIGNAL);
@@ -329,6 +333,8 @@ void test_tcp_dialer() {
         tr::net::tcp_transport_t link("127.0.0.1", l.port, {});
         link.start_receiving();
         const int peer = ::accept(l.fd, nullptr, nullptr);
+        // A connect in flight is owed (#2857): every verdict below starts from a connected link.
+        check(tr::testing::wait_until_up(link), "  the dial connected");
         const int own = far_end_of(peer);
         (void)::send(peer, kPrefix16.data(), kPrefix16.size(), MSG_NOSIGNAL);
         bool kept_up = own >= 0 && link_has_read(own, kPrefix16.size());

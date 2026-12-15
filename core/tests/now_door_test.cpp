@@ -274,7 +274,8 @@ void test_one_door() {
     check(w.dialer != nullptr && w.server != nullptr && w.can != nullptr, "  and built each");
     const int peer = ::accept(frozen_peer.fd, nullptr, nullptr);
     const int reader = dial_raw(w.server->local_port());
-    check(peer >= 0 && reader >= 0 && peers_of(*w.server, 1) == 1,
+    check(peer >= 0 && reader >= 0 && peers_of(*w.server, 1) == 1 &&
+              tr::testing::wait_until_up(*w.dialer),
           "  the dialer's peer and the server's peer are connected");
 #if defined(LIBTRACER_NOW_DOOR_NOISE)
     check(create(node, "door-noise", "door-noise", "n") && w.noise != nullptr && w.noise->ok(),

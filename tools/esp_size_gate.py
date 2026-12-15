@@ -102,7 +102,9 @@ TRANSPORT_ROWS = (
     # Component static RAM +4 B.
     # 9,882 -> 10,054 B (+172): #2857, the dial connects without holding its caller: the
     # connection turn finishes a connect in flight, and the sweep reports an abandoned one.
-    ("stream (TCP)", ("transport_tcp", "builtin_transport_tcp"), 10054, None),
+    # 10,054 -> 10,072 B (+18): #2857 review fixes, measured on the landing build: liveness
+    # reads the fd on both sides of the dial state. Accepted by the maintainer.
+    ("stream (TCP)", ("transport_tcp", "builtin_transport_tcp"), 10072, None),
     # 8,896 -> 9,080 B (#2147): the poll loops give way to turn functions, the write-interest
     # arm and disarm, and the thread-per-link fallback's block (maintainer ruling 60).
     # 9,080 -> 9,262 B: ruling 73 (2026-11-11), #2751 teardown fix; follow-up #2801 buys back
@@ -146,7 +148,9 @@ TRANSPORT_ROWS = (
     # 9,968 -> 10,440 B (+472): #2857, the endpoint starts a nonblocking connect and finishes
     # it on the wait; the egress holds sends while it is in flight and sheds them once the
     # sweep abandons it. Component flash +1,218 B, static RAM unchanged.
-    ("socket endpoint (shared by UDP and TCP)", ("posix_endpoint", "socket_send_lwip"), 10440,
+    # 10,440 -> 10,446 B (+6): #2857 review fixes, measured on the landing build: a teardown
+    # resets the fd before the dial state. Accepted by the maintainer.
+    ("socket endpoint (shared by UDP and TCP)", ("posix_endpoint", "socket_send_lwip"), 10446,
      None),
     ("CAN (transport_can + TWAI link)", ("transport_can", "twai_link", "socketcan_link_stub"),
      None, "compiled, not linked: full_node creates no CAN connection, so --gc-sections drops it"),
