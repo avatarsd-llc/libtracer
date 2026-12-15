@@ -1852,8 +1852,7 @@ template <class Cursor, class Reject, class Terminus, class Reply>
     // answers a tombstoned ctx "not at all" (`reply_link`); this is the request side catching
     // up. A frame with a ctx pays one acquire load. The ctx-less door asks the registry ONCE
     // (#2328): the slot it answers is live, a tombstone, or absent for a name never registered,
-    // and the forward hop below reads its mount run from that same slot rather than scanning
-    // again.
+    // and the forward hop below reads its mount run from that same slot.
     const child_registry_t::child_t* door = nullptr;
     if (inbound_ctx != nullptr
             ? inbound_ctx->retired.load(std::memory_order_acquire)
@@ -2132,7 +2131,7 @@ void fwd_router_t::route_fwd_forward(std::string_view inbound_name,
     // address is stable for the router's lifetime, and its bytes are its registry slot's
     // immutable text (#1779). A frame delivered through the public on_frame (no ctx: tests,
     // SDK hosts, a link wired outside add_child) reads the run off the slot @p door the
-    // ingress gate already found by name (#2328), so no hop scans the registry twice.
+    // ingress gate found by name (#2328), the one registry lookup such a frame makes.
     //
     // ONE rebuild call, whichever of those supplied the mount (#1794). The three spellings
     // used to be three calls of the `[[gnu::flatten]]` rebuild, each flattened in full. A
