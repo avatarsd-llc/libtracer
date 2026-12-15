@@ -678,12 +678,18 @@ void test_transport_shut_down_by_its_own_callback_on_a_shared_module() {
         auto a_rx = [&](std::span<const std::byte>) { to_a.fetch_add(1); };
         a.set_receiver(a_rx);
         check(spawned_since(before) == 0, "the links spawned no thread");
+        // Loopback UDP may drop or delay a datagram, so each wait sends again until it is heard.
         const std::array<std::byte, 4> frame{};
-        a.send(std::span<const std::byte>(frame));
-        check_or_exit(eventually([&] { return shut.load(); }),
+        const auto heard_after_resends = [&](tr::net::udp_transport_t& from, auto heard) {
+            return eventually([&] {
+                if (heard()) return true;
+                from.send(std::span<const std::byte>(frame));
+                return false;
+            });
+        };
+        check_or_exit(heard_after_resends(a, [&] { return shut.load(); }),
                       "b shut itself down from its own callback");
-        c.send(std::span<const std::byte>(frame));
-        check_or_exit(eventually([&] { return to_a.load() == 1; }),
+        check_or_exit(heard_after_resends(c, [&] { return to_a.load() > 0; }),
                       "the shared module still delivers to the other links");
         b.reset();  // off the callback thread, with the module still running
         check(sockets_on(pb) == 0, "b's destructor closed its socket");
