@@ -84,7 +84,7 @@ diverge.
 - `**Normative source:**` names **only** v1 or an annex anchor, as relative links
   (`[v1 §3](../spec/v1.md#3-wire-format)`). It never names an RFC, because RFCs are
   history. This is rule `normative-source`.
-- `**Exercised by:**` names the conformance vector (`` `batch-time-base` `` or its
+- `**Exercised by:**` names the conformance vector (`` `batch-time-roundtrip` `` or its
   directory under `tests/conformance/vectors/v1/`) or the test (by file stem) that
   proves the claim, and each one must exist. This is rule `exercised-by`.
 
@@ -129,8 +129,8 @@ greyscale.
 - New site pages use the directive spelling (```` ```{mermaid} ````). Bare
   ```` ```mermaid ```` fences are kept so GitHub renders them, and the lint skips them.
 - No heavy or networked tool: no Kroki, LaTeX, mermaid-cli or D2. Mermaid is pinned and
-  served from the site's own static assets, not a CDN (ruling 1, landing with the batching
-  pilot #2372).
+  served from the site's own static assets, not a CDN (#2374 ruling 1, landing with the
+  batching pilot #2372).
 
 ## Mechanics the lint checks
 
@@ -157,6 +157,6 @@ sphinx-build -n -W --keep-going -b html -c docs . docs/_build/html
 
 `python3 tools/check_docs_style.py --update-baseline` records today's hits. Run it only
 when a change deliberately moves the baseline, such as fixing hits or adding a rule, and
-say so in the PR. The style pass (#2373) switches the docs workflow to `--gate`. The rule
-against per-page diagram styling stays off until the CSS vocabulary is proven in the
-batching pilot (#2372).
+say so in the PR. #2382 (the style lint becomes a required check) switches the docs workflow
+to `--gate`. The rule against per-page diagram styling stays off until the CSS vocabulary is
+proven in the batching pilot (#2372).

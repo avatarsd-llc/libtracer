@@ -18,19 +18,19 @@ page, its line and its rule:
 - `own-site-link`: an absolute link to one of our own published pages.
 - `restatement`: an RFC 2119 keyword (MUST, SHALL, SHOULD, REQUIRED) stated outside the
   spec. Guides link the clause instead of restating it.
+- `avoid-phrase`: a phrase from `CONTEXT-AVOID.md`, the short list beside the glossary.
 
 The spec itself is never linted: v1, the annexes v1 §3 incorporates (read from v1 itself,
 the only list of them), and the RFCs under `docs/spec/rfcs/`, which are records. Format
 work leaves those pages alone; they change by erratum or amendment.
-- `avoid-phrase`: a phrase from `CONTEXT-AVOID.md`, the short list beside the glossary.
 
 Code blocks and code spans are quoted text and never linted, except that `alt-text`
 reads the diagram directives themselves.
 
 The lint is REPORT-ONLY against a committed baseline (`tools/docs_style_baseline.json`,
 hits counted per page and rule): it prints every hit, marks the page/rule counts that
-exceed the baseline as NEW, and exits 0. `--gate` makes a NEW count fail (#2373 switches
-it on after the style pass); `--update-baseline` records today's hits.
+exceed the baseline as NEW, and exits 0. `--gate` makes a NEW count fail (#2382, the style
+lint becomes a required check, switches it on); `--update-baseline` records today's hits.
 
 Usage:  python3 tools/check_docs_style.py [--gate] [--baseline FILE] [--update-baseline]
 Unit tests in `tools/tests/test_check_docs_style.py`. Standard library only.

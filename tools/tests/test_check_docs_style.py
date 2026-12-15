@@ -125,6 +125,9 @@ class DirectiveBodyTest(unittest.TestCase):
         for opener in ("```{code-block} text", "```{hex-walk} v/x", "```text", "```"):
             page = f"# P\n\n{opener}\nA receiver MUST accept it. " + "x" * 120 + "\n```\n"
             self.assertEqual(self.rules(page), [], opener)
+        page = ("# P\n\n```{mermaid}\naccTitle: T\naccDescr: D\nflowchart LR\n"
+                "  a[A receiver MUST accept it. " + "x" * 120 + "] --> b\n```\n")
+        self.assertEqual(self.rules(page), [])
 
 
 class AnnexSetTest(unittest.TestCase):
