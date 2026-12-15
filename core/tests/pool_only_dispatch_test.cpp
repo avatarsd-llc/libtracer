@@ -126,9 +126,9 @@ void plain_pool_fast_path() {
     check_quiet(raw->btag == backend_tag::POOL, "a pool segment carries the POOL tag");
     {
         segment_ptr_t held = segment_ptr_t::adopt(raw);
-        check_quiet(pool.available() == cap - 1, "the slot is out while the handle lives");
+        check_quiet(pool.in_use() == 1, "the slot is out while the handle lives");
     }
-    check_quiet(pool.available() == cap, "POOL_ONLY reclaim returns the slot to the free list");
+    check_quiet(pool.in_use() == 0, "POOL_ONLY reclaim returns the slot to the free list");
 }
 
 /**

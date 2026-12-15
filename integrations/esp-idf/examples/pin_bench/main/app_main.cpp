@@ -197,7 +197,7 @@ class rx_pool_t final : public tr::mem::mem_backend_t {
         const std::byte* q = reinterpret_cast<const std::byte*>(p);
         return q >= lo_ && q < hi_;
     }
-    [[nodiscard]] std::size_t available() const noexcept { return inner_.available(); }
+    [[nodiscard]] std::size_t in_use() const noexcept { return inner_.in_use(); }
     [[nodiscard]] std::size_t capacity() const noexcept { return inner_.capacity(); }
     [[nodiscard]] std::uint32_t refused() const noexcept { return refused_; }
     void clear_refused() noexcept { refused_ = 0; }
@@ -282,7 +282,7 @@ cell_t run_cell(rx_pool_t& pool, tr::graph::share_hint_t hint, std::size_t verti
         else
             ++out.copies;
 
-        const std::size_t avail = pool.available();
+        const std::size_t avail = pool.capacity() - pool.in_use();
         if (avail < out.free_floor) out.free_floor = avail;
     }
     out.refused = pool.refused();

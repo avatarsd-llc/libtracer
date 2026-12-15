@@ -70,13 +70,15 @@ Every bounded resource in the tree (a block source, a pool, a link's TX slots, a
 | `dropped` | Work **lost** — nobody was told, which is exactly why it must be counted. |
 | `largest_refused` | For variable-sized requests: the biggest one that was refused. The tail is what refuses, so the median tells a sizing operator nothing (#1492). |
 
-**Used-polarity is not negotiable.** `pool_t::available()` (free slots) is the one shipped free-polarity accessor; it stays for compatibility and is **not** the spelling new code adds. Where both exist, `in_use` is the primary and `available()` is the derived legacy name.
+**Used-polarity is not negotiable.** No accessor reports free as its primary: a caller that wants free slots computes `capacity() - in_use()`.
 
 `refused` and `dropped` are separate counters, never one total. The degrade/loss axis is precisely what an operator needs in order to decide whether a number is a sizing problem or a correctness problem.
 
 ### The snapshot-coherence clause (stated here once; cite it, don't restate it)
 
-> Introspection counters are **monotonic since construction and sampled without synchronization**. A multi-field snapshot is read one relaxed load at a time, so a reader racing a mutating thread may see a torn total. That is deliberate: making the snapshot atomic would put a lock (or a seq-lock's fences) on the refusal path in order to serve a diagnostic. The intended use is the **difference between two snapshots**, never the instant.
+> Introspection counters are **monotonic since construction, and a snapshot is not promised to be a consistent cut**. Each counter is read in one of two forms: a relaxed load of an atomic the reader samples without the writer's lock, or a plain read under the lock its writer already holds. A multi-field snapshot of the first form may tear against a mutating thread. That is deliberate: making such a snapshot atomic would put a lock (or a seq-lock's fences) on the refusal path in order to serve a diagnostic. The intended use is the **difference between two snapshots**, never the instant.
+>
+> **An unlocked read is of a relaxed atomic, never a plain field.** A plain field written under a lock and read without it is a data race, which is undefined behaviour in C++ however benign the torn value would be. A counter sampled outside its writer's discipline is a word-sized `std::atomic` read with `memory_order_relaxed`; a writer that is already serialized stores a loaded value back (`x.store(x.load(relaxed) + 1, relaxed)`, no RMW), which compiles to the same plain load and store.
 
 Doc blocks in the tree say this in prose at `transport_drop_stats_t`, `graph_t::delivery_drops`, and `httpd_ws_link_t::stats` — those are the historical statements. New surfaces cite **this clause** (`core/STYLE.md` §Introspection) rather than paraphrasing it a fourth way.
 
@@ -86,7 +88,7 @@ Doc blocks in the tree say this in prose at `transport_drop_stats_t`, `graph_t::
 2. **Counted, never enforced.** Nothing in the library reads its own counters; a deployment chooses whether to alarm (`graph_t::delivery_drops`).
 3. **Per-seam, never aggregated.** [ADR-0079](../docs/adr/0079-allocation-store-composition-defaults-to-per-plane-mid.md)'s amendment rules "no composition is the default" — there is no node-wide census object to fold into ([ADR-0067](../docs/adr/0067-bounded-recycling-source-and-per-owner-topology.md) measured the cacheline storm a shared one causes).
 4. **One event, one counter.** A refusal with a single operator symptom stays fused (`router_stats_t::malformed_rx`, one bucket for every frame a peer sent that this node cannot parse); a cause an operator would *size against* gets its own counter. Cross-plane double counting is a defect: the net plane counts the frames it loses in `router_stats_t` and never in the graph's delivery-drop counters, so one refusal is never tallied on both sides of the net/graph seam.
-5. **Storage, not synchronization.** Prefer plain counters guarded by the discipline the resource already has (single-owner, or its existing `Sync` policy / mutex) over adding atomics. On rv32 a 64-bit atomic is not lock-free — it takes a hidden libatomic lock per access, which is strictly worse than the lock already held. Where an atomic is genuinely required it is word-sized (`std::size_t`/`std::uint32_t`) and relaxed.
+5. **Storage, not synchronization.** Prefer plain counters guarded by the discipline the resource already has (single-owner, or its existing `Sync` policy / mutex) over adding atomics. A plain counter is then read under that same discipline; one read without it is a relaxed atomic (the snapshot-coherence clause above). On rv32 a 64-bit atomic is not lock-free — it takes a hidden libatomic lock per access, which is strictly worse than the lock already held. Where an atomic is genuinely required it is word-sized (`std::size_t`/`std::uint32_t`) and relaxed.
 6. **Tuning knobs are not limits.** `kMaxInlineIov`, `kInlineFanout` and friends select a strategy; exceeding one is not a refusal and they report nothing (CONTEXT.md §Resource bound).
 
 ### Names this vocabulary deliberately does *not* unify
