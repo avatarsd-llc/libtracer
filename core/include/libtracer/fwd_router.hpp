@@ -1064,7 +1064,9 @@ class fwd_router_t {
     }
 
    private:
-    friend struct fwd_router_test_door_t;  // test-only: hop_mint, session_tenant (#2413).
+    // Test-only: hop_mint, session_tenant (#2413, the tenancy word in the bus token cache),
+    // on_frame_rope.
+    friend struct fwd_router_test_door_t;
 
     /**
      * @brief Brackets one inbound frame, or one origination, on this thread.
@@ -1706,7 +1708,8 @@ class fwd_router_t {
      *
      * @tparam Cursor A grammar byte-source cursor (span or rope).
      * @param door    The registry slot the ingress gate found by name for a frame with no
-     *                receive context (#2328), nullptr otherwise: its mount run grows `src`.
+     *                receive context, #2328 (one child lookup per ingress frame); nullptr
+     *                otherwise. Its mount run grows `src`.
      * @param cur     The cursor positioned at the inbound FWD frame's first byte.
      * @param child   The egress the hop resolved, and the session it is for if it named one.
      * @param pre     The routing peek's offsets, with the strip and the outgoing `dst` type
