@@ -11,7 +11,7 @@ SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
 | ---- | ---- |
 | **RFC** | 0025 |
 | **Title** | Stream-class values: delivery classes over the rope primitive |
-| **Status** | **accepted** (opened 2026-08-12, accepted 2026-08-12 by the merge of [PR #1192](https://github.com/avatarsd-llc/libtracer/pull/1192); implementation tracked by [#1204](https://github.com/avatarsd-llc/libtracer/issues/1204)). The comment window is **waived by default** per [GOVERNANCE](../../../.github/GOVERNANCE.md) single-maintainer rule — invoked explicitly only if outside input is wanted, and it was not invoked here. This line previously read `in-comment`, which under the waived-by-default rule is a state the RFC never occupied. **Amendment 1 (2026-08-21, §4.2.1) replaces §4.2's single-clock timestamp spelling with the three-clock model — wire/TX on the trailer (outermost frame, always `TF=0`), SAMPLE in a payload `TIME` (`0x0C`) child, PLAYOUT receiver-derived — and re-shapes the batch accordingly: a `TIME{u64 base}` child, per-sample time derived at **0 bytes/sample** for a uniform stream, a packed `i32` offset array for a non-uniform one. **Amendment 2 (2026-08-21, §4.6.1) relocates the ring: a producer never queues — the queue belongs to whoever consumes it, materializes at the *receiving* vertex as a STREAM, and is bounded in BYTES by that vertex's own injected `mem::block_source_t`; §4.4's pressure contract binds at the receiver ring, cross-writer total order is delegated to ADR-0019 HLC stamps, and the per-edge credit window is PARKED as the v2 wire-level escalation. Both amendments transcribe the 2026-08-20 grilling rulings (Q8, Q9, Q10) and neither adds a wire byte. **Amendment 3 (2026-08-21, §4.1.2) rules that `delivery_class = batch` is the wire encoding of RFC-0008's already-shipped `assign`/`propagate` flush** — accumulation is vertex STATE (LKV coalesce for a plain value, the bounded since-flush list for a STREAM), never a per-subscriber fold buffer; a flush emits the SNAPSHOT for a plain value and the FULL LIST for a STREAM; list-full flushes EARLY; `propagate` gains a FOLD emission mode (one RFC-0016-grammar branch-write frame per sweep, un-deferring RFC-0005 §E's `delivery_scope = SNAPSHOT` by reframing it as a branch write); and BATCH is formally assigned the user-range record type `0x80`. It resolves §4.1's contradiction with Amendment 2 and adds no wire byte beyond that assignment. |
+| **Status** | **accepted** (opened 2026-08-12, accepted 2026-08-12 by the merge of [PR #1192](https://github.com/avatarsd-llc/libtracer/pull/1192); implementation tracked by [#1204](https://github.com/avatarsd-llc/libtracer/issues/1204)). The comment window is **waived by default** per [GOVERNANCE](../../../.github/GOVERNANCE.md) single-maintainer rule — invoked explicitly only if outside input is wanted, and it was not invoked here. This line previously read `in-comment`, which under the waived-by-default rule is a state the RFC never occupied. **Amendment 1 (2026-08-21, §4.2.1) replaces §4.2's single-clock timestamp spelling with the three-clock model — wire/TX on the trailer (outermost frame, always `TF=0`), SAMPLE in a payload `TIME` (`0x0C`) child, PLAYOUT receiver-derived — and re-shapes the batch accordingly: a `TIME{u64 base}` child, per-sample time derived at **0 bytes/sample** for a uniform stream, a packed `i32` offset array for a non-uniform one. **Amendment 2 (2026-08-21, §4.6.1) relocates the ring: a producer never queues — the queue belongs to whoever consumes it, materializes at the *receiving* vertex as a STREAM, and is bounded in BYTES by that vertex's own injected `mem::block_source_t`; §4.4's pressure contract binds at the receiver ring, cross-writer total order is delegated to ADR-0019 HLC stamps, and the per-edge credit window is PARKED as the v2 wire-level escalation. Both amendments transcribe the 2026-08-20 grilling rulings (Q8, Q9, Q10) and neither adds a wire byte. **Amendment 3 (2026-08-21, §4.1.2) rules that `delivery_class = batch` is the wire encoding of RFC-0008's already-shipped `assign`/`propagate` flush** — accumulation is vertex STATE (LKV coalesce for a plain value, the bounded since-flush list for a STREAM), never a per-subscriber fold buffer; a flush emits the SNAPSHOT for a plain value and the FULL LIST for a STREAM; list-full flushes EARLY; `propagate` gains a FOLD emission mode (one RFC-0016-grammar branch-write frame per sweep, un-deferring RFC-0005 §E's `delivery_scope = SNAPSHOT` by reframing it as a branch write); and BATCH is formally assigned the user-range record type `0x80`. It resolves §4.1's contradiction with Amendment 2 and adds no wire byte beyond that assignment. **Amendment 6 (2026-12-15, §4.7.1) withdraws §4.7's SHOULD for a reference playout helper**: playout (clock-offset estimation, de-jitter, late flagging, epoch reset) is application policy outside the library; §4.2.1's three-clock model stands and no wire byte moves. |
 | **Author(s)** | AvatarSD (maintainer), with AI drafting |
 | **Created** | 2026-08-12 |
 | **Tracking issue** | [#879](https://github.com/avatarsd-llc/libtracer/issues/879) (folds [#863](https://github.com/avatarsd-llc/libtracer/issues/863), per-subscription delivery QoS) |
@@ -1223,12 +1223,55 @@ only deliveries **after** it. A consumer wanting deeper history reads it as data
   never carries secrets, and a node MUST treat a channel locator as untrusted
   input. *(Adopted verbatim from the superseded draft per the 2026-08-12 ruling.)*
 
-**The jitter buffer is a receiver-side library helper, never a router duty.**
-Playout timing — clock-offset estimation, de-jitter, epoch reset on staleness — is
-consumer policy (a recorder wants none of it). The core router stays
-store-and-forward; the library SHOULD ship a reference playout helper generalizing
-the downstream integration's EWMA-plus-buffer receiver, living **beside** the
-graph, not inside it.
+**Playout is application policy, never a router duty and never a library helper.**
+Playout timing — clock-offset estimation, de-jitter, late flagging, epoch reset on
+staleness — is consumer policy (a recorder wants none of it) and lives in the
+application. The core router stays store-and-forward. *(Amended by Amendment 6,
+§4.7.1, which withdraws this paragraph's SHOULD.)*
+
+#### 4.7.1 Amendment 6 (2026-12-15, ruled) — playout is application policy; the reference-helper SHOULD is withdrawn
+
+**Instrument.** Amendment, not erratum:
+[GOVERNANCE.md](../../../.github/GOVERNANCE.md) §"Errata, amendments, and the comment window"
+reserves an erratum for text that contradicts shipped, already-agreed behaviour. This withdraws a
+SHOULD the library was held to, so it changes the normative surface and is an amendment. The
+comment window is **waived by default** under that document's solo-maintainer clause and is **not
+invoked**. **No wire byte moves**: the withdrawn SHOULD bound the library's host API, never a frame,
+and no published conformance vector's bytes change. Ruled by the maintainer on 2026-10-29 and
+recorded on [#2366](https://github.com/avatarsd-llc/libtracer/issues/2366) (retire the reference
+playout helper).
+
+**What this replaces.** Until this amendment §4.7 read:
+
+> ~~**The jitter buffer is a receiver-side library helper, never a router duty.** […] the library
+> SHOULD ship a reference playout helper generalizing the downstream integration's EWMA-plus-buffer
+> receiver, living **beside** the graph, not inside it.~~
+
+##### The judgement
+
+> **libtracer carries frames. It has no ticks, no pacing and no playout. Sampling on the sending
+> side and presenting samples on the receiving side are the application's.**
+
+1. **The SHOULD is struck.** The library ships no playout helper. Clock-offset estimation,
+   de-jitter, late flagging against a "now" and epoch reset are application policy outside the
+   library; an implementation MAY offer such a helper, and nothing in this RFC asks for one.
+2. **What the library keeps is decoding.** Per-sample SAMPLE time is part of reading a batch
+   (§4.2.1): `base + i * dt_ns` for a uniform stream, `base + offsets[i]` for a non-uniform one,
+   an unrepresentable time reported rather than wrapped. A receiver gets each sample's time from
+   the decoded batch and decides when to present it.
+3. **Loss still surfaces, in order.** The STREAM ring's `tr::flow::address_shift_gap` (§4.5) is
+   unchanged; what the application does with a gap is its own policy.
+4. **The 2026-08-26 ruling** (Discussion, [#1546](https://github.com/avatarsd-llc/libtracer/issues/1546))
+   that scoped and discharged the SHOULD is **superseded**: with no SHOULD there is nothing to
+   discharge.
+
+##### What this does NOT change
+
+- **§4.2.1's three-clock model.** PLAYOUT stays *nowhere on the wire — derived by the receiver*;
+  the receiver is the application.
+- **§4.2.1's batch layout and per-sample derivation**, §4.5's gap signal and §4.6.1's ring.
+  Untouched.
+- **The wire op set and every conformance vector.** Unchanged.
 
 ### 4.8 Why QoS rides the subscription, not the op
 
@@ -1390,8 +1433,9 @@ from "bits 6–15 reserved" to **"bits 8–15 reserved"** — in the **same comm
 **Migration.** Existing app-level conventions keep working untouched — they are
 opaque `VALUE` writes and remain so. The downstream scope and PWM-timeline vertices
 migrate by moving their bespoke headers into the descriptor + batch-trailer
-convention 1:1 and shrinking their receiver code to the library playout helper; no
-dual-publish transition is needed because nothing about the data vertex changes.
+convention 1:1, deriving each sample's time from the decoded batch and keeping their own
+playout policy (§4.7.1, Amendment 6); no dual-publish transition is needed because nothing
+about the data vertex changes.
 
 ## 8. Alternatives considered
 
@@ -1465,11 +1509,15 @@ The seven residue decisions of the 2026-08-06 grill were settled in the dedicate
 their transcription and the residue is empty. Deferred items — explicitly future
 work, not open questions of this RFC: a retransmit/NACK layer (§8.8), descriptor
 format-id curation beyond the application-defined space (§4.3), T2 negotiation
-handshake details beyond the descriptor-write mechanism (§4.7), and the scope of
-the reference playout helper. Sustained objections and their resolution will be
+handshake details beyond the descriptor-write mechanism (§4.7). The scope of the
+reference playout helper is closed by §4.7.1 (Amendment 6), which withdraws the helper. Sustained objections and their resolution will be
 recorded here; the comment window is waived by default per GOVERNANCE while
 solo-maintained.
 
+> **SUPERSEDED 2026-12-15 by Amendment 6 (§4.7.1).** §4.7's SHOULD is withdrawn: playout is
+> application policy and the library ships no playout helper. The block below is kept as the
+> record of the ruling it replaces.
+>
 > **The scope of the reference playout helper is RULED, and §4.7's SHOULD is DISCHARGED**
 > (2026-08-26, [#1546](https://github.com/avatarsd-llc/libtracer/issues/1546); shipped as
 > `core/include/libtracer/playout.hpp`, `tr::wire::playout_batch`). The helper does **exactly
