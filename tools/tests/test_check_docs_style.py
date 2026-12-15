@@ -95,6 +95,38 @@ class FixturePageTest(unittest.TestCase):
         self.assertEqual(hits_of("avoid-phrase.md", "docs/reference/x.md"), [("avoid-phrase", 5)])
 
 
+class DirectiveBodyTest(unittest.TestCase):
+    """A prose directive's body is prose and is linted; a code or diagram body is not."""
+
+    def rules(self, text):
+        return sorted(h.rule for h in cds.lint_page("docs/reference/x.md", text, CTX))
+
+    def test_a_must_and_an_own_site_link_inside_a_note_are_hits(self):
+        page = ("# P\n\n:::{note}\n:class: tip\nA receiver MUST accept it, see "
+                "[here](https://libtracer.avatarsd.com/docs/x.html).\n:::\n")
+        self.assertEqual(self.rules(page), ["own-site-link", "restatement"])
+
+    def test_admonition_and_dropdown_bodies_are_linted_too(self):
+        for opener in ("```{admonition} Why", "::::{dropdown} History"):
+            close = opener.split("{")[0]
+            page = f"# P\n\n{opener}\nA sender SHOULD do it.\n{close}\n"
+            self.assertEqual(self.rules(page), ["restatement"], opener)
+
+    def test_an_overlong_line_inside_a_dropdown_is_a_hit(self):
+        page = "# P\n\n:::{dropdown} Long\n" + "word " * 30 + "\n:::\n"
+        self.assertEqual(self.rules(page), ["line-length"])
+
+    def test_a_code_block_inside_a_note_stays_opaque(self):
+        page = ("# P\n\n::::{note}\nPlain prose.\n\n```text\nA receiver MUST accept it.\n"
+                "```\n::::\n")
+        self.assertEqual(self.rules(page), [])
+
+    def test_code_mermaid_and_hex_walk_bodies_stay_opaque(self):
+        for opener in ("```{code-block} text", "```{hex-walk} v/x", "```text", "```"):
+            page = f"# P\n\n{opener}\nA receiver MUST accept it. " + "x" * 120 + "\n```\n"
+            self.assertEqual(self.rules(page), [], opener)
+
+
 class AnnexSetTest(unittest.TestCase):
     """The annex set is read from v1 §3, the only list of what is normative."""
 

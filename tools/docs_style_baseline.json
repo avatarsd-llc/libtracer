@@ -89,7 +89,7 @@
   "line-length": 16
  },
  "docs/adr/0026-consumer-initiated-subscription-client-write.md": {
-  "line-length": 14
+  "line-length": 15
  },
  "docs/adr/0027-transport-and-connections-are-vertices.md": {
   "line-length": 19
@@ -213,7 +213,7 @@
   "line-length": 25
  },
  "docs/adr/0064-lkv-publish-is-waiterless-and-the-slot-becomes-lock-free.md": {
-  "line-length": 57
+  "line-length": 60
  },
  "docs/adr/0065-failable-allocation-gets-its-own-seam-block-source.md": {
   "line-length": 36
@@ -234,7 +234,8 @@
   "line-length": 26
  },
  "docs/adr/0071-host-transport-is-a-separate-tu-with-shared-nothing-epoll.md": {
-  "line-length": 37
+  "line-length": 45,
+  "restatement": 1
  },
  "docs/adr/0072-one-reclamation-domain-graph-owned-and-backend-injected.md": {
   "line-length": 36
@@ -248,7 +249,7 @@
   "restatement": 1
  },
  "docs/adr/0075-a-vertexs-edges-are-published-and-read-under-an-edge-pin.md": {
-  "line-length": 36
+  "line-length": 38
  },
  "docs/adr/0076-external-subscription-mutations-are-observable-at-the-admission-door.md": {
   "line-length": 25
@@ -263,51 +264,59 @@
   "line-length": 45
  },
  "docs/adr/0080-reclamation-policy-is-a-build-time-closed-per-target-seam.md": {
-  "line-length": 69
+  "line-length": 70
  },
  "docs/adr/0081-pre-sink-ingress-native-window-hold-or-named-drop-never-parked.md": {
   "line-length": 25
  },
  "docs/adr/0082-auth-subject-and-peer-named-are-decoupled-claims-default-stays-false.md": {
-  "line-length": 39
+  "line-length": 40
  },
  "docs/adr/0083-one-allocation-seam.md": {
   "line-length": 40
  },
  "docs/adr/0084-remote-await-completes-from-a-receiver-side-waiter.md": {
-  "line-length": 24,
+  "line-length": 26,
   "restatement": 1
  },
  "docs/adr/0085-ingress-drain-budget-waits-for-the-idle-task-not-a-clock.md": {
-  "line-length": 41
+  "line-length": 66
  },
  "docs/adr/0086-identity-is-app-level-key-plus-opaque-credential-anchored-names-are-a-policy.md": {
   "line-length": 34,
   "restatement": 1
  },
  "docs/adr/0087-the-peer-path-is-one-frame-ingress-one-shared-egress-frame-one-wait-module-per-node.md": {
-  "line-length": 50
+  "line-length": 51
+ },
+ "docs/adr/0088-coroutines-are-not-the-core-execution-model.md": {
+  "line-length": 28
+ },
+ "docs/adr/0089-scatter-gather-is-the-one-required-transport-send.md": {
+  "line-length": 64
  },
  "docs/agents/pr-review.md": {
   "avoid-phrase": 1,
-  "line-length": 3,
+  "line-length": 4,
   "restatement": 3
  },
  "docs/capability-matrix.md": {
   "own-site-link": 1
+ },
+ "docs/consumption-manifest.md": {
+  "own-site-link": 2
  },
  "docs/design/README.md": {
   "own-site-link": 1
  },
  "docs/design/allocation-and-backpressure.md": {
   "avoid-phrase": 1,
-  "line-length": 29,
+  "line-length": 28,
   "own-site-link": 5,
   "restatement": 1
  },
  "docs/design/concurrency/00-scaling-and-serialization.md": {
-  "avoid-phrase": 1,
-  "line-length": 12
+  "line-length": 11
  },
  "docs/design/concurrency/01-write-and-delivery-path.md": {
   "line-length": 30,
@@ -317,11 +326,11 @@
   "line-length": 2
  },
  "docs/design/config/00-configuration-space.md": {
-  "line-length": 21,
+  "line-length": 22,
   "own-site-link": 2
  },
  "docs/design/zero-copy-and-flatten.md": {
-  "line-length": 42
+  "line-length": 39
  },
  "docs/examples/acl-expiry.md": {
   "own-site-link": 1
@@ -345,8 +354,11 @@
   "line-length": 1,
   "own-site-link": 2
  },
+ "docs/examples/index.md": {
+  "line-length": 3
+ },
  "docs/examples/net-multi-peer-listener.md": {
-  "line-length": 1
+  "line-length": 3
  },
  "docs/examples/net-udp-datagram.md": {
   "line-length": 1
@@ -415,17 +427,18 @@
  },
  "docs/implementations.md": {
   "avoid-phrase": 1,
-  "line-length": 5
+  "line-length": 6
  },
  "docs/interop/custom-device.md": {
-  "line-length": 2,
+  "line-length": 3,
   "own-site-link": 4,
   "restatement": 4
  },
  "docs/interop/esp32-production-node.md": {
   "avoid-phrase": 1,
-  "line-length": 14,
-  "own-site-link": 2
+  "line-length": 13,
+  "own-site-link": 2,
+  "restatement": 1
  },
  "docs/interoperability.md": {
   "line-length": 1,
@@ -433,7 +446,7 @@
  },
  "docs/methodology.md": {
   "avoid-phrase": 1,
-  "line-length": 41,
+  "line-length": 43,
   "own-site-link": 1
  },
  "docs/modules/backends.md": {
@@ -456,13 +469,13 @@
  "docs/modules/fwd-router.md": {
   "alt-text": 1,
   "avoid-phrase": 2,
-  "line-length": 25,
+  "line-length": 26,
   "own-site-link": 5
  },
  "docs/modules/graph.md": {
   "alt-text": 1,
   "avoid-phrase": 1,
-  "line-length": 9,
+  "line-length": 11,
   "own-site-link": 10
  },
  "docs/modules/index.md": {
@@ -475,9 +488,13 @@
  },
  "docs/modules/path.md": {
   "alt-text": 1,
-  "line-length": 6
+  "avoid-phrase": 1,
+  "line-length": 4
  },
  "docs/modules/security-acl.md": {
+  "line-length": 1
+ },
+ "docs/modules/security-noise.md": {
   "line-length": 1
  },
  "docs/modules/segment.md": {
@@ -493,12 +510,16 @@
  },
  "docs/modules/views.md": {
   "alt-text": 1,
-  "line-length": 8
+  "line-length": 10
  },
  "docs/modules/wire-format-bits.md": {
   "alt-text": 1,
   "line-length": 1,
   "own-site-link": 1
+ },
+ "docs/plane.md": {
+  "line-length": 1,
+  "restatement": 1
  },
  "docs/reference/00-overview.md": {
   "avoid-phrase": 1,
@@ -508,14 +529,14 @@
  },
  "docs/reference/02-graph-model.md": {
   "avoid-phrase": 2,
-  "line-length": 175,
-  "own-site-link": 59,
-  "restatement": 11
+  "line-length": 174,
+  "own-site-link": 58,
+  "restatement": 10
  },
  "docs/reference/04-communication-flows.md": {
   "alt-text": 3,
-  "line-length": 78,
-  "own-site-link": 16,
+  "line-length": 80,
+  "own-site-link": 17,
   "restatement": 4
  },
  "docs/reference/06-user-data-packing.md": {
@@ -553,14 +574,17 @@
  "docs/reference/13-network-formation.md": {
   "alt-text": 1,
   "avoid-phrase": 1,
-  "line-length": 9,
-  "own-site-link": 12
+  "line-length": 11,
+  "own-site-link": 15
  },
  "docs/reference/14-can-transport.md": {
   "alt-text": 1,
   "avoid-phrase": 2,
-  "line-length": 7,
+  "line-length": 10,
   "own-site-link": 1
+ },
+ "docs/reference/16-websocket-session-auth.md": {
+  "line-length": 1
  },
  "docs/reference/17-reclamation-policy.md": {
   "line-length": 31
@@ -569,12 +593,12 @@
   "alt-text": 1,
   "avoid-phrase": 7,
   "line-length": 4,
-  "own-site-link": 19,
+  "own-site-link": 20,
   "restatement": 2
  },
  "docs/reference/19-transports-are-vertices.md": {
   "alt-text": 1,
-  "line-length": 13,
+  "line-length": 14,
   "own-site-link": 7
  },
  "docs/reference/20-bindings-map.md": {
@@ -587,8 +611,8 @@
   "own-site-link": 9
  },
  "docs/reference/22-backpressure-and-sizing.md": {
-  "line-length": 16,
-  "own-site-link": 5,
+  "line-length": 18,
+  "own-site-link": 6,
   "restatement": 1
  },
  "docs/reference/24-modelling-granularity.md": {
@@ -610,7 +634,7 @@
   "restatement": 2
  },
  "docs/research/horizon.md": {
-  "restatement": 4
+  "restatement": 5
  },
  "docs/research/m6-transport-and-batching.md": {
   "alt-text": 1

@@ -70,6 +70,12 @@ OWN_REPO_DOC = re.compile(r"https?://github\.com/avatarsd-llc/libtracer/(?:blob|
 LINK = re.compile(r"\]\(([^)\s]*)\)")
 KEYWORD = re.compile(r"\b(?:MUST|SHALL|SHOULD|REQUIRED)\b")
 FENCE = re.compile(r"^\s*(`{3,}|~{3,}|:{3,})\s*(\{[\w-]+\})?\s*(\w+)?")
+#: Directives whose body is prose, linted like the page around it. Every other fence, a code
+#: block, a diagram, a hex walk or a toctree, is opaque.
+PROSE_DIRECTIVES = frozenset("{%s}" % d for d in (
+    "admonition", "note", "tip", "hint", "important", "warning", "caution", "attention",
+    "danger", "error", "seealso", "dropdown"))
+OPTION = re.compile(r"^\s*:[\w-]+:")  # a directive option line, `:class: tip`
 
 
 @dataclasses.dataclass(frozen=True)
@@ -128,11 +134,14 @@ def lint_page(rel: str, text: str, ctx: Context) -> list[Hit]:
     concept = rel.startswith("docs/concepts/")
     headings: list[tuple[int, str]] = []
     fence = None  # (marker, directive, body lines, start)
+    prose_fences: list[str] = []  # the markers of the prose directives this line sits in
     for n, line in enumerate(lines, 1):
         hit = lambda rule, msg: hits.append(Hit(rel, n, rule, msg))  # noqa: E731
         m = FENCE.match(line)
+        closes = lambda marker: (line.strip().startswith(marker)  # noqa: E731
+                                 and line.strip().strip(marker[0]) == "")
         if fence:
-            if line.strip().startswith(fence[0]) and line.strip().strip(fence[0][0]) == "":
+            if closes(fence[0]):
                 if fence[1] == "{mermaid}" and not ("accTitle:" in fence[2] and "accDescr" in fence[2]):
                     hits.append(Hit(rel, fence[3], "alt-text", "mermaid diagram lacks accTitle: and accDescr"))
                 if fence[1] in ("{image}", "{figure}") and ":alt:" not in fence[2]:
@@ -140,6 +149,14 @@ def lint_page(rel: str, text: str, ctx: Context) -> list[Hit]:
                 fence = None
             else:
                 fence = (fence[0], fence[1], fence[2] + line + "\n", fence[3])
+            continue
+        if prose_fences and closes(prose_fences[-1]):
+            prose_fences.pop()
+            continue
+        if m and m.group(2) in PROSE_DIRECTIVES:
+            prose_fences.append(m.group(1))
+            continue
+        if prose_fences and OPTION.match(line):
             continue
         if m:
             fence = (m.group(1), m.group(2), "", n)
