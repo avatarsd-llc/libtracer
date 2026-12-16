@@ -68,9 +68,12 @@
 #include "libtracer/mem_source.hpp"
 #include "libtracer/posix_endpoint.hpp"
 #include "libtracer/transport.hpp"
-#include "libtracer/ws.hpp"
 
 namespace tr::net {
+
+namespace ws {
+enum class opcode_t : std::uint8_t;  // libtracer/ws.hpp, which only transport_ws.cpp includes
+}  // namespace ws
 
 namespace detail {
 

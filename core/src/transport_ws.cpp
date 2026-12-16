@@ -32,6 +32,11 @@
 #include "libtracer/ws_assembler.hpp"
 #include "libtracer/ws_framing.hpp"
 
+// ESP-IDF's getrandom never blocks and defines no flag for it; the C library's needs one.
+#ifndef GRND_NONBLOCK
+#define GRND_NONBLOCK 0
+#endif
+
 namespace tr::net {
 
 namespace {
