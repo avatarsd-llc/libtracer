@@ -497,6 +497,9 @@ bool ws_server_transport_t::read_handshake(session_t& s, int fd) {
     // wire, so no frame can go ahead of it, and `open` is stored before the reply is
     // written, so every send that follows a peer which has read it finds the slot open.
     // The write never waits: a reply the socket cuts short finishes on writability.
+    // The request leaves the slot's buffer before the session opens: an open session's buffer
+    // holds only the subject a credential binds, which peer_subject reads off this thread.
+    const mem::bytes_t request = std::exchange(s.hs_buf, mem::bytes_t(s.hs_buf.source()));
     const bool first_open = open_session(s, bytes, serve);
     // The seam that makes the line above testable: here the response is out AND the slot
     // is published, so a send that lands in this instant must reach the peer. Move the
@@ -517,9 +520,6 @@ bool ws_server_transport_t::read_handshake(session_t& s, int fd) {
     // takes them exactly as if they had come off the socket. On a link being shut down,
     // where open_session refused to open the slot, they still reach ingress for a slot that
     // never opened; it announced no arrival.
-    // The request leaves the slot's buffer first: from here that buffer holds only the
-    // subject a credential binds (peer_subject).
-    const mem::bytes_t request = std::exchange(s.hs_buf, mem::bytes_t(s.hs_buf.source()));
     framing_t end{*this, s, s.frame, s.assembler};
     ws_framing_t<framing_t> framing{end};
     return s.ingress.feed(std::span<const std::byte>(request.data() + hdr_end + 4,
