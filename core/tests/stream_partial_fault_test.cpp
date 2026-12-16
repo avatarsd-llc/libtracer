@@ -96,6 +96,7 @@ struct rig_t {
     int peer = -1;
     down_latch_t latch;
     std::unique_ptr<tr::net::tcp_transport_t> link;
+    bool up = false;
 
     rig_t() {
         listener = ::socket(AF_INET, SOCK_STREAM, 0);
@@ -115,6 +116,7 @@ struct rig_t {
         link->set_link_state_notifier(&down_latch_t::notify, &latch);
         link->start_receiving();
         peer = ::accept(listener, nullptr, nullptr);
+        up = tr::testing::wait_until_up(*link);  // the connect completes on the wait (#2857)
     }
     ~rig_t() {
         link.reset();
@@ -153,7 +155,7 @@ std::vector<std::byte> record(std::span<const std::byte> body) {
 void test_a_fault_partway_fails_the_connection() {
     std::printf("a write that fails partway through a record fails the connection:\n");
     rig_t r;
-    check(r.link->ok() && r.peer >= 0, "the tcp link dialled and the peer accepted");
+    check(r.up && r.peer >= 0, "the tcp link connected and the peer accepted");
     const std::vector<std::byte> big(8u * 1024u * 1024u, std::byte{0x11});
     arm(1);  // the first attempt moves what the window takes; the next one is refused
     r.link->send(big);
@@ -175,7 +177,7 @@ void test_a_fault_partway_fails_the_connection() {
 void test_a_fault_resuming_a_held_record_fails_the_connection() {
     std::printf("a write that fails resuming a part-sent, held record fails the connection:\n");
     rig_t r;
-    check(r.link->ok() && r.peer >= 0, "the tcp link dialled and the peer accepted");
+    check(r.up && r.peer >= 0, "the tcp link connected and the peer accepted");
     const std::vector<std::byte> big(8u * 1024u * 1024u, std::byte{0x44});
     // Attempt 1 moves what the loopback window takes of 8 MiB, and attempt 2 finds the socket
     // full (EAGAIN), so the record is held part-sent; attempt 3 is the resume, and is refused.
@@ -196,7 +198,7 @@ void test_a_fault_resuming_a_held_record_fails_the_connection() {
 void test_a_fault_before_any_byte_costs_only_the_record() {
     std::printf("a write that fails before the record's first byte costs only that record:\n");
     rig_t r;
-    check(r.link->ok() && r.peer >= 0, "the tcp link dialled and the peer accepted");
+    check(r.up && r.peer >= 0, "the tcp link connected and the peer accepted");
     const auto before = tr::net::write_fault_stats();
     const std::vector<std::byte> lost(32, std::byte{0x22});
     arm(0);  // the first attempt is refused

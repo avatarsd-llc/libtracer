@@ -6,19 +6,21 @@ object it holds.
 
 - `tcp_transport_t(bind_port)` **listens**. Pass `0` and the kernel picks the port;
   `local_port()` reports which.
-- `tcp_transport_t(peer_host, peer_port)` **dials**, synchronously, inside the constructor.
+- `tcp_transport_t(peer_host, peer_port)` **dials**: the constructor starts the connect and
+  returns at once, and the connect completes on the wait once `start_receiving()` arms it.
 
 Past bring-up the role is gone. The example's `exchange()` helper takes a `transport_t&` and
 drives either end in either direction, which is the whole claim in one signature.
 
 ## What to notice
 
-- **`ok()` is the CAME-UP predicate and it is role-specific** (#1059): on LISTEN it answers *did
-  the bind succeed*, on DIAL *did the connect succeed*. It is answered once, right after
+- **`ok()` is the CONSTRUCTED predicate and it is role-specific** (#1059): on LISTEN it answers
+  *did the bind succeed*, on DIAL *did the dial start*. It is answered once, right after
   construction, and never reverts.
-- **`link_up()` is the other question** — is this connection alive *now*. After a teardown the
-  two diverge: `ok()` stays true (the link did come up), `link_up()` goes false. Confusing them
-  is how a dead link gets treated as healthy.
+- **`link_up()` is the other question** — is this connection alive *now*. A dial is `ok()`
+  before its connect completes, and `link_up()` rises when it does; after a teardown `ok()`
+  stays true while `link_up()` goes false. Confusing them is how a dead link gets treated as
+  healthy.
 - **The failed bring-up is provoked deterministically.** A second LISTEN on the port the first
   one already holds cannot succeed on any machine. Dialling a port nobody is *expected* to
   answer would be a guess about the host rather than a demonstration, and would flake.

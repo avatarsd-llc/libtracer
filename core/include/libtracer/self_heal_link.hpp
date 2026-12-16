@@ -65,9 +65,12 @@ inline constexpr std::uint32_t kDefaultConnectTimeoutMs = 5000;
  * - `DORMANT` → `DIALING`: any op kicks the dial and is itself a counted drop (@ref send
  *   never waits — RFC-0014 Amendment 5), and @ref acquire kicks the same wake. A caller
  *   that must bring the link up and wait awaits `up` on the connection vertex.
- * - `DIALING` → `UP` on a successful construct; → `RECONNECTING` (a standing binding
- *   holds) or back to `DORMANT` (none does — a lone one-shot's failed dial triggers NO
- *   background retry, §4's transient-hold rule) on a failed one.
+ * - `DIALING` → `UP` when the dial's connection comes up: at once for a socket already up
+ *   when constructed, otherwise on its up (a dial whose connect completes on the wait,
+ *   #2857). → `RECONNECTING` (a standing binding holds) or back to `DORMANT` (none does — a
+ *   lone one-shot's failed dial triggers NO background retry, §4's transient-hold rule) on a
+ *   failed one: a refused construct, or a dial whose socket reports down before it came up.
+ *   While a dial is in flight no second one starts.
  * - `UP` → `RECONNECTING` on socket loss with refcount > 0: the self-heal retry loop,
  *   FOREVER (no give-up bound and no terminal state, the §4 no-synthetic-limits ruling).
  *   The loss starts the first attempt; each later one waits for `backoff` on the
@@ -293,7 +296,10 @@ class self_heal_link_t final : public transport_t {
                                                         and each in-flight send, plus
                                                         `%kHoldWaiting` while the
                                                         engine's destructor waits. */
-        sock_t* next_corpse = nullptr;      /**< @brief The corpse list's link. */
+        /** @brief The socket reported down (#2857): set by its notifier before the engine
+         *         adopts it too, so an adoption that the report raced still sees it. */
+        std::atomic<bool> went_down{false};
+        sock_t* next_corpse = nullptr; /**< @brief The corpse list's link. */
     };
 
     /**
@@ -357,9 +363,13 @@ class self_heal_link_t final : public transport_t {
      *          handshake failed at once, #2306): the attempt failed. */
     [[nodiscard]] bool wire_socket(sock_t& sock);
 
-    /** @brief The inner socket's down event, on the socket's own thread — flags the loss,
-     *         parks the corpse, wakes the worker. Never destroys, never publishes. */
+    /** @brief The inner socket's down event, on the socket's own thread — flags the loss
+     *         (or the failed dial, #2857), parks the corpse, wakes the worker. Never
+     *         destroys, never publishes. */
     void on_socket_down(sock_t& sock);
+    /** @brief The live socket's connection came up (#2857): a dial the engine adopted while
+     *         it was in flight is `UP` from here. */
+    void on_socket_up(sock_t& sock);
 
     /** @brief Destroy parked corpses with the lock RELEASED (each destruction joins a
      *         receive thread that may itself be blocked reporting down against `m_`). */
@@ -423,17 +433,20 @@ class self_heal_link_t final : public transport_t {
     bool attempt_due_ = false;                   /**< @brief An attempt is released: a dormant
                                                              link was demanded, or a heal's
                                                              wait ended. */
-    std::uint64_t retry_at_ = 0;                 /**< @brief The app's `now` at which the heal's
-                                                             next attempt is due; 0 = not
-                                                             stamped yet (#2304). */
-    bool clocked_ = false;                       /**< @brief @ref sweep has run: the app's
-                                                             `now` spaces the retries. */
-    bool publish_pending_ = false;               /**< @brief A non-worker thread changed `state_`;
-                                                             the worker owes the publish. */
-    bool stop_ = false;                          /**< @brief Terminal; set by @ref stop. */
-    bool born_ = false;                          /**< @brief @ref born has run: the worker may
-                                                             start (#2353). */
-    bool reap_due_ = false; /**< @brief A corpse was parked since the last reap. */
+    /** @brief An event asked for an attempt while a dial was in flight (#2857): if that dial
+     *         fails, the next attempt starts at once, as the event would have started it. */
+    bool redial_ = false;
+    std::uint64_t retry_at_ = 0;   /**< @brief The app's `now` at which the heal's
+                                               next attempt is due; 0 = not
+                                               stamped yet (#2304). */
+    bool clocked_ = false;         /**< @brief @ref sweep has run: the app's
+                                               `now` spaces the retries. */
+    bool publish_pending_ = false; /**< @brief A non-worker thread changed `state_`;
+                                               the worker owes the publish. */
+    bool stop_ = false;            /**< @brief Terminal; set by @ref stop. */
+    bool born_ = false;            /**< @brief @ref born has run: the worker may
+                                               start (#2353). */
+    bool reap_due_ = false;        /**< @brief A corpse was parked since the last reap. */
 
     sock_ref_t inner_;          /**< @brief The live socket (UP only). */
     sock_t* corpses_ = nullptr; /**< @brief Dead sockets awaiting reap — an intrusive list

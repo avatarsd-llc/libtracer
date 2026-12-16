@@ -163,14 +163,14 @@ tcp_transport_t::tcp_transport_t(std::string_view peer_host, std::uint16_t peer_
     sockaddr_in peer{};
     peer.sin_family = AF_INET;
     peer.sin_port = htons(peer_port);
-    if (!parse_ipv4(peer_host, peer.sin_addr) ||
-        ::connect(fd, reinterpret_cast<sockaddr*>(&peer), sizeof(peer)) < 0) {
+    if (!parse_ipv4(peer_host, peer.sin_addr)) {
         ::close(fd);
         return;
     }
     set_nodelay(fd);
-    conn_fd_.store(fd, std::memory_order_relaxed);
-    came_up_ = true;  // the ok() fact (#1059): the dial succeeded; liveness is link_up()
+    // The ok() fact (#1059): the dial started. The connect completes on the wait, and
+    // link_up() rises with it (#2857).
+    came_up_ = start_dial(fd, reinterpret_cast<const sockaddr*>(&peer), sizeof(peer));
     // Two-phase bring-up (#1045): the socket goes on the wait in `start_receiving()`, never
     // here. A wait begun here could decode a frame the peer pushed on connect before the
     // owner installs a sink, and the empty slot would drop it with no counter moving.
@@ -185,10 +185,9 @@ bool tcp_transport_t::start_receiving() {
     // is reachable both from the one-phase constructor and from an owner that calls it
     // unconditionally on every link it wires.
     if (recv_started_.exchange(true, std::memory_order_relaxed)) return true;
-    // Write interest is armed for the first turn only when a send held a frame before now, so
-    // the driving thread resumes it; otherwise the driver never writes until a send holds.
-    if (start(recv_stack_, *stack_src_) &&
-        attach(src_, fd, &tcp_transport_t::on_conn, peer_.wants_write()))
+    // Write interest is armed for the first turn: writability is how the connect reports it
+    // completed (#2857), and that turn sends what was held meanwhile.
+    if (start(recv_stack_, *stack_src_) && attach(src_, fd, &tcp_transport_t::on_conn, true))
         return true;
     // A refused wait (#2288) is the connection dying before its first byte: closed, and
     // ok() false. The owner hears it from the return, not from a link-down fired under
@@ -306,8 +305,18 @@ void tcp_transport_t::send_record(std::span<const std::span<const std::byte>> pa
 }
 
 void tcp_transport_t::on_conn(void* ctx, wait_source_t& self, std::uint8_t ready) {
-    (void)self;
     auto& link = *static_cast<tcp_transport_t*>(static_cast<posix_endpoint_t*>(ctx));
+    // A dial's first turn is its connect ending (#2857): up, and this turn goes on to send what
+    // was held and read what came; or failed, and the link reports down as for a lost peer.
+    if (link.dial_pending()) {
+        const dial_turn_t turn = link.finish_dial(self.fd.load(std::memory_order_relaxed));
+        if (turn != dial_turn_t::UP) {
+            link.depart();
+            if (turn == dial_turn_t::FAILED) link.notify_down();
+            return;
+        }
+        link.notify_up();
+    }
     auto framing = prefix_framing(link.max_frame_, link.drops_, [&link](view::view_t frame) {
         link.rx_.deliver(std::move(frame));
     });

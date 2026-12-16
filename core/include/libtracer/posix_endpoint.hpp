@@ -24,6 +24,8 @@
  */
 #pragma once
 
+#include <sys/socket.h>
+
 #include <array>
 #include <atomic>
 #include <cstddef>
@@ -64,13 +66,14 @@ namespace tr::detail {
  * This is their failure-injection tool: return the errno to fake, or 0 to let the real
  * syscall run.
  *
- * Same shape and same rules as its neighbour @ref probe_fail_hook_t::hook (and it lives in the same
- * namespace deliberately: `tr::net::detail` would SHADOW this one for every unqualified
- * `detail::` lookup inside `tr::net`, of which `transport.hpp` and `transport_tcp.cpp`
- * already have several): install it before the write that should trip it, and clear it
- * before the test returns. Consulted only when the build binds
- * `%tr::graph::default_config_t::kFaultInjection` (#1719); a default build carries no
- * branch for it and emits no definition of it.
+ * Same shape as its neighbour @ref probe_fail_hook_t::hook (and it lives in the same namespace
+ * deliberately: `tr::net::detail` would SHADOW this one for every unqualified `detail::`
+ * lookup inside `tr::net`, of which `transport.hpp` and `transport_tcp.cpp` already have
+ * several). Install it before any endpoint thread starts, and never write it while one runs:
+ * a driving thread reads it unlocked. A test that wants it to stop firing makes the installed
+ * hook inert (return 0) rather than clearing it. Consulted only when the build binds
+ * `%tr::graph::default_config_t::kFaultInjection` (#1719); a default build carries no branch
+ * for it and emits no definition of it.
  */
 struct write_fault_inject_hook_t {
     /** @brief The armed hook, or null when no test has armed it. */
@@ -380,7 +383,10 @@ static_assert(sizeof(posix_endpoint_t) == sizeof(wait_source_t) + 3 * sizeof(voi
  * and the rest goes on the peer's next turn, so a part write never desyncs the framing.
  *
  * **One open per peer session:** a dialer's peer opens once, in its constructor; a
- * listener's stays closed until an accept publishes the fd, and opens once there. Each open
+ * listener's stays closed until an accept publishes the fd, and opens once there. A dialer's
+ * connect does not block (#2857): @ref start_dial starts it, and the connection's first
+ * readiness turn finishes it (@ref finish_dial). Until then a send is held, as one the socket
+ * cannot take yet, and goes out on that turn. Each open
  * is closed once, at the peer's teardown or in the destructor. A send with no peer sheds,
  * counted.
  *
@@ -531,9 +537,15 @@ class stream_endpoint_t : protected posix_endpoint_t {
      *        the last check is frozen. A frozen peer is shut down inside its writer role, so
      *        the driving thread runs the ordinary teardown, and counted in
      *        @ref frozen_closed_.
+     * A connect still in flight owes the connection, and one that moved nothing for a window
+     * is abandoned (#2857): its socket is shut down where the platform allows, and the link
+     * goes down at once whether it does or not (lwIP cannot shut a connect in flight down;
+     * that socket ends when lwIP's own connect gives up, and is closed then).
+     * @param abandoned Set when this call abandoned a connect: the caller reports the link
+     *                  down, with no lock held.
      * @return When the peer is next due, 0 when it owes nothing or was closed.
      */
-    std::uint64_t sweep_one(std::uint64_t now, std::uint64_t deadline);
+    std::uint64_t sweep_one(std::uint64_t now, std::uint64_t deadline, bool* abandoned = nullptr);
 
     /** @brief Record @p s 's bytes in @p moved, a peer's TX progress flag (#2198); returns
      *         @p s. */
@@ -571,13 +583,19 @@ class stream_endpoint_t : protected posix_endpoint_t {
             peer_, lane, frame,
             [&] {
                 fd = conn_fd_.load(std::memory_order_acquire);
-                // No live peer (still dialing, or torn down) => a counted drop.
+                // No peer (the dial failed, or torn down) => a counted drop; a connect in
+                // flight => held, moved on the turn that finishes it (#2857); an abandoned one
+                // => a counted drop.
                 if (fd < 0) return egress_step_t{0, false, true};
+                if (const std::uint8_t d = dial_.load(std::memory_order_acquire); d != kDialNone)
+                    return egress_step_t{0, d == kDialing, d != kDialing};
                 return note_moved(tx_moved_, std::forward<Direct>(direct)(fd));
             },
             [&](const egress_frame_t& f, std::size_t off) {
                 fd = conn_fd_.load(std::memory_order_acquire);
                 if (fd < 0) return egress_step_t{0, false, true};
+                if (const std::uint8_t d = dial_.load(std::memory_order_acquire); d != kDialNone)
+                    return egress_step_t{0, d == kDialing, d != kDialing};
                 return note_moved(tx_moved_, write_frame(fd, f, off));
             },
             [&] { condemn_fd(fd); }, [this] { arm_write(src_); },
@@ -621,6 +639,41 @@ class stream_endpoint_t : protected posix_endpoint_t {
     /** @brief After a flush, set write interest on @p s to whether @p peer still holds a
      *         frame, then re-arm it if a sender held one meanwhile (driving thread). */
     void disarm_flushed(wait_source_t& s, const egress_peer_t& peer);
+
+    /**
+     * @brief Start a dialer's connect of @p fd to @p to , never waiting (#2857): the socket is
+     *        made nonblocking, the connect begun, and @p fd published as the connection while
+     *        it is in flight (@ref dial_).
+     *
+     * The connection's first readiness turn finishes it (@ref finish_dial); until then the
+     * link's @ref tr::net::transport_t::link_up is false and a send is held. Nothing reads a
+     * clock: a connect the network never answers resolves on the application's @ref sweep_one,
+     * which abandons it (the link goes down at once, and every send after is shed), on a
+     * teardown, or when the platform's own connect gives up.
+     * @return False when the connect was refused at once: @p fd is closed, and the dial did not
+     *         start.
+     */
+    [[nodiscard]] bool start_dial(int fd, const ::sockaddr* to, ::socklen_t len);
+
+    /** @brief How a dial's readiness turn ended (@ref finish_dial). */
+    enum class dial_turn_t : std::uint8_t {
+        UP,        /**< @brief The connect completed: the link is up. */
+        FAILED,    /**< @brief It failed: the caller departs and reports the link down. */
+        ABANDONED, /**< @brief The liveness check gave it up and reported the down already:
+                        the caller departs and reports nothing. */
+    };
+
+    /**
+     * @brief The dialing connection's readiness turn (driving thread): ask the socket how
+     *        its connect ended. On success the connection is up and its held sends go out on
+     *        this turn.
+     */
+    [[nodiscard]] dial_turn_t finish_dial(int fd);
+
+    /** @brief True from a dialer's construction until its connect has ended (#2857). */
+    [[nodiscard]] bool dial_pending() const noexcept {
+        return dial_.load(std::memory_order_acquire) != kDialNone;
+    }
 
     /**
      * @brief The ONE peer departed (driving thread): stop waiting on its connection, move the
@@ -685,6 +738,17 @@ class stream_endpoint_t : protected posix_endpoint_t {
      *         last turn (#2812), in the same hole. Set by @ref peer_turn, cleared by
      *         @ref teardown_peer. */
     std::atomic<bool> rx_owed_{false};
+    /** @brief @ref dial_ : no connect in flight (connected, or none dialled). */
+    static constexpr std::uint8_t kDialNone = 0;
+    /** @brief @ref dial_ : a connect is in flight. */
+    static constexpr std::uint8_t kDialing = 1;
+    /** @brief @ref dial_ : the connect ended without a connection and its down is reported. */
+    static constexpr std::uint8_t kDialAbandoned = 2;
+    /** @brief A dialer's connect (#2857), in the same hole: @ref kDialing from @ref start_dial
+     *         until @ref finish_dial; @ref kDialAbandoned once the liveness check gave it up
+     *         or the connect failed; @ref kDialNone again at @ref teardown_peer. Whoever moves
+     *         it off @ref kDialing reports the outcome, so a down is reported once. */
+    std::atomic<std::uint8_t> dial_{kDialNone};
     /** @brief The link's epoch. Moved by @ref depart, on the driving thread; on a multi-peer
      *         server by the departure of its last open session, under its `peers_m_`. */
     link_epoch_t epoch_;

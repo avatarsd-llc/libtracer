@@ -16,15 +16,16 @@
  *  - `tcp_transport_t(bind_port)` LISTENS. Pass `0` and the kernel picks the port;
  *    `local_port()` reports which, which is how a dialer in the same process (a test, a
  *    demo, a supervisor that spawns both halves) finds it without a hard-coded number.
- *  - `tcp_transport_t(peer_host, peer_port)` DIALS, synchronously, in the constructor.
+ *  - `tcp_transport_t(peer_host, peer_port)` DIALS: the constructor starts the connect and
+ *    returns, and the connect completes on the wait once `start_receiving()` arms it.
  *
  * Two properties follow from "the role is the constructor", and both are load-bearing:
  *
- *  1. **`ok()` is the CAME-UP predicate, and it is role-specific** (#1059): on LISTEN it
- *     answers "did the bind succeed", on DIAL "did the connect succeed". It is answered
- *     once, right after construction, and never reverts. `link_up()` is the different
- *     question — is the connection alive RIGHT NOW — and after a teardown the two diverge:
- *     `ok()` stays true (the link DID come up), `link_up()` goes false.
+ *  1. **`ok()` is the CONSTRUCTED predicate, and it is role-specific** (#1059): on LISTEN
+ *     it answers "did the bind succeed", on DIAL "did the dial start" (#2857). It is
+ *     answered once, right after construction, and never reverts. `link_up()` is the
+ *     different question — is the connection alive RIGHT NOW: a dial is `ok()` before its
+ *     connect completes, and after a teardown `ok()` stays true while `link_up()` goes false.
  *  2. **Direction is not a property of the link.** The route the FWD plane grows into a
  *     frame's `src` is what makes a reply routable, not which end opened the socket, so
  *     both directions are demonstrated here over the one connection.
@@ -124,12 +125,13 @@ int main() {
     const std::uint16_t port = listener.local_port();
     check(ok, port != 0, "local_port() resolved the ephemeral 0 to a real port");
 
-    // DIAL. The connect runs inside the constructor, so ok() answers for it on return.
+    // DIAL. The constructor starts the connect; ok() says it started, and link_up() rises
+    // once it completes on the wait, which start_receiving() arms.
     sink_t at_dialer;
     tcp_transport_t dialer("127.0.0.1", port);
     dialer.set_receiver(at_dialer);
     dialer.start_receiving();
-    check(ok, dialer.ok(), "DIAL came up — the connect succeeded");
+    check(ok, dialer.ok(), "DIAL started — the connect is under way");
 
     // Past bring-up neither end is privileged: the same call, both ways, through a reference
     // that has forgotten which constructor ran.

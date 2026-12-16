@@ -90,7 +90,20 @@ struct fake_sock_t final : tr::net::transport_t {
     void die() { notify_down(); }
     /** @brief The connection coming up: fire the link-state notifier with `up = true`
      *         (#2147). */
-    void come_up() { notify_up(); }
+    void come_up() {
+        in_flight.store(false);
+        notify_up();
+    }
+
+    /** @brief A dial whose connect is still in flight (#2857): not up until @ref come_up. */
+    std::atomic<bool> in_flight{false};
+    [[nodiscard]] bool link_up() const noexcept override { return !in_flight.load(); }
+    /** @brief Set once the engine wired its notifier and started the socket. */
+    std::atomic<bool> started{false};
+    [[nodiscard]] bool start_receiving() override {
+        started.store(true);
+        return true;
+    }
 };
 
 /**
@@ -107,6 +120,8 @@ struct dial_script_t {
                                                  in-flight-attempt join is bounded, the
                                                  way a real connect deadline bounds it. */
     int attempts = 0;                /**< @brief Factory runs so far. */
+    bool in_flight = false;          /**< @brief Build each socket with its connect in
+                                                 flight (#2857), not up at construction. */
     std::vector<fake_sock_t*> built; /**< @brief Every socket ever constructed. */
     tr::net::conn_settings_t last;   /**< @brief The settings the factory last saw. */
 
@@ -161,6 +176,7 @@ void declare_fake_engine_module(transport_vertex_t& net, dial_script_t& script) 
             s->outcomes.pop_front();
             if (!up) return std::unexpected(status_t::TRANSPORT_DOWN);
             auto sock = tr::mem::make_poly<fake_sock_t>(src);
+            sock->in_flight.store(s->in_flight);
             s->built.push_back(sock.get());
             return sock;
         },
@@ -702,6 +718,108 @@ void test_unclocked_heal_retries_on_events() {
         check(script.attempts == 3, "one attempt per event");
     }
     (void)net.release_link("net/fake-client/a");
+    (void)net.release_link("net/fake-client/a");
+}
+
+/**
+ * @brief #2857 — traffic during a dial in flight is remembered: if that dial fails, ONE retry
+ *        starts at once, as the traffic would have started it. That retry consumes the
+ *        memory: when it is refused at once, nothing retries again until another event.
+ */
+void test_traffic_during_a_dial_retries_once() {
+    std::printf("#2857: traffic during a dial in flight earns exactly one immediate retry:\n");
+    dial_script_t script;  // outlives `net`: the engine's factory copy holds its address
+    graph_t node;
+    fwd_router_t router(node);
+    transport_vertex_t net(node, router);
+    declare_fake_engine_module(net, script);
+    const script_guard_t guard{script};
+    (void)node.write(path_t("/net/fake-client/conn"), fake_spec("a", /*backoff_ms=*/1));
+    tr::net::transport_t* const link = tr::testing::link_of(net, "net/fake-client/a");
+    const auto attempts = [&] {
+        const std::lock_guard l(script.m);
+        return script.attempts;
+    };
+    const auto quiet = [] {  // a spinning retry would dial thousands of times in this window
+        const auto until = std::chrono::steady_clock::now() + 100ms;
+        while (std::chrono::steady_clock::now() < until) std::this_thread::yield();
+    };
+
+    script.script(true);
+    check(net.acquire_link("net/fake-client/a").has_value(), "acquire_link takes the hold");
+    check(await_state(node, "/net/fake-client/a", link_state_t::UP), "the first dial came UP");
+
+    // The loss starts one attempt, whose connect stays in flight.
+    {
+        const std::lock_guard l(script.m);
+        script.in_flight = true;
+    }
+    script.script(true);
+    script.built[0]->die();
+    check(script.await_attempts(2), "the loss started one attempt");
+    check(await_state(node, "/net/fake-client/a", link_state_t::RECONNECTING),
+          "RECONNECTING while its connect is in flight");
+    const std::byte frame[1] = {std::byte{0x00}};
+    link->send(frame);  // traffic during the dial: remembered, not a second dial
+    quiet();
+    check(attempts() == 2, "no second dial while one is in flight");
+
+    // That connect is refused: the remembered traffic starts ONE retry, at once...
+    script.script(false);  // ...which the factory refuses at once.
+    script.built[1]->die();
+    check(script.await_attempts(3), "the refused connect was followed by one immediate retry");
+    quiet();
+    check(attempts() == 3, "and that retry, refused at once, did not re-arm itself");
+    check(await_state(node, "/net/fake-client/a", link_state_t::RECONNECTING), "RECONNECTING");
+
+    // Only another event starts the next one. Its connect stays in flight too, and traffic
+    // during it is remembered again.
+    script.script(true);
+    link->send(frame);
+    check(script.await_attempts(4), "the next traffic started the next attempt");
+    link->send(frame);
+    // Refused: the remembered traffic's one retry, whose own connect is refused in turn.
+    script.script(true);
+    script.built[2]->die();
+    check(script.await_attempts(5), "one immediate retry for the traffic during attempt 4");
+    script.built[3]->die();
+    quiet();
+    check(attempts() == 5, "that retry's own refusal starts nothing: the memory was spent");
+
+    {
+        const std::lock_guard l(script.m);
+        script.in_flight = false;
+    }
+    script.script(true);
+    link->send(frame);
+    check(script.await_attempts(6), "the next traffic started the next attempt");
+    check(await_state(node, "/net/fake-client/a", link_state_t::UP), "which came UP");
+    check(attempts() == 6, "one attempt per event, and one per remembered traffic");
+
+    // Traffic while the attempt is still being built (before the engine holds its socket)
+    // is remembered the same way.
+    {
+        const std::lock_guard l(script.m);
+        script.in_flight = true;
+    }
+    script.built[4]->die();
+    check(script.await_attempts(7), "the loss started one attempt");
+    link->send(frame);  // the factory is still running
+    script.script(true);
+    const auto started7 = [&] {
+        const std::lock_guard l(script.m);
+        return script.built.size() == 6 && script.built[5]->started.load();
+    };
+    while (!started7()) std::this_thread::yield();
+    {
+        const std::lock_guard l(script.m);
+        script.in_flight = false;  // the retry connects at once
+    }
+    script.script(true);
+    script.built[5]->die();
+    check(script.await_attempts(8), "its failure was followed by one immediate retry");
+    check(await_state(node, "/net/fake-client/a", link_state_t::UP), "which came UP");
+    check(attempts() == 8, "exactly one");
     (void)net.release_link("net/fake-client/a");
 }
 
@@ -1389,6 +1507,7 @@ int main() {
     test_remove_while_healing_tears_down();
     test_backoff_runs_on_the_app_now();
     test_unclocked_heal_retries_on_events();
+    test_traffic_during_a_dial_retries_once();
     test_routed_subscription_holds_the_link();
     test_each_routed_subscription_is_one_hold();
     test_retiring_the_producer_releases_its_holds();

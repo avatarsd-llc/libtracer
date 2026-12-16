@@ -2479,6 +2479,16 @@ if(LIBTRACER_NET_PLANE AND LIBTRACER_TRANSPORT_TCP)
     target_link_libraries(tcp_test PRIVATE libtracer)
     libtracer_test_warnings(tcp_test)
     add_test(NAME tcp COMMAND tcp_test)
+    # #2857 — a tcp dial never blocks its caller: the connect completes on the wait, a silent
+    # server is ended by the application's liveness check or a teardown, a refusal is a
+    # link-down, and sends before the connect go out with it. `shutdown` is wrapped so one case
+    # refuses it as lwIP does for a connect in flight.
+    add_executable(tcp_dial_nonblocking_test tcp_dial_nonblocking_test.cpp)
+    target_link_libraries(tcp_dial_nonblocking_test PRIVATE libtracer)
+    target_link_options(tcp_dial_nonblocking_test PRIVATE "-Wl,--wrap=shutdown")
+    libtracer_test_warnings(tcp_dial_nonblocking_test)
+    add_test(NAME tcp_dial_nonblocking COMMAND tcp_dial_nonblocking_test)
+    set_tests_properties(tcp_dial_nonblocking PROPERTIES TIMEOUT 60)
 endif()
 
 if(LIBTRACER_NET_PLANE AND LIBTRACER_TRANSPORT_TCP)

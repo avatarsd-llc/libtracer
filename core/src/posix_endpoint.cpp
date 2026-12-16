@@ -6,6 +6,7 @@
 #include "libtracer/posix_endpoint.hpp"
 
 #include <arpa/inet.h>
+#include <fcntl.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <sys/uio.h>
@@ -389,7 +390,8 @@ egress_frame_t* stream_endpoint_t::frame_of(std::span<const ::iovec> rec,
         value);
 }
 
-std::uint64_t stream_endpoint_t::sweep_one(std::uint64_t now, std::uint64_t deadline) {
+std::uint64_t stream_endpoint_t::sweep_one(std::uint64_t now, std::uint64_t deadline,
+                                           bool* abandoned) {
     sweep_t sw{.now = now, .deadline = deadline};
     // Read before the flags and compared inside the role: a verdict the epoch moved under is void.
     const std::uint32_t epoch = epoch_.of(0);
@@ -397,7 +399,12 @@ std::uint64_t stream_endpoint_t::sweep_one(std::uint64_t now, std::uint64_t dead
     // owed is read FIRST, with acquire: each writer marks its progress before it publishes
     // what it still owes (release), so a turn that lands between the reads is seen as moved
     // whenever its debt is seen, and never closes a live peer.
-    const bool tx_owed = peer_.wants_write();
+    // A connect in flight owes the connection itself (#2857), and moves nothing until it
+    // ends: one the network never answers is frozen like a stalled frame. A connect that
+    // completes after this read and before the condemn below is closed as frozen all the same:
+    // it took the whole window, and the link reports down and heals like any frozen peer.
+    const bool dialing = dial_.load(std::memory_order_acquire) == kDialing;
+    const bool tx_owed = peer_.wants_write() || dialing;
     const bool rx_owed = rx_owed_.load(std::memory_order_acquire);
     const bool tx = tx_moved_.exchange(false, std::memory_order_relaxed);
     const bool rx = rx_moved_.exchange(false, std::memory_order_relaxed);
@@ -407,11 +414,24 @@ std::uint64_t stream_endpoint_t::sweep_one(std::uint64_t now, std::uint64_t dead
     // the flags were read in; a role somebody holds is a write in progress, and the check one
     // window on asks again.
     if (!egress_.condemn_held(
-            peer_, [this] { condemn_fd(conn_fd_.load(std::memory_order_acquire)); }, !rx && rx_owed,
+            peer_, [this] { condemn_fd(conn_fd_.load(std::memory_order_acquire)); },
+            (!rx && rx_owed) || dialing,
             [&] { return epoch_.word().load(std::memory_order_acquire) == epoch; }))
         return now + (now - deadline) + 1;
     live_since_ = now;
     frozen_closed_.fetch_add(1, std::memory_order_relaxed);
+    // An abandoned connect goes down HERE, not when its socket reports (#2857): the shutdown
+    // above ends it on a host, but lwIP cannot shut a connect in flight down, and that socket
+    // lingers until lwIP's own connect gives up. Moving the dial off kDialing makes this the
+    // one report: the driving thread's turn on that socket then closes it and reports nothing.
+    std::uint8_t was = kDialing;
+    if (dialing && abandoned != nullptr &&
+        dial_.compare_exchange_strong(was, kDialAbandoned, std::memory_order_acq_rel)) {
+        // The held sends go, and every later one is shed, counted: the link is down now. The
+        // teardown's own close of this peer then finds it closed.
+        egress_.close(peer_);
+        *abandoned = true;
+    }
     return 0;
 }
 
@@ -448,6 +468,40 @@ void stream_endpoint_t::disarm_flushed(wait_source_t& s, const egress_peer_t& pe
     if (peer.wants_write()) waiter().want_write(s, true);
 }
 
+bool stream_endpoint_t::start_dial(int fd, const ::sockaddr* to, ::socklen_t len) {
+    const int flags = ::fcntl(fd, F_GETFL, 0);
+    if (flags < 0 || ::fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0 ||
+        (::connect(fd, to, len) < 0 && errno != EINPROGRESS)) {
+        ::close(fd);
+        return false;
+    }
+    // Published before the wait sees the socket: a send from here on is held, not shed.
+    dial_.store(kDialing, std::memory_order_relaxed);
+    conn_fd_.store(fd, std::memory_order_release);
+    return true;
+}
+
+stream_endpoint_t::dial_turn_t stream_endpoint_t::finish_dial(int fd) {
+    // SO_ERROR names a connect that failed; a connected socket also has a peer. A connect the
+    // liveness check shut down reports neither on every platform, so both are asked.
+    int err = 0;
+    ::socklen_t err_len = sizeof(err);
+    ::sockaddr_storage peer{};
+    ::socklen_t peer_len = sizeof(peer);
+    const bool up = ::getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &err_len) == 0 && err == 0 &&
+                    ::getpeername(fd, reinterpret_cast<::sockaddr*>(&peer), &peer_len) == 0;
+    // A new connection moved: the liveness check starts its record from here.
+    tx_moved_.store(true, std::memory_order_relaxed);
+    rx_moved_.store(true, std::memory_order_relaxed);
+    // One mover off kDialing reports the outcome: a check that abandoned the dial first has
+    // reported its down, and a connect that completed after that is closed unreported.
+    std::uint8_t was = kDialing;
+    if (!dial_.compare_exchange_strong(was, up ? kDialNone : kDialAbandoned,
+                                       std::memory_order_acq_rel))
+        return dial_turn_t::ABANDONED;
+    return up ? dial_turn_t::UP : dial_turn_t::FAILED;
+}
+
 void stream_endpoint_t::depart() {
     waiter().detach(src_);
     src_.write.store(false, std::memory_order_relaxed);  // a next peer starts unarmed
@@ -463,6 +517,9 @@ void stream_endpoint_t::teardown_peer(int fd) {
     egress_.close(peer_);
     rx_owed_.store(false, std::memory_order_relaxed);  // a gone peer owes nothing (#2812)
     release_fd(conn_fd_, fd);
+    // Nor a connect (#2857): reset after the fd, so link_up() never reads a failed or abandoned
+    // dial as up in between.
+    dial_.store(kDialNone, std::memory_order_release);
 }
 
 void stream_endpoint_t::shut_down_stream() {

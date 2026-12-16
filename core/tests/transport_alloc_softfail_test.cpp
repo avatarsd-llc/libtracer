@@ -705,8 +705,9 @@ void test_tcp_send_iov_overflow_drops() {
     listener.set_receiver(listener_rx);
     tr::net::tcp_transport_t dialer("127.0.0.1", listener.local_port());
     dialer.set_egress_source(tr::mem::heap_source());  // raw heap (#1777)
-    check(dialer.ok(), "dialer connected");
+    check(dialer.ok(), "dialer started");
     dialer.start_receiving();
+    check(tr::testing::wait_until_up(dialer), "dialer connected (#2857)");
 
     const std::vector<std::byte> storage(kWideSpans, std::byte{0x11});
     const auto iov = wide_gather(storage, kWideSpans);
@@ -955,8 +956,9 @@ void test_tcp_send_iov_uses_injected_egress_source() {
     listener.set_receiver(listener_rx);
     tr::net::tcp_transport_t dialer("127.0.0.1", listener.local_port());
     dialer.set_egress_source(tr::mem::heap_source());  // raw heap (#1777)
-    check(dialer.ok(), "dialer connected");
+    check(dialer.ok(), "dialer started");
     dialer.start_receiving();
+    check(tr::testing::wait_until_up(dialer), "dialer connected (#2857)");
 
     const std::vector<std::byte> storage(kWideSpans, std::byte{0x72});
     const auto iov = wide_gather(storage, kWideSpans);
