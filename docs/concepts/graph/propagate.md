@@ -2,14 +2,14 @@
 
 ## In one paragraph
 
-A write is two operations. `assign` replaces a vertex's value, advances its write sequence, wakes
-any `await` on it and marks it pending; it reads no edge and sends nothing. `propagate` delivers,
-along subscription edges, the vertex's current stored value and every pending descendant in its
-subtree; it takes no value and changes nothing. `write(v, x)` is exactly `assign(v, x)` then
-`propagate(v)`. Split apart, they let a producer assign at any rate and propagate when it chooses:
-k assigns between two sweeps deliver once, with the latest value, and a sweep over a large quiet
-subtree touches only the vertices that changed. FOLD is one more choice on the same sweep: send
-the whole selection as one branch-write frame instead of one write per vertex.
+A write is two operations. `assign` replaces a vertex's value, wakes any `await` on it and marks it
+pending; it reads no edge and sends nothing. `propagate` delivers, along subscription edges, the
+vertex's current stored value and every pending descendant in its subtree; it takes no value and
+changes nothing. `write(v, x)` is exactly `assign(v, x)` then `propagate(v)`. Split apart, they let
+a producer assign at any rate and propagate when it chooses: k assigns between two sweeps deliver
+once, with the latest value, and a sweep over a large quiet subtree touches only the vertices that
+changed. FOLD is one more choice on the same sweep: send the whole selection as one branch-write
+frame instead of one write per vertex.
 
 ## The picture
 
@@ -36,9 +36,9 @@ one frame per flush rather than one per leaf.
 ## How it works
 
 **Pending, not queued.** An assign enters the vertex in the graph's pending set, ordered by
-canonical path key, so a subtree is a contiguous range of it. A sweep costs time in proportion
-to the pending vertices under its root, not the subtree's size. The write sequence is a change
-counter compared for equality only; nothing compares the value's bytes.
+canonical path key, so a subtree is a contiguous range of it. A sweep costs time in proportion to
+the pending vertices under its root, not the subtree's size. Nothing compares the value's bytes: an
+assign of the same bytes is still pending.
 
 **The root selects, the edges decide who hears.** `propagate(root)` selects which vertices flush.
 Each selected vertex is delivered to every subscriber that observes it, including subtree
