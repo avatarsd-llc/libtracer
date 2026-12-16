@@ -3,11 +3,11 @@
  * SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
  *
  * RFC-0014 §4 S5 — the link-liveness engine's body (#492). See self_heal_link.hpp for
- * the state machine; this file is the concurrency: one worker thread per engine that is
- * the sole dialer and the sole liveness publisher, a corpse list that keeps socket
+ * the state machine; this file is the concurrency: no thread of its own (#2304), one driving
+ * thread at a time that dials and publishes in order, a corpse list that keeps socket
  * destruction (a recv-thread join) off the notifier thread, and a generation stamp that
- * keeps a stale corpse's late down-report from killing a healed successor. The worker
- * waits on no timer: an event or the application's `now` releases each attempt (#2304).
+ * keeps a stale corpse's late down-report from killing a healed successor. Nothing waits on
+ * a timer: an event or the application's `now` releases each attempt.
  */
 
 #include "libtracer/self_heal_link.hpp"
@@ -39,7 +39,7 @@ using wire::tlv_node_t;
 
 self_heal_link_t::self_heal_link_t(transport_factory_t factory, conn_settings_t settings,
                                    std::span<const std::byte> raw_config, bool inner_delivers_ropes,
-                                   mem::block_source_t& src, mem::block_source_t& stack)
+                                   mem::block_source_t& src)
     : factory_(factory),
       // Defaults resolved ONCE, at bind time, so the factory and every wait in this file
       // read the same effective values (RFC-0014 §4: config overrides the engine's own
@@ -52,8 +52,7 @@ self_heal_link_t::self_heal_link_t(transport_factory_t factory, conn_settings_t 
       }()),
       raw_config_(raw_config),
       inner_ropes_(inner_delivers_ropes),
-      src_(src),
-      stack_(stack) {}
+      src_(src) {}
 
 self_heal_link_t::~self_heal_link_t() {
     assert(!on_callback_thread() && "a link's destructor runs off every callback thread");
@@ -73,11 +72,13 @@ void self_heal_link_t::set_liveness_publisher(liveness_publish_fn_t fn) {
     publish_ = fn;
 }
 
-void self_heal_link_t::born() {
-    const std::lock_guard l(m_);
+std::optional<link_state_t> self_heal_link_t::born() {
+    std::unique_lock l(m_);
     born_ = true;
+    // The owner wrote the state this thread was handed: the seat it kept comes back.
+    if (driver_ == detail::this_thread_id()) driver_ = {};
     // A demand that came before the birth write was answered and recorded; it dials now.
-    if (attempt_due_) ensure_worker_locked();
+    return drive_locked(l, true);
 }
 
 void self_heal_link_t::sock_ref_t::reset() noexcept {
@@ -96,7 +97,6 @@ void self_heal_link_t::park_locked(sock_ref_t dead) noexcept {
     if (s == nullptr) return;
     s->next_corpse = corpses_;
     corpses_ = s;
-    reap_due_ = true;
 }
 
 self_heal_link_t::sock_t* self_heal_link_t::drop_corpses(sock_t* head, bool all) noexcept {
@@ -131,7 +131,7 @@ self_heal_link_t::sock_t* self_heal_link_t::drop_corpses(sock_t* head, bool all)
 }
 
 void self_heal_link_t::keep_corpses(sock_t* kept) noexcept {
-    // Back on the list without `reap_due_`: the worker retries them at its next reap.
+    // Back on the list: the next reap retries them.
     while (kept != nullptr) {
         sock_t* const next = kept->next_corpse;
         kept->next_corpse = corpses_;
@@ -167,82 +167,73 @@ std::uint64_t self_heal_link_t::sweep(std::uint64_t now, std::uint64_t deadline)
     sweep_t sw{.now = now, .deadline = deadline};
     sock_ref_t s;
     {
-        const std::lock_guard l(m_);
+        std::unique_lock l(m_);
         clocked_ = true;  // from here on the app's `now`, not traffic, spaces the retries
-        s = inner_;
-        // A heal waits for `backoff` on the app's clock (#2304). The first call that finds the
-        // wait stamps it; one at or past the stamp releases the attempt and stamps the next, so
-        // a pending reconnect always answers a time strictly after `now`, even while the worker
-        // has not yet taken an attempt released earlier (or could not be started: retried here).
-        // A dial in flight is its own attempt: no retry is stamped over it (#2857).
-        if (state_ == link_state_t::RECONNECTING && refs_ > 0 && !inner_) {
-            if (retry_at_ == 0) {
-                retry_at_ = now + settings_.backoff_ms;
-            } else if (now >= retry_at_) {
-                retry_at_ = now + settings_.backoff_ms;
+        // The engine's one timed step, on the app's clock (#2304). A stamp is live only while
+        // its wait is: a dial in flight past `connect_timeout` is abandoned as a failed one,
+        // and a heal past `backoff` dials.
+        if (retry_at_ != 0 && now >= retry_at_) {
+            retry_at_ = 0;
+            if (inner_) {
+                lose_locked();
+            } else {
                 attempt_due_ = true;
-                ensure_worker_locked();
-                cv_.notify_all();
             }
+        }
+        (void)drive_locked(l, false);
+        // The first call that finds a wait stamps its end, and answers it until it is due: a
+        // dial in flight waits `connect_timeout` (#2857), a heal with no socket `backoff`. So
+        // a pending reconnect always answers a time strictly after `now`.
+        if (state_ == link_state_t::RECONNECTING || (inner_ && state_ != link_state_t::UP)) {
+            if (retry_at_ == 0)
+                retry_at_ = now + (inner_ ? settings_.connect_timeout_ms : settings_.backoff_ms);
             sw.due(retry_at_);
         }
+        // The application's thread is where a dead socket's destruction may wait (#2304).
+        if (!on_callback_thread()) reap_locked(l);
+        s = inner_;
     }
     if (s) sw.due(s->link->sweep(now, deadline));
     return sw.next;
 }
 
-void self_heal_link_t::acquire() {
-    const std::lock_guard l(m_);
-    if (stop_) return;
+std::optional<link_state_t> self_heal_link_t::acquire() {
+    std::unique_lock l(m_);
+    if (stop_) return {};
     ++refs_;
     // A standing binding demands reachability: kick the link toward UP without blocking the
     // caller (the §4 "bring it up and wait" verb is `await` on the vertex).
     demand_locked();
+    return drive_locked(l, true);
 }
 
-void self_heal_link_t::release() {
-    const std::lock_guard l(m_);
-    if (refs_ == 0) return;  // unbalanced release: ignored, never underflows
-    if (--refs_ != 0) return;
-    // §4: refcount → 0 → close socket, go dormant, stop retrying. An UP socket, or a dial in
-    // flight (#2857), is parked for the worker to reap and the transition published by the
-    // worker (sole publisher); a RECONNECTING loop with no socket observes refs_ == 0 at its
-    // next gate and dormants itself.
-    if (inner_) {
-        park_locked(std::move(inner_));
-        live_gen_ = 0;
-        state_ = link_state_t::DORMANT;
-        attempt_due_ = false;  // a retry `sweep` released before the heal came up is stale
-        redial_ = false;
-        publish_pending_ = true;
-        ensure_worker_locked();
-    }
-    cv_.notify_all();
+std::optional<link_state_t> self_heal_link_t::release() {
+    std::unique_lock l(m_);
+    if (refs_ == 0) return {};  // unbalanced release: ignored, never underflows
+    // §4: refcount → 0 → close socket, go dormant, stop retrying. An UP socket or a dial in
+    // flight (#2857) is closed now; a heal with no socket stops. A dial another thread is
+    // building is parked when it returns (`attempt_locked`).
+    if (--refs_ != 0 || (!inner_ && state_ != link_state_t::RECONNECTING)) return {};
+    live_gen_ = 0;
+    attempt_due_ = false;  // a retry released before the heal came up is stale
+    redial_ = false;
+    retry_at_ = 0;  // and so is any wait on the app's clock
+    set_state_locked(link_state_t::DORMANT);
+    close_locked(l, std::move(inner_));
+    return drive_locked(l, true);
 }
 
 void self_heal_link_t::halt(bool defer) {
-    // Deferred (a teardown on a thread that runs link callbacks) nothing here waits: the
-    // worker could be reaping a socket whose callback is this one, and a socket's own thread
-    // could be the one asking. The stop is still made; the destructor joins and frees what is
-    // left.
-    bool started = false;
-    {
-        const std::lock_guard l(m_);
-        stop_ = true;
-        // Claim the worker under the lock and clear the flag, so a second `stop()` (the
-        // destructor after an explicit one) joins nothing rather than joining twice.
-        started = worker_started_ && !defer;
-        if (!defer) worker_started_ = false;
-        cv_.notify_all();
-    }
-    if (started) worker_.join();
-    // Tear the sockets down with `m_` RELEASED: each destruction joins a receive thread
-    // that may itself be blocked in on_socket_down waiting for `m_`.
+    // Deferred (a teardown on a thread that runs link callbacks) nothing here waits: a
+    // socket's own thread could be the one asking. The stop is still made; the destructor
+    // frees what is left. Tear the sockets down with `m_` RELEASED: each destruction joins a
+    // receive thread that may itself be blocked in on_socket_down waiting for `m_`.
     // The live socket joins the corpses, so every socket leaves the same way: shut down here,
     // while the engine is alive, whoever holds it last.
     sock_t* dead = nullptr;
     {
         const std::lock_guard l(m_);
+        stop_ = true;
         park_locked(std::move(inner_));
         dead = std::exchange(corpses_, nullptr);
         live_gen_ = 0;
@@ -260,7 +251,7 @@ void self_heal_link_t::halt(bool defer) {
     const std::lock_guard l(m_);
     sock_t** tail = &dead;
     while (*tail != nullptr) tail = &(*tail)->next_corpse;
-    *tail = corpses_;  // a socket the worker parked meanwhile
+    *tail = corpses_;  // a socket a dial parked meanwhile
     corpses_ = dead;
 }
 
@@ -290,16 +281,18 @@ void self_heal_link_t::send(std::span<const std::span<const std::byte>> head,
 }
 
 self_heal_link_t::sock_ref_t self_heal_link_t::ready_socket() {
-    const std::lock_guard l(m_);
+    std::unique_lock l(m_);
     if (stop_) return {};
     if (state_ == link_state_t::UP && inner_) return inner_;
     // Every other state is link-down, answered at once (RFC-0014 Amendment 5): the op never
-    // waits, its frame is the caller's counted drop, and the link is kicked toward UP on the
-    // worker. A caller that must bring the link up and wait awaits `up` on the connection
-    // vertex. The worker's own publish fan-out never kicks: a subscriber of this link's
-    // liveness routed through this link would otherwise re-dial the link it just put to rest,
-    // or retry it in a loop.
-    if (detail::this_thread_id() != worker_id_) demand_locked();
+    // waits, its frame is the caller's counted drop, and the link is kicked toward UP: the
+    // dial starts here and concludes on the wait. A caller that must bring the link up and
+    // wait awaits `up` on the connection vertex. The driver's own publish fan-out never kicks:
+    // a subscriber of this link's liveness routed through this link would otherwise re-dial
+    // the link it just put to rest, or retry it in a loop.
+    if (detail::this_thread_id() == driver_) return {};
+    demand_locked();
+    (void)drive_locked(l, false);
     return {};
 }
 
@@ -316,45 +309,73 @@ void self_heal_link_t::demand_locked() {
     }
     attempt_due_ = true;
     retry_at_ = 0;  // an attempt released off the app's clock: the next wait is stamped afresh
-    ensure_worker_locked();
-    cv_.notify_all();
+    // dormant → dialing: the demand dial (first-ever or resumed), §4. Published before the
+    // dial starts, so `DIALING` always shows.
+    if (state_ == link_state_t::DORMANT) set_state_locked(link_state_t::DIALING);
 }
 
-void self_heal_link_t::worker_entry(void* self) {
-    static_cast<self_heal_link_t*>(self)->worker_main();
+void self_heal_link_t::set_state_locked(link_state_t s) noexcept {
+    state_ = s;
+    if (owed_ == kNothingOwed) owed_ = s;
 }
 
-void self_heal_link_t::ensure_worker_locked() {
-    if (stop_ || !born_ || worker_started_) return;
-    // The #1470 stack knob (0 = the platform default; every host build). On ESP-IDF the
-    // stack is drawn with its control block from the engine's thread-stack store (#2288,
-    // `link_memory_t::stack`, default `mem::stack_source()`), never from `src_`, the sockets'
-    // store, which on an MCU is the shared value arena. A
-    // refused spawn, from the source or the platform, leaves the engine unworkered (counted
-    // in that source's census) and the next transition tries again. Never a throw: a
-    // `std::thread` spawn failure is a `std::abort()` under -fno-exceptions.
-    worker_started_ = worker_.start(&self_heal_link_t::worker_entry, this,
-                                    kSelfHealWorkerStackBytes, "tr_heal", stack_);
-}
-
-void self_heal_link_t::publish_unlocked(std::unique_lock<tr::mutex_t>& l, link_state_t s) {
-    // Snapshot the sink and publish with `m_` RELEASED: the write fans out to
-    // subscribers under graph locks, and a subscriber edge routed through THIS link
-    // re-enters `send` (which takes `m_`).
-    const liveness_publish_fn_t fn = publish_;
+void self_heal_link_t::close_locked(std::unique_lock<tr::mutex_t>& l, sock_ref_t dead) {
+    if (!dead) return;
+    // A hold of our own across the unlock: the list's hold stays the last (see `sock_ref_t`).
+    const sock_ref_t closing = dead;
+    park_locked(std::move(dead));
     l.unlock();
-    if (fn) {
-        // The publish delivers the link's callbacks (liveness subscribers): a removal made
-        // from one waits for nothing, and the worker never joins itself.
-        const callback_thread_scope_t delivering;
-        fn(s);
-    }
+    closing->link->shut_down();  // waits for no thread, on any thread (#2813)
     l.lock();
+}
+
+std::optional<link_state_t> self_heal_link_t::drive_locked(std::unique_lock<tr::mutex_t>& l,
+                                                           bool hand_out) {
+    // A thread that finds the engine driven, this one included (a publish's fan-out, or the
+    // owner's write of a state it was handed), leaves what it released to the driver's loop.
+    if (!born_ || driver_ != detail::thread_id_t{}) return {};
+    driver_ = detail::this_thread_id();
+    bool may_publish = true;
+    while (!stop_) {
+        // Publish first, so each state goes out before the dial it released. The state after
+        // it, if `state_` has moved on, is owed next.
+        if (owed_ != kNothingOwed && may_publish) {
+            const link_state_t s = std::exchange(owed_, owed_ == state_ ? kNothingOwed : state_);
+            if (hand_out) return s;  // the owner writes it, then `born` gives the seat back
+            // With `m_` RELEASED: the write fans out to subscribers under graph locks, and a
+            // subscriber edge routed through THIS link re-enters `send` (which takes `m_`).
+            // It delivers the link's callbacks (liveness subscribers): a removal made from one
+            // waits for nothing.
+            const liveness_publish_fn_t fn = publish_;
+            l.unlock();
+            bool done = true;
+            if (fn) {
+                const callback_thread_scope_t delivering;
+                done = fn(s);
+            }
+            l.lock();
+            // Refused on this thread (it holds the owner's lock): kept first, for the next
+            // driver, as the dial's own report.
+            if (!done) owed_ = s;
+            may_publish = done;
+            continue;
+        }
+        // An attempt is due only with no socket: a demand or the app's `now` remembers itself
+        // in `redial_` while a dial is in flight, and the adoption folds in one made during
+        // the build (#2857). A failed attempt heals only under a standing binding, forever
+        // (§4: no attempt cap, no terminal state); a lone one-shot's failed dial re-dormants
+        // with NO retry.
+        if (!attempt_due_ || inner_) break;
+        attempt_due_ = false;
+        if (!attempt_locked(l) && !stop_)
+            set_state_locked(refs_ > 0 ? link_state_t::RECONNECTING : link_state_t::DORMANT);
+    }
+    driver_ = {};
+    return {};
 }
 
 void self_heal_link_t::reap_locked(std::unique_lock<tr::mutex_t>& l) {
     sock_t* const dead = std::exchange(corpses_, nullptr);
-    reap_due_ = false;
     l.unlock();
     sock_t* const kept = drop_corpses(dead);  // joins receive threads — hence outside `m_`
     l.lock();
@@ -400,38 +421,38 @@ bool self_heal_link_t::wire_socket(sock_t& sock) {
 }
 
 void self_heal_link_t::on_socket_down(sock_t& sock) {
-    const std::lock_guard l(m_);
-    if (stop_) return;
+    std::unique_lock l(m_);
     // A corpse's late report (its recv thread firing after a heal already replaced it)
     // must not kill the healthy successor: only the LIVE generation's loss transitions.
-    if (sock.gen != live_gen_ || !inner_) return;
+    if (stop_ || sock.gen != live_gen_ || !inner_) return;
+    lose_locked();
+    (void)drive_locked(l, false);
+}
+
+void self_heal_link_t::lose_locked() {
     const bool was_up = state_ == link_state_t::UP;
     park_locked(std::move(inner_));
     live_gen_ = 0;
     // Loss while in use → self-heal (refcount > 0); loss with nothing bound → dormant,
-    // no background retry (§4). State flips HERE so ops fail fast immediately; the
-    // publish is the worker's (sole publisher — this runs on the socket's own thread). The
-    // loss is the event that releases the heal's first attempt; later ones wait for `backoff`
-    // on the app's clock, or for the next event when no clock drives the link (#2304). A dial
-    // that failed before it came up (#2857) is a failed attempt, and waits like one.
-    state_ = refs_ > 0 ? link_state_t::RECONNECTING : link_state_t::DORMANT;
+    // no background retry (§4). State flips HERE so ops fail fast immediately. The loss is
+    // the event that releases the heal's first attempt, dialed by the caller; later ones wait
+    // for `backoff` on the app's clock, or for the next event when no clock drives the link
+    // (#2304). A dial that failed before it came up (#2857), or that the app's clock
+    // abandoned, is a failed attempt, and waits like one.
+    set_state_locked(refs_ > 0 ? link_state_t::RECONNECTING : link_state_t::DORMANT);
     attempt_due_ = refs_ > 0 && (was_up || redial_);
     redial_ = false;
     retry_at_ = 0;
-    publish_pending_ = true;
-    ensure_worker_locked();
-    cv_.notify_all();
 }
 
 void self_heal_link_t::on_socket_up(sock_t& sock) {
-    const std::lock_guard l(m_);
+    std::unique_lock l(m_);
     // Only the live dial's up counts; one before its adoption is read off the socket there.
     if (stop_ || sock.gen != live_gen_ || !inner_ || state_ == link_state_t::UP) return;
-    state_ = link_state_t::UP;
+    set_state_locked(link_state_t::UP);
     redial_ = false;
-    publish_pending_ = true;
-    ensure_worker_locked();
-    cv_.notify_all();
+    retry_at_ = 0;  // the dial's `connect_timeout` wait ends
+    (void)drive_locked(l, false);
 }
 
 bool self_heal_link_t::attempt_locked(std::unique_lock<tr::mutex_t>& l) {
@@ -462,10 +483,11 @@ bool self_heal_link_t::attempt_locked(std::unique_lock<tr::mutex_t>& l) {
         went_down = wire_socket(*sock.get());
     }
     l.lock();
-    if (stop_ || went_down || (sock && sock->went_down.load(std::memory_order_acquire))) {
-        // Torn down concurrently, or already dead: the just-built socket is a corpse
-        // (destroyed by stop() or the reaper outside m_), never adopted.
-        park_locked(std::move(sock));
+    // Torn down concurrently, released to dormant meanwhile, or already dead: the just-built
+    // socket is a corpse, closed now and destroyed by the reap outside m_, never adopted.
+    if (stop_ || went_down || state_ == link_state_t::DORMANT ||
+        (sock && sock->went_down.load(std::memory_order_acquire))) {
+        close_locked(l, std::move(sock));
         return false;
     }
     if (!sock) return false;
@@ -477,64 +499,9 @@ bool self_heal_link_t::attempt_locked(std::unique_lock<tr::mutex_t>& l) {
     // still connecting keeps its state, DIALING or RECONNECTING, until it reports.
     redial_ = attempt_due_;
     attempt_due_ = false;
-    const bool up = inner_->link->link_up();
-    state_ = up ? link_state_t::UP : state_;
-    publish_pending_ |= up;
+    retry_at_ = 0;  // its `connect_timeout` is stamped by the next `sweep`
+    if (inner_->link->link_up()) set_state_locked(link_state_t::UP);
     return true;
-}
-
-void self_heal_link_t::worker_main() {
-    std::unique_lock l(m_);
-    worker_id_ = detail::this_thread_id();
-    for (;;) {
-        // No timeout: every wake is an event, so a dormant or backing-off link costs no
-        // wakeup at all (#2304). An attempt is released by a demand (`demand_locked`), by a
-        // loss, or by the app's `now` passing `retry_at_` (`sweep`).
-        cv_.wait(l, [&] {
-            return stop_ || reap_due_ || publish_pending_ || attempt_due_ ||
-                   (state_ == link_state_t::RECONNECTING && refs_ == 0);
-        });
-        if (stop_) break;
-        if (reap_due_) {
-            reap_locked(l);
-            continue;  // re-evaluate: state may have moved while unlocked
-        }
-        if (publish_pending_) {
-            publish_pending_ = false;
-            publish_unlocked(l, state_);
-            continue;
-        }
-        if (state_ == link_state_t::RECONNECTING && refs_ == 0) {
-            // The last standing release stops the heal (§4): dormant, no further attempt.
-            attempt_due_ = false;
-            live_gen_ = 0;
-            redial_ = false;
-            park_locked(std::move(inner_));  // a dial in flight goes with it (#2857)
-            state_ = link_state_t::DORMANT;
-            publish_unlocked(l, link_state_t::DORMANT);
-            continue;
-        }
-        // An attempt is due only with no socket: a demand or the app's `now` remembers itself
-        // in `redial_` while a dial is in flight, and the adoption folds in one made during
-        // the build (#2857).
-        attempt_due_ = false;
-        if (state_ == link_state_t::DORMANT) {
-            // dormant → dialing: the demand dial (first-ever or resumed), §4.
-            state_ = link_state_t::DIALING;
-            publish_unlocked(l, link_state_t::DIALING);
-            if (stop_) break;
-        } else if (state_ != link_state_t::RECONNECTING) {
-            continue;  // a stale release: the link came up meanwhile
-        }
-        // An adopted socket is UP already, published by the pending flag, or reports up or
-        // down when its connect ends (#2857). A failed attempt heals only under a standing
-        // binding, forever (§4: no attempt cap, no terminal state); a lone one-shot's failed
-        // dial re-dormants with NO retry.
-        if (attempt_locked(l) || stop_) continue;
-        state_ = refs_ > 0 ? link_state_t::RECONNECTING : link_state_t::DORMANT;
-        publish_unlocked(l, state_);
-    }
-    worker_id_ = {};
 }
 
 }  // namespace tr::net

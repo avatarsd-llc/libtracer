@@ -1035,7 +1035,7 @@ struct default_config_t {
 
     /**
      * @brief Whether this target carries the RFC-0014 §4 S5 LINK-LIVENESS ENGINE at all —
-     *        `self_heal_link_t`, its worker thread and its backoff/redial state machine
+     *        `self_heal_link_t` and its backoff/redial state machine
      *        (#1470).
      *
      * A `tr::net` fact, and a member HERE for the reason @ref kBusLinks is: ADR-0070's rule
@@ -1054,9 +1054,9 @@ struct default_config_t {
      * **What it costs to carry and what the default saves.** Measured by the reporter on an
      * ESP32-C6 image (riscv32, `-Os -fno-exceptions -fno-rtti`, same sdkconfig) across the
      * release that made the TU unconditional: `nm` on the linked ELF finds **4,336 B** of
-     * reachable `self_heal_link_t` symbols (`worker_main`, `attempt_locked`, `reap_locked`,
-     * …) out of a +6,224 B image bump, and **0 B** of `.dram0.bss` — the engine is code and
-     * per-instance state, not a static table.
+     * reachable `self_heal_link_t` symbols (`attempt_locked`, `reap_locked`, …) out of a
+     * +6,224 B image bump, and **0 B** of `.dram0.bss` — the engine is code and per-instance
+     * state, not a static table.
      *
      * **Default `false` — the lean choice (#1670, v0.17.0; re-rules #1548's default).** The
      * built-in `udp`/`tcp`/`ws` DIAL kinds then dial EAGERLY, exactly as they did before
@@ -1087,33 +1087,6 @@ struct default_config_t {
      * lean default into a broken build.
      */
     static constexpr bool kSelfHealLinks = false;
-
-    /**
-     * @brief Stack bytes for the link-liveness engine's worker thread; `0` = the platform
-     *        default (#1470).
-     *
-     * The worker is the sole dialer and the sole liveness publisher, so its stack has to
-     * carry a `connect()` and the publish fan-out beneath it. On a POSIX host the platform
-     * default is megabytes of lazily-committed address space and nobody has to think about
-     * it. On an RTOS target it is a REAL allocation from the heap, per link: ESP-IDF's
-     * `std::thread` is a pthread, and a pthread takes
-     * `CONFIG_PTHREAD_TASK_STACK_SIZE_DEFAULT` from a board that may have ~76 KB free —
-     * 12,288 B per link on the sdkconfig #1470's reporter measured. There was no way to
-     * size it, which made the engine unusable on such a target INDEPENDENTLY of whether the
-     * flash was affordable — the second half of #1470.
-     *
-     * Applied through `pthread_attr_setstacksize` at the spawn, which is the same mechanism
-     * `posix_endpoint_t::start` and `socketcan_link_t::start` already use for their receive
-     * threads, and which IDF's pthread honours. So it is **not** an ESP-only knob with an
-     * inert body elsewhere: glibc honours it too. A value below the platform floor makes
-     * `pthread_attr_setstacksize` return `EINVAL` and leaves the default in place — the
-     * spawn still happens, with the default stack, exactly as the two precedents behave.
-     *
-     * Left at `0` — every host build, and the default everywhere — nothing is set and the
-     * spawn is byte-for-byte the one that shipped. Override fragment:
-     * `static constexpr std::size_t kSelfHealWorkerStackBytes = 4096;`
-     */
-    static constexpr std::size_t kSelfHealWorkerStackBytes = 0;
 
     /**
      * @brief Whether every `tr::net::wait_source_t` carries its own link in the lwIP wait
@@ -1767,16 +1740,6 @@ inline constexpr bool kListedWaitSources = tr::graph::config_t::kListedWaitSourc
  * `quic` and `webtransport` factories.
  */
 inline constexpr bool kAllowInsecureTls = tr::graph::config_t::kAllowInsecureTls;
-
-/**
- * @brief Stack bytes for the link-liveness engine's worker thread; `0` = platform default.
- *
- * The transport plane's spelling of @ref tr::graph::default_config_t::kSelfHealWorkerStackBytes,
- * which carries the rationale. Its one consumer is the `pthread_attr_setstacksize` at the
- * worker spawn (`self_heal_link.cpp`).
- */
-inline constexpr std::size_t kSelfHealWorkerStackBytes =
-    tr::graph::config_t::kSelfHealWorkerStackBytes;
 
 /**
  * @brief Frames a receive context consumes back to back before it waits for its core to

@@ -378,7 +378,9 @@ menu "libtracer"
             Compile the RFC-0014 S5 link-liveness engine (self_heal_link.cpp) and
             bind kSelfHealLinks = true: a config-created DIAL connection of a
             built-in kind (udp/tcp/ws) is then minted DORMANT, dials on demand,
-            and self-heals with backoff under its own worker thread.
+            and self-heals with backoff. The engine owns no thread: its dials
+            complete on the wait module, and backoff is spaced by the application's
+            clock through the node's sweep.
 
             OFF by default since v0.17.0 (#1670), the lean choice. Measured on an
             ESP32-C6 image: 4,336 B of reachable self_heal_link_t symbols, and
@@ -388,23 +390,6 @@ menu "libtracer"
             and registering a custom self_heal_dial kind is REFUSED (the kind is
             not catalogued and a SPEC naming it answers SCHEMA_NOT_FOUND) rather
             than quietly downgraded.
-
-    config LIBTRACER_SELF_HEAL_WORKER_STACK
-        int "Link-liveness worker stack (bytes, 0 = pthread default)"
-        range 0 32768
-        default 0
-        depends on LIBTRACER_SELF_HEAL_LINKS
-        help
-            Stack size for the link-liveness engine's worker thread, PER ENGINE-
-            MANAGED CONNECTION. 0 means the platform default, which on IDF is
-            CONFIG_PTHREAD_TASK_STACK_SIZE_DEFAULT, drawn from the thread-stack
-            region (LIBTRACER_THREAD_STACKS, #2288) for every such link — 12,288 B
-            on the reporter's sdkconfig in #1470.
-
-            The worker is the sole dialer and the sole liveness publisher, so its
-            stack has to carry a connect() and the publish fan-out beneath it.
-            Size it deliberately on a board with tens of KB of free heap. A value
-            below the platform floor is ignored and the default stack is used.
 
     config LIBTRACER_CREATION_HOOKS
         bool "Let a vertex carry a creation hook (opt-in write-creates)"

@@ -325,8 +325,8 @@ class transport_vertex_t {
      *                   udp, tcp and ws factories build puts its sockets on it and owns no
      *                   thread, and the application drives it with `wait_module_t::run` on
      *                   the thread it chooses. `nullptr` (the default) changes nothing: each
-     *                   such link keeps a thread of its own. A self-healing dial still runs
-     *                   on its engine's worker. Read through @ref wait_module. Must outlive
+     *                   such link keeps a thread of its own. Read through @ref wait_module.
+     *                   Must outlive
      *                   this vertex and the `graph_t::collect()` that frees a removed link.
      */
     transport_vertex_t(graph::graph_t& graph, fwd_router_t& router,
@@ -818,8 +818,8 @@ class transport_vertex_t {
         conn_settings_t settings;
         transport_ptr_t owned;  // config-constructed socket (see class docs)
         // The S5 liveness engine, iff this connection is engine-managed (RFC-0014 §4):
-        // a non-owning view of `owned` as its concrete type, so teardown can stop the
-        // worker BEFORE the vertex retires and acquire/release can reach the refcount.
+        // a non-owning view of `owned` as its concrete type, so acquire/release can reach
+        // the refcount and phase 2 can write the states the engine hands back.
         self_heal_link_t* engine = nullptr;
         // The block the link is parked in when the connection goes; see `conn_park_t`.
         conn_park_t* park = nullptr;
@@ -871,8 +871,8 @@ class transport_vertex_t {
      * concurrent teardown is retiring. `ops_m_` is safe to hold there precisely because the
      * doors a fan-out reaches never take it. A link's own callbacks can take it, though: an
      * operation that arrived on a link runs on that link's receive path. So a teardown drops
-     * `ops_m_` too before it shuts down the link it removes (a self-heal link's shut-down may
-     * still join its worker, until #2815), once the mutation itself is done; nothing it changes
+     * `ops_m_` too before it shuts down the link it removes, once the mutation itself is done;
+     * nothing it changes
      * is left for a concurrent operation to see.
      *
      * A `LOOKUP` that collects nothing is a plain scoped lock — which is the point: every
@@ -905,8 +905,9 @@ class transport_vertex_t {
         /** @brief Collect `fwd_router_t::remove_child(name)` — the un-route, first in phase 2. */
         void unroute(mem::string_t name);
 
-        /** @brief Collect `self_heal_link_t::born()` on @p engine: it runs after the publish,
-         *         so its worker cannot report a state the birth write would overwrite (#2353). */
+        /** @brief Collect `self_heal_link_t::born()` on @p engine, with the publish to its
+         *         vertex: it runs after that write, and each state it hands back is written
+         *         in turn, so the engine reports nothing the write would overwrite (#2353). */
         void born_engine(self_heal_link_t* engine);
 
         /** @brief Collect the destruction of @p link — JOINS its receive thread — and then of
@@ -933,8 +934,8 @@ class transport_vertex_t {
 
         /**
          * @brief Phase 2: drop `ctl_m_`, then run the collected work in teardown order —
-         *        un-route, stop the engine, shut the socket down and park it, publish, let a
-         *        new engine's worker run.
+         *        un-route, stop the engine, shut the socket down and park it, publish, then
+         *        write what an engine hands back.
          *
          * `ops_m_`, if this is an `OPERATION`, is NOT dropped here: it is the destructor's,
          * so the whole mutation stays one serialized step, except before a teardown's waits on
@@ -1106,14 +1107,19 @@ class transport_vertex_t {
                                                               link_state_t state);
 
     /**
-     * @brief A self-healing connection's liveness transition, published by its engine's
-     *        worker: resolve the connection whose engine is @p engine and write @p state to
-     *        its vertex, or nothing once it is removed.
+     * @brief A self-healing connection's liveness transition, published by the thread that
+     *        drives its engine: resolve the connection whose engine is @p engine and write
+     *        @p state to its vertex, or nothing once it is removed.
      *
      * An `OPERATION` of its own, so a publish and a teardown of the same connection never
      * interleave, and no publish lands on a retired vertex.
+     * @return False, writing nothing, on a thread inside a control-plane transaction (a
+     *         fan-out of its discharge): the engine keeps the state for its next publish.
      */
-    graph::result_t<void> publish_engine_state(const self_heal_link_t* engine, link_state_t state);
+    bool publish_engine_state(const self_heal_link_t* engine, link_state_t state);
+
+    /** @brief The body of @ref acquire_link ( @p held ) and @ref release_link. */
+    [[nodiscard]] graph::result_t<void> hold_link(std::string_view name, bool held);
 
     /**
      * @brief Serializes every CONTROL-PLANE mutation here (ADR-0063 §3).
@@ -1143,8 +1149,8 @@ class transport_vertex_t {
      * Both re-entries were reachable before RFC-0014 S6 (#492), and S6's own wiring is what
      * made them live: a routing-plane subscriber of a connection's liveness drives
      * @ref acquire_link, so a publish made under a single control mutex re-entered a
-     * non-recursive lock on its own thread, and a teardown that joined the engine's worker
-     * mid-publish did the same across two threads. Both now run in phase 2 of a
+     * non-recursive lock on its own thread, and a teardown that waited on the thread
+     * publishing did the same across two threads. Both now run in phase 2 of a
      * `%ctl_txn_t`, with `ctl_m_` already released. What the class still holds `ctl_m_`
      * across — `graph_t::find` / `register_vertex_key` / `hide_from_enumeration`,
      * `fwd_router_t::add_child` — are structural mutations that dispatch nothing and join
