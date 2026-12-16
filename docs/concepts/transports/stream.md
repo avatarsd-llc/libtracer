@@ -84,7 +84,7 @@ link's budget and no one else's.
 ### Latency
 
 Not benched on this page. `bench_tcp_baseline`, `bench_transports` and `bench_tcp_fanin` measure
-TCP; their figures are on the generated Performance page. No bench yet isolates WebSocket or
+TCP; their figures are on the generated Performance page. No bench isolates WebSocket or
 QUIC; a WebSocket arm in `bench_transports` would.
 
 ### Flash and RAM per target
