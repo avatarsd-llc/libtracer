@@ -158,6 +158,11 @@ struct wait_source_t {
     std::atomic<int> fd{-1};
     /** @brief Write interest, as last armed (@ref wait_module_t::want_write). */
     std::atomic<bool> write{false};
+    /** @brief Read interest yields to write interest: while @ref write is armed the source is
+     *         not waited on for reading, so a peer whose frames are held is not read until
+     *         they drain, and TCP flow control slows it (receiver pays, #3154). Set by the owner
+     *         before @ref wait_module_t::attach and never changed while attached. */
+    bool pauses_read = false;
     /** @brief The lwIP adapter's: true while attached. Read and written only under the
      *         module's lock, which orders it: set by @ref wait_module_t::attach once the source
      *         is listed, cleared by @ref wait_module_t::disarm . An empty member on the
@@ -263,13 +268,15 @@ class wait_module_t {
     void disarm(wait_source_t& s) noexcept;
 
     /**
-     * @brief Arm or disarm write interest on @p s .
+     * @brief Arm or disarm write interest on @p s ; on a source that @ref
+     *        wait_source_t::pauses_read , read interest goes off while write interest is armed.
      *
      * A link arms it inside its egress writer role when a write leaves a frame held, so the
      * socket cannot be closed under the call, and disarms it on the driving thread once the
      * frame is out. A no-op when the interest is already as asked. Takes no lock: on `epoll`
-     * it modifies the descriptor @ref attach registered (`s.registered`, read seq_cst).
-     *
+     * it modifies the descriptor @ref attach registered (`s.registered`, read seq_cst). On the
+     * poll adapter a change made on the module's own driving thread rings nothing, since the
+     * next pass rebuilds its set anyway; from any other thread it rings once.
      */
     void want_write(wait_source_t& s, bool on) noexcept;
 
@@ -319,7 +326,9 @@ class wait_module_t {
             park_wait(firing_, f, std::memory_order_seq_cst);
         waiters_.fetch_sub(1);
     }
-    /** @brief Wake a blocked @ref run (the stop and, on the poll adapter, a set change). */
+    /** @brief Wake a blocked @ref run (the stop and, on the poll adapter, a set change made off
+     *         its driving thread: the driver rebuilds its set before it waits again, so a
+     *         change it makes itself needs no wake). */
     void ring() noexcept;
 
     /** @brief The adapter's two descriptors: the `epoll` set and its `eventfd`, or the poll

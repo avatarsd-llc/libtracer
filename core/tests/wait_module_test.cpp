@@ -217,6 +217,36 @@ void test_write_interest() {
     d.module.detach(c.src);
 }
 
+/** @brief A source that pauses its reads is not read while its write interest is armed, and
+ *         is read again once it is disarmed (#3154). */
+void test_paused_read() {
+    std::printf("-- a source that pauses reads is read only while no write is armed\n");
+    driven_t d;
+    counted_t c;
+    c.src.pauses_read = true;
+    // Its own socket is never writable here: the far end's buffer is filled first, so the
+    // armed write interest holds without firing a write turn on every pass.
+    c.src.fire = [](void* ctx, tr::net::wait_source_t&, std::uint8_t ready) {
+        auto& self = *static_cast<counted_t*>(ctx);
+        if (tr::net::readable(ready)) {
+            char b[64];
+            (void)::recv(self.pair[0], b, sizeof(b), MSG_DONTWAIT);
+            self.reads.fetch_add(1);
+        }
+    };
+    const char fill[4096] = {};
+    while (::send(c.pair[0], fill, sizeof(fill), MSG_DONTWAIT) > 0) {
+    }
+    check(d.module.attach(c.src), "attached");
+    d.module.want_write(c.src, true);
+    (void)::send(c.pair[1], "x", 1, 0);
+    check(eventually([&] { return asleep(d.tid.load()); }), "the driver is asleep");
+    check(c.reads.load() == 0, "a readable source with a write armed is not read");
+    d.module.want_write(c.src, false);
+    check(eventually([&] { return c.reads.load() == 1; }), "disarmed, it is read");
+    d.module.detach(c.src);
+}
+
 /**
  * @brief A disarmed source gets no later callback, a repeated disarm does nothing, and a
  *        re-attach delivers again.
@@ -521,6 +551,7 @@ int main() {
     std::printf("== #2147: one wait module per node ==\n");
     test_ready_and_stop();
     test_write_interest();
+    test_paused_read();
     test_write_interest_converges();
     test_disarm_no_later_callback();
     test_detach_waits_out_a_callback();
