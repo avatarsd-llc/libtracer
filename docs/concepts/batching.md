@@ -69,12 +69,12 @@ vertex. There is no batch-specific write path and no batch role.
 gets a `batch_view_t`: the sample count, each sample, and each sample's time from the base and
 its offset. The descriptor, not the record, says which shape the bytes are.
 
-```{admonition} TODO: reading a folded batch
+```{admonition} Open question: reading a folded batch
 :class: warning
 
 How a FOLD subscriber knows that a branch-write node's `VALUE` is a batch, and reads it back,
-waits on a maintainer ruling: #2394 (can a FOLD subscriber read a folded batch). Until it is
-ruled, this page shows only the standalone read-back.
+is open: [#2394](https://github.com/avatarsd-llc/libtracer/issues/2394) (can a FOLD subscriber
+read a folded batch). This page shows only the standalone read-back.
 ```
 
 ## Worked example
@@ -205,7 +205,7 @@ the header in [reference 01 §Frame layout](../reference/01-data-format.md#frame
   policy, outside the library.
 :::
 
-Next concept: transports (#2379, the transports pilot). Go deeper:
+Go deeper:
 [reference 22 §3.5](../reference/22-backpressure-and-sizing.md#35-high-rate-acquisition--recipe-c-compose--swap--push),
 then [reference 05 §User range](../reference/05-protocol-tlvs.md#user-range-0x80--0xff), then
 [v1 §3](../spec/v1.md#3-wire-format).
