@@ -9,7 +9,7 @@
  *
  * Two ownership self-checks in this tree stamp "which thread is inside this critical section"
  * and compare it later: `transport_vertex_t`'s RFC-0014 S6 control-plane seam, and
- * `self_heal_link_t`'s worker re-entrancy guard. Both need an identity that **exists** wherever
+ * `self_heal_link_t`'s driver seat. Both need an identity that **exists** wherever
  * the code can run, and `std::this_thread::get_id()` is not that identity.
  *
  * @section why Why not `std::this_thread::get_id()`

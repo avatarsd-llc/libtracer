@@ -211,9 +211,10 @@ std::optional<link_state_t> self_heal_link_t::release() {
     std::unique_lock l(m_);
     if (refs_ == 0) return {};  // unbalanced release: ignored, never underflows
     // §4: refcount → 0 → close socket, go dormant, stop retrying. An UP socket or a dial in
-    // flight (#2857) is closed now; a heal with no socket stops. A dial another thread is
-    // building is parked when it returns (`attempt_locked`).
-    if (--refs_ != 0 || (!inner_ && state_ != link_state_t::RECONNECTING)) return {};
+    // flight (#2857) is closed now; a heal or a due dial with no socket stops, and a dial
+    // another thread is building finds the link DORMANT when it returns, and parks its
+    // socket (`attempt_locked`).
+    if (--refs_ != 0 || state_ == link_state_t::DORMANT) return {};
     live_gen_ = 0;
     attempt_due_ = false;  // a retry released before the heal came up is stale
     redial_ = false;
@@ -282,6 +283,10 @@ void self_heal_link_t::send(std::span<const std::span<const std::byte>> head,
 
 self_heal_link_t::sock_ref_t self_heal_link_t::ready_socket() {
     std::unique_lock l(m_);
+    if (stop_) return {};
+    // A state a refused publish left owed goes out first: a socket already up at adoption
+    // sends no up report that would carry it.
+    if (owed_ != kNothingOwed) (void)drive_locked(l, false);
     if (stop_) return {};
     if (state_ == link_state_t::UP && inner_) return inner_;
     // Every other state is link-down, answered at once (RFC-0014 Amendment 5): the op never
