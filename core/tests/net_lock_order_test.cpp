@@ -255,13 +255,19 @@ struct standing_binding_t {
     std::atomic<int> deliveries{0}; /**< @brief Liveness values seen. */
     std::atomic<int> reentries{0};  /**< @brief Control-plane calls that RETURNED. */
     std::atomic<bool> held{false};  /**< @brief Whether the hold is currently taken. */
+    /** @brief Hold changes left: one take and one give back. A binding that took the hold on
+     *         every `DORMANT` and gave it back on every `DIALING` would drive the link round
+     *         that loop for as long as it is subscribed, on whichever thread publishes. */
+    std::atomic<int> toggles{2};
 
     /** @brief One liveness delivery: re-enter the control plane, both doors. */
     void operator()(const tr::graph::value_t&) {
         deliveries.fetch_add(1);
         // Both the refcount seam and a plain reader — a routing plane drives both, and
         // both take `ctl_m_`.
-        if (held.exchange(true)) {
+        if (toggles.fetch_sub(1) <= 0) {
+            // Both doors are exercised; the reads below still re-enter on every delivery.
+        } else if (held.exchange(true)) {
             (void)net.release_link(qualified);
             held.store(false);
         } else {
