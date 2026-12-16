@@ -260,7 +260,8 @@ A condensed contract a coding agent can execute against:
 - [ ] If the tree is dynamic, pair every creation path with a retirement policy.
 - [ ] Keep proprietary logic behind the vertices; publish nothing but bytes,
       names, and legible descriptions.
-- [ ] Do none of the things in the table above.
+- [ ] Do none of the things in the table under
+      [What a custom device never does](#what-a-custom-device-never-does).
 
 For a complete, resource-budgeted embedded application of this checklist, continue
 to the [production ESP32 node example](esp32-production-node.md).

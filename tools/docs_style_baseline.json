@@ -275,8 +275,7 @@
  },
  "docs/agents/pr-review.md": {
   "avoid-phrase": 1,
-  "line-length": 4,
-  "restatement": 2
+  "line-length": 4
  },
  "docs/capability-matrix.md": {
   "own-site-link": 1
@@ -482,8 +481,7 @@
  "docs/reference/00-overview.md": {
   "avoid-phrase": 1,
   "line-length": 51,
-  "own-site-link": 5,
-  "restatement": 4
+  "own-site-link": 5
  },
  "docs/reference/02-graph-model.md": {
   "avoid-phrase": 2,
@@ -503,7 +501,7 @@
  "docs/reference/07-host-embedding.md": {
   "line-length": 56,
   "own-site-link": 6,
-  "restatement": 2
+  "restatement": 1
  },
  "docs/reference/08-views-and-ownership.md": {
   "line-length": 108

@@ -727,7 +727,7 @@ A retired path may be **revived** by a later registration, the owner's own or a 
 
 #### Retirement notification
 
-**A composite subscriber is never told that a child went away.** On the `live → retired` transition the vertex delivers nothing along any subscription edge: no tombstone record, no `STATUS`, no `NOT_FOUND` at the child's path, no snapshot diff. The ACL ([05 §ACL](05-protocol-tlvs.md)) gates the *right* to write; it defines no removal *notification* (the `DELETE` access-mask bit it once had was retired by RFC-0036 §3.1), and no other mechanism supplies one. Enumeration agrees with the silence: a retired child MUST NOT appear in `read(<parent>:children[])`, exactly as a child that was never created.
+**A composite subscriber is never told that a child went away.** On the `live → retired` transition the vertex delivers nothing along any subscription edge: no tombstone record, no `STATUS`, no `NOT_FOUND` at the child's path, no snapshot diff. The ACL ([05 §ACL](05-protocol-tlvs.md)) gates the *right* to write; it defines no removal *notification* (RFC-0036 §3.1 retired the `DELETE` access-mask bit), and no other mechanism supplies one. Enumeration agrees with the silence: a retired child MUST NOT appear in `read(<parent>:children[])`, exactly as a child that was never created.
 
 The consequence is asymmetry. Appearance is observable, because whatever creates a vertex — a creation hook acting on a write, a creator-endpoint create — is itself a write, and it bubbles to every subtree subscriber. Disappearance is observable only by **polling** — re-reading the parent's member list, or reading the child's path and finding `not_found`.
 

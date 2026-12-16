@@ -210,9 +210,10 @@ available on this axis — more serious than anything in 2f or 2g.
    node and lets a publisher write from an ISR.** A string-taking overload on a
    hot path, or a parse inside `write`, is a hard finding.
 
-Also conformance-bearing, from the same document's SHALL list, and each worth a
-direct check when the diff touches it: the **same-substrate invariant** (any
-mix/split/concat followed by serialization MUST produce the same bytes as fresh
+Also worth a direct check when the diff touches it, from the reference
+implementation's properties in 00-overview (compatibility itself is
+[v1 §4](../spec/v1.md#4-conformance)): the **same-substrate invariant** (any
+mix/split/concat followed by serialization produces the same bytes as fresh
 construction); **subtree subscription** semantics (every subscription observes
 its vertex *and all descendants*, RFC-0005); **unknown type codes treated
 safely**; and `FWD` hop mechanics (strip the whole leading `dst` **mount run**,
