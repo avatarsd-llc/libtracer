@@ -49,6 +49,7 @@
 #include "libtracer/mem_source.hpp"
 #include "libtracer/tlv_emit.hpp"
 #include "libtracer/tracer.hpp"
+#include "peer_link_by_name.hpp"
 #include "test_support.hpp"
 #include "tlv_tree.hpp"  // host-only owning tree (#1829)
 
@@ -608,6 +609,9 @@ struct bus_link_impl_t : transport_t, tr::net::bus_link_t {
     void send(std::span<const std::byte>) override { ++broadcasts; }
     void send(std::span<const std::span<const std::byte>>) override { ++broadcasts; }
     tr::net::bus_link_t* bus() override { return this; }
+    transport_t* peer_link_of(tr::net::peer_handle_t p) override {
+        return tr::testing::peer_link_by_name(*this, p);
+    }
     transport_t* peer_link(std::string_view) override { return nullptr; }
     void enumerate_peers(const tr::net::bus_link_t::peer_visitor_t&) const override {}
     [[nodiscard]] std::string_view peer_name(tr::net::peer_handle_t,

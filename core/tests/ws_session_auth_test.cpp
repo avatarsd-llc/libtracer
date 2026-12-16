@@ -1,0 +1,394 @@
+/*
+ * SPDX-License-Identifier: Apache-2.0
+ * SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
+ */
+/**
+ * @file
+ * @brief #2152: the WebSocket server's admission and in-band authentication. The admission
+ *        hook sees the handshake's bytes; a pending session reaches its auth hook and nothing
+ *        else, is held to the pending message cap, and is closed at its deadline by the
+ *        application's liveness check, called from a thread that is not the server's.
+ */
+
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+#include <array>
+#include <atomic>
+#include <cerrno>
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <span>
+#include <string>
+#include <string_view>
+#include <thread>
+#include <vector>
+
+#include "libtracer/config.hpp"
+#include "libtracer/transport_ws.hpp"
+#include "test_support.hpp"
+
+namespace {
+
+using tr::net::ws_admission_t;
+using tr::net::ws_auth_result_t;
+using tr::net::ws_auth_verdict_t;
+using tr::net::ws_server_transport_t;
+using tr::testing::check;
+
+constexpr std::string_view kUpgrade =
+    "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+    "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n";
+
+/** @brief A raw client: the upgrade, masked frames out, the server's frames in. */
+struct client_t {
+    int fd = -1;
+    std::string head;  // the handshake reply, through its blank line
+    std::vector<std::byte> rest;
+
+    explicit client_t(std::uint16_t port, std::string_view req = kUpgrade) {
+        fd = ::socket(AF_INET, SOCK_STREAM, 0);
+        sockaddr_in addr{};
+        addr.sin_family = AF_INET;
+        addr.sin_port = htons(port);
+        ::inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
+        if (::connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) < 0) return;
+        timeval tv{.tv_sec = 2, .tv_usec = 0};
+        ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+        (void)::send(fd, req.data(), req.size(), MSG_NOSIGNAL);
+        char c;
+        while (!head.ends_with("\r\n\r\n") && ::recv(fd, &c, 1, 0) == 1) head.push_back(c);
+    }
+    ~client_t() { ::close(fd); }
+    client_t(const client_t&) = delete;
+    client_t& operator=(const client_t&) = delete;
+
+    [[nodiscard]] bool upgraded() const { return head.starts_with("HTTP/1.1 101"); }
+
+    /** @brief One masked frame of @p op carrying @p payload (any length up to 64 KiB). */
+    void send_frame(std::uint8_t op, std::string_view payload) const {
+        std::vector<std::byte> f{std::byte(0x80U | op)};
+        if (payload.size() < 126) {
+            f.push_back(std::byte(0x80U | payload.size()));
+        } else {
+            f.push_back(std::byte(0x80U | 126U));
+            f.push_back(std::byte(payload.size() >> 8));
+            f.push_back(std::byte(payload.size() & 0xFFU));
+        }
+        const std::array<std::byte, 4> mask{std::byte(1), std::byte(2), std::byte(3), std::byte(4)};
+        f.insert(f.end(), mask.begin(), mask.end());
+        for (std::size_t i = 0; i < payload.size(); ++i)
+            f.push_back(std::byte(payload[i]) ^ mask[i % 4]);
+        (void)::send(fd, f.data(), f.size(), MSG_NOSIGNAL);
+    }
+    void send_binary(std::string_view payload) const { send_frame(0x2, payload); }
+
+    /** @brief The next whole server frame: its opcode and payload; op 0xFF when the stream
+     *         ended or timed out first. */
+    struct frame_t {
+        std::uint8_t op = 0xFF;
+        std::string payload;
+    };
+    frame_t next() {
+        const auto need = [&](std::size_t n) {
+            std::byte buf[512];
+            while (rest.size() < n) {
+                const ssize_t got = ::recv(fd, buf, sizeof(buf), 0);
+                if (got <= 0) return false;
+                rest.insert(rest.end(), buf, buf + got);
+            }
+            return true;
+        };
+        if (!need(2)) return {};
+        std::size_t len = std::to_integer<std::size_t>(rest[1]) & 0x7FU;
+        std::size_t at = 2;
+        if (len == 126) {
+            if (!need(4)) return {};
+            len = (std::to_integer<std::size_t>(rest[2]) << 8) |
+                  std::to_integer<std::size_t>(rest[3]);
+            at = 4;
+        }
+        if (!need(at + len)) return {};
+        frame_t f{static_cast<std::uint8_t>(std::to_integer<unsigned>(rest[0]) & 0x0FU),
+                  std::string(reinterpret_cast<const char*>(rest.data() + at), len)};
+        rest.erase(rest.begin(), rest.begin() + static_cast<std::ptrdiff_t>(at + len));
+        return f;
+    }
+    /** @brief The close code of the next frame, which must be a CLOSE; 0 otherwise. */
+    std::uint16_t close_code() {
+        const frame_t f = next();
+        if (f.op != 0x8 || f.payload.size() < 2) return 0;
+        return static_cast<std::uint16_t>((std::uint8_t(f.payload[0]) << 8) |
+                                          std::uint8_t(f.payload[1]));
+    }
+    /** @brief True when the server closed the stream (an end or a reset, not the timeout). */
+    bool closed() {
+        char c;
+        const ssize_t n = ::recv(fd, &c, 1, 0);
+        return n == 0 || (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK);
+    }
+};
+
+/** @brief Poll @p pred for up to two seconds. */
+template <class P>
+bool eventually(P pred) {
+    for (int i = 0; i < 400; ++i) {
+        if (pred()) return true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    return pred();
+}
+
+/** @brief The application: an admission verdict, a credential "let-me-in", and a record of
+ *         what reached the graph. */
+struct app_t {
+    ws_admission_t verdict = ws_admission_t::ADMIT;
+    std::atomic<int> admissions{0};
+    std::atomic<int> auths{0};
+    std::atomic<int> delivered{0};
+    std::string subject = "user:alice";
+    std::string request;
+
+    static ws_admission_t admit(void* ctx, int, std::span<const std::byte> req) {
+        auto& a = *static_cast<app_t*>(ctx);
+        a.request.assign(reinterpret_cast<const char*>(req.data()), req.size());
+        a.admissions.fetch_add(1);
+        return a.verdict;
+    }
+    static ws_auth_result_t auth(void* ctx, int, std::span<const std::byte> payload) {
+        auto& a = *static_cast<app_t*>(ctx);
+        a.auths.fetch_add(1);
+        const std::string_view said(reinterpret_cast<const char*>(payload.data()), payload.size());
+        static constexpr std::string_view kMore = "more";
+        if (said == "hello")
+            return {.verdict = ws_auth_verdict_t::CONTINUE,
+                    .reply = std::as_bytes(std::span(kMore.data(), kMore.size()))};
+        if (said == "let-me-in")
+            return {.verdict = ws_auth_verdict_t::ACCEPT, .subject = a.subject};
+        return {.verdict = ws_auth_verdict_t::REJECT};
+    }
+    void operator()(std::span<const std::byte>) { delivered.fetch_add(1); }
+};
+
+tr::net::ws_server_config_t config_of(app_t& app, bool auth = true) {
+    tr::net::ws_server_config_t cfg{};
+    cfg.admission = {.fn = &app_t::admit, .ctx = &app};
+    if (auth) cfg.auth = {.fn = &app_t::auth, .ctx = &app};
+    return cfg;
+}
+
+std::size_t listed(const ws_server_transport_t& server) {
+    std::size_t n = 0;
+    server.enumerate_peers([&](std::string_view) { ++n; });
+    return n;
+}
+
+void test_admission_refuses() {
+    std::printf("-- the admission hook sees the request; REFUSE closes with no 101\n");
+    app_t app;
+    app.verdict = ws_admission_t::REFUSE;
+    ws_server_transport_t server{0, config_of(app)};
+    client_t c{server.local_port()};
+    check(!c.upgraded() && c.head.empty(), "no 101 was written");
+    check(app.admissions.load() == 1 && app.request == kUpgrade, "the hook saw the request");
+    check(eventually([&] { return server.stats().peers_refused == 1; }), "counted as refused");
+}
+
+void test_refuse_after_upgrade() {
+    std::printf("-- REFUSE_AFTER_UPGRADE writes the 101, then the refusal close code\n");
+    app_t app;
+    app.verdict = ws_admission_t::REFUSE_AFTER_UPGRADE;
+    tr::net::ws_server_config_t cfg = config_of(app);
+    cfg.admission.refusal_close_code = 4503;
+    ws_server_transport_t server{0, cfg};
+    client_t c{server.local_port()};
+    check(c.upgraded(), "the 101 went out");
+    check(c.close_code() == 4503, "then a CLOSE with the configured code");
+    check(c.closed(), "and the connection ended");
+    check(server.stats().peers_refused == 1, "counted as refused");
+    check(listed(server) == 0, "it was never listed");
+}
+
+void test_pending_gets_nothing_until_accepted() {
+    std::printf("-- a pending session reaches its auth hook and nothing else until ACCEPT\n");
+    app_t app;
+    ws_server_transport_t server{0, config_of(app)};
+    server.set_receiver(app);
+    client_t c{server.local_port()};
+    check(c.upgraded(), "upgraded");
+    c.send_binary("hello");
+    const client_t::frame_t more = c.next();
+    check(more.op == 0x2 && more.payload == "more", "the hook's reply came back as BINARY");
+    check(app.auths.load() == 1 && app.delivered.load() == 0, "the message reached the hook only");
+    check(listed(server) == 0, "a pending session is not listed");
+    static constexpr std::string_view kBroadcast = "broadcast";
+    server.send(std::as_bytes(std::span(kBroadcast.data(), kBroadcast.size())));
+    c.send_binary("let-me-in");
+    check(eventually([&] { return listed(server) == 1; }), "ACCEPT lists the session");
+    std::string subject;
+    std::string endpoint;
+    server.enumerate_peer_stats([&](const ws_server_transport_t::peer_stats_t& p) {
+        subject = p.subject;
+        endpoint = p.endpoint_str;
+    });
+    check(subject == "user:alice", "with the subject its credential bound");
+    check(endpoint.starts_with("127.0.0.1:"), "and its address");
+    c.send_binary("data");
+    check(eventually([&] { return app.delivered.load() == 1; }),
+          "its next frame reaches the graph");
+    check(app.auths.load() == 2, "and not the hook");
+    std::uint32_t rx_frames = 0;
+    std::uint32_t rx_bytes = 0;
+    std::uint32_t tx_frames = 0;
+    server.enumerate_peer_stats([&](const ws_server_transport_t::peer_stats_t& p) {
+        rx_frames = p.rx_frames;
+        rx_bytes = p.rx_bytes;
+        tx_frames = p.tx_frames;
+    });
+    check(rx_frames == 1 && rx_bytes == 4, "its counters show the one message the graph got");
+    check(tx_frames == 1, "and the one reply its egress took (the 101 is not a frame)");
+    check(server.tx_slots_busy() == 0 && server.tx_slot_capacity() == server.max_peers(),
+          "no egress holds a frame, of one per session");
+    server.send(std::as_bytes(std::span(kBroadcast.data(), kBroadcast.size())));
+    const client_t::frame_t got = c.next();
+    check(got.op == 0x2 && got.payload == kBroadcast,
+          "the first broadcast it sees is the one sent after ACCEPT");
+    std::string name;
+    server.enumerate_peer_stats(
+        [&](const ws_server_transport_t::peer_stats_t& p) { name = p.name; });
+    check(server.close_peer(name), "close_peer finds it");
+    check(c.close_code() == ws_server_transport_t::kCloseRevoked, "and the peer reads CLOSE 4403");
+}
+
+void test_reject_closes() {
+    std::printf("-- REJECT closes with kCloseAuthFailed\n");
+    app_t app;
+    ws_server_transport_t server{0, config_of(app)};
+    client_t c{server.local_port()};
+    c.send_binary("wrong");
+    check(c.close_code() == ws_server_transport_t::kCloseAuthFailed, "CLOSE 4401");
+    check(c.closed(), "and the connection ended");
+    check(server.stats().auth_rejected == 1, "counted in auth_rejected");
+}
+
+void test_illegal_subject_is_a_reject() {
+    std::printf("-- an ACCEPT binding a subject past kMaxSubjectChars is a REJECT\n");
+    app_t app;
+    app.subject.assign(ws_server_transport_t::kMaxSubjectChars + 1, 'x');
+    ws_server_transport_t server{0, config_of(app)};
+    client_t c{server.local_port()};
+    c.send_binary("let-me-in");
+    check(c.close_code() == ws_server_transport_t::kCloseAuthFailed, "CLOSE 4401");
+    check(server.stats().auth_rejected == 1 && listed(server) == 0, "rejected, never listed");
+}
+
+void test_admit_authenticated_skips_the_frame() {
+    std::printf("-- ADMIT_AUTHENTICATED serves at the 101 although an auth hook is set\n");
+    app_t app;
+    app.verdict = ws_admission_t::ADMIT_AUTHENTICATED;
+    ws_server_transport_t server{0, config_of(app)};
+    server.set_receiver(app);
+    client_t c{server.local_port()};
+    check(eventually([&] { return listed(server) == 1; }), "listed at once");
+    c.send_binary("data");
+    check(eventually([&] { return app.delivered.load() == 1; }),
+          "its first frame reaches the graph");
+    check(app.auths.load() == 0, "the auth hook was never asked");
+}
+
+void test_pending_cap() {
+    std::printf("-- a pending session's frame over kWsPendingMaxMessage closes it\n");
+    app_t app;
+    ws_server_transport_t server{0, config_of(app)};
+    client_t c{server.local_port()};
+    c.send_binary(std::string(tr::net::kWsPendingMaxMessage + 1, 'x'));
+    check(c.close_code() == 0 && c.closed(), "closed, the frame unread");
+    check(app.auths.load() == 0, "the hook never saw it");
+    check(server.stats().rx_dropped_oversize == 1, "counted in rx_dropped_oversize");
+    // The same size from a served session is a plain message.
+    app_t open_app;
+    ws_server_transport_t open_server{0, config_of(open_app, false)};
+    open_server.set_receiver(open_app);
+    client_t d{open_server.local_port()};
+    d.send_binary(std::string(tr::net::kWsPendingMaxMessage + 1, 'x'));
+    check(eventually([&] { return open_app.delivered.load() == 1; }), "a served session sends it");
+}
+
+void test_deadline_through_the_sweep() {
+    std::printf("-- the sweep closes a pending session at its deadline, its traffic no matter\n");
+    app_t app;
+    ws_server_transport_t server{0, config_of(app)};
+    client_t pending{server.local_port()};
+    client_t served{server.local_port()};
+    served.send_binary("let-me-in");
+    check(eventually([&] { return listed(server) == 1; }), "one session served");
+    // The application's clock, in ms: the first check stamps the pending session.
+    constexpr std::uint64_t kWindow = ws_server_transport_t::kAuthWindowMs;
+    std::uint64_t now = 100'000;
+    // The frozen-peer deadline the application passes is its own, a minute here: the auth
+    // window (the config's, 10 s) is judged apart from it.
+    constexpr std::uint64_t kLiveness = 60'000;
+    const std::uint64_t due = server.sweep(now, now - kLiveness);
+    check(due == now + kWindow + 1, "the pending session is due one window after its stamp");
+    // It keeps talking (a multi-message handshake that never ends): never extended.
+    pending.send_binary("hello");
+    check(pending.next().payload == "more", "it is answered while pending");
+    now += kWindow / 2;
+    (void)server.sweep(now, now - kLiveness);
+    check(server.stats().auth_expired == 0, "inside its window it lives");
+    now += kWindow / 2 + 1;
+    (void)server.sweep(now, now - kLiveness);
+    check(pending.close_code() == ws_server_transport_t::kCloseAuthTimeout, "CLOSE 4408");
+    check(pending.closed(), "and the connection ended");
+    check(server.stats().auth_expired == 1, "counted in auth_expired");
+    check(listed(server) == 1, "the idle served session is not closed");
+}
+
+void test_sweep_from_another_thread() {
+    std::printf("-- the sweep runs on an application thread while sessions are live\n");
+    app_t app;
+    ws_server_transport_t server{0, config_of(app)};
+    server.set_receiver(app);
+    std::atomic<bool> stop{false};
+    std::thread sweeper([&] {
+        // A window wide enough that no served session is judged frozen; the pending ones
+        // that come and go are stamped and judged under the same lock as the accepts.
+        for (std::uint64_t now = 1'000'000'000; !stop.load(); ++now) {
+            (void)server.sweep(now, now - 1'000'000'000);
+            std::this_thread::yield();
+        }
+    });
+    for (int round = 0; round < 20; ++round) {
+        client_t c{server.local_port()};
+        c.send_binary("hello");
+        (void)c.next();
+        c.send_binary("let-me-in");
+        for (int i = 0; i < 10; ++i) c.send_binary("data");
+        server.enumerate_peer_stats([](const ws_server_transport_t::peer_stats_t&) {});
+    }
+    check(eventually([&] { return app.delivered.load() == 200; }), "every frame was delivered");
+    stop.store(true);
+    sweeper.join();
+    check(server.stats().auth_expired == 0, "no session was expired by a wide window");
+}
+
+}  // namespace
+
+int main() {
+    std::printf("== #2152: WebSocket admission and in-band authentication ==\n");
+    test_admission_refuses();
+    test_refuse_after_upgrade();
+    test_pending_gets_nothing_until_accepted();
+    test_reject_closes();
+    test_illegal_subject_is_a_reject();
+    test_admit_authenticated_skips_the_frame();
+    test_pending_cap();
+    test_deadline_through_the_sweep();
+    test_sweep_from_another_thread();
+    return tr::testing::summary("ws_session_auth_test");
+}

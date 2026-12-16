@@ -56,6 +56,7 @@
 #include "libtracer/tlv_emit.hpp"
 #include "libtracer/tracer.hpp"
 #include "pair_body.hpp"
+#include "peer_link_by_name.hpp"
 #include "test_support.hpp"
 
 namespace tr::net {
@@ -122,6 +123,9 @@ class bus_sink_link_t : public sink_link_t, public tr::net::bus_link_t {
     using tr::net::bus_link_t::notify_peer_down;  // the tests play the listener's seams
     using tr::net::bus_link_t::notify_peer_up;
     void enumerate_peers(const peer_visitor_t&) const override {}
+    tr::net::transport_t* peer_link_of(tr::net::peer_handle_t p) override {
+        return tr::testing::peer_link_by_name(*this, p);
+    }
     tr::net::transport_t* peer_link(std::string_view) override { return nullptr; }
     /** @brief Names the one session the bus tests seat (slot 1, generation 2) by its routable
      *         name, as a listener does; this double never delivers through the seam (#1294). */

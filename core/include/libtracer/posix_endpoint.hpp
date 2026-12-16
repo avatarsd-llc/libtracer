@@ -925,12 +925,17 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
 
     /**
      * @brief One open session's statistics, as @ref enumerate_peer_stats hands them out
-     *        (#2997), the counterpart of the ESP-IDF httpd WebSocket link's per-peer stats.
+     *        (#2997, #2152).
      */
     struct peer_stats_t {
         std::string_view name; /**< @brief `p<slot>~<gen>`, valid during the visit only. */
         std::size_t slot = 0;  /**< @brief Slot index, stable while the session is open. */
         std::uint32_t gen = 0; /**< @brief This tenancy's generation: a new one at every accept. */
+        /** @brief The peer's address, `<ipv4>:<port>`, valid during the visit only. */
+        std::string_view endpoint_str;
+        /** @brief The session's @ref peer_subject, valid during the visit only: the identity
+         *         its credential bound, or its name when none was bound. */
+        std::string_view subject;
         /**
          * @brief READs this session was refused over the node's READ budget since it was
          *        accepted (#2890); always 0 when `config_t::kReadBudget` is 0.
@@ -940,6 +945,12 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
          * link could not attribute to a session (RFC-0010 Amendment 7).
          */
         std::uint32_t read_budget_refused = 0;
+        std::uint32_t rx_frames = 0; /**< @brief Messages from this peer handed up. */
+        std::uint32_t rx_bytes = 0;  /**< @brief Their payload bytes. */
+        std::uint32_t rx_drops = 0;  /**< @brief Messages from this peer shed or refused. */
+        std::uint32_t tx_frames = 0; /**< @brief Frames toward this peer its egress took. */
+        std::uint32_t tx_bytes = 0;  /**< @brief Their bytes, framing included. */
+        std::uint32_t tx_drops = 0;  /**< @brief Frames toward this peer its egress shed. */
     };
     /** @brief The visitor @ref enumerate_peer_stats takes, a non-owning reference to the
      *         caller's callable, called only during the visit. */
@@ -1037,7 +1048,8 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
     /**
      * @brief Close the open peer named @p peer, freeing its slot for reuse.
      *
-     * Shuts the socket down (`SHUT_RDWR`) under @ref peers_m_ (teardown un-names a slot
+     * The kind's last word first (@ref on_closing: a WS peer reads close code 4403), then
+     * shuts the socket down (`SHUT_RDWR`) under @ref peers_m_ (teardown un-names a slot
      * under the same lock before it closes the fd); the driving thread's next pass observes the
      * close and runs the IDENTICAL remote-FIN teardown, so the recycle is asynchronous (the
      * shut-down socket reports a hangup at once) and no buffer the driving thread alone
@@ -1056,6 +1068,15 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
      * no byte in it since its record fell below @p deadline is shut down exactly as
      * @ref close_peer does it, under @ref peers_m_, and counted in @ref frozen_closed. An
      * idle peer — owing nothing — is never closed.
+     *
+     * A session opened and not yet served (@ref session_base_t::pending: it owes its
+     * credential) is judged stuck at every check, so its own traffic never extends it: the
+     * first check that sees it stamps it, and the first whose deadline is past that stamp
+     * closes it, after the kind's last word (@ref on_closing). That deadline is
+     * `now - pending_window_` when the kind set a window, @p deadline otherwise.
+     *
+     * Callable from any thread: it reads and writes the sessions only under @ref peers_m_,
+     * and what it sends goes through the session's egress, which takes any sender.
      * @return When the earliest owing peer is next due, 0 when none owes.
      */
     std::uint64_t sweep(std::uint64_t now, std::uint64_t deadline) override;
@@ -1069,6 +1090,37 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
      *         peer this server has carried (#2198). */
     [[nodiscard]] std::size_t frozen_closed() const noexcept {
         return frozen_closed_.load(std::memory_order_relaxed);
+    }
+
+    /**
+     * @brief How sessions closed with frames still held, summed over every session this
+     *        server has carried (#3154).
+     *
+     * A session's frames are never shed while it lives: its reads pause while its egress
+     * holds a frame. Only its close loses what it still held, counted here, and each departed
+     * session's own count rides its departure notification.
+     */
+    struct close_stats_t {
+        std::uint32_t lost;         /**< @brief Frames still held by sessions as they closed. */
+        std::uint32_t cut_frame;    /**< @brief Sessions closed because a failed write cut a
+                                                 frame mid-way. */
+        std::uint32_t socket_error; /**< @brief Sessions closed by a socket error on their
+                                                 read, with no frame cut. */
+    };
+
+    /** @brief Sessions whose egress holds a frame the socket has not taken yet: the busy
+     *         part of @ref tx_slot_capacity. Core keeps no shared transmit pool; each
+     *         session's frames wait in its own egress, and its reads pause meanwhile
+     *         (#3154). Any thread. */
+    [[nodiscard]] std::size_t tx_slots_busy() const;
+    /** @brief The session cap, @ref max_peers: at most one egress per session can be busy. */
+    [[nodiscard]] std::size_t tx_slot_capacity() const noexcept { return max_peers_; }
+
+    /** @brief The @ref close_stats_t of this server. */
+    [[nodiscard]] close_stats_t close_stats() const noexcept {
+        return {.lost = closed_lost_.load(std::memory_order_relaxed),
+                .cut_frame = closed_cut_.load(std::memory_order_relaxed),
+                .socket_error = closed_error_.load(std::memory_order_relaxed)};
     }
 
    protected:
@@ -1091,8 +1143,9 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
     struct session_base_t : wait_source_t {
         /** @brief Constructs a free slot (no fd, not open, unnamed). Its inherited
          *         @ref wait_source_t is the session's registration with the wait module, and
-         *         its `fd` is the peer socket: -1 ⇒ free slot. */
-        session_base_t() = default;
+         *         its `fd` is the peer socket: -1 ⇒ free slot. Its reads pause while its
+         *         egress holds a frame (@ref wait_source_t::pauses_read , #3154). */
+        session_base_t() noexcept { pauses_read = true; }
         session_base_t(const session_base_t&) = delete;
         session_base_t& operator=(const session_base_t&) = delete;
 
@@ -1115,6 +1168,19 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
          *         A link's own closes (a refused first frame, a write error) are not marked:
          *         the driving thread's next pass tears those sessions down. */
         std::atomic<bool> condemned{false};
+        /** @brief The session's egress is open and it is not yet served: it owes its
+         *         credential (#2152). Not `open`, so it is not listed, broadcast to, resolved by
+         *         name or announced; the liveness check closes it once the first check that
+         *         saw it falls below its deadline, however much it sends (@ref sweep). Set and
+         *         cleared by @ref open_session on the driving thread, cleared at accept. */
+        std::atomic<bool> pending{false};
+        /** @brief This tenancy's traffic, as @ref peer_stats_t reports it (#2152): relaxed
+         *         counters, zeroed as the session is accepted. RX is counted on the driving
+         *         thread, TX by whichever thread sends. No clock is read for them. */
+        struct counters_t {
+            std::atomic<std::uint32_t> rx_frames{0}, rx_bytes{0}, rx_drops{0};
+            std::atomic<std::uint32_t> tx_frames{0}, tx_bytes{0}, tx_drops{0};
+        } counters;
         /** @brief The peer's routable NAME, `p<slot>~<gen>` — the slot index and this
          *         tenancy's generation (ADR-0073 §2, #426): stamped at accept, moved out by
          *         teardown (the eviction seam), so a reused slot gets a FRESH name and a
@@ -1150,8 +1216,10 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
          *         the slot. */
         egress_peer_t egress;
         /** @brief The application's `now` at the last liveness check that found this peer
-         *         moving, or owing nothing (#2198). Written only by @ref sweep,
-         *         under @ref peers_m_. */
+         *         moving, or owing nothing (#2198); for a @ref pending session, at the first
+         *         check that saw it. The maximum before any check has: set as the session is
+         *         accepted and served, otherwise written only by @ref sweep, under
+         *         @ref peers_m_. */
         std::uint64_t live_since = 0;
         /** @brief The slot admitted before this one, or null: the chain @ref broadcast walks
          *         without @ref peers_m_ (#2263). Stored once, before this slot is published
@@ -1261,9 +1329,10 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
      * through the session-departure notifier when flat, #2910); a flat link also reports
      * the whole link down, once no open session is left (#889).
      *
-     * @param s The slot to recycle.
+     * @param s     The slot to recycle.
+     * @param error A socket error on its read closed it (@ref close_stats_t::socket_error).
      */
-    void teardown_slot(session_base_t& s);
+    void teardown_slot(session_base_t& s, bool error = false);
 
     /**
      * @brief The @ref transport_t::shut_down of a stream server: stop waiting, tear every
@@ -1385,13 +1454,16 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
      *
      * The read is the derived server's, so each kind receives straight into the buffer
      * its framing draws (ADR-0087 §1) rather than through a chunk of this tier's. Runs on
-     * the driving thread with no transport lock held. The hook owns the decision to
-     * @ref teardown_slot, for a peer that closed as for a framing violation.
+     * the driving thread with no transport lock held. It reads only while the session's
+     * egress holds no frame (#3154): a frame held for the socket pauses its reads, so the
+     * peer's requests wait in TCP, never as replies shed here.
      *
      * @param s  The slot whose socket polled readable.
      * @param fd Its socket.
+     * @return False when the session must close (the peer closed, a read failed, or the
+     *         framing said so): the caller tears it down.
      */
-    virtual void on_readable(session_base_t& s, int fd) = 0;
+    [[nodiscard]] virtual bool on_readable(session_base_t& s, int fd) = 0;
 
     /**
      * @brief Reset the slot's protocol buffers as it is recycled (teardown side).
@@ -1438,11 +1510,21 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
     void publish_peer_up(const session_base_t& s, bool first_open);
 
     /** @brief Open @p s to senders: its egress, then @p first as its first frame (a WS
-     *         server's 101; empty: none), then `open` (driving thread; the fd is already
-     *         published).
+     *         server's 101; empty: none), then, when @p serve, `open` (driving thread; the
+     *         fd is already published).
+     *
+     * A session opened without @p serve stays @ref session_base_t::pending: its egress
+     * carries the kind's own frames (a credential exchange), and nothing else reaches it. A
+     * later call with @p serve and no @p first serves it, its egress already open.
      *  @return True when no other session was open: the server's first open session, decided
      *          under the lock that also decides its last departure (#2835). */
-    bool open_session(session_base_t& s, std::span<const std::byte> first = {});
+    bool open_session(session_base_t& s, std::span<const std::byte> first = {}, bool serve = true);
+
+    /** @brief The kind's last word to a session the application closes: a
+     *         @ref session_base_t::pending one at its deadline (@p expired, from @ref sweep)
+     *         or one @ref close_peer revokes. Said under @ref peers_m_ before its socket is
+     *         shut down (the WS server's close code). None by default. */
+    virtual void on_closing(session_base_t& s, bool expired) { (void)s, (void)expired; }
 
     /** @brief Whether any slot's session is open; the caller holds @ref peers_m_. */
     [[nodiscard]] bool any_open_locked() const;
@@ -1467,10 +1549,13 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
         (void)handle;
         (void)peer;
     }
-    /** @brief Announce a departure to the facet (no-op without one). */
-    virtual void announce_peer_down(peer_handle_t handle, std::string_view peer) {
+    /** @brief Announce a departure to the facet (no-op without one), with the frames the
+     *         session lost as it closed (@p lost ). */
+    virtual void announce_peer_down(peer_handle_t handle, std::string_view peer,
+                                    std::uint32_t lost) {
         (void)handle;
         (void)peer;
+        (void)lost;
     }
     /** @} */
 
@@ -1491,6 +1576,15 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
     /** @brief The ENFORCED admission cap (RFC-0006), resolved once at construction — never
      *         0. */
     std::size_t max_peers_ = 1;
+    /** @brief @ref close_stats_t::lost , ::cut_frame and ::socket_error . Driving thread
+     *         writes, any thread reads. */
+    std::atomic<std::uint32_t> closed_lost_{0};
+    std::atomic<std::uint32_t> closed_cut_{0};   /**< @brief @ref close_stats_t::cut_frame . */
+    std::atomic<std::uint32_t> closed_error_{0}; /**< @brief @ref close_stats_t::socket_error .*/
+    /** @brief How long a @ref session_base_t::pending session may stay pending, in the units
+     *         of the `now` the application passes to @ref sweep; 0: the check's own deadline
+     *         judges it (#2152). Set by the kind at construction. */
+    std::uint64_t pending_window_ = 0;
     /** @brief Expose the bus facet — a wiring-time deployment choice. Stored HERE rather
      *         than in the facet arm because @ref ok reads it to refuse a peer-named server
      *         on a build that carries no facet at all (#375), and that refusal has to work
@@ -1578,9 +1672,11 @@ class flat_slot_server_t : public slot_server_t {
     ~flat_slot_server_t() = default;
 
     /** @brief Departure: fire the session-departure notifier (#2910). */
-    void announce_peer_down(peer_handle_t handle, std::string_view peer) override {
+    void announce_peer_down(peer_handle_t handle, std::string_view peer,
+                            std::uint32_t lost) override {
         const session_down_fn_t fn = session_down_fn_.load(std::memory_order_acquire);
-        if (fn != nullptr) fn(session_down_ctx_.load(std::memory_order_relaxed), handle, peer);
+        if (fn != nullptr)
+            fn(session_down_ctx_.load(std::memory_order_relaxed), handle, peer, lost);
     }
 
     /**
@@ -1705,8 +1801,9 @@ class bus_slot_server_t : public slot_server_t, public bus_link_t {
 
     /** @brief Departure: fire the facet's departure slot (RFC-0009 §D.5): the peer-down
      *         notifier, or a flat listener's session-departure notifier (#2910). */
-    void announce_peer_down(peer_handle_t handle, std::string_view peer) override {
-        notify_peer_down(handle, peer);
+    void announce_peer_down(peer_handle_t handle, std::string_view peer,
+                            std::uint32_t lost) override {
+        notify_peer_down(handle, peer, lost);
     }
 
     /**

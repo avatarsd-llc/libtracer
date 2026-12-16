@@ -45,6 +45,7 @@
 #include "libtracer/path.hpp"
 #include "libtracer/qsbr.hpp"
 #include "libtracer/transport_vertex.hpp"
+#include "peer_link_by_name.hpp"
 #include "test_support.hpp"
 
 #if defined(__SANITIZE_ADDRESS__)
@@ -107,6 +108,9 @@ struct owned_link_t final : tr::net::transport_t, tr::net::bus_link_t {
         p.reached.fetch_add(1);
         p.hold_inside();
         if (!p.shut.load()) visit("p0");
+    }
+    tr::net::transport_t* peer_link_of(tr::net::peer_handle_t p) override {
+        return tr::testing::peer_link_by_name(*this, p);
     }
     [[nodiscard]] tr::net::transport_t* peer_link(std::string_view peer) override {
         return peer == "p0" ? this : nullptr;

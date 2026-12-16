@@ -112,12 +112,14 @@ class frame_ingress_t {
      * @param flags   The `recvmsg` flags: `MSG_DONTWAIT` (the default), for a link driven by
      *                the wait module's readiness. A read that would block returns true with
      *                the partial frame kept.
-     * @return False when the stream must close: the peer closed it, a read failed, or the
-     *         framing said so.
+     * @return The frames it handed up, 0 when the socket had no whole frame for it (it
+     *         would block, or a frame is still partial), or -1 when the stream must close: the
+     *         peer closed it, a read failed, or the framing said so.
      */
     template <class Framing>
-    [[nodiscard]] bool read(int fd, mem::mem_backend_t& rx, Framing& framing,
-                            int flags = MSG_DONTWAIT) {
+    [[nodiscard]] int read(int fd, mem::mem_backend_t& rx, Framing& framing,
+                           int flags = MSG_DONTWAIT) {
+        int frames = 0;
         for (bool more = true; more;) {
             // A body in progress takes its remaining bytes (or, refused by the source, this
             // scratch as throwaway space) and the header slot whatever follows. Between
@@ -139,7 +141,9 @@ class frame_ingress_t {
             msg.msg_iov = iov.data();
             msg.msg_iovlen = iov.size();
             const ::ssize_t n = ::recvmsg(fd, &msg, flags);
-            if (n <= 0) return n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR);
+            if (n <= 0)
+                return n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) ? frames
+                                                                                            : -1;
 
             const auto got = static_cast<std::size_t>(n);
             const std::size_t first = std::min(got, iov[0].iov_len);
@@ -151,10 +155,11 @@ class frame_ingress_t {
                 !between || done < 0
                     ? 0
                     : feed(std::span<const std::byte>(scratch.data(), second), rx, framing);
-            if (done < 0 || fed < 0) return false;
+            if (done < 0 || fed < 0) return -1;
+            frames += done + fed;
             more = got == iov[0].iov_len + iov[1].iov_len && done + fed == 0;
         }
-        return true;
+        return frames;
     }
 
     /**

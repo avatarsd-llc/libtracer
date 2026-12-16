@@ -48,19 +48,11 @@
  * mirrors transport_udp's lifecycle (its sockets on the wait module, woken by shutdown).
  * The framing itself is never reimplemented here — it all goes through tr::net::ws.
  *
- * SCOPE — this is the HOST/POSIX WebSocket, and ESP-IDF is NOT in it (#947 ruling).
- * The single-thread-multiplexes-every-peer design above is stated in FreeRTOS terms
- * because stacks are the scarce resource wherever this runs, but do not read that as
- * an invitation to run it on an MCU: on ESP-IDF the supported plane is the IDF-native
- * pair (tr::net::httpd_ws_link_t on esp_http_server, tr::net::esp_ws_client_link_t on
- * esp_transport_tcp framed by ws_framing_t), and these two types are NOT COMPILED into an ESP-IDF
- * chip build at all. That is not a footprint preference — it is a correctness one: the
- * scatter-gather egress underneath (posix_endpoint_t::write_all_iov) asks sendmsg for
- * MSG_NOSIGNAL, a flag lwIP defines but lwip_sendmsg rejects with EOPNOTSUPP, and the
- * failure is read as peer-gone, so on lwIP every data frame is silently dropped while
- * the opening handshake and PING/PONG keep working (#948). Nothing here needs a
- * platform \#ifdef: the ESP-IDF component simply does not list this TU on a chip
- * target, exactly as socketcan_link.cpp is swapped for its stub.
+ * SCOPE — the server runs on every target, ESP-IDF's lwIP sockets included (#2152): given
+ * the node's wait module it owns no task, and on lwIP the wait is a select() woken by lwIP's
+ * own socket events, so every session is read, answered and written on the application's
+ * task. Its egress never passes lwIP's `sendmsg` a flag it refuses (#948). The dial-out
+ * client is the host's: on an ESP-IDF chip target the IDF-native esp_ws_client_link_t dials.
  */
 #pragma once
 
@@ -76,6 +68,7 @@
 #include "libtracer/mem_source.hpp"
 #include "libtracer/posix_endpoint.hpp"
 #include "libtracer/transport.hpp"
+#include "libtracer/ws.hpp"
 
 namespace tr::net {
 
@@ -116,6 +109,116 @@ inline constexpr std::string_view kWsClientSuggestedModule = "ws-client";
  *         `kWsClientSuggestedModule`; the application registers it, or any name it
  *         prefers). */
 inline constexpr std::string_view kWsServerSuggestedModule = "ws-server";
+
+/**
+ * @brief What a WebSocket server's admission hook (@ref ws_admission_seam_t) does with an
+ *        opening handshake (#2152).
+ */
+enum class ws_admission_t : std::uint8_t {
+    /** @brief Refuse it: no 101, the connection closes. Counted in `peers_refused`. */
+    REFUSE,
+    /** @brief Admit it. With an auth hook (@ref ws_auth_seam_t) the session starts pending
+     *         and must present its credential in-band; without one it is served at once. */
+    ADMIT,
+    /** @brief Admit it, and take the handshake as its authentication: no credential frame
+     *         is asked for and the session is served at once. A dialer that presents a header
+     *         cannot send an auth frame. Identical to @ref ADMIT with no auth hook. */
+    ADMIT_AUTHENTICATED,
+    /** @brief Refuse it after the upgrade: the 101 goes out, then a close frame with
+     *         @ref ws_admission_seam_t::refusal_close_code, so a browser, whose `WebSocket`
+     *         hides the HTTP status of a failed upgrade, reads why. Counted in
+     *         `peers_refused`; the session is never served. */
+    REFUSE_AFTER_UPGRADE,
+};
+
+/**
+ * @brief A WebSocket server's admission hook (#2152): asked once per opening handshake,
+ *        before the 101 is written, with the request's bytes.
+ *
+ * The bytes are the request line and headers through the blank line, lent for the call; the
+ * hook parses what it needs (a cookie, a token header, the path). The socket descriptor is
+ * the same key the auth hook later receives, so an embedder that admitted a socket
+ * provisionally can recognise its session. Runs on the server's driving thread and must not
+ * block. With no @ref fn every handshake is admitted (@ref ws_admission_t::ADMIT).
+ */
+struct ws_admission_seam_t {
+    /** @brief The hook: @p fd is the session's socket, @p request the handshake's bytes. */
+    using fn_t = ws_admission_t (*)(void* ctx, int fd, std::span<const std::byte> request);
+    fn_t fn = nullptr;   /**< @brief The hook, or null to admit every handshake. */
+    void* ctx = nullptr; /**< @brief Passed back to @ref fn. */
+    /** @brief The close code @ref ws_admission_t::REFUSE_AFTER_UPGRADE sends (RFC 6455
+     *         1013, "try again later", unless set). */
+    std::uint16_t refusal_close_code = 1013;
+};
+
+/** @brief What a WebSocket server's auth hook (@ref ws_auth_seam_t) does with the pending
+ *         session it was asked about. */
+enum class ws_auth_verdict_t : std::uint8_t {
+    ACCEPT,   /**< @brief Credential good: the session is served from its next frame on. */
+    CONTINUE, /**< @brief Not done yet (a multi-message handshake): it stays pending, its
+                           deadline unchanged. */
+    REJECT    /**< @brief Credential bad: closed with `kCloseAuthFailed`. */
+};
+
+/** @brief One auth hook answer. The spans are lent for the call: the server copies what it
+ *         keeps before it returns. */
+struct ws_auth_result_t {
+    /** @brief What to do; value-initialises to REJECT, so a hook that forgets fails closed. */
+    ws_auth_verdict_t verdict = ws_auth_verdict_t::REJECT;
+    /** @brief Bytes sent back as one BINARY frame before the verdict takes effect, or
+     *         empty: the next message of a handshake, or why a credential was refused. */
+    std::span<const std::byte> reply;
+    /** @brief On ACCEPT, the identity the session's frames reach the graph under (the
+     *         `:acl` gates and a handler's `write_ctx_t::subject`). Printable text, at most
+     *         `ws_server_transport_t::kMaxSubjectChars` bytes and no NUL, else the ACCEPT is
+     *         answered as a REJECT. Empty: the session keeps its name as subject. */
+    std::string_view subject;
+};
+
+/**
+ * @brief A WebSocket server's in-band authentication hook (#2152): every whole message of a
+ *        pending session goes here, and nowhere else, until it answers ACCEPT.
+ *
+ * The browser `WebSocket` API cannot set request headers, so a browser sends its credential
+ * as the first message after the 101. The payload is opaque to the server. A pending
+ * session gets nothing else: its messages never reach the graph, it is absent from
+ * `enumerate_peers`, `enumerate_peer_stats` and `peer_link`, a broadcast skips it, and no
+ * arrival is announced for it. It is bounded three ways: its messages are held to
+ * `config_t::kWsPendingMaxMessage` bytes, judged off the frame header before any buffer is
+ * drawn; it holds one of `max_peers` slots; and the application's liveness check
+ * (`sweep`) closes it with `kCloseAuthTimeout` once the first check that saw it falls below
+ * the check's deadline, however much it sends.
+ *
+ * Runs on the server's driving thread, in-call, and must not block or destroy the server. With
+ * no @ref fn an admitted session is served at its 101.
+ */
+struct ws_auth_seam_t {
+    /** @brief The hook: @p fd is the session's socket (the admission hook's key),
+     *         @p payload one whole message. */
+    using fn_t = ws_auth_result_t (*)(void* ctx, int fd, std::span<const std::byte> payload);
+    fn_t fn = nullptr;   /**< @brief The hook, or null to serve every admitted session. */
+    void* ctx = nullptr; /**< @brief Passed back to @ref fn. */
+};
+
+/**
+ * @brief The raw-HTTP seam of a WebSocket server (#2152): where a request that is not a
+ *        WebSocket upgrade goes, so the application serves its own HTTP on the same port.
+ *
+ * libtracer parses no HTTP beyond the upgrade. A connection whose request headers end without
+ * a `Sec-WebSocket-Key` is taken off the server and handed to @ref fn whole: the socket, and
+ * the bytes read from it so far (the request line, the headers and whatever followed them).
+ * From then on the socket is the application's: it writes the response and closes it. The
+ * call runs on the server's driving thread, so it must not block: answer what fits, or hand
+ * the socket to a task of the application's own. With no @ref fn the connection is closed.
+ */
+struct ws_http_seam_t {
+    /** @brief The handler: @p ctx , the connection's socket @p fd (non-blocking, now the
+     *         application's to close), and the @p request bytes read so far, valid for the
+     *         call only. */
+    using fn_t = void (*)(void* ctx, int fd, std::span<const std::byte> request);
+    fn_t fn = nullptr;   /**< @brief The handler, or null: close such a connection. */
+    void* ctx = nullptr; /**< @brief Its context, which must outlive the server. */
+};
 
 /**
  * @brief `ws_server_transport_t`'s knobs as one aggregate (#1593), after the bind port.
@@ -161,6 +264,21 @@ struct ws_server_config_t {
      *        over budget ⇒ `malformed_rx` ticks and the link is closed (#934).
      */
     std::size_t max_handshake = 0;
+    /** @brief Where a request that is not an upgrade goes (@ref ws_http_seam_t). */
+    ws_http_seam_t http{};
+    /** @brief Who may upgrade (@ref ws_admission_seam_t); unset admits every handshake. */
+    ws_admission_seam_t admission{};
+    /** @brief The in-band credential check (@ref ws_auth_seam_t); unset serves every
+     *         admitted session at its 101. */
+    ws_auth_seam_t auth{};
+    /**
+     * @brief How long a session may stay pending (owing its handshake or its credential), in
+     *        the units of the `now` the application passes to `sweep`: the auth deadline,
+     *        judged apart from the deadline the same call applies to frozen peers. Default
+     *        `ws_server_transport_t::kAuthWindowMs`, 10 s for a clock in milliseconds; 0
+     *        judges pending sessions by the call's own deadline.
+     */
+    std::uint64_t auth_window = 10'000;
 };
 
 /**
@@ -347,6 +465,49 @@ class ws_server_transport_t final : public stream_server_base_t {
      *         segment, so there is no second injected resource to take the min against. */
     [[nodiscard]] std::size_t effective_max_handshake() const noexcept { return max_handshake_; }
 
+    /** @brief Close code for a session whose credential the auth hook rejected (RFC 6455
+     *         application range, after HTTP 401). Distinct from @ref kCloseAuthTimeout:
+     *         "re-prompt" and "retry" call for different client behaviour. */
+    static constexpr std::uint16_t kCloseAuthFailed = 4401;
+    /** @brief Close code for a session still pending at its deadline (after HTTP 408). */
+    static constexpr std::uint16_t kCloseAuthTimeout = 4408;
+    /** @brief Close code for a session the application revoked with `close_peer` (after
+     *         HTTP 403): the credential was fine, the access was withdrawn. */
+    static constexpr std::uint16_t kCloseRevoked = 4403;
+    /** @brief The longest subject an auth hook may bind (@ref ws_auth_result_t::subject). */
+    static constexpr std::size_t kMaxSubjectChars = 127;
+    /**
+     * @brief The default auth window, `ws_server_config_t::auth_window`, in milliseconds.
+     *
+     * The server reads no clock. @ref sweep stamps a pending session with the first `now`
+     * that sees it and closes it at the first call whose `now` is more than the window past
+     * that stamp, whatever deadline the call passes for frozen peers. With calls every half
+     * window, 5 s at this default, a pending session lives between one and one and a half
+     * windows.
+     */
+    static constexpr std::uint64_t kAuthWindowMs = 10'000;
+
+    /** @brief The server's admission and authentication counters, summed over every session
+     *         it has carried. */
+    struct stats_t {
+        /** @brief Handshakes the admission hook refused, before or after the upgrade. */
+        std::uint32_t peers_refused = 0;
+        /** @brief Sessions the auth hook rejected, or whose ACCEPT bound an illegal subject. */
+        std::uint32_t auth_rejected = 0;
+        /** @brief Pending sessions the liveness check closed at their deadline. */
+        std::uint32_t auth_expired = 0;
+        /** @brief Pending sessions closed for a frame over `config_t::kWsPendingMaxMessage`
+         *         or the framing rules, judged off the header before any buffer was drawn. */
+        std::uint32_t rx_dropped_oversize = 0;
+    };
+    /** @brief The @ref stats_t of this server; any thread. */
+    [[nodiscard]] stats_t stats() const noexcept;
+
+    /** @brief The identity @p peer's credential bound (@ref ws_auth_result_t::subject), or
+     *         its name `p<slot>~<gen>` when none was bound. */
+    [[nodiscard]] std::string_view peer_subject(peer_handle_t peer,
+                                                std::span<char> scratch) const override;
+
    private:
     struct session_t;  // one peer slot's connection state (defined in the .cpp)
 
@@ -429,8 +590,9 @@ class ws_server_transport_t final : public stream_server_base_t {
 
     /** @brief Read and frame: the opening handshake while the slot is not yet open, then
      *         frame ingress (ADR-0087 §1) — each header first, each body straight into a
-     *         segment drawn at its exact length from this server's receive source. */
-    void on_readable(session_base_t& s, int fd) override;
+     *         segment drawn at its exact length from this server's receive source — for as
+     *         many frames as the pass's credit allows (#3154). */
+    [[nodiscard]] bool on_readable(session_base_t& s, int fd) override;
 
     /** @brief Teardown: release the slot's buffers and reset its reassembler. */
     void on_slot_reset(session_base_t& s) override;
@@ -442,6 +604,14 @@ class ws_server_transport_t final : public stream_server_base_t {
     /** @brief Read the opening handshake; answer 101 and feed what was pipelined behind it
      *         to frame ingress once it is whole. False ⇒ teardown. */
     bool read_handshake(session_t& s, int fd);
+    void on_closing(session_base_t& s, bool expired) override;
+    /** @brief Send @p s one control frame through its egress (any thread). */
+    void control(session_t& s, ws::opcode_t op, std::span<const std::byte> payload);
+    /** @brief Send @p s a CLOSE with @p code, then shut its socket down: the driving thread's
+     *         next pass tears it down. */
+    void close_with(session_t& s, std::uint16_t code);
+    /** @brief One whole message of a pending session, for the auth hook. */
+    void authenticate(session_t& s, tr::view::rope_t message);
 
     struct framing_t;  // this end of the RFC 6455 receive rules (defined in the .cpp)
 
@@ -457,6 +627,13 @@ class ws_server_transport_t final : public stream_server_base_t {
     // The PRE-AUTH handshake budget (#934): a separate bound from max_frame_ because it
     // guards a separate phase — bytes from a host that has authenticated nothing.
     std::size_t max_handshake_ = kMaxHandshakeBytes;
+    ws_http_seam_t http_{};           /**< @brief Where a request that is not an upgrade goes. */
+    ws_admission_seam_t admission_{}; /**< @brief Who may upgrade. */
+    ws_auth_seam_t auth_{};           /**< @brief The in-band credential check. */
+    std::atomic<std::uint32_t> refused_{0};  /**< @brief @ref stats_t::peers_refused. */
+    std::atomic<std::uint32_t> rejected_{0}; /**< @brief @ref stats_t::auth_rejected. */
+    std::atomic<std::uint32_t> expired_{0};  /**< @brief @ref stats_t::auth_expired. */
+    std::atomic<std::uint32_t> oversize_{0}; /**< @brief @ref stats_t::rx_dropped_oversize. */
 };
 
 /**
