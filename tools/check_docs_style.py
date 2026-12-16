@@ -279,7 +279,7 @@ def baseline_json(hits: list[Hit]) -> str:
     return json.dumps(out, indent=1, sort_keys=True) + "\n"
 
 
-#: The line a commit message or PR body carries when it raises a baseline count on purpose.
+#: The line a PR body carries when it raises a baseline count on purpose.
 REASON = re.compile(r"^\s*Docs-Style-Baseline:\s*\S", re.M)
 
 
