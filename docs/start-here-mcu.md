@@ -45,6 +45,10 @@ node does not use:
 | `LIBTRACER_SELF_HEAL_LINKS` | `OFF` | leave off unless the node needs the link-liveness engine; it also needs `kSelfHealLinks = true` |
 | `LIBTRACER_WITH_QUIC` | `OFF` | leave off: QUIC needs msquic, a host library |
 
+The Default column is a consumer build's. `LIBTRACER_TRANSPORT_CAN` and
+`LIBTRACER_SELF_HEAL_LINKS` are `OFF` there and `ON` only in this repository's own test
+build, whose preset fragment binds their flags.
+
 Each module and what it pulls in is listed in
 [Reference 10, the module catalog](reference/10-module-catalog.md).
 

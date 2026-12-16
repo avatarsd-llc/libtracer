@@ -7,9 +7,13 @@
 # esp-idf.yml uploads the size and stack gates' JSON and the RV32 node's for the tagged
 # commit, footprint-cortexm0.yml the Cortex-M0 node's, and counted-ledger.yml gates the
 # per-object RAM rows the script reads from the tagged checkout. Each of those runs completing
-# on a tag push triggers this workflow. It goes on only when ALL THREE have succeeded for that
-# commit and the release exists; otherwise it exits quietly, successfully, and another
-# run's completion (or a manual dispatch) triggers it again.
+# on a tag push triggers this workflow. It goes on only when esp-idf and counted-ledger have
+# both succeeded for that commit and the release exists; otherwise it exits quietly,
+# successfully, and another run's completion (or a manual dispatch) triggers it again.
+# The Cortex-M0 node is optional: its rows go in only when footprint-cortexm0 has a successful
+# run for the tag, so a failed M0 run never withholds the ESP figures. When the M0 run
+# succeeds later, its own completion triggers this again and --clobber replaces the asset
+# with the node added.
 # The release never waits on it and nothing depends on it; a re-run overwrites the same
 # asset. After an upload it dispatches docs.yml on main, which publishes the latest
 # release's manifest at the site root and renders the Consumption figures page.
@@ -46,7 +50,7 @@ jobs:
        github.event.workflow_run.head_repository.full_name == github.repository &&
        startsWith(github.event.workflow_run.head_branch, 'v'))
     runs-on: ubuntu-24.04
-    # Three API lookups, a few small artifact downloads, a stdlib script and one upload.
+    # Up to four API lookups, a few small artifact downloads, a stdlib script and one upload.
     timeout-minutes: 10
     # The tag, its commit and the gate runs reach later steps as environment variables
     # (TAG, SHA, ESP_IDF_RUN, M0_RUN through $GITHUB_ENV), never as `${{ }}` spliced into a script.
@@ -71,7 +75,7 @@ jobs:
             echo "::notice::no release $tag yet; the next gate completion or a dispatch attaches the manifest"
             exit 0
           fi
-          for wf in esp-idf counted-ledger footprint-cortexm0; do
+          for wf in esp-idf counted-ledger; do
             line="$(gh run list --repo "$REPO" --workflow "$wf.yml" --commit "$sha" --event push \
               --status success --limit 1 --json databaseId --jq '.[0].databaseId // ""')"
             if [ -z "$line" ]; then
@@ -79,8 +83,12 @@ jobs:
               exit 0
             fi
             [ "$wf" != esp-idf ] || echo "ESP_IDF_RUN=$line" >> "$GITHUB_ENV"
-            [ "$wf" != footprint-cortexm0 ] || echo "M0_RUN=$line" >> "$GITHUB_ENV"
           done
+          # Optional: an empty M0_RUN leaves the Cortex-M0 node out of the manifest.
+          m0="$(gh run list --repo "$REPO" --workflow footprint-cortexm0.yml --commit "$sha" --event push \
+            --status success --limit 1 --json databaseId --jq '.[0].databaseId // ""')"
+          [ -n "$m0" ] || echo "::notice::footprint-cortexm0 has no successful tag run for $tag ($sha); the manifest goes out without the Cortex-M0 node"
+          echo "M0_RUN=$m0" >> "$GITHUB_ENV"
           { echo "TAG=$tag"; echo "SHA=$sha"; } >> "$GITHUB_ENV"
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           echo "ready=true" >> "$GITHUB_OUTPUT"
@@ -96,18 +104,22 @@ jobs:
             -n footprint-esp32c6 -n footprint-transports-esp32c6 -n rv32-footprint \
             -D "$RUNNER_TEMP/gates"
           # One name downloads into -D itself; several, into one folder per name.
-          gh run download "$M0_RUN" --repo "$REPO" -n footprint-cortexm0 \
-            -D "$RUNNER_TEMP/gates/footprint-cortexm0"
+          if [ -n "$M0_RUN" ]; then
+            gh run download "$M0_RUN" --repo "$REPO" -n footprint-cortexm0 \
+              -D "$RUNNER_TEMP/gates/footprint-cortexm0"
+          fi
       - name: Merge them into the manifest (checked against the schema)
         if: steps.gates.outputs.ready == 'true'
         run: |
           g="$RUNNER_TEMP/gates"
+          m0=()
+          [ -z "$M0_RUN" ] || m0=(--node "cortexm0=$g/footprint-cortexm0/footprint-cortexm0.json")
           python3 tools/consumption_manifest.py build \
             --release "$TAG" --commit "$SHA" \
             --size "full_node=$g/footprint-esp32c6/footprint-esp32c6.json" \
             --size "transport_footprint=$g/footprint-transports-esp32c6/footprint-transports-esp32c6.json" \
             --stack "transport_footprint=$g/footprint-transports-esp32c6/stack-ws-client-rx-esp32c6.json" \
-            --node "cortexm0=$g/footprint-cortexm0/footprint-cortexm0.json" \
+            "${m0[@]}" \
             --node "rv32=$g/rv32-footprint/rv32-footprint.json" \
             --out "$RUNNER_TEMP/consumption-manifest.json"
       - name: Attach it to the release
