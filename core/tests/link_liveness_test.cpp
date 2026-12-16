@@ -48,6 +48,7 @@
 #include "libtracer/tracer.hpp"
 #include "libtracer/transport_tcp.hpp"
 #include "libtracer/wait.hpp"
+#include "link_teardown_table.hpp"
 #include "test_await.hpp"
 #include "test_support.hpp"
 #include "test_values.hpp"
@@ -69,6 +70,9 @@ using tr::testing::check;
 
 /** @brief Live fake sockets — release-to-dormant must reap down to zero. */
 std::atomic<int> g_socks_alive{0};
+/** @brief Live fake sockets not yet shut down: a removal shuts every one down at once, so its
+ *         peer sees the close, and `collect()` frees them (#2813, #2815). */
+std::atomic<int> g_socks_open{0};
 
 /**
  * @brief The engine's inner socket, controllable from the test: counts sends and can
@@ -78,9 +82,13 @@ struct fake_sock_t final : tr::net::transport_t {
     /** @brief Frames this socket carried — the "the op was SERVED" census. */
     std::atomic<std::size_t> sent{0};
 
-    fake_sock_t() { g_socks_alive.fetch_add(1); }
+    fake_sock_t() {
+        g_socks_alive.fetch_add(1);
+        g_socks_open.fetch_add(1);
+    }
     ~fake_sock_t() {
         if (on_destroy) on_destroy(this);
+        shut_down();
         g_socks_alive.fetch_sub(1);
     }
     fake_sock_t(const fake_sock_t&) = delete;
@@ -89,6 +97,13 @@ struct fake_sock_t final : tr::net::transport_t {
     /** @brief Record the frame; the wire itself is not under test. */
     void send(std::span<const std::byte>) override { sent.fetch_add(1); }
     void send(std::span<const std::span<const std::byte>>) override { sent.fetch_add(1); }
+
+    /** @brief The connection closes; its peer would see it here. Idempotent. */
+    void shut_down() override {
+        if (!shut.exchange(true)) g_socks_open.fetch_sub(1);
+    }
+    /** @brief @ref shut_down has run. */
+    std::atomic<bool> shut{false};
 
     /** @brief The remote hangup: fire the down-notifier (a protected base seam). */
     void die() { notify_down(); }
@@ -641,7 +656,9 @@ void test_remove_while_healing_tears_down() {
     check(rm.has_value(), "NAME{a} removes the healing connection (hard teardown)");
     check(!node.find(path_t::parse("/net/fake-client/a")->key()).has_value(),
           "the vertex is retired — no ghost engine keeps publishing");
-    check(g_socks_alive.load() == 0, "no socket survives the removal");
+    check(g_socks_open.load() == 0, "the removal shut every socket down: the peer sees the close");
+    node.collect();
+    check(g_socks_alive.load() == 0, "collect() frees every socket the removal shut down");
 }
 
 /**
@@ -1042,7 +1059,9 @@ void test_each_routed_subscription_is_one_hold() {
           "the connection vertex is retired");
     check(node.link_edge_candidates("net/fake-client/a") == 0,
           "the departure evicted the routed edges with it");
-    check(g_socks_alive.load() == 0, "no socket survives the removal");
+    check(g_socks_open.load() == 0, "the removal shut every socket down: the peer sees the close");
+    node.collect();
+    check(g_socks_alive.load() == 0, "collect() frees every socket the removal shut down");
 }
 
 /**
@@ -1590,6 +1609,90 @@ void test_last_socket_hold_is_never_a_callback_send() {
     }
 }
 
+/**
+ * @brief The teardown table's self-heal rig (#2813, #2815): the engine over a real TCP dial
+ *        to a one-peer listener that sends it frames, on a thread of its own per socket
+ *        (@p kOn false) or on a node wait module that another thread drives. The engine is
+ *        brought UP by a standing binding before the table runs.
+ */
+template <bool kOn>
+struct self_heal_rig_t {
+    static constexpr const char* name =
+        kOn ? "self-heal over tcp dial on a wait module" : "self-heal over tcp dial";
+    self_heal_rig_t() {
+        if constexpr (kOn) driver_ = std::thread([this] { module_.run(); });
+        tr::net::wait_module_t* const wait = kOn ? &module_ : nullptr;
+        peer_ = std::make_unique<tr::net::tcp_transport_t>(0);
+        peer_->set_receiver(heard_rx_);
+        tr::net::conn_settings_t settings;
+        settings.addr = "127.0.0.1";
+        settings.port = peer_->local_port();
+        link_ = std::make_unique<tr::net::self_heal_link_t>(
+            [wait](const tr::net::conn_settings_t& s, const tr::wire::tlv_node_t*,
+                   tr::mem::block_source_t& src) -> tr::graph::result_t<tr::net::transport_ptr_t> {
+                return tr::mem::make_poly<tr::net::tcp_transport_t>(
+                    src, s.addr, s.port, tr::net::tcp_config_t{.wait = wait});
+            },
+            settings, std::span<const std::byte>{}, true, tr::mem::default_root());
+        link_->set_liveness_publisher([](link_state_t) { return true; });
+        for (auto st = link_->born(); st; st = link_->born()) {
+        }
+        for (auto st = link_->acquire(); st; st = link_->born()) {
+        }
+        // The listener sends only once its accept has finished: a frame it heard from the
+        // engine was read on the session that accept opened.
+        const std::byte hello[1] = {std::byte{0x01}};
+        up_ = tr::testing::teardown::eventually([&] {
+            link_->send(std::span<const std::byte>(hello));
+            std::this_thread::sleep_for(5ms);
+            return heard_.load() != 0;
+        });
+    }
+    ~self_heal_rig_t() {
+        link_.reset();
+        peer_.reset();
+        if constexpr (kOn) {
+            module_.stop();
+            driver_.join();
+        }
+    }
+    self_heal_rig_t(const self_heal_rig_t&) = delete;
+    self_heal_rig_t& operator=(const self_heal_rig_t&) = delete;
+    bool ok() { return up_ && link_->link_up() && peer_->ok(); }
+    tr::net::transport_t& link() { return *link_; }
+    void poke() {
+        const std::byte frame[1] = {std::byte{0x02}};
+        peer_->send(std::span<const std::byte>(frame));
+    }
+    void destroy_link() { link_.reset(); }
+    /** @brief The one-peer listener is between peers again. */
+    bool peer_saw_close() { return !peer_->link_up(); }
+    tr::net::wait_module_t module_;
+    std::thread driver_;
+    std::atomic<int> heard_{0};
+    std::function<void(std::span<const std::byte>)> heard_rx_ = [this](std::span<const std::byte>) {
+        heard_.fetch_add(1);
+    };
+    std::unique_ptr<tr::net::tcp_transport_t> peer_;
+    std::unique_ptr<tr::net::self_heal_link_t> link_;
+    bool up_ = false;
+};
+
+/**
+ * @brief #2813, #2815: the engine against the one teardown table. Its stop is the disarm
+ *        every link makes: it waits for nothing and frees nothing on any thread, and its
+ *        destructor is the one free. Rows 1-4; row 5 needs the read wraps of
+ *        `link_teardown_table_test`.
+ */
+template <bool kOn = tr::net::kSelfHealLinks>
+void test_teardown_table() {
+    if constexpr (kOn) {
+        const auto report = [](bool ok, std::string_view what) { check(ok, what); };
+        tr::testing::teardown::run_table<self_heal_rig_t<false>>(report);
+        tr::testing::teardown::run_table<self_heal_rig_t<true>>(report);
+    }
+}
+
 int main() {
     // The subject is a MODULE (#1470): with `kSelfHealLinks = false` the engine is not in
     // this image and `register_transport_type` refuses the `self_heal_dial` kind every case
@@ -1622,5 +1725,6 @@ int main() {
     test_conformance_vectors();
     test_socket_ref_outlives_engine();
     test_last_socket_hold_is_never_a_callback_send();
+    test_teardown_table();
     return tr::testing::summary("link_liveness");
 }
