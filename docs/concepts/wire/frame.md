@@ -25,7 +25,7 @@ flowchart LR
 ## When you need it
 
 You need the frame boundary whenever you move bytes: in a transport that finds where one frame
-ends, in a recorder that stores frames, and in a forwarder that must re-time or re-check them. An
+ends, in a recorder that stores frames, and in a forwarder that rebuilds them. An
 application sets the trailer bits only when its link has no integrity check of its own, or when
 a receiver wants the time the frame left the sender.
 
@@ -54,8 +54,8 @@ therefore a CRC failure, not a wrong time.
 
 **Wire time is not sample time.** The trailer's time says when the origin sent the frame. A
 forwarding hop carries it to the terminus unchanged, and drops an inbound CRC, because the body it
-rebuilds would make that CRC stale. The time a sample was taken is a `TIME` record inside the
-payload, which no hop touches.
+rebuilds would make that CRC stale ([reference 01 §Writer-side status](../../reference/01-data-format.md#writer-side-status-1109)).
+The time a sample was taken is a `TIME` record inside the payload, which no hop touches.
 
 **Validation is per level.** Ingress checks the top header and the CRC. A level of children is
 checked where it is consumed, so a forwarder reads only the headers it needs.
@@ -119,7 +119,8 @@ a 1 KiB payload. `bench_codec` measures decode and encode over the conformance v
 - It does not stamp a wire time from a clock of its own. A producer that stamps supplies the
   clock through `wire_clock_t`; a producer that does not pays nothing.
 - It does not carry a CRC across a forwarding hop. The hop rebuilds the body, so it drops `CR`;
-  the origin's wire time survives to the terminus.
+  the origin's wire time survives to the terminus
+  ([reference 01 §Writer-side status](../../reference/01-data-format.md#writer-side-status-1109)).
 - It does not version a frame or prioritise it. Priority belongs to the egress link.
 
 ## Pitfalls
@@ -138,7 +139,9 @@ a 1 KiB payload. `bench_codec` measures decode and encode over the conformance v
 **Normative source:** [v1 §3](../../spec/v1.md#3-wire-format), which incorporates
 [reference 01 §Frame layout](../../reference/01-data-format.md#frame-layout), its
 [CRC](../../reference/01-data-format.md#crc), its
-[timestamp form](../../reference/01-data-format.md#timestamp-form) and its
+[timestamp form](../../reference/01-data-format.md#timestamp-form), its
+[writer-side status](../../reference/01-data-format.md#writer-side-status-1109), which states what a forwarding hop
+does with the trailer, and its
 [truncation handling](../../reference/01-data-format.md#truncation-handling).
 
 **Exercised by:** `empty-status-ok`, `value-ts-abs-crc32c`, `value-crc16`, `value-crc32c`,
