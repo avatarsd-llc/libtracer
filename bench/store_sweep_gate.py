@@ -285,18 +285,19 @@ def _emit_pins(totals: dict[tuple[str, int], dict[str, int]], pins: dict,
                toolchain: str) -> int:
     """@brief Print the measured pin file — the re-pin helper, and the Stage-2 path."""
     # A row carrying a ceiling keeps its target: the measurement lands in the ceiling, so a
-    # re-pin can never turn growth owed to #3156 into the target it is owed against.
+    # re-pin can never turn growth owed to #3156 into the target it is owed against. A
+    # cell measured at or below its target has paid what it owed and drops the ceiling.
     held = {(p["arm"], int(p["threads"]), p["metric"]): p for p in pins["pins"]}
     fresh = []
     for (arm, T), cell in sorted(totals.items()):
         for metric in GATEABLE:
             if arm == kNoStoreArm:
                 continue
+            row = {"arm": arm, "threads": T, "metric": metric, "value": cell[metric]}
             old = held.get((arm, T, metric), {})
-            fresh.append({"arm": arm, "threads": T, "metric": metric, "value": cell[metric]}
-                         if "ceiling" not in old else
-                         {"arm": arm, "threads": T, "metric": metric,
-                          "value": old["value"], "ceiling": cell[metric]})
+            if "ceiling" in old and cell[metric] > old["value"]:
+                row.update(value=old["value"], ceiling=cell[metric])
+            fresh.append(row)
     print(json.dumps({**pins, "toolchain": toolchain, "pins": fresh}, indent=2))
     return 0
 

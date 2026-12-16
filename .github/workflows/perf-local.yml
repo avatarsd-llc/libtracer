@@ -624,10 +624,11 @@ jobs:
       # FAILS ON GROWTH (#2414, fail on growth at today's ceiling). The pins are MEASURED
       # and never auto-ratcheted. Each `used_total` row is gated against its `ceiling`,
       # today's measurement; its `value` is the target that #3156 (attribute and reduce
-      # store occupancy growth) owes the reduction toward. The band here is ZERO rather than the census's 8 B — this column
-      # came back byte-identical across eight invocations spanning an 8x range of host
-      # load, because the `hwm` mode runs single-threaded precisely so the figure is a
-      # function of the workload and the topology and not of the scheduler.
+      # store occupancy growth) owes the reduction toward. The band here is ZERO rather
+      # than the census's 8 B — this column came back byte-identical across eight
+      # invocations spanning an 8x range of host load, because the `hwm` mode runs
+      # single-threaded precisely so the figure is a function of the workload and the
+      # topology and not of the scheduler.
       #
       # Not conditioned on the quiescence guard, exactly like the RAM census: the pinned
       # figures do not move with load, so the gate still renders a verdict on a commit
