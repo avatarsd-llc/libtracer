@@ -129,7 +129,7 @@ find:
   `(index, generation)` element a chain is built of) is meaningful only on the host that
   issued it — which is exactly why a chain is a *stack* of elements rather than one identifier
   ([RFC-0029](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0029-one-path-primitive.md);
-  CONTEXT.md §Path element). RFC-0027's path label is retired (RFC-0029 §5.3).
+  CONTEXT.md §Path element).
 
 The one identity that *is* node-scoped and byte-stable across every path to a node is the
 `:identity` facet — a pre-serialized record every vertex of a node serves byte-identically,
@@ -176,7 +176,7 @@ the 1024-byte `PATH` budget binds well before the 255-segment cap, giving a diam
 ### 2. A peer is not the owner — creation is asymmetric
 
 A **local** data write to a nonexistent vertex creates it, `mkdir -p` style, gated by the
-`WRITE` bit on the nearest existing ancestor (the `CREATE` bit before RFC-0036). A **remote** fieldless `FWD{WRITE}` to an
+`WRITE` bit on the nearest existing ancestor. A **remote** fieldless `FWD{WRITE}` to an
 unresolved `dst` does **not** create — it answers `tr::path::not_found`
 (RFC-0005 §D amendment 1, [#1139](https://github.com/avatarsd-llc/libtracer/issues/1139)).
 Creation authority is *local-or-governed-channel*: a peer creates through the **creator
@@ -252,7 +252,7 @@ space, and each degrading to the canonical string rather than failing:
 The canonical string `PATH` remains the mint key and the fallback in both, which is what
 keeps one spelling per address (CONTEXT.md §Path element).
 
-The per-link route handle (`ADVERTISE` / `COMPACT` / `HANDLE_NACK`) is **retired**: delivery is
+Delivery is
 the `PAIR` chain, which carries the whole route in the frame and holds no state at any hop. A
 transport may still keep a link-local alias private to its two ends (CAN's native-ID map); the
 router never sees it.
@@ -606,3 +606,14 @@ and the watermark is left for STREAM flows, where every frame matters.
 | Header-elided framing and the in-transport `identity↔path` map | [14 — CAN transport](14-can-transport.md) |
 | The normative remote-addressing model | [RFC-0004](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0004-remote-operation-addressing.md) |
 | Canonical vocabulary (path-as-route, vertex ref, path element, peer symmetry) | [CONTEXT.md](../../CONTEXT.md) |
+
+## History
+
+:::{dropdown} How composition over the network got here
+- RFC-0027's path label is retired ([RFC-0029](../spec/rfcs/0029-one-path-primitive.md) §5.3, slice
+  S3).
+- The per-link route handle (`ADVERTISE` / `COMPACT` / `HANDLE_NACK`) is **retired** (#1951, delete
+  COMPACT).
+- Local creation was gated by the `CREATE` bit before
+  [RFC-0036](../spec/rfcs/0036-two-rights-fields-are-paths-under-their-vertex.md).
+:::

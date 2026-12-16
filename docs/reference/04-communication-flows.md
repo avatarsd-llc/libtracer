@@ -356,9 +356,9 @@ Subscriber assembly follows `:settings.address_shift.*` — see [03-addressing.m
 
 > ⚠️ **This flow describes no implemented behaviour.** There is no deadline engine, no liveness
 > checker and no `:liveness.*` field anywhere in the reference implementation
-> ([#586](https://github.com/avatarsd-llc/libtracer/issues/586)), and the `:settings.deadline_ns`
-> knob that used to accept writes nothing read was **removed** by [RFC-0022](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0022-delivery-policy-is-per-subscription-vertex-keeps-storage.md) §3.E — a writable
-> knob no code honours is worse than an absent one, which at least answers `SCHEMA_NOT_FOUND`. The
+> ([#586](https://github.com/avatarsd-llc/libtracer/issues/586)), and there is no
+> `:settings.deadline_ns` knob: it answers `SCHEMA_NOT_FOUND`
+> ([RFC-0022](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0022-delivery-policy-is-per-subscription-vertex-keeps-storage.md) §3.E). The
 > sketch below is kept as the intended shape should deadlines ever land; if they do, they arrive as
 > a magnitude on the **subscription**, never as a bit-packed field and never as a per-vertex knob.
 
@@ -512,7 +512,7 @@ Caller                              Vertex
 
 `:schema` is the introspection root. Tooling — a live-graph browser, a conformance test, a code generator — walks `:schema` on every vertex of interest. A field absent from the emitted schema is a field the vertex does not answer to; the schema is the authority, not a documented field table.
 
-The synthesized protocol part enumerates the implemented `settings.*` knobs, and since [RFC-0022](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0022-delivery-policy-is-per-subscription-vertex-keeps-storage.md) §3.B there are none — so it is empty, and therefore for the first time complete. The empty `SETTINGS` is emitted rather than omitted, so a generic renderer walks the same record shape whatever the vertex declares.
+The synthesized protocol part enumerates the implemented `settings.*` knobs, and there are none ([RFC-0022](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0022-delivery-policy-is-per-subscription-vertex-keeps-storage.md) §3.B) — so it is empty, and therefore complete. The empty `SETTINGS` is emitted rather than omitted, so a generic renderer walks the same record shape whatever the vertex declares.
 
 The `doc` pair is the device maker's **intent document** ([RFC-0010](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0010-owner-app-fields-and-schema.md#amendment-5-2026-10-12--schema-carries-a-makers-intent-document-2105) Amendment 5): UTF-8 text, one per vertex, whose one normative key is the `contract` URI. A client that has never seen the vertex reads it to learn what the vertex is for; a client that already knows the device checks `contract` and parses nothing else. A vertex without one omits the pair.
 
@@ -695,3 +695,15 @@ Exhaustion sites do not share one error concept, so an error identity does not t
 ### Waiting for a reply that a drop consumed
 
 A frame rejected at the link's receive backend produces no reply, because the route to reply along has not been parsed yet. A client that treats reply timeout as session death redials, re-sends, and re-fails on the same exhausted backend. Reply timeout means "no answer arrived", not "the peer is gone"; back off before redialling, and do not treat a redial as a fresh chance at the same oversized operation.
+
+## History
+
+:::{dropdown} How the communication flows got here
+- The `:settings.deadline_ns` knob that used to accept writes nothing read was **removed** by
+  [RFC-0022](../spec/rfcs/0022-delivery-policy-is-per-subscription-vertex-keeps-storage.md) §3.E — a
+  writable knob no code honours is worse than an absent one, which at least answers
+  `SCHEMA_NOT_FOUND`.
+- Since [RFC-0022](../spec/rfcs/0022-delivery-policy-is-per-subscription-vertex-keeps-storage.md)
+  §3.B there are no `settings.*` knobs for the synthesized protocol part to enumerate — so it is
+  empty, and therefore for the first time complete.
+:::
