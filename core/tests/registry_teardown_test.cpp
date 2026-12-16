@@ -140,6 +140,11 @@ void test_tombstone_not_erase() {
     check(reg.live_size() == 1, "but only one child still resolves");
     check(reg.by_name("a") == nullptr, "the tombstoned NAME misses");
     check(reg.by_name("b") == &b, "its neighbour is untouched");
+    // ONE lookup answers all three states (#2328, one child lookup per ingress frame).
+    const child_registry_t::child_t* const dead = reg.entry_by_name("a");
+    check(dead != nullptr && !dead->live(), "entry_by_name answers the tombstone, not live");
+    check(reg.entry_by_name("b") != nullptr && reg.entry_by_name("b")->live(), "...a live slot");
+    check(reg.entry_by_name("nope") == nullptr, "...and nothing for a name never held");
     check(!reg.erase("a"), "erasing a tombstone reports nothing removed (idempotent)");
     check(!reg.erase("nope"), "erasing an unknown NAME reports nothing removed");
 }
