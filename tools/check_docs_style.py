@@ -28,6 +28,12 @@ page, its line and its rule:
 - `sidebar-order`: `index.md`'s toctree captions, which are the sidebar's sections, must be
   exactly the reader-intent order (#2381): Start here, Learn, Concepts, Recipes, Reference,
   Specification, Decisions, Evidence. Order is set here, never by renaming a file.
+- `reference-header`: a page under `docs/reference/` or `docs/modules/` that does not open
+  with the header block under its title (#2408): a blockquote of `**Status**`,
+  `**Audience**`, then optionally `**Prerequisites**`, `**See also**` and `**Numbering**`, in
+  that order and no other field, with a Status of `descriptive`. The annexes carry their own
+  normative Status and are exempt, as are the module index (navigation) and the generated
+  file map.
 - `annex-banner`: an annex v1 §3 lists that does not open with the one-line annex banner
   under its title, or any other page that carries it (#2385). This is the one rule that
   reads an annex, and the unit tests hold the real tree to zero hits of it.
@@ -79,6 +85,11 @@ CAPTION = re.compile(r"^:caption:\s*(.+?)\s*$")
 
 # Generated pages: the generators own their text, and the committed copies are snapshots.
 GENERATED = {"docs/performance.md", "docs/test-report.md"}
+#: The reference header block's fields, in order (#2408). Status and Audience are required.
+HEADER_FIELDS = ("Status", "Audience", "Prerequisites", "See also", "Numbering")
+HEADER_FIELD = re.compile(r"^>\s*\*\*([^*]+)\*\*:\s*(.*)")
+#: Reference-tree pages the header block does not bind: navigation, and a generated page.
+HEADER_EXEMPT = {"docs/modules/index.md", "docs/modules/file-map.md"}
 
 CONCEPT_HEADINGS = (
     ("In one paragraph", True), ("The picture", True), ("When you need it", False),
@@ -241,6 +252,8 @@ def lint_page(rel: str, text: str, ctx: Context) -> list[Hit]:
         for phrase, instead in ctx.avoid:
             if phrase.lower() in low:
                 hit("avoid-phrase", f'"{phrase}": say {instead}')
+    if (rel.startswith(("docs/reference/", "docs/modules/")) and rel not in HEADER_EXEMPT):
+        hits += _header_hits(rel, lines)
     if concept:
         hits += _concept_hits(rel, headings)
         cost = next((n for n, h in headings if h == "Cost"), None)
@@ -248,6 +261,36 @@ def lint_page(rel: str, text: str, ctx: Context) -> list[Hit]:
             hits.append(Hit(rel, cost, "concept-sections",
                             'Cost has no "### Latency"; say "not benched" and name the bench'))
     return sorted(hits, key=lambda h: h.line)
+
+
+def _header_hits(rel: str, lines: list[str]) -> list[Hit]:
+    """@brief The reference header block (#2408): right under the title, fields in order."""
+    title = next((n for n, ln in enumerate(lines) if ln.startswith("# ")), None)
+    if title is None:
+        return [Hit(rel, 1, "reference-header", "no title, so no header block under it")]
+    body = [(n, ln) for n, ln in enumerate(lines[title + 1:], title + 2) if ln.strip()]
+    if not body or not body[0][1].startswith(">"):
+        return [Hit(rel, title + 1, "reference-header",
+                    "the title is not followed by the header block (Status, Audience, ...)")]
+    block = []
+    for n, ln in body:
+        if not ln.startswith(">"):
+            break
+        m = HEADER_FIELD.match(ln)
+        if m:
+            block.append((n, m.group(1).strip(), m.group(2)))
+    names = [f for _, f, _ in block]
+    first = block[0][0] if block else body[0][0]
+    if any(f not in HEADER_FIELDS for f in names):
+        bad = [f for f in names if f not in HEADER_FIELDS]
+        return [Hit(rel, first, "reference-header", f"field {bad[0]!r} is not a header field")]
+    if names[:2] != ["Status", "Audience"] or names != sorted(names, key=HEADER_FIELDS.index) \
+            or len(set(names)) != len(names):
+        return [Hit(rel, first, "reference-header",
+                    f"fields {names} are not Status, Audience, then the optional ones in order")]
+    if not block[0][2].startswith("descriptive"):
+        return [Hit(rel, first, "reference-header", "a non-normative page's Status is descriptive")]
+    return []
 
 
 def _concept_hits(rel: str, headings: list[tuple[int, str]]) -> list[Hit]:

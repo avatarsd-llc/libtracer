@@ -1,5 +1,8 @@
 # segment — refcounted bytes (L0↔L1)
 
+> **Status**: descriptive. It documents the reference C++ implementation; v1 wins on the wire.
+> **Audience**: anyone holding or passing refcounted bytes in C++.
+
 ```{admonition} In one paragraph
 :class: tip
 A **`tr::view::segment_t`** is real bytes owned by a backend, plus an intrusive

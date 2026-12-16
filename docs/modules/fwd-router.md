@@ -5,6 +5,9 @@ SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
 
 # fwd-router — FWD source routing and the /net plane (L4)
 
+> **Status**: descriptive. It documents the reference C++ implementation; v1 wins on the wire.
+> **Audience**: anyone embedding the router, or writing a transport that feeds it.
+
 ```{admonition} In one paragraph
 :class: tip
 **`fwd_router_t`** is the node's hop-by-hop `FWD` forwarder and the whole of its remote-operation

@@ -1,5 +1,10 @@
 # Reference 19 — Transports are vertices
 
+> **Status**: descriptive. It explains v1 and the reference implementation; v1 wins.
+> **Audience**: anyone creating, observing or retiring connections; anyone writing a transport kind.
+> **See also**: [13-network-formation.md](13-network-formation.md) for how a network is assembled
+> from these vertices.
+
 ```{admonition} In one paragraph
 :class: tip
 A transport is not a side channel bolted onto the graph — it **is** a vertex in it. Every

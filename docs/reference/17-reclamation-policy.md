@@ -1,6 +1,14 @@
 # Reference 17 — Reclamation policy: when a user-code seam may be freed
 
-> Descriptive, and about the **reference implementation's host API**, not the wire. Nothing here changes a byte on the wire or constrains a conforming implementation; it documents the grace-point model libtracer uses to answer one question its C++ API cannot dodge. The decision and its rationale are [ADR-0080](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0080-reclamation-policy-is-a-build-time-closed-per-target-seam.md).
+> **Status**: descriptive. It explains the reference implementation's host API, not the wire; v1
+> wins.
+> **Audience**: anyone who frees a subscription's context, or writes a delivery callback, in C++.
+
+Descriptive, and about the **reference implementation's host API**, not the wire. Nothing here
+changes a byte on the wire or constrains a conforming implementation; it documents the grace-point
+model libtracer uses to answer one question its C++ API cannot dodge. The decision and its rationale
+are
+[ADR-0080](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0080-reclamation-policy-is-a-build-time-closed-per-target-seam.md).
 
 ---
 

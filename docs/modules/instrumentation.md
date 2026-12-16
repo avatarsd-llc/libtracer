@@ -1,5 +1,8 @@
 # instrumentation — the reachability counters
 
+> **Status**: descriptive. It documents the reference C++ implementation; v1 wins on the wire.
+> **Audience**: anyone measuring which store path a vertex takes.
+
 ```{admonition} In one paragraph
 :class: tip
 One optional, compile-time-gated instrument ships in the public headers: three

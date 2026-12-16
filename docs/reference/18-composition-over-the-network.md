@@ -1,5 +1,9 @@
 # Reference 18 — Composition over the network
 
+> **Status**: descriptive. It explains v1 and the reference implementation; v1 wins.
+> **Audience**: anyone building a multi-node deployment as one graph.
+> **Prerequisites**: [19-transports-are-vertices.md](19-transports-are-vertices.md).
+
 ```{admonition} In one paragraph
 :class: tip
 A multi-node libtracer deployment is **one graph**, not N programs plus glue. A vertex on

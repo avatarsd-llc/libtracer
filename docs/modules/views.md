@@ -1,5 +1,8 @@
 # views — zero-copy windows (L1)
 
+> **Status**: descriptive. It documents the reference C++ implementation; v1 wins on the wire.
+> **Audience**: anyone composing or slicing values without copying them.
+
 ```{admonition} In one paragraph
 :class: tip
 A **`view_t`** is a `(segment, offset, length)` window onto real bytes; copying it is

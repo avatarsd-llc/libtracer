@@ -1,7 +1,13 @@
 # Reference 09 — Memory substrate (L0)
 
-> The memory layer beneath the wire format. Specifies the real-buffer / register / pool substrates that the view layer ([08-views-and-ownership.md](08-views-and-ownership.md)) refcounts and the TLV layer ([01-data-format.md](01-data-format.md)) is cast over.
-> **Audience**: anyone implementing a memory backend for a new host or integrating libtracer with an existing buffer ecosystem (lwIP, Linux kernel skbuff, iceoryx2, RDMA-registered memory, peripheral DMA descriptors).
+> **Status**: descriptive. It explains v1 and the reference implementation; v1 wins.
+> **Audience**: anyone implementing a memory backend for a new host or integrating libtracer with an
+> existing buffer ecosystem (lwIP, Linux kernel skbuff, iceoryx2, RDMA-registered memory, peripheral
+> DMA descriptors).
+
+The memory layer beneath the wire format. Specifies the real-buffer / register / pool substrates
+that the view layer ([08-views-and-ownership.md](08-views-and-ownership.md)) refcounts and the TLV
+layer ([01-data-format.md](01-data-format.md)) is cast over.
 
 ---
 

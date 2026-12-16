@@ -1,5 +1,8 @@
 # security & Noise — the Noise link and its crypto backend
 
+> **Status**: descriptive. It documents the reference C++ implementation; v1 wins on the wire.
+> **Audience**: anyone building a Noise link or choosing its crypto backend.
+
 ```{admonition} In one paragraph
 :class: tip
 The Noise link binding ([RFC-0033](../spec/rfcs/0033-noise-nnpsk0-datagram-link-binding.md))

@@ -1,18 +1,19 @@
 # 21 — ROS 2 integration (`rmw_tracer`)
 
-*Descriptive reference. This section describes how ROS 2 binds to libtracer: what the
-adapter is, what maps one-for-one, where the two models genuinely differ, and what is not
-built. It is **not** part of the normative wire protocol — `rmw_tracer` adds no TLV, no
-`opt` bit and no error code, and a node that never hears of ROS is unaffected. The
-normative surface is [`../spec/v1.md`](../spec/v1.md).*
+> **Status**: descriptive. It explains v1 and the reference implementation; v1 wins.
+> **Audience**: ROS 2 users, and anyone evaluating `rmw_tracer`.
 
-*Most of this page describes **direction** rather than shipped code. The binding is one
-translation unit long today. Every claim below says which it is, in the sentence that makes
-it.*
+This section describes how ROS 2 binds to libtracer: what the adapter is, what maps one-for-one,
+where the two models genuinely differ, and what is not built. It is **not** part of the normative
+wire protocol — `rmw_tracer` adds no TLV, no `opt` bit and no error code, and a node that never
+hears of ROS is unaffected. The normative surface is [`../spec/v1.md`](../spec/v1.md).
 
-*The suite [is not a roadmap](README.md#what-this-suite-is-not) and this page does not
-become one: the "State" and "Built?" columns record what is true of the tree at the time of
-writing, and the sequencing, priority and ownership of the work live in the issue tracker.*
+Most of this page describes **direction** rather than shipped code. The binding is one translation
+unit long today. Every claim below says which it is, in the sentence that makes it.
+
+The suite [is not a roadmap](README.md#what-this-suite-is-not) and this page does not become one:
+the "State" and "Built?" columns record what is true of the tree at the time of writing, and the
+sequencing, priority and ownership of the work live in the issue tracker.
 
 ---
 

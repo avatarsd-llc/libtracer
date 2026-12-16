@@ -1,5 +1,8 @@
 # config — the build's named traits type
 
+> **Status**: descriptive. It documents the reference C++ implementation; v1 wins on the wire.
+> **Audience**: anyone choosing a build's compile-time knobs and policies.
+
 ```{admonition} In one paragraph
 :class: tip
 Every compile-time knob a libtracer build has is a member of **one named type**,
