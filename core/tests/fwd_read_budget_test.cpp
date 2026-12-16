@@ -425,16 +425,21 @@ struct tcp_client_t {
     std::unique_ptr<tr::net::tcp_transport_t> link;
 };
 
-/** @brief How many of the process's sockets are bound to local @p port : a listener and the
- *         sessions it accepted, since those keep its port. */
-std::size_t sockets_on(std::uint16_t port) {
+/** @brief How many of the process's @p type sockets are bound to local @p port : a listener
+ *         and the sessions it accepted, since those keep its port. A UDP and a TCP port are
+ *         different ports, so a socket of the other type bound to the same number is not
+ *         counted. */
+std::size_t sockets_on(std::uint16_t port, int type) {
     std::size_t k = 0;
     for (const auto& e : std::filesystem::directory_iterator("/proc/self/fd")) {
+        const int fd = std::stoi(e.path().filename().string());
         sockaddr_in a{};
         socklen_t len = sizeof a;
-        if (::getsockname(std::stoi(e.path().filename().string()), reinterpret_cast<sockaddr*>(&a),
-                          &len) == 0 &&
-            a.sin_family == AF_INET && ntohs(a.sin_port) == port)
+        int t = 0;
+        socklen_t tlen = sizeof t;
+        if (::getsockname(fd, reinterpret_cast<sockaddr*>(&a), &len) == 0 &&
+            a.sin_family == AF_INET && ntohs(a.sin_port) == port &&
+            ::getsockopt(fd, SOL_SOCKET, SO_TYPE, &t, &tlen) == 0 && t == type)
             ++k;
     }
     return k;
@@ -497,8 +502,10 @@ void tcp_slots(std::size_t n, bool peer_named) {
     // q leaves; once its slot is torn down (its accepted socket closed), a new client takes that
     // slot, the only free one, as a new tenancy.
     q.reset();
-    check(wait_until(
-              [&] { return listed(*server).size() == 1 && sockets_on(server->local_port()) == 2; }),
+    check(wait_until([&] {
+              return listed(*server).size() == 1 &&
+                     sockets_on(server->local_port(), SOCK_STREAM) == 2;
+          }),
           "  q's session is gone: one session listed, and its slot freed");
     const listed_t kept = listed(*server).front();
     const listed_t gone = both[0].slot == kept.slot ? both[1] : both[0];
