@@ -146,7 +146,7 @@ one ring entry per batch at the receiving vertex, not one per sample.
 
 One delivery per batch. A sample waits until the application decides the batch is
 full, and that wait is the application's own choice.
-Not benched: no bench isolates batching yet; a compose-and-propagate row in
+Not benched: no bench isolates batching; a compose-and-propagate row in
 `bench_compose_net` would cover it.
 
 ### Flash and RAM per target
