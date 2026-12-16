@@ -2011,9 +2011,9 @@ tr::net::ws_client_config_t heap_egress_config() {
 
 /**
  * @brief #2816 (#2787's acceptance, now on the core client): with the server's window held
- *        full, the client's sends return at once, the ones past the control lane's depth are
- *        counted drops, and the connection stays up; once the server reads, the held frame
- *        and then the newest frames arrive whole and in order.
+ *        full, the client's sends return without waiting on the peer, the ones past the
+ *        control lane's depth are counted drops, and the connection stays up; once the server
+ *        reads, the held frame and then the newest frames arrive whole and in order.
  *
  * No send timeout exists to expire: the socket is nonblocking and nothing judges a peer that
  * stopped reading (that is the application's liveness check, `frozen_peer_test`).
@@ -2035,20 +2035,20 @@ void test_client_full_window_is_counted_drops_not_a_teardown() {
     client.set_link_state_notifier(&down_latch_t::notify, &latch);
     client.start_receiving();
 
+    // The server reads nothing until `read_frames` below, so each send returning at all is
+    // the proof it never waits on the peer: a send that waited would never return. Its own
+    // cost (building and masking 32 MiB) is the caller's work, not a wait, so no wall-clock
+    // bound judges it.
     const std::vector<std::byte> big(kHeldFrameBytes, std::byte{0x11});
-    auto t0 = std::chrono::steady_clock::now();
     client.send(big);
-    check(std::chrono::steady_clock::now() - t0 < 250ms,
-          "a 32 MiB send into a full window returned at once");
-    check(client.drop_stats().dropped_tx == 0, "and its frame is held, not dropped");
+    check(client.drop_stats().dropped_tx == 0,
+          "a 32 MiB send into a full window returned with its frame held, not dropped");
 
     constexpr int kSends = 64;
-    t0 = std::chrono::steady_clock::now();
     for (int i = 0; i < kSends; ++i) {
         std::vector<std::byte> f(64, std::byte{static_cast<std::uint8_t>(i)});
         client.send(f);
     }
-    check(std::chrono::steady_clock::now() - t0 < 250ms, "64 more sends returned at once");
     const std::uint64_t drops = client.drop_stats().dropped_tx;
     std::printf("       %d sends behind the held frame, %llu counted drops\n", kSends,
                 static_cast<unsigned long long>(drops));
