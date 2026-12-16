@@ -37,10 +37,11 @@ namespace {
 /** @brief Events taken per pass: a larger burst is served over several passes. */
 constexpr int kBatch = 16;
 
-/** @brief The `epoll` interest of @p s with write interest @p write . */
+/** @brief The `epoll` interest of @p s with write interest @p write : read interest too,
+ *         unless the source pauses its reads while it waits to write. */
 epoll_event interest_of(wait_source_t& s, bool write) noexcept {
     epoll_event ev{};
-    ev.events = EPOLLIN | EPOLLRDHUP | (write ? EPOLLOUT : 0U);
+    ev.events = (write && s.pauses_read ? 0U : EPOLLIN | EPOLLRDHUP) | (write ? EPOLLOUT : 0U);
     ev.data.ptr = &s;
     return ev;
 }

@@ -53,6 +53,10 @@ static_assert(alignof(wait_source_t*) >= std::atomic_ref<wait_source_t*>::requir
               "the list link must meet std::atomic_ref's required alignment");
 
 namespace {
+/** @brief The module the calling thread is driving (inside its @ref wait_module_t::run), or
+ *         null: a change made there needs no doorbell. */
+thread_local const wait_module_t* g_driving = nullptr;
+
 /** @brief @p s 's list link, as the atomic both the lock holder and the driver use. */
 std::atomic_ref<wait_source_t*> link_of(wait_source_t& s) noexcept {
     return std::atomic_ref<wait_source_t*>(s.next);
@@ -150,6 +154,7 @@ void wait_module_t::want_write(wait_source_t& s, bool on) noexcept {
 
 void wait_module_t::run() noexcept {
     const callback_thread_scope_t delivering;
+    g_driving = this;
     std::unique_lock lock(m_);
     while (!stopping_.load()) {
         // Rebuild under the lock, where the list changes: the sets are the doorbell and every
@@ -165,8 +170,9 @@ void wait_module_t::run() noexcept {
         for (wait_source_t* s = first; s != nullptr;
              s = link_of(*s).load(std::memory_order_relaxed)) {
             const int fd = s->fd.load(std::memory_order_relaxed);
-            FD_SET(fd, &rd);
-            if (s->write.load(std::memory_order_acquire)) FD_SET(fd, &wr);
+            const bool write = s->write.load(std::memory_order_acquire);
+            if (!(write && s->pauses_read)) FD_SET(fd, &rd);
+            if (write) FD_SET(fd, &wr);
             top = std::max(top, fd);
         }
         lock.unlock();
@@ -203,6 +209,7 @@ void wait_module_t::run() noexcept {
         }
         lock.lock();
     }
+    g_driving = nullptr;
 }
 
 void wait_module_t::stop() noexcept {
@@ -211,6 +218,9 @@ void wait_module_t::stop() noexcept {
 }
 
 void wait_module_t::ring() noexcept {
+    // The driver's own change, made inside a callback, is in the set it rebuilds before its
+    // next wait, and a stop it makes is read there too: the doorbell is for other threads.
+    if (g_driving == this) return;
     // No wake may be lost: a stop or a set change that never reaches a blocked pass would
     // leave it blocked. A full doorbell is already readable; a send lwIP refuses for want of a
     // buffer is retried until it goes.
