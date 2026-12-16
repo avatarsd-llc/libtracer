@@ -54,7 +54,7 @@ At rest again (after received, validated, stripped):
   [ header ] [ payload ]                       ← H + L bytes (same payload bytes)
 ```
 
-A forwarder re-emitting on another transport: strip incoming trailer, attach outgoing trailer (fresh wire-time, fresh CRC). A recorder writing to disk: strip the trailer, store header+payload. On replay: re-attach a fresh trailer. **Payload bytes are invariant under every transition.**
+A forwarder re-emitting on another transport keeps the origin's wire time and drops the CRC: the rebuilt frame keeps the incoming `TS`/`TF` bits and re-emits the trailer timestamp bytes verbatim, and it carries no `trailer_crc`, since the hop rewrites the body an inbound CRC covered (§Writer-side status). A recorder writing to disk: strip the trailer, store header+payload. On replay: re-attach a fresh trailer. **Payload bytes are invariant under every transition.**
 
 This symmetry is what makes the same-substrate insight extend cleanly across multi-hop forwarding and recording. See [02-graph-model.md](02-graph-model.md) §the trailer enables payload-bytes invariance.
 
