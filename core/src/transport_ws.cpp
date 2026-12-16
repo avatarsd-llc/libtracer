@@ -153,7 +153,7 @@ std::pair<::iovec*, std::size_t> build_server_iov(
  * carries. WS reads the shared rule with ONE addition of its own: the slot is
  * published NOT-open and opens only once its `101` is on the wire (`read_handshake` below).
  */
-struct ws_server_transport_t::session_t : slot_server_t::session_base_t {
+struct ws_server_transport_t::session_t : slot_server_t::counted_session_t {
     /** @brief Draw the handshake buffer from @p src — the server's session store (#1780) —
      *         and the fragment chain from @p rx, the server's rx source. */
     session_t(mem::block_source_t& src, mem::block_source_t& rx) noexcept
@@ -163,10 +163,9 @@ struct ws_server_transport_t::session_t : slot_server_t::session_base_t {
      *         No read-ahead, so one read completes at most @ref kFramesPerRead frames, and a
      *         pass stops reading once the session's egress holds a frame (#3154). */
     frame_ingress_t<ws::kMaxClientFrameHeader, 0> ingress;
-    ws_rx_frame_t frame;         /**< @brief The header of the frame being received. */
-    ws_assembler_t assembler;    /**< @brief RFC 6455 fragment reassembly. */
-    peer_endpoint_t endpoint;    /**< @brief The directed facade `peer_link` returns. */
-    session_counters_t counters; /**< @brief This tenancy's traffic (#2152). */
+    ws_rx_frame_t frame;      /**< @brief The header of the frame being received. */
+    ws_assembler_t assembler; /**< @brief RFC 6455 fragment reassembly. */
+    peer_endpoint_t endpoint; /**< @brief The directed facade `peer_link` returns. */
 };
 
 /**
@@ -257,7 +256,7 @@ struct ws_server_transport_t::framing_t {
 ws_server_transport_t::ws_server_transport_t(std::uint16_t bind_port,
                                              const ws_server_config_t& config)
     : stream_server_base_t(config.max_peers, config.peer_named, config.memory.io_or_default(),
-                           config.memory.state_or_default(), config.wait),
+                           config.memory.state_or_default(), config.wait, true),
       backend_(config.memory.rx) {
     max_frame_ = length_prefix_framer_t::configured_cap(config.max_frame);  // tighten-only (#1035)
     max_handshake_ = handshake_cap(config.max_handshake);                   // tighten-only (#934)
@@ -549,11 +548,6 @@ ws_server_transport_t::stats_t ws_server_transport_t::stats() const noexcept {
             .lost = lost_.load(std::memory_order_relaxed),
             .cut_frame = cut_.load(std::memory_order_relaxed),
             .socket_error = error_.load(std::memory_order_relaxed)};
-}
-
-slot_server_t::session_counters_t* ws_server_transport_t::counters_of(
-    session_base_t& s) const noexcept {
-    return &static_cast<session_t&>(s).counters;
 }
 
 void ws_server_transport_t::on_closed(const egress_closed_t& lost, bool error) noexcept {

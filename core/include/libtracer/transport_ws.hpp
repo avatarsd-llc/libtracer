@@ -597,10 +597,9 @@ class ws_server_transport_t final : public stream_server_base_t {
     [[nodiscard]] bool mid_frame(const session_base_t& s) const override;
 
     /** @brief Read the opening handshake; answer 101 and feed what was pipelined behind it
-     *         to frame ingress once it is whole. False ⇒ teardown. */
+     *         to frame ingress once it is whole. A CLOSED or FAILED end tears it down. */
     read_end_t read_handshake(session_t& s, int fd);
     void on_closing(session_base_t& s, bool expired) override;
-    [[nodiscard]] session_counters_t* counters_of(session_base_t& s) const noexcept override;
     void on_closed(const egress_closed_t& lost, bool error) noexcept override;
     /** @brief Send @p s one control frame through its egress (any thread). */
     void control(session_t& s, ws::opcode_t op, std::span<const std::byte> payload);

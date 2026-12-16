@@ -1207,14 +1207,17 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
      *                   server.
      * @param node       The node's wait module, or null for a thread of the server's own
      *                   (@ref posix_endpoint_t).
+     * @param counted    Every session is a @ref counted_session_t (see @ref counters_of).
      */
     slot_server_t(std::size_t max_peers, bool peer_named,
                   mem::block_source_t& src = mem::net_source(),
-                  mem::block_source_t& state_src = mem::net_source(), wait_module_t* node = nullptr)
+                  mem::block_source_t& state_src = mem::net_source(), wait_module_t* node = nullptr,
+                  bool counted = false)
         : stream_endpoint_t(src, false, node),
           slots_(state_src),
           max_peers_(max_peers != 0 ? max_peers : kDefaultMaxPeers),
-          peer_named_(peer_named) {}
+          peer_named_(peer_named),
+          counted_(counted) {}
 
     /**
      * @brief Closes the listen socket and sweeps every slot's fd.
@@ -1302,11 +1305,17 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
         std::atomic<std::uint32_t> tx_drops{0};  /**< @brief Frames the egress shed. */
     };
 
+    /** @brief A session that carries @ref session_counters_t: the base of every session of a
+     *         server constructed `counted`. */
+    struct counted_session_t : session_base_t {
+        session_counters_t counters; /**< @brief This tenancy's traffic. */
+    };
+
     /** @brief The traffic counters @p s carries, or null for a kind that keeps none (a TCP
-     *         session pays no bytes for them). Any thread. */
-    [[nodiscard]] virtual session_counters_t* counters_of(session_base_t& s) const noexcept {
-        (void)s;
-        return nullptr;
+     *         session pays no bytes for them). Any thread. Not virtual: a sender may still be
+     *         in the server while its destructor runs, so the send path reads no vtable. */
+    [[nodiscard]] session_counters_t* counters_of(session_base_t& s) const noexcept {
+        return counted_ ? &static_cast<counted_session_t&>(s).counters : nullptr;
     }
 
     /** @brief A session closed holding the frames @p lost counts, by a socket error on its
@@ -1574,6 +1583,8 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
      *         on a build that carries no facet at all (#375), and that refusal has to work
      *         in the arm where the facet does not exist. */
     const bool peer_named_ = false;
+    /** @brief Every session is a @ref counted_session_t (@ref counters_of). */
+    const bool counted_ = false;
 
     /**
      * @brief The constructed mode AS THIS BUILD CAN HONOUR IT — the one predicate every
