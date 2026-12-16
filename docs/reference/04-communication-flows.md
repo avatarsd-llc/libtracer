@@ -1,7 +1,12 @@
 # Reference 04 — Communication flows
 
-> **Audience**: an implementer building the operation surface — the sequence-diagram catalog for every protocol-level flow, from a local read to a multi-hop remote write and its rejection.
-> **See also**: [05-protocol-tlvs.md](05-protocol-tlvs.md) for the byte-precise TLV each flow carries; [ADR-0006 — read/write/await API, no connect](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0006-read-write-await-api-no-connect.md) for the API-surface rationale.
+> **Status**: descriptive. It explains v1 and the reference implementation; v1 wins.
+> **Audience**: an implementer building the operation surface — the sequence-diagram catalog for
+> every protocol-level flow, from a local read to a multi-hop remote write and its rejection.
+> **See also**: [05-protocol-tlvs.md](05-protocol-tlvs.md) for the byte-precise TLV each flow
+> carries; [ADR-0006 — read/write/await API, no
+> connect](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0006-read-write-await-api-no-connect.md)
+> for the API-surface rationale.
 
 ---
 

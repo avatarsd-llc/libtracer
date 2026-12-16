@@ -1,5 +1,9 @@
 # graph — vertices, read/write/await, dispatch (L4)
 
+> **Status**: descriptive. It documents the reference C++ implementation; v1 wins on the wire.
+> **Audience**: anyone building a node's graph: registering vertices, reading, writing, awaiting and
+> subscribing.
+
 ```{admonition} In one paragraph
 :class: tip
 The graph is the node. A **`vertex_t`** is a named, addressable slot holding a value

@@ -138,8 +138,10 @@ recorded here.
 
 ## Reference pages: the header block
 
-A page under `docs/reference/` opens with one header block: a blockquote right under
-the title (and under the annex banner, on an annex), one field per line, in this order.
+A page under `docs/reference/` or `docs/modules/` opens with one header block: a blockquote
+right under the title (and under the annex banner, on an annex), one field per line, in this
+order. Rule `reference-header` checks it on every page but the annexes, the module index and
+the generated file map.
 
 ```md
 # Reference 07 — Host embedding
@@ -156,8 +158,8 @@ the title (and under the annex banner, on an annex), one field per line, in this
 - `**Prerequisites**` and `**See also**`: links, only when they help.
 - `**Numbering**`: only on a page whose bare `§` signs need explaining.
 
-Other fields (Topic, Scope, Genre, Reading time) fold into these four. A reference page
-keeps its number and file name; the style pass (#2373) applies the block page by page.
+Other fields (Topic, Scope, Genre, Reading time) fold into these four, or into a plain
+paragraph under the block. A reference page keeps its number and file name.
 
 ## History: one dropdown at the end
 

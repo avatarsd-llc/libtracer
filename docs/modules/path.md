@@ -1,5 +1,8 @@
 # path — addressing (L4)
 
+> **Status**: descriptive. It documents the reference C++ implementation; v1 wins on the wire.
+> **Audience**: anyone parsing or minting addresses in C++.
+
 ```{admonition} In one paragraph
 :class: tip
 A **`path_t`** parses `/sensor/temp` (with an optional `:field.sub[N]` tail) into the

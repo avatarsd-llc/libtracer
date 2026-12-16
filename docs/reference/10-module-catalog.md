@@ -1,6 +1,8 @@
 # Reference 10 — Module catalog and composition
 
-> **Audience**: anyone deciding what to compile into a node; anyone porting libtracer to a new platform; anyone implementing a new module and needing to know which contract to satisfy.
+> **Status**: descriptive. It explains v1 and the reference implementation; v1 wins.
+> **Audience**: anyone deciding what to compile into a node; anyone porting libtracer to a new
+> platform; anyone implementing a new module and needing to know which contract to satisfy.
 
 ---
 

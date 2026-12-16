@@ -1,5 +1,9 @@
 # Reference 14 — CAN transport
 
+> **Status**: descriptive. It explains v1 and the reference implementation; v1 wins.
+> **Audience**: anyone putting libtracer on a CAN bus or writing a CAN driver for it.
+> **See also**: [the can module](../modules/can.md) for the C++ API.
+
 ```{admonition} In one paragraph
 :class: tip
 CAN is a **header-elided** transport ([ADR-0022 — transport framing modes: full-TLV, header-elided, advertise+id-match](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0022-transport-framing-modes-elided-full-tlv-advertise.md)):

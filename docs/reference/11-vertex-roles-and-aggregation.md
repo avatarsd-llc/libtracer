@@ -1,8 +1,17 @@
 # Reference 11 — Vertex roles and aggregation
 
-> **Topic**: the kinds of thing a path can name, and the rules for fronting several physical sources or sinks behind one logical address. This generalizes the rule that a vertex is unspecified beyond its API contract ([02-graph-model.md](02-graph-model.md) §the graph imposes no shape) into a taxonomy of implementation patterns plus the addressing patterns that compose them.
-> **Audience**: anyone designing a non-trivial graph topology; anyone deciding whether a shared canvas is streamed bytes, a state mirror, or both at once; anyone implementing a forwarder that joins several transports behind one path.
-> **Prerequisites**: [02-graph-model.md](02-graph-model.md), [03-addressing.md](03-addressing.md), [04-communication-flows.md](04-communication-flows.md), [07-host-embedding.md](07-host-embedding.md).
+> **Status**: descriptive. It explains v1 and the reference implementation; v1 wins.
+> **Audience**: anyone designing a non-trivial graph topology; anyone deciding whether a shared
+> canvas is streamed bytes, a state mirror, or both at once; anyone implementing a forwarder that
+> joins several transports behind one path.
+> **Prerequisites**: [02-graph-model.md](02-graph-model.md), [03-addressing.md](03-addressing.md),
+> [04-communication-flows.md](04-communication-flows.md),
+> [07-host-embedding.md](07-host-embedding.md).
+
+This page covers the kinds of thing a path can name, and the rules for fronting several physical
+sources or sinks behind one logical address. This generalizes the rule that a vertex is unspecified
+beyond its API contract ([02-graph-model.md](02-graph-model.md) §the graph imposes no shape) into a
+taxonomy of implementation patterns plus the addressing patterns that compose them.
 
 ---
 

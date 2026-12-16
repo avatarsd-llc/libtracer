@@ -1,5 +1,8 @@
 # backends — the allocator seam (L0)
 
+> **Status**: descriptive. It documents the reference C++ implementation; v1 wins on the wire.
+> **Audience**: anyone binding libtracer to a heap, an arena, registers or a DMA ring.
+
 ```{admonition} In one paragraph
 :class: tip
 **`tr::mem::mem_backend_t`** is a small, user-implementable interface: subclass it

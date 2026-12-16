@@ -1,11 +1,13 @@
 # Backpressure and sizing — wiring every bound so the bottleneck is chosen
 
-> **Genre**: descriptive reference. It assembles behaviour specified elsewhere into one
-> narrative a deployer can follow; where it paraphrases, it **cites**. The normative surface is
-> [`../spec/v1.md`](../spec/v1.md) and the RFCs it names. The reference implementation's own
-> allocation seams and their failure semantics are described in
-> [`../design/allocation-and-backpressure.md`](../design/allocation-and-backpressure.md), which
-> is the "how this C++ tree does it" companion to the "how a deployment reasons about it" below.
+> **Status**: descriptive. It explains v1 and the reference implementation; v1 wins.
+> **Audience**: a deployer sizing the bounds of a node so the bottleneck is chosen, not found.
+
+This page assembles behaviour specified elsewhere into one narrative a deployer can follow; where it
+paraphrases, it **cites**. The normative surface is [`../spec/v1.md`](../spec/v1.md) and the RFCs it
+names. The reference implementation's own allocation seams and their failure semantics are described
+in [`../design/allocation-and-backpressure.md`](../design/allocation-and-backpressure.md), which is
+the "how this C++ tree does it" companion to the "how a deployment reasons about it" below.
 
 ## The thesis
 

@@ -1,5 +1,8 @@
 # Interface map
 
+> **Status**: descriptive. It documents the reference C++ implementation; v1 wins on the wire.
+> **Audience**: anyone finding which module exposes a type and who depends on it.
+
 The cross-cutting view: **what each module exposes, and who depends on whom.** Every
 type below is a real `core/` C++ symbol. For prose on each, follow the links.
 
