@@ -70,6 +70,19 @@ menu "libtracer"
             (58 bytes); 4096 leaves wide margin for an application credential.
             Binds tr::graph::config_t::kWsPendingMaxMessage.
 
+    config LIBTRACER_WS_SERVER_AUTH_WINDOW_MS
+        int "WebSocket server: how long a session may stay pending (ms)"
+        depends on LIBTRACER_WS_SERVER
+        range 0 600000
+        default 10000
+        help
+            A session that has not sent its handshake or its credential is
+            closed with 4408 once it outlives this window, judged by the
+            application's own clock through ws_server_transport_t::sweep
+            (call it every half window). The window is apart from the
+            frozen-peer deadline the same call applies. 0 judges pending
+            sessions by that deadline. Binds tr::graph::config_t::kWsAuthWindow.
+
     # WebSocket CLIENT timing (#1160). These three are the esp_ws_client_link_t recv
     # loop's cadence and its re-dial policy: POLICY, not derivations, and with no
     # per-link RAM behind them — so they are per-IMAGE Kconfig rather than constructor

@@ -1203,6 +1203,21 @@ struct default_config_t {
     static constexpr std::size_t kWsPendingMaxMessage = 4096;
 
     /**
+     * @brief How long a WebSocket server session may stay pending (owing its handshake or its
+     *        credential), in the units of the `now` the application passes to `sweep`.
+     *
+     * The server reads no clock. `sweep` stamps a pending session with the first `now` that
+     * sees it and closes it (close code 4408) at the first call whose `now` is more than this
+     * window past that stamp, whatever deadline the same call passes for frozen peers. With
+     * calls every half window a pending session lives between one and one and a half windows.
+     * 0 judges pending sessions by the call's own deadline.
+     *
+     * **Default 10000**, 10 s for a clock in milliseconds. Override fragment:
+     * `static constexpr std::uint64_t kWsAuthWindow = 5000;`
+     */
+    static constexpr std::uint64_t kWsAuthWindow = 10'000;
+
+    /**
      * @brief Whether @ref tr::graph::graph_t carries its two INSTRUMENTATION counters —
      *        `ancestor_walks()` and `target_canonical_resolves()` (#1664).
      *
@@ -1727,5 +1742,14 @@ inline constexpr std::size_t kSelfHealWorkerStackBytes =
  * which carries the rationale. Its one consumer is `ws_server_transport_t`.
  */
 inline constexpr std::size_t kWsPendingMaxMessage = tr::graph::config_t::kWsPendingMaxMessage;
+
+/**
+ * @brief How long a WebSocket server session may stay pending, in the units of the `now` the
+ *        application passes to `sweep`.
+ *
+ * The transport plane's spelling of @ref tr::graph::default_config_t::kWsAuthWindow, which
+ * carries the rationale. Its one consumer is the stream servers' `sweep`.
+ */
+inline constexpr std::uint64_t kWsAuthWindow = tr::graph::config_t::kWsAuthWindow;
 
 }  // namespace tr::net

@@ -1056,7 +1056,7 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
      * credential) is judged stuck at every check, so its own traffic never extends it: the
      * first check that sees it stamps it, and the first whose deadline is past that stamp
      * closes it, after the kind's last word (@ref on_closing). That deadline is
-     * `now - pending_window_` when the kind set a window, @p deadline otherwise.
+     * `now - kWsAuthWindow` (@p deadline when the window is 0), apart from @p deadline.
      *
      * Callable from any thread: it reads and writes the sessions only under @ref peers_m_,
      * and what it sends goes through the session's egress, which takes any sender.
@@ -1075,22 +1075,6 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
         return frozen_closed_.load(std::memory_order_relaxed);
     }
 
-    /**
-     * @brief How sessions closed with frames still held, summed over every session this
-     *        server has carried (#3154).
-     *
-     * A session's frames are never shed while it lives: its reads pause while its egress
-     * holds a frame. Only its close loses what it still held, counted here, and each departed
-     * session's own count rides its departure notification.
-     */
-    struct close_stats_t {
-        std::uint32_t lost;         /**< @brief Frames still held by sessions as they closed. */
-        std::uint32_t cut_frame;    /**< @brief Sessions closed because a failed write cut a
-                                                 frame mid-way. */
-        std::uint32_t socket_error; /**< @brief Sessions closed by a socket error on their
-                                                 read, with no frame cut. */
-    };
-
     /** @brief Sessions whose egress holds a frame the socket has not taken yet: the busy
      *         part of @ref tx_slot_capacity. Core keeps no shared transmit pool; each
      *         session's frames wait in its own egress, and its reads pause meanwhile
@@ -1098,13 +1082,6 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
     [[nodiscard]] std::size_t tx_slots_busy() const;
     /** @brief The session cap, @ref max_peers; at most one egress per session can be busy. */
     [[nodiscard]] std::size_t tx_slot_capacity() const noexcept { return max_peers_; }
-
-    /** @brief The @ref close_stats_t of this server. */
-    [[nodiscard]] close_stats_t close_stats() const noexcept {
-        return {.lost = closed_lost_.load(std::memory_order_relaxed),
-                .cut_frame = closed_cut_.load(std::memory_order_relaxed),
-                .socket_error = closed_error_.load(std::memory_order_relaxed)};
-    }
 
    protected:
     /** @brief Bytes a session's `p<slot>~<gen>` name holds, terminator included: `p`, the
@@ -1157,17 +1134,6 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
          *         saw it falls below its deadline, however much it sends (@ref sweep). Set and
          *         cleared by @ref open_session on the driving thread, cleared at accept. */
         std::atomic<bool> pending{false};
-        /** @brief This tenancy's traffic, as @ref peer_stats_t reports it (#2152): relaxed
-         *         counters, zeroed as the session is accepted. RX is counted on the driving
-         *         thread, TX by whichever thread sends. No clock is read for them. */
-        struct counters_t {
-            std::atomic<std::uint32_t> rx_frames{0}; /**< @brief Messages handed up. */
-            std::atomic<std::uint32_t> rx_bytes{0};  /**< @brief Their payload bytes. */
-            std::atomic<std::uint32_t> rx_drops{0};  /**< @brief Messages shed or refused. */
-            std::atomic<std::uint32_t> tx_frames{0}; /**< @brief Frames the egress took. */
-            std::atomic<std::uint32_t> tx_bytes{0};  /**< @brief Their bytes. */
-            std::atomic<std::uint32_t> tx_drops{0};  /**< @brief Frames the egress shed. */
-        } counters;                                  /**< @brief This tenancy's @ref counters_t. */
         /** @brief The peer's routable NAME, `p<slot>~<gen>` — the slot index and this
          *         tenancy's generation (ADR-0073 §2, #426): stamped at accept, moved out by
          *         teardown (the eviction seam), so a reused slot gets a FRESH name and a
@@ -1317,9 +1283,35 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
      * the whole link down, once no open session is left (#889).
      *
      * @param s     The slot to recycle.
-     * @param error A socket error on its read closed it (@ref close_stats_t::socket_error).
+     * @param error A socket error on its read closed it (@ref on_closed).
      */
     void teardown_slot(session_base_t& s, bool error = false);
+
+    /** @brief A session's traffic, as @ref peer_stats_t reports it (#2152): relaxed counters
+     *         a kind keeps in its own session record. RX is counted on the driving thread,
+     *         TX by whichever thread sends. No clock is read for them. */
+    struct session_counters_t {
+        std::atomic<std::uint32_t> rx_frames{0}; /**< @brief Messages handed up. */
+        std::atomic<std::uint32_t> rx_bytes{0};  /**< @brief Their payload bytes. */
+        std::atomic<std::uint32_t> rx_drops{0};  /**< @brief Messages shed or refused. */
+        std::atomic<std::uint32_t> tx_frames{0}; /**< @brief Frames the egress took. */
+        std::atomic<std::uint32_t> tx_bytes{0};  /**< @brief Their bytes. */
+        std::atomic<std::uint32_t> tx_drops{0};  /**< @brief Frames the egress shed. */
+    };
+
+    /** @brief The traffic counters @p s carries, or null for a kind that keeps none (a TCP
+     *         session pays no bytes for them). Any thread. */
+    [[nodiscard]] virtual session_counters_t* counters_of(session_base_t& s) const noexcept {
+        (void)s;
+        return nullptr;
+    }
+
+    /** @brief A session closed holding the frames @p lost counts, by a socket error on its
+     *         read when @p error (#3154). Called once per session from @ref teardown_slot;
+     *         a kind that reports closes counts them here. */
+    virtual void on_closed(const egress_closed_t& lost, bool error) noexcept {
+        (void)lost, (void)error;
+    }
 
     /**
      * @brief The @ref transport_t::shut_down of a stream server: stop waiting, tear every
@@ -1563,15 +1555,6 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
     /** @brief The ENFORCED admission cap (RFC-0006), resolved once at construction — never
      *         0. */
     std::size_t max_peers_ = 1;
-    /** @brief @ref close_stats_t::lost, `cut_frame` and `socket_error`. Driving thread
-     *         writes, any thread reads. */
-    std::atomic<std::uint32_t> closed_lost_{0};
-    std::atomic<std::uint32_t> closed_cut_{0};   /**< @brief @ref close_stats_t::cut_frame . */
-    std::atomic<std::uint32_t> closed_error_{0}; /**< @brief @ref close_stats_t::socket_error .*/
-    /** @brief How long a @ref session_base_t::pending session may stay pending, in the units
-     *         of the `now` the application passes to @ref sweep; 0: the check's own deadline
-     *         judges it (#2152). Set by the kind at construction. */
-    std::uint64_t pending_window_ = 0;
     /** @brief Expose the bus facet — a wiring-time deployment choice. Stored HERE rather
      *         than in the facet arm because @ref ok reads it to refuse a peer-named server
      *         on a build that carries no facet at all (#375), and that refusal has to work

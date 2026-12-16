@@ -163,9 +163,10 @@ struct ws_server_transport_t::session_t : slot_server_t::session_base_t {
      *         No read-ahead, so one read completes at most @ref kFramesPerRead frames, and a
      *         pass stops reading once the session's egress holds a frame (#3154). */
     frame_ingress_t<ws::kMaxClientFrameHeader, 0> ingress;
-    ws_rx_frame_t frame;      /**< @brief The header of the frame being received. */
-    ws_assembler_t assembler; /**< @brief RFC 6455 fragment reassembly. */
-    peer_endpoint_t endpoint; /**< @brief The directed facade `peer_link` returns. */
+    ws_rx_frame_t frame;         /**< @brief The header of the frame being received. */
+    ws_assembler_t assembler;    /**< @brief RFC 6455 fragment reassembly. */
+    peer_endpoint_t endpoint;    /**< @brief The directed facade `peer_link` returns. */
+    session_counters_t counters; /**< @brief This tenancy's traffic (#2152). */
 };
 
 /**
@@ -263,7 +264,6 @@ ws_server_transport_t::ws_server_transport_t(std::uint16_t bind_port,
     http_ = config.http;
     admission_ = config.admission;
     auth_ = config.auth;
-    pending_window_ = config.auth_window;
     if (!bind_listen(bind_port)) return;
     // A refused poll-loop spawn (#2288) leaves the listener inert: ok() false.
     if (!serve(config.recv_stack, config.memory.stack_or_default())) close_listen();
@@ -299,6 +299,10 @@ bool ws_server_transport_t::on_accept(session_base_t& base, int fd) {
     s.hs_buf.clear();
     s.ingress.reset();
     s.assembler.reset();
+    for (std::atomic<std::uint32_t>* c :
+         {&s.counters.rx_frames, &s.counters.rx_bytes, &s.counters.rx_drops, &s.counters.tx_frames,
+          &s.counters.tx_bytes, &s.counters.tx_drops})
+        c->store(0, std::memory_order_relaxed);  // a new tenancy has moved nothing
     // A WS slot is published NOT-open: its 101 has not been written yet, so nothing may
     // send on it. `read_handshake` opens it once the response is out — the handshake
     // variance, localised here and there alone — and leaves it pending while it owes a
@@ -536,7 +540,21 @@ ws_server_transport_t::stats_t ws_server_transport_t::stats() const noexcept {
     return {.peers_refused = refused_.load(std::memory_order_relaxed),
             .auth_rejected = rejected_.load(std::memory_order_relaxed),
             .auth_expired = expired_.load(std::memory_order_relaxed),
-            .rx_dropped_oversize = oversize_.load(std::memory_order_relaxed)};
+            .rx_dropped_oversize = oversize_.load(std::memory_order_relaxed),
+            .lost = lost_.load(std::memory_order_relaxed),
+            .cut_frame = cut_.load(std::memory_order_relaxed),
+            .socket_error = error_.load(std::memory_order_relaxed)};
+}
+
+slot_server_t::session_counters_t* ws_server_transport_t::counters_of(
+    session_base_t& s) const noexcept {
+    return &static_cast<session_t&>(s).counters;
+}
+
+void ws_server_transport_t::on_closed(const egress_closed_t& lost, bool error) noexcept {
+    lost_.fetch_add(lost.lost, std::memory_order_relaxed);
+    cut_.fetch_add(lost.cut ? 1U : 0U, std::memory_order_relaxed);
+    error_.fetch_add(!lost.cut && error ? 1U : 0U, std::memory_order_relaxed);
 }
 
 std::string_view ws_server_transport_t::peer_subject(peer_handle_t peer,

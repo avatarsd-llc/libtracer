@@ -209,7 +209,7 @@ void close_counts_lost_case() {
     const int fd = tcp_connect(server.local_port());
     check(fd >= 0 && handshake(fd), "the client is upgraded");
     const auto frame = request_frame();
-    for (int i = 0; i < 4096 && server.close_stats().lost == 0; ++i) {
+    for (int i = 0; i < 4096 && server.stats().lost == 0; ++i) {
         pollfd pfd{.fd = fd, .events = POLLOUT, .revents = 0};
         if (::poll(&pfd, 1, 50) <= 0) break;  // the window closed: replies are held
         if (!write_all(fd, frame.data(), frame.size())) break;
@@ -219,7 +219,7 @@ void close_counts_lost_case() {
     const auto deadline = std::chrono::steady_clock::now() + 5s;
     while (down.calls.load() == 0 && std::chrono::steady_clock::now() < deadline)
         std::this_thread::sleep_for(5ms);
-    const auto stats = server.close_stats();
+    const auto stats = server.stats();
     std::printf("   lost %u on the departure, %u on the server; cut %u, error %u\n",
                 static_cast<unsigned>(down.lost.load()), static_cast<unsigned>(stats.lost),
                 static_cast<unsigned>(stats.cut_frame), static_cast<unsigned>(stats.socket_error));

@@ -328,10 +328,10 @@ void test_deadline_through_the_sweep() {
     served.send_binary("let-me-in");
     check(eventually([&] { return listed(server) == 1; }), "one session served");
     // The application's clock, in ms: the first check stamps the pending session.
-    constexpr std::uint64_t kWindow = ws_server_transport_t::kAuthWindowMs;
+    constexpr std::uint64_t kWindow = tr::net::kWsAuthWindow;
     std::uint64_t now = 100'000;
     // The frozen-peer deadline the application passes is its own, a minute here: the auth
-    // window (the config's, 10 s) is judged apart from it.
+    // window (config_t::kWsAuthWindow, 10 s) is judged apart from it.
     constexpr std::uint64_t kLiveness = 60'000;
     const std::uint64_t due = server.sweep(now, now - kLiveness);
     check(due == now + kWindow + 1, "the pending session is due one window after its stamp");

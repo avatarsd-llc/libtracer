@@ -504,9 +504,6 @@ bool tcp_server_transport_t::on_readable(session_base_t& base, int fd) {
     // so the field names a session only while its frame is being delivered (#1915).
     auto framing = prefix_framing(max_frame_, drops_, [&](view::view_t f) {
         delivering_ = s.handle;
-        s.counters.rx_frames.fetch_add(1, std::memory_order_relaxed);
-        s.counters.rx_bytes.fetch_add(static_cast<std::uint32_t>(f.length),
-                                      std::memory_order_relaxed);
         if (bus_mode())
             deliver_to_peer(s.handle, std::move(f));
         else
