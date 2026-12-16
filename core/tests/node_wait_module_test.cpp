@@ -131,11 +131,9 @@ void run_arm(const kind_arm_t& arm) {
                          static_cast<std::uint8_t>(tr::net::link_state_t::UP);
               }),
               "the dialer comes up, served by the module");
-        const std::size_t engine = tr::net::kSelfHealLinks ? 1 : 0;
-        std::printf("   threads the two links added: %zu (self-heal engine workers: %zu)\n",
-                    spawned_since(before), engine);
-        check(spawned_since(before) == engine,
-              "the dialer adds no receive thread: only its self-heal engine's worker");
+        std::printf("   threads the two links added: %zu\n", spawned_since(before));
+        check(spawned_since(before) == 0,
+              "the dialer adds no thread: no receive thread, and its self-heal engine none");
     }
     check(eventually([&] { return spawned_since(before) == 0; }),
           "the links' teardown leaves no thread behind");
