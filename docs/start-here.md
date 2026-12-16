@@ -192,8 +192,8 @@ out, and the measured footprint. The route after it:
 
 The footprint claim is gated, not asserted: a stripped Cortex-M0 build is measured by
 [`footprint-cortexm0.yml`](https://github.com/avatarsd-llc/libtracer/blob/main/.github/workflows/footprint-cortexm0.yml)
-nightly and on every pull request that changes `core/`, and the build fails past its 16 KiB
-flash budget. The [MCU page](start-here-mcu.md#what-it-costs) shows the newest measurement.
+nightly and on every release tag, and the build fails past its 16 KiB flash
+budget. The [MCU page](start-here-mcu.md#what-it-costs) shows the newest measurement.
 
 ---
 
