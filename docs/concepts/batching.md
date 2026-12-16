@@ -73,8 +73,8 @@ its offset. The descriptor, not the record, says which shape the bytes are.
 :class: warning
 
 How a FOLD subscriber knows that a branch-write node's `VALUE` is a batch, and reads it back,
-waits on a maintainer ruling (the FOLD-seat reader question raised with #2377, the compiled
-batch example). Until it is ruled, this page shows only the standalone read-back.
+waits on a maintainer ruling: #2394 (can a FOLD subscriber read a folded batch). Until it is
+ruled, this page shows only the standalone read-back.
 ```
 
 ## Worked example
@@ -149,15 +149,16 @@ full, and that wait is the application's own choice. There is no separate batch 
 | MID | none | same |
 | WIDE | none | same |
 
-The size gate does not yet measure the batch functions on their own.
+Flash is not measured. The size gates pin one flash row per transport, but none for the batch
+functions.
 
 ## What the library does not do
 
 - It does not decide when a batch is full. Count and window are `if` statements in the
   application's loop; the retired `batch_count` and `batch_window_ns` keys are read by nothing.
 - It reads no clock and runs no timer. The base time is the application's number.
-- It does not pace or play samples out. Playout is application policy (#2366, retire the
-  reference playout helper).
+- It does not pace or play samples out. Playout is application policy, with no reference
+  helper in the library.
 - It keeps no buffer per subscriber. The queue, if any, is the receiving vertex's own ring.
 - It does not interpret the record. A receiver that has never heard of BATCH moves it unchanged.
 
@@ -200,7 +201,8 @@ the header in [reference 01 §Frame layout](../reference/01-data-format.md#frame
   write is the flush, and `batch_count` and `batch_window_ns` were retired. An erratum the
   same day scoped `0x80` to a standalone flush and seated a folded batch in `VALUE`.
 - Amendment 5 (2026-10-18) added the packed sample block for fixed-width samples.
-- #2366 (retire the reference playout helper) moves playout wholly to the application.
+- Amendment 6 (2026-12-15) withdrew the reference playout helper: playout is application
+  policy, outside the library.
 :::
 
 Next concept: transports (#2379, the transports pilot). Go deeper:
