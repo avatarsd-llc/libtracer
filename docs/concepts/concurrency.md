@@ -76,9 +76,9 @@ operation. The reclamation bracket adds about a tenth to a WIDE forward or publi
 
 | Target | Reclamation | Per-thread state |
 | --- | --- | --- |
-| NARROW | `reclaim_strict_t` on one core without preemption, else QSBR | none under strict |
-| MID | `reclaim_qsbr_t` | 64 B per FreeRTOS task |
-| WIDE | `reclaim_qsbr_t` | 16 B per thread |
+| NARROW | `reclaim_strict_t` on one core without preemption, else QSBR | as below; strict keeps the same per-thread record as QSBR |
+| MID | `reclaim_qsbr_t` | 64 B per FreeRTOS task, the same under strict |
+| WIDE | `reclaim_qsbr_t` | 16 B per thread, the same under strict |
 
 ## What the library does not do
 
