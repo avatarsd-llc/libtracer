@@ -58,13 +58,12 @@ Three things are deliberately **not** vertices:
   [07](07-host-embedding.md) §node identity).
 - **A connection's config.** `addr`, `port`, `kind`, `max_frame`, `backoff` and
   `connect_timeout` are creation-time config carried in the `SPEC`, parsed into the
-  transport-private `conn_settings_t`. They are not a vertex `:settings` surface — that core
-  namespace was emptied outright by
-  [RFC-0022](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0022-delivery-policy-is-per-subscription-vertex-keeps-storage.md)
-  §3.B — and they are not `/` children either.
-- **A per-connection `:stats` facet.** ADR-0027's worked example showed `:stats` *on the
-  connection vertex* — a facet whose content is the addressed vertex's. That was never
-  implemented and is not what shipped. What DID ship
+  transport-private `conn_settings_t`. They are not a vertex `:settings` surface — the core
+  has no such namespace
+  ([RFC-0022](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0022-delivery-policy-is-per-subscription-vertex-keeps-storage.md)
+  §3.B) — and they are not `/` children either.
+- **A per-connection `:stats` facet.** A connection vertex has no `:stats` facet of its own
+  whose content is the addressed vertex's. `:stats`
   ([RFC-0010](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0010-owner-app-fields-and-schema.md)
   Amendments 1 and 2) is the opposite shape: a **node-scoped** `:stats.<class>.<name>` census
   that takes no vertex and answers identically on every one, in the `:identity` mould — so a
@@ -341,7 +340,8 @@ record.
   first-class participant rather than a fork.
 - **A shared key that only one kind reads is a dead key.** The failure mode is already
   visible *inside* the universal set: `keepalive_ms` was parsed and no consumer anywhere in
-  the tree read it, until #1666 deleted the field and left the key accepted-and-ignored (`backoff_ms` / `connect_timeout_ms` escaped that condition when the
+  the tree read it; the key is accepted and ignored, with no field behind it (#1666, delete
+  `keepalive_ms`) (`backoff_ms` / `connect_timeout_ms` escaped that condition when the
   S5 liveness engine landed — `core/include/libtracer/transport_factory.hpp:conn_settings_t::backoff_ms`, `core/include/libtracer/transport_factory.hpp:conn_settings_t::connect_timeout_ms`;
   [13](13-network-formation.md)). One record carrying N kinds' private vocabulary would be
   that condition by construction rather than by accident — and a mistyped or misplaced key is
@@ -353,7 +353,7 @@ record.
 
 ### What the rule is not
 
-It is not "the record never grows". `max_frame` was added to the universal set later, as a
+It is not "the record never grows". `max_frame` belongs to the universal set as a
 per-connection receive cap that every framed kind honours — the length-prefix streams read it
 off their u32 prefix, `ws` off the RFC 6455 frame header, `0` meaning the protocol default,
 and it only ever tightens. That is the test a candidate key must pass: **every kind reads it,
@@ -479,6 +479,12 @@ no standing hold.
   catalog into the creation-catalog envelope.
 - The routing-plane caller of the refcount seam is **implemented** since
   [#1816](https://github.com/avatarsd-llc/libtracer/issues/1816).
+- ADR-0027's worked example showed `:stats` *on the connection vertex*, a facet whose content
+  is the addressed vertex's. That was never implemented; RFC-0010 Amendments 1 and 2 shipped a
+  node-scoped census instead.
+- `keepalive_ms` was parsed and read by no consumer until #1666 (delete `keepalive_ms`) deleted
+  the field and left the key accepted-and-ignored.
+- `max_frame` was added to the universal set after the first record shipped.
 - [RFC-0036](../spec/rfcs/0036-two-rights-fields-are-paths-under-their-vertex.md) retired RFC-0014
   Amendment 2's payload-right table, which used to demand `CREATE` for a `SPEC`, replacing S2c's
   `CREATE`/`WRITE` split; since RFC-0036 `WRITE` admits both create and remove.

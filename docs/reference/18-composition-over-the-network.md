@@ -247,7 +247,6 @@ space, and each degrading to the canonical string rather than failing:
 | Form | Scope | Degrades to | Where |
 | --- | --- | --- | --- |
 | Bound path (`PATH_REF`) | one 8-byte ref per **host** on the route | dropped and re-minted from the canonical original — never repaired | RFC-0024 |
-| ~~Path label~~ | retired (RFC-0029 §5.3, slice S3) | — | RFC-0027 |
 
 The canonical string `PATH` remains the mint key and the fallback in both, which is what
 keeps one spelling per address (CONTEXT.md §Path element).
@@ -271,9 +270,8 @@ forwarder holding ≥ 2 links (rung 2, P2), **WIDE** is a full host (rungs 4–5
   [14 — CAN transport](14-can-transport.md)). On full-TLV transports the default is
   **full-route and stateless** for every delivery — a constrained node forwarding 50 cold reads
   holds **zero** per-flow state, and so does one forwarding a running stream (chain delivery).
-- **No hop holds per-flow state.** RFC-0027's path-label tables were the one per-hop table in
-  the path plane, and RFC-0029 slice S3 deleted them: a PAIR is the owner's own index entry, so
-  a hop validates it against the graph it already has (RFC-0029 §9.1).
+- **No hop holds per-flow state.** The path plane keeps no per-hop table: a PAIR is the
+  owner's own index entry, so a hop validates it against the graph it already has (RFC-0029 §9.1).
 - **Partition detection follows the transport kind, not the rung — and NARROW's usual kinds
   have none.** The link-departure hook fires only on connection-oriented transports, so a
   header-elided bus leaf gets no transport-level signal at all (§Partition, below).
@@ -616,4 +614,6 @@ and the watermark is left for STREAM flows, where every frame matters.
   COMPACT).
 - Local creation was gated by the `CREATE` bit before
   [RFC-0036](../spec/rfcs/0036-two-rights-fields-are-paths-under-their-vertex.md).
+- RFC-0027's path-label tables were the one per-hop table in the path plane, and RFC-0029 slice S3
+  deleted them.
 :::

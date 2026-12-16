@@ -82,7 +82,7 @@ Legend: blue = frame (L2), sky blue = TLV (L3), green = graph (L4), purple = app
 
 The `type` byte sits at the L2 / L3 boundary. It is **carried** in the wire header (so a router can decide whether to recurse without parsing payload) but its **meaning** is L3. A pure-framing parser that just dispatches by `length + CRC` could ignore `type` entirely; a TLV-aware router uses `type` (and `opt.PL`) to decide whether to walk into nested children.
 
-Priority is **NOT** an L2 concern. The `opt` byte carries no priority bits — priority is transport-time and per-link, not coherent across the network. A router that wants priority-aware dispatch reads the **subscription's** priority (bits 2–4 of its delivery policy, [RFC-0022](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0022-delivery-policy-is-per-subscription-vertex-keeps-storage.md) §3.A) once at admission (L4) and caches it. It was a per-vertex `:settings.priority` until RFC-0022 observed that one vertex fanning out to a CAN peer and a WebSocket peer has no single priority to hold — which is why nothing ever consumed the knob. See [01-data-format.md](01-data-format.md) §why no priority bits.
+Priority is **NOT** an L2 concern. The `opt` byte carries no priority bits — priority is transport-time and per-link, not coherent across the network. A router that wants priority-aware dispatch reads the **subscription's** priority (bits 2–4 of its delivery policy, [RFC-0022](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0022-delivery-policy-is-per-subscription-vertex-keeps-storage.md) §3.A) once at admission (L4) and caches it. One vertex fanning out to a CAN peer and a WebSocket peer has no single priority to hold. See [01-data-format.md](01-data-format.md) §why no priority bits.
 
 Implementations MAY refactor `type` out of the wire header (into "first byte of payload") in a future major version without semantic change; this is a layout question internal to L2/L3, not a protocol-level decision.
 
@@ -357,7 +357,7 @@ The medium under a transport module determines whether a copy happens at the wir
 
 The receive side on a stream/byte transport (UART, CAN, I²C, TCP) intrinsically needs an **RX buffer** because the bytes arrive incrementally and the framer needs to reconstitute a complete TLV. Once reconstituted, the framed TLV is a **view over the RX buffer**, and from that point on no further copies happen — the same view propagates through the router, fans out to subscribers, and is read by application code.
 
-A subscriber that processes the TLV synchronously and releases its view immediately allows the RX buffer segment to be returned to the transport's free pool quickly. A subscriber that holds the view (e.g. enqueues for later processing) keeps the segment alive. Backpressure is therefore a property of the **injected pool** — exhaustion surfaces as `tr::flow::backpressure` ([CONTEXT.md](../../CONTEXT.md) §No synthetic limits) — not of a per-vertex knob: the `queue_max_bytes` knob this paragraph used to name was inert and was removed by [RFC-0022](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0022-delivery-policy-is-per-subscription-vertex-keeps-storage.md) §3.E.
+A subscriber that processes the TLV synchronously and releases its view immediately allows the RX buffer segment to be returned to the transport's free pool quickly. A subscriber that holds the view (e.g. enqueues for later processing) keeps the segment alive. Backpressure is therefore a property of the **injected pool** — exhaustion surfaces as `tr::flow::backpressure` ([CONTEXT.md](../../CONTEXT.md) §No synthetic limits) — not of a per-vertex knob ([RFC-0022](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0022-delivery-policy-is-per-subscription-vertex-keeps-storage.md) §3.E).
 
 ### Admission: a write is filtered before it becomes state
 
@@ -423,7 +423,7 @@ A `write` is not a primitive. It is the composition of the **two irreducible ope
 
 **The pair requires retention, and `await` serves the read contract** ([RFC-0008](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0008-vertex-operations-assign-propagate.md) Amendment 2). Both statements follow from one fact: a **handler** vertex retains nothing — it hands a write to its `on_write` seam and composes a read from `on_read`.
 
-- `await` is the **readiness form of a data read**, so after a wake it serves its value through the **same role dispatch** a `read` of that vertex serves at that instant. A handler vertex therefore answers an `await` with its `on_read`-composed value; it used to answer `NOT_FOUND` *after* the awaited write had already reached `on_write`. A handler with no `on_read` still answers `NOT_FOUND` — that degradation belongs to the read contract, not to `await` — and a **branch** vertex's `await` still hands back its own last-known-value, never the composed subtree fold, because `await` watches writes to its own vertex. This is wire-visible: a `FWD{AWAIT}` at a handler terminus went from `ERROR` to a `RESULT` carrying the value.
+- `await` is the **readiness form of a data read**, so after a wake it serves its value through the **same role dispatch** a `read` of that vertex serves at that instant. A handler vertex therefore answers an `await` with its `on_read`-composed value. A handler with no `on_read` still answers `NOT_FOUND` — that degradation belongs to the read contract, not to `await` — and a **branch** vertex's `await` still hands back its own last-known-value, never the composed subtree fold, because `await` watches writes to its own vertex. This is wire-visible: a `FWD{AWAIT}` at a handler terminus went from `ERROR` to a `RESULT` carrying the value.
 - `assign` and `propagate` **refuse by value at a vertex that retains nothing**, answering `SCHEMA_NOT_FOUND` — the contract-mismatch status, deliberately not `BACKPRESSURE`. `propagate` takes no value argument, so the accumulate-then-flush pair needs the state plane to hold something between the two calls; at a handler it held nothing and the sweep delivered silence. Use `write`, which dispatches the seam and delivers eagerly. Only the sweep **root** is judged: a sweep rooted at a retaining ancestor still walks past non-retaining descendants exactly as before.
 
 ### The write sequence and pending vertices
@@ -904,4 +904,12 @@ This shedding rule is what keeps the global topology safe for any shape — see 
 - A fourth row of the field table, `:description`, is **retired**
   ([RFC-0010](../spec/rfcs/0010-owner-app-fields-and-schema.md#amendment-5-2026-10-12--schema-carries-a-makers-intent-document-2105)
   Amendment 5).
+- Priority was a per-vertex `:settings.priority` until RFC-0022 observed that one vertex fanning out
+  to a CAN peer and a WebSocket peer has no single priority to hold — which is why nothing ever
+  consumed the knob.
+- The `queue_max_bytes` knob the zero-copy backpressure paragraph used to name was inert and was
+  removed by
+  [RFC-0022](../spec/rfcs/0022-delivery-policy-is-per-subscription-vertex-keeps-storage.md) §3.E.
+- A handler vertex used to answer an `await` with `NOT_FOUND` *after* the awaited write had already
+  reached `on_write`.
 :::

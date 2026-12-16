@@ -509,7 +509,7 @@
  "docs/reference/09-memory-substrate.md": {
   "avoid-phrase": 1,
   "line-length": 156,
-  "own-site-link": 7
+  "own-site-link": 6
  },
  "docs/reference/10-module-catalog.md": {
   "line-length": 54,
@@ -540,13 +540,13 @@
   "line-length": 30
  },
  "docs/reference/18-composition-over-the-network.md": {
-  "avoid-phrase": 7,
+  "avoid-phrase": 6,
   "line-length": 3,
   "own-site-link": 20,
   "restatement": 1
  },
  "docs/reference/19-transports-are-vertices.md": {
-  "line-length": 12,
+  "line-length": 11,
   "own-site-link": 7
  },
  "docs/reference/20-bindings-map.md": {
