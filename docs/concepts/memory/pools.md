@@ -77,12 +77,11 @@ subscriber; past about 1,365 subscribers that is an oversize draw on every publi
 
 ### Latency
 
-An oversize draw is kept out of `in_use` because counting it would make a 64 KiB draw about
-37 % slower. The 65,584-byte row exists because a 64 KiB payload's one-block segment
-would otherwise fall past the last row to the root, at about twice the cost of a classed draw. A
-shared free-list pool, going from 1 to 8 threads, fell to about 0.16× its throughput and its
-median rose about 60×, where the platform heap scaled: a contended cache line, which a
-lock-free list head does not fix.
+An oversize draw is kept out of `in_use` because counting it would make a 64 KiB oversize draw about
+37 % slower. The 65,584-byte row exists because a 64 KiB payload's one-block segment would otherwise
+fall past the last row to the root, at about twice the cost of a classed draw. A shared free-list
+pool, going from 1 to 8 threads, fell to about 0.16× its throughput and its median rose about 60×,
+where the platform heap scaled: a contended cache line, which a lock-free list head does not fix.
 
 ### Flash and RAM per target
 
