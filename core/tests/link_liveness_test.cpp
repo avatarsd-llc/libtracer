@@ -851,6 +851,83 @@ void test_traffic_during_a_dial_retries_once() {
     (void)net.release_link("net/fake-client/a");
 }
 
+/**
+ * @brief RFC-0014 §4 close-on-last-release, with the dial still being built: the last
+ *        standing release lands while the factory runs, and the socket it returns is
+ *        parked. The link ends `DORMANT` and never comes `UP` at refcount 0.
+ */
+void test_last_release_during_a_build_closes() {
+    std::printf("RFC-0014 §4: the last release during a dial's build closes it:\n");
+    dial_script_t script;  // outlives `net`: the engine's factory copy holds its address
+    graph_t node;
+    fwd_router_t router(node);
+    transport_vertex_t net(node, router);
+    declare_fake_engine_module(net, script);
+    const script_guard_t guard{script};
+    (void)node.write(path_t("/net/fake-client/conn"), fake_spec("a", /*backoff_ms=*/1));
+    {
+        const std::lock_guard l(script.m);
+        script.hold = true;  // the factory runs until a verdict is queued
+    }
+    // The binding's own thread runs the dial it demands, so it blocks in the build window.
+    std::thread binder([&] { (void)net.acquire_link("net/fake-client/a"); });
+    check(script.await_attempts(1), "the binding started a dial, still being built");
+    check(net.release_link("net/fake-client/a").has_value(),
+          "the last standing release lands during the build");
+    {
+        const std::lock_guard l(script.m);
+        script.hold = false;
+    }
+    script.script(true);  // the factory returns a socket that is already up
+    binder.join();
+    check(await_state(node, "/net/fake-client/a", link_state_t::DORMANT), "the link ends DORMANT");
+    (void)net.sweep(0, 0);  // destroys the parked socket off a callback thread
+    check(
+        state_byte(node, "/net/fake-client/a") == static_cast<std::uint8_t>(link_state_t::DORMANT),
+        "and does not come UP at refcount 0");
+    check(script.attempts == 1, "nothing dials again");
+    check(g_socks_alive.load() == 0, "the built socket was parked and destroyed, never adopted");
+}
+
+/**
+ * @brief A publish the owner refuses (its thread holds the owner's lock) stays owed: the next
+ *        send publishes it, then the state after it, though the socket came up at adoption
+ *        and no up report follows.
+ */
+template <bool kOn = tr::net::kSelfHealLinks>
+void test_refused_publish_is_sent_by_the_next_op() {
+    if constexpr (kOn) {
+        std::printf("a refused publish goes out with the next op:\n");
+        tr::net::conn_settings_t settings;
+        settings.addr = "203.0.113.1";
+        settings.port = 9;
+        auto engine = std::make_unique<tr::net::self_heal_link_t>(
+            [](const tr::net::conn_settings_t&, const tr::wire::tlv_node_t*,
+               tr::mem::block_source_t& src) -> tr::graph::result_t<tr::net::transport_ptr_t> {
+                return tr::mem::make_poly<fake_sock_t>(src);  // up at construction
+            },
+            settings, std::span<const std::byte>{}, false, tr::mem::default_root());
+        bool refuse = true;
+        std::vector<link_state_t> written;
+        engine->set_liveness_publisher([&](link_state_t s) {
+            if (refuse) return false;
+            written.push_back(s);
+            return true;
+        });
+        for (auto s = engine->born(); s; s = engine->born()) written.push_back(*s);
+        written.clear();  // the birth state, if any, is not under test
+        const std::byte frame[1] = {std::byte{0x01}};
+        engine->send(std::span<const std::byte>(frame));  // dials; its DIALING is refused
+        check(written.empty(), "the refused DIALING was not written");
+        refuse = false;
+        engine->send(std::span<const std::byte>(frame));
+        check(written.size() == 2 && written[0] == link_state_t::DIALING &&
+                  written[1] == link_state_t::UP,
+              "the next send publishes DIALING, then UP");
+        engine->stop();
+    }
+}
+
 /** @brief The `:subscribers[N]` eviction sentinel — an empty `STATUS` (RFC-0009 §D.1). */
 tr::view::view_t evict_sentinel() {
     std::vector<std::byte> out;
@@ -1535,6 +1612,8 @@ int main() {
     test_backoff_runs_on_the_app_now();
     test_unclocked_heal_retries_on_events();
     test_traffic_during_a_dial_retries_once();
+    test_last_release_during_a_build_closes();
+    test_refused_publish_is_sent_by_the_next_op();
     test_routed_subscription_holds_the_link();
     test_each_routed_subscription_is_one_hold();
     test_retiring_the_producer_releases_its_holds();
