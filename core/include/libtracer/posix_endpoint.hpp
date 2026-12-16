@@ -1048,7 +1048,7 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
     /**
      * @brief Close the open peer named @p peer, freeing its slot for reuse.
      *
-     * The kind's last word first (@ref on_closing: a WS peer reads close code 4403), then
+     * The kind's last word first (@ref on_closing; a WS peer reads close code 4403), then
      * shuts the socket down (`SHUT_RDWR`) under @ref peers_m_ (teardown un-names a slot
      * under the same lock before it closes the fd); the driving thread's next pass observes the
      * close and runs the IDENTICAL remote-FIN teardown, so the recycle is asynchronous (the
@@ -1069,7 +1069,7 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
      * @ref close_peer does it, under @ref peers_m_, and counted in @ref frozen_closed. An
      * idle peer — owing nothing — is never closed.
      *
-     * A session opened and not yet served (@ref session_base_t::pending: it owes its
+     * A session opened and not yet served (@ref session_base_t::pending; it owes its
      * credential) is judged stuck at every check, so its own traffic never extends it: the
      * first check that sees it stamps it, and the first whose deadline is past that stamp
      * closes it, after the kind's last word (@ref on_closing). That deadline is
@@ -1113,7 +1113,7 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
      *         session's frames wait in its own egress, and its reads pause meanwhile
      *         (#3154). Any thread. */
     [[nodiscard]] std::size_t tx_slots_busy() const;
-    /** @brief The session cap, @ref max_peers: at most one egress per session can be busy. */
+    /** @brief The session cap, @ref max_peers; at most one egress per session can be busy. */
     [[nodiscard]] std::size_t tx_slot_capacity() const noexcept { return max_peers_; }
 
     /** @brief The @ref close_stats_t of this server. */
@@ -1178,9 +1178,13 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
          *         counters, zeroed as the session is accepted. RX is counted on the driving
          *         thread, TX by whichever thread sends. No clock is read for them. */
         struct counters_t {
-            std::atomic<std::uint32_t> rx_frames{0}, rx_bytes{0}, rx_drops{0};
-            std::atomic<std::uint32_t> tx_frames{0}, tx_bytes{0}, tx_drops{0};
-        } counters;
+            std::atomic<std::uint32_t> rx_frames{0}; /**< @brief Messages handed up. */
+            std::atomic<std::uint32_t> rx_bytes{0};  /**< @brief Their payload bytes. */
+            std::atomic<std::uint32_t> rx_drops{0};  /**< @brief Messages shed or refused. */
+            std::atomic<std::uint32_t> tx_frames{0}; /**< @brief Frames the egress took. */
+            std::atomic<std::uint32_t> tx_bytes{0};  /**< @brief Their bytes. */
+            std::atomic<std::uint32_t> tx_drops{0};  /**< @brief Frames the egress shed. */
+        } counters;                                  /**< @brief This tenancy's @ref counters_t. */
         /** @brief The peer's routable NAME, `p<slot>~<gen>` — the slot index and this
          *         tenancy's generation (ADR-0073 §2, #426): stamped at accept, moved out by
          *         teardown (the eviction seam), so a reused slot gets a FRESH name and a
@@ -1513,7 +1517,7 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
      *         server's 101; empty: none), then, when @p serve, `open` (driving thread; the
      *         fd is already published).
      *
-     * A session opened without @p serve stays @ref session_base_t::pending: its egress
+     * A session opened without @p serve stays @ref session_base_t::pending; its egress
      * carries the kind's own frames (a credential exchange), and nothing else reaches it. A
      * later call with @p serve and no @p first serves it, its egress already open.
      *  @return True when no other session was open: the server's first open session, decided
@@ -1576,7 +1580,7 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
     /** @brief The ENFORCED admission cap (RFC-0006), resolved once at construction — never
      *         0. */
     std::size_t max_peers_ = 1;
-    /** @brief @ref close_stats_t::lost , ::cut_frame and ::socket_error . Driving thread
+    /** @brief @ref close_stats_t::lost, `cut_frame` and `socket_error`. Driving thread
      *         writes, any thread reads. */
     std::atomic<std::uint32_t> closed_lost_{0};
     std::atomic<std::uint32_t> closed_cut_{0};   /**< @brief @ref close_stats_t::cut_frame . */

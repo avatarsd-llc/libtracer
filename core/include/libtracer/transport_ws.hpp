@@ -111,7 +111,7 @@ inline constexpr std::string_view kWsClientSuggestedModule = "ws-client";
 inline constexpr std::string_view kWsServerSuggestedModule = "ws-server";
 
 /**
- * @brief What a WebSocket server's admission hook (@ref ws_admission_seam_t) does with an
+ * @brief What a WebSocket server's admission hook (`ws_admission_seam_t`) does with an
  *        opening handshake (#2152).
  */
 enum class ws_admission_t : std::uint8_t {
@@ -151,7 +151,7 @@ struct ws_admission_seam_t {
     std::uint16_t refusal_close_code = 1013;
 };
 
-/** @brief What a WebSocket server's auth hook (@ref ws_auth_seam_t) does with the pending
+/** @brief What a WebSocket server's auth hook (`ws_auth_seam_t`) does with the pending
  *         session it was asked about. */
 enum class ws_auth_verdict_t : std::uint8_t {
     ACCEPT,   /**< @brief Credential good: the session is served from its next frame on. */
@@ -466,7 +466,7 @@ class ws_server_transport_t final : public stream_server_base_t {
     [[nodiscard]] std::size_t effective_max_handshake() const noexcept { return max_handshake_; }
 
     /** @brief Close code for a session whose credential the auth hook rejected (RFC 6455
-     *         application range, after HTTP 401). Distinct from @ref kCloseAuthTimeout:
+     *         application range, after HTTP 401). Distinct from @ref kCloseAuthTimeout;
      *         "re-prompt" and "retry" call for different client behaviour. */
     static constexpr std::uint16_t kCloseAuthFailed = 4401;
     /** @brief Close code for a session still pending at its deadline (after HTTP 408). */
@@ -479,7 +479,7 @@ class ws_server_transport_t final : public stream_server_base_t {
     /**
      * @brief The default auth window, `ws_server_config_t::auth_window`, in milliseconds.
      *
-     * The server reads no clock. @ref sweep stamps a pending session with the first `now`
+     * The server reads no clock. `sweep` stamps a pending session with the first `now`
      * that sees it and closes it at the first call whose `now` is more than the window past
      * that stamp, whatever deadline the call passes for frozen peers. With calls every half
      * window, 5 s at this default, a pending session lives between one and one and a half
