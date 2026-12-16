@@ -290,10 +290,9 @@ draws from that source alone. A build that binds `kSlabPool = false` (the MCU de
 One module owns how a segment's header and payload sit in the blocks a backend draws
 (ADR-0083 Decision 5, #1775): the header size, the padding rule, a pool slot's stride, the
 inline value's layout and the receive-loan reserve. Every backend asks it; none keeps its own
-recipe. A segment is one block on every backend: the padded header, then the payload. The
-#1768 split of a large heap segment into two blocks is deleted (#1777), because the heap
-backend's blocks now come from the host slab pool's size classes, where a 1 KiB value is one
-class block and the platform allocator sees only whole slabs.
+recipe. A segment is one block on every backend: the padded header, then the payload. The heap
+backend's blocks come from the host slab pool's size classes, where a 1 KiB value is one class
+block and the platform allocator sees only whole slabs, so a large heap segment is never split.
 
 ```{doxygenfunction} tr::mem::segment_block_align
 :project: libtracer
@@ -525,6 +524,8 @@ classDiagram
   [#1783](https://github.com/avatarsd-llc/libtracer/issues/1783): it threw on exhaustion, and
   nothing in core used it once the core containers (`block_array_t` and its siblings) took over its
   sites.
+- The #1768 split of a large heap segment into two blocks is deleted (#1777, the host slab-pool
+  root).
 :::
 
 See: [segment](segment.md), [views](views.md), [interface map](interface-map.md),

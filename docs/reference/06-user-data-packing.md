@@ -296,8 +296,8 @@ The subscriber processes 4 KiB at a time, never holding more than one slice's wo
 Set the assembly QoS on the subscriber, then register the subscription. The
 `address_shift.*` fields are the v1 QoS **design**, not implemented — see
 [03-addressing.md](03-addressing.md) §subscriber assembly policies, whose deadline is a
-module-namespaced magnitude of its own (the core `deadline_ns` knob it used to borrow was removed
-as inert by [RFC-0022](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0022-delivery-policy-is-per-subscription-vertex-keeps-storage.md) §3.E):
+module-namespaced magnitude of its own (the core has no `deadline_ns` knob to borrow;
+[RFC-0022](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0022-delivery-policy-is-per-subscription-vertex-keeps-storage.md) §3.E):
 
 ```cpp
 // Per-knob settings writes: assemble=true, expected_count for 100 ms batches,
@@ -687,3 +687,10 @@ The static-path optimization concerns **the address of a vertex**, not the value
 | Address-shift slices carry no reassembly metadata. | An implementation expecting the wire format to identify slice order or completeness will find nothing there. Grouping is by the shared timestamp the publisher stamps, and reassembly is subscriber policy (assemble QoS), not a wire feature. |
 | The user type range `0x80..0xFF` carries no protocol meaning. | Two applications that assign different records to the same user type code and meet on one bus cannot be told apart by any protocol-level check. The code space is per-deployment and needs project-level registration. |
 | `snprintf` on a publishing hot path is a code-size and latency decision, not a style one. | Linking it costs 2–6 KB of Cortex-M code depending on the libc, and the string form is not ISR-safe. A build that only ever publishes from an ISR should not link it at all. |
+
+## History
+
+:::{dropdown} How user data packing got here
+- The core `deadline_ns` knob the assembly deadline used to borrow was removed as inert by
+  [RFC-0022](../spec/rfcs/0022-delivery-policy-is-per-subscription-vertex-keeps-storage.md) §3.E.
+:::

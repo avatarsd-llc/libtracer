@@ -26,23 +26,16 @@ token `EVERYONE@` matches any resolved subject. The rights are bits in
 nothing, and the `kAceInherit` flag, which is what makes it visible to
 descendants.
 
-`EVERYONE@` is **reserved**, and the core enforces the reservation rather than
-describing it ([#908](https://github.com/avatarsd-llc/libtracer/issues/908)). The
-wire has one spelling for a subject token — the `acl/acl-aces` vector sends
-`peer-a` and `EVERYONE@` as the same opaque VALUE — so a deployment whose
-resolver passes a caller-supplied identity through (a username, a certificate
-CN, a peer name) could otherwise mint a principal that *is* the wildcard, and an
-entry meant for that one principal would grant everyone. A subject token equal
-to `kEveryoneSubject` therefore matches nothing in either policy, and
-`graph_t::acl_allows` refuses such a caller outright — at every gate, on a
-guarded vertex and on a bare one, the same fail-closed arm the resolver's own
-error return takes. `is_reserved_subject` is public so a resolver can refuse it
-at its own door too. `EVERYONE@` is the *only* special subject: ADR-0020 originally
-named `OWNER@` alongside it, but no evaluator here ever special-cased that string,
-so an `OWNER@` ACE matched nobody — and since any present ACE closes an otherwise-open
-vertex, such an ACE **locked** the vertex it was written to delegate. ADR-0020's
-erratum ([#1033](https://github.com/avatarsd-llc/libtracer/issues/1033)) withdraws the
-name rather than reserving it; `OWNER@` is an ordinary opaque token, and real owner
+`EVERYONE@` is **reserved**, and the core enforces the reservation rather than describing it
+([#908](https://github.com/avatarsd-llc/libtracer/issues/908)). The wire has one spelling for a
+subject token — the `acl/acl-aces` vector sends `peer-a` and `EVERYONE@` as the same opaque VALUE —
+so a deployment whose resolver passes a caller-supplied identity through (a username, a certificate
+CN, a peer name) could otherwise mint a principal that *is* the wildcard, and an entry meant for
+that one principal would grant everyone. A subject token equal to `kEveryoneSubject` therefore
+matches nothing in either policy, and `graph_t::acl_allows` refuses such a caller outright — at
+every gate, on a guarded vertex and on a bare one, the same fail-closed arm the resolver's own error
+return takes. `is_reserved_subject` is public so a resolver can refuse it at its own door too.
+`EVERYONE@` is the *only* special subject; `OWNER@` is an ordinary opaque token, and real owner
 semantics would need a per-vertex owner identity the graph does not hold.
 
 Evaluation is split in two on purpose:
@@ -216,3 +209,13 @@ See: [graph](graph.md) (which owns the effective-ACE walk),
 [config](config.md) (which selects the policy),
 [reference §protocol TLVs](../reference/05-protocol-tlvs.md) (the wire layout),
 [reference §host embedding](../reference/07-host-embedding.md).
+
+## History
+
+:::{dropdown} How the ACL module got here
+- ADR-0020 originally named `OWNER@` alongside `EVERYONE@`, but no evaluator here ever special-cased
+  that string, so an `OWNER@` ACE matched nobody — and since any present ACE closes an
+  otherwise-open vertex, such an ACE **locked** the vertex it was written to delegate. ADR-0020's
+  erratum ([#1033](https://github.com/avatarsd-llc/libtracer/issues/1033)) withdraws the name rather
+  than reserving it.
+:::

@@ -249,16 +249,6 @@ on `/cmd_vel`" is admissible, but it is an authorization outcome rather than a n
 
 ## QoS: the settled direction
 
-### The history, briefly
-
-ADR-0023 originally mapped `rmw_qos_profile_t` onto a per-vertex `:settings` container, and
-so did the research note's interface sketch. **That surface no longer exists.** RFC-0022
-deleted `settings_t` outright and removed the `:settings.<knob>` write surface; a write to
-any of those names answers `SCHEMA_NOT_FOUND`. The correction is recorded in ADR-0023's two
-errata (2026-08-01 and 2026-08-03), in `bindings/ros2/README.md` §QoS (the 2026-08-04
-retraction), and in the research note's second admonition. **Nothing shipped against the old
-mapping** — `qos.c` was never written.
-
 ### The ruling
 
 The direction is settled, and this page records it rather than reopening it. The
@@ -319,8 +309,7 @@ rather than smuggling it in.
 
 Until that RFC exists, `deadline`, `liveliness` and `lifespan` have **no libtracer wire
 mapping**, and `rmw_tracer` must either emulate them locally or decline to offer them. That
-is the honest state and it was already the effective one — the deleted `deadline_ns` knob was
-inert: writable, readable, visible in `:schema`, and honoured by nothing (RFC-0022 §2).
+is the honest state.
 
 ---
 
@@ -448,3 +437,17 @@ browser-facing half is landed and its `rmw_tracer` half is not, which is what ke
   — the decisions, with their errata.
 - [`docs/research/ros2-adapter.md`](https://github.com/avatarsd-llc/libtracer/blob/main/docs/research/ros2-adapter.md)
   — the superseded research note, kept as the dated record of the bridge-first analysis.
+
+## History
+
+:::{dropdown} How the ROS 2 binding got here
+- ADR-0023 originally mapped `rmw_qos_profile_t` onto a per-vertex `:settings` container, and so did
+  the research note's interface sketch. **That surface no longer exists.** RFC-0022 deleted
+  `settings_t` outright and removed the `:settings.<knob>` write surface; a write to any of those
+  names answers `SCHEMA_NOT_FOUND`. The correction is recorded in ADR-0023's two errata (2026-08-01
+  and 2026-08-03), in `bindings/ros2/README.md` §QoS (the 2026-08-04 retraction), and in the
+  research note's second admonition. **Nothing shipped against the old mapping** — `qos.c` was never
+  written.
+- It was already the effective state for `deadline`: the deleted `deadline_ns` knob was inert:
+  writable, readable, visible in `:schema`, and honoured by nothing (RFC-0022 §2).
+:::
