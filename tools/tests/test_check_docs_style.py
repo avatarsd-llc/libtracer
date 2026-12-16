@@ -131,7 +131,7 @@ class DirectiveBodyTest(unittest.TestCase):
 
 
 class AnnexBannerTest(unittest.TestCase):
-    """Exactly the annexes v1 §3 lists carry the one-line banner (#2385, ruling 5)."""
+    """Exactly the annexes v1 §3 lists carry the one-line banner (#2385; #2374 ruling 5)."""
 
     BANNER = "> **Normative annex of [Tracer v1](../spec/v1.md#3-wire-format), per v1 §3.**\n"
 
@@ -153,6 +153,10 @@ class AnnexBannerTest(unittest.TestCase):
     def test_a_page_that_is_not_an_annex_must_not_carry_the_banner(self):
         page = "# Reference 02\n\n" + self.BANNER
         self.assertEqual(self.hits("docs/reference/02-graph-model.md", page), [("annex-banner", 3)])
+
+    def test_a_page_quoting_the_banner_in_a_code_span_draws_no_hit(self):
+        page = "# Reference 02\n\nThe banner reads `" + self.BANNER.strip() + "`.\n"
+        self.assertEqual(self.hits("docs/reference/02-graph-model.md", page), [])
 
     def test_every_real_annex_carries_the_banner_and_no_other_page_does(self):
         ctx, pages = cds.real_context()
