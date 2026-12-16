@@ -6,7 +6,7 @@
  * SPDX-License-Identifier: Apache-2.0
  * SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
  *
- * Same construction as the four `httpd_ws_link` suites: the REAL chip translation
+ * Same construction as the `esp_ws_client_link` suites: the REAL chip translation
  * unit (`integrations/esp-idf/libtracer/twai_link.cpp`) compiled against a host
  * fake of the facilities it rests on — `esp_driver_twai`'s node API, FreeRTOS's
  * counting semaphore and queue (fake_twai.hpp). This is the first suite to compile that TU

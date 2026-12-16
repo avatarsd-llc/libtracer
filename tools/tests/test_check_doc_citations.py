@@ -296,7 +296,7 @@ class SymbolCitationScanTest(unittest.TestCase):
 
     def test_prose_after_a_colon_is_not_a_citation(self):
         # A compiler message in a CHANGELOG: a space follows the colon, so no symbol branch.
-        m = [x for x in cdc.CITATION_RE.finditer("`esp_http_server.h: No such file`")
+        m = [x for x in cdc.CITATION_RE.finditer("`esp_transport.h: No such file`")
              if x.group("sympath")]
         self.assertEqual(m, [])
 

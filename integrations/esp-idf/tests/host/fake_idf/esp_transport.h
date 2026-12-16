@@ -11,11 +11,11 @@
  * model behind these declarations lives in fake_esp_transport.hpp, and it is deliberately
  * SOCKET-FREE — `esp_transport_get_socket` answers -1, so the link's best-effort
  * `TCP_NODELAY` is skipped and the host suite proves the receive path without opening a
- * POSIX socket anywhere (the #947 ruling: the ESP-IDF WebSocket plane never uses one).
+ * POSIX socket anywhere.
  *
  * The C spellings here (a `typedef enum`, SCREAMING_SNAKE constants, no `_t` types of our
  * own) are IDF's, not this repo's — a fake that renamed them would not compile the TU it
- * exists to compile. Same latitude fake_idf/esp_http_server.h already takes.
+ * exists to compile.
  */
 #pragma once
 

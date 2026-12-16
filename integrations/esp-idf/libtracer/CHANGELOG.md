@@ -1838,7 +1838,7 @@ core 0.10.0 reaches it.
 
 - **Public headers now propagate their ESP-IDF dependencies (#963.4).** `esp_http_server`,
   `tcp_transport` and `esp_driver_twai` moved from `PRIV_REQUIRES` to **`REQUIRES`**. Those
-  three are named by headers under `include/libtracer_esp/` (`httpd_ws_link.hpp:#include "esp_http_server.h"`,
+  three are named by headers under `include/libtracer_esp/` (httpd_ws_link.hpp: #include "esp_http_server.h",
   `esp_ws_client_link.hpp:#include "esp_transport.h"`, `twai_link.hpp:#include "esp_twai.h"`), and `PRIV_REQUIRES` does not
   propagate include dirs — so a dependent that included one of ours without independently
   requiring the base component died with `esp_http_server.h: No such file or directory` and

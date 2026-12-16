@@ -154,8 +154,9 @@ TRANSPORT_ROWS = (
      None),
     ("CAN (transport_can + TWAI link)", ("transport_can", "twai_link", "socketcan_link_stub"),
      None, "compiled, not linked: full_node creates no CAN connection, so --gc-sections drops it"),
-    ("WebSocket (httpd server + client link)", ("httpd_ws_link", "esp_ws_client_link"),
-     None, "compiled, not linked: full_node creates no WebSocket connection"),
+    ("WebSocket (server + client link)",
+     ("transport_ws", "builtin_transport_ws_listen", "esp_ws_client_link"),
+     None, "pinned on the transport_footprint image"),
     ("Noise link", (), None,
      "not built: header-only, and full_node leaves LIBTRACER_NOISE_CRYPTO_PSA off"),
 )
@@ -266,7 +267,7 @@ FOOTPRINT_PINS = {
     # 35,045 -> 35,103 B (+58, #3109): a dial publishes connected only under write_m_ and while
     # stop_ is clear; a late dial drops its pipelined bytes. Static RAM unchanged (component
     # 50,248 B).
-    "WebSocket (httpd server + client link)": 35103,
+    "WebSocket (server + client link)": 35103,
 }
 
 

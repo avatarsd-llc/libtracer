@@ -63,10 +63,9 @@ constexpr std::int64_t kDialWarnIntervalUs = 60LL * 1000 * 1000;
  * statement of how long a task may go unfed. IDF defines it through `sdkconfig.h`
  * (pulled in by FreeRTOS.h); the fallback is IDF's own Kconfig default for that symbol,
  * for a build with the task watchdog compiled out and for the host test build, so the
- * derivation has one provenance on every target. `httpd_ws_link.cpp` (#835) and
- * `twai_link.cpp` (#962) read the same symbol for their own bounds — the formulas
- * differ because the plane each one bounds differs, so this is a shared FACT, never a
- * shared constant.
+ * derivation has one provenance on every target. `twai_link.cpp` reads the same symbol
+ * for its own send bound — the formulas differ because the plane each
+ * one bounds differs, so this is a shared FACT, never a shared constant.
  */
 #ifdef CONFIG_ESP_TASK_WDT_TIMEOUT_S
 constexpr std::uint32_t kTaskWdtSeconds = CONFIG_ESP_TASK_WDT_TIMEOUT_S;
@@ -185,13 +184,11 @@ constexpr std::uint32_t kDrainWaiting = std::uint32_t{1} << 31;
  *        probe, seconds between probes, and probes before the stack declares the
  *        connection dead (#957).
  *
- * Not numbers of ours. They are the defaults ESP-IDF documents for `esp_http_server`'s
- * own keepalive (`esp_http_server.h`, `httpd_config_t`: `keep_alive_idle` "Default is 5
+ * Not numbers of ours. They are the defaults ESP-IDF documents for its own HTTP server's
+ * keepalive (`esp_http_server.h`, `httpd_config_t`: `keep_alive_idle` "Default is 5
  * (second)", `keep_alive_interval` "Default is 5 (second)", `keep_alive_count` "Default
- * is 3 counts"), which is the server this link dials — so the same FACT is stated on
- * both ends of the same connection and a peer's death is declared at the same age from
- * either side. `httpd_ws_link_t::bound_socket` states it for accepted sockets; this
- * states it for dialed ones. A shared fact, never a shared constant.
+ * is 3 counts"), the platform's own statement of when an embedded peer is dead. A shared
+ * fact, never a shared constant.
  *
  * lwIP takes `TCP_KEEPIDLE`/`TCP_KEEPINTVL` in SECONDS (`lwip/sockets.h`) and IDF
  * compiles lwIP with `LWIP_TCP_KEEPALIVE == 1` unconditionally
@@ -752,8 +749,8 @@ esp_ws_client_link_t::dial_outcome_t esp_ws_client_link_t::connect_once() {
     // it.
     tcp_ = slot->tcp;
     slot->tcp = nullptr;
-    // Disable Nagle on the freshly connected socket, symmetric with the server side
-    // (httpd_ws_link_t::bound_socket): a board-to-board dial carries the same small,
+    // Disable Nagle on the freshly connected socket, as core's tcp transport does
+    // (set_nodelay in transport_tcp.cpp): a board-to-board dial carries the same small,
     // latency-sensitive TLV frames whose replies the peer awaits, so delayed-ACK +
     // Nagle would add tens of ms per round-trip. esp_transport exposes the underlying
     // fd; best-effort, so a transport that hides it (rc < 0) just keeps Nagle for

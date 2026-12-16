@@ -389,51 +389,6 @@ exhaustion **drops the hop rather than emitting the entries that fit**: a partia
 FWD on the wire, which is strictly worse than silence, and FWD is not delivery-guaranteed so the
 sender retries.
 
-## The host TX gather
-
-A host integration that marshals sends onto a separate task must copy the caller's spans before
-returning, because the spans are gone by the time that task runs. The shape that matters is
-**where the copy's allocator lives**.
-
-A gather written as a braced initializer over a `std::vector` — building the work item and the
-payload copy in one expression — allocates the vector with the *throwing* allocator even when the
-work-item shell is guarded with `new (std::nothrow)`. The guard covers the shell; the payload copy
-inside the initializer is unguarded, so a reply-sized copy meeting heap exhaustion aborts the node.
-
-The nothrow-end-to-end shape splits them: size the total, allocate the payload buffer with
-`new (std::nothrow)`, `memcpy` each span in, then allocate the work-item shell separately — also
-`new (std::nothrow)` — moving the buffer in. If the shell allocation fails the initializer never
-runs, so the buffer is not moved from and frees itself on return; there is no leak on either arm,
-and an allocation failure becomes the same drop the link's send contract defines
-(`httpd_ws_link_t::queue_send`, `integrations/esp-idf/libtracer/httpd_ws_link.cpp`).
-
-The copy is structural; the *allocation* is not. `httpd_ws_link_t` fronts the gather with a
-once-per-link pool of TX work slots claimed lock-free (a CAS scan — senders run on any task, the
-httpd task releases the slot as the send drains): a steady-state frame gathers straight into the
-slot's inline payload and allocates nothing. Past the inline capacity there may be a SECOND bounded
-size class, if an integrator declared one (#1566, `tx_large_bytes` x `tx_large_slots`): a frame in
-its band borrows a buffer from that class and still allocates nothing, and an exhausted class is a
-named drop rather than a fallback, because a fallback would hand back the unbounded transient
-footprint the declaration was made to bound. The nothrow-end-to-end heap shape above therefore
-remains for exactly one arm — the exceptional tail past every declared class, which keeps its
-pooled shell and takes a nothrow heap payload — with the drop-on-OOM contract on it. A momentarily exhausted pool has **no** arm: the
-pool is the link's outstanding-send bound, and a send that finds it full is dropped and counted
-rather than posted from a heap work item, because the fallback bounded the in-flight depth by the
-heap instead of by the queue behind it and left the event unobservable (#949; the exhaustion
-policy is ADR-0039 §4 / ADR-0042 §2, drop and count). The RX mirror is a once-per-link scratch
-buffer: a frame that fits reads into it and is delivered borrowed (the httpd task is the only RX
-thread and delivery is synchronous, so one scratch needs no lock); only an oversized frame takes
-the exact-size nothrow allocation.
-
-That RX default serves the decode-and-forget consumer, which is what the router is. A consumer
-that must OWN the payload past the callback copies it out of the borrowed scratch itself, so its
-inbound path is the recv plus a second full copy per frame — and for that one, the link takes an
-optional `rx_backend` (#1565): a bounded, INTEGRATOR-injected `mem_backend_t` the frame is recv'd
-straight into, delivered up as an owning rope the sink may keep. The library still owns no buffer
-and picks no size; a source that refuses is a counted drop (`rx_dropped_pool`) and never a heap
-fallback, which is the same fail-closed answer the TX side gives. Borrowed remains the default,
-and a link that names no backend is byte-for-byte the link that shipped before.
-
 ## Pitfalls
 
 **A bump block is never reclaimed.** `bump_source_t` has a cursor and no free list, so a source that

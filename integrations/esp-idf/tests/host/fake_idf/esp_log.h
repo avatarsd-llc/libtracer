@@ -6,8 +6,8 @@
  * SPDX-License-Identifier: Apache-2.0
  * SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
  *
- * Part of the fake IDF surface the host teardown test compiles
- * `integrations/esp-idf/libtracer/httpd_ws_link.cpp` against (see fake_httpd.hpp).
+ * Part of the fake IDF surface the host suites compile the chip TUs against
+ * (`integrations/esp-idf/libtracer/esp_ws_client_link.cpp`).
  */
 #pragma once
 

@@ -2,8 +2,8 @@
 # SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
 #
 # Footprint-only ESP-IDF project (#2678). It links the two transports full_node never
-# links, CAN (can_transport_t over the TWAI link) and WebSocket (the httpd server link and
-# the esp_websocket client link), so tools/esp_size_gate.py can pin their flash rows. It
+# links, CAN (can_transport_t over the TWAI link) and WebSocket (core's ws_server_transport_t
+# and the esp_ws_client_link_t dialer), so tools/esp_size_gate.py can pin their flash rows. It
 # exists for the linker: CI builds it and reads its map, and nothing runs it.
 
 cmake_minimum_required(VERSION 3.16)

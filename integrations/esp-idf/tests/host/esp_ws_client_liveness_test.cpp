@@ -13,7 +13,7 @@
  * (`fake_ws::set_socket_fd`) and paired with a `--wrap=setsockopt` interposition, so the
  * options a dial applies are a measurement rather than a code reading. No socket is
  * opened and no option reaches the kernel; the fake still serves every byte from its own
- * script (#947).
+ * script.
  *
  * The two halves of #957, on this link:
  *
@@ -573,10 +573,9 @@ void test_ok_latches_while_link_up_flips() {
  *        target).
  *
  * Only the descriptor NUMBER the fake handed out is this suite's business; anything else
- * in the binary goes to the real syscall, on the same rule the httpd suites' `__wrap_send`
- * follows. Nothing is opened here and nothing reaches the kernel for @ref kFakeFd — the
- * call is recorded and answered 0, which is exactly what a stack that accepts the option
- * does.
+ * in the binary goes to the real syscall. Nothing is opened here and nothing reaches the
+ * kernel for @ref kFakeFd — the call is recorded and answered 0, which is exactly what a
+ * stack that accepts the option does.
  */
 extern "C" int __real_setsockopt(int fd, int level, int optname, const void* val, socklen_t len);
 extern "C" int __wrap_setsockopt(int fd, int level, int optname, const void* val, socklen_t len) {
