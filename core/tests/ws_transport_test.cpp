@@ -2272,6 +2272,24 @@ void test_client_close_behind_a_held_frame_does_not_hold_the_connection() {
     ::close(lfd);
 }
 
+/**
+ * @brief #3137 — a ws dial torn down during `shut_down()` reads down until it is destroyed:
+ *        the fd its teardown keeps for the destructor is not a live connection.
+ */
+void test_link_up_false_after_a_teardown_during_shut_down() {
+    std::printf("WS client — link_up() is false after a teardown during shut_down (#3137):\n");
+    std::optional<tr::net::ws_server_transport_t> server;
+    server.emplace(0);
+    check(server->ok(), "server bound (ephemeral port)");
+    tr::net::ws_client_transport_t client("127.0.0.1", server->local_port());
+    check(client.ok() && client.start_receiving(), "dialled");
+    check(tr::testing::wait_until_up(client), "the 101 arrived: link_up() is true");
+    client.shut_down();
+    check(!client.link_up(), "after shut_down: link_up() is false");
+    server.reset();  // the server closes its end
+    check(!client.link_up(), "after the server closed: still false, before the link is destroyed");
+}
+
 int main() {
     // #1438 — see tcp_test's twin of this guard: the `bus`-labelled cases below reach the
     // peer-named tier through `bus()`, which a build with no bus module answers null, so
@@ -2308,5 +2326,6 @@ int main() {
     test_client_answers_a_close_with_a_close();
     test_server_answers_a_close_with_a_close();
     test_client_close_behind_a_held_frame_does_not_hold_the_connection();
+    test_link_up_false_after_a_teardown_during_shut_down();
     return tr::testing::summary("ws_transport");
 }

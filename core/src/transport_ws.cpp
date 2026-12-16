@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cassert>
 #include <charconv>
 #include <cstddef>
 #include <cstdint>
@@ -581,6 +582,7 @@ ws_client_transport_t::ws_client_transport_t(std::string_view host, std::uint16_
            "Connection: Upgrade\r\n"
            "Sec-WebSocket-Key: "
         << key << "\r\nSec-WebSocket-Version: 13\r\n\r\n";
+    assert(req.ok);  // the worst case fits (above)
     // The request is the connection's FIRST frame, as the server's 101 is its own: the egress
     // opens with it held, and the turn the connect completes on writes it. Every send before
     // the 101 is a counted drop (`egress_send`), so no frame goes ahead of it or before the
