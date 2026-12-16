@@ -507,8 +507,8 @@ automatic**:
   `config` and are parsed into the transport-private `tr::net::conn_settings_t`, whose
   only accessor hands out a **const** view
   (`transport_vertex_t::settings_of`, `core/include/libtracer/transport_vertex.hpp:transport_vertex_t::settings_of`).
-  The vertex `:settings` core namespace holds nothing to write — RFC-0022 §3.B deleted
-  `settings_t`, so every flat knob name under it answers `SCHEMA_NOT_FOUND`
+  The vertex `:settings` core namespace holds nothing to write — the core has no
+  `settings_t` (RFC-0022 §3.B), so every flat knob name under it answers `SCHEMA_NOT_FOUND`
   caller-independently (`core/src/graph_fields.cpp:field_surface_t::write_settings`), leaving only the read container and
   its reserved `app` subkey (`core/src/graph_fields.cpp:graph_t::read_settings`). Moving a peer therefore means
   retiring the connection (`NAME`) and re-creating it (`SPEC`), which un-routes the link
@@ -558,4 +558,5 @@ automatic**:
   reconnection as the only lazy establishment needs no exception at all.
 - [RFC-0036](../spec/rfcs/0036-two-rights-fields-are-paths-under-their-vertex.md) retired RFC-0014
   Amendment 2's `CREATE`/`WRITE` split (the S2c split).
+- RFC-0022 §3.B deleted `settings_t`.
 :::

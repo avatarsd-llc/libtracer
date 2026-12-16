@@ -413,7 +413,7 @@ a **device-private `:settings` facet** of a connection vertex
 draws the standard / device-private line). They live on the `tr::net` leaf record and are **never**
 the L4 vertex `:settings` surface — conflating the two would put `addr`, `port` and `kind` into
 the universal settings surface of every vertex in the graph. (That surface's core namespace is
-now empty anyway — RFC-0022 §3.B — which makes the separation structural rather than merely
+empty — RFC-0022 §3.B — which makes the separation structural rather than merely
 disciplined.)
 
 The record carries only the keys **every** transport kind shares. A kind's private configuration —
