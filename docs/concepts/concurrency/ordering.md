@@ -54,8 +54,8 @@ needs one order takes its writes from one thread.
 To publish two values that must be read together, write them as one value, a branch write or a
 batch, to one vertex.
 
-**Registration races.** A read that races the registration of its own address may resolve or
-answer `PATH_NOT_FOUND`. Order the two in the application if it matters.
+**Registration races.** A read that races the registration of its own address may resolve or answer
+`NOT_FOUND` (`PATH_NOT_FOUND` on the wire). Order the two in the application if it matters.
 
 ## Cost
 

@@ -68,8 +68,11 @@ None.
 
 ### Allocations
 
-None for the dispatch itself; the edge snapshot lands in one of two buffers the pin owns. A wide
-fan-out reuses a thread-local buffer, and a nested re-entrant one may allocate.
+None for a small fan-out: up to `kInlineFanout` edges, 8 by default, are copied into a buffer on the
+writer's stack. A wider fan-out builds its snapshot in a scratch area of the call's own stack frame,
+with room for eight times as many edges, and past it draws from the graph's table source. A source
+that runs dry truncates the fan-out and counts the dropped deliveries; it never aborts. A callback
+that publishes again gets a frame of its own, so nothing is shared across calls.
 
 ### Latency
 
