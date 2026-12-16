@@ -692,10 +692,10 @@ struct graph_t::field_surface_t {
         std::uint32_t gen = 0;
         if (sel == field_sel_t::SLOT) {
             gen = v->retire_gen();
-            // `[N]` needs READ on `v` and WRITE on the target of the edge in it, for every
-            // party (RFC-0036 Amendment 1), and is gated before its payload is looked at
-            // (`graph_t::may_write_slot`). The append is gated inside `admit_subscriber`
-            // alone, by the same two rights.
+            // `[N]` needs READ on `v` and the target's right for the edge in it, for every
+            // party (RFC-0036 Amendment 1, RFC-0014 Amendment 6), and is gated before its
+            // payload is looked at (`graph_t::may_write_slot`). The append is gated inside
+            // `admit_subscriber` alone, by the same two rights.
             slot = field.steps[0].index;
             // An address that carries a generation names one entry (RFC-0030 §9.7): the edge
             // the gate judged, only while its generation is that one. Any other slot content,

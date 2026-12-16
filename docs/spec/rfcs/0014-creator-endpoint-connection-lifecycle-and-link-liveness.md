@@ -533,7 +533,9 @@ written.
 that stands for the far party is the connection vertex, and what the far party is granted there is
 whether it may receive, not whether it may push writes onward. The host that holds a remote target
 still judges WRITE on that target when the delivery arrives, so nothing is written there that its
-own ACL refuses.
+own ACL refuses. This read-only least privilege holds over a direct connection: a delivery relayed
+through another host is an ordinary forwarded `FWD{WRITE}` there, so a client behind a relay still
+needs WRITE on the relay's listener (rule 3).
 
 **Compatibility.** A breaking change before 1.0.
 
