@@ -819,6 +819,9 @@ void slot_server_t::send_one(session_base_t& s, function_ref_t<egress_frame_t*()
     // The fd is read INSIDE the writer role: accept opens the egress only after publishing
     // it, and teardown closes the egress (waiting the role out) before resetting it.
     const auto fd = [&s] { return s.fd.load(std::memory_order_relaxed); };
+    // Asked before the send: once the role is let go the server may be destroyed under a
+    // sender, and the counts that follow touch only the session.
+    session_counters_t* c = counters_of(s);
     // The arm runs inside the session's writer role, so its fd cannot be closed under it.
     const egress_result_t r = egress_.send(
         s.egress, lane, frame, [&] { return note_moved(s.tx_moved, write_gather(fd(), rec)); },
@@ -831,7 +834,6 @@ void slot_server_t::send_one(session_base_t& s, function_ref_t<egress_frame_t*()
         // it opens one, whose release the role or lane lock held here pairs with.
         [&] { return word.load(std::memory_order_acquire) == want; });
     note_egress(r);
-    session_counters_t* c = counters_of(s);
     if (c == nullptr) return;
     std::uint32_t bytes = 0;
     for (const ::iovec& v : rec) bytes += static_cast<std::uint32_t>(v.iov_len);
