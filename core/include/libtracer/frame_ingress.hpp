@@ -83,7 +83,7 @@ struct ingress_header_t {
 };
 
 /**
- * @brief How one @ref frame_ingress_t::read ended, ordered so that `>= DRAINED` is a stream
+ * @brief How one `frame_ingress_t::read` ended, ordered so that `>= DRAINED` is a stream
  *        still open.
  */
 enum class read_end_t : std::int8_t {
