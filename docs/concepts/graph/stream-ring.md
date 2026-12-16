@@ -92,9 +92,10 @@ the ring's behalf.
 ### Latency
 
 The ring is on the consumer's side, so it adds nothing to the producer's write. A producer-side
-ring costs +54 % per write regardless of depth, and batch folding amortizes 32.0× per sample, so
-it is the cheapest stream carrier. Both are RFC-0025's portable figures; its nanosecond basis was
-measured on an idle EPYC-class host at one pinned logical CPU, and is quoted there, not here
+ring would cost +54 % per write regardless of depth, and batch folding amortizes 32.0× per
+sample, so it is the cheapest stream carrier. Both are RFC-0025's portable figures; its
+nanosecond basis was measured on an idle EPYC-class host at one pinned logical CPU, and is
+quoted there, not here
 ([RFC-0025 §4.6.2 and its #1495 erratum](../../spec/rfcs/0025-stream-class-values.md)).
 `ring_pressure_test` pins both arms.
 
