@@ -108,9 +108,10 @@
       "arm": "ws-relay-srv",
       "metric": "syscalls@64",
       "payload": 64,
-      "value": 3,
+      "value": 4,
       "goal": null,
-      "moved_by": "#2137 (seeded from the peer-cost study)"
+      "moved_by": "#2152 (WS server frame ingress without read-ahead, #3154: a small frame costs a header read and a body read; ruling 323)",
+      "waiver": "Ruling 323 (2026-12-17): the WS server reads each header first so one read completes at most kFramesPerRead frames, which the control lane always holds (#3154, a produced reply is never dropped silently). A frame up to 1,152 B now costs two reads, not one, and copies none of its body; the pass charges kFramesPerRead credit per read, so it ends on a short read and spends no read on EAGAIN."
     },
     {
       "id": "ws-relay-srv @1024",
@@ -119,9 +120,10 @@
       "arm": "ws-relay-srv",
       "metric": "syscalls@1024",
       "payload": 1024,
-      "value": 3,
+      "value": 4,
       "goal": null,
-      "moved_by": "#2137 (seeded from the peer-cost study)"
+      "moved_by": "#2152 (WS server frame ingress without read-ahead, #3154: a small frame costs a header read and a body read; ruling 323)",
+      "waiver": "Ruling 323 (2026-12-17): the WS server reads each header first so one read completes at most kFramesPerRead frames, which the control lane always holds (#3154, a produced reply is never dropped silently). A frame up to 1,152 B now costs two reads, not one, and copies none of its body; the pass charges kFramesPerRead credit per read, so it ends on a short read and spends no read on EAGAIN."
     },
     {
       "id": "ws-relay-srv @4096",
@@ -152,9 +154,10 @@
       "arm": "ws-relay-cli",
       "metric": "syscalls@64",
       "payload": 64,
-      "value": 3,
+      "value": 4,
       "goal": null,
-      "moved_by": "#2137 (seeded from the peer-cost study)"
+      "moved_by": "#2152 (WS server frame ingress without read-ahead, #3154: a small frame costs a header read and a body read; ruling 323)",
+      "waiver": "Ruling 323 (2026-12-17): the WS server reads each header first so one read completes at most kFramesPerRead frames, which the control lane always holds (#3154, a produced reply is never dropped silently). A frame up to 1,152 B now costs two reads, not one, and copies none of its body; the pass charges kFramesPerRead credit per read, so it ends on a short read and spends no read on EAGAIN."
     },
     {
       "id": "ws-relay-cli @1024",
@@ -163,9 +166,10 @@
       "arm": "ws-relay-cli",
       "metric": "syscalls@1024",
       "payload": 1024,
-      "value": 3,
+      "value": 4,
       "goal": null,
-      "moved_by": "#2137 (seeded from the peer-cost study)"
+      "moved_by": "#2152 (WS server frame ingress without read-ahead, #3154: a small frame costs a header read and a body read; ruling 323)",
+      "waiver": "Ruling 323 (2026-12-17): the WS server reads each header first so one read completes at most kFramesPerRead frames, which the control lane always holds (#3154, a produced reply is never dropped silently). A frame up to 1,152 B now costs two reads, not one, and copies none of its body; the pass charges kFramesPerRead credit per read, so it ends on a short read and spends no read on EAGAIN."
     },
     {
       "id": "ws-relay-cli @4096",
@@ -190,22 +194,13 @@
       "moved_by": "#2140 (WS server frame ingress: stack read-ahead between frames, larger bodies into an exact-size segment)"
     },
     {
-      "id": "ws-server rx frame, up to 1152 B",
-      "target": "MID",
-      "source": "static",
-      "value": 1,
-      "goal": null,
-      "moved_by": "#2152 (core's WebSocket server serves ESP-IDF)",
-      "basis": "One lwip_readv into the header slot and the stack read-ahead takes the whole frame. The select wake is shared by a burst and not counted."
-    },
-    {
-      "id": "ws-server rx frame, larger",
+      "id": "ws-server rx frame",
       "target": "MID",
       "source": "static",
       "value": 2,
       "goal": null,
       "moved_by": "#2152 (core's WebSocket server serves ESP-IDF)",
-      "basis": "One lwip_readv into the header slot and read-ahead, one lwip_recv for the rest of the body into its exact segment. The select wake is not counted."
+      "basis": "Two lwip_recvmsg: the header slot (and the first body bytes), then the rest of the body into its exact segment. The pass ends on that short read; the select wake is shared by a burst and not counted."
     },
     {
       "id": "ws-server send, per peer",

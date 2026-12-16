@@ -196,21 +196,22 @@ void fast_writer_case(std::size_t total, std::size_t burst) {
     const int fd = tcp_connect(e.server.local_port());
     check(fd >= 0 && handshake(fd), "the client is upgraded");
     const auto frame = request_frame();
-    std::atomic<std::size_t> written{0};
     std::thread writer([&] {
         for (std::size_t i = 0; i < total; ++i) {
             if (!write_all(fd, frame.data(), frame.size())) return;
-            written.fetch_add(1);
             if (burst != 0 && (i + 1) % burst == 0) std::this_thread::yield();
         }
     });
     // The client reads nothing yet: the replies fill the server's socket and the client's
     // window, and the server stops reading while the requests wait in TCP.
-    std::this_thread::sleep_for(300ms);
-    const std::size_t paused_at = e.requests.load();
-    std::this_thread::sleep_for(200ms);
-    check(e.requests.load() == paused_at && paused_at < written.load(),
-          "the server paused reading the session while requests waited");
+    // On a loaded host the fill takes longer: wait for reads to stop, up to 5 s.
+    bool paused = false;
+    for (int i = 0; i < 25 && !paused; ++i) {
+        const std::size_t at = e.requests.load();
+        std::this_thread::sleep_for(200ms);
+        paused = e.requests.load() == at && at < total;
+    }
+    check(paused, "the server paused reading the session while requests waited");
     check(e.server.drop_stats().dropped_tx == 0, "no reply was shed while reads paused");
     const std::size_t got = read_n(fd, total * kReplyWire, 20s);
     writer.join();

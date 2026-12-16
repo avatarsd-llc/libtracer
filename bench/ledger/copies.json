@@ -107,9 +107,9 @@
       "arm": "ws-relay-srv",
       "metric": "copy_bytes@64",
       "payload": 64,
-      "value": 97,
+      "value": 8,
       "goal": 64,
-      "moved_by": "#2143 (copy-or-share trait: the stored value shares its exact-class receive segment)"
+      "moved_by": "#2152 (WS server frame ingress without read-ahead: each header first, each body straight into its exact segment, so no body byte is copied out of a stack scratch; ruling 323)"
     },
     {
       "id": "ws-relay-srv @1024",
@@ -118,9 +118,9 @@
       "arm": "ws-relay-srv",
       "metric": "copy_bytes@1024",
       "payload": 1024,
-      "value": 1057,
+      "value": 6,
       "goal": 1024,
-      "moved_by": "#2143 (copy-or-share trait: the stored value shares its exact-class receive segment)"
+      "moved_by": "#2152 (WS server frame ingress without read-ahead: each header first, each body straight into its exact segment, so no body byte is copied out of a stack scratch; ruling 323)"
     },
     {
       "id": "ws-relay-srv @4096",
@@ -129,9 +129,9 @@
       "arm": "ws-relay-srv",
       "metric": "copy_bytes@4096",
       "payload": 4096,
-      "value": 1158,
+      "value": 6,
       "goal": 0,
-      "moved_by": "#2140 (WS server frame ingress: stack read-ahead between frames, larger bodies into an exact-size segment)"
+      "moved_by": "#2152 (WS server frame ingress without read-ahead: each header first, each body straight into its exact segment, so no body byte is copied out of a stack scratch; ruling 323)"
     },
     {
       "id": "ws-relay-srv @16384",
@@ -140,9 +140,9 @@
       "arm": "ws-relay-srv",
       "metric": "copy_bytes@16384",
       "payload": 16384,
-      "value": 1158,
+      "value": 6,
       "goal": 0,
-      "moved_by": "#2140 (WS server frame ingress: stack read-ahead between frames, larger bodies into an exact-size segment)"
+      "moved_by": "#2152 (WS server frame ingress without read-ahead: each header first, each body straight into its exact segment, so no body byte is copied out of a stack scratch; ruling 323)"
     },
     {
       "id": "ws-relay-cli @64",
@@ -151,9 +151,9 @@
       "arm": "ws-relay-cli",
       "metric": "copy_bytes@64",
       "payload": 64,
-      "value": 192,
+      "value": 103,
       "goal": 128,
-      "moved_by": "#2143 (copy-or-share trait: the stored value shares its exact-class receive segment)"
+      "moved_by": "#2152 (WS server frame ingress without read-ahead: each header first, each body straight into its exact segment, so no body byte is copied out of a stack scratch; ruling 323)"
     },
     {
       "id": "ws-relay-cli @1024",
@@ -162,9 +162,9 @@
       "arm": "ws-relay-cli",
       "metric": "copy_bytes@1024",
       "payload": 1024,
-      "value": 2112,
+      "value": 1061,
       "goal": 2048,
-      "moved_by": "#2143 (copy-or-share trait: the stored value shares its exact-class receive segment)"
+      "moved_by": "#2152 (WS server frame ingress without read-ahead: each header first, each body straight into its exact segment, so no body byte is copied out of a stack scratch; ruling 323)"
     },
     {
       "id": "ws-relay-cli @4096",
@@ -173,9 +173,9 @@
       "arm": "ws-relay-cli",
       "metric": "copy_bytes@4096",
       "payload": 4096,
-      "value": 5285,
+      "value": 4133,
       "goal": 4096,
-      "moved_by": "#2145 (the WS client's flatten copy is gone, -16,415 B at 16 KiB; the masking pass that writes the frame is counted as a copy)"
+      "moved_by": "#2152 (WS server frame ingress without read-ahead: each header first, each body straight into its exact segment, so no body byte is copied out of a stack scratch; ruling 323)"
     },
     {
       "id": "ws-relay-cli @16384",
@@ -184,9 +184,9 @@
       "arm": "ws-relay-cli",
       "metric": "copy_bytes@16384",
       "payload": 16384,
-      "value": 17573,
+      "value": 16421,
       "goal": 16384,
-      "moved_by": "#2145 (the WS client's flatten copy is gone, -16,415 B at 16 KiB; the masking pass that writes the frame is counted as a copy)"
+      "moved_by": "#2152 (WS server frame ingress without read-ahead: each header first, each body straight into its exact segment, so no body byte is copied out of a stack scratch; ruling 323)"
     },
     {
       "id": "udp-relay-tcp-srv @64",
@@ -423,40 +423,40 @@
       "target": "MID",
       "source": "static",
       "payload": 64,
-      "value": 192,
+      "value": 136,
       "goal": 64,
       "moved_by": "#2152 (core's WebSocket server serves ESP-IDF)",
-      "basis": "ws_server_transport_t on lwIP: lwip_recv copies the pbuf into the stack read-ahead (1); frame ingress copies the whole frame into its exact segment (1); the LKV store copies it again, since kShareThresholdBytes is SIZE_MAX on ESP (1). Unfragmented frame within kIngressReadAheadBytes (1,152 B)."
+      "basis": "ws_server_transport_t on lwIP: lwip_recv copies the pbuf (1): the header and the first body bytes into the 14 B header slot, which frame ingress copies into the body's exact segment (at most 12 B), the rest straight into that segment; the LKV store copies the value again, since kShareThresholdBytes is SIZE_MAX on ESP (1). Unfragmented frame."
     },
     {
       "id": "ws-server rx @1024",
       "target": "MID",
       "source": "static",
       "payload": 1024,
-      "value": 3072,
+      "value": 2054,
       "goal": 1024,
       "moved_by": "#2152 (core's WebSocket server serves ESP-IDF)",
-      "basis": "ws_server_transport_t on lwIP: lwip_recv copies the pbuf into the stack read-ahead (1); frame ingress copies the whole frame into its exact segment (1); the LKV store copies it again, since kShareThresholdBytes is SIZE_MAX on ESP (1). Unfragmented frame within kIngressReadAheadBytes (1,152 B)."
+      "basis": "ws_server_transport_t on lwIP: lwip_recv copies the pbuf (1): the header and the first body bytes into the 14 B header slot, which frame ingress copies into the body's exact segment (at most 12 B), the rest straight into that segment; the LKV store copies the value again, since kShareThresholdBytes is SIZE_MAX on ESP (1). Unfragmented frame."
     },
     {
       "id": "ws-server rx @4096",
       "target": "MID",
       "source": "static",
       "payload": 4096,
-      "value": 9344,
+      "value": 8198,
       "goal": 4096,
       "moved_by": "#2152 (core's WebSocket server serves ESP-IDF)",
-      "basis": "ws_server_transport_t on lwIP: lwip_recv copies the pbuf (1): the first 1,152 B into the stack read-ahead, which frame ingress copies into the exact segment (+1,152 B), the rest straight into that segment; the LKV store copies the value again, since kShareThresholdBytes is SIZE_MAX on ESP (1). Unfragmented frame."
+      "basis": "ws_server_transport_t on lwIP: lwip_recv copies the pbuf (1): the header and the first body bytes into the 14 B header slot, which frame ingress copies into the body's exact segment (at most 12 B), the rest straight into that segment; the LKV store copies the value again, since kShareThresholdBytes is SIZE_MAX on ESP (1). Unfragmented frame."
     },
     {
       "id": "ws-server rx @16384",
       "target": "MID",
       "source": "static",
       "payload": 16384,
-      "value": 33920,
+      "value": 32774,
       "goal": 16384,
       "moved_by": "#2152 (core's WebSocket server serves ESP-IDF)",
-      "basis": "ws_server_transport_t on lwIP: lwip_recv copies the pbuf (1): the first 1,152 B into the stack read-ahead, which frame ingress copies into the exact segment (+1,152 B), the rest straight into that segment; the LKV store copies the value again, since kShareThresholdBytes is SIZE_MAX on ESP (1). Unfragmented frame."
+      "basis": "ws_server_transport_t on lwIP: lwip_recv copies the pbuf (1): the header and the first body bytes into the 14 B header slot, which frame ingress copies into the body's exact segment (at most 12 B), the rest straight into that segment; the LKV store copies the value again, since kShareThresholdBytes is SIZE_MAX on ESP (1). Unfragmented frame."
     },
     {
       "id": "esp_ws_client send @64",

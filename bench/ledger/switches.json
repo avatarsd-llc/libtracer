@@ -189,16 +189,7 @@
       "moved_by": "#2137 (seeded from the peer-cost study)"
     },
     {
-      "id": "ws-server rx frame, up to 1152 B",
-      "target": "MID",
-      "source": "static",
-      "value": 3,
-      "goal": null,
-      "moved_by": "#2152 (core's WebSocket server serves ESP-IDF)",
-      "basis": "CONFIG_LWIP_TCPIP_CORE_LOCKING=n: the one lwip_readv is a tcpip_thread round trip (2), plus the select wake (1)."
-    },
-    {
-      "id": "ws-server rx frame, larger",
+      "id": "ws-server rx frame",
       "target": "MID",
       "source": "static",
       "value": 5,

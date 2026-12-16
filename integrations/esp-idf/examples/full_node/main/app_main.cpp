@@ -620,7 +620,7 @@ extern "C" void app_main(void) {
             static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
                                            std::chrono::steady_clock::now() - start)
                                            .count());
-        constexpr std::uint64_t kWindow = tr::net::tr::net::kWsAuthWindow;
+        constexpr std::uint64_t kWindow = tr::net::kWsAuthWindow;
         (void)dev.web.sweep(now, now > kWindow ? now - kWindow : 0);
     }
 }
