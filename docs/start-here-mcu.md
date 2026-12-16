@@ -2,8 +2,9 @@
 
 This page is for a reader putting a libtracer node on a microcontroller: a Cortex-M0, an
 ESP32, anything where flash and static RAM bind. It says what to build, what to leave out,
-and what the node costs. The cost table is generated from the size gates' own measurements
-on every docs build, so it shows what the code measured, not what someone typed.
+and what the node costs. The cost table is generated from the latest release's
+[consumption manifest](consumption-manifest.md), so it shows what the code measured, not what
+someone typed.
 
 ## What to build
 
@@ -52,7 +53,8 @@ Each module and what it pulls in is listed in
 ```{footprint-table}
 ```
 
-Each row is a size gate's measurement on the newest release that uploaded one:
+Each row is a figure from the latest release's
+[consumption figures](consumption-figures.md), measured by a size gate on the tagged commit:
 
 - **Cortex-M0** is the required-modules node, `-Os`, sections garbage-collected, with the
   fragment above. It is the one gated footprint: the build fails past 16 KiB of flash.
@@ -61,9 +63,9 @@ Each row is a size gate's measurement on the newest release that uploaded one:
 - **ESP32-C6, ESP-IDF** is the libtracer archive inside the `full_node` example app, with
   the net plane and its transports. It is reported, not gated.
 
-A row that reads "not measured in this build" had no artifact to read, as in a local build.
-The figures come from `tools/cortexm0_footprint.py`, `tools/rv32_footprint.py` and
-`tools/esp_size_gate.py`.
+A row that reads "starts with the next release" is not in the latest release's manifest yet:
+the manifest gains it with the next release. The figures come from
+`tools/cortexm0_footprint.py`, `tools/rv32_footprint.py` and `tools/esp_size_gate.py`.
 
 These rows measure whole nodes. The size gates also pin one flash row per transport, which
 [the transport pages](concepts/transports.md#cost) cite. Other features, such as the net plane
