@@ -80,13 +80,15 @@ encryption; a Noise arm in `bench_transports` would.
 
 | Target | Flash | RAM per link |
 | --- | --- | --- |
-| NARROW | not measured | not measured |
-| MID | not measured | not measured |
-| WIDE | not measured | 216 B, nothing per peer |
+| NARROW | does not build | not measured |
+| MID | 2,476 B, plus the 10,446 B socket endpoint shared with TCP | not measured |
+| WIDE | not measured | 248 B, nothing per peer |
 
-The WIDE figure is the `bench_conn_ram` pin; its rope-heap arm, which counts the receive
-segment, is 1,752 B. A per-transport row in `tools/esp_size_gate.py` would measure flash on
-MID.
+The MID figures are the pinned `datagram (UDP)` and `socket endpoint (shared by UDP and TCP)`
+rows of `tools/esp_size_gate.py`, linked into the ESP-IDF `full_node` image on an ESP32-C6.
+On NARROW the transport needs BSD sockets and an RTOS binding for `config_t::sync_t`, and the
+Cortex-M0 gate's row table says so. The WIDE figure is the `bench_conn_ram` pin; on its rope-heap
+arm the link draws its 1,536 B receive segment on the first datagram.
 
 ## What the library does not do
 
