@@ -84,7 +84,8 @@ an 8 KiB one wired as a router's receive source decoded 6 frames of 53 bytes and
 ### Latency
 
 One virtual call per draw. Where a draw sits on the hottest path the library makes a direct call
-instead: moving the LKV hazard-slot nodes onto the virtual seam cost 22.7% and was reverted.
+instead: acquiring the LKV hazard-slot nodes through the virtual seam would cost 22.7 % on
+that acquisition.
 
 ### Flash and RAM per target
 
