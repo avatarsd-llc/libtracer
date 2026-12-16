@@ -155,9 +155,10 @@ The L2 frame has a **header + payload + optional trailer** structure. The payloa
 
 - **At rest** in the graph (stored at a vertex, on disk in a recorder file): `header + payload`.
 - **In transit** on a transport: `header + payload + trailer` (wire-time TS + CRC).
-- **Re-emitted** by a forwarder to another transport: `header + payload + new_trailer`.
+- **Re-emitted** by a forwarder to another transport: `header + payload + trailer_ts?`
+  (the origin's wire time kept verbatim, no CRC).
 
-The trailer is **append-only at egress, strip-only at ingress**. A forwarder or recorder moves a TLV between rest and transit by attaching/stripping the trailer; the payload bytes are never touched. This is what makes the same-substrate insight extend cleanly across multi-hop forwarding and recording. See [01-data-format.md](01-data-format.md) §the trailer is append-only and [02-graph-model.md](02-graph-model.md) §the trailer enables payload-bytes invariance.
+The trailer is **append-only at egress, strip-only at ingress**. A recorder, and the endpoints that send and receive a TLV, move it between rest and transit by attaching/stripping the trailer; the payload bytes are never touched. This is what makes the same-substrate insight extend cleanly across multi-hop forwarding and recording. See [01-data-format.md](01-data-format.md) §the trailer is append-only and [02-graph-model.md](02-graph-model.md) §the trailer enables payload-bytes invariance.
 
 ### Graph-data vs in-flight-message: the FWD envelope
 
