@@ -80,7 +80,7 @@ Every bounded resource in the tree (a block source, a pool, a link's TX slots, a
 >
 > **An unlocked read is of a relaxed atomic, never a plain field.** A plain field written under a lock and read without it is a data race, which is undefined behaviour in C++ however benign the torn value would be. A counter sampled outside its writer's discipline is a word-sized `std::atomic` read with `memory_order_relaxed`; a writer that is already serialized stores a loaded value back (`x.store(x.load(relaxed) + 1, relaxed)`, no RMW), which compiles to the same plain load and store.
 
-Doc blocks in the tree say this in prose at `transport_drop_stats_t`, `graph_t::delivery_drops`, and `httpd_ws_link_t::stats` — those are the historical statements. New surfaces cite **this clause** (`core/STYLE.md` §Introspection) rather than paraphrasing it a fourth way.
+Doc blocks in the tree say this in prose at `transport_drop_stats_t` and `graph_t::delivery_drops` — those are the historical statements. New surfaces cite **this clause** (`core/STYLE.md` §Introspection) rather than paraphrasing it a third way.
 
 ### The counting doctrine (where the counters may and may not be bumped)
 

@@ -922,8 +922,8 @@ two-build A/B could not resolve it:
 all**, so `idx-string − idx-token` is the **ceiling** on what interning could ever save, not
 an estimate of it. The shipped index cannot be that shape: the NAME door is load-bearing
 (`link_down(name)` and `evict_link_edges(name)` enter by name, and
-`integrations/esp-idf/tests/host/httpd_ws_departure_cost_test.cpp` calls
-`link_edge_candidates("p0")` on a bare `graph_t` with no router and no token), and a dense
+`core/tests/edge_eviction_test.cpp` calls
+`link_edge_candidates("cli")` on a bare `graph_t` with no router and no token), and a dense
 vector PLUS a name→token map is byte-for-byte `idx-token-intern` — *worse* than the map it
 replaces. `idx-token-carry` is the forecast: it stores the name exactly once, in the slot, and
 it pays for the token.

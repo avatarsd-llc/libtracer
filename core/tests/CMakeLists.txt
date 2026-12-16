@@ -405,703 +405,14 @@ target_link_libraries(can_tx_pool_test PRIVATE libtracer)
 libtracer_test_warnings(can_tx_pool_test)
 add_test(NAME can_tx_pool COMMAND can_tx_pool_test)
 
-# #816 — the ESP-IDF httpd WS link's ADOPTED-MODE TEARDOWN. The real chip TU
-# (integrations/esp-idf/libtracer/httpd_ws_link.cpp) is compiled here against a host
-# fake of the one IDF facility the teardown contract rests on: the session table
-# (free_ctx stored by the server, run later, on the server's task) and the control work
-# queue. That is what turns "the destructor left a callback pointing into freed memory"
-# into something a host sanitizer can catch. The rest of the link (sockets, framing) is
-# still proved only by the on-silicon esp-idf workflow build.
-#
-# This is the ONE target in core/ whose sources live outside core/, so it is guarded on
-# their presence: core/ must still configure as a standalone tree (the mesh-testbed image
-# copies core/ and nothing else, and any consumer may do the same). Without the guard the
-# file list resolves to nothing and CMake aborts with "No SOURCES given to target".
-#
-# The httpd_ws family additionally needs the BUS TIER in this build: `httpd_ws_link.cpp`
-# static_asserts `kBusLinks`, because the link is a bus by construction (#1670). CMake cannot
-# read that C++ binding, so a build that binds `kBusLinks = false` (the bus-closed CI leg)
-# turns the family off with this switch — the same pairing `LIBTRACER_TRANSPORT_CAN=OFF` is
-# for `transport_can.cpp`. The WS client and TWAI suites further down are flat and always build.
+# The ESP host suites (WS client, TWAI): the chip TUs compiled here against host fakes of the
+# IDF facilities their contracts rest on. They are the targets in core/ whose sources live
+# outside core/, so they are guarded on their presence: core/ must still configure as a
+# standalone tree (the mesh-testbed image copies core/ and nothing else, and any consumer may
+# do the same).
 set(LIBTRACER_ESP_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../integrations/esp-idf")
-option(LIBTRACER_TEST_ESP_WS_SERVER
-       "Build the httpd_ws_link host suites (needs kBusLinks = true in this build)" ON)
-if(LIBTRACER_TEST_ESP_WS_SERVER AND EXISTS "${LIBTRACER_ESP_DIR}/libtracer/httpd_ws_link.cpp")
-    add_executable(httpd_ws_teardown_test
-        "${LIBTRACER_ESP_DIR}/tests/host/httpd_ws_teardown_test.cpp"
-        "${LIBTRACER_ESP_DIR}/tests/host/fake_httpd.cpp"
-        "${LIBTRACER_ESP_DIR}/libtracer/httpd_ws_link.cpp")
-    target_include_directories(httpd_ws_teardown_test PRIVATE
-        "${LIBTRACER_ESP_DIR}/tests/host"
-        "${LIBTRACER_ESP_DIR}/tests/host/fake_idf"
-        "${LIBTRACER_ESP_DIR}/libtracer/include")
-    target_link_libraries(httpd_ws_teardown_test PRIVATE libtracer)
-    # The fake's socket layer interposes the ONE ::send the link's send override does
-    # (see the send-stall target below); every target that links fake_httpd.cpp needs it.
-    target_link_options(httpd_ws_teardown_test PRIVATE "-Wl,--wrap=send" "-Wl,--wrap=sendmsg" "-Wl,--wrap=shutdown")
-    libtracer_test_warnings(httpd_ws_teardown_test)
-    add_test(NAME httpd_ws_teardown COMMAND httpd_ws_teardown_test)
-    # Several cases here PROVE a deliberate leak (a teardown that cannot retire the
-    # server's callbacks must leak the session shells and the handler gate rather than
-    # free them under a live callback — the #815 precedent), so LeakSanitizer would flag
-    # the very behaviour under test. An adopted link still keeps its gate whenever the
-    # server lists a WebSocket client at teardown, or the check cannot run on the server's
-    # task (#2202); with no client left it returns it, which httpd_ws_departure_cost pins
-    # by counting the state source rather than by LeakSanitizer. ASan's use-after-free detection, which is the point
-    # of running this suite under sanitizers, stays on.
-    set_tests_properties(httpd_ws_teardown PROPERTIES ENVIRONMENT "LSAN_OPTIONS=detect_leaks=0")
 
-    # #835 — the BOUNDED send and the aim of the brokenness detector, on the same fake:
-    # a jammed control queue must strike nobody, a failing send strikes its destination,
-    # and a SHORT write closes the session instead of being reported as delivered. The
-    # starvation itself (SO_SNDTIMEO under fan-out) is silicon-only and stays on the HIL.
-    add_executable(httpd_ws_send_stall_test
-        "${LIBTRACER_ESP_DIR}/tests/host/httpd_ws_send_stall_test.cpp"
-        "${LIBTRACER_ESP_DIR}/tests/host/fake_httpd.cpp"
-        "${LIBTRACER_ESP_DIR}/libtracer/httpd_ws_link.cpp")
-    target_include_directories(httpd_ws_send_stall_test PRIVATE
-        "${LIBTRACER_ESP_DIR}/tests/host"
-        "${LIBTRACER_ESP_DIR}/tests/host/fake_idf"
-        "${LIBTRACER_ESP_DIR}/libtracer/include")
-    target_link_libraries(httpd_ws_send_stall_test PRIVATE libtracer)
-    # The link's send override does a plain BSD ::send on the peer's fd (esp_http_server
-    # keeps its own default send private, and routing back through httpd_socket_send would
-    # re-enter the override). Interposing that ONE call is what lets the fake script a
-    # FULL / timed-out / SHORT write; descriptors the fake did not hand out fall through
-    # to the real syscall, so nothing else in the binary changes behaviour. `shutdown` is
-    # interposed on the same rule: it is the link's forced close, and the only close path
-    # that does not ride the control socket a jammed queue starves.
-    target_link_options(httpd_ws_send_stall_test PRIVATE "-Wl,--wrap=send" "-Wl,--wrap=sendmsg" "-Wl,--wrap=shutdown")
-    libtracer_test_warnings(httpd_ws_send_stall_test)
-    add_test(NAME httpd_ws_send_stall COMMAND httpd_ws_send_stall_test)
-    # Adopted-mode teardown leaks the handler gate BY DESIGN (the #815 precedent the
-    # teardown suite pins); every case here constructs an adopting link, so LeakSanitizer
-    # would flag that deliberate leak. ASan's use-after-free detection stays on.
-    set_tests_properties(httpd_ws_send_stall PROPERTIES ENVIRONMENT "LSAN_OPTIONS=detect_leaks=0")
-
-    # #954 — SESSION IDENTITY on the TX path, on the same fake. The event neither suite
-    # above stages is a DESCRIPTOR being reused: the fake hands one socket number to two
-    # unrelated sessions in turn, while the first one's frames are still in the control
-    # queue. That is what makes "the send resolved its destination by bare fd" observable
-    # as a cross-session misdelivery rather than a code reading.
-    add_executable(httpd_ws_session_identity_test
-        "${LIBTRACER_ESP_DIR}/tests/host/httpd_ws_session_identity_test.cpp"
-        "${LIBTRACER_ESP_DIR}/tests/host/fake_httpd.cpp"
-        "${LIBTRACER_ESP_DIR}/libtracer/httpd_ws_link.cpp")
-    target_include_directories(httpd_ws_session_identity_test PRIVATE
-        "${LIBTRACER_ESP_DIR}/tests/host"
-        "${LIBTRACER_ESP_DIR}/tests/host/fake_idf"
-        "${LIBTRACER_ESP_DIR}/libtracer/include")
-    target_link_libraries(httpd_ws_session_identity_test PRIVATE libtracer)
-    target_link_options(httpd_ws_session_identity_test PRIVATE
-        "-Wl,--wrap=send" "-Wl,--wrap=sendmsg" "-Wl,--wrap=shutdown")
-    libtracer_test_warnings(httpd_ws_session_identity_test)
-    add_test(NAME httpd_ws_session_identity COMMAND httpd_ws_session_identity_test)
-    # Adopted-mode teardown leaks the handler gate BY DESIGN (the #815 precedent), and
-    # every case here constructs an adopting link — same exemption as the two suites above.
-    set_tests_properties(httpd_ws_session_identity
-        PROPERTIES ENVIRONMENT "LSAN_OPTIONS=detect_leaks=0")
-
-    if(LIBTRACER_NET_PLANE)
-        # #1071 — the DEPARTURE's cost, on the same fake but with a real graph_t + fwd_router_t
-        # behind the link: the subject is what a peer hanging up charges the httpd task, which is
-        # paid inside graph_t::evict_link_edges. Needs core/tests on the include path for the
-        # frame/value builders the wire-subscribe door takes.
-        add_executable(httpd_ws_departure_cost_test
-            "${LIBTRACER_ESP_DIR}/tests/host/httpd_ws_departure_cost_test.cpp"
-            "${LIBTRACER_ESP_DIR}/tests/host/fake_httpd.cpp"
-            "${LIBTRACER_ESP_DIR}/libtracer/httpd_ws_link.cpp")
-        target_include_directories(httpd_ws_departure_cost_test PRIVATE
-            "${LIBTRACER_ESP_DIR}/tests/host"
-            "${LIBTRACER_ESP_DIR}/tests/host/fake_idf"
-            "${LIBTRACER_ESP_DIR}/libtracer/include"
-            "${CMAKE_CURRENT_SOURCE_DIR}")
-        target_link_libraries(httpd_ws_departure_cost_test PRIVATE libtracer)
-        target_link_options(httpd_ws_departure_cost_test PRIVATE
-            "-Wl,--wrap=send" "-Wl,--wrap=sendmsg" "-Wl,--wrap=shutdown")
-        libtracer_test_warnings(httpd_ws_departure_cost_test)
-        add_test(NAME httpd_ws_departure_cost COMMAND httpd_ws_departure_cost_test)
-        # An adopted link keeps its handler gate BY DESIGN while the server lists a WebSocket
-        # client (the #815 precedent, #2202), and one case here proves exactly that. The
-        # other proves it is returned once no client is left, by counting the state source,
-        # so the pin holds on every leg and not only under LeakSanitizer.
-        set_tests_properties(httpd_ws_departure_cost
-            PROPERTIES ENVIRONMENT "LSAN_OPTIONS=detect_leaks=0")
-
-        # #2959 — the per-session READ budget (#2774, #2865) charged per SESSION over the httpd
-        # link, with two sessions. The budget is a config constant, so this suite needs a core
-        # built with kReadBudget = 3 (the test preset binds 254): a second, minimal library from
-        # the same source groups under its own generated fragment, ahead of the preset on the
-        # include path. The two never link into one binary.
-        file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/read-budget-3/libtracer/config_override.hpp
-"/**
- * @file
- * @brief GENERATED test fixture: the peer-named tier on and the READ budget at 3 (#2959).
- */
-#pragma once
-
-#include <cstdint>
-
-namespace tr::graph {
-
-/** @brief The defaults, with the peer-named tier and a READ budget of 3. */
-struct read_budget_3_config_t : default_config_t {
-    static constexpr bool kBusLinks = true;
-    static constexpr std::uint8_t kReadBudget = 3;
-};
-
-using config_t = read_budget_3_config_t;
-
-}  // namespace tr::graph
-")
-        libtracer_generate_builtin_transports(
-            ${CMAKE_CURRENT_BINARY_DIR}/read-budget-3/builtin_transports.cpp)
-        add_library(libtracer_read_budget_3 STATIC ${LIBTRACER_SOURCES_REQUIRED}
-            ${LIBTRACER_SOURCES_NET_PLANE}
-            ${CMAKE_CURRENT_BINARY_DIR}/read-budget-3/builtin_transports.cpp)
-        target_include_directories(libtracer_read_budget_3 BEFORE PUBLIC
-            ${CMAKE_CURRENT_BINARY_DIR}/read-budget-3)
-        target_include_directories(libtracer_read_budget_3 PUBLIC
-            ${CMAKE_CURRENT_SOURCE_DIR}/../include)
-        target_link_libraries(libtracer_read_budget_3 PUBLIC Threads::Threads)
-        target_compile_features(libtracer_read_budget_3 PUBLIC cxx_std_23)
-        add_executable(httpd_ws_read_budget_test
-            "${LIBTRACER_ESP_DIR}/tests/host/httpd_ws_read_budget_test.cpp"
-            "${LIBTRACER_ESP_DIR}/tests/host/fake_httpd.cpp"
-            "${LIBTRACER_ESP_DIR}/libtracer/httpd_ws_link.cpp")
-        target_include_directories(httpd_ws_read_budget_test PRIVATE
-            "${LIBTRACER_ESP_DIR}/tests/host"
-            "${LIBTRACER_ESP_DIR}/tests/host/fake_idf"
-            "${LIBTRACER_ESP_DIR}/libtracer/include"
-            "${CMAKE_CURRENT_SOURCE_DIR}")
-        target_link_libraries(httpd_ws_read_budget_test PRIVATE libtracer_read_budget_3)
-        target_link_options(httpd_ws_read_budget_test PRIVATE
-            "-Wl,--wrap=send" "-Wl,--wrap=sendmsg" "-Wl,--wrap=shutdown")
-        libtracer_test_warnings(httpd_ws_read_budget_test)
-        add_test(NAME httpd_ws_read_budget COMMAND httpd_ws_read_budget_test)
-        # An adopted link keeps its handler gate BY DESIGN (the #815 precedent).
-        set_tests_properties(httpd_ws_read_budget
-            PROPERTIES ENVIRONMENT "LSAN_OPTIONS=detect_leaks=0")
-
-        # #2971 — the drain budget as the application's admission control: a pipelining
-        # client against a 3-slot work ring drained only on idle passes. Built twice from one
-        # source: against the default budget (32), where the ring overflows, and against a core
-        # whose budget is the ring's depth (3), where nothing is refused. The budget is a config
-        # constant, so the second build needs its own minimal library, as above.
-        file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/drain-frames-3/libtracer/config_override.hpp
-"/**
- * @file
- * @brief GENERATED test fixture: the peer-named tier on and the drain frame budget at 3
- *        (#2971).
- */
-#pragma once
-
-#include <cstddef>
-
-namespace tr::graph {
-
-/** @brief The defaults, with the peer-named tier and a drain frame budget of 3. */
-struct drain_frames_3_config_t : default_config_t {
-    static constexpr bool kBusLinks = true;
-    static constexpr std::size_t kRxDrainFrames = 3;
-};
-
-using config_t = drain_frames_3_config_t;
-
-}  // namespace tr::graph
-")
-        libtracer_generate_builtin_transports(
-            ${CMAKE_CURRENT_BINARY_DIR}/drain-frames-3/builtin_transports.cpp)
-        add_library(libtracer_drain_frames_3 STATIC ${LIBTRACER_SOURCES_REQUIRED}
-            ${LIBTRACER_SOURCES_NET_PLANE}
-            ${CMAKE_CURRENT_BINARY_DIR}/drain-frames-3/builtin_transports.cpp)
-        target_include_directories(libtracer_drain_frames_3 BEFORE PUBLIC
-            ${CMAKE_CURRENT_BINARY_DIR}/drain-frames-3)
-        target_include_directories(libtracer_drain_frames_3 PUBLIC
-            ${CMAKE_CURRENT_SOURCE_DIR}/../include)
-        target_link_libraries(libtracer_drain_frames_3 PUBLIC Threads::Threads)
-        target_compile_features(libtracer_drain_frames_3 PUBLIC cxx_std_23)
-        foreach(variant IN ITEMS default drain3)
-            set(exe httpd_ws_ingress_admission_${variant}_test)
-            add_executable(${exe}
-                "${LIBTRACER_ESP_DIR}/tests/host/httpd_ws_ingress_admission_test.cpp"
-                "${LIBTRACER_ESP_DIR}/tests/host/fake_httpd.cpp"
-                "${LIBTRACER_ESP_DIR}/libtracer/httpd_ws_link.cpp")
-            target_include_directories(${exe} PRIVATE
-                "${LIBTRACER_ESP_DIR}/tests/host"
-                "${LIBTRACER_ESP_DIR}/tests/host/fake_idf"
-                "${LIBTRACER_ESP_DIR}/libtracer/include")
-            libtracer_test_warnings(${exe})
-            target_link_options(${exe} PRIVATE
-                "-Wl,--wrap=send" "-Wl,--wrap=sendmsg" "-Wl,--wrap=shutdown")
-            add_test(NAME httpd_ws_ingress_admission_${variant} COMMAND ${exe})
-            # An adopted link keeps its handler gate BY DESIGN (the #815 precedent).
-            set_tests_properties(httpd_ws_ingress_admission_${variant}
-                PROPERTIES ENVIRONMENT "LSAN_OPTIONS=detect_leaks=0")
-        endforeach()
-        target_link_libraries(httpd_ws_ingress_admission_default_test PRIVATE libtracer)
-        target_link_libraries(httpd_ws_ingress_admission_drain3_test PRIVATE
-            libtracer_drain_frames_3)
-
-        # #1846 — the JOIN: the subject an in-band ACCEPT binds is the ACL caller context of
-        # the session's later frames. A real graph_t + fwd_router_t, because the gate is the
-        # graph's; the link only answers which subject a frame writes under.
-        add_executable(httpd_ws_session_subject_test
-            "${LIBTRACER_ESP_DIR}/tests/host/httpd_ws_session_subject_test.cpp"
-            "${LIBTRACER_ESP_DIR}/tests/host/fake_httpd.cpp"
-            "${LIBTRACER_ESP_DIR}/libtracer/httpd_ws_link.cpp")
-        target_include_directories(httpd_ws_session_subject_test PRIVATE
-            "${LIBTRACER_ESP_DIR}/tests/host"
-            "${LIBTRACER_ESP_DIR}/tests/host/fake_idf"
-            "${LIBTRACER_ESP_DIR}/libtracer/include"
-            "${CMAKE_CURRENT_SOURCE_DIR}")
-        target_link_libraries(httpd_ws_session_subject_test PRIVATE libtracer)
-        target_link_options(httpd_ws_session_subject_test PRIVATE
-            "-Wl,--wrap=send" "-Wl,--wrap=sendmsg" "-Wl,--wrap=shutdown")
-        libtracer_test_warnings(httpd_ws_session_subject_test)
-        add_test(NAME httpd_ws_session_subject COMMAND httpd_ws_session_subject_test)
-        set_tests_properties(httpd_ws_session_subject
-            PROPERTIES ENVIRONMENT "LSAN_OPTIONS=detect_leaks=0")
-    endif()
-
-    # #3091 — a push on the server task is staged, then flushed in the call: no control-queue
-    # post, the same lanes as a push from any other task, and a held frame resumed by the
-    # link's own events. The fake is the server task only inside its server entry points.
-    add_executable(httpd_ws_push_in_place_test
-        "${LIBTRACER_ESP_DIR}/tests/host/httpd_ws_push_in_place_test.cpp"
-        "${LIBTRACER_ESP_DIR}/tests/host/fake_httpd.cpp"
-        "${LIBTRACER_ESP_DIR}/libtracer/httpd_ws_link.cpp")
-    target_include_directories(httpd_ws_push_in_place_test PRIVATE
-        "${LIBTRACER_ESP_DIR}/tests/host"
-        "${LIBTRACER_ESP_DIR}/tests/host/fake_idf"
-        "${LIBTRACER_ESP_DIR}/libtracer/include")
-    target_link_libraries(httpd_ws_push_in_place_test PRIVATE libtracer)
-    target_link_options(httpd_ws_push_in_place_test PRIVATE
-        "-Wl,--wrap=send" "-Wl,--wrap=sendmsg" "-Wl,--wrap=shutdown")
-    libtracer_test_warnings(httpd_ws_push_in_place_test)
-    add_test(NAME httpd_ws_push_in_place COMMAND httpd_ws_push_in_place_test)
-    set_tests_properties(httpd_ws_push_in_place
-        PROPERTIES ENVIRONMENT "LSAN_OPTIONS=detect_leaks=0")
-
-    # #3091 — the link's build requirements: a build outside the supported ESP-IDF versions,
-    # or with the blocking work queue, is refused by name (cmake/httpd_ws_build_guard.cmake).
-    string(REPLACE " " "|" _lt_guard_flags "${CMAKE_CXX_FLAGS}")
-    add_test(NAME httpd_ws_build_guard
-        COMMAND "${CMAKE_COMMAND}"
-            "-DLT_CXX=${CMAKE_CXX_COMPILER}"
-            "-DLT_INCLUDES=${LIBTRACER_ESP_DIR}/tests/host|${LIBTRACER_ESP_DIR}/tests/host/fake_idf|${LIBTRACER_ESP_DIR}/libtracer/include|${CMAKE_CURRENT_SOURCE_DIR}/../include|${CMAKE_CURRENT_SOURCE_DIR}/instrumented"
-            "-DLT_FLAGS=${_lt_guard_flags}"
-            "-DLT_PROBE=${LIBTRACER_ESP_DIR}/libtracer/httpd_ws_link.cpp"
-            -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/httpd_ws_build_guard.cmake")
-
-    # #1146 — close_peer: the administrative teardown of ONE inbound session, on the same
-    # fake. The subject here is the CONTROL QUEUE rather than the socket: the close must be
-    # marshalled onto the httpd task (the task that owns the descriptor's lifetime), so the
-    # return value is only as honest as httpd_queue_work's verdict — which is why the suite
-    # stages a FULL mbox and a refusing control socket, the two refusal routes the
-    # component's ESP-IDF floor makes visible.
-    add_executable(httpd_ws_close_peer_test
-        "${LIBTRACER_ESP_DIR}/tests/host/httpd_ws_close_peer_test.cpp"
-        "${LIBTRACER_ESP_DIR}/tests/host/fake_httpd.cpp"
-        "${LIBTRACER_ESP_DIR}/libtracer/httpd_ws_link.cpp")
-    target_include_directories(httpd_ws_close_peer_test PRIVATE
-        "${LIBTRACER_ESP_DIR}/tests/host"
-        "${LIBTRACER_ESP_DIR}/tests/host/fake_idf"
-        "${LIBTRACER_ESP_DIR}/libtracer/include")
-    target_link_libraries(httpd_ws_close_peer_test PRIVATE libtracer)
-    target_link_options(httpd_ws_close_peer_test PRIVATE "-Wl,--wrap=send" "-Wl,--wrap=sendmsg" "-Wl,--wrap=shutdown")
-    libtracer_test_warnings(httpd_ws_close_peer_test)
-    add_test(NAME httpd_ws_close_peer COMMAND httpd_ws_close_peer_test)
-    # Adopted-mode teardown leaks the handler gate BY DESIGN (the #815 precedent), and
-    # every case here constructs an adopting link — same exemption as the suites above.
-    set_tests_properties(httpd_ws_close_peer
-        PROPERTIES ENVIRONMENT "LSAN_OPTIONS=detect_leaks=0")
-
-    # #2095 — the PER-PEER CONFLATING TX SLOT, on the same fake. It replaces the #949 pool,
-    # #1187 wait and #1218 width suites: one slow peer must not set any other peer's rate.
-    # A stalled peer and a healthy one share a link; the healthy one gets every frame, the
-    # stalled one's waiting frame is replaced (latest wins, counted), a part-written frame
-    # is finished before anything else reaches its socket, and the link keeps ONE flush in
-    # the control queue however many frames it holds.
-    add_executable(httpd_ws_peer_tx_test
-        "${LIBTRACER_ESP_DIR}/tests/host/httpd_ws_peer_tx_test.cpp"
-        "${LIBTRACER_ESP_DIR}/tests/host/fake_httpd.cpp"
-        "${LIBTRACER_ESP_DIR}/libtracer/httpd_ws_link.cpp")
-    target_include_directories(httpd_ws_peer_tx_test PRIVATE
-        "${LIBTRACER_ESP_DIR}/tests/host"
-        "${LIBTRACER_ESP_DIR}/tests/host/fake_idf"
-        "${LIBTRACER_ESP_DIR}/libtracer/include")
-    target_link_libraries(httpd_ws_peer_tx_test PRIVATE libtracer)
-    target_link_options(httpd_ws_peer_tx_test PRIVATE "-Wl,--wrap=send" "-Wl,--wrap=sendmsg" "-Wl,--wrap=shutdown")
-    libtracer_test_warnings(httpd_ws_peer_tx_test)
-    add_test(NAME httpd_ws_peer_tx COMMAND httpd_ws_peer_tx_test)
-    # Adopted-mode teardown leaks the handler gate BY DESIGN (the #815 precedent), and
-    # every case here constructs an adopting link — same exemption as the suites above.
-    set_tests_properties(httpd_ws_peer_tx
-        PROPERTIES ENVIRONMENT "LSAN_OPTIONS=detect_leaks=0")
-
-    # #1566 — the BOUNDED LARGE TX SIZE CLASS, on the same fake. It borrows the fan-out
-    # suite's instrument (the WHOLE global operator new/delete family, replaced) because the
-    # claim is an allocation count: a declared class must take the routine multi-KB frame
-    # off the per-frame heap arm entirely, the inline band must not move, the heap arm must
-    # survive as the exceptional tail past the class, and an exhausted class must drop and
-    # count rather than fall back to the heap it exists to bound.
-    add_executable(httpd_ws_tx_large_class_test
-        "${LIBTRACER_ESP_DIR}/tests/host/httpd_ws_tx_large_class_test.cpp"
-        "${LIBTRACER_ESP_DIR}/tests/host/fake_httpd.cpp"
-        "${LIBTRACER_ESP_DIR}/libtracer/httpd_ws_link.cpp")
-    target_include_directories(httpd_ws_tx_large_class_test PRIVATE
-        "${LIBTRACER_ESP_DIR}/tests/host"
-        "${LIBTRACER_ESP_DIR}/tests/host/fake_idf"
-        "${LIBTRACER_ESP_DIR}/libtracer/include")
-    target_link_libraries(httpd_ws_tx_large_class_test PRIVATE libtracer)
-    target_link_options(httpd_ws_tx_large_class_test PRIVATE
-        "-Wl,--wrap=send" "-Wl,--wrap=sendmsg" "-Wl,--wrap=shutdown")
-    libtracer_test_warnings(httpd_ws_tx_large_class_test)
-    add_test(NAME httpd_ws_tx_large_class COMMAND httpd_ws_tx_large_class_test)
-    # Adopted-mode teardown leaks the handler gate BY DESIGN (the #815 precedent), and
-    # every case here constructs an adopting link — same exemption as the suites above.
-    set_tests_properties(httpd_ws_tx_large_class
-        PROPERTIES ENVIRONMENT "LSAN_OPTIONS=detect_leaks=0")
-
-    # #1880 — the ALLOCATION SEAM's runtime growth sites, on the same fake: a refusal from
-    # the injected `memory.state` / `memory.io` store sheds one peer (the session table) or
-    # one frame (reassembly, a receive buffer past the scratch, a TX payload past the inline
-    # capacity), counted, and a refused resolution is "no such peer". The stores balance at
-    # an owning link's teardown.
-    add_executable(httpd_ws_alloc_softfail_test
-        "${LIBTRACER_ESP_DIR}/tests/host/httpd_ws_alloc_softfail_test.cpp"
-        "${LIBTRACER_ESP_DIR}/tests/host/fake_httpd.cpp"
-        "${LIBTRACER_ESP_DIR}/libtracer/httpd_ws_link.cpp")
-    target_include_directories(httpd_ws_alloc_softfail_test PRIVATE
-        "${LIBTRACER_ESP_DIR}/tests/host"
-        "${LIBTRACER_ESP_DIR}/tests/host/fake_idf"
-        "${LIBTRACER_ESP_DIR}/libtracer/include")
-    target_link_libraries(httpd_ws_alloc_softfail_test PRIVATE libtracer)
-    target_link_options(httpd_ws_alloc_softfail_test PRIVATE
-        "-Wl,--wrap=send" "-Wl,--wrap=sendmsg" "-Wl,--wrap=shutdown")
-    libtracer_test_warnings(httpd_ws_alloc_softfail_test)
-    add_test(NAME httpd_ws_alloc_softfail COMMAND httpd_ws_alloc_softfail_test)
-    # Adopted-mode teardown leaks the handler gate BY DESIGN (the #815 precedent), and most
-    # cases here construct an adopting link — same exemption as the suites above.
-    set_tests_properties(httpd_ws_alloc_softfail
-        PROPERTIES ENVIRONMENT "LSAN_OPTIONS=detect_leaks=0")
-
-    # #1565 — OPT-IN OWNING RX delivery from a bounded, INJECTED pool, on the same fake and
-    # the same allocation-counting instrument. Four subjects: the borrowed default must stay
-    # zero-alloc (the dispatch-inline cliff, #1223/#1250), a named backend must hand the sink
-    # a rope it can KEEP, an exhausted pool must be a named drop with no heap fallback and no
-    # torn-down session, and a fragmented message must reach the owning sink too.
-    add_executable(httpd_ws_rx_owned_test
-        "${LIBTRACER_ESP_DIR}/tests/host/httpd_ws_rx_owned_test.cpp"
-        "${LIBTRACER_ESP_DIR}/tests/host/fake_httpd.cpp"
-        "${LIBTRACER_ESP_DIR}/libtracer/httpd_ws_link.cpp")
-    target_include_directories(httpd_ws_rx_owned_test PRIVATE
-        "${LIBTRACER_ESP_DIR}/tests/host"
-        "${LIBTRACER_ESP_DIR}/tests/host/fake_idf"
-        "${LIBTRACER_ESP_DIR}/libtracer/include")
-    target_link_libraries(httpd_ws_rx_owned_test PRIVATE libtracer)
-    target_link_options(httpd_ws_rx_owned_test PRIVATE
-        "-Wl,--wrap=send" "-Wl,--wrap=sendmsg" "-Wl,--wrap=shutdown")
-    libtracer_test_warnings(httpd_ws_rx_owned_test)
-    add_test(NAME httpd_ws_rx_owned COMMAND httpd_ws_rx_owned_test)
-    # Adopted-mode teardown leaks the handler gate BY DESIGN (the #815 precedent), and
-    # every case here constructs an adopting link — same exemption as the suites above.
-    set_tests_properties(httpd_ws_rx_owned
-        PROPERTIES ENVIRONMENT "LSAN_OPTIONS=detect_leaks=0")
-
-    # #1494 — the IN-CALL REPLY leaves by the socket, not by the control queue. The pool
-    # suite above pins what a QUEUED send costs; this one pins that a reply serviced inside
-    # the handler frame pays none of it, and survives the full pool + refusing queue that
-    # used to silence the session permanently.
-    add_executable(httpd_ws_in_call_reply_test
-        "${LIBTRACER_ESP_DIR}/tests/host/httpd_ws_in_call_reply_test.cpp"
-        "${LIBTRACER_ESP_DIR}/tests/host/fake_httpd.cpp"
-        "${LIBTRACER_ESP_DIR}/libtracer/httpd_ws_link.cpp")
-    target_include_directories(httpd_ws_in_call_reply_test PRIVATE
-        "${LIBTRACER_ESP_DIR}/tests/host"
-        "${LIBTRACER_ESP_DIR}/tests/host/fake_idf"
-        "${LIBTRACER_ESP_DIR}/libtracer/include")
-    target_link_libraries(httpd_ws_in_call_reply_test PRIVATE libtracer)
-    target_link_options(httpd_ws_in_call_reply_test PRIVATE
-        "-Wl,--wrap=send" "-Wl,--wrap=sendmsg" "-Wl,--wrap=shutdown")
-    libtracer_test_warnings(httpd_ws_in_call_reply_test)
-    add_test(NAME httpd_ws_in_call_reply COMMAND httpd_ws_in_call_reply_test)
-    # Adopted-mode teardown leaks the handler gate BY DESIGN (the #815 precedent), and
-    # every case here constructs an adopting link — same exemption as the suites above.
-    set_tests_properties(httpd_ws_in_call_reply
-        PROPERTIES ENVIRONMENT "LSAN_OPTIONS=detect_leaks=0")
-
-    # The router behind the link is the net plane's.
-    if(LIBTRACER_NET_PLANE)
-        # #2911 — on a FLAT link, a reply goes to the WebSocket session that asked: a READ in the
-        # handler frame, a deferred AWAIT from the application's thread, and none to a session
-        # that took a departed one's slot. A real graph_t + fwd_router_t behind the link.
-        add_executable(httpd_ws_flat_reply_test
-            "${LIBTRACER_ESP_DIR}/tests/host/httpd_ws_flat_reply_test.cpp"
-            "${LIBTRACER_ESP_DIR}/tests/host/fake_httpd.cpp"
-            "${LIBTRACER_ESP_DIR}/libtracer/httpd_ws_link.cpp")
-        target_include_directories(httpd_ws_flat_reply_test PRIVATE
-            "${LIBTRACER_ESP_DIR}/tests/host"
-            "${LIBTRACER_ESP_DIR}/tests/host/fake_idf"
-            "${LIBTRACER_ESP_DIR}/libtracer/include"
-            "${CMAKE_CURRENT_SOURCE_DIR}")
-        target_link_libraries(httpd_ws_flat_reply_test PRIVATE libtracer)
-        target_link_options(httpd_ws_flat_reply_test PRIVATE
-            "-Wl,--wrap=send" "-Wl,--wrap=sendmsg" "-Wl,--wrap=shutdown")
-        libtracer_test_warnings(httpd_ws_flat_reply_test)
-        add_test(NAME httpd_ws_flat_reply COMMAND httpd_ws_flat_reply_test)
-        set_tests_properties(httpd_ws_flat_reply
-            PROPERTIES ENVIRONMENT "LSAN_OPTIONS=detect_leaks=0")
-        # #2971 — sequential request/reply on one link: each reply goes out on the pass that
-        # read its request, so the next request waits for no idle pass or application tick.
-        add_executable(httpd_ws_sequential_ops_test
-            "${LIBTRACER_ESP_DIR}/tests/host/httpd_ws_sequential_ops_test.cpp"
-            "${LIBTRACER_ESP_DIR}/tests/host/fake_httpd.cpp"
-            "${LIBTRACER_ESP_DIR}/libtracer/httpd_ws_link.cpp")
-        target_include_directories(httpd_ws_sequential_ops_test PRIVATE
-            "${LIBTRACER_ESP_DIR}/tests/host"
-            "${LIBTRACER_ESP_DIR}/tests/host/fake_idf"
-            "${LIBTRACER_ESP_DIR}/libtracer/include"
-            "${CMAKE_CURRENT_SOURCE_DIR}")
-        target_link_libraries(httpd_ws_sequential_ops_test PRIVATE libtracer)
-        target_link_options(httpd_ws_sequential_ops_test PRIVATE
-            "-Wl,--wrap=send" "-Wl,--wrap=sendmsg" "-Wl,--wrap=shutdown")
-        libtracer_test_warnings(httpd_ws_sequential_ops_test)
-        add_test(NAME httpd_ws_sequential_ops COMMAND httpd_ws_sequential_ops_test)
-        set_tests_properties(httpd_ws_sequential_ops
-            PROPERTIES ENVIRONMENT "LSAN_OPTIONS=detect_leaks=0")
-        # #2963 — after a multi-session load stops, every block the link held returns to its
-        # one bounded pool and every session goes back to idle.
-        add_executable(httpd_ws_load_settles_test
-            "${LIBTRACER_ESP_DIR}/tests/host/httpd_ws_load_settles_test.cpp"
-            "${LIBTRACER_ESP_DIR}/tests/host/fake_httpd.cpp"
-            "${LIBTRACER_ESP_DIR}/libtracer/httpd_ws_link.cpp")
-        target_include_directories(httpd_ws_load_settles_test PRIVATE
-            "${LIBTRACER_ESP_DIR}/tests/host"
-            "${LIBTRACER_ESP_DIR}/tests/host/fake_idf"
-            "${LIBTRACER_ESP_DIR}/libtracer/include"
-            "${CMAKE_CURRENT_SOURCE_DIR}")
-        target_link_libraries(httpd_ws_load_settles_test PRIVATE libtracer)
-        target_link_options(httpd_ws_load_settles_test PRIVATE
-            "-Wl,--wrap=send" "-Wl,--wrap=sendmsg" "-Wl,--wrap=shutdown")
-        libtracer_test_warnings(httpd_ws_load_settles_test)
-        add_test(NAME httpd_ws_load_settles COMMAND httpd_ws_load_settles_test)
-        set_tests_properties(httpd_ws_load_settles
-            PROPERTIES ENVIRONMENT "LSAN_OPTIONS=detect_leaks=0")
-    endif()
-
-    # #961 — the FAN-OUT path's allocation, on the same fake. The instrument is what is
-    # new: the suite replaces the WHOLE global operator new/delete family (whole because a
-    # subset makes ASan abort on a mismatched pair), so "a broadcast allocates" is a number
-    # rather than a code reading. The destination snapshot used to be a std::vector, whose
-    # throwing allocator put an abort() ahead of every nothrow fallback on the push path.
-    add_executable(httpd_ws_fanout_alloc_test
-        "${LIBTRACER_ESP_DIR}/tests/host/httpd_ws_fanout_alloc_test.cpp"
-        "${LIBTRACER_ESP_DIR}/tests/host/fake_httpd.cpp"
-        "${LIBTRACER_ESP_DIR}/libtracer/httpd_ws_link.cpp")
-    target_include_directories(httpd_ws_fanout_alloc_test PRIVATE
-        "${LIBTRACER_ESP_DIR}/tests/host"
-        "${LIBTRACER_ESP_DIR}/tests/host/fake_idf"
-        "${LIBTRACER_ESP_DIR}/libtracer/include")
-    target_link_libraries(httpd_ws_fanout_alloc_test PRIVATE libtracer)
-    target_link_options(httpd_ws_fanout_alloc_test PRIVATE
-        "-Wl,--wrap=send" "-Wl,--wrap=sendmsg" "-Wl,--wrap=shutdown")
-    libtracer_test_warnings(httpd_ws_fanout_alloc_test)
-    add_test(NAME httpd_ws_fanout_alloc COMMAND httpd_ws_fanout_alloc_test)
-    # Adopted-mode teardown leaks the handler gate BY DESIGN (the #815 precedent), and
-    # every case here constructs an adopting link — same exemption as the suites above.
-    set_tests_properties(httpd_ws_fanout_alloc
-        PROPERTIES ENVIRONMENT "LSAN_OPTIONS=detect_leaks=0")
-
-    # #960 — the peer-departure eviction notifier's LOCK DISCIPLINE, on the same fake. The
-    # event none of the suites above stages is a departure notification held OPEN: the
-    # notifier parks the server task while another task tries to acquire the handler gate.
-    # That is what turns "an unbounded foreign callback runs under gate_t::m" into a number
-    # instead of a code reading, and it pins the other half at the same time — the
-    # destructor must still join a notification in flight, now through the gate's barrier
-    # rather than its mutex.
-    add_executable(httpd_ws_eviction_lock_test
-        "${LIBTRACER_ESP_DIR}/tests/host/httpd_ws_eviction_lock_test.cpp"
-        "${LIBTRACER_ESP_DIR}/tests/host/fake_httpd.cpp"
-        "${LIBTRACER_ESP_DIR}/libtracer/httpd_ws_link.cpp")
-    target_include_directories(httpd_ws_eviction_lock_test PRIVATE
-        "${LIBTRACER_ESP_DIR}/tests/host"
-        "${LIBTRACER_ESP_DIR}/tests/host/fake_idf"
-        "${LIBTRACER_ESP_DIR}/libtracer/include")
-    target_link_libraries(httpd_ws_eviction_lock_test PRIVATE libtracer)
-    target_link_options(httpd_ws_eviction_lock_test PRIVATE
-        "-Wl,--wrap=send" "-Wl,--wrap=sendmsg" "-Wl,--wrap=shutdown")
-    libtracer_test_warnings(httpd_ws_eviction_lock_test)
-    add_test(NAME httpd_ws_eviction_lock COMMAND httpd_ws_eviction_lock_test)
-    # Adopted-mode teardown leaks the handler gate BY DESIGN (the #815 precedent), and
-    # every case here constructs an adopting link — same exemption as the suites above.
-    set_tests_properties(httpd_ws_eviction_lock
-        PROPERTIES ENVIRONMENT "LSAN_OPTIONS=detect_leaks=0")
-
-    # #957 — the httpd WS link NOTICES a peer that vanished without a FIN. The seam none
-    # of the suites above reaches is the SOCKET OPTION one: `setsockopt` is interposed
-    # here for the descriptors the fake hands out, so what admission applies to a peer's
-    # socket is a measurement. Nothing else in the binary is affected — descriptors the
-    # fake did not hand out fall through to the real syscall, the `--wrap=send` rule.
-    add_executable(httpd_ws_keepalive_test
-        "${LIBTRACER_ESP_DIR}/tests/host/httpd_ws_keepalive_test.cpp"
-        "${LIBTRACER_ESP_DIR}/tests/host/fake_httpd.cpp"
-        "${LIBTRACER_ESP_DIR}/libtracer/httpd_ws_link.cpp")
-    target_include_directories(httpd_ws_keepalive_test PRIVATE
-        "${LIBTRACER_ESP_DIR}/tests/host"
-        "${LIBTRACER_ESP_DIR}/tests/host/fake_idf"
-        "${LIBTRACER_ESP_DIR}/libtracer/include")
-    target_link_libraries(httpd_ws_keepalive_test PRIVATE libtracer)
-    target_link_options(httpd_ws_keepalive_test PRIVATE
-        "-Wl,--wrap=send" "-Wl,--wrap=sendmsg" "-Wl,--wrap=shutdown" "-Wl,--wrap=setsockopt")
-    libtracer_test_warnings(httpd_ws_keepalive_test)
-    add_test(NAME httpd_ws_keepalive COMMAND httpd_ws_keepalive_test)
-    # Adopted-mode teardown leaks the handler gate BY DESIGN (the #815 precedent), and
-    # every case here constructs an adopting link — same exemption as the suites above.
-    set_tests_properties(httpd_ws_keepalive
-        PROPERTIES ENVIRONMENT "LSAN_OPTIONS=detect_leaks=0")
-
-    # #958 — the admission predicate decides the opening HANDSHAKE. The seam none of the
-    # suites above reaches is the pre-handshake one: the fake runs the registration's
-    # ws_pre_handshake_cb before it admits a socket and latches the WS route, the order
-    # httpd_uri.c uses, so whether a refusal actually stops the upgrade is a measurement.
-    # No extra interposition — this suite asks nothing of the socket layer.
-    add_executable(httpd_ws_admission_test
-        "${LIBTRACER_ESP_DIR}/tests/host/httpd_ws_admission_test.cpp"
-        "${LIBTRACER_ESP_DIR}/tests/host/fake_httpd.cpp"
-        "${LIBTRACER_ESP_DIR}/libtracer/httpd_ws_link.cpp")
-    target_include_directories(httpd_ws_admission_test PRIVATE
-        "${LIBTRACER_ESP_DIR}/tests/host"
-        "${LIBTRACER_ESP_DIR}/tests/host/fake_idf"
-        "${LIBTRACER_ESP_DIR}/libtracer/include")
-    target_link_libraries(httpd_ws_admission_test PRIVATE libtracer)
-    # The fake's socket layer interposes the ONE ::send the link's send override does;
-    # every target that links fake_httpd.cpp needs it.
-    target_link_options(httpd_ws_admission_test PRIVATE "-Wl,--wrap=send" "-Wl,--wrap=sendmsg" "-Wl,--wrap=shutdown")
-    libtracer_test_warnings(httpd_ws_admission_test)
-    add_test(NAME httpd_ws_admission COMMAND httpd_ws_admission_test)
-    # Adopted-mode teardown leaks the handler gate BY DESIGN (the #815 precedent), and
-    # three of the four cases here construct an adopting link — same exemption as above.
-    set_tests_properties(httpd_ws_admission
-        PROPERTIES ENVIRONMENT "LSAN_OPTIONS=detect_leaks=0")
-
-    # #1184 — the post-handshake AUTH frame, which is the seam after the one above: the
-    # predicate decides the handshake, this decides the session. Two fakes carry it — the
-    # http server's, plus the esp_timer whose periodic sweep bounds how long a session may
-    # stay unauthenticated. The timer fake never fires on its own, so the deadline is a
-    # decision the test makes rather than a wall-clock race it has to win.
-    add_executable(httpd_ws_auth_test
-        "${LIBTRACER_ESP_DIR}/tests/host/httpd_ws_auth_test.cpp"
-        "${LIBTRACER_ESP_DIR}/tests/host/fake_httpd.cpp"
-        "${LIBTRACER_ESP_DIR}/libtracer/httpd_ws_link.cpp")
-    target_include_directories(httpd_ws_auth_test PRIVATE
-        "${LIBTRACER_ESP_DIR}/tests/host"
-        "${LIBTRACER_ESP_DIR}/tests/host/fake_idf"
-        "${LIBTRACER_ESP_DIR}/libtracer/include")
-    target_link_libraries(httpd_ws_auth_test PRIVATE libtracer)
-    # The close path writes a CLOSE frame and then shuts the socket down, so this suite needs
-    # both interpositions the fake's socket layer provides.
-    target_link_options(httpd_ws_auth_test PRIVATE "-Wl,--wrap=send" "-Wl,--wrap=sendmsg" "-Wl,--wrap=shutdown")
-    libtracer_test_warnings(httpd_ws_auth_test)
-    add_test(NAME httpd_ws_auth COMMAND httpd_ws_auth_test)
-    # Every case constructs an adopting link, whose teardown leaks the handler gate BY
-    # DESIGN (the #815 precedent) — same exemption as the suites above.
-    set_tests_properties(httpd_ws_auth
-        PROPERTIES ENVIRONMENT "LSAN_OPTIONS=detect_leaks=0")
-
-    # #953 — the LINK-level failure tally: the drop classes with no session to charge,
-    # plus the two session-lifecycle facts nothing else records.
-    add_executable(httpd_ws_counters_test
-        "${LIBTRACER_ESP_DIR}/tests/host/httpd_ws_counters_test.cpp"
-        "${LIBTRACER_ESP_DIR}/tests/host/fake_httpd.cpp"
-        "${LIBTRACER_ESP_DIR}/libtracer/httpd_ws_link.cpp")
-    target_include_directories(httpd_ws_counters_test PRIVATE
-        "${LIBTRACER_ESP_DIR}/tests/host"
-        "${LIBTRACER_ESP_DIR}/tests/host/fake_idf"
-        "${LIBTRACER_ESP_DIR}/libtracer/include")
-    target_link_libraries(httpd_ws_counters_test PRIVATE libtracer)
-    target_link_options(httpd_ws_counters_test PRIVATE "-Wl,--wrap=send" "-Wl,--wrap=sendmsg" "-Wl,--wrap=shutdown")
-    libtracer_test_warnings(httpd_ws_counters_test)
-    add_test(NAME httpd_ws_counters COMMAND httpd_ws_counters_test)
-    # Adopted-mode teardown leaks the handler gate BY DESIGN (the #815 precedent); every
-    # case here constructs an adopting link.
-    set_tests_properties(httpd_ws_counters
-        PROPERTIES ENVIRONMENT "LSAN_OPTIONS=detect_leaks=0")
-    # #1663 — the same suite with CONFIG_LIBTRACER_LINK_TRAFFIC_STATS on. The option changes
-    # link_counters_t's layout and the success paths, so it needs its own build of the chip
-    # TU. The target above is the default (off) image.
-    add_executable(httpd_ws_counters_traffic_stats_test
-        "${LIBTRACER_ESP_DIR}/tests/host/httpd_ws_counters_test.cpp"
-        "${LIBTRACER_ESP_DIR}/tests/host/fake_httpd.cpp"
-        "${LIBTRACER_ESP_DIR}/libtracer/httpd_ws_link.cpp")
-    target_include_directories(httpd_ws_counters_traffic_stats_test PRIVATE
-        "${LIBTRACER_ESP_DIR}/tests/host"
-        "${LIBTRACER_ESP_DIR}/tests/host/fake_idf"
-        "${LIBTRACER_ESP_DIR}/libtracer/include")
-    target_compile_definitions(httpd_ws_counters_traffic_stats_test PRIVATE
-        CONFIG_LIBTRACER_LINK_TRAFFIC_STATS=1)
-    target_link_libraries(httpd_ws_counters_traffic_stats_test PRIVATE libtracer)
-    target_link_options(httpd_ws_counters_traffic_stats_test PRIVATE
-        "-Wl,--wrap=send" "-Wl,--wrap=sendmsg" "-Wl,--wrap=shutdown")
-    libtracer_test_warnings(httpd_ws_counters_traffic_stats_test)
-    add_test(NAME httpd_ws_counters_traffic_stats COMMAND httpd_ws_counters_traffic_stats_test)
-    set_tests_properties(httpd_ws_counters_traffic_stats
-        PROPERTIES ENVIRONMENT "LSAN_OPTIONS=detect_leaks=0")
-
-    # ADR-0085 — the ingress DRAIN BUDGET. A sustained ingress is read for one budget, then
-    # the httpd thread parks on the idle gate with the next payload unread until the fake's
-    # idle hooks run; the test steps "the core idled" by hand, so the bound is counted, not
-    # timed.
-    add_executable(httpd_ws_drain_budget_test
-        "${LIBTRACER_ESP_DIR}/tests/host/httpd_ws_drain_budget_test.cpp"
-        "${LIBTRACER_ESP_DIR}/tests/host/fake_httpd.cpp"
-        "${LIBTRACER_ESP_DIR}/libtracer/httpd_ws_link.cpp")
-    target_include_directories(httpd_ws_drain_budget_test PRIVATE
-        "${LIBTRACER_ESP_DIR}/tests/host"
-        "${LIBTRACER_ESP_DIR}/tests/host/fake_idf"
-        "${LIBTRACER_ESP_DIR}/libtracer/include")
-    target_link_libraries(httpd_ws_drain_budget_test PRIVATE libtracer)
-    target_link_options(httpd_ws_drain_budget_test PRIVATE "-Wl,--wrap=send" "-Wl,--wrap=sendmsg" "-Wl,--wrap=shutdown"
-                        "-Wl,--wrap=setsockopt")
-    libtracer_test_warnings(httpd_ws_drain_budget_test)
-    add_test(NAME httpd_ws_drain_budget COMMAND httpd_ws_drain_budget_test)
-    # Adopted-mode teardown leaks the handler gate BY DESIGN (the #815 precedent).
-    set_tests_properties(httpd_ws_drain_budget
-        PROPERTIES ENVIRONMENT "LSAN_OPTIONS=detect_leaks=0")
-    # The install-failure fallback: a full idle-hook table must leave the link UNPACED, never
-    # parked on a hook that will not run. Its own process, because the hook installs once.
-    add_test(NAME httpd_ws_drain_budget_unhooked COMMAND httpd_ws_drain_budget_test unhooked)
-    set_tests_properties(httpd_ws_drain_budget_unhooked
-        PROPERTIES ENVIRONMENT "LSAN_OPTIONS=detect_leaks=0")
-
-    # #955 — what the link owes an ADOPTED server. The facts none of the suites above can
-    # see are server-level: the `httpd_config_t` a `httpd_start` was given (the real server
-    # keeps it private, which is precisely why the adopting ctor cannot check it) and each
-    # session's LRU counter, which IDF advances from inbound processing only. Both are
-    # modelled in the fake here, so "the owning ctor applies the public stack figure" and
-    # "a pushed-to subscriber stops being the purge victim" are measurements.
-    add_executable(httpd_ws_adopted_host_test
-        "${LIBTRACER_ESP_DIR}/tests/host/httpd_ws_adopted_host_test.cpp"
-        "${LIBTRACER_ESP_DIR}/tests/host/fake_httpd.cpp"
-        "${LIBTRACER_ESP_DIR}/libtracer/httpd_ws_link.cpp")
-    target_include_directories(httpd_ws_adopted_host_test PRIVATE
-        "${LIBTRACER_ESP_DIR}/tests/host"
-        "${LIBTRACER_ESP_DIR}/tests/host/fake_idf"
-        "${LIBTRACER_ESP_DIR}/libtracer/include")
-    target_link_libraries(httpd_ws_adopted_host_test PRIVATE libtracer)
-    target_link_options(httpd_ws_adopted_host_test PRIVATE
-        "-Wl,--wrap=send" "-Wl,--wrap=sendmsg" "-Wl,--wrap=shutdown")
-    libtracer_test_warnings(httpd_ws_adopted_host_test)
-    add_test(NAME httpd_ws_adopted_host COMMAND httpd_ws_adopted_host_test)
-    # Adopted-mode teardown leaks the handler gate BY DESIGN (the #815 precedent), and most
-    # cases here construct an adopting link — same exemption as the suites above.
-    set_tests_properties(httpd_ws_adopted_host
-        PROPERTIES ENVIRONMENT "LSAN_OPTIONS=detect_leaks=0")
-endif()
-
-# The flat ESP host suites (WS client, TWAI): no bus tier needed, so only the tree guard.
-if(EXISTS "${LIBTRACER_ESP_DIR}/libtracer/httpd_ws_link.cpp")
+if(EXISTS "${LIBTRACER_ESP_DIR}/libtracer/esp_ws_client_link.cpp")
     # #900 + #901 — the WS *CLIENT* link's receive path, on the same construction: the
     # chip TU (integrations/esp-idf/libtracer/esp_ws_client_link.cpp) compiled against a
     # host fake of tcp_transport's byte stream (a WS server's end of it, #2484) and the stack seam.
@@ -1322,7 +633,7 @@ if(EXISTS "${LIBTRACER_ESP_DIR}/libtracer/httpd_ws_link.cpp")
     add_test(NAME static_thread_freertos COMMAND static_thread_freertos_test)
     set_tests_properties(static_thread_freertos PROPERTIES TIMEOUT 60)
 else()
-    message(STATUS "httpd_ws_teardown_test skipped: integrations/esp-idf is not in this tree")
+    message(STATUS "ESP host suites skipped: integrations/esp-idf is not in this tree")
 endif()
 
 # ADR-0050 — the pure ACL policy seam: both adapters + typed parse/build, no graph.
@@ -2469,6 +1780,12 @@ using config_t = listed_wait_config_t;
     libtracer_test_warnings(wait_poll_refusal_test)
     add_test(NAME wait_poll_refusal COMMAND wait_poll_refusal_test)
     set_tests_properties(wait_poll_refusal PROPERTIES SKIP_RETURN_CODE 77)
+    # The lwIP adapter's doorbell rings only for a change made off its driving thread (#2152).
+    add_executable(wait_poll_ring_test wait_poll_ring_test.cpp)
+    target_link_libraries(wait_poll_ring_test PRIVATE libtracer_listed_wait)
+    target_link_options(wait_poll_ring_test PRIVATE "-Wl,--wrap=send")
+    libtracer_test_warnings(wait_poll_ring_test)
+    add_test(NAME wait_poll_ring COMMAND wait_poll_ring_test)
 endif()
 
 if(LIBTRACER_NET_PLANE AND LIBTRACER_TRANSPORT_TCP)
@@ -2619,6 +1936,20 @@ if(LIBTRACER_TRANSPORT_WS)
     target_link_libraries(ws_rx_bound_test PRIVATE libtracer)
     libtracer_test_warnings(ws_rx_bound_test)
     add_test(NAME ws_rx_bound COMMAND ws_rx_bound_test)
+    # #3154: a produced reply is never shed while its session lives; its close counts it.
+    add_executable(ws_reply_backpressure_test ws_reply_backpressure_test.cpp)
+    target_link_libraries(ws_reply_backpressure_test PRIVATE libtracer)
+    libtracer_test_warnings(ws_reply_backpressure_test)
+    add_test(NAME ws_reply_backpressure COMMAND ws_reply_backpressure_test)
+    # #2152: the raw-HTTP seam serves the application's HTTP on the WebSocket port.
+    add_executable(ws_http_seam_test ws_http_seam_test.cpp)
+    target_link_libraries(ws_http_seam_test PRIVATE libtracer)
+    libtracer_test_warnings(ws_http_seam_test)
+    add_test(NAME ws_http_seam COMMAND ws_http_seam_test)
+    add_executable(ws_session_auth_test ws_session_auth_test.cpp)
+    target_link_libraries(ws_session_auth_test PRIVATE libtracer)
+    libtracer_test_warnings(ws_session_auth_test)
+    add_test(NAME ws_session_auth COMMAND ws_session_auth_test)
 endif()
 
 if(LIBTRACER_TRANSPORT_WS)
@@ -3020,9 +2351,7 @@ endif()
 #
 # It is a label rather than a set of in-test `if constexpr` skips because the fact it records
 # is a property of the TARGET, not of a case: each executable below either constructs a
-# peer-named listener, wires a multi-peer link into the routing plane, or (the httpd_ws_*
-# family) exercises a link that is a bus by construction and therefore never comes up on a
-# bus-less build. Stating it here keeps it in ONE diffable place and makes it self-correcting:
+# peer-named listener or wires a multi-peer link into the routing plane. Stating it here keeps it in ONE diffable place and makes it self-correcting:
 # a new bus-dependent test that forgets the label reds the bus-closed leg rather than passing
 # silently — which is the failure direction a deselection list is allowed to have.
 #
@@ -3055,85 +2384,13 @@ set(LIBTRACER_BUS_TESTS
     transport_can_peers
     transport_vertex
     write_ctx
-    ws_transport
-    httpd_ws_admission
-    httpd_ws_adopted_host
-    httpd_ws_alloc_softfail
-    httpd_ws_auth
-    httpd_ws_close_peer
-    httpd_ws_push_in_place
-    httpd_ws_build_guard
-    httpd_ws_departure_cost
-    httpd_ws_read_budget
-    httpd_ws_drain_budget
-    httpd_ws_drain_budget_unhooked
-    httpd_ws_eviction_lock
-    httpd_ws_fanout_alloc
-    httpd_ws_in_call_reply
-    httpd_ws_flat_reply
-    httpd_ws_sequential_ops
-    httpd_ws_load_settles
-    httpd_ws_keepalive
-    httpd_ws_rx_owned
-    httpd_ws_send_stall
-    httpd_ws_peer_tx
-    httpd_ws_session_identity
-    httpd_ws_session_subject
-    httpd_ws_teardown
-    httpd_ws_tx_large_class
-    # Was the one exemption below until #1670: `httpd_ws_link.cpp` now static_asserts
-    # `kBusLinks`, so no httpd_ws suite can exist on a bus-less build at all.
-    httpd_ws_counters)
+    ws_reply_backpressure
+    ws_transport)
 foreach(_libtracer_bus_test IN LISTS LIBTRACER_BUS_TESTS)
     if(TEST ${_libtracer_bus_test})
         set_property(TEST ${_libtracer_bus_test} APPEND PROPERTY LABELS bus)
     endif()
 endforeach()
-
-# The guard on the hand-maintained list above (#1592). The `httpd_ws_*` family is the one
-# part of it that is derivable: a link that IS a bus by construction never comes up on a
-# bus-less build, so every suite under `${LIBTRACER_ESP_DIR}/tests/host/httpd_ws_*_test.cpp`
-# either carries the label or is named below as a deliberate exception. Forgetting to enrol
-# one used to pass locally and fail only in `build-test-bus-closed`, one CI wave later —
-# which cost Car M exactly that.
-#
-# It is a CONFIGURE-time assertion rather than a derivation because the label is a claim
-# about the SUITE, and asserting makes the author of the next one state which it is, in one
-# diffable place, at `cmake` time rather than in CI. (Since #1670 the whole family is also
-# gated on LIBTRACER_TEST_ESP_WS_SERVER, because `httpd_ws_link.cpp` static_asserts
-# `kBusLinks`; the label stays so a full-configuration run can still deselect them.)
-#
-# `LIBTRACER_BUS_TESTS_EXEMPT` is the opt-out and takes the same shape as the
-# `link_token_carry` note above: not on the list, and the reason written down.
-# Empty since #1670 (httpd_ws_counters moved into the list above); kept as the mechanism.
-set(LIBTRACER_BUS_TESTS_EXEMPT "")
-if(EXISTS "${LIBTRACER_ESP_DIR}/tests/host")
-    file(GLOB _libtracer_ws_host_sources
-        "${LIBTRACER_ESP_DIR}/tests/host/httpd_ws_*_test.cpp")
-    set(_libtracer_bus_unenrolled "")
-    foreach(_src IN LISTS _libtracer_ws_host_sources)
-        get_filename_component(_name "${_src}" NAME_WE)
-        string(REGEX REPLACE "_test$" "" _name "${_name}")
-        # Only a suite this build actually registered can be labelled; the family is
-        # module-gated above, so an un-built one is not a missing label.
-        if(NOT TEST ${_name})
-            continue()
-        endif()
-        if(NOT _name IN_LIST LIBTRACER_BUS_TESTS AND NOT _name IN_LIST LIBTRACER_BUS_TESTS_EXEMPT)
-            list(APPEND _libtracer_bus_unenrolled "${_name}")
-        endif()
-    endforeach()
-    if(_libtracer_bus_unenrolled)
-        string(REPLACE ";" ", " _libtracer_bus_unenrolled_pretty "${_libtracer_bus_unenrolled}")
-        message(FATAL_ERROR
-            "httpd_ws host suite(s) in neither LIBTRACER_BUS_TESTS nor "
-            "LIBTRACER_BUS_TESTS_EXEMPT: ${_libtracer_bus_unenrolled_pretty}.\n"
-            "A suite over a link that is a bus by construction must carry the `bus` label, or "
-            "`ctest -LE bus` runs it on a kBusLinks=false build and it fails there (#1592). "
-            "Add it to LIBTRACER_BUS_TESTS in this file — or, if it really is tier-blind, to "
-            "LIBTRACER_BUS_TESTS_EXEMPT with the reason.")
-    endif()
-endif()
 
 # The suites above that SEGFAULTED rather than failed under `kBusLinks = false` (#1438). The
 # label already deselects them; this is about what happens to someone who runs the closed build
@@ -3427,8 +2684,8 @@ set_tests_properties(reclaim_local_refused PROPERTIES
                      PASS_REGULAR_EXPRESSION "reclaim_local_t is withdrawn \\(#2127")
 
 # #1713 — a STREAM write is ONE stripe-lock section and zero heap allocations in the common
-# case. `--wrap=pthread_mutex_lock` is the lock counter (the httpd suites' `--wrap=send`
-# precedent); the test counts only the watched stripe's acquisitions.
+# case. `--wrap=pthread_mutex_lock` is the lock counter (a link wrap, as `--wrap=send` is in
+# wait_poll_ring); the test counts only the watched stripe's acquisitions.
 add_executable(stream_admit_one_lock_test stream_admit_one_lock_test.cpp)
 target_link_libraries(stream_admit_one_lock_test PRIVATE libtracer)
 target_link_options(stream_admit_one_lock_test PRIVATE "-Wl,--wrap=pthread_mutex_lock")

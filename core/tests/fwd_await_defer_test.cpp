@@ -109,7 +109,7 @@ class rec_link_t final : public transport_t {
     }
     /** @brief Report session @p who's departure, as a flat listener does (#2910). */
     void depart(tr::net::peer_handle_t who) {
-        if (down_fn_ != nullptr) down_fn_(down_ctx_, who, "p");
+        if (down_fn_ != nullptr) down_fn_(down_ctx_, who, "p", 0);
     }
     /** @brief Fire the link-state notifier with `up = true`, as a transport whose connection
      *         came up would (#2147). */

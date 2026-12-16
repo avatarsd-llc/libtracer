@@ -30,7 +30,7 @@ namespace tr::net {
  * Only a fragmented message needs it: a link hands an unfragmented frame up as the one view
  * over the segment it was received into (ADR-0087 §1). One assembler per connection, used
  * only on that connection's receive thread. Core's WS server and dial-out client feed it
- * from their frame ingress; the ESP-IDF httpd link feeds it from `httpd_ws_recv_frame`.
+ * from their frame ingress; the ESP-IDF dial-out client feeds it from its own reads.
  *
  * The links are held in a chain drawn from the receiving link's own source, not the process
  * heap, and the receive cap bounds what a message COSTS, not its payload alone: each fragment

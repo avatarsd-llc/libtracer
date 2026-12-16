@@ -15,7 +15,7 @@
  * @section instrument The instruments, and what makes them non-vacuous
  *
  *  - **Stripe-lock sections.** The test links with `-Wl,--wrap=pthread_mutex_lock` (the
- *    `--wrap=send` precedent the httpd suites use) and counts acquisitions of ONE mutex: the
+ *    `--wrap=send` precedent `wait_poll_ring_test` uses) and counts acquisitions of ONE mutex: the
  *    stripe the STREAM vertex rides. Other locks are not the claim. The stripe is LEARNED
  *    from a positive control: `graph_t::ring_reserved_bytes` is a one-section verb, so it must
  *    make exactly one acquisition, and that acquisition names the stripe. A standard library whose

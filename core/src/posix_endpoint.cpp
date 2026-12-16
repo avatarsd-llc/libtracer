@@ -20,6 +20,7 @@
 #include <charconv>
 #include <cstdint>
 #include <cstring>
+#include <initializer_list>
 #include <utility>
 
 #include "libtracer/iov_table.hpp"
@@ -610,14 +611,44 @@ void slot_server_t::close_listen() noexcept {
 }
 
 void slot_server_t::enumerate_peer_stats(const peer_stats_visitor_t& visit) const {
+    // The address and subject are spelled on the stack for the visit: no session keeps either.
+    char subject[kPeerNameChars];
+    std::array<char, INET_ADDRSTRLEN + 6> at{};
     const std::lock_guard lock(peers_m_);
     for (std::size_t i = 0; i < slots_.size(); ++i) {
         const session_base_t& s = *slots_[i];
-        if (s.open.load(std::memory_order_relaxed) && s.name[0] != '\0' &&
-            !s.condemned.load(std::memory_order_relaxed))
-            visit(
-                peer_stats_t{s.name_view(), i, s.handle.generation, s.read_tally.refused_count()});
+        if (!s.open.load(std::memory_order_relaxed) || s.name[0] == '\0' ||
+            s.condemned.load(std::memory_order_relaxed))
+            continue;
+        ::sockaddr_in peer{};
+        ::socklen_t len = sizeof(peer);
+        std::size_t n = 0;
+        if (::getpeername(s.fd.load(std::memory_order_relaxed),
+                          reinterpret_cast<::sockaddr*>(&peer), &len) == 0 &&
+            ::inet_ntop(AF_INET, &peer.sin_addr, at.data(), INET_ADDRSTRLEN) != nullptr) {
+            n = std::strlen(at.data());
+            at[n++] = ':';
+            n = static_cast<std::size_t>(
+                std::to_chars(at.data() + n, at.data() + at.size(), ntohs(peer.sin_port)).ptr -
+                at.data());
+        }
+        const auto read = [](const std::atomic<std::uint32_t>& c) {
+            return c.load(std::memory_order_relaxed);
+        };
+        const session_base_t::counters_t& c = s.counters;
+        visit(peer_stats_t{s.name_view(), i, s.handle.generation, std::string_view(at.data(), n),
+                           peer_subject(s.handle, subject), s.read_tally.refused_count(),
+                           read(c.rx_frames), read(c.rx_bytes), read(c.rx_drops), read(c.tx_frames),
+                           read(c.tx_bytes), read(c.tx_drops)});
     }
+}
+
+std::size_t slot_server_t::tx_slots_busy() const {
+    const std::lock_guard lock(peers_m_);
+    std::size_t busy = 0;
+    for (const mem::poly_ptr_t<session_base_t>& s : slots_)
+        busy += s->fd.load(std::memory_order_relaxed) >= 0 && s->egress.wants_write();
+    return busy;
 }
 
 void slot_server_t::enumerate_peers(const peer_visitor_t& visit) const {
@@ -725,6 +756,7 @@ bool slot_server_t::close_peer(std::string_view peer) {
     const std::lock_guard plock(peers_m_);
     for (const mem::poly_ptr_t<session_base_t>& s : slots_) {
         if (!s->open.load(std::memory_order_relaxed) || s->name_view() != peer) continue;
+        on_closing(*s, false);
         condemn_fd(s->fd.load(std::memory_order_relaxed));
         s->condemned.store(true, std::memory_order_relaxed);  // no longer listed (#2970)
         return true;
@@ -736,6 +768,9 @@ std::uint64_t slot_server_t::sweep(std::uint64_t now, std::uint64_t deadline) {
     // Under peers_m_, the close_peer discipline: teardown un-names a slot under this lock
     // before it closes the fd, so a named slot's fd is still its own here.
     sweep_t sw{.now = now, .deadline = deadline};
+    // A pending session is judged against its own window when the kind set one (#2152).
+    const std::uint64_t window = pending_window_;
+    sweep_t held{.now = now, .deadline = window == 0 ? deadline : now - std::min(window, now)};
     std::size_t closed = 0;
     const std::lock_guard lock(peers_m_);
     for (const mem::poly_ptr_t<session_base_t>& s : slots_) {
@@ -749,14 +784,22 @@ std::uint64_t slot_server_t::sweep(std::uint64_t now, std::uint64_t deadline) {
         const bool rx_owed = s->rx_owed.load(std::memory_order_acquire);
         const bool tx = s->tx_moved.exchange(false, std::memory_order_relaxed);
         const bool rx = s->rx_moved.exchange(false, std::memory_order_relaxed);
-        if (!sw.frozen(tx_owed || rx_owed, (!tx && tx_owed) || (!rx && rx_owed), s->live_since))
+        // A session not yet served is stuck at every check: the first check stamps it, and
+        // its own traffic never extends it (#2152).
+        const bool pending = s->pending.load(std::memory_order_relaxed);
+        s->live_since = std::min(s->live_since, now);
+        if (!(pending ? held : sw)
+                 .frozen(pending || tx_owed || rx_owed,
+                         pending || (!tx && tx_owed) || (!rx && rx_owed), s->live_since))
             continue;
+        if (pending) on_closing(*s, true);
         condemn_fd(fd);  // the driving thread's next pass runs the remote-FIN teardown
         s->condemned.store(true, std::memory_order_relaxed);  // no longer listed (#2970)
         s->live_since = now;
         ++closed;
     }
     frozen_closed_.fetch_add(closed, std::memory_order_relaxed);
+    sw.due(held.next);
     return sw.next;
 }
 
@@ -778,6 +821,12 @@ void slot_server_t::send_one(session_base_t& s, function_ref_t<egress_frame_t*()
         // it opens one, whose release the role or lane lock held here pairs with.
         [&] { return word.load(std::memory_order_acquire) == want; });
     note_egress(r);
+    std::uint32_t bytes = 0;
+    for (const ::iovec& v : rec) bytes += static_cast<std::uint32_t>(v.iov_len);
+    const bool took = r.shed == 0;
+    s.counters.tx_frames.fetch_add(took ? 1U : 0U, std::memory_order_relaxed);
+    s.counters.tx_bytes.fetch_add(took ? bytes : 0U, std::memory_order_relaxed);
+    s.counters.tx_drops.fetch_add(r.shed, std::memory_order_relaxed);
 }
 
 void slot_server_t::broadcast(std::span<const ::iovec> rec, const graph::value_t* value,
@@ -814,7 +863,9 @@ void slot_server_t::flush_peer(session_base_t& s) {
         return note_moved(s.tx_moved, write_frame(fd(), f, off));
     };
     const auto condemn = [&] { condemn_fd(fd()); };
-    note_egress(egress_.flush(s.egress, write, condemn));
+    const egress_result_t r = egress_.flush(s.egress, write, condemn);
+    note_egress(r);
+    s.counters.tx_drops.fetch_add(r.shed, std::memory_order_relaxed);
     disarm_flushed(s, s.egress);
 }
 
@@ -899,6 +950,12 @@ void slot_server_t::accept_peer() {
     // can see the slot half-published, and none waits on the accept to finish.
     // Release: the liveness check's acquire of the fd then sees the flags stored above (#2198).
     slot->write.store(false, std::memory_order_relaxed);
+    slot->live_since = UINT64_MAX;                          // the first liveness check stamps it
+    slot->pending.store(false, std::memory_order_relaxed);  // pending only past a 101
+    for (std::atomic<std::uint32_t>* c :
+         {&slot->counters.rx_frames, &slot->counters.rx_bytes, &slot->counters.rx_drops,
+          &slot->counters.tx_frames, &slot->counters.tx_bytes, &slot->counters.tx_drops})
+        c->store(0, std::memory_order_relaxed);  // a new tenancy has moved nothing
     slot->fd.store(fd, std::memory_order_release);
     // On the wait before it opens, so a first frame the socket holds can arm writability. A
     // refused registration refuses the peer, as the cap does. A session stays on the wait only
@@ -922,7 +979,7 @@ void slot_server_t::accept_peer() {
     if (opens_now) publish_peer_up(*slot, open_session(*slot));
 }
 
-bool slot_server_t::open_session(session_base_t& s, std::span<const std::byte> first) {
+bool slot_server_t::open_session(session_base_t& s, std::span<const std::byte> first, bool serve) {
     // The first frame is on the wire before any sender can claim the role, so every send
     // goes after it; and `open` is stored before a byte of it is written, so a peer that has
     // read it finds the session open. A first frame with no block closes the session.
@@ -944,9 +1001,15 @@ bool slot_server_t::open_session(session_base_t& s, std::span<const std::byte> f
             s.name[0] = '\0';
             return false;
         }
-        egress_.open(s.egress, f);
-        first_open = !any_open_locked();
-        s.open.store(true, std::memory_order_release);
+        // A pending session served later has its egress open already: only `open` is new.
+        if (s.egress.closed()) egress_.open(s.egress, f);
+        // Pending without `serve`: the egress carries the kind's frames, nothing else.
+        s.pending.store(!serve, std::memory_order_relaxed);
+        if (serve) {
+            s.live_since = UINT64_MAX;  // served: the next liveness check stamps it afresh
+            first_open = !any_open_locked();
+            s.open.store(true, std::memory_order_release);
+        }
     }
     flush_peer(s);  // writes the first frame now; with none held it takes the role and leaves
     return first_open;
@@ -983,14 +1046,20 @@ void slot_server_t::service_peer(session_base_t& s) {
     if (fd < 0) return;
     // The read and the framing are the derived server's: a length-prefix framer feed, or
     // the WS handshake and then frame ingress. Either may tear this slot down in the hook.
+    // A session whose egress holds a frame is not read (#3154): the wait already leaves it out
+    // (its `pauses_read`), and a frame held by this very turn's flush is caught here. Its
+    // requests wait in TCP, whose window closes, so the reply each one gets is never shed.
+    if (s.egress.wants_write()) return;
     s.rx_moved.store(true, std::memory_order_relaxed);
-    on_readable(s, fd);
+    errno = 0;  // a close with errno still 0 is the peer's own, or the framing's
+    if (!on_readable(s, fd))
+        teardown_slot(s, errno != 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR);
     // What the peer still owes after the read, for the liveness check (#2198).
     // Release: published after rx_moved, so a check that sees the debt sees the progress.
     s.rx_owed.store(mid_frame(s), std::memory_order_release);
 }
 
-void slot_server_t::teardown_slot(session_base_t& s) {
+void slot_server_t::teardown_slot(session_base_t& s, bool error) {
     // Off the wait first, waiting for nothing: no new callback for this slot starts after. One
     // already in flight may tear the same session down beside this one; the exchanges below
     // make every step run once.
@@ -1030,7 +1099,12 @@ void slot_server_t::teardown_slot(session_base_t& s) {
     ::tr::detail::fire_fault_hook<detail::slot_teardown_hook_t>();
     const int fd = s.fd.load(std::memory_order_seq_cst);
     if (fd >= 0) ::shutdown(fd, SHUT_RDWR);
-    egress_.close(s.egress);  // once per open
+    // Once per open. What the session still held is lost with it, counted, with its cause: a
+    // frame a failed write cut, else a socket error on the read (#3154).
+    const egress_closed_t lost = egress_.close(s.egress);
+    closed_lost_.fetch_add(lost.lost, std::memory_order_relaxed);
+    closed_cut_.fetch_add(lost.cut ? 1U : 0U, std::memory_order_relaxed);
+    closed_error_.fetch_add(!lost.cut && error ? 1U : 0U, std::memory_order_relaxed);
     if (fd >= 0) release_fd(s.fd, fd);
     // A shut link's session buffers live until its destructor: a callback of the link may
     // still be using them.
@@ -1046,7 +1120,7 @@ void slot_server_t::teardown_slot(session_base_t& s) {
     // reporting it on a mid-life close evicts the SURVIVING peers' edges too, which is why it
     // waits for the last open session to go.
     if (was_open && departed[0] != '\0') {
-        announce_peer_down(departed_handle, departed);
+        announce_peer_down(departed_handle, departed, lost.lost);
         if (!bus_mode() && !open_left) notify_down();
     }
 }

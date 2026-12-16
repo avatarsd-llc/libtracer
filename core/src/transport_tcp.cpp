@@ -321,7 +321,7 @@ void tcp_transport_t::on_conn(void* ctx, wait_source_t& self, std::uint8_t ready
         link.rx_.deliver(std::move(frame));
     });
     if (link.peer_turn(
-            ready, [&](int fd) { return link.ingress_.read(fd, *link.backend_, framing); },
+            ready, [&](int fd) { return link.ingress_.read(fd, *link.backend_, framing) >= 0; },
             [&link] { return link.ingress_.mid_frame(); }))
         return;
     // Departure seam (RFC-0009 §D extended): the one connection died under us, so report the
@@ -495,7 +495,7 @@ void tcp_server_transport_t::peer_endpoint_t::send(std::span<const std::span<con
     send_to(0, head, value, lane);
 }
 
-void tcp_server_transport_t::on_readable(session_base_t& base, int fd) {
+bool tcp_server_transport_t::on_readable(session_base_t& base, int fd) {
     session_t& s = static_cast<session_t&>(base);
     // Tier select per frame: the constructed MODE picks the slot (#889), and `bus_mode()` is
     // that member conjoined with whether this BUILD carries a bus module at all (#375
@@ -504,6 +504,9 @@ void tcp_server_transport_t::on_readable(session_base_t& base, int fd) {
     // so the field names a session only while its frame is being delivered (#1915).
     auto framing = prefix_framing(max_frame_, drops_, [&](view::view_t f) {
         delivering_ = s.handle;
+        s.counters.rx_frames.fetch_add(1, std::memory_order_relaxed);
+        s.counters.rx_bytes.fetch_add(static_cast<std::uint32_t>(f.length),
+                                      std::memory_order_relaxed);
         if (bus_mode())
             deliver_to_peer(s.handle, std::move(f));
         else
@@ -512,7 +515,7 @@ void tcp_server_transport_t::on_readable(session_base_t& base, int fd) {
     });
     // Frame ingress reads each prefix first and each body straight into its exact segment
     // (ADR-0087 §1); false is a peer that closed, a read error, or a desynced stream.
-    if (!s.ingress.read(fd, *backend_, framing)) teardown_slot(s);
+    return s.ingress.read(fd, *backend_, framing) >= 0;
 }
 
 }  // namespace tr::net

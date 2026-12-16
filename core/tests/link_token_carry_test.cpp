@@ -74,6 +74,7 @@
 #include "libtracer/op_resolve.hpp"
 #include "libtracer/tlv_emit.hpp"
 #include "libtracer/transport.hpp"
+#include "peer_link_by_name.hpp"
 #include "test_support.hpp"
 #include "test_values.hpp"
 
@@ -227,6 +228,9 @@ class census_bus_t : public transport_t, public bus_link_t {
         for (const std::string& n : names_) visit(n);
     }
     /** @brief Resolve a peer NAME to its directed recording endpoint. */
+    transport_t* peer_link_of(tr::net::peer_handle_t p) override {
+        return tr::testing::peer_link_by_name(*this, p);
+    }
     transport_t* peer_link(std::string_view peer) override {
         const auto it = peers_.find(std::string(peer));
         return it == peers_.end() ? nullptr : it->second.get();
@@ -864,6 +868,9 @@ class tenancy_bus_t : public transport_t, public bus_link_t {
         if (gen_ != 0) visit(name_);
     }
     /** @brief Only the current tenancy's exact name resolves. */
+    transport_t* peer_link_of(tr::net::peer_handle_t p) override {
+        return tr::testing::peer_link_by_name(*this, p);
+    }
     transport_t* peer_link(std::string_view peer) override {
         return gen_ != 0 && peer == name_ ? &ep_ : nullptr;
     }

@@ -1,0 +1,242 @@
+/*
+ * SPDX-License-Identifier: Apache-2.0
+ * SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
+ */
+/**
+ * @file
+ * @brief #3154: a reply the WebSocket server produces is never dropped while its session
+ *        lives. Reply pressure pauses the session's reads; its close counts what it lost.
+ *
+ * A raw client writes requests faster than the replies drain, because it does not read its
+ * replies for a while. Each request is answered on the server's driving thread, as the router
+ * answers one, through the session's control lane. While the replies wait for the socket the
+ * server stops reading that session, so the client's writes stall on a closed TCP window
+ * instead of the server shedding replies. Once the client reads, every request gets exactly one
+ * reply and no frame was dropped.
+ *
+ * Then a session that closes with replies held counts them in the server's close statistics
+ * and on its departure notification; it is not a socket error and cut no frame.
+ *
+ * The window case runs at 16 and at 32 requests in flight per write burst as well as with an
+ * unbounded writer: the bytes a stalled session leaves in the kernel are bounded by the
+ * advertised window, not by anything the server holds.
+ */
+
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <span>
+#include <string>
+#include <string_view>
+#include <thread>
+#include <vector>
+
+#include "libtracer/transport_ws.hpp"
+#include "libtracer/ws.hpp"
+#include "test_support.hpp"
+
+namespace {
+
+using namespace std::chrono_literals;
+namespace ws = tr::net::ws;
+using tr::testing::check;
+
+/** @brief Each request's payload, and each reply's: small requests, large replies, so the
+ *         replies fill the socket long before the requests do. */
+constexpr std::size_t kRequestBytes = 32;
+constexpr std::size_t kReplyBytes = 4096;
+/** @brief A reply on the wire: a 4-byte server header (126 + 16-bit length), then the body. */
+constexpr std::size_t kReplyWire = 4 + kReplyBytes;
+
+/** @brief Connect a raw TCP client with a small receive buffer to `127.0.0.1:port`. */
+int tcp_connect(std::uint16_t port) {
+    const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return -1;
+    const int small = 4096;
+    (void)::setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &small, sizeof(small));
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(port);
+    ::inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
+    if (::connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) < 0) {
+        ::close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+/** @brief Write every byte of @p b ; false once the peer is gone. */
+bool write_all(int fd, const void* b, std::size_t n) {
+    const auto* p = static_cast<const char*>(b);
+    for (std::size_t off = 0; off < n;) {
+        const ssize_t w = ::send(fd, p + off, n - off, MSG_NOSIGNAL);
+        if (w <= 0) return false;
+        off += static_cast<std::size_t>(w);
+    }
+    return true;
+}
+
+/** @brief Read exactly @p n bytes within @p budget ; the bytes read. */
+std::size_t read_n(int fd, std::size_t n, std::chrono::milliseconds budget) {
+    std::array<char, 16384> chunk{};
+    std::size_t got = 0;
+    const auto deadline = std::chrono::steady_clock::now() + budget;
+    while (got < n && std::chrono::steady_clock::now() < deadline) {
+        pollfd pfd{.fd = fd, .events = POLLIN, .revents = 0};
+        if (::poll(&pfd, 1, 25) <= 0) continue;
+        const ssize_t r = ::recv(fd, chunk.data(), std::min(chunk.size(), n - got), 0);
+        if (r <= 0) break;
+        got += static_cast<std::size_t>(r);
+    }
+    return got;
+}
+
+constexpr std::string_view kUpgrade =
+    "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+    "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n";
+
+/** @brief The opening handshake; true once the whole 101 response is read. */
+bool handshake(int fd) {
+    if (!write_all(fd, kUpgrade.data(), kUpgrade.size())) return false;
+    std::string resp;
+    char c = 0;
+    while (resp.find("\r\n\r\n") == std::string::npos && ::recv(fd, &c, 1, 0) == 1) resp += c;
+    return resp.find("101 Switching Protocols") != std::string::npos;
+}
+
+/** @brief One masked binary request of @ref kRequestBytes (RFC 6455 §5.3). */
+std::array<std::byte, 2 + 4 + kRequestBytes> request_frame() {
+    std::array<std::byte, 2 + 4 + kRequestBytes> f{};
+    f[0] = std::byte{0x82};
+    f[1] = static_cast<std::byte>(0x80U | kRequestBytes);
+    const std::array<std::uint8_t, 4> mask{0x37, 0xFA, 0x21, 0x3D};
+    for (std::size_t i = 0; i < 4; ++i) f[2 + i] = static_cast<std::byte>(mask[i]);
+    for (std::size_t i = 0; i < kRequestBytes; ++i)
+        f[6 + i] = static_cast<std::byte>(static_cast<std::uint8_t>(i) ^ mask[i % 4]);
+    return f;
+}
+
+/** @brief A server whose receiver answers every request with one reply on its own thread,
+ *         as the router answers a request: the reply rides the session's control lane. */
+struct echo_server_t {
+    tr::net::ws_server_transport_t server{0, tr::net::ws_server_config_t{}};
+    std::atomic<std::size_t> requests{0};
+    std::array<std::byte, kReplyBytes> reply{};
+    /** @brief The receiver, bound by address. */
+    struct answer_t {
+        echo_server_t* self;
+        void operator()(std::span<const std::byte>) const {
+            self->requests.fetch_add(1);
+            self->server.send(std::span<const std::byte>(self->reply));
+        }
+    } answer{this};
+    echo_server_t() { server.set_receiver(answer); }
+};
+
+/**
+ * @brief @p total requests from a writer that never waits for a reply, in bursts of @p burst
+ *        (0: one unbounded burst), while the reader starts only after a pause.
+ */
+void fast_writer_case(std::size_t total, std::size_t burst) {
+    std::printf("-- %zu requests, %s in flight: one reply each, none shed\n", total,
+                burst == 0 ? "unbounded" : std::to_string(burst).c_str());
+    echo_server_t e;
+    check(e.server.ok(), "the server listens");
+    const int fd = tcp_connect(e.server.local_port());
+    check(fd >= 0 && handshake(fd), "the client is upgraded");
+    const auto frame = request_frame();
+    std::atomic<std::size_t> written{0};
+    std::thread writer([&] {
+        for (std::size_t i = 0; i < total; ++i) {
+            if (!write_all(fd, frame.data(), frame.size())) return;
+            written.fetch_add(1);
+            if (burst != 0 && (i + 1) % burst == 0) std::this_thread::yield();
+        }
+    });
+    // The client reads nothing yet: the replies fill the server's socket and the client's
+    // window, and the server stops reading while the requests wait in TCP.
+    std::this_thread::sleep_for(300ms);
+    const std::size_t paused_at = e.requests.load();
+    std::this_thread::sleep_for(200ms);
+    check(e.requests.load() == paused_at && paused_at < written.load(),
+          "the server paused reading the session while requests waited");
+    check(e.server.drop_stats().dropped_tx == 0, "no reply was shed while reads paused");
+    const std::size_t got = read_n(fd, total * kReplyWire, 20s);
+    writer.join();
+    check(got == total * kReplyWire, "every request got exactly one reply");
+    check(e.requests.load() == total, "every request was read");
+    check(e.server.drop_stats().dropped_tx == 0, "and no reply was shed");
+    ::close(fd);
+}
+
+/** @brief A session that closes with replies held counts them, and says so on its departure. */
+void close_counts_lost_case() {
+    std::printf("-- a session closing with replies held counts them on its departure\n");
+    tr::net::ws_server_config_t cfg{};
+    cfg.peer_named = true;
+    tr::net::ws_server_transport_t server{0, cfg};
+    std::array<std::byte, kReplyBytes> reply{};
+    tr::net::bus_link_t* const bus = server.bus();
+    check(bus != nullptr, "the server is peer-named");
+    if (bus == nullptr) return;
+    auto answer = [&](tr::net::peer_handle_t peer, std::span<const std::byte>) {
+        if (tr::net::transport_t* const to = bus->peer_link_of(peer))
+            to->send(std::span<const std::byte>(reply));
+    };
+    bus->set_peer_receiver(answer);
+    struct down_t {
+        std::atomic<std::uint32_t> lost{0};
+        std::atomic<int> calls{0};
+    } down;
+    bus->set_peer_down_notifier(
+        [](void* c, tr::net::peer_handle_t, std::string_view, std::uint32_t lost) {
+            auto& d = *static_cast<down_t*>(c);
+            d.lost.store(lost);
+            d.calls.fetch_add(1);
+        },
+        &down);
+    check(server.ok(), "the server listens");
+    const int fd = tcp_connect(server.local_port());
+    check(fd >= 0 && handshake(fd), "the client is upgraded");
+    const auto frame = request_frame();
+    for (int i = 0; i < 4096 && server.close_stats().lost == 0; ++i) {
+        pollfd pfd{.fd = fd, .events = POLLOUT, .revents = 0};
+        if (::poll(&pfd, 1, 50) <= 0) break;  // the window closed: replies are held
+        if (!write_all(fd, frame.data(), frame.size())) break;
+    }
+    std::this_thread::sleep_for(100ms);
+    ::close(fd);  // the peer is gone with its replies still held
+    const auto deadline = std::chrono::steady_clock::now() + 5s;
+    while (down.calls.load() == 0 && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::sleep_for(5ms);
+    const auto stats = server.close_stats();
+    std::printf("   lost %u on the departure, %u on the server; cut %u, error %u\n",
+                static_cast<unsigned>(down.lost.load()), static_cast<unsigned>(stats.lost),
+                static_cast<unsigned>(stats.cut_frame), static_cast<unsigned>(stats.socket_error));
+    check(down.calls.load() == 1, "the session's departure was announced");
+    check(stats.lost == down.lost.load(), "what it still held is counted on its departure");
+    check(stats.lost + server.drop_stats().dropped_tx > 0,
+          "every reply it lost is counted: still held at the close, or shed by the failed write");
+    check(stats.cut_frame + stats.socket_error <= 1, "one close cause at most");
+}
+
+}  // namespace
+
+int main() {
+    std::printf("== #3154: a produced reply is never dropped silently ==\n");
+    fast_writer_case(2000, 0);
+    fast_writer_case(2000, 16);
+    fast_writer_case(2000, 32);
+    close_counts_lost_case();
+    return tr::testing::summary("ws_reply_backpressure_test");
+}
