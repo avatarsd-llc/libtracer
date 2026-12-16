@@ -239,6 +239,8 @@ void test_paused_read() {
     }
     check(d.module.attach(c.src), "attached");
     d.module.want_write(c.src, true);
+    // Armed from this thread, the interest is the driver's only once it took that ring.
+    check(eventually([&] { return asleep(d.tid.load()); }), "the driver took the arm");
     (void)::send(c.pair[1], "x", 1, 0);
     check(eventually([&] { return asleep(d.tid.load()); }), "the driver is asleep");
     check(c.reads.load() == 0, "a readable source with a write armed is not read");
