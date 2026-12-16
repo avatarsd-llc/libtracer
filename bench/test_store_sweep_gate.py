@@ -283,6 +283,17 @@ class GateVerdicts(unittest.TestCase):
                    if ssg.pin_key(p) == "WIDE/T1/used_total")
         self.assertEqual((row["value"], row["ceiling"]), (300, 376))
 
+    def test_a_re_pin_at_or_below_the_target_drops_the_ceiling(self):
+        """A cell back at its target has nothing left owed: its ceiling goes, and the
+        measurement becomes the pin, never a ceiling below the target."""
+        pins = json.loads(json.dumps(PINS))
+        pins["pins"][0].update(value=400, ceiling=500)
+        _code, out = run_gate(SWEEP, pins, "--emit-pins")
+        row = next(p for p in json.loads(out)["pins"]
+                   if ssg.pin_key(p) == "WIDE/T1/used_total")
+        self.assertEqual(row, {"arm": "WIDE", "threads": 1, "metric": "used_total",
+                               "value": 376})
+
     def test_a_shrink_asks_for_a_re_pin(self):
         """A pin left above the truth is how drift hides: the next growth is free."""
         pins = json.loads(json.dumps(PINS))
