@@ -27,12 +27,12 @@ Noise links <security/noise-link>
 :caption: "Legend: vermillion = peer, blue = frame, sky blue = record, green = vertex."
 flowchart LR
     accTitle: Who a frame is from, and what it may do
-    accDescr: A peer sends a frame over a link, which may be a Noise link that admits only holders of its pre-shared key. The application's subject lookup turns the inbound link into a subject token. The vertex's effective ACL, its own entries plus inherited ones, grants or refuses the operation's right. A refused operation answers ERROR access denied.
+    accDescr: A peer sends a frame over a link, which may be a Noise link that admits only holders of its pre-shared key. The application's subject lookup turns the inbound link into a subject token. The vertex's effective ACL, its own entries plus inherited ones, grants or refuses the operation's right. A refused operation answers ERROR access denied at the vertex, or NOT_FOUND when the hop is refused at a mount.
     P[[peer]]:::peer ==>|"Noise or plain link"| F[/"FWD frame"/]:::frame
     F -->|"inbound link"| L{"subject lookup"}
     L -->|"subject, now"| A["effective ACL"]:::record
     A -->|"grants the right"| V("vertex"):::vertex
-    A -->|"refuses"| E["ERROR access denied"]
+    A -->|"refuses"| E["ERROR access denied, or NOT_FOUND at a mount"]
 ```
 
 ## When you need it
@@ -56,8 +56,9 @@ frame forwarded on leaves one link's protection and enters the next; nothing her
 **The owner is local.** Only the node's own application, the empty caller context, writes
 `:acl`. No remote subject can grant itself rights.
 
-**Failures are values.** A refused operation answers `ERROR{tr::access::denied}`. A Noise link
-answers nothing in clear: every failure there is a silent drop and one counter step.
+**Failures are values.** An operation refused at a vertex answers `ERROR{tr::access::denied}`; a hop
+refused at a mount's connection vertex answers `NOT_FOUND`, and a delivery refused there is dropped.
+A Noise link answers nothing in clear: every failure there is a silent drop and one counter step.
 
 ## Cost
 
