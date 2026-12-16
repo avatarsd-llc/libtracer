@@ -275,6 +275,10 @@ struct rep_t {
                      idle, seen, want);
         return rep_t{};
     }
+    // An accept on the server's side does not mean the dialer's connect turn has run, and a
+    // send before it is a counted drop (#2857): every sender starts from an up link.
+    for (std::size_t i = 0; i < active; ++i)
+        for (int t = 0; t < 3000 && !dialers[i]->link_up(); ++t) std::this_thread::sleep_for(1ms);
 
     const std::vector<std::byte> payload(kFrameBytes, std::byte{0x5A});
     std::atomic<bool> go{false};

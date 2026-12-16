@@ -157,6 +157,9 @@ struct client_t {
                                                           tr::net::tcp_config_t{})) {
         link->set_receiver(sink);
         link->start_receiving();
+        // A send before the connect completes is a counted drop (#2857): every case sends
+        // on an up link.
+        (void)tr::testing::wait_until_up(*link);
     }
     /** @brief Counts the frames this session receives. */
     struct sink_t {
