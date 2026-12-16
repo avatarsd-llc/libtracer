@@ -679,7 +679,7 @@ A scatter-gather-capable transport walks the rope at egress (zero-copy). A flat-
 
 **Rule**: there is **no capability flag** — the choice is made by virtual dispatch, at the transport, and the caller never branches on it. The scatter-gather legs hand the rope's spans to the overload `transport_t::send(std::span<const std::span<const std::byte>>)`. A transport with native scatter-gather **overrides** it and writes the spans as one `sendmsg`/`writev` (`transport_udp`, `transport_tcp`, `transport_ws`, `transport_quic`, `transport_webtransport`); a flat-buffer-only transport — `transport_can`, and any embedder's — inherits the base-class default, which gathers the spans into one temporary and re-enters the contiguous `send`, paying exactly one copy ([`core/include/libtracer/transport.hpp:transport_t::send(std::span<const std::span<const std::byte>> iov)`](https://github.com/avatarsd-llc/libtracer/blob/main/core/include/libtracer/transport.hpp)). That default draws its temporary from the failable `block_source_t` seam and **drops** the frame on an exhausted heap rather than aborting a no-exceptions build (#477/#848) — the forward hot path reaches it.
 
-`rope_t::flatten()` is the caller-side spelling of the same copy; `rope_t::materialize` (`core/include/libtracer/rope.hpp`) hands back a single-link rope's link untouched and falls back to `flatten` only when the rope has more than one link. No delivery leg calls either since the COMPACT form was retired ([#1951](https://github.com/avatarsd-llc/libtracer/issues/1951)): every delivery hands its spans to the scatter-gather overload. The *direct* flatten callers are all ingress/ownership-side (`core/src/tlv_view.cpp`, `core/src/op_resolve_view.cpp`).
+`rope_t::flatten()` is the caller-side spelling of the same copy; `rope_t::materialize` (`core/include/libtracer/rope.hpp`) hands back a single-link rope's link untouched and falls back to `flatten` only when the rope has more than one link. No delivery leg calls either: every delivery hands its spans to the scatter-gather overload. The *direct* flatten callers are all ingress/ownership-side (`core/src/tlv_view.cpp`, `core/src/op_resolve_view.cpp`).
 
 ### DMA cache-coherency races
 
@@ -721,3 +721,10 @@ The "expose an endpoint backed by `&my_uint32` directly" pattern — both bindin
 - Per-substrate allocation and destruction details — see [09-memory-substrate.md](09-memory-substrate.md).
 - Transport-level framing (when bytes form a complete TLV) — see [10-module-catalog.md](10-module-catalog.md).
 - Memory-pressure policy — see [09-memory-substrate.md](09-memory-substrate.md) §pressure and pool exhaustion.
+
+## History
+
+:::{dropdown} How views and ownership got here
+- No delivery leg calls `rope_t::flatten()` or `rope_t::materialize` since the COMPACT form was
+  retired ([#1951](https://github.com/avatarsd-llc/libtracer/issues/1951)).
+:::

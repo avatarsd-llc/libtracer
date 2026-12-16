@@ -123,7 +123,7 @@ These are required down to profile P0, the in-process build. "Required" does not
 | `transport_ble_gatt` | transport | BLE GATT characteristics | future |
 | `transport_rdma` | transport | RDMA (ibverbs) | future |
 
-**The bus tier is its own module.** Peer-named links — per-peer addressing, in-band peer enumeration, the peer-named receiver and the two peer-lifecycle notifiers ([ADR-0044 — stateless transport peer enumeration](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0044-stateless-transport-peer-enumeration-separate-paths-client-side-identity.md)) — are selected independently of *which* transports a node loads, because whether a `tcp`/`ws` listener is peer-named is a wiring-time choice inside a translation unit a point-to-point node still compiles for its flat half. So the selector is a configuration member rather than a translation-unit list: `tr::graph::default_config_t::kBusLinks`, `false` by default since v0.17.0 ([#1670](https://github.com/avatarsd-llc/libtracer/issues/1670)) and bound `true` by an override fragment on a node that needs the tier, closes it out — measured **−2,078 B of flash** and **±0 B of `.bss`** on rv32 (`-Os`, GCC 15.2), and asking for a bus on such a build is refused at build time (`transport_can`) or at bring-up (`ok() == false`, `TYPE_MISMATCH` from the SPEC factory) rather than quietly served flat. This is [ADR-0047](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0047-build-time-closed-module-sets-compile-time-seams.md) §1's link-time module selection expressed through §Consequences' configuration surface; §4's ruling that peer wiring stays a *virtual* is untouched, and nothing here is templated over a transport list. See [modules/transport.md](https://github.com/avatarsd-llc/libtracer/blob/main/docs/modules/transport.md) §"Closing the bus module out at build time".
+**The bus tier is its own module.** Peer-named links — per-peer addressing, in-band peer enumeration, the peer-named receiver and the two peer-lifecycle notifiers ([ADR-0044 — stateless transport peer enumeration](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0044-stateless-transport-peer-enumeration-separate-paths-client-side-identity.md)) — are selected independently of *which* transports a node loads, because whether a `tcp`/`ws` listener is peer-named is a wiring-time choice inside a translation unit a point-to-point node still compiles for its flat half. So the selector is a configuration member rather than a translation-unit list: `tr::graph::default_config_t::kBusLinks`, `false` by default ([#1670](https://github.com/avatarsd-llc/libtracer/issues/1670)) and bound `true` by an override fragment on a node that needs the tier, closes it out — measured **−2,078 B of flash** and **±0 B of `.bss`** on rv32 (`-Os`, GCC 15.2), and asking for a bus on such a build is refused at build time (`transport_can`) or at bring-up (`ok() == false`, `TYPE_MISMATCH` from the SPEC factory) rather than quietly served flat. This is [ADR-0047](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0047-build-time-closed-module-sets-compile-time-seams.md) §1's link-time module selection expressed through §Consequences' configuration surface; §4's ruling that peer wiring stays a *virtual* is untouched, and nothing here is templated over a transport list. See [modules/transport.md](https://github.com/avatarsd-llc/libtracer/blob/main/docs/modules/transport.md) §"Closing the bus module out at build time".
 
 **The reassembly-buffer rule.** A multi-frame reassembly buffer is a **transport-plane** concern, not an L0 one, because it composes L1 views into a rope exactly as any transport does. Placing it at L0 would make an L0 type reference the L1 rope it assembles, which the layer model forbids ([ADR-0048 — one wire-grammar core behind a chunk cursor](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0048-one-wire-grammar-chunk-cursor-rope-aware-decode.md)). Its bounding behaviour follows the same discipline as every other libtracer resource: structure is drawn from an injected resource, the live group count is bounded by configuration, and overflow evicts the oldest group and increments a `dropped_groups` counter. A constrained node therefore degrades by a bounded drop rather than by unbounded growth, and no magic number appears anywhere in the buffer.
 
@@ -167,7 +167,7 @@ IS settled, and is normative or near-normative where it lives:
 split the transports have** — Espressif's `mdns` component on esp-idf, Avahi/Bonjour (or a small
 built-in responder) on POSIX hosts, and **nothing at all in a browser**, which cannot do mDNS.
 That last one is not a gap in the module; it is a property of the formation flow, and
-[13 — Network formation](13-network-formation.md) §Discovery now states it.
+[13 — Network formation](13-network-formation.md) §Discovery states it.
 
 ### Security
 
@@ -502,3 +502,10 @@ This catalog does not fix:
 - Per-module memory footprint. [00-overview.md](00-overview.md) §everything is a module carries the rough envelope.
 
 The catalog is the **inventory of pieces and how they compose**. The byte-level wire format and the graph behaviour are independent of any module structure: an implementation may be one monolithic source file and still conform. The module split is an implementation discipline that keeps a node as small as its deployment warrants.
+
+## History
+
+:::{dropdown} How the module catalog got here
+- `tr::graph::default_config_t::kBusLinks` is `false` by default since v0.17.0
+  ([#1670](https://github.com/avatarsd-llc/libtracer/issues/1670)).
+:::
