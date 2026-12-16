@@ -196,6 +196,16 @@ void the_descriptor_decides_the_shape() {
           "the SAME bytes against dt_ns != 0 read as four samples — the descriptor decides");
     check(as_uniform->sample_time_ns(1) == kBase + 1000,
           "... and derive from the rate, since a uniform batch carries no offsets");
+
+    // A wire base of 0 with negative offsets: `read_batch` pins `base_ns >= 0`, but the signed
+    // i32 offset does not survive that guarantee, so a peer can deliver times BEFORE the epoch
+    // origin (#1580). They derive exactly; nothing overflows.
+    std::vector<std::byte> before;
+    tr::wire::emit_batch(before, 0, s.spans, std::array<std::int32_t, 3>{-3000, -2000, -1000});
+    const auto early = decode_all(before);
+    const auto e = early ? tr::wire::read_batch(*early, /*dt_ns=*/0) : std::nullopt;
+    check(e.has_value() && e->sample_time_ns(0) == -3000 && e->sample_time_ns(2) == -1000,
+          "a base of 0 with negative offsets derives times before the epoch origin, exactly");
 }
 
 /**
@@ -203,8 +213,8 @@ void the_descriptor_decides_the_shape() {
  *
  * `read_batch` pins `base_ns >= 0`, so no peer can reach this — but `batch_view_t` is a public
  * aggregate a caller may fill from a non-wire source, and the rate arm's headroom used to be
- * spelled `int64max - base_ns`, which is signed overflow for any negative base. Same defect
- * #1580 fixed in the playout re-prime, one designated initialiser away.
+ * spelled `int64max - base_ns`, which is signed overflow for any negative base: the same
+ * defect as #1580 (a negative derived time overflowed a headroom subtraction).
  */
 void a_uniform_derivation_survives_a_negative_base() {
     std::printf("§4.2.1 uniform — a negative base derives, it does not overflow (#1600):\n");

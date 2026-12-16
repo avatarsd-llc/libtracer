@@ -3256,17 +3256,6 @@ if(NOT MSVC)
 endif()
 add_test(NAME batch_caller_warnings COMMAND batch_caller_warnings_test)
 
-# RFC-0025 §4.7 (#1546) — the reference PLAYOUT helper (playout.hpp): the receiver-side
-# derivation of the one clock never transmitted. Pins what it derives (uniform times as
-# arithmetic over the descriptor's rate at 0 B/sample, non-uniform out of the packed i32 run,
-# late flagged against the CALLER's now) and what its ruled scope REFUSES — no reorder, no
-# drop, no de-jitter, no pacing — plus the zero-allocation claim, with a live-counter positive
-# control. Host tests only: a receiver-side derivation has no wire-observable bytes.
-add_executable(playout_test playout_test.cpp)
-target_link_libraries(playout_test PRIVATE libtracer)
-libtracer_test_warnings(playout_test)
-add_test(NAME playout COMMAND playout_test)
-
 # #1583 — the #873 phase-3 READ-BACK encoders. `folded_read_backend_test` pins the `:children`
 # FOLD and `graph_value_backend_test` the write-path flatten; the other ten `view::over_bytes`
 # migrations in graph.cpp were unpinned, so reverting one to the one-argument (global-heap)
@@ -3522,7 +3511,6 @@ foreach(_serial IN ITEMS
         egress                      # wall-clock bound: two sends past a stuck writer < 50 ms
         frozen_peer                 # 200 ms sleeps, then asserts the poll thread kept up
         server_broadcast_unlocked   # client reads under a 300 ms SO_RCVTIMEO
-        playout                     # wall-clock bound: a batch returns in < 200 ms
 )
     if(TEST ${_serial})
         set_tests_properties(${_serial} PROPERTIES RUN_SERIAL TRUE)
