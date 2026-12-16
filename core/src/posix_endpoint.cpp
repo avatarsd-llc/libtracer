@@ -264,7 +264,7 @@ write_result_t stream_endpoint_t::write_all(int fd, std::span<const std::byte> b
 }
 
 write_result_t stream_endpoint_t::write_all_iov(int fd, std::span<const ::iovec> vec) {
-    if (fd < 0) return {write_outcome_t::FAILED, 0};
+    if (fd < 0) return {write_outcome_t::GONE, 0};
     std::size_t moved = 0;  // bytes of this record on the socket
     std::size_t i = 0;      // the first entry not yet fully written
     std::size_t skip = 0;   // bytes of entry i already written
@@ -289,7 +289,7 @@ write_result_t stream_endpoint_t::write_all_iov(int fd, std::span<const ::iovec>
             const write_fault_t fault = classify_write_fault(n);
             if (fault == write_fault_t::STALLED) return {write_outcome_t::STALLED, moved};
             if (fault == write_fault_t::PEER_GONE)
-                return {write_outcome_t::FAILED, moved};  // dead socket → drop the rest
+                return {write_outcome_t::GONE, moved};  // dead socket → drop the rest
             // Our call, not the peer: counted. Before the record's first byte that costs the
             // record alone; after it, the egress condemns the peer, since half a record leaves
             // the peer's framing out of step (#3130).
@@ -311,7 +311,10 @@ namespace {
 /** @brief A write result as one egress turn: a stalled write holds the frame, a failed one
  *         abandons it. */
 egress_step_t step_of(const write_result_t& r) noexcept {
-    return {r.moved, r.outcome == write_outcome_t::STALLED, r.outcome == write_outcome_t::FAILED};
+    return {.moved = r.moved,
+            .held = r.outcome == write_outcome_t::STALLED,
+            .failed = r.outcome >= write_outcome_t::FAILED,
+            .gone = r.outcome == write_outcome_t::GONE};
 }
 
 /**
@@ -343,19 +346,13 @@ egress_step_t stream_endpoint_t::write_gather(int fd, std::span<const ::iovec> v
 egress_step_t stream_endpoint_t::write_frame(int fd, const egress_frame_t& f, std::size_t off) {
     // One gathered write from byte off: the head the frame copied, then a kept value's
     // links straight from the published block (RFC-0028 §6.9).
-    std::array<std::span<const std::byte>, kMaxInlineIov> inline_spans;
     std::array<::iovec, kMaxInlineIov> inline_vec;
-    iov_table_t<std::span<const std::byte>> spans(inline_spans, *io_src_);
     iov_table_t<::iovec> table(inline_vec, *io_src_);
-    std::span<const std::byte>* const sp = spans.acquire(f.span_count());
     ::iovec* const vec = table.acquire(f.span_count());
     // Refused before a byte moved: a shed frame, never a desync (off == 0), or a condemned
     // peer when the frame was already part-written.
-    if (sp == nullptr || vec == nullptr) return {0, false, true};
-    const std::size_t n = f.spans_from(off, sp);
-    for (std::size_t k = 0; k < n; ++k)
-        vec[k] = ::iovec{const_cast<std::byte*>(sp[k].data()), sp[k].size()};
-    return write_gather(fd, std::span<const ::iovec>(vec, n));
+    if (vec == nullptr) return {0, false, true};
+    return write_gather(fd, std::span<const ::iovec>(vec, f.spans_from(off, vec)));
 }
 
 std::size_t stream_endpoint_t::retained_parts(std::span<std::span<const std::byte>> parts,
@@ -751,6 +748,14 @@ read_tally_t* slot_server_t::inbound_tally() noexcept {
     return tally_of(slots_[delivering_.index]->read_tally);
 }
 
+void slot_server_t::close_after_flush(session_base_t& s, bool force) {
+    // Against flush_peer's half, both fenced: either the flush sees the mark, or this sees
+    // the socket no longer full. A second call finds the mark and stops waiting.
+    const bool again = s.condemned.exchange(true, std::memory_order_relaxed);
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    if (force || again || !s.egress.wants_write()) condemn_fd(s.fd.load(std::memory_order_relaxed));
+}
+
 bool slot_server_t::close_peer(std::string_view peer) {
     // Shutdown-only under peers_m_; the driving thread's next pass observes the close and runs
     // the IDENTICAL remote-FIN teardown — no duplicate logic, and no off-thread touch of the
@@ -760,8 +765,7 @@ bool slot_server_t::close_peer(std::string_view peer) {
     for (const mem::poly_ptr_t<session_base_t>& s : slots_) {
         if (!s->open.load(std::memory_order_relaxed) || s->name_view() != peer) continue;
         on_closing(*s, false);
-        condemn_fd(s->fd.load(std::memory_order_relaxed));
-        s->condemned.store(true, std::memory_order_relaxed);  // no longer listed (#2970)
+        close_after_flush(*s, false);  // no longer listed (#2970)
         return true;
     }
     return false;
@@ -795,11 +799,14 @@ std::uint64_t slot_server_t::sweep(std::uint64_t now, std::uint64_t deadline) {
                  .frozen(pending || tx_owed || rx_owed,
                          pending || (!tx && tx_owed) || (!rx && rx_owed), s->live_since))
             continue;
-        if (pending) on_closing(*s, true);
-        condemn_fd(fd);  // the driving thread's next pass runs the remote-FIN teardown
-        s->condemned.store(true, std::memory_order_relaxed);  // no longer listed (#2970)
+        // A frozen peer is shut at once; a pending one hears the kind's last word first. The
+        // driving thread's next pass runs the remote-FIN teardown; no longer listed (#2970).
+        // A session already closing is not told or counted twice: this call only shuts it.
+        const bool again = s->condemned.load(std::memory_order_relaxed);
+        if (pending && !again) on_closing(*s, true);
+        close_after_flush(*s, !pending);
         s->live_since = now;
-        ++closed;
+        closed += again ? 0U : 1U;
     }
     frozen_closed_.fetch_add(closed, std::memory_order_relaxed);
     sw.due(held.next);
@@ -828,7 +835,7 @@ void slot_server_t::send_one(session_base_t& s, function_ref_t<egress_frame_t*()
     if (c == nullptr) return;
     std::uint32_t bytes = 0;
     for (const ::iovec& v : rec) bytes += static_cast<std::uint32_t>(v.iov_len);
-    const bool took = r.shed == 0;
+    const bool took = r.shed == r.displaced + r.abandoned;  // this call's own frame
     c->tx_frames.fetch_add(took ? 1U : 0U, std::memory_order_relaxed);
     c->tx_bytes.fetch_add(took ? bytes : 0U, std::memory_order_relaxed);
     c->tx_drops.fetch_add(r.shed, std::memory_order_relaxed);
@@ -872,6 +879,9 @@ void slot_server_t::flush_peer(session_base_t& s) {
     note_egress(r);
     if (session_counters_t* c = counters_of(s))
         c->tx_drops.fetch_add(r.shed, std::memory_order_relaxed);
+    // A session closing behind a full socket is shut once its flush wrote the rest.
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    if (s.condemned.load(std::memory_order_relaxed) && !s.egress.wants_write()) condemn();
     disarm_flushed(s, s.egress);
 }
 
@@ -1050,12 +1060,12 @@ void slot_server_t::service_peer(session_base_t& s) {
     // the WS handshake and then frame ingress. Either may tear this slot down in the hook.
     // A session whose egress holds a frame is not read (#3154): the wait already leaves it out
     // (its `pauses_read`), and a frame held by this very turn's flush is caught here. Its
-    // requests wait in TCP, whose window closes, so the reply each one gets is never shed.
+    // requests wait in TCP, whose window closes. The WS server also waits out an egress busy
+    // on another thread (egress_peer_t::busy), so the reply each request gets is never shed.
     if (s.egress.wants_write()) return;
     s.rx_moved.store(true, std::memory_order_relaxed);
-    errno = 0;  // a close with errno still 0 is the peer's own, or the framing's
-    if (!on_readable(s, fd))
-        teardown_slot(s, errno != 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR);
+    const read_end_t end = on_readable(s, fd);
+    if (end < read_end_t::DRAINED) teardown_slot(s, end == read_end_t::FAILED);
     // What the peer still owes after the read, for the liveness check (#2198).
     // Release: published after rx_moved, so a check that sees the debt sees the progress.
     s.rx_owed.store(mid_frame(s), std::memory_order_release);

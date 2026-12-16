@@ -101,6 +101,47 @@ std::size_t read_n(int fd, std::size_t n, std::chrono::milliseconds budget) {
     return got;
 }
 
+/** @brief No byte arrives on @p fd within @p quiet: nothing was sent twice. */
+bool stays_quiet(int fd, std::chrono::milliseconds quiet) {
+    pollfd pfd{.fd = fd, .events = POLLIN, .revents = 0};
+    return ::poll(&pfd, 1, static_cast<int>(quiet.count())) == 0;
+}
+
+/** @brief Close @p fd with a reset (`SO_LINGER` 0), not a FIN. */
+void reset_close(int fd) {
+    const linger l{.l_onoff = 1, .l_linger = 0};
+    (void)::setsockopt(fd, SOL_SOCKET, SO_LINGER, &l, sizeof(l));
+    ::close(fd);
+}
+
+/** @brief Server frames read off a stream: replies (a @ref kReplyBytes payload) apart from
+ *         the rest. */
+struct frame_counter_t {
+    std::vector<std::byte> rest;
+    std::size_t replies = 0;
+    std::size_t others = 0;
+    /** @brief Count every whole frame in @p got. */
+    void feed(std::span<const std::byte> got) {
+        rest.insert(rest.end(), got.begin(), got.end());
+        std::size_t at = 0;
+        for (;;) {
+            if (rest.size() - at < 2) break;
+            std::size_t len = std::to_integer<std::size_t>(rest[at + 1]) & 0x7FU;
+            std::size_t head = 2;
+            if (len == 126) {
+                if (rest.size() - at < 4) break;
+                len = (std::to_integer<std::size_t>(rest[at + 2]) << 8) |
+                      std::to_integer<std::size_t>(rest[at + 3]);
+                head = 4;
+            }
+            if (rest.size() - at < head + len) break;
+            (len == kReplyBytes ? replies : others) += 1;
+            at += head + len;
+        }
+        rest.erase(rest.begin(), rest.begin() + static_cast<std::ptrdiff_t>(at));
+    }
+};
+
 constexpr std::string_view kUpgrade =
     "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
     "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n";
@@ -174,6 +215,7 @@ void fast_writer_case(std::size_t total, std::size_t burst) {
     const std::size_t got = read_n(fd, total * kReplyWire, 20s);
     writer.join();
     check(got == total * kReplyWire, "every request got exactly one reply");
+    check(stays_quiet(fd, 100ms), "and no reply came twice");
     check(e.requests.load() == total, "every request was read");
     check(e.server.drop_stats().dropped_tx == 0, "and no reply was shed");
     ::close(fd);
@@ -215,7 +257,7 @@ void close_counts_lost_case() {
         if (!write_all(fd, frame.data(), frame.size())) break;
     }
     std::this_thread::sleep_for(100ms);
-    ::close(fd);  // the peer is gone with its replies still held
+    reset_close(fd);  // the peer is gone with its replies still held, mid-frame
     const auto deadline = std::chrono::steady_clock::now() + 5s;
     while (down.calls.load() == 0 && std::chrono::steady_clock::now() < deadline)
         std::this_thread::sleep_for(5ms);
@@ -227,7 +269,70 @@ void close_counts_lost_case() {
     check(stats.lost == down.lost.load(), "what it still held is counted on its departure");
     check(stats.lost + server.drop_stats().dropped_tx > 0,
           "every reply it lost is counted: still held at the close, or shed by the failed write");
-    check(stats.cut_frame + stats.socket_error <= 1, "one close cause at most");
+    check(stats.cut_frame == 1, "the close is counted as a cut frame");
+    check(stats.socket_error == 0, "and not as a socket error");
+}
+
+/** @brief A peer that resets while nothing of ours is held is a socket-error close. */
+void reset_with_nothing_held_case() {
+    std::printf("-- a reset with nothing held is a socket-error close, nothing lost\n");
+    echo_server_t e;
+    const int fd = tcp_connect(e.server.local_port());
+    check(fd >= 0 && handshake(fd), "the client is upgraded");
+    const auto frame = request_frame();
+    check(write_all(fd, frame.data(), frame.size()), "one request sent");
+    check(read_n(fd, kReplyWire, 5s) == kReplyWire, "its reply read");
+    reset_close(fd);
+    const auto deadline = std::chrono::steady_clock::now() + 5s;
+    while (e.server.stats().socket_error == 0 && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::sleep_for(5ms);
+    const auto stats = e.server.stats();
+    check(stats.socket_error == 1, "the reset is counted as a socket error");
+    check(stats.cut_frame == 0 && stats.lost == 0, "with no frame cut and none lost");
+}
+
+/**
+ * @brief Another thread broadcasts on a vertex lane the whole time, so it often holds the
+ *        session's writer role while the session's requests arrive: still one reply each.
+ */
+void concurrent_broadcaster_case() {
+    std::printf("-- a broadcaster on another thread: one reply per request, none shed\n");
+    echo_server_t e;
+    const int fd = tcp_connect(e.server.local_port());
+    check(fd >= 0 && handshake(fd), "the client is upgraded");
+    std::atomic<bool> stop{false};
+    std::thread broadcaster([&] {
+        static const int vertex = 0;
+        const tr::graph::delivery_lane_t lane{.key = &vertex, .depth = 1, .reliable = false};
+        const std::array<std::byte, 16> tick{};
+        const tr::graph::value_ref_t value = tr::graph::value_ref_t::adopt(
+            tr::graph::value_t::make_copy(tick, tr::mem::heap_source()));
+        while (!stop.load())
+            e.server.send(std::span<const std::span<const std::byte>>{}, *value, lane);
+    });
+    constexpr std::size_t kTotal = 500;
+    const auto frame = request_frame();
+    std::thread writer([&] {
+        for (std::size_t i = 0; i < kTotal; ++i)
+            if (!write_all(fd, frame.data(), frame.size())) return;
+    });
+    frame_counter_t count;
+    std::array<std::byte, 16384> chunk{};
+    const auto deadline = std::chrono::steady_clock::now() + 20s;
+    while (count.replies < kTotal && std::chrono::steady_clock::now() < deadline) {
+        pollfd pfd{.fd = fd, .events = POLLIN, .revents = 0};
+        if (::poll(&pfd, 1, 25) <= 0) continue;
+        const ssize_t r = ::recv(fd, chunk.data(), chunk.size(), 0);
+        if (r <= 0) break;
+        count.feed(std::span<const std::byte>(chunk.data(), static_cast<std::size_t>(r)));
+    }
+    stop.store(true);
+    broadcaster.join();
+    writer.join();
+    std::printf("   %zu replies, %zu broadcasts\n", count.replies, count.others);
+    check(count.replies == kTotal, "every request got exactly one reply");
+    check(e.requests.load() == kTotal, "every request was read");
+    ::close(fd);
 }
 
 }  // namespace
@@ -238,5 +343,7 @@ int main() {
     fast_writer_case(2000, 16);
     fast_writer_case(2000, 32);
     close_counts_lost_case();
+    reset_with_nothing_held_case();
+    concurrent_broadcaster_case();
     return tr::testing::summary("ws_reply_backpressure_test");
 }

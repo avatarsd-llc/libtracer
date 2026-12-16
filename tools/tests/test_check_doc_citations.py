@@ -136,6 +136,12 @@ class HistoricalGenreTest(unittest.TestCase):
                     "docs/research/2026-07-04-architecture-deepening-review.md"):
             self.assertTrue(cdc.is_historical(rel), rel)
 
+    def test_a_changelog_of_released_entries_is_historical(self):
+        for rel in ("CHANGELOG.md", "core/CHANGELOG.md",
+                    "integrations/esp-idf/libtracer/CHANGELOG.md"):
+            self.assertTrue(cdc.is_historical(rel), rel)
+        self.assertFalse(cdc.is_historical("core/changelog.d/2152.added.md"))
+
     def test_the_living_doc_surfaces_are_not(self):
         for rel in ("CONTEXT.md", "docs/modules/transport.md", "docs/reference/00-overview.md",
                     "docs/design/allocation-and-backpressure.md", "docs/getting-started.md",

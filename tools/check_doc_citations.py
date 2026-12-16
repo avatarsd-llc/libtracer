@@ -521,8 +521,10 @@ HISTORICAL_GENRES = ("docs/adr/", "docs/spec/", "docs/research/")
 
 
 def is_historical(rel: str) -> bool:
-    """True when `rel` (a repo-relative posix path) is a dated record, not a live doc."""
-    return rel.startswith(HISTORICAL_GENRES)
+    """True when `rel` (a repo-relative posix path) is a dated record, not a live doc. A
+    CHANGELOG.md holds released entries only (the unreleased ones are changelog.d fragments),
+    and a released entry is never edited, so it cites the tree as it stood too."""
+    return rel.startswith(HISTORICAL_GENRES) or rel.split("/")[-1] == "CHANGELOG.md"
 
 
 def all_docs() -> list:

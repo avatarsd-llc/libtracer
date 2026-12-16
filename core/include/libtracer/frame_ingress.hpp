@@ -83,6 +83,17 @@ struct ingress_header_t {
 };
 
 /**
+ * @brief How one @ref frame_ingress_t::read ended, ordered so that `>= DRAINED` is a stream
+ *        still open.
+ */
+enum class read_end_t : std::int8_t {
+    FAILED = -2, /**< @brief A read failed: the socket errored. The stream must close. */
+    CLOSED = -1, /**< @brief The peer closed the stream, or the framing refused it. */
+    DRAINED = 0, /**< @brief The socket had nothing more: the last read came up short. */
+    MORE = 1,    /**< @brief The last read filled everything it offered: more may wait. */
+};
+
+/**
  * @brief The frame-ingress state of one stream (see the file comment): the header being read,
  *        then the exact-length segment its body is received into.
  *
@@ -110,16 +121,15 @@ class frame_ingress_t {
      * @param rx      The receiving link's own source, which every body is drawn from.
      * @param framing The link's framing (see the file comment).
      * @param flags   The `recvmsg` flags: `MSG_DONTWAIT` (the default), for a link driven by
-     *                the wait module's readiness. A read that would block returns true with
-     *                the partial frame kept.
-     * @return The frames it handed up, 0 when the socket had no whole frame for it (it
-     *         would block, or a frame is still partial), or -1 when the stream must close: the
-     *         peer closed it, a read failed, or the framing said so.
+     *                the wait module's readiness. A read that would block ends
+     *                @ref read_end_t::DRAINED with the partial frame kept.
+     * @return How it ended (@ref read_end_t): the cause itself, never read back from `errno`
+     *         after the framing's handlers ran.
      */
     template <class Framing>
-    [[nodiscard]] int read(int fd, mem::mem_backend_t& rx, Framing& framing,
-                           int flags = MSG_DONTWAIT) {
-        int frames = 0;
+    [[nodiscard]] read_end_t read(int fd, mem::mem_backend_t& rx, Framing& framing,
+                                  int flags = MSG_DONTWAIT) {
+        bool full = true;
         for (bool more = true; more;) {
             // A body in progress takes its remaining bytes (or, refused by the source, this
             // scratch as throwaway space) and the header slot whatever follows. Between
@@ -141,9 +151,11 @@ class frame_ingress_t {
             msg.msg_iov = iov.data();
             msg.msg_iovlen = iov.size();
             const ::ssize_t n = ::recvmsg(fd, &msg, flags);
-            if (n <= 0)
-                return n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) ? frames
-                                                                                            : -1;
+            if (n == 0) return read_end_t::CLOSED;
+            if (n < 0)
+                return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR
+                           ? read_end_t::DRAINED
+                           : read_end_t::FAILED;
 
             const auto got = static_cast<std::size_t>(n);
             const std::size_t first = std::min(got, iov[0].iov_len);
@@ -155,11 +167,11 @@ class frame_ingress_t {
                 !between || done < 0
                     ? 0
                     : feed(std::span<const std::byte>(scratch.data(), second), rx, framing);
-            if (done < 0 || fed < 0) return -1;
-            frames += done + fed;
-            more = got == iov[0].iov_len + iov[1].iov_len && done + fed == 0;
+            if (done < 0 || fed < 0) return read_end_t::CLOSED;
+            full = got == iov[0].iov_len + iov[1].iov_len;
+            more = full && done + fed == 0;
         }
-        return frames;
+        return full ? read_end_t::MORE : read_end_t::DRAINED;
     }
 
     /**
