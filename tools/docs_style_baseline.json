@@ -430,7 +430,7 @@
  },
  "docs/modules/frame-codec.md": {
   "line-length": 4,
-  "own-site-link": 5
+  "own-site-link": 4
  },
  "docs/modules/fwd-router.md": {
   "avoid-phrase": 2,
@@ -480,43 +480,43 @@
  },
  "docs/reference/00-overview.md": {
   "avoid-phrase": 1,
-  "line-length": 51,
+  "line-length": 50,
   "own-site-link": 5
  },
  "docs/reference/02-graph-model.md": {
   "avoid-phrase": 2,
-  "line-length": 174,
-  "own-site-link": 58,
+  "line-length": 172,
+  "own-site-link": 55,
   "restatement": 4
  },
  "docs/reference/04-communication-flows.md": {
-  "line-length": 80,
+  "line-length": 78,
   "own-site-link": 17,
   "restatement": 2
  },
  "docs/reference/06-user-data-packing.md": {
-  "line-length": 59,
+  "line-length": 57,
   "own-site-link": 2
  },
  "docs/reference/07-host-embedding.md": {
-  "line-length": 56,
+  "line-length": 55,
   "own-site-link": 6,
   "restatement": 1
  },
  "docs/reference/08-views-and-ownership.md": {
-  "line-length": 108
+  "line-length": 106
  },
  "docs/reference/09-memory-substrate.md": {
   "avoid-phrase": 1,
-  "line-length": 167,
+  "line-length": 156,
   "own-site-link": 7
  },
  "docs/reference/10-module-catalog.md": {
-  "line-length": 55,
+  "line-length": 54,
   "own-site-link": 3
  },
  "docs/reference/11-vertex-roles-and-aggregation.md": {
-  "line-length": 92,
+  "line-length": 89,
   "own-site-link": 7
  },
  "docs/reference/12-deployment-profiles.md": {
@@ -537,16 +537,16 @@
   "line-length": 1
  },
  "docs/reference/17-reclamation-policy.md": {
-  "line-length": 31
+  "line-length": 30
  },
  "docs/reference/18-composition-over-the-network.md": {
   "avoid-phrase": 7,
-  "line-length": 4,
+  "line-length": 3,
   "own-site-link": 20,
   "restatement": 1
  },
  "docs/reference/19-transports-are-vertices.md": {
-  "line-length": 13,
+  "line-length": 12,
   "own-site-link": 7
  },
  "docs/reference/20-bindings-map.md": {
@@ -568,7 +568,7 @@
  },
  "docs/reference/README.md": {
   "avoid-phrase": 1,
-  "line-length": 30
+  "line-length": 29
  },
  "docs/research/2026-07-04-architecture-deepening-review.md": {
   "line-length": 23
