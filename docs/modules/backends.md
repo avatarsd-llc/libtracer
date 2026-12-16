@@ -45,7 +45,7 @@ heap), and returns `nullptr` when full — the BACKPRESSURE signal. `pool_t` is 
 synchronized; `synchronized_pool_t<Sync>` (`core/include/libtracer/mem_pool.hpp:synchronized_pool_t`)
 composes over it and guards the free list with a **compile-time guard**, which is
 what any shared seam needs — a segment self-routes its reclaim on whatever thread drops the
-last reference, concurrent with a writer's `alloc`. Since RFC-0028 slice 10 the guard is the
+last reference, concurrent with a writer's `alloc`. The guard is the
 SAME `tr::guard` trait the last-known-value slot uses, and `synchronized_pool_t<>` binds
 the build's one `tr::graph::guard_t`: the host `tr::mutex_guard_t` (a bounded spin, then a
 nap) or, on ESP-IDF, the interrupt-masked `tr::esp::critical_guard_t`
@@ -175,11 +175,6 @@ segment can outlive the router that drew it.
 
 ```{doxygenfunction} tr::mem::detached_reclaimer
 ```
-
-The standard-`Allocator` face that used to sit here, `source_allocator_t`, was retired in
-[#1783](https://github.com/avatarsd-llc/libtracer/issues/1783): it threw on exhaustion, and
-nothing in core used it once the core containers (`block_array_t` and its siblings) took over
-its sites.
 
 ```{doxygenclass} tr::mem::block_array_t
 :members:
@@ -521,6 +516,16 @@ classDiagram
   must match the originating `try_alloc` call — that is what lets a bump or pool source
   carry no per-block header. A mismatched pair corrupts the source's accounting rather
   than failing loudly.
+
+## History
+
+:::{dropdown} How the backends got here
+- Since RFC-0028 slice 10 the guard is the SAME `tr::guard` trait the last-known-value slot uses.
+- The standard-`Allocator` face that used to sit here, `source_allocator_t`, was retired in
+  [#1783](https://github.com/avatarsd-llc/libtracer/issues/1783): it threw on exhaustion, and
+  nothing in core used it once the core containers (`block_array_t` and its siblings) took over its
+  sites.
+:::
 
 See: [segment](segment.md), [views](views.md), [interface map](interface-map.md),
 [failable allocation and backpressure](../design/allocation-and-backpressure.md).

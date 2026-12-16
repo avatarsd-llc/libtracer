@@ -281,25 +281,18 @@ Signature source: `core/include/libtracer/fwd_router.hpp:fwd_router_t::originate
   consumer that did not need contiguity. `m` must stay alive while its span is read.
 - **The default delivery leg copies nothing.** A full-route `FWD{WRITE}` fan-out scatter-gathers a
   fresh stack head, the stored return-route bytes, an empty `src`, and one span per link of the
-  stored value (`core/src/fwd_router.cpp:fwd_router_t::deliver_remote`). No delivery leg flattens
-  since the `COMPACT` leg that did was retired (#1951).
-- **All rope flattens on the forward AND terminus paths draw from the injected seam.** `flat`
-  started (#730) as the router's own four sites — the two ingress control-frame sub-rope flattens,
-  the cold bus-name rejection flatten, and the per-delivery `COMPACT` egress one; only the
-  bus-name rejection site survives the retirement of COMPACT (#1951). The terminus half
-  was not covered: the resolver's rope-tier flattens, one call below `resolve_terminus_rope`, took
-  `rope_t::materialize`'s default global-heap backend, so a **fragmented** request from a peer
-  allocated outside a bounded node's slab no matter what it had injected. The router now passes the
+  stored value (`core/src/fwd_router.cpp:fwd_router_t::deliver_remote`). No delivery leg flattens.
+- **All rope flattens on the forward AND terminus paths draw from the injected seam.** On the
+  router's own side `flat` covers the cold bus-name rejection flatten. The router passes the
   same pointer to its `op_resolver_t` (#766), which threads it through the rope-tier node reader,
   so one injection covers both paths. A refused terminus flatten is answered by value: an addressed
   `kind=ERROR STATUS{BACKPRESSURE}` reply, or — when the refusal hit the reply's own route bytes,
-  leaving no trustworthy address — a drop. Never a reply built on a short span. Since #793 it also
-  covers the rope tier's **single-link** ownership copy, which used to reach the global heap
-  through `view::over_bytes` — so `own_wire`'s two branches no longer allocate from two different
-  allocators depending on where the peer's fragmentation fell. Since #801 it covers the **span
+  leaving no trustworthy address — a drop. Never a reply built on a short span. It also
+  covers the rope tier's **single-link** ownership copy, so `own_wire`'s two branches allocate
+  from one allocator wherever the peer's fragmentation fell. It covers the **span
   (arena) tier's** `own_wire` as well — that tier's only allocating site, and the one a
   span-delivering child (a synchronous CAN/UART link) takes on every ordinary WRITE — so which
-  allocator a stored value's bytes come from no longer depends on which transport delivered the
+  allocator a stored value's bytes come from does not depend on which transport delivered the
   frame. What `flat` still does **not**
   cover: the terminus arena (that is `rx`'s nothrow `block_source_t`, bounded by a different seam,
   not unbounded) and the reply head segment (genuinely unbounded on both tiers; it answers
@@ -309,8 +302,7 @@ Signature source: `core/include/libtracer/fwd_router.hpp:fwd_router_t::originate
 - **Delivery drops rather than aborts on the value path.** The flatten,
   frame build and `iovec` reserve on the writer thread are all failable: each **drops that one
   delivery** — a subscriber misses a value under exhaustion, which is valid delivery behaviour —
-  instead of raising an exception that `-fno-exceptions` would turn into `abort()`. The label
-  store that used to be the named residual here went with COMPACT (#1951).
+  instead of raising an exception that `-fno-exceptions` would turn into `abort()`.
 - **Per-frame sinks are a function pointer plus a context, not `std::function`**
   ([ADR-0047 — build-time closed module sets and compile-time seams](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0047-build-time-closed-module-sets-compile-time-seams.md)).
   These fire on the per-frame receive path, where type-erasure machinery — code size, a heap
@@ -340,11 +332,10 @@ and no `role` key**: the module segment in the path fixes both the transport and
 `register_transport_type` (`core/src/transport_vertex.cpp:transport_vertex_t::register_transport_type(std::string_view kind, transport_factory_t factory,`) — that is how the QUIC module
 extends a node without this file ever learning about it.
 
-The superseded global spelling `write /net:children[] += SPEC{type, name, config}` was **retired**
-at [#492](https://github.com/avatarsd-llc/libtracer/issues/492) S7: the `client` and `listener`
-child types are no longer registered, so that write answers `SCHEMA_NOT_FOUND`. `:children[]` as an
-**enumeration** is untouched — `/net:children[]` still lists the modules and
-`/net/<module>:children[]` still lists a module's connections.
+The net plane registers no `client` or `listener` child type, so a
+`write /net:children[] += SPEC{type, name, config}` answers `SCHEMA_NOT_FOUND`. `:children[]` is
+an **enumeration**: `/net:children[]` lists the modules and `/net/<module>:children[]` lists a
+module's connections.
 
 **The write is ACL-gated.** It is gated today on the creator endpoint's ordinary vertex `WRITE`
 right and denied with `PERMISSION_DENIED` otherwise. Under
@@ -459,7 +450,7 @@ Inside the process a link is addressed by its connection vertex's handle (the ro
   re-added as a bus mount stops being bindable), and
   create/remove churn on a stable name set neither leaks a context nor lengthens the chain the
   bound hop walks. `receiver_ctx_count()` is the assertable form of the second, the twin of
-  `child_registry_t::size()` — which has had this rule since #494/#521.
+  `child_registry_t::size()`, which follows the same rule.
 - **A removed child's frames stop at the ingress (#2302).** A FWD frame that still arrives
   through a tombstoned receiver context, or through `on_frame` under a removed name, is dropped
   before any arm can forward or apply it. The `on_frame` door asks the registry once per frame
@@ -509,10 +500,8 @@ tested against hand-built frames with no live transport.
   is templated over a cursor concept and yields **offsets, never spans**, so the
   same logic serves a contiguous frame and a link-walking rope and the caller
   re-slices from its own cursor.
-- **`sink_slot_t`** (`tr::sink_slot_t` — layer-neutral since #1049, when L4 took its
-  three configuration seams into one; it has no `tr::net` spelling)
-  holds the router's reply-terminus sink (the inbound-FWD and raw-frame
-  observers that shared it were deleted, #2277). A sink is a
+- **`sink_slot_t`** (`tr::sink_slot_t` — layer-neutral; it has no `tr::net` spelling)
+  holds the router's reply-terminus sink. A sink is a
   `{function pointer, context}` pair set from a control thread and read on every
   transport receive thread, so the two halves have to be published as a unit: a
   torn read hands a newly installed function the previous sink's context, and
@@ -699,6 +688,34 @@ at the terminus, which is what makes a per-writer subject reachable at `peer_nam
 :project: libtracer
 :members:
 ```
+
+## History
+
+:::{dropdown} How the forward router got here
+- `child_registry_t::size()` has had the same churn rule since #494/#521.
+- `flat` started (#730) as the router's own four sites — the two ingress control-frame sub-rope
+  flattens, the cold bus-name rejection flatten, and the per-delivery `COMPACT` egress one.
+- The terminus half was not covered: the resolver's rope-tier flattens, one call below
+  `resolve_terminus_rope`, took `rope_t::materialize`'s default global-heap backend, so a
+  **fragmented** request from a peer allocated outside a bounded node's slab no matter what it had
+  injected. The router now passes the same pointer to its `op_resolver_t` (#766).
+- Since #793 `flat` also covers the rope tier's **single-link** ownership copy, which used to reach
+  the global heap through `view::over_bytes` — so `own_wire`'s two branches no longer allocate from
+  two different allocators depending on where the peer's fragmentation fell.
+- Since #801 `flat` covers the **span (arena) tier's** `own_wire` as well — so which allocator a
+  stored value's bytes come from no longer depends on which transport delivered the frame.
+- `tr::sink_slot_t` is layer-neutral since #1049, when L4 took its three configuration seams into
+  one.
+- The superseded global spelling `write /net:children[] += SPEC{type, name, config}` was **retired**
+  at [#492](https://github.com/avatarsd-llc/libtracer/issues/492) S7: the `client` and `listener`
+  child types are no longer registered, so that write answers `SCHEMA_NOT_FOUND`. `:children[]` as
+  an **enumeration** is untouched.
+- #1951 (delete COMPACT): only the bus-name rejection site of `flat` survives the retirement of
+  COMPACT (#1951). No delivery leg flattens since the `COMPACT` leg that did was retired (#1951).
+  The label store that used to be the named residual of the delivery-drop rule went with COMPACT
+  (#1951).
+- The inbound-FWD and raw-frame observers that shared the sink slot were deleted, #2277.
+:::
 
 ## See also
 

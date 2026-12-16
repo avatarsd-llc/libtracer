@@ -52,8 +52,7 @@ command line. A single-threaded node makes the guard free by binding `tr::no_gua
 its `libtracer/config_override.hpp`, which is what the footprint sentinels do
 (`core/tests/footprint/config/libtracer/config_override.hpp`). On a host the substrate test
 drives the guarded binding by naming it, under several threads
-(`core/tests/substrate_test.cpp:test_refcount_bindings_under_threads`). The old
-`LIBTRACER_NO_ATOMIC` macro was removed in #1722.
+(`core/tests/substrate_test.cpp:test_refcount_bindings_under_threads`).
 
 ## API reference
 
@@ -167,6 +166,12 @@ sequenceDiagram
   (`segment.hpp:segment_t::space`, `backend.hpp:mem_space_t`); such a segment may back only an opaque
   VALUE payload, with header and trailer kept in `HOST` segments
   ([ADR-0024 — mem_cuda GPU backend, heterogeneous rope](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0024-mem-cuda-gpu-backend-heterogeneous-rope.md)).
+
+## History
+
+:::{dropdown} How segments got here
+- The old `LIBTRACER_NO_ATOMIC` macro was removed in #1722.
+:::
 
 See: [backends](backends.md) (who creates segments), [views](views.md) (who holds
 them), and the [interface map](interface-map.md).
