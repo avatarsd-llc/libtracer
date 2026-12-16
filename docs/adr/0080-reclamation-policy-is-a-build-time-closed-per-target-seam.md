@@ -134,6 +134,59 @@ As opened, #2100 put one `membarrier` inside `map_mutex_` on every `collect()` b
 - **On host and ARM64 the edge pin is kept.** The study measured the alternative: delete the pin and retire displaced edge arrays under the frame or dispatch bracket. With other threads publishing, subscribe and unsubscribe ran 20–100× slower (−75 … −99.6 %), because every scan that might free pays a `membarrier`. Parked memory also lost its bound: at peak up to 622 arrays (1.16 MB) with 32 subscribers per vertex, and 202 arrays (11.6 MB) with 1,024; up to 121 arrays stayed parked after the publishers stopped, against the pin's 2–5 arrays (≤ 287 KB). Without the syscall the reader saves nothing on x86 (`mfence` 4.97 ns against the pin's `xchg` 4.98 ns). On ARM64 the pin is already `dmb`-free.
 - **[ADR-0075](0075-a-vertexs-edges-are-published-and-read-under-an-edge-pin.md) holds.** Its rejection of epoch reclamation for edge arrays rests on parked memory scaling with write rate × read-region length rather than staying a constant per slot. On today's numbers that rejection is stronger than written.
 
+#### Re-measured 2026-12-16: the decision stands
+
+[#2309](https://github.com/avatarsd-llc/libtracer/issues/2309) (fan-out in place under QSBR) re-runs
+the alternative above against main at `13e64b5cc`, under the **default fenced entry**
+(`kQsbrAsymmetricFence` off, no `membarrier` anywhere). The pin and the copy are deleted; every
+reader dispatches from the published array inside its dispatch bracket, and each displaced array
+joins one graph-wide intrusive limbo list linked through its own header.
+
+Setup: a timed driver churns subscribe/unsubscribe on one vertex while N threads publish to it, 1 s
+per run. It reports churn operations/s, writes/s, the peak bytes parked in limbo, and the bytes
+still parked after the publishers stop. Base, head and (in the second run) base again run
+interleaved, 7 rounds; each cell is the best of the rounds, with the full range shown for parked
+bytes. The base-against-base (A/A) spread is churn 0.94–1.18 and writes 0.95–1.01.
+
+Two limbo shapes are measured.
+
+**A lock-free stack, drained in full at every bracket exit of any depth and at every mutation.**
+
+| publishers / subscribers | churn/s base → head | writes/s base → head | parked peak base → head | after stop, worst round base → head |
+| --- | --- | --- | --- | --- |
+| 4 / 32 | 499 k → 219 k (×0.44) | 2.67 M → 1.93 M (×0.72) | 8–11 KB → 2.8–4.3 MB | 2.7 KB → 2.7 KB |
+| 4 / 1,024 | 20.9 k → 15.7 k (×0.75) | 114 k → 116 k (×1.02) | 443 KB → 24–77 MB | 82 KB → 3.3 MB |
+| 8 / 32 | 420 k → 90 k (×0.22) | 2.87 M → 1.75 M (×0.61) | 11–13 KB → 4.0–5.7 MB | 5.2 KB → 139 KB |
+| 8 / 1,024 | 16.7 k → 14.2 k (×0.85) | 114 k → 112 k (×0.98) | 0.64–0.72 MB → 47–129 MB | 82 KB → 8.4 MB |
+
+**A FIFO in epoch order, freed from its old end up to the first array still in its grace period,
+drained single-flight behind a try-flag at outermost bracket exits and at mutations only.**
+
+| publishers / subscribers | churn/s base → head | writes/s base → head | parked peak base → head | after stop, worst round base → head |
+| --- | --- | --- | --- | --- |
+| 4 / 32 | 589 k → 355 k (×0.60) | 2.79 M → 2.36 M (×0.85) | 8–11 KB → 8.1–38 MB | 2.7 KB → 191 KB |
+| 4 / 1,024 | 27.7 k → 29.2 k (×1.05) | 112 k → 116 k (×1.03) | 0.36–0.44 MB → 25–87 MB | 0 → 0 |
+| 8 / 32 | 468 k → 165 k (×0.35) | 2.84 M → 2.53 M (×0.89) | 8–13 KB → 25–54 MB | 5.2 KB → 0 |
+| 8 / 1,024 | 16.9 k → 18.2 k (×1.08) | 114 k → 112 k (×0.98) | 0.56–0.80 MB → 49–117 MB | 82 KB → 0 |
+
+Findings:
+
+- **The `membarrier` is not the cause.** Neither shape runs a `membarrier`, yet both keep the parked
+  peak and the churn loss at 32 subscribers. The bullet above attributes the churn loss to the
+  `membarrier`; under the fenced entry the loss is smaller but remains, between ×0.22 and ×0.60,
+  outside the A/A spread.
+- **A cheaper drain does not bound the parked bytes.** Draining only from the FIFO's old end,
+  single-flight, lifts the churn at 32 subscribers and empties the limbo after the publishers stop,
+  but the parked peak stays 60–4,000× the pin's.
+- **Writes lose 11–39 % at 32 subscribers** under both shapes. At 1,024 subscribers churn and writes
+  are within the A/A spread.
+
+A reading that is **not verified**: under continuous publishing, the grace period of a retired array
+ends late compared with the rate at which churn retires arrays, so the limbo grows with write rate ×
+bracket length, the scaling ADR-0075 rejects. No drain schedule changes that.
+
+The pin and the copy stay, ADR-0075 holds, and this section's decision stands.
+
 ### 7. One trivially destructible per-thread record, and the `fan_out` bracket hoisted
 
 The QSBR participant, the dispatch depth and the edge pin's index become **one trivially destructible `constinit` per-thread record**, `{depth, cell, pin}`. Under the default policy `fan_out` opens one bracket at its first remote edge, and every later edge nests in it ([#2124](https://github.com/avatarsd-llc/libtracer/issues/2124) (one trivially destructible per-thread record and the `fan_out` bracket hoisted)).
