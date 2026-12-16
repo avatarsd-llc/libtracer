@@ -274,6 +274,9 @@ arm of §4.4 runs the same gate as the clear and the replace arms.
 | `[N]` toggle (suspend, resume, §4.4) | READ on `v` and WRITE on slot N's target |
 | `[N]` replace | READ on `v`, WRITE on slot N's target and WRITE on the new entry's target |
 
+A remote target takes READ, not WRITE, on the connection vertex it is delivered through
+([RFC-0014](0014-creator-endpoint-connection-lifecycle-and-link-liveness.md) Amendment 6, §5.2).
+
 The owner passes every row. A delivery into a local target still needs WRITE on the target under
 the subject the edge was admitted under (ADR-0026's second gate). The toggle adds nothing to
 RFC-0036's table: it is one more `[N]` arm under the same gate, which runs before the payload is

@@ -31,6 +31,12 @@
  * build names no right for. The NAME hop forwarded it on a graph that enforces no ACL and the
  * PAIR hop refused it; one gate gives both spellings one answer, forward when nothing is
  * enforced and refuse when something is.
+ *
+ * A last case separates receiving over a connection from forwarding through it (RFC-0014
+ * Amendment 6, #3139 receive right over a connection vertex): a session holding READ on the bus
+ * connection vertex subscribes and receives deliveries, and its write through the same vertex is
+ * refused; a session holding WRITE alone forwards that write and cannot subscribe; a session
+ * holding neither does neither and receives nothing.
  */
 
 #include <cstddef>
@@ -318,6 +324,59 @@ void rightless_op_one_answer() {
     check(!crosses(true, true), "enforcing: the PAIR hop refuses it too");
 }
 
+/** @brief A `:subscribers[]` append on `/x` from a bus session, its return route `ret`. */
+bytes_t b_subscribe_x() {
+    bytes_t field_body;
+    tr::wire::emit_name(field_body, "subscribers");
+    const std::byte mode[1] = {std::byte{1}};  // index_mode ELEMENT (append)
+    tr::wire::emit_tlv(field_body, type_t::VALUE, opt_t{}, mode);
+    bytes_t field;
+    tr::wire::emit_tlv(field, type_t::FIELD, opt_t{.pl = true}, field_body);
+    bytes_t sub;
+    tr::wire::emit_tlv(sub, type_t::SUBSCRIBER, opt_t{.pl = true}, tr::testing::b_path({"ret"}));
+    return tr::testing::b_fwd(fwd_op_t::WRITE, tr::testing::b_path({"x"}),
+                              tr::testing::b_path({"ret"}), field, sub);
+}
+
+/** @brief READ on a connection vertex receives over it; WRITE there forwards through it. */
+void read_receives_write_forwards() {
+    std::printf("READ on a connection vertex receives over it, WRITE forwards through it:\n");
+    node_t n;
+    n.bus.arrive("p2");
+    const auto read = static_cast<std::uint32_t>(acl_right_t::READ);
+    const auto write = static_cast<std::uint32_t>(acl_right_t::WRITE);
+    const tr::graph::ace_t door[2] = {allow("p0", read), allow("p1", write)};
+    check(n.g.write(path_t("/net/srv/bus:acl"),
+                    make_value(tr::graph::encode_acl(std::span<const tr::graph::ace_t>(door, 2))))
+              .has_value(),
+          "the bus connection vertex grants p0 READ and p1 WRITE, and p2 nothing");
+    const vertex_handle_t x = n.g.register_vertex(path_t("/x"), role_t::STORED_VALUE);
+    const tr::graph::ace_t source[3] = {allow("p0", read), allow("p1", read), allow("p2", read)};
+    check(n.g.write(path_t("/x:acl"),
+                    make_value(tr::graph::encode_acl(std::span<const tr::graph::ace_t>(source, 3))))
+              .has_value(),
+          "/x grants READ to every session");
+
+    for (const char* peer : {"p0", "p1", "p2"}) n.bus.inject(peer, b_subscribe_x());
+    const auto received = [&](std::string_view peer) {
+        const std::size_t before = n.bus.delivered(peer);
+        (void)n.g.write(x, make_value(b_value_u8(7)));
+        return n.bus.delivered(peer) > before;
+    };
+    check(received("p0"), "p0, READ on the source and on the connection vertex, receives");
+    check(!received("p1"), "p1, WRITE alone on the connection vertex, receives nothing");
+    check(!received("p2"), "p2, with neither right, receives nothing");
+
+    const auto at_p1 = [&] { return n.bus.delivered("p1"); };
+    const auto at_p0 = [&] { return n.bus.delivered("p0"); };
+    check(!n.lands("p0", tr::testing::b_path({"net", "srv", "bus", "p1"}), at_p1),
+          "p0's WRITE through the connection vertex it receives over is refused");
+    check(!n.lands("p2", tr::testing::b_path({"net", "srv", "bus", "p1"}), at_p1),
+          "p2's WRITE through it is refused too");
+    check(n.lands("p1", tr::testing::b_path({"net", "srv", "bus", "p0"}), at_p0),
+          "p1's WRITE through it forwards (the control)");
+}
+
 }  // namespace
 
 int main() {
@@ -328,5 +387,6 @@ int main() {
     one_acl_every_spelling();
     vertexless_mount_refused();
     rightless_op_one_answer();
+    read_receives_write_forwards();
     return tr::testing::summary("pair_hop_acl");
 }

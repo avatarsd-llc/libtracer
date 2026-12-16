@@ -200,8 +200,9 @@ struct subscriber_remote_t {
      * fan-out re-dispatch into a LOCAL target vertex is gated by the TARGET's `:acl` WRITE
      * right under this context — the subscription's creator is the "writer" the target
      * authorizes. It is not who may clear the edge: any party with READ on the producer and
-     * WRITE on the target may (RFC-0036 Amendment 1). A REMOTE subscriber's fan-in gate runs on the
-     * peer instead (its `FWD{WRITE}` terminus checks the same right).
+     * WRITE on a local target may (RFC-0036 Amendment 1), or READ on the connection vertex a
+     * remote target delivers through (RFC-0014 Amendment 6). A REMOTE subscriber's fan-in gate
+     * runs on the peer instead (its `FWD{WRITE}` terminus checks WRITE on its own target).
      *
      * The bytes sit in the record's own block, right after it (#2737): until then they were a
      * `mem::string_t` with a block of its own, the remote subscription's fifth.

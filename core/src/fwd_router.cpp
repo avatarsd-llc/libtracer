@@ -2632,7 +2632,8 @@ void fwd_router_t::deliver_remote(const graph::remote_delivery_t& sub, const gra
     // stored chain's element 0 — this node's OWN pair for the connection vertex the
     // subscribe arrived on — by validating it against this node's vertex map (§5.1 bounds +
     // generation, then §6.2's ACL at the dereferenced vertex under the edge's stored
-    // subject) and egressing through the vertex it names. The rest goes on the wire verbatim
+    // subject, for READ: delivery over a connection takes READ there, RFC-0014 Amendment 6)
+    // and egressing through the vertex it names. The rest goes on the wire verbatim
     // as the delivery's `dst` body: a `PATH` body of each hop's PAIR (else its NAME run) and
     // the origin's own `src`, stored pre-spelled at subscribe, so this leg re-spells nothing
     // and writes only the shrunk `PATH` header. ANY refusal — the connection's vertex
@@ -2644,7 +2645,7 @@ void fwd_router_t::deliver_remote(const graph::remote_delivery_t& sub, const gra
                                                     ? wire::path_pair_at(rev.subspan(4), 0)
                                                     : std::nullopt;
     if (e0) {
-        if (transport_t* const bound = bound_egress(*e0, sub.caller, graph::acl_right_t::WRITE)) {
+        if (transport_t* const bound = bound_egress(*e0, sub.caller, graph::acl_right_t::READ)) {
             out = bound;
             if (bound != link) to = 0;  // another link's token is not this one's
             dst = rev.subspan(4u + wire::kPathPairRecordBytes);

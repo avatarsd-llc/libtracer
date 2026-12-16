@@ -11,14 +11,15 @@
  * `acl_right_t` has two single bits, READ and WRITE, and every gate in the graph asks for one
  * of them (docs/reference/05 §0x0A). A `:` field has no ACL of its own: reading any field of a
  * vertex needs READ on it, and writing one needs WRITE. Subscribing is a read of the source,
- * because a subscription delivers what a read would, and a write of the target; creating a
- * child is a write to the parent.
+ * because a subscription delivers what a read would, and a write of a local target; a remote
+ * target takes READ on the connection vertex it is delivered through (RFC-0014 Amendment 6).
+ * Creating a child is a write to the parent.
  *
  * Two things are not rights at all. Writing `:acl` is the OWNER's, the empty local caller's,
  * and no ACE can grant it, so a subject holding both bits still cannot rewrite the policy. A
  * deployment that wants remote administration registers an owner-app vertex whose handler
  * applies ACEs by the application's own policy (reference/13). And a `:subscribers[N]` slot
- * belongs to no one: a subject with READ on the source and WRITE on the target may clear it,
+ * belongs to no one: a subject with READ on the source and the target's right may clear it,
  * whoever made it (RFC-0036 Amendment 1).
  *
  * A mask bit outside READ|WRITE is refused at install with `TYPE_MISMATCH`, so a retired right

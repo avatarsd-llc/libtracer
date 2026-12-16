@@ -18,15 +18,17 @@ than for nothing.
   `:subscribers[]` needs READ on the **source** vertex, because a subscription delivers what a
   read would, and WRITE on the **target**, the dual question "who may write into me?", which is
   evaluated again at every delivery
-  ([reference/13 §Delivery and the two ACLs](../reference/13-network-formation.md)).
+  ([reference/13 §Delivery and the two ACLs](../reference/13-network-formation.md)). A remote
+  target takes READ on the connection vertex it is delivered through instead; WRITE there is the
+  right to forward writes through it ([RFC-0014](../spec/rfcs/0014-creator-endpoint-connection-lifecycle-and-link-liveness.md) Amendment 6).
 - **Creating is a write to the parent.** `:children[]` creation, a creation hook and the creator
   endpoint all ask for WRITE.
 - **Writing `:acl` is not a right.** Only the owner, the empty local caller, may do it, so a
   subject holding both bits still cannot rewrite the policy. Remote administration goes through
   an owner-app vertex ([reference/13](../reference/13-network-formation.md)).
 - **Any party clears a subscription it could have made.** A subject with READ on the source and
-  WRITE on the target may clear or replace a `:subscribers[N]` slot, whoever made it; without
-  WRITE on the target it may not, not even its own.
+  the target's right may clear or replace a `:subscribers[N]` slot, whoever made it; without
+  that right it may not, not even its own.
 - **A bit outside READ|WRITE is refused at install** with `TYPE_MISMATCH`, so a retired right is
   never stored and left inert.
 - **Nothing here is conditional** — the target builds and runs under every CI leg.
