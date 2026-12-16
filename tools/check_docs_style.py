@@ -329,8 +329,8 @@ def baseline_json(hits: list[Hit]) -> str:
 
 
 #: The line a PR body carries for each page/rule count it raises on purpose:
-#: `Docs-Style-Baseline: docs/x.md [line-length]: why` (#2411).
-REASON = re.compile(r"^[ \t]*Docs-Style-Baseline:[ \t]*(\S+)[ \t]+\[([\w-]+)\][ \t]*:[ \t]*(\S.*)$",
+#: `Docs-Style-Baseline: docs/x.md [line-length]: why` (#2411), bare or as a list item.
+REASON = re.compile(r"^[ \t]*(?:[-*+][ \t]+)?Docs-Style-Baseline:[ \t]*(\S+)[ \t]+\[([\w-]+)\][ \t]*:[ \t]*(\S.*)$",
                     re.M)
 
 
