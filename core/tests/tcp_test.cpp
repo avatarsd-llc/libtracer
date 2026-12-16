@@ -1892,6 +1892,24 @@ void test_listener_up_on_every_accept() {
     check(log.wait_for("UDUD", 2s), "and its leaving a new down");
 }
 
+/**
+ * @brief #3137 — a dial torn down during `shut_down()` reads down until it is destroyed:
+ *        the fd its teardown keeps for the destructor is not a live connection.
+ */
+void test_link_up_false_after_a_teardown_during_shut_down() {
+    std::printf("TCP transport — link_up() is false after a teardown during shut_down (#3137):\n");
+    std::optional<tcp_transport_t> peer;
+    peer.emplace(std::uint16_t{0});
+    check(peer->ok(), "listener bound (ephemeral port)");
+    tcp_transport_t dialer("127.0.0.1", peer->local_port());
+    check(dialer.ok() && dialer.start_receiving(), "dialled");
+    check(tr::testing::wait_until_up(dialer), "the connect completed: link_up() is true");
+    dialer.shut_down();
+    check(!dialer.link_up(), "after shut_down: link_up() is false");
+    peer.reset();  // the peer closes its end
+    check(!dialer.link_up(), "after the peer closed: still false, before the link is destroyed");
+}
+
 int main() {
     // #1438: this suite is labelled `bus` because it drives the ADR-0044 peer-named tier —
     // `bus()->set_peer_receiver(...)` and friends. On a build that closed the module out
@@ -1932,5 +1950,6 @@ int main() {
     test_listener_send_before_first_accept_is_counted();
     test_flat_server_up_on_first_session();
     test_listener_up_on_every_accept();
+    test_link_up_false_after_a_teardown_during_shut_down();
     return tr::testing::summary("tcp");
 }

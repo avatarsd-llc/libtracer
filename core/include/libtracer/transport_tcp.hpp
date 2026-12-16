@@ -299,13 +299,14 @@ class tcp_transport_t final : public transport_t, private stream_endpoint_t {
     /** @brief Liveness (the @ref transport_t::link_up contract): true while the ONE
      *         connection is live — DIAL: from the connect's completion until the teardown;
      *         LISTEN: while an accepted peer is connected (false between peers). Read from
-     *         the connection fd and the dial state. A dial sets its state before its fd, and
-     *         a teardown resets the fd before the state, so the fd is read on both sides of
-     *         the state: neither a dial in flight nor one that failed reads as up. */
+     *         the connection fd, the dial state and the peer's egress. A dial sets its state
+     *         before its fd, so neither a dial in flight nor one that failed reads as up. A
+     *         teardown closes the egress before it resets the state, and only a new
+     *         connection opens it again, so a torn-down connection reads down even while its
+     *         fd waits for the destructor on a shut link (#3137). */
     [[nodiscard]] bool link_up() const noexcept override {
         return conn_fd_.load(std::memory_order_acquire) >= 0 &&
-               dial_.load(std::memory_order_acquire) == kDialNone &&
-               conn_fd_.load(std::memory_order_acquire) >= 0;
+               dial_.load(std::memory_order_acquire) == kDialNone && !peer_.closed();
     }
 
     /** @brief LISTEN mode: the actual bound TCP port (resolves an ephemeral 0). */
