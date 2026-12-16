@@ -605,7 +605,7 @@ class ws_server_transport_t final : public stream_server_base_t {
     /** @brief Send @p s one control frame through its egress (any thread). */
     void control(session_t& s, ws::opcode_t op, std::span<const std::byte> payload);
     /** @brief Send @p s a CLOSE with @p code, then, when @p shut, shut its socket down once
-     *         the CLOSE is out (@ref close_after_flush): the driving thread's next pass tears
+     *         the CLOSE is out (`close_after_flush`): the driving thread's next pass tears
      *         it down. */
     void close_with(session_t& s, std::uint16_t code, bool shut = true);
     /** @brief One whole message of a pending session, for the auth hook. */
