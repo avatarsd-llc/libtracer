@@ -62,15 +62,13 @@ flowchart LR
 
 | Stage | The bound | Where the capacity comes from | Refusal | Observed by |
 | --- | --- | --- | --- | --- |
-| **transport RX** | the link's own scratch and its max frame, a local receive-side cap that is set on this node and never advertised to the peer ([RFC-0019](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0019-path-depth-bounded-by-bytes.md) §9.1) — or, on a link put into OWNING delivery, the bounded source the integrator injected (#1565: `httpd_ws_link_t`'s `rx_backend`, `tcp_transport_t`'s `backend`) | per-connection `:settings`, the link's ctor | counted drop (`dropped_rx`) or a malformed reject (`malformed_rx`) — the peer is not told. An injected source that refuses is the same counted drop, never a heap fallback. On the ESP httpd link a session not yet admitted assembles at most `kWsPendingMaxMessage` (4096) bytes per message, and each drop is counted by its cause: `rx_dropped_oversize` past a cap; `rx_dropped_pool` for a refusal by an injected `rx_backend` that is bounded, that is one that states a capacity in its census or a segment ceiling below the unbounded default (a slot pool's payload); `rx_dropped_alloc` for every other failed draw: from `memory.state`, or from an injected source that states neither limit (unbounded or heap-backed) | `transport_t::drop_stats()` (`core/include/libtracer/transport.hpp:transport_t::drop_stats`), one shape for every link kind (#932) |
+| **transport RX** | the link's own scratch and its max frame, a local receive-side cap that is set on this node and never advertised to the peer ([RFC-0019](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0019-path-depth-bounded-by-bytes.md) §9.1) — or, on a link put into OWNING delivery, the bounded source the integrator injected (#1565: the WebSocket server's `memory.rx`, `tcp_transport_t`'s `backend`) | per-connection `:settings`, the link's ctor | counted drop (`dropped_rx`) or a malformed reject (`malformed_rx`) — the peer is not told. An injected source that refuses is the same counted drop, never a heap fallback. On the WebSocket server a session not yet admitted assembles at most `kWsPendingMaxMessage` (4096) bytes per message, judged off the frame header; past it the session closes, counted in `stats().rx_dropped_oversize` | `transport_t::drop_stats()` (`core/include/libtracer/transport.hpp:transport_t::drop_stats`), one shape for every link kind (#932) |
 | **rx arena** | the injected failable source the terminus decode carves its node table from | `fwd_router_t`'s `rx` seam — reachable as `rx_source()` (`core/include/libtracer/fwd_router.hpp:fwd_router_t::rx_source`) | refused **by value**: `TLV_NESTING_TOO_DEEP`, spelled by RFC-0006 as "exceeds this receiver's decode resources" | `router_stats_t::arena_dropped` (`core/include/libtracer/fwd_router.hpp:router_stats_t`) |
 | **graph write** | the ACL gate, plus the value backend the store draws its durable bytes from | `graph_t`'s four injected seams (see the design companion) | `PERMISSION_DENIED` by value; an exhausted value store answers `BACKPRESSURE` | `graph_t::delivery_drops()` — `denied`, `out_of_memory` (`core/include/libtracer/graph.hpp:graph_t::delivery_drops_t`) |
 | **ring admission** | a **byte** budget: `try_alloc(retained_bytes)` against the receiving vertex's own source | `vertex_policy_t::ring_source` (`core/include/libtracer/graph.hpp:vertex_policy_t::ring_source`), per vertex, never a shared pool | **arm-dependent** — see §2 | `ring_reserved_bytes()` / `stream_gaps()` (`core/include/libtracer/graph.hpp:graph_t::ring_reserved_bytes`) |
 | **fan-out** | the subscriber snapshot's inline prefix, then a stack frame of `8 * kInlineFanout` views, then one block of the graph's table source | `kInlineFanout`, then the source `graph_t` was given — a wide fan-out sizes it (#1912) | counted shed of the tail past the inline prefix (`fan_out_truncated`) | `graph_t::delivery_drops()` |
 | **flat / egress seams** | the reply-flatten and egress span tables | `fwd_router_t`'s `flat` / `egress` seams — `flatten_backend()`, `egress_backend()` (`core/include/libtracer/fwd_router.hpp:fwd_router_t::flatten_backend`) | counted drop of the reply or the forward hop — **drop, never truncate** | `router_stats_t::flatten_dropped`, `reply_iov_dropped`, `forward_iov_dropped`, `delivery_iov_dropped` |
-| **TX slot** | one frame on the wire per peer and up to `kTxWaitDepth` (8) waiting behind it, in order; on the ESP httpd link only a newer SAMPLE of the same path replaces a waiting frame, and each lane is bounded by its depth (#2195) | references per peer to frames gathered once per send into a refcounted block from the link's `memory.io` store, shared by every destination peer, and copied once per destination into that connection's lwIP send buffer when written ([why](https://github.com/avatarsd-llc/libtracer/blob/main/integrations/esp-idf/README.md#why-the-websocket-server-link-copies-each-payload-into-lwip)); the first waiting frame's node is in the slot, each further one draws a node from `memory.io` (`integrations/esp-idf/libtracer/include/libtracer_esp/httpd_ws_link.hpp:httpd_ws_link_t::peer_tx_bytes`) | a replaced SAMPLE or a shed best-effort STREAM frame is counted in `tx_conflated`; a frame offered to a full queue or a full reliable or control lane is refused and counted in `enqueue_drops` (a slow peer holds a bounded backlog of its own, at most 9 frames); a full queue never strikes a peer; a peer already holding `kTxLargePerPeer` (1) blocks of the large class refuses another large frame, counted in `enqueue_drops` (#2908); a refused enqueue names the queue it could not enter | `transport_t::drop_stats()`; the link's own richer `stats()` where it has one |
-| **TX payload size classes** (ESP httpd link) | which storage a send's shared block is drawn from: the link's `memory.io` store, an optional bounded LARGE class, or the exceptional tail (#1880) | the link's ctor — `tx_inline_bytes()`, and `tx_large_bytes()` × `tx_large_slot_capacity()` where an integrator declared the second class (#1566, `integrations/esp-idf/libtracer/httpd_ws_link.cpp`) | an exhausted large class is a counted `dropped` — fail-closed, never a heap fallback; size it as the stalled peers to tolerate + 1 slots, since each peer holds at most one block (#2908) | `stats().tx_large_dropped` and `stats().tx_large_peak`, against `tx_large_in_use()` |
-| **in-call reply** (ESP httpd link) | written on the httpd task without a block up to the session's per-drain reply bound (a quarter of lwIP's send buffer); past it, queued on the session's control lane, up to `kEgressControlDepth` (8) frames, inside the 9-frame per-peer bound of the TX slot | a queued reply holds a block from the link's `memory.io` store, or of the large class for a reply over `tx_inline_bytes()`, where only one per session waits (`kTxLargePerPeer`) (`integrations/esp-idf/libtracer/include/libtracer_esp/httpd_ws_link.hpp:httpd_ws_link_t::send_in_call`) | a reply offered to a full control lane, a second large reply, or one whose flush cannot be posted is refused and counted in `enqueue_drops`; the shared httpd task never waits for it (#2942) | `transport_t::drop_stats()`; `stats().enqueue_drops` |
+| **TX slot** | one frame on the wire per peer and, behind it, one ring per lane: a lane is a (peer, vertex) pair at the depth its vertex declared, where depth 1 is a SAMPLE whose newest frame wins and depth N a STREAM that leaves in order; frames from no vertex (a reply, a control frame) ride the control lane, depth `kEgressControlDepth` (8) (ADR-0087 §2) | a frame that has to wait is built once, in one block from the link's own egress source, and every peer it reaches holds a reference to it; a published value is kept by reference, never copied; a lane's ring is drawn when its first frame waits and returned when its last one leaves (`core/include/libtracer/egress.hpp:kEgressControlDepth`) | a full best-effort lane sheds its oldest waiting frame and a full reliable lane refuses the newest, both counted; the writer never waits, and a peer that stopped reading is closed by the application's liveness check (`sweep`), counted in `frozen_closed()` | `transport_t::drop_stats()`; the link's own richer `stats()` where it has one |
 
 Two reading rules for this table:
 
@@ -164,36 +162,19 @@ queue or shed — and what every other stage does instead.
   static regions. One slab, whole stack, one cap, tightest RAM; contention-free because the
   target has one thread ([ADR-0079](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0079-allocation-store-composition-defaults-to-per-plane-mid.md)
   §folded).
-- **TX**: one slot per peer (#2095) — a reference to the frame on the wire and up to
-  `kTxWaitDepth` (8) waiting behind it, in order (#2195); each send's frame is one shared
-  block, whatever the peer count. A slow peer holds only its own slot and never the httpd
-  task: its flush writes without waiting, only a newer SAMPLE of the same path replaces a
-  waiting frame (counted in `tx_conflated`), and a frame offered to its full queue is refused
-  and counted. A push made on the httpd task itself (from a frame handler or a work item) is
-  staged the same way and flushed in the call, with no control-queue post (#3091): a broadcast
-  flushes every session, a directed push its own session only. A held frame, or one a write
-  left partly written, resumes on the link's own events (a broadcast or a push from another
-  task, an inbound frame, or the app's `sweep(now)` or `flush_held()`), at most 5 rounds of
-  writes per flush, never on a timer; a frame larger than the socket's free send buffer
-  completes only on those events, so an app calls `sweep` or `flush_held` from its loop, and a full queue never strikes
-  a peer. On an otherwise quiet link the app's sweep cadence bounds how long a refused frame
-  waits (#2979). A peer
-  holds at most `kTxLargePerPeer` (1) block of the large class; a further large frame for it is
-  refused and counted, while every other peer takes the block (#2908). A peer that stopped
-  reading is closed only by the application's liveness check (`sweep`, #2198). In-call replies
-  bypass the slots up to the session's per-drain reply bound (a quarter of lwIP's send buffer);
-  past it they take the session's own control lane, so one session's replies never hold the
-  shared httpd task (#2942); they go out when the handler that made them returns, written in
-  place without waiting, never by a post from the httpd task (#3091). While that lane holds such a reply, every later in-call reply to
-  the session queues behind it, so this link's in-call replies to one session leave in the
-  order they were made (#2971). That is a property of this link, not a protocol promise:
-  deferred `AWAIT` replies, replies from other tasks and forwarded replies are not ordered by
-  it, and clients still correlate by the `src` suffix
-  ([04 §Replies carry no ordering promise](04-communication-flows.md)).
+- **TX**: per peer, one frame on the wire and one ring per lane behind it (ADR-0087 §2): a
+  SAMPLE lane holds the newest frame, a STREAM lane its vertex's declared depth, and replies
+  and control frames the control lane of `kEgressControlDepth` (8). Each send's waiting frame
+  is one shared block, whatever the peer count. A slow peer holds only its own lanes and never
+  the task that drives the server: a sender to an idle peer writes its frame itself, a sender
+  that finds a write in flight leaves a reference in the ring and returns, and a full lane sheds
+  or refuses by its vertex's arm, counted. A frame a write left partly written resumes on the
+  peer's next turn, when its socket turns writable on the server's driving task, never on a
+  timer. A peer that stopped reading is closed only by the application's liveness check
+  (`sweep`, #2198 (frozen-peer liveness check)).
 - **Designated pressure point**: **two**, one per flow — the receiving vertex's ring on the
-  best-effort arm for sensor streams, and on the reliable arm for control the in-call reply up
-  to its session's per-drain bound, then that session's own control lane, which refuses and
-  counts when full (#2942).
+  best-effort arm for sensor streams, and on the reliable arm for control the session's own
+  control lane, which sheds and counts when full.
 - **Everything else refuses**: the rx arena answers `TLV_NESTING_TOO_DEEP`, the value store
   answers `BACKPRESSURE`, and neither grows.
 - Note the one cost a pooled RX backend adds: a **shared** value borrows its whole inbound
@@ -205,7 +186,7 @@ queue or shed — and what every other stage does instead.
   composes shares by default, because its receive blocks are drawn at the frame's exact length.
 
 **Measured on silicon.** The wiring above, run on the hardware it describes: an ESP32-C6
-(RISC-V, one application core) on the adopted `esp_http_server` WebSocket link, library at
+(RISC-V, one application core) serving WebSocket through `esp_http_server`, library at
 v0.15.0, two nodes with 7 and 10 vertices. Every figure below is one board class and one
 firmware. It shows the shape of an ESP32-class node; it is not a constant to copy. Each figure
 was read from a fresh boot with the node idle, and counters were differenced within that one boot
@@ -224,32 +205,24 @@ counted twice. Not one refusal reached a neighbouring seam. Above the vertex's c
 arm was refused by value (`BACKPRESSURE`) when the write asked for a reply and dropped silently
 when it did not. Both were counted at the flat seam as oversize.
 
-Five sizing rules follow. §3.1 is where an embedder should apply them:
+Four sizing rules follow. §3.1 is where an embedder should apply them:
 
-1. **A slow subscriber costs its own slot, not the other sessions' delivery.** The 3-session
-   run above predates #2095. Each session references one frame on the wire and
-   up to `kTxWaitDepth` waiting behind it, in order, at most one per SAMPLE path,
-   and a frame offered to a full queue is refused, so the counts to read are
-   `stats_t::tx_conflated` (a path fed faster than its peer drains) and `stats_t::enqueue_drops`
-   (`integrations/esp-idf/libtracer/include/libtracer_esp/httpd_ws_link.hpp:httpd_ws_link_t::stats_t`),
-   both link totals. A climbing `enqueue_drops` means a peer fed more frames than its queue
-   holds, and nobody else waits for it. A peer that never drains is closed by the application's
-   liveness check (`sweep`) and counted in `stats_t::peers_frozen`.
+1. **A slow subscriber costs its own lanes, not the other sessions' delivery.** The 3-session
+   run above shared one TX pool among every session, so a fan-out wider than the pool missed.
+   The WebSocket server holds, per session, one frame on the wire and one ring per lane behind
+   it (§1's TX slot row), so a slow peer sheds or refuses its own frames, counted in
+   `drop_stats()`, and nobody else waits for it. A peer that never drains is closed by the
+   application's liveness check (`sweep`) and counted in `frozen_closed()`.
 2. **The seam budgets are not the bound; the heap and the task stacks are.** The flat seam never
    went past 4.2 % of a 24 KiB reservation. Applying §5 literally (`capacity = peak + margin`)
    would size it near 2 KiB and give about 22 KiB back to a heap whose whole idle surplus is
    about 80 KiB. On this class of node a generous seam is not free. It is the largest single
    thing competing with the flow it protects. Budget the stacks beside it. The tightest platform
    task stacks idled at 0.8–2.3 KiB free, so stacks, not seams, are what a careless slab
-   widening actually eats. The link reports its own static cost as
-   `httpd_ws_link_t::buffer_bytes()`: RX scratch, plus one in-call scratch frame of
-   `tx_inline_bytes()`, plus any large class; each admitted session adds
-   `httpd_ws_link_t::peer_tx_bytes()` (one wire frame and one in-slot waiting node). A
-   stalled peer draws up to 7 more 16 B nodes from `memory.io` and pins up to 9 shared blocks
-   (1 on the wire + 8 waiting); budget that per peer, not 2. At most one of them is a block of
-   the large class (`httpd_ws_link_t::kTxLargePerPeer`, #2908), so **size the large class as
-   the stalled peers to tolerate + 1 slots** (`tx_large.slots`): each stalled peer pins one,
-   and the one left over carries every healthy peer's newest large frame, which they share.
+   widening actually eats. The WebSocket server keeps no transmit buffer pool: a frame that
+   has to wait is one block from the link's egress source, shared by every peer it reaches, so
+   budget a stalled peer at its lanes' declared depths of frame references (the control lane's
+   8 included), not at one frame.
 3. **Budget the transient heap, not the idle heap.** Steady-state RAM was never the constraint.
    The constraint was a working-set dip of about 56 KiB under saturating ingest, against about
    80 KiB free. A deployment sized from idle free heap passes every static audit and still fails
@@ -257,18 +230,17 @@ Five sizing rules follow. §3.1 is where an embedder should apply them:
    one, and the heap's low-water mark goes in the same snapshot pair as the seam counters.
 4. **Keep received data from pinning the shared Wi-Fi receive buffers.** By default lwIP on
    ESP-IDF receives without a copy, so each queued segment holds a Wi-Fi driver receive buffer
-   until the application reads it, and all connections share those buffers. While the httpd
-   link's drain budget parks
-   ([ADR-0085](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0085-ingress-drain-budget-waits-for-the-idle-task-not-a-clock.md)),
-   the whole httpd task waits, so every session's unread segments, the control session's
-   included, stay in lwIP and keep their buffers. Under a flood the driver then runs out and
-   drops frames below lwIP, so `lwip_stats` `tcp.drop` and `link.drop` stay at 0. The client
-   recovers each loss with a TCP retransmission, and a control session's READ latency jumps to
-   retransmission-timeout multiples (about 200 ms and up on a Linux client). This qualifies
-   ADR-0085 §3: with zero-copy receive, "no frame is dropped" holds only at and above lwIP. On
-   an ESP32-C6 with three sessions flooding READs and a control session reading at 10 Hz,
-   control READ p95 rose to 7–10× its idle value with the default setting, and two thirds of
-   the slow READs had a client retransmission on their own socket. **Set
+   until the application reads it, and all connections share those buffers. While a session's
+   reads pause (its egress is waiting to be written, or the task that drives the server is
+   busy), its unread segments stay in lwIP and keep their buffers. Under a flood the driver then
+   runs out and drops frames below lwIP, so `lwip_stats` `tcp.drop` and `link.drop` stay at 0.
+   The client recovers each loss with a TCP retransmission, and a control session's READ latency
+   jumps to retransmission-timeout multiples (about 200 ms and up on a Linux client). With
+   zero-copy receive, "no frame is dropped" holds only at and above lwIP. Measured with an
+   `esp_http_server`-based server on an ESP32-C6 with three sessions flooding READs and a
+   control session reading at 10 Hz, control READ p95 rose to 7–10× its idle value with the
+   default setting, and two thirds of the slow READs had a client retransmission on their own
+   socket. **Set
    `CONFIG_LWIP_L2_TO_L3_COPY=y`**, so lwIP copies each frame and frees the driver buffer at
    once: in the same test control READ p95 fell to about 1.6× idle, about 8–10 % more flood
    READs were served, and RAM at rest did not change. The cost is one copy per received frame,
@@ -277,35 +249,6 @@ Five sizing rules follow. §3.1 is where an embedder should apply them:
    `CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM` is an unmeasured alternative: each extra buffer is
    about 1.6 KB of transient heap during exactly the flood that sets the budget (rule 3), so it
    must come out of that budget.
-5. **Size the drain budget to the work ring the application hands operations to.** A common
-   split runs an operation off the httpd task: the handler puts it on a small ring and a
-   worker task drains the ring and acknowledges through the link from its own task (those
-   acknowledgements travel the link's queue, not the in-call path). The link cannot hold one
-   session's ingress for such a worker: ESP-IDF's server selects for read, level-triggered, so
-   a socket left unread is selected again at once. What bounds how many operations reach the
-   ring between two of the worker's turns is the drain budget
-   ([ADR-0085](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0085-ingress-drain-budget-waits-for-the-idle-task-not-a-clock.md)),
-   and whether the worker gets a turn before the budget is spent is decided by task priority:
-   - **A worker at a lower priority than the httpd task** (on the same core) runs only when
-     httpd stops reading, that is when the drain budget parks it. A pipelining client then
-     gets up to `CONFIG_LIBTRACER_WS_SERVER_RX_DRAIN_FRAMES` frames (default 32) admitted
-     before the worker drains anything, and every operation past the ring's depth is refused
-     with `BACKPRESSURE`. **Set `CONFIG_LIBTRACER_WS_SERVER_RX_DRAIN_FRAMES` to the ring's
-     depth or below.** The budget counts frames, so the poll READs a client interleaves count
-     too and only make it more conservative. The cost is more waits (`stats_t::rx_drain_waits`)
-     and fewer frames read per idle pass, so pipelined throughput is bounded by the ring, which
-     is what the ring was sized for.
-   - **A worker at a higher priority than the httpd task** takes each operation as it lands, so
-     the ring does not fill from one drain, and the budget keeps its starvation role only.
-     Raising the worker's priority is the other fix; it moves the cost onto httpd's reads.
-
-   Either way the application owns the knob: the library adds no per-session ingress hold.
-   The host suite `httpd_ws_ingress_admission` drives a 3-slot ring drained only on idle passes
-   with a pipelining client. At a budget of 3 the test checks that no pass admits more than 3
-   operations and that none is refused; at the default 32 it checks that the budget admits
-   more than 3 per pass and refuses at least once. On a downstream ESP32-C6 consumer, sizing
-   the drain budget to its work ring alone brought sequential operations back to their
-   pre-regression time, with no library change.
 
 For the same budget, an earlier pass on this target measured about 700 B per WebSocket session
 on the server task, plus about 465 B of TCP/IP socket state, and about 430 B per subscription
@@ -356,14 +299,13 @@ The #1491/#1494 topology: one producer streaming into one node as fast as the no
 - **A streamer must not be able to silence the control plane** — a producer that consumed every
   TX slot would otherwise starve the replies that carry every control answer (the #1494 severity
   case).
-- On the ESP httpd link the reply leg does not compete for the pool at all (#1494): a reply
-  serviced **in-call**, on the httpd task, is written straight to the socket and claims neither a
-  peer's TX slot nor a control-queue message
-  (`integrations/esp-idf/libtracer/httpd_ws_link.cpp:httpd_ws_link_t::send_in_call`). So a fan-out sweep of any width, a
-  full TX slot and a full control mbox all cost throughput and never the answer.
-- Behind that, a stream's frames to a peer wait in that peer's bounded queue (#2195) and are
-  refused past its depth, so a streamer cannot build an unbounded backlog the control answers
-  would queue behind.
+- A reply rides the peer's control lane, a ring of its own of depth `kEgressControlDepth` (8),
+  served round-robin with the stream lanes (`core/include/libtracer/egress.hpp:kEgressControlDepth`),
+  so a stream that fills its own ring never takes a reply's place, and a reply to an idle peer
+  is written straight from the caller's memory. A fan-out sweep of any width costs throughput
+  and never the answer.
+- A stream's frames to a peer wait in that stream's own lane and are shed or refused past its
+  depth, so a streamer cannot build an unbounded backlog the control answers would queue behind.
 - **Designated pressure point**: the stream's own ring (best-effort), *upstream* of the shared
   link. Pushing the stream's pressure point onto the link trades every frame past its depth for
   the link's counted refusal; a deployment that relies on that rather than on its own ring bound

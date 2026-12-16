@@ -305,8 +305,9 @@ replaces, not by shaving the core.
 **Size stacks from stressed high-water marks, never idle ones.** A stack that reads
 40 % free at idle can overflow on the first deep path. ESP-IDF's HTTP server task
 takes its stack from `httpd_config_t.stack_size`, which `HTTPD_DEFAULT_CONFIG()`
-leaves at **4096 B** — enough for plain request serving and not for a deep WS send
-path. Right-sizing means running the device at its boundary (max peers, churn of
+leaves at **4096 B** — enough for plain request serving. libtracer's WebSocket server
+runs on the application's task that drives the node's wait module, so that task's stack
+carries the deep WS send path. Right-sizing means running the device at its boundary (max peers, churn of
 subscribe/unsubscribe, biggest frames, OTA in flight), then reading
 `uxTaskGetStackHighWaterMark` per task and adding margin. Publishing the census as
 vertices (§6) makes every later soak test re-check it.
@@ -318,7 +319,7 @@ a clean checkout, and the regression reappears weeks later on someone else's mac
 ```ini
 # sdkconfig.defaults — stack sizes are product decisions, not local state
 CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
-CONFIG_HTTPD_TASK_STACK_SIZE=8192   # if the node serves HTTP/WS
+CONFIG_HTTPD_TASK_STACK_SIZE=8192   # if the node runs esp_http_server
 ```
 
 `CONFIG_ESP_MAIN_TASK_STACK_SIZE` is an upstream ESP-IDF symbol (IDF default 3584).

@@ -11,7 +11,7 @@ codec, and an implementation that never authenticates is still conformant. The n
 ## The problem: a browser cannot present a header
 
 A libtracer node reachable over WebSocket has two natural places to decide whether it will
-serve a peer, and both are **before the HTTP 101**:
+serve a peer at the handshake, both **before the HTTP 101**:
 
 - a **token header** on the opening GET, which is what a native dialer (board-to-board,
   a CLI, a gateway) sends;
@@ -65,7 +65,8 @@ authenticated" to a peer presenting a header and "admit" to a browser presenting
 the same second.
 
 A node that serves only browsers never needs it, and a node with no frame check is unaffected
-by it.
+by it. A fourth verdict, *refuse after the upgrade*, writes the 101 and then a close code the
+peer can read, so a browser learns why it was turned away.
 
 ### What "served nothing" means
 
@@ -142,48 +143,45 @@ an auth decision. `peer_named` stays **off** by default for exactly that reason.
 
 ## The deadline
 
-An unauthenticated session is a resource holder of its own kind: a peer that has not passed
-admission holds a session slot while it is deciding what to send, which on an embedded node
-with a small peer cap is a cheap denial of service: open sockets, say nothing, and the cap
-is spent.
+An unauthenticated session is a resource holder: it occupies one of the server's `max_peers`
+slots while it decides what to send, which on an embedded node with a small peer cap is a
+cheap denial of service: open sockets, say nothing, and the cap is spent.
 
-So the window is bounded. A session that has not been accepted by the application's deadline
-is closed. The link reads no clock and runs no timer for it: the application's liveness check
-(`sweep(now, deadline)`, the same call that closes frozen peers) stamps each
-unauthenticated session with the first `now` that sees it, and a later check whose `deadline`
-is past that stamp closes it. A node whose application never makes the check leaves such a
-session until it departs. These properties matter more than the exact number:
+So the window is bounded. The server reads no clock and runs no timer for it. The
+application's liveness check, `ws_server_transport_t::sweep(now, deadline)`, the same call
+that closes frozen peers on every stream transport, stamps each pending session with the
+first `now` that sees it, and the first later call whose `now` is more than the auth window
+(`ws_server_config_t::auth_window`, 10 s by default) past that stamp closes it with `4408`. The
+window is the server's own, judged apart from the `deadline` the call passes for frozen peers,
+so an application can bound authentication at 10 s and liveness at a minute with one call. A node whose application never makes the check leaves such a session until it departs.
 
 - **The deadline is not extended by the peer's own traffic.** A multi-frame handshake gets
   the whole window for *all* of its frames. A peer that could refresh the deadline by
   sending anything at all would effectively have none.
-- **An expired session holds its slot only until the next check.** Admission does not reap:
-  a squatter past its deadline keeps one unit of the peer cap until the application's next
-  check closes it, so the check's cadence bounds that exposure. Before #2257 the link reaped
-  on every inbound frame and at every admission, with a clock read, and swept on a timer of
-  its own.
-- **The deadline bounds the SOCKET, not only the session.** The session is claimed lazily,
-  on the peer's first data frame, so a peer that completes the 101 and then sends nothing at
-  all never holds a session — and for a while it was therefore bounded by nothing here,
-  which is exactly the "open sockets, say nothing" case above. The implementation records
-  each upgraded socket at the pre-handshake, and the check stamps and closes an
-  un-spoken one on the raw descriptor with the same `4408`. The record set is fixed-size; a
-  handshake that would overflow it is **refused** — the 101 is never written — because a
-  socket with no record is a socket nothing can close.
-- **It bounds only the sockets whose entitlement is not yet known.** A handshake that answered
-  *admit, authenticated* has already given the answer the deadline exists to time out, so its
-  session is claimed at the 101 and takes no record and no deadline at all. Recording it
-  anyway is a defect with two heads: the check closes a perfectly good peer that simply had
-  nothing to say yet, and — since a closing socket does not retire a record — exempting such
-  records from the check instead would let idle authenticated links fill the fixed set and
-  stall admission for everybody. Claiming the session outright removes both. The cost is that
-  the peer cap is charged at the 101 for this verdict, which is the correct charge: the peer is
-  authenticated and entitled, and a refusal at the upgrade is a cleaner answer than admitting
-  it and closing it a deadline later.
+- **It bounds the socket from its 101.** A session is pending from its upgrade until it is
+  served, so a socket that upgrades and then says nothing is closed at the same deadline.
+  Before its 101 a socket owes its opening request, and the same call's frozen-peer rule
+  closes one that stops sending it; the request itself is held to `max_handshake` bytes.
+- **It bounds only the sessions whose entitlement is not yet known.** A handshake answered
+  *admit, authenticated* is served at its 101 and has no deadline; it may stay silent
+  indefinitely, judged only by the frozen-peer rule below.
+- **An expired session holds its slot only until the next check**, so the check's cadence
+  bounds that exposure. How many sessions can be pending at once is bounded by the server's
+  `max_peers`.
+- **Its messages are bounded too.** A pending session carries only its credential, so it
+  assembles at most `kWsPendingMaxMessage` bytes as one message (4096 by default;
+  `CONFIG_LIBTRACER_WS_SERVER_PENDING_MAX_MESSAGE` on ESP-IDF), unfragmented or fragmented
+  alike, judged off the frame header before any receive buffer is drawn. Past it the session
+  closes and the frame is counted in `stats_t::rx_dropped_oversize`.
 
-The deadline bounds the exposure *from the upgrade onward* and no other. A client that
-connects a TCP socket and never upgrades at all is an ordinary HTTP-server concern, governed
-by the server's own socket budget, and is neither worsened nor improved by anything here.
+### Calling the check
+
+| Question | Answer |
+| --- | --- |
+| The call | `ws_server_transport_t::sweep(now, deadline)` (the `transport_t::sweep` seam). `now` is the application's own clock; `deadline` is `now` minus the application's frozen-peer window, in that clock's units. The auth window is `ws_server_config_t::auth_window`, in the same units, 10 000 (`kAuthWindowMs`, 10 s for a millisecond clock) by default. |
+| Which thread | Any. The check reads and writes the sessions only under the server's peer lock, and the close code it writes goes through the session's egress, which takes any sender. It may run on a periodic task of the application's own while the server's driving task serves sessions. |
+| How often | Every half auth window is enough: 5 s at the 10 s default. A pending session then lives between one and one and a half windows. The call returns when the next session is due under either window (0: none), so an application may also call it exactly then. |
+| What one call does | It closes every pending session whose first stamp is more than the auth window before `now`, with `4408`, counted in `stats_t::auth_expired`. In the same call, and under the same rule every other stream transport's `sweep` applies (the frozen-peer check), it closes every served session that owed a direction (a frame of ours it has not taken, or one of its own it began) and moved no byte in it since its record fell below `deadline`, counted in `frozen_closed()`. A served session that owes nothing is never closed, however long it is silent. |
 
 ## Close codes
 
@@ -198,46 +196,49 @@ application range (4000–4999):
 | `4403` | the session was REVOKED by the node (`close_peer`) | stop reconnecting; the credential was fine, the access was withdrawn (mnemonic: HTTP 403) |
 
 The third is not an authentication verdict at all — it is the administrative teardown
-`bus_link_t::close_peer` performs, and it is listed here because it shares the wire surface
-and a client that cannot tell it from the other two behaves wrongly in the most expensive
-direction: a revoked controller reading its close as a network fault reconnects forever.
+`close_peer` performs, and it is listed here because it shares the wire surface and a client
+that cannot tell it from the other two behaves wrongly in the most expensive direction: a
+revoked controller reading its close as a network fault reconnects forever.
 
-The code is written to the peer **before** the socket is torn down. A close that shut the
+The code is written to the peer **before** the socket is shut down. A close that shut the
 socket first would deliver no code at all, and a client left to infer the reason from a bare
 disconnect will infer it wrong — most often by retrying a credential that will never be
 accepted.
 
-Both codes are chosen once, here, so that every implementation and every client agrees on
-them.
+A handshake refused after its upgrade (`REFUSE_AFTER_UPGRADE`) reads the code the
+application configured (`ws_admission_seam_t::refusal_close_code`, `1013` "try again later"
+unless set), because a browser's `WebSocket` hides the HTTP status of a refused upgrade.
 
 ## Observability
 
 Refusals at the three admission stages are counted **separately**, because they are facts
-about different actors and summing them hides which is happening:
+about different actors and summing them hides which is happening
+(`ws_server_transport_t::stats()`):
 
 | Signal | Says |
 | --- | --- |
-| handshake refusals | a header/predicate check turned a peer away, the peer cap was full, or the pending-handshake record set was full — the peer never reached a session |
-| credential rejections | a credential was **offered and refused** — the shape of a brute-force attempt, or of a fleet holding a stale token |
-| deadline expiries | peers that connected and **said nothing** — both the session that stalled mid-handshake and the socket that upgraded and never spoke. A trickle is normal (a tab closed mid-login); a rate that tracks connection attempts is not |
+| `peers_refused` | the admission hook turned a handshake away, before or after the upgrade |
+| `auth_rejected` | a credential was **offered and refused** — the shape of a brute-force attempt, or of a fleet holding a stale token |
+| `auth_expired` | peers that upgraded and **said nothing** in time, or stalled mid-handshake. A trickle is normal (a tab closed mid-login); a rate that tracks connection attempts is not |
+| `rx_dropped_oversize` | a pending session sent a frame past the pending cap or the framing rules |
 
 Unauthenticated sessions are deliberately **not** enumerated per-session. A per-session
 census of things that have not identified themselves is a census of an attacker's socket
-count; the link-level tallies above are the right altitude.
+count; the link-level tallies above are the right altitude. A served session is listed by
+`enumerate_peer_stats` with its address (`endpoint_str`) and its `subject`.
 
-## Reference implementation
+## Implementation
 
-The ESP-IDF WebSocket server link (`httpd_ws_link_t`,
-[`integrations/esp-idf/libtracer/`](https://github.com/avatarsd-llc/libtracer/blob/main/integrations/esp-idf/libtracer/httpd_ws_link.cpp))
-implements this: `set_auth_cb` installs the check, `sweep` carries the deadline,
-and the close codes are `kCloseAuthFailed` / `kCloseAuthTimeout`. A session before admission
-carries only its credential, so a session that has not been admitted yet assembles at most a bounded message,
-`kWsPendingMaxMessage` bytes (4096 by default; `CONFIG_LIBTRACER_WS_SERVER_PENDING_MAX_MESSAGE`
-on ESP-IDF), unfragmented or fragmented alike, judged before any receive buffer is drawn for
-the frame. Past it the frame is counted in `stats_t::rx_dropped_oversize` and the session
-closes. The three-valued handshake
-verdict is `set_admission_verdict_cb` with `admission_verdict_t::ADMIT_AUTHENTICATED`. Its
-host suite (`httpd_ws_auth_test`) pins each property above against the real translation unit.
+Core's WebSocket server, `ws_server_transport_t`, implements this on every target, ESP-IDF's
+lwIP included. `ws_server_config_t::admission` installs the handshake check
+(`ws_admission_t::ADMIT_AUTHENTICATED` is the third verdict), `ws_server_config_t::auth`
+installs the credential check (`ws_auth_verdict_t`), `sweep` carries the deadline, and the
+close codes are `kCloseAuthFailed`, `kCloseAuthTimeout` and `kCloseRevoked`. Its host suite
+(`ws_session_auth_test`) pins each property above.
+
+The server has no TLS. The credential frame is the carrier for the Noise handshake inside
+WebSocket ([#2296](https://github.com/avatarsd-llc/libtracer/issues/2296)), which is meant to
+replace a bearer credential with an authenticated, encrypted session through this same frame.
 
 See also [12-deployment-profiles.md](12-deployment-profiles.md) for where a browser-facing
 node sits, and [13-network-formation.md](13-network-formation.md) for how peers find each

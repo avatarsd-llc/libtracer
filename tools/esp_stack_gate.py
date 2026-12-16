@@ -144,7 +144,7 @@ INDIRECT_EDGES = (
     ("router sends", r"^([^(]* )?tr::net::fwd_router_t::"
      r"|^fwd_router\.cpp:([^(]* )?tr::net::\(anonymous namespace\)::",
      r"(\.|->)send(_to|_on)?\(",
-     r"^tr::net::(esp_ws_client_link_t|httpd_ws_link_t|can_transport_t)::send(_on)?\("),
+     r"^tr::net::(esp_ws_client_link_t|ws_server_transport_t|can_transport_t)::send(_on)?\("),
     # The CAN transport's frames into its raw link, the TWAI link this image links.
     ("CAN raw link", r"^tr::net::can_transport_t::", r"->write_raw\(",
      r"^tr::net::twai_link_t::write_raw\("),

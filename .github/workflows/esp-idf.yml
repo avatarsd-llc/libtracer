@@ -61,7 +61,6 @@ on:
       - "tools/check_builtin_transports.py"
       - "core/cmake/**"
       - "integrations/platformio/pio_esp32_can.py"
-      - "tools/check_esp_ws_plane.py"
       - "tools/check_esp_thread_id.py"
       - "tools/rv32_footprint.py"
       - "tools/esp_size_gate.py"
@@ -367,10 +366,10 @@ jobs:
 
   # Full-node gate (#183): build the full_node example — the FULL component
   # (net plane: fwd_router / transport_vertex / udp / tcp / transport_can + the
-  # TWAI can_link_t + the IDF-NATIVE WS links, which since #947 are the chip
-  # WebSocket plane) — for every target `idf_component.yml` claims (#1159). A clean `idf.py build` proves the
-  # whole net plane compiles and links against lwIP BSD sockets, esp_http_server
-  # and esp_driver_twai; the runtime proof is the linux-
+  # TWAI can_link_t + core's WS server (transport_ws, #2152 WS server on lwIP) and the
+  # esp_ws_client_link_t dialer) — for every target `idf_component.yml` claims (#1159). A clean
+  # `idf.py build` proves the whole net plane compiles and links against lwIP BSD sockets,
+  # tcp_transport and esp_driver_twai; the runtime proof is the linux-
   # target run below (full-node-host), and bus-/radio-level validation is the
   # on-silicon checklist on #183.
   full-node:
@@ -440,22 +439,6 @@ jobs:
           . "${IDF_PATH}/export.sh"
           idf.py set-target ${{ matrix.target }}
           idf.py build
-
-      # WS-plane gate (#947 ruling): ESP-IDF WebSocket must never use POSIX sockets.
-      # Asserts the linked chip ELF carries ZERO ws_server_transport_t /
-      # ws_client_transport_t symbols (nm), that their TUs were not compiled, and that
-      # the IDF-native links that replace them (httpd_ws_link_t / esp_ws_client_link_t)
-      # ARE built — so an over-trim that sheds WebSocket entirely cannot pass as a fix.
-      # A build alone proves nothing here: the portable pair COMPILES fine against
-      # lwIP, which is exactly how it shipped into images, and --gc-sections cannot
-      # drop it while the built-in catalog registers its factory (the measured
-      # before-figure on this very example was 46 linked symbols).
-      - name: Assert the WS plane is IDF-native only (no POSIX transport_ws)
-        shell: bash
-        working-directory: integrations/esp-idf/examples/full_node
-        run: |
-          . "${IDF_PATH}/export.sh"
-          python3 "${GITHUB_WORKSPACE}/tools/check_esp_ws_plane.py" --build-dir build
 
       # The v0.15.0 boot regression, gated at the object level (#1532). An ownership
       # stamp taken with std::this_thread::get_id() lowers to pthread_self(), which
@@ -570,7 +553,7 @@ jobs:
   # Transport footprint (#2678): full_node links no CAN and no WebSocket connection, so
   # its per-transport rows for both read "not linked". This job builds the footprint-only
   # transport_footprint example, which links each one (the TWAI-backed CAN transport, the
-  # httpd WebSocket server link and the esp_websocket client link), and pins those two rows
+  # core WebSocket server and the esp_ws_client_link_t dialer), and pins those two rows
   # on esp32c6 through the same gate (tools/esp_size_gate.py --image transport_footprint).
   # It adds rows only: full_node's rows, pins and component total are its own job's.
   # A landing (batch/*) and the nightly build it, as the `if:` below says; a PR push does not.
@@ -704,15 +687,16 @@ jobs:
   # translation units and still link on-target. Builds full_node for esp32c6 with TCP +
   # WS trimmed off (the self-proof only creates a `kind=udp` connection, so UDP + CAN
   # stay on) — exercising the CMake-generated register_builtin_transports dispatcher
-  # (udp-only) and dropping transport_tcp + its factory glue and the IDF-native WS links
-  # from libtracer.a. A clean build proves a role-composed node links with a partial
+  # (udp-only) and dropping transport_tcp + its factory glue and the WS plane (core's
+  # transport_ws server and its `ws_listen` glue, the esp_ws_client_link dialer) from
+  # libtracer.a. A clean build proves a role-composed node links with a partial
   # transport set; the object-file assertions prove the trim REALLY happened (a broken
   # gate would still build — just fatter — so build-success alone is not proof).
   #
-  # NB what the WS half asserts, post-#947: on a chip target the portable transport_ws
-  # TUs are NEVER compiled, so asserting their absence here would be vacuous — it would
-  # pass with the knob broken. The chip WS TUs are httpd_ws_link / esp_ws_client_link,
-  # so those are what LIBTRACER_TRANSPORT_WS=n has to shed, and those are what is checked.
+  # NB what the WS half asserts: the chip WS TUs are core's transport_ws and
+  # builtin_transport_ws_listen (compiled with CONFIG_LIBTRACER_WS_SERVER, which depends on
+  # LIBTRACER_TRANSPORT_WS) and esp_ws_client_link, so those are what LIBTRACER_TRANSPORT_WS=n
+  # has to shed, and those are what is checked.
   full-node-trimmed:
     # Chained after transport-footprint (#2975): the heavy IDF builds run one at a time. `!cancelled()`
     # runs it whatever transport-footprint's verdict, but never without a clean srcs-drift.
@@ -783,10 +767,9 @@ jobs:
         working-directory: integrations/esp-idf/examples/full_node
         run: |
           fail=0
-          # transport_tcp + glue is the TCP half; httpd_ws_link / esp_ws_client_link are
-          # the chip WS plane (#947) — the portable transport_ws TUs are absent on a chip
-          # target regardless of this knob, so naming them here would prove nothing.
-          for dropped in transport_tcp builtin_transport_tcp httpd_ws_link esp_ws_client_link; do
+          # transport_tcp + glue is the TCP half; transport_ws + its listen glue (the WS
+          # server, #2152) and esp_ws_client_link (the dialer) are the chip WS plane.
+          for dropped in transport_tcp builtin_transport_tcp transport_ws builtin_transport_ws_listen esp_ws_client_link; do
             if find build/ -name "${dropped}.cpp.obj" | grep -q .; then
               echo "ERROR: ${dropped}.cpp.obj was compiled — the transport trim did not shed it"
               fail=1

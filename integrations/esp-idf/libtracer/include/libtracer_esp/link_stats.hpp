@@ -1,16 +1,15 @@
 /**
  * @file
  * @brief `tr::net::link_counters_t` — the passive per-connection counter block the
- *        ESP-IDF WebSocket links keep, and the shape they hand out.
+ *        ESP-IDF WebSocket client link keeps, and the shape it hands out.
  *
  * SPDX-License-Identifier: Apache-2.0
  * SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
  *
  * Scope, deliberately narrow: this is an `integrations/esp-idf` type, not a core
- * one. It stays a RICH, kind-specific block that only a host holding one of the two
- * CONCRETE link types it belongs to reads (@ref tr::net::esp_ws_client_link_t and
- * @ref tr::net::httpd_ws_link_t) — bytes, frames and connection timestamps that no
- * other transport kind can answer.
+ * one. It stays a RICH, kind-specific block that only a host holding the CONCRETE link
+ * type it belongs to reads (@ref tr::net::esp_ws_client_link_t) — bytes, frames and
+ * connection timestamps that no other transport kind can answer.
  *
  * @note The original wording here — "`transport_t` grows no `counters()` virtual" —
  *       was overtaken by #932 and is corrected rather than preserved: `transport_t`
@@ -21,11 +20,9 @@
  *       coexist by design — the naming of both follows the one introspection vocabulary in
  *       `core/STYLE.md` §Introspection (#1503).
  *
- *       Since #1503 step 4 BOTH links that hold one of these blocks also override
- *       `drop_stats()`, each as a PROJECTION of the counters below rather than a second
- *       tally, so the generic seam and the rich block can no longer disagree. It used to
- *       be only @ref tr::net::httpd_ws_link_t, which meant a kind-agnostic consumer saw a
- *       client link's drops as zero.
+ *       The link that holds this block also overrides `drop_stats()` (#1503 step 4), as a
+ *       PROJECTION of the counters below rather than a second tally, so the generic seam
+ *       and the rich block cannot disagree.
  *
  *       What is still true, and is the part worth keeping: no counter bump was added to
  *       core's hot `deliver_remote` path, and `fwd_router_t` grows no PER-CHILD
@@ -42,16 +39,14 @@
  *     lock or reads the clock for them, and the client link carries no counter mutex.
  *     @ref tr::net::kLinkTrafficStats reports the setting.
  *   - The DROP half — `tx_drops`, `tx_conflated`, `rx_drops` — `tx_queue_peak` and
- *     `connected_at_us` are always there. The drops bump only when a frame is lost, the peak
- *     moves only when a frame has to wait (#2464: saturation diagnosis needs it in a default
- *     image), and the server's auth deadline is computed from `connected_at_us`, so none of
- *     them is observability the application can opt out of.
+ *     `connected_at_us` are always there. The drops bump only when a frame is lost and the
+ *     peak moves only when a frame has to wait (#2464: saturation diagnosis needs it in a
+ *     default image), so none of them is observability the application can opt out of.
  *
  *   This header reads `sdkconfig.h` itself, so every translation unit that includes it
  *   agrees on the layout.
  *
- * Threading: the block is a SNAPSHOT type. `httpd_ws_link_t` keeps one per session as
- * plain fields under its existing `peers_m_`. `esp_ws_client_link_t` assembles one in
+ * Threading: the block is a SNAPSHOT type. `esp_ws_client_link_t` assembles one in
  * `stats()`: the drop half and `connected_at_us` come from relaxed atomics that are
  * touched only on a failure or at a (re)connect, and the traffic half, when compiled
  * in, from plain fields under the link's own `st_m_`. The one 64-bit atomic there
@@ -60,15 +55,13 @@
  *
  * Units and definitions:
  *   - `rx_frames`/`rx_bytes` count DELIVERED MESSAGES and their payload bytes, not
- *     WebSocket fragments — the server bumps them at reassembly-complete delivery.
- *     That makes a client's `tx_frames` directly comparable with the server's
- *     `rx_frames` across a link, which is what an end-to-end test wants to assert.
- *   - `tx_drops`/`rx_drops` are CUMULATIVE, never a streak (no count of drops closes a
- *     server session since #2921: a hard error does, and a stopped peer is closed by the
- *     application's liveness check). On the
- *     server they count since the session was established; on the client, since the link
- *     was constructed: they survive a reconnect, and why the last send was dropped is
- *     the `dropped_tx_cause` noun its `kind_stats()` publishes (#2788).
+ *     WebSocket fragments — they are bumped at reassembly-complete delivery. That makes
+ *     one end's `tx_frames` directly comparable with the other end's `rx_frames` across
+ *     a link, which is what an end-to-end test wants to assert.
+ *   - `tx_drops`/`rx_drops` are CUMULATIVE, never a streak (no count of drops closes the
+ *     connection). They count since the link was constructed: they survive a reconnect,
+ *     and why the last send was dropped is the `dropped_tx_cause` noun its `kind_stats()`
+ *     publishes (#2788).
  *   - the two timestamps are `esp_timer_get_time()` microseconds since boot;
  *     -1 means "never" (no message yet / not connected).
  */
@@ -107,8 +100,8 @@ struct link_counters_t {
     std::uint32_t tx_drops = 0; /**< @brief Frames dropped toward this connection. */
     /**
      * @brief Outbound frames a newer frame for this connection REPLACED before its socket
-     *        took them — latest wins (#2095). Counted by the server link, whose peers each
-     *        hold one waiting frame; always 0 on the client link, which has no such slot.
+     *        took them — latest wins (#2095). Always 0 on the client link, which holds no
+     *        waiting frame to replace.
      */
     std::uint32_t tx_conflated = 0;
     std::uint32_t rx_drops = 0; /**< @brief Inbound discards (oversize / reassembly). */
@@ -118,9 +111,8 @@ struct link_counters_t {
      *        the connection lives.
      *
      * Read before and after a ramp: a peak at the queue's cap says the queue is what filled.
-     * The server link counts the frames waiting behind its peer's wire frame, so its cap is
-     * `httpd_ws_link_t::kTxWaitDepth`. The client link counts the frames drawn from its
-     * `tx_bytes` budget to wait behind a write in flight; its byte peak is
+     * The client link counts the frames drawn from its `tx_bytes` budget to wait behind a
+     * write in flight; its byte peak is
      * `esp_ws_client_link_t::stats_t::tx_queue_peak_bytes`. Raised where a frame is queued,
      * under what already guards the queue: no lock of its own, no clock.
      */
