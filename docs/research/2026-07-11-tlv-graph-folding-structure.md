@@ -175,7 +175,7 @@ flowchart TB
     LEAF --> VN["VALUE (placeholder / cold)"]:::record
   end
   subgraph STORE["⟨S⟩ Storage-fold — L1 rope of views (decoupled)"]
-    SEGA["segment A: hw+bme680 headers"]:::vertex -.view.-> SEGB["segment B: air_temp+NAME"]:::vertex -.view.-> SEGC["segment C: SETTINGS"]:::record
+    SEGA["segment A: hw+bme680 headers"]:::frame -.view.-> SEGB["segment B: air_temp+NAME"]:::frame -.view.-> SEGC["segment C: SETTINGS"]:::record
   end
   subgraph OVER["⟨O⟩ Hot overlay — NOT folded (decision b)"]
     SLOT["air_temp value-slot<br/>atomic shared_ptr rope"]:::ring
@@ -184,7 +184,8 @@ flowchart TB
   LEAF -. "iterator overlays live value" .-> SLOT
 ```
 
-Legend: green = a vertex (POINT), sky blue = a record, orange = runtime state that is not folded.
+Legend: green = a vertex (POINT), blue = a rope segment of encoded bytes, sky blue = a record,
+orange = runtime state that is not folded.
 
 - **Meaning-fold ⟨M⟩** is the POINT tree — the vertex hierarchy *is* the `PL=1` nesting. Depth = path depth.
 - **Storage-fold ⟨S⟩** is the rope — where bytes physically live. A cold subtree can be one contiguous segment; an assembled/edited subtree scatters across segments. Independent of ⟨M⟩.
