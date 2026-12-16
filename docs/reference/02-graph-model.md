@@ -424,11 +424,12 @@ A `write` is not a primitive. It is the composition of the **two irreducible ope
 **The pair requires retention, and `await` serves the read contract** ([RFC-0008](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0008-vertex-operations-assign-propagate.md) Amendment 2). Both statements follow from one fact: a **handler** vertex retains nothing — it hands a write to its `on_write` seam and composes a read from `on_read`.
 
 - `await` is the **readiness form of a data read**, so after a wake it serves its value through the **same role dispatch** a `read` of that vertex serves at that instant. A handler vertex therefore answers an `await` with its `on_read`-composed value. A handler with no `on_read` still answers `NOT_FOUND` — that degradation belongs to the read contract, not to `await` — and a **branch** vertex's `await` still hands back its own last-known-value, never the composed subtree fold, because `await` watches writes to its own vertex. This is wire-visible: a `FWD{AWAIT}` at a handler terminus answers a `RESULT` carrying the value.
-- `assign` and `propagate` **refuse by value at a vertex that retains nothing**, answering `SCHEMA_NOT_FOUND` — the contract-mismatch status, deliberately not `BACKPRESSURE`. `propagate` takes no value argument, so the accumulate-then-flush pair needs the state plane to hold something between the two calls; at a handler it held nothing and the sweep delivered silence. Use `write`, which dispatches the seam and delivers eagerly. Only the sweep **root** is judged: a sweep rooted at a retaining ancestor still walks past non-retaining descendants exactly as before.
+- `assign` and `propagate` **refuse by value at a vertex that retains nothing**, answering `SCHEMA_NOT_FOUND` — the contract-mismatch status, deliberately not `BACKPRESSURE`. `propagate` takes no value argument, so the accumulate-then-flush pair needs the state plane to hold something between the two calls, and a handler holds nothing, so a sweep there would deliver nothing. Use `write`, which dispatches the seam and delivers eagerly. Only the sweep **root** is judged: a sweep rooted at a retaining ancestor walks past non-retaining descendants.
 
-### The write sequence and pending vertices
+(the-write-sequence-and-pending-vertices)=
+### Await wakes and pending vertices
 
-A vertex carries **no write sequence** ([RFC-0008](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0008-vertex-operations-assign-propagate.md) §B, as corrected by its 2026-09-30 and 2026-11-08 errata). An assign leaves two records, and neither one hashes or compares the value's bytes. First, it wakes any `await` waiter on the vertex: a waiter is armed when its `await` begins, and the next write unlinks it. Second, it marks the vertex **pending**, meaning assigned since a sweep last covered it, by entering it in the graph's pending set. The heading keeps its old name so that links into it stay valid.
+An assign leaves two records ([RFC-0008](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0008-vertex-operations-assign-propagate.md) §B), and neither one hashes or compares the value's bytes. First, it wakes any `await` waiter on the vertex: a waiter is armed when its `await` begins, and the next write unlinks it ([ADR-0064 Amendment 1](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0064-lkv-publish-is-waiterless-and-the-slot-becomes-lock-free.md#amendment-1-2026-11-08-2655-the-write-sequence-is-deleted)). Second, it marks the vertex **pending**, meaning assigned since a sweep last covered it, by entering it in the graph's pending set.
 
 `propagate(root)` sweeps the subtree rooted at `root`, delivers each vertex it selects, and then drains that vertex's pending mark. Two rules keep this consistent:
 
@@ -913,4 +914,9 @@ This shedding rule is what keeps the global topology safe for any shape — see 
 - A handler vertex used to answer an `await` with `NOT_FOUND` *after* the awaited write had already
   reached `on_write`; on the wire, a `FWD{AWAIT}` at a handler terminus went from `ERROR` to a
   `RESULT` carrying the value.
+- #2655 (delete the write sequence) deleted the per-vertex write sequence: `await` wakes because a
+  write unlinks its waiter ([ADR-0064 Amendment
+  1](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0064-lkv-publish-is-waiterless-and-the-slot-becomes-lock-free.md#amendment-1-2026-11-08-2655-the-write-sequence-is-deleted)).
+  RFC-0008 §B is corrected by its 2026-09-30 and 2026-11-08 errata, and this section was titled "The
+  write sequence and pending vertices".
 :::
