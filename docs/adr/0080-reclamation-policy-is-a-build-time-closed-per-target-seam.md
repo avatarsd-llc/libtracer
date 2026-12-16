@@ -176,14 +176,17 @@ Findings:
   `membarrier`; under the fenced entry the loss is smaller but remains, between ×0.22 and ×0.60,
   outside the A/A spread.
 - **A cheaper drain does not bound the parked bytes.** Draining only from the FIFO's old end,
-  single-flight, lifts the churn at 32 subscribers and empties the limbo after the publishers stop,
-  but the parked peak stays 60–4,000× the pin's.
-- **Writes lose 11–39 % at 32 subscribers** under both shapes. At 1,024 subscribers churn and writes
-  are within the A/A spread.
+  single-flight, lifts the churn at 32 subscribers and empties the limbo after the publishers stop
+  in three of the four cases (the worst round leaves 191 KB, at 4 publishers / 32 subscribers), but
+  the parked peak stays far above the pin's: per configuration, min against min 68–3,083× and max
+  against max 146–4,049×.
+- **Writes lose 11–39 % at 32 subscribers** under both shapes. At 1,024 subscribers the FIFO's churn
+  and writes are within the A/A spread; the stack's writes show no loss (×1.02, ×0.98), but its
+  churn loses 15–25 % (×0.75 with 4 publishers, ×0.85 with 8).
 
 A reading that is **not verified**: under continuous publishing, the grace period of a retired array
 ends late compared with the rate at which churn retires arrays, so the limbo grows with write rate ×
-bracket length, the scaling ADR-0075 rejects. No drain schedule changes that.
+bracket length, the scaling ADR-0075 rejects. If so, no drain schedule changes that.
 
 The pin and the copy stay, ADR-0075 holds, and this section's decision stands.
 
