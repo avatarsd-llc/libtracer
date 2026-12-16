@@ -72,7 +72,7 @@ void register_ws_dial_transport(transport_vertex_t& vertex, mem::mem_backend_t* 
     // engine-managed — see `kBuiltinPointToPointTraits` for the whole reasoning, including
     // why `self_heal_dial` is build-conditioned. The connect + RFC 6455 opening
     // handshake described above therefore no longer happens at CREATION: creation mints the
-    // vertex DORMANT and this thunk runs on the engine's worker, once per dial attempt —
+    // vertex DORMANT and the engine runs this thunk, once per dial attempt —
     // which is also what makes a ws client survive a server restart without the connection
     // vertex being torn down and re-created.
     // RE-RUNNABILITY: the thunk captures three raw pointers that outlive the vertex, re-parses

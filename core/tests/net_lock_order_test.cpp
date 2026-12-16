@@ -118,11 +118,16 @@ struct fake_sock_t final : tr::net::transport_t {
 
     /** @brief The remote hangup: fire the down-notifier (a protected base seam). */
     void die() { notify_down(); }
+
+    /** @brief False for a dial whose connect stays in flight (#2857). */
+    bool connected = true;
+    [[nodiscard]] bool link_up() const noexcept override { return connected; }
 };
 
 /**
  * @brief The scripted dial of `link_liveness_test`, reduced to what a lock-order exercise
- *        needs: every attempt blocks until the test queues an outcome, or auto-fails.
+ *        needs: an attempt takes the queued outcome; with none, it auto-fails when armed,
+ *        and otherwise its connect stays in flight for good.
  */
 struct dial_script_t {
     std::mutex m;
@@ -154,28 +159,22 @@ struct dial_script_t {
 };
 
 /**
- * @brief A section's quiescence barrier: unblock every parked factory, THEN destroy the
- *        transport vertex — so its engine workers are JOINED while the subscriber they
- *        publish into is still alive.
+ * @brief A section's quiescence barrier: arm the script's auto-fail, THEN destroy the
+ *        transport vertex — so its engines stop while the subscriber they publish into is
+ *        still alive.
  *
- * Two hazards are closed here, and only the second one needs the vertex to be optional.
- *
- * 1. **The parked factory.** A section that fails a check early leaves a dial attempt
- *    blocked on `dial_script_t::cv`, and the engine's teardown join then waits out the
- *    watchdog. `arm_auto_fail` releases it first (this is what `link_liveness_test.cpp`'s
- *    `script_guard_t` does), which is why it must run BEFORE the vertex is torn down.
+ * 1. **The dial in flight.** Armed first, a dial the teardown provokes is refused at once
+ *    rather than left in flight (this is what `link_liveness_test.cpp`'s `script_guard_t`
+ *    does).
  *
  * 2. **The outliving subscriber.** A liveness subscriber (`standing_binding_t`,
- *    `worker_fanout_binding_t`) holds a `std::string`, and the engine WORKER publishes
- *    into it from another thread. `graph_t::unsubscribe` is NOT a barrier against that:
- *    per @ref tr::graph::subscription_t's reclamation section, the fan-out snapshots a
- *    vertex's edges and dispatches outside every lock, so a snapshot taken before the
- *    retirement still names the subscriber — the plain (hook-less) `unsubscribe` retires
- *    the edge and returns, it does not wait. The only real barrier is the PUBLISHER
- *    stopping, and that is `~transport_vertex_t` → `~conn_t` → `~self_heal_link_t` →
- *    `stop()`, which joins the worker (and publishes nothing itself, so the fan-out this
- *    releases cannot re-enter a half-dead section). Ordinary stack order runs it too LATE:
- *    the subscriber is declared after the vertex it borrows, so the subscriber dies first
+ *    `thread_fanout_binding_t`) holds a `std::string`, and an engine may publish into it from
+ *    another thread. `graph_t::unsubscribe` is NOT a barrier against that: per
+ *    @ref tr::graph::subscription_t's reclamation section, the fan-out snapshots a vertex's
+ *    edges and dispatches outside every lock, so a snapshot taken before the retirement still
+ *    names the subscriber. The barrier is the PUBLISHER stopping, and that is
+ *    `~transport_vertex_t` → `~conn_t` → `~self_heal_link_t`. Ordinary stack order runs it too
+ *    LATE: the subscriber is declared after the vertex it borrows, so the subscriber dies first
  *    and a delivery already in flight writes into a freed string — the `~standing_binding_t`
  *    / `operator delete` race TSan reported at #1484. Holding the vertex in a
  *    `std::optional` and resetting it from a guard declared AFTER the subscriber inverts
@@ -183,10 +182,10 @@ struct dial_script_t {
  */
 struct section_quiesce_t {
     std::optional<transport_vertex_t>& net; /**< @brief The vertex destroyed by this guard. */
-    dial_script_t& script;                  /**< @brief The script that frees its workers. */
+    dial_script_t& script;                  /**< @brief The script armed before the stop. */
 
     /**
-     * @brief Unblock, then join: the order the two hazards above require.
+     * @brief Arm, then stop: the order the two hazards above require.
      *
      * IDEMPOTENT, and callable early — a section that wants to READ its subscriber's
      * counters must quiesce before sampling them (see section 2), and the destructor is
@@ -208,9 +207,9 @@ struct section_quiesce_t {
  * @param net    The transport vertex the `fake` kind is registered on.
  * @param script The dial script the factory consults. It **MUST** be declared BEFORE the
  *               @p net it is handed to: the engine's factory copy holds this address, and
- *               a worker can still be inside the factory while `~transport_vertex_t` runs.
+ *               a dial can still be inside the factory while `~transport_vertex_t` runs.
  *               Declared the other way round, `~dial_script_t` destroys the mutex and
- *               condition variable out from under a live worker — which is a data race
+ *               condition variable out from under a live dial — which is a data race
  *               TSan reports rather than a hang, and it is what broke `main` at #1484.
  */
 void declare_fake_engine_module(transport_vertex_t& net, dial_script_t& script) {
@@ -219,15 +218,16 @@ void declare_fake_engine_module(transport_vertex_t& net, dial_script_t& script) 
         "fake",
         [s](const tr::net::conn_settings_t&, const tr::wire::tlv_node_t*,
             tr::mem::block_source_t& src) -> tr::graph::result_t<tr::net::transport_ptr_t> {
-            std::unique_lock l(s->m);
+            const std::lock_guard l(s->m);
             ++s->attempts;
             s->cv.notify_all();
-            s->cv.wait(l, [&] { return !s->outcomes.empty() || s->auto_fail; });
-            if (s->outcomes.empty()) return std::unexpected(status_t::TRANSPORT_DOWN);
-            const bool up = s->outcomes.front();
-            s->outcomes.pop_front();
+            const bool pending = s->outcomes.empty();
+            if (pending && s->auto_fail) return std::unexpected(status_t::TRANSPORT_DOWN);
+            const bool up = pending || s->outcomes.front();
+            if (!pending) s->outcomes.pop_front();
             if (!up) return std::unexpected(status_t::TRANSPORT_DOWN);
             auto sock = tr::mem::make_poly<fake_sock_t>(src);
+            sock->connected = !pending;
             s->built.push_back(sock.get());
             return sock;
         },
@@ -285,7 +285,7 @@ void test_publish_does_not_hold_ctl_over_its_fan_out() {
     graph_t node;
     fwd_router_t router(node);
     // Plain stack order, no `section_quiesce_t`: this section declares no engine-managed
-    // kind, so the vertex owns no worker and the ONLY thread that ever publishes into the
+    // kind, so the vertex owns no engine and the ONLY thread that ever publishes into the
     // binding below is the `completes()` thread this function already waits on. There is no
     // second publisher to join, hence nothing for the barrier to do.
     transport_vertex_t net(node, router);
@@ -334,7 +334,7 @@ void test_creation_birth_publish_is_outside_ctl() {
     // Subscribe to the vertex BEFORE it exists: an ancestor subscription reaches the
     // creation's own publish, which is the only way to observe a birth transition.
     standing_binding_t binding{net, "net/fake-client/a"};
-    // AFTER the binding, so the engine workers are joined while the binding still owns its
+    // AFTER the binding, so the engines stop while the binding still owns its
     // string — see `section_quiesce_t`. Bounded teardown even on a failing check.
     section_quiesce_t quiesce{net_slot, script};
     const auto sub = node.subscribe(*path_t::parse("/net/fake-client"), binding);
@@ -347,13 +347,13 @@ void test_creation_birth_publish_is_outside_ctl() {
     check(done, "the creation returned — its birth publish did not re-enter ctl_m_");
     if (!done) return;
 
-    // QUIESCE FIRST, then read the counters. The engine's worker is a second publisher into
+    // QUIESCE FIRST, then read the counters. A socket's report is a second publisher into
     // this same binding, and `deliveries` / `reentries` are bumped at the two ENDS of one
-    // delivery — so a live sample that catches the worker between them reads `reentries <
+    // delivery — so a live sample that catches that publisher between them reads `reentries <
     // deliveries` and indicts a re-entry that was merely still running. That is the same
     // window as the lifetime race above, seen through the assertion instead of through the
     // allocator, and the same barrier closes it: the guard's `arm_auto_fail` + vertex
-    // destruction joins the worker, after which the two counters are stable and the
+    // destruction stops the engine, after which the two counters are stable and the
     // equality is the property it claims to be — "no delivery wedged", not "no delivery is
     // mid-flight". `reset()` is idempotent, so the guard still covers the paths above.
     quiesce.discharge();
@@ -365,7 +365,7 @@ void test_creation_birth_publish_is_outside_ctl() {
 }
 
 /**
- * @brief Holds ONE worker-thread fan-out open, so the teardown below is certainly inside
+ * @brief Holds ONE other-thread fan-out open, so the teardown below is certainly inside
  *        `remove_connection` when the fan-out's control-plane re-entry lands.
  *
  * The hold is a fixed wait, and it is deliberately NOT a rendezvous: there is no condition
@@ -378,10 +378,10 @@ void test_creation_birth_publish_is_outside_ctl() {
 struct fanout_gate_t {
     std::mutex m;
     std::condition_variable cv;
-    bool entered = false;                /**< @brief A WORKER-thread fan-out is open. */
+    bool entered = false;                /**< @brief Another thread's fan-out is open. */
     static constexpr auto kHold = 200ms; /**< @brief How long it is held open. */
 
-    /** @brief Block until a worker-thread delivery has opened the gate. */
+    /** @brief Block until another thread's delivery has opened the gate. */
     [[nodiscard]] bool await_entered() {
         std::unique_lock l(m);
         return cv.wait_for(l, kWatchdog, [&] { return entered; });
@@ -393,14 +393,14 @@ struct fanout_gate_t {
  *        than the test's, it announces itself, holds the fan-out open, and only then
  *        re-enters the control plane.
  */
-struct worker_fanout_binding_t {
+struct thread_fanout_binding_t {
     transport_vertex_t& net;
     std::string qualified;
     std::thread::id test_thread = std::this_thread::get_id();
     fanout_gate_t gate{};
     std::atomic<int> reentries{0}; /**< @brief Control-plane calls that RETURNED. */
 
-    /** @brief One liveness delivery; the interesting ones run on the engine's worker. */
+    /** @brief One liveness delivery; the interesting ones run on the binding's thread. */
     void operator()(const tr::graph::value_t&) {
         if (std::this_thread::get_id() != test_thread) {
             bool first = false;
@@ -420,16 +420,15 @@ struct worker_fanout_binding_t {
 };
 
 /**
- * @brief Section 3 — teardown must not hold `ctl_m_` across the engine worker's JOIN.
+ * @brief Section 3 — teardown must not hold `ctl_m_` while another thread publishes.
  *
- * `remove_connection` stops the S5 engine, and `stop()` joins the worker that is the sole
- * publisher of liveness. The worker publishes with its own `m_` released precisely so the
- * fan-out may take graph locks — and that fan-out reaches a routing-plane subscriber whose
- * `acquire_link` wants `ctl_m_`. Join it from under `ctl_m_` and the two threads are
- * deadlocked: teardown waits for the worker, the worker waits for teardown's lock.
+ * `remove_connection` stops the S5 engine while another thread writes the engine's states,
+ * with no lock of the engine held, so its fan-out may take graph locks — and that fan-out
+ * reaches a routing-plane subscriber whose `acquire_link` wants `ctl_m_`. A teardown that
+ * waited on that thread from under `ctl_m_` would deadlock the two.
  */
 void test_teardown_does_not_hold_ctl_over_the_engine_join() {
-    std::printf("S6: teardown does not hold ctl_m_ across the engine worker's join:\n");
+    std::printf("S6: teardown does not hold ctl_m_ while another thread publishes:\n");
     graph_t node;
     fwd_router_t router(node);
     dial_script_t script;  // outlives `net`: the engine's factory copy holds its address
@@ -442,28 +441,36 @@ void test_teardown_does_not_hold_ctl_over_the_engine_join() {
     // teardown's in-flight-attempt join stays bounded whatever this test does.
     script.arm_auto_fail();
 
-    // Subscribed AFTER creation, so the first delivery this binding sees is a WORKER
+    // Subscribed AFTER creation, so the first delivery this binding sees is another thread's
     // publish rather than the birth DORMANT (which section 2 already covers).
-    worker_fanout_binding_t binding{net, "net/fake-client/a"};
+    thread_fanout_binding_t binding{net, "net/fake-client/a"};
     // AFTER the binding — same barrier as section 2, and this section is the one whose
-    // subscriber is designed to be sitting on the WORKER thread when the section ends.
+    // subscriber is designed to be sitting on that thread when the section ends.
     section_quiesce_t quiesce{net_slot, script};
     const auto sub = node.subscribe(*path_t::parse("/net/fake-client/a"), binding);
     check(sub.has_value(), "the routing-plane subscriber binds to the connection's liveness");
 
-    // The standing binding kicks the dial: the worker moves DORMANT → DIALING and publishes
-    // that transition itself. The gate opens inside that publish.
-    check(net.acquire_link("net/fake-client/a").has_value(), "acquire_link takes the hold");
-    check(binding.gate.await_entered(), "the engine's worker is inside a liveness fan-out");
+    // The standing binding kicks the dial, from a thread of its own: its phase 2 writes
+    // DIALING and each state after it, and the gate opens inside that write's fan-out. Each
+    // re-entry there releases one more failed attempt, so that thread publishes until the
+    // removal below stops the engine.
+    std::thread binder([&] {
+        check(net.acquire_link("net/fake-client/a").has_value(), "acquire_link takes the hold");
+    });
+    check(binding.gate.await_entered(), "another thread is inside a liveness fan-out");
 
     const bool done = completes([&] {
         const auto rm = node.write(path_t("/net/fake-client/conn"), tr::net::conn_remove("a"));
-        check(rm.has_value(), "NAME{a} removes the connection while its worker publishes");
+        check(rm.has_value(), "NAME{a} removes the connection while another thread publishes");
     });
-    check(done, "the teardown returned — the engine join was NOT under ctl_m_");
-    if (!done) return;
+    check(done, "the teardown returned — it waited on nothing under ctl_m_");
+    if (!done) {
+        binder.detach();  // wedged: `main` leaves by `_Exit`
+        return;
+    }
+    binder.join();
     check(binding.reentries.load() >= 1,
-          "and the worker's own re-entry into acquire_link returned too");
+          "and the publishing thread's own re-entry into acquire_link returned too");
     check(!node.find(path_t::parse("/net/fake-client/a")->key()).has_value(),
           "the vertex retired — teardown ran to completion, not just past the join");
     check(g_socks_alive.load() == 0, "no socket survives the removal");
