@@ -256,5 +256,6 @@ sphinx-build -n -W --keep-going -b html -c docs . docs/_build/html
 `python3 tools/check_docs_style.py --update-baseline` records today's hits. Run it only
 when a change deliberately moves the baseline, such as fixing hits or adding a rule, and
 say so in the PR. On a pull request the ratchet compares the baseline with the base
-branch's: a count that rises fails unless the PR body carries a `Docs-Style-Baseline:` line
-saying why, and a concept page is never baselined.
+branch's: a count that rises fails unless the PR body carries a line
+`Docs-Style-Baseline: <page> [<rule>]: <why>` for that page and rule, one line per count
+raised, and a concept page is never baselined.
