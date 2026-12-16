@@ -2609,6 +2609,10 @@ if(LIBTRACER_TRANSPORT_WS)
     target_link_libraries(ws_transport_test PRIVATE libtracer)
     libtracer_test_warnings(ws_transport_test)
     add_test(NAME ws_transport COMMAND ws_transport_test)
+    # A send that waits on the parked peer hangs rather than fails (#3158 full-window checks),
+    # so a hang ends here: the test runs about 4 s plain and under 10 s under TSan with three
+    # processes per CPU.
+    set_tests_properties(ws_transport PROPERTIES TIMEOUT 60)
 endif()
 
 if(LIBTRACER_TRANSPORT_WS)
