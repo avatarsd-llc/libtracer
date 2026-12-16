@@ -274,14 +274,6 @@ struct ws_server_config_t {
     /** @brief The in-band credential check (@ref ws_auth_seam_t); unset serves every
      *         admitted session at its 101. */
     ws_auth_seam_t auth{};
-    /**
-     * @brief How long a session may stay pending (owing its handshake or its credential), in
-     *        the units of the `now` the application passes to `sweep`: the auth deadline,
-     *        judged apart from the deadline the same call applies to frozen peers. Default
-     *        `ws_server_transport_t::kAuthWindowMs`, 10 s for a clock in milliseconds; 0
-     *        judges pending sessions by the call's own deadline.
-     */
-    std::uint64_t auth_window = 10'000;
 };
 
 /**
@@ -479,19 +471,9 @@ class ws_server_transport_t final : public stream_server_base_t {
     static constexpr std::uint16_t kCloseRevoked = 4403;
     /** @brief The longest subject an auth hook may bind (@ref ws_auth_result_t::subject). */
     static constexpr std::size_t kMaxSubjectChars = 127;
-    /**
-     * @brief The default auth window, `ws_server_config_t::auth_window`, in milliseconds.
-     *
-     * The server reads no clock. `sweep` stamps a pending session with the first `now`
-     * that sees it and closes it at the first call whose `now` is more than the window past
-     * that stamp, whatever deadline the call passes for frozen peers. With calls every half
-     * window, 5 s at this default, a pending session lives between one and one and a half
-     * windows.
-     */
-    static constexpr std::uint64_t kAuthWindowMs = 10'000;
 
-    /** @brief The server's admission and authentication counters, summed over every session
-     *         it has carried. */
+    /** @brief The server's admission, authentication and close counters, summed over every
+     *         session it has carried. */
     struct stats_t {
         /** @brief Handshakes the admission hook refused, before or after the upgrade. */
         std::uint32_t peers_refused = 0;
@@ -502,6 +484,15 @@ class ws_server_transport_t final : public stream_server_base_t {
         /** @brief Pending sessions closed for a frame over `config_t::kWsPendingMaxMessage`
          *         or the framing rules, judged off the header before any buffer was drawn. */
         std::uint32_t rx_dropped_oversize = 0;
+        /** @brief Frames sessions still held as they closed (#3154): a session's frames are
+         *         never shed while it lives, its reads pause while its egress holds one, so
+         *         only its close loses them. Each departed session's own count rides its
+         *         departure notification. */
+        std::uint32_t lost = 0;
+        /** @brief Sessions closed because a failed write cut a frame mid-way. */
+        std::uint32_t cut_frame = 0;
+        /** @brief Sessions closed by a socket error on their read, with no frame cut. */
+        std::uint32_t socket_error = 0;
     };
     /** @brief The @ref stats_t of this server; any thread. */
     [[nodiscard]] stats_t stats() const noexcept;
@@ -608,6 +599,8 @@ class ws_server_transport_t final : public stream_server_base_t {
      *         to frame ingress once it is whole. False ⇒ teardown. */
     bool read_handshake(session_t& s, int fd);
     void on_closing(session_base_t& s, bool expired) override;
+    [[nodiscard]] session_counters_t* counters_of(session_base_t& s) const noexcept override;
+    void on_closed(const egress_closed_t& lost, bool error) noexcept override;
     /** @brief Send @p s one control frame through its egress (any thread). */
     void control(session_t& s, ws::opcode_t op, std::span<const std::byte> payload);
     /** @brief Send @p s a CLOSE with @p code, then shut its socket down: the driving thread's
@@ -637,6 +630,9 @@ class ws_server_transport_t final : public stream_server_base_t {
     std::atomic<std::uint32_t> rejected_{0}; /**< @brief @ref stats_t::auth_rejected. */
     std::atomic<std::uint32_t> expired_{0};  /**< @brief @ref stats_t::auth_expired. */
     std::atomic<std::uint32_t> oversize_{0}; /**< @brief @ref stats_t::rx_dropped_oversize. */
+    std::atomic<std::uint32_t> lost_{0};     /**< @brief @ref stats_t::lost. */
+    std::atomic<std::uint32_t> cut_{0};      /**< @brief @ref stats_t::cut_frame. */
+    std::atomic<std::uint32_t> error_{0};    /**< @brief @ref stats_t::socket_error. */
 };
 
 /**

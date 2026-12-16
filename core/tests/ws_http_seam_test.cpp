@@ -91,7 +91,7 @@ void test_app_serves_http_on_the_ws_port() {
     check(up.find("101 Switching Protocols") != std::string::npos,
           "an upgrade on the same port is still a WebSocket session");
     check(app.calls.load() == 1, "and never reaches the handler");
-    check(server.close_stats().socket_error == 0, "the handed-over socket is no close error");
+    check(server.stats().socket_error == 0, "the handed-over socket is no close error");
 }
 
 void test_no_handler_closes() {

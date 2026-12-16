@@ -457,8 +457,10 @@ endif()
 # Absent — the early pass, or a build without the WS server — binds the core default.
 if(DEFINED CONFIG_LIBTRACER_WS_SERVER_PENDING_MAX_MESSAGE)
     set(LIBTRACER_WS_PENDING_MAX_MESSAGE ${CONFIG_LIBTRACER_WS_SERVER_PENDING_MAX_MESSAGE})
+    set(LIBTRACER_WS_AUTH_WINDOW_MS ${CONFIG_LIBTRACER_WS_SERVER_AUTH_WINDOW_MS})
 else()
     set(LIBTRACER_WS_PENDING_MAX_MESSAGE 4096)
+    set(LIBTRACER_WS_AUTH_WINDOW_MS 10000)
 endif()
 # The router's per-frame observer (#2595, completing #2580). It is an APPLICATION type, so it
 # is not a Kconfig option: the application names the header that defines it and the type,
@@ -518,6 +520,7 @@ struct esp_config_t : default_config_t {
     static constexpr bool kListedWaitSources = ${LIBTRACER_LISTED_WAIT_SOURCES};
     static constexpr std::size_t kSelfHealWorkerStackBytes = ${LIBTRACER_SELF_HEAL_WORKER_STACK};
     static constexpr std::size_t kWsPendingMaxMessage = ${LIBTRACER_WS_PENDING_MAX_MESSAGE};
+    static constexpr std::uint64_t kWsAuthWindow = ${LIBTRACER_WS_AUTH_WINDOW_MS};
     static constexpr bool kSlabPool = false;
     static constexpr std::size_t kArenaBytes = ${LIBTRACER_ARENA_BYTES};
     static constexpr std::size_t kRxMaxSegment = ${LIBTRACER_RX_MAX_SEGMENT};

@@ -151,7 +151,7 @@ So the window is bounded. The server reads no clock and runs no timer for it. Th
 application's liveness check, `ws_server_transport_t::sweep(now, deadline)`, the same call
 that closes frozen peers on every stream transport, stamps each pending session with the
 first `now` that sees it, and the first later call whose `now` is more than the auth window
-(`ws_server_config_t::auth_window`, 10 s by default) past that stamp closes it with `4408`. The
+(`config_t::kWsAuthWindow`, a compile-time value, 10 s by default) past that stamp closes it with `4408`. The
 window is the server's own, judged apart from the `deadline` the call passes for frozen peers,
 so an application can bound authentication at 10 s and liveness at a minute with one call. A node whose application never makes the check leaves such a session until it departs.
 
@@ -178,7 +178,7 @@ so an application can bound authentication at 10 s and liveness at a minute with
 
 | Question | Answer |
 | --- | --- |
-| The call | `ws_server_transport_t::sweep(now, deadline)` (the `transport_t::sweep` seam). `now` is the application's own clock; `deadline` is `now` minus the application's frozen-peer window, in that clock's units. The auth window is `ws_server_config_t::auth_window`, in the same units, 10 000 (`kAuthWindowMs`, 10 s for a millisecond clock) by default. |
+| The call | `ws_server_transport_t::sweep(now, deadline)` (the `transport_t::sweep` seam). `now` is the application's own clock; `deadline` is `now` minus the application's frozen-peer window, in that clock's units. The auth window is the compile-time `config_t::kWsAuthWindow`, in the same units, 10 000 (10 s for a millisecond clock) by default; ESP-IDF binds it from `CONFIG_LIBTRACER_WS_SERVER_AUTH_WINDOW_MS`. |
 | Which thread | Any. The check reads and writes the sessions only under the server's peer lock, and the close code it writes goes through the session's egress, which takes any sender. It may run on a periodic task of the application's own while the server's driving task serves sessions. |
 | How often | Every half auth window is enough: 5 s at the 10 s default. A pending session then lives between one and one and a half windows. The call returns when the next session is due under either window (0: none), so an application may also call it exactly then. |
 | What one call does | It closes every pending session whose first stamp is more than the auth window before `now`, with `4408`, counted in `stats_t::auth_expired`. In the same call, and under the same rule every other stream transport's `sweep` applies (the frozen-peer check), it closes every served session that owed a direction (a frame of ours it has not taken, or one of its own it began) and moved no byte in it since its record fell below `deadline`, counted in `frozen_closed()`. A served session that owes nothing is never closed, however long it is silent. |
