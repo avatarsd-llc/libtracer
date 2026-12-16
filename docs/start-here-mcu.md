@@ -16,7 +16,7 @@ carry the source list and the MCU defaults. Building the core directly with CMak
 
 **Bind a config fragment.** Sizes and policies are compile-time members of
 `tr::graph::config_t`, set by a `libtracer/config_override.hpp` on the include path. The
-size gate's own node binds four of them, and they are the place to start:
+size gate's own node binds five of them, and they are the place to start:
 
 | Member | The gate binds | What it decides |
 | --- | --- | --- |
@@ -24,6 +24,7 @@ size gate's own node binds four of them, and they are the place to start:
 | `kSlabPool` | `false` | the default memory is one static arena, never a heap; an exhausted arena refuses, it does not grow |
 | `kArenaBytes` | `2048` | the size of that arena |
 | `kCrc32cSlices` | `1` | one CRC table instead of eight: 7,168 B less flash, a slower fold |
+| `kCxxExceptions` | `false` | the platform heap is the C allocation functions, which return null on every runtime, so a build without C++ exceptions is safe |
 
 The fragment is
 [`core/tests/footprint/config`](https://github.com/avatarsd-llc/libtracer/tree/main/core/tests/footprint/config).
@@ -51,7 +52,7 @@ Each module and what it pulls in is listed in
 ```{footprint-table}
 ```
 
-Each row is the newest successful nightly run of a size gate on `main`:
+Each row is a size gate's measurement on the newest release that uploaded one:
 
 - **Cortex-M0** is the required-modules node, `-Os`, sections garbage-collected, with the
   fragment above. It is the one gated footprint: the build fails past 16 KiB of flash.
@@ -64,14 +65,9 @@ A row that reads "not measured in this build" had no artifact to read, as in a l
 The figures come from `tools/cortexm0_footprint.py`, `tools/rv32_footprint.py` and
 `tools/esp_size_gate.py`.
 
-```{admonition} Open question: flash per feature
-:class: warning
-
-These rows measure whole nodes. A row per feature (a transport, the net plane, batching)
-needs per-feature builds in the size gates; see
-[#2401](https://github.com/avatarsd-llc/libtracer/issues/2401) (per-transport flash rows on MID and
-NARROW). Until then, the concept pages say "not measured" in their flash cells.
-```
+These rows measure whole nodes. The size gates also pin one flash row per transport, which
+[the transport pages](concepts/transports.md#cost) cite. Other features, such as the net plane
+or batching, have no row of their own, and their concept pages say "not measured".
 
 ## Where next
 

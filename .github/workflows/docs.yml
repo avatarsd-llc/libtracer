@@ -467,8 +467,8 @@ jobs:
           fi
           python3 tools/consumption_manifest.py render \
             --manifest docs/_extra/consumption-manifest.json --out docs/consumption-figures.md
-      # The MCU page's footprint rows (#2380): the newest successful main run's artifact from
-      # each size gate. A gap (expired artifact, API error) prints a notice and the page shows
+      # The MCU page's footprint rows (#2380): the newest successful release-tag run's artifact
+      # from each size gate, the only runs that upload one. A gap (expired artifact, API error) prints a notice and the page shows
       # that row as not measured; it never fails the docs.
       - name: Fetch the size gates' footprint artifacts
         env:
