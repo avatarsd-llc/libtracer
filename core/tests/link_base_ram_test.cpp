@@ -271,7 +271,10 @@ void run_ws_client_sends() {
         tr::net::ws_client_config_t cfg{};
         cfg.memory.io = &src;
         tr::net::ws_client_transport_t client("127.0.0.1", server.local_port(), cfg);
-        check(client.ok(), "ws client handshaken");
+        check(client.ok() && client.start_receiving(), "ws client dialled");
+        // The handshake runs on the wait (#2857): a send before the 101 is a counted drop.
+        for (int i = 0; i < 1000 && !client.link_up(); ++i) std::this_thread::sleep_for(10ms);
+        check(client.link_up(), "ws client handshaken");
         std::this_thread::sleep_for(50ms);
         before = src.live.load(std::memory_order_relaxed);
 

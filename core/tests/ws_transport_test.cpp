@@ -31,6 +31,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
@@ -605,8 +606,9 @@ void test_client_server_roundtrip() {
     server.set_receiver(srv_rx);
 
     tr::net::ws_client_transport_t client("127.0.0.1", port);
-    check(client.ok(), "client connected + 101 Sec-WebSocket-Accept verified");
     client.start_receiving();
+    check(client.ok() && tr::testing::wait_until_up(client),
+          "client connected + 101 Sec-WebSocket-Accept verified");
 
     client.set_receiver(cli_rx);
 
@@ -712,7 +714,8 @@ void test_multi_peer_bus() {
     b.emplace("127.0.0.1", port);
     b->set_receiver(b_sink);
     b->start_receiving();
-    check(a.ok() && b->ok(), "TWO clients connected concurrently (listen(fd,1) era over)");
+    check(a.ok() && b->ok() && tr::testing::wait_until_up(a) && tr::testing::wait_until_up(*b),
+          "TWO clients connected concurrently (listen(fd,1) era over)");
 
     // --- inbound: each client's frame arrives tagged with a DISTINCT peer name ---
     const std::array<std::byte, 2> pa{std::byte{0x01}, std::byte{0xA1}};
@@ -789,7 +792,7 @@ void test_multi_peer_bus() {
     c->start_receiving();
     frame_sink_t c_sink;
     c->set_receiver(c_sink);
-    check(c->ok(), "third client connected after the departure");
+    check(c->ok() && tr::testing::wait_until_up(*c), "third client connected after the departure");
     const std::array<std::byte, 2> pc{std::byte{0x01}, std::byte{0xC1}};
     c->send(pc);
     check(srv_sink.wait_count(3, 2s), "server got the third client's frame");
@@ -803,6 +806,27 @@ void test_multi_peer_bus() {
     }
 }
 
+/**
+ * @brief Dial @p port and wait for the server's verdict: true once the `101` brings the link up,
+ *        false once a refusal brings it down or none came. The handshake runs on the wait
+ *        (#2857), so a refusal is a link-down, not a constructor that failed.
+ */
+bool admitted(std::uint16_t port) {
+    std::atomic<int> verdict{0};  // 1 = up, 2 = down; the first edge decides
+    tr::net::ws_client_transport_t c("127.0.0.1", port);
+    c.set_link_state_notifier(
+        [](void* ctx, bool up) {
+            int none = 0;
+            static_cast<std::atomic<int>*>(ctx)->compare_exchange_strong(none, up ? 1 : 2);
+        },
+        &verdict);
+    if (!c.ok() || !c.start_receiving()) return false;
+    const auto until = std::chrono::steady_clock::now() + 2s;
+    while (verdict.load() == 0 && std::chrono::steady_clock::now() < until)
+        std::this_thread::sleep_for(1ms);
+    return verdict.load() == 1;
+}
+
 /** @brief #362 — the max_peers deployment cap: a peer beyond it is refused cleanly,
  *         and a departure frees the slot for the next connection. */
 void test_max_peers_cap() {
@@ -814,18 +838,16 @@ void test_max_peers_cap() {
 
     std::optional<tr::net::ws_client_transport_t> a;
     a.emplace("127.0.0.1", port);
-    check(a->ok(), "first client admitted");
     a->start_receiving();
+    check(a->ok() && tr::testing::wait_until_up(*a), "first client admitted");
 
-    const tr::net::ws_client_transport_t b("127.0.0.1", port);
-    check(!b.ok(), "second client refused cleanly at the cap (handshake never completes)");
+    check(!admitted(port), "second client refused cleanly at the cap (handshake never completes)");
 
     a.reset();  // departure frees the slot...
     const auto deadline = std::chrono::steady_clock::now() + 2s;
     bool readmitted = false;
     while (!readmitted && std::chrono::steady_clock::now() < deadline) {
-        const tr::net::ws_client_transport_t c("127.0.0.1", port);
-        readmitted = c.ok();
+        readmitted = admitted(port);
         if (!readmitted) std::this_thread::sleep_for(50ms);
     }
     check(readmitted, "...and the next client is admitted into the recycled slot");
@@ -854,7 +876,8 @@ void test_close_peer() {
     b.emplace("127.0.0.1", port);
     b->set_receiver(b_sink);
     b->start_receiving();
-    check(a.ok() && b->ok(), "two clients connected");
+    check(a.ok() && b->ok() && tr::testing::wait_until_up(a) && tr::testing::wait_until_up(*b),
+          "two clients connected");
 
     // Drive one frame each so the server learns both peer names.
     const std::array<std::byte, 2> pa{std::byte{0x01}, std::byte{0xA1}};
@@ -896,8 +919,7 @@ void test_close_peer() {
     const auto rd = std::chrono::steady_clock::now() + 2s;
     bool readmitted = false;
     while (!readmitted && std::chrono::steady_clock::now() < rd) {
-        const tr::net::ws_client_transport_t c("127.0.0.1", port);
-        readmitted = c.ok();
+        readmitted = admitted(port);
         if (!readmitted) std::this_thread::sleep_for(50ms);
     }
     check(readmitted, "a new client is admitted into the recycled slot");
@@ -1020,8 +1042,8 @@ void test_flat_server_rejects_peer_receiver() {
     if constexpr (kBus) force_peer_sink(server, forced_peer_sink);
 
     tr::net::ws_client_transport_t client("127.0.0.1", server.local_port());
-    check(client.ok(), "client connected + 101 verified");
     client.start_receiving();
+    check(client.ok() && tr::testing::wait_until_up(client), "client connected + 101 verified");
 
     const std::array<std::byte, 3> payload{std::byte{0x01}, std::byte{0x02}, std::byte{0x03}};
     client.send(payload);
@@ -1062,8 +1084,8 @@ void test_peer_named_server_does_not_downgrade_to_flat() {
     server.set_receiver(flat_sink);
 
     tr::net::ws_client_transport_t client("127.0.0.1", server.local_port());
-    check(client.ok(), "client connected + 101 verified");
     client.start_receiving();
+    check(client.ok() && tr::testing::wait_until_up(client), "client connected + 101 verified");
     const std::array<std::byte, 2> first{std::byte{0x0A}, std::byte{0x0B}};
     client.send(first);
     check(!flat_sink.wait_count(1, 500ms),
@@ -1102,7 +1124,7 @@ void append_server_frame(std::vector<std::byte>& out, ws::opcode_t op,
 /**
  * @brief #1020 — bytes the server pipelines behind its `101` reach the frame stream.
  *
- * `ws_client_transport_t::handshake` reads the response into a buffer of its own until
+ * The client's opening-handshake read (`read_upgrade`) collects the response until
  * CRLFCRLF, and a single `recv` routinely returns the `101` AND whatever the server sent
  * straight after it — which is what a server that pushes state on connect does. Those
  * bytes are off the socket; if the handshake drops them nothing can ever read them back,
@@ -1220,7 +1242,7 @@ void test_frame_pipelined_behind_the_101() {
     frame_sink_t sink;
     {
         tr::net::ws_client_transport_t client("127.0.0.1", ntohs(bound.sin_port));
-        check(client.ok(), "the client completed its opening handshake");
+        check(client.ok(), "the client dialled");
         client.set_receiver(sink);
         client.start_receiving();
         receiver_ready.set_value();
@@ -1245,28 +1267,27 @@ void test_frame_pipelined_behind_the_101() {
 }
 
 /**
- * @brief #1025 — a client decodes NOTHING until start_receiving(), so a message
+ * @brief #1025 — a client does NOTHING on the wire until start_receiving(), so a message
  *        the server pushes ON CONNECT cannot be dropped into an empty sink.
  *
  * A constructor that dials, handshakes AND spawns the recv thread before it returns (the
  * eager shape #2247 removed) lets `set_receiver` run only afterwards. A server that pushes its
  * state the instant the handshake completes has that message in flight before the constructor
- * returns, and whether it beats the caller's next statement is decided by nothing but scheduling:
- * the recv thread reaching its first drain versus the calling thread performing one store. Lose
- * that race and `receiver_slot_t`'s empty slot drops the message — no counter, no queue, a
+ * returns, and whether it beats the caller's next statement is decided by nothing but scheduling.
+ * Lose that race and `receiver_slot_t`'s empty slot drops the message — no counter, no queue, a
  * healthy-looking connection.
  *
- * The guard does not race it. The peer writes the `101`, a PING and a COMPLETE BINARY
- * message in ONE `::send` (so all of it is in the client's first `recv`) and then goes
- * quiet, and the client is constructed (unarmed). Three observables, in order:
+ * The dial itself runs on the wait (#2857), so the guard does not race it. The client is
+ * constructed (unarmed), and three observables follow, in order:
  *
- *  - SILENCE. For a generous window after the handshake the client sends back NOTHING — the
- *    pipelined PING is not answered, because nothing has been decoded at all. A client that
- *    started its recv thread in the constructor answers it well inside that window.
- *  - the PONG, once `start_receiving()` runs — the positive control that keeps the silence
- *    above from being vacuous: the bytes were really there, and really decodable.
- *  - the MESSAGE, delivered to a sink installed while the thread was still held. In the
- *    one-phase shape this is exactly the frame that vanishes.
+ *  - SILENCE. For a generous window the server receives NOTHING, not even the Upgrade request:
+ *    the connection is not on the wait until `start_receiving()`, so no handshake, and no frame,
+ *    can complete before the sink is installed.
+ *  - the PONG, once `start_receiving()` runs: the server answers the request with the `101`, a
+ *    PING and a COMPLETE BINARY message in ONE `::send` (so all of it is in the client's first
+ *    read), and the PING behind the `101` is answered.
+ *  - the MESSAGE, delivered to the sink installed before the start. In the one-phase shape this
+ *    is exactly the frame that vanishes.
  */
 void test_push_on_connect_waits_for_start_receiving() {
     std::printf("transport_ws client — a push-on-connect message waits for the sink (#1025):\n");
@@ -1290,7 +1311,7 @@ void test_push_on_connect_waits_for_start_receiving() {
                                           std::byte{0x48}, std::byte{0x21}};
 
     std::promise<bool> one_write_done;  // the combined blob went out as ONE send
-    std::promise<bool> stayed_quiet;    // nothing came back while the recv thread was held
+    std::promise<bool> stayed_quiet;    // nothing came while the client was not yet started
     std::promise<bool> pong_seen;       // ...and the PING was answered once it was released
     std::promise<void> armed;           // sink installed + start_receiving() called
     std::promise<void> test_done;       // safe to close the peer socket
@@ -1308,18 +1329,25 @@ void test_push_on_connect_waits_for_start_receiving() {
             pong_seen.set_value(false);
             return;
         }
-        const auto req = read_until(
+        // The held window. `read_until` with a predicate that never fires burns the whole
+        // budget, so this is a full 500 ms of listening: a client that talked before
+        // start_receiving() sends its request well inside it.
+        auto early = read_until(cfd, [](const std::vector<std::byte>&) { return false; }, 500ms);
+        stayed_quiet.set_value(early.empty());
+
+        armed_fut.wait();
+        auto req = read_until(
             cfd,
             [](const std::vector<std::byte>& b) {
                 return std::string_view(reinterpret_cast<const char*>(b.data()), b.size())
                            .find("\r\n\r\n") != std::string_view::npos;
             },
             2s);
+        req.insert(req.begin(), early.begin(), early.end());
         const std::string_view text(reinterpret_cast<const char*>(req.data()), req.size());
         const std::size_t kpos = text.find("Sec-WebSocket-Key: ");
         if (kpos == std::string_view::npos) {
             one_write_done.set_value(false);
-            stayed_quiet.set_value(false);
             pong_seen.set_value(false);
             ::close(cfd);
             return;
@@ -1337,19 +1365,10 @@ void test_push_on_connect_waits_for_start_receiving() {
         append_server_frame(blob, ws::opcode_t::PING, ping_payload);
         append_server_frame(blob, ws::opcode_t::BINARY, pushed);  // COMPLETE, FIN=1
         // ONE syscall: the 101 and the push behind it coalesce into a single segment, so the
-        // client's first `recv` holds the whole message. This is the push-on-connect shape.
+        // client's first read holds the whole message. This is the push-on-connect shape.
         const ssize_t sent = ::send(cfd, blob.data(), blob.size(), 0);
         one_write_done.set_value(sent == static_cast<ssize_t>(blob.size()));
 
-        // The held window. `read_until` with a predicate that never fires burns the whole
-        // budget, so this is a full 500 ms of listening — orders of magnitude more than the
-        // recv thread needs to drain what it was handed and reply, which is why a client
-        // that spawned that thread in its constructor fails here deterministically rather
-        // than flakily.
-        auto early = read_until(cfd, [](const std::vector<std::byte>&) { return false; }, 500ms);
-        stayed_quiet.set_value(early.empty());
-
-        armed_fut.wait();
         auto back = read_until(
             cfd,
             [](const std::vector<std::byte>& b) {
@@ -1357,10 +1376,6 @@ void test_push_on_connect_waits_for_start_receiving() {
                 return ws::decode_frame(copy).has_value();
             },
             3s);
-        // Anything that leaked into the held window still counts as sent: the PONG check must
-        // stay a POSITIVE control (the bytes survived and decode) in both states, so that the
-        // silence assertion above is the only thing the deferral is on the hook for.
-        back.insert(back.begin(), early.begin(), early.end());
         const auto dec = ws::decode_frame(back);
         pong_seen.set_value(
             dec.has_value() && dec->first.op == ws::opcode_t::PONG &&
@@ -1375,17 +1390,16 @@ void test_push_on_connect_waits_for_start_receiving() {
     frame_sink_t sink;
     {
         tr::net::ws_client_transport_t client("127.0.0.1", ntohs(bound.sin_port));
-        check(client.ok(), "the deferred client completed its opening handshake");
-        check(one_write_fut.wait_for(3s) == std::future_status::ready && one_write_fut.get(),
-              "the peer put the 101 and a COMPLETE pushed message in ONE write");
+        check(client.ok(), "the deferred client dialled");
         check(quiet_fut.wait_for(3s) == std::future_status::ready && quiet_fut.get(),
-              "the client decoded NOTHING before start_receiving(): the pipelined PING went "
-              "unanswered for the whole held window");
+              "the client sent NOTHING before start_receiving(), not even its Upgrade request");
 
         // The install the one-phase shape cannot make in time.
         client.set_receiver(sink);
         client.start_receiving();
         armed.set_value();
+        check(one_write_fut.wait_for(3s) == std::future_status::ready && one_write_fut.get(),
+              "the peer put the 101 and a COMPLETE pushed message in ONE write");
 
         check(pong_fut.wait_for(4s) == std::future_status::ready && pong_fut.get(),
               "after start_receiving() the pipelined PING was answered with a matching PONG");
@@ -1508,16 +1522,21 @@ struct down_latch_t {
     std::mutex m;
     std::condition_variable cv;
     bool fired = false;
+    bool came_up = false; /**< @brief The up edge fired: the dial's `101` was verified (#2857). */
 
     /** @brief The `%transport_t::link_state_fn_t` entry point; @p ctx is the latch. */
     static void notify(void* ctx, bool up) {
-        if (up) return;
         auto* self = static_cast<down_latch_t*>(ctx);
         {
             const std::lock_guard lock(self->m);
-            self->fired = true;
+            (up ? self->came_up : self->fired) = true;
         }
         self->cv.notify_all();
+    }
+    /** @brief Whether the up edge has fired. */
+    bool up_now() {
+        const std::lock_guard lock(m);
+        return came_up;
     }
     /** @brief True once the notifier fired, waiting up to @p timeout for it. */
     bool wait(std::chrono::milliseconds timeout) {
@@ -1540,7 +1559,7 @@ struct control_breach_outcome_t {
     std::uint64_t malformed_before =
         0;                             /**< @brief `drop_stats().malformed_rx` before the breach. */
     std::uint64_t malformed_after = 0; /**< @brief ...and after it. */
-    bool link_up_before = false;       /**< @brief `link_up()` before the recv thread ran. */
+    bool link_up_before = false;       /**< @brief The link came up before the breach. */
     bool ok_after = false;             /**< @brief `ok()` after the teardown (came-up, #1059). */
     bool link_up_after = false;        /**< @brief `link_up()` after the teardown (liveness). */
 };
@@ -1603,8 +1622,6 @@ control_breach_outcome_t drive_control_breach(std::span<const std::byte> breach)
     frame_sink_t sink;
     {
         tr::net::ws_client_transport_t client("127.0.0.1", port);
-        out.handshaken = client.ok();
-        out.link_up_before = client.link_up();
         out.malformed_before = client.drop_stats().malformed_rx;
         client.set_receiver(sink);
         client.set_link_state_notifier(&down_latch_t::notify, &latch);
@@ -1620,9 +1637,13 @@ control_breach_outcome_t drive_control_breach(std::span<const std::byte> breach)
         // departure seam by itself and both of these would stop measuring the §5.5 gate.
         out.link_down = latch.wait(2s);
         out.malformed_after = client.drop_stats().malformed_rx;
-        // The #1059 divergence, read at the same point: the teardown path clears
-        // `connected_` BEFORE the departure seam fires, so once `link_down` is true these
-        // two reads are deterministic — `ok()` keeps the came-up fact, `link_up()` the
+        // The handshake completes on the wait (#2857), and the breach follows the 101 at once,
+        // so the up edge, not a poll, is what says the link came up before it.
+        out.link_up_before = latch.up_now();
+        out.handshaken = client.ok() && out.link_up_before;
+        // The #1059 divergence, read at the same point: the teardown path closes the
+        // connection BEFORE the departure seam fires, so once `link_down` is true these
+        // two reads are deterministic — `ok()` keeps the dial-started fact, `link_up()` the
         // liveness one.
         out.ok_after = client.ok();
         out.link_up_after = client.link_up();
@@ -1702,7 +1723,7 @@ void test_client_answers_a_control_frame_at_the_bound_masked() {
     frame_sink_t sink;
     {
         tr::net::ws_client_transport_t client("127.0.0.1", port);
-        check(client.ok(), "the client completed its opening handshake");
+        check(client.ok(), "the client dialled");
         client.set_receiver(sink);
         client.set_link_state_notifier(&down_latch_t::notify, &latch);
         client.start_receiving();
@@ -1786,8 +1807,8 @@ void test_client_fails_the_connection_on_an_oversize_control_frame() {
     check(got.malformed_after > got.malformed_before,
           "the §5.5 breach was COUNTED as malformed, not silently tolerated");
     check(got.link_up_before && !got.link_up_after,
-          "link_up() flipped from up to DOWN across the teardown (#1059)");
-    check(got.ok_after, "while ok() still answers that the link CAME UP — the two diverge");
+          "the link came up, and link_up() reads DOWN after the teardown (#1059)");
+    check(got.ok_after, "while ok() still answers that the dial STARTED — the two diverge");
 }
 
 /**
@@ -1815,19 +1836,19 @@ void test_client_fails_the_connection_on_a_fragmented_control_frame() {
     check(got.malformed_after > got.malformed_before,
           "the §5.5 breach was COUNTED as malformed, not silently tolerated");
     check(got.link_up_before && !got.link_up_after,
-          "link_up() flipped from up to DOWN across the teardown (#1059)");
-    check(got.ok_after, "while ok() still answers that the link CAME UP — the two diverge");
+          "the link came up, and link_up() reads DOWN after the teardown (#1059)");
+    check(got.ok_after, "while ok() still answers that the dial STARTED — the two diverge");
 }
 
 /**
  * @brief #1059 — the peer-CLOSE vector: a clean RFC 6455 CLOSE from the server clears
- *        `link_up()` while `ok()` keeps reporting the link came up.
+ *        `link_up()` while `ok()` keeps reporting the dial started.
  *
  * The second teardown vector the ruling names, and the one with NOTHING hostile in it: the
  * server sends a well-formed CLOSE, the client takes the ordinary teardown path — the
  * departure seam fires, `drop_stats().malformed_rx` does NOT move — and the two accessors diverge.
- * Before the fix `ok()` doubled as the liveness answer and stayed true forever; a revert
- * of the `connected_` clear in the teardown path turns the `link_up_after` line red.
+ * `ok()` is not the liveness answer: a `link_up()` that kept reading true after the
+ * teardown turns the `link_up_after` line red.
  */
 void test_client_link_up_clears_on_peer_close() {
     std::printf(
@@ -1836,13 +1857,13 @@ void test_client_link_up_clears_on_peer_close() {
     append_server_frame(close_frame, ws::opcode_t::CLOSE, {});
     auto got = drive_control_breach(close_frame);
     check(got.handshaken, "the client completed its opening handshake");
-    check(got.link_up_before, "link_up() was true on the handshaken, not-yet-closed link");
+    check(got.link_up_before, "the link came up on the handshaken, not-yet-closed connection");
     check(got.peer_closed, "the client closed its end of the socket on the peer's CLOSE");
     check(got.link_down, "and reported the link down through the departure seam");
     check(got.malformed_after == got.malformed_before,
           "a legal CLOSE is not a protocol breach — drop_stats().malformed_rx did not move");
     check(!got.link_up_after, "link_up() reports the closed link DOWN (#1059)");
-    check(got.ok_after, "while ok() still answers that the link CAME UP — the two diverge");
+    check(got.ok_after, "while ok() still answers that the dial STARTED — the two diverge");
 }
 
 /**
@@ -2028,12 +2049,13 @@ void test_client_full_window_is_counted_drops_not_a_teardown() {
     down_latch_t latch;
     frame_sink_t sink;
     tr::net::ws_client_transport_t client("127.0.0.1", srv.port, heap_egress_config());
-    accepter.join();
-    check(client.ok() && srv.cfd >= 0, "the client dialled and the server answered the handshake");
-    if (!client.ok() || srv.cfd < 0) return;
     client.set_receiver(sink);
     client.set_link_state_notifier(&down_latch_t::notify, &latch);
     client.start_receiving();
+    accepter.join();
+    check(client.ok() && srv.cfd >= 0 && tr::testing::wait_until_up(client),
+          "the client dialled and the server answered the handshake");
+    if (!client.link_up() || srv.cfd < 0) return;
 
     const std::vector<std::byte> big(kHeldFrameBytes, std::byte{0x11});
     auto t0 = std::chrono::steady_clock::now();
@@ -2091,12 +2113,13 @@ void test_client_pong_waits_behind_a_held_frame() {
     down_latch_t latch;
     frame_sink_t sink;
     tr::net::ws_client_transport_t client("127.0.0.1", srv.port, heap_egress_config());
-    accepter.join();
-    check(client.ok() && srv.cfd >= 0, "the client dialled and the server answered the handshake");
-    if (!client.ok() || srv.cfd < 0) return;
     client.set_receiver(sink);
     client.set_link_state_notifier(&down_latch_t::notify, &latch);
     client.start_receiving();
+    accepter.join();
+    check(client.ok() && srv.cfd >= 0 && tr::testing::wait_until_up(client),
+          "the client dialled and the server answered the handshake");
+    if (!client.link_up() || srv.cfd < 0) return;
 
     const std::vector<std::byte> big(kHeldFrameBytes, std::byte{0x22});
     client.send(big);
@@ -2215,15 +2238,16 @@ void test_client_close_behind_a_held_frame_does_not_hold_the_connection() {
     tr::net::ws_client_config_t cfg{};
     cfg.memory.io = &tr::mem::heap_source();
     tr::net::ws_client_transport_t client("127.0.0.1", port, cfg);
-    accepter.join();
-    check(client.ok() && cfd >= 0, "the client dialled and the server answered");
-    if (!client.ok() || cfd < 0) {
-        ::close(lfd);
-        return;
-    }
     client.set_receiver(sink);
     client.set_link_state_notifier(&down_latch_t::notify, &latch);
     client.start_receiving();
+    accepter.join();
+    check(client.ok() && cfd >= 0 && tr::testing::wait_until_up(client),
+          "the client dialled and the server answered");
+    if (!client.link_up() || cfd < 0) {
+        ::close(lfd);
+        return;
+    }
     const std::vector<std::byte> big(32u * 1024u * 1024u, std::byte{0x11});
     client.send(big);  // held: the server reads nothing
     std::vector<std::byte> close_frame;

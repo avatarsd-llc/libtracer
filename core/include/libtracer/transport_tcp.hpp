@@ -172,7 +172,7 @@ class tcp_transport_t final : public transport_t, private stream_endpoint_t {
      * the connect completes on the wait once @ref start_receiving puts the socket there, and
      * @ref link_up rises with it, reported through the link-state notifier as an up. A connect
      * that fails, or that the application's @ref sweep abandons, is a link-down. A send before
-     * then is held and goes out when the connect completes. The owner installs its receivers,
+     * then is a counted drop (`dropped_tx`). The owner installs its receivers,
      * then calls @ref start_receiving, so no frame can land in an empty sink (#1045, #2247).
      *
      * @param peer_host Dotted-quad IPv4 address of the peer (e.g. "127.0.0.1").
@@ -298,16 +298,9 @@ class tcp_transport_t final : public transport_t, private stream_endpoint_t {
 
     /** @brief Liveness (the @ref transport_t::link_up contract): true while the ONE
      *         connection is live — DIAL: from the connect's completion until the teardown;
-     *         LISTEN: while an accepted peer is connected (false between peers). Read from
-     *         the connection fd, the dial state and the peer's egress. A dial sets its state
-     *         before its fd, so neither a dial in flight nor one that failed reads as up. A
-     *         teardown closes the egress before it resets the state, and only a new
-     *         connection opens it again, so a torn-down connection reads down even while its
-     *         fd waits for the destructor on a shut link (#3137). */
-    [[nodiscard]] bool link_up() const noexcept override {
-        return conn_fd_.load(std::memory_order_acquire) >= 0 &&
-               dial_.load(std::memory_order_acquire) == kDialNone && !peer_.closed();
-    }
+     *         LISTEN: while an accepted peer is connected (false between peers). See
+     *         `stream_endpoint_t::peer_up`. */
+    [[nodiscard]] bool link_up() const noexcept override { return peer_up(); }
 
     /** @brief LISTEN mode: the actual bound TCP port (resolves an ephemeral 0). */
     [[nodiscard]] std::uint16_t local_port() const noexcept { return bound_port_; }
@@ -343,8 +336,8 @@ class tcp_transport_t final : public transport_t, private stream_endpoint_t {
      * ADR-0039 §4 / ADR-0042 §2), drained off the stream, never an OOM. `malformed_rx`: length
      * prefixes announcing more than the frame cap; each tears the connection down, since the
      * stream has lost framing sync. `dropped_tx`: a record over the cap, a refused gather
-     * store, or no peer to write to (the dial failed, or the connection was torn down); a
-     * send while the connect is in flight is held, not dropped.
+     * store, no peer to write to (the dial failed, or the connection was torn down), or a
+     * send while the connect is in flight.
      */
     [[nodiscard]] transport_drop_stats_t drop_stats() const noexcept override {
         return drops_.snapshot();

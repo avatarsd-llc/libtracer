@@ -272,11 +272,12 @@ class transport_vertex_t {
      *
      * Also registers the built-in transport factories: `udp` (DIAL: bind an ephemeral
      * port, peer = `addr:port`; LISTEN: bind `port`, peer learned from inbound
-     * datagrams) and `ws` (DIAL: `ws_client_transport_t(addr, port)` — a synchronous
-     * connect + RFC 6455 handshake, run by the liveness engine on its first DIAL rather
-     * than at creation; LISTEN: `ws_server_transport_t(port)`
-     * — accepts MANY concurrent inbound peers (#362), with the ws-private `peer_named` /
-     * `max_peers` config keys selecting the ADR-0044 bus facet and the admission cap).
+     * datagrams) and `ws` (DIAL: `ws_client_transport_t(addr, port)` — a nonblocking
+     * connect + RFC 6455 handshake that complete on the wait module, started by the
+     * liveness engine on its first DIAL rather than at creation; LISTEN:
+     * `ws_server_transport_t(port)` — accepts MANY concurrent inbound peers (#362), with the
+     * ws-private `peer_named` / `max_peers` config keys selecting the ADR-0044 bus facet and the
+     * admission cap).
      *
      * All three built-ins are registered with `%kBuiltinPointToPointTraits` (#1548), so
      * their DIAL connections are ENGINE-MANAGED: creation constructs no socket, mints the

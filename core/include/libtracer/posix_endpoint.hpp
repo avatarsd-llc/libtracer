@@ -382,11 +382,12 @@ static_assert(sizeof(posix_endpoint_t) == sizeof(wait_source_t) + 3 * sizeof(voi
  * on another publisher's write. A record the socket cuts short keeps its frame and offset,
  * and the rest goes on the peer's next turn, so a part write never desyncs the framing.
  *
- * **One open per peer session:** a dialer's peer opens once, in its constructor; a
- * listener's stays closed until an accept publishes the fd, and opens once there. A dialer's
- * connect does not block (#2857): @ref start_dial starts it, and the connection's first
- * readiness turn finishes it (@ref finish_dial). Until then a send is held, as one the socket
- * cannot take yet, and goes out on that turn. Each open
+ * **One open per peer session:** a dialer's peer opens once, in its constructor (a ws
+ * client's with its Upgrade request as the first frame); a listener's stays closed until an
+ * accept publishes the fd, and opens once there. A dialer's connect does not block (#2857):
+ * @ref start_dial starts it, and a readiness turn finishes it (@ref finish_dial) when the
+ * dial is up — the connect, or the kind's own opening handshake after it. Until then a send
+ * is a counted drop. Each open
  * is closed once, at the peer's teardown or in the destructor. A send with no peer sheds,
  * counted.
  *
@@ -415,10 +416,12 @@ class stream_endpoint_t : protected posix_endpoint_t {
      * @param tx_src The link's egress store: every shared frame, each (peer, vertex) ring,
      *               and a frame's gather overflow (@ref write_frame).
      * @param dials  This endpoint dials its one peer: the peer opens here, its one open, and
-     *               a send before the dial lands, or after it failed, finds no fd and sheds,
-     *               counted. A listener passes false and its peer stays closed until there
-     *               is a connection: a one-peer listener's opens at each accept
-     *               (@ref accept_one), and a multi-peer server keeps one peer per session.
+     *               a send before the dial is up, or after it failed, sheds, counted. A
+     *               listener passes false and its peer stays closed until there is a
+     *               connection: a one-peer listener's opens at each accept
+     *               (@ref accept_one), and a multi-peer server keeps one peer per session. A
+     *               dialer whose connection opens with a frame of its own (the ws client's
+     *               Upgrade request) passes false too, and opens the peer with it.
      * @param node   The node's wait module, or null for a thread of the link's own
      *               (@ref posix_endpoint_t).
      */
@@ -578,24 +581,25 @@ class stream_endpoint_t : protected posix_endpoint_t {
     template <class Direct>
     void egress_send(function_ref_t<egress_frame_t*()> frame, Direct&& direct, std::uint32_t epoch,
                      const graph::delivery_lane_t& lane = {}) {
+        // A dial not yet up (#2857) => a counted drop: the link is down until it is, and no
+        // record waits for it. A dial leaves kDialing once, so one that reads none here stays
+        // none for this connection.
+        if (dial_pending()) {
+            drops_.count_dropped_tx();
+            return;
+        }
         int fd = -1;
         const egress_result_t r = egress_.send(
             peer_, lane, frame,
             [&] {
+                // No peer (the dial failed, or torn down) => a counted drop.
                 fd = conn_fd_.load(std::memory_order_acquire);
-                // No peer (the dial failed, or torn down) => a counted drop; a connect in
-                // flight => held, moved on the turn that finishes it (#2857); an abandoned one
-                // => a counted drop.
                 if (fd < 0) return egress_step_t{0, false, true};
-                if (const std::uint8_t d = dial_.load(std::memory_order_acquire); d != kDialNone)
-                    return egress_step_t{0, d == kDialing, d != kDialing};
                 return note_moved(tx_moved_, std::forward<Direct>(direct)(fd));
             },
             [&](const egress_frame_t& f, std::size_t off) {
                 fd = conn_fd_.load(std::memory_order_acquire);
                 if (fd < 0) return egress_step_t{0, false, true};
-                if (const std::uint8_t d = dial_.load(std::memory_order_acquire); d != kDialNone)
-                    return egress_step_t{0, d == kDialing, d != kDialing};
                 return note_moved(tx_moved_, write_frame(fd, f, off));
             },
             [&] { condemn_fd(fd); }, [this] { arm_write(src_); },
@@ -645,8 +649,10 @@ class stream_endpoint_t : protected posix_endpoint_t {
      *        made nonblocking, the connect begun, and @p fd published as the connection while
      *        it is in flight (@ref dial_).
      *
-     * The connection's first readiness turn finishes it (@ref finish_dial); until then the
-     * link's @ref tr::net::transport_t::link_up is false and a send is held. Nothing reads a
+     * The link finishes it (@ref finish_dial) on the turn its connect ends, or, for a kind
+     * with an opening handshake of its own, on the turn that handshake completes; until then
+     * the link's @ref tr::net::transport_t::link_up is false and a send is a counted drop
+     * (@ref egress_send). Nothing reads a
      * clock: a connect the network never answers resolves on the application's @ref sweep_one,
      * which abandons it (the link goes down at once, and every send after is shed), on a
      * teardown, or when the platform's own connect gives up.
@@ -664,11 +670,22 @@ class stream_endpoint_t : protected posix_endpoint_t {
     };
 
     /**
-     * @brief The dialing connection's readiness turn (driving thread): ask the socket how
-     *        its connect ended. On success the connection is up and its held sends go out on
-     *        this turn.
+     * @brief End the dial (driving thread): up when @p fd 's connect completed (no socket
+     *        error, and a peer), failed when it did not or @p fd is negative. Of this and the
+     *        liveness check's abandon, the first to move the dial reports it.
      */
     [[nodiscard]] dial_turn_t finish_dial(int fd);
+
+    /** @brief The ONE peer is connected and its dial, if any, is up: read from the connection
+     *         fd, the dial state and the peer's egress. A dial sets its state before its fd,
+     *         so neither a dial in flight nor one that failed reads as up. A teardown closes
+     *         the egress before it resets the state, and only a new connection opens it again,
+     *         so a torn-down connection reads down even while its fd waits for the destructor
+     *         on a shut link (#3137). */
+    [[nodiscard]] bool peer_up() const noexcept {
+        return conn_fd_.load(std::memory_order_acquire) >= 0 &&
+               dial_.load(std::memory_order_acquire) == kDialNone && !peer_.closed();
+    }
 
     /** @brief True from a dialer's construction until its connect has ended (#2857). */
     [[nodiscard]] bool dial_pending() const noexcept {

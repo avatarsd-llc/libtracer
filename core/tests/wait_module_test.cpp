@@ -460,6 +460,8 @@ void test_links_share_one_module() {
     }
     check(spawned_since(old).empty(), "65 links spawned no thread");
     const std::array<std::byte, 4> frame{};
+    // A send before the connect completes is a counted drop (#2857).
+    for (auto& t : dialers) check(tr::testing::wait_until_up(*t), "a dialer connected");
     for (auto& t : dialers) t->send(std::span<const std::byte>(frame));
     check(eventually([&] { return delivered.load() == 32; }), "every dialer's frame is delivered");
     server.send(std::span<const std::byte>(frame));
@@ -497,6 +499,7 @@ void test_fallback_thread_is_idle() {
     auto rx = [&](std::span<const std::byte>) { delivered.fetch_add(1); };
     server.set_receiver(rx);
     const std::array<std::byte, 4> frame{};
+    check(tr::testing::wait_until_up(dialer), "the dialer connected");
     dialer.send(std::span<const std::byte>(frame));
     check(eventually([&] { return delivered.load() == 1; }), "the server accepted the dialer");
     const auto switches = [&links] {

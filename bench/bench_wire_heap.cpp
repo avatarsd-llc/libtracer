@@ -504,8 +504,10 @@ void arm_ws() {
     server.set_rope_receiver(&rx_probe_t::on_rope, &srv_probe);
     tr::net::ws_client_transport_t client("127.0.0.1", server.local_port());
     client.start_receiving();
-    if (!client.ok()) return;
-    std::this_thread::sleep_for(std::chrono::milliseconds(80));
+    // The dial comes up on the wait, and a send before then is a counted drop (#2857).
+    for (int i = 0; i < 500 && !client.link_up(); ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    if (!client.link_up()) return;
 
     // Client -> server: the MASKED encode (a whole-payload copy) plus, for the gathered
     // overload, transport_t's default flatten (the client overrides only send(span)).
@@ -687,6 +689,9 @@ void arm_router_over_wire(const char* label, bool real_egress) {
     stub_link_t stub;
     tr::net::tcp_transport_t egress_dial("127.0.0.1", egress_peer.local_port());
     egress_dial.start_receiving();
+    // The dial comes up on the wait, and a send before then is a counted drop (#2857).
+    for (int i = 0; i < 500 && !egress_dial.link_up(); ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
     tr::net::transport_t* inner =
         real_egress ? static_cast<tr::net::transport_t*>(&egress_dial) : &stub;
     tap_link_t tap(inner);

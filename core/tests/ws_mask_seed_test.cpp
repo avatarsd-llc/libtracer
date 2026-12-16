@@ -94,7 +94,7 @@ void dial_once(int lfd, std::uint16_t port, seen_t& out) {
     {
         tr::net::ws_client_transport_t client("127.0.0.1", port);
         out.self = reinterpret_cast<std::uintptr_t>(&client);
-        if (client.ok()) {
+        if (client.ok() && client.start_receiving() && tr::testing::wait_until_up(client)) {
             const std::byte one[1] = {std::byte{0x01}};
             client.send(std::span<const std::byte>(one));
         }

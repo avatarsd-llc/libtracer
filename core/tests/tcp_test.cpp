@@ -147,6 +147,7 @@ void test_raw_frame_duplex() {
     tcp_transport_t dialer("127.0.0.1", listener.local_port());
     check(dialer.ok(), "dialer connected");
     dialer.start_receiving();
+    (void)tr::testing::wait_until_up(dialer);  // a send before the connect is a drop
 
     listener.set_receiver(listener_rx);
     dialer.set_receiver(dialer_rx);
@@ -523,6 +524,7 @@ void test_view_delivery_segment_identity() {
     check(listener.delivers_ropes(), "tcp_transport_t::delivers_ropes() is true");
     tcp_transport_t dialer("127.0.0.1", listener.local_port());
     dialer.start_receiving();
+    (void)tr::testing::wait_until_up(dialer);  // a send before the connect is a drop
 
     listener.set_rope_receiver(rope_rx);
 
@@ -561,6 +563,7 @@ void test_backpressure_drain() {
     listener.set_rope_receiver(rope_rx);
     tcp_transport_t dialer("127.0.0.1", listener.local_port());
     dialer.start_receiving();
+    (void)tr::testing::wait_until_up(dialer);  // a send before the connect is a drop
 
     const auto f1 = test_frame(8192, 0x01);  // bigger than the drain scratch (4 KiB)
     const auto f2 = test_frame(16, 0x50);
@@ -599,6 +602,7 @@ void test_frame_above_receive_capacity_is_shed() {
     listener.set_receiver(rx);
     tcp_transport_t dialer("127.0.0.1", listener.local_port());
     dialer.start_receiving();
+    (void)tr::testing::wait_until_up(dialer);  // a send before the connect is a drop
 
     const auto over = test_frame(kCap + 1, 0x11);
     const auto next = test_frame(kCap, 0x22);
@@ -630,6 +634,7 @@ void test_scatter_gather() {
     listener.set_receiver(rx);
     tcp_transport_t dialer("127.0.0.1", listener.local_port());
     dialer.start_receiving();
+    (void)tr::testing::wait_until_up(dialer);  // a send before the connect is a drop
 
     // A 3-segment rope (the "rope we put into tx"), one writev with the prefix in
     // front — arriving as ONE length-prefixed frame.
@@ -678,6 +683,7 @@ void test_two_nodes_over_tcp() {
     tcp_transport_t tb(std::uint16_t{0});  // B listens
     tcp_transport_t ta("127.0.0.1", tb.local_port());
     ta.start_receiving();
+    (void)tr::testing::wait_until_up(ta);  // a send before the connect is a drop
 
     // B holds the target vertex and a subscriber; A knows the link to B as "b".
     (void)node_b.register_vertex(path_t("/sensor/temp"), role_t::STORED_VALUE);
@@ -872,10 +878,12 @@ void test_server_multi_peer_bus() {
     tcp_transport_t a("127.0.0.1", port);
     a.set_receiver(a_rx);
     a.start_receiving();
+    (void)tr::testing::wait_until_up(a);  // a send before the connect is a drop
     std::optional<tcp_transport_t> b;
     b.emplace("127.0.0.1", port);
     b->set_receiver(b_rx);
     b->start_receiving();
+    (void)tr::testing::wait_until_up(*b);
     check(a.ok() && b->ok(), "TWO dialers connected concurrently (listen(fd,1) era over)");
 
     // --- inbound: each dialer's frame arrives tagged with a DISTINCT peer name ---
@@ -955,6 +963,7 @@ void test_server_multi_peer_bus() {
     std::optional<tcp_transport_t> c;
     c.emplace("127.0.0.1", port);
     c->start_receiving();
+    (void)tr::testing::wait_until_up(*c);  // a send before the connect is a drop
     frame_sink_t at_c;
     auto c_rx = [&](std::span<const std::byte> f) { at_c.push(f); };
     c->set_receiver(c_rx);
@@ -993,6 +1002,7 @@ void test_server_max_peers_cap() {
     a.emplace("127.0.0.1", port);
     check(a->ok(), "first dialer admitted");
     a->start_receiving();
+    (void)tr::testing::wait_until_up(*a);  // a send before the connect is a drop
 
     // TCP has no handshake: the refused dialer's connect() lands in the OS
     // accept queue, then the server closes it at admission. Its recv loop sees
@@ -1021,6 +1031,7 @@ void test_server_max_peers_cap() {
     while (!readmitted && std::chrono::steady_clock::now() < deadline) {
         tcp_transport_t c("127.0.0.1", port);
         c.start_receiving();
+        (void)tr::testing::wait_until_up(c);  // a send before the connect is a drop
         if (c.ok()) {
             // Prove real admission (not just a queued connect): a frame flows.
             const auto probe = test_frame(2, 0x55);
@@ -1077,9 +1088,11 @@ void test_flat_server_down_only_on_last_session() {
     a.emplace("127.0.0.1", port);
     a->set_receiver(a_rx);
     a->start_receiving();
+    (void)tr::testing::wait_until_up(*a);  // a send before the connect is a drop
     std::optional<tcp_transport_t> b;
     b.emplace("127.0.0.1", port);
     b->start_receiving();
+    (void)tr::testing::wait_until_up(*b);  // a send before the connect is a drop
     check(a->ok() && b->ok(), "two concurrent dialers on the flat server");
 
     // Drive one frame from each so BOTH slots are provably open before the close — an
@@ -1143,6 +1156,7 @@ void test_flat_server_down_only_on_last_session() {
     c.emplace("127.0.0.1", port);
     check(c->ok(), "a fresh dialer connects to the now-idle flat server");
     c->start_receiving();
+    (void)tr::testing::wait_until_up(*c);  // a send before the connect is a drop
     c->send(test_frame(2, 0xC1));
     check(srv_rx_sink.wait_for_count(4, 2s),
           "the fresh dialer's frame proves the poll thread ran past the LAST teardown");
@@ -1273,6 +1287,7 @@ void test_flat_server_rejects_peer_receiver() {
     tcp_transport_t a("127.0.0.1", server.local_port());
     check(a.ok(), "dialer connected");
     a.start_receiving();
+    (void)tr::testing::wait_until_up(a);  // a send before the connect is a drop
     const auto f = test_frame(4, 0x91);
     a.send(f);
 
@@ -1315,6 +1330,7 @@ void test_peer_named_server_does_not_downgrade_to_flat() {
     tcp_transport_t a("127.0.0.1", server.local_port());
     check(a.ok(), "dialer connected");
     a.start_receiving();
+    (void)tr::testing::wait_until_up(a);  // a send before the connect is a drop
     a.send(test_frame(4, 0x31));
     check(!flat_sink.wait_for_count(1, 500ms),
           "the peer-named link did NOT deliver to the flat transport_t receiver");
@@ -1529,7 +1545,7 @@ void test_push_on_connect_waits_for_start_receiving() {
     auto rx = [&](std::span<const std::byte> f) { sink.push(f); };
     {
         tcp_transport_t dialer("127.0.0.1", peer_listener.port);
-        check(dialer.ok(), "the deferred dialer's connect still happened in the constructor");
+        check(dialer.ok(), "the deferred dialer started its connect");
         // Installed BEFORE the window: what holds the frame back below is the un-armed link,
         // and nothing else.
         dialer.set_receiver(rx);
@@ -1658,6 +1674,7 @@ void test_recv_stack_sized() {
     tcp_transport_t dialer("127.0.0.1", listener.local_port(), {.recv_stack = kStack});
     check(dialer.ok(), "dialer connected with a sized recv stack");
     dialer.start_receiving();
+    (void)tr::testing::wait_until_up(dialer);  // a send before the connect is a drop
 
     listener.set_receiver(listener_rx);
     const auto f1 = test_frame(7, 0x22);
@@ -1705,6 +1722,7 @@ void test_a_session_torn_down_twice_departs_once() {
         std::optional<tcp_transport_t> a;
         a.emplace("127.0.0.1", server.local_port());
         a->start_receiving();
+        (void)tr::testing::wait_until_up(*a);  // a send before the connect is a drop
         a->send(test_frame(2, 0xA1));
         check(srv_rx_sink.wait_for_count(1, 2s), "the peer's session is open");
 
@@ -1835,12 +1853,14 @@ void test_flat_server_up_on_first_session() {
     std::optional<tcp_transport_t> a;
     a.emplace("127.0.0.1", server.local_port());
     a->start_receiving();
+    (void)tr::testing::wait_until_up(*a);  // a send before the connect is a drop
     a->send(test_frame(2, 0xA1));
     check(srv_rx_sink.wait_for_count(1, 2s) && log.wait_for("U", 2s),
           "the first session is one up, and link_up() agrees");
     std::optional<tcp_transport_t> b;
     b.emplace("127.0.0.1", server.local_port());
     b->start_receiving();
+    (void)tr::testing::wait_until_up(*b);  // a send before the connect is a drop
     b->send(test_frame(2, 0xB1));
     check(srv_rx_sink.wait_for_count(2, 2s) && log.seq() == "U",
           "a second session reports nothing: the link was already up");
@@ -1854,6 +1874,7 @@ void test_flat_server_up_on_first_session() {
     std::optional<tcp_transport_t> c;
     c.emplace("127.0.0.1", server.local_port());
     c->start_receiving();
+    (void)tr::testing::wait_until_up(*c);  // a send before the connect is a drop
     c->send(test_frame(2, 0xC1));
     check(srv_rx_sink.wait_for_count(4, 2s) && log.wait_for("UDU", 2s) && server.link_up(),
           "a session after the last departure is a new up");
