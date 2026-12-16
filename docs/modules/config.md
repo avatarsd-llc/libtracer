@@ -330,7 +330,8 @@ reader).
 - All six transport-side consumers used to hand-roll the same walk of a connection's config before
   `config_reader_t` became their one home.
 - `kSingleWriter`, the one-publisher-per-vertex promise an RTOS build used to state, was removed in
-  [#1718](https://github.com/avatarsd-llc/libtracer/issues/1718): no code read it.
+  [#1718](https://github.com/avatarsd-llc/libtracer/issues/1718) (drop `kSingleWriter`): no code
+  read it.
 - The refcount slot `sp_atomic_slot_t` was removed because libstdc++ spin-locks it (#1618, drop the
   `atomic<shared_ptr>` slot).
 :::

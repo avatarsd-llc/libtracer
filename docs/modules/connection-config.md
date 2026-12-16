@@ -451,7 +451,7 @@ tools/check_config_keys.py --list     # the derived inventory, one key per line
 :::{dropdown} How the connection config got here
 - The `keepalive` pair used to be stored in `conn_settings_t::keepalive_ms`, a field with no
   consumer that every transport vertex carried; that field is gone
-  ([#1666](https://github.com/avatarsd-llc/libtracer/issues/1666)).
+  ([#1666](https://github.com/avatarsd-llc/libtracer/issues/1666), delete the keepalive field).
 - Before S7 retired the `/net:children[]` creation door, an absent `kind` meant "resolve the module
   from the staging", so the missing-`kind` refusal read as "no staging matched".
 - Through v0.16 the keys `ca`, `cert` and `key` carried filesystem paths straight from the SPEC.
