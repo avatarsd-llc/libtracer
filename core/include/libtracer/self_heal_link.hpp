@@ -216,14 +216,16 @@ class self_heal_link_t final : public transport_t {
     [[nodiscard]] std::optional<link_state_t> release();
 
     /**
-     * @brief Stop the engine: tear down every socket. Idempotent.
+     * @brief Stop the engine: shut every socket down. Idempotent.
      *
-     * `transport_vertex_t::remove_connection` runs this through @ref shut_down once its own
-     * locks are released. After it returns @ref send drops everything, and a liveness
-     * publish still in flight finds the connection gone. A dial another thread is building
-     * parks its socket when it returns. On a thread that runs link callbacks
-     * (`%tr::net::on_callback_thread`) it waits for nothing: it shuts the sockets down, and
-     * the destructor frees them.
+     * The same disarm as every link's @ref shut_down (#2813), on any thread: it waits for
+     * nothing and frees nothing. `transport_vertex_t::remove_connection` runs it through
+     * @ref shut_down once its own locks are released. After it returns @ref send drops
+     * everything, the peer sees each connection close, and a liveness publish still in
+     * flight finds the connection gone. A dial another thread is building parks its socket
+     * when it returns. The shut-down sockets, their records and their file descriptors, are
+     * held until @ref sweep reaps the ones no send holds, or until the destructor frees
+     * them all: a stopped engine that is never swept holds them until it is destroyed.
      */
     void stop();
 
@@ -323,7 +325,7 @@ class self_heal_link_t final : public transport_t {
      * @brief One counted hold on a `sock_t` — what `inner_` and an in-flight send keep.
      *        The last hold to go destroys the socket (joining its receive thread) and
      *        returns its block. That last hold is always the corpse list's, dropped by
-     *        @ref sweep, @ref stop or the destructor, never a send's: the list lets go only of
+     *        @ref sweep or the destructor, never a send's: the list lets go only of
      *        a corpse no one else holds.
      */
     class sock_ref_t {
@@ -424,11 +426,6 @@ class self_heal_link_t final : public transport_t {
      *         link, or on a `RECONNECTING` one that no app clock drives. Caller holds `m_`. */
     void demand_locked();
 
-    /** @brief The body of @ref stop and of the destructor: tear every socket down. @p defer
-     *         (a teardown on a callback thread only, never the destructor) joins nothing and
-     *         shuts the sockets down, keeping them for the destructor. */
-    void halt(bool defer);
-
     /** @brief Park @p dead on the corpse list (it adopts the hold); caller holds `m_`. */
     void park_locked(sock_ref_t dead) noexcept;
 
@@ -437,7 +434,7 @@ class self_heal_link_t final : public transport_t {
      *  @return The corpses kept, for `keep_corpses`. */
     static sock_t* drop_corpses(sock_t* head, bool all = false) noexcept;
 
-    /** @brief Put corpses `drop_corpses` kept back on the list; caller holds `m_`. */
+    /** @brief Put a detached list of corpses back on the list; caller holds `m_`. */
     void keep_corpses(sock_t* kept) noexcept;
 
     /** @brief Serializes every engine transition. Ordering: `m_` is taken AFTER the
