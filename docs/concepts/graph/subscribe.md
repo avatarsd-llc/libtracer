@@ -17,8 +17,8 @@ write on B. A subscriber may ask, per subscription, for the current value at onc
 :caption: "Legend: purple = application, green = vertex, sky blue = record."
 flowchart LR
     accTitle: A subscription is a SUBSCRIBER record held by the producer
-    accDescr: The consumer writes a SUBSCRIBER record into the subscribers field of the producer's vertex /sensor/temp, gated by the source's READ right. Later writes to /sensor/temp are delivered to the record's target, gated by the target's WRITE right, and stop there.
-    C([consumer]):::app -->|"write :subscribers[]"| R["SUBSCRIBER: target, policy"]:::record
+    accDescr: The consumer writes a SUBSCRIBER record into the subscribers field of the producer's vertex /sensor/temp, gated by READ on the source and WRITE on the target. Later writes to /sensor/temp are delivered to the record's target, gated by the target's WRITE right, and stop there.
+    C([consumer]):::app -->|"write :subscribers[], READ on source and WRITE on target"| R["SUBSCRIBER: target, policy"]:::record
     R -->|"held in"| V("/sensor/temp"):::vertex
     W([producer]):::app -->|"write"| V
     V -->|"deliver, target's WRITE gate"| T("target /ui/temp"):::vertex
