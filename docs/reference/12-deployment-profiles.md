@@ -1,5 +1,9 @@
 # Reference 12 — Deployment profiles
 
+> **Status**: descriptive. It explains v1 and the reference implementation; v1 wins.
+> **Audience**: anyone choosing which modules a node compiles in, and for which target.
+> **See also**: [10-module-catalog.md](10-module-catalog.md) for the menu each rung draws on.
+
 The module catalog ([10-module-catalog.md](10-module-catalog.md)) is a menu. This page assembles it into concrete deployments, simplest first. Each rung names its module tree, its conformance [profile](00-overview.md#conformance-profiles), and its framing mode ([ADR-0022](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0022-transport-framing-modes-elided-full-tlv-advertise.md)).
 
 A rung is a deployment *shape*, not a stage of work. The rungs are ordered by how many optional modules they light up, and each is a valid endpoint: nothing on rung 1 needs rung 2 to be useful.

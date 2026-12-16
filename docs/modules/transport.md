@@ -1,5 +1,8 @@
 # transport — the wire seam (L4)
 
+> **Status**: descriptive. It documents the reference C++ implementation; v1 wins on the wire.
+> **Audience**: anyone writing a transport kind, or reading a link's state.
+
 ```{admonition} In one paragraph
 :class: tip
 **`transport_t`** is the seam between the routing plane and one wire technology:

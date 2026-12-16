@@ -1,6 +1,13 @@
 # Reference 00 — Core overview
 
-> This suite is the libtracer standard, at draft status for v1. It describes what *any* conforming implementation must do, independently of how the reference implementation does it. Design rationale is recorded in the [architecture decision records](https://github.com/avatarsd-llc/libtracer/tree/main/docs/adr/) and in git history.
+> **Status**: descriptive. It explains v1 and the reference implementation; v1 wins.
+> **Audience**: everyone; read it before any other page of the suite.
+> **See also**: [the reading guide](README.md) for the order of the suite.
+
+This suite is the libtracer standard, at draft status for v1. It describes what *any* conforming
+implementation must do, independently of how the reference implementation does it. Design rationale
+is recorded in the [architecture decision
+records](https://github.com/avatarsd-llc/libtracer/tree/main/docs/adr/) and in git history.
 
 ---
 

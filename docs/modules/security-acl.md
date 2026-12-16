@@ -1,5 +1,8 @@
 # security & ACL — access control on the graph
 
+> **Status**: descriptive. It documents the reference C++ implementation; v1 wins on the wire.
+> **Audience**: anyone installing ACLs or a subject lookup in C++.
+
 ```{admonition} In one paragraph
 :class: tip
 Access control is a **pure policy over typed entries**. A vertex stores a list of

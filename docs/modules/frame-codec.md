@@ -1,5 +1,8 @@
 # frame-codec — the TLV wire codec (L2/L3)
 
+> **Status**: descriptive. It documents the reference C++ implementation; v1 wins on the wire.
+> **Audience**: anyone encoding or decoding TLV frames in C++.
+
 ```{admonition} In one paragraph
 :class: tip
 The codec turns wire bytes into a validated, borrowed `tlv_node_t` and a `tlv_t` model

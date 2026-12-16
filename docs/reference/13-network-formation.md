@@ -1,5 +1,11 @@
 # Reference 13 — Network formation
 
+> **Status**: descriptive. It explains v1 and the reference implementation; v1 wins.
+> **Audience**: anyone wiring nodes together at runtime: creating connections, granting rights and
+> delegating administration.
+> **See also**: [19-transports-are-vertices.md](19-transports-are-vertices.md) for the connection
+> vertex itself.
+
 ```{admonition} In one paragraph
 :class: tip
 A libtracer network is formed by **ordinary vertex writes**. A third party — typically

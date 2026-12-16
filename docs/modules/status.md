@@ -1,5 +1,8 @@
 # status & errors — the cross-cutting result taxonomy
 
+> **Status**: descriptive. It documents the reference C++ implementation; v1 wins on the wire.
+> **Audience**: anyone handling a local result or a peer's error code in C++.
+
 ```{admonition} In one paragraph
 :class: tip
 Two closed sets, one per direction. **`tr::graph::status_t`** is what a *local*

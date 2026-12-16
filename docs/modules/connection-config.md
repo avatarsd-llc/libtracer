@@ -5,6 +5,9 @@ SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
 
 # connection config — the SPEC config keys (L4)
 
+> **Status**: descriptive. It documents the reference C++ implementation; v1 wins on the wire.
+> **Audience**: anyone writing a connection's `SPEC` config, or a transport kind that parses one.
+
 ```{admonition} In one paragraph
 :class: tip
 Creating a connection is an ordinary write — `write /net/<module>/conn = SPEC{name,

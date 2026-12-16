@@ -1,9 +1,12 @@
 # 16 — WebSocket session authentication
 
-*Descriptive reference. This section describes SESSION behaviour on the WebSocket transport
-— who a node will talk to, and when. It is not part of the normative wire protocol: nothing
-here changes a TLV, a frame layout or a codec, and an implementation that never
-authenticates is still conformant. The normative surface is [`../spec/v1.md`](../spec/v1.md).*
+> **Status**: descriptive. It explains v1 and the reference implementation; v1 wins.
+> **Audience**: anyone exposing a node over WebSocket, to browsers in particular.
+
+This section describes SESSION behaviour on the WebSocket transport — who a node will talk to, and
+when. It is not part of the normative wire protocol: nothing here changes a TLV, a frame layout or a
+codec, and an implementation that never authenticates is still conformant. The normative surface is
+[`../spec/v1.md`](../spec/v1.md).
 
 ## The problem: a browser cannot present a header
 

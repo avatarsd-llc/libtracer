@@ -1,7 +1,15 @@
 # Reference 08 — Views and ownership (L1)
 
-> **Scope**: the view layer between raw memory ([09-memory-substrate.md](09-memory-substrate.md)) and the wire format ([01-data-format.md](01-data-format.md)) — the canonical view struct, refcount semantics, rope structure, the TLV-as-cast operation, and the catalog of view-modules that pair with specific I/O capabilities.
-> **Audience**: anyone implementing the view layer; anyone integrating libtracer with a specific I/O subsystem (UART simple, UART DMA, lwIP, CAN, SHM); anyone reasoning about zero-copy semantics or rope traversal.
+> **Status**: descriptive. It explains v1 and the reference implementation; v1 wins.
+> **Audience**: anyone implementing the view layer; anyone integrating libtracer with a specific I/O
+> subsystem (UART simple, UART DMA, lwIP, CAN, SHM); anyone reasoning about zero-copy semantics or
+> rope traversal.
+
+This page covers the view layer between raw memory
+([09-memory-substrate.md](09-memory-substrate.md)) and the wire format
+([01-data-format.md](01-data-format.md)) — the canonical view struct, refcount semantics, rope
+structure, the TLV-as-cast operation, and the catalog of view-modules that pair with specific I/O
+capabilities.
 
 ---
 

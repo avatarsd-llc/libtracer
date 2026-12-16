@@ -1,7 +1,10 @@
 # Reference 02 — Graph model
 
-> **Audience**: implementers writing the router/dispatcher; anyone reasoning about zero-copy semantics.
-> **See also**: [04-communication-flows.md](04-communication-flows.md) for the operation surface; [01-data-format.md](01-data-format.md) for the byte layout this section interprets structurally.
+> **Status**: descriptive. It explains v1 and the reference implementation; v1 wins.
+> **Audience**: implementers writing the router/dispatcher; anyone reasoning about zero-copy
+> semantics.
+> **See also**: [04-communication-flows.md](04-communication-flows.md) for the operation surface;
+> [01-data-format.md](01-data-format.md) for the byte layout this section interprets structurally.
 
 ---
 

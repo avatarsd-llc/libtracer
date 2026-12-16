@@ -1,7 +1,9 @@
 # Reference 07 — Host embedding
 
+> **Status**: descriptive. It explains v1 and the reference implementation; v1 wins.
 > **Audience**: anyone designing a multi-host deployment; anyone implementing forwarder logic.
-> **Prerequisites**: [04-communication-flows.md](04-communication-flows.md) (multi-hop `FWD` forwarding), [10-module-catalog.md](10-module-catalog.md) (forwarder, discovery).
+> **Prerequisites**: [04-communication-flows.md](04-communication-flows.md) (multi-hop `FWD`
+> forwarding), [10-module-catalog.md](10-module-catalog.md) (forwarder, discovery).
 
 This section is the canonical home for the per-host-DAG ↔ global-topology distinction.
 
