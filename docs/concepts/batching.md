@@ -213,7 +213,7 @@ the header in [reference 01 §Frame layout](../reference/01-data-format.md#frame
   policy, outside the library.
 :::
 
-Go deeper:
+Next concept: [Transports](transports.md). Go deeper:
 [reference 22 §3.5](../reference/22-backpressure-and-sizing.md#35-high-rate-acquisition--recipe-c-compose--swap--push),
 then [reference 05 §User range](../reference/05-protocol-tlvs.md#user-range-0x80--0xff), then
 [v1 §3](../spec/v1.md#3-wire-format).
