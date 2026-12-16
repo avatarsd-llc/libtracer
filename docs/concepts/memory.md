@@ -76,7 +76,7 @@ source causes, and the `:stats.mem.*` census when it reads one.
 One `try_alloc` per publish, for the value block, with the segment header and payload in the
 same block. On a host a 1 KiB value is one 1,152-byte size-class block, and a 64 KiB payload's
 segment is one 65,584-byte block, the table's last row. A request past that row is drawn from
-the root as slabs of its own, outside the census's `in_use`.
+the root at its own size, outside the census's `in_use`.
 
 ### Latency
 
