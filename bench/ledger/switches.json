@@ -189,40 +189,40 @@
       "moved_by": "#2137 (seeded from the peer-cost study)"
     },
     {
-      "id": "httpd-ws rx frame",
+      "id": "ws-server rx frame, up to 1152 B",
       "target": "MID",
       "source": "static",
-      "value": 9,
+      "value": 3,
       "goal": null,
-      "moved_by": "#2137 (seeded from the peer-cost study)",
-      "basis": "CONFIG_LWIP_TCPIP_CORE_LOCKING=n: each of the 4 lwip_recv is a tcpip_thread round trip (2 switches), plus the select wake (1)."
+      "moved_by": "#2152 (core's WebSocket server serves ESP-IDF)",
+      "basis": "CONFIG_LWIP_TCPIP_CORE_LOCKING=n: the one lwip_readv is a tcpip_thread round trip (2), plus the select wake (1)."
     },
     {
-      "id": "httpd-ws queued send, per peer",
+      "id": "ws-server rx frame, larger",
       "target": "MID",
       "source": "static",
-      "value": 8,
+      "value": 5,
       "goal": null,
-      "moved_by": "#2137 (seeded from the peer-cost study)",
-      "basis": "Control-socket round trip and loopback wake (about 3-4), then 2 lwip_send round trips (4). The code reading gives 7 to 8; the pin is the upper reading."
+      "moved_by": "#2152 (core's WebSocket server serves ESP-IDF)",
+      "basis": "CONFIG_LWIP_TCPIP_CORE_LOCKING=n: two reads, each a tcpip_thread round trip (4), plus the select wake (1)."
     },
     {
-      "id": "httpd-ws push on the server task, per peer",
+      "id": "ws-server send, per peer",
       "target": "MID",
       "source": "static",
       "value": 2,
       "goal": null,
-      "moved_by": "#3091 (a push on the server task is flushed in the call)",
+      "moved_by": "#2152 (core's WebSocket server serves ESP-IDF)",
       "basis": "CONFIG_LWIP_TCPIP_CORE_LOCKING=n: the one gathered sendmsg is a tcpip_thread round trip (2). No control-socket round trip and no loopback wake."
     },
     {
-      "id": "httpd-ws broadcast to 8 peers",
+      "id": "ws-server broadcast to 8 peers",
       "target": "MID",
       "source": "static",
-      "value": 24,
+      "value": 16,
       "goal": 3,
-      "moved_by": "#2137 (seeded from the peer-cost study)",
-      "basis": "One control message per frame per peer, about 3 switches each, times 8. Goal from #2136 user story 15: one doorbell per burst."
+      "moved_by": "#2152 (core's WebSocket server serves ESP-IDF)",
+      "basis": "One gathered sendmsg per peer in the caller's thread, a tcpip_thread round trip each (2), times 8. Goal from #2136 user story 15: one doorbell per burst."
     }
   ]
 }
