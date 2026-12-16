@@ -395,6 +395,12 @@ class RatchetTest(unittest.TestCase):
         self.assertEqual(cds.ratchet_failures(old, new, reason),
                          ["a.md: [restatement] 0 -> 1", "b.md: [line-length] 0 -> 1"])
 
+    def test_a_reason_written_as_a_list_item_counts(self):
+        old, new = {}, {"a.md": {"line-length": 1}, "b.md": {"restatement": 1}}
+        reason = ("Baseline:\n- Docs-Style-Baseline: a.md [line-length]: a long table row.\n"
+                  "  * Docs-Style-Baseline: b.md [restatement]: quotes the spec.\n")
+        self.assertEqual(cds.ratchet_failures(old, new, reason), [])
+
     def test_an_unnamed_reason_waives_nothing(self):
         old, new = {}, {"a.md": {"line-length": 1}}
         self.assertEqual(cds.ratchet_failures(old, new, "Docs-Style-Baseline: because.\n"),
