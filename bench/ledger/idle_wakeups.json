@@ -43,6 +43,15 @@
       "moved_by": "#2617 (wait module, slice 1, #2147: the 100 ms receive timeouts are deleted, an idle link sleeps in one wait module per node, 320 -> 0/s)"
     },
     {
+      "id": "self-heal dormant or backing-off link",
+      "target": "MID",
+      "source": "static",
+      "value": 0,
+      "goal": 0,
+      "moved_by": "#2304 (self-heal without a worker thread: the engine's worker is deleted)",
+      "basis": "self_heal_link_t owns no thread and arms no timer: a dormant link, or a heal waiting for backoff, runs only on an op, a binding, a socket's report on the wait module or the application's sweep. With none of those, nothing wakes."
+    },
+    {
       "id": "esp_ws_client link",
       "target": "MID",
       "source": "static",

@@ -437,25 +437,29 @@ result_t<void> transport_vertex_t::ctl_txn_t::discharge() {
     destroy_.reset();  // a transaction with no park: the destructor joins — not under a lock
     // The config the socket (or its engine's settings) viewed goes only after the socket.
     destroy_config_ = mem::bytes_t(mem::null_source());
-    if (publish_) {
-        const vertex_handle_t vertex = *publish_;
-        publish_.reset();
+    const std::optional<vertex_handle_t> written = std::exchange(publish_, std::nullopt);
+    if (written) {
         // The fan-out: `write` delivers to this connection's subscribers, and a
         // routing-plane subscriber drives acquire_link/release_link straight back here.
-        out = owner_.graph_.write(vertex,
+        out = owner_.graph_.write(*written,
                                   link_state_value(publish_state_, owner_.graph_.value_backend()));
     }
     // After the publish, whatever it answered: the engine's first report must follow the birth
     // write (#2353), and a refused write must not strand the link undialable. The pointer holds
     // because creation is an `OPERATION`, and every removal is too: `ops_m_` keeps one out
-    // until this transaction ends.
+    // until this transaction ends. A binding's transaction is a `LOOKUP`: its caller holds a
+    // frame bracket instead, which keeps a removed engine parked (`acquire_link`).
     // `if constexpr` on the module gate (#1470), here and at every other call INTO the
     // engine: with `kSelfHealLinks = false` nothing mints one, so `born_` is provably null —
     // and discarding the call is what stops the linker pulling `self_heal_link.cpp`'s 4.3 KB
     // back into an image that can never reach it. A null CHECK would not: the reference is
     // what costs, not the branch.
     if constexpr (kSelfHealLinks) {
-        if (self_heal_link_t* const engine = std::exchange(born_, nullptr)) engine->born();
+        // Each state the engine hands back is written here, in turn, by this thread alone.
+        if (self_heal_link_t* const engine = std::exchange(born_, nullptr))
+            while (const std::optional<link_state_t> s = engine->born())
+                (void)owner_.graph_.write(*written,
+                                          link_state_value(*s, owner_.graph_.value_backend()));
     }
     return out;
 }
@@ -1183,8 +1187,8 @@ result_t<vertex_handle_t> transport_vertex_t::make_connection_locked(
         if constexpr (kSelfHealLinks) {
             if (factory->traits.self_heal_dial && settings.role == conn_role_t::DIAL) {
                 // The RFC-0014 §4 S5 engine (#492): creation constructs NO socket — the vertex
-                // is minted DORMANT and the engine dials on demand / self-heals under its own
-                // worker. The factory therefore does not run here, so the universal DIAL keys
+                // is minted DORMANT and the engine dials on demand / self-heals on its own. The
+                // factory therefore does not run here, so the universal DIAL keys
                 // it would have validated are gated NOW (the same predicate `dial_or_listen`
                 // applies): creation must refuse a misconfigured SPEC at the write, never
                 // defer it to a first dial that answers success today and failure later.
@@ -1347,7 +1351,7 @@ result_t<vertex_handle_t> transport_vertex_t::make_connection_locked(
         return std::unexpected(status_t::BACKPRESSURE);
     }
     // An engine-managed connection is born RESTING (RFC-0014 §4: vertex exists, no
-    // socket, refcount 0) — the one initial publish the engine's worker does not own.
+    // socket, refcount 0) — the one initial publish the engine does not make.
     // COLLECTED here, before any op can reach the link, and written by phase 2 once
     // `ctl_m_` is down: a birth publish fans out like any other (S6, #492).
     //
@@ -1366,16 +1370,14 @@ result_t<vertex_handle_t> transport_vertex_t::make_connection_locked(
     // §4): its publisher, installed here with the birth publish, resolves the connection
     // through the control plane on every transition (`publish_engine_state`), as an operation
     // of its own. So a publish made after the connection is removed finds it gone and writes
-    // nothing, and the engine's worker need not be stopped before the vertex retires: a
-    // teardown waits on that worker, as on everything of the link's, only with both locks
-    // down, or not at all on a thread that runs link callbacks. A frame routed to this child
-    // can reach the engine as soon as `add_child` has run, so the engine starts no worker
-    // until phase 2 has written the birth state (`born_engine`, #2353): its first report then
-    // follows that write instead of being lost or overwritten.
+    // nothing, and the engine need not be stopped before the vertex retires. A frame routed
+    // to this child can reach the engine as soon as `add_child` has run, so the engine dials
+    // and publishes nothing until phase 2 has written the birth state (`born_engine`, #2353):
+    // its first report then follows that write instead of being lost or overwritten.
     if (engine != nullptr) {
         if constexpr (kSelfHealLinks) {  // #1470 module gate — see `ctl_txn_t::discharge`
             engine->set_liveness_publisher(
-                [this, engine](link_state_t s) { (void)publish_engine_state(engine, s); });
+                [this, engine](link_state_t s) { return publish_engine_state(engine, s); });
         }
         (void)set_link_state_locked(txn, qv, link_state_t::DORMANT);
         txn.born_engine(engine);
@@ -1400,15 +1402,17 @@ result_t<vertex_handle_t> transport_vertex_t::make_connection_locked(
     return v;
 }
 
-result_t<void> transport_vertex_t::publish_engine_state(const self_heal_link_t* engine,
-                                                        link_state_t state) {
+bool transport_vertex_t::publish_engine_state(const self_heal_link_t* engine, link_state_t state) {
+    // A thread inside a transaction (a send from its discharge's fan-out) cannot open another:
+    // `ops_m_` is not recursive. The engine keeps the state for its next publish.
+    if (ops_held_by_this_thread() || ctl_held_by_this_thread()) return false;
     ctl_txn_t txn(*this, ctl_scope_t::OPERATION);  // one step against a concurrent teardown
     for (std::size_t i = 0; i < conns_.size(); ++i)
         if (conns_.at(i).value.engine == engine) {
             txn.publish(conns_.at(i).value.vertex, state);
-            return txn.discharge();
+            break;
         }
-    return {};  // removed: nothing to publish to
+    return true;  // written, or removed: nothing to publish to
 }
 
 result_t<void> transport_vertex_t::remove_connection(std::string_view name) {
@@ -1442,7 +1446,7 @@ result_t<void> transport_vertex_t::remove_connection_locked(ctl_txn_t& txn, std:
     //     across it, so `entry` and `at` still name this connection afterwards.
     //  2. Un-route BEFORE anything is destroyed: after this the NAME resolves to nothing,
     //     so the socket can go without a forward ever reaching freed memory.
-    //  3. Erase the entry (below, under the lock): an S5 engine's worker resolves its
+    //  3. Erase the entry (below, under the lock): an S5 engine resolves its
     //     connection through it on every publish (`publish_engine_state`), so from here on
     //     it publishes nothing, and the engine stops with its link in step 4.
     //  4. Shut the owned socket down, with both locks down: it waits for no thread (#2813),
@@ -1511,25 +1515,32 @@ result_t<void> transport_vertex_t::set_link_state_locked(ctl_txn_t& txn, std::st
 }
 
 result_t<void> transport_vertex_t::acquire_link(std::string_view name) {
-    const ctl_txn_t txn(*this);  // ADR-0063 §3 control-plane serialization
-    conn_t* const it = conns_.find(name);
-    if (it == nullptr) return std::unexpected(status_t::NOT_FOUND);
-    // Lock order: ctl_m_ → the engine's own mutex; the engine never takes ctl_m_ back, and
-    // neither `acquire` nor `release` joins a thread or dispatches — they flip the refcount
-    // and kick the worker — so they stay in phase 1 where the `conns_` lookup already is.
-    // A connection without an engine answers success as a no-op (see the header: a
-    // LISTEN ignores refcount per RFC-0014 §4, and a manual link's liveness is manual).
-    if constexpr (kSelfHealLinks)  // #1470 module gate
-        if (it->engine != nullptr) it->engine->acquire();
-    return {};
+    return hold_link(name, true);
 }
 
 result_t<void> transport_vertex_t::release_link(std::string_view name) {
-    const ctl_txn_t txn(*this);  // ADR-0063 §3 control-plane serialization
+    return hold_link(name, false);
+}
+
+result_t<void> transport_vertex_t::hold_link(std::string_view name, bool held) {
+    // Held across phase 2, which calls into the engine after `ctl_m_` is down: a removal that
+    // runs meanwhile parks the engine at an epoch this bracket holds back.
+    const graph::detail_qsbr::frame_scope_t scope;
+    ctl_txn_t txn(*this);  // ADR-0063 §3 control-plane serialization
     conn_t* const it = conns_.find(name);
     if (it == nullptr) return std::unexpected(status_t::NOT_FOUND);
-    if constexpr (kSelfHealLinks)  // #1470 module gate
-        if (it->engine != nullptr) it->engine->release();
+    // Lock order: ctl_m_ → the engine's own mutex; the engine never takes ctl_m_ back, and
+    // neither `acquire` nor `release` waits or publishes: the state the binding changed comes
+    // back, and phase 2 writes it with the lock down, then each state after it (`born`).
+    // A connection without an engine answers success as a no-op (see the header: a
+    // LISTEN ignores refcount per RFC-0014 §4, and a manual link's liveness is manual).
+    if constexpr (kSelfHealLinks) {  // #1470 module gate
+        if (it->engine == nullptr) return {};
+        const std::optional<link_state_t> s = held ? it->engine->acquire() : it->engine->release();
+        if (!s) return {};
+        txn.publish(it->vertex, *s);
+        txn.born_engine(it->engine);
+    }
     return {};
 }
 

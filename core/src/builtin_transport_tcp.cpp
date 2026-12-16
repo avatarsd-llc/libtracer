@@ -48,7 +48,7 @@ void register_tcp_transport(transport_vertex_t& vertex, mem::mem_backend_t* rx_b
     // engine-managed — see `kBuiltinPointToPointTraits` for the whole reasoning, including
     // why `self_heal_dial` is build-conditioned. The DIAL arm's connect
     // described above therefore no longer happens at CREATION: creation mints the vertex
-    // DORMANT and this thunk runs on the engine's worker, once per dial attempt.
+    // DORMANT and the engine runs this thunk, once per dial attempt.
     // RE-RUNNABILITY: the thunk captures three raw pointers that outlive the vertex, re-parses
     // its kind-private keys from the raw config bytes the engine kept a copy of, and
     // constructs a FRESH `tcp_transport_t` per run — no state survives a run. The engine
