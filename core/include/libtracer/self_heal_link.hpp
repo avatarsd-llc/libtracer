@@ -111,6 +111,8 @@ inline constexpr std::uint32_t kDefaultConnectTimeoutMs = 5000;
  * `transport_vertex_t` or the router. The owner, which calls @ref acquire, @ref release and
  * @ref born under its control mutex, writes the states those hand back itself, after that
  * mutex is down, so the declared lock order is never entered backwards.
+ * A binding that takes or gives back its hold in answer to its own link's liveness drives
+ * that loop on the publishing thread; the engine does not damp it.
  *
  * @note Engine-managed kinds are POINT-TO-POINT: @ref bus is nullptr by construction
  *       (there is no socket to ask at creation, and a bus kind must not be registered
