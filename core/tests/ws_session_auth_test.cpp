@@ -356,10 +356,12 @@ void test_sweep_from_another_thread() {
     server.set_receiver(app);
     std::atomic<bool> stop{false};
     std::thread sweeper([&] {
-        // A window wide enough that no served session is judged frozen; the pending ones
-        // that come and go are stamped and judged under the same lock as the accepts.
-        for (std::uint64_t now = 1'000'000'000; !stop.load(); ++now) {
-            (void)server.sweep(now, now - 1'000'000'000);
+        // The application's clock stands still: no session outlives a window, so the
+        // pending ones that come and go are stamped and judged under the same lock as the
+        // accepts and none is closed.
+        constexpr std::uint64_t now = 1'000'000'000;
+        while (!stop.load()) {
+            (void)server.sweep(now, 0);
             std::this_thread::yield();
         }
     });
@@ -374,7 +376,7 @@ void test_sweep_from_another_thread() {
     check(eventually([&] { return app.delivered.load() == 200; }), "every frame was delivered");
     stop.store(true);
     sweeper.join();
-    check(server.stats().auth_expired == 0, "no session was expired by a wide window");
+    check(server.stats().auth_expired == 0, "no session was expired while the clock stood still");
 }
 
 }  // namespace
