@@ -258,6 +258,22 @@ class ReferenceHeaderTest(unittest.TestCase):
         self.assertEqual(hits, [])
 
 
+class GridCardTest(unittest.TestCase):
+    """A `{grid-item-card}` body is prose and linted like the page around it (#2411)."""
+
+    PAGE = ("# Home\n\n::::{grid} 1 1 2 2\n:gutter: 3\n\n:::{grid-item-card} Build a node\n"
+            ":link: docs/x\n:link-type: doc\n\nA node MUST be built.\n:::\n::::\n")
+
+    def test_a_must_inside_a_card_body_is_a_hit(self):
+        self.assertEqual([(h.rule, h.line) for h in cds.lint_page("docs/guides/x.md", self.PAGE, CTX)],
+                         [("restatement", 10)])
+
+    def test_a_card_body_does_not_swallow_the_text_after_the_grid(self):
+        page = self.PAGE.replace("A node MUST be built.", "Fine.") + "\nAfter, a reader MUST.\n"
+        self.assertEqual([(h.rule, h.line) for h in cds.lint_page("docs/guides/x.md", page, CTX)],
+                         [("restatement", 14)])
+
+
 class DiagramStyleTest(unittest.TestCase):
     """No diagram styles a node on the page; colour comes from the vocabulary classes (#2373)."""
 
@@ -363,12 +379,45 @@ class RatchetTest(unittest.TestCase):
 
     def test_a_rising_count_with_a_stated_reason_passes(self):
         old, new = {"a.md": {"line-length": 2}}, {"a.md": {"line-length": 3}}
-        reason = "Body text.\n\nDocs-Style-Baseline: main's long lines, rewrapped in #9999.\n"
+        reason = "Body text.\n\nDocs-Style-Baseline: a.md [line-length]: main's long lines.\n"
         self.assertEqual(cds.ratchet_failures(old, new, reason), [])
 
     def test_an_empty_reason_trailer_is_no_reason(self):
         old, new = {}, {"a.md": {"line-length": 1}}
         self.assertEqual(len(cds.ratchet_failures(old, new, "Docs-Style-Baseline:   \n")), 1)
+        self.assertEqual(len(cds.ratchet_failures(
+            old, new, "Docs-Style-Baseline: a.md [line-length]:   \n")), 1)
+
+    def test_a_reason_waives_only_the_page_and_rule_it_names(self):
+        old = {}
+        new = {"a.md": {"line-length": 1, "restatement": 1}, "b.md": {"line-length": 1}}
+        reason = "Docs-Style-Baseline: a.md [line-length]: the table rows are long.\n"
+        self.assertEqual(cds.ratchet_failures(old, new, reason),
+                         ["a.md: [restatement] 0 -> 1", "b.md: [line-length] 0 -> 1"])
+
+    def test_an_unnamed_reason_waives_nothing(self):
+        old, new = {}, {"a.md": {"line-length": 1}}
+        self.assertEqual(cds.ratchet_failures(old, new, "Docs-Style-Baseline: because.\n"),
+                         ["a.md: [line-length] 0 -> 1"])
+
+    def run_ratchet(self, old_text):
+        out = io.StringIO()
+        with tempfile.TemporaryDirectory() as d, contextlib.redirect_stdout(out):
+            base, new = pathlib.Path(d) / "base.json", pathlib.Path(d) / "new.json"
+            new.write_text("{}\n")
+            if old_text is not None:
+                base.write_bytes(old_text)
+            code = cds.main(["--ratchet", str(base), "--baseline", str(new)])
+        return code, out.getvalue()
+
+    def test_a_base_without_a_baseline_passes(self):
+        self.assertEqual(self.run_ratchet(None)[0], 0)
+
+    def test_a_base_baseline_that_cannot_be_read_fails_closed(self):
+        for bad in (b"", b"{not json", b"[]", b"\xff\xfe"):
+            code, out = self.run_ratchet(bad)
+            self.assertEqual(code, 1, bad)
+            self.assertIn("cannot be read", out)
 
     def test_a_concept_page_in_the_baseline_fails_whatever_the_reason(self):
         new = {"docs/concepts/x.md": {"line-length": 1}}
