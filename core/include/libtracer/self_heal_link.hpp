@@ -205,8 +205,9 @@ class self_heal_link_t final : public transport_t {
      * @brief The standing binding releases its hold.
      *
      * The LAST release closes the socket, `UP` or still dialing, re-dormants the link and
-     * stops a self-heal (§4: refcount → 0 → close socket, go dormant, stop retrying).
-     * Unbalanced releases are ignored.
+     * stops a self-heal (§4: refcount → 0 → close socket, go dormant, stop retrying). A dial
+     * another thread is still building parks its socket when it returns, and never comes
+     * `UP`. Unbalanced releases are ignored.
      *
      * @return As for @ref acquire.
      */
@@ -218,7 +219,7 @@ class self_heal_link_t final : public transport_t {
      * `transport_vertex_t::remove_connection` runs this through @ref shut_down once its own
      * locks are released. After it returns @ref send drops everything, and a liveness
      * publish still in flight finds the connection gone. A dial another thread is building
-     * is parked when it returns. On a thread that runs link callbacks
+     * parks its socket when it returns. On a thread that runs link callbacks
      * (`%tr::net::on_callback_thread`) it waits for nothing: it shuts the sockets down, and
      * the destructor frees them.
      */
