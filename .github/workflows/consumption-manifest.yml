@@ -1,14 +1,15 @@
 # The release's consumption manifest (#2892, ruling 161): the library's measured consumption
-# for a release (stack, flash, static RAM, RAM per object), attached to that release as
-# consumption-manifest.json.
+# for a release (stack, flash, static RAM, RAM per object, the required-modules node), attached
+# to that release as consumption-manifest.json.
 #
 # A TAIL, NOT A RELEASE STEP. It measures nothing itself: it merges what the tag's gate runs
 # already produced (tools/consumption_manifest.py; schema docs/_extra/consumption-manifest.schema.json).
-# esp-idf.yml uploads the size and stack gates' JSON for the tagged commit, and
-# counted-ledger.yml gates the per-object RAM rows the script reads from the tagged checkout.
-# Each of those runs completing on a tag push triggers this workflow. It goes on only when
-# BOTH have succeeded for that commit and the release exists; otherwise it exits quietly,
-# successfully, and the other run's completion (or a manual dispatch) triggers it again.
+# esp-idf.yml uploads the size and stack gates' JSON and the RV32 node's for the tagged
+# commit, footprint-cortexm0.yml the Cortex-M0 node's, and counted-ledger.yml gates the
+# per-object RAM rows the script reads from the tagged checkout. Each of those runs completing
+# on a tag push triggers this workflow. It goes on only when ALL THREE have succeeded for that
+# commit and the release exists; otherwise it exits quietly, successfully, and another
+# run's completion (or a manual dispatch) triggers it again.
 # The release never waits on it and nothing depends on it; a re-run overwrites the same
 # asset. After an upload it dispatches docs.yml on main, which publishes the latest
 # release's manifest at the site root and renders the Consumption figures page.
@@ -20,7 +21,7 @@ name: consumption-manifest
 
 on:
   workflow_run:
-    workflows: [esp-idf, counted-ledger]
+    workflows: [esp-idf, counted-ledger, footprint-cortexm0]
     types: [completed]
   workflow_dispatch:
     inputs:
@@ -45,10 +46,10 @@ jobs:
        github.event.workflow_run.head_repository.full_name == github.repository &&
        startsWith(github.event.workflow_run.head_branch, 'v'))
     runs-on: ubuntu-24.04
-    # Two API lookups, two small artifact downloads, a stdlib script and one upload.
+    # Three API lookups, a few small artifact downloads, a stdlib script and one upload.
     timeout-minutes: 10
-    # The tag, its commit and the esp-idf run reach later steps as environment variables
-    # (TAG, SHA, ESP_IDF_RUN through $GITHUB_ENV), never as `${{ }}` spliced into a script.
+    # The tag, its commit and the gate runs reach later steps as environment variables
+    # (TAG, SHA, ESP_IDF_RUN, M0_RUN through $GITHUB_ENV), never as `${{ }}` spliced into a script.
     env:
       GH_TOKEN: ${{ github.token }}
       REPO: ${{ github.repository }}
@@ -70,7 +71,7 @@ jobs:
             echo "::notice::no release $tag yet; the next gate completion or a dispatch attaches the manifest"
             exit 0
           fi
-          for wf in esp-idf counted-ledger; do
+          for wf in esp-idf counted-ledger footprint-cortexm0; do
             line="$(gh run list --repo "$REPO" --workflow "$wf.yml" --commit "$sha" --event push \
               --status success --limit 1 --json databaseId --jq '.[0].databaseId // ""')"
             if [ -z "$line" ]; then
@@ -78,6 +79,7 @@ jobs:
               exit 0
             fi
             [ "$wf" != esp-idf ] || echo "ESP_IDF_RUN=$line" >> "$GITHUB_ENV"
+            [ "$wf" != footprint-cortexm0 ] || echo "M0_RUN=$line" >> "$GITHUB_ENV"
           done
           { echo "TAG=$tag"; echo "SHA=$sha"; } >> "$GITHUB_ENV"
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
@@ -87,11 +89,15 @@ jobs:
         with:
           ref: ${{ steps.gates.outputs.sha }}
           persist-credentials: false
-      - name: Download the esp-idf run's gate artifacts
+      - name: Download the gate runs' artifacts
         if: steps.gates.outputs.ready == 'true'
         run: |
           gh run download "$ESP_IDF_RUN" --repo "$REPO" \
-            -n footprint-esp32c6 -n footprint-transports-esp32c6 -D "$RUNNER_TEMP/gates"
+            -n footprint-esp32c6 -n footprint-transports-esp32c6 -n rv32-footprint \
+            -D "$RUNNER_TEMP/gates"
+          # One name downloads into -D itself; several, into one folder per name.
+          gh run download "$M0_RUN" --repo "$REPO" -n footprint-cortexm0 \
+            -D "$RUNNER_TEMP/gates/footprint-cortexm0"
       - name: Merge them into the manifest (checked against the schema)
         if: steps.gates.outputs.ready == 'true'
         run: |
@@ -101,6 +107,8 @@ jobs:
             --size "full_node=$g/footprint-esp32c6/footprint-esp32c6.json" \
             --size "transport_footprint=$g/footprint-transports-esp32c6/footprint-transports-esp32c6.json" \
             --stack "transport_footprint=$g/footprint-transports-esp32c6/stack-ws-client-rx-esp32c6.json" \
+            --node "cortexm0=$g/footprint-cortexm0/footprint-cortexm0.json" \
+            --node "rv32=$g/rv32-footprint/rv32-footprint.json" \
             --out "$RUNNER_TEMP/consumption-manifest.json"
       - name: Attach it to the release
         if: steps.gates.outputs.ready == 'true'

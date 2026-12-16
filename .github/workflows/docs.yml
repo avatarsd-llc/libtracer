@@ -42,7 +42,6 @@ permissions:
   contents: read
   pages: write
   id-token: write
-  actions: read # download the size gates' footprint artifacts for the MCU page (#2380)
 
 # Deploys serialize on one group; PR builds do NOT belong in it.
 #
@@ -349,8 +348,8 @@ jobs:
       - name: Hex walk tests (TLV walk, labels, rendering)
         run: python3 -m unittest discover -s tools/tests -p "test_hexwalk.py" -v
       # The {footprint-table} directive (docs/_ext/footprint.py, #2380) renders the MCU page's
-      # rows from the size gates' artifacts; tools/fetch_footprint.py fetches them.
-      - name: Footprint table tests (rows, missing artifacts, fetch)
+      # rows from the latest release's consumption manifest, fetched below.
+      - name: Footprint table tests (rows, a manifest without them, a missing one)
         run: python3 -m unittest discover -s tools/tests -p "test_footprint.py" -v
       # Auto-generate the Performance & Conformance page from the LIVE harnesses
       # (cross-core matrix + perf bench + coverage), replacing the static snapshot
@@ -467,13 +466,6 @@ jobs:
           fi
           python3 tools/consumption_manifest.py render \
             --manifest docs/_extra/consumption-manifest.json --out docs/consumption-figures.md
-      # The MCU page's footprint rows (#2380): the newest successful release-tag run's artifact
-      # from each size gate, the only runs that upload one. A gap (expired artifact, API error) prints a notice and the page shows
-      # that row as not measured; it never fails the docs.
-      - name: Fetch the size gates' footprint artifacts
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: python3 tools/fetch_footprint.py
       # -n -W --keep-going: nitpicky, warnings are errors, and report them all rather
       # than stopping at the first. This is the link-integrity gate — a broken
       # cross-reference, a dead toctree entry or an @ref that no page publishes fails

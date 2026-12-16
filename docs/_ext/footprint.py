@@ -1,75 +1,75 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
-"""The MCU lane's footprint table, read from the size gates' artifacts (#2380).
+"""The MCU lane's footprint table, read from the latest release's consumption manifest (#2380).
 
-The figures on the MCU page are never typed. The docs workflow fetches the newest
-successful release-tag run's JSON artifact from each size gate (tools/fetch_footprint.py) into
-``docs/_generated/footprint``, and ``{footprint-table}`` renders one row per artifact. A
-missing artifact renders as "not measured in this build", naming the workflow that
-produces it, so a local build without the artifacts still builds; a malformed one renders
-the same way, naming the artifact as unreadable.
+The figures on the MCU page are never typed. Each release carries a consumption manifest
+(tools/consumption_manifest.py, #2892), and the docs workflow fetches the latest release's
+copy into ``docs/_extra/consumption-manifest.json``. ``{footprint-table}`` renders one row
+per measured node from it:
 
-One row per source, in this order:
+- the required-modules node on Cortex-M0 (the manifest's ``node`` section, from
+  tools/cortexm0_footprint.py), the gated footprint;
+- the same node on the ESP32-C6's RV32 core (``node``, from tools/rv32_footprint.py);
+- the libtracer component inside the ESP-IDF full_node app (``flash`` and ``static_ram``,
+  from tools/esp_size_gate.py).
 
-- ``footprint-cortexm0.json``: the required-modules node on Cortex-M0, the gated budget
-  (tools/cortexm0_footprint.py, footprint-cortexm0.yml).
-- ``rv32-footprint.json``: the same node on the ESP32-C6's RV32 core, report-only
-  (tools/rv32_footprint.py, esp-idf.yml).
-- ``footprint-esp32c6.json``: the libtracer archive inside the ESP-IDF full_node app,
-  report-only (tools/esp_size_gate.py, esp-idf.yml).
+A row the manifest does not carry, because no release has one yet or the release predates
+the row, says it starts with the next release. A missing or unreadable manifest does the
+same for every row; it never fails the docs build.
 """
 import json
 import os
 import pathlib
 
-HEADER = ["Target", "Scale", "What is measured", "Flash", "Static RAM", "Toolchain", "Commit"]
+HEADER = ["Target", "Scale", "What is measured", "Flash", "Static RAM", "Toolchain", "Release"]
 
-#: (artifact file, target, scale, what is measured, producing workflow,
-#:  flash key, RAM key)
+#: (target, scale, what is measured, (section, flash id), (section, static RAM id))
 SOURCES = [
-    ("footprint-cortexm0.json", "Cortex-M0", "NARROW",
-     "the required-modules node, gated", "footprint-cortexm0.yml", "flash_bytes", "ram_bytes"),
-    ("rv32-footprint.json", "RV32 (ESP32-C6 core)", "NARROW",
-     "the same node, report-only", "esp-idf.yml", "flash", "ram"),
-    ("footprint-esp32c6.json", "ESP32-C6, ESP-IDF", "MID",
-     "libtracer.a in the full_node app, report-only", "esp-idf.yml",
-     "component_flash_bytes", "component_static_ram_bytes"),
+    ("Cortex-M0", "NARROW", "the required-modules node, gated",
+     ("node", "Cortex-M0 node: flash"), ("node", "Cortex-M0 node: static RAM")),
+    ("RV32 (ESP32-C6 core)", "NARROW", "the same node, report-only",
+     ("node", "RV32 node: flash"), ("node", "RV32 node: static RAM")),
+    ("ESP32-C6, ESP-IDF", "MID", "libtracer.a in the full_node app, report-only",
+     ("flash", "full_node: libtracer component"),
+     ("static_ram", "full_node: libtracer component")),
 ]
 
-UNMEASURED = "not measured in this build"
+NEXT_RELEASE = "starts with the next release"
 
 
-def _b(n):
-    return f"{n:,} B"
+def _figure(manifest, section, fig_id):
+    """@brief The figure @p fig_id of @p section, or None when the manifest has none."""
+    for fig in manifest.get(section) or []:
+        if isinstance(fig, dict) and fig.get("id") == fig_id:
+            value = fig.get("value")
+            if isinstance(value, int) and not isinstance(value, bool):
+                return fig
+    return None
 
 
-def _row(path, target, scale, what, workflow, flash_key, ram_key):
-    if not path.exists():
-        return [target, scale, what, UNMEASURED, UNMEASURED,
-                f"produced on a release tag by {workflow}", "none"]
+def load(path):
+    """@brief The manifest at @p path, or None when it is missing or unreadable."""
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-        flash = data.get(flash_key)
-    except (OSError, ValueError, AttributeError):  # unreadable, not JSON, not an object
-        data, flash = None, None
-    if not isinstance(flash, int) or isinstance(flash, bool):
-        # A malformed artifact is a gap in the measurement, never a failed docs build.
-        return [target, scale, what, UNMEASURED, UNMEASURED,
-                f"artifact unreadable; produced on a release tag by {workflow}", "none"]
-    flash_cell = _b(flash)
-    budget = data.get("max_flash_bytes")
-    if isinstance(budget, int):
-        flash_cell += f" ({_b(budget)} budget, {_b(budget - flash)} left)"
-    ram = data.get(ram_key)
-    commit = data.get("commit")
-    return [target, scale, what, flash_cell, _b(ram) if isinstance(ram, int) else "n/a",
-            data.get("toolchain") or "not recorded", commit[:8] if commit else "not recorded"]
+        data = json.loads(pathlib.Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
 
 
-def rows(directory):
-    """@brief One row per size-gate source, in SOURCES order, from the artifacts found."""
-    directory = pathlib.Path(directory)
-    return [_row(directory / name, *rest) for name, *rest in SOURCES]
+def rows(manifest):
+    """@brief One row per source, in SOURCES order, from @p manifest (None: no manifest)."""
+    out = []
+    release = (manifest or {}).get("release") or "none"
+    for target, scale, what, flash_ref, ram_ref in SOURCES:
+        flash = _figure(manifest, *flash_ref) if manifest else None
+        if flash is None:
+            out.append([target, scale, what, NEXT_RELEASE, NEXT_RELEASE, NEXT_RELEASE, "none"])
+            continue
+        ram = _figure(manifest, *ram_ref)
+        toolchain = (flash.get("config") or {}).get("toolchain") or "not recorded"
+        out.append([target, scale, what, f"{flash['value']:,} B",
+                    f"{ram['value']:,} B" if ram else "n/a", toolchain, release])
+    return out
 
 
 def setup(app):
@@ -81,14 +81,9 @@ def setup(app):
 
         def run(self):
             env = self.state.document.settings.env
-            default = pathlib.Path(env.srcdir) / "docs" / "_generated" / "footprint"
-            directory = pathlib.Path(os.environ.get("LIBTRACER_FOOTPRINT_DIR") or default)
-            for name, *_ in SOURCES:
-                env.note_dependency(str(directory / name))
-            try:
-                body = rows(directory)
-            except (OSError, ValueError) as exc:
-                raise self.error(f"footprint-table: {exc}")
+            default = pathlib.Path(env.srcdir) / "docs" / "_extra" / "consumption-manifest.json"
+            path = pathlib.Path(os.environ.get("LIBTRACER_CONSUMPTION_MANIFEST") or default)
+            env.note_dependency(str(path))
             table = dn.table(classes=["lt-footprint"])
             group = dn.tgroup(cols=len(HEADER))
             table += group
@@ -98,7 +93,7 @@ def setup(app):
             group += head
             body_node = dn.tbody()
             group += body_node
-            for parent, cells in [(head, HEADER)] + [(body_node, r) for r in body]:
+            for parent, cells in [(head, HEADER)] + [(body_node, r) for r in rows(load(path))]:
                 row = dn.row()
                 for text in cells:
                     entry = dn.entry()

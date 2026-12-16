@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://avatarsd-llc.github.io/libtracer/consumption-manifest.schema.json",
   "title": "libtracer consumption manifest",
-  "description": "Measured consumption of one libtracer release: stack, flash, static RAM and per-object RAM, each with the build configuration it was measured under. The application compares the figures with its own budgets. Schema version 1 (#2892).",
+  "description": "Measured consumption of one libtracer release: stack, flash, static RAM, per-object RAM and the required-modules node, each with the build configuration it was measured under. The application compares the figures with its own budgets. Schema version 1 (#2892).",
   "type": "object",
   "additionalProperties": false,
   "required": ["schema_version", "library", "release", "commit", "framing", "stack", "flash", "static_ram", "object_ram"],
@@ -16,9 +16,35 @@
     "stack": {"type": "array", "items": {"$ref": "#/$defs/stack_figure"}, "description": "Worst-case static stack per receive entry point and delivery arm."},
     "flash": {"type": "array", "items": {"$ref": "#/$defs/flash_figure"}, "description": "Flash per transport row and for the libtracer component, per measured image."},
     "static_ram": {"type": "array", "items": {"$ref": "#/$defs/static_ram_figure"}, "description": "Static RAM of the libtracer component, per measured image."},
-    "object_ram": {"type": "array", "items": {"$ref": "#/$defs/object_ram_figure"}, "description": "Library RAM per peer, per link and per subscription."}
+    "object_ram": {"type": "array", "items": {"$ref": "#/$defs/object_ram_figure"}, "description": "Library RAM per peer, per link and per subscription."},
+    "node": {"type": "array", "items": {"$ref": "#/$defs/node_figure"}, "description": "Flash and static RAM of the required-modules node, linked on its own for each MCU core."}
   },
   "$defs": {
+    "node_config": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["target", "toolchain", "policy", "required_modules"],
+      "description": "The required-modules node a figure was measured on.",
+      "properties": {
+        "target": {"type": "string", "description": "The core, e.g. cortex-m0."},
+        "toolchain": {"type": "string", "description": "The compiler's --version first line."},
+        "policy": {"type": "string", "description": "The build flags and the config fragment the node is built with."},
+        "required_modules": {"type": "array", "items": {"type": "string"}, "description": "The core modules the node links."}
+      }
+    },
+    "node_figure": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "scope", "value", "unit", "measure", "config"],
+      "properties": {
+        "id": {"type": "string"},
+        "scope": {"enum": ["flash", "static_ram"], "description": "Which of the node's figures this is."},
+        "value": {"type": "integer", "minimum": 0},
+        "unit": {"const": "bytes"},
+        "measure": {"type": "string"},
+        "config": {"$ref": "#/$defs/node_config"}
+      }
+    },
     "image_config": {
       "type": "object",
       "additionalProperties": false,
