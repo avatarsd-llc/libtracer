@@ -57,7 +57,7 @@ BASELINE = REPO / "tools" / "docs_style_baseline.json"
 AVOID = REPO / "CONTEXT-AVOID.md"
 V1 = "docs/spec/v1.md"
 # The one-line banner every annex carries directly under its title, and no other page
-# carries (#2385, ruling 5). A page whose annex scope is narrower says so after it.
+# carries (#2385; #2374 ruling 5). A page whose annex scope is narrower says so after it.
 BANNER = "> **Normative annex of [Tracer v1](../spec/v1.md#3-wire-format), per v1 §3.**"
 MAX_LINE = 100
 
@@ -172,7 +172,7 @@ def lint_page(rel: str, text: str, ctx: Context) -> list[Hit]:
             fence = (m.group(1), m.group(2), "", n)
             continue
         prose = _strip_code_spans(line)
-        if BANNER in line:
+        if BANNER in prose:
             hit("annex-banner", "only an annex v1 §3 lists carries the annex banner")
         if re.search(r"!\[\s*\]\(", prose):
             hit("alt-text", "image has empty alt text")

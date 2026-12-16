@@ -463,7 +463,7 @@
  "docs/modules/frame-codec.md": {
   "alt-text": 1,
   "line-length": 4,
-  "own-site-link": 6,
+  "own-site-link": 5,
   "restatement": 1
  },
  "docs/modules/fwd-router.md": {
@@ -598,7 +598,7 @@
  },
  "docs/reference/19-transports-are-vertices.md": {
   "alt-text": 1,
-  "line-length": 14,
+  "line-length": 13,
   "own-site-link": 7
  },
  "docs/reference/20-bindings-map.md": {
