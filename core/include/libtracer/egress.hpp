@@ -74,6 +74,7 @@
 #include <cstring>
 #include <new>
 #include <span>
+#include <type_traits>
 #include <utility>
 
 #include "libtracer/config.hpp"
@@ -213,16 +214,23 @@ class egress_frame_t {
      * @brief Write the frame's spans that lie past its first @p off bytes into @p out.
      *
      * @p out must hold @ref span_count entries. Empty spans are skipped.
+     * @tparam Entry `std::span<const std::byte>`, or a `{pointer, length}` aggregate such as
+     *               `iovec`, filled straight from each span so a writer needs no second table.
      * @return The number of spans written.
      */
-    std::size_t spans_from(std::size_t off, std::span<const std::byte>* out) const noexcept {
+    template <class Entry>
+    std::size_t spans_from(std::size_t off, Entry* out) const noexcept {
         std::size_t n = 0;
         const auto put = [&](std::span<const std::byte> s) {
             if (off >= s.size()) {
                 off -= s.size();
                 return;
             }
-            out[n++] = s.subspan(off);
+            const std::span<const std::byte> rest = s.subspan(off);
+            if constexpr (std::is_same_v<Entry, std::span<const std::byte>>)
+                out[n++] = rest;
+            else
+                out[n++] = Entry{const_cast<std::byte*>(rest.data()), rest.size()};
             off = 0;
         };
         put(head());
@@ -255,6 +263,8 @@ struct egress_step_t {
                                        the rest waits for the peer's next turn. */
     bool failed = false;   /**< @brief The socket is dead or refused the call: the frame is
                                        abandoned, and so is any byte of it still unwritten. */
+    bool gone = false;     /**< @brief Failed because the socket is dead: nothing more is
+                                       written, and what still waits is left for the close. */
 };
 
 /**
@@ -268,6 +278,10 @@ struct egress_result_t {
     std::uint32_t displaced = 0; /**< @brief Of @ref shed, waiting frames a newer one pushed
                                              out (the SAMPLE overwrite, the best-effort
                                              drop-oldest). */
+    std::uint32_t abandoned = 0; /**< @brief Of @ref shed, waiting frames a failed write
+                                             abandoned while this call drained. So the call's
+                                             own frame was taken when @ref shed is just these
+                                             and @ref displaced. */
     std::uint32_t stalled = 0;   /**< @brief Offers that found the peer's STREAM lane full
                                              and whose turn moved nothing: counted only, never
                                              a verdict (#2899). A SAMPLE lane never stalls. */
@@ -338,6 +352,13 @@ class egress_peer_t {
      *         peer's writability and call @ref egress_t::flush when it comes. */
     [[nodiscard]] bool wants_write() const noexcept {
         return held_.load(std::memory_order_acquire);
+    }
+    /** @brief A frame waits or is being written: a sender holds the writer role, a lane holds
+     *         a frame, or one is held for the socket (#3154). A reader that answers what it
+     *         reads waits for this to clear, so no reply of its own is shed. Any thread. */
+    [[nodiscard]] bool busy() const noexcept {
+        return (role_.load(std::memory_order_acquire) & kWriter) != 0 ||
+               tail_.load(std::memory_order_acquire) != nullptr || wants_write();
     }
     /** @brief The peer is closed: never opened (@ref egress_t::open), or closed since
      *         (@ref egress_t::close). */
@@ -805,12 +826,14 @@ class egress_t {
                 moved += s.moved;
                 held = s.held;  // the socket is full: the frame waits for it
                 if (held) break;
-                // A failed write abandons its frame, and the socket is dead: what still waits
-                // is left for the session's close to count (#3154), not shed one by one here.
+                // A failed write abandons its frame. A refused call leaves the socket fine, so the
+                // drain goes on; a dead socket stops it, and what still waits is left for the
+                // session's close to count (#3154), not shed one by one here.
                 if (s.failed) {
                     ++r.shed;
+                    ++r.abandoned;
                     r.condemn |= cut(p, p.off_ != 0);  // cut off mid-frame
-                    dead = true;
+                    dead = s.gone;
                 }
                 egress_frame_t::release(std::exchange(p.wire_, nullptr));
                 p.off_ = 0;

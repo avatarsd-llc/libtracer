@@ -549,7 +549,7 @@ class tcp_server_transport_t final : public stream_server_base_t {
      *         each body straight into a segment drawn at its exact length from this server's
      *         receive source, delivering each frame (tearing the slot down on a close or a
      *         desynced stream). */
-    [[nodiscard]] bool on_readable(session_base_t& s, int fd) override;
+    [[nodiscard]] read_end_t on_readable(session_base_t& s, int fd) override;
 
     /** @brief Teardown: reset the slot's ingress state as it is recycled. */
     void on_slot_reset(session_base_t& s) override;

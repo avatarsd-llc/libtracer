@@ -38,7 +38,7 @@
  *     five fields are ABSENT (reading one does not compile), no success path takes a
  *     lock or reads the clock for them, and the client link carries no counter mutex.
  *     @ref tr::net::kLinkTrafficStats reports the setting.
- *   - The DROP half — `tx_drops`, `tx_conflated`, `rx_drops` — `tx_queue_peak` and
+ *   - The DROP half — `tx_drops`, `rx_drops` — `tx_queue_peak` and
  *     `connected_at_us` are always there. The drops bump only when a frame is lost and the
  *     peak moves only when a frame has to wait (#2464: saturation diagnosis needs it in a
  *     default image), so none of them is observability the application can opt out of.
@@ -98,12 +98,6 @@ struct link_counters_t {
     std::uint32_t tx_bytes = 0;  /**< @brief Payload bytes written outbound (traffic half). */
 #endif
     std::uint32_t tx_drops = 0; /**< @brief Frames dropped toward this connection. */
-    /**
-     * @brief Outbound frames a newer frame for this connection REPLACED before its socket
-     *        took them — latest wins (#2095). Always 0 on the client link, which holds no
-     *        waiting frame to replace.
-     */
-    std::uint32_t tx_conflated = 0;
     std::uint32_t rx_drops = 0; /**< @brief Inbound discards (oversize / reassembly). */
     /**
      * @brief The most frames that waited for this connection at once since it opened: the

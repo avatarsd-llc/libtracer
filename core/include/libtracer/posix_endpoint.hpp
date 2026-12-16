@@ -37,6 +37,7 @@
 #include <utility>
 
 #include "libtracer/egress.hpp"
+#include "libtracer/frame_ingress.hpp"
 #include "libtracer/function_ref.hpp"
 #include "libtracer/inline_fn.hpp"
 #include "libtracer/iov_table.hpp"
@@ -187,8 +188,9 @@ enum class write_outcome_t : std::uint8_t {
     COMPLETE, /**< @brief Every byte of the record reached the socket. */
     STALLED,  /**< @brief The socket filled with the record unfinished — the peer is not
                           taking bytes right now. */
-    FAILED,   /**< @brief Abandoned: the socket is dead (#66 lifecycle), or the call itself
-                          was rejected (counted in `write_fault_stats`). */
+    FAILED,   /**< @brief Abandoned: the call itself was rejected (counted in
+                          `write_fault_stats`); the socket is fine. */
+    GONE,     /**< @brief Abandoned: the socket is dead (#66 lifecycle). */
 };
 
 /**
@@ -1032,7 +1034,8 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
      * @brief Close the open peer named @p peer, freeing its slot for reuse.
      *
      * The kind's last word first (@ref on_closing; a WS peer reads close code 4403), then
-     * shuts the socket down (`SHUT_RDWR`) under @ref peers_m_ (teardown un-names a slot
+     * shuts the socket down (`SHUT_RDWR`) once that word is written (@ref close_after_flush)
+     * under @ref peers_m_ (teardown un-names a slot
      * under the same lock before it closes the fd); the driving thread's next pass observes the
      * close and runs the IDENTICAL remote-FIN teardown, so the recycle is asynchronous (the
      * shut-down socket reports a hangup at once) and no buffer the driving thread alone
@@ -1439,10 +1442,10 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
      *
      * @param s  The slot whose socket polled readable.
      * @param fd Its socket.
-     * @return False when the session must close (the peer closed, a read failed, or the
-     *         framing said so): the caller tears it down.
+     * @return How the read ended: below @ref read_end_t::DRAINED the session must close, and
+     *         the caller tears it down, counting @ref read_end_t::FAILED as a socket error.
      */
-    [[nodiscard]] virtual bool on_readable(session_base_t& s, int fd) = 0;
+    [[nodiscard]] virtual read_end_t on_readable(session_base_t& s, int fd) = 0;
 
     /**
      * @brief Reset the slot's protocol buffers as it is recycled (teardown side).
@@ -1504,6 +1507,17 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
      *         or one @ref close_peer revokes. Said under @ref peers_m_ before its socket is
      *         shut down (the WS server's close code). None by default. */
     virtual void on_closing(session_base_t& s, bool expired) { (void)s, (void)expired; }
+
+    /**
+     * @brief Close @p s once what it holds is written: mark it @ref session_base_t::condemned
+     *        and shut its socket down now, unless its socket is full (@ref
+     *        egress_peer_t::wants_write). Then the driving thread shuts it once its flush has
+     *        written the rest (the kind's last word included), and a session still closing at
+     *        a second call, or with @p force, is shut down at once.
+     *
+     * Under @ref peers_m_, or on the driving thread: the fd is still the session's own.
+     */
+    void close_after_flush(session_base_t& s, bool force);
 
     /** @brief Whether any slot's session is open; the caller holds @ref peers_m_. */
     [[nodiscard]] bool any_open_locked() const;

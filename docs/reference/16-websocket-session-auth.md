@@ -200,7 +200,9 @@ revoked controller reading its close as a network fault reconnects forever.
 The code is written to the peer **before** the socket is shut down. A close that shut the
 socket first would deliver no code at all, and a client left to infer the reason from a bare
 disconnect will infer it wrong — most often by retrying a credential that will never be
-accepted.
+accepted. A session whose socket is full when it is closed holds the code behind what it
+already owes: its socket is shut once its flush has written the code, and a session still
+closing at the next liveness check is shut then, written or not.
 
 A handshake refused after its upgrade (`REFUSE_AFTER_UPGRADE`) reads the code the
 application configured (`ws_admission_seam_t::refusal_close_code`, `1013` "try again later"
@@ -216,8 +218,9 @@ about different actors and summing them hides which is happening
 | --- | --- |
 | `peers_refused` | the admission hook turned a handshake away, before or after the upgrade |
 | `auth_rejected` | a credential was **offered and refused** — the shape of a brute-force attempt, or of a fleet holding a stale token |
-| `auth_expired` | peers that upgraded and **said nothing** in time, or stalled mid-handshake. A trickle is normal (a tab closed mid-login); a rate that tracks connection attempts is not |
+| `auth_expired` | peers that upgraded and **said nothing** in time (a stall before the upgrade is a frozen peer, counted in `frozen_closed()`). A trickle is normal (a tab closed mid-login); a rate that tracks connection attempts is not |
 | `rx_dropped_oversize` | a pending session sent a frame past the pending cap or the framing rules |
+| `lost`, `cut_frame`, `socket_error` | frames sessions still held as they closed, and which closes a failed write cut mid-frame or a socket error on the read ended |
 
 Unauthenticated sessions are deliberately **not** enumerated per-session. A per-session
 census of things that have not identified themselves is a census of an attacker's socket

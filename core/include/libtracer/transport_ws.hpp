@@ -172,9 +172,10 @@ struct ws_auth_result_t {
      *         empty: the next message of a handshake, or why a credential was refused. */
     std::span<const std::byte> reply;
     /** @brief On ACCEPT, the identity the session's frames reach the graph under (the
-     *         `:acl` gates and a handler's `write_ctx_t::subject`). Printable text, at most
-     *         `ws_server_transport_t::kMaxSubjectChars` bytes and no NUL, else the ACCEPT is
-     *         answered as a REJECT. Empty: the session keeps its name as subject. */
+     *         `:acl` gates and a handler's `write_ctx_t::subject`). At most
+     *         `ws_server_transport_t::kMaxSubjectChars` bytes and no control character (below
+     *         0x20, or 0x7F), else the ACCEPT is answered as a REJECT. Empty: the session keeps its
+     * name as subject. */
     std::string_view subject;
 };
 
@@ -485,7 +486,7 @@ class ws_server_transport_t final : public stream_server_base_t {
          *         or the framing rules, judged off the header before any buffer was drawn. */
         std::uint32_t rx_dropped_oversize = 0;
         /** @brief Frames sessions still held as they closed (#3154): a session's frames are
-         *         never shed while it lives, its reads pause while its egress holds one, so
+         *         never shed while it lives, its reads pause while its egress is busy, so
          *         only its close loses them. Each departed session's own count rides its
          *         departure notification. */
         std::uint32_t lost = 0;
@@ -586,7 +587,7 @@ class ws_server_transport_t final : public stream_server_base_t {
      *         frame ingress (ADR-0087 §1) — each header first, each body straight into a
      *         segment drawn at its exact length from this server's receive source — for as
      *         many frames as the pass's credit allows (#3154). */
-    [[nodiscard]] bool on_readable(session_base_t& s, int fd) override;
+    [[nodiscard]] read_end_t on_readable(session_base_t& s, int fd) override;
 
     /** @brief Teardown: release the slot's buffers and reset its reassembler. */
     void on_slot_reset(session_base_t& s) override;
@@ -597,15 +598,16 @@ class ws_server_transport_t final : public stream_server_base_t {
 
     /** @brief Read the opening handshake; answer 101 and feed what was pipelined behind it
      *         to frame ingress once it is whole. False ⇒ teardown. */
-    bool read_handshake(session_t& s, int fd);
+    read_end_t read_handshake(session_t& s, int fd);
     void on_closing(session_base_t& s, bool expired) override;
     [[nodiscard]] session_counters_t* counters_of(session_base_t& s) const noexcept override;
     void on_closed(const egress_closed_t& lost, bool error) noexcept override;
     /** @brief Send @p s one control frame through its egress (any thread). */
     void control(session_t& s, ws::opcode_t op, std::span<const std::byte> payload);
-    /** @brief Send @p s a CLOSE with @p code, then shut its socket down: the driving thread's
-     *         next pass tears it down. */
-    void close_with(session_t& s, std::uint16_t code);
+    /** @brief Send @p s a CLOSE with @p code, then, when @p shut, shut its socket down once
+     *         the CLOSE is out (@ref close_after_flush): the driving thread's next pass tears
+     *         it down. */
+    void close_with(session_t& s, std::uint16_t code, bool shut = true);
     /** @brief One whole message of a pending session, for the auth hook. */
     void authenticate(session_t& s, tr::view::rope_t message);
 

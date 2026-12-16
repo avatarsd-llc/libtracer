@@ -23,6 +23,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <memory>
 #include <span>
 #include <string>
 #include <string_view>
@@ -377,6 +378,36 @@ void test_sweep_from_another_thread() {
     stop.store(true);
     sweeper.join();
     check(server.stats().auth_expired == 0, "no session was expired while the clock stood still");
+
+    // Now the clock moves: the sweeper closes pending sessions from its own thread (the
+    // CLOSE through their egress, the shutdown under the peer lock) while the driving thread
+    // serves a session that sends all the while.
+    client_t served{server.local_port()};
+    served.send_binary("hello");
+    (void)served.next();
+    served.send_binary("let-me-in");
+    check(eventually([&] { return listed(server) == 1; }), "one session served");
+    constexpr int kIdle = 8;
+    std::vector<std::unique_ptr<client_t>> idle;
+    for (int i = 0; i < kIdle; ++i) idle.push_back(std::make_unique<client_t>(server.local_port()));
+    stop.store(false);
+    std::thread mover([&] {
+        // A frozen-peer deadline of 0 closes no served session; only the auth window acts.
+        for (std::uint64_t now = 1; !stop.load(); now += tr::net::kWsAuthWindow / 4) {
+            (void)server.sweep(now, 0);
+            std::this_thread::yield();
+        }
+    });
+    const int before = app.delivered.load();
+    for (int i = 0; i < 200; ++i) served.send_binary("data");
+    check(eventually([&] { return server.stats().auth_expired == kIdle; }),
+          "every idle pending session expired off the driving thread");
+    check(eventually([&] { return app.delivered.load() == before + 200; }),
+          "the served session's frames were all delivered meanwhile");
+    stop.store(true);
+    mover.join();
+    for (const auto& c : idle) check(c->close_code() == 4408, "each idle one read CLOSE 4408");
+    check(listed(server) == 1, "the served session lives");
 }
 
 }  // namespace

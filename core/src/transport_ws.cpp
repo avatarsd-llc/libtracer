@@ -419,7 +419,7 @@ void ws_server_transport_t::peer_endpoint_t::send(std::span<const std::span<cons
     send_to(0, head, value, lane);
 }
 
-bool ws_server_transport_t::on_readable(session_base_t& base, int fd) {
+read_end_t ws_server_transport_t::on_readable(session_base_t& base, int fd) {
     session_t& s = static_cast<session_t&>(base);
     // The egress opens with the 101: before it, the bytes are the handshake.
     if (s.egress.closed()) return read_handshake(s, fd);
@@ -427,18 +427,22 @@ bool ws_server_transport_t::on_readable(session_base_t& base, int fd) {
     ws_framing_t<framing_t> framing{end};
     // Past the 101, frame ingress reads each header first and each body straight into its
     // exact segment (ADR-0087 §1). Each request is answered on this thread, and its reply
-    // rides the control lane once the socket is full. So a read starts only while the egress
-    // holds nothing, and one read completes at most kFramesPerRead frames, which that lane
-    // always has room for: no reply is shed. The pass's credit bounds what one busy peer
-    // takes of the driver; the rest waits for the next pass, and in TCP meanwhile (#3154).
-    int n = 1;
-    for (int credit = kEgressControlDepth; n > 0 && credit > 0 && !s.egress.wants_write();
-         credit -= n)
-        n = s.ingress.read(fd, *backend_, framing);
-    return n >= 0;
+    // waits in the control lane while the socket is full or another sender holds the
+    // session's writer role. So a read starts only while the egress is idle (no writer, no
+    // frame waiting), and one read completes at most kFramesPerRead frames, which that lane
+    // always has room for: no reply is shed. Each read is charged kFramesPerRead of the
+    // pass's credit, so one busy peer takes at most two reads of the driver; the rest waits
+    // for the next pass, and in TCP meanwhile (#3154). An egress busy on another thread
+    // leaves the bytes unread: the wait reports them again on its next pass.
+    read_end_t got = read_end_t::MORE;
+    for (int credit = kEgressControlDepth;
+         got == read_end_t::MORE && credit >= kFramesPerRead && !s.egress.busy();
+         credit -= kFramesPerRead)
+        got = s.ingress.read(fd, *backend_, framing);
+    return got;
 }
 
-bool ws_server_transport_t::read_handshake(session_t& s, int fd) {
+read_end_t ws_server_transport_t::read_handshake(session_t& s, int fd) {
     // Opening handshake: read the HTTP Upgrade request straight into the slot's request
     // buffer until CRLFCRLF, under the deployment's PRE-AUTH budget. The peer here has
     // completed a TCP connect and nothing else — no ACL, no subscription, no router — so the
@@ -451,19 +455,29 @@ bool ws_server_transport_t::read_handshake(session_t& s, int fd) {
         // stall hold the slot, and a silent drop would leave the attack invisible to every
         // counter.
         drops_.count_malformed_rx();
-        return false;
+        return read_end_t::CLOSED;
     }
     const std::size_t room = std::min(max_handshake_ - have, kHandshakeReadBytes);
     if (!s.hs_buf.resize_for_overwrite(have + room)) {  // the session store refused: shed
         drops_.count_dropped_rx();
-        return false;
+        return read_end_t::CLOSED;
     }
-    const ssize_t n = ::recv(fd, s.hs_buf.data() + have, room, 0);
+    // Looked at first, then taken up to the request's end only: frames pipelined behind it
+    // stay on the socket for frame ingress, under its per-read bound (#3154).
+    const ssize_t n = ::recv(fd, s.hs_buf.data() + have, room, MSG_PEEK | MSG_DONTWAIT);
     // Shrinking to what arrived never draws, so it cannot fail.
     (void)s.hs_buf.resize_for_overwrite(have + static_cast<std::size_t>(n > 0 ? n : 0));
-    if (n <= 0) return false;  // peer closed the TCP connection, or error
+    if (n == 0) return read_end_t::CLOSED;  // the peer closed the TCP connection
+    if (n < 0)
+        return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR ? read_end_t::DRAINED
+                                                                         : read_end_t::FAILED;
     const std::size_t hdr_end = as_text(s.hs_buf).find("\r\n\r\n");
-    if (hdr_end == std::string_view::npos) return true;  // keep accumulating
+    const std::size_t take =
+        hdr_end == std::string_view::npos ? static_cast<std::size_t>(n) : hdr_end + 4 - have;
+    (void)s.hs_buf.resize_for_overwrite(have + take);
+    if (::recv(fd, s.hs_buf.data() + have, take, MSG_DONTWAIT) != static_cast<ssize_t>(take))
+        return read_end_t::FAILED;
+    if (hdr_end == std::string_view::npos) return read_end_t::DRAINED;  // keep accumulating
 
     const std::string_view key =
         ws::header_value(as_text(s.hs_buf).substr(0, hdr_end + 4), "sec-websocket-key");
@@ -471,12 +485,11 @@ bool ws_server_transport_t::read_handshake(session_t& s, int fd) {
         // Not an upgrade: the raw-HTTP seam (#2152). Off the wait first, so the application
         // may close the socket at once, then out of the slot, whose teardown then closes
         // nothing; the request bytes are lent for the call.
-        if (http_.fn == nullptr) return false;
+        if (http_.fn == nullptr) return read_end_t::CLOSED;
         waiter().disarm(s);
         http_.fn(http_.ctx, s.fd.exchange(-1, std::memory_order_acq_rel),
                  std::span<const std::byte>(s.hs_buf.data(), s.hs_buf.size()));
-        errno = 0;  // the application's socket calls are not this session's close cause
-        return false;
+        return read_end_t::CLOSED;
     }
     // The admission hook sees the request before any reply; unset, every handshake is admitted.
     const ws_admission_t verdict =
@@ -486,7 +499,7 @@ bool ws_server_transport_t::read_handshake(session_t& s, int fd) {
                             std::span<const std::byte>(s.hs_buf.data(), hdr_end + 4));
     if (verdict == ws_admission_t::REFUSE) {
         refused_.fetch_add(1, std::memory_order_relaxed);
-        return false;
+        return read_end_t::CLOSED;
     }
     // Served at its 101 unless it owes a credential, or is refused after the upgrade.
     const bool serve = verdict == ws_admission_t::ADMIT_AUTHENTICATED ||
@@ -508,7 +521,7 @@ bool ws_server_transport_t::read_handshake(session_t& s, int fd) {
     // The write never waits: a reply the socket cuts short finishes on writability.
     // The request leaves the slot's buffer before the session opens: an open session's buffer
     // holds only the subject a credential binds, which peer_subject reads off this thread.
-    const mem::bytes_t request = std::exchange(s.hs_buf, mem::bytes_t(s.hs_buf.source()));
+    s.hs_buf = mem::bytes_t(s.hs_buf.source());
     const bool first_open = open_session(s, bytes, serve);
     // The seam that makes the line above testable: here the response is out AND the slot
     // is published, so a send that lands in this instant must reach the peer. Move the
@@ -516,24 +529,16 @@ bool ws_server_transport_t::read_handshake(session_t& s, int fd) {
     // regression this hook exists to redden (`ws_transport_test`, the handshake race).
     ::tr::detail::fire_fault_hook<detail::ws_peer_published_hook_t>();
     // The WS slot's OPEN transition is here, not at accept — so this is where its arrival
-    // seam fires (#1223). Before the pipelined frames are fed, so a session that departs inside the
-    // very first drain still sees its arrival announced ahead of its departure. A pending
-    // session announces itself when its credential is accepted.
+    // seam fires (#1223), before any frame is read, so a session that departs inside its very
+    // first read still sees its arrival announced ahead of its departure. A pending session
+    // announces itself when its credential is accepted.
     if (serve) publish_peer_up(s, first_open);
     if (verdict == ws_admission_t::REFUSE_AFTER_UPGRADE) {
         refused_.fetch_add(1, std::memory_order_relaxed);
         close_with(s, admission_.refusal_close_code);
-        return false;
+        return read_end_t::DRAINED;  // torn down once the 101 and the CLOSE are out
     }
-    // Bytes pipelined past the header are the start of the frame stream: frame ingress
-    // takes them exactly as if they had come off the socket. On a link being shut down,
-    // where open_session refused to open the slot, they still reach ingress for a slot that
-    // never opened; it announced no arrival.
-    framing_t end{*this, s, s.frame, s.assembler};
-    ws_framing_t<framing_t> framing{end};
-    return s.ingress.feed(std::span<const std::byte>(request.data() + hdr_end + 4,
-                                                     request.size() - hdr_end - 4),
-                          *backend_, framing) >= 0;
+    return read_end_t::DRAINED;
 }
 
 ws_server_transport_t::stats_t ws_server_transport_t::stats() const noexcept {
@@ -583,19 +588,19 @@ void ws_server_transport_t::control(session_t& s, ws::opcode_t op,
                  s.gen_seq.load(std::memory_order_relaxed));
 }
 
-void ws_server_transport_t::close_with(session_t& s, std::uint16_t code) {
+void ws_server_transport_t::close_with(session_t& s, std::uint16_t code, bool shut) {
     // The close frame goes first, through the egress (a session that never reached its 101
-    // has none, and is only shut down); a session closed this way holds little else, so it
-    // is written whole before the shutdown. The next pass reads the end and tears it down.
+    // has none, and is only shut down), and the socket is shut once it is written. The next
+    // pass reads the end and tears the session down.
     const std::array<std::byte, 2> payload{std::byte(code >> 8), std::byte(code & 0xFFU)};
     if (!s.egress.closed()) control(s, ws::opcode_t::CLOSE, payload);
-    condemn_fd(s.fd.load(std::memory_order_relaxed));
+    if (shut) close_after_flush(s, false);
 }
 
 void ws_server_transport_t::on_closing(session_base_t& base, bool expired) {
     // Under peers_m_, on the application's thread, before the caller's own shutdown.
     expired_.fetch_add(expired ? 1U : 0U, std::memory_order_relaxed);
-    close_with(static_cast<session_t&>(base), expired ? kCloseAuthTimeout : kCloseRevoked);
+    close_with(static_cast<session_t&>(base), expired ? kCloseAuthTimeout : kCloseRevoked, false);
 }
 
 void ws_server_transport_t::authenticate(session_t& s, tr::view::rope_t message) {
@@ -615,10 +620,12 @@ void ws_server_transport_t::authenticate(session_t& s, tr::view::rope_t message)
     // An ACCEPT binds its subject into the slot's handshake buffer before the session is
     // served; one too long, holding a NUL, or refused by the store is answered as a REJECT,
     // so a subject is never shortened into another one.
-    const bool bound = r.verdict == ws_auth_verdict_t::ACCEPT &&
-                       r.subject.size() <= kMaxSubjectChars &&
-                       r.subject.find('\0') == std::string_view::npos &&
-                       s.hs_buf.resize_for_overwrite(r.subject.size());
+    const bool bound =
+        r.verdict == ws_auth_verdict_t::ACCEPT && r.subject.size() <= kMaxSubjectChars &&
+        std::ranges::none_of(
+            r.subject,
+            [](char c) { return static_cast<unsigned char>(c) < 0x20 || c == '\x7f'; }) &&
+        s.hs_buf.resize_for_overwrite(r.subject.size());
     if (!bound) {
         rejected_.fetch_add(1, std::memory_order_relaxed);
         return close_with(s, kCloseAuthFailed);
@@ -944,7 +951,8 @@ void ws_client_transport_t::on_conn(void* ctx, wait_source_t& self, std::uint8_t
     alive = alive && link.peer_turn(
                          ready,
                          [&](int fd) {
-                             return link.rx_state_->ingress.read(fd, *link.backend_, framing) >= 0;
+                             return link.rx_state_->ingress.read(fd, *link.backend_, framing) >=
+                                    read_end_t::DRAINED;
                          },
                          [&link] {
                              return link.rx_state_->ingress.mid_frame() ||
