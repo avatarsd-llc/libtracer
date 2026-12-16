@@ -33,6 +33,9 @@ on:
   push:
     branches: [main]
   pull_request:
+    # The default three plus `edited`: a PR body that adds or changes its
+    # `Docs-Style-Baseline:` line re-runs the baseline ratchet with the new body.
+    types: [opened, synchronize, reopened, edited]
   workflow_dispatch:
   workflow_run:
     workflows: [perf-local]
@@ -208,6 +211,10 @@ jobs:
 
   docs-build:
     needs: changes
+    # Its own grant: it reads the repository and releases, and never takes the
+    # workflow-level pages and id-token grants, which only `deploy` uses.
+    permissions:
+      contents: read
     if: >-
       (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
       (needs.changes.outputs.relevant == 'true')
@@ -349,8 +356,14 @@ jobs:
           DOCS_STYLE_BASELINE_REASON: ${{ github.event.pull_request.body }}
         run: |
           old="$RUNNER_TEMP/docs-style-baseline.base.json"
-          git fetch --no-tags --depth=1 origin "$BASE_SHA"
-          git show FETCH_HEAD:tools/docs_style_baseline.json > "$old" 2>/dev/null || rm -f "$old"
+          git fetch --no-tags --depth=1 origin "$BASE_SHA" || { echo "::error::cannot fetch the base commit $BASE_SHA"; exit 1; }
+          # Absent at the base is a pass (no baseline yet); any other git error fails the step.
+          if git cat-file -e FETCH_HEAD:tools/docs_style_baseline.json 2>/dev/null; then
+            git show FETCH_HEAD:tools/docs_style_baseline.json > "$old"
+          else
+            git cat-file -e "FETCH_HEAD^{commit}" || { echo "::error::cannot read the base commit $BASE_SHA"; exit 1; }
+            rm -f "$old"
+          fi
           python3 tools/check_docs_style.py --ratchet "$old"
       # Diagram palette gate (#2378): every class in docs/_static/diagram-vocabulary.css
       # keeps AA text on its fill and a 3:1 stroke on the page, light and dark, and the
