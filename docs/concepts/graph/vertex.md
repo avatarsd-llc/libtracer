@@ -125,10 +125,11 @@ includes the graph.
 
 ## Pitfalls
 
-- **Symptom:** a bus node's memory grows with peer churn. **Cause:** link teardown parks a handler
-  block per peer vertex and nothing calls `collect()`; once the park is full, retirements answer
-  `BACKPRESSURE`. **Fix:** call `graph_t::collect()` from a point where no reader holds a seam,
-  and watch `parked_seam_count()`.
+- **Symptom:** new connections are refused with `BACKPRESSURE` on a bus node with peer churn.
+  **Cause:** each connection reserves its park slots when it is created, teardown parks its
+  blocks, and nothing calls `collect()`, so the park reaches `kParkEntries` and the next create is
+  refused (counted in `park_refused`). **Fix:** call `graph_t::collect()` from a point where no
+  reader holds a seam, and watch `parked_seam_count()`.
 - **Symptom:** a revived path refuses a client that the old one admitted. **Cause:** the revived
   vertex takes its live ancestor's ACL, never the retired one's. **Fix:** grant again after
   revival.

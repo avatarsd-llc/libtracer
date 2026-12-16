@@ -79,7 +79,8 @@ branch-write frame per subtree with FOLD; a subscribe is one `FWD{WRITE}` of a `
 
 None on an idle write: with no listener, the delivery decision is two atomic loads and takes no
 vertex lock. A local delivery clones a reference to the stored value, never its bytes. A publish
-wider than `8 × kInlineFanout` subscribers draws one edge table of 48 bytes per subscriber.
+wider than `8 × kInlineFanout` subscribers draws one edge table of 48 bytes per subscriber on a
+64-bit host.
 
 ### Latency
 
