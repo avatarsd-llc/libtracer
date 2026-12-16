@@ -602,8 +602,12 @@ class self_heal_rig_t final : public link_rig_t {
                   return p;
               },
               tr::net::conn_settings_t{}, {}, true, tr::mem::heap_source()) {
-        link_.born();
-        link_.acquire();
+        // The owner's part, with no vertex to write: each state handed back is dropped, and
+        // `born` asks for the next.
+        for (auto s = link_.born(); s; s = link_.born()) {
+        }
+        for (auto s = link_.acquire(); s; s = link_.born()) {
+        }
         (void)eventually([&] { return link_.state() == tr::net::link_state_t::UP; }, kWait);
     }
 
