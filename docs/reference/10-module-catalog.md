@@ -362,7 +362,7 @@ int  tracer_await (path_handle_t h, uint64_t deadline_ns, view_t **out_value);
 
 The handle's bytes are the canonical PATH TLV, and the dispatcher's vertex map is keyed by exactly those bytes. No string formatting, no allocation, no parser walk on the hot path.
 
-A string-form convenience (`tracer_write_str(const char *path, ...)`) is optional ([v1 §3.1.4](../spec/v1.md#31-static-path-handle-conformance)); the reference implementation routes it through the same handle dispatch — typically via an init-time `tracer_path_register(...)` cache. A P0 build can omit the string entry entirely.
+A string-form convenience is optional ([v1 §3.1.4](../spec/v1.md#31-static-path-handle-conformance)), and a P0 build can omit it entirely. The reference implementation has no string-taking write: a caller parses the string once with `path_t::parse`, which yields the canonical key bytes, and writes through `graph_t::write(const path_t&, …)`, which resolves that key to the same vertex handle the hot path uses.
 
 ### Module composition for the hot path
 
