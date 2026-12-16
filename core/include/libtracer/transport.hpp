@@ -1218,8 +1218,7 @@ class transport_t {
      * It waits for nothing, on every thread (#2813): it stops delivery, shuts the link's
      * descriptors down (shutdown, never close) and stops the link's driver, then returns. It
      * joins no thread and waits out no callback, so an owner may call it under a lock that a
-     * callback takes; at most it waits out a sender's one nonblocking write. (A self-heal link
-     * still joins its worker off a callback thread, until #2815 removes that worker.) No new
+     * callback takes; at most it waits out a sender's one nonblocking write. No new
      * inbound frame starts delivery once it returns; a callback already in flight may still finish,
      * and does not put the link back on its wait. A connection's peer sees the close then, not at
      * the destructor.
