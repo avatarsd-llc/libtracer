@@ -110,7 +110,7 @@
       "payload": 64,
       "value": 4,
       "goal": null,
-      "moved_by": "#2152 (WS server frame ingress without read-ahead, #3154: a small frame costs a header read and a body read; ruling 323)",
+      "moved_by": "#2152 (WS server frame ingress without read-ahead, #3154: a small frame costs a header read and a body read)",
       "waiver": "Ruling 323 (2026-12-17): the WS server reads each header first so one read completes at most kFramesPerRead frames, which the control lane always holds (#3154, a produced reply is never dropped silently). A frame up to 1,152 B now costs two reads, not one, and copies none of its body; the pass charges kFramesPerRead credit per read, so it ends on a short read and spends no read on EAGAIN."
     },
     {
@@ -122,7 +122,7 @@
       "payload": 1024,
       "value": 4,
       "goal": null,
-      "moved_by": "#2152 (WS server frame ingress without read-ahead, #3154: a small frame costs a header read and a body read; ruling 323)",
+      "moved_by": "#2152 (WS server frame ingress without read-ahead, #3154: a small frame costs a header read and a body read)",
       "waiver": "Ruling 323 (2026-12-17): the WS server reads each header first so one read completes at most kFramesPerRead frames, which the control lane always holds (#3154, a produced reply is never dropped silently). A frame up to 1,152 B now costs two reads, not one, and copies none of its body; the pass charges kFramesPerRead credit per read, so it ends on a short read and spends no read on EAGAIN."
     },
     {
@@ -156,7 +156,7 @@
       "payload": 64,
       "value": 4,
       "goal": null,
-      "moved_by": "#2152 (WS server frame ingress without read-ahead, #3154: a small frame costs a header read and a body read; ruling 323)",
+      "moved_by": "#2152 (WS server frame ingress without read-ahead, #3154: a small frame costs a header read and a body read)",
       "waiver": "Ruling 323 (2026-12-17): the WS server reads each header first so one read completes at most kFramesPerRead frames, which the control lane always holds (#3154, a produced reply is never dropped silently). A frame up to 1,152 B now costs two reads, not one, and copies none of its body; the pass charges kFramesPerRead credit per read, so it ends on a short read and spends no read on EAGAIN."
     },
     {
@@ -168,7 +168,7 @@
       "payload": 1024,
       "value": 4,
       "goal": null,
-      "moved_by": "#2152 (WS server frame ingress without read-ahead, #3154: a small frame costs a header read and a body read; ruling 323)",
+      "moved_by": "#2152 (WS server frame ingress without read-ahead, #3154: a small frame costs a header read and a body read)",
       "waiver": "Ruling 323 (2026-12-17): the WS server reads each header first so one read completes at most kFramesPerRead frames, which the control lane always holds (#3154, a produced reply is never dropped silently). A frame up to 1,152 B now costs two reads, not one, and copies none of its body; the pass charges kFramesPerRead credit per read, so it ends on a short read and spends no read on EAGAIN."
     },
     {
@@ -192,6 +192,33 @@
       "value": 4,
       "goal": null,
       "moved_by": "#2140 (WS server frame ingress: stack read-ahead between frames, larger bodies into an exact-size segment)"
+    },
+    {
+      "id": "httpd-ws rx frame",
+      "target": "MID",
+      "source": "static",
+      "value": 4,
+      "goal": null,
+      "moved_by": "#2137 (seeded from the peer-cost study)",
+      "basis": "IDF httpd_req_new reads the first header byte, httpd_ws_recv_frame(req, 0) the second and the 4 B mask key, httpd_ws_recv_frame(req, len) the payload: 4 lwip_recv. The select wake is shared by a burst and not counted. Retired by #2152 (own WebSocket server on lwIP): the httpd link is deleted, so nothing measures this row; it stays pinned at its final value."
+    },
+    {
+      "id": "httpd-ws queued send, per peer",
+      "target": "MID",
+      "source": "static",
+      "value": 4,
+      "goal": 2,
+      "moved_by": "#2137 (seeded from the peer-cost study)",
+      "basis": "httpd_queue_work: sendto + recvfrom on the control socket (2), then httpd_ws_send_frame_async: 2 lwip_send (header, payload). Goal: one doorbell per burst (#2136 egress), leaving the 2 lwip_send. Retired by #2152 (own WebSocket server on lwIP): the httpd link is deleted, so nothing measures this row; it stays pinned at its final value."
+    },
+    {
+      "id": "httpd-ws push on the server task, per peer",
+      "target": "MID",
+      "source": "static",
+      "value": 1,
+      "goal": null,
+      "moved_by": "#3091 (a push on the server task is flushed in the call)",
+      "basis": "No control message: the frame is staged, then flushed in the call, one gathered sendmsg with MSG_DONTWAIT (header and payload, #2891). Retired by #2152 (own WebSocket server on lwIP): the httpd link is deleted, so nothing measures this row; it stays pinned at its final value."
     },
     {
       "id": "ws-server rx frame",
