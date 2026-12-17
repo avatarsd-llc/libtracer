@@ -458,9 +458,9 @@ class self_heal_link_t final : public transport_t {
     // from the platform heap per link. Here the worker's stack and control block come from
     // @ref stack_ on ESP-IDF (one block, sized by
     // `tr::net::kSelfHealWorkerStackBytes`), and a refused spawn is an error the engine absorbs.
-    static_thread_t worker_;          /**< @brief Joined by @ref stop. */
-    bool worker_started_ = false;     /**< @brief Lazy; claimed and cleared by @ref stop. */
-    detail::thread_id_t worker_id_{}; /**< @brief Re-entrancy guard: the worker's own
+    static_thread_t worker_;              /**< @brief Joined by @ref stop. */
+    bool worker_started_ = false;         /**< @brief Lazy; claimed and cleared by @ref stop. */
+    tr::detail::thread_id_t worker_id_{}; /**< @brief Re-entrancy guard: the worker's own
                                                   publish fan-out must not kick a dial
                                                   (see `ready_socket`). */
     /**
