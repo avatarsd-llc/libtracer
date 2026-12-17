@@ -1,6 +1,6 @@
 # A link's ingress drain is bounded by a compile-time budget, and a spent budget waits for the core's idle task, never for a clock
 
-<!-- status: superseded; superseded-by: #2152 -->
+<!-- status: superseded -->
 
 Status: **superseded by [#2152](https://github.com/avatarsd-llc/libtracer/issues/2152) (own WebSocket server on lwIP).** Its one consumer, the ESP-IDF `httpd_ws_link_t`, is deleted. Core's WebSocket server reads in pull mode under a per-pass credit: a session is read only while its egress has room, so its peer is held back by its own TCP window and no idle wait is needed. Was: **accepted** (2026-10-03, maintainer ruling; ships in v0.18.0). Applies [ADR-0081](0081-pre-sink-ingress-native-window-hold-or-named-drop-never-parked.md) §2 (hold ingress in the transport's native window) to a link that is already delivering, and keeps the standing no-timers rule ([`CLAUDE.md`](../../CLAUDE.md) §Design rules). The knob follows the compile-time-by-default rule of [ADR-0068](0068-build-configuration-is-plain-cpp-config-header.md).
 
