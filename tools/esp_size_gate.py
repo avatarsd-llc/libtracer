@@ -79,7 +79,7 @@ TRANSPORT_ROWS = (
     # link_epoch, send_on and peer_route (defaults: no epoch, no session).
     # 2,488 -> 2,476 B (-12): #3127, the datagram goes out through the socket write the
     # endpoint row counts (socket_send_lwip), not a sendto/sendmsg pair of its own.
-    # 2,476 -> 2,360 B (-116, #2152): ruling 323, measured on full_node. Static RAM unchanged.
+    # 2,476 -> 2,360 B (-116, #2152, ruled): measured on full_node. Static RAM unchanged.
     ("datagram (UDP)", ("transport_udp", "builtin_transport_udp"), 2360, None),
     # 9,216 -> 9,446 B (#2147): a frame read resumes across readiness turns, so frame ingress is
     # out of line and the connection and listener each gain a callback (maintainer ruling 60).
@@ -105,7 +105,7 @@ TRANSPORT_ROWS = (
     # connection turn finishes a connect in flight, and the sweep reports an abandoned one.
     # 10,054 -> 10,072 B (+18): #2857 review fixes, measured on the landing build: liveness
     # reads the fd on both sides of the dial state. Accepted by the maintainer.
-    # 10,072 -> 7,994 B (-2,078, #2152): ruling 323. The TCP server's read answers how it
+    # 10,072 -> 7,994 B (-2,078, #2152, ruled): The TCP server's read answers how it
     # ended and its sessions keep no traffic counters. Static RAM unchanged.
     # 7,994 -> 8,186 B (+192, #2152, ruled): a write that finds the socket dead shuts it and
     # stops the drain, in the egress the TCP links instantiate. Static RAM unchanged.
@@ -155,7 +155,7 @@ TRANSPORT_ROWS = (
     # sweep abandons it. Component flash +1,218 B, static RAM unchanged.
     # 10,440 -> 10,446 B (+6): #2857 review fixes, measured on the landing build: a teardown
     # resets the fd before the dial state. Accepted by the maintainer.
-    # 10,446 -> 11,394 B (+948, #2152): ruling 323. The shared stream server gains the
+    # 10,446 -> 11,394 B (+948, #2152, ruled): The shared stream server gains the
     # pending session (sweep, open_session), the close that waits for its last word, the
     # idle-egress read and the per-session stats walk. Static RAM unchanged.
     # 11,394 -> 11,376 B (-18, #2152): the session counters are found without a virtual.
@@ -201,7 +201,7 @@ FOOTPRINT_PINS = {
     # 14,510 -> 14,524 B (+14): #2910, the session-departure vtable slot. RAM unchanged.
     # 14,524 -> 14,628 B (+104): #3070, the virtuals a link inherits from transport_t:
     # link_epoch, send_on and peer_route (defaults: no epoch, no session).
-    # 14,628 -> 13,464 B (-1,164, #2152): ruling 323, measured on this image.
+    # 14,628 -> 13,464 B (-1,164, #2152, ruled): measured on this image.
     "CAN (transport_can + TWAI link)": 13464,
     # 33,387 -> 33,513 B: ruling 73 (2026-11-11), #2751 teardown fix; follow-up #2801 buys
     # back ~110 B.
@@ -282,7 +282,7 @@ FOOTPRINT_PINS = {
     # 35,045 -> 35,103 B (+58, #3109): a dial publishes connected only under write_m_ and while
     # stop_ is clear; a late dial drops its pipelined bytes. Static RAM unchanged (component
     # 50,248 B).
-    # 35,103 -> 21,625 B (-13,478, #2152): ruling 323. Core's WebSocket server replaces the
+    # 35,103 -> 21,625 B (-13,478, #2152, ruled): Core's WebSocket server replaces the
     # httpd link; the row is the core server plus the client link.
     # 21,625 -> 21,611 B (-14, #2152): the session counters are found without a virtual.
     # 21,611 -> 22,083 B (+472, #2152, ruled): the same three review fixes, and the server

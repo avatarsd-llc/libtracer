@@ -189,6 +189,42 @@
       "moved_by": "#2137 (seeded from the peer-cost study)"
     },
     {
+      "id": "httpd-ws rx frame",
+      "target": "MID",
+      "source": "static",
+      "value": 9,
+      "goal": null,
+      "moved_by": "#2137 (seeded from the peer-cost study)",
+      "basis": "CONFIG_LWIP_TCPIP_CORE_LOCKING=n: each of the 4 lwip_recv is a tcpip_thread round trip (2 switches), plus the select wake (1). Retired by #2152 (own WebSocket server on lwIP): the httpd link is deleted, so nothing measures this row; it stays pinned at its final value."
+    },
+    {
+      "id": "httpd-ws queued send, per peer",
+      "target": "MID",
+      "source": "static",
+      "value": 8,
+      "goal": null,
+      "moved_by": "#2137 (seeded from the peer-cost study)",
+      "basis": "Control-socket round trip and loopback wake (about 3-4), then 2 lwip_send round trips (4). The code reading gives 7 to 8; the pin is the upper reading. Retired by #2152 (own WebSocket server on lwIP): the httpd link is deleted, so nothing measures this row; it stays pinned at its final value."
+    },
+    {
+      "id": "httpd-ws push on the server task, per peer",
+      "target": "MID",
+      "source": "static",
+      "value": 2,
+      "goal": null,
+      "moved_by": "#3091 (a push on the server task is flushed in the call)",
+      "basis": "CONFIG_LWIP_TCPIP_CORE_LOCKING=n: the one gathered sendmsg is a tcpip_thread round trip (2). No control-socket round trip and no loopback wake. Retired by #2152 (own WebSocket server on lwIP): the httpd link is deleted, so nothing measures this row; it stays pinned at its final value."
+    },
+    {
+      "id": "httpd-ws broadcast to 8 peers",
+      "target": "MID",
+      "source": "static",
+      "value": 24,
+      "goal": 3,
+      "moved_by": "#2137 (seeded from the peer-cost study)",
+      "basis": "One control message per frame per peer, about 3 switches each, times 8. Goal from #2136 user story 15: one doorbell per burst. Retired by #2152 (own WebSocket server on lwIP): the httpd link is deleted, so nothing measures this row; it stays pinned at its final value."
+    },
+    {
       "id": "ws-server rx frame",
       "target": "MID",
       "source": "static",
