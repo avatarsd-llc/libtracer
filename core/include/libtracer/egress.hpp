@@ -878,11 +878,9 @@ class egress_t {
                 // A failed write abandons its frame. A refused call leaves the socket fine, so the
                 // drain goes on. A dead socket stops it and is shut, cut frame or not, so the
                 // session's read ends and its close counts what still waits (#3154).
-                if (s.failed) {
-                    ++r.shed;
-                    ++r.abandoned;
-                    r.condemn |= cut(p, p.off_ != 0) | gone(p, s.gone);
-                }
+                r.shed += s.failed;
+                r.abandoned += s.failed;
+                r.condemn |= cut(p, s.failed & (p.off_ != 0)) | gone(p, s.failed & s.gone);
                 egress_frame_t::release(std::exchange(p.wire_, nullptr));
                 p.off_ = 0;
             }

@@ -94,6 +94,21 @@ enum class read_end_t : std::int8_t {
 };
 
 /**
+ * @brief How a stream read that took no byte ends, read from @p n and `errno`: the one
+ *        classification every stream read on a nonblocking socket shares.
+ *
+ * @param n A `recv` / `recvmsg` return value that is not positive.
+ * @return @ref read_end_t::CLOSED for 0 (the peer closed the stream), @ref
+ *         read_end_t::DRAINED for a read that would block or was interrupted (the bytes come
+ *         on the next readiness), else @ref read_end_t::FAILED.
+ */
+[[nodiscard]] inline read_end_t read_end_of(::ssize_t n) noexcept {
+    if (n == 0) return read_end_t::CLOSED;
+    const int e = errno;
+    return e == EAGAIN || e == EWOULDBLOCK || e == EINTR ? read_end_t::DRAINED : read_end_t::FAILED;
+}
+
+/**
  * @brief The frame-ingress state of one stream (see the file comment): the header being read,
  *        then the exact-length segment its body is received into.
  *
@@ -151,11 +166,7 @@ class frame_ingress_t {
             msg.msg_iov = iov.data();
             msg.msg_iovlen = iov.size();
             const ::ssize_t n = ::recvmsg(fd, &msg, flags);
-            if (n == 0) return read_end_t::CLOSED;
-            if (n < 0)
-                return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR
-                           ? read_end_t::DRAINED
-                           : read_end_t::FAILED;
+            if (n <= 0) return read_end_of(n);
 
             const auto got = static_cast<std::size_t>(n);
             const std::size_t first = std::min(got, iov[0].iov_len);

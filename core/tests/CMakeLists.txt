@@ -1786,6 +1786,12 @@ using config_t = listed_wait_config_t;
     target_link_options(wait_poll_ring_test PRIVATE "-Wl,--wrap=send")
     libtracer_test_warnings(wait_poll_ring_test)
     add_test(NAME wait_poll_ring COMMAND wait_poll_ring_test)
+    # The lwIP adapter treats a signal during its wait as a wake with nothing ready (#2152).
+    add_executable(wait_poll_eintr_test wait_poll_eintr_test.cpp)
+    target_link_libraries(wait_poll_eintr_test PRIVATE libtracer_listed_wait)
+    target_link_options(wait_poll_eintr_test PRIVATE "-Wl,--wrap=select")
+    libtracer_test_warnings(wait_poll_eintr_test)
+    add_test(NAME wait_poll_eintr COMMAND wait_poll_eintr_test)
 endif()
 
 if(LIBTRACER_NET_PLANE AND LIBTRACER_TRANSPORT_TCP)

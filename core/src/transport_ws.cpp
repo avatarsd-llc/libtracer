@@ -469,11 +469,8 @@ read_end_t ws_server_transport_t::read_handshake(session_t& s, int fd) {
     // stay on the socket for frame ingress, under its per-read bound (#3154).
     const ssize_t n = ::recv(fd, s.hs_buf.data() + have, room, MSG_PEEK | MSG_DONTWAIT);
     // Shrinking to what arrived never draws, so it cannot fail.
-    (void)s.hs_buf.resize_for_overwrite(have + static_cast<std::size_t>(n > 0 ? n : 0));
-    if (n == 0) return read_end_t::CLOSED;  // the peer closed the TCP connection
-    if (n < 0)
-        return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR ? read_end_t::DRAINED
-                                                                         : read_end_t::FAILED;
+    (void)s.hs_buf.resize_for_overwrite(have + static_cast<std::size_t>(std::max<ssize_t>(n, 0)));
+    if (n <= 0) return read_end_of(n);  // 0: the peer closed the TCP connection
     const std::size_t hdr_end = as_text(s.hs_buf).find("\r\n\r\n");
     const std::size_t take =
         hdr_end == std::string_view::npos ? static_cast<std::size_t>(n) : hdr_end + 4 - have;
