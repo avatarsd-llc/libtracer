@@ -95,7 +95,10 @@ STACK_PINS = {
     # generation). The selector now decodes into the caller's field_path_t, which removed a
     # whole copy and returned 48 B of that frame's growth. Measured in the pinned IDF image
     # (transport_footprint, esp32c6).
-    "borrowed": 5392,
+    # #2152: the reply path runs on the application's task into core's WebSocket server:
+    # send_delivery 224, send_record 272, send_one 176, write_frame 256, write_all_iov 112.
+    # Measured in the pinned IDF image (transport_footprint, esp32c6). Trim: #3170.
+    "borrowed": 6080,
     # #2871: 6,864 B at 9964668f0, cut by 352 B by the same reply table and framing merges; the
     # multi-link terminus (rope tier) keeps its name copy. (Receive and terminus path alone:
     # 5,776 B at v0.21.0, 6,048 B at 9964668f0, 5,792 B here.)
@@ -110,7 +113,10 @@ STACK_PINS = {
     # #1932: +48 B in op_resolver_t::resolve's view instantiation (2,032 -> 2,080 B), for the
     # same two causes as the borrowed row: the 12-byte identity VALUE and field_path_t +4 B on
     # ILP32.
-    "owning": 6768,
+    # #2152: the reply path runs on the application's task into core's WebSocket server,
+    # through the same frames as the borrowed row. Measured in the pinned IDF image
+    # (transport_footprint, esp32c6). Trim: #3170.
+    "owning": 7456,
 }
 
 ROOT = r"^tr::net::esp_ws_client_link_t::recv_loop\(\)$"
