@@ -289,7 +289,7 @@ jobs:
       # in core-ci.yml's header). Self-hosted route only; elsewhere the flag is empty and
       # the job builds in its checkout as before.
       CI_BUILD_ON_DISK: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '1' || '' }}
-      CI_BUILD_LINKS: integrations/esp-idf/examples/inprocess_mirror/build integrations/esp-idf/examples/pin_bench/build
+      CI_BUILD_LINKS: integrations/esp-idf/examples/inprocess_mirror/build integrations/esp-idf/examples/pin_bench/build integrations/esp-idf/examples/delivery_bench/build
     steps:
       - name: Check the runner workspace has room
         # FIRST, before checkout: a full runner disk fails here, named, instead of as an
@@ -339,6 +339,18 @@ jobs:
         if: matrix.target == 'esp32c6'
         shell: bash
         working-directory: integrations/esp-idf/examples/pin_bench
+        run: |
+          . "${IDF_PATH}/export.sh"
+          idf.py set-target ${{ matrix.target }}
+          idf.py build
+
+      # #3185: delivery_bench is the on-chip per-delivery profile. A COMPILE gate, like
+      # pin_bench above: the run itself needs a board. It also binds
+      # CONFIG_LIBTRACER_INSTRUMENT_COUNTERS, the one image in CI that does.
+      - name: Build delivery_bench (per-delivery profile, #3185) for ${{ matrix.target }}
+        if: matrix.target == 'esp32c6'
+        shell: bash
+        working-directory: integrations/esp-idf/examples/delivery_bench
         run: |
           . "${IDF_PATH}/export.sh"
           idf.py set-target ${{ matrix.target }}
