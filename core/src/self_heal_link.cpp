@@ -56,16 +56,14 @@ self_heal_link_t::self_heal_link_t(transport_factory_t factory, conn_settings_t 
 
 self_heal_link_t::~self_heal_link_t() {
     assert(!on_callback_thread() && "a link's destructor runs off every callback thread");
-    halt(false);
-    // A send routed by a frame has returned by now (the engine is freed where no frame can
-    // reach it); one made directly and still in flight is waited out, so every socket is
-    // destroyed here, before the engine goes (#2288, #2813).
+    stop();
+    // The one free (#2815). A send routed by a frame has returned by now (the engine is freed where
+    // no frame can reach it); one made directly and still in flight is waited out, so every socket
+    // is destroyed here, before the engine goes (#2288, #2813).
     (void)drop_corpses(std::exchange(corpses_, nullptr), true);
 }
 
 void self_heal_link_t::shut_down() { stop(); }
-
-void self_heal_link_t::stop() { halt(on_callback_thread()); }
 
 void self_heal_link_t::set_liveness_publisher(liveness_publish_fn_t fn) {
     const std::lock_guard l(m_);
@@ -131,7 +129,7 @@ self_heal_link_t::sock_t* self_heal_link_t::drop_corpses(sock_t* head, bool all)
 }
 
 void self_heal_link_t::keep_corpses(sock_t* kept) noexcept {
-    // Back on the list: the next reap retries them.
+    // Back on the list: the next reap or the destructor frees them.
     while (kept != nullptr) {
         sock_t* const next = kept->next_corpse;
         kept->next_corpse = corpses_;
@@ -224,13 +222,12 @@ std::optional<link_state_t> self_heal_link_t::release() {
     return drive_locked(l, true);
 }
 
-void self_heal_link_t::halt(bool defer) {
-    // Deferred (a teardown on a thread that runs link callbacks) nothing here waits: a
-    // socket's own thread could be the one asking. The stop is still made; the destructor
-    // frees what is left. Tear the sockets down with `m_` RELEASED: each destruction joins a
-    // receive thread that may itself be blocked in on_socket_down waiting for `m_`.
-    // The live socket joins the corpses, so every socket leaves the same way: shut down here,
-    // while the engine is alive, whoever holds it last.
+void self_heal_link_t::stop() {
+    // The disarm every link makes (#2813): nothing here waits and nothing is freed, on any
+    // thread, a socket's own included. The live socket joins the corpses, so every socket leaves
+    // the same way: shut down here, while the engine is alive, and freed by the reap in `sweep`
+    // or by the destructor. Shut down with `m_` RELEASED: a socket may report down at once, and
+    // its report takes `m_`.
     sock_t* dead = nullptr;
     {
         const std::lock_guard l(m_);
@@ -240,20 +237,9 @@ void self_heal_link_t::halt(bool defer) {
         live_gen_ = 0;
         state_ = link_state_t::DORMANT;  // terminal resting value; nothing publishes it
     }
-    if (!defer) {
-        // A corpse a send still holds stays on the list, for the destructor.
-        sock_t* const kept = drop_corpses(dead);
-        const std::lock_guard l(m_);
-        keep_corpses(kept);
-        return;
-    }
-    // Deferred: shut down (which waits for nothing here), and kept for the destructor.
     for (sock_t* s = dead; s != nullptr; s = s->next_corpse) s->link->shut_down();
     const std::lock_guard l(m_);
-    sock_t** tail = &dead;
-    while (*tail != nullptr) tail = &(*tail)->next_corpse;
-    *tail = corpses_;  // a socket a dial parked meanwhile
-    corpses_ = dead;
+    keep_corpses(dead);
 }
 
 void self_heal_link_t::send(std::span<const std::byte> frame) {
