@@ -1,7 +1,10 @@
 # Reference 02 — Graph model
 
-> **Audience**: implementers writing the router/dispatcher; anyone reasoning about zero-copy semantics.
-> **See also**: [04-communication-flows.md](04-communication-flows.md) for the operation surface; [01-data-format.md](01-data-format.md) for the byte layout this section interprets structurally.
+> **Status**: descriptive. It explains v1 and the reference implementation; v1 wins.
+> **Audience**: implementers writing the router/dispatcher; anyone reasoning about zero-copy
+> semantics.
+> **See also**: [04-communication-flows.md](04-communication-flows.md) for the operation surface;
+> [01-data-format.md](01-data-format.md) for the byte layout this section interprets structurally.
 
 ---
 
@@ -79,7 +82,7 @@ Legend: blue = frame (L2), sky blue = TLV (L3), green = graph (L4), purple = app
 
 The `type` byte sits at the L2 / L3 boundary. It is **carried** in the wire header (so a router can decide whether to recurse without parsing payload) but its **meaning** is L3. A pure-framing parser that just dispatches by `length + CRC` could ignore `type` entirely; a TLV-aware router uses `type` (and `opt.PL`) to decide whether to walk into nested children.
 
-Priority is **NOT** an L2 concern. The `opt` byte carries no priority bits — priority is transport-time and per-link, not coherent across the network. A router that wants priority-aware dispatch reads the **subscription's** priority (bits 2–4 of its delivery policy, [RFC-0022](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0022-delivery-policy-is-per-subscription-vertex-keeps-storage.md) §3.A) once at admission (L4) and caches it. It was a per-vertex `:settings.priority` until RFC-0022 observed that one vertex fanning out to a CAN peer and a WebSocket peer has no single priority to hold — which is why nothing ever consumed the knob. See [01-data-format.md](01-data-format.md) §why no priority bits.
+Priority is **NOT** an L2 concern. The `opt` byte carries no priority bits — priority is transport-time and per-link, not coherent across the network. A router that wants priority-aware dispatch reads the **subscription's** priority (bits 2–4 of its delivery policy, [RFC-0022](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0022-delivery-policy-is-per-subscription-vertex-keeps-storage.md) §3.A) once at admission (L4) and caches it. One vertex fanning out to a CAN peer and a WebSocket peer has no single priority to hold. See [01-data-format.md](01-data-format.md) §why no priority bits.
 
 Implementations MAY refactor `type` out of the wire header (into "first byte of payload") in a future major version without semantic change; this is a layout question internal to L2/L3, not a protocol-level decision.
 
@@ -354,7 +357,7 @@ The medium under a transport module determines whether a copy happens at the wir
 
 The receive side on a stream/byte transport (UART, CAN, I²C, TCP) intrinsically needs an **RX buffer** because the bytes arrive incrementally and the framer needs to reconstitute a complete TLV. Once reconstituted, the framed TLV is a **view over the RX buffer**, and from that point on no further copies happen — the same view propagates through the router, fans out to subscribers, and is read by application code.
 
-A subscriber that processes the TLV synchronously and releases its view immediately allows the RX buffer segment to be returned to the transport's free pool quickly. A subscriber that holds the view (e.g. enqueues for later processing) keeps the segment alive. Backpressure is therefore a property of the **injected pool** — exhaustion surfaces as `tr::flow::backpressure` ([CONTEXT.md](../../CONTEXT.md) §No synthetic limits) — not of a per-vertex knob: the `queue_max_bytes` knob this paragraph used to name was inert and was removed by [RFC-0022](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0022-delivery-policy-is-per-subscription-vertex-keeps-storage.md) §3.E.
+A subscriber that processes the TLV synchronously and releases its view immediately allows the RX buffer segment to be returned to the transport's free pool quickly. A subscriber that holds the view (e.g. enqueues for later processing) keeps the segment alive. Backpressure is therefore a property of the **injected pool** — exhaustion surfaces as `tr::flow::backpressure` ([CONTEXT.md](../../CONTEXT.md) §No synthetic limits) — not of a per-vertex knob ([RFC-0022](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0022-delivery-policy-is-per-subscription-vertex-keeps-storage.md) §3.E).
 
 ### Admission: a write is filtered before it becomes state
 
@@ -420,12 +423,12 @@ A `write` is not a primitive. It is the composition of the **two irreducible ope
 
 **The pair requires retention, and `await` serves the read contract** ([RFC-0008](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0008-vertex-operations-assign-propagate.md) Amendment 2). Both statements follow from one fact: a **handler** vertex retains nothing — it hands a write to its `on_write` seam and composes a read from `on_read`.
 
-- `await` is the **readiness form of a data read**, so after a wake it serves its value through the **same role dispatch** a `read` of that vertex serves at that instant. A handler vertex therefore answers an `await` with its `on_read`-composed value; it used to answer `NOT_FOUND` *after* the awaited write had already reached `on_write`. A handler with no `on_read` still answers `NOT_FOUND` — that degradation belongs to the read contract, not to `await` — and a **branch** vertex's `await` still hands back its own last-known-value, never the composed subtree fold, because `await` watches writes to its own vertex. This is wire-visible: a `FWD{AWAIT}` at a handler terminus went from `ERROR` to a `RESULT` carrying the value.
-- `assign` and `propagate` **refuse by value at a vertex that retains nothing**, answering `SCHEMA_NOT_FOUND` — the contract-mismatch status, deliberately not `BACKPRESSURE`. `propagate` takes no value argument, so the accumulate-then-flush pair needs the state plane to hold something between the two calls; at a handler it held nothing and the sweep delivered silence. Use `write`, which dispatches the seam and delivers eagerly. Only the sweep **root** is judged: a sweep rooted at a retaining ancestor still walks past non-retaining descendants exactly as before.
+- `await` is the **readiness form of a data read**, so after a wake it serves its value through the **same role dispatch** a `read` of that vertex serves at that instant. A handler vertex therefore answers an `await` with its `on_read`-composed value. A handler with no `on_read` still answers `NOT_FOUND` — that degradation belongs to the read contract, not to `await` — and a **branch** vertex's `await` still hands back its own last-known-value, never the composed subtree fold, because `await` watches writes to its own vertex. This is wire-visible: a `FWD{AWAIT}` at a handler terminus answers a `RESULT` carrying the value.
+- `assign` and `propagate` **refuse by value at a vertex that retains nothing**, answering `SCHEMA_NOT_FOUND` — the contract-mismatch status, deliberately not `BACKPRESSURE`. `propagate` takes no value argument, so the accumulate-then-flush pair needs the state plane to hold something between the two calls, and a handler holds nothing, so a sweep there would deliver nothing. Use `write`, which dispatches the seam and delivers eagerly. Only the sweep **root** is judged: a sweep rooted at a retaining ancestor walks past non-retaining descendants.
 
-### The write sequence and pending vertices
+### Await wakes and pending vertices
 
-A vertex carries **no write sequence** ([RFC-0008](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0008-vertex-operations-assign-propagate.md) §B, as corrected by its 2026-09-30 and 2026-11-08 errata). An assign leaves two records, and neither one hashes or compares the value's bytes. First, it wakes any `await` waiter on the vertex: a waiter is armed when its `await` begins, and the next write unlinks it. Second, it marks the vertex **pending**, meaning assigned since a sweep last covered it, by entering it in the graph's pending set. The heading keeps its old name so that links into it stay valid.
+An assign leaves two records ([RFC-0008](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0008-vertex-operations-assign-propagate.md) §B), and neither one hashes or compares the value's bytes. First, it wakes any `await` waiter on the vertex: a waiter is armed when its `await` begins, and the next write unlinks it ([ADR-0064 Amendment 1](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0064-lkv-publish-is-waiterless-and-the-slot-becomes-lock-free.md#amendment-1-2026-11-08-2655-the-write-sequence-is-deleted)). Second, it marks the vertex **pending**, meaning assigned since a sweep last covered it, by entering it in the graph's pending set.
 
 `propagate(root)` sweeps the subtree rooted at `root`, delivers each vertex it selects, and then drains that vertex's pending mark. Two rules keep this consistent:
 
@@ -451,7 +454,7 @@ Two invariants make the modes coherent:
 - **Assign is never gated.** Whatever the mode, assign swaps the value and advances the sequence. The mode governs propagation, not storage.
 - **A direct propagate always delivers its argument.** The mode governs only the descendants a sweep pulls in, which is what makes `EXPLICIT` reachable at all.
 
-Delivery mode is host state on the vertex, defaulting to `IF_NEWER`. It is **not** carried in `SUBSCRIBER.qos_settings` — the source vertex owns the policy, not the observer. Configuring it from a remote peer over the vertex `:settings` path is specified but deferred; the core semantics need only the attribute and its default. The value-based `ON_CHANGE` filter and the `min_interval_ns` / `keepalive_ns` throttles that once lived in `qos_settings` are removed for good: the runtime never compares stored bytes to decide delivery, because a vertex never parses its bytes and comparing an *N*-byte value costs the same memory traffic the delivery would. The retired `delivery_compact` flag (per-link label compaction) had no bearing on whether a value is delivered; delivery is now always chain delivery.
+Delivery mode is host state on the vertex, defaulting to `IF_NEWER`. It is **not** carried in `SUBSCRIBER.qos_settings` — the source vertex owns the policy, not the observer. Configuring it from a remote peer over the vertex `:settings` path is specified but deferred; the core semantics need only the attribute and its default. There is no value-based `ON_CHANGE` filter and no `min_interval_ns` / `keepalive_ns` throttle: the runtime never compares stored bytes to decide delivery, because a vertex never parses its bytes and comparing an *N*-byte value costs the same memory traffic the delivery would. Delivery is always chain delivery.
 
 ### Wire mapping
 
@@ -477,7 +480,7 @@ ring entry per batch) and delivers per-vertex; that is a role choice, not a work
 
 The pending-mark coalescing above is the **stored-value** semantic (last-writer-wins: flush the latest once). A **stream** vertex — one with a bounded history ring — is a queue: its contract is "observe every buffered entry," not "the latest." Its propagation is a **drain**, in order, of the entries appended since the previous flush. Propagate dispatches on the vertex role.
 
-**A producer never queues; the queue belongs to whoever consumes it** ([RFC-0025](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0025-stream-class-values.md) §4.6.1, Amendment 2). Writing is always the lock-free path — there is no producer-side ring on any delivery class, at any depth. Depth materializes at the **receiving** vertex: a party that wants a queue makes **its own target vertex** a STREAM, and that ring is bounded in **bytes** by **that vertex's own** injected `mem::block_source_t` — per injection point, never a pool shared across vertices or planes ([ADR-0079](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0079-allocation-store-composition-defaults-to-per-plane-mid.md) Amendment, 2026-08-20: a shared source collapses to 0.01x of its single-thread rate at T = 24, while a per-thread source scales at 0.46x). The pressure contract binds **at that receiver ring**: best-effort sheds oldest with `FLOW_ADDRESS_SHIFT_GAP` and loss accounting; reliable answers `FLOW_BACKPRESSURE` back to the producer, which — knowing the consumer's sampling rate — slows and shapes its traffic to it. Order across writers is [ADR-0019](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0019-per-producer-monotonic-origin-timestamp.md)'s per-producer monotonic stamps, never a ring-minted sequence number. The measured basis: the retired producer-side ring cost a **fixed +29 ns (+54 %) per write regardless of depth**, and four writers on one vertex fell from 4.59 M/s lock-free to 1.73 M/s through it. Batch folding is the preferred stream carrier — **32.0x** per-sample amortization (2.54 ns/sample) at ~9.3 B/sample retained against 172.
+**A producer never queues; the queue belongs to whoever consumes it** ([RFC-0025](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0025-stream-class-values.md) §4.6.1, Amendment 2). Writing is always the lock-free path — there is no producer-side ring on any delivery class, at any depth. Depth materializes at the **receiving** vertex: a party that wants a queue makes **its own target vertex** a STREAM, and that ring is bounded in **bytes** by **that vertex's own** injected `mem::block_source_t` — per injection point, never a pool shared across vertices or planes ([ADR-0079](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0079-allocation-store-composition-defaults-to-per-plane-mid.md) Amendment, 2026-08-20: a shared source collapses to 0.01x of its single-thread rate at T = 24, while a per-thread source scales at 0.46x). The pressure contract binds **at that receiver ring**: best-effort sheds oldest with `FLOW_ADDRESS_SHIFT_GAP` and loss accounting; reliable answers `FLOW_BACKPRESSURE` back to the producer, which — knowing the consumer's sampling rate — slows and shapes its traffic to it. Order across writers is [ADR-0019](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0019-per-producer-monotonic-origin-timestamp.md)'s per-producer monotonic stamps, never a ring-minted sequence number. Batch folding is the preferred stream carrier — **32.0x** per-sample amortization (2.54 ns/sample) at ~9.3 B/sample retained against 172.
 
 The host-side spelling of these operations is on [../modules/graph.md](../modules/graph.md); nothing in this section requires a particular signature.
 
@@ -500,13 +503,13 @@ A vertex exposes a **schema** describing every writable field. The schema lives 
 | `:schema` | structured TLV | read-only | Self-describing schema of fields and types |
 | `:acl` | ACL | yes (with permission) | Access control list |
 
-> ⚠️ **The three marked rows have no implementation, in either direction** ([#586](https://github.com/avatarsd-llc/libtracer/issues/586)). There is no liveness surface and no heartbeat engine anywhere in the reference implementation; a read or a write of any of them answers `tr::schema::not_found` (`0x0031`) — the ENOTTY contract [CONTEXT.md](../../CONTEXT.md) §Field-write declares (*"an unsupported one returns `SCHEMA_NOT_FOUND` — the `ENOTTY` of an unsupported ioctl"*). The complete implemented field set is `{children, acl, identity, schema, settings, subscribers}`. A fourth row, `:description`, is **retired** ([RFC-0010](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0010-owner-app-fields-and-schema.md#amendment-5-2026-10-12--schema-carries-a-makers-intent-document-2105) Amendment 5): the help text and the agent text live in the vertex's intent document, the `NAME "doc"` pair at the `:schema` `POINT` level.
+> ⚠️ **The three marked rows have no implementation, in either direction** ([#586](https://github.com/avatarsd-llc/libtracer/issues/586)). There is no liveness surface and no heartbeat engine anywhere in the reference implementation; a read or a write of any of them answers `tr::schema::not_found` (`0x0031`) — the ENOTTY contract [CONTEXT.md](../../CONTEXT.md) §Field-write declares (*"an unsupported one returns `SCHEMA_NOT_FOUND` — the `ENOTTY` of an unsupported ioctl"*). The complete implemented field set is `{children, acl, identity, schema, settings, subscribers}`. The help text and the agent text live in the vertex's intent document, the `NAME "doc"` pair at the `:schema` `POINT` level.
 >
 > They are **marked rather than deleted** because whether deadline/liveness enforcement is a v1 commitment is an open design question ([RFC-0010](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0010-owner-app-fields-and-schema.md) liveness is the pending work). Marking removes the fiction without foreclosing either answer; deleting would foreclose one. If liveness lands, drop the markers — if it is ruled out of v1, drop the rows.
 >
-> **The whole flat `:settings.<knob>` namespace was REMOVED, not deprecated** ([RFC-0022](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0022-delivery-policy-is-per-subscription-vertex-keeps-storage.md) §3.B/§4). All seven historical names — `reliability`, `priority`, `durability`, `deadline_ns`, `queue_max_bytes`, `history_keep_last`, `store_ref_min_bytes` — answer `SCHEMA_NOT_FOUND` on read **and** on write, caller-independently. `reliability`, `priority` and `durability` describe one producer→subscriber *relationship*, not a vertex, so they moved to the subscription's packed delivery policy (§Subscriber delivery policy below); `deadline_ns` and `queue_max_bytes` were inert *and* had no coherent per-vertex meaning, so they were deleted outright; the two survivors are construction parameters, not QoS, and became **owner-side declarations with no wire surface at all** (§Storage is declared owner-side, below). There is no deprecation window: the protocol is DRAFT, and of the seven only three ever drove behaviour.
+> **There is no flat `:settings.<knob>` namespace** ([RFC-0022](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0022-delivery-policy-is-per-subscription-vertex-keeps-storage.md) §3.B/§4). The seven names `reliability`, `priority`, `durability`, `deadline_ns`, `queue_max_bytes`, `history_keep_last`, `store_ref_min_bytes` answer `SCHEMA_NOT_FOUND` on read **and** on write, caller-independently. `reliability`, `priority` and `durability` describe one producer→subscriber *relationship*, not a vertex, so they are in the subscription's packed delivery policy (§Subscriber delivery policy below); `deadline_ns` and `queue_max_bytes` have no coherent per-vertex meaning; the two others are construction parameters, not QoS, and are **owner-side declarations with no wire surface at all** (§Storage is declared owner-side, below).
 >
-> **The bare `:settings` read keeps its container and loses its knobs.** It is now `SETTINGS{ [NAME "app" SETTINGS{…}] }`; a vertex declaring no app fields reads an **empty** `SETTINGS{}`, which is honest rather than absent. `:settings.app` and `:settings.app.<name…>` are unchanged.
+> **The bare `:settings` read is `SETTINGS{ [NAME "app" SETTINGS{…}] }`**; a vertex declaring no app fields reads an **empty** `SETTINGS{}`, which is honest rather than absent.
 
 ### The payload-discriminating `:subscribers[N]` write
 
@@ -558,9 +561,7 @@ pressure arm is declared owner-side at the *receiving* vertex (`vertex_policy_t:
 carried verbatim and read by nothing
 ([RFC-0025](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0025-stream-class-values.md)
 §Erratum 2026-08-24). Bits 6–7 are **decoded but not yet honoured**: their default
-`0` (conflate) is today's behaviour byte-identically, every core now reads the field, and the
-`subscriber/policy-reserved-bits` vector narrowed its description to "bits 8–15 reserved" in the
-same commit — same bytes
+`0` (conflate) is today's behaviour byte-identically, and every core reads the field
 ([RFC-0025](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0025-stream-class-values.md) §4.1.2 clause 7). What still owes
 [#1204](https://github.com/avatarsd-llc/libtracer/issues/1204) phase 3 is the *honouring*: the
 receiving vertex's ring. `delivery_class = 2` (batch) is the
@@ -573,7 +574,7 @@ per-subscriber buffer at the fan-out edge.
 ([RFC-0025](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0025-stream-class-values.md) §4.1.3, Amendment 4, 2026-08-23): a batch is a
 **value the application composed** — it ropes its sample values into one value, swaps it in
 through the ordinary atomic LKV publish, and calls `propagate`. There is no batch role, no
-graph-side flush counter or window (`batch_count` / `batch_window_ns` are **retired**), and no
+graph-side flush counter or window, and no
 injected clock: the `TIME` base and any rate facts are payload bytes the app wrote, so the graph
 does not know the value is a batch. Whether the vertex is **STORED** (its LKV is the latest batch)
 or **STREAM** (its ring holds a history of batches, one entry per batch) is the application's
@@ -585,11 +586,8 @@ bit-width on a magnitude is a synthetic limit, which this project forbids
 subscription's cold half, never in these bits.
 
 Why per-subscription at all: a single per-vertex `reliability` or `priority` has no coherent
-meaning when one vertex fans out to a CAN peer and a WebSocket peer at once. That is why the
-per-vertex knobs were writable for a year and consumed by nothing, and why DDS puts exactly these
-on the reader/writer pair. `durability` in particular became strictly more correct by moving: one
-vertex flag used to replay the last value to *every* subscriber, including the ones that never
-asked, and there was no way to say "not for me".
+meaning when one vertex fans out to a CAN peer and a WebSocket peer at once. That is why DDS puts
+exactly these on the reader/writer pair.
 
 ### Storage is declared owner-side, and nothing is inherited
 
@@ -603,8 +601,9 @@ parameters** ([RFC-0022](https://github.com/avatarsd-llc/libtracer/blob/main/doc
 | copy-or-share hint (`DEFAULT` / `SHARE` / `COPY`) | the owner — what the value is for ([ADR-0042](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0042-refcounted-receiver-seam-view-delivery.md) §3, [RFC-0022](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0022-delivery-policy-is-per-subscription-vertex-keeps-storage.md) Amendment 3); `DEFAULT` takes the build's `config_t::kDefaultShareHint`, which by default follows the build's block source | `graph_t::set_policy(v, {.share_hint = share_hint_t::COPY})` |
 
 `vertex_policy_t::retention` is a **host-only intent** and stays one: it is declared on the vertex that
-**holds** the ring — which, since [RFC-0025](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0025-stream-class-values.md)
-§4.6.1, is the **receiving** vertex of the party that wants depth, not a producer's fan-out edge.
+**holds** the ring — the **receiving** vertex of the party that wants depth, not a producer's
+fan-out edge ([RFC-0025](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0025-stream-class-values.md)
+§4.6.1).
 A subscriber that wants a queue makes its own target vertex a STREAM and sizes it with its own
 injected source; it does not ask a producer to retain on its behalf, and no `stream_depth` request
 travels on the wire.
@@ -621,16 +620,15 @@ off the vertex's own extension block — `share_hint` is read on every view-deli
 and the ring depth on every STREAM store, so a walk on either path would be disqualifying under
 this project's latency-first ordering.
 
-The RAM consequence runs the same way. Registration no longer carries a policy parameter, so it
-can no longer force the cold extension block onto a vertex, and neither can an ancestor: **strictly
-more vertices stay extension-less than before RFC-0022**. A vertex allocates the block when it is a
-STREAM, carries a handler, holds app fields or an `:acl` — or when its owner declares one of the
-two declarations on it, which is the only case storage itself pays for.
+The RAM consequence runs the same way. Registration carries no policy parameter, so it
+cannot force the cold extension block onto a vertex, and neither can an ancestor. A vertex
+allocates the block when it is a STREAM, carries a handler, holds app fields or an `:acl` — or
+when its owner declares one of the two declarations on it, which is the only case storage itself
+pays for.
 
 #### The pin is a BORROW, and the application owns the budget
 
-The copy-or-share hint ([RFC-0022](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0022-delivery-policy-is-per-subscription-vertex-keeps-storage.md) Amendment 3, which replaced
-[RFC-0028](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0028-lean-value-path.md) §5.3's byte threshold) is the surface on which an application
+The copy-or-share hint ([RFC-0022](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0022-delivery-policy-is-per-subscription-vertex-keeps-storage.md) Amendment 3) is the surface on which an application
 declares *which values may borrow at all*, and the build's block source answers for a vertex
 that declares nothing: a trailer-less written value is shared (it keeps its receive block) or
 copied into the value's own block. What the borrow costs belongs here rather than in a footnote:
@@ -699,7 +697,7 @@ A producer that has no good value to publish — a sensor that faulted, a readin
 
 - **Stale** (the value is old, or the producer went quiet) is **consumer-derived**, never a flag the producer sets:
   - *Sample age*: the optional wire timestamp (`opt.TS`, [01-data-format.md](01-data-format.md)) carries when the sample was taken; a consumer treats `now − ts > tolerance` as stale.
-  - *Producer liveness* ⚠️ **intended, not implemented, and no longer half-present**: a deadline plus the read-only `:liveness.last_seen_ns` / `:liveness.missed_deadlines` fields (above) would say whether the producer is still writing within its contract, and a missed deadline would be the canonical "this vertex went stale" signal, observable without the producer doing anything. None of it exists. The `:settings.deadline_ns` knob that used to accept writes nothing enforced was **removed** by [RFC-0022](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0022-delivery-policy-is-per-subscription-vertex-keeps-storage.md) §3.E — a writable knob no code reads is worse than an absent one, which at least answers honestly. If deadlines land later they arrive as a magnitude on the subscription, when something implements them. The *staleness* concept below stands on `ts` alone today.
+  - *Producer liveness* ⚠️ **intended, not implemented**: a deadline plus the read-only `:liveness.last_seen_ns` / `:liveness.missed_deadlines` fields (above) would say whether the producer is still writing within its contract, and a missed deadline would be the canonical "this vertex went stale" signal, observable without the producer doing anything. None of it exists. If deadlines land later they arrive as a magnitude on the subscription, when something implements them. The *staleness* concept below stands on `ts` alone today.
 - **Invalid / fault** (the producer is alive but its value is meaningless right now) is a **`STATUS=ERROR(<reason>)` written in place of a VALUE**. Delivery is an ordinary write ([CONTEXT.md](../../CONTEXT.md) §delivery *is* a write), so a fault reaches subscribers through the same edge as a value; a type-aware consumer distinguishes a `STATUS` (type `0x09`) from a `VALUE` (type `0x01`) by its type code and reacts (hold last-good, alarm, fail over) exactly as it would for a liveness fault.
 
 The second bullet is a **producer-side convention**, not a runtime behaviour. A vertex stores whatever TLV is written to it and the graph never mints a `STATUS` on a producer's behalf; a consumer must therefore not infer that a silent vertex is faulted, and must not assume every producer adopts the convention. A connection vertex's link state, for one, is published as an ordinary `VALUE` carrying the state code, not as a `STATUS`.
@@ -867,3 +865,57 @@ This shedding rule is what keeps the global topology safe for any shape — see 
 **Failure mode.** A field decoder that ignores the trailing steps falls into the indexed arm and destroys slot `N` on *any* mistyped tail — `:subscribers[0].liveness.last_seen_ns`, or a stray suffix — while answering `RESULT`. The caller wrote nothing, unbound a live subscriber, and was told it succeeded.
 
 **Corollary for module fields.** Per-subscriber module settings such as `:subscribers[N].settings.transport_tcp.send_buf_kb` are **not addressable** and never were; the resolving form is the vertex-level `:settings.<module>.<field>` (§Module-namespaced extension fields).
+
+## History
+
+:::{dropdown} How the graph model got here
+- [RFC-0022](../spec/rfcs/0022-delivery-policy-is-per-subscription-vertex-keeps-storage.md) §3.B/§4:
+  the whole flat `:settings.<knob>` namespace was REMOVED, not deprecated. `reliability`, `priority`
+  and `durability` moved to the subscription's packed delivery policy; `deadline_ns` and
+  `queue_max_bytes` were inert *and* had no coherent per-vertex meaning, so they were deleted
+  outright; the two survivors became owner-side declarations. There is no deprecation window: the
+  protocol is DRAFT, and of the seven only three ever drove behaviour. The per-vertex knobs were
+  writable for a year and consumed by nothing. `durability` in particular became strictly more
+  correct by moving: one vertex flag used to replay the last value to *every* subscriber, including
+  the ones that never asked, and there was no way to say "not for me".
+- The bare `:settings` read kept its container and lost its knobs; `:settings.app` and
+  `:settings.app.<name…>` are unchanged.
+- The `:settings.deadline_ns` knob that used to accept writes nothing enforced was **removed** by
+  [RFC-0022](../spec/rfcs/0022-delivery-policy-is-per-subscription-vertex-keeps-storage.md) §3.E — a
+  writable knob no code reads is worse than an absent one, which at least answers honestly. Producer
+  liveness is no longer half-present.
+- Registration no longer carries a policy parameter: **strictly more vertices stay extension-less
+  than before RFC-0022**.
+- The value-based `ON_CHANGE` filter and the `min_interval_ns` / `keepalive_ns` throttles that once
+  lived in `qos_settings` are removed for good. The retired `delivery_compact` flag (per-link label
+  compaction) had no bearing on whether a value is delivered; delivery is now always chain delivery.
+- [RFC-0025](../spec/rfcs/0025-stream-class-values.md) §4.6.1, Amendment 2: the retired
+  producer-side ring cost a **fixed +29 ns (+54 %) per write regardless of depth**, and four writers
+  on one vertex fell from 4.59 M/s lock-free to 1.73 M/s through it. Since §4.6.1 the vertex that
+  holds a ring is the receiving vertex.
+- [RFC-0025](../spec/rfcs/0025-stream-class-values.md) §4.1.2 clause 7: every core now reads bits
+  6–7 of the delivery policy, and the `subscriber/policy-reserved-bits` vector narrowed its
+  description to "bits 8–15 reserved" in the same commit — same bytes.
+- [RFC-0025](../spec/rfcs/0025-stream-class-values.md) §4.1.3, Amendment 4 (2026-08-23):
+  `batch_count` / `batch_window_ns` are **retired**.
+- [RFC-0022](../spec/rfcs/0022-delivery-policy-is-per-subscription-vertex-keeps-storage.md)
+  Amendment 3 replaced [RFC-0028](../spec/rfcs/0028-lean-value-path.md) §5.3's byte threshold with
+  the copy-or-share hint.
+- A fourth row of the field table, `:description`, is **retired**
+  ([RFC-0010](../spec/rfcs/0010-owner-app-fields-and-schema.md#amendment-5-2026-10-12--schema-carries-a-makers-intent-document-2105)
+  Amendment 5).
+- Priority was a per-vertex `:settings.priority` until RFC-0022 observed that one vertex fanning out
+  to a CAN peer and a WebSocket peer has no single priority to hold — which is why nothing ever
+  consumed the knob.
+- The `queue_max_bytes` knob the zero-copy backpressure paragraph used to name was inert and was
+  removed by
+  [RFC-0022](../spec/rfcs/0022-delivery-policy-is-per-subscription-vertex-keeps-storage.md) §3.E.
+- A handler vertex used to answer an `await` with `NOT_FOUND` *after* the awaited write had already
+  reached `on_write`; on the wire, a `FWD{AWAIT}` at a handler terminus went from `ERROR` to a
+  `RESULT` carrying the value.
+- #2655 (delete the write sequence) deleted the per-vertex write sequence: `await` wakes because a
+  write unlinks its waiter ([ADR-0064 Amendment
+  1](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0064-lkv-publish-is-waiterless-and-the-slot-becomes-lock-free.md#amendment-1-2026-11-08-2655-the-write-sequence-is-deleted)).
+  RFC-0008 §B is corrected by its 2026-09-30 and 2026-11-08 errata, and this section was titled "The
+  write sequence and pending vertices".
+:::

@@ -1,10 +1,9 @@
 # Reference suite — reading guide
 
-> **Status**: draft. Promotion of a section to "frozen for v1" follows the promotion rule below.
->
-> **Audience**: a second implementer writing an interoperable libtracer in any language, on any platform, without reading the reference implementation.
->
-> **Reading time**: full suite ~2.5 h.
+> **Status**: descriptive. The suite it introduces is a draft; a section is promoted to "frozen for
+> v1" by the promotion rule below.
+> **Audience**: a second implementer writing an interoperable libtracer in any language, on any
+> platform, without reading the reference implementation. The full suite takes about 2.5 h to read.
 
 ## Architectural commitments
 

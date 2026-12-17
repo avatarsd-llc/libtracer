@@ -1,6 +1,13 @@
 # Reference 00 — Core overview
 
-> This suite is the libtracer standard, at draft status for v1. It describes what *any* conforming implementation must do, independently of how the reference implementation does it. Design rationale is recorded in the [architecture decision records](https://github.com/avatarsd-llc/libtracer/tree/main/docs/adr/) and in git history.
+> **Status**: descriptive. It explains v1 and the reference implementation; v1 wins.
+> **Audience**: everyone; read it before any other page of the suite.
+> **See also**: [the reading guide](README.md) for the order of the suite.
+
+This suite is the libtracer standard, at draft status for v1. It describes what *any* conforming
+implementation must do, independently of how the reference implementation does it. Design rationale
+is recorded in the [architecture decision
+records](https://github.com/avatarsd-llc/libtracer/tree/main/docs/adr/) and in git history.
 
 ---
 
@@ -59,7 +66,7 @@ Any conforming implementation must honor these. They are what distinguishes libt
 
 4. **Forwarding is core.** Any host with two transport modules loaded is a forwarder — a stateless `FWD` hop between links. The "one address space across CAN + IP + RDMA" claim is structural, not opt-in. From a subscriber's API view, transport choice is invisible. ([07-host-embedding.md](07-host-embedding.md))
 
-   > **Stateless, defined.** A forward hop is **stateless** in the sense [RFC-0029](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0029-one-path-primitive.md) §9.1 defines (accepted 2026-09-30): it holds **no hard state** — nothing whose loss, refusal or absence changes the answer of any operation — and **no per-request state, ever**. Soft state whose miss falls through to the canonical string with the same result is permitted: the origin's cached chain of PAIR elements and a subscription edge's learned chain are both soft ([05-protocol-tlvs.md](05-protocol-tlvs.md) §`0x06` §path element PAIR). A stream delivery is chain delivery, a `FWD{WRITE}` addressed by the subscription edge's chain where the edge holds one (its canonical return route otherwise), with an empty `src`, so no hop holds per-flow state for it. The per-link route handle (`ADVERTISE` / `COMPACT` / `HANDLE_NACK`) is retired ([RFC-0032](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0032-delete-compact-streams-ride-the-chain.md)). RFC-0029 withdraws the qualification RFC-0027's per-hop label table required; until its slice S3 deletes that table, the reference implementation still carries it, opt-in and off by default. Only a transport may keep a link-local alias private to its two ends (CAN's native-ID map), which the router never sees.
+   > **Stateless, defined.** A forward hop is **stateless** in the sense [RFC-0029](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0029-one-path-primitive.md) §9.1 defines: it holds **no hard state** — nothing whose loss, refusal or absence changes the answer of any operation — and **no per-request state, ever**. Soft state whose miss falls through to the canonical string with the same result is permitted: the origin's cached chain of PAIR elements and a subscription edge's learned chain are both soft ([05-protocol-tlvs.md](05-protocol-tlvs.md) §`0x06` §path element PAIR). A stream delivery is chain delivery, a `FWD{WRITE}` addressed by the subscription edge's chain where the edge holds one (its canonical return route otherwise), with an empty `src`, so no hop holds per-flow state for it. The per-link route handle (`ADVERTISE` / `COMPACT` / `HANDLE_NACK`) is retired ([RFC-0032](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0032-delete-compact-streams-ride-the-chain.md)). RFC-0029 withdraws the qualification RFC-0027's per-hop label table required; until its slice S3 deletes that table, the reference implementation still carries it, opt-in and off by default. Only a transport may keep a link-local alias private to its two ends (CAN's native-ID map), which the router never sees.
 
 5. **The graph imposes no shape on user data.** An endpoint is a name attached to a memory view. The protocol makes no claim about what that memory contains, how it's chunked, or how endpoints are arranged. A single boolean fits in one byte; a 10-GB camera frame fits across `ep[0..N]` slices; a memory-mapped GPIO register fits as a one-byte view backed by `mmio_base + offset`. ([06-user-data-packing.md](06-user-data-packing.md))
 
@@ -244,3 +251,10 @@ For a **deployer sizing a node** — someone who has the protocol and now has to
 - The configuration file format (TOML for forwarding/discovery). The catalog deliberately declines to fix it — see [10-module-catalog.md](10-module-catalog.md) §boundaries of the catalog.
 - Build options and CMake toggles (defined with the `core/` rebuild).
 - Cluster consensus, CRDTs, distributed transactions — explicit non-goals. See [04-communication-flows.md](04-communication-flows.md) §coherency.
+
+## History
+
+:::{dropdown} How the overview got here
+- [RFC-0029](../spec/rfcs/0029-one-path-primitive.md) §9.1, which defines a stateless forward hop,
+  was accepted 2026-09-30.
+:::

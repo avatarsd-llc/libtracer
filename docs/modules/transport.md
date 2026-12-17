@@ -1,5 +1,8 @@
 # transport — the wire seam (L4)
 
+> **Status**: descriptive. It documents the reference C++ implementation; v1 wins on the wire.
+> **Audience**: anyone writing a transport kind, or reading a link's state.
+
 ```{admonition} In one paragraph
 :class: tip
 **`transport_t`** is the seam between the routing plane and one wire technology:
@@ -88,7 +91,7 @@ valid until it departs (#1294) — from which `bus_link_t::peer_name` resolves t
 NAME the routing plane routes by. Names stay the ADDRESSING surface
 (`enumerate_peers`, `peer_link`, `close_peer`), because a name is what a routable
 `dst` segment carries; the per-frame identity is the handle, so a consumer that
-wants one no longer re-derives it from a string on every frame. No vertex is created
+wants one does not re-derive it from a string on every frame. No vertex is created
 for a peer and no peer state is stored.
 
 A forwarded frame leaves through `transport_t::send_on` with a token: the session
@@ -115,8 +118,8 @@ Whether a link's peer-named tier exists is one query, `bus_link_t::peer_named()`
 `bus_link_t` **refuses** each of its peer-named wiring calls — `set_peer_receiver`,
 `set_peer_rope_receiver`, `set_peer_down_notifier` — while it is false. That refusal matters
 because `bus_link_t` is a public base: on a flat server the setters are reachable by an
-explicit upcast past the null `bus()`, and admitting one used to flip the link into
-peer-named delivery the null `bus()` had denied.
+explicit upcast past the null `bus()`, and admitting one would flip the link into
+peer-named delivery the null `bus()` denies.
 
 For the two stream servers, whose mode is a wiring-time choice, the same flag is the whole
 answer: `bus()`, the per-frame tier select and the departure seam all read it, so a
@@ -139,7 +142,7 @@ The library invents no path text. The one name it mints itself is the creatorles
 
 The peer-named tier is a **module**, and a node whose links are all point-to-point does not
 have to carry it. `tr::graph::default_config_t::kBusLinks` (`core/include/libtracer/config.hpp:default_config_t::kBusLinks`)
-is the knob, and since v0.17.0 its default is **`false`** — the lean choice
+is the knob, and its default is **`false`** — the lean choice
 ([#1670](https://github.com/avatarsd-llc/libtracer/issues/1670)). A node that needs the tier —
 a `peer_named` listener, CAN, the ESP-IDF WS server — opts in with an
 [ADR-0068](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0068-build-configuration-is-plain-cpp-config-header.md)
@@ -820,6 +823,15 @@ CAN is a stack of its own — the ID codec, the advertise stream, the splitter a
 the reassembler as well as the binding — and has [its own page](can.md).
 
 The transport set closes at **link time**: it is the sources a target compiles and the factories it registers, with ordinary runtime dispatch inside, and adding a platform transport appends to that set without editing core. Kinds are fixed at build time, but connections stay runtime: a creator-endpoint `SPEC` write names the kind as data.
+
+## History
+
+:::{dropdown} How transports got here
+- Admitting a peer-named wiring call on a flat server through the `bus_link_t` upcast used to flip
+  the link into peer-named delivery the null `bus()` had denied.
+- Since v0.17.0 the `kBusLinks` default is **`false`**
+  ([#1670](https://github.com/avatarsd-llc/libtracer/issues/1670)).
+:::
 
 See: [can](can.md), [fwd-router](fwd-router.md), [interface map](interface-map.md),
 [reference §communication flows](../reference/04-communication-flows.md),

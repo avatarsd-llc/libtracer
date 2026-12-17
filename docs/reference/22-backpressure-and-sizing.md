@@ -1,11 +1,13 @@
 # Backpressure and sizing — wiring every bound so the bottleneck is chosen
 
-> **Genre**: descriptive reference. It assembles behaviour specified elsewhere into one
-> narrative a deployer can follow; where it paraphrases, it **cites**. The normative surface is
-> [`../spec/v1.md`](../spec/v1.md) and the RFCs it names. The reference implementation's own
-> allocation seams and their failure semantics are described in
-> [`../design/allocation-and-backpressure.md`](../design/allocation-and-backpressure.md), which
-> is the "how this C++ tree does it" companion to the "how a deployment reasons about it" below.
+> **Status**: descriptive. It explains v1 and the reference implementation; v1 wins.
+> **Audience**: a deployer sizing the bounds of a node so the bottleneck is chosen, not found.
+
+This page assembles behaviour specified elsewhere into one narrative a deployer can follow; where it
+paraphrases, it **cites**. The normative surface is [`../spec/v1.md`](../spec/v1.md) and the RFCs it
+names. The reference implementation's own allocation seams and their failure semantics are described
+in [`../design/allocation-and-backpressure.md`](../design/allocation-and-backpressure.md), which is
+the "how this C++ tree does it" companion to the "how a deployment reasons about it" below.
 
 ## The thesis
 
@@ -213,7 +215,7 @@ was read from a fresh boot with the node idle, and counters were differenced wit
 | --- | ---: | ---: | ---: | ---: |
 | free heap (node A) | 79,848 B | −20,076 B vs idle | −16,872 B vs idle | **23,936 B** at the trough |
 | flat-seam peak / 24,576 B budget | 0 | 244 B (1.0 %) | 732 B (3.0 %) | 1,026 B (**4.2 %**) |
-| `tx_pool_waits` / `tx_pool_misses` (removed in #2095) | 0 / 0 | 0 / 0 | 24 / **358** | — |
+| `tx_pool_waits` / `tx_pool_misses` | 0 / 0 | 0 / 0 | 24 / **358** | — |
 | `enqueue_drops` | 0 | 0 | **358** | — |
 | refusals at any other stage | 0 | 0 | **0** | 0 inside the vertex cap |
 
@@ -225,9 +227,8 @@ when it did not. Both were counted at the flat seam as oversize.
 Five sizing rules follow. §3.1 is where an embedder should apply them:
 
 1. **A slow subscriber costs its own slot, not the other sessions' delivery.** The 3-session
-   run above predates #2095: the link then held one TX pool shared by every session, and a
-   fan-out wider than it missed. Since #2095 each session references one frame on the wire and
-   (since #2195) up to `kTxWaitDepth` waiting behind it, in order, at most one per SAMPLE path,
+   run above predates #2095. Each session references one frame on the wire and
+   up to `kTxWaitDepth` waiting behind it, in order, at most one per SAMPLE path,
    and a frame offered to a full queue is refused, so the counts to read are
    `stats_t::tx_conflated` (a path fed faster than its peer drains) and `stats_t::enqueue_drops`
    (`integrations/esp-idf/libtracer/include/libtracer_esp/httpd_ws_link.hpp:httpd_ws_link_t::stats_t`),
@@ -323,12 +324,10 @@ edge.
   `egress_backend()` (`core/include/libtracer/fwd_router.hpp:fwd_router_t::link_source`) reach the four injected
   objects even when the host took the defaults — which is what makes the §5 loop runnable on a
   gateway at all.
-- **No label space to exhaust**: a forwarder holds no per-link label table since
-  [RFC-0032](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0032-delete-compact-streams-ride-the-chain.md)
-  (#1951). Every stream delivery is a `FWD{WRITE}` on the edge's `PAIR` chain, so a deep path
+- **No label space to exhaust**: a forwarder holds no per-link label table
+  ([RFC-0032](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0032-delete-compact-streams-ride-the-chain.md)).
+  Every stream delivery is a `FWD{WRITE}` on the edge's `PAIR` chain, so a deep path
   costs bytes on the wire (11 B per `PAIR` element, RFC-0029 §5.2), not a table that can fill.
-  The RFC-0027 path-label plane and its `label_not_found()` counter went with RFC-0029 slice
-  S3 (#2244).
 - **Designated pressure point**: the egress TX slots of the busiest link. `rx` is sized so
   `arena_dropped` stays zero — and `arena_dropped` is deliberately split from `malformed_rx` so a
   peer sending garbage never reads as a slab that is too small.
@@ -408,8 +407,8 @@ Three steps, and only the first is batch-specific:
 3. **PUSH.** `graph_t::propagate(v)`, or `propagate(v, emission_mode_t::FOLD)` to emit one
    branch-write frame for a swept subtree instead of one `FWD{WRITE}` per vertex.
 
-**Where the count and the window live: on your side.** `batch_count` and `batch_window_ns` are
-**retired** as graph and wire duties. You already hold the sample count you composed and you own
+**Where the count and the window live: on your side.** The graph and the wire carry no batch
+count and no batch window. You already hold the sample count you composed and you own
 the clock you stamped with, so "flush every N samples" and "flush every T" are `if` statements in
 your acquisition loop — the only place they can be honoured without a graph-plane timer, which
 this project does not have and will not add.
@@ -501,17 +500,9 @@ preceded it:
    cache-line gate. Choosing HANDLER saves the per-write `make_shared` plus publish and the heap
    value; it does not shrink the vertex. Per-vertex layout reclaim is deliberately not offered
    (#1487 marks the slot do-not-touch).
-2. **HANDLER is the CHEAPER role, at every fan-out and every value shape.** This caveat used to
-   say the opposite — *avoid HANDLER for throughput on a heavily-subscribed vertex* — and both
-   halves of that were wrong: wrong axis (the cost it named was a per-**write** term, flat in
-   fan-out) and, below the rope's inline link capacity, wrong direction.
-   [#1505](https://github.com/avatarsd-llc/libtracer/issues/1505) measured it with
-   [#1516](https://github.com/avatarsd-llc/libtracer/pull/1516)'s `bench_source_role` /
-   `bench_source_role_alloc` and then removed the cause.
-
-   The handler leg used to take a nothrow rope clone before storing, because it publishes no LKV
-   and so has no stored pointer to deliver. It does not now: the write builds one value on its
-   own frame from the writer's moved links, hands it to `on_write` by reference and delivers the
+2. **HANDLER is the CHEAPER role, at every fan-out and every value shape.** The handler write
+   builds one value on its own frame from the writer's moved links, hands it to `on_write` by
+   reference and delivers the
    same value (`core/src/graph.cpp:graph_t::handler_write_deliver`). Measured x86-64 `-O3`, p50 ns per write:
 
    | links | fan-out | `STORED_VALUE` | `HANDLER` |
@@ -522,17 +513,15 @@ preceded it:
    | 4 | 4 | 170 | **150** |
 
    and **one allocation per write fewer than the retaining roles at every link count** — the LKV
-   publish it skips, with nothing paid back for it. Before the fix, the clone gave that allocation
-   back once the value spilled past the inline capacity (measured knee: between 2 and 3 links) and
-   made HANDLER ~40 ns/write *more* expensive there. `handler_write_alloc_test` pins the
+   publish it skips, with nothing paid back for it. `handler_write_alloc_test` pins the
    one-block difference at every rung so the inversion cannot return unnoticed.
 
    **So the sizing rule is simply: choosing HANDLER never costs throughput.** Choose it for the
    retention semantics and take the write-path allocation it removes as a bonus. Neither
    subscriber count nor value link count is an argument against it.
 
-Also worth knowing before switching a vertex to HANDLER: the announce-write convention used to
-instruct "assign and propagate". For the handler case it now names **`write`**
+Also worth knowing before switching a vertex to HANDLER: for the handler case the announce-write
+convention names **`write`**
 ([02-graph-model.md](02-graph-model.md)).
 
 ---
@@ -588,8 +577,8 @@ Five traps this loop has to name, because each one has produced a wrong size:
 
 Beyond the block sources, the same loop reads: `synchronized_pool_t`'s `in_use()`
 beside `capacity()` for the shared-pool archetype; `transport_t::drop_stats()` for every link kind
-(both ESP WebSocket links answer it, so a kind-agnostic supervisor no longer reads zero from a
-link that was counting); and `graph_t::delivery_drops()` for the fan-out plane.
+(both ESP WebSocket links answer it, so a kind-agnostic supervisor does not read zero from a
+link that is counting); and `graph_t::delivery_drops()` for the fan-out plane.
 
 **When the designated pressure point is remote and unacknowledged** — the §3.3 empty-src ingest —
 there is no refusal reply to feed step 5. Recipe A's polled `peak` / `refused` replaces that
@@ -719,6 +708,33 @@ The standing rulings this guide must not be read as licence to violate.
 A knob whose overflow changes only cost, such as the rope's inline link count or the walk stack's inline slots, is an optimization, not a limit. A transport's maximum frame size is per-connection configuration.
 
 ---
+
+## History
+
+:::{dropdown} How backpressure and sizing got here
+- The HANDLER caveat used to say the opposite — *avoid HANDLER for throughput on a
+  heavily-subscribed vertex* — and both halves of that were wrong: wrong axis (the cost it named was
+  a per-**write** term, flat in fan-out) and, below the rope's inline link capacity, wrong
+  direction. [#1505](https://github.com/avatarsd-llc/libtracer/issues/1505) measured it with
+  [#1516](https://github.com/avatarsd-llc/libtracer/pull/1516)'s `bench_source_role` /
+  `bench_source_role_alloc` and then removed the cause. The handler leg used to take a nothrow rope
+  clone before storing, because it publishes no LKV and so has no stored pointer to deliver. Before
+  the fix, the clone gave that allocation back once the value spilled past the inline capacity
+  (measured knee: between 2 and 3 links) and made HANDLER ~40 ns/write *more* expensive there.
+- The announce-write convention used to instruct "assign and propagate" for the handler case; it now
+  names **`write`**.
+- [RFC-0025](../spec/rfcs/0025-stream-class-values.md) §4.1.3, Amendment 4: `batch_count` and
+  `batch_window_ns` are **retired** as graph and wire duties.
+- A forwarder holds no per-link label table since
+  [RFC-0032](../spec/rfcs/0032-delete-compact-streams-ride-the-chain.md) (#1951).
+- #2095 (WS head-of-line fix) removed `tx_pool_waits` / `tx_pool_misses`: the link then held one TX
+  pool shared by every session, and a fan-out wider than it missed. Since #2095 each session
+  references one frame on the wire and (since #2195) up to `kTxWaitDepth` waiting behind it.
+- The RFC-0027 path-label plane and its `label_not_found()` counter went with RFC-0029 slice S3
+  (#2244).
+- Both ESP WebSocket links answer `transport_t::drop_stats()`, so a kind-agnostic supervisor no
+  longer reads zero from a link that was counting.
+:::
 
 ## Where to go next
 

@@ -1,5 +1,8 @@
 # Interface map
 
+> **Status**: descriptive. It documents the reference C++ implementation; v1 wins on the wire.
+> **Audience**: anyone finding which module exposes a type and who depends on it.
+
 The cross-cutting view: **what each module exposes, and who depends on whom.** Every
 type below is a real `core/` C++ symbol. For prose on each, follow the links.
 
@@ -75,7 +78,7 @@ flowchart LR
 | [segment](segment.md) | `struct segment_t{ ref_count_t; mem_backend_t*; span<byte> }` · `class segment_ptr_t{ adopt/retain; copy=clone; reset() }` |
 | [views](views.md) | `struct view_t{ owner; offset; length; bytes(); subview() }` · `class rope_t{ append; concat; to_iovec; materialize; flatten }` · `tr::wire::tlv_node_t::over(view_t)→std::expected<tlv_node_t, err_t>` |
 | [frame-codec](frame-codec.md) | `enum class type_t` · `struct opt_t` · `struct tlv_t{ type; opt; payload; children; trailer }` (the encode-side model) · `class tlv_node_t{ over(); type(); payload(); children(); trailer() }` · `encode()` · `decode_into(span, mem::block_source_t&)→std::expected<tlv_arena_t, err_t>` · `struct arena_tlv_t` · `crc::crc32c/crc16_ccitt` |
-| [path](path.md) | `class path_t{ parse(); key(); field() }` · `bool valid_segment(string_view)` — THE segment predicate every minting boundary shares (ADR-0073 §1; the local parser and the wire creation door both call it, so they cannot drift) · `class target_key_t` + `try_make_target_key` (a vertex's own name is not a key type since #2672) |
+| [path](path.md) | `class path_t{ parse(); key(); field() }` · `bool valid_segment(string_view)` — THE segment predicate every minting boundary shares (ADR-0073 §1; the local parser and the wire creation door both call it, so they cannot drift) · `class target_key_t` + `try_make_target_key` (a vertex's own name is not a key type) |
 | [graph](graph.md) | `class graph_t{ register_vertex→vertex_handle_t; try_register_vertex; retire; read; write; assign; propagate; await; history; subscribe; unsubscribe; set_policy(vertex_handle_t, vertex_policy_t); set_hook(&graph_hooks_t::seam, graph_hook_t); clear_hook(&graph_hooks_t::seam, owner); hook(&graph_hooks_t::seam); subscribe_wire(vertex_handle_t, view_t source_view, view_t return_route, std::string link, view_t reverse_route = {}, std::string caller = {}) }` · `class vertex_handle_t` · `enum class role_t` · `struct vertex_policy_t` (the owner-declared per-vertex policy, RFC-0028 D12) · `struct graph_hooks_t` (the graph-wide seams, RFC-0028 D9) · `struct delivery_policy_t` (the per-subscription packed policy, RFC-0022) · `struct handlers_t` — `read` and `await` return `result_t<value_ref_t>` (a reference to the published value); the folding reads `read_children_folded` / `read_subtree_folded` and `handlers_t::on_read` compose a new value and return it as the same `result_t<value_ref_t>` (RFC-0028 D11) |
 | [transport](transport.md) | `class transport_t{ send(span); send(iov); set_receiver() }` · `class loopback_channel_t` |
 | [fwd-router](fwd-router.md) | `class fwd_router_t{ explicit fwd_router_t(graph_t&, const router_planes_t& planes = {}); add_child; remove_child; on_frame; on_reply; link_down; subscribe_toward(producer, mount_path); registry() }` · `struct router_planes_t{ link_src; rx; flat; egress; retained }` — five nothrow memory planes, each defaulting to the net sub-pool (`mem::net_source()` / `mem::net_backend()`; `retained` null means `flat`): long-lived link state draws from `link_src` (#603 defect 1 / ADR-0065), the terminus arena from `rx`, every rope flatten from `flat`, the reply egress from `egress` and a remote subscription's kept copies from `retained` · `class child_registry_t{ add; erase; by_name; longest_prefix }` · `class op_resolver_t` — FWD source-routing (RFC-0004) |
@@ -136,11 +139,19 @@ source-routing needs no dedup.
 - **A connection's routing key is the whole `net/<module>/<name>` run, not one segment.**
   `by_name` resolves a single link NAME and scans globally; the forward path
   matches the multi-segment run with `longest_prefix`, one pass, each slot matched against
-  the prefix of its own `seg_count` (`by_segments` was removed with the mount-width lift,
-  [#523](https://github.com/avatarsd-llc/libtracer/issues/523)). Code that assumes the first
-  `dst` segment names the link addresses a connection that no longer exists at that shape.
+  the prefix of its own `seg_count`. Code that assumes the first
+  `dst` segment names the link addresses a connection that does not exist at that shape.
 - **`child_registry_t::erase` tombstones, it does not compact.** The slot's `link` is
   nulled and its NAME kept, so a racing lock-free reader sees the old pointer or
   `nullptr` and never a shifted vector. A re-`add` of the same name reuses the tombstone;
   a new name appends, so the table's high-water mark is the count of distinct names ever
   registered.
+
+## History
+
+:::{dropdown} How the interface map got here
+- `by_segments` was removed with the mount-width lift,
+  [#523](https://github.com/avatarsd-llc/libtracer/issues/523).
+- A vertex's own name is not a key type since #2672 (a vertex holds only a reference to its name
+  record in the graph's name block).
+:::
