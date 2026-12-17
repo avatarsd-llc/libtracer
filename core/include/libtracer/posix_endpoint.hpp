@@ -309,11 +309,6 @@ class posix_endpoint_t {
      */
     bool pause_reads_while_busy(wait_source_t& s, const egress_peer_t& egress) noexcept;
 
-    /** @brief Resume reading @p s if a reader paused it and @p egress is idle now. Any
-     *         thread, once it let the writer role go: the pause and this pair (seq_cst), so
-     *         a pause is never left in place over an idle egress. */
-    void resume_reads(wait_source_t& s, const egress_peer_t& egress) noexcept;
-
     /**
      * @brief Stop waiting and wait it out (idempotent): @ref stop_waiting , then join the
      *        fallback thread and detach @ref src_ , which waits out its callback in flight on
@@ -1668,6 +1663,12 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
     /** @brief @p s reported writability: resume its held frame and drain its lanes
      *         (@ref egress_t::flush). */
     void flush_peer(session_base_t& s);
+
+    /** @brief Once @p s 's egress is idle: lift a reader's pause, and shut a session the
+     *         application closed (@ref close_after_flush). Any thread, after a send or a
+     *         flush let the writer role go; the work runs inside the role, where the fd is
+     *         still the session's. */
+    void settle(session_base_t& s);
 
     /** @brief One record to @p s through its egress, every write nonblocking: @p rec direct
      *         when @p s is idle, else the shared frame @p frame builds, in @p lane. Shed
