@@ -20,7 +20,6 @@
 #include <charconv>
 #include <cstring>
 #include <initializer_list>
-#include <system_error>
 
 #include "socket_send.hpp"
 
@@ -148,18 +147,42 @@ void http_conn_t::parse_head(std::size_t size) noexcept {
         .method = line.substr(0, sp),
         .target = line.substr(0, target_end).substr(std::min(sp + 1, target_end)),
         .head = head};
-    const std::string_view cl = req.header("content-length");
-    std::size_t length = 0;  // no Content-Length (an empty one parses to nothing): no body
-    const auto [at, ec] = std::from_chars(cl.data(), cl.data() + cl.size(), length);
+    // Every header line is read, not the first of a name: a body is declared by any
+    // Transfer-Encoding line (2), or by any Content-Length line (1) that is not a lone 0 (1
+    // more, or a second line). A line with no name, or space before its colon, is malformed.
+    std::size_t lines = 0;
+    std::size_t body = 0;
+    bool bad = req.target.empty();
+    // A HEAD is answered as its GET would be, with the body left out (RFC 9110 §9.3.2).
+    flags_ = req.method == "HEAD" ? kNoBody : 0;
+    for (std::string_view rest = head.substr(line.size() + 2, size - line.size() - 4);
+         !rest.empty(); ++lines) {
+        const std::size_t eol = std::min(rest.find("\r\n"), rest.size());
+        const std::string_view text = rest.substr(0, eol);
+        rest.remove_prefix(std::min(eol + 2, rest.size()));
+        const std::size_t colon = text.find(':');
+        const std::string_view name = text.substr(0, colon);
+        const std::string_view value = ws::trim_ows(text.substr(colon + 1));
+        const bool cl = ws::equals_lower(name, "content-length");
+        body += 2 * static_cast<std::size_t>(ws::equals_lower(name, "transfer-encoding")) +
+                static_cast<std::size_t>(cl) + static_cast<std::size_t>(cl && value != "0");
+        // `close` anywhere in a Connection list closes once the response is out (closing
+        // early is always safe). Lower case is the ASCII letter with bit 5 set.
+        flags_ |= ws::equals_lower(name, "connection") &&
+                          !std::ranges::search(value, std::string_view{"close"}, {},
+                                               [](char c) { return static_cast<char>(c | 0x20); })
+                               .empty()
+                      ? kClose
+                      : 0;
+        // No colon (npos) and no name (0) are the two values `colon - 1` wraps past the line.
+        bad = bad || colon - 1 >= text.size() || name.find_first_of(" \t") != npos;
+    }
+    // Lines end in CRLF only: a CR or an LF of its own is malformed.
+    bad = bad || static_cast<std::size_t>(std::ranges::count(head, '\r') +
+                                          std::ranges::count(head, '\n')) != 2 * (lines + 2);
     // A declared body is refused unread, and the connection closes behind the refusal, so
-    // none of it is ever taken for a request. 400: no target, or a Content-Length that is
-    // not a number (one past any size is a number, refused 413 like any other body).
-    std::uint16_t refuse = length != 0 || ec == std::errc::result_out_of_range ||
-                                   !req.header("transfer-encoding").empty()
-                               ? 413
-                               : 0;
-    refuse = req.target.empty() || at != cl.data() + cl.size() ? 400 : refuse;
-    flags_ = ws::equals_lower(req.header("connection"), "close") ? kClose : 0;
+    // none of it is ever taken for a request. The method is the application's to judge.
+    const std::uint16_t refuse = bad ? 400 : body > 1 ? 413 : 0;
     if (refuse != 0) return fail(refuse);
     fill_ = 0;
     // Reads pause until the response is out, so a request pipelined behind this one waits
@@ -186,12 +209,18 @@ void http_conn_t::begin_write() noexcept {
     const std::string_view app = as_text(out_[0]);
     const bool app_close = ws::equals_lower(ws::header_value(app, "connection"), "close");
     const bool chunked = out_left_ == kChunked;
-    // A 204 or 304 carries no body, so no framing header (RFC 9110 §8.6, §15.4.5).
-    const bool bodiless = status_ == 204 || status_ == 304;
     std::array<char, 40> framing{{"Content-Length: "}};
     const std::to_chars_result len = std::to_chars(
         framing.data() + 16, framing.data() + framing.size() - 2, out_[1].size() + out_left_);
     std::memcpy(len.ptr, "\r\n", 2);
+    // A 204 or 304 carries no body, so no framing header (RFC 9110 §8.6, §15.4.5); a HEAD's
+    // response keeps the framing its GET's would have. Neither sends a body the application
+    // passed, nor pulls one: with nothing left owed, `refill` never asks.
+    const bool bodiless = status_ == 204 || status_ == 304;
+    if (bodiless || (flags_ & kNoBody) != 0) {
+        out_[1] = {};
+        out_left_ = 0;
+    }
     std::array<char, 8> code{};
     const char* code_end = std::to_chars(code.data(), code.data() + code.size(), status_).ptr;
     char* const at = reinterpret_cast<char*>(buf_.data());
