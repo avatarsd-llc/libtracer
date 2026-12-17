@@ -266,7 +266,10 @@ jobs:
     needs: [srcs-drift, full-node-trimmed]
     runs-on: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","ci-local"]') || 'ubuntu-24.04' }}
     # Measured worst leg 6.07 min (esp32c6, p50 5.83); the other three targets 3.5-3.7.
-    # 20 = ~3.3x. The espressif/idf image pull is inside the measured job time.
+    # 20 = ~3.3x. The espressif/idf image pull is inside the measured job time. That figure
+    # predates the delivery_bench step (#3185, esp32c6 only): a second full IDF project with
+    # its own config header, so the component is rebuilt, not reused. Re-measure on its
+    # first landing run; 20 still leaves ~2x if it costs as much as pin_bench.
     timeout-minutes: 20
     # Pinned ESP-IDF v6.0 release (GCC 15 RISC-V toolchain — C++23: std::expected,
     # std::span; matches the origin firmware's IDF v6.0-dev toolchain). Bumped from v5.3/GCC13.
