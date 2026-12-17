@@ -1,5 +1,8 @@
 # path — addressing (L4)
 
+> **Status**: descriptive. It documents the reference C++ implementation; v1 wins on the wire.
+> **Audience**: anyone parsing or minting addresses in C++.
+
 ```{admonition} In one paragraph
 :class: tip
 A **`path_t`** parses `/sensor/temp` (with an optional `:field.sub[N]` tail) into the
@@ -77,7 +80,7 @@ flowchart LR
   and ≤8 field steps (`core/include/libtracer/path.hpp:kMaxSegmentBytes`, `core/include/libtracer/path.hpp:kMaxPathBytes`, `core/include/libtracer/path.hpp:kMaxSegments`, `core/include/libtracer/path.hpp:kMaxFieldDepth`) let a
   component size fixed scratch instead of allocating per frame — the mount-prefix walk's
   stitch buffer is two segments' worth, `std::array<std::byte, kMaxSegmentBytes * 2>`
-  (`core/src/fwd_router.cpp`), and no longer scales with how wide a mount is (#523).
+  (`core/src/fwd_router.cpp`).
 - **A name costs its bytes and nothing else.** A vertex keeps only a reference to its own
   segment record (#2672); the bytes live in the graph's name block, chunks drawn from the
   graph's table source and kept until the graph goes, so no name takes a heap block of its
@@ -105,7 +108,7 @@ Generated from `core/include/libtracer/path.hpp` by Doxygen.
 ### The delivery-target key
 
 `target_key_t` is the delivery-target key `try_make_target_key` builds. A vertex's own name
-is not a key type any more: since #2672 the vertex references its record in the graph's name
+is not a key type: the vertex references its record in the graph's name
 block (`vertex_t::name()`).
 
 ```{doxygenclass} tr::graph::target_key_t
@@ -136,6 +139,14 @@ block (`vertex_t::name()`).
 ```{doxygenvariable} tr::graph::kMaxFieldDepth
 :project: libtracer
 ```
+
+## History
+
+:::{dropdown} How paths got here
+- The mount-prefix walk's stitch buffer no longer scales with how wide a mount is (#523).
+- A vertex's own name is not a key type any more: since #2672 the vertex holds only a reference to
+  its record in the graph's name block (`vertex_t::name()`).
+:::
 
 See: [graph](graph.md), [wire-format-bits](wire-format-bits.md),
 [reference §addressing](../reference/03-addressing.md).

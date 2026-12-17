@@ -1,18 +1,17 @@
 # Reference 24 — Modelling granularity: vertex, value, field
 
-> **Status**: informative guide. This page states no rule of its own. It collects what the
-> specification and the reference core already do about *granularity* (what a subscriber
-> observes, what can be addressed, and what is notified), then gives modelling advice
-> that follows from it. It is not a normative annex ([v1.md §3](../spec/v1.md#3-wire-format)
-> lists those). Where this page and the specification disagree, the specification wins.
->
-> **Audience**: anyone deciding how an application's data maps onto vertices, values and
-> `:` fields.
->
-> **See also**: [02-graph-model.md](02-graph-model.md) §subtree subscriptions and §schema and
-> field discipline; [03-addressing.md](03-addressing.md); [05-protocol-tlvs.md](05-protocol-tlvs.md)
+> **Status**: descriptive. It explains v1 and the reference implementation; v1 wins.
+> **Audience**: anyone deciding how an application's data maps onto vertices, values and `:` fields.
+> **See also**: [02-graph-model.md](02-graph-model.md) §subtree subscriptions and §schema and field
+> discipline; [03-addressing.md](03-addressing.md); [05-protocol-tlvs.md](05-protocol-tlvs.md)
 > §`0x04` and §`0x07`; [06-user-data-packing.md](06-user-data-packing.md);
 > [22-backpressure-and-sizing.md](22-backpressure-and-sizing.md).
+
+This page states no rule of its own. It collects what the specification and the reference core
+already do about *granularity* (what a subscriber observes, what can be addressed, and what is
+notified), then gives modelling advice that follows from it. It is not a normative annex ([v1.md
+§3](../spec/v1.md#3-wire-format) lists those). Where this page and the specification disagree, the
+specification wins.
 
 ---
 

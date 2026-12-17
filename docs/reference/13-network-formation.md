@@ -1,5 +1,11 @@
 # Reference 13 — Network formation
 
+> **Status**: descriptive. It explains v1 and the reference implementation; v1 wins.
+> **Audience**: anyone wiring nodes together at runtime: creating connections, granting rights and
+> delegating administration.
+> **See also**: [19-transports-are-vertices.md](19-transports-are-vertices.md) for the connection
+> vertex itself.
+
 ```{admonition} In one paragraph
 :class: tip
 A libtracer network is formed by **ordinary vertex writes**. A third party — typically
@@ -77,11 +83,9 @@ prefix per protocol version ([ADR-0013 — Protocol-v1 scope boundaries](https:/
 for mDNS that name is `_libtracer._tcp` ([ADR-0002](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0002-versioning-protocol-vs-release-no-per-frame-version.md)).
 See also [07 — Host embedding](07-host-embedding.md).
 
-```{admonition} Erratum (2026-08-24) — the tuple carries no identity
+```{admonition} The tuple carries no identity
 :class: caution
-This tuple used to be written `(peer_id, transport_label, transport_address)`. That
-contradicts a decision already taken: **carrying identity at the discovery layer was
-considered and rejected** ([RFC-0011 §Alternatives](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0011-node-identity-facet.md)),
+**Carrying identity at the discovery layer was considered and rejected** ([RFC-0011 §Alternatives](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0011-node-identity-facet.md)),
 because discovery is IP-peer bootstrap — *"what can I dial"* and nothing else
 ([ADR-0044](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0044-stateless-transport-peer-enumeration-separate-paths-client-side-identity.md)
 point 4) — while CAN peers and nodes behind a single IP entry never appear in a
@@ -90,7 +94,7 @@ path*. A node's identity is read **in-band**, from `read <vertex>:identity`
 ([RFC-0011](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0011-node-identity-facet.md)),
 after the dial. If a discovery record does carry a `peer_id`-shaped token, treat it as
 an **unauthenticated dial hint** and never as a subject: nothing authenticates it, and
-the ACL plane must not be keyed on it. Text-only — the wire surface does not move.
+the ACL plane must not be keyed on it.
 ```
 
 **A browser peer discovers nothing.** A JS/WASM binding cannot do mDNS at all, and the
@@ -174,16 +178,12 @@ overridable per node), never a library rule — with names like `ws-client`, `ws
   `{ name, config }` with no `type` and no `role` field, and each module's `:schema` is
   its own catalog — a dial target and a bind port are different catalogs, which is the
   reason to split them.
-- **This endpoint is the ONE door.** The superseded global spelling
-  `write /net:children[] += SPEC{type, name, config}`, with its `client` / `listener`
-  child types and its `role` config override, was **retired** at
-  [#492](https://github.com/avatarsd-llc/libtracer/issues/492) S7: the reference
-  implementation registers those two child types no longer, so that write now answers
-  `SCHEMA_NOT_FOUND`. There is no second way in and no migration window. What survives
-  under the same spelling is `:children[]` as an **enumeration** — the reads in the
-  block above — and `:children[]` *creation* for `stored_value` and any type an
-  application registers itself with `graph_t::register_child_type`; only the two
-  connection types died.
+- **This endpoint is the ONE door.** The reference implementation registers no `client` /
+  `listener` child type and reads no `role` config override, so
+  `write /net:children[] += SPEC{type, name, config}` answers `SCHEMA_NOT_FOUND`. There is no
+  second way in. Under the same spelling, `:children[]` is an **enumeration** — the reads in
+  the block above — and `:children[]` *creation* serves `stored_value` and any type an
+  application registers itself with `graph_t::register_child_type`.
 - **The path carries a name, never an address.** The created connection is addressed
   `/net/<module>/<name>`; `addr`, `port`, `backoff` and `connect_timeout`
   are **creation-time config** — they travel in the `SPEC`'s `config` SETTINGS and are
@@ -198,11 +198,10 @@ overridable per node), never a library rule — with names like `ws-client`, `ws
   retiring the connection (`NAME`) and re-creating it (`SPEC`), which does tear down the
   routes under it, because `remove_connection` un-routes and retires the identity vertex.
   Routing that makes `/net/<module>/<name>` addressable is [ADR-0061 — Per-module mount routing](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0061-per-transport-mount-routing-strip-k-l5-demux.md).
-- **Three of those four keys are consumed today.** (A `keepalive` pair is still accepted
-  but ignored — it had no consumer, so #1666 removed the field that stored it.) `backoff` feeds the §4 liveness engine, and `connect_timeout` is kept and handed to the factory, with nothing on the send path waiting on it (#2304 makes it the `:settings` value compared against the app's `now`)
+- **Three of those four keys are consumed today.** (A `keepalive` pair is accepted but
+  ignored.) `backoff` feeds the §4 liveness engine, and `connect_timeout` is kept and handed to the factory, with nothing on the send path waiting on it (#2304 makes it the `:settings` value compared against the app's `now`)
   ([#492](https://github.com/avatarsd-llc/libtracer/issues/492) S5, `self_heal_link_t`)
-  on a kind registered `self_heal_dial` — since
-  [#1548](https://github.com/avatarsd-llc/libtracer/issues/1548) every built-in
+  on a kind registered `self_heal_dial` — every built-in
   point-to-point DIAL kind (`udp`, `tcp`, `ws`). On a kind not opted in (a bus kind such as
   `can`, or a provided link) they are parsed with no consumer. The per-key record,
   including which kinds honour `max_frame`, is the
@@ -215,7 +214,7 @@ overridable per node), never a library rule — with names like `ws-client`, `ws
 - **Gating reuses the existing access-mask bits** (see [05 — Protocol TLVs](05-protocol-tlvs.md)):
   `SPEC` (create) and `NAME` (remove) both gate on **`WRITE` (0x02)** on the endpoint's own
   ACL, so the right is delegable without any right on the parent transport
-  ([RFC-0036](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0036-two-rights-fields-are-paths-under-their-vertex.md) retired RFC-0014 Amendment 2's `CREATE`/`WRITE` split). An
+  ([RFC-0036](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0036-two-rights-fields-are-paths-under-their-vertex.md)). An
   application that wants create-but-not-remove refuses removals from non-owners in the
   endpoint's admission filter.
 - **An absent creator endpoint answers `PATH_NOT_FOUND`** — the missing-`/`-vertex
@@ -232,25 +231,21 @@ both directions, and the endpoint is **hidden** from `/net/<module>:children[]` 
 listing returns the module's member connections only, while the endpoint itself stays
 addressable for the §6 creatability probe. The liveness engine (S5) is implemented too
 (`tr::net::self_heal_link_t`) for kinds registered with
-`transport_kind_traits_t::self_heal_dial`, and since
-[#1548](https://github.com/avatarsd-llc/libtracer/issues/1548) the built-in point-to-point
+`transport_kind_traits_t::self_heal_dial`, and the built-in point-to-point
 kinds (`udp`, `tcp`, `ws`) are opted in: a built-in DIAL connection is minted `DORMANT` with
-no socket and dials on first use, so creation no longer fails when the peer is down. LISTEN
+no socket and dials on first use, so creation does not fail when the peer is down. LISTEN
 connections still bind eagerly and report `LISTENING` at creation, and bus kinds (`can`) stay
 eager by design. The module-side half of S3 is in too
 ([#1815](https://github.com/avatarsd-llc/libtracer/issues/1815)): a module may declare a
 `conn:schema` catalog at `register_module`, which its endpoint serves inside Amendment 3's
 `SETTINGS` and validates each `SPEC` against; a module that declares none answers the
-conforming empty `SETTINGS`. A routed subscription holds its link's refcount since
-[#1816](https://github.com/avatarsd-llc/libtracer/issues/1816), and the endpoint's
-`WRITE` gate is in (RFC-0036, which retired the S2c `CREATE`/`WRITE` split). The addressing half was already there — a created connection mounts and routes at
+conforming empty `SETTINGS`. A routed subscription holds its link's refcount, and the
+endpoint's `WRITE` gate is in (RFC-0036). A created connection mounts and routes at
 `/net/<module>/<name>`, with the module name declared by the application (never
-library-derived — ADR-0073 §4) — and the `:children[]` creation spelling RFC-0014
-supersedes is **gone**: S7 unregistered the `client` and `listener` child types, so the
-endpoint is now the only door and a `:children[]` creation SPEC naming either type
-answers `SCHEMA_NOT_FOUND`. RFC-0014's byte-level clauses (the
-`SPEC`/`NAME`/`config` layout, the catalog reply bytes, the liveness encoding, the gate
-order, the error identities) are normative since Amendment 4; its declaring clauses stand on
+library-derived — ADR-0073 §4), and the endpoint is the only door: a `:children[]` creation
+SPEC naming `client` or `listener` answers `SCHEMA_NOT_FOUND`. RFC-0014's byte-level clauses
+(the `SPEC`/`NAME`/`config` layout, the catalog reply bytes, the liveness encoding, the gate
+order, the error identities) are normative (Amendment 4); its declaring clauses stand on
 acceptance.
 ```
 
@@ -339,8 +334,8 @@ machine managed automatically (RFC-0014).
 - **There is no lazy *vertex* creation.** A plain data write to an absent or retired
   `/net/<module>/<name>` does not create or revive it — a config-less connection would
   violate the atomicity creation protects. Re-creation is `SPEC`-only. **The only lazy
-  establishment is reconnection.** Since [RFC-0030](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0030-host-api-walks-the-graph-reply-is-a-remote-write.md) §7.1 this needs no exception
-  at all: a data write to a missing address is `not_found` everywhere, local or remote,
+  establishment is reconnection.** This needs no exception at all
+  ([RFC-0030](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0030-host-api-walks-the-graph-reply-is-a-remote-write.md) §7.1): a data write to a missing address is `not_found` everywhere, local or remote,
   unless the parent's owner installed a creation hook, and the net plane installs none.
 - **Refcount gates `DIAL` links.** A *binding* is anything that needs the peer
   reachable — a standing subscription or `await` routed through the link, plus a
@@ -512,8 +507,8 @@ automatic**:
   `config` and are parsed into the transport-private `tr::net::conn_settings_t`, whose
   only accessor hands out a **const** view
   (`transport_vertex_t::settings_of`, `core/include/libtracer/transport_vertex.hpp:transport_vertex_t::settings_of`).
-  The vertex `:settings` core namespace holds nothing to write — RFC-0022 §3.B deleted
-  `settings_t`, so every flat knob name under it answers `SCHEMA_NOT_FOUND`
+  The vertex `:settings` core namespace holds nothing to write — the core has no
+  `settings_t` (RFC-0022 §3.B), so every flat knob name under it answers `SCHEMA_NOT_FOUND`
   caller-independently (`core/src/graph_fields.cpp:field_surface_t::write_settings`), leaving only the read container and
   its reserved `app` subkey (`core/src/graph_fields.cpp:graph_t::read_settings`). Moving a peer therefore means
   retiring the connection (`NAME`) and re-creating it (`SPEC`), which un-routes the link
@@ -538,3 +533,30 @@ automatic**:
   its socket may well still be up, because keep-up-until-loss at refcount 0 is a MAY the
   reference implementation takes — RFC-0014 §4.1. Neither is a state to rely on; take a
   standing binding if you need the peer reachable.)
+
+## History
+
+:::{dropdown} How network formation got here
+- Erratum (2026-08-24): the discovery tuple used to be written `(peer_id, transport_label,
+  transport_address)`. That contradicts a decision already taken
+  ([RFC-0011](../spec/rfcs/0011-node-identity-facet.md) §Alternatives). Text-only — the wire surface
+  does not move.
+- RFC-0014's byte-level clauses are normative since Amendment 4.
+- Since [#1548](https://github.com/avatarsd-llc/libtracer/issues/1548) every built-in point-to-point
+  DIAL kind (`udp`, `tcp`, `ws`) is opted in to `self_heal_dial`, so creation no longer fails when
+  the peer is down.
+- [#492](https://github.com/avatarsd-llc/libtracer/issues/492) S7 (`:children[]` creation retired):
+  the superseded global spelling `write /net:children[] += SPEC{type, name, config}`, with its
+  `client` / `listener` child types and its `role` config override, was **retired**: the reference
+  implementation registers those two child types no longer, so that write now answers
+  `SCHEMA_NOT_FOUND`. There is no migration window. Only the two connection types died; the
+  `:children[]` creation spelling RFC-0014 supersedes is **gone**.
+- A `keepalive` pair had no consumer, so #1666 removed the field that stored it.
+- A routed subscription holds its link's refcount since
+  [#1816](https://github.com/avatarsd-llc/libtracer/issues/1816).
+- [RFC-0030](../spec/rfcs/0030-host-api-walks-the-graph-reply-is-a-remote-write.md) §7.1: since then
+  reconnection as the only lazy establishment needs no exception at all.
+- [RFC-0036](../spec/rfcs/0036-two-rights-fields-are-paths-under-their-vertex.md) retired RFC-0014
+  Amendment 2's `CREATE`/`WRITE` split (the S2c split).
+- RFC-0022 §3.B deleted `settings_t`.
+:::

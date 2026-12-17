@@ -1,5 +1,9 @@
 # graph — vertices, read/write/await, dispatch (L4)
 
+> **Status**: descriptive. It documents the reference C++ implementation; v1 wins on the wire.
+> **Audience**: anyone building a node's graph: registering vertices, reading, writing, awaiting and
+> subscribing.
+
 ```{admonition} In one paragraph
 :class: tip
 The graph is the node. A **`vertex_t`** is a named, addressable slot holding a value
@@ -444,16 +448,12 @@ dispatch-depth signal: no depth cap exists.
 `TRANSPORT_DOWN` is the only member of this table whose point is the **disposition**, not
 the name. Its wire code is TRANSIENT in the registry — *retry may succeed* — while every
 other row here is PERMANENT or (for `BACKPRESSURE` / `TIMEOUT`) transient for a reason the
-caller can already see. Until #929 the built-in transport factories spent `NOT_FOUND` on a
-link that did not come up, so a refused connect went out as `tr::path::not_found` and a
-peer reading the disposition off the code stopped retrying a link that would have come
-back. Nothing before #929 could reach `err_t::TRANSPORT_DOWN` from this side: the map was
-total over a `status_t` that had no member for it.
+caller can already see.
 
 ## Setup-time seams
 
 Five installers configure a graph before frames flow. Each is set once at wiring time,
-from one thread. That is the **doctrine**, and since #1049 it is stated by the API rather
+from one thread. That is the **doctrine**, and it is stated by the API rather
 than requested in a comment: the callback seams are `{fn, ctx}` slots of one
 `graph_hooks_t` aggregate (RFC-0028 D9) — handed to the constructor, or installed later one
 seam at a time with `set_hook` (#2239): a router wired after its graph installs its four and
@@ -520,9 +520,7 @@ struct delivery_drops_t {
 
 The unit is a **delivery, not an event**: an `assign` whose pending mark cannot be allocated
 sheds every subscriber of the vertex, and a truncated snapshot sheds every edge past the inline
-prefix, so each counts once per shed delivery (`1` never stands in for `N`). A HANDLER write
-whose notify clone failed used to be the widest case of this; [#1505](https://github.com/avatarsd-llc/libtracer/issues/1505)
-removed the *clone*, so that shed is now impossible rather than merely counted.
+prefix, so each counts once per shed delivery (`1` never stands in for `N`).
 
 `denied` counts a refusal on **every plane the value-write path is entered from** — an API
 `write`, a `FWD{WRITE}` terminus, and a subscription edge's fan-in gate
@@ -532,8 +530,7 @@ It is therefore *refusals*, not *refusals nobody was told about*: an API caller 
 through could not be summed. `assign`, a control-plane field write and a denied READ are each
 a different right or a different path, and are deliberately not folded in.
 
-No deliverer outside the graph adds to these counters. The one that did, the COMPACT terminus,
-was deleted with `count_external_drop` (#1951); a remote delivery is now a `FWD{WRITE}` that
+No deliverer outside the graph adds to these counters: a remote delivery is a `FWD{WRITE}` that
 meets the graph's own WRITE gate, and the router counts its own losses in `router_stats_t`.
 
 Counted, never enforced: nothing in the library reads them, so a deployment chooses
@@ -790,7 +787,7 @@ one lock hold, because either alone is not a reference: read as two calls they c
 a retire, and the pair would then name the successor tenant's vertex while the caller
 believes it bound the one its operation reached. It does not scan: each vertex carries the
 index of its own slot (#1486), stamped once before the vertex is linked in, and the call
-validates it against the index. Since #2672 that memo shares one word with the vertex's name
+validates it against the index. That memo shares one word with the vertex's name
 length, so it costs no byte; the scan remains only for a vertex no graph slotted, or one past
 the memo's 23 bits.
 
@@ -1074,6 +1071,23 @@ A blocking `await` is a stripe waiter with no `fire`; its deadline is the applic
 :project: libtracer
 :members:
 ```
+
+## History
+
+:::{dropdown} How the graph got here
+- Until #929 the built-in transport factories spent `NOT_FOUND` on a link that did not come up, so a
+  refused connect went out as `tr::path::not_found` and a peer reading the disposition off the code
+  stopped retrying a link that would have come back. Nothing before #929 could reach
+  `err_t::TRANSPORT_DOWN` from this side: the map was total over a `status_t` that had no member for
+  it.
+- Since #1049 the setup-time doctrine is stated by the API rather than requested in a comment.
+- A HANDLER write whose notify clone failed used to be the widest case of a shed delivery;
+  [#1505](https://github.com/avatarsd-llc/libtracer/issues/1505) removed the *clone*, so that shed
+  is now impossible rather than merely counted.
+- The one deliverer outside the graph that added to the drop counters, the COMPACT terminus, was
+  deleted with `count_external_drop` (#1951); a remote delivery is now a `FWD{WRITE}`.
+- Since #2672 the slot-index memo shares one word with the vertex's name length.
+:::
 
 See: [path](path.md), [views](views.md), [status & errors](status.md),
 [security & ACL](security-acl.md), [config](config.md),

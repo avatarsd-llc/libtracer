@@ -1,5 +1,8 @@
 # can — the header-elided CAN stack
 
+> **Status**: descriptive. It documents the reference C++ implementation; v1 wins on the wire.
+> **Audience**: anyone running the CAN stack, or writing a CAN driver for it.
+
 ```{admonition} In one paragraph
 :class: tip
 CAN gets a whole layer of its own because the bus is too narrow for a TLV header:

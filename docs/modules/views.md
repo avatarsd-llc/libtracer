@@ -1,5 +1,8 @@
 # views — zero-copy windows (L1)
 
+> **Status**: descriptive. It documents the reference C++ implementation; v1 wins on the wire.
+> **Audience**: anyone composing or slicing values without copying them.
+
 ```{admonition} In one paragraph
 :class: tip
 A **`view_t`** is a `(segment, offset, length)` window onto real bytes; copying it is
@@ -119,7 +122,7 @@ The `std::optional` return exists to separate two outcomes that a bare `view_t` 
 | engaged, empty | `bytes` was legitimately empty (`heap_alloc(0)` is not called) | proceed; the value is the empty value |
 | engaged, non-empty | an owned copy of `bytes` | proceed |
 
-The RFC 6455 fragment assembler needs no such copy any more: frame ingress receives each
+The RFC 6455 fragment assembler needs no such copy: frame ingress receives each
 fragment straight into its own segment, drawn from the transport's injected backend, and the
 assembler, one module shared by core's WS links and the ESP-IDF httpd link, chains those owning links (`ws_assembler_t::on_piece`,
 `core/include/libtracer/ws_assembler.hpp:ws_assembler_t::on_piece`), so the chaining is pointer-linking and the
@@ -217,6 +220,13 @@ The CAN splitter is the other L1 view producer; it lives with the rest of the CA
 stack on [can](can.md). The lazy, rope-backed *decode* view — what a rope-delivered
 frame becomes on the read side — is L2 and lives on
 [frame-codec](frame-codec.md).
+
+## History
+
+:::{dropdown} How views got here
+- #2141 (frame ingress for the TCP and WS client links): the RFC 6455 fragment assembler needs no
+  such copy any more.
+:::
 
 See: [segment](segment.md), [frame-codec](frame-codec.md), [graph](graph.md),
 [can](can.md),
