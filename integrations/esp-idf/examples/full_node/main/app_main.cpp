@@ -26,8 +26,9 @@
  *     - a WebSocket server and the node's own HTTP on ONE port (#2152, own
  *       WebSocket server on lwIP): `ws_server_transport_t` on a `wait_module_t`
  *       that an application task runs, so no libtracer or HTTP-server task is on
- *       the path; a request that is not an upgrade reaches the application's
- *       raw-HTTP handler, which serves the node's page;
+ *       the path; a request that is not an upgrade reaches the HTTP responder
+ *       (#3194) on the same task, which serves the application's routes: a
+ *       pre-compressed page with its ETag and 304, a redirect and a REST call;
  *     - a publish loop writing the sensor (each write fans out a real
  *       FWD{WRITE} to every remote subscriber), which also runs the WebSocket
  *       server's liveness check from the application's own clock.
@@ -38,8 +39,8 @@
  *       loopback, not an in-process shortcut), then drives the consumer
  *       surface end to end: FWD{READ} → reply; `:subscribers[]` subscribe →
  *       latch delivery; device writes → remote fan-out observed via
- *       `graph.await` on the host side; then fetches the node's page with a
- *       plain GET on the WebSocket port.
+ *       `graph.await` on the host side; then fetches the node's pages and
+ *       makes its REST call on the WebSocket port.
  *
  * On the `linux` target the app exits 0/1 with the self-proof (the CI gate);
  * on a chip it parks in the publish loop, so a real host on the LAN (Wi-Fi
@@ -63,6 +64,7 @@
 #include <mutex>
 #include <optional>
 #include <span>
+#include <string>
 #include <string_view>
 #include <thread>
 #include <type_traits>
@@ -71,6 +73,7 @@
 
 #include "libtracer/byteorder.hpp"
 #include "libtracer/fwd_router.hpp"
+#include "libtracer/http_responder.hpp"
 #include "libtracer/mem_heap.hpp"
 #include "libtracer/mem_pool.hpp"
 #include "libtracer/mem_source.hpp"
@@ -107,24 +110,86 @@ constexpr std::uint16_t kNodePort = 47301;
 /** @brief The device's WebSocket and HTTP port: one port, one origin for both. */
 constexpr std::uint16_t kWebPort = 47380;
 
-/** @brief The node's page, what a plain GET on the WebSocket port answers. */
-constexpr std::string_view kPage =
-    "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 10\r\n"
-    "Connection: close\r\n\r\nfull node\n";
+/**
+ * @name the node's HTTP, on the WebSocket port (#3194)
+ *
+ * `tr::net::http_server_t` takes every request the WebSocket server's raw-HTTP seam passes on and
+ * serves it on the application's wait module. Its routes show what a node serves: a
+ * pre-compressed page with its ETag and 304, a redirect and a REST call.
+ */
+
+/** @brief The node's page, stored gzip-compressed: it is sent as it is, with
+ *         `Content-Encoding: gzip`, and the browser inflates it. */
+constexpr unsigned char kIndexGz[] = {
+    0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x03, 0x4d, 0xc8, 0x41, 0x0a, 0x80, 0x30,
+    0x0c, 0x05, 0xd1, 0xbd, 0xa7, 0xa8, 0x27, 0x08, 0xee, 0xbf, 0xb9, 0x4b, 0xb0, 0x29, 0x2d, 0xa4,
+    0x36, 0x48, 0x5c, 0x78, 0x7b, 0x05, 0x41, 0xdc, 0xcd, 0x3c, 0xcc, 0x79, 0x6c, 0x71, 0xb9, 0xa6,
+    0x1a, 0xdd, 0x18, 0xd1, 0xc2, 0x94, 0xcb, 0x69, 0x96, 0xf6, 0x91, 0x15, 0xf4, 0x02, 0xea, 0xf2,
+    0xc7, 0xe7, 0xe0, 0x0c, 0x49, 0xf5, 0xd0, 0xb2, 0x92, 0x78, 0xa3, 0xd0, 0xee, 0xfc, 0x15, 0x48,
+    0x18, 0xe4, 0x3c, 0xdd, 0xc8, 0x2a, 0xad, 0xa8, 0x60, 0x00, 0x00, 0x00};
+
+/** @brief The plain-text page `GET /text` answers. */
+constexpr std::string_view kPlainPage = "full node\n";
+
+/** @brief The newest sensor value, for the REST call; the publish loop writes it. */
+std::atomic<std::uint32_t> g_last_temp{0};
+
+/** @brief The node's HTTP connections: each request head is read into a 1536-byte buffer,
+ *         which bounds it (431 past it) and holds each response head. */
+constexpr std::size_t kHttpBuffer = 1536;
+/** @brief Concurrent HTTP connections; a browser's idle ones are reused for newcomers. */
+constexpr std::size_t kHttpConns = 4;
+/** @brief The page's entity tag: a browser that holds this copy asks with If-None-Match and
+ *         gets 304. A real node derives it from the image it serves. */
+constexpr std::string_view kIndexEtag = "\"full-node-1\"";
 
 /**
- * @brief The application's raw-HTTP handler (`ws_http_seam_t`): every request on the
- *        WebSocket port that is not an upgrade, with its socket, on the server's driving
- *        task. A real node would route on the request line (its pages, its OTA upload); this
- *        one answers its one page and closes.
+ * @brief The application's HTTP: its routes, and per connection the room a REST answer needs.
+ *        Every callback runs on the web task, which drives the wait module.
+ *
+ * Requests carry no body here (the responder refuses one 413): data reaches the node over its
+ * WebSocket sessions, as graph writes.
  */
-void serve_page(void*, int fd, std::span<const std::byte>) {
-    (void)::send(fd, kPage.data(), kPage.size(), 0);
-    ::close(fd);
-}
+struct web_app_t {
+    /** @brief One connection's state, reached through its `user` pointer: the body of its REST
+     *         answer, lent to the connection until its next request. */
+    struct conn_t {
+        std::array<char, 32> reply{}; /**< @brief The JSON text. */
+    };
+    std::array<conn_t, kHttpConns> conns{};
 
-/** @brief A plain GET on the WebSocket port: what the node's HTTP answered. */
-std::string fetch_page() {
+    static std::span<const std::byte> text(std::string_view s) {
+        return {reinterpret_cast<const std::byte*>(s.data()), s.size()};
+    }
+
+    static void head(void*, tr::net::http_conn_t& c, const tr::net::http_request_t& req) {
+        const std::string_view t = req.method == "GET" ? req.target : std::string_view{};
+        if (t == "/") {
+            c.respond(302, "Location: /index.html\r\n");
+        } else if (t == "/index.html" && req.header("if-none-match") == kIndexEtag) {
+            c.respond(304, "ETag: \"full-node-1\"\r\n");
+        } else if (t == "/index.html") {
+            c.respond(200,
+                      "Content-Type: text/html\r\nContent-Encoding: gzip\r\n"
+                      "ETag: \"full-node-1\"\r\nCache-Control: no-cache\r\n",
+                      std::as_bytes(std::span(kIndexGz)));
+        } else if (t == "/text") {
+            c.respond(200, "Content-Type: text/plain\r\n", text(kPlainPage));
+        } else if (t == "/api/temp") {
+            auto& reply = static_cast<conn_t*>(c.user)->reply;
+            const int n = std::snprintf(reply.data(), reply.size(), "{\"temp\":%" PRIu32 "}\n",
+                                        g_last_temp.load(std::memory_order_relaxed));
+            c.respond(200, "Content-Type: application/json\r\n",
+                      text({reply.data(), static_cast<std::size_t>(n)}));
+        } else {
+            c.respond(404, "Content-Type: text/plain\r\n", text("no such page\n"));
+        }
+    }
+};
+
+/** @brief Send @p request on the WebSocket port, with `Connection: close` among its headers,
+ *         and read what the node's HTTP answered until it closes. */
+std::string http_exchange(std::string_view request) {
     const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0) return {};
     sockaddr_in addr{};
@@ -133,9 +198,12 @@ std::string fetch_page() {
     addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     std::string out;
     if (::connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0) {
-        constexpr std::string_view kGet = "GET / HTTP/1.1\r\nHost: node\r\n\r\n";
-        (void)::send(fd, kGet.data(), kGet.size(), 0);
-        char buf[128];
+        for (std::size_t at = 0; at < request.size();) {
+            const ssize_t n = ::send(fd, request.data() + at, request.size() - at, 0);
+            if (n <= 0) break;
+            at += static_cast<std::size_t>(n);
+        }
+        char buf[512];
         for (ssize_t n; (n = ::recv(fd, buf, sizeof(buf), 0)) > 0;)
             out.append(buf, static_cast<std::size_t>(n));
     }
@@ -368,9 +436,20 @@ struct device_node_t {
     /** @brief The node's wait module: the application's task below runs it, and every
      *         WebSocket session is read, answered and written on that task. */
     tr::net::wait_module_t wait;
+    /** @brief The node's HTTP routes and their per-connection state. */
+    web_app_t web_app;
+    /** @brief Its callbacks, which every HTTP connection shares. */
+    tr::net::http_handler_t web_handler{.head = &web_app_t::head, .ctx = &web_app};
+    /** @brief The HTTP connections, in this node's own memory, served on @ref wait . */
+    tr::net::http_server_t<kHttpBuffer, kHttpConns> http{wait, web_handler};
+    /** @brief Each connection's `user` names its state, before the server below listens. */
+    bool http_bound = [this] {
+        for (std::size_t i = 0; i < kHttpConns; ++i) http.conns()[i].user = &web_app.conns[i];
+        return true;
+    }();
     /** @brief The WebSocket server, its HTTP on the same port. */
     tr::net::ws_server_transport_t web{
-        kWebPort, tr::net::ws_server_config_t{.wait = &wait, .http = {.fn = &serve_page}}};
+        kWebPort, tr::net::ws_server_config_t{.wait = &wait, .http = http.seam()}};
     /** @brief The application's task that drives @ref wait. */
     std::thread web_task{[this] { wait.run(); }};
 #endif
@@ -403,6 +482,9 @@ struct device_node_t {
     }
 
     bool write_sensor(std::uint32_t v) {
+#if defined(CONFIG_LIBTRACER_WS_SERVER)
+        g_last_temp.store(v, std::memory_order_relaxed);
+#endif
         return graph.write(*sensor, owned(b_value_u32(v))).has_value();
     }
 };
@@ -535,11 +617,29 @@ int run_host_probe(device_node_t& dev) {
           "the bound config_t::frame_observer_t observed inbound frames");
 
 #if defined(CONFIG_LIBTRACER_WS_SERVER)
-    // 5) The node's HTTP on its WebSocket port (#2152): a plain GET reaches the application's
-    //    handler on the server's driving task, and its page comes back.
+    // 5) The node's HTTP on its WebSocket port (#2152, #3194): each request reaches the
+    //    application's routes on the web task, through the HTTP responder.
     check(dev.web.ok(), "the WebSocket server listens");
-    check(fetch_page().ends_with("full node\n"),
+    check(http_exchange("GET /text HTTP/1.1\r\nConnection: close\r\n\r\n").ends_with("full node\n"),
           "a GET on the WebSocket port is answered by the application's page");
+    check(http_exchange("GET / HTTP/1.1\r\nConnection: close\r\n\r\n")
+                  .find("Location: /index.html\r\n") != std::string::npos,
+          "the root redirects to the page, 302");
+    const std::string page = http_exchange("GET /index.html HTTP/1.1\r\nConnection: close\r\n\r\n");
+    check(page.find("Content-Encoding: gzip\r\n") != std::string::npos &&
+              page.ends_with(
+                  std::string_view(reinterpret_cast<const char*>(kIndexGz), sizeof(kIndexGz))),
+          "the pre-compressed page is sent as stored, with Content-Encoding: gzip");
+    check(http_exchange("GET /index.html HTTP/1.1\r\nIf-None-Match: \"full-node-1\"\r\n"
+                        "Connection: close\r\n\r\n")
+              .starts_with("HTTP/1.1 304 "),
+          "a browser holding the page's tag gets 304");
+    check(http_exchange("GET /api/temp HTTP/1.1\r\nConnection: close\r\n\r\n").find("{\"temp\":") !=
+              std::string::npos,
+          "the REST call answers the sensor's value as JSON");
+    check(http_exchange("POST /api/temp HTTP/1.1\r\nContent-Length: 2\r\n\r\n")
+              .starts_with("HTTP/1.1 413 "),
+          "a request with a body is refused 413");
 #endif
 
     return g_failures;

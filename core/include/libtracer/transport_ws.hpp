@@ -223,6 +223,8 @@ struct ws_auth_seam_t {
  * connection. The call runs on the server's driving thread, so it must not block: answer
  * what fits, or attach the socket to the same `wait_module_t` as a source of its own and
  * serve it on the readiness that module reports. With no @ref fn the connection is closed.
+ * `http_responder.hpp` (#3194) does that work: `tr::net::http_server_t::seam` is such a
+ * handler.
  */
 struct ws_http_seam_t {
     /** @brief The handler: @p ctx , the connection's socket @p fd (non-blocking, now the
