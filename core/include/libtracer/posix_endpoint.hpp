@@ -1344,15 +1344,10 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
         return nullptr;
     }
 
-    /** @brief Count @p r, the result of sending @p rec, into @p c : the record itself as
-     *         taken or shed, and every older frame it displaced or abandoned as shed. */
-    static void count_tx(session_counters_t& c, const egress_result_t& r,
-                         std::span<const ::iovec> rec) noexcept;
-
-    /** @brief The `sent` of a kind whose sessions keep no counters: nothing. */
-    struct ignore_sent_t {
-        /** @brief Count nothing. */
-        void operator()(session_base_t&, const egress_result_t&) const noexcept {}
+    /** @brief The `counters` of a kind whose sessions keep none: no session's. */
+    struct no_counters_t {
+        /** @brief None. */
+        session_counters_t* operator()(session_base_t&) const noexcept { return nullptr; }
     };
 
     /** @brief A session closed holding the frames @p lost counts, by a socket error on its
@@ -1405,12 +1400,13 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
      * @param epoch The link's epoch the record is for (`link_epoch_t::of`, read at the send's
      *              entry): asked per session inside its egress; once the epoch has moved, the
      *              record is shed, counted.
-     * @param sent  Told each open session and what its egress did with the record, so a
-     *              kind that counts per session does so with no dispatch.
+     * @param counters Each open session's traffic counters, or null: a kind whose sessions
+     *              keep them names them here, where its session type is known, so the send
+     *              path dispatches nothing.
      */
-    template <class Sent = ignore_sent_t>
+    template <class Counters>
     void broadcast(std::span<const ::iovec> rec, const graph::value_t* value,
-                   const graph::delivery_lane_t& lane, std::uint32_t epoch, Sent&& sent = Sent{}) {
+                   const graph::delivery_lane_t& lane, std::uint32_t epoch, Counters counters) {
         // ONE shared frame for the whole fan-out, built only if some peer has to wait for it
         // (ADR-0087 §2). No lock (#2263): the chain only ever grows and its slots are never
         // freed, so a loaded slot stays walkable, and the egress role, not peers_m_, is what
@@ -1421,23 +1417,27 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
         for (session_base_t* s = first_.load(std::memory_order_acquire); s != nullptr;
              s = s->next.load(std::memory_order_acquire)) {
             if (s->open.load(std::memory_order_acquire))
-                sent(*s, send_one(*s, once, rec, lane, epoch_.word(), epoch));
+                send_one(*s, once, rec, lane, epoch_.word(), epoch, counters(*s));
             else
                 unopened += s->fd.load(std::memory_order_relaxed) >= 0;
         }
         if (unopened != 0) count_unopened(unopened);
     }
 
+    /** @brief @ref broadcast for a kind whose sessions keep no counters. */
+    void broadcast(std::span<const ::iovec> rec, const graph::value_t* value,
+                   const graph::delivery_lane_t& lane, std::uint32_t epoch);
+
     /**
      * @brief Send one record to ONE session through its egress — the directed facades'
      *        door. Parameters as @ref broadcast; a departed session sheds, counted.
      * @param tenancy The generation of the session the record is for (#2911). Once the
      *                slot holds another generation the record is shed, counted.
-     * @return What the session's egress did with the record.
+     * @param counters @p s 's traffic counters, or null (see @ref broadcast).
      */
-    egress_result_t send_session(session_base_t& s, std::span<const ::iovec> rec,
-                                 const graph::value_t* value, const graph::delivery_lane_t& lane,
-                                 std::uint32_t tenancy);
+    void send_session(session_base_t& s, std::span<const ::iovec> rec, const graph::value_t* value,
+                      const graph::delivery_lane_t& lane, std::uint32_t tenancy,
+                      session_counters_t* counters = nullptr);
 
     /**
      * @brief A retained send's record laid out on the stack for @p server's `send_record`; a
@@ -1688,10 +1688,11 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
     /** @brief One record to @p s through its egress, every write nonblocking: @p rec direct
      *         when @p s is idle, else the shared frame @p frame builds, in @p lane. Shed
      *         unless @p word, the session's generation or the link's epoch, still holds
-     *         @p want. */
-    egress_result_t send_one(session_base_t& s, function_ref_t<egress_frame_t*()> frame,
-                             std::span<const ::iovec> rec, const graph::delivery_lane_t& lane,
-                             const std::atomic<std::uint32_t>& word, std::uint32_t want);
+     *         @p want. What it did is counted into @p counters when there are any. */
+    void send_one(session_base_t& s, function_ref_t<egress_frame_t*()> frame,
+                  std::span<const ::iovec> rec, const graph::delivery_lane_t& lane,
+                  const std::atomic<std::uint32_t>& word, std::uint32_t want,
+                  session_counters_t* counters);
 
     /** @brief Count @p n sessions a broadcast found not yet open as shed (#2970). */
     void count_unopened(std::size_t n) noexcept;
