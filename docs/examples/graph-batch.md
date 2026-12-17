@@ -22,7 +22,7 @@ pushes it both ways a graph can.
 - **Pushing is the ordinary write path.** Compose, swap the value in with `assign`, call
   `propagate`. There is no batch-specific operation.
 
-The rules for the record are in [the BATCH registry entry](../reference/05-protocol-tlvs.md)
+The rules for the record are in [the BATCH registry entry](../reference/05-protocol-tlvs.md#user-range-0x80--0xff)
 and [reference 22](../reference/22-backpressure-and-sizing.md) on sizing.
 
 ## Source
