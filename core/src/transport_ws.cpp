@@ -383,14 +383,12 @@ void ws_server_transport_t::send_record(session_base_t* to,
     // Every idle peer writes this ONE gather (read-only, #932), and a peer that has to wait
     // gets one shared frame of it in that vertex's ring; sheds and stalls are counted.
     const std::span<const ::iovec> rec(vec, n);
-    // Every session here is a session_t: its counters are counted with no dispatch.
-    const auto count = [rec](session_base_t& s, const egress_result_t& r) {
-        count_tx(static_cast<session_t&>(s).counters, r, rec);
-    };
+    // Every session here is a session_t: its counters are named with no dispatch.
+    const auto counters = [](session_base_t& s) { return &static_cast<session_t&>(s).counters; };
     if (to == nullptr)
-        broadcast(rec, value, lane, tenancy, count);
+        broadcast(rec, value, lane, tenancy, counters);
     else  // shed unless it is still this generation
-        count(*to, send_session(*to, rec, value, lane, tenancy));
+        send_session(*to, rec, value, lane, tenancy, counters(*to));
 }
 
 void ws_server_transport_t::peer_endpoint_t::send(std::span<const std::byte> frame) {
@@ -589,9 +587,8 @@ void ws_server_transport_t::control(session_t& s, ws::opcode_t op,
     std::array<std::byte, ws::kMaxServerControlFrame> frame_bytes{};
     const std::size_t len = ws::encode_server_control(frame_bytes, op, payload);
     const ::iovec v{frame_bytes.data(), len};
-    const std::span<const ::iovec> rec(&v, 1);
-    count_tx(s.counters,
-             send_session(s, rec, nullptr, {}, s.gen_seq.load(std::memory_order_relaxed)), rec);
+    send_session(s, std::span<const ::iovec>(&v, 1), nullptr, {},
+                 s.gen_seq.load(std::memory_order_relaxed), &s.counters);
 }
 
 void ws_server_transport_t::close_with(session_t& s, std::uint16_t code, bool shut) {

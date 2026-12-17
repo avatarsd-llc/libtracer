@@ -830,11 +830,10 @@ std::uint64_t slot_server_t::sweep(std::uint64_t now, std::uint64_t deadline) {
     return sw.next;
 }
 
-egress_result_t slot_server_t::send_one(session_base_t& s, function_ref_t<egress_frame_t*()> frame,
-                                        std::span<const ::iovec> rec,
-                                        const graph::delivery_lane_t& lane,
-                                        const std::atomic<std::uint32_t>& word,
-                                        std::uint32_t want) {
+void slot_server_t::send_one(session_base_t& s, function_ref_t<egress_frame_t*()> frame,
+                             std::span<const ::iovec> rec, const graph::delivery_lane_t& lane,
+                             const std::atomic<std::uint32_t>& word, std::uint32_t want,
+                             session_counters_t* counters) {
     // The fd is read INSIDE the writer role: accept opens the egress only after publishing
     // it, and teardown closes the egress (waiting the role out) before resetting it.
     const auto fd = [&s] { return s.fd.load(std::memory_order_relaxed); };
@@ -851,29 +850,29 @@ egress_result_t slot_server_t::send_one(session_base_t& s, function_ref_t<egress
         [&] { return word.load(std::memory_order_acquire) == want; });
     note_egress(r);
     resume_reads(s, s.egress);
-    return r;
-}
-
-void slot_server_t::count_tx(session_counters_t& c, const egress_result_t& r,
-                             std::span<const ::iovec> rec) noexcept {
+    if (counters == nullptr) return;
     std::uint32_t bytes = 0;
     for (const ::iovec& v : rec) bytes += static_cast<std::uint32_t>(v.iov_len);
     const bool took = r.shed == r.displaced + r.abandoned;  // this call's own frame
-    c.tx_frames.fetch_add(took ? 1U : 0U, std::memory_order_relaxed);
-    c.tx_bytes.fetch_add(took ? bytes : 0U, std::memory_order_relaxed);
-    c.tx_drops.fetch_add(r.shed, std::memory_order_relaxed);
+    counters->tx_frames.fetch_add(took ? 1U : 0U, std::memory_order_relaxed);
+    counters->tx_bytes.fetch_add(took ? bytes : 0U, std::memory_order_relaxed);
+    counters->tx_drops.fetch_add(r.shed, std::memory_order_relaxed);
 }
 
 void slot_server_t::count_unopened(std::size_t n) noexcept { drops_.count_dropped_tx(n); }
 
-egress_result_t slot_server_t::send_session(session_base_t& s, std::span<const ::iovec> rec,
-                                            const graph::value_t* value,
-                                            const graph::delivery_lane_t& lane,
-                                            std::uint32_t tenancy) {
+void slot_server_t::broadcast(std::span<const ::iovec> rec, const graph::value_t* value,
+                              const graph::delivery_lane_t& lane, std::uint32_t epoch) {
+    broadcast(rec, value, lane, epoch, no_counters_t{});
+}
+
+void slot_server_t::send_session(session_base_t& s, std::span<const ::iovec> rec,
+                                 const graph::value_t* value, const graph::delivery_lane_t& lane,
+                                 std::uint32_t tenancy, session_counters_t* counters) {
     ::tr::detail::fire_fault_hook<detail::directed_send_hook_t>();
     egress_once_t once([&] { return frame_of(rec, value); });
     // Shed, counted, unless the session still holds this generation.
-    return send_one(s, once, rec, lane, s.gen_seq, tenancy);
+    send_one(s, once, rec, lane, s.gen_seq, tenancy, counters);
 }
 
 void slot_server_t::flush_peer(session_base_t& s) {
