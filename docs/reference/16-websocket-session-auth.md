@@ -148,9 +148,11 @@ So the window is bounded. The server reads no clock and runs no timer for it. Th
 application's liveness check, `ws_server_transport_t::sweep(now, deadline)`, the same call
 that closes frozen peers on every stream transport, stamps each pending session with the
 first `now` that sees it, and the first later call whose `now` is more than the auth window
-(`config_t::kWsAuthWindow`, a compile-time value, 10 s by default) past that stamp closes it with `4408`. The
-window is the server's own, judged apart from the `deadline` the call passes for frozen peers,
-so an application can bound authentication at 10 s and liveness at a minute with one call. A node whose application never makes the check leaves such a session until it departs.
+(`config_t::kWsAuthWindow`, a compile-time value, 10 s by default) past that stamp closes it
+with `4408`. The window is the server's own, judged apart from the `deadline` the call passes
+for frozen peers, so an application can bound authentication at 10 s and liveness at a minute
+with one call. A node whose application never makes the check leaves such a session until it
+departs.
 
 - **The deadline is not extended by the peer's own traffic.** A multi-frame handshake gets
   the whole window for *all* of its frames. A peer that could refresh the deadline by
@@ -207,7 +209,65 @@ then, written or not.
 
 A handshake refused after its upgrade (`REFUSE_AFTER_UPGRADE`) reads the code the
 application configured (`ws_admission_seam_t::refusal_close_code`, `1013` "try again later"
-unless set), because a browser's `WebSocket` hides the HTTP status of a refused upgrade.
+unless set) and, after it, `refusal_close_reason` when one is set (at most 123 bytes, read by a
+browser as `CloseEvent.reason`), because a browser's `WebSocket` hides the HTTP status of a
+refused upgrade. A connection past `max_peers` is closed at its accept, before any byte of its
+request is read, so it hears no code: an application that wants every refusal to carry one
+admits past its own limit and refuses there (below).
+
+## Driving the server from the application
+
+With `ws_server_config_t::wait` set, the server owns no thread: the application's own loop
+drives the node's `wait_module_t` one pass at a time with `run_once(timeout_ms)`, and makes the
+liveness check from the same loop. The module reads no clock, so the timeout comes from the
+application's `now` and the due time the last check answered. Three patterns, in one sketch:
+
+```cpp
+// Busy refusal and a soft peer reserve: the hook sees the request before the 101.
+constexpr std::size_t kTabs = 6, kReserved = 2, kSpare = 1;  // max_peers = 9
+std::size_t g_tabs = 0;  // the app counts its own admits and its own departures
+
+ws_admission_t admit(void*, int, std::span<const std::byte> request) {
+    if (is_peer_node(request)) return ws_admission_t::ADMIT_AUTHENTICATED;  // header credential
+    if (g_tabs >= kTabs) return ws_admission_t::REFUSE_AFTER_UPGRADE;  // 1013, with a reason
+    ++g_tabs;  // the application decrements it when that tab's session departs
+    return ws_admission_t::ADMIT;
+}
+
+wait_module_t wait;
+ws_server_transport_t web{80, {.max_peers = kTabs + kReserved + kSpare,
+                               .wait = &wait,
+                               .admission = {.fn = &admit,
+                                             .refusal_close_reason = "busy; retry in 5 s"}}};
+
+void app_loop() {  // the application's one task
+    std::uint64_t check_at = 0;
+    for (;;) {
+        const std::uint64_t now = app_now_ms();  // the application's clock, not libtracer's
+        if (now >= check_at) {
+            (void)web.sweep(now, now - kFrozenWindowMs);
+            check_at = now + kAuthWindowMs / 2;  // every half auth window is enough
+        }
+        const std::uint64_t due = std::min(check_at, app_next_due());
+        if (!wait.run_once(static_cast<std::uint32_t>(due - std::min(due, now))))
+            break;  // stop() was called
+        app_work();  // the application's own sockets can be sources on `wait` too
+    }
+}
+```
+
+- **The pass.** `run_once` waits at most its timeout, dispatches what is ready, and returns;
+  a wake from another thread (an attach, a write armed by a sender, `stop`) ends the wait
+  early. `run()` is the same pass in a loop, for an application that gives the module a task.
+- **Busy refusal.** A connection past `max_peers` is closed before its request is read, so it
+  can carry no code. Leaving `kSpare` slots above the application's own limit lets the hook
+  refuse after the upgrade instead: `1013` and the reason. Each spare costs one session while
+  the refusal goes out.
+- **The peer reserve is soft.** The hook keeps `kReserved` slots free of tabs, so a peer node
+  finds one. Before its request is read a connection already holds a slot, so a burst of tab
+  connects can hold the reserved slots for as long as their handshakes take; the liveness
+  check's frozen-peer rule closes one that stops sending its request. A guarantee would need
+  the peer nodes on a listener of their own.
 
 ## Observability
 

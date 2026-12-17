@@ -298,15 +298,38 @@ class wait_module_t {
      */
     void pause_reads(wait_source_t& s, bool on) noexcept;
 
-    /**
-     * @brief Dispatch ready sources until @ref stop is called. The caller's thread is the node's
-     * I/O context, and every callback runs on it.
-     *
-     * Blocks with no timeout between passes. Returns at once if @ref stop was already called.
-     */
-    void run() noexcept;
+    /** @brief The longest wait @ref run_once takes, in milliseconds (about 24.8 days): what
+     *         @ref run passes. */
+    static constexpr std::uint32_t kWaitForever = 0x7FFF'FFFFU;
 
-    /** @brief Make @ref run return: wakes it if it is blocked. Idempotent. */
+    /**
+     * @brief Dispatch ready sources until @ref stop is called: @ref run_once, again and again,
+     *        with @ref kWaitForever. The caller's thread is the node's I/O context, and every
+     *        callback runs on it. Returns at once if @ref stop was already called.
+     */
+    void run() noexcept {
+        while (run_once(kWaitForever)) {
+        }
+    }
+
+    /**
+     * @brief One pass: wait up to @p timeout_ms for a ready source or a wake, dispatch what is
+     *        ready, and return, so an application loop of its own drives the module.
+     *
+     * The caller's thread is the node's I/O context for the pass, and every callback runs on
+     * it; @ref run is the same pass in a loop, so one thread at a time calls either. The
+     * module reads no clock: the caller derives @p timeout_ms from its own, for example from
+     * the next due time a server's `sweep` answered. A wake from another thread (an attach,
+     * a write interest armed, a @ref stop) ends the wait early. Returns at once with nothing
+     * dispatched on a timeout, an interrupted wait or a pass whose sources were not ready.
+     *
+     * @param timeout_ms The longest wait, in milliseconds; 0 only looks.
+     * @retval false @ref stop was called: nothing was waited for or dispatched.
+     */
+    bool run_once(std::uint32_t timeout_ms) noexcept;
+
+    /** @brief Make @ref run return, and every later @ref run_once answer false: wakes a
+     *         blocked pass. Idempotent. */
     void stop() noexcept;
 
    private:

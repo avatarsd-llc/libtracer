@@ -104,7 +104,7 @@ std::uint8_t ready_of(int fd, const fd_set& rd, const fd_set& wr) noexcept {
 wait_module_t::wait_module_t() noexcept : fd_{open_doorbell(), -1} { fd_[1] = fd_[0]; }
 
 wait_module_t::~wait_module_t() {
-    if (fd_[0] >= 0) ::close(fd_[0]);
+    ::close(fd_[0]);  // -1 when the doorbell never opened: EBADF, nothing closed
 }
 
 bool wait_module_t::attach(wait_source_t& s) noexcept {
@@ -135,8 +135,10 @@ void wait_module_t::disarm(wait_source_t& s) noexcept {
         for (wait_source_t* p = head_; p != &s; p = link_of(*p).load(std::memory_order_relaxed))
             at = p;
         wait_source_t* const after = link_of(s).load(std::memory_order_relaxed);
-        if (at == nullptr) head_ = after;
-        if (at != nullptr) link_of(*at).store(after, std::memory_order_relaxed);
+        if (at == nullptr)
+            head_ = after;
+        else
+            link_of(*at).store(after, std::memory_order_relaxed);
         s.attached.store(false, std::memory_order_relaxed);
         gen_.fetch_add(1);  // seq_cst: the other half of fire_marked's handshake
     }
@@ -165,11 +167,12 @@ void wait_module_t::pause_reads(wait_source_t& s, bool on) noexcept {
     if (flip_interest(s, wait_source_t::kReadsPaused, on)) ring();
 }
 
-void wait_module_t::run() noexcept {
+bool wait_module_t::run_once(std::uint32_t timeout_ms) noexcept {
+    if (stopping_.load()) return false;
     const callback_thread_scope_t delivering;
     g_driving = this;
-    std::unique_lock lock(m_);
-    while (!stopping_.load()) {
+    {
+        std::unique_lock lock(m_);
         // Rebuild under the lock, where the list changes: the sets are the doorbell and every
         // attached socket, with write interest where it is armed.
         const std::uint32_t seen = gen_.load();
@@ -189,7 +192,10 @@ void wait_module_t::run() noexcept {
             top = std::max(top, fd);
         }
         lock.unlock();
-        int left = ::select(top + 1, &rd, &wr, nullptr, nullptr);
+        // The caller's timeout, read from no clock: a pass that finds nothing ready returns.
+        ::timeval tv{.tv_sec = static_cast<decltype(tv.tv_sec)>(timeout_ms / 1000U),
+                     .tv_usec = static_cast<decltype(tv.tv_usec)>(timeout_ms % 1000U * 1000U)};
+        int left = ::select(top + 1, &rd, &wr, nullptr, &tv);
         // A socket closed while still attached fails the whole wait (EBADF): each source then
         // hears whether its own socket is the bad one, as a hang-up its read reports, so a
         // link that broke the detach-before-close rule is told rather than spun on. An
@@ -221,9 +227,9 @@ void wait_module_t::run() noexcept {
             if (!live) break;
             s = next;
         }
-        lock.lock();
     }
     g_driving = nullptr;
+    return true;
 }
 
 void wait_module_t::stop() noexcept {

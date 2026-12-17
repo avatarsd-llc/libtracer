@@ -15,6 +15,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cerrno>
@@ -213,6 +214,30 @@ void test_refuse_after_upgrade() {
     check(c.closed(), "and the connection ended");
     check(server.stats().peers_refused == 1, "counted as refused");
     check(listed(server) == 0, "it was never listed");
+}
+
+void test_refusal_reason() {
+    std::printf("-- the refusal close carries the configured reason after its code\n");
+    for (const std::size_t len : {std::size_t{18}, std::size_t{200}}) {
+        app_t app;
+        app.verdict = ws_admission_t::REFUSE_AFTER_UPGRADE;
+        const std::string reason =
+            len == 18 ? std::string("busy; retry in 5 s") : std::string(len, 'r');
+        tr::net::ws_server_config_t cfg = config_of(app);
+        cfg.admission.refusal_close_reason = reason;
+        ws_server_transport_t server{0, cfg};
+        client_t c{server.local_port()};
+        check(c.upgraded(), "the 101 went out");
+        const client_t::frame_t f = c.next();
+        const std::size_t want = std::min(len, ws_server_transport_t::kMaxCloseReason);
+        check(f.op == 0x8 && f.payload.size() == 2 + want, "a CLOSE of the code and the reason");
+        check(f.payload.size() >= 2 && std::uint8_t(f.payload[0]) == 0x03 &&
+                  std::uint8_t(f.payload[1]) == 0xF5,
+              "the code is the default 1013");
+        check(f.payload.substr(2) == reason.substr(0, want),
+              len == 18 ? "the reason follows it" : "a reason past 123 B is cut there");
+        check(c.closed(), "and the connection ended");
+    }
 }
 
 void test_pending_gets_nothing_until_accepted() {
@@ -416,6 +441,7 @@ int main() {
     std::printf("== #2152: WebSocket admission and in-band authentication ==\n");
     test_admission_refuses();
     test_refuse_after_upgrade();
+    test_refusal_reason();
     test_pending_gets_nothing_until_accepted();
     test_reject_closes();
     test_illegal_subject_is_a_reject();
