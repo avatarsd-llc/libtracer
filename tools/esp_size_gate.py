@@ -163,7 +163,8 @@ TRANSPORT_ROWS = (
     # the session, and a close waits out another thread's write. Static RAM unchanged.
     # 11,764 -> 11,930 B (+166, #2152, ruled with the row above): a sender lifts the read
     # pause and shuts a closed session inside the writer role. Static RAM unchanged.
-    ("socket endpoint (shared by UDP and TCP)", ("posix_endpoint", "socket_send_lwip"), 11930,
+    # 11,930 -> 11,900 B (-30, #2152): with_role claims once and never loops.
+    ("socket endpoint (shared by UDP and TCP)", ("posix_endpoint", "socket_send_lwip"), 11900,
      None),
     ("CAN (transport_can + TWAI link)", ("transport_can", "twai_link", "socketcan_link_stub"),
      None, "compiled, not linked: full_node creates no CAN connection, so --gc-sections drops it"),
