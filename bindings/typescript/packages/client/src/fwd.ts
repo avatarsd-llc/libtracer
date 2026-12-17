@@ -22,7 +22,7 @@
 
 import { TYPE, encode, decode } from '@avatarsd-llc/libtracer';
 import type { Opt, Tlv } from '@avatarsd-llc/libtracer';
-import { opt, pathTlv, nameTlv, firstChild } from './tlv.js';
+import { opt, pathTlv, chainTlv, nameTlv, firstChild } from './tlv.js';
 
 /** @brief FWD `op` discriminant (RFC-0004 §B — the first child, a VALUE u8). */
 export const FWD_OP = Object.freeze({
@@ -352,8 +352,11 @@ export function encodeField(field: string | FieldLevel[]): Uint8Array {
 export interface FwdRequest {
   /** @brief The operation (a {@link FWD_OP} value). */
   readonly op: number;
-  /** @brief Forward route: the unresolved destination path segments (the PATH `dst`). */
-  readonly dst: string[];
+  /**
+   * @brief Forward route: the destination path segments, or the packed body of a chain a reply
+   * taught (RFC-0029 §6.2, `learnedChain` in `./tlv.ts`), spelled verbatim as the PATH `dst`.
+   */
+  readonly dst: string[] | Uint8Array;
   /** @brief Accumulated return route: the originator's reply endpoint segments (the PATH `src`). */
   readonly src: string[];
   /** @brief Optional `:field` selector (string or levels). */
@@ -391,7 +394,7 @@ function payloadNode(payload: Uint8Array): Tlv {
  * @returns the encoded FWD TLV bytes (one complete frame)
  */
 export function encodeFwd(req: FwdRequest): Uint8Array {
-  const children: Tlv[] = [valueU8(req.op), pathTlv(req.dst)];
+  const children: Tlv[] = [valueU8(req.op), req.dst instanceof Uint8Array ? chainTlv(req.dst) : pathTlv(req.dst)];
   if (req.field !== undefined) {
     children.push(fieldTlv(typeof req.field === 'string' ? parseField(req.field) : req.field));
   }

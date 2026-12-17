@@ -207,9 +207,16 @@ export function pathTlv(segments: string[]): Tlv {
  * An escape is `00 <u8 kind> <u8 len> <len bytes>`. It is **admissible in a frame path** — a
  * forwarder steps over one whose `kind` it does not implement instead of dropping a frame it
  * is only relaying — and **rejected in canonical / key context**, because an escape is not
- * canonical bytes. This client never mints one; `kind = 0x16` is the RFC-0029 PAIR element.
+ * canonical bytes. This client never mints one; `kind = 0x16` is the RFC-0029 PAIR element,
+ * which it adopts from a reply's `src` (see {@link learnedChain}).
  */
 export const PACKED_ESCAPE_LEN = 0;
+
+/** @brief The RFC-0029 PAIR element's escape kind: `00 16 08 <u32 index> <u32 generation>`. */
+export const PAIR_ESCAPE_KIND = 0x16;
+
+/** @brief A PAIR record's payload length: the `u32` index and the `u32` generation (RFC-0029 §5.1). */
+const PAIR_PAYLOAD_BYTES = 8;
 
 /**
  * @brief Read a PATH TLV's packed body back into its segments — the inverse of
@@ -243,6 +250,42 @@ export function pathSegments(path: Tlv): string[] {
     at += 1 + len;
   }
   return out;
+}
+
+/**
+ * @brief The chain a REPLY's `src` teaches (RFC-0029 §6.2), as the packed body a later request
+ * spells its `dst` with — or `null` when it teaches nothing.
+ *
+ * The body is adopted verbatim: head-first, one element per node, each a NAME record or a PAIR
+ * escape. It is `null` unless the records tile the body, every escape is a well-formed PAIR, and
+ * at least one PAIR is present: a chain of NAMEs only is the canonical path again and saves
+ * nothing, and an escape this client does not know is not one it can vouch for.
+ *
+ * @param src a decoded REPLY's `src` TLV
+ * @returns a copy of its packed body, or `null`
+ */
+export function learnedChain(src: Tlv): Uint8Array | null {
+  if (src.type !== TYPE.PATH || src.opt.pl || src.children.length > 0) return null;
+  const body = src.payload;
+  let pairs = 0;
+  let at = 0;
+  while (at < body.length) {
+    const len = body[at];
+    // A NAME record is `len` bytes after its length; a PAIR is `00 16 08` and eight more.
+    const escape = len === PACKED_ESCAPE_LEN;
+    if (escape && (body[at + 1] !== PAIR_ESCAPE_KIND || body[at + 2] !== PAIR_PAYLOAD_BYTES)) return null;
+    pairs += escape ? 1 : 0;
+    at += escape ? 3 + PAIR_PAYLOAD_BYTES : 1 + len;
+  }
+  return at === body.length && pairs > 0 ? body.slice() : null;
+}
+
+/**
+ * @brief The PATH TLV node over an already-packed body — a learned chain (see {@link learnedChain}).
+ * Its bytes are the ones a reply taught, so it is not re-validated as segments.
+ */
+export function chainTlv(body: Uint8Array): Tlv {
+  return { type: TYPE.PATH, opt: opt(), payload: body, children: [], trailer: null };
 }
 
 /**
