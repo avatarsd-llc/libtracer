@@ -326,6 +326,11 @@ add_executable(bench_reply_leg bench_reply_leg.cpp)
 target_link_libraries(bench_reply_leg PRIVATE libtracer)
 target_compile_options(bench_reply_leg PRIVATE -Wall -Wextra)
 
+# #3186 — one remote write, canonical path vs the learned PAIR element (RFC-0029 §6.2).
+add_executable(bench_write_spelling bench_write_spelling.cpp)
+target_link_libraries(bench_write_spelling PRIVATE libtracer)
+target_compile_options(bench_write_spelling PRIVATE -Wall -Wextra)
+
 # What target_binding_t buys the LOCAL target edge (#830, shipped in #1174): the depth A/B
 # between `deref_vertex_slot` and the `find_ptr` fallback, its A/A null, and the
 # target_canonical_resolves() ablation — all in ONE binary, because both arms are the same
