@@ -1538,6 +1538,110 @@ void test_socket_ref_outlives_engine() {
 }
 
 /**
+ * @brief A socket with a receive thread of its own, as a built-in kind without a wait module
+ *        has: the thread reports the socket down when the test kills it, and exits once the
+ *        socket is shut down. The destructor joins it.
+ */
+struct threaded_sock_t final : tr::net::transport_t {
+    static inline std::atomic<int> alive{0}; /**< @brief Live sockets of this type. */
+    std::mutex m;
+    std::condition_variable cv;
+    bool killed = false; /**< @brief The remote hangup the thread reports. */
+    bool shut = false;   /**< @brief @ref shut_down ran. */
+    std::thread rx;
+
+    threaded_sock_t() { alive.fetch_add(1); }
+    ~threaded_sock_t() {
+        shut_down();
+        if (rx.joinable()) rx.join();
+        alive.fetch_sub(1);
+    }
+    threaded_sock_t(const threaded_sock_t&) = delete;
+    threaded_sock_t& operator=(const threaded_sock_t&) = delete;
+    void send(std::span<const std::byte>) override {}
+    void send(std::span<const std::span<const std::byte>>) override {}
+    [[nodiscard]] bool start_receiving() override {
+        rx = std::thread([this] {
+            std::unique_lock l(m);
+            cv.wait(l, [&] { return killed || shut; });
+            if (shut) return;
+            l.unlock();
+            notify_down();  // the engine's heal runs here, on this socket's own thread
+            l.lock();
+            cv.wait(l, [&] { return shut; });
+        });
+        return true;
+    }
+    void shut_down() override {
+        const std::lock_guard l(m);
+        shut = true;
+        cv.notify_all();
+    }
+    /** @brief The remote hangup, reported from the socket's own thread. */
+    void kill() {
+        const std::lock_guard l(m);
+        killed = true;
+        cv.notify_all();
+    }
+};
+
+/**
+ * @brief The engine's destructor frees a socket a dial in flight on a receive thread builds
+ *        during the teardown: the dial started before the stop, and parks what it built only
+ *        once the teardown has shut its own socket down.
+ */
+template <bool kOn = tr::net::kSelfHealLinks>
+void test_destructor_frees_a_dial_built_during_it() {
+    if constexpr (kOn) {
+        std::printf("the destructor frees the socket of a dial built during it:\n");
+        struct rig_t {
+            std::mutex m;
+            std::condition_variable cv;
+            int dials = 0;
+            threaded_sock_t* first = nullptr;
+        } rig;
+        rig_t* const r = &rig;
+        tr::net::conn_settings_t settings;
+        settings.addr = "203.0.113.1";
+        settings.port = 9;
+        auto engine = std::make_unique<tr::net::self_heal_link_t>(
+            [r](const tr::net::conn_settings_t&, const tr::wire::tlv_node_t*,
+                tr::mem::block_source_t& src) -> tr::graph::result_t<tr::net::transport_ptr_t> {
+                std::unique_lock l(r->m);
+                if (++r->dials == 2) {
+                    // The heal's dial, on the first socket's thread: it returns only once the
+                    // teardown has shut that socket down.
+                    r->cv.notify_all();
+                    threaded_sock_t* const first = r->first;
+                    l.unlock();
+                    std::unique_lock g(first->m);
+                    first->cv.wait(g, [&] { return first->shut; });
+                    return tr::mem::make_poly<threaded_sock_t>(src);
+                }
+                auto sock = tr::mem::make_poly<threaded_sock_t>(src);
+                r->first = sock.get();
+                return sock;
+            },
+            settings, std::span<const std::byte>{}, false, tr::mem::default_root());
+        engine->set_liveness_publisher([](link_state_t) { return true; });
+        for (auto s = engine->born(); s; s = engine->born()) {
+        }
+        for (auto s = engine->acquire(); s; s = engine->born()) {
+        }
+        check(engine->state() == link_state_t::UP, "a standing binding brought the link UP");
+        rig.first->kill();
+        {
+            std::unique_lock l(rig.m);
+            check(rig.cv.wait_for(l, 10s, [&] { return rig.dials == 2; }),
+                  "the loss started a dial on the socket's own thread");
+        }
+        engine.reset();  // the dial is still in flight
+        check(threaded_sock_t::alive.load() == 0,
+              "the destructor freed both sockets, the one the dial built during it included");
+    }
+}
+
+/**
  * @brief The last hold on a self-heal socket is never a send's on a callback thread: a send
  *        made on a thread that runs link callbacks still holds the socket when the engine
  *        retires it, and the socket is destroyed by the engine, not by that send's release.
@@ -1725,6 +1829,7 @@ int main() {
     test_conformance_vectors();
     test_socket_ref_outlives_engine();
     test_last_socket_hold_is_never_a_callback_send();
+    test_destructor_frees_a_dial_built_during_it();
     test_teardown_table();
     return tr::testing::summary("link_liveness");
 }
