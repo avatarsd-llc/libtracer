@@ -52,7 +52,9 @@ runs (#2382), makes a NEW count fail. `--update-baseline` records today's hits.
 
 Usage:  python3 tools/check_docs_style.py [--gate] [--baseline FILE] [--update-baseline]
         python3 tools/check_docs_style.py --ratchet OLD_BASELINE  (a count may rise only when
-        $DOCS_STYLE_BASELINE_REASON, the PR body, has a `Docs-Style-Baseline:` line saying why)
+        $DOCS_STYLE_BASELINE_REASON, the PR body, has a line
+        `Docs-Style-Baseline: <page> [<rule>]: <why>` naming that page and rule. A missing
+        OLD_BASELINE means the base has none and passes; one that cannot be read fails)
 Unit tests in `tools/tests/test_check_docs_style.py`. Standard library only.
 """
 from __future__ import annotations
@@ -110,7 +112,7 @@ FENCE = re.compile(r"^\s*(`{3,}|~{3,}|:{3,})\s*(\{[\w-]+\})?\s*(\w+)?")
 #: block, a diagram, a hex walk or a toctree, is opaque.
 PROSE_DIRECTIVES = frozenset("{%s}" % d for d in (
     "admonition", "note", "tip", "hint", "important", "warning", "caution", "attention",
-    "danger", "error", "seealso", "dropdown"))
+    "danger", "error", "seealso", "dropdown", "grid", "grid-item", "grid-item-card", "card"))
 OPTION = re.compile(r"^\s*:[\w-]+:")  # a directive option line, `:class: tip`
 
 
@@ -326,21 +328,26 @@ def baseline_json(hits: list[Hit]) -> str:
     return json.dumps(out, indent=1, sort_keys=True) + "\n"
 
 
-#: The line a PR body carries when it raises a baseline count on purpose.
-REASON = re.compile(r"^\s*Docs-Style-Baseline:\s*\S", re.M)
+#: The line a PR body carries for each page/rule count it raises on purpose:
+#: `Docs-Style-Baseline: docs/x.md [line-length]: why` (#2411), bare or as a list item.
+REASON = re.compile(r"^[ \t]*(?:[-*+][ \t]+)?Docs-Style-Baseline:[ \t]*(\S+)[ \t]+\[([\w-]+)\][ \t]*:[ \t]*(\S.*)$",
+                    re.M)
 
 
 def ratchet_failures(old: dict, new: dict, reason: str) -> list[str]:
     """@brief Why the baseline `new` may not replace `old`; empty when it may.
 
     A count may fall or stay. It may rise only when `reason` (the PR body) carries a
-    non-empty `Docs-Style-Baseline:` line saying why. A concept page is never baselined.
+    `Docs-Style-Baseline:` line that names that page and rule and says why; one line waives
+    one page/rule count, never the rest (#2411). A concept page is never baselined.
     """
     concept = [f"{p}: a concept page is never baselined" for p in sorted(new)
                if p.startswith("docs/concepts/")]
+    named = {(m.group(1), m.group(2)) for m in REASON.finditer(reason)}
     rises = [f"{p}: [{r}] {old.get(p, {}).get(r, 0)} -> {c}" for p in sorted(new)
-             for r, c in sorted(new[p].items()) if c > old.get(p, {}).get(r, 0)]
-    return concept + ([] if REASON.search(reason) else rises)
+             for r, c in sorted(new[p].items())
+             if c > old.get(p, {}).get(r, 0) and (p, r) not in named]
+    return concept + rises
 
 
 def _conf_patterns() -> tuple[list[str], list[str]]:
@@ -385,12 +392,20 @@ def main(argv: list[str] | None = None) -> int:
         if not old_path.exists():
             print("docs style ratchet: no baseline before this change; nothing to compare")
             return 0
-        fails = ratchet_failures(json.loads(old_path.read_text()),
+        try:  # the base has a baseline: one that cannot be read fails closed (#2411)
+            old = json.loads(old_path.read_text())
+            if not isinstance(old, dict):
+                raise ValueError("not a page -> rule -> count object")
+        except (OSError, UnicodeDecodeError, ValueError) as e:
+            print(f"docs style ratchet: the base baseline {old_path} cannot be read: {e}")
+            return 1
+        fails = ratchet_failures(old,
                                  json.loads(pathlib.Path(args.baseline).read_text()),
                                  os.environ.get("DOCS_STYLE_BASELINE_REASON", ""))
         for f in fails:
             print(f"RISE {f}")
-        print(f"docs style ratchet: {len(fails)} baseline rises without a stated reason"
+        print(f"docs style ratchet: {len(fails)} baseline rises with no "
+              "`Docs-Style-Baseline: <page> [<rule>]: <why>` line"
               if fails else "docs style ratchet: the baseline did not rise, or says why")
         return 1 if fails else 0
     ctx, pages = real_context()
