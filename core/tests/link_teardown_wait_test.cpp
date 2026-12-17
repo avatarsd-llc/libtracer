@@ -155,15 +155,20 @@ bool all_gone(const std::vector<long>& ids) {
                         [&](long id) { return std::binary_search(now.begin(), now.end(), id); });
 }
 
-/** @brief How many of the process's open sockets are bound to local @p port . */
-std::size_t sockets_on(std::uint16_t port) {
+/** @brief How many of the process's open @p type sockets are bound to local @p port . A UDP
+ *         and a TCP port are different ports, so a socket of the other type bound to the
+ *         same number is not counted. */
+std::size_t sockets_on(std::uint16_t port, int type) {
     std::size_t n = 0;
     for (const auto& e : std::filesystem::directory_iterator("/proc/self/fd")) {
         const int fd = std::stoi(e.path().filename().string());
         sockaddr_in a{};
         socklen_t len = sizeof a;
+        int t = 0;
+        socklen_t tlen = sizeof t;
         if (::getsockname(fd, reinterpret_cast<sockaddr*>(&a), &len) == 0 &&
-            a.sin_family == AF_INET && ntohs(a.sin_port) == port)
+            a.sin_family == AF_INET && ntohs(a.sin_port) == port &&
+            ::getsockopt(fd, SOL_SOCKET, SO_TYPE, &t, &tlen) == 0 && t == type)
             ++n;
     }
     return n;
@@ -453,7 +458,7 @@ struct removed_by_its_own_write_t {
         check(listening, "B listens");
         link_threads = new_since(before);
         check(a.dial("tob", port, kind), "A connects to B");
-        check(eventually([&] { return sockets_on(port) == 2; }),
+        check(eventually([&] { return sockets_on(port, SOCK_STREAM) == 2; }),
               "B holds its listening socket and the accepted connection");
         if (with_half_open) {
             half_open = ::socket(AF_INET, SOCK_STREAM, 0);
@@ -466,7 +471,7 @@ struct removed_by_its_own_write_t {
                       ::send(half_open, req, sizeof req - 1, 0) ==
                           static_cast<ssize_t>(sizeof req - 1),
                   "a second session holds half an upgrade request");
-            check(eventually([&] { return sockets_on(port) == 3; }), "B accepted it");
+            check(eventually([&] { return sockets_on(port, SOCK_STREAM) == 3; }), "B accepted it");
         }
         std::this_thread::sleep_for(50ms);  // the sessions settle
         state_before = state.out.load();
@@ -485,7 +490,7 @@ struct removed_by_its_own_write_t {
     bool collect_until_freed() {
         return eventually([&] {
             b.g.collect();
-            return sockets_on(port) == 0;
+            return sockets_on(port, SOCK_STREAM) == 0;
         });
     }
 };
@@ -526,7 +531,8 @@ void test_shut_down_keeps_the_descriptor_open_until_the_destructor() {
     std::printf("-- a shut-down keeps the link's descriptor open until its destructor\n");
     removed_by_its_own_write_t t;
     std::this_thread::sleep_for(50ms);  // the link's callback sees its shut-down sockets
-    check(sockets_on(t.port) == 2, "removed, B's link still holds both its descriptors open");
+    check(sockets_on(t.port, SOCK_STREAM) == 2,
+          "removed, B's link still holds both its descriptors open");
     check(t.collect_until_freed(), "the destructor, at collect(), closes them");
 }
 
@@ -534,7 +540,8 @@ void test_collect_from_a_callback_frees_nothing() {
     std::printf("-- collect() from a callback frees nothing\n");
     removed_by_its_own_write_t t;
     on_a_callback_thread([&] { t.b.g.collect(); });
-    check(sockets_on(t.port) == 2, "collect() on a callback thread left the removed link whole");
+    check(sockets_on(t.port, SOCK_STREAM) == 2,
+          "collect() on a callback thread left the removed link whole");
     check(t.collect_until_freed(), "the next collect() from an application thread frees it");
 }
 
@@ -554,7 +561,7 @@ void test_a_shut_sessions_buffers_live_until_the_destructor() {
     std::this_thread::sleep_for(50ms);  // the link's callback sees its shut-down sockets
     check(t.state_before != 0 && t.state.out.load() == t.state_before,
           "removed, B's link gave back none of its connection state");
-    check(sockets_on(t.port) == 3, "and still holds every descriptor open");
+    check(sockets_on(t.port, SOCK_STREAM) == 3, "and still holds every descriptor open");
     check(t.collect_until_freed() && t.state.out.load() == 0,
           "the destructor, at collect(), frees the sessions and their buffers");
 }
@@ -590,9 +597,12 @@ void test_listener_removed_by_another_link_while_peers_arrive() {
     tr::net::link_memory_t memory{.state = &state};
     node_b_t b(nullptr, &memory);
     node_a_t a;
-    const std::uint16_t pctl = free_port();
+    // B binds its control port before A's dialer takes an ephemeral one, and on a fresh port
+    // when another socket took it after free_port (#2889).
+    std::uint16_t pctl = 0;
+    check(on_fresh_port(pctl, [&](std::uint16_t p) { return b.listen("ctl", p); }),
+          "B listens on UDP");
     check(a.dial("toctl", pctl), "A dials B's control link");
-    check(b.listen("ctl", pctl), "B listens on UDP");
     std::uint16_t psrv = 0;
     bool listening = false;
     for (int i = 0; i < 8 && !listening; ++i)
@@ -637,7 +647,7 @@ void test_listener_removed_by_another_link_while_peers_arrive() {
     (void)a.router.cancel(slot);
     check(eventually([&] {
               b.g.collect();
-              return sockets_on(psrv) == 0;
+              return sockets_on(psrv, SOCK_STREAM) == 0;
           }),
           "collect() frees the listener and its session");
     ::close(peer);
@@ -692,7 +702,7 @@ void test_transport_shut_down_by_its_own_callback_on_a_shared_module() {
         check_or_exit(heard_after_resends(c, [&] { return to_a.load() > 0; }),
                       "the shared module still delivers to the other links");
         b.reset();  // off the callback thread, with the module still running
-        check(sockets_on(pb) == 0, "b's destructor closed its socket");
+        check(sockets_on(pb, SOCK_DGRAM) == 0, "b's destructor closed its socket");
         check(spawned_since(before) == 0, "the teardown spawned no thread");
         a.shut_down();
         c.shut_down();

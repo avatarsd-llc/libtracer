@@ -427,7 +427,11 @@ void test_ws_server() {
     const int hs = dial_raw(server.local_port());
     const std::string_view part = "GET / HTTP/1.1\r\nHost: x\r\n";
     (void)::send(hs, part.data(), part.size(), MSG_NOSIGNAL);
-    check(owes(server), "  the poll thread reads the partial handshake");
+    // A WS slot owes its handshake from the accept on, so owing alone does not show the read:
+    // the read is shown by the server's end having taken every byte sent. A read after this
+    // would mark progress inside the verdicts below.
+    check(owes(server) && link_has_read(far_end_of(hs), part.size()),
+          "  the poll thread reads the partial handshake");
     // Not open before its 101: a broadcast skips it, and the skip is counted (#2970).
     const std::uint64_t shed = server.drop_stats().dropped_tx;
     server.send(std::span<const std::byte>(kPrefix16));
