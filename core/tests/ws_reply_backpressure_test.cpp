@@ -32,9 +32,12 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <ctime>
+#include <mutex>
 #include <span>
 #include <string>
 #include <string_view>
@@ -336,15 +339,141 @@ void concurrent_broadcaster_case() {
     ::close(fd);
 }
 
+/**
+ * @brief The write seam, parking a write of the thread that asks for it: the writer role stays
+ *        held, so the session's egress is busy on that thread for as long as the test wants.
+ */
+struct park_t {
+    std::mutex m;
+    std::condition_variable cv;
+    bool parked = false;
+    bool released = false;
+    int fail_with = 0; /**< @brief The errno the parked write fails with once released (0: none). */
+};
+park_t g_park;
+thread_local bool t_park_here = false; /**< @brief This thread's next write parks. */
+
+int park_hook() noexcept {
+    if (!t_park_here) return 0;
+    t_park_here = false;
+    std::unique_lock lock(g_park.m);
+    g_park.parked = true;
+    g_park.cv.notify_all();
+    g_park.cv.wait(lock, [] { return g_park.released; });
+    return g_park.fail_with;
+}
+
+/** @brief Park the calling thread's next write; @p fail_with is what it fails with. */
+void arm_park(int fail_with) {
+    const std::lock_guard lock(g_park.m);
+    g_park.parked = false;
+    g_park.released = false;
+    g_park.fail_with = fail_with;
+}
+
+bool await_parked() {
+    std::unique_lock lock(g_park.m);
+    return g_park.cv.wait_for(lock, 5s, [] { return g_park.parked; });
+}
+
+void release_park() {
+    const std::lock_guard lock(g_park.m);
+    g_park.released = true;
+    g_park.cv.notify_all();
+}
+
+/** @brief The process's CPU time. */
+std::chrono::nanoseconds cpu_now() {
+    timespec ts{};
+    ::clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &ts);
+    return std::chrono::seconds(ts.tv_sec) + std::chrono::nanoseconds(ts.tv_nsec);
+}
+
+/**
+ * @brief A request arrives while another thread holds the session's egress: the driver
+ *        pauses the session's reads on the wait instead of being woken for them on every pass,
+ *        and reads the request once that writer lets the egress go.
+ */
+void paused_read_does_not_spin_case() {
+    std::printf("-- an egress busy on another thread pauses the reads: no wake-up spin\n");
+    echo_server_t e;
+    const int fd = tcp_connect(e.server.local_port());
+    check(fd >= 0 && handshake(fd), "the client is upgraded");
+    arm_park(0);
+    std::thread holder([&] {
+        t_park_here = true;  // this thread's write holds the writer role until released
+        e.server.send(std::span<const std::byte>(e.reply));
+    });
+    check(await_parked(), "another thread holds the session's egress");
+    const auto frame = request_frame();
+    check(write_all(fd, frame.data(), frame.size()), "a request arrives meanwhile");
+    std::this_thread::sleep_for(50ms);  // the driver sees it and pauses
+    const auto cpu0 = cpu_now();
+    std::this_thread::sleep_for(300ms);
+    const auto spent = std::chrono::duration_cast<std::chrono::milliseconds>(cpu_now() - cpu0);
+    std::printf("   %lld ms of CPU over 300 ms with the egress held\n",
+                static_cast<long long>(spent.count()));
+    check(spent < 60ms, "the driver sleeps while the egress is held");
+    check(e.requests.load() == 0, "and the request is not read yet");
+    release_park();
+    holder.join();
+    check(read_n(fd, 2 * kReplyWire, 5s) == 2 * kReplyWire,
+          "released, the held frame goes out and the request is answered");
+    check(e.requests.load() == 1, "the request was read once");
+    ::close(fd);
+}
+
+/**
+ * @brief A write finds the socket dead at a frame boundary while frames wait in the lanes:
+ *        the session is shut and torn down, and what it held is counted as lost by a socket
+ *        error.
+ */
+void dead_between_frames_case() {
+    std::printf("-- a dead socket found between frames tears the session down, lost counted\n");
+    echo_server_t e;
+    const int fd = tcp_connect(e.server.local_port());
+    check(fd >= 0 && handshake(fd), "the client is upgraded");
+    arm_park(ECONNRESET);
+    std::thread holder([&] {
+        t_park_here = true;  // fails as a dead socket once released, before its first byte
+        e.server.send(std::span<const std::byte>(e.reply));
+    });
+    check(await_parked(), "another thread holds the session's egress");
+    constexpr std::uint32_t kQueued = 3;
+    for (std::uint32_t i = 0; i < kQueued; ++i) e.server.send(std::span<const std::byte>(e.reply));
+    release_park();
+    holder.join();
+    const auto deadline = std::chrono::steady_clock::now() + 5s;
+    while (e.server.stats().socket_error == 0 && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::sleep_for(5ms);
+    const auto stats = e.server.stats();
+    std::printf("   lost %u, cut %u, error %u\n", static_cast<unsigned>(stats.lost),
+                static_cast<unsigned>(stats.cut_frame), static_cast<unsigned>(stats.socket_error));
+    check(stats.socket_error == 1, "the session is torn down as a socket error");
+    check(stats.cut_frame == 0, "with no frame cut");
+    check(stats.lost == kQueued, "and the frames still waiting are counted as lost");
+    std::array<std::byte, 64> b{};
+    pollfd pfd{.fd = fd, .events = POLLIN, .revents = 0};
+    check(::poll(&pfd, 1, 5000) == 1 && ::recv(fd, b.data(), b.size(), 0) == 0,
+          "and the client reads the end");
+    ::close(fd);
+}
+
 }  // namespace
 
 int main() {
     std::printf("== #3154: a produced reply is never dropped silently ==\n");
+    // Installed before any endpoint thread starts, and inert but for the thread that parks.
+    tr::detail::write_fault_inject_hook_t::hook = &park_hook;
     fast_writer_case(2000, 0);
     fast_writer_case(2000, 16);
     fast_writer_case(2000, 32);
     close_counts_lost_case();
     reset_with_nothing_held_case();
     concurrent_broadcaster_case();
+    if constexpr (tr::graph::config_t::kFaultInjection) {
+        paused_read_does_not_spin_case();
+        dead_between_frames_case();
+    }
     return tr::testing::summary("ws_reply_backpressure_test");
 }

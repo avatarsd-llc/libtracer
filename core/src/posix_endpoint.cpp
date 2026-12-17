@@ -210,7 +210,7 @@ bool posix_endpoint_t::attach(wait_source_t& s, int fd, wait_source_t::fire_t fi
     s.fd.store(fd, std::memory_order_relaxed);
     s.fire = fire;
     s.ctx = this;
-    if (write) s.write.store(true, std::memory_order_relaxed);
+    if (write) s.interest.store(wait_source_t::kWrite, std::memory_order_relaxed);
     if (!waiter().attach(s)) return false;
     // A starter stored wait_ (in start) and then reads the mark here; stop_waiting stores the
     // mark and then loads wait_. All four are seq_cst, so of the two loads at least one sees the
@@ -438,6 +438,24 @@ void stream_endpoint_t::note_egress(const egress_result_t& r) noexcept {
     if (r.stalled != 0) stalled_tx_.fetch_add(r.stalled, std::memory_order_relaxed);
 }
 
+bool posix_endpoint_t::pause_reads_while_busy(wait_source_t& s,
+                                              const egress_peer_t& egress) noexcept {
+    wait_module_t& w = waiter();
+    // Pause, then look again: a writer lets the role go, then looks for the pause (both
+    // seq_cst). Either it finds the pause and lifts it, or this finds the egress idle.
+    w.pause_reads(s, true);
+    if (egress.busy()) return true;
+    w.pause_reads(s, false);
+    return false;
+}
+
+void posix_endpoint_t::resume_reads(wait_source_t& s, const egress_peer_t& egress) noexcept {
+    if ((s.interest.load(std::memory_order_seq_cst) & wait_source_t::kReadsPaused) == 0 ||
+        egress.busy())
+        return;
+    if (wait_module_t* const w = wait_.load(std::memory_order_acquire)) w->pause_reads(s, false);
+}
+
 void stream_endpoint_t::condemn_fd(int fd) noexcept {
     // One teardown path, with its departure notification (the close_peer discipline): the
     // fd stays owned by whoever opened it.
@@ -503,7 +521,7 @@ stream_endpoint_t::dial_turn_t stream_endpoint_t::finish_dial(int fd) {
 
 void stream_endpoint_t::depart() {
     waiter().detach(src_);
-    src_.write.store(false, std::memory_order_relaxed);  // a next peer starts unarmed
+    src_.interest.store(0, std::memory_order_relaxed);  // a next peer starts unarmed
     epoch_.move();  // before the egress closes: an egress opened after this is in the new epoch
     teardown_peer(src_.fd.load(std::memory_order_relaxed));
 }
@@ -813,15 +831,14 @@ std::uint64_t slot_server_t::sweep(std::uint64_t now, std::uint64_t deadline) {
     return sw.next;
 }
 
-void slot_server_t::send_one(session_base_t& s, function_ref_t<egress_frame_t*()> frame,
-                             std::span<const ::iovec> rec, const graph::delivery_lane_t& lane,
-                             const std::atomic<std::uint32_t>& word, std::uint32_t want) {
+egress_result_t slot_server_t::send_one(session_base_t& s, function_ref_t<egress_frame_t*()> frame,
+                                        std::span<const ::iovec> rec,
+                                        const graph::delivery_lane_t& lane,
+                                        const std::atomic<std::uint32_t>& word,
+                                        std::uint32_t want) {
     // The fd is read INSIDE the writer role: accept opens the egress only after publishing
     // it, and teardown closes the egress (waiting the role out) before resetting it.
     const auto fd = [&s] { return s.fd.load(std::memory_order_relaxed); };
-    // Asked before the send: once the role is let go the server may be destroyed under a
-    // sender, and the counts that follow touch only the session.
-    session_counters_t* c = counters_of(s);
     // The arm runs inside the session's writer role, so its fd cannot be closed under it.
     const egress_result_t r = egress_.send(
         s.egress, lane, frame, [&] { return note_moved(s.tx_moved, write_gather(fd(), rec)); },
@@ -834,41 +851,30 @@ void slot_server_t::send_one(session_base_t& s, function_ref_t<egress_frame_t*()
         // it opens one, whose release the role or lane lock held here pairs with.
         [&] { return word.load(std::memory_order_acquire) == want; });
     note_egress(r);
-    if (c == nullptr) return;
+    resume_reads(s, s.egress);
+    return r;
+}
+
+void slot_server_t::count_tx(session_counters_t& c, const egress_result_t& r,
+                             std::span<const ::iovec> rec) noexcept {
     std::uint32_t bytes = 0;
     for (const ::iovec& v : rec) bytes += static_cast<std::uint32_t>(v.iov_len);
     const bool took = r.shed == r.displaced + r.abandoned;  // this call's own frame
-    c->tx_frames.fetch_add(took ? 1U : 0U, std::memory_order_relaxed);
-    c->tx_bytes.fetch_add(took ? bytes : 0U, std::memory_order_relaxed);
-    c->tx_drops.fetch_add(r.shed, std::memory_order_relaxed);
+    c.tx_frames.fetch_add(took ? 1U : 0U, std::memory_order_relaxed);
+    c.tx_bytes.fetch_add(took ? bytes : 0U, std::memory_order_relaxed);
+    c.tx_drops.fetch_add(r.shed, std::memory_order_relaxed);
 }
 
-void slot_server_t::broadcast(std::span<const ::iovec> rec, const graph::value_t* value,
-                              const graph::delivery_lane_t& lane, std::uint32_t epoch) {
-    // ONE shared frame for the whole fan-out, built only if some peer has to wait for it
-    // (ADR-0087 §2). No lock (#2263): the chain only ever grows and its slots are never freed,
-    // so a loaded slot stays walkable, and the egress role, not peers_m_, is what keeps a
-    // departing session's fd its own while a write is in it.
-    egress_once_t once([&] { return frame_of(rec, value); });
-    // A session accepted and not yet open takes nothing, and that is a counted shed (#2970).
-    std::size_t unopened = 0;
-    for (session_base_t* s = first_.load(std::memory_order_acquire); s != nullptr;
-         s = s->next.load(std::memory_order_acquire)) {
-        if (s->open.load(std::memory_order_acquire))
-            send_one(*s, once, rec, lane, epoch_.word(), epoch);
-        else
-            unopened += s->fd.load(std::memory_order_relaxed) >= 0;
-    }
-    if (unopened != 0) drops_.count_dropped_tx(unopened);
-}
+void slot_server_t::count_unopened(std::size_t n) noexcept { drops_.count_dropped_tx(n); }
 
-void slot_server_t::send_session(session_base_t& s, std::span<const ::iovec> rec,
-                                 const graph::value_t* value, const graph::delivery_lane_t& lane,
-                                 std::uint32_t tenancy) {
+egress_result_t slot_server_t::send_session(session_base_t& s, std::span<const ::iovec> rec,
+                                            const graph::value_t* value,
+                                            const graph::delivery_lane_t& lane,
+                                            std::uint32_t tenancy) {
     ::tr::detail::fire_fault_hook<detail::directed_send_hook_t>();
     egress_once_t once([&] { return frame_of(rec, value); });
     // Shed, counted, unless the session still holds this generation.
-    send_one(s, once, rec, lane, s.gen_seq, tenancy);
+    return send_one(s, once, rec, lane, s.gen_seq, tenancy);
 }
 
 void slot_server_t::flush_peer(session_base_t& s) {
@@ -885,6 +891,7 @@ void slot_server_t::flush_peer(session_base_t& s) {
     std::atomic_thread_fence(std::memory_order_seq_cst);
     if (s.condemned.load(std::memory_order_relaxed) && !s.egress.wants_write()) condemn();
     disarm_flushed(s, s.egress);
+    resume_reads(s, s.egress);
 }
 
 void slot_server_t::accept_peer() {
@@ -967,7 +974,7 @@ void slot_server_t::accept_peer() {
     // claimed until the egress opens — a release a claim's acquire pairs with — so no sender
     // can see the slot half-published, and none waits on the accept to finish.
     // Release: the liveness check's acquire of the fd then sees the flags stored above (#2198).
-    slot->write.store(false, std::memory_order_relaxed);
+    slot->interest.store(0, std::memory_order_relaxed);
     slot->live_since = UINT64_MAX;                          // the first liveness check stamps it
     slot->pending.store(false, std::memory_order_relaxed);  // pending only past a 101
     slot->fd.store(fd, std::memory_order_release);
