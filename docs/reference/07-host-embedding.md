@@ -11,7 +11,7 @@ This section is the canonical home for the per-host-DAG ↔ global-topology dist
 
 > **Each host sees its slice of the network as a DAG; the global topology can be any graph, including cycles.**
 
-Conforming implementations MUST handle this without livelocks or duplicate delivery, and they MUST do it transparently to application code. From the application's read/write API view, the local DAG IS the world; the forwarding layer is invisible.
+Source routing makes this safe without a loop check: `dst` shrinks by one mount run per hop, so every route is finite, and nothing floods, so nothing is delivered twice. The application never sees it: from its read/write API, the local DAG is the world and the forwarding layer is invisible. This is a property of the reference implementation; compatibility has one test, [v1 §4](../spec/v1.md#4-conformance).
 
 The net plane is **explicit-source-routed `FWD` only** ([RFC-0004 — Remote operation addressing](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0004-remote-operation-addressing.md), [ADR-0035 — Implementing RFC-0004](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0035-implementing-rfc-0004-remote-operation-addressing.md), [ADR-0040 — The net plane is explicit-source-routed only](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0040-net-plane-is-explicit-source-routed-only.md)): a remote endpoint is addressed by its full path through **transport-vertices** ([ADR-0027 — Transports and connections are vertices](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0027-transport-and-connections-are-vertices.md)), and a `dst` route is consumed a whole mount run — `net/<module>/<name>[/<peer>]` — per hop, not one segment (RFC-0014 S2a). The addressing model is [13-network-formation.md](13-network-formation.md) plus [CONTEXT.md §Path-as-route](../../CONTEXT.md).
 
@@ -107,7 +107,7 @@ A topology walk that needs to recognize "the same node reached two ways" pins `:
 
 ### The peer-id surface is specified but unrealised
 
-A 128-bit **peer-id** appears in the v1 material as the `origin_peer_id` of the `0x0D` ROUTER frame and as the origin half of the `(origin_peer_id, ts)` in-flight identity. **`0x0D` ROUTER is a reserved, decodable codepoint with no implemented mechanism** ([05-protocol-tlvs.md](05-protocol-tlvs.md) §`0x0D`): senders MUST NOT emit it, so **no v1 frame carries a peer-id**. Correspondingly, the protocol defines no peer-id generation rule, no persistence rule, and no announce path, and a second implementer building one would be building against nothing.
+A 128-bit **peer-id** appears in the v1 material as the `origin_peer_id` of the `0x0D` ROUTER frame and as the origin half of the `(origin_peer_id, ts)` in-flight identity. **`0x0D` ROUTER is a reserved, decodable codepoint with no implemented mechanism** ([05-protocol-tlvs.md](05-protocol-tlvs.md) §`0x0D`): senders never emit it, so **no v1 frame carries a peer-id**. Correspondingly, the protocol defines no peer-id generation rule, no persistence rule, and no announce path, and a second implementer building one would be building against nothing.
 
 What *is* realised under that name is narrower and local: the CAN transport composes a 16-byte origin from the bus node-id purely as the grouping key of its own multi-frame reassembly ([14-can-transport.md](14-can-transport.md)). Both peers derive it identically from the same CAN id, so it is header-elided — never transmitted. It groups slices on one bus; it is not a network-wide node identity.
 
