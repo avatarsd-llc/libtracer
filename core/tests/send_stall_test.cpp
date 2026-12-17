@@ -413,6 +413,9 @@ struct parked_peer_t {
                                                           tr::net::tcp_config_t{});
         link->start_receiving();
         peer = ::accept(listener, nullptr, nullptr);
+        // A send before the connect completes is a counted drop (#2857): every case sends on
+        // an up link.
+        (void)tr::testing::wait_until_up(*link);
         const timeval tv{.tv_sec = 5, .tv_usec = 0};
         ::setsockopt(peer, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
     }

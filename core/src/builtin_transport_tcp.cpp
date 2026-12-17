@@ -22,11 +22,11 @@ namespace tr::net {
 
 void register_tcp_transport(transport_vertex_t& vertex, mem::mem_backend_t* rx_backend,
                             mem::block_source_t* egress_src) {
-    // Built-in `tcp`: DIAL = tcp_transport_t(addr, port) — a SYNCHRONOUS TCP connect, run on
-    // the engine's first dial rather than at creation time (see the S5 note below);
-    // LISTEN = tcp_server_transport_t(port), the multi-peer listener (the ws factory's
-    // shape: a single-client deployment behaves exactly as the one-peer listener always
-    // did). Length-prefix framing is internal to the transport. `keepalive` is ignored
+    // Built-in `tcp`: DIAL = tcp_transport_t(addr, port) — a nonblocking TCP connect that
+    // completes on the wait (#2857), started on the engine's first dial rather than at creation
+    // time (see the S5 note below); LISTEN = tcp_server_transport_t(port), the multi-peer listener
+    // (the ws factory's shape: a single-client deployment behaves exactly as the one-peer listener
+    // always did). Length-prefix framing is internal to the transport. `keepalive` is ignored
     // (TCP's own keepalive is the #66 lifecycle). `rx_backend` is the ADR-0042 §2
     // receive-segment seam.
     //
@@ -46,7 +46,7 @@ void register_tcp_transport(transport_vertex_t& vertex, mem::mem_backend_t* rx_b
     // kTcpServerSuggestedModule in transport_tcp.hpp are the suggested defaults).
     // RFC-0014 §4 S5 (#1548): `tcp` is a POINT-TO-POINT kind, so its DIAL connections are
     // engine-managed — see `kBuiltinPointToPointTraits` for the whole reasoning, including
-    // why `self_heal_dial` is build-conditioned. The DIAL arm's synchronous connect
+    // why `self_heal_dial` is build-conditioned. The DIAL arm's connect
     // described above therefore no longer happens at CREATION: creation mints the vertex
     // DORMANT and this thunk runs on the engine's worker, once per dial attempt.
     // RE-RUNNABILITY: the thunk captures three raw pointers that outlive the vertex, re-parses

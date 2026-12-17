@@ -154,8 +154,8 @@ struct udp_pair {
 struct tcp_pair {
     /**
      * @brief Declaration order = construction order: the listener binds first (port 0, see
-     *        @ref udp_pair for why nothing here uses a fixed port), then the dialer's synchronous
-     *        connect to the granted `local_port()` completes the link.
+     *        @ref udp_pair for why nothing here uses a fixed port), then the dialer connects to the
+     *        granted `local_port()` on the wait once it is armed.
      */
     tr::net::tcp_transport_t listener_{0};
     tr::net::tcp_transport_t dialer_{"127.0.0.1", listener_.local_port()};
@@ -167,8 +167,8 @@ struct tcp_pair {
 
 struct ws_pair {
     tr::net::ws_server_transport_t server_{0}; /**< binds an ephemeral port (see @ref udp_pair) */
-    tr::net::ws_client_transport_t client_{"127.0.0.1",
-                                           server_.local_port()}; /**< handshake in the ctor */
+    tr::net::ws_client_transport_t client_{
+        "127.0.0.1", server_.local_port()}; /**< dials; handshakes on the wait */
     [[nodiscard]] bool ok() const { return server_.ok() && client_.ok(); }
     [[nodiscard]] transport_t& a() { return client_; }
     [[nodiscard]] transport_t& b() { return server_; }
@@ -202,6 +202,8 @@ void run_contract() {
     // A dialling link spawns its receive thread only when armed (#2247); a no-op elsewhere.
     pair.a().start_receiving();
     pair.b().start_receiving();
+    // A dial comes up on the wait (#2857), and a send before then is a counted drop.
+    check(tr::testing::wait_until_up(pair.a()), "the dialling end is up");
 
     // 1. A single frame sent a()->b() arrives byte-identical.
     pair.b().set_receiver(to_coll);

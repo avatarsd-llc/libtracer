@@ -7,8 +7,8 @@
  * @file
  * @brief ONE CONCEPT — a `ws` link carries no frame until an HTTP/1.1 Upgrade has
  *        completed, and the `101` is COMPUTED from the client's own nonce, so the
- *        handshake is a real exchange rather than a greeting — which is why `ok()` on a WS
- *        transport is the handshake's verdict and not the socket's.
+ *        handshake is a real exchange rather than a greeting — which is why `link_up()` on a
+ *        WS client is the handshake's verdict and not the socket's.
  *
  * `ws` is the browser-reachable kind: a page cannot open a raw TCP socket, so libtracer
  * frames reach it inside RFC 6455 messages. The price is a phase no other stream kind has.
@@ -28,7 +28,8 @@
  * cost the node and may never widen it.
  *
  * The handshake is driven from a raw POSIX socket so it is visible on the wire; the shipped
- * `ws_client_transport_t` then does the same thing behind `ok()`.
+ * `ws_client_transport_t` then does the same thing on the wait, without blocking its caller:
+ * `ok()` says its dial started, and `link_up()` rises with the verified `101`.
  *
  * Needs the WS transport (`LIBTRACER_TRANSPORT_WS`, on by default). Runs under ctest as
  * `example_net_ws_upgrade`; returns non-zero on any failed check.
@@ -48,6 +49,7 @@
 #include <mutex>
 #include <span>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "libtracer/mem_heap.hpp"
@@ -218,13 +220,17 @@ int main() {
     check(ok, at_server.at(0) == payload,
           "…unmasked and stripped: the sink sees the frame, never the WS header");
 
-    // --- The same handshake, behind ok() ------------------------------------------------
+    // --- The same handshake, behind link_up() ------------------------------------------
     std::printf("the shipped dialer does exactly that:\n");
     sink_t at_client;
     tr::net::ws_client_transport_t client("127.0.0.1", server.local_port());
     client.set_receiver(at_client);
-    client.start_receiving();
-    check(ok, client.ok(), "ok() on a WS client is the HANDSHAKE's verdict, not the socket's");
+    check(ok, client.ok() && client.start_receiving(), "the dialer started, and never blocked");
+    // The connect and the handshake run on the wait: the link is up once the 101 is verified.
+    const auto until = std::chrono::steady_clock::now() + 2s;
+    while (!client.link_up() && std::chrono::steady_clock::now() < until)
+        std::this_thread::sleep_for(1ms);
+    check(ok, client.link_up(), "link_up() on a WS client is the HANDSHAKE's verdict");
 
     const auto up = frame_of(6, 0x20);
     client.send(up);

@@ -170,7 +170,7 @@ int main() {
     }
     ws_client_transport_t a_to_b("127.0.0.1", srv_b.local_port());
     a_to_b.start_receiving();
-    if (!a_to_b.ok()) {
+    if (!a_to_b.ok() || !tr::testing::wait_until_up(a_to_b)) {
         std::fprintf(stderr, "node A: ws client to B failed to connect\n");
         return 1;
     }
@@ -197,7 +197,7 @@ int main() {
         &inbox);
     ws_client_transport_t c_to_a("127.0.0.1", srv_a.local_port());
     c_to_a.start_receiving();
-    if (!c_to_a.ok()) {
+    if (!c_to_a.ok() || !tr::testing::wait_until_up(c_to_a)) {
         std::fprintf(stderr, "client: ws client to A failed to connect\n");
         return 1;
     }

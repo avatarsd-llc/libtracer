@@ -398,6 +398,8 @@ struct tcp_client_t {
                                                           tr::net::tcp_config_t{})) {
         link->set_receiver(sink);
         link->start_receiving();
+        // A send before the connect completes is a counted drop (#2857).
+        (void)tr::testing::wait_until_up(*link);
     }
     /** @brief The receiver: one locked tally. */
     struct sink_t {

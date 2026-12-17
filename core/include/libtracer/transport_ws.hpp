@@ -463,24 +463,27 @@ class ws_server_transport_t final : public stream_server_base_t {
  * @brief A WebSocket (RFC 6455) client transport_t — dials out to one peer.
  *
  * The mirror of ws_server_transport_t: a board that DIALS OUT to a ws:// peer
- * (device-to-device, or egress through a NAT). The constructor TCP-connects to
- * @p host:@p port, runs the opening handshake from the client side (sends an
- * HTTP GET Upgrade with a fresh Sec-WebSocket-Key, then verifies the 101
- * response's Sec-WebSocket-Accept against ws::accept_key); start_receiving()
- * then spawns the receive loop. Per RFC 6455 §5.1 every client→server frame is MASKED
+ * (device-to-device, or egress through a NAT). The constructor starts a nonblocking connect
+ * to @p host:@p port and returns (#2857); once start_receiving() puts the socket on the
+ * wait, the connect completes there, the HTTP GET Upgrade with a fresh Sec-WebSocket-Key
+ * goes out as the connection's first frame, and the 101's Sec-WebSocket-Accept is verified
+ * against ws::accept_key. Per RFC 6455 §5.1 every client→server frame is MASKED
  * (ws::encode_client_frame); inbound server frames are unmasked and decode the
- * same way the server's do. ok() confirms the handshake completed.
+ * same way the server's do. ok() says the dial started; link_up() rises with the 101.
  */
 class ws_client_transport_t final : public transport_t, private stream_endpoint_t {
    public:
     /**
-     * @brief Connect to @p host:@p port and run the client opening handshake.
+     * @brief Start dialing @p host:@p port; never waits (#2857).
      *
-     * TCP-connects, sends the HTTP Upgrade request, and verifies the server's
-     * 101 Sec-WebSocket-Accept; confirm with ok(). The receive loop thread is
-     * spawned by @ref start_receiving, once the owner has installed its receivers
-     * (#1025, #2247). On any failure the connection is closed and ok() is
-     * false.
+     * The constructor begins a nonblocking connect and returns; ok() says the dial started.
+     * Once @ref start_receiving puts the socket on the wait, the connect completes there,
+     * the Upgrade request goes out, and the server's 101 is read and verified: @ref link_up
+     * rises with it, reported through the link-state notifier as an up. A connect that fails,
+     * a reply that is not a valid 101 (or passes the handshake budget, counted in
+     * `malformed_rx`), a server that closes first, and a dial the application's @ref sweep
+     * abandons are each a link-down. A send before the 101 is a counted drop (`dropped_tx`).
+     * The owner installs its receivers, then calls @ref start_receiving (#1025, #2247).
      *
      * @param host Dotted-quad IPv4 address of the peer (e.g. "127.0.0.1").
      * @param port TCP port of the peer (host byte order).
@@ -528,17 +531,15 @@ class ws_client_transport_t final : public transport_t, private stream_endpoint_
               const graph::delivery_lane_t& lane) override;
 
     /**
-     * @brief Put the connection on the wait the constructor held back (#1025).
+     * @brief Put the dialing socket on the wait the constructor held back (#1025).
      *
-     * The second phase of the two-phase bring-up: the socket is connected and handshaken,
-     * the bytes the server pipelined behind its `101` are held, and NOTHING has been
-     * decoded yet — so a sink installed before this call cannot have missed a frame. The
-     * thread's first act is to drain what the handshake carried over.
+     * The second phase of the two-phase bring-up: the connect, the opening handshake and
+     * every frame after it run on the wait from here, so a sink installed before this call
+     * cannot have missed a frame.
      *
-     * Idempotent (an armed client's thread is already running → no-op) and safe on a failed
-     * handshake (`ok()` false → no-op, nothing to serve). A client that is never started never
-     * receives, never answers a PING and never reports the link down; it is simply an open socket
-     * until it is destroyed.
+     * Idempotent (an armed client is already waiting → no-op) and safe on a dial that did
+     * not start (`ok()` false → no-op, nothing to serve). A client that is never started never
+     * connects, never receives and never reports the link down.
      */
     bool start_receiving() override;
 
@@ -548,20 +549,19 @@ class ws_client_transport_t final : public transport_t, private stream_endpoint_
      *         reassembly, never memcpy'd flat. */
     [[nodiscard]] bool delivers_ropes() const override { return true; }
 
-    /** @brief The came-up predicate (#1059): the dial and the client opening handshake
-     *         succeeded. Answered at construction and never reverting — a link that came
-     *         up and later died still answers true here; liveness is @ref link_up. */
-    [[nodiscard]] bool ok() const noexcept { return came_up_; }
-
-    /** @brief Liveness (the @ref transport_t::link_up contract): true from the completed
-     *         handshake until the recv loop's teardown — a peer CLOSE, a remote hangup, a
-     *         fatal receive error or an RFC 6455 breach all clear it (relaxed atomic; the
-     *         push twin is @ref set_link_state_notifier). A client that is never
-     *         started never observes the wire and so never reports down (see
-     *         @ref start_receiving). */
-    [[nodiscard]] bool link_up() const noexcept override {
-        return connected_.load(std::memory_order_relaxed);
+    /** @brief The constructed predicate (#1059): the dial started (the address parsed, the
+     *         connection state and the request were drawn, and the connect began). Answered at
+     *         construction and never reverting; whether the connection is up is
+     *         @ref link_up. */
+    [[nodiscard]] bool ok() const noexcept {
+        return phase_.load(std::memory_order_relaxed) != kNoDial;
     }
+
+    /** @brief Liveness (the @ref transport_t::link_up contract): true from the verified
+     *         101 until the teardown — a peer CLOSE, a remote hangup, a fatal receive error
+     *         or an RFC 6455 breach all end it (the push twin is
+     *         @ref set_link_state_notifier). See `stream_endpoint_t::peer_up`. */
+    [[nodiscard]] bool link_up() const noexcept override { return peer_up(); }
 
     /** @brief Stalls a server cost (#838, #2144): offers past a full STREAM lane whose turn
      *         moved nothing, each one a frame shed. Counted, never a verdict (#2899): a server
@@ -571,11 +571,15 @@ class ws_client_transport_t final : public transport_t, private stream_endpoint_
     }
 
     /** @brief The application's liveness check (#2198, @ref transport_t::sweep):
-     *         a frame held on the wire, or a frame of the peer's begun and not finished
-     *         (#2812), that moved no byte since @p deadline shuts the connection down,
-     *         counted in @ref frozen_closed. */
+     *         a frame held on the wire, a frame of the peer's begun and not finished
+     *         (#2812), or a dial not yet up — the connect or the 101 (#2857) — that moved no
+     *         byte since @p deadline shuts the connection down, counted in
+     *         @ref frozen_closed. An abandoned dial reports the link down from this call. */
     std::uint64_t sweep(std::uint64_t now, std::uint64_t deadline) override {
-        return sweep_one(now, deadline);
+        bool abandoned = false;
+        const std::uint64_t next = sweep_one(now, deadline, &abandoned);
+        if (abandoned) notify_down();  // the link is down now, whatever its socket does
+        return next;
     }
 
     /** @brief Connections the application's liveness check closed as frozen (#2198). */
@@ -590,7 +594,8 @@ class ws_client_transport_t final : public transport_t, private stream_endpoint_
      * (backpressure, ADR-0039 §4 / ADR-0042 §2), never an OOM. `malformed_rx`: RFC 6455
      * violations (an over-cap declared length or reassembled message, a §5.5 control breach,
      * an opening-handshake response past its budget, #934); each fails the connection.
-     * `dropped_tx`: a frame the gather store refused, or no live connection to write to.
+     * `dropped_tx`: a frame the gather store refused, no live connection to write to, or a
+     * send before the 101.
      */
     [[nodiscard]] transport_drop_stats_t drop_stats() const noexcept override {
         return drops_.snapshot();
@@ -606,24 +611,14 @@ class ws_client_transport_t final : public transport_t, private stream_endpoint_
     [[nodiscard]] std::size_t effective_max_handshake() const noexcept { return max_handshake_; }
 
    private:
-    /**
-     * @brief Send the GET Upgrade, verify the 101, and hand back what came after it.
-     *
-     * The response `recv` routinely returns the 101 AND the bytes the server pipelined
-     * behind it — a server that pushes state the instant the handshake completes puts its
-     * first frame in that same segment. Those bytes are the start of the frame stream, so
-     * they are moved into @p pipelined (cleared first, empty in the common case) for
-     * `serve` to decode; dropping them loses that frame silently. The server half has
-     * carried them over since it grew a second peer (`read_handshake` feeds them to frame
-     * ingress) —
-     * this is the DIAL half of the same rule (#1020).
-     */
-    bool handshake(int fd, std::string_view host, std::uint16_t port, mem::bytes_t& pipelined);
-    /** @brief The connection's wait callback, seeded on its first turn with the bytes
-     *         `handshake` found behind the 101 (`pipelined_`, released once fed): frame
-     *         ingress (ADR-0087 §1, #2141) reads each frame's header first and its payload
-     *         straight into a segment drawn at the exact length from `memory.rx`, with no
-     *         stream buffer. */
+    /** @brief One readable turn of the opening handshake: collect the server's reply; once
+     *         its header block is whole, verify the 101, end the dial up, and feed what came
+     *         behind it to frame ingress. False ⇒ the dial failed. */
+    bool read_upgrade(int fd);
+    /** @brief The connection's wait callback: the dial's turns until the 101, then frame
+     *         ingress (ADR-0087 §1, #2141), which reads each frame's header first and its
+     *         payload straight into a segment drawn at the exact length from `memory.rx`, with
+     *         no stream buffer. */
     static void on_conn(void* ctx, wait_source_t& self, std::uint8_t ready);
     struct framing_t;               // this end of the RFC 6455 receive rules (defined in the .cpp)
     std::uint32_t next_mask_key();  // per-frame masking key (varied, not crypto)
@@ -642,32 +637,26 @@ class ws_client_transport_t final : public transport_t, private stream_endpoint_
     mem::mem_backend_t* backend_;
     std::size_t max_frame_ = ws_server_transport_t::kMaxFrame;
     struct rx_t;  // the receive state across readiness turns (defined in the .cpp)
-    /** @brief The receive state across readiness turns (ADR-0087 §1): the frame header in
-     *         progress, fragment reassembly and frame ingress. Drawn from `memory.state` by
-     *         @ref start_receiving, and defined in the .cpp, which alone includes the RFC 6455
-     *         rules. */
+    /** @brief The connection state across readiness turns: the opening handshake's nonce and
+     *         reply until the 101, then, in the same bytes, the frame header in progress and
+     *         fragment reassembly; frame ingress throughout (ADR-0087 §1). Drawn from
+     *         `memory.state` by the constructor, and defined in the .cpp, which alone includes
+     *         the RFC 6455 rules. `phase_` names which half is live. */
     mem::poly_ptr_t<rx_t> rx_state_;
     /** @brief The pre-auth handshake budget (#934) — the server-side member's twin. */
     std::size_t max_handshake_ = ws_server_transport_t::kMaxHandshakeBytes;
-    /** @brief The came-up fact `ok()` reports: written once, in the constructor, on
-     *         handshake success — before any thread this object owns exists — and never
-     *         again, so a plain bool is race-free here. */
-    bool came_up_ = false;
-    /** @brief The liveness flag `link_up()` reports (#1059): set with `came_up_`, cleared
-     *         by the driving thread's teardown path. Written and read across threads —
-     *         relaxed atomic (a hint, not a synchronisation point; deliberately no
-     *         lock-free assertion — the rv32/no-A target). */
-    std::atomic<bool> connected_{false};
-    /**
-     * @brief The bytes the server pipelined behind its `101`, parked between the handshake
-     *        and @ref start_receiving (moved into the driving thread there, empty after).
-     *
-     * Written by the constructor; the driving thread `start_receiving` spawns takes it over
-     * (`serve` feeds it to frame ingress and releases it before reading), and nothing else
-     * touches it.
-     * Drawn from the link's egress store (#1780).
-     */
-    mem::bytes_t pipelined_;
+    /** @brief `phase_`: no dial started (`ok()` false); the connection state, if drawn,
+     *         holds the handshake half. */
+    static constexpr std::uint8_t kNoDial = 0;
+    /** @brief `phase_`: the dial started and the 101 is owed: the handshake half is live. */
+    static constexpr std::uint8_t kHandshake = 1;
+    /** @brief `phase_`: the 101 was verified: the frame half is live. */
+    static constexpr std::uint8_t kOpen = 2;
+    /** @brief Which half of `rx_state_` is live, and the dial-started fact `ok()` reports
+     *         (#1059). Set by the constructor and a refused @ref start_receiving on the owner's
+     *         thread, moved to `kOpen` by the driving thread at the 101 or by the destructor
+     *         once that thread is gone. */
+    std::atomic<std::uint8_t> phase_{kNoDial};
     std::size_t recv_stack_ = 0; /**< @brief The stack hint, held for `start_receiving`. */
     /** @brief `memory.stack`, held for `start_receiving` (#2288). */
     mem::block_source_t* stack_src_ = nullptr;

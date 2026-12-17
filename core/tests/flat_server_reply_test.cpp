@@ -182,6 +182,8 @@ void replies_go_to_the_asking_session(const char* kind) {
     b.set_receiver(rx_b);
     (void)a->start_receiving();
     (void)b.start_receiving();
+    // A send before the dial completes is a counted drop (#2857): both sessions are up first.
+    check(tr::testing::wait_until_up(*a) && tr::testing::wait_until_up(b), "  both dials are up");
 
     // Each session asks once first, so both are open before the cases below.
     check(eventually(
@@ -245,6 +247,8 @@ void a_departed_session_releases_its_awaits(const char* kind) {
     b.set_receiver(rx_b);
     (void)a->start_receiving();
     (void)b.start_receiving();
+    // A send before the dial completes is a counted drop (#2857): both sessions are up first.
+    check(tr::testing::wait_until_up(*a) && tr::testing::wait_until_up(b), "  both dials are up");
     check(eventually(
               [&] {
                   b.send(b_read("other"));
