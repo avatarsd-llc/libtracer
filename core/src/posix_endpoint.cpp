@@ -449,13 +449,6 @@ bool posix_endpoint_t::pause_reads_while_busy(wait_source_t& s,
     return false;
 }
 
-void posix_endpoint_t::resume_reads(wait_source_t& s, const egress_peer_t& egress) noexcept {
-    if ((s.interest.load(std::memory_order_seq_cst) & wait_source_t::kReadsPaused) == 0 ||
-        egress.busy())
-        return;
-    if (wait_module_t* const w = wait_.load(std::memory_order_acquire)) w->pause_reads(s, false);
-}
-
 void stream_endpoint_t::condemn_fd(int fd) noexcept {
     // One teardown path, with its departure notification (the close_peer discipline): the
     // fd stays owned by whoever opened it.
@@ -850,12 +843,7 @@ void slot_server_t::send_one(session_base_t& s, function_ref_t<egress_frame_t*()
         // it opens one, whose release the role or lane lock held here pairs with.
         [&] { return word.load(std::memory_order_acquire) == want; });
     note_egress(r);
-    resume_reads(s, s.egress);
-    // A session the application closed while this send held its egress is shut once the
-    // egress is idle, by the driving thread (the fd is its to shut once the role is let go):
-    // a write turn tells it. Against close_after_flush, both fenced.
-    std::atomic_thread_fence(std::memory_order_seq_cst);
-    if (s.condemned.load(std::memory_order_relaxed) && !s.egress.busy()) arm_write(s);
+    settle(s);
     if (counters == nullptr) return;
     std::uint32_t bytes = 0;
     for (const ::iovec& v : rec) bytes += static_cast<std::uint32_t>(v.iov_len);
@@ -891,12 +879,40 @@ void slot_server_t::flush_peer(session_base_t& s) {
     note_egress(r);
     if (session_counters_t* c = counters_of(s))
         c->tx_drops.fetch_add(r.shed, std::memory_order_relaxed);
-    // A session closing behind a full socket, or behind another thread's write, is shut once
-    // its egress is idle: its last word is out.
-    std::atomic_thread_fence(std::memory_order_seq_cst);
-    if (s.condemned.load(std::memory_order_relaxed) && !s.egress.busy()) condemn();
     disarm_flushed(s, s.egress);
-    resume_reads(s, s.egress);
+    settle(s);
+}
+
+void slot_server_t::settle(session_base_t& s) {
+    const auto fd = [&s] { return s.fd.load(std::memory_order_relaxed); };
+    // Each round runs inside the writer role, where the fd is still the session's own; a
+    // round that finds the role taken leaves the rest to its holder, which settles too.
+    for (bool shut = false;;) {
+        // Against a reader's pause and close_after_flush's mark, both fenced: either they
+        // see the egress busy and its holder settles after, or this sees what they set.
+        std::atomic_thread_fence(std::memory_order_seq_cst);
+        const bool paused =
+            (s.interest.load(std::memory_order_relaxed) & wait_source_t::kReadsPaused) != 0;
+        const bool closing = !shut && s.condemned.load(std::memory_order_relaxed);
+        if ((!paused && !closing) || s.egress.busy()) return;
+        egress_result_t r;
+        const bool ran = egress_.with_role(
+            s.egress,
+            [&](bool idle) {
+                if (paused) waiter().pause_reads(s, false);
+                // A closing session is shut once nothing waits: its last word is out.
+                if (closing && idle) {
+                    condemn_fd(fd());
+                    shut = true;
+                }
+            },
+            [&](const egress_frame_t& f, std::size_t off) {
+                return note_moved(s.tx_moved, write_frame(fd(), f, off));
+            },
+            [&] { condemn_fd(fd()); }, [&] { arm_write(s); }, r);
+        if (!ran) return;
+        note_egress(r);
+    }
 }
 
 void slot_server_t::accept_peer() {
