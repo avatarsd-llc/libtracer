@@ -707,6 +707,22 @@ void test_server_sheds_refused_body_on_lwip() {
     lwip_rule.store(false);
 }
 
+/**
+ * @brief A TCP server session is open from accept: the WebSocket auth window does not apply
+ *        to it, and a silent one that owes nothing outlives any number of checks.
+ */
+void test_server_session_not_pending() {
+    std::printf("TCP transport — a silent server session is not judged by the auth window:\n");
+    tr::net::tcp_server_transport_t server(0);
+    raw_client_t client(server.local_port());
+    for (int i = 0; i < 200 && !server.link_up(); ++i) std::this_thread::sleep_for(10ms);
+    check(server.link_up(), "the session is open at accept");
+    constexpr std::uint64_t kWindow = tr::net::kWsAuthWindow;
+    for (std::uint64_t now = 100'000; now < 100'000 + 4 * kWindow; now += kWindow / 2)
+        (void)server.sweep(now, now - 60'000);
+    check(server.link_up() && server.frozen_closed() == 0, "four auth windows later it is open");
+}
+
 void test_scatter_gather() {
     std::printf("TCP transport — scatter-gather send (rope -> one record, no flatten):\n");
     frame_sink_t sink;
@@ -2037,6 +2053,7 @@ int main() {
     test_frame_above_receive_capacity_is_shed();
     test_dial_link_receives_on_lwip();
     test_server_sheds_refused_body_on_lwip();
+    test_server_session_not_pending();
     test_scatter_gather();
     test_two_nodes_over_tcp();
     test_config_constructed_tcp();

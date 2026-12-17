@@ -1080,8 +1080,8 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
      * @ref close_peer does it, under @ref peers_m_, and counted in @ref frozen_closed. An
      * idle peer — owing nothing — is never closed.
      *
-     * A session opened and not yet served (@ref session_base_t::pending; it owes its
-     * credential) is judged stuck at every check, so its own traffic never extends it: the
+     * A session not yet served (@ref session_base_t::pending; it owes its opening request or
+     * its credential) is judged stuck at every check, so its own traffic never extends it: the
      * first check that sees it stamps it, and the first whose deadline is past that stamp
      * closes it, after the kind's last word (@ref on_closing). That deadline is
      * `now - kWsAuthWindow` (@p deadline when the window is 0), apart from @p deadline.
@@ -1156,11 +1156,12 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
          *         A link's own closes (a refused first frame, a write error) are not marked:
          *         the driving thread's next pass tears those sessions down. */
         std::atomic<bool> condemned{false};
-        /** @brief The session's egress is open and it is not yet served: it owes its
-         *         credential (#2152). Not `open`, so it is not listed, broadcast to, resolved by
-         *         name or announced; the liveness check closes it once the first check that
-         *         saw it falls below its deadline, however much it sends (@ref sweep). Set and
-         *         cleared by @ref open_session on the driving thread, cleared at accept. */
+        /** @brief The session is not yet served: it owes its opening request, or past it
+         *         its credential (#2152). Not `open`, so it is not listed, broadcast to,
+         *         resolved by name or announced; the liveness check closes it once the first
+         *         check that saw it falls below its deadline, however much it sends
+         *         (@ref sweep). Set at accept for a slot that does not open there, and set or
+         *         cleared by @ref open_session on the driving thread. */
         std::atomic<bool> pending{false};
         /** @brief The peer's routable NAME, `p<slot>~<gen>` — the slot index and this
          *         tenancy's generation (ADR-0073 §2, #426): stamped at accept, moved out by

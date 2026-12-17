@@ -380,6 +380,107 @@ void test_pending_cap() {
     check(eventually([&] { return open_app.delivered.load() == 1; }), "a served session sends it");
 }
 
+/** @brief A raw TCP connection to @p port that sends nothing by itself. */
+int raw_connect(std::uint16_t port) {
+    const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(port);
+    ::inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
+    if (::connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) < 0) return -1;
+    timeval tv{.tv_sec = 0, .tv_usec = 50'000};
+    ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    return fd;
+}
+
+/** @brief What @p fd reads now: 1 if bytes came, 0 if it ended with none, -1 if still open. */
+int read_state(int fd) {
+    char c = 0;
+    const ssize_t n = ::recv(fd, &c, 1, 0);
+    if (n > 0) return 1;
+    return n == 0 || (errno != EAGAIN && errno != EWOULDBLOCK) ? 0 : -1;
+}
+
+/**
+ * @brief A connection is pending from accept: one that sends nothing, one that sends its
+ *        request a byte at a time, and one that stops partway through it are each closed at
+ *        the auth window from the first check that saw them, with no response, counted in
+ *        `auth_expired`, with an auth hook (@p hook) or without one.
+ */
+void test_request_phase_window(bool hook) {
+    std::printf("-- the auth window covers the opening request (auth hook: %d)\n", int(hook));
+    app_t app;
+    ws_server_transport_t server{0, config_of(app, hook)};
+    constexpr std::uint64_t kWindow = tr::net::kWsAuthWindow;
+    constexpr std::uint64_t kLiveness = 60'000;
+    std::uint64_t now = 100'000;
+    const int silent = raw_connect(server.local_port());
+    const int trickle = raw_connect(server.local_port());
+    const int partial = raw_connect(server.local_port());
+    constexpr std::string_view kPartial = "GET / HTTP/1.1\r\nHost: 127.0";
+    (void)::send(partial, kPartial.data(), kPartial.size(), MSG_NOSIGNAL);
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));  // all three accepted
+    // The first check that sees all three stamps them.
+    check(eventually([&] {
+              (void)server.sweep(now, now - kLiveness);
+              return server.sweep(now, now - kLiveness) == now + kWindow + 1;
+          }),
+          "  the first check stamps them, due one window later");
+    // A byte of the request every quarter window: the reads never extend its window.
+    const std::uint64_t stamp = now;
+    std::size_t sent = 0;
+    for (; now <= stamp + kWindow; now += kWindow / 4) {
+        (void)::send(trickle, kUpgrade.data() + sent, 1, MSG_NOSIGNAL);
+        ++sent;
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        (void)server.sweep(now, now - kLiveness);
+        check(read_state(silent) == -1 && read_state(trickle) == -1 && read_state(partial) == -1,
+              "  inside the window all three stay open");
+    }
+    check(server.stats().auth_expired == 0, "  none expired inside the window");
+    (void)server.sweep(now, now - kLiveness);
+    check(eventually([&] {
+              return read_state(silent) == 0 && read_state(trickle) == 0 &&
+                     read_state(partial) == 0;
+          }),
+          "  past the window all three end, with no byte sent back");
+    check(server.stats().auth_expired == 3, "  each counted in auth_expired");
+    check(server.frozen_closed() == 3, "  and in the check's own closes");
+    check(app.admissions.load() == 0, "  no request reached the admission hook");
+    for (const int fd : {silent, trickle, partial}) ::close(fd);
+}
+
+/** @brief A request handed to the raw-HTTP seam leaves the server with its socket: the
+ *         application keeps it open past the auth window, and no check touches it. */
+void test_handed_off_socket_is_the_applications() {
+    std::printf("-- a socket handed to the raw-HTTP seam is never swept\n");
+    struct http_app_t {
+        std::atomic<int> fd{-1};
+        static void serve(void* ctx, int fd, std::span<const std::byte>) {
+            static_cast<http_app_t*>(ctx)->fd.store(fd);  // kept open: a keep-alive
+        }
+    } http;
+    app_t app;
+    tr::net::ws_server_config_t cfg = config_of(app);
+    cfg.http = {.fn = &http_app_t::serve, .ctx = &http};
+    ws_server_transport_t server{0, cfg};
+    const int fd = raw_connect(server.local_port());
+    constexpr std::string_view kGet = "GET /index.html HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
+    (void)::send(fd, kGet.data(), kGet.size(), MSG_NOSIGNAL);
+    check(eventually([&] { return http.fd.load() >= 0; }), "  the request was handed off");
+    constexpr std::uint64_t kWindow = tr::net::kWsAuthWindow;
+    for (std::uint64_t now = 100'000; now < 100'000 + 4 * kWindow; now += kWindow / 2)
+        (void)server.sweep(now, now - 60'000);
+    check(read_state(fd) == -1, "  four windows later the application's socket is open");
+    constexpr std::string_view kOk = "HTTP/1.1 204 No Content\r\n\r\n";
+    (void)::send(http.fd.load(), kOk.data(), kOk.size(), MSG_NOSIGNAL);
+    check(read_state(fd) == 1, "  and the application still answers on it");
+    check(server.stats().auth_expired == 0 && server.frozen_closed() == 0,
+          "  the server closed nothing");
+    ::close(http.fd.load());
+    ::close(fd);
+}
+
 void test_deadline_through_the_sweep() {
     std::printf("-- the sweep closes a pending session at its deadline, its traffic no matter\n");
     app_t app;
@@ -579,5 +680,8 @@ int main() {
             for (const std::uint64_t window : {5'000U, 15'000U})
                 test_served_session_stays_open(named, in_band, window);
     test_challenge_response_on_lwip();
+    test_request_phase_window(true);
+    test_request_phase_window(false);
+    test_handed_off_socket_is_the_applications();
     return tr::testing::summary("ws_session_auth_test");
 }

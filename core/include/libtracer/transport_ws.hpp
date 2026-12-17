@@ -492,7 +492,9 @@ class ws_server_transport_t final : public stream_server_base_t {
         std::uint32_t peers_refused = 0;
         /** @brief Sessions the auth hook rejected, or whose ACCEPT bound an illegal subject. */
         std::uint32_t auth_rejected = 0;
-        /** @brief Pending sessions the liveness check closed at their deadline. */
+        /** @brief Sessions the liveness check closed at the auth window: before their
+         *         opening request was read (closed with no response), or upgraded with no
+         *         credential accepted (`kCloseAuthTimeout`). */
         std::uint32_t auth_expired = 0;
         /** @brief Pending sessions closed for a frame over `config_t::kWsPendingMaxMessage`
          *         or the framing rules, judged off the header before any buffer was drawn. */

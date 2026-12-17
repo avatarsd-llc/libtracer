@@ -1206,9 +1206,11 @@ struct default_config_t {
      * @brief How long a WebSocket server session may stay pending (owing its handshake or its
      *        credential), in the units of the `now` the application passes to `sweep`.
      *
-     * The server reads no clock. `sweep` stamps a pending session with the first `now` that
-     * sees it and closes it (close code 4408) at the first call whose `now` is more than this
-     * window past that stamp, whatever deadline the same call passes for frozen peers. With
+     * The server reads no clock. A session is pending from accept: `sweep` stamps it with the
+     * first `now` that sees it and closes it at the first call whose `now` is more than this
+     * window past that stamp, whatever deadline the same call passes for frozen peers and
+     * however much it sends meanwhile. One that has not completed its opening request is
+     * closed with no response; one upgraded and not yet authenticated with close code 4408. With
      * calls every half window a pending session lives between one and one and a half windows.
      * 0 judges pending sessions by the call's own deadline.
      *

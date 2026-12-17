@@ -174,7 +174,9 @@ TRANSPORT_ROWS = (
     # Static RAM unchanged.
     # 11,962 -> 11,996 B (+34, #2152, ruled): the lwIP wait module's run_once, one pass with
     # the caller's timeout, and run() as its loop. Static RAM unchanged.
-    ("socket endpoint (shared by UDP and TCP)", ("posix_endpoint", "socket_send_lwip"), 11996,
+    # 11,996 -> 12,000 B (+4, #2152, ruled): a slot that does not open at accept starts
+    # pending, so the auth window covers its opening request. Static RAM unchanged.
+    ("socket endpoint (shared by UDP and TCP)", ("posix_endpoint", "socket_send_lwip"), 12000,
      None),
     ("CAN (transport_can + TWAI link)", ("transport_can", "twai_link", "socketcan_link_stub"),
      None, "compiled, not linked: full_node creates no CAN connection, so --gc-sections drops it"),

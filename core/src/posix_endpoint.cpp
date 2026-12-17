@@ -991,8 +991,10 @@ void slot_server_t::accept_peer() {
     // can see the slot half-published, and none waits on the accept to finish.
     // Release: the liveness check's acquire of the fd then sees the flags stored above (#2198).
     slot->interest.store(0, std::memory_order_relaxed);
-    slot->live_since = UINT64_MAX;                          // the first liveness check stamps it
-    slot->pending.store(false, std::memory_order_relaxed);  // pending only past a 101
+    slot->live_since = UINT64_MAX;  // the first liveness check stamps it
+    // A slot that does not open here owes its opening request first: pending from accept, so
+    // the request phase is judged by the same window as a credential, its reads aside.
+    slot->pending.store(!opens_now, std::memory_order_relaxed);
     slot->fd.store(fd, std::memory_order_release);
     // On the wait before it opens, so a first frame the socket holds can arm writability. A
     // refused registration refuses the peer, as the cap does. A session stays on the wait only

@@ -76,8 +76,10 @@ menu "libtracer"
         range 0 600000
         default 10000
         help
-            A session that has not sent its handshake or its credential is
-            closed with 4408 once it outlives this window, judged by the
+            A connection that has not completed its opening request, or its
+            credential, is closed once it outlives this window, counted from
+            the first check after accept (with no response before the
+            upgrade, with 4408 after it), judged by the
             application's own clock through ws_server_transport_t::sweep
             (call it every half window). The window is apart from the
             frozen-peer deadline the same call applies. 0 judges pending
