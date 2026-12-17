@@ -8,6 +8,8 @@
 idf_component_register(
     SRCS "bench_run.cpp" "bench_delivery_arms.cpp"
     INCLUDE_DIRS "include"
+    # `libtracer` is the name the in-tree component directory (integrations/esp-idf/libtracer)
+    # registers under; an image that vendors it under another name renames this requirement.
     REQUIRES libtracer
     PRIV_REQUIRES esp_hw_support esp_rom heap freertos
 )
