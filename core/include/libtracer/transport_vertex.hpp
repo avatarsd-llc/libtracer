@@ -1200,11 +1200,11 @@ class transport_vertex_t {
      * could not take. See `%thread_id.hpp` for the mechanism and for why the sentinel and
      * every live value must stay distinguishable.
      */
-    mutable std::atomic<detail::thread_id_t> ctl_owner_{};
+    mutable std::atomic<tr::detail::thread_id_t> ctl_owner_{};
 
     /** @brief The same stamp for `ops_m_` — the thread inside an `OPERATION` transaction,
      *         across both its phases. This is the one a re-entrant mutation trips. */
-    mutable std::atomic<detail::thread_id_t> ops_owner_{};
+    mutable std::atomic<tr::detail::thread_id_t> ops_owner_{};
     /** @brief A link's down reported on the thread inside an `OPERATION`, which cannot take
      *         `ops_m_` again (#2857): a dial that failed before its router's notifier was in,
      *         replayed by `add_child`. Read, and cleared, by the birth publish of the same
