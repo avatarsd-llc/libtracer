@@ -568,29 +568,39 @@ class egress_t {
     }
 
     /**
-     * @brief Run @p fn inside @p p 's writer role, then drain what waits and let the role go,
-     *        as a send does. The claim does not wait: a role somebody holds, or a closed peer,
-     *        runs nothing.
+     * @brief Run @p fn inside @p p 's writer role, then let the role go. Nothing is written
+     *        here: a frame that waits is left to the socket's writability, which @p arm asks
+     *        for, as a full socket's frame is. The claim does not wait: a role somebody holds,
+     *        or a closed peer, runs nothing.
      *
      * For work on the peer's socket from any thread once a send let the role go: inside the
      * role the socket is still the peer's own (a teardown waits the role out before it
      * closes the fd).
-     * @param fn Called with whether nothing more can be written: no lane and no frame on the
-     *           wire, or a write found the socket dead.
-     * @param r  Counts what the drain shed.
-     * Other parameters as @ref send.
+     * @param fn  Called with whether nothing more can be written: no lane and no frame on the
+     *            wire, or a write found the socket dead.
+     * @param arm Asks for the socket's writability, so the waiter's flush drains what waits.
      * @return Whether @p fn ran.
      */
-    template <class Fn, class Write, class Arm>
-    bool with_role(egress_peer_t& p, Fn&& fn, Write&& write, function_ref_t<void()> condemn,
-                   Arm&& arm, egress_result_t& r) {
+    template <class Fn, class Arm>
+    bool with_role(egress_peer_t& p, Fn&& fn, Arm&& arm) {
         if (!claim(p)) return false;
-        // Nothing more can be written: nothing waits, or a write found the socket dead.
-        std::forward<Fn>(fn)(
-            (p.role_.load(std::memory_order_relaxed) & egress_peer_t::kGone) != 0 ||
-            (p.wire_ == nullptr && p.tail_.load(std::memory_order_seq_cst) == nullptr));
-        drain_owned(p, std::forward<Write>(write), condemn, std::forward<Arm>(arm), r);
-        return true;
+        const auto done = [&p] {
+            return (p.role_.load(std::memory_order_relaxed) & egress_peer_t::kGone) != 0 ||
+                   (p.wire_ == nullptr && p.tail_.load(std::memory_order_seq_cst) == nullptr);
+        };
+        std::forward<Fn>(fn)(done());
+        for (;;) {
+            if (!done()) arm();
+            // As drain_owned lets the role go: a lane pushed meanwhile is found here, or its
+            // pusher's claim finds the role free and drains it.
+            const std::uint8_t was = p.role_.fetch_and(
+                static_cast<std::uint8_t>(~egress_peer_t::kWriter), std::memory_order_seq_cst);
+            if ((was & egress_peer_t::kClosed) != 0) {
+                park_wake(p.role_);  // a teardown waits for exactly this
+                return true;
+            }
+            if (p.tail_.load(std::memory_order_seq_cst) == nullptr || !claim(p)) return true;
+        }
     }
 
     /**
