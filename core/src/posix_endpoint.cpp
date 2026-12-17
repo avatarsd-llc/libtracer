@@ -842,14 +842,15 @@ void slot_server_t::send_one(session_base_t& s, function_ref_t<egress_frame_t*()
         // it opens one, whose release the role or lane lock held here pairs with.
         [&] { return word.load(std::memory_order_acquire) == want; });
     note_egress(r);
+    if (counters != nullptr) {
+        std::uint32_t bytes = 0;
+        for (const ::iovec& v : rec) bytes += static_cast<std::uint32_t>(v.iov_len);
+        const bool took = r.shed == r.displaced + r.abandoned;  // this call's own frame
+        counters->tx_frames.fetch_add(took ? 1U : 0U, std::memory_order_relaxed);
+        counters->tx_bytes.fetch_add(took ? bytes : 0U, std::memory_order_relaxed);
+        counters->tx_drops.fetch_add(r.shed, std::memory_order_relaxed);
+    }
     settle(s);
-    if (counters == nullptr) return;
-    std::uint32_t bytes = 0;
-    for (const ::iovec& v : rec) bytes += static_cast<std::uint32_t>(v.iov_len);
-    const bool took = r.shed == r.displaced + r.abandoned;  // this call's own frame
-    counters->tx_frames.fetch_add(took ? 1U : 0U, std::memory_order_relaxed);
-    counters->tx_bytes.fetch_add(took ? bytes : 0U, std::memory_order_relaxed);
-    counters->tx_drops.fetch_add(r.shed, std::memory_order_relaxed);
 }
 
 void slot_server_t::count_unopened(std::size_t n) noexcept { drops_.count_dropped_tx(n); }
@@ -883,7 +884,6 @@ void slot_server_t::flush_peer(session_base_t& s) {
 }
 
 void slot_server_t::settle(session_base_t& s) {
-    const auto fd = [&s] { return s.fd.load(std::memory_order_relaxed); };
     // Each round runs inside the writer role, where the fd is still the session's own; a
     // round that finds the role taken leaves the rest to its holder, which settles too.
     for (bool shut = false;;) {
@@ -894,23 +894,18 @@ void slot_server_t::settle(session_base_t& s) {
             (s.interest.load(std::memory_order_relaxed) & wait_source_t::kReadsPaused) != 0;
         const bool closing = !shut && s.condemned.load(std::memory_order_relaxed);
         if ((!paused && !closing) || s.egress.busy()) return;
-        egress_result_t r;
         const bool ran = egress_.with_role(
             s.egress,
             [&](bool idle) {
                 if (paused) waiter().pause_reads(s, false);
                 // A closing session is shut once nothing waits: its last word is out.
                 if (closing && idle) {
-                    condemn_fd(fd());
+                    condemn_fd(s.fd.load(std::memory_order_relaxed));
                     shut = true;
                 }
             },
-            [&](const egress_frame_t& f, std::size_t off) {
-                return note_moved(s.tx_moved, write_frame(fd(), f, off));
-            },
-            [&] { condemn_fd(fd()); }, [&] { arm_write(s); }, r);
+            [&] { arm_write(s); });
         if (!ran) return;
-        note_egress(r);
     }
 }
 
