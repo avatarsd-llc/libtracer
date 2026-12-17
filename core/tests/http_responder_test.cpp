@@ -62,6 +62,7 @@ struct app_t {
     std::mutex m;
     std::size_t heads = 0;  /**< Head callbacks. */
     std::size_t closed = 0; /**< Closed callbacks. */
+    std::size_t pulled = 0; /**< Pieces pulled, over every connection. */
     std::string last_head;  /**< The last request head it saw. */
     /** @brief Per connection: its route, its pulled pieces so far. */
     struct conn_state_t {
@@ -84,6 +85,8 @@ struct app_t {
                       "Content-Type: text/plain\r\nContent-Encoding: gzip\r\n"
                       "ETag: \"hello-1\"\r\n",
                       std::as_bytes(std::span(kGz)));
+        } else if (t == "/etag-body") {
+            c.respond(304, "ETag: \"hello-1\"\r\n", std::as_bytes(std::span(kGz)));
         } else if (t == "/old") {
             c.respond(302, "Location: /page\r\n");
         } else if (t == "/chunks") {
@@ -101,6 +104,7 @@ struct app_t {
         const std::lock_guard lock(a.m);
         conn_state_t& s = a.conns[&c];
         const int n = s.pulls++;
+        ++a.pulled;
         if (s.route == "/chunks") return bytes_of(n == 0 ? "alpha" : n == 1 ? "beta" : "");
         if (s.route == "/cut") return bytes_of(n == 0 ? "01234" : "");
         return bytes_of(n == 0 ? "01234" : n == 1 ? "56789" : "");
@@ -114,6 +118,10 @@ struct app_t {
     std::size_t heads_seen() {
         const std::lock_guard lock(m);
         return heads;
+    }
+    std::size_t pulls_seen() {
+        const std::lock_guard lock(m);
+        return pulled;
     }
 };
 
@@ -194,8 +202,9 @@ struct client_t {
         std::string head;
         std::string body;
     };
-    /** @brief Read one response: its head, then its body by Content-Length or chunks. */
-    resp_t read() {
+    /** @brief Read one response: its head, then (unless @p body is false, as for a HEAD) its
+     *         body by Content-Length or chunks. */
+    resp_t read(bool body = true) {
         resp_t r;
         std::size_t end;
         while ((end = in.find("\r\n\r\n")) == std::string::npos) {
@@ -204,7 +213,7 @@ struct client_t {
         r.head = in.substr(0, end + 4);
         in.erase(0, end + 4);
         r.status = r.head.size() > 12 ? std::atoi(r.head.c_str() + 9) : 0;
-        if (r.status < 200) return r;
+        if (r.status < 200 || !body) return r;
         const std::string_view te = tr::net::ws::header_value(r.head, "transfer-encoding");
         if (te.empty()) {
             const std::size_t len = static_cast<std::size_t>(std::atoll(
@@ -257,10 +266,14 @@ void test_keep_alive_sequence() {
     check(r.status == 302 && tr::net::ws::header_value(r.head, "location") == "/page" &&
               r.body.empty(),
           "a moved page: 302 with the application's Location");
+    r = (cl.send(get("/etag-body", "If-None-Match: \"hello-1\"\r\n")), cl.read());
+    check(r.status == 304 && r.body.empty() && cl.in.empty(),
+          "a 304 the application gave a body is sent without it");
     r = (cl.send("POST /pulled HTTP/1.1\r\nHost: node\r\nContent-Length: 0\r\n\r\n"), cl.read());
     check(r.status == 200 && r.body == "0123456789" &&
               tr::net::ws::header_value(r.head, "content-length") == "10",
-          "Content-Length: 0 declares no body; a pulled body comes in its pieces");
+          "a POST with one Content-Length: 0 reaches the application; a pulled body comes in its "
+          "pieces");
     r = (cl.send(get("/chunks")), cl.read());
     check(r.status == 200 && r.body == "alphabeta" &&
               tr::net::ws::header_value(r.head, "transfer-encoding") == "chunked",
@@ -274,7 +287,37 @@ void test_keep_alive_sequence() {
     r = (cl.send(get("/close")), cl.read());
     check(r.status == 200 && r.body == "bye", "a response with Connection: close");
     check(cl.closed_by_peer(), "closes the connection once it is out");
-    check(node.app.heads_seen() == 8, "every request reached the head callback");
+    check(node.app.heads_seen() == 9, "every request reached the head callback");
+}
+
+void test_head() {
+    std::printf("-- HEAD: the GET's head, no body, nothing pulled, keep-alive intact\n");
+    node_t<4> node;
+    client_t cl(node.port());
+    const std::size_t pulls = node.app.pulls_seen();
+    const auto head = [](std::string_view target) {
+        return "HEAD " + std::string(target) + " HTTP/1.1\r\nHost: node\r\n\r\n";
+    };
+    client_t::resp_t r = (cl.send(head("/page")), cl.read(false));
+    check(r.status == 200 && tr::net::ws::header_value(r.head, "content-length") == "26" &&
+              tr::net::ws::header_value(r.head, "etag") == kEtag,
+          "HEAD of a sized page carries its GET's Content-Length");
+    r = (cl.send(head("/pulled")), cl.read(false));
+    check(r.status == 200 && tr::net::ws::header_value(r.head, "content-length") == "10",
+          "HEAD of a pulled sized body carries its length");
+    r = (cl.send(head("/chunks")), cl.read(false));
+    check(r.status == 200 && tr::net::ws::header_value(r.head, "transfer-encoding") == "chunked",
+          "HEAD of a chunked body says chunked");
+    check(node.app.pulls_seen() == pulls, "no HEAD pulled a piece of its body");
+    r = (cl.send(get("/chunks")), cl.read());
+    check(r.status == 200 && r.body == "alphabeta" && cl.in.empty(),
+          "a GET after them on the same connection is answered whole: no body byte, chunk "
+          "or terminator was sent for a HEAD");
+    r = (cl.send(get("/page")), cl.read());
+    check(r.status == 200 &&
+              r.body == std::string_view(reinterpret_cast<const char*>(kGz), sizeof(kGz)),
+          "and the next one too");
+    check(!cl.closed_by_peer(200), "the connection stays open");
 }
 
 void test_body_refused_unread() {
@@ -291,22 +334,34 @@ void test_body_refused_unread() {
         check(cl.closed_by_peer(), "  and closed with nothing after it");
         check(node.app.heads_seen() == before, "  never reaching the application");
     };
-    // Each body is a whole request of its own: had it been read as one, it would be answered.
-    const std::string smuggled = get("/page");
-    refused("POST /page HTTP/1.1\r\nHost: node\r\nContent-Length: " +
-                std::to_string(smuggled.size()) + "\r\n\r\n" + smuggled,
+    // Each body is a whole request of its own: had it been read as one, it would be answered,
+    // and the application would see its head.
+    const std::string inner = get("/page");
+    refused("POST /page HTTP/1.1\r\nHost: node\r\nContent-Length: " + std::to_string(inner.size()) +
+                "\r\n\r\n" + inner,
             "a Content-Length body carrying a request");
     refused("POST /page HTTP/1.1\r\nHost: node\r\nTransfer-Encoding: chunked\r\n\r\n" +
-                std::string("0\r\n\r\n") + smuggled,
+                std::string("0\r\n\r\n") + inner,
             "a chunked body, then a request");
-    refused("GET /page HTTP/1.1\r\nTransfer-Encoding: gzip\r\n\r\n" + smuggled,
-            "any transfer coding");
+    refused("GET /page HTTP/1.1\r\nTransfer-Encoding: gzip\r\n\r\n" + inner, "any transfer coding");
+    refused("GET /page HTTP/1.1\r\nContent-Length: 0\r\nContent-Length: " +
+                std::to_string(inner.size()) + "\r\n\r\n" + inner,
+            "a Content-Length of 0, then another line with the length");
+    refused("GET /page HTTP/1.1\r\nContent-Length: 0\r\nContent-Length: 0\r\n\r\n",
+            "two Content-Length lines, both 0");
+    refused(
+        "GET /page HTTP/1.1\r\nTransfer-Encoding:\r\nTransfer-Encoding: chunked\r\n\r\n"
+        "0\r\n\r\n" +
+            inner,
+        "an empty Transfer-Encoding line, then a chunked one");
+    refused("GET /page HTTP/1.1\r\nTransfer-Encoding:\r\n\r\n", "an empty Transfer-Encoding");
+    refused("GET /page HTTP/1.1\r\nContent-Length: 12x\r\n\r\n", "a Content-Length not a number");
     refused("POST /page HTTP/1.1\r\nContent-Length: 99999999999999999999999999\r\n\r\n",
             "a Content-Length past any size");
     {
         client_t cl(node.port());
         check(cl.send(get("/pulled")) && cl.read().status == 200, "after a served request");
-        check(cl.send("PUT /page HTTP/1.1\r\nContent-Length: 4\r\n\r\nGET " + smuggled),
+        check(cl.send("PUT /page HTTP/1.1\r\nContent-Length: 4\r\n\r\nGET " + inner),
               "a kept-alive request with a body");
         check(cl.read().status == 413 && cl.closed_by_peer(), "is refused 413 and closed");
         check(node.app.heads_seen() == 1, "and nothing after it reached the application");
@@ -351,12 +406,26 @@ void test_malformed() {
     refused("GET  HTTP/1.1\r\nHost: node\r\n\r\n", "a request line with no target");
     refused("GET / HTTP/2.0\r\nHost: node\r\n\r\n", "an unknown version");
     refused("GET / HTTP/1.0\r\n\r\n", "HTTP/1.0, which this responder does not speak");
-    refused("POST /page HTTP/1.1\r\nContent-Length: 12x\r\n\r\n", "a bad Content-Length");
+    refused("GET /page HTTP/1.1\r\nTransfer-Encoding : chunked\r\n\r\n",
+            "space between a header name and its colon");
+    refused("GET /page HTTP/1.1\r\nHost\t: node\r\n\r\n", "a tab between a name and its colon");
+    refused("GET /page HTTP/1.1\r\nHost: node\r\nno colon here\r\n\r\n", "a line with no colon");
+    refused("GET /page HTTP/1.1\r\n: no name\r\n\r\n", "a line with no name");
+    refused("GET /page HTTP/1.1\r\nHost: node\nTransfer-Encoding: chunked\r\n\r\n",
+            "a bare LF before a line");
+    refused("GET /page HTTP/1.1\r\nHost: no\rde\r\n\r\n", "a bare CR inside a line");
     {
         client_t cl(node.port());
         check(cl.send(get("/pulled")) && cl.read().status == 200, "after a served request");
         check(cl.send("garbage\r\n\r\n") && cl.read().status == 400 && cl.closed_by_peer(),
               "a malformed kept-alive request is refused 400 and closed");
+    }
+    {
+        client_t cl(node.port());
+        check(cl.send("GET /pulled HTTP/1.1\r\nConnection: keep-alive, Close\r\n\r\n"),
+              "a request whose Connection list carries close");
+        const client_t::resp_t r = cl.read();
+        check(r.status == 200 && cl.closed_by_peer(), "is served, then closed");
     }
     {
         client_t cl(node.port());
@@ -409,6 +478,7 @@ void test_pool() {
 int main() {
     std::printf("== #3194: the HTTP responder on the raw-HTTP seam ==\n");
     test_keep_alive_sequence();
+    test_head();
     test_body_refused_unread();
     test_limits();
     test_malformed();
