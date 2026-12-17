@@ -251,6 +251,20 @@ bool goes_down(const Link& link) {
     return !link.link_up();
 }
 
+/**
+ * @brief Wait (bounded) until @p link reads down and @p downs counts the report, then settle:
+ *        the link reads down at the egress close, before the driving thread reports it, so the
+ *        count is read only once it has arrived, and once more a moment on.
+ * @return The number of down reports after the settle; 0 if none arrived in the bound.
+ */
+template <class Link>
+int goes_down(const Link& link, const std::atomic<int>& downs) {
+    if (!goes_down(link)) return 0;
+    for (int i = 0; i < 200 && downs.load() == 0; ++i) std::this_thread::sleep_for(10ms);
+    std::this_thread::sleep_for(50ms);  // a second report would land here
+    return downs.load();
+}
+
 /** @brief The u32-LE length prefix of a 16-byte frame. */
 constexpr std::array<std::byte, 4> kPrefix16{std::byte{16}, std::byte{0}, std::byte{0},
                                              std::byte{0}};
@@ -679,7 +693,7 @@ void stopped_reader_closed_by_the_sweep_alone(bool ws) {
         check(d.link->frozen_closed() == 0 && d.link->drop_stats().dropped_tx > 0,
               "  its excess is shed and counted, and nothing is frozen yet");
         check(judge(*d.link) == 1, "  the check closes it one full interval on");
-        check(goes_down(*d.link) && d.downs.load() == 1, "  the link goes down, once");
+        check(goes_down(*d.link, d.downs) == 1, "  the link goes down, once");
         check(sees_close(d.peer), "  the reader sees the connection go");
     }
     if constexpr (tr::graph::kFaultInjection)
@@ -701,7 +715,7 @@ void socket_error_condemns_at_once(bool ws) {
     ::close(d.peer);  // RST
     d.peer = -1;
     d.link->send(std::span(kSmall));  // resumes the held frame into the reset socket
-    check(goes_down(*d.link), "  the link goes down with no check run");
+    check(goes_down(*d.link, d.downs) == 1, "  the link goes down once, with no check run");
     check(d.link->frozen_closed() == 0, "  and it was not the liveness check that closed it");
 }
 
