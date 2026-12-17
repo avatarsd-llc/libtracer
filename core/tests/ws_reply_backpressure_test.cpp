@@ -20,6 +20,10 @@
  * The window case runs at 16 and at 32 requests in flight per write burst as well as with an
  * unbounded writer: the bytes a stalled session leaves in the kernel are bounded by the
  * advertised window, not by anything the server holds.
+ *
+ * With a real router the same holds for its READ replies, and for the replies to a session's
+ * parked AWAITs, which a write answers from the writer's thread while that session's
+ * replies are stalled.
  */
 
 #include <arpa/inet.h>
@@ -44,9 +48,15 @@
 #include <thread>
 #include <vector>
 
+#include "fwd_frame_builder.hpp"
+#include "libtracer/byteorder.hpp"
+#include "libtracer/fwd_router.hpp"
+#include "libtracer/tlv_emit.hpp"
+#include "libtracer/tracer.hpp"
 #include "libtracer/transport_ws.hpp"
 #include "libtracer/ws.hpp"
 #include "test_support.hpp"
+#include "test_values.hpp"
 
 namespace {
 
@@ -474,6 +484,127 @@ void dead_between_frames_case() {
     ::close(fd);
 }
 
+/** @brief One masked binary frame carrying @p payload (up to 64 KiB). */
+std::vector<std::byte> masked(std::span<const std::byte> payload) {
+    std::vector<std::byte> f{std::byte{0x82}};
+    if (payload.size() < 126) {
+        f.push_back(static_cast<std::byte>(0x80U | payload.size()));
+    } else {
+        f.push_back(std::byte{0x80U | 126U});
+        f.push_back(static_cast<std::byte>(payload.size() >> 8));
+        f.push_back(static_cast<std::byte>(payload.size() & 0xFFU));
+    }
+    const std::array<std::uint8_t, 4> mask{0x37, 0xFA, 0x21, 0x3D};
+    for (const std::uint8_t m : mask) f.push_back(static_cast<std::byte>(m));
+    for (std::size_t i = 0; i < payload.size(); ++i)
+        f.push_back(payload[i] ^ static_cast<std::byte>(mask[i % 4]));
+    return f;
+}
+
+/** @brief A `VALUE` TLV of @ref kReplyBytes bytes of @p fill. */
+std::vector<std::byte> big_value(std::uint8_t fill) {
+    const std::vector<std::byte> raw(kReplyBytes, static_cast<std::byte>(fill));
+    std::vector<std::byte> out;
+    tr::wire::emit_tlv(out, tr::wire::type_t::VALUE, tr::wire::opt_t{}, raw);
+    return out;
+}
+
+/** @brief Server frames off a stream whose payload is at least @ref kReplyBytes: the
+ *         replies carrying the big value. */
+struct big_counter_t {
+    std::vector<std::byte> rest;
+    std::size_t big = 0;
+    void feed(std::span<const std::byte> got) {
+        rest.insert(rest.end(), got.begin(), got.end());
+        std::size_t at = 0;
+        for (;;) {
+            if (rest.size() - at < 2) break;
+            std::size_t len = std::to_integer<std::size_t>(rest[at + 1]) & 0x7FU;
+            std::size_t head = 2;
+            if (len == 126) {
+                if (rest.size() - at < 4) break;
+                len = (std::to_integer<std::size_t>(rest[at + 2]) << 8) |
+                      std::to_integer<std::size_t>(rest[at + 3]);
+                head = 4;
+            }
+            if (rest.size() - at < head + len) break;
+            big += len >= kReplyBytes ? 1U : 0U;
+            at += head + len;
+        }
+        rest.erase(rest.begin(), rest.begin() + static_cast<std::ptrdiff_t>(at));
+    }
+};
+
+/**
+ * @brief With a real router: a client that does not read while its READs are answered, and
+ *        while @p awaits parked AWAITs of its own are answered from a writer's thread, gets
+ *        every reply once it reads, and none is shed.
+ */
+void router_replies_case(std::size_t reads, std::size_t awaits) {
+    std::printf("-- router: %zu READs and %zu AWAITs answered off the driving thread, unread\n",
+                reads, awaits);
+    tr::graph::graph_t graph;
+    const tr::graph::vertex_handle_t sink =
+        graph.register_vertex(*tr::graph::path_t::parse("/sink"), tr::graph::role_t::STORED_VALUE);
+    (void)graph.write(sink, tr::testing::make_value(big_value(0x11)));
+    tr::net::fwd_router_t router(graph);
+    tr::net::ws_server_transport_t server{0, tr::net::ws_server_config_t{}};
+    check(router.attach_link("cli", server), "the router attached");
+    const int fd = tcp_connect(server.local_port());
+    check(fd >= 0 && handshake(fd), "the client is upgraded");
+
+    std::vector<std::byte> await_timeout(8);
+    tr::detail::store_le<std::uint64_t>(await_timeout, 10'000'000'000ULL);
+    std::vector<std::byte> timeout;
+    tr::wire::emit_tlv(timeout, tr::wire::type_t::VALUE, tr::wire::opt_t{}, await_timeout);
+    const auto await =
+        masked(tr::testing::b_fwd(tr::graph::fwd_op_t::AWAIT, tr::testing::b_path({"sink"}),
+                                  tr::testing::b_path({"cli"}), {}, timeout));
+    for (std::size_t i = 0; i < awaits; ++i) (void)write_all(fd, await.data(), await.size());
+    const auto parked = [&] { return router.pending_awaits() == awaits; };
+    for (int i = 0; i < 400 && !parked(); ++i) std::this_thread::sleep_for(5ms);
+    check(parked(), "every AWAIT parked");
+
+    const auto read = masked(tr::testing::b_fwd(
+        tr::graph::fwd_op_t::READ, tr::testing::b_path({"sink"}), tr::testing::b_path({"cli"})));
+    std::thread writer([&] {
+        for (std::size_t i = 0; i < reads; ++i) (void)write_all(fd, read.data(), read.size());
+    });
+    // The replies fill the socket and the client's window; the server stops answering.
+    const auto sent = [&] {
+        std::size_t n = 0;
+        server.enumerate_peer_stats(
+            [&](const tr::net::ws_server_transport_t::peer_stats_t& p) { n += p.tx_frames; });
+        return n;
+    };
+    bool stalled = false;
+    for (int i = 0; i < 25 && !stalled; ++i) {
+        const std::size_t at = sent();
+        std::this_thread::sleep_for(200ms);
+        stalled = sent() == at && at < reads;
+    }
+    check(stalled, "the replies stalled on the unread socket");
+    (void)graph.write(sink, tr::testing::make_value(big_value(0x22)));  // wakes every AWAIT
+
+    big_counter_t count;
+    std::array<std::byte, 16384> chunk{};
+    const auto want = reads + awaits;
+    const auto deadline = std::chrono::steady_clock::now() + 10s;
+    while (count.big < want && std::chrono::steady_clock::now() < deadline) {
+        pollfd pfd{.fd = fd, .events = POLLIN, .revents = 0};
+        if (::poll(&pfd, 1, 50) <= 0) continue;
+        const ssize_t r = ::recv(fd, chunk.data(), chunk.size(), 0);
+        if (r <= 0) break;
+        count.feed(std::span<const std::byte>(chunk.data(), static_cast<std::size_t>(r)));
+    }
+    writer.join();
+    std::printf("   replies %zu of %zu, dropped_tx %llu\n", count.big, want,
+                static_cast<unsigned long long>(server.drop_stats().dropped_tx));
+    check(count.big == want, "every READ and every AWAIT got its reply");
+    check(server.drop_stats().dropped_tx == 0, "and no reply was shed");
+    ::close(fd);
+}
+
 }  // namespace
 
 int main() {
@@ -486,6 +617,8 @@ int main() {
     close_counts_lost_case();
     reset_with_nothing_held_case();
     concurrent_broadcaster_case();
+    router_replies_case(2000, 0);
+    router_replies_case(2000, 8);
     if constexpr (tr::graph::config_t::kFaultInjection) {
         paused_read_does_not_spin_case();
         dead_between_frames_case();
