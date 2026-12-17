@@ -1,7 +1,9 @@
 # Reference 07 — Host embedding
 
+> **Status**: descriptive. It explains v1 and the reference implementation; v1 wins.
 > **Audience**: anyone designing a multi-host deployment; anyone implementing forwarder logic.
-> **Prerequisites**: [04-communication-flows.md](04-communication-flows.md) (multi-hop `FWD` forwarding), [10-module-catalog.md](10-module-catalog.md) (forwarder, discovery).
+> **Prerequisites**: [04-communication-flows.md](04-communication-flows.md) (multi-hop `FWD`
+> forwarding), [10-module-catalog.md](10-module-catalog.md) (forwarder, discovery).
 
 This section is the canonical home for the per-host-DAG ↔ global-topology distinction.
 
@@ -11,7 +13,7 @@ This section is the canonical home for the per-host-DAG ↔ global-topology dist
 
 > **Each host sees its slice of the network as a DAG; the global topology can be any graph, including cycles.**
 
-Conforming implementations MUST handle this without livelocks or duplicate delivery, and they MUST do it transparently to application code. From the application's read/write API view, the local DAG IS the world; the forwarding layer is invisible.
+Source routing makes this safe without a loop check: `dst` shrinks by one mount run per hop, so every route is finite, and nothing floods, so nothing is delivered twice. The application never sees it: from its read/write API, the local DAG is the world and the forwarding layer is invisible. This is a property of the reference implementation; compatibility has one test, [v1 §4](../spec/v1.md#4-conformance).
 
 The net plane is **explicit-source-routed `FWD` only** ([RFC-0004 — Remote operation addressing](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0004-remote-operation-addressing.md), [ADR-0035 — Implementing RFC-0004](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0035-implementing-rfc-0004-remote-operation-addressing.md), [ADR-0040 — The net plane is explicit-source-routed only](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0040-net-plane-is-explicit-source-routed-only.md)): a remote endpoint is addressed by its full path through **transport-vertices** ([ADR-0027 — Transports and connections are vertices](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0027-transport-and-connections-are-vertices.md)), and a `dst` route is consumed a whole mount run — `net/<module>/<name>[/<peer>]` — per hop, not one segment (RFC-0014 S2a). The addressing model is [13-network-formation.md](13-network-formation.md) plus [CONTEXT.md §Path-as-route](../../CONTEXT.md).
 
@@ -107,7 +109,7 @@ A topology walk that needs to recognize "the same node reached two ways" pins `:
 
 ### The peer-id surface is specified but unrealised
 
-A 128-bit **peer-id** appears in the v1 material as the `origin_peer_id` of the `0x0D` ROUTER frame and as the origin half of the `(origin_peer_id, ts)` in-flight identity. **`0x0D` ROUTER is a reserved, decodable codepoint with no implemented mechanism** ([05-protocol-tlvs.md](05-protocol-tlvs.md) §`0x0D`): senders MUST NOT emit it, so **no v1 frame carries a peer-id**. Correspondingly, the protocol defines no peer-id generation rule, no persistence rule, and no announce path, and a second implementer building one would be building against nothing.
+A 128-bit **peer-id** appears in the v1 material as the `origin_peer_id` of the `0x0D` ROUTER frame and as the origin half of the `(origin_peer_id, ts)` in-flight identity. **`0x0D` ROUTER is a reserved, decodable codepoint with no implemented mechanism** ([05-protocol-tlvs.md](05-protocol-tlvs.md) §`0x0D`): senders never emit it, so **no v1 frame carries a peer-id**. Correspondingly, the protocol defines no peer-id generation rule, no persistence rule, and no announce path, and a second implementer building one would be building against nothing.
 
 What *is* realised under that name is narrower and local: the CAN transport composes a 16-byte origin from the bus node-id purely as the grouping key of its own multi-frame reassembly ([14-can-transport.md](14-can-transport.md)). Both peers derive it identically from the same CAN id, so it is header-elided — never transmitted. It groups slices on one bus; it is not a network-wide node identity.
 
@@ -184,6 +186,8 @@ The full path of one remote delivery. **Every dispatch step uses pre-encoded PAT
 
 ```mermaid
 sequenceDiagram
+    accTitle: A write from an STM32 app over CAN to a local subscriber
+    accDescr: The STM32 app holds the path handle h_wheel, a .rodata PATH TLV for /wheel/left, and writes a VALUE. A remote subscriber is bound, so producer fan-out emits FWD WRITE to its return route, stored once at subscribe and refcount-cloned per delivery. The framed bytes cross the CAN bus to the forwarder, where dst names a local vertex: it decodes and resolves on the canonical PATH body with no key materialization, writes the target vertex, and the vertex delivers to its local subscriber, which matches on its own .rodata handle by byte equality.
     autonumber
     participant App as App on STM32
     participant TxA as producer fan-out (egress)
@@ -259,7 +263,7 @@ The contract:
 - **Registration is not ordered against a concurrent operation.** A path-addressed call issued while a registration is in flight either resolves the new vertex or answers `PATH_NOT_FOUND`; the protocol promises no ordering between the two and defines no "vertex appeared" notification. Code that must observe the vertex uses the handle registration returned, or retries the path.
 - **Not interrupt-safe.** Registration takes a lock, so it must run from a task or thread context, never from an interrupt. Register on the discovery task, not in the bus ISR.
 - **Capacity.** The protocol imposes no vertex-count cap; the set is bounded only by available memory. A constrained host MAY pre-size or cap it — that is host policy, not a wire constraint. A host that exposes a small fixed numeric handle space to its own application code is likewise describing a host limit, not a protocol one.
-- **Allocation must be failable, not fatal.** Every allocation a **peer** can provoke — decode arenas, scatter-gather tables, route-label tables, delivery clones — MUST report exhaustion as a value (`BACKPRESSURE`, per [05-protocol-tlvs.md](05-protocol-tlvs.md) §`0x09` STATUS and the error registry) rather than aborting or unwinding. An implementation targeting a `-fno-exceptions` platform therefore needs a **failable allocation seam distinct from its ordinary one**: an allocator that signals failure by returning nothing, not by throwing ([ADR-0065 — Failable allocation gets its own seam: block source](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0065-failable-allocation-gets-its-own-seam-block-source.md)). Which seams exist in this implementation, and what a bounded node must inject into each, is [../design/allocation-and-backpressure.md](../design/allocation-and-backpressure.md); the memory model behind them is [09-memory-substrate.md](09-memory-substrate.md). ⚠️ *The reference implementation does not yet meet this MUST for one of the four categories named above*: the CAN egress window vector grows with a throwing `push_back` on every send, behind no ACL, which is the pitfall row below made concrete. The requirement stands; this is a conformance gap. The route-label tables no longer are one — the RFC-0027 mint table drew from a `std::pmr::memory_resource` and now draws from an injected `tr::mem::block_source_t`, with its slot array reserved up front so a peer-provoked mint allocates nothing and exhaustion is a counted refusal ([#1478](https://github.com/avatarsd-llc/libtracer/issues/1478); the per-link route-handle store that [#603](https://github.com/avatarsd-llc/libtracer/issues/603) once fixed is retired with chain delivery).
+- **Allocation must be failable, not fatal.** Every allocation a **peer** can provoke — decode arenas, scatter-gather tables, route-label tables, delivery clones — MUST report exhaustion as a value (`BACKPRESSURE`, per [05-protocol-tlvs.md](05-protocol-tlvs.md) §`0x09` STATUS and the error registry) rather than aborting or unwinding. An implementation targeting a `-fno-exceptions` platform therefore needs a **failable allocation seam distinct from its ordinary one**: an allocator that signals failure by returning nothing, not by throwing ([ADR-0065 — Failable allocation gets its own seam: block source](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0065-failable-allocation-gets-its-own-seam-block-source.md)). Which seams exist in this implementation, and what a bounded node must inject into each, is [../design/allocation-and-backpressure.md](../design/allocation-and-backpressure.md); the memory model behind them is [09-memory-substrate.md](09-memory-substrate.md). ⚠️ *The reference implementation does not yet meet this MUST for one of the four categories named above*: the CAN egress window vector grows with a throwing `push_back` on every send, behind no ACL, which is the pitfall row below made concrete. The requirement stands; this is a conformance gap. The route-label tables are not one — the RFC-0027 mint table draws from an injected `tr::mem::block_source_t`, with its slot array reserved up front so a peer-provoked mint allocates nothing and exhaustion is a counted refusal ([#1478](https://github.com/avatarsd-llc/libtracer/issues/1478)).
 
 ### Enumerating what is registered
 
@@ -275,7 +279,7 @@ It is a **control-plane** surface: it snapshots and sorts the whole vertex set, 
 When a remote link fails — transport disconnect, peer crash, network partition:
 
 - The connection vertex publishes a **link-state value**. Six states are defined: `DORMANT`, `DIALING`, `RECONNECTING` and `UP` for a DIAL link; `LISTENING` and `BIND_FAILED` for a LISTEN link, which report listen-socket reachability and never per-accepted-peer state. The value is an ordinary vertex value: readable, subscribable, and awaitable.
-- The **liveness engine** driving those transitions automatically (RFC-0014 §S5, `tr::net::self_heal_link_t`) runs for DIAL connections of kinds registered with `transport_kind_traits_t::self_heal_dial` — which since [#1548](https://github.com/avatarsd-llc/libtracer/issues/1548) includes every built-in point-to-point kind (`udp`, `tcp`, `ws`), so a stock DIAL connection is minted `DORMANT` and dials on first use instead of connecting at creation; for everything else — provided links, LISTEN links, and bus kinds such as `can` — the value is set by the node that owns the link. A consumer therefore still treats link state as advisory and uses an `await` timeout on the data path as the ground truth.
+- The **liveness engine** driving those transitions automatically (RFC-0014 §S5, `tr::net::self_heal_link_t`) runs for DIAL connections of kinds registered with `transport_kind_traits_t::self_heal_dial` — which includes every built-in point-to-point kind (`udp`, `tcp`, `ws`), so a stock DIAL connection is minted `DORMANT` and dials on first use instead of connecting at creation; for everything else — provided links, LISTEN links, and bus kinds such as `can` — the value is set by the node that owns the link. A consumer therefore still treats link state as advisory and uses an `await` timeout on the data path as the ground truth.
 - This is the **same read/write/await API** as a local vertex going down — a sensor driver crashing may instead deliver a typed `STATUS=ERROR(<reason>)` in place of its value.
 - Application failover logic does not have to distinguish remote from local; it reacts to the delivered writes on the paths it cares about.
 
@@ -300,3 +304,16 @@ This is the operational consequence of the third claim in [00-overview.md](00-ov
 | A node with no keypair answers `SCHEMA_NOT_FOUND`. | An implementation that answers an empty record instead invents a state — "identity exists, but is vacant" — that no consumer can act on, and that a TOFU pin will happily store. |
 | Registration is unordered against concurrent operations. | An implementation whose application code registers a vertex on one task and immediately resolves the path on another sees intermittent `PATH_NOT_FOUND`. There is no appearance notification; the handle returned by registration is the ordering. |
 | Peer-provoked allocation reports exhaustion as a value. | An implementation that leaves one peer-driven allocation on a throwing allocator turns a remote peer's oversized frame into an `abort()` on a `-fno-exceptions` node — a remotely triggerable crash from a path behind no ACL. |
+
+## History
+
+:::{dropdown} How host embedding got here
+- The route-label tables no longer are one — the RFC-0027 mint table drew from a
+  `std::pmr::memory_resource` and now draws from an injected `tr::mem::block_source_t`
+  ([#1478](https://github.com/avatarsd-llc/libtracer/issues/1478)); the per-link route-handle store
+  that [#603](https://github.com/avatarsd-llc/libtracer/issues/603) once fixed is retired with chain
+  delivery.
+- Since [#1548](https://github.com/avatarsd-llc/libtracer/issues/1548) the kinds registered with
+  `transport_kind_traits_t::self_heal_dial` include every built-in point-to-point kind (`udp`,
+  `tcp`, `ws`).
+:::

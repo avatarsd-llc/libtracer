@@ -1,8 +1,17 @@
 # Reference 11 — Vertex roles and aggregation
 
-> **Topic**: the kinds of thing a path can name, and the rules for fronting several physical sources or sinks behind one logical address. This generalizes the rule that a vertex is unspecified beyond its API contract ([02-graph-model.md](02-graph-model.md) §the graph imposes no shape) into a taxonomy of implementation patterns plus the addressing patterns that compose them.
-> **Audience**: anyone designing a non-trivial graph topology; anyone deciding whether a shared canvas is streamed bytes, a state mirror, or both at once; anyone implementing a forwarder that joins several transports behind one path.
-> **Prerequisites**: [02-graph-model.md](02-graph-model.md), [03-addressing.md](03-addressing.md), [04-communication-flows.md](04-communication-flows.md), [07-host-embedding.md](07-host-embedding.md).
+> **Status**: descriptive. It explains v1 and the reference implementation; v1 wins.
+> **Audience**: anyone designing a non-trivial graph topology; anyone deciding whether a shared
+> canvas is streamed bytes, a state mirror, or both at once; anyone implementing a forwarder that
+> joins several transports behind one path.
+> **Prerequisites**: [02-graph-model.md](02-graph-model.md), [03-addressing.md](03-addressing.md),
+> [04-communication-flows.md](04-communication-flows.md),
+> [07-host-embedding.md](07-host-embedding.md).
+
+This page covers the kinds of thing a path can name, and the rules for fronting several physical
+sources or sinks behind one logical address. This generalizes the rule that a vertex is unspecified
+beyond its API contract ([02-graph-model.md](02-graph-model.md) §the graph imposes no shape) into a
+taxonomy of implementation patterns plus the addressing patterns that compose them.
 
 ---
 
@@ -24,6 +33,8 @@ This is the **facade principle**. The `:schema` field ([02-graph-model.md](02-gr
 
 ```mermaid
 flowchart LR
+    accTitle: One API, many vertex roles
+    accDescr: A path handle, the canonical PATH TLV bytes, is used with read, write or await. The vertex role decides what answers: stored, stream, sink with model, computed, proxy, aggregate or live MMIO. It can be backed by a RAM segment, an MMIO register, a function on read, or a remote vertex reached by source route.
     H["path handle<br/>(canonical PATH TLV bytes)"]
     API[/"read · write · await"/]
     R{{"vertex role<br/>(stored / stream / sink+model /<br/>computed / proxy / aggregate / live MMIO)"}}
@@ -37,10 +48,11 @@ flowchart LR
     R --> BACK2
     R --> BACK3
     R --> BACK4
-    style H fill:#dcfce7,stroke:#166534
-    style API fill:#dbeafe,stroke:#1e40af
-    style R fill:#fef3c7,stroke:#92400e
+    class H record
+    class R vertex
 ```
+
+Legend: sky blue = the PATH record, green = the vertex role.
 
 A consumer holds a path handle and calls read / write / await. What sits behind the role boundary is invisible. Two vertices with the same schema are observationally equivalent regardless of role.
 
@@ -404,15 +416,15 @@ The schema cannot enumerate the role exhaustively; an implementer is free to inv
 
 ## In-band creation and the type catalog
 
-Vertex registration is not only an out-of-band, local act. Creation is also an **in-band, ACL-gated write**: an orchestrator writes a controller-spec `SPEC{type, path, config}` to a device's **creator endpoint**, and the device instantiates one of its **own known types** ([ADR-0017](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0017-in-band-vertex-creation-controller-orchestration.md), superseded by [ADR-0059](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0059-creator-endpoint-creation-and-removal-are-writes-to-a-vertex.md), which replaces the earlier `:children[]` / `:controllers[]` creation-field spelling). Creation and **binding** are separate steps: creation exposes the new vertex's port vertices, and binding wires them with SUBSCRIBER edges ([reference/13](13-network-formation.md)).
+Vertex registration is not only an out-of-band, local act. Creation is also an **in-band, ACL-gated write**: an orchestrator writes a controller-spec `SPEC{type, path, config}` to a device's **creator endpoint**, and the device instantiates one of its **own known types** ([ADR-0059](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0059-creator-endpoint-creation-and-removal-are-writes-to-a-vertex.md)). Creation and **binding** are separate steps: creation exposes the new vertex's port vertices, and binding wires them with SUBSCRIBER edges ([reference/13](13-network-formation.md)).
 
 What this makes visible is the device's **type catalog** — the types it can instantiate. *Roles* stay invisible: no peer can interrogate how an existing vertex is implemented.
 
 The net plane carries the same shape for connections:
 
-- **The surface an implementation meets.** A connection is created by a `SPEC{name, config}` write to the **module's creator endpoint** `/net/<module>/conn`. The created connection vertex is mounted — and routed — at **`/net/<module>/<name>`**, where `<module>` is the module name the **application** declared for that (kind, role) pair via `register_module` — never a library-derived name, and an undeclared pair is refused with `SCHEMA_NOT_FOUND` ([ADR-0061](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0061-per-transport-mount-routing-strip-k-l5-demux.md), [ADR-0073](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0073-naming-authority-the-application-mints-one-predicate-gates.md) §4). The `kind` config key still names the transport factory, but it no longer *selects* the module: the endpoint's path already did that, so `kind` is a cross-check on the module's declaration.
-- **The accepted direction, and where it stands.** [RFC-0014](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0014-creator-endpoint-connection-lifecycle-and-link-liveness.md) replaced the single global catalog with that per-module creator endpoint: `SPEC{name, config}` creates `/net/<module>/<name>` and `NAME{<name>}` retires it, both gated `WRITE` (RFC-0036), and a read of `conn:schema` *is* that module's catalog. The role is positional — it is the module — rather than a config field. **The endpoint is implemented** (S2b): declaring a module mints it, and `SPEC`/`NAME` writes to it create and remove connections with the role fixed by the module. It is also **hidden** from `/net/<module>:children[]` (S4) — that listing returns the module's member connections, and the endpoint is the control that creates them, not one of them; it stays addressable, which is what §6's `read <module>/conn:schema` creatability probe depends on. And the global `/net:children[]` *creation* catalog is **retired** (S7): the `client` and `listener` child types are no longer registered and the `role` config key is no longer read, so the endpoint is the one door in. The endpoint's `WRITE` gate is in (RFC-0036 retired the S2c `CREATE`/`WRITE` split), and `conn:schema` answers the catalog envelope; still open is the module-side half of S3 — no module declares a catalog yet, so the read answers an empty `SETTINGS`.
-- **What did not retire.** `:children[]` as an **enumeration** is a read and is untouched: `/net:children[]` lists the modules, `/net/<module>:children[]` lists that module's connections, and a bus connection's `:children[]` lists its live peers. `:children[]` *creation* also still exists generically — for `stored_value` and for any type an application registers itself with `graph_t::register_child_type`. Only the two connection types died.
+- **The surface an implementation meets.** A connection is created by a `SPEC{name, config}` write to the **module's creator endpoint** `/net/<module>/conn`. The created connection vertex is mounted — and routed — at **`/net/<module>/<name>`**, where `<module>` is the module name the **application** declared for that (kind, role) pair via `register_module` — never a library-derived name, and an undeclared pair is refused with `SCHEMA_NOT_FOUND` ([ADR-0061](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0061-per-transport-mount-routing-strip-k-l5-demux.md), [ADR-0073](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0073-naming-authority-the-application-mints-one-predicate-gates.md) §4). The `kind` config key names the transport factory, but it does not *select* the module: the endpoint's path already did that, so `kind` is a cross-check on the module's declaration.
+- **The accepted direction, and where it stands.** [RFC-0014](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0014-creator-endpoint-connection-lifecycle-and-link-liveness.md) defines that per-module creator endpoint: `SPEC{name, config}` creates `/net/<module>/<name>` and `NAME{<name>}` retires it, both gated `WRITE` (RFC-0036), and a read of `conn:schema` *is* that module's catalog. The role is positional — it is the module — rather than a config field. **The endpoint is implemented** (S2b): declaring a module mints it, and `SPEC`/`NAME` writes to it create and remove connections with the role fixed by the module. It is also **hidden** from `/net/<module>:children[]` (S4) — that listing returns the module's member connections, and the endpoint is the control that creates them, not one of them; it stays addressable, which is what §6's `read <module>/conn:schema` creatability probe depends on. The net plane registers no `client` or `listener` child type and reads no `role` config key, so the endpoint is the one door in. The endpoint's `WRITE` gate is in, and `conn:schema` answers the catalog envelope; still open is the module-side half of S3 — no module declares a catalog yet, so the read answers an empty `SETTINGS`.
+- **What `:children[]` does.** `:children[]` as an **enumeration** is a read: `/net:children[]` lists the modules, `/net/<module>:children[]` lists that module's connections, and a bus connection's `:children[]` lists its live peers. `:children[]` *creation* exists generically — for `stored_value` and for any type an application registers itself with `graph_t::register_child_type`.
 
 A **controller** is a device-known unit (the logic-executor / wiring-diagram pattern) realized as a computed or sink-with-model vertex (roles 3 and 4). It is ordinary vertices in the same graph that expose input-port and output-port endpoints: not one monolithic vertex and not a separate process, and its type comes from the device's own catalog.
 
@@ -455,3 +467,19 @@ A **lazy (on-demand) source** is a handler-role vertex that produces only while 
 | MMIO snapshot semantics | [10-module-catalog.md](10-module-catalog.md) §hard integrations (`mem_mmio` reads: TOCTOU on a live register) | Role 7 (live MMIO) |
 
 The toctree in [README.md](README.md) is the order of record for this suite.
+
+## History
+
+:::{dropdown} How in-band creation got here
+- [ADR-0017](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0017-in-band-vertex-creation-controller-orchestration.md)
+  was superseded by
+  [ADR-0059](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0059-creator-endpoint-creation-and-removal-are-writes-to-a-vertex.md),
+  which replaces the earlier `:children[]` / `:controllers[]` creation-field spelling.
+- [RFC-0014](../spec/rfcs/0014-creator-endpoint-connection-lifecycle-and-link-liveness.md) replaced
+  the single global catalog with the per-module creator endpoint. The global `/net:children[]`
+  *creation* catalog is **retired** (S7): the `client` and `listener` child types are no longer
+  registered and the `role` config key is no longer read. Only the two connection types died;
+  `:children[]` as an **enumeration** is untouched.
+- [RFC-0036](../spec/rfcs/0036-two-rights-fields-are-paths-under-their-vertex.md) retired the S2c
+  `CREATE`/`WRITE` split.
+:::

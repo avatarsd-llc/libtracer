@@ -122,7 +122,7 @@ questions to ask:
   change what a conforming implementation does, it is not an erratum.* Check that
   against `docs/spec/v1.md` yourself rather than trusting the label.
 - **Amendment** — the normative surface itself changes: a new or altered
-  MUST/SHOULD, a new error code, a new frame shape, any behaviour a conforming
+  `MUST`/`SHOULD`, a new error code, a new frame shape, any behaviour a conforming
   peer could observe. Needs an RFC (`docs/spec/rfcs/NNNN-short-title.md` from
   `0000-template.md`) and maintainer approval.
 
@@ -210,9 +210,10 @@ available on this axis — more serious than anything in 2f or 2g.
    node and lets a publisher write from an ISR.** A string-taking overload on a
    hot path, or a parse inside `write`, is a hard finding.
 
-Also conformance-bearing, from the same document's SHALL list, and each worth a
-direct check when the diff touches it: the **same-substrate invariant** (any
-mix/split/concat followed by serialization MUST produce the same bytes as fresh
+Also worth a direct check when the diff touches it, from the reference
+implementation's properties in 00-overview (compatibility itself is
+[v1 §4](../spec/v1.md#4-conformance)): the **same-substrate invariant** (any
+mix/split/concat followed by serialization produces the same bytes as fresh
 construction); **subtree subscription** semantics (every subscription observes
 its vertex *and all descendants*, RFC-0005); **unknown type codes treated
 safely**; and `FWD` hop mechanics (strip the whole leading `dst` **mount run**,
@@ -309,9 +310,8 @@ by name:
 A docs page is judged against the unified format (#2374), written down once in
 [the docs-article skill](../../.claude/skills/docs-article/SKILL.md): its page type, the
 concept template, the diagram vocabulary, and the rule that a guide links the spec instead
-of restating it. `tools/check_docs_style.py` reports the mechanical part (report-only
-until #2382, the style lint becomes a required check), so a review names only the hits
-marked `NEW` and what the lint cannot see.
+of restating it. `tools/check_docs_style.py` checks the mechanical part and gates the
+`docs` workflow (#2382), so a review names only what the lint cannot see.
 
 ### 2f. Mechanical conventions
 
@@ -404,6 +404,7 @@ yourself**; CI already did.
 | Symbol-size ratchet (`symbol-ratchet`) | `cmake -S bench -B bench/build -DCMAKE_BUILD_TYPE=Release && cmake --build bench/build --target bench_libtracer bench_chain_delivery -j && python3 bench/symbol_ratchet.py --build bench/build --pins bench/symbol_ratchet.json` — toolchain-bound, so a local number is not CI's | no |
 | Perf gate (`perf`, path-filtered to `core/`, `bench/`, `docs/methodology.md`) | `gate-pr` in `.github/workflows/perf.yml`: a same-runner interleaved A/B against `main` via `bench/perf_gate.py`; a contributor does not reproduce it locally | no |
 | QSBR model check (`genmc`, path-filtered to the reclaim headers, not required) | `GENMC=<path to genmc> tools/genmc_qsbr.sh` — GenMC v0.19.0, built as `.github/workflows/genmc.yml` does; a VIOLATION prints the trace | no |
+| Docs style lint (`docs`) | `python3 tools/check_docs_style.py --gate` — fails on a page/rule hit count above `tools/docs_style_baseline.json` (marked `NEW`); baselined hits pass. A PR that fixes hits runs `--update-baseline` and says so; on a pull request a rising count fails unless the PR body has a `Docs-Style-Baseline:` line (`--ratchet`) | no |
 | Docs build (`docs`) | `sphinx-build -n -W --keep-going -b html -c docs . docs/_build/html` after `doxygen core/Doxyfile`; a Doxygen autolink inside backticks breaks `-n -W` — escape it with `%` | no |
 | Cortex-M0 footprint sentinel | the `sentinel` job in `.github/workflows/footprint-cortexm0.yml` (needs `arm-none-eabi`) | no |
 | ESP32-C6 hardware arms | `.github/workflows/hil-esp32c6.yml` | **yes** |

@@ -1,6 +1,8 @@
 # Reference 10 — Module catalog and composition
 
-> **Audience**: anyone deciding what to compile into a node; anyone porting libtracer to a new platform; anyone implementing a new module and needing to know which contract to satisfy.
+> **Status**: descriptive. It explains v1 and the reference implementation; v1 wins.
+> **Audience**: anyone deciding what to compile into a node; anyone porting libtracer to a new
+> platform; anyone implementing a new module and needing to know which contract to satisfy.
 
 ---
 
@@ -121,7 +123,7 @@ These are required down to profile P0, the in-process build. "Required" does not
 | `transport_ble_gatt` | transport | BLE GATT characteristics | future |
 | `transport_rdma` | transport | RDMA (ibverbs) | future |
 
-**The bus tier is its own module.** Peer-named links — per-peer addressing, in-band peer enumeration, the peer-named receiver and the two peer-lifecycle notifiers ([ADR-0044 — stateless transport peer enumeration](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0044-stateless-transport-peer-enumeration-separate-paths-client-side-identity.md)) — are selected independently of *which* transports a node loads, because whether a `tcp`/`ws` listener is peer-named is a wiring-time choice inside a translation unit a point-to-point node still compiles for its flat half. So the selector is a configuration member rather than a translation-unit list: `tr::graph::default_config_t::kBusLinks`, `false` by default since v0.17.0 ([#1670](https://github.com/avatarsd-llc/libtracer/issues/1670)) and bound `true` by an override fragment on a node that needs the tier, closes it out — measured **−2,078 B of flash** and **±0 B of `.bss`** on rv32 (`-Os`, GCC 15.2), and asking for a bus on such a build is refused at build time (`transport_can`) or at bring-up (`ok() == false`, `TYPE_MISMATCH` from the SPEC factory) rather than quietly served flat. This is [ADR-0047](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0047-build-time-closed-module-sets-compile-time-seams.md) §1's link-time module selection expressed through §Consequences' configuration surface; §4's ruling that peer wiring stays a *virtual* is untouched, and nothing here is templated over a transport list. See [modules/transport.md](https://github.com/avatarsd-llc/libtracer/blob/main/docs/modules/transport.md) §"Closing the bus module out at build time".
+**The bus tier is its own module.** Peer-named links — per-peer addressing, in-band peer enumeration, the peer-named receiver and the two peer-lifecycle notifiers ([ADR-0044 — stateless transport peer enumeration](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0044-stateless-transport-peer-enumeration-separate-paths-client-side-identity.md)) — are selected independently of *which* transports a node loads, because whether a `tcp`/`ws` listener is peer-named is a wiring-time choice inside a translation unit a point-to-point node still compiles for its flat half. So the selector is a configuration member rather than a translation-unit list: `tr::graph::default_config_t::kBusLinks`, `false` by default ([#1670](https://github.com/avatarsd-llc/libtracer/issues/1670)) and bound `true` by an override fragment on a node that needs the tier, closes it out — measured **−2,078 B of flash** and **±0 B of `.bss`** on rv32 (`-Os`, GCC 15.2), and asking for a bus on such a build is refused at build time (`transport_can`) or at bring-up (`ok() == false`, `TYPE_MISMATCH` from the SPEC factory) rather than quietly served flat. This is [ADR-0047](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0047-build-time-closed-module-sets-compile-time-seams.md) §1's link-time module selection expressed through §Consequences' configuration surface; §4's ruling that peer wiring stays a *virtual* is untouched, and nothing here is templated over a transport list. See [modules/transport.md](https://github.com/avatarsd-llc/libtracer/blob/main/docs/modules/transport.md) §"Closing the bus module out at build time".
 
 **The reassembly-buffer rule.** A multi-frame reassembly buffer is a **transport-plane** concern, not an L0 one, because it composes L1 views into a rope exactly as any transport does. Placing it at L0 would make an L0 type reference the L1 rope it assembles, which the layer model forbids ([ADR-0048 — one wire-grammar core behind a chunk cursor](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0048-one-wire-grammar-chunk-cursor-rope-aware-decode.md)). Its bounding behaviour follows the same discipline as every other libtracer resource: structure is drawn from an injected resource, the live group count is bounded by configuration, and overflow evicts the oldest group and increments a `dropped_groups` counter. A constrained node therefore degrades by a bounded drop rather than by unbounded growth, and no magic number appears anywhere in the buffer.
 
@@ -165,7 +167,7 @@ IS settled, and is normative or near-normative where it lives:
 split the transports have** — Espressif's `mdns` component on esp-idf, Avahi/Bonjour (or a small
 built-in responder) on POSIX hosts, and **nothing at all in a browser**, which cannot do mDNS.
 That last one is not a gap in the module; it is a property of the formation flow, and
-[13 — Network formation](13-network-formation.md) §Discovery now states it.
+[13 — Network formation](13-network-formation.md) §Discovery states it.
 
 ### Security
 
@@ -175,7 +177,7 @@ That last one is not a gap in the module; it is a property of the formation flow
 | `security_dtls` | security | `transport_udp` | post-MVP |
 | `security_psk` | security | `transport_uart`, `transport_can`, `transport_spi`, `transport_i2c` | post-MVP |
 | `security_acl` | security | any transport | post-MVP |
-| `security_noise` | security | any datagram carrier (UDP first): it wraps the carrier link in a Noise session, per the [Noise link binding](23-noise-link-binding.md) | shipped on a host over UDP since 0.20.0; not yet on ESP-IDF |
+| `security_noise` | security | any datagram carrier (UDP first): it wraps the carrier link in a Noise session, per the [Noise link binding](23-noise-link-binding.md) | shipped over UDP, on a host and on ESP-IDF |
 
 ### Executors
 
@@ -362,19 +364,21 @@ int  tracer_await (path_handle_t h, uint64_t deadline_ns, view_t **out_value);
 
 The handle's bytes are the canonical PATH TLV, and the dispatcher's vertex map is keyed by exactly those bytes. No string formatting, no allocation, no parser walk on the hot path.
 
-A string-form convenience (`tracer_write_str(const char *path, ...)`) MAY be exposed, but MUST route internally through the same handle dispatch — typically via an init-time `tracer_path_register(...)` cache. P0 builds MAY omit the string entry entirely.
+A string-form convenience is optional ([v1 §3.1.4](../spec/v1.md#31-static-path-handle-conformance)), and a P0 build can omit it entirely. The reference implementation has no string-taking write: a caller parses the string once with `path_t::parse`, which yields the canonical key bytes, and writes through `graph_t::write(const path_t&, …)`, which resolves that key to the same vertex handle the hot path uses.
 
 ### Module composition for the hot path
 
 ```mermaid
 flowchart LR
-    APP[application]
+    accTitle: The modules a write passes through
+    accDescr: The application calls tracer_write with a handle and a view into the dispatcher, a PATH-TLV-keyed map, which takes handle bytes from the path_handle module. The dispatcher feeds the subscriber mux, which feeds the FWD router, which sends over transport A or transport B.
+    APP([application]):::app
     PH[path_handle module<br/>read-only literals + register]
     DISP[dispatcher<br/>PATH-TLV-keyed map]
     SUBM[subscriber_mux]
     FR[fwd_router]
-    TXA[transport A]
-    TXB[transport B]
+    TXA[[transport A]]:::peer
+    TXB[[transport B]]:::peer
 
     APP -- "tracer_write(h, view)" --> DISP
     PH -. "handle bytes" .-> DISP
@@ -382,10 +386,9 @@ flowchart LR
     SUBM --> FR
     FR --> TXA
     FR --> TXB
-    style APP fill:#fce7f3,stroke:#9f1239
-    style PH fill:#dcfce7,stroke:#166534
-    style DISP fill:#dbeafe,stroke:#1e40af
 ```
+
+Legend: purple = the application, vermillion = a transport.
 
 The handle module supplies bytes; the dispatcher keys on them; the subscriber multiplexer fans out; the forwarder picks the transport per outbound remote subscriber's link. No module on this path takes a string.
 
@@ -426,7 +429,7 @@ A view over an MMIO register is a view onto bytes that change asynchronously: a 
 
 ### Cross-process refcounts on shared memory
 
-A POSIX SHM region mapped into several processes carries an independent libtracer refcount in each, and they cannot decrement one another: a handle released in one process is invisible to the other. The rule for v1's `mem_shared` is **single-publisher, multi-reader** — the publisher owns the segment, and it MUST NOT reclaim a segment until readers have observably released it or a generation counter has invalidated stale views; the grace period is required, not optional. A robust shared refcount in the SHM region itself is rejected for v1 on complexity and on its failure mode — a process dying while holding the count needs a watchdog — and belongs in a future `mem_iceoryx2` module built on existing robust bookkeeping. Copying at the process boundary remains the fallback where neither is available, at the cost of a fast loopback transport.
+A POSIX SHM region mapped into several processes carries an independent libtracer refcount in each, and they cannot decrement one another: a handle released in one process is invisible to the other. The rule for v1's `mem_shared` is **single-publisher, multi-reader** — the publisher owns the segment, and it does not reclaim a segment until readers have observably released it or a generation counter has invalidated stale views; the grace period is required, not optional. A robust shared refcount in the SHM region itself is rejected for v1 on complexity and on its failure mode — a process dying while holding the count needs a watchdog — and belongs in a future `mem_iceoryx2` module built on existing robust bookkeeping. Copying at the process boundary remains the fallback where neither is available, at the cost of a fast loopback transport.
 
 ### Aliased refcounts on network-stack buffers
 
@@ -499,3 +502,10 @@ This catalog does not fix:
 - Per-module memory footprint. [00-overview.md](00-overview.md) §everything is a module carries the rough envelope.
 
 The catalog is the **inventory of pieces and how they compose**. The byte-level wire format and the graph behaviour are independent of any module structure: an implementation may be one monolithic source file and still conform. The module split is an implementation discipline that keeps a node as small as its deployment warrants.
+
+## History
+
+:::{dropdown} How the module catalog got here
+- `tr::graph::default_config_t::kBusLinks` is `false` by default since v0.17.0
+  ([#1670](https://github.com/avatarsd-llc/libtracer/issues/1670)).
+:::

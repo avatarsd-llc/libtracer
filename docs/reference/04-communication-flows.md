@@ -1,7 +1,12 @@
 # Reference 04 — Communication flows
 
-> **Audience**: an implementer building the operation surface — the sequence-diagram catalog for every protocol-level flow, from a local read to a multi-hop remote write and its rejection.
-> **See also**: [05-protocol-tlvs.md](05-protocol-tlvs.md) for the byte-precise TLV each flow carries; [ADR-0006 — read/write/await API, no connect](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0006-read-write-await-api-no-connect.md) for the API-surface rationale.
+> **Status**: descriptive. It explains v1 and the reference implementation; v1 wins.
+> **Audience**: an implementer building the operation surface — the sequence-diagram catalog for
+> every protocol-level flow, from a local read to a multi-hop remote write and its rejection.
+> **See also**: [05-protocol-tlvs.md](05-protocol-tlvs.md) for the byte-precise TLV each flow
+> carries; [ADR-0006 — read/write/await API, no
+> connect](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0006-read-write-await-api-no-connect.md)
+> for the API-surface rationale.
 
 ---
 
@@ -72,7 +77,7 @@ Publisher              Local router            Vertex            Subscriber 1   
 
 Invariants:
 
-- TLV ownership transfers from the publisher to the router on `write`. The publisher MUST NOT touch `tlv` after the call returns.
+- TLV ownership transfers from the publisher to the router on `write`. The publisher does not touch `tlv` after the call returns.
 - The router clones (refcount-bumps) the view per subscriber. **No bytes are copied.**
 - Each subscriber's queue holds the view; when the subscriber consumes and releases, its refcount drops.
 - The backing segment is freed only when the last view is released.
@@ -102,7 +107,7 @@ Consequences:
 - **Chains do not relay.** With `A→B` and `B:subscribers→C`, a write to A does **not** reach C. Subscribe C to A directly — one subtree subscription covers a whole subtree with one edge — or make B a controller or handler whose logic re-emits.
 - **The target-perspective claim holds.** A delivery is indistinguishable from a direct write *at the target*: same store, same ACL gate, same readiness. What is not part of delivery is the *continuation* of propagation.
 
-**How a remote delivery learns its chain** ([RFC-0029](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0029-one-path-primitive.md) §7). A delivery is `FWD{WRITE, src = empty}` and has no reply leg, so a subscription edge learns its chain elsewhere. A subscribe request that crosses hops accumulates the reverse chain unconditionally: each forwarding hop prepends its element for the link the request arrived on, as a PAIR or as NAMEs, to the request's `PATH_REF_REVERSE` child, and the responder stores it beside the canonical return route. An edge that holds no chain — a mount-routed subscription, or a host-local `subscribe_toward` edge — learns on its **first fire**: that one delivery carries a non-empty `src` naming its node's single learn endpoint with the edge in the tail, the terminus answers a `REPLY` whose `src` carries the forward chain, and every later delivery is `src`-empty again. A refused chain is a drop; the edge falls back to its canonical route on the next delivery and re-learns. *Implementation status:* the reverse chain is flag-gated and the first-fire learn absent until RFC-0029 slice S5 lands.
+**How a remote delivery learns its chain** ([RFC-0029](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0029-one-path-primitive.md) §7). A delivery is `FWD{WRITE, src = empty}` and has no reply leg, so a subscription edge learns its chain elsewhere. A subscribe request that crosses hops accumulates the reverse chain unconditionally: each forwarding hop prepends its element for the link the request arrived on, as a PAIR or as NAMEs, to the request's `PATH_REF_REVERSE` child, and the responder stores it beside the canonical return route. An edge that holds no chain — a mount-routed subscription, or a host-local `subscribe_toward` edge — learns on its **first fire**: that one delivery carries a non-empty `src` naming its node's single learn endpoint with the edge in the tail, the terminus answers a `REPLY` whose `src` carries the forward chain, and every later delivery is `src`-empty again. A refused chain is a drop; the edge falls back to its canonical route on the next delivery and re-learns. *Implementation status:* the reverse chain is accumulated with no flag (#2245, learn the PAIR chain with no flag); the first-fire learn is not implemented.
 
 `dst`-monotonicity of `FWD` routes is a separate property of a separate plane: it bounds how far a **remote operation** travels between nodes ([07-host-embedding.md](07-host-embedding.md) §loop safety), whereas terminal delivery bounds how far a **subscription** propagates within a graph. Neither implies the other, and an implementation needs both.
 
@@ -194,6 +199,8 @@ There is no `subscribe()` verb — a subscription **is** a control-plane field-w
 
 ```{mermaid}
 sequenceDiagram
+    accTitle: Subscribing by writing a SUBSCRIBER record
+    accDescr: The subscriber writes a SUBSCRIBER with a target and qos to /sensor/temp:subscribers[] on the producer node, which field-writes it into slot N of the vertex and acknowledges, with a FWD REPLY when the subscriber is remote. Later writes to /sensor/temp fan out to that slot, by local re-dispatch or by FWD WRITE to a remote subscriber.
     autonumber
     participant App as Subscriber
     participant N as Producer node
@@ -293,6 +300,8 @@ Exhaustion of the terminus decode budget is a **reject**, never an allocation fa
 
 ```{mermaid}
 sequenceDiagram
+    accTitle: One FWD operation through a forward hop
+    accDescr: The client sends FWD with dst /h/sensor/temp to the forward hop. The hop reads about three headers by offset, with no decoded tree and no heap allocation for a contiguous frame, demuxes the leading dst mount run to a transport child, strips that run, prepends its inbound-link mount run to src and scatter-gather sends to the terminus. The terminus arena-decodes the frame, applies the read, write or await to the local vertex, and direct-emits FWD REPLY to the accumulated src. The hop routes the REPLY by the same step without growing src, to the client reply sink.
     autonumber
     participant C as Client node
     participant H as Forward hop
@@ -311,7 +320,7 @@ sequenceDiagram
 
 Invariants:
 
-- **Forwarders are stateless.** There is no per-request table: the forward route is the shrinking `dst` and the return route is the growing `src`, both carried in the frame. A hop may reboot mid-operation and the reply routes regardless. *Scope of the claim ([RFC-0029](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0029-one-path-primitive.md) §9.1): a hop holds **no hard state** — nothing whose loss changes an answer — and no per-request state, ever. A learned chain of PAIR elements, held by the origin or by a subscription edge, is soft: a stale one costs one refused operation (`tr::path::not_found`) and the holder re-sends against the canonical string it still holds. A stream delivery is chain delivery and leaves no per-flow state on the hops, so the reboot property above holds for it too. It carries an empty `src`, so a stale element in its chain is dropped at that hop with no answer; the edge's chain is cleared by a departure (RFC-0029 §8) and its next fire learns again (§7.2). Until RFC-0029 slice S3 deletes it, RFC-0027's opt-in path-label table is the one place a minting hop holds per-flow state.*
+- **Forwarders are stateless.** There is no per-request table: the forward route is the shrinking `dst` and the return route is the growing `src`, both carried in the frame. A hop may reboot mid-operation and the reply routes regardless. *Scope of the claim ([RFC-0029](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0029-one-path-primitive.md) §9.1): a hop holds **no hard state** — nothing whose loss changes an answer — and no per-request state, ever. A learned chain of PAIR elements, held by the origin or by a subscription edge, is soft: a stale one costs one refused operation (`tr::path::not_found`) and the holder re-sends against the canonical string it still holds. A stream delivery is chain delivery and leaves no per-flow state on the hops, so the reboot property above holds for it too. It carries an empty `src`, so a stale element in its chain is dropped at that hop with no answer; the edge's chain is cleared by a departure (RFC-0029 §8) and its next fire learns again (§7.2). A minting hop holds no per-flow state either.*
 - **Loop-free by construction.** `dst` is consumed monotonically per hop, so a delivery travels exactly as far as its explicit route and no further — a physical cycle is harmless per-op, not rejected (there is no revisit check). No dedup state exists anywhere on the path; parallel links to one peer are *different explicit addresses* (deliberate redundancy), not auto-multipath.
 - **The payload bytes never move on a forward hop.** Only the two route PATHs are rewritten; the rest of the frame is sent as views over the inbound bytes.
 - **A REPLY expects no reply** (RFC-0004 §B): it routes hop-by-hop along the return route and terminates at the originator's reply sink. Its `src` is not a return route: each host on the way back prepends its own part of the **forward** route — a PAIR where it can issue one, its NAME run where not, never nothing — so the origin learns the chain it spells its next request with ([RFC-0029](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0029-one-path-primitive.md) §6.2, amending RFC-0004 §B).
@@ -347,9 +356,9 @@ Subscriber assembly follows `:settings.address_shift.*` — see [03-addressing.m
 
 > ⚠️ **This flow describes no implemented behaviour.** There is no deadline engine, no liveness
 > checker and no `:liveness.*` field anywhere in the reference implementation
-> ([#586](https://github.com/avatarsd-llc/libtracer/issues/586)), and the `:settings.deadline_ns`
-> knob that used to accept writes nothing read was **removed** by [RFC-0022](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0022-delivery-policy-is-per-subscription-vertex-keeps-storage.md) §3.E — a writable
-> knob no code honours is worse than an absent one, which at least answers `SCHEMA_NOT_FOUND`. The
+> ([#586](https://github.com/avatarsd-llc/libtracer/issues/586)), and there is no
+> `:settings.deadline_ns` knob: it answers `SCHEMA_NOT_FOUND`
+> ([RFC-0022](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0022-delivery-policy-is-per-subscription-vertex-keeps-storage.md) §3.E). The
 > sketch below is kept as the intended shape should deadlines ever land; if they do, they arrive as
 > a magnitude on the **subscription**, never as a bit-packed field and never as a per-vertex knob.
 
@@ -410,6 +419,8 @@ Memory exhaustion is the first failure a constrained node meets, and it is a **f
 
 ```{mermaid}
 sequenceDiagram
+    accTitle: Where a write meets each memory bound
+    accDescr: A client sends FWD WRITE to dst /b/sensor. If the link RX backend is exhausted while reassembling, the frame is drained and counted as a drop with no reply, since no route is known yet. If the decode budget is exhausted, the frame is rejected as tlv nesting too deep. If the value backend is exhausted, the write is rejected as backpressure, and the client gets a FWD REPLY of kind ERROR carrying the status. A success reply too large to assemble becomes an addressed ERROR backpressure reply on the same link, never a silent drop.
     autonumber
     participant C as Client node
     participant L as Link (receiver side)
@@ -501,7 +512,7 @@ Caller                              Vertex
 
 `:schema` is the introspection root. Tooling — a live-graph browser, a conformance test, a code generator — walks `:schema` on every vertex of interest. A field absent from the emitted schema is a field the vertex does not answer to; the schema is the authority, not a documented field table.
 
-The synthesized protocol part enumerates the implemented `settings.*` knobs, and since [RFC-0022](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0022-delivery-policy-is-per-subscription-vertex-keeps-storage.md) §3.B there are none — so it is empty, and therefore for the first time complete. The empty `SETTINGS` is emitted rather than omitted, so a generic renderer walks the same record shape whatever the vertex declares.
+The synthesized protocol part enumerates the implemented `settings.*` knobs, and there are none ([RFC-0022](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0022-delivery-policy-is-per-subscription-vertex-keeps-storage.md) §3.B) — so it is empty, and therefore complete. The empty `SETTINGS` is emitted rather than omitted, so a generic renderer walks the same record shape whatever the vertex declares.
 
 The `doc` pair is the device maker's **intent document** ([RFC-0010](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0010-owner-app-fields-and-schema.md#amendment-5-2026-10-12--schema-carries-a-makers-intent-document-2105) Amendment 5): UTF-8 text, one per vertex, whose one normative key is the `contract` URI. A client that has never seen the vertex reads it to learn what the vertex is for; a client that already knows the device checks `contract` and parses nothing else. A vertex without one omits the pair.
 
@@ -552,6 +563,8 @@ This is the MCU-friendly variant of `write`. The path's PATH TLV is encoded once
 
 ```mermaid
 sequenceDiagram
+    accTitle: Registering a path once at startup
+    accDescr: At startup the application calls tracer_path_register for /sensor/temp. The registry validates it against the addressing rules, allocates the PATH TLV bytes once in a long-lived segment and returns the handle h_sensor_temp. A build-time literal skips this phase, with its PATH TLV in .rodata.
     participant App as Application init
     participant Reg as Path registry
     participant Mem as Long-lived segment
@@ -571,6 +584,8 @@ A build-time literal skips the fallible runtime parse: the path constructor pars
 
 ```mermaid
 sequenceDiagram
+    accTitle: One write on the hot path
+    accDescr: A publisher loads its path handle in one memory read and calls tracer_write with the value. Dispatch keys on the PATH bytes with no string parse and no allocation, stores the value as the last-known value of the vertex, enqueues a refcounted view for each of two subscribers and returns OK synchronously. The subscribers consume and release independently.
     participant Pub as Publisher (ISR / sample loop)
     participant Hnd as Path handle
     participant Disp as Router dispatch
@@ -593,10 +608,12 @@ The bytes flowing through the router are identical to the string-form write at t
 
 ### Cross-mode equivalence
 
-A subscriber registered against `/sensor/temp` in string form MUST receive deliveries from a publisher writing through a static handle for `/sensor/temp`, and vice versa. Dispatch is keyed on canonical PATH TLV bytes, and both forms produce the same key.
+A subscriber registered against `/sensor/temp` in string form receives deliveries from a publisher writing through a static handle for `/sensor/temp`, and vice versa: [v1 §3.1.1](../spec/v1.md#31-static-path-handle-conformance) makes the two writes indistinguishable on the wire. Dispatch is keyed on canonical PATH TLV bytes, and both forms produce the same key.
 
 ```mermaid
 flowchart TB
+    accTitle: Three publishers, one dispatch key
+    accDescr: A publisher with a build-time .rodata PATH TLV, one with a heap PATH TLV allocated once at init, and one that writes by string form, which is parsed and canonicalized, all reach the same dispatch table key, the canonical PATH TLV bytes, and so the same /sensor/temp vertex.
   subgraph PubBuild["Publisher (build-time path)"]
     P1[".rodata PATH TLV<br/>for /sensor/temp"]
     P2["tracer_write(P1, value)"]
@@ -678,3 +695,17 @@ Exhaustion sites do not share one error concept, so an error identity does not t
 ### Waiting for a reply that a drop consumed
 
 A frame rejected at the link's receive backend produces no reply, because the route to reply along has not been parsed yet. A client that treats reply timeout as session death redials, re-sends, and re-fails on the same exhausted backend. Reply timeout means "no answer arrived", not "the peer is gone"; back off before redialling, and do not treat a redial as a fresh chance at the same oversized operation.
+
+## History
+
+:::{dropdown} How the communication flows got here
+- The `:settings.deadline_ns` knob that used to accept writes nothing read was **removed** by
+  [RFC-0022](../spec/rfcs/0022-delivery-policy-is-per-subscription-vertex-keeps-storage.md) §3.E — a
+  writable knob no code honours is worse than an absent one, which at least answers
+  `SCHEMA_NOT_FOUND`.
+- Since [RFC-0022](../spec/rfcs/0022-delivery-policy-is-per-subscription-vertex-keeps-storage.md)
+  §3.B there are no `settings.*` knobs for the synthesized protocol part to enumerate — so it is
+  empty, and therefore for the first time complete.
+- RFC-0027's opt-in path-label table was the one place a minting hop held per-flow state until
+  RFC-0029 slice S3 deleted it (#2244, delete the path-label plane).
+:::

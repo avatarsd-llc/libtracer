@@ -1,7 +1,13 @@
 # Reference 09 — Memory substrate (L0)
 
-> The memory layer beneath the wire format. Specifies the real-buffer / register / pool substrates that the view layer ([08-views-and-ownership.md](08-views-and-ownership.md)) refcounts and the TLV layer ([01-data-format.md](01-data-format.md)) is cast over.
-> **Audience**: anyone implementing a memory backend for a new host or integrating libtracer with an existing buffer ecosystem (lwIP, Linux kernel skbuff, iceoryx2, RDMA-registered memory, peripheral DMA descriptors).
+> **Status**: descriptive. It explains v1 and the reference implementation; v1 wins.
+> **Audience**: anyone implementing a memory backend for a new host or integrating libtracer with an
+> existing buffer ecosystem (lwIP, Linux kernel skbuff, iceoryx2, RDMA-registered memory, peripheral
+> DMA descriptors).
+
+The memory layer beneath the wire format. Specifies the real-buffer / register / pool substrates
+that the view layer ([08-views-and-ownership.md](08-views-and-ownership.md)) refcounts and the TLV
+layer ([01-data-format.md](01-data-format.md)) is cast over.
 
 ---
 
@@ -111,6 +117,8 @@ Lifetime: continuous (data flows through, no stable identity per byte). Ownershi
 
 ```mermaid
 flowchart TB
+    accTitle: Memory backends grouped by who owns the bytes
+    accDescr: CPU-owned, free at will: mem_heap, mem_pool_static, mem_pool_class. Hardware-owned, with an external lifetime: mem_dma_buffer (cache hooks required), mem_mmio (a permanent segment), mem_uart_rx_dma and can_reassembly. Network-stack-owned: mem_lwip_pbuf and a future mem_skbuff. Shared or cross-process: mem_shared (single publisher by default), a future mem_iceoryx2 and an aspirational mem_rdma.
     subgraph CPU_OWNED["CPU-owned (free at will)"]
         A1[mem_heap]
         A2[mem_pool_static]
@@ -130,10 +138,6 @@ flowchart TB
         D2[mem_iceoryx2<br/><i>future, robust SHM</i>]
         D3[mem_rdma<br/><i>aspirational</i>]
     end
-    style CPU_OWNED fill:#dcfce7,stroke:#166534
-    style HW_OWNED fill:#fef3c7,stroke:#92400e
-    style STACK_OWNED fill:#dbeafe,stroke:#1e40af
-    style SHARED fill:#fce7f3,stroke:#9f1239
 ```
 
 All four families implement the same `tr::mem::mem_backend_t` interface ([§the backend abstraction](#the-backend-abstraction) below); the differences are in how they honor `destroy`, whether they need cache hooks, and what their per-segment lifetime story is.
@@ -270,18 +274,18 @@ Why it is a distinct type rather than a `std::pmr::memory_resource` with a docum
 
 `-Os` is what an ESP-IDF node ships (`CONFIG_COMPILER_OPTIMIZATION_SIZE`). A seam whose failure signal disappears at exactly the optimization level the target uses is not a seam, so failable allocation gets its own type, whose `try_alloc` carries no such annotation and whose name cannot be confused with `allocate` at a call site ([ADR-0065 — failable allocation gets its own seam](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0065-failable-allocation-gets-its-own-seam-block-source.md)).
 
-The two seams are injected independently at the transport and router seams, and a node may point both at the same underlying store ("one slab, whole stack") or split them. **At `graph_t` they are no longer independent at all** — see the next section.
+The two seams are injected independently at the transport and router seams, and a node may point both at the same underlying store ("one slab, whole stack") or split them. **At `graph_t` they are not independent at all** — see the next section.
 
 ### One injection at the graph
 
-`graph_t`'s constructor used to take four positional, defaulted seams: a `std::pmr::memory_resource*`, a `mem_backend_t*`, and two `block_source_t*` (`ctl` and the default ring source). Since [#873](https://github.com/avatarsd-llc/libtracer/issues/873) phase 1 it takes **one**:
+`graph_t`'s constructor takes **one** seam:
 
 ```cpp
 tr::mem::pool_source_t<> store{slab, classes};
 tr::graph::graph_t g{store};          // or graph_t{&store}, or graph_t{} for the host default root
 ```
 
-Everything the graph allocates comes from that source: the per-write `value_t` block (one `try_alloc` per publish, holding the refcount and the link chain — RFC-0028 slice 3), the write-path value `segment_t`, both folded reads' POINT headers and — since phase 3 — every segment the graph's **read-back encoders** mint (through a `source_backend_t`, the `mem_backend_t` **wrapper type** described below), every failable `#551` block, and the graph-level default receiver ring. The deployer sizes one slab and reads one census instead of reasoning about which of four channels a given byte travels.
+Everything the graph allocates comes from that source: the per-write `value_t` block (one `try_alloc` per publish, holding the refcount and the link chain — RFC-0028 slice 3), the write-path value `segment_t`, both folded reads' POINT headers, every segment the graph's **read-back encoders** mint (through a `source_backend_t`, the `mem_backend_t` **wrapper type** described below), every failable `#551` block, and the graph-level default receiver ring. The deployer sizes one slab and reads one census instead of reasoning about which of four channels a given byte travels.
 
 Three consequences are worth stating plainly.
 
@@ -292,29 +296,29 @@ Three consequences are worth stating plainly.
 
 ### The router's demux table
 
-The other cold-path channel phase 1 closes is `tr::net::child_registry_t`'s chunked list — the one NAME→link demux table. It grew by `new (std::nothrow) chunk_t()`, so a node that had injected a source at every visible seam still could not bound its own routing table. It now takes a `block_source_t` (defaulting to the net sub-pool, `net_source()`, since #1777) and `fwd_router_t` wires it to **`link_src`** (which once also fed the route-handle tables, since retired), not to `rx`. That split is the point: chunks are long-lived state whose high-water mark is the count of distinct link names ever registered, and a `bump_source_t` — a legitimate choice for the per-frame `rx` store — would fill monotonically under them. Nothing else changed: a refused chunk is still a `nullptr` that `add` reports and `make_connection` rolls back.
+The other cold-path channel is `tr::net::child_registry_t`'s chunked list — the one NAME→link demux table. It takes a `block_source_t` (defaulting to the net sub-pool, `net_source()`) and `fwd_router_t` wires it to **`link_src`**, not to `rx`. That split is the point: chunks are long-lived state whose high-water mark is the count of distinct link names ever registered, and a `bump_source_t` — a legitimate choice for the per-frame `rx` store — would fill monotonically under them. A refused chunk is a `nullptr` that `add` reports and `make_connection` rolls back.
 
 #### The channel ledger, at #873's close
 
-All three phases are terminal: phase 1 landed, phase 2 was measured and **reverted** to a carve-out, phase 3 landed. The carve-out phase 2 left was closed by a different shape in [#1782](https://github.com/avatarsd-llc/libtracer/issues/1782) ([ADR-0083](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0083-one-allocation-seam.md) Decision 8). This is the whole account of where a `graph_t`'s bytes come from — read it as the answer to "if I inject one bounded source, what is *not* bounded?"
+This is the whole account of where a `graph_t`'s bytes come from — read it as the answer to "if I inject one bounded source, what is *not* bounded?"
 
 | Channel | Where it draws from | Instrument |
 | --- | --- | --- |
 | Per-write `value_t` block (refcount + link chain, one `try_alloc`) | the injected source, directly | `value_test` |
 | Write-path value `segment_t` (the branch/field-write flatten) | the injected source, through the graph's internal `source_backend_t` | `graph_value_backend_test` |
 | Folded READ POINT/NAME headers (`read_subtree_folded`, `read_children_folded`) | same `source_backend_t` | `folded_read_backend_test` |
-| Read-back encoder segments — `:point`, `:settings`, `:settings.app`, `:acl`, `:children`, identity, stats, an app field's stored bytes, the subscriber and mount-route records | same `source_backend_t` (**phase 3**; these were on the global heap via the one-argument `view::over_bytes`) | `read_back_backend_test` (one family per migrated site), plus `folded_read_backend_test` for the `:children` fold and `graph_value_backend_test` for the write-path flatten |
+| Read-back encoder segments — `:point`, `:settings`, `:settings.app`, `:acl`, `:children`, identity, stats, an app field's stored bytes, the subscriber and mount-route records | same `source_backend_t` | `read_back_backend_test` (one family per migrated site), plus `folded_read_backend_test` for the `:children` fold and `graph_value_backend_test` for the write-path flatten |
 | Every failable `#551` block — vertex registration, the branch-write decode's bump upstream | the injected source directly (`control_source()`) | `graph_oom_softfail_test`, `bench_failable_census` |
 | A subtree walk's tables — the composed read's collect stack and node table, the `:children[]` listing's member chain, and both reply chains | the receiving link's own source when a peer's request drives the walk (`inbound_ref_t::walk`, the router's `rx_for`), refused as `BACKPRESSURE` with no fallback; for a local read, the graph's table source (`table_source()`, `:stats.mem.tables`: the table sub-pool on slab-pool and MCU-arena builds) (#2872) | `walk_source_test` |
 | Default receiver-ring admissions of a STREAM vertex with no source of its own | the injected source, folded on purpose (`default_ring_source()` is `control_source()`, #1581), overridable per vertex at `vertex_policy_t::ring_source` | `ring_pressure_test` |
 | The router's NAME→link demux chunks | `fwd_router_t`'s `link_src` (its own injection, by design — see below) | `plane_isolation_test`, `conn_add_oom_test` |
-| The router's peer-reachable ownership copies — the host-local subscribe door's route + `SUBSCRIBER` TLVs | `fwd_router_t`'s `flat` (its own injection, by design — see below; these were on the global heap via the one-argument `view::over_bytes` until [#1582](https://github.com/avatarsd-llc/libtracer/issues/1582)) | `router_flat_seam_test` |
-| LKV hazard-slot nodes | the hazard domain's own **node class**: one fixed-size row of 4 KiB slabs the platform heap serves whole, behind each participant's free list ([#1782](https://github.com/avatarsd-llc/libtracer/issues/1782); a global-heap carve-out until then) | `lkv_slot_test` (`node_draws_skip_the_heap`), `bench_hazard_node` |
+| The router's peer-reachable ownership copies — the host-local subscribe door's route + `SUBSCRIBER` TLVs | `fwd_router_t`'s `flat` (its own injection, by design — see below) | `router_flat_seam_test` |
+| LKV hazard-slot nodes | the hazard domain's own **node class**: one fixed-size row of 4 KiB slabs the platform heap serves whole, behind each participant's free list ([#1782](https://github.com/avatarsd-llc/libtracer/issues/1782)) | `lkv_slot_test` (`node_draws_skip_the_heap`), `bench_hazard_node` |
 | **Plain `std::vector<std::byte>` sites** — the KEY containers and the read-back encoders' staging buffers | **the global heap — the carve-out**, a container-type constraint | — |
 
-So: **one injected source bounds every byte channel `graph_t` owns except one**, and it is documented rather than pending. The LKV hazard-slot nodes are not drawn from the graph's source either, but they no longer reach the global heap per node: the domain is process-wide, so its node class is too (see [LKV hazard-slot nodes](#lkv-hazard-slot-nodes-have-their-own-class)).
+So: **one injected source bounds every byte channel `graph_t` owns except one**, and it is documented rather than pending. The LKV hazard-slot nodes are not drawn from the graph's source either, but they do not reach the global heap per node: the domain is process-wide, so its node class is too (see [LKV hazard-slot nodes](#lkv-hazard-slot-nodes-have-their-own-class)).
 
-- **The carve-out — the plain `std::vector<std::byte>` sites.** These look like an allocator swap and are not, because their container type is fixed by the signatures they cross. The KEY containers (`try_build_key`'s out-parameter, `select_sweep`'s output, the branch-write child-key composition, the sweep snapshot's element type) are pinned by member-function signatures and by the `pending_` / `unconditional_` key sets, so moving them is a key-*type* change across the graph. The read-back encoders' staging buffers are pinned by `tr::wire::emit_tlv`'s `std::vector<std::byte>&` sink; phase 3 moved the resulting *segment* onto the injection, but the transient buffer it is copied from is still the global heap's.
+- **The carve-out — the plain `std::vector<std::byte>` sites.** These look like an allocator swap and are not, because their container type is fixed by the signatures they cross. The KEY containers (`try_build_key`'s out-parameter, `select_sweep`'s output, the branch-write child-key composition, the sweep snapshot's element type) are pinned by member-function signatures and by the `pending_` / `unconditional_` key sets, so moving them is a key-*type* change across the graph. The read-back encoders' staging buffers are pinned by `tr::wire::emit_tlv`'s `std::vector<std::byte>&` sink; the resulting *segment* is drawn from the injection, but the transient buffer it is copied from is the global heap's.
 
 **What is deliberately outside this ledger, and is not a carve-out.** `fwd_router_t` and the transports keep their own `block_source_t` / `mem_backend_t` seams (`rx`, `link_src`, `egress_src`, `retained`, a transport's `rx_backend`) rather than sharing the graph's. That is receiver-pays, not an omission: a peer-driven receive path that exhausts must not be able to starve the graph's write path, and [ADR-0060](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0060-value-copy-draws-from-an-injected-backend.md) erratum 1 measured a *shared* free-list pool collapsing to ~1/15 of its single-thread rate on a 12-core host. A node that genuinely wants one store passes the same object to each.
 
@@ -334,8 +338,7 @@ sizes a slab against that quantity and a shared seam silently re-scopes it.
 `retained` ([#1610](https://github.com/avatarsd-llc/libtracer/issues/1610)) is the source for
 what a remote SUBSCRIBE keeps for the life of the subscription: the source `SUBSCRIBER` TLV, the
 ONE route copy ([ADR-0041](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0041-terminus-arena-decode-span-contract.md) §2)
-and the completed reverse chain. Since [#2875](https://github.com/avatarsd-llc/libtracer/issues/2875)
-they are ONE block, and the edge keeps three windows into it.
+and the completed reverse chain. They are ONE block, and the edge keeps three windows into it.
 It was split out of `flat` for the reason `egress` was: `flat` is documented and sized against
 per-operation FLATTEN bytes, and this block is neither per-operation nor a flatten.
 
@@ -350,8 +353,7 @@ unbounded quantity that made `flat` a byte budget rather than a fixed pool.
 **`retained` defaults to null, meaning `link_src`** (#2875), the router's long-lived link plane:
 a peer's subscription is long-lived state of the link it arrived on, so a node that bounds and
 counts `link_src` bounds and counts its subscriptions too, and a refusal there answers the
-subscribe `BACKPRESSURE`. Before #2875 the default was `flat`, which kept the block outside the
-plane a bounded node sizes for long-lived state. A host that injects `retained` typically points
+subscribe `BACKPRESSURE`. A host that injects `retained` typically points
 it at a plain counted heap arm: one allocation and one free per subscription is not churn and
 wants no class. A bare `graph::op_resolver_t` given no `retained` still draws from its `flat`.
 
@@ -364,7 +366,7 @@ a registry — the caller names the backend, and no backend has to interpret any
 
 `hazard_slot_t`'s indirection nodes (`core/include/libtracer/lkv_slot.hpp`, `detail_hp::acquire_node`) come from the hazard domain's **node class** (`core/src/lkv_node_pool.cpp`, [#1782](https://github.com/avatarsd-llc/libtracer/issues/1782)): a one-row `slab_pool_t` of 16-byte blocks cut from 4 KiB slabs, which the platform heap serves whole. Each participant's own free list (`lists_t::freelist`, at most `kRetireBatch` nodes) is the per-thread cache in front of it, so a steady publish never reaches the class at all: the node its own displacement recycled is the next one it uses. The class is reached only when the free list runs dry (a participant's first publishes, a publish to a slot nobody has written) or overflows (a scan that recycles more than it holds), and then `kNodeBatch` (half a batch) nodes at a time under one hold of the class lock: `refill_nodes` and `spill_nodes`.
 
-Three properties of the shape are what the #873 phase-2 attempt below lacked:
+Three properties of the shape are what the #873 phase-2 attempt (see History) lacked:
 
 - **A direct call, not a virtual draw.** `refill_nodes` and `spill_nodes` are out-of-line functions on a concrete `final` pool, the same call shape as the `operator new` they replace. Phase 2's cost was the indirect `block_source_t::try_alloc`.
 - **One lock per batch, not per node.** The first cut took the class lock per node and measured −16 % on `hazard-acquire` (14 → 17 ns) and −15 % on `hazard-release` against glibc's lock-free tcache. Moving `kNodeBatch` nodes per hold is what turned both into gains.
@@ -383,35 +385,10 @@ Measured with `bench_hazard_node` and `bench_libtracer` built with `hazard_slot_
 
 Every `lkv-*` row (fresh and aged, 64 B to 64 KiB) is within ±2 % of base, inside ADR-0083's ±3 % bar. A build that binds `single_writer_slot_t` (the default) references none of the node class and links none of it.
 
-#### History: the #873 phase-2 carve-out
-
-Until #1782 the nodes were allocated with `new (std::nothrow) node_t` and freed with `delete`, and that was a **decision**, not an omission. [#873](https://github.com/avatarsd-llc/libtracer/issues/873) phase 2 was staged as "move them onto the injected `block_source_t`, gated on a dedicated before/after acquisition A/B; a regression outside the null band reverts the phase and documents the carve-out." It was implemented, measured, and reverted on that gate.
-
-The instrument is `bench/bench_hazard_node.cpp`, written for this question because no existing bench could answer it: acquisition is amortized to a free-list hit after a participant's first publish, so a bench that publishes in a loop reads a flat line whatever the substrate does. It holds thousands of never-written slots live so every publish takes the allocating arm, and reports that arm (`hazard-acquire`), the free path (`hazard-release`) and a free-list-hit control (`hazard-steady`) separately.
-
-Measured under the A/B protocol (`docs/methodology.md` §"The A/B protocol", spliced into the [Performance & conformance](../performance.md) page) — same source directory, two build directories, both arms pinned to one logical CPU, 12 interleaved rounds with the first discarded, best-of-rounds, on an AMD EPYC 9115:
-
-| arm | global heap | injected source | delta | two-binary A/A null |
-| --- | ---: | ---: | ---: | ---: |
-| `hazard-acquire` (allocating publish) | 10.62 ns/op | 13.03 ns/op | **+22.7 %** | +0.45 % |
-| `hazard-steady` (free-list hit) | 10.45 ns/op | 10.82 ns/op | **+3.5 %** | −1.1 % |
-| `hazard-release` (retire → scan → free) | 43.18 ns/op | 44.01 ns/op | +1.9 % | +2.1 % |
-
-Ranges are disjoint on the first two arms (acquire 10.62–11.17 against 13.03–13.72; steady 10.45–10.77 against 10.82–11.29), so this is not a window. End to end at the `hazard_slot_t` binding, `bench_libtracer fan` reads **−3.6 % to −6.9 %** deliveries/s and **+3.6 % to +7.1 %** p50 across the fan-out ladder, reproduced across two independent 12-round sessions; `bench_libtracer lkv`'s publish-path rows stay inside ±1.3 % with identical p50s.
-
-Three things the numbers say, in the order they matter:
-
-- **The cost is the indirect call, and it is irreducible at this seam.** A `block_source_t` draw is a virtual `try_alloc` through a base the compiler cannot devirtualize; the path it replaces is a direct call to the plain nothrow `operator new`, which glibc's tcache serves in about ten nanoseconds. There is no version of the injected draw that is cheaper than the call it adds.
-- **The free-list arm regressed too, and that is the disqualifying half.** `hazard-steady` never reaches the substrate. It moved because the substrate call re-partitioned the compiler's budget around `scan`, which a steady publisher runs once every `kRetireBatch` publishes. Moving the allocating body out of line (`noinline`/`cold`) was tried — the standard neutralization — and did not recover it; applying the same treatment to the free body made it worse.
-- **What a bounded node would have bought here is small.** A hazard node is two words plus a `shared_ptr`, one per *participant thread* in steady state, not one per write — the free list makes the steady publish allocation-free by construction. So the bound this migration would have added covers a working set of `kHazardReaderSlots`-ish nodes, against a measured tax on every publish at the binding that uses them.
-
-A future attempt should therefore start from a different shape rather than from this one — the obvious candidate is drawing from the source only when one has actually been installed, keeping the plain-`operator new` arm as the untouched default, which trades the uniformity of "one injection feeds everything" for a hot path that does not move. That is a design question for whoever reopens it, not a tuning exercise on the code that was reverted. Re-run `bench_hazard_node` under the protocol above before believing any replacement.
-
-
 Two companions ship with it, because the migrated call sites all need the same pair:
 
 - **`bump_source_t`** — a caller-owned buffer handed out by bump, falling back to an upstream source once full. The nothrow twin of `std::pmr::monotonic_buffer_resource`. The upstream is what makes it a *capability-preserving* substitution: a monotonic resource also spills past its buffer, but it spills to a **throwing** resource, which on `-fno-exceptions` is the `abort()` this seam exists to remove. Pass `null_source()` as the upstream to make the buffer a hard bound instead.
-- **`block_array_t<T>`** — a nothrow growable array of `T`, the core's failable vector. Growth returns `false` (or a null element pointer) instead of throwing, and a refused call leaves the array as it was. A trivially copyable `T` relocates by `memcpy`; since [#1776](https://github.com/avatarsd-llc/libtracer/issues/1776) any other `T` with a `noexcept` move is accepted too, relocated by move construction and destroyed in place. Same four-word footprint as `std::pmr::vector`, one virtual call per growth instead of the allocator's two.
+- **`block_array_t<T>`** — a nothrow growable array of `T`, the core's failable vector. Growth returns `false` (or a null element pointer) instead of throwing, and a refused call leaves the array as it was. A trivially copyable `T` relocates by `memcpy`; any other `T` with a `noexcept` move is accepted too, relocated by move construction and destroyed in place. Same four-word footprint as `std::pmr::vector`, one virtual call per growth instead of the allocator's two.
 
 [#1776](https://github.com/avatarsd-llc/libtracer/issues/1776) completes the container set [ADR-0083](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0083-one-allocation-seam.md) Decision 2 names, all over `block_source_t` and all reporting refusal by value: the vector above, the name/string store **`string_t`** (`mem_string.hpp`: an owning, NUL-terminated string, sized exactly on `assign`) and the sorted map **`sorted_map_t`** (`mem_sorted_map.hpp`: entries kept sorted in one `block_array_t`, heterogeneous binary-search lookup, and an insert that is refused moves nothing out of the caller's arguments). For callbacks, Decision 9's synchronous shape is **`tr::function_ref_t`** (`function_ref.hpp`). Nothing has migrated onto the new types yet; the directory batches of Decision 12 do that.
 
@@ -423,7 +400,7 @@ The transport batch ([#1780](https://github.com/avatarsd-llc/libtracer/issues/17
 
 The terminus arena decoder is on the **RX path, behind no ACL**, and a peer chooses both the nesting depth and the node count of the frame it sends. All three of its draws (the node array, the walk's open-node stack, and the walk stack's spill past its inline slots) come from a `block_source_t`, so exhaustion is `TLV_NESTING_TOO_DEEP` — the status [RFC-0006](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0006-resource-bounded-nesting-depth.md) defines for "exceeds this receiver's decode resources" — and never an allocation failure. There is no depth constant anywhere in the decode, and none is wanted: the bound is the receiver's injected resource.
 
-A **scope-lifetime** consumer composes this as a `bump_source_t` over a stack buffer — construct it, decode, drop it. Past the buffer, a draw goes to the named *upstream*, so a node's own injected store rather than the global heap serves it and exhaustion stays a value. The branch-write decode no longer does this: since #2879 it draws straight from the graph's injected table source, so a receive task budgets no stack buffer for it and exhaustion answers `BACKPRESSURE` (`core/src/graph.cpp:graph_t::write_branch`). Naming `null_source()` as the upstream instead makes the buffer a hard ceiling; that is the composition a node picks when it wants the stack buffer to *be* the bound.
+A **scope-lifetime** consumer composes this as a `bump_source_t` over a stack buffer — construct it, decode, drop it. Past the buffer, a draw goes to the named *upstream*, so a node's own injected store rather than the global heap serves it and exhaustion stays a value. The branch-write decode does not do this: it draws straight from the graph's injected table source, so a receive task budgets no stack buffer for it and exhaustion answers `BACKPRESSURE` (`core/src/graph.cpp:graph_t::write_branch`). Naming `null_source()` as the upstream instead makes the buffer a hard ceiling; that is the composition a node picks when it wants the stack buffer to *be* the bound.
 
 A **long-lived** seam (a router's `rx`, a graph's `ctl`) must not be a bump source: bump blocks are never reclaimed, so it fills monotonically and then refuses everything. An 8 KiB bump source wired as a router's `rx`, **decoding a 53-byte FWD**, decoded **6 frames and rejected the next 194**. The frame size is what makes that a measurement rather than an anecdote — the figure is 8192 bytes divided by the arena footprint of one decode of *that* frame, so it is capacity arithmetic and does not vary with host or build flags ([ADR-0067 §1 — a bounded seam recycles through segregated size classes](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0067-bounded-recycling-source-and-per-owner-topology.md)).
 
@@ -468,9 +445,9 @@ The **single-link** (contiguous) hop allocates nothing: each region yields exact
 
 ### Migrating a STORE onto the substrate — the route-handle pattern
 
-The two consumers above are *scoped*: a decode arena and a gather table live for one frame. A **store** is the harder case — reassembly maps, a registry — because it holds bytes across calls, hands them back out, and is often what a peer grows. The reference implementation's `route_handle_t` was the first store moved onto the seam (the store itself was later retired with `COMPACT`, [#1951](https://github.com/avatarsd-llc/libtracer/issues/1951)), and it is deliberately the template for the rest ([#873](https://github.com/avatarsd-llc/libtracer/issues/873), [#603](https://github.com/avatarsd-llc/libtracer/issues/603)). Five rules came out of it, in the order they bite.
+The two consumers above are *scoped*: a decode arena and a gather table live for one frame. A **store** is the harder case — reassembly maps, a registry — because it holds bytes across calls, hands them back out, and is often what a peer grows. The reference implementation's `route_handle_t` was the first store moved onto the seam, and it is deliberately the template for the rest ([#873](https://github.com/avatarsd-llc/libtracer/issues/873), [#603](https://github.com/avatarsd-llc/libtracer/issues/603)). Five rules came out of it, in the order they bite.
 
-**1. Invert the ownership at the public type.** The blocker is never the allocation, it is the *element type*: when this pattern was written `block_array_t` required trivially copyable and trivially destructible elements, and a `std::string` or a `std::vector` member is neither (since [#1776](https://github.com/avatarsd-llc/libtracer/issues/1776) it takes any nothrow-movable element, but a `std::string` member still allocates outside the seam). Do not fix that by making the store's own type owning-but-nothrow. Make the **public descriptor non-owning** — `std::string_view` and `std::span<const std::byte>` where the containers were — and let the store copy the bytes into its own blocks. Both halves get what they need: a caller can point at a decoded frame it already holds and allocate nothing, and the store's copy fails by value.
+**1. Invert the ownership at the public type.** The blocker is never the allocation, it is the *element type*: `block_array_t` takes any nothrow-movable element, but a `std::string` member still allocates outside the seam. Do not fix that by making the store's own type owning-but-nothrow. Make the **public descriptor non-owning** — `std::string_view` and `std::span<const std::byte>` where the containers were — and let the store copy the bytes into its own blocks. Both halves get what they need: a caller can point at a decoded frame it already holds and allocate nothing, and the store's copy fails by value.
 
 **2. One block per node, with the variable-length part inline.** A refcounted node held by `std::shared_ptr` costs an `allocate_shared` (throwing; there is no nothrow spelling) plus a separate allocation for its key. Replace the control block with an **intrusive `std::atomic<uint32_t>` refcount** and place the key's bytes immediately behind the object in the same `try_alloc` block. One allocation, one refusal point, and the pinning contract is unchanged — an accessor still hands out a reference that survives a concurrent erase.
 
@@ -546,7 +523,7 @@ upstream wrapper that counts its own bytes and returns `nullptr` at the ceiling 
 delegating — does not become honest by tracking a budget. A **fragmented** pmr resource can
 throw well below that ceiling, so the adapter is correct except precisely when the underlying
 resource is in the state the bound existed to protect against, and on `-fno-exceptions` that
-throw is the same link-wrapped `abort()` — now shipping with the library's name on it. An
+throw is the same link-wrapped `abort()` — shipping with the library's name on it. An
 adapter that is correct except when the resource is fragmented is a landmine with a label on
 it, so the library does not provide one.
 
@@ -560,10 +537,9 @@ instead of the global heap, and that the slab's size is the bound.
 :::
 
 **When to reach for it.** Exactly one case: a `std::pmr` container whose element type is
-neither trivially copyable nor trivially destructible, which `block_array_t` rejected
-before [#1776](https://github.com/avatarsd-llc/libtracer/issues/1776), and where rule 1
+neither trivially copyable nor trivially destructible, and where rule 1
 (invert the ownership at the public type) cannot be applied without changing a type the
-store does not own. Such a container now has a failable home in the core container set,
+store does not own. Such a container has a failable home in the core container set,
 and moves there in its directory's migration batch (ADR-0083 Decision 12). `tr::net::can_reassembly_t` is
 the shipped example — its slice map holds a refcounted `tr::view::view_t` — which is why
 the adapter was owed to [#873](https://github.com/avatarsd-llc/libtracer/issues/873)'s
@@ -590,9 +566,9 @@ Most sites are not stores. A walk stack's spill block, a per-send frame buffer, 
 
 Two things are still worth being deliberate about.
 
-**Say what the parameter does *not* bound.** A defaulted source is easy to over-read. The owning `wire::decode` was the worked example until #1829 deleted it: its spill parameter bounded the descent's open-node stack and nothing else, because it returned a `tlv_t` whose child vectors allocated on the global heap by construction, so injecting a bounded source made the *depth* bounded, not the decode allocation-free. Its replacement, `wire::tlv_node_t::over`, *does* reach zero, as the rope validator next door does, because its sink models nothing. (`tlv_node_t::over(bytes, mem::null_source())` is a genuinely useful spelling: the walk refuses past the inline slots with `TLV_NESTING_TOO_DEEP` instead of growing.) Same one-line change, two different honest claims; write the weaker one down rather than letting the parameter imply the stronger.
+**Say what the parameter does *not* bound.** A defaulted source is easy to over-read. The owning `wire::decode` was the worked example: its spill parameter bounded the descent's open-node stack and nothing else, because it returned a `tlv_t` whose child vectors allocated on the global heap by construction, so injecting a bounded source made the *depth* bounded, not the decode allocation-free. Its replacement, `wire::tlv_node_t::over`, *does* reach zero, as the rope validator next door does, because its sink models nothing. (`tlv_node_t::over(bytes, mem::null_source())` is a genuinely useful spelling: the walk refuses past the inline slots with `TLV_NESTING_TOO_DEEP` instead of growing.) Same one-line change, two different honest claims; write the weaker one down rather than letting the parameter imply the stronger.
 
-**The trap: a `block_array_t` member binds its source at CONSTRUCTION.** This is where a scoped migration stops being mechanical. `transport_t::set_egress_source` is the documented way to hand a link its egress store, and it is called after the link exists — so it moves the allocations the *base* makes, and it is structurally incapable of re-seating a `mem::block_array_t` **member** of the concrete link, which took its source in its own constructor and keeps it for life. `ws_client_transport_t::tx_buf_` was exactly that (#2267 later deleted it: the client now masks each frame into a block drawn per send): a factory that dutifully called `with_egress_source` still left that one buffer growing on the process heap, and nothing reported it. The fix is to take the store as a **constructor argument** and apply it to both halves there. The general rule: *if a type owns a `block_array_t` member, its store is a constructor parameter — a setter is not enough, and a setter that silently misses one buffer is worse than no setter at all.* The alternative (a virtual re-seat hook) was rejected: it buys a vtable slot on every transport for a path with no caller.
+**The trap: a `block_array_t` member binds its source at CONSTRUCTION.** This is where a scoped migration stops being mechanical. `transport_t::set_egress_source` is the documented way to hand a link its egress store, and it is called after the link exists — so it moves the allocations the *base* makes, and it is structurally incapable of re-seating a `mem::block_array_t` **member** of the concrete link, which took its source in its own constructor and keeps it for life. `ws_client_transport_t::tx_buf_` was exactly that: a factory that dutifully called `with_egress_source` still left that one buffer growing on the process heap, and nothing reported it. The fix is to take the store as a **constructor argument** and apply it to both halves there. The general rule: *if a type owns a `block_array_t` member, its store is a constructor parameter — a setter is not enough, and a setter that silently misses one buffer is worse than no setter at all.* The alternative (a virtual re-seat hook) was rejected: it buys a vtable slot on every transport for a path with no caller.
 
 The corresponding smell in review is a `block_array_t` member with a brace-initialised default source (`mem::block_array_t<std::byte> buf_{mem::heap_source()};`). That is a hardcoded store wearing a member-initialiser, and it is invisible to every injection point the type otherwise offers.
 
@@ -634,7 +610,7 @@ Each entry: module-set membership, what it wraps, allocation supported, footprin
 - **Footprint**: a 64 B header per slab, and at most `kSlabClassCap` fully free slabs per class retained above demand. A fully free slab above the cap goes back at once; `trim()` returns the rest on the application's schedule.
 - **Locking**: one lock per class through `guard_t`, which compiles away under `no_guard_t`. The value sub-pool puts a per-thread cache in front of its classes; the table and net sub-pools take the class lock per draw.
 - **Census**: `:stats.mem.values`, `.tables` and `.net` ([RFC-0010](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0010-owner-app-fields-and-schema.md) Amendment 3): `in_use` is the slab bytes held — **an oversize value (past the last class, a 64 KiB payload's segment) is not in it**, so a node holding large values holds more than `in_use` reports — `peak` its high-water mark (summed over the sub-pools in the root's own census, so an upper bound there), `refused` and `largest_refused` the refusals. Per-class detail is behind `kInstrumentCounters`.
-- **When to use**: the host default; nothing to configure, unless a vertex fans out wider than the top class holds. A publish to more than `8 * kInlineFanout` subscribers snapshots its edges into one table block of 48 B per subscriber on a 64-bit host, so a fan-out past about 1,365 subscribers is an oversize draw from the root on every publish (384 KiB at 8,192). A host that publishes at that width supplies a root sized for it: a `slab_pool_t` whose table reaches its widest snapshot, given to `graph_t`'s constructor, or a `kSizeClasses` override that does the same ([write and delivery path §2](../design/concurrency/01-write-and-delivery-path.md), #1912). The default stops at a 64 KiB payload's segment (65,584 B, its last row since #1990, drawn as 1 MiB slabs like the 64 KiB row) because a larger top class costs every host slabs of several MiB.
+- **When to use**: the host default; nothing to configure, unless a vertex fans out wider than the top class holds. A publish to more than `8 * kInlineFanout` subscribers snapshots its edges into one table block of 48 B per subscriber on a 64-bit host, so a fan-out past about 1,365 subscribers is an oversize draw from the root on every publish (384 KiB at 8,192). A host that publishes at that width supplies a root sized for it: a `slab_pool_t` whose table reaches its widest snapshot, given to `graph_t`'s constructor, or a `kSizeClasses` override that does the same ([write and delivery path §2](../design/concurrency/01-write-and-delivery-path.md), #1912). The default stops at a 64 KiB payload's segment (65,584 B, its last row, drawn as 1 MiB slabs like the 64 KiB row) because a larger top class costs every host slabs of several MiB.
 - **When to avoid**: as the host default, a bounded node (inject a `pool_source_t` at the graph, or a `slab_pool_t` over one where peers choose the sizes); a chip (bind `kSlabPool = false`, as the ESP-IDF component does, and the default root becomes the static arena of `kArenaBytes`).
 - **No static arena (the heap-rooted build, #2090)**: with `kSlabPool = false`, `kArenaBytes = 0` compiles no arena region, heads table or root object, so the default root costs no static byte; on ESP-IDF that is `CONFIG_LIBTRACER_DEFAULT_ROOT_HEAP`. `default_root()`, `value_source()`, `table_source()` and `net_source()` are then `heap_source()`, `heap_backend()` and `net_backend()` draw from the platform heap, and `tr::mem::kHeapRoot` is `true`. The trade-off is the whole point: no static reservation, at the price of heap use, unbounded, for every default the application has not redirected, and the ADR-0083 no-heap link check does not hold for that image. The one bounded default is a received frame's segment: `heap_backend_t::max_segment_size()` answers the build's receive-source capacity, `config_t::kRxMaxSegment` (16 MiB by default, `CONFIG_LIBTRACER_RX_MAX_SEGMENT` on ESP-IDF), and a frame above it is a resource refusal that draws nothing. Choose it only when every graph, router, link and transport vertex gets an injected source. On an arena build the free-list heads cover only the size classes no larger than `kArenaBytes` (`tr::mem::kArenaClasses`: 3 heads per kept class, 576 B at 4 KiB and 864 B at 32 KiB on a 32-bit target with the default table).
 
@@ -734,7 +710,7 @@ Each entry: module-set membership, what it wraps, allocation supported, footprin
 
 ### `can_reassembly` — not an L0 backend
 
-- **Layer**: `tr::net`, not `tr::mem`. The type was originally named for L0, which was a layer inversion — an L0 type referencing the L1 rope it assembles. It sits beside the CAN transport ([ADR-0048 — one-wire grammar, chunk cursor, rope-aware decode](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0048-one-wire-grammar-chunk-cursor-rope-aware-decode.md)); see [14-can-transport.md](14-can-transport.md) §Multi-frame reassembly.
+- **Layer**: `tr::net`, not `tr::mem`. It sits beside the CAN transport ([ADR-0048 — one-wire grammar, chunk cursor, rope-aware decode](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0048-one-wire-grammar-chunk-cursor-rope-aware-decode.md)); see [14-can-transport.md](14-can-transport.md) §Multi-frame reassembly.
 - **Wraps**: one segment per group, of the advertised total, that multi-frame CAN slices are copied into until a complete TLV is present; the segment is drawn from the link's receive backend, the structure from an injected source with a config-bounded live-group count (evict-oldest, a refused admission and a dropped-group counter), never OOM.
 - **When to use**: internal to the CAN transport's RX path.
 
@@ -750,11 +726,11 @@ This decoupling has three consequences:
 
 When a TLV is received over TCP into a lwIP pbuf, libtracer's L1 creates a view holding the pbuf segment with refcount=1. If the TLV is fanned out to N subscribers, refcount becomes N+1 (one for each subscriber, one for the original). The pbuf is **NOT freed** until all subscribers release their views. lwIP doesn't see the pbuf as "consumed"; the segment-refcount holds it alive.
 
-This means the pbuf pool must be sized for the worst-case fan-out latency. A subscriber that holds views for too long applies pressure to the pbuf pool — and that pressure surfaces as the **pool's own** exhaustion (`tr::flow::backpressure`), not through a per-vertex cap: the `queue_max_bytes` knob this paragraph used to name was inert and was removed by [RFC-0022](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0022-delivery-policy-is-per-subscription-vertex-keeps-storage.md) §3.E. Bounds come from the injected resource ([CONTEXT.md](../../CONTEXT.md) §No synthetic limits).
+This means the pbuf pool must be sized for the worst-case fan-out latency. A subscriber that holds views for too long applies pressure to the pbuf pool — and that pressure surfaces as the **pool's own** exhaustion (`tr::flow::backpressure`), not through a per-vertex cap ([RFC-0022](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0022-delivery-policy-is-per-subscription-vertex-keeps-storage.md) §3.E). Bounds come from the injected resource ([CONTEXT.md](../../CONTEXT.md) §No synthetic limits).
 
 ### 2. Different substrates have incompatible lifetime models
 
-Heap segments can be freed in any order. lwIP pbufs MUST be freed via `pbuf_free`. MMIO "segments" are never freed. Pool slots return to their specific pool. The `destroy` callback per backend handles this; the L1 machinery is uniform above it.
+Heap segments can be freed in any order. lwIP pbufs are freed with `pbuf_free`. MMIO "segments" are never freed. Pool slots return to their specific pool. The `destroy` callback per backend handles this; the L1 machinery is uniform above it.
 
 ### 3. Cross-substrate moves require copies (sometimes)
 
@@ -917,8 +893,8 @@ The guard is a correctness requirement, not a scaling one, and the two must not 
 
 When a backend's allocation fails (heap returns NULL, pool is full):
 
-- The transport module's recv path SHOULD drop the incoming TLV and emit `STATUS=ERROR(BACKPRESSURE)` to the source if a return path exists.
-- A subscriber whose queue is full SHOULD apply its own drop policy (drop oldest, drop newest, or block); the *bound* is the capacity of the resource it was injected with, never a per-vertex magic number. **There is no producer-side retention.** A producer never queues: its writes are the lock-free path on every delivery class, and the STREAM ring lives on the **receiving** vertex of whichever party wants depth ([RFC-0025](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0025-stream-class-values.md) §4.6.1, Amendment 2). That ring is bounded in **bytes** by **that vertex's own** injected `block_source_t` — per injection point, never a source shared across vertices or planes, on the measurement [ADR-0079](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0079-allocation-store-composition-defaults-to-per-plane-mid.md)'s amendment banked (a shared source collapses to 0.01x of its single-thread rate at T = 24; only the per-thread composition scales, at 0.46x and −9.2 % latency). The retention *intent* on top of that bound (the ring depth) is declared HOST-side by the vertex owner through `vertex_policy_t::retention`, and has no wire surface at all — the `:settings.history_keep_last` knob it used to be spelled with was deleted by [RFC-0022](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0022-delivery-policy-is-per-subscription-vertex-keeps-storage.md) §3.C; the `queue_max_bytes` knob this line used to name never functioned and was removed by [RFC-0022](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0022-delivery-policy-is-per-subscription-vertex-keeps-storage.md) §3.E.
+- A link whose receive backend cannot allocate a segment for the frame drains the frame's bytes, counts a drop and sends nothing: no route to reply along has been parsed yet. The later sites (decode, store, reply assembly) answer an addressed `tr::flow::backpressure` ([04 §Backpressure and rejection](04-communication-flows.md#backpressure-and-rejection), site ①).
+- A subscriber whose queue is full picks its own drop policy (drop oldest, drop newest, or block); the *bound* is the capacity of the resource it was injected with, never a per-vertex magic number. **There is no producer-side retention.** A producer never queues: its writes are the lock-free path on every delivery class, and the STREAM ring lives on the **receiving** vertex of whichever party wants depth ([RFC-0025](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0025-stream-class-values.md) §4.6.1, Amendment 2). That ring is bounded in **bytes** by **that vertex's own** injected `block_source_t` — per injection point, never a source shared across vertices or planes, on the measurement [ADR-0079](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0079-allocation-store-composition-defaults-to-per-plane-mid.md)'s amendment banked (a shared source collapses to 0.01x of its single-thread rate at T = 24; only the per-thread composition scales, at 0.46x and −9.2 % latency). The retention *intent* on top of that bound (the ring depth) is declared HOST-side by the vertex owner through `vertex_policy_t::retention`, and has no wire surface at all ([RFC-0022](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0022-delivery-policy-is-per-subscription-vertex-keeps-storage.md) §3.C and §3.E).
 - Backends MAY expose pool-utilization metrics via implementation-defined paths (e.g., `/_libtracer/mem/heap:utilization`); these are introspection conveniences, not protocol-level requirements.
 
 The protocol does not mandate behavior under pressure; it specifies the **error reporting** (`STATUS=BACKPRESSURE`) and lets implementations choose the policy.
@@ -938,3 +914,108 @@ The protocol does not mandate behavior under pressure; it specifies the **error 
 **Treating an exhaustion status as a parse error, or vice versa, is not safe.** The status a receiver returns on decode-arena exhaustion is not fixed across operations, and one in-tree operation reports it as a type mismatch. A peer that retries only on a resource status will not retry, and a peer that gives up on a schema status will give up on a transient condition.
 
 **Durably storing borrowed bytes is a use-after-free, not a copy elision.** A backend that declares `owns_bytes = false` hands out bytes whose lifetime ends with the receive callback. The write path must copy them before storing; an implementation that stores the view instead sees the value change under it or read freed memory.
+
+## History
+
+:::{dropdown} How the memory substrate got here
+- [#873](https://github.com/avatarsd-llc/libtracer/issues/873) phase 1: `graph_t`'s constructor used
+  to take four positional, defaulted seams: a `std::pmr::memory_resource*`, a `mem_backend_t*`, and
+  two `block_source_t*` (`ctl` and the default ring source). Since phase 1 it takes **one**. The
+  other cold-path channel phase 1 closes is `tr::net::child_registry_t`'s chunked list: it grew by
+  `new (std::nothrow) chunk_t()`, so a node that had injected a source at every visible seam still
+  could not bound its own routing table.
+- [#873](https://github.com/avatarsd-llc/libtracer/issues/873) phase 2, the LKV hazard-node
+  carve-out:
+
+  Until #1782 the nodes were allocated with `new (std::nothrow) node_t` and freed with `delete`, and
+  that was a **decision**, not an omission.
+  [#873](https://github.com/avatarsd-llc/libtracer/issues/873) phase 2 was staged as "move them onto
+  the injected `block_source_t`, gated on a dedicated before/after acquisition A/B; a regression
+  outside the null band reverts the phase and documents the carve-out." It was implemented,
+  measured, and reverted on that gate.
+
+  The instrument is `bench/bench_hazard_node.cpp`, written for this question because no existing
+  bench could answer it: acquisition is amortized to a free-list hit after a participant's first
+  publish, so a bench that publishes in a loop reads a flat line whatever the substrate does. It
+  holds thousands of never-written slots live so every publish takes the allocating arm, and reports
+  that arm (`hazard-acquire`), the free path (`hazard-release`) and a free-list-hit control
+  (`hazard-steady`) separately.
+
+  Measured under the A/B protocol (`docs/methodology.md` §"The A/B protocol", spliced into the
+  [Performance & conformance](../performance.md) page) — same source directory, two build
+  directories, both arms pinned to one logical CPU, 12 interleaved rounds with the first discarded,
+  best-of-rounds, on an AMD EPYC 9115:
+
+  | arm | global heap | injected source | delta | two-binary A/A null |
+  | --- | ---: | ---: | ---: | ---: |
+  | `hazard-acquire` (allocating publish) | 10.62 ns/op | 13.03 ns/op | **+22.7 %** | +0.45 % |
+  | `hazard-steady` (free-list hit) | 10.45 ns/op | 10.82 ns/op | **+3.5 %** | −1.1 % |
+  | `hazard-release` (retire → scan → free) | 43.18 ns/op | 44.01 ns/op | +1.9 % | +2.1 % |
+
+  Ranges are disjoint on the first two arms (acquire 10.62–11.17 against 13.03–13.72; steady
+  10.45–10.77 against 10.82–11.29), so this is not a window. End to end at the `hazard_slot_t`
+  binding, `bench_libtracer fan` reads **−3.6 % to −6.9 %** deliveries/s and **+3.6 % to +7.1 %**
+  p50 across the fan-out ladder, reproduced across two independent 12-round sessions;
+  `bench_libtracer lkv`'s publish-path rows stay inside ±1.3 % with identical p50s.
+
+  Three things the numbers say, in the order they matter:
+
+  - **The cost is the indirect call, and it is irreducible at this seam.** A `block_source_t` draw
+    is a virtual `try_alloc` through a base the compiler cannot devirtualize; the path it replaces
+    is a direct call to the plain nothrow `operator new`, which glibc's tcache serves in about ten
+    nanoseconds. There is no version of the injected draw that is cheaper than the call it adds.
+  - **The free-list arm regressed too, and that is the disqualifying half.** `hazard-steady` never
+    reaches the substrate. It moved because the substrate call re-partitioned the compiler's budget
+    around `scan`, which a steady publisher runs once every `kRetireBatch` publishes. Moving the
+    allocating body out of line (`noinline`/`cold`) was tried — the standard neutralization — and
+    did not recover it; applying the same treatment to the free body made it worse.
+  - **What a bounded node would have bought here is small.** A hazard node is two words plus a
+    `shared_ptr`, one per *participant thread* in steady state, not one per write — the free list
+    makes the steady publish allocation-free by construction. So the bound this migration would have
+    added covers a working set of `kHazardReaderSlots`-ish nodes, against a measured tax on every
+    publish at the binding that uses them.
+
+  A future attempt should therefore start from a different shape rather than from this one — the
+  obvious candidate is drawing from the source only when one has actually been installed, keeping
+  the plain-`operator new` arm as the untouched default, which trades the uniformity of "one
+  injection feeds everything" for a hot path that does not move. That is a design question for
+  whoever reopens it, not a tuning exercise on the code that was reverted. Re-run
+  `bench_hazard_node` under the protocol above before believing any replacement.
+- #873 phase 3: the read-back encoder segments were on the global heap via the one-argument
+  `view::over_bytes`; since phase 3 every segment the graph's read-back encoders mint comes from the
+  injected source. All three phases are terminal: phase 1 landed, phase 2 was measured and
+  **reverted** to a carve-out, phase 3 landed.
+- The router's peer-reachable ownership copies were on the global heap via the one-argument
+  `view::over_bytes` until [#1582](https://github.com/avatarsd-llc/libtracer/issues/1582).
+- When the route-handle pattern was written `block_array_t` required trivially copyable and
+  trivially destructible elements, and a `std::string` or a `std::vector` member is neither, so it
+  rejected such a `std::pmr` container's element type; since
+  [#1776](https://github.com/avatarsd-llc/libtracer/issues/1776) it takes any nothrow-movable
+  element.
+- The router's demux table defaults to the net sub-pool, `net_source()`, since #1777 (the host
+  slab-pool root).
+- The carve-out phase 2 left was closed by a different shape in
+  [#1782](https://github.com/avatarsd-llc/libtracer/issues/1782)
+  ([ADR-0083](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0083-one-allocation-seam.md)
+  Decision 8); the LKV hazard-slot nodes were a global-heap carve-out until then.
+- The owning `wire::decode` was the worked example until #1829 deleted it.
+- The `route_handle_t` store itself was later retired with `COMPACT`,
+  [#1951](https://github.com/avatarsd-llc/libtracer/issues/1951); `link_src` once also fed the
+  route-handle tables, since retired.
+- #2267 later deleted `ws_client_transport_t::tx_buf_`: the client now masks each frame into a block
+  drawn per send.
+- Since [#2875](https://github.com/avatarsd-llc/libtracer/issues/2875) the retained `SUBSCRIBER`
+  TLV, route copy and reverse chain are ONE block. Before #2875 the `retained` default was `flat`,
+  which kept the block outside the plane a bounded node sizes for long-lived state.
+- Since #2879 (branch-write decode draws from the table source) the branch-write decode draws
+  straight from the graph's injected table source instead of a stack buffer.
+- The chunk-assembly type was originally named for L0, which was a layer inversion — an L0 type
+  referencing the L1 rope it assembles.
+- The `queue_max_bytes` knob the pbuf paragraph and the retention line used to name was inert, never
+  functioned, and was removed by
+  [RFC-0022](../spec/rfcs/0022-delivery-policy-is-per-subscription-vertex-keeps-storage.md) §3.E;
+  the `:settings.history_keep_last` knob retention used to be spelled with was deleted by
+  [RFC-0022](../spec/rfcs/0022-delivery-policy-is-per-subscription-vertex-keeps-storage.md) §3.C.
+- The 65,584 B row is the size-class table's last row since #1990 (a row for a 64 KiB payload's
+  segment).
+:::

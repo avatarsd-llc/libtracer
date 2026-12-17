@@ -1,9 +1,12 @@
 # 16 — WebSocket session authentication
 
-*Descriptive reference. This section describes SESSION behaviour on the WebSocket transport
-— who a node will talk to, and when. It is not part of the normative wire protocol: nothing
-here changes a TLV, a frame layout or a codec, and an implementation that never
-authenticates is still conformant. The normative surface is [`../spec/v1.md`](../spec/v1.md).*
+> **Status**: descriptive. It explains v1 and the reference implementation; v1 wins.
+> **Audience**: anyone exposing a node over WebSocket, to browsers in particular.
+
+This section describes SESSION behaviour on the WebSocket transport — who a node will talk to, and
+when. It is not part of the normative wire protocol: nothing here changes a TLV, a frame layout or a
+codec, and an implementation that never authenticates is still conformant. The normative surface is
+[`../spec/v1.md`](../spec/v1.md).
 
 ## The problem: a browser cannot present a header
 
@@ -110,7 +113,7 @@ the other end, as text (an identity that is natively bytes — a public key — 
 hex or base64).
 
 The session *carries* the subject and publishes it for operators. The **handler-side half**
-now exists: `on_write` takes a `write_ctx_t` whose `subject` is the writer's resolved subject
+exists: `on_write` takes a `write_ctx_t` whose `subject` is the writer's resolved subject
 token — the very value the vertex's ACL gate was evaluated against
 ([#375](https://github.com/avatarsd-llc/libtracer/issues/375) Part 1). **Part 2 built the
 transport half**: every locally-terminating frame carries the opaque `peer_handle_t` its link
@@ -322,3 +325,10 @@ replace a bearer credential with an authenticated, encrypted session through thi
 See also [12-deployment-profiles.md](12-deployment-profiles.md) for where a browser-facing
 node sits, and [13-network-formation.md](13-network-formation.md) for how peers find each
 other once they are allowed to talk.
+
+## History
+
+:::{dropdown} How WebSocket session authentication got here
+- Before the authentication frame existed, a peer that failed admission never reached a session slot
+  at all — it was refused at the handshake.
+:::

@@ -1523,7 +1523,11 @@ cmake --build bench/build --target bench_publish_leg bench_writer_fanin -j
   that reaches the private `vertex_t::store`; `publish-write` is `assign` then deliver. Each at
   fan 0 and fan 1. `deliv/s` is **0** on every row that delivers nothing (the #553 latency-only
   convention): publishing a store rate in a column named "deliveries" is precisely the
-  definitional confusion the erratum corrects.
+  definitional confusion the erratum corrects. Two more `write` rows deliver to one local
+  target vertex instead of a callback (#3185 (on-chip per-delivery profile)):
+  `publish-target` with ACL enforcement off and `publish-target-acl` with it on; the second
+  minus the first is the gate's price per delivery. They are the host twin of the ESP32-C6
+  `delivery_bench` example (`integrations/esp-idf/examples/delivery_bench`).
 - **`bench_writer_fanin`** runs 1/2/4/8 writers at one vertex, plain against a STREAM with a
   bounded history, the two arms back to back at each width so the ratio is same-run. It prices
   **today's** receiving-vertex retention, not the producer-side ring §4.6.2 priced and PR #1490

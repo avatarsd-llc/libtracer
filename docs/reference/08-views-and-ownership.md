@@ -1,7 +1,15 @@
 # Reference 08 — Views and ownership (L1)
 
-> **Scope**: the view layer between raw memory ([09-memory-substrate.md](09-memory-substrate.md)) and the wire format ([01-data-format.md](01-data-format.md)) — the canonical view struct, refcount semantics, rope structure, the TLV-as-cast operation, and the catalog of view-modules that pair with specific I/O capabilities.
-> **Audience**: anyone implementing the view layer; anyone integrating libtracer with a specific I/O subsystem (UART simple, UART DMA, lwIP, CAN, SHM); anyone reasoning about zero-copy semantics or rope traversal.
+> **Status**: descriptive. It explains v1 and the reference implementation; v1 wins.
+> **Audience**: anyone implementing the view layer; anyone integrating libtracer with a specific I/O
+> subsystem (UART simple, UART DMA, lwIP, CAN, SHM); anyone reasoning about zero-copy semantics or
+> rope traversal.
+
+This page covers the view layer between raw memory
+([09-memory-substrate.md](09-memory-substrate.md)) and the wire format
+([01-data-format.md](01-data-format.md)) — the canonical view struct, refcount semantics, rope
+structure, the TLV-as-cast operation, and the catalog of view-modules that pair with specific I/O
+capabilities.
 
 ---
 
@@ -195,6 +203,8 @@ The lifetime drawing for a single segment under fan-out:
 
 ```mermaid
 sequenceDiagram
+    accTitle: A received segment refcount through dispatch
+    accDescr: Transport RX creates a segment with refcount 1, held by the backend receive buffer. The view is handed to the dispatcher (2) and RX releases its hold (1). The dispatcher clones it for two subscribers (2, then 3), delivers both views and releases its own hold (2). Each subscriber drops its view (1, then 0), and the view layer calls the backend destroy, which reclaims the bytes: a heap free, a pool return or a DMA half marked reusable.
     autonumber
     participant TX as Transport RX
     participant V as View layer
@@ -651,7 +661,7 @@ A view over an MMIO register is a view onto bytes that change asynchronously. Al
 
 A POSIX SHM region mapped into multiple processes has independent libtracer refcounts in each. They cannot decrement each other.
 
-- **Single-publisher, multi-reader** — only the publisher owns the segment; readers' views are reaped by the publisher's heartbeat-GC. Acceptable for unidirectional pub/sub. **The publisher MUST NOT reclaim a segment until readers have observably released it, or a generation counter has invalidated stale views** — otherwise a reader mid-read races the reap. The grace/epoch is required, not optional.
+- **Single-publisher, multi-reader** — only the publisher owns the segment; readers' views are reaped by the publisher's heartbeat-GC. Acceptable for unidirectional pub/sub. **The publisher does not reclaim a segment until readers have observably released it, or a generation counter has invalidated stale views** — otherwise a reader mid-read races the reap. The grace/epoch is required, not optional.
 - **Robust shared refcount** — atomic + robust mutex in the SHM region; every process participates. Complex.
 - **Copy at process boundary** — each process treats the other's SHM as foreign; the boundary copies. No zero-copy across process.
 
@@ -669,7 +679,7 @@ A scatter-gather-capable transport walks the rope at egress (zero-copy). A flat-
 
 **Rule**: there is **no capability flag** — the choice is made by virtual dispatch, at the transport, and the caller never branches on it. The scatter-gather legs hand the rope's spans to the overload `transport_t::send(std::span<const std::span<const std::byte>>)`. A transport with native scatter-gather **overrides** it and writes the spans as one `sendmsg`/`writev` (`transport_udp`, `transport_tcp`, `transport_ws`, `transport_quic`, `transport_webtransport`); a flat-buffer-only transport — `transport_can`, and any embedder's — inherits the base-class default, which gathers the spans into one temporary and re-enters the contiguous `send`, paying exactly one copy ([`core/include/libtracer/transport.hpp:transport_t::send(std::span<const std::span<const std::byte>> iov)`](https://github.com/avatarsd-llc/libtracer/blob/main/core/include/libtracer/transport.hpp)). That default draws its temporary from the failable `block_source_t` seam and **drops** the frame on an exhausted heap rather than aborting a no-exceptions build (#477/#848) — the forward hot path reaches it.
 
-`rope_t::flatten()` is the caller-side spelling of the same copy; `rope_t::materialize` (`core/include/libtracer/rope.hpp`) hands back a single-link rope's link untouched and falls back to `flatten` only when the rope has more than one link. No delivery leg calls either since the COMPACT form was retired ([#1951](https://github.com/avatarsd-llc/libtracer/issues/1951)): every delivery hands its spans to the scatter-gather overload. The *direct* flatten callers are all ingress/ownership-side (`core/src/tlv_view.cpp`, `core/src/op_resolve_view.cpp`).
+`rope_t::flatten()` is the caller-side spelling of the same copy; `rope_t::materialize` (`core/include/libtracer/rope.hpp`) hands back a single-link rope's link untouched and falls back to `flatten` only when the rope has more than one link. No delivery leg calls either: every delivery hands its spans to the scatter-gather overload. The *direct* flatten callers are all ingress/ownership-side (`core/src/tlv_view.cpp`, `core/src/op_resolve_view.cpp`).
 
 ### DMA cache-coherency races
 
@@ -711,3 +721,10 @@ The "expose an endpoint backed by `&my_uint32` directly" pattern — both bindin
 - Per-substrate allocation and destruction details — see [09-memory-substrate.md](09-memory-substrate.md).
 - Transport-level framing (when bytes form a complete TLV) — see [10-module-catalog.md](10-module-catalog.md).
 - Memory-pressure policy — see [09-memory-substrate.md](09-memory-substrate.md) §pressure and pool exhaustion.
+
+## History
+
+:::{dropdown} How views and ownership got here
+- No delivery leg calls `rope_t::flatten()` or `rope_t::materialize` since the COMPACT form was
+  retired ([#1951](https://github.com/avatarsd-llc/libtracer/issues/1951)).
+:::

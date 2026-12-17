@@ -1,5 +1,8 @@
 # backends — the allocator seam (L0)
 
+> **Status**: descriptive. It documents the reference C++ implementation; v1 wins on the wire.
+> **Audience**: anyone binding libtracer to a heap, an arena, registers or a DMA ring.
+
 ```{admonition} In one paragraph
 :class: tip
 **`tr::mem::mem_backend_t`** is a small, user-implementable interface: subclass it
@@ -42,7 +45,7 @@ heap), and returns `nullptr` when full — the BACKPRESSURE signal. `pool_t` is 
 synchronized; `synchronized_pool_t<Sync>` (`core/include/libtracer/mem_pool.hpp:synchronized_pool_t`)
 composes over it and guards the free list with a **compile-time guard**, which is
 what any shared seam needs — a segment self-routes its reclaim on whatever thread drops the
-last reference, concurrent with a writer's `alloc`. Since RFC-0028 slice 10 the guard is the
+last reference, concurrent with a writer's `alloc`. The guard is the
 SAME `tr::guard` trait the last-known-value slot uses, and `synchronized_pool_t<>` binds
 the build's one `tr::graph::guard_t`: the host `tr::mutex_guard_t` (a bounded spin, then a
 nap) or, on ESP-IDF, the interrupt-masked `tr::esp::critical_guard_t`
@@ -173,11 +176,6 @@ segment can outlive the router that drew it.
 ```{doxygenfunction} tr::mem::detached_reclaimer
 ```
 
-The standard-`Allocator` face that used to sit here, `source_allocator_t`, was retired in
-[#1783](https://github.com/avatarsd-llc/libtracer/issues/1783): it threw on exhaustion, and
-nothing in core used it once the core containers (`block_array_t` and its siblings) took over
-its sites.
-
 ```{doxygenclass} tr::mem::block_array_t
 :members:
 ```
@@ -292,10 +290,9 @@ draws from that source alone. A build that binds `kSlabPool = false` (the MCU de
 One module owns how a segment's header and payload sit in the blocks a backend draws
 (ADR-0083 Decision 5, #1775): the header size, the padding rule, a pool slot's stride, the
 inline value's layout and the receive-loan reserve. Every backend asks it; none keeps its own
-recipe. A segment is one block on every backend: the padded header, then the payload. The
-#1768 split of a large heap segment into two blocks is deleted (#1777), because the heap
-backend's blocks now come from the host slab pool's size classes, where a 1 KiB value is one
-class block and the platform allocator sees only whole slabs.
+recipe. A segment is one block on every backend: the padded header, then the payload. The heap
+backend's blocks come from the host slab pool's size classes, where a 1 KiB value is one class
+block and the platform allocator sees only whole slabs, so a large heap segment is never split.
 
 ```{doxygenfunction} tr::mem::segment_block_align
 :project: libtracer
@@ -455,6 +452,8 @@ The GPU module's own entry points (built only in the tier):
 
 ```{mermaid}
 classDiagram
+    accTitle: The memory backend seam
+    accDescr: mem_backend_t is the interface, with alloc, destroy, before_io, after_io and alignment. heap_backend_t, borrowed_backend_t, pool_t and your own backend implement it, and a segment_t holds a pointer to its backend. Your backend can bind a DMA ring, an lwIP pbuf or MMIO.
     class mem_backend_t { <<interface>> +alloc() +destroy() +before_io() +after_io() +alignment() }
     mem_backend_t <|-- heap_backend_t
     mem_backend_t <|-- borrowed_backend_t
@@ -516,6 +515,18 @@ classDiagram
   must match the originating `try_alloc` call — that is what lets a bump or pool source
   carry no per-block header. A mismatched pair corrupts the source's accounting rather
   than failing loudly.
+
+## History
+
+:::{dropdown} How the backends got here
+- Since RFC-0028 slice 10 the guard is the SAME `tr::guard` trait the last-known-value slot uses.
+- The standard-`Allocator` face that used to sit here, `source_allocator_t`, was retired in
+  [#1783](https://github.com/avatarsd-llc/libtracer/issues/1783): it threw on exhaustion, and
+  nothing in core used it once the core containers (`block_array_t` and its siblings) took over its
+  sites.
+- The #1768 split of a large heap segment into two blocks is deleted (#1777, the host slab-pool
+  root).
+:::
 
 See: [segment](segment.md), [views](views.md), [interface map](interface-map.md),
 [failable allocation and backpressure](../design/allocation-and-backpressure.md).

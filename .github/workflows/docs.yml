@@ -33,6 +33,9 @@ on:
   push:
     branches: [main]
   pull_request:
+    # The default three plus `edited`: a PR body that adds or changes its
+    # `Docs-Style-Baseline:` line re-runs the baseline ratchet with the new body.
+    types: [opened, synchronize, reopened, edited]
   workflow_dispatch:
   workflow_run:
     workflows: [perf-local]
@@ -208,6 +211,10 @@ jobs:
 
   docs-build:
     needs: changes
+    # Its own grant: it reads the repository and releases, and never takes the
+    # workflow-level pages and id-token grants, which only `deploy` uses.
+    permissions:
+      contents: read
     if: >-
       (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
       (needs.changes.outputs.relevant == 'true')
@@ -331,11 +338,33 @@ jobs:
       # fails the docs build itself rather than only a sibling check.
       - name: Doc-citation gate (symbol citations resolve; no line-number citations)
         run: python3 tools/check_doc_citations.py
-      # Docs style lint (#2371, the #2374 format): REPORT-ONLY. It prints every hit with
-      # the rule it breaks, marks a page/rule count above tools/docs_style_baseline.json
-      # as NEW, and exits 0. #2382 (style lint becomes a required check) switches it to `--gate`.
-      - name: Docs style lint (report-only)
-        run: python3 tools/check_docs_style.py
+      # Docs style lint (#2371, the #2374 format), a gate (#2382). It prints every hit
+      # with the rule it breaks and fails on a page/rule count above
+      # tools/docs_style_baseline.json (marked NEW). Baselined hits pass: the baseline holds
+      # what is not yet fixed, among them the restatement hits the MUST/SHALL erratum review
+      # (#2384) has not judged. A PR that fixes hits shrinks it with --update-baseline.
+      - name: Docs style lint (gate)
+        run: python3 tools/check_docs_style.py --gate
+      # The baseline ratchet: against the PR's base, a page/rule count may fall or stay; it
+      # rises only when the PR body carries a `Docs-Style-Baseline:` line saying why, and a
+      # concept page is never baselined. A base with no baseline yet passes. It fetches the
+      # base commit alone, so the shallow checkout above stays shallow.
+      - name: Docs style baseline ratchet
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          DOCS_STYLE_BASELINE_REASON: ${{ github.event.pull_request.body }}
+        run: |
+          old="$RUNNER_TEMP/docs-style-baseline.base.json"
+          git fetch --no-tags --depth=1 origin "$BASE_SHA" || { echo "::error::cannot fetch the base commit $BASE_SHA"; exit 1; }
+          # Absent at the base is a pass (no baseline yet); any other git error fails the step.
+          if git cat-file -e FETCH_HEAD:tools/docs_style_baseline.json 2>/dev/null; then
+            git show FETCH_HEAD:tools/docs_style_baseline.json > "$old"
+          else
+            git cat-file -e "FETCH_HEAD^{commit}" || { echo "::error::cannot read the base commit $BASE_SHA"; exit 1; }
+            rm -f "$old"
+          fi
+          python3 tools/check_docs_style.py --ratchet "$old"
       # Diagram palette gate (#2378): every class in docs/_static/diagram-vocabulary.css
       # keeps AA text on its fill and a 3:1 stroke on the page, light and dark, and the
       # pinned Mermaid is the vendored one. Standard library only; it fails the build.
@@ -343,6 +372,14 @@ jobs:
         run: |
           python3 tools/check_diagram_contrast.py
           python3 -m unittest discover -s tools/tests -p "test_check_diagram_contrast.py" -v
+      # The {hex-walk} directive (docs/_ext/hexwalk.py, #2372) renders a concept page's worked
+      # example from a conformance vector; the build itself fails on a vector it cannot walk.
+      - name: Hex walk tests (TLV walk, labels, rendering)
+        run: python3 -m unittest discover -s tools/tests -p "test_hexwalk.py" -v
+      # The {footprint-table} directive (docs/_ext/footprint.py, #2380) renders the MCU page's
+      # rows from the latest release's consumption manifest, fetched below.
+      - name: Footprint table tests (rows, a manifest without them, a missing one)
+        run: python3 -m unittest discover -s tools/tests -p "test_footprint.py" -v
       # Auto-generate the Performance & Conformance page from the LIVE harnesses
       # (cross-core matrix + perf bench + coverage), replacing the static snapshot
       # (ADR-0032 §auto-published). Regenerated in-place each build; the artifact

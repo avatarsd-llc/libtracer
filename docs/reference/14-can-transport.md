@@ -1,5 +1,9 @@
 # Reference 14 — CAN transport
 
+> **Status**: descriptive. It explains v1 and the reference implementation; v1 wins.
+> **Audience**: anyone putting libtracer on a CAN bus or writing a CAN driver for it.
+> **See also**: [the can module](../modules/can.md) for the C++ API.
+
 ```{admonition} In one paragraph
 :class: tip
 CAN is a **header-elided** transport ([ADR-0022 — transport framing modes: full-TLV, header-elided, advertise+id-match](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0022-transport-framing-modes-elided-full-tlv-advertise.md)):
@@ -116,7 +120,7 @@ A recognised name can still answer `NOT_FOUND` when the facet is empty, or `SCHE
 a spelling it does not accept (bare `:subscribers` requires `[N]`, bare `:stats` names nothing) or
 for a facet deliberately absent (`:identity` with no keypair, RFC-0011 §C.3) — so the set is a
 namespace, not a list of things that read. The diagram is kept because the design intent —
-per-bus counters, reachable per bus — is what the census now delivers, in a different shape. `:settings` and
+per-bus counters, reachable per bus — is what the census delivers, in a different shape. `:settings` and
 `:acl` in the same diagram are real facets, but the per-knob spelling is not: bare `:settings`
 serves the settings container, while a selector naming a bus knob (`:settings.bitrate`) is outside
 the flat QoS-knob namespace and answers `SCHEMA_NOT_FOUND` on both read and write. Link parameters
@@ -309,8 +313,8 @@ CAN-ID scheme); the map machinery runs in `transport_can` on whatever node hosts
 CAN's `identity↔path` map is **mandatory** because the ID *is* the path, and it is **private to
 `transport_can`**: its state lives inside the transport, is bounded by the bus ID space, and is
 shared only by the two ends of one link. The router never sees it. On a **full-TLV** transport
-(ws/UDP/TCP) there is no counterpart: the former per-link route handle (`ADVERTISE` / `COMPACT` /
-`HANDLE_NACK`, RFC-0004 §E.1) is retired, and a delivery is a `FWD{WRITE}` addressed by the
+(ws/UDP/TCP) there is no counterpart: a delivery is a
+`FWD{WRITE}` addressed by the
 subscription edge's chain ([05-protocol-tlvs.md](05-protocol-tlvs.md) §Producer fan-out to remote subscribers). A ws node forwarding a running stream holds
 zero per-flow state, exactly as it does for one-shot traffic.
 
@@ -549,7 +553,7 @@ What it costs: one `std::uint16_t` per remote node (folded into the per-node con
 entry, so no second map) and one flag per binding, in padding the binding already carried —
 **zero added bytes per binding**. On the common path, one already-loaded `bool` test per
 data slice; no lookup, no clock, no allocation. What it costs a *sender*: a group whose
-advertise is lost on slots a prior-lap binding still holds is now refused rather than
+advertise is lost on slots a prior-lap binding still holds is refused rather than
 delivered corrupt — a delivery traded for a counted drop.
 
 [ADR-0077](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0077-can-advertise-carries-a-producer-generation-keying-reassembly.md)
@@ -630,6 +634,8 @@ the reply is itself a directed send. The whole round trip:
 
 ```{mermaid}
 sequenceDiagram
+    accTitle: Listing and reading a CAN peer through a transit node
+    accDescr: Peer P announces itself and transit T records n5 as last heard. The client reads :children[] of /net/can/can0 and gets a synthesized POINT list naming n5. The client then reads /net/can/can0/n5/a/b. T matches the mount and peer n5, strips the four segments, grows src to /cli/reply-ep and sends a directed group to node 5 with dst /a/b. Bystander Q consumes the slices and delivers nothing. P resolves /a/b, sees inbound name n1, and replies by a directed group to node 1, which T forwards to the client over cli.
     participant C as client
     participant T as transit T (CAN node 1)
     participant P as peer P (CAN node 5)
@@ -693,3 +699,11 @@ reply completion at the `op_resolver_t` terminus, which resolves synchronously.
 | A peer name is `n<node-id>`, decimal, no leading zeros. | An implementation that accepts `n05` or `N5` resolves two names to one peer, and a route grown into `src` fails to round-trip as the inbound NAME the reply is matched against. |
 | Peer listings are synthesized, never stored. | An implementation that materializes a vertex per peer mutates every listener's tree on a peer reboot, and leaks one vertex per node ever heard. |
 | `:stats` is READ-only and node-scoped; there is no per-vertex `:stats` facet to publish into. | An implementation that publishes bus-off or error counters by *writing* `/net/can/<bus>:stats` gets `tr::schema::not_found` on every emission and its subscribers never see the event. Counters are sampled on read (`:stats.link.<bus>`), never written and never awaitable. |
+
+## History
+
+:::{dropdown} How the CAN transport got here
+- The former per-link route handle (`ADVERTISE` / `COMPACT` / `HANDLE_NACK`,
+  [RFC-0004](../spec/rfcs/0004-remote-operation-addressing.md) §E.1) is retired (#1951, delete
+  COMPACT).
+:::

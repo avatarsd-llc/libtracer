@@ -1,5 +1,10 @@
 # Reference 19 — Transports are vertices
 
+> **Status**: descriptive. It explains v1 and the reference implementation; v1 wins.
+> **Audience**: anyone creating, observing or retiring connections; anyone writing a transport kind.
+> **See also**: [13-network-formation.md](13-network-formation.md) for how a network is assembled
+> from these vertices.
+
 ```{admonition} In one paragraph
 :class: tip
 A transport is not a side channel bolted onto the graph — it **is** a vertex in it. Every
@@ -53,13 +58,12 @@ Three things are deliberately **not** vertices:
   [07](07-host-embedding.md) §node identity).
 - **A connection's config.** `addr`, `port`, `kind`, `max_frame`, `backoff` and
   `connect_timeout` are creation-time config carried in the `SPEC`, parsed into the
-  transport-private `conn_settings_t`. They are not a vertex `:settings` surface — that core
-  namespace was emptied outright by
-  [RFC-0022](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0022-delivery-policy-is-per-subscription-vertex-keeps-storage.md)
-  §3.B — and they are not `/` children either.
-- **A per-connection `:stats` facet.** ADR-0027's worked example showed `:stats` *on the
-  connection vertex* — a facet whose content is the addressed vertex's. That was never
-  implemented and is not what shipped. What DID ship
+  transport-private `conn_settings_t`. They are not a vertex `:settings` surface — the core
+  has no such namespace
+  ([RFC-0022](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0022-delivery-policy-is-per-subscription-vertex-keeps-storage.md)
+  §3.B) — and they are not `/` children either.
+- **A per-connection `:stats` facet.** A connection vertex has no `:stats` facet of its own
+  whose content is the addressed vertex's. `:stats`
   ([RFC-0010](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0010-owner-app-fields-and-schema.md)
   Amendments 1 and 2) is the opposite shape: a **node-scoped** `:stats.<class>.<name>` census
   that takes no vertex and answers identically on every one, in the `:identity` mould — so a
@@ -71,8 +75,7 @@ Three things are deliberately **not** vertices:
 The dividing rule is ADR-0027's, unchanged: **distinct lifecycle and identity ⇒ a `/`
 vertex; scalar config of a thing ⇒ config on that thing.** A connection is created and
 destroyed, has up/down state to observe, and has its own ACL, so it is an identity. A port
-number is not. Only the *spelling* of the second half has moved: ADR-0027 wrote it
-`:settings`, and RFC-0022 §3.B later emptied that namespace, so a connection's scalars now
+number is not. A connection's scalars
 live on the transport-private record reached through the kind's own config door
 ([ADR-0021](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0021-colon-field-plane-is-the-vertex-ioctl.md)
 §Decision 3, device-private facets).
@@ -112,17 +115,17 @@ re-virginizes for a later connection of the same name
 The uniformity extends *inward*, not only outward. There is exactly **one** creation door —
 the
 [RFC-0014 — Creator endpoint: connection lifecycle and link liveness](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0014-creator-endpoint-connection-lifecycle-and-link-liveness.md)
-creator endpoint at `/net/<module>/conn`. There were two until
-[#492](https://github.com/avatarsd-llc/libtracer/issues/492) S7 retired the superseded
-`:children[]` spelling: the net plane no longer registers the `client` and `listener` child
-types, so a `:children[]` creation SPEC naming either answers `SCHEMA_NOT_FOUND`. Two doors
-sharing one body could not drift into two creation semantics; one door cannot drift at all.
-Module resolution is now purely positional — the endpoint knows its module from its own path,
+creator endpoint at `/net/<module>/conn`. The net plane registers no `client` or `listener`
+child type, so a `:children[]` creation SPEC naming either answers `SCHEMA_NOT_FOUND`. One door
+cannot drift into two creation semantics. Module resolution is purely positional — the endpoint
+knows its module from its own path,
 and the SPEC's `kind`, when present, only cross-checks that module's declaration rather than
 selecting one.
 
 ```{mermaid}
 flowchart TD
+    accTitle: What a write to a transport module vertex does
+    accDescr: A write of SPEC with a name and config to /net/ws-server/conn passes the graph WRITE gate and reaches on_write, which branches on the payload type. SPEC resolves the module declaration, which fixes kind and role. NAME removes the link: un-route, retire the vertex, close the socket. Anything else is an ERROR type_mismatch. For SPEC, a staged link is used if one exists, borrowed from the caller, or else the kind factory constructs the socket, owned by the vertex. Then the identity vertex is registered at /net/module/name, the router adds the NAME-to-link demux entry, and liveness is published: UP for a dial, LISTENING for a listen.
     W["write /net/ws-server/conn = SPEC{name, config}"] --> G["graph_t: WRITE gate admits, then on_write"]
     G --> D{"payload TLV type"}
     D -->|"SPEC"| C["resolve the module's declaration: it fixes kind and role"]
@@ -188,7 +191,7 @@ the `now` the application passes to `transport_vertex_t::sweep`, and a link no `
 reaches retries on its next op or `acquire_link` instead
 ([#2304](https://github.com/avatarsd-llc/libtracer/issues/2304)). The BUILT-IN point-to-point kinds `udp`, `tcp` and `ws` are opted in
 ([#1548](https://github.com/avatarsd-llc/libtracer/issues/1548)) — on a build that carries the
-engine (`kSelfHealLinks = true`, opt-in since v0.17.0,
+engine (`kSelfHealLinks = true`, opt-in,
 [#1670](https://github.com/avatarsd-llc/libtracer/issues/1670)) their DIAL connections are
 engine-managed, so creation does not fail when the peer is down. Everywhere
 else the value is still written by whoever knows: an eagerly-constructed socket (every LISTEN
@@ -254,8 +257,7 @@ tree, and one is not:
 - `SPEC` naming an existing name answers `PATH_IN_USE`, and the reserved `conn` name is
   refused in both directions, so the endpoint cannot be made to destroy itself.
 - Create and remove are one right: both a `SPEC` and a `NAME` demand `WRITE`(0x02) on the
-  endpoint. RFC-0036 retired RFC-0014 Amendment 2's payload-right table, which used to demand
-  `CREATE` for a `SPEC`; an application that wants create-but-not-remove refuses removals in
+  endpoint. An application that wants create-but-not-remove refuses removals in
   the endpoint's admission filter (pinned by `core/tests/creator_endpoint_test.cpp`).
 
 ### 6. No reconfiguration door
@@ -271,9 +273,9 @@ creation.
 ### 7. The config vocabulary is self-describing only where a module declares it
 
 Uniform introspection reaches the *creation catalog* too, but only as far as a module opts in.
-RFC-0014 Amendment 3 pinned the catalog's envelope (the endpoint's ordinary `:schema` record),
-and since [#1815](https://github.com/avatarsd-llc/libtracer/issues/1815) a module can declare a
-catalog into it: `register_module` takes a borrowed `static constexpr` table of
+RFC-0014 Amendment 3 pins the catalog's envelope (the endpoint's ordinary `:schema` record),
+and a module can declare a catalog into it: `register_module` takes a borrowed
+`static constexpr` table of
 `tr::net::conn_key_t`, and `read <module>/conn:schema` then answers
 `POINT{NAME "conn", SETTINGS{…}}` with one RFC-0013 §B per-key record per key
 (`NAME <key> SETTINGS{NAME "dtype" NAME <tag>, [NAME "required" VALUE 01], …}`). The same
@@ -338,7 +340,8 @@ record.
   first-class participant rather than a fork.
 - **A shared key that only one kind reads is a dead key.** The failure mode is already
   visible *inside* the universal set: `keepalive_ms` was parsed and no consumer anywhere in
-  the tree read it, until #1666 deleted the field and left the key accepted-and-ignored (`backoff_ms` / `connect_timeout_ms` escaped that condition when the
+  the tree read it; the key is accepted and ignored, with no field behind it (#1666, delete
+  `keepalive_ms`) (`backoff_ms` / `connect_timeout_ms` escaped that condition when the
   S5 liveness engine landed — `core/include/libtracer/transport_factory.hpp:conn_settings_t::backoff_ms`, `core/include/libtracer/transport_factory.hpp:conn_settings_t::connect_timeout_ms`;
   [13](13-network-formation.md)). One record carrying N kinds' private vocabulary would be
   that condition by construction rather than by accident — and a mistyped or misplaced key is
@@ -350,7 +353,7 @@ record.
 
 ### What the rule is not
 
-It is not "the record never grows". `max_frame` was added to the universal set later, as a
+It is not "the record never grows". `max_frame` belongs to the universal set as a
 per-connection receive cap that every framed kind honours — the length-prefix streams read it
 off their u32 prefix, `ws` off the RFC 6455 frame header, `0` meaning the protocol default,
 and it only ever tightens. That is the test a candidate key must pass: **every kind reads it,
@@ -392,23 +395,23 @@ engine (`self_heal_link_t`) for kinds registered `self_heal_dial`, with the
 standing-binding refcount seam (`acquire_link`/`release_link`) — and the built-in
 point-to-point kinds' opt-in to it
 ([#1548](https://github.com/avatarsd-llc/libtracer/issues/1548)): `udp`, `tcp` and `ws` DIAL
-connections are engine-managed on a build that carries the engine (opt-in since v0.17.0,
+connections are engine-managed on a build that carries the engine (opt-in,
 [#1670](https://github.com/avatarsd-llc/libtracer/issues/1670)), LISTEN links and bus kinds
 unchanged. And
-**S7**: the superseded `:children[]` creation spelling is retired — the `client` and
-`listener` child types are no longer registered and the `role` config key is no longer read,
-so the creator endpoint is the sole door and the role is positional in fact, not only on
+**S7**: the `client` and `listener` child types are not registered and the `role` config key
+is not read, so the creator endpoint is the sole door and the role is positional in fact, not
+only on
 paper.
 
-**Implemented** too: the endpoint's one `WRITE` gate (RFC-0036, replacing S2c's `CREATE`/`WRITE` split), the
+**Implemented** too: the endpoint's one `WRITE` gate (RFC-0036), the
 catalog envelope (S3, Amendment 3 — an empty `SETTINGS` for a module that declares none), and
 the S3 module-side half: a module-declared `conn:schema` catalog, served in that envelope and
 validated against at creation ([#1815](https://github.com/avatarsd-llc/libtracer/issues/1815)).
-RFC-0014's byte-level clauses — the liveness encoding among them — are normative since
-Amendment 4, with the values in `core/include/libtracer/transport_factory.hpp:link_state_t`
+RFC-0014's byte-level clauses — the liveness encoding among them — are normative
+(Amendment 4), with the values in `core/include/libtracer/transport_factory.hpp:link_state_t`
 as the reference encoding.
 
-**Implemented** since [#1816](https://github.com/avatarsd-llc/libtracer/issues/1816): the
+**Implemented**: the
 routing-plane caller of the refcount seam. On a build with the engine, every remote
 subscription edge that delivers over a connection calls `acquire_link` when it is admitted
 and `release_link` when it is cleared, replaced or evicted, through the graph's `link_hold`
@@ -425,8 +428,8 @@ no standing hold.
 - **Treating the connection vertex as a config record.** Its value is liveness; its config is
   creation-time and const thereafter. There is no `:settings` edit that moves a peer's
   address, and a re-`SPEC` answers `PATH_IN_USE`.
-- **Granting `WRITE` on the endpoint and expecting it to admit only removal.** Since RFC-0036
-  `WRITE` admits both create and remove; withhold `WRITE` on the endpoint to stop a peer from
+- **Granting `WRITE` on the endpoint and expecting it to admit only removal.** `WRITE` admits
+  both create and remove; withhold `WRITE` on the endpoint to stop a peer from
   opening connections.
 - **Inferring structural-ness from path shape.** "Two segments under the root" claims every
   application `/zone/<child>` as well. Ask the object that minted the vertex.
@@ -456,3 +459,33 @@ no standing hold.
 - **This is not an API page.** The reference implementation's signatures are its own headers;
   what is normative about creation, removal and liveness is RFC-0014 and the spec, and what
   is descriptive-but-canonical is stated here.
+
+## History
+
+:::{dropdown} How transport vertices got here
+- Only the *spelling* of the second half of ADR-0027's dividing rule has moved: ADR-0027 wrote it
+  `:settings`, and
+  [RFC-0022](../spec/rfcs/0022-delivery-policy-is-per-subscription-vertex-keeps-storage.md) §3.B
+  later emptied that namespace.
+- RFC-0014's byte-level clauses are normative since Amendment 4.
+- `kSelfHealLinks` is opt-in since v0.17.0
+  ([#1670](https://github.com/avatarsd-llc/libtracer/issues/1670)).
+- There were two creation doors until [#492](https://github.com/avatarsd-llc/libtracer/issues/492)
+  S7 retired the superseded `:children[]` spelling: the net plane no longer registers the `client`
+  and `listener` child types, and the `role` config key is no longer read. Two doors sharing one
+  body could not drift into two creation semantics; one door cannot drift at all. Module resolution
+  is now purely positional.
+- Since [#1815](https://github.com/avatarsd-llc/libtracer/issues/1815) a module can declare a
+  catalog into the creation-catalog envelope.
+- The routing-plane caller of the refcount seam is **implemented** since
+  [#1816](https://github.com/avatarsd-llc/libtracer/issues/1816).
+- ADR-0027's worked example showed `:stats` *on the connection vertex*, a facet whose content
+  is the addressed vertex's. That was never implemented; RFC-0010 Amendments 1 and 2 shipped a
+  node-scoped census instead.
+- `keepalive_ms` was parsed and read by no consumer until #1666 (delete `keepalive_ms`) deleted
+  the field and left the key accepted-and-ignored.
+- `max_frame` was added to the universal set after the first record shipped.
+- [RFC-0036](../spec/rfcs/0036-two-rights-fields-are-paths-under-their-vertex.md) retired RFC-0014
+  Amendment 2's payload-right table, which used to demand `CREATE` for a `SPEC`, replacing S2c's
+  `CREATE`/`WRITE` split; since RFC-0036 `WRITE` admits both create and remove.
+:::

@@ -57,7 +57,7 @@ class FixturePageTest(unittest.TestCase):
         self.assertEqual(hits_of("conformant.md", "docs/concepts/batching.md"), [])
 
     def test_a_diagram_without_title_and_description_is_a_hit(self):
-        self.assert_only("alt-text.md", "docs/reference/x.md", "alt-text", count=2)
+        self.assert_only("alt-text.md", "docs/guides/x.md", "alt-text", count=2)
 
     def test_a_concept_page_missing_a_required_section_is_a_hit(self):
         self.assert_only("concept-missing.md", "docs/concepts/x.md", "concept-sections")
@@ -65,23 +65,33 @@ class FixturePageTest(unittest.TestCase):
     def test_concept_sections_out_of_order_are_a_hit(self):
         self.assert_only("concept-order.md", "docs/concepts/x.md", "concept-sections")
 
+    def test_a_cost_section_without_a_latency_heading_is_a_hit(self):
+        self.assert_only("concept-no-latency.md", "docs/concepts/x.md", "concept-sections")
+
+    def test_the_concepts_index_is_navigation_not_a_concept(self):
+        self.assertEqual(hits_of("concept-missing.md", "docs/concepts/index.md"), [])
+
     def test_the_concept_template_binds_only_concept_pages(self):
-        self.assertEqual(hits_of("concept-missing.md", "docs/reference/x.md"), [])
+        self.assertEqual(hits_of("concept-missing.md", "docs/guides/x.md"), [])
 
     def test_a_normative_source_naming_an_rfc_is_a_hit(self):
-        self.assert_only("normative-source.md", "docs/reference/x.md", "normative-source")
+        self.assert_only("normative-source.md", "docs/guides/x.md", "normative-source")
 
     def test_exercised_by_naming_a_missing_vector_is_a_hit(self):
-        self.assert_only("exercised-by.md", "docs/reference/x.md", "exercised-by")
+        self.assert_only("exercised-by.md", "docs/guides/x.md", "exercised-by")
 
     def test_an_overlong_prose_line_is_a_hit(self):
-        self.assert_only("line-length.md", "docs/reference/x.md", "line-length")
+        self.assert_only("line-length.md", "docs/guides/x.md", "line-length")
 
     def test_a_link_to_our_own_published_page_off_site_is_a_hit(self):
-        self.assert_only("own-site-link.md", "docs/reference/x.md", "own-site-link", count=2)
+        self.assert_only("own-site-link.md", "docs/guides/x.md", "own-site-link", count=2)
 
     def test_a_must_outside_the_spec_is_a_restatement_hit(self):
-        self.assert_only("restatement.md", "docs/reference/x.md", "restatement")
+        self.assert_only("restatement.md", "docs/guides/x.md", "restatement")
+
+    def test_a_record_states_its_own_decision_and_is_no_restatement(self):
+        for rel in ("docs/adr/0001-x.md", "docs/research/2026-07-11-x.md"):
+            self.assertEqual([r for r, _ in hits_of("restatement.md", rel)], [], rel)
 
     def test_the_spec_is_left_alone(self):
         for rel in ("docs/reference/01-data-format.md", "docs/spec/v1.md", "docs/spec/rfcs/0001-x.md"):
@@ -89,17 +99,17 @@ class FixturePageTest(unittest.TestCase):
                 self.assertEqual([h for h in hits_of(fixture, rel) if h[0] != "annex-banner"], [], rel)
 
     def test_a_glossary_avoid_phrase_is_a_hit(self):
-        self.assert_only("avoid-phrase.md", "docs/reference/x.md", "avoid-phrase")
+        self.assert_only("avoid-phrase.md", "docs/guides/x.md", "avoid-phrase")
 
     def test_the_hit_names_its_line(self):
-        self.assertEqual(hits_of("avoid-phrase.md", "docs/reference/x.md"), [("avoid-phrase", 5)])
+        self.assertEqual(hits_of("avoid-phrase.md", "docs/guides/x.md"), [("avoid-phrase", 5)])
 
 
 class DirectiveBodyTest(unittest.TestCase):
     """A prose directive's body is prose and is linted; a code or diagram body is not."""
 
     def rules(self, text):
-        return sorted(h.rule for h in cds.lint_page("docs/reference/x.md", text, CTX))
+        return sorted(h.rule for h in cds.lint_page("docs/guides/x.md", text, CTX))
 
     def test_a_must_and_an_own_site_link_inside_a_note_are_hits(self):
         page = ("# P\n\n:::{note}\n:class: tip\nA receiver MUST accept it, see "
@@ -130,13 +140,42 @@ class DirectiveBodyTest(unittest.TestCase):
         self.assertEqual(self.rules(page), [])
 
 
+class SidebarOrderTest(unittest.TestCase):
+    """The sidebar runs by reader intent, set by index.md's toctree order (#2381)."""
+
+    @staticmethod
+    def index(*captions):
+        return "# libtracer\n\n" + "".join(
+            f"```{{toctree}}\n:caption: {c}\n:hidden:\n\npage-{i}\n```\n\n"
+            for i, c in enumerate(captions))
+
+    def hits(self, text):
+        return [(h.rule, h.line) for h in cds.lint_page("index.md", text, CTX)]
+
+    def test_the_intent_order_draws_no_hit(self):
+        self.assertEqual(self.hits(self.index(*cds.SIDEBAR)), [])
+
+    def test_start_here_last_is_a_hit(self):
+        order = list(cds.SIDEBAR[1:]) + [cds.SIDEBAR[0]]
+        self.assertEqual([r for r, _ in self.hits(self.index(*order))], ["sidebar-order"])
+
+    def test_a_section_outside_the_intent_list_is_a_hit(self):
+        hits = self.hits(self.index(*cds.SIDEBAR, "Glossary"))
+        self.assertEqual([r for r, _ in hits], ["sidebar-order"])
+
+    def test_the_real_index_follows_the_intent_order(self):
+        text = (pathlib.Path(REPO) / "index.md").read_text()
+        self.assertEqual([h for h in cds.lint_page("index.md", text, CTX) if h.rule == "sidebar-order"], [])
+
+
 class AnnexBannerTest(unittest.TestCase):
     """Exactly the annexes v1 §3 lists carry the one-line banner (#2385; #2374 ruling 5)."""
 
     BANNER = "> **Normative annex of [Tracer v1](../spec/v1.md#3-wire-format), per v1 §3.**\n"
 
     def hits(self, rel, text):
-        return [(h.rule, h.line) for h in cds.lint_page(rel, text, CTX)]
+        return [(h.rule, h.line) for h in cds.lint_page(rel, text, CTX)
+                if h.rule != "reference-header"]
 
     def test_an_annex_with_the_banner_under_its_title_draws_no_hit(self):
         page = "# Reference 01\n\n" + self.BANNER + "\nA receiver MUST, and a line long enough " + "x" * 90 + "\n"
@@ -164,6 +203,89 @@ class AnnexBannerTest(unittest.TestCase):
                 for h in cds.lint_page(p, (pathlib.Path(REPO) / p).read_text(), ctx)
                 if h.rule == "annex-banner"]
         self.assertEqual(hits, [])
+
+
+class ReferenceHeaderTest(unittest.TestCase):
+    """A reference or module page opens with the header block under its title (#2408)."""
+
+    GOOD = ("# Reference 02 — Graph\n\n"
+            "> **Status**: descriptive. It explains v1; v1 wins.\n"
+            "> **Audience**: implementers.\n"
+            "> **See also**: [04](04-flows.md) for the operations, which runs onto a second\n"
+            "> line of the same field.\n\nBody.\n")
+
+    def hits(self, rel, text):
+        return [(h.rule, h.line) for h in cds.lint_page(rel, text, CTX)]
+
+    def test_the_header_block_under_the_title_draws_no_hit(self):
+        self.assertEqual(self.hits("docs/reference/02-graph-model.md", self.GOOD), [])
+        self.assertEqual(self.hits("docs/modules/graph.md", "<!-- SPDX -->\n\n" + self.GOOD), [])
+
+    def test_a_page_without_the_block_is_a_hit(self):
+        self.assertEqual(self.hits("docs/reference/12-x.md", "# Reference 12\n\nBody.\n"),
+                         [("reference-header", 1)])
+
+    def test_a_folded_field_such_as_topic_is_a_hit(self):
+        page = self.GOOD.replace("> **Audience**", "> **Topic**: x.\n> **Audience**")
+        self.assertEqual(self.hits("docs/modules/graph.md", page), [("reference-header", 3)])
+
+    def test_fields_out_of_order_or_without_audience_are_a_hit(self):
+        swapped = self.GOOD.replace("**Status**", "**TMP**").replace("**Audience**", "**Status**")
+        swapped = swapped.replace("**TMP**", "**Audience**")
+        self.assertEqual(self.hits("docs/modules/graph.md", swapped), [("reference-header", 3)])
+        no_audience = self.GOOD.replace("> **Audience**: implementers.\n", "")
+        self.assertEqual(self.hits("docs/modules/graph.md", no_audience), [("reference-header", 3)])
+
+    def test_a_status_other_than_descriptive_is_a_hit(self):
+        page = self.GOOD.replace("descriptive.", "informative.")
+        self.assertEqual(self.hits("docs/modules/graph.md", page), [("reference-header", 3)])
+
+    def test_annexes_the_module_index_and_the_file_map_are_exempt(self):
+        bare = "# Title\n\nBody.\n"
+        for rel in ("docs/modules/index.md", "docs/modules/file-map.md"):
+            self.assertEqual(self.hits(rel, bare), [])
+        self.assertNotIn("reference-header", [r for r, _ in self.hits(
+            "docs/reference/01-data-format.md", bare)])
+
+    def test_pages_outside_the_reference_tree_are_not_bound(self):
+        self.assertEqual(self.hits("docs/guides/x.md", "# Guide\n\nBody.\n"), [])
+
+    def test_every_real_reference_and_module_page_carries_the_block(self):
+        ctx, pages = cds.real_context()
+        hits = [h for p in sorted(pages) for h in
+                cds.lint_page(p, (pathlib.Path(REPO) / p).read_text(), ctx)
+                if h.rule == "reference-header"]
+        self.assertEqual(hits, [])
+
+
+class DiagramStyleTest(unittest.TestCase):
+    """No diagram styles a node on the page; colour comes from the vocabulary classes (#2373)."""
+
+    def hits(self, text):
+        return [(h.rule, h.line) for h in cds.lint_page("docs/guides/x.md", text, CTX)
+                if h.rule == "diagram-style"]
+
+    def diagram(self, fence, *body):
+        alt = ["accTitle: A", "accDescr: B"] if fence == "{mermaid}" else []
+        return "\n".join(["# P", "", "```" + fence, "flowchart LR", *alt, *body, "```", ""])
+
+    def test_vocabulary_classes_draw_no_hit(self):
+        page = self.diagram("{mermaid}", "A[a]:::vertex --> B[b]", "class B ring")
+        self.assertEqual(self.hits(page), [])
+
+    def test_style_classdef_and_linkstyle_in_a_directive_are_hits_on_their_lines(self):
+        page = self.diagram("{mermaid}", "A --> B", "style A fill:#f00",
+                            "  classDef hot fill:#f00", "linkStyle 0 stroke:#f00")
+        self.assertEqual(self.hits(page), [("diagram-style", 8), ("diagram-style", 9),
+                                           ("diagram-style", 10)])
+
+    def test_a_bare_mermaid_fence_is_held_to_the_vocabulary_too(self):
+        self.assertEqual(self.hits(self.diagram("mermaid", "A --> B", "style A fill:#f00")),
+                         [("diagram-style", 6)])
+
+    def test_the_words_in_another_code_block_or_in_prose_are_not_hits(self):
+        page = "# P\n\nstyle A fill:#f00\n\n```text\nclassDef hot fill:#f00\n```\n"
+        self.assertEqual(self.hits(page), [])
 
 
 class AnnexSetTest(unittest.TestCase):
@@ -225,9 +347,47 @@ class BaselineTest(unittest.TestCase):
                                                                "b.md": {"alt-text": 1}})
 
 
+class RatchetTest(unittest.TestCase):
+    """The baseline may only shrink, unless the change says why (#2382)."""
+
+    def test_a_shrinking_or_equal_baseline_passes_without_a_reason(self):
+        old = {"a.md": {"line-length": 3}, "b.md": {"restatement": 1}}
+        new = {"a.md": {"line-length": 2}}
+        self.assertEqual(cds.ratchet_failures(old, new, ""), [])
+
+    def test_a_rising_count_without_a_reason_fails(self):
+        old = {"a.md": {"line-length": 2}}
+        new = {"a.md": {"line-length": 3, "restatement": 1}}
+        self.assertEqual(cds.ratchet_failures(old, new, "Fix a typo."),
+                         ["a.md: [line-length] 2 -> 3", "a.md: [restatement] 0 -> 1"])
+
+    def test_a_rising_count_with_a_stated_reason_passes(self):
+        old, new = {"a.md": {"line-length": 2}}, {"a.md": {"line-length": 3}}
+        reason = "Body text.\n\nDocs-Style-Baseline: main's long lines, rewrapped in #9999.\n"
+        self.assertEqual(cds.ratchet_failures(old, new, reason), [])
+
+    def test_an_empty_reason_trailer_is_no_reason(self):
+        old, new = {}, {"a.md": {"line-length": 1}}
+        self.assertEqual(len(cds.ratchet_failures(old, new, "Docs-Style-Baseline:   \n")), 1)
+
+    def test_a_concept_page_in_the_baseline_fails_whatever_the_reason(self):
+        new = {"docs/concepts/x.md": {"line-length": 1}}
+        got = cds.ratchet_failures(new, new, "Docs-Style-Baseline: because.")
+        self.assertEqual(got, ["docs/concepts/x.md: a concept page is never baselined"])
+
+    def test_the_committed_baseline_names_no_concept_page(self):
+        base = json.loads((pathlib.Path(REPO) / "tools" / "docs_style_baseline.json").read_text())
+        self.assertEqual([p for p in base if p.startswith("docs/concepts/")], [])
+
+    def test_the_docs_workflow_runs_the_ratchet_on_pull_requests(self):
+        wf = (pathlib.Path(REPO) / ".github" / "workflows" / "docs.yml").read_text()
+        self.assertIn("python3 tools/check_docs_style.py --ratchet", wf)
+        self.assertIn("DOCS_STYLE_BASELINE_REASON: ${{ github.event.pull_request.body }}", wf)
+
+
 class RealTreeTest(unittest.TestCase):
-    """End to end on the real tree. Nothing here pins today's hit count: a docs PR that adds a
-    hit must not fail a unit test while the lint is report-only."""
+    """End to end on the real tree. Nothing here pins today's hit count: the committed baseline
+    is the pin, and the gate below holds the tree to it (#2382)."""
 
     def run_main(self, *argv):
         out = io.StringIO()
@@ -247,6 +407,16 @@ class RealTreeTest(unittest.TestCase):
             code, out = self.run_main("--gate", "--baseline", str(empty))
         self.assertEqual(code, 1)
         self.assertIn("NEW", out)
+
+    def test_the_real_tree_passes_the_gate_against_its_baseline(self):
+        code, out = self.run_main("--gate")
+        self.assertEqual(code, 0, out[-2000:])
+        self.assertIn("gating", out)
+
+    def test_the_docs_workflow_runs_the_lint_as_a_gate(self):
+        wf = (pathlib.Path(REPO) / ".github" / "workflows" / "docs.yml").read_text()
+        runs = [ln.strip() for ln in wf.splitlines() if "check_docs_style.py --gate" in ln]
+        self.assertEqual(runs, ["run: python3 tools/check_docs_style.py --gate"])
 
 
 if __name__ == "__main__":

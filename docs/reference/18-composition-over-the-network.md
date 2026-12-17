@@ -1,5 +1,9 @@
 # Reference 18 — Composition over the network
 
+> **Status**: descriptive. It explains v1 and the reference implementation; v1 wins.
+> **Audience**: anyone building a multi-node deployment as one graph.
+> **Prerequisites**: [19-transports-are-vertices.md](19-transports-are-vertices.md).
+
 ```{admonition} In one paragraph
 :class: tip
 A multi-node libtracer deployment is **one graph**, not N programs plus glue. A vertex on
@@ -68,7 +72,7 @@ never one segment ([RFC-0014](https://github.com/avatarsd-llc/libtracer/blob/mai
 The segments already carry the identifiers, so **the path needs no separate naming layer** and
 no destination field: the path-suffix *is* the address.
 
-Send-side routing and receive-side mounting are **duals and MUST agree** — the suffix a caller
+Send-side routing and receive-side mounting are **duals and agree** — the suffix a caller
 routes *through* a transport vertex equals the prefix that vertex mounts inbound data *under*
 (RFC-0004 §A, consistency requirement). They are one operation, not two that happen to match.
 
@@ -77,6 +81,8 @@ own tree is unchanged by being mounted somewhere else.
 
 ```{mermaid}
 flowchart LR
+    accTitle: Three node trees composed by mounts
+    accDescr: Node A, a web UI, has /net/ws-client/board-01 as a connection vertex beside /view/live. Node B, board-01, has /can/can0 as a connection vertex beside /state/mode. Node C is a 1-Wire probe on the bus with /ow/t-probe. The board-01 vertex of A mounts the tree of B, and the can0 vertex of B mounts the tree of C.
     subgraph A["node A — a web UI"]
         A0["/"] --> A1["net"]
         A1 --> A2["ws-client"]
@@ -123,7 +129,7 @@ find:
   `(index, generation)` element a chain is built of) is meaningful only on the host that
   issued it — which is exactly why a chain is a *stack* of elements rather than one identifier
   ([RFC-0029](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0029-one-path-primitive.md);
-  CONTEXT.md §Path element). RFC-0027's path label is retired (RFC-0029 §5.3).
+  CONTEXT.md §Path element).
 
 The one identity that *is* node-scoped and byte-stable across every path to a node is the
 `:identity` facet — a pre-serialized record every vertex of a node serves byte-identically,
@@ -170,7 +176,7 @@ the 1024-byte `PATH` budget binds well before the 255-segment cap, giving a diam
 ### 2. A peer is not the owner — creation is asymmetric
 
 A **local** data write to a nonexistent vertex creates it, `mkdir -p` style, gated by the
-`WRITE` bit on the nearest existing ancestor (the `CREATE` bit before RFC-0036). A **remote** fieldless `FWD{WRITE}` to an
+`WRITE` bit on the nearest existing ancestor. A **remote** fieldless `FWD{WRITE}` to an
 unresolved `dst` does **not** create — it answers `tr::path::not_found`
 (RFC-0005 §D amendment 1, [#1139](https://github.com/avatarsd-llc/libtracer/issues/1139)).
 Creation authority is *local-or-governed-channel*: a peer creates through the **creator
@@ -241,12 +247,11 @@ space, and each degrading to the canonical string rather than failing:
 | Form | Scope | Degrades to | Where |
 | --- | --- | --- | --- |
 | Bound path (`PATH_REF`) | one 8-byte ref per **host** on the route | dropped and re-minted from the canonical original — never repaired | RFC-0024 |
-| ~~Path label~~ | retired (RFC-0029 §5.3, slice S3) | — | RFC-0027 |
 
 The canonical string `PATH` remains the mint key and the fallback in both, which is what
 keeps one spelling per address (CONTEXT.md §Path element).
 
-The per-link route handle (`ADVERTISE` / `COMPACT` / `HANDLE_NACK`) is **retired**: delivery is
+Delivery is
 the `PAIR` chain, which carries the whole route in the frame and holds no state at any hop. A
 transport may still keep a link-local alias private to its two ends (CAN's native-ID map); the
 router never sees it.
@@ -265,9 +270,8 @@ forwarder holding ≥ 2 links (rung 2, P2), **WIDE** is a full host (rungs 4–5
   [14 — CAN transport](14-can-transport.md)). On full-TLV transports the default is
   **full-route and stateless** for every delivery — a constrained node forwarding 50 cold reads
   holds **zero** per-flow state, and so does one forwarding a running stream (chain delivery).
-- **No hop holds per-flow state.** RFC-0027's path-label tables were the one per-hop table in
-  the path plane, and RFC-0029 slice S3 deleted them: a PAIR is the owner's own index entry, so
-  a hop validates it against the graph it already has (RFC-0029 §9.1).
+- **No hop holds per-flow state.** The path plane keeps no per-hop table: a PAIR is the
+  owner's own index entry, so a hop validates it against the graph it already has (RFC-0029 §9.1).
 - **Partition detection follows the transport kind, not the rung — and NARROW's usual kinds
   have none.** The link-departure hook fires only on connection-oriented transports, so a
   header-elided bus leaf gets no transport-level signal at all (§Partition, below).
@@ -600,3 +604,16 @@ and the watermark is left for STREAM flows, where every frame matters.
 | Header-elided framing and the in-transport `identity↔path` map | [14 — CAN transport](14-can-transport.md) |
 | The normative remote-addressing model | [RFC-0004](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0004-remote-operation-addressing.md) |
 | Canonical vocabulary (path-as-route, vertex ref, path element, peer symmetry) | [CONTEXT.md](../../CONTEXT.md) |
+
+## History
+
+:::{dropdown} How composition over the network got here
+- RFC-0027's path label is retired ([RFC-0029](../spec/rfcs/0029-one-path-primitive.md) §5.3, slice
+  S3).
+- The per-link route handle (`ADVERTISE` / `COMPACT` / `HANDLE_NACK`) is **retired** (#1951, delete
+  COMPACT).
+- Local creation was gated by the `CREATE` bit before
+  [RFC-0036](../spec/rfcs/0036-two-rights-fields-are-paths-under-their-vertex.md).
+- RFC-0027's path-label tables were the one per-hop table in the path plane, and RFC-0029 slice S3
+  deleted them.
+:::

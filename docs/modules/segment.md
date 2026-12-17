@@ -1,5 +1,8 @@
 # segment — refcounted bytes (L0↔L1)
 
+> **Status**: descriptive. It documents the reference C++ implementation; v1 wins on the wire.
+> **Audience**: anyone holding or passing refcounted bytes in C++.
+
 ```{admonition} In one paragraph
 :class: tip
 A **`tr::view::segment_t`** is real bytes owned by a backend, plus an intrusive
@@ -49,8 +52,7 @@ command line. A single-threaded node makes the guard free by binding `tr::no_gua
 its `libtracer/config_override.hpp`, which is what the footprint sentinels do
 (`core/tests/footprint/config/libtracer/config_override.hpp`). On a host the substrate test
 drives the guarded binding by naming it, under several threads
-(`core/tests/substrate_test.cpp:test_refcount_bindings_under_threads`). The old
-`LIBTRACER_NO_ATOMIC` macro was removed in #1722.
+(`core/tests/substrate_test.cpp:test_refcount_bindings_under_threads`).
 
 ## API reference
 
@@ -108,6 +110,8 @@ backends, because what they produce is an L1 handle:
 
 ```{mermaid}
 sequenceDiagram
+    accTitle: A segment refcount through a fan-out
+    accDescr: A producer makes a segment with count 1. Two subscribers clone it with relaxed increments, to 3. The producer drops its reference and each subscriber releases, with acq_rel decrements. At 0 the views call the backend destroy_dispatch and the bytes are reclaimed.
     participant TX as producer
     participant V as views
     participant S1 as subscriber 1
@@ -162,6 +166,12 @@ sequenceDiagram
   (`segment.hpp:segment_t::space`, `backend.hpp:mem_space_t`); such a segment may back only an opaque
   VALUE payload, with header and trailer kept in `HOST` segments
   ([ADR-0024 — mem_cuda GPU backend, heterogeneous rope](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0024-mem-cuda-gpu-backend-heterogeneous-rope.md)).
+
+## History
+
+:::{dropdown} How segments got here
+- The old `LIBTRACER_NO_ATOMIC` macro was removed in #1722.
+:::
 
 See: [backends](backends.md) (who creates segments), [views](views.md) (who holds
 them), and the [interface map](interface-map.md).
