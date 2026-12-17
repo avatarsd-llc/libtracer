@@ -328,6 +328,17 @@ class wait_module_t {
      */
     bool run_once(std::uint32_t timeout_ms) noexcept;
 
+    /**
+     * @brief End the wait of a blocked @ref run_once (or of @ref run 's current pass) early,
+     *        so an application's own work, posted from another task, is looked at now.
+     *
+     * Thread-safe: any task may call it, at any time; called on the driving thread it does
+     * nothing, since that thread looks again before it waits. Not ISR-safe on either adapter:
+     * it is an `eventfd` write or, on lwIP, a socket send, so an interrupt hands it to a task.
+     * Wakes coalesce: several before a pass end one wait.
+     */
+    void wake() noexcept { ring(); }
+
     /** @brief Make @ref run return, and every later @ref run_once answer false: wakes a
      *         blocked pass. Idempotent. */
     void stop() noexcept;
@@ -367,9 +378,9 @@ class wait_module_t {
             park_wait(firing_, f, std::memory_order_seq_cst);
         waiters_.fetch_sub(1);
     }
-    /** @brief Wake a blocked @ref run (the stop and, on the poll adapter, a set change made off
-     *         its driving thread: the driver rebuilds its set before it waits again, so a
-     *         change it makes itself needs no wake). */
+    /** @brief Wake a blocked pass (@ref wake, the stop and, on the poll adapter, a set change
+     *         made off its driving thread: the driver rebuilds its set before it waits again, so
+     *         a change it makes itself needs no wake). */
     void ring() noexcept;
 
     /** @brief The adapter's two descriptors: the `epoll` set and its `eventfd`, or the poll

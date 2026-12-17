@@ -176,12 +176,17 @@ bool wait_module_t::run_once(std::uint32_t timeout_ms) noexcept {
     const int n = ::epoll_wait(fd_[0], ev.data(), kBatch,
                                static_cast<int>(std::min<std::uint32_t>(timeout_ms, INT_MAX)));
     // No lock across a callback; a detach since `seen` stops the batch, and the sources
-    // still ready come back next pass.
+    // still ready come back next pass. The wake (the null entry) is read, so one wake ends one
+    // wait; a stop is the flag the next pass reads, not the counter.
     for (int i = 0; i < n; ++i) {
         auto* const s = static_cast<wait_source_t*>(ev[static_cast<std::size_t>(i)].data.ptr);
         const std::uint32_t e = ev[static_cast<std::size_t>(i)].events;
-        if (s != nullptr && !fire_marked(*s, seen, [s, e] { s->fire(s->ctx, *s, ready_of(e)); }))
-            break;
+        if (s == nullptr) {
+            std::uint64_t rung = 0;
+            (void)!::read(fd_[1], &rung, sizeof(rung));
+            continue;
+        }
+        if (!fire_marked(*s, seen, [s, e] { s->fire(s->ctx, *s, ready_of(e)); })) break;
     }
     return true;
 }
@@ -192,7 +197,7 @@ void wait_module_t::stop() noexcept {
 }
 
 void wait_module_t::ring() noexcept {
-    // The counter stays readable once rung, so a stopped module never blocks again.
+    // The pass reads the counter back to zero; a stop is also the flag every pass reads first.
     const std::uint64_t one = 1;
     (void)!::write(fd_[1], &one, sizeof(one));
 }

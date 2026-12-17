@@ -610,6 +610,33 @@ void test_run_once_woken() {
     m.detach(c.src);
 }
 
+/** @brief wake() from another thread ends a pass blocked with kWaitForever, and a stop
+ *         still ends one after a wake was read back (#2152). */
+void test_wake() {
+    std::printf("-- wake() from another thread ends a pass waiting forever\n");
+    tr::net::wait_module_t m;
+    check(m.run_once(0), "a first pass only looks");
+    for (int round = 0; round < 3; ++round) {  // each wake ends one wait, then is spent
+        std::thread waker([&] {
+            std::this_thread::sleep_for(50ms);
+            m.wake();
+        });
+        const auto t0 = std::chrono::steady_clock::now();
+        check(m.run_once(tr::net::wait_module_t::kWaitForever), "the woken pass returns true");
+        check(std::chrono::steady_clock::now() - t0 < 1s, "promptly");
+        waker.join();
+    }
+    std::thread stopper([&] {
+        std::this_thread::sleep_for(50ms);
+        m.stop();
+    });
+    const auto t0 = std::chrono::steady_clock::now();
+    (void)m.run_once(tr::net::wait_module_t::kWaitForever);
+    check(std::chrono::steady_clock::now() - t0 < 1s, "a stop after spent wakes still wakes");
+    check(!m.run_once(tr::net::wait_module_t::kWaitForever), "and the next pass answers false");
+    stopper.join();
+}
+
 int main() {
     std::printf("== #2147: one wait module per node ==\n");
     test_ready_and_stop();
@@ -625,5 +652,6 @@ int main() {
     test_fallback_thread_is_idle();
     test_run_once_times_out();
     test_run_once_woken();
+    test_wake();
     return tr::testing::summary("wait_module_test");
 }
