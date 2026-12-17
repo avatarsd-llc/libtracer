@@ -156,7 +156,8 @@ TRANSPORT_ROWS = (
     # 10,446 -> 11,394 B (+948, #2152): ruling 323. The shared stream server gains the
     # pending session (sweep, open_session), the close that waits for its last word, the
     # idle-egress read and the per-session stats walk. Static RAM unchanged.
-    ("socket endpoint (shared by UDP and TCP)", ("posix_endpoint", "socket_send_lwip"), 11394,
+    # 11,394 -> 11,376 B (-18, #2152): the session counters are found without a virtual.
+    ("socket endpoint (shared by UDP and TCP)", ("posix_endpoint", "socket_send_lwip"), 11376,
      None),
     ("CAN (transport_can + TWAI link)", ("transport_can", "twai_link", "socketcan_link_stub"),
      None, "compiled, not linked: full_node creates no CAN connection, so --gc-sections drops it"),
@@ -276,7 +277,8 @@ FOOTPRINT_PINS = {
     # 50,248 B).
     # 35,103 -> 21,625 B (-13,478, #2152): ruling 323. Core's WebSocket server replaces the
     # httpd link; the row is the core server plus the client link.
-    "WebSocket (server + client link)": 21625,
+    # 21,625 -> 21,611 B (-14, #2152): the session counters are found without a virtual.
+    "WebSocket (server + client link)": 21611,
 }
 
 
