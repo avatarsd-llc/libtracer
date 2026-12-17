@@ -161,7 +161,9 @@ TRANSPORT_ROWS = (
     # 11,394 -> 11,376 B (-18, #2152): the session counters are found without a virtual.
     # 11,376 -> 11,764 B (+388, #2152, ruled): paused reads leave the wait, a dead socket ends
     # the session, and a close waits out another thread's write. Static RAM unchanged.
-    ("socket endpoint (shared by UDP and TCP)", ("posix_endpoint", "socket_send_lwip"), 11764,
+    # 11,764 -> 11,930 B (+166, #2152, ruled with the row above): a sender lifts the read
+    # pause and shuts a closed session inside the writer role. Static RAM unchanged.
+    ("socket endpoint (shared by UDP and TCP)", ("posix_endpoint", "socket_send_lwip"), 11930,
      None),
     ("CAN (transport_can + TWAI link)", ("transport_can", "twai_link", "socketcan_link_stub"),
      None, "compiled, not linked: full_node creates no CAN connection, so --gc-sections drops it"),
