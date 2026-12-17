@@ -2481,7 +2481,7 @@ if(LIBTRACER_NET_PLANE AND LIBTRACER_TRANSPORT_TCP)
     add_test(NAME tcp COMMAND tcp_test)
     # #2857 — a tcp dial never blocks its caller: the connect completes on the wait, a silent
     # server is ended by the application's liveness check or a teardown, a refusal is a
-    # link-down, and sends before the connect go out with it. `shutdown` is wrapped so one case
+    # link-down, and a send before the connect is a counted drop. `shutdown` is wrapped so one case
     # refuses it as lwIP does for a connect in flight.
     add_executable(tcp_dial_nonblocking_test tcp_dial_nonblocking_test.cpp)
     target_link_libraries(tcp_dial_nonblocking_test PRIVATE libtracer)
@@ -2644,6 +2644,15 @@ if(LIBTRACER_TRANSPORT_WS)
     target_link_libraries(ws_handshake_bound_test PRIVATE libtracer)
     libtracer_test_warnings(ws_handshake_bound_test)
     add_test(NAME ws_handshake_bound COMMAND ws_handshake_bound_test)
+
+    # #2857 — a ws dial never blocks its caller: the Upgrade request is the connection's first
+    # frame, a send before the 101 is a counted drop, a server that never answers is ended by
+    # the application's liveness check, and every rejection of the handshake is a link-down.
+    add_executable(ws_dial_nonblocking_test ws_dial_nonblocking_test.cpp)
+    target_link_libraries(ws_dial_nonblocking_test PRIVATE libtracer)
+    libtracer_test_warnings(ws_dial_nonblocking_test)
+    add_test(NAME ws_dial_nonblocking COMMAND ws_dial_nonblocking_test)
+    set_tests_properties(ws_dial_nonblocking PROPERTIES TIMEOUT 60)
 
     # #2305 — the client's masking-key stream is seeded from one getrandom read per dial, never
     # from a clock: two dials from one stack frame get different first masking keys.

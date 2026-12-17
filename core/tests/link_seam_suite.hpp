@@ -264,7 +264,8 @@ struct frame_sink_t {
  * @brief Install @p sink on the rig's link the way the router does, then start delivery.
  *
  * `fwd_router_t::add_child` installs the owning receiver on a link that `delivers_ropes()`
- * and the borrowed one otherwise; the two-phase bring-up then calls `start_receiving()`.
+ * and the borrowed one otherwise; the two-phase bring-up then calls `start_receiving()`, and
+ * the case waits for the link to come up.
  */
 inline void attach(link_rig_t& rig, frame_sink_t& sink) {
     net::transport_t& l = rig.link();
@@ -274,6 +275,9 @@ inline void attach(link_rig_t& rig, frame_sink_t& sink) {
         l.set_receiver(sink);
     }
     l.start_receiving();
+    // A dial comes up on the wait (#2857), and a send before then is a counted drop: every
+    // case starts from a link that is up.
+    check(tr::testing::wait_until_up(l), "the link is up");
 }
 
 /** @brief Poll @p probe until it holds or @p budget passes (test-side wall clock only). */

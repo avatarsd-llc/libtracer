@@ -594,6 +594,8 @@ relay_sample_t run_relay(const char* self, const relay_t& r, std::size_t payload
     tr::mem::poly_ptr_t<transport_t> in = server_of(r.in);
     if (!rb.attach_link(mount, *to_c) || !rb.attach_link("in", *in)) return out;
     to_c->start_receiving();  // a DIAL link receives once armed (#2247); a no-op on a server
+    // A dial comes up on the wait, and a send before then is a counted drop (#2857).
+    for (int i = 0; i < 500 && !to_c->link_up(); ++i) std::this_thread::sleep_for(10ms);
     (void)gb.register_vertex(path_t("/sensor/temp"), role_t::STORED_VALUE);
     std::atomic<std::uint64_t> local{0};
     auto on_temp = [&](const tr::graph::value_t&) {

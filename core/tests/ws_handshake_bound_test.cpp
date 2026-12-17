@@ -320,10 +320,11 @@ void test_client_refuses_an_endless_server_header_block() {
 
     const std::size_t rss_before = peak_rss_bytes();
     tr::net::ws_client_transport_t client("127.0.0.1", ntohs(bound.sin_port));
-    client.start_receiving();
+    check(client.ok() && client.start_receiving(), "dialled and on the wait");
+    (void)wait_until([&] { return client.drop_stats().malformed_rx != 0; }, 10s);
     const std::size_t growth = peak_rss_bytes() - rss_before;
 
-    check(!client.ok(), "the dial failed rather than completing a handshake");
+    check(!client.link_up(), "the dial failed rather than completing a handshake");
     check(client.drop_stats().malformed_rx == 1,
           "the over-budget response header block was counted");
     check(client.effective_max_handshake() == tr::net::ws_server_transport_t::kMaxHandshakeBytes,

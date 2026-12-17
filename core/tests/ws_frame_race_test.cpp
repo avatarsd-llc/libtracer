@@ -310,9 +310,10 @@ void test_client_queue_race() {
     server.set_receiver(sink);
     tr::net::ws_client_transport_t client("127.0.0.1", server.local_port(),
                                           {.memory = {.io = &egress}});
-    check(client.ok(), "client connected");
+    check(client.ok(), "client dialled");
     client.start_receiving();
-    if (!server.ok() || !client.ok()) return;
+    check(tr::testing::wait_until_up(client), "client connected");
+    if (!server.ok() || !client.link_up()) return;
 
     std::size_t nested = 0;
     for (int round = 0; round < kMaxRounds && (round < kMinRounds || nested == 0); ++round) {
@@ -354,10 +355,11 @@ void test_server_two_doors_race() {
     tr::mem::source_backend_t rx(tr::mem::heap_source());  // serves every size (file header)
     tr::net::ws_client_transport_t client("127.0.0.1", server.local_port(),
                                           {.memory = {.rx = &rx}});
-    check(client.ok(), "client connected");
+    check(client.ok(), "client dialled");
     client.set_receiver(sink);
     client.start_receiving();
-    if (!server.ok() || !client.ok()) return;
+    check(tr::testing::wait_until_up(client), "client connected");
+    if (!server.ok() || !client.link_up()) return;
 
     // The directed door, where the build has one: the one peer's own endpoint.
     tr::net::transport_t* directed = &server;

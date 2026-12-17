@@ -11,9 +11,11 @@ to be **computed from the client's own nonce**, not a constant a stub could echo
 
 ## What to notice
 
-- **`ok()` on a WS transport is the handshake's verdict, not the socket's.** The TCP connect
-  succeeding is not the link coming up. The example proves the point twice: once by hand, once
-  behind `ws_client_transport_t`, which does exactly the exchange spelled out above.
+- **`link_up()` on a WS client is the handshake's verdict, not the socket's.** The TCP connect
+  succeeding is not the link coming up: the client's dial lasts until the verified `101`, and
+  `ok()` says only that it started. The example proves the point twice: once by hand, once
+  behind `ws_client_transport_t`, which does exactly the exchange spelled out above on the wait,
+  without blocking its caller.
 - **One libtracer frame is one BINARY message.** The sink is handed the payload; the WS header
   never reaches it. Client→server frames are masked (§5.1), server→client are not — and both
   directions land in the same sink shape, because masking is the kind's business.

@@ -9,8 +9,8 @@
  *
  * `ok()` is the dial started; `link_up()` and the link-state notifier's up are the connect
  * completing; a refused or abandoned connect is a link-down. A send made before the connect
- * completes is held and goes out with it. No timer and no clock read in the library: the only
- * `now` is the one this test passes to `sweep`.
+ * completes is a counted drop: no record waits for a dial. No timer and no clock read in the
+ * library: the only `now` is the one this test passes to `sweep`.
  *
  * lwIP cannot shut a connect in flight down (`shutdown` answers ERR_CONN, ENOTCONN to the
  * caller). The binary links with `-Wl,--wrap=shutdown`, so one case refuses every shutdown the
@@ -174,9 +174,10 @@ void test_an_unshut_connect_still_goes_down_on_the_check() {
     auto link = std::make_unique<tr::net::tcp_transport_t>("127.0.0.1", server.port);
     link->set_link_state_notifier(&edges_t::notify, &edges);
     check(link->ok() && link->start_receiving(), "dialled and on the wait");
-    const std::vector<std::byte> held(16, std::byte{0x5A});
-    link->send(held);
-    check(link->drop_stats().dropped_tx == 0, "a send while the connect is in flight is held");
+    const std::vector<std::byte> early(16, std::byte{0x5A});
+    link->send(early);
+    check(link->drop_stats().dropped_tx == 1,
+          "a send while the connect is in flight is a counted drop");
     g_lwip_shutdown.store(true);
     (void)link->sweep(1000, 0);
     (void)link->sweep(3000, 1500);
@@ -184,7 +185,7 @@ void test_an_unshut_connect_still_goes_down_on_the_check() {
     check(edges.now().second == 1, "the down was reported from the check itself, at once");
     check(!link->link_up(), "link_up(): false");
     const auto before = link->drop_stats().dropped_tx;
-    link->send(held);
+    link->send(early);
     check(link->drop_stats().dropped_tx == before + 1, "a send after the abandon is shed, counted");
     check(!edges.wait_up(300ms), "the socket, still connecting, never brings the link up");
     g_lwip_shutdown.store(false);
@@ -226,8 +227,8 @@ std::vector<std::byte> record(std::uint8_t fill, std::size_t n) {
     return out;
 }
 
-void test_sends_before_the_connect_go_out_with_it() {
-    std::printf("sends made before the connect completes go out when it does, in order:\n");
+void test_sends_before_the_connect_are_counted_drops() {
+    std::printf("sends made before the connect completes are counted drops; after it, sent:\n");
     std::uint16_t port = 0;
     const int lfd = listener(port, 4);
     edges_t edges;
@@ -237,25 +238,26 @@ void test_sends_before_the_connect_go_out_with_it() {
     const std::vector<std::byte> a(16, std::byte{0xA1});
     const std::vector<std::byte> b(32, std::byte{0xB2});
     link.send(a);  // before the wait: the connect has not been observed
+    link.send(a);
+    check(link.drop_stats().dropped_tx == 2, "each send before the connect is a counted drop");
     check(link.start_receiving(), "the connection went on the wait");
-    link.send(b);
     check(edges.wait_up(4s), "the notifier reported up when the connect completed");
     check(tr::testing::wait_until_up(link), "link_up(): true");
+    link.send(b);
     const int peer = ::accept(lfd, nullptr, nullptr);
-    std::vector<std::byte> want = record(0xA1, 16);
-    const std::vector<std::byte> want_b = record(0xB2, 32);
-    want.insert(want.end(), want_b.begin(), want_b.end());
-    std::vector<std::byte> got(want.size());
+    const std::vector<std::byte> want = record(0xB2, 32);
+    std::vector<std::byte> got(want.size() + 1);
     std::size_t have = 0;
-    while (have < got.size()) {
+    while (have < want.size()) {
         pollfd p{.fd = peer, .events = POLLIN, .revents = 0};
         if (::poll(&p, 1, 4000) <= 0) break;
         const ssize_t n = ::recv(peer, got.data() + have, got.size() - have, 0);
         if (n <= 0) break;
         have += static_cast<std::size_t>(n);
     }
-    check(got == want, "the peer read both records, whole and in order");
-    check(link.drop_stats().dropped_tx == 0, "nothing was dropped while the connect was in flight");
+    got.resize(have);
+    check(got == want, "the peer read only the send made after the connect, whole");
+    check(link.drop_stats().dropped_tx == 2, "and nothing more was dropped");
     check(edges.now() == std::pair<int, int>{1, 0}, "exactly one up, no down");
     ::close(peer);
     ::close(lfd);
@@ -269,6 +271,6 @@ int main() {
     test_an_unshut_connect_still_goes_down_on_the_check();
     test_a_teardown_ends_a_connect_in_flight();
     test_a_refused_connect_is_a_link_down();
-    test_sends_before_the_connect_go_out_with_it();
+    test_sends_before_the_connect_are_counted_drops();
     return tr::testing::summary("tcp_dial_nonblocking");
 }

@@ -25,12 +25,12 @@ namespace tr::net {
 
 void register_ws_dial_transport(transport_vertex_t& vertex, mem::mem_backend_t* rx_backend,
                                 mem::block_source_t* egress_src, const ws_halves_t& ws) {
-    // Built-in `ws`: DIAL = ws_client_transport_t(addr, port) — a SYNCHRONOUS TCP connect +
-    // RFC 6455 opening handshake, run on the engine's first dial rather than at creation
-    // (see the S5 note below); LISTEN = ws_server_transport_t(port), serving MANY
-    // concurrent inbound peers (#362), built by the listen half in @p ws when this build has
-    // one (#2816). `keepalive` is ignored by both (PING/PONG is
-    // handled at the ws protocol layer).
+    // Built-in `ws`: DIAL = ws_client_transport_t(addr, port) — a nonblocking TCP connect +
+    // RFC 6455 opening handshake that complete on the wait (#2857), started on the engine's first
+    // dial rather than at creation (see the S5 note below); LISTEN = ws_server_transport_t(port),
+    // serving MANY concurrent inbound peers (#362), built by the listen half in @p ws when this
+    // build has one (#2816). `keepalive` is ignored by both (PING/PONG is handled at the ws
+    // protocol layer).
     //
     // Both halves take the SAME (rx_backend, max_frame) seam tcp/quic/webtransport take,
     // in the same position (#872): every reassembled message fragment is drawn from
@@ -70,7 +70,7 @@ void register_ws_dial_transport(transport_vertex_t& vertex, mem::mem_backend_t* 
     // in transport_ws.hpp are the suggested defaults).
     // RFC-0014 §4 S5 (#1548): `ws` is a POINT-TO-POINT kind, so its DIAL connections are
     // engine-managed — see `kBuiltinPointToPointTraits` for the whole reasoning, including
-    // why `self_heal_dial` is build-conditioned. The synchronous connect + RFC 6455 opening
+    // why `self_heal_dial` is build-conditioned. The connect + RFC 6455 opening
     // handshake described above therefore no longer happens at CREATION: creation mints the
     // vertex DORMANT and this thunk runs on the engine's worker, once per dial attempt —
     // which is also what makes a ws client survive a server restart without the connection
