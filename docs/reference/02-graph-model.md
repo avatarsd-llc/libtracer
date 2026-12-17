@@ -387,7 +387,7 @@ This means the same payload bytes flow through every state of the TLV's life:
 | Recorded to disk by a recorder module | `header + payload` (trailer dropped at ingress to recorder) |
 | Sent on a transport | `header + payload + trailer` (trailer attached at egress) |
 | Received over a transport | `header + payload` (trailer validated and dropped) |
-| Forwarded to another transport | `header + payload + new_trailer` (fresh wire-time, fresh CRC) |
+| Forwarded to another transport | `header + payload + trailer_ts?` (the origin's wire time kept verbatim, no CRC) |
 | Replayed by a recorder module | `header + payload + new_trailer` |
 
 In every state the **payload bytes are byte-identical** to every other state. A view that names those payload bytes survives unchanged through forward hops, recorder round-trip, and subscriber fan-out. Subscribers can compute hashes / equality / signatures over the payload region without worrying about whether the TLV is currently in flight or at rest.
@@ -803,7 +803,7 @@ At each **forward hop** (the leading `dst` mount run names a transport link):
 
 1. **Strip the leading `dst` mount run** — `net/<module>/<name>[/<peer>]` (RFC-0014 S2a), not one segment; the route shrinks toward the target.
 2. **Prepend the node's segment record for the inbound link to `src`** — the return route grows.
-3. Re-emit the rest of the frame **untouched** over the named link (fresh trailer per the egress transport). The hop keeps no per-request state.
+3. Re-emit the rest of the frame **untouched** over the named link (the origin's trailer timestamp kept verbatim, an inbound CRC dropped; [01-data-format.md](01-data-format.md) §Writer-side status). The hop keeps no per-request state.
 
 At the **terminus** (the leading `dst` segments name a local vertex):
 
