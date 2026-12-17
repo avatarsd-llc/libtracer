@@ -109,7 +109,9 @@ TRANSPORT_ROWS = (
     # ended and its sessions keep no traffic counters. Static RAM unchanged.
     # 7,994 -> 8,186 B (+192, #2152, ruled): a write that finds the socket dead shuts it and
     # stops the drain, in the egress the TCP links instantiate. Static RAM unchanged.
-    ("stream (TCP)", ("transport_tcp", "builtin_transport_tcp"), 8186, None),
+    # 8,186 -> 8,112 B (-74, #2152): the stream read's errno test is the shared classifier,
+    # which compiles into the socket endpoint (see that row). Static RAM unchanged.
+    ("stream (TCP)", ("transport_tcp", "builtin_transport_tcp"), 8112, None),
     # 8,896 -> 9,080 B (#2147): the poll loops give way to turn functions, the write-interest
     # arm and disarm, and the thread-per-link fallback's block (maintainer ruling 60).
     # 9,080 -> 9,262 B: ruling 73 (2026-11-11), #2751 teardown fix; follow-up #2801 buys back
@@ -164,7 +166,10 @@ TRANSPORT_ROWS = (
     # 11,764 -> 11,930 B (+166, #2152, ruled with the row above): a sender lifts the read
     # pause and shuts a closed session inside the writer role. Static RAM unchanged.
     # 11,930 -> 11,900 B (-30, #2152): with_role claims once and never loops.
-    ("socket endpoint (shared by UDP and TCP)", ("posix_endpoint", "socket_send_lwip"), 11900,
+    # 11,900 -> 11,962 B (+62, #2152, ruled): the shared errno classifier for stream reads
+    # compiles into this object instead of the TCP object; TCP plus this row is -12 B net.
+    # Static RAM unchanged.
+    ("socket endpoint (shared by UDP and TCP)", ("posix_endpoint", "socket_send_lwip"), 11962,
      None),
     ("CAN (transport_can + TWAI link)", ("transport_can", "twai_link", "socketcan_link_stub"),
      None, "compiled, not linked: full_node creates no CAN connection, so --gc-sections drops it"),
@@ -287,7 +292,8 @@ FOOTPRINT_PINS = {
     # 21,625 -> 21,611 B (-14, #2152): the session counters are found without a virtual.
     # 21,611 -> 22,083 B (+472, #2152, ruled): the same three review fixes, and the server
     # names each session's counters on the send path. Static RAM unchanged.
-    "WebSocket (server + client link)": 22083,
+    # 22,083 -> 22,081 B (-2, #2152): the handshake read's errno test is the shared classifier.
+    "WebSocket (server + client link)": 22081,
 }
 
 
