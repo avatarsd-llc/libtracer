@@ -65,7 +65,7 @@
  * column named "deliveries" is how a definitional confusion of exactly this kind starts. The
  * operation rate is in the `pub/s` column for every arm. Latency is per-op over a
  * window-floored calibrated batch (`calibrate_batch_for_window`, #1358) — the op runs near
- * 80 ns on the studio host, which is inside the clock's own grain if timed one at a time.
+ * 80 ns on a pinned x86 host, which is inside the clock's own grain if timed one at a time.
  *
  * @section gating Registered, charted, NOT gated — and why
  *
@@ -85,6 +85,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <optional>
 #include <span>
 #include <utility>
 #include <vector>
@@ -212,8 +213,9 @@ void run(verb_t verb, std::size_t subs) {
     const path_t path = *path_t::parse("/bench/publish");
     const vertex_handle_t v = g.register_vertex(path, role_t::STORED_VALUE);
     const bool to_target = verb == verb_t::TARGET || verb == verb_t::TARGET_ACL;
-    const vertex_handle_t sink =
-        g.register_vertex(*path_t::parse("/bench/sink"), role_t::STORED_VALUE);
+    // The sink exists only in the target rows, so the older rows keep their graph shape.
+    std::optional<vertex_handle_t> sink;
+    if (to_target) sink = g.register_vertex(*path_t::parse("/bench/sink"), role_t::STORED_VALUE);
     if (to_target && !wire_target_edge(g, v, verb == verb_t::TARGET_ACL)) {
         std::printf("WARN %s the target edge was refused — no row\n", verb_name(verb));
         return;
@@ -268,7 +270,8 @@ void run(verb_t verb, std::size_t subs) {
     // every write that published delivered unless a drop counter says otherwise (a denial
     // would leave the arm timing the refusal).
     const auto drops = g.delivery_drops();
-    if (to_target && g.read(sink).has_value())
+    // Observed, not assumed: the sink must hold the very block the source published last.
+    if (sink && g.read(*sink).has_value() && g.read(*sink)->get() == g.read(v)->get())
         received.store(ok.load() - drops.no_target - drops.denied - drops.out_of_memory);
     std::printf(
         "NOTE %s fan=%zu batch=%zu published=%llu delivered=%llu denied=%llu resolves=%llu "
