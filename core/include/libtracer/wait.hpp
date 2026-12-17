@@ -183,7 +183,7 @@ inline thread_local unsigned g_callback_depth = 0;
 /**
  * @brief Marks the calling thread as one that runs link callbacks (`%tr::net::on_callback_thread`)
  *        for its lifetime. Every thread that delivers a link's callbacks holds one while it
- *        delivers: a wait module's `run`, a CAN receive thread, the self-heal worker's
+ *        delivers: a wait module's `run`, a CAN receive thread, the self-heal engine's
  *        liveness publish.
  */
 struct callback_thread_scope_t {
