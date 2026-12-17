@@ -59,8 +59,21 @@ self_heal_link_t::~self_heal_link_t() {
     stop();
     // The one free (#2815). A send routed by a frame has returned by now (the engine is freed where
     // no frame can reach it); one made directly and still in flight is waited out, so every socket
-    // is destroyed here, before the engine goes (#2288, #2813).
-    (void)drop_corpses(std::exchange(corpses_, nullptr), true);
+    // is destroyed here, before the engine goes (#2288, #2813). `stop` joined nothing, so a
+    // receive thread may still be inside a heal dial it began before the stop. Destroying its
+    // socket joins it, and the dial parks the socket it built before that join returns (see
+    // `attempt_locked`). So the list is swapped out under `m_`, and destroyed with `m_`
+    // released (a parking thread takes `m_`), until a swap comes back empty. No dial begins
+    // once `stop_` is set (`drive_locked`), so the loop ends.
+    for (;;) {
+        sock_t* dead = nullptr;
+        {
+            const std::lock_guard l(m_);
+            dead = std::exchange(corpses_, nullptr);
+        }
+        if (dead == nullptr) break;
+        (void)drop_corpses(dead, true);
+    }
 }
 
 void self_heal_link_t::shut_down() { stop(); }
