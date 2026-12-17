@@ -253,8 +253,8 @@ It costs a 58-byte first message, a 50-byte second message and 25 bytes per fram
 never sends a frame in clear and never falls back to the plain carrier. Protection is per hop, not
 end to end.
 
-The reference implementation ships Noise on a host, over UDP. It does not run on ESP-IDF yet
-([#2064](https://github.com/avatarsd-llc/libtracer/issues/2064)). **Noise over WebSocket is planned**
+The reference implementation ships Noise over UDP, on a host and on ESP-IDF
+([an ESP32-C6 example](examples/esp-idf-noise-link.md)). **Noise over WebSocket is planned**
 ([#2296](https://github.com/avatarsd-llc/libtracer/issues/2296),
 [#2297](https://github.com/avatarsd-llc/libtracer/issues/2297)).
 
