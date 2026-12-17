@@ -347,6 +347,10 @@ jobs:
       # example from a conformance vector; the build itself fails on a vector it cannot walk.
       - name: Hex walk tests (TLV walk, labels, rendering)
         run: python3 -m unittest discover -s tools/tests -p "test_hexwalk.py" -v
+      # The {footprint-table} directive (docs/_ext/footprint.py, #2380) renders the MCU page's
+      # rows from the latest release's consumption manifest, fetched below.
+      - name: Footprint table tests (rows, a manifest without them, a missing one)
+        run: python3 -m unittest discover -s tools/tests -p "test_footprint.py" -v
       # Auto-generate the Performance & Conformance page from the LIVE harnesses
       # (cross-core matrix + perf bench + coverage), replacing the static snapshot
       # (ADR-0032 §auto-published). Regenerated in-place each build; the artifact

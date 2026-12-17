@@ -3,7 +3,8 @@
 # SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
 """Unit tests for the release's consumption manifest (`tools/consumption_manifest.py`, #2892).
 
-* `build` merges the size and stack gates' JSON with the counted ledger's per-object RAM. Every
+* `build` merges the size and stack gates' JSON, and the required-modules nodes' JSON, with
+  the counted ledger's per-object RAM. Every
   figure carries its configuration, and the result matches the published schema. Pins and
   verdicts stay out, and a transport row the image does not link, or only reports, is left
   out too.
@@ -33,6 +34,7 @@ import consumption_manifest as cm  # noqa: E402
 
 SCHEMA = json.loads((REPO / "docs/_extra/consumption-manifest.schema.json").read_text())
 EXAMPLE = REPO / "docs/examples/consumption_budget_check.py"
+NODES = REPO / "tools/tests/fixtures/footprint"
 TOOLCHAIN = "riscv32-esp-elf-g++ (crosstool-NG esp-15.3.0_20261030) 15.3.0"
 
 SIZE = {"target": "esp32c6", "toolchain": TOOLCHAIN, "component_archive": "liblibtracer.a",
@@ -59,9 +61,10 @@ class ManifestTest(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def build(self):
+    def build(self, nodes=(f"cortexm0={NODES / 'footprint-cortexm0.json'}",
+                           f"rv32={NODES / 'rv32-footprint.json'}")):
         return cm.build("v9.9.9", "a" * 40, [f"full_node={self.dir / 'size.json'}"],
-                        [f"transport_footprint={self.dir / 'stack.json'}"])
+                        [f"transport_footprint={self.dir / 'stack.json'}"], list(nodes))
 
     def test_build_merges_the_gates_and_matches_the_schema(self):
         m = self.build()
@@ -77,6 +80,31 @@ class ManifestTest(unittest.TestCase):
         text = json.dumps(m)
         for gate_word in ('"pin_bytes"', '"verdict"', '"thresholds"'):
             self.assertNotIn(gate_word, text, "the manifest reports figures, not gates")
+
+    def test_build_carries_the_required_modules_nodes(self):
+        m = self.build()
+        self.assertEqual(cm.check(m, SCHEMA), [])
+        self.assertEqual([(f["id"], f["value"]) for f in m["node"]],
+                         [("Cortex-M0 node: flash", 14192), ("Cortex-M0 node: static RAM", 7684),
+                          ("RV32 node: flash", 38611), ("RV32 node: static RAM", 7268)])
+        cfg = m["node"][0]["config"]
+        self.assertEqual(cfg["target"], "cortex-m0")
+        self.assertIn("13.2.1", cfg["toolchain"])
+        self.assertIn("rope", cfg["required_modules"])
+        text = json.dumps(m["node"])
+        for gate_word in ('"max_flash_bytes"', '"headroom_bytes"', '"verdict"'):
+            self.assertNotIn(gate_word, text, "the node figures carry no budget or verdict")
+
+    def test_a_manifest_without_nodes_still_matches_the_schema(self):
+        m = self.build(nodes=())
+        self.assertEqual(m["node"], [])
+        del m["node"]  # a manifest of an earlier release has no node section
+        self.assertEqual(cm.check(m, SCHEMA), [])
+        self.assertNotIn("Required-modules node", cm.render(m))
+
+    def test_an_unknown_node_is_refused(self):
+        with self.assertRaises(SystemExit):
+            self.build(nodes=(f"avr={NODES / 'footprint-cortexm0.json'}",))
 
     def test_check_names_what_does_not_match(self):
         m = self.build()
@@ -94,15 +122,19 @@ class ManifestTest(unittest.TestCase):
             rc = cm.main(["build", "--release", "v9.9.9", "--commit", "b" * 40,
                           "--size", f"full_node={self.dir / 'size.json'}",
                           "--stack", f"transport_footprint={self.dir / 'stack.json'}",
+                          "--node", f"cortexm0={NODES / 'footprint-cortexm0.json'}",
                           "--out", str(out)])
         self.assertEqual(rc, 0)
-        self.assertEqual(json.loads(out.read_text())["release"], "v9.9.9")
+        written = json.loads(out.read_text())
+        self.assertEqual(written["release"], "v9.9.9")
+        self.assertEqual(len(written["node"]), 2)
 
     def test_render_frames_figures_as_measured_consumption(self):
         page = cm.render(self.build())
         placeholder = cm.render(None)
         self.assertIn("Measured consumption for this release", page)
         self.assertIn("6,592 bytes", page)
+        self.assertIn("| Cortex-M0 node: flash | 14,192 bytes | cortex-m0 |", page)
         self.assertIn("next release", placeholder)
         for text in (page, placeholder, cm.FRAMING):
             for word in ("requirement", "limit", "minimum"):
