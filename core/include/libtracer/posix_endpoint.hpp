@@ -302,6 +302,19 @@ class posix_endpoint_t {
     }
 
     /**
+     * @brief Pause reading @p s while @p egress is busy (#3154), so a level-triggered wait
+     *        does not report bytes nobody reads yet. Driving thread.
+     * @return True when it stays paused; false when the egress went idle meanwhile, the
+     *         pause is lifted again and the caller reads on.
+     */
+    bool pause_reads_while_busy(wait_source_t& s, const egress_peer_t& egress) noexcept;
+
+    /** @brief Resume reading @p s if a reader paused it and @p egress is idle now. Any
+     *         thread, once it let the writer role go: the pause and this pair (seq_cst), so
+     *         a pause is never left in place over an idle egress. */
+    void resume_reads(wait_source_t& s, const egress_peer_t& egress) noexcept;
+
+    /**
      * @brief Stop waiting and wait it out (idempotent): @ref stop_waiting , then join the
      *        fallback thread and detach @ref src_ , which waits out its callback in flight on
      *        the node's module. MUST be the FIRST act of every derived destructor, which runs
@@ -1207,23 +1220,23 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
      *                   server.
      * @param node       The node's wait module, or null for a thread of the server's own
      *                   (@ref posix_endpoint_t).
-     * @param counted    Every session is a @ref counted_session_t (see @ref counters_of).
      */
     slot_server_t(std::size_t max_peers, bool peer_named,
                   mem::block_source_t& src = mem::net_source(),
-                  mem::block_source_t& state_src = mem::net_source(), wait_module_t* node = nullptr,
-                  bool counted = false)
+                  mem::block_source_t& state_src = mem::net_source(), wait_module_t* node = nullptr)
         : stream_endpoint_t(src, false, node),
           slots_(state_src),
           max_peers_(max_peers != 0 ? max_peers : kDefaultMaxPeers),
-          peer_named_(peer_named),
-          counted_(counted) {}
+          peer_named_(peer_named) {}
 
     /**
      * @brief Closes the listen socket and sweeps every slot's fd.
      *
      * Runs AFTER the derived destructor, whose first act was `stop_and_join` — the poll
      * thread is gone, so nothing races this sweep and no virtual is dispatched from it.
+     * The server outlives its senders: its owner stops every thread that sends through it
+     * (a router's forward, a facade's send) before destroying it, since a send touches the
+     * server's egress, its counters and the session until it returns.
      */
     ~slot_server_t();
 
@@ -1305,18 +1318,25 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
         std::atomic<std::uint32_t> tx_drops{0};  /**< @brief Frames the egress shed. */
     };
 
-    /** @brief A session that carries @ref session_counters_t: the base of every session of a
-     *         server constructed `counted`. */
-    struct counted_session_t : session_base_t {
-        session_counters_t counters; /**< @brief This tenancy's traffic. */
-    };
-
     /** @brief The traffic counters @p s carries, or null for a kind that keeps none (a TCP
-     *         session pays no bytes for them). Any thread. Not virtual: a sender may still be
-     *         in the server while its destructor runs, so the send path reads no vtable. */
-    [[nodiscard]] session_counters_t* counters_of(session_base_t& s) const noexcept {
-        return counted_ ? &static_cast<counted_session_t&>(s).counters : nullptr;
+     *         session pays no bytes for them). Asked by the stats walk and the driving
+     *         thread's flush, never on the send path: a kind counts what it sends through the
+     *         `sent` argument of @ref broadcast and the result of @ref send_session. */
+    [[nodiscard]] virtual session_counters_t* counters_of(session_base_t& s) const noexcept {
+        (void)s;
+        return nullptr;
     }
+
+    /** @brief Count @p r, the result of sending @p rec, into @p c : the record itself as
+     *         taken or shed, and every older frame it displaced or abandoned as shed. */
+    static void count_tx(session_counters_t& c, const egress_result_t& r,
+                         std::span<const ::iovec> rec) noexcept;
+
+    /** @brief The `sent` of a kind whose sessions keep no counters: nothing. */
+    struct ignore_sent_t {
+        /** @brief Count nothing. */
+        void operator()(session_base_t&, const egress_result_t&) const noexcept {}
+    };
 
     /** @brief A session closed holding the frames @p lost counts, by a socket error on its
      *         read when @p error (#3154). Called once per session from @ref teardown_slot;
@@ -1368,18 +1388,39 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
      * @param epoch The link's epoch the record is for (`link_epoch_t::of`, read at the send's
      *              entry): asked per session inside its egress; once the epoch has moved, the
      *              record is shed, counted.
+     * @param sent  Told each open session and what its egress did with the record, so a
+     *              kind that counts per session does so with no dispatch.
      */
+    template <class Sent = ignore_sent_t>
     void broadcast(std::span<const ::iovec> rec, const graph::value_t* value,
-                   const graph::delivery_lane_t& lane, std::uint32_t epoch);
+                   const graph::delivery_lane_t& lane, std::uint32_t epoch, Sent&& sent = Sent{}) {
+        // ONE shared frame for the whole fan-out, built only if some peer has to wait for it
+        // (ADR-0087 §2). No lock (#2263): the chain only ever grows and its slots are never
+        // freed, so a loaded slot stays walkable, and the egress role, not peers_m_, is what
+        // keeps a departing session's fd its own while a write is in it.
+        egress_once_t once([&] { return frame_of(rec, value); });
+        // A session accepted and not yet open takes nothing, a counted shed (#2970).
+        std::size_t unopened = 0;
+        for (session_base_t* s = first_.load(std::memory_order_acquire); s != nullptr;
+             s = s->next.load(std::memory_order_acquire)) {
+            if (s->open.load(std::memory_order_acquire))
+                sent(*s, send_one(*s, once, rec, lane, epoch_.word(), epoch));
+            else
+                unopened += s->fd.load(std::memory_order_relaxed) >= 0;
+        }
+        if (unopened != 0) count_unopened(unopened);
+    }
 
     /**
      * @brief Send one record to ONE session through its egress — the directed facades'
      *        door. Parameters as @ref broadcast; a departed session sheds, counted.
      * @param tenancy The generation of the session the record is for (#2911). Once the
      *                slot holds another generation the record is shed, counted.
+     * @return What the session's egress did with the record.
      */
-    void send_session(session_base_t& s, std::span<const ::iovec> rec, const graph::value_t* value,
-                      const graph::delivery_lane_t& lane, std::uint32_t tenancy);
+    egress_result_t send_session(session_base_t& s, std::span<const ::iovec> rec,
+                                 const graph::value_t* value, const graph::delivery_lane_t& lane,
+                                 std::uint32_t tenancy);
 
     /**
      * @brief A retained send's record laid out on the stack for @p server's `send_record`; a
@@ -1583,8 +1624,6 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
      *         on a build that carries no facet at all (#375), and that refusal has to work
      *         in the arm where the facet does not exist. */
     const bool peer_named_ = false;
-    /** @brief Every session is a @ref counted_session_t (@ref counters_of). */
-    const bool counted_ = false;
 
     /**
      * @brief The constructed mode AS THIS BUILD CAN HONOUR IT — the one predicate every
@@ -1633,9 +1672,12 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
      *         when @p s is idle, else the shared frame @p frame builds, in @p lane. Shed
      *         unless @p word, the session's generation or the link's epoch, still holds
      *         @p want. */
-    void send_one(session_base_t& s, function_ref_t<egress_frame_t*()> frame,
-                  std::span<const ::iovec> rec, const graph::delivery_lane_t& lane,
-                  const std::atomic<std::uint32_t>& word, std::uint32_t want);
+    egress_result_t send_one(session_base_t& s, function_ref_t<egress_frame_t*()> frame,
+                             std::span<const ::iovec> rec, const graph::delivery_lane_t& lane,
+                             const std::atomic<std::uint32_t>& word, std::uint32_t want);
+
+    /** @brief Count @p n sessions a broadcast found not yet open as shed (#2970). */
+    void count_unopened(std::size_t n) noexcept;
 };
 
 /**

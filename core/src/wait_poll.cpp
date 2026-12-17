@@ -148,8 +148,21 @@ void wait_module_t::detach(wait_source_t& s) noexcept {
     await_quiet(s);
 }
 
+namespace {
+/** @brief Flip @p bit of @p s 's interest to @p on ; true iff it moved. seq_cst. */
+bool flip_interest(wait_source_t& s, std::uint8_t bit, bool on) noexcept {
+    const std::uint8_t was =
+        on ? s.interest.fetch_or(bit) : s.interest.fetch_and(static_cast<std::uint8_t>(~bit));
+    return ((was & bit) != 0) != on;
+}
+}  // namespace
+
 void wait_module_t::want_write(wait_source_t& s, bool on) noexcept {
-    if (s.write.exchange(on, std::memory_order_acq_rel) != on) ring();
+    if (flip_interest(s, wait_source_t::kWrite, on)) ring();
+}
+
+void wait_module_t::pause_reads(wait_source_t& s, bool on) noexcept {
+    if (flip_interest(s, wait_source_t::kReadsPaused, on)) ring();
 }
 
 void wait_module_t::run() noexcept {
@@ -170,9 +183,9 @@ void wait_module_t::run() noexcept {
         for (wait_source_t* s = first; s != nullptr;
              s = link_of(*s).load(std::memory_order_relaxed)) {
             const int fd = s->fd.load(std::memory_order_relaxed);
-            const bool write = s->write.load(std::memory_order_acquire);
-            if (!(write && s->pauses_read)) FD_SET(fd, &rd);
-            if (write) FD_SET(fd, &wr);
+            const std::uint8_t i = s->interest.load(std::memory_order_acquire);
+            if (s->reads(i)) FD_SET(fd, &rd);
+            if ((i & wait_source_t::kWrite) != 0) FD_SET(fd, &wr);
             top = std::max(top, fd);
         }
         lock.unlock();

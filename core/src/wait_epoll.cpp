@@ -37,11 +37,12 @@ namespace {
 /** @brief Events taken per pass: a larger burst is served over several passes. */
 constexpr int kBatch = 16;
 
-/** @brief The `epoll` interest of @p s with write interest @p write : read interest too,
- *         unless the source pauses its reads while it waits to write. */
-epoll_event interest_of(wait_source_t& s, bool write) noexcept {
+/** @brief The `epoll` interest of @p s with interest bits @p i : read interest unless its
+ *         reads are paused, write interest when armed. */
+epoll_event interest_of(wait_source_t& s, std::uint8_t i) noexcept {
     epoll_event ev{};
-    ev.events = (write && s.pauses_read ? 0U : EPOLLIN | EPOLLRDHUP) | (write ? EPOLLOUT : 0U);
+    ev.events = (s.reads(i) ? EPOLLIN | EPOLLRDHUP : 0U) |
+                ((i & wait_source_t::kWrite) != 0 ? EPOLLOUT : 0U);
     ev.data.ptr = &s;
     return ev;
 }
@@ -58,12 +59,12 @@ epoll_event interest_of(wait_source_t& s, bool write) noexcept {
  * @return The first registration's result.
  */
 int register_interest(int ep, int op, wait_source_t& s, int fd) noexcept {
-    bool write = s.write.load(std::memory_order_acquire);
-    epoll_event ev = interest_of(s, write);
+    std::uint8_t i = s.interest.load(std::memory_order_acquire);
+    epoll_event ev = interest_of(s, i);
     const int rc = ::epoll_ctl(ep, op, fd, &ev);
-    for (bool now = s.write.load(); rc == 0 && now != write; now = s.write.load()) {
-        write = now;
-        ev = interest_of(s, write);
+    for (std::uint8_t now = s.interest.load(); rc == 0 && now != i; now = s.interest.load()) {
+        i = now;
+        ev = interest_of(s, i);
         ::epoll_ctl(ep, EPOLL_CTL_MOD, fd, &ev);
     }
     return rc;
@@ -142,14 +143,27 @@ void wait_module_t::detach(wait_source_t& s) noexcept {
     await_quiet(s);
 }
 
-void wait_module_t::want_write(wait_source_t& s, bool on) noexcept {
+namespace {
+/** @brief Flip @p bit of @p s 's interest to @p on and register the change on @p ep . */
+void flip_interest(int ep, wait_source_t& s, std::uint8_t bit, bool on) noexcept {
     // seq_cst flip and read: the other half of attach's store-buffering pair.
-    if (s.write.exchange(on) == on) return;
+    const std::uint8_t was =
+        on ? s.interest.fetch_or(bit) : s.interest.fetch_and(static_cast<std::uint8_t>(~bit));
+    if (((was & bit) != 0) == on) return;
     // No lock: `epoll_ctl` is safe against a concurrent wait, and the registration converges
     // with a crossing flip. It modifies the registered descriptor.
     // A source that is not attached (-1, EBADF) or not yet added (ENOENT) keeps the bit: its
-    // attach registers the flag as it then reads, and converges the same way.
-    (void)register_interest(fd_[0], EPOLL_CTL_MOD, s, s.registered.load());
+    // attach registers the interest as it then reads, and converges the same way.
+    (void)register_interest(ep, EPOLL_CTL_MOD, s, s.registered.load());
+}
+}  // namespace
+
+void wait_module_t::want_write(wait_source_t& s, bool on) noexcept {
+    flip_interest(fd_[0], s, wait_source_t::kWrite, on);
+}
+
+void wait_module_t::pause_reads(wait_source_t& s, bool on) noexcept {
+    flip_interest(fd_[0], s, wait_source_t::kReadsPaused, on);
 }
 
 void wait_module_t::run() noexcept {

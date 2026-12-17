@@ -156,13 +156,22 @@ struct wait_source_t {
      *         because a link's senders read it too (a server session's fd is this one).
      */
     std::atomic<int> fd{-1};
-    /** @brief Write interest, as last armed (@ref wait_module_t::want_write). */
-    std::atomic<bool> write{false};
-    /** @brief Read interest yields to write interest: while @ref write is armed the source is
+    /** @brief @ref interest : write interest is armed (@ref wait_module_t::want_write). */
+    static constexpr std::uint8_t kWrite = 1;
+    /** @brief @ref interest : reads are paused (@ref wait_module_t::pause_reads). */
+    static constexpr std::uint8_t kReadsPaused = 2;
+    /** @brief The interest as last set: @ref kWrite | @ref kReadsPaused . */
+    std::atomic<std::uint8_t> interest{0};
+    /** @brief Read interest yields to write interest: while @ref kWrite is armed the source is
      *         not waited on for reading, so a peer whose frames are held is not read until
      *         they drain, and TCP flow control slows it (receiver pays, #3154). Set by the owner
      *         before @ref wait_module_t::attach and never changed while attached. */
     bool pauses_read = false;
+
+    /** @brief Whether interest @p i waits on reading. */
+    [[nodiscard]] bool reads(std::uint8_t i) const noexcept {
+        return (i & kReadsPaused) == 0 && ((i & kWrite) == 0 || !pauses_read);
+    }
     /** @brief The lwIP adapter's: true while attached. Read and written only under the
      *         module's lock, which orders it: set by @ref wait_module_t::attach once the source
      *         is listed, cleared by @ref wait_module_t::disarm . An empty member on the
@@ -225,7 +234,7 @@ class wait_module_t {
     [[nodiscard]] bool ok() const noexcept { return fd_[0] >= 0 && fd_[1] >= 0; }
 
     /**
-     * @brief Start waiting on @p s : read interest, plus write interest when `s.write` is set.
+     * @brief Start waiting on @p s : the interest `s.interest` holds.
      *
      * Takes the module's lock and waits for no callback. A crossing @ref disarm of @p s lands
      * whole before it (a no-op) or whole after it (the source is off the wait). On `epoll` it
@@ -279,6 +288,15 @@ class wait_module_t {
      * next pass rebuilds its set anyway; from any other thread it rings once.
      */
     void want_write(wait_source_t& s, bool on) noexcept;
+
+    /**
+     * @brief Pause or resume read interest on @p s , whatever its write interest: a paused
+     *        source is not waited on for reading, so a level-triggered wait does not report
+     *        bytes its owner will not read yet. Any thread, the same way as @ref want_write ;
+     *        the flip is seq_cst, so an owner that pauses and then looks at what it waits
+     *        for pairs with a thread that changes that and then looks at the pause.
+     */
+    void pause_reads(wait_source_t& s, bool on) noexcept;
 
     /**
      * @brief Dispatch ready sources until @ref stop is called. The caller's thread is the node's

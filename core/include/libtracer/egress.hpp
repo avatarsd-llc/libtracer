@@ -293,6 +293,7 @@ struct egress_result_t {
 struct egress_closed_t {
     std::uint32_t lost = 0; /**< @brief Frames still held: on the wire or waiting in a lane. */
     bool cut = false;       /**< @brief A failed write cut a frame mid-way before the close. */
+    bool gone = false;      /**< @brief A write found the socket dead before the close. */
 };
 
 /**
@@ -355,10 +356,14 @@ class egress_peer_t {
     }
     /** @brief A frame waits or is being written: a sender holds the writer role, a lane holds
      *         a frame, or one is held for the socket (#3154). A reader that answers what it
-     *         reads waits for this to clear, so no reply of its own is shed. Any thread. */
+     *         reads waits for this to clear, so no reply of its own is shed. Never true once a
+     *         write found the socket dead: the reader then reads the end. Any thread, seq_cst
+     *         (a reader that pauses on it pairs with a writer that lets it go). */
     [[nodiscard]] bool busy() const noexcept {
-        return (role_.load(std::memory_order_acquire) & kWriter) != 0 ||
-               tail_.load(std::memory_order_acquire) != nullptr || wants_write();
+        const std::uint8_t r = role_.load(std::memory_order_seq_cst);
+        return (r & kGone) == 0 &&
+               ((r & kWriter) != 0 || tail_.load(std::memory_order_seq_cst) != nullptr ||
+                held_.load(std::memory_order_seq_cst));
     }
     /** @brief The peer is closed: never opened (@ref egress_t::open), or closed since
      *         (@ref egress_t::close). */
@@ -375,6 +380,9 @@ class egress_peer_t {
     static constexpr std::uint8_t kLaneWait = 8; /**< @brief A sender sleeps for `kLanes`. */
     /** @brief A failed write cut a frame of this session mid-way; cleared by the next open. */
     static constexpr std::uint8_t kCut = 16;
+    /** @brief A write found this session's socket dead: nothing more is drained, and what
+     *         still waits is the close's to count. Cleared by the next open. */
+    static constexpr std::uint8_t kGone = 32;
 
     /**
      * @brief One vertex's ring toward this peer: FIFO inside, one block from the link's
@@ -400,7 +408,7 @@ class egress_peer_t {
     egress_frame_t* wire_ = nullptr; /**< @brief The frame being written (writer only). */
     std::uint32_t off_ = 0;          /**< @brief Bytes of `wire_` on the wire (writer only). */
     std::atomic<std::uint8_t> role_{kClosed}; /**< @brief `kWriter` | `kClosed` | `kLanes` |
-                                                           `kLaneWait`. */
+                                                           `kLaneWait` | `kCut` | `kGone`. */
     std::atomic<bool> held_{false};           /**< @brief @ref wants_write. */
 };
 
@@ -497,7 +505,8 @@ class egress_t {
             bool held = false;
             if (s.failed) {
                 ++r.shed;
-                r.condemn = cut(p, s.moved != 0);  // a frame cut off by a dead socket
+                // A frame cut off, or a dead socket: either way it is shut, so its read ends.
+                r.condemn = cut(p, s.moved != 0) | gone(p, s.gone);
             } else if (s.held) {
                 // Cut short: the rest waits on the wire, so the stream never desyncs.
                 if (egress_frame_t* const f = frame()) {
@@ -605,7 +614,8 @@ class egress_t {
             r = p.role_.load(std::memory_order_acquire);
         }
         egress_closed_t out{.lost = p.wire_ != nullptr ? 1U : 0U,
-                            .cut = (r & egress_peer_t::kCut) != 0};
+                            .cut = (r & egress_peer_t::kCut) != 0,
+                            .gone = (r & egress_peer_t::kGone) != 0};
         egress_frame_t::release(std::exchange(p.wire_, nullptr));
         p.off_ = 0;
         // The lane lock once, empty: a pusher that read the peer open under it has finished
@@ -651,6 +661,14 @@ class egress_t {
     static bool cut(egress_peer_t& p, bool cut) noexcept {
         if (cut) p.role_.fetch_or(egress_peer_t::kCut, std::memory_order_relaxed);
         return cut;
+    }
+
+    /** @brief @p gone , marked on @p p when true: the caller holds the writer role and a write
+     *         found the socket dead. Released with the role, seq_cst, for @ref
+     *         egress_peer_t::busy . */
+    static bool gone(egress_peer_t& p, bool gone) noexcept {
+        if (gone) p.role_.fetch_or(egress_peer_t::kGone, std::memory_order_relaxed);
+        return gone;
     }
 
     /** @brief Take the writer role on a peer that is open and not being written, whoever
@@ -811,10 +829,12 @@ class egress_t {
     void drain_owned(egress_peer_t& p, Write&& write, function_ref_t<void()> condemn, Arm&& arm,
                      egress_result_t& r, bool held = false, std::uint16_t lost = 0,
                      bool drained = false) {
-        for (bool dead = false;;) {
+        for (;;) {
             std::size_t moved = 0;
-            while (!held && !dead && !std::exchange(drained, false) &&
-                   (p.role_.load(std::memory_order_relaxed) & egress_peer_t::kClosed) == 0) {
+            // Nothing is drained into a closed peer, nor into a socket a write found dead.
+            constexpr std::uint8_t kStop = egress_peer_t::kClosed | egress_peer_t::kGone;
+            while (!held && !std::exchange(drained, false) &&
+                   (p.role_.load(std::memory_order_relaxed) & kStop) == 0) {
                 if (p.wire_ == nullptr) {
                     p.wire_ = pop(p);
                     p.off_ = 0;
@@ -827,13 +847,12 @@ class egress_t {
                 held = s.held;  // the socket is full: the frame waits for it
                 if (held) break;
                 // A failed write abandons its frame. A refused call leaves the socket fine, so the
-                // drain goes on; a dead socket stops it, and what still waits is left for the
-                // session's close to count (#3154), not shed one by one here.
+                // drain goes on. A dead socket stops it and is shut, cut frame or not, so the
+                // session's read ends and its close counts what still waits (#3154).
                 if (s.failed) {
                     ++r.shed;
                     ++r.abandoned;
-                    r.condemn |= cut(p, p.off_ != 0);  // cut off mid-frame
-                    dead = s.gone;
+                    r.condemn |= cut(p, p.off_ != 0) | gone(p, s.gone);
                 }
                 egress_frame_t::release(std::exchange(p.wire_, nullptr));
                 p.off_ = 0;
@@ -853,7 +872,7 @@ class egress_t {
                 park_wake(p.role_);  // a teardown waits for exactly this
                 return;
             }
-            if (held || dead) return;  // the waiter, or the next send, resumes it
+            if (held || (was & egress_peer_t::kGone) != 0) return;  // the waiter resumes it
             if (p.tail_.load(std::memory_order_seq_cst) == nullptr || !claim(p)) return;
         }
     }

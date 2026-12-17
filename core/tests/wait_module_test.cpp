@@ -263,7 +263,7 @@ void test_disarm_no_later_callback() {
     driven_t d;
     counted_t c;
     counted_t barrier;
-    c.src.write.store(true);
+    c.src.interest.store(tr::net::wait_source_t::kWrite);
     check(d.module.attach(barrier.src), "the barrier attaches");
     const auto later_pass = [&] {
         const int before = barrier.reads.load();
@@ -316,7 +316,7 @@ void test_write_interest_converges() {
     // the flag set with no write turn to come: the spin's bound catches it.
     const auto disarmed = [&] {
         const auto until = std::chrono::steady_clock::now() + 2s;
-        while (x.c.src.write.load())
+        while ((x.c.src.interest.load() & tr::net::wait_source_t::kWrite) != 0)
             if (std::chrono::steady_clock::now() > until) return false;
         return true;
     };

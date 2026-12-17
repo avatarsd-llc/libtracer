@@ -153,7 +153,7 @@ std::pair<::iovec*, std::size_t> build_server_iov(
  * carries. WS reads the shared rule with ONE addition of its own: the slot is
  * published NOT-open and opens only once its `101` is on the wire (`read_handshake` below).
  */
-struct ws_server_transport_t::session_t : slot_server_t::counted_session_t {
+struct ws_server_transport_t::session_t : slot_server_t::session_base_t {
     /** @brief Draw the handshake buffer from @p src — the server's session store (#1780) —
      *         and the fragment chain from @p rx, the server's rx source. */
     session_t(mem::block_source_t& src, mem::block_source_t& rx) noexcept
@@ -163,9 +163,10 @@ struct ws_server_transport_t::session_t : slot_server_t::counted_session_t {
      *         No read-ahead, so one read completes at most @ref kFramesPerRead frames, and a
      *         pass stops reading once the session's egress holds a frame (#3154). */
     frame_ingress_t<ws::kMaxClientFrameHeader, 0> ingress;
-    ws_rx_frame_t frame;      /**< @brief The header of the frame being received. */
-    ws_assembler_t assembler; /**< @brief RFC 6455 fragment reassembly. */
-    peer_endpoint_t endpoint; /**< @brief The directed facade `peer_link` returns. */
+    ws_rx_frame_t frame;         /**< @brief The header of the frame being received. */
+    ws_assembler_t assembler;    /**< @brief RFC 6455 fragment reassembly. */
+    peer_endpoint_t endpoint;    /**< @brief The directed facade `peer_link` returns. */
+    session_counters_t counters; /**< @brief This tenancy's traffic (#2152). */
 };
 
 /**
@@ -256,7 +257,7 @@ struct ws_server_transport_t::framing_t {
 ws_server_transport_t::ws_server_transport_t(std::uint16_t bind_port,
                                              const ws_server_config_t& config)
     : stream_server_base_t(config.max_peers, config.peer_named, config.memory.io_or_default(),
-                           config.memory.state_or_default(), config.wait, true),
+                           config.memory.state_or_default(), config.wait),
       backend_(config.memory.rx) {
     max_frame_ = length_prefix_framer_t::configured_cap(config.max_frame);  // tighten-only (#1035)
     max_handshake_ = handshake_cap(config.max_handshake);                   // tighten-only (#934)
@@ -382,10 +383,14 @@ void ws_server_transport_t::send_record(session_base_t* to,
     // Every idle peer writes this ONE gather (read-only, #932), and a peer that has to wait
     // gets one shared frame of it in that vertex's ring; sheds and stalls are counted.
     const std::span<const ::iovec> rec(vec, n);
+    // Every session here is a session_t: its counters are counted with no dispatch.
+    const auto count = [rec](session_base_t& s, const egress_result_t& r) {
+        count_tx(static_cast<session_t&>(s).counters, r, rec);
+    };
     if (to == nullptr)
-        broadcast(rec, value, lane, tenancy);
-    else
-        send_session(*to, rec, value, lane, tenancy);  // shed unless it is still this generation
+        broadcast(rec, value, lane, tenancy, count);
+    else  // shed unless it is still this generation
+        count(*to, send_session(*to, rec, value, lane, tenancy));
 }
 
 void ws_server_transport_t::peer_endpoint_t::send(std::span<const std::byte> frame) {
@@ -432,12 +437,13 @@ read_end_t ws_server_transport_t::on_readable(session_base_t& base, int fd) {
     // always has room for: no reply is shed. Each read is charged kFramesPerRead of the
     // pass's credit, so one busy peer takes at most two reads of the driver; the rest waits
     // for the next pass, and in TCP meanwhile (#3154). An egress busy on another thread
-    // leaves the bytes unread: the wait reports them again on its next pass.
+    // pauses the session's reads on the wait until that writer lets the egress go idle.
     read_end_t got = read_end_t::MORE;
-    for (int credit = kEgressControlDepth;
-         got == read_end_t::MORE && credit >= kFramesPerRead && !s.egress.busy();
-         credit -= kFramesPerRead)
+    for (int credit = kEgressControlDepth; got == read_end_t::MORE && credit >= kFramesPerRead;
+         credit -= kFramesPerRead) {
+        if (s.egress.busy() && pause_reads_while_busy(s, s.egress)) return read_end_t::DRAINED;
         got = s.ingress.read(fd, *backend_, framing);
+    }
     return got;
 }
 
@@ -550,10 +556,15 @@ ws_server_transport_t::stats_t ws_server_transport_t::stats() const noexcept {
             .socket_error = error_.load(std::memory_order_relaxed)};
 }
 
+slot_server_t::session_counters_t* ws_server_transport_t::counters_of(
+    session_base_t& s) const noexcept {
+    return &static_cast<session_t&>(s).counters;
+}
+
 void ws_server_transport_t::on_closed(const egress_closed_t& lost, bool error) noexcept {
     lost_.fetch_add(lost.lost, std::memory_order_relaxed);
     cut_.fetch_add(lost.cut ? 1U : 0U, std::memory_order_relaxed);
-    error_.fetch_add(!lost.cut && error ? 1U : 0U, std::memory_order_relaxed);
+    error_.fetch_add(!lost.cut && (error || lost.gone) ? 1U : 0U, std::memory_order_relaxed);
 }
 
 std::string_view ws_server_transport_t::peer_subject(peer_handle_t peer,
@@ -578,8 +589,9 @@ void ws_server_transport_t::control(session_t& s, ws::opcode_t op,
     std::array<std::byte, ws::kMaxServerControlFrame> frame_bytes{};
     const std::size_t len = ws::encode_server_control(frame_bytes, op, payload);
     const ::iovec v{frame_bytes.data(), len};
-    send_session(s, std::span<const ::iovec>(&v, 1), nullptr, {},
-                 s.gen_seq.load(std::memory_order_relaxed));
+    const std::span<const ::iovec> rec(&v, 1);
+    count_tx(s.counters,
+             send_session(s, rec, nullptr, {}, s.gen_seq.load(std::memory_order_relaxed)), rec);
 }
 
 void ws_server_transport_t::close_with(session_t& s, std::uint16_t code, bool shut) {
