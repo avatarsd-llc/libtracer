@@ -631,7 +631,10 @@ void ws_server_transport_t::close_with(session_t& s, std::uint16_t code, bool sh
     // control frame's bound.
     std::array<std::byte, 2 + kMaxCloseReason> payload{std::byte(code >> 8),
                                                        std::byte(code & 0xFFU)};
-    const std::size_t len = std::min(reason.size(), kMaxCloseReason);
+    std::size_t len = std::min(reason.size(), kMaxCloseReason);
+    // A cut inside a UTF-8 sequence backs off to its first byte: a reason must be valid UTF-8
+    // (RFC 6455 §5.5.1), and a browser fails the connection on one that is not.
+    while (len < reason.size() && (static_cast<std::uint8_t>(reason[len]) & 0xC0U) == 0x80U) --len;
     std::copy_n(reinterpret_cast<const std::byte*>(reason.data()), len, payload.data() + 2);
     if (!s.egress.closed())
         control(s, ws::opcode_t::CLOSE, std::span<const std::byte>(payload.data(), 2 + len));

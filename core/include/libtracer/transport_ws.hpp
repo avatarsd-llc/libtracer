@@ -155,8 +155,8 @@ struct ws_admission_seam_t {
     /** @brief The reason that close carries after its code, which a browser reads as
      *         `CloseEvent.reason` (a retry hint, for example). At most
      *         `ws_server_transport_t::kMaxCloseReason` (123) bytes of UTF-8: a longer one is
-     *         cut there, so keep it ASCII or within the bound. Empty: the code alone. Viewed,
-     *         not copied: the bytes must outlive the server. */
+     *         cut there, at the last whole character. Empty: the code alone. Viewed, not
+     *         copied: the bytes must outlive the server. */
     std::string_view refusal_close_reason{};
 };
 

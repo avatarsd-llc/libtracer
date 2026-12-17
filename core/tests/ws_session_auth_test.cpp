@@ -15,7 +15,6 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
-#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cerrno>
@@ -218,24 +217,30 @@ void test_refuse_after_upgrade() {
 
 void test_refusal_reason() {
     std::printf("-- the refusal close carries the configured reason after its code\n");
-    for (const std::size_t len : {std::size_t{18}, std::size_t{200}}) {
+    // 121 ASCII bytes then a 3-byte character: the 123-byte bound falls inside it.
+    const std::string straddle = std::string(121, 'r') + "\xE2\x82\xAC" + "tail";
+    const struct {
+        std::string reason;
+        std::string want;
+        const char* what;
+    } cases[] = {
+        {"busy; retry in 5 s", "busy; retry in 5 s", "the reason follows it"},
+        {std::string(200, 'r'), std::string(123, 'r'), "a reason past 123 B is cut there"},
+        {straddle, std::string(121, 'r'), "a cut inside a UTF-8 character backs off before it"},
+    };
+    for (const auto& k : cases) {
         app_t app;
         app.verdict = ws_admission_t::REFUSE_AFTER_UPGRADE;
-        const std::string reason =
-            len == 18 ? std::string("busy; retry in 5 s") : std::string(len, 'r');
         tr::net::ws_server_config_t cfg = config_of(app);
-        cfg.admission.refusal_close_reason = reason;
+        cfg.admission.refusal_close_reason = k.reason;
         ws_server_transport_t server{0, cfg};
         client_t c{server.local_port()};
         check(c.upgraded(), "the 101 went out");
         const client_t::frame_t f = c.next();
-        const std::size_t want = std::min(len, ws_server_transport_t::kMaxCloseReason);
-        check(f.op == 0x8 && f.payload.size() == 2 + want, "a CLOSE of the code and the reason");
-        check(f.payload.size() >= 2 && std::uint8_t(f.payload[0]) == 0x03 &&
+        check(f.op == 0x8 && f.payload.size() >= 2 && std::uint8_t(f.payload[0]) == 0x03 &&
                   std::uint8_t(f.payload[1]) == 0xF5,
-              "the code is the default 1013");
-        check(f.payload.substr(2) == reason.substr(0, want),
-              len == 18 ? "the reason follows it" : "a reason past 123 B is cut there");
+              "a CLOSE with the default 1013");
+        check(f.payload.size() >= 2 && f.payload.substr(2) == k.want, k.what);
         check(c.closed(), "and the connection ended");
     }
 }

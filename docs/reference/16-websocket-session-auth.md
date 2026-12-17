@@ -228,20 +228,26 @@ application's `now` and the due time the last check answered. Three patterns, in
 ```cpp
 // Busy refusal and a soft peer reserve: the hook sees the request before the 101.
 constexpr std::size_t kTabs = 6, kReserved = 2, kSpare = 1;  // max_peers = 9
-std::size_t g_tabs = 0;  // the app counts its own admits and its own departures
+std::size_t g_tabs = 0;  // served tabs: raised on ACCEPT, recounted from the server each pass
 
 ws_admission_t admit(void*, int, std::span<const std::byte> request) {
     if (is_peer_node(request)) return ws_admission_t::ADMIT_AUTHENTICATED;  // header credential
     if (g_tabs >= kTabs) return ws_admission_t::REFUSE_AFTER_UPGRADE;  // 1013, with a reason
-    ++g_tabs;  // the application decrements it when that tab's session departs
-    return ws_admission_t::ADMIT;
+    return ws_admission_t::ADMIT;  // pending until its credential frame
+}
+
+ws_auth_result_t auth(void*, int, std::span<const std::byte> credential) {
+    if (!credential_ok(credential)) return {.verdict = ws_auth_verdict_t::REJECT};
+    ++g_tabs;  // served from here on
+    return {.verdict = ws_auth_verdict_t::ACCEPT, .subject = "tab"};
 }
 
 wait_module_t wait;
 ws_server_transport_t web{80, {.max_peers = kTabs + kReserved + kSpare,
                                .wait = &wait,
                                .admission = {.fn = &admit,
-                                             .refusal_close_reason = "busy; retry in 5 s"}}};
+                                             .refusal_close_reason = "busy; retry in 5 s"},
+                               .auth = {.fn = &auth}}};
 
 void app_loop() {  // the application's one task
     std::uint64_t check_at = 0;
@@ -249,11 +255,15 @@ void app_loop() {  // the application's one task
         const std::uint64_t now = app_now_ms();  // the application's clock, not libtracer's
         if (now >= check_at) {
             (void)web.sweep(now, now - kFrozenWindowMs);
-            check_at = now + kAuthWindowMs / 2;  // every half auth window is enough
+            check_at = now + config_t::kWsAuthWindow / 2;  // every half auth window is enough
         }
         const std::uint64_t due = std::min(check_at, app_next_due());
-        if (!wait.run_once(static_cast<std::uint32_t>(due - std::min(due, now))))
+        const std::uint64_t wait_ms = due - std::min(due, now);
+        if (!wait.run_once(static_cast<std::uint32_t>(
+                std::min<std::uint64_t>(wait_ms, wait_module_t::kWaitForever))))
             break;  // stop() was called
+        g_tabs = 0;  // a departed tab leaves the count here
+        web.enumerate_peer_stats([](const auto& p) { g_tabs += p.subject == "tab"; });
         app_work();  // the application's own sockets can be sources on `wait` too
     }
 }
@@ -266,11 +276,17 @@ void app_loop() {  // the application's one task
   can carry no code. Leaving `kSpare` slots above the application's own limit lets the hook
   refuse after the upgrade instead: `1013` and the reason. Each spare costs one session while
   the refusal goes out.
-- **The peer reserve is soft.** The hook keeps `kReserved` slots free of tabs, so a peer node
-  finds one. Before its request is read a connection already holds a slot, so a burst of tab
-  connects can hold the reserved slots for as long as their handshakes take; the liveness
-  check's frozen-peer rule closes one that stops sending its request. A guarantee would need
-  the peer nodes on a listener of their own.
+- **The tab count.** It counts served tabs only: a tab is counted when its credential is
+  accepted, and the recount after each pass drops the ones that departed. A pending session
+  is never listed, so a tab that fails its credential, expires with `4408` or drops before it
+  is accepted never enters the count and never leaks it.
+- **The peer reserve is soft.** The hook keeps `kReserved` slots free of served tabs, so a
+  peer node finds one. Pending tabs are not in the count: up to `max_peers` sessions can be
+  pending at once, each for at most the auth window, and a connection holds a slot even
+  before its request is read. A burst of tab connects can hold the reserved slots for that
+  long; the liveness check closes a pending one at the auth window and one that stops sending
+  its request by the frozen-peer rule. A guarantee would need the peer nodes on a listener of
+  their own.
 
 ## Observability
 
