@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
-"""The ADR-0079 store sweep's DETERMINISTIC columns, banked and warn-ratcheted (#1428).
+"""The ADR-0079 store sweep's DETERMINISTIC columns, banked and ratcheted (#1428).
 
 `bench_store_sweep` landed diagnostic-only (#941 / PR #1427). ADR-0079 §Verification asks
 for "a standing bench so a regression in any configuration is visible, and so a future
@@ -18,7 +18,7 @@ Two columns, both deterministic by construction:
     workload and the topology and not of the scheduler. Measured byte-identical across
     five invocations taken at a 1-minute load average of 32.7 on a 31-CPU host — i.e.
     the column does not move even when the machine does. It is banked as a series AND
-    carries a pinned warn-first ratchet (`bench/store_sweep_pins.json`).
+    carries a pinned ratchet (`bench/store_sweep_pins.json`).
   * **The T=1 latency cell** of each (arm, leg), best-of-rounds over the ABBA-interleaved
     tags. Banked as a series and watched by `store_guard.py drift` against a rolling
     best-of-window baseline. It is deliberately NOT pinned: an exact pin on a TIMED
@@ -43,11 +43,13 @@ Both are REFUSED rather than merely unused: a pin naming a non-gateable metric f
 gate (see `GATEABLE`), and rows from either excluded family are counted and announced as
 dropped, so a reader of CI output sees the exclusion happen instead of inferring it.
 
-STAGING (read this before assuming a number here is enforced). The ratchet is
-warn-first, exactly like the RAM census it is modelled on, and
-`bench/store_sweep_pins.json` carries the activation criterion next to the pins it
-governs, because prose beside a passing gate rots. It also PRE-DECLARES the step every
-pinned `used()` figure takes when ADR-0079 Stage 2 (#843, gated on #1285) moves vertex
+ENFORCEMENT. The ratchet runs in fail mode (#2414, fail on growth at today's ceiling).
+A `used_total` row carries a `ceiling` beside its `value`: the gate fails on any cell
+above the ceiling, and the value is the target #3156 (attribute and reduce store
+occupancy growth) reduces toward, so the growth above the target stays recorded as owed
+instead of becoming the baseline. `bench/store_sweep_pins.json` carries that rule next
+to the pins it governs, because prose beside a passing gate rots. It also PRE-DECLARES
+the step every pinned `used()` figure takes when ADR-0079 Stage 2 (#843, gated on #1285) moves vertex
 placement onto the injected store — a series started now would otherwise flag that as a
 regression on the very PR that closes the gap.
 
@@ -282,9 +284,20 @@ def _cmd_emit(args: argparse.Namespace) -> int:
 def _emit_pins(totals: dict[tuple[str, int], dict[str, int]], pins: dict,
                toolchain: str) -> int:
     """@brief Print the measured pin file — the re-pin helper, and the Stage-2 path."""
-    fresh = [{"arm": arm, "threads": T, "metric": metric, "value": cell[metric]}
-             for (arm, T), cell in sorted(totals.items())
-             for metric in GATEABLE if arm != kNoStoreArm]
+    # A row carrying a ceiling keeps its target: the measurement lands in the ceiling, so a
+    # re-pin can never turn growth owed to #3156 into the target it is owed against. A
+    # cell measured at or below its target has paid what it owed and drops the ceiling.
+    held = {(p["arm"], int(p["threads"]), p["metric"]): p for p in pins["pins"]}
+    fresh = []
+    for (arm, T), cell in sorted(totals.items()):
+        for metric in GATEABLE:
+            if arm == kNoStoreArm:
+                continue
+            row = {"arm": arm, "threads": T, "metric": metric, "value": cell[metric]}
+            old = held.get((arm, T, metric), {})
+            if "ceiling" in old and cell[metric] > old["value"]:
+                row.update(value=old["value"], ceiling=cell[metric])
+            fresh.append(row)
     print(json.dumps({**pins, "toolchain": toolchain, "pins": fresh}, indent=2))
     return 0
 
@@ -359,17 +372,24 @@ def _cmd_gate(args: argparse.Namespace) -> int:
     drifted: list[str] = []
     table: list[str] = []
     for r in rows:
-        got, want, band = r["measured"], r["value"], ram_census.band_for(r, pins)
+        # A row with a `ceiling` is gated against it, and its `value` is the target the
+        # owed reduction works toward (#3156): the growth above the target is recorded,
+        # never accepted, and any growth past the ceiling is still growth.
+        got, want = r["measured"], r.get("ceiling", r["value"])
+        band = ram_census.band_for({**r, "value": want}, pins)
         delta = got - want
         mark = "ok" if abs(delta) <= band else ("GREW" if delta > 0 else "SHRANK")
-        table.append(f"  {pin_key(r)}\t{got}\tpinned {want}\t{delta:+d}\t"
-                     f"(band ±{band})\t{mark}")
+        owed = (f"\towes {got - r['value']} to target {r['value']}"
+                if "ceiling" in r and got > r["value"] else "")
+        table.append(f"  {pin_key(r)}\t{got}\t{'ceiling' if 'ceiling' in r else 'pinned'} "
+                     f"{want}\t{delta:+d}\t(band ±{band})\t{mark}{owed}")
         if mark == "GREW":
             drifted.append(f"{pin_key(r)} grew {delta} ({want} -> {got}), past the "
                            f"±{band} band")
         elif mark == "SHRANK":
             drifted.append(f"{pin_key(r)} shrank {-delta} ({want} -> {got}) — an "
-                           f"improvement: RE-PIN to {got}")
+                           f"improvement: lower the "
+                           f"{'ceiling' if 'ceiling' in r else 'pin'} to {got}")
     print("\n".join(table))
     print(f"  (latency cells banked, never pinned: {len(lat_best(lat))} — a timed column "
           f"pinned to an exact value reds on the host; store_guard.py drift watches them)")
@@ -401,7 +421,7 @@ def main(argv: list[str] | None = None) -> int:
                    help="customSmallerIsBetter JSON to append the sweep metrics to")
     e.set_defaults(func=_cmd_emit)
 
-    g = sub.add_parser("gate", help="warn-first store-occupancy drift check")
+    g = sub.add_parser("gate", help="store-occupancy drift check")
     g.add_argument("--sweep-raw", help="run_store_sweep.sh transcript")
     g.add_argument("--pins", default=str(HERE / "store_sweep_pins.json"))
     g.add_argument("--mode", choices=("warn", "fail"), default="warn")
