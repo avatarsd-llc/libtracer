@@ -382,6 +382,19 @@ void release_park() {
     g_park.cv.notify_all();
 }
 
+/** @brief Whether @p e 's server lists a served session within 5 s: the client sees its 101
+ *         before the server marks the session open, and a broadcast skips it until then. */
+bool served(echo_server_t& e) {
+    const auto deadline = std::chrono::steady_clock::now() + 5s;
+    for (;;) {
+        std::size_t n = 0;
+        e.server.enumerate_peers([&](std::string_view) { ++n; });
+        if (n == 1) return true;
+        if (std::chrono::steady_clock::now() >= deadline) return false;
+        std::this_thread::sleep_for(2ms);
+    }
+}
+
 /** @brief The process's CPU time. */
 std::chrono::nanoseconds cpu_now() {
     timespec ts{};
@@ -399,6 +412,7 @@ void paused_read_does_not_spin_case() {
     echo_server_t e;
     const int fd = tcp_connect(e.server.local_port());
     check(fd >= 0 && handshake(fd), "the client is upgraded");
+    check(served(e), "and its session served");
     arm_park(0);
     std::thread holder([&] {
         t_park_here = true;  // this thread's write holds the writer role until released
@@ -433,6 +447,7 @@ void dead_between_frames_case() {
     echo_server_t e;
     const int fd = tcp_connect(e.server.local_port());
     check(fd >= 0 && handshake(fd), "the client is upgraded");
+    check(served(e), "and its session served");
     arm_park(ECONNRESET);
     std::thread holder([&] {
         t_park_here = true;  // fails as a dead socket once released, before its first byte
