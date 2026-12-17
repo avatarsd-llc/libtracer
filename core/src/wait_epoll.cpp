@@ -16,9 +16,11 @@
 #include <sys/eventfd.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <array>
 #include <cassert>
 #include <cerrno>
+#include <climits>
 #include <cstdint>
 #include <mutex>
 
@@ -95,8 +97,7 @@ wait_module_t::wait_module_t() noexcept {
 }
 
 wait_module_t::~wait_module_t() {
-    for (const int fd : fd_)
-        if (fd >= 0) ::close(fd);
+    for (const int fd : fd_) ::close(fd);  // -1 for one that never opened: EBADF, nothing closed
 }
 
 bool wait_module_t::attach(wait_source_t& s) noexcept {
@@ -166,22 +167,23 @@ void wait_module_t::pause_reads(wait_source_t& s, bool on) noexcept {
     flip_interest(fd_[0], s, wait_source_t::kReadsPaused, on);
 }
 
-void wait_module_t::run() noexcept {
+bool wait_module_t::run_once(std::uint32_t timeout_ms) noexcept {
+    if (stopping_.load()) return false;
     const callback_thread_scope_t delivering;
     std::array<epoll_event, kBatch> ev;
-    while (!stopping_.load()) {
-        const std::uint32_t seen = gen_.load();
-        const int n = ::epoll_wait(fd_[0], ev.data(), kBatch, -1);
-        // No lock across a callback; a detach since `seen` stops the batch, and the sources
-        // still ready come back next pass.
-        for (int i = 0; i < n; ++i) {
-            auto* const s = static_cast<wait_source_t*>(ev[static_cast<std::size_t>(i)].data.ptr);
-            const std::uint32_t e = ev[static_cast<std::size_t>(i)].events;
-            if (s != nullptr &&
-                !fire_marked(*s, seen, [s, e] { s->fire(s->ctx, *s, ready_of(e)); }))
-                break;
-        }
+    const std::uint32_t seen = gen_.load();
+    // The caller's timeout, read from no clock: a pass that finds nothing ready returns.
+    const int n = ::epoll_wait(fd_[0], ev.data(), kBatch,
+                               static_cast<int>(std::min<std::uint32_t>(timeout_ms, INT_MAX)));
+    // No lock across a callback; a detach since `seen` stops the batch, and the sources
+    // still ready come back next pass.
+    for (int i = 0; i < n; ++i) {
+        auto* const s = static_cast<wait_source_t*>(ev[static_cast<std::size_t>(i)].data.ptr);
+        const std::uint32_t e = ev[static_cast<std::size_t>(i)].events;
+        if (s != nullptr && !fire_marked(*s, seen, [s, e] { s->fire(s->ctx, *s, ready_of(e)); }))
+            break;
     }
+    return true;
 }
 
 void wait_module_t::stop() noexcept {

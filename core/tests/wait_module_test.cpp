@@ -552,6 +552,64 @@ void test_fallback_thread_is_idle() {
 
 }  // namespace
 
+/** @brief One pass with nothing ready returns at its timeout, and a stopped module's pass
+ *         returns at once with false (#2152). */
+void test_run_once_times_out() {
+    std::printf("-- run_once returns within its timeout when nothing is ready\n");
+    tr::net::wait_module_t m;
+    counted_t c;
+    check(m.attach(c.src), "an idle source attaches");
+    check(m.run_once(0), "a zero timeout only looks");  // takes the attach's wake, if any
+    const auto t0 = std::chrono::steady_clock::now();
+    check(m.run_once(100), "a pass that finds nothing returns true");
+    const auto dt = std::chrono::steady_clock::now() - t0;
+    check(dt >= 80ms && dt < 1s, "it waited about its 100 ms timeout, not forever");
+    check(c.reads.load() == 0 && c.writes.load() == 0, "and fired nothing");
+    (void)::send(c.pair[1], "x", 1, 0);
+    for (int i = 0; i < 3 && c.reads.load() == 0; ++i) (void)m.run_once(1000);
+    check(c.reads.load() == 1, "a ready source is dispatched by the pass");
+    m.stop();
+    const auto t1 = std::chrono::steady_clock::now();
+    check(!m.run_once(5000), "after stop, a pass answers false");
+    check(std::chrono::steady_clock::now() - t1 < 1s, "at once");
+    m.detach(c.src);
+}
+
+/** @brief A wake from another thread ends a pass's wait before its timeout (#2152): a stop,
+ *         which rings the doorbell, and an armed write interest. */
+void test_run_once_woken() {
+    std::printf("-- a wake from another thread ends run_once's wait early\n");
+    {
+        tr::net::wait_module_t m;
+        check(m.run_once(0), "a first pass only looks");
+        std::thread stopper([&] {
+            std::this_thread::sleep_for(50ms);
+            m.stop();
+        });
+        const auto t0 = std::chrono::steady_clock::now();
+        check(m.run_once(5000), "the pass the doorbell woke returns true");
+        check(std::chrono::steady_clock::now() - t0 < 1s, "well before its 5 s timeout");
+        check(!m.run_once(5000), "and the next answers false");
+        stopper.join();
+    }
+    tr::net::wait_module_t m;
+    counted_t c;
+    check(m.attach(c.src), "attached");
+    check(m.run_once(0), "the attach's wake is taken");
+    std::thread armer([&] {
+        std::this_thread::sleep_for(50ms);
+        m.want_write(c.src, true);
+    });
+    const auto t0 = std::chrono::steady_clock::now();
+    for (int i = 0; i < 3 && c.writes.load() == 0; ++i) (void)m.run_once(5000);
+    check(std::chrono::steady_clock::now() - t0 < 1s,
+          "a write armed elsewhere ended the wait early");
+    check(c.writes.load() > 0, "and its write turn came");
+    armer.join();
+    m.want_write(c.src, false);
+    m.detach(c.src);
+}
+
 int main() {
     std::printf("== #2147: one wait module per node ==\n");
     test_ready_and_stop();
@@ -565,5 +623,7 @@ int main() {
     test_idle_sources_wake_nobody();
     test_links_share_one_module();
     test_fallback_thread_is_idle();
+    test_run_once_times_out();
+    test_run_once_woken();
     return tr::testing::summary("wait_module_test");
 }

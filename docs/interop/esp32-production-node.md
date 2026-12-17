@@ -307,8 +307,8 @@ replaces, not by shaving the core.
 takes its stack from `httpd_config_t.stack_size`, which `HTTPD_DEFAULT_CONFIG()`
 leaves at **4096 B** — enough for plain request serving. libtracer's WebSocket server
 runs on the application's task that drives the node's wait module, so that task's stack
-carries the deep WS send path. Right-sizing means running the device at its boundary (max peers, churn of
-subscribe/unsubscribe, biggest frames, OTA in flight), then reading
+carries the deep WS send path. Right-sizing means running the device at its boundary (max
+peers, churn of subscribe/unsubscribe, biggest frames, OTA in flight), then reading
 `uxTaskGetStackHighWaterMark` per task and adding margin. Publishing the census as
 vertices (§6) makes every later soak test re-check it.
 

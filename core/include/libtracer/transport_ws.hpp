@@ -152,6 +152,12 @@ struct ws_admission_seam_t {
     /** @brief The close code @ref ws_admission_t::REFUSE_AFTER_UPGRADE sends (RFC 6455
      *         1013, "try again later", unless set). */
     std::uint16_t refusal_close_code = 1013;
+    /** @brief The reason that close carries after its code, which a browser reads as
+     *         `CloseEvent.reason` (a retry hint, for example). At most
+     *         `ws_server_transport_t::kMaxCloseReason` (123) bytes of UTF-8: a longer one is
+     *         cut there, so keep it ASCII or within the bound. Empty: the code alone. Viewed,
+     *         not copied: the bytes must outlive the server. */
+    std::string_view refusal_close_reason{};
 };
 
 /** @brief What a WebSocket server's auth hook (`ws_auth_seam_t`) does with the pending
@@ -209,15 +215,17 @@ struct ws_auth_seam_t {
  *        WebSocket upgrade goes, so the application serves its own HTTP on the same port.
  *
  * libtracer parses no HTTP beyond the upgrade. A connection whose request headers end without
- * a `Sec-WebSocket-Key` is taken off the server and handed to @ref fn whole: the socket, and
- * the bytes read from it so far (the request line, the headers and whatever followed them).
- * From then on the socket is the application's: it writes the response and closes it. The
- * call runs on the server's driving thread, so it must not block: answer what fits, or hand
- * the socket to a task of the application's own. With no @ref fn the connection is closed.
+ * a `Sec-WebSocket-Key` is taken off the server and handed to @ref fn : the socket, and the
+ * request line and headers through their blank line. Nothing past the headers is read: a
+ * request body, or a pipelined request, is still on the socket. From then on the socket is
+ * the application's: it reads what it needs, writes the response, and keeps or closes the
+ * connection. The call runs on the server's driving thread, so it must not block: answer
+ * what fits, or attach the socket to the same `wait_module_t` as a source of its own and
+ * serve it on the readiness that module reports. With no @ref fn the connection is closed.
  */
 struct ws_http_seam_t {
     /** @brief The handler: @p ctx , the connection's socket @p fd (non-blocking, now the
-     *         application's to close), and the @p request bytes read so far, valid for the
+     *         application's to close), and the @p request line and headers, valid for the
      *         call only. */
     using fn_t = void (*)(void* ctx, int fd, std::span<const std::byte> request);
     fn_t fn = nullptr;   /**< @brief The handler, or null: close such a connection. */
@@ -472,6 +480,9 @@ class ws_server_transport_t final : public stream_server_base_t {
     static constexpr std::uint16_t kCloseRevoked = 4403;
     /** @brief The longest subject an auth hook may bind (@ref ws_auth_result_t::subject). */
     static constexpr std::size_t kMaxSubjectChars = 127;
+    /** @brief The longest close reason a close frame carries after its 2-byte code: a
+     *         control frame's payload is at most 125 bytes (RFC 6455 §5.5). */
+    static constexpr std::size_t kMaxCloseReason = 123;
 
     /** @brief The server's admission, authentication and close counters, summed over every
      *         session it has carried. */
@@ -607,7 +618,8 @@ class ws_server_transport_t final : public stream_server_base_t {
     /** @brief Send @p s a CLOSE with @p code, then, when @p shut, shut its socket down once
      *         the CLOSE is out (`close_after_flush`): the driving thread's next pass tears
      *         it down. */
-    void close_with(session_t& s, std::uint16_t code, bool shut = true);
+    void close_with(session_t& s, std::uint16_t code, bool shut = true,
+                    std::string_view reason = {});
     /** @brief One whole message of a pending session, for the auth hook. */
     void authenticate(session_t& s, tr::view::rope_t message);
 

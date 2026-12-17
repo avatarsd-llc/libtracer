@@ -570,7 +570,7 @@ read_end_t ws_server_transport_t::read_handshake(session_t& s, int fd) {
     if (serve) publish_peer_up(s, first_open);
     if (verdict == ws_admission_t::REFUSE_AFTER_UPGRADE) {
         refused_.fetch_add(1, std::memory_order_relaxed);
-        close_with(s, admission_.refusal_close_code);
+        close_with(s, admission_.refusal_close_code, true, admission_.refusal_close_reason);
         return read_end_t::DRAINED;  // torn down once the 101 and the CLOSE are out
     }
     return read_end_t::DRAINED;
@@ -623,12 +623,18 @@ void ws_server_transport_t::control(session_t& s, ws::opcode_t op,
                  s.gen_seq.load(std::memory_order_relaxed), &s.counters);
 }
 
-void ws_server_transport_t::close_with(session_t& s, std::uint16_t code, bool shut) {
+void ws_server_transport_t::close_with(session_t& s, std::uint16_t code, bool shut,
+                                       std::string_view reason) {
     // The close frame goes first, through the egress (a session that never reached its 101
     // has none, and is only shut down), and the socket is shut once it is written. The next
-    // pass reads the end and tears the session down.
-    const std::array<std::byte, 2> payload{std::byte(code >> 8), std::byte(code & 0xFFU)};
-    if (!s.egress.closed()) control(s, ws::opcode_t::CLOSE, payload);
+    // pass reads the end and tears the session down. The code, then the reason cut to the
+    // control frame's bound.
+    std::array<std::byte, 2 + kMaxCloseReason> payload{std::byte(code >> 8),
+                                                       std::byte(code & 0xFFU)};
+    const std::size_t len = std::min(reason.size(), kMaxCloseReason);
+    std::copy_n(reinterpret_cast<const std::byte*>(reason.data()), len, payload.data() + 2);
+    if (!s.egress.closed())
+        control(s, ws::opcode_t::CLOSE, std::span<const std::byte>(payload.data(), 2 + len));
     if (shut) close_after_flush(s, false);
 }
 
