@@ -191,4 +191,5 @@ Context glossary <CONTEXT>
 
 Route by intent <docs/start-here>
 The libtracer plane <docs/plane>
+On an MCU <docs/start-here-mcu>
 ```

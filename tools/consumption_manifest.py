@@ -18,6 +18,10 @@ produce on the tagged commit:
     flash and static RAM, and its per-memory-type breakdown (DIRAM included).
   * `--stack IMAGE=PATH`: the `--out-json` of tools/esp_stack_gate.py, the worst static stack
     per delivery arm of the receive path.
+  * `--node NODE=PATH`: the JSON of a required-modules node measured on its own, once per
+    node: `cortexm0` is tools/cortexm0_footprint.py's (footprint-cortexm0.yml's
+    `footprint-cortexm0`), `rv32` is tools/rv32_footprint.py's (esp-idf.yml's
+    `rv32-footprint`). It gives the node's flash and static RAM.
   * The per-object RAM: the `ram_per_peer` family of the counted ledger
     (bench/ledger/ram_per_peer.json, resolved through bench/ram_census_pins.json). Those pins
     are what counted-ledger.yml gates, in fail mode, on the tagged commit, so in the tagged
@@ -49,6 +53,14 @@ FRAMING = ("Measured consumption for this release. Each figure reports what the 
            "budget.")
 EXAMPLES = REPO / "integrations" / "esp-idf" / "examples"
 HOST = "x86-64 host (Linux)"
+#: The required-modules nodes: (label, target, flash key, RAM key, what flash counts).
+NODES = {
+    "cortexm0": ("Cortex-M0 node", "cortex-m0", "flash_bytes", "ram_bytes", "text+data"),
+    "rv32": ("RV32 node", "esp32c6 (RV32 core)", "flash", "ram",
+             "text+rodata+unwind+init_array+data"),
+}
+NODE_POLICY = ("the required-modules node (core/tests/footprint), -Os, -fno-exceptions, "
+               "-fno-rtti, --gc-sections, config fragment core/tests/footprint/config")
 
 
 def kconfig(image: str) -> dict[str, str]:
@@ -123,6 +135,28 @@ def object_ram_figures() -> list[dict]:
     return out
 
 
+def node_figures(node: str, gate: dict[str, Any]) -> list[dict]:
+    """Flash and static-RAM figures of one required-modules node, from its gate's JSON."""
+    label, target, flash_key, ram_key, flash_measure = NODES[node]
+    cfg = {"target": target, "toolchain": gate["toolchain"], "policy": NODE_POLICY,
+           "required_modules": list(gate["required_modules"])}
+    return [{"id": f"{label}: flash", "scope": "flash", "value": gate[flash_key],
+             "unit": "bytes", "measure": f"{flash_measure} of the linked node", "config": cfg},
+            {"id": f"{label}: static RAM", "scope": "static_ram", "value": gate[ram_key],
+             "unit": "bytes", "measure": "data+bss of the linked node", "config": cfg}]
+
+
+def node_pairs(values: list[str]) -> list[tuple[str, dict[str, Any]]]:
+    """Parse repeated `NODE=PATH` options and load each JSON."""
+    out = []
+    for v in values:
+        node, sep, path = v.partition("=")
+        if not sep or node not in NODES:
+            raise SystemExit(f"--node wants NODE=PATH with NODE one of {sorted(NODES)}, got {v!r}")
+        out.append((node, json.loads(pathlib.Path(path).read_text(encoding="utf-8"))))
+    return out
+
+
 def pairs(values: list[str], flag: str) -> list[tuple[str, dict[str, Any]]]:
     """Parse repeated `IMAGE=PATH` options and load each JSON."""
     out = []
@@ -136,7 +170,8 @@ def pairs(values: list[str], flag: str) -> list[tuple[str, dict[str, Any]]]:
     return out
 
 
-def build(release: str, commit: str, sizes: list[str], stacks: list[str]) -> dict[str, Any]:
+def build(release: str, commit: str, sizes: list[str], stacks: list[str],
+          nodes: list[str] = ()) -> dict[str, Any]:
     """The manifest for @p release at @p commit."""
     flash: list[dict] = []
     ram: list[dict] = []
@@ -145,9 +180,10 @@ def build(release: str, commit: str, sizes: list[str], stacks: list[str]) -> dic
         flash += f
         ram += r
     stack = [fig for image, gate in pairs(stacks, "--stack") for fig in stack_figures(image, gate)]
+    node = [fig for name, gate in node_pairs(list(nodes)) for fig in node_figures(name, gate)]
     return {"$schema": SCHEMA_URL, "schema_version": SCHEMA_VERSION, "library": "libtracer",
             "release": release, "commit": commit, "framing": FRAMING, "stack": stack,
-            "flash": flash, "static_ram": ram, "object_ram": object_ram_figures()}
+            "flash": flash, "static_ram": ram, "object_ram": object_ram_figures(), "node": node}
 
 
 def check(manifest: dict[str, Any], schema: dict[str, Any]) -> list[str]:
@@ -192,7 +228,9 @@ def render(manifest: dict[str, Any] | None) -> str:
              "[consumption-manifest.json](https://avatarsd-llc.github.io/libtracer/consumption-manifest.json); its format is described in "
              "[the consumption manifest](consumption-manifest.md).", ""]
     for key, title in (("stack", "Stack"), ("flash", "Flash"), ("static_ram", "Static RAM"),
-                       ("object_ram", "Per-object RAM")):
+                       ("object_ram", "Per-object RAM"), ("node", "Required-modules node")):
+        if key not in manifest:
+            continue  # a section a release's manifest predates
         lines += [f"## {title}", "", "| Figure | Value | Target | Toolchain |",
                   "| --- | --- | --- | --- |"]
         for fig in manifest[key]:
@@ -211,6 +249,8 @@ def main(argv: list[str] | None = None) -> int:
     b.add_argument("--commit", required=True, help="the tagged commit's full SHA")
     b.add_argument("--size", action="append", default=[], help="IMAGE=esp_size_gate JSON")
     b.add_argument("--stack", action="append", default=[], help="IMAGE=esp_stack_gate JSON")
+    b.add_argument("--node", action="append", default=[],
+                   help="NODE=required-modules node JSON (cortexm0, rv32)")
     b.add_argument("--out", required=True)
     r = sub.add_parser("render", help="a manifest as the docs page's Markdown")
     r.add_argument("--manifest", help="the manifest; absent or missing: the placeholder page")
@@ -235,7 +275,7 @@ def main(argv: list[str] | None = None) -> int:
     if not args.size or not args.stack:
         print("::error::a manifest needs at least one --size and one --stack artifact")
         return 1
-    manifest = build(args.release, args.commit, args.size, args.stack)
+    manifest = build(args.release, args.commit, args.size, args.stack, args.node)
     schema_path = REPO / "docs" / "_extra" / "consumption-manifest.schema.json"
     problems = check(manifest, json.loads(schema_path.read_text(encoding="utf-8")))
     if problems:
@@ -244,7 +284,8 @@ def main(argv: list[str] | None = None) -> int:
     pathlib.Path(args.out).write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     print(f"consumption manifest {args.release}: {len(manifest['stack'])} stack, "
           f"{len(manifest['flash'])} flash, {len(manifest['static_ram'])} static RAM, "
-          f"{len(manifest['object_ram'])} per-object RAM figures -> {args.out}")
+          f"{len(manifest['object_ram'])} per-object RAM, {len(manifest['node'])} node "
+          f"figures -> {args.out}")
     return 0
 
 
