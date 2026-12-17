@@ -256,12 +256,50 @@ class GateVerdicts(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("NARROW/T1/stores", out)
 
+    def test_a_ceiling_is_gated_and_the_target_below_it_is_owed_not_failed(self):
+        """#2414: a row with a ceiling fails above the ceiling, passes at it, and reports
+        the gap to its target as owed rather than accepting it."""
+        pins = json.loads(json.dumps(PINS))
+        pins["pins"][0].update(value=300, ceiling=376)
+        code, out = run_gate(SWEEP, pins, "--mode", "fail")
+        self.assertEqual(code, 0, out)
+        self.assertIn("owes 76 to target 300", out)
+        pins["pins"][0]["ceiling"] = 368
+        code, out = run_gate(SWEEP, pins, "--mode", "fail")
+        self.assertEqual(code, 1)
+        self.assertIn("WIDE/T1/used_total grew 8 (368 -> 376)", out)
+
+    def test_a_cell_below_its_ceiling_asks_for_the_ceiling_to_come_down(self):
+        pins = json.loads(json.dumps(PINS))
+        pins["pins"][0].update(value=300, ceiling=400)
+        _code, out = run_gate(SWEEP, pins)
+        self.assertIn("lower the ceiling to 376", out)
+
+    def test_a_re_pin_keeps_the_target_and_moves_only_the_ceiling(self):
+        pins = json.loads(json.dumps(PINS))
+        pins["pins"][0].update(value=300, ceiling=400)
+        _code, out = run_gate(SWEEP, pins, "--emit-pins")
+        row = next(p for p in json.loads(out)["pins"]
+                   if ssg.pin_key(p) == "WIDE/T1/used_total")
+        self.assertEqual((row["value"], row["ceiling"]), (300, 376))
+
+    def test_a_re_pin_at_or_below_the_target_drops_the_ceiling(self):
+        """A cell back at its target has nothing left owed: its ceiling goes, and the
+        measurement becomes the pin, never a ceiling below the target."""
+        pins = json.loads(json.dumps(PINS))
+        pins["pins"][0].update(value=400, ceiling=500)
+        _code, out = run_gate(SWEEP, pins, "--emit-pins")
+        row = next(p for p in json.loads(out)["pins"]
+                   if ssg.pin_key(p) == "WIDE/T1/used_total")
+        self.assertEqual(row, {"arm": "WIDE", "threads": 1, "metric": "used_total",
+                               "value": 376})
+
     def test_a_shrink_asks_for_a_re_pin(self):
         """A pin left above the truth is how drift hides: the next growth is free."""
         pins = json.loads(json.dumps(PINS))
         pins["pins"][0]["value"] = 999
         _code, out = run_gate(SWEEP, pins)
-        self.assertIn("RE-PIN to 376", out)
+        self.assertIn("lower the pin to 376", out)
 
 
 class ToolchainAttribution(unittest.TestCase):
@@ -357,11 +395,53 @@ class ShippedPins(unittest.TestCase):
         dead pin the gate fails on every run."""
         self.assertNotIn(ssg.kNoStoreArm, {p["arm"] for p in self.pins["pins"]})
 
-    def test_the_activation_criterion_is_recorded_next_to_the_pins(self):
-        """Staging that lives only in a comment rots. The criterion for flipping to
-        --mode fail must be readable from the file the flip would govern."""
-        self.assertIn("activation", self.pins)
-        self.assertGreater(self.pins["activation"]["samples"], 0)
+    def test_the_ratchet_fails_on_growth(self):
+        """#2414 (fail on growth at today's ceiling): the pin file and perf-local.yml
+        both say fail, so neither can drift back to warn alone."""
+        self.assertEqual(self.pins["activation"]["mode"], "fail")
+        wf = (pathlib.Path(ssg.HERE).parent / ".github" / "workflows" /
+              "perf-local.yml").read_text()
+        self.assertRegex(wf, r"--pins bench/store_sweep_pins\.json \\\n\s+--mode fail\n")
+
+    def test_every_used_total_cell_owes_its_ceiling_to_3156(self):
+        """The ceiling is today's measurement, owed rather than accepted: the target
+        stays in the file, below the ceiling, and the file says who owes the gap."""
+        self.assertIn("3156", self.pins["_ceiling"])
+        for p in self.pins["pins"]:
+            if p["metric"] == "used_total":
+                self.assertIn("ceiling", p, ssg.pin_key(p))
+                self.assertLess(p["value"], p["ceiling"], ssg.pin_key(p))
+
+    def test_eight_bytes_per_link_above_the_ceiling_fails_every_used_total_cell(self):
+        """A transcript at the shipped ceilings passes; the same transcript with +8 B per
+        link (one link per lane, so 8*T B per cell) fails, and names every cell."""
+        def transcript(extra_per_link: int) -> str:
+            rows = ["CALIBRATE\ttotal_failures\t0\t-"]
+            stores = {(p["arm"], p["threads"]): p["value"] for p in self.pins["pins"]
+                      if p["metric"] == "stores"}
+            for p in self.pins["pins"]:
+                if p["metric"] != "used_total":
+                    continue
+                arm, T = p["arm"], p["threads"]
+                used = p["ceiling"] + extra_per_link * T
+                for i in range(stores[(arm, T)]):
+                    rows.append(f"RESULT_STORE_HWM\t{arm}\t{T}\ts{i}\t{i}\t"
+                                f"{used if i == 0 else 0}\t65536\t1\t0")
+            rows.append("CALIBRATE\ttotal_failures\t0\t-")
+            return "\n".join(rows) + "\n"
+
+        pins = {**self.pins, "toolchain": ssg.host_guard.compiler_identity()}
+        code, out = run_gate(transcript(0), pins, "--mode", "fail")
+        self.assertEqual(code, 0, out)
+        self.assertIn("STORE_SWEEP_GATE\tPASS", out)
+        self.assertIn("owes", out)
+
+        code, out = run_gate(transcript(8), pins, "--mode", "fail")
+        self.assertEqual(code, 1, out)
+        cells = [p for p in self.pins["pins"] if p["metric"] == "used_total"]
+        for p in cells:
+            self.assertIn(f"{ssg.pin_key(p)} grew {8 * p['threads']} ", out)
+        self.assertEqual(out.count("::warning::ADR-0079 store occupancy drift"), len(cells))
 
     def test_the_stage_2_step_is_pre_declared(self):
         """#843 moves vertex placement onto the injected store, so every used_total pin
