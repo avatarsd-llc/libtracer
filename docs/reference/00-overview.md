@@ -14,19 +14,23 @@ The remaining sections of this reference suite specify byte format, graph semant
 
 ## Conformance
 
-A conforming **implementation** SHALL:
+Compatibility has one test, [v1 §4](../spec/v1.md#4-conformance): an implementation honours every
+`MUST` of v1 and of the annexes v1 §3 incorporates, and passes every conformance vector. This page
+adds no requirement. The list below is what the reference implementation does, each item linked
+to the page that describes it:
 
-1. Encode and decode TLV frames per [01-data-format.md](01-data-format.md).
-2. Honor the path syntax of [03-addressing.md](03-addressing.md) and the subtree-subscription semantics of [RFC-0005 — subtree subscriptions](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0005-subtree-subscriptions.md) (every subscription observes its vertex and all descendants).
-3. Implement the read / write / await primitives and the field-write control surface of [04-communication-flows.md](04-communication-flows.md).
-4. Reserve type codes per [05-protocol-tlvs.md](05-protocol-tlvs.md) and treat unknown codes safely.
-5. Maintain the same-substrate invariant of [02-graph-model.md](02-graph-model.md): any sequence of mix/split/concat operations on the in-memory view tree, followed by serialization, MUST produce the same wire bytes as the equivalent fresh-buffer construction.
-6. Forward `FWD` frames hop-by-hop per [07-host-embedding.md](07-host-embedding.md): strip the whole leading `dst` mount run — `net/<module>/<name>[/<peer>]` (RFC-0014 S2a) — and prepend the inbound link's own mount run to `src` when acting as a forwarder. Loop-freedom is by construction — `dst` shrinks monotonically, so a route is finite; there is no revisit check.
-7. Provide path handles per [../spec/v1.md](../spec/v1.md) §3.1: encode each address used more than once into a PATH TLV exactly once (build-time literal or init-time registration); reuse the encoded bytes on every read / write / await; do not require string parsing or allocation on the hot path.
+1. Encodes and decodes TLV frames per [01-data-format.md](01-data-format.md).
+2. Follows the path syntax of [03-addressing.md](03-addressing.md) and the subtree-subscription semantics of [RFC-0005 — subtree subscriptions](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0005-subtree-subscriptions.md) (every subscription observes its vertex and all descendants).
+3. Implements the read / write / await primitives and the field-write control surface of [04-communication-flows.md](04-communication-flows.md).
+4. Reserves type codes per [05-protocol-tlvs.md](05-protocol-tlvs.md) and steps over unknown codes
+   as [01 §Handling unknown type codes](01-data-format.md#handling-unknown-type-codes) says.
+5. Keeps the same-substrate invariant of [02-graph-model.md](02-graph-model.md): any sequence of mix/split/concat operations on the in-memory view tree, followed by serialization, produces the same wire bytes as the equivalent fresh-buffer construction.
+6. Forwards `FWD` frames hop-by-hop per [07-host-embedding.md](07-host-embedding.md): strip the whole leading `dst` mount run — `net/<module>/<name>[/<peer>]` (RFC-0014 S2a) — and prepend the inbound link's own mount run to `src` when acting as a forwarder. Loop-freedom is by construction — `dst` shrinks monotonically, so a route is finite; there is no revisit check.
+7. Provides path handles per [../spec/v1.md](../spec/v1.md) §3.1: encode each address used more than once into a PATH TLV exactly once (build-time literal or init-time registration); reuse the encoded bytes on every read / write / await; do not require string parsing or allocation on the hot path.
 
-A conforming **node** MAY load any subset of transport, discovery, security, and executor modules. A node loading **zero** transport modules conforms — it is an in-process-only graph. A node loading **multiple** transport modules SHALL implement the FWD forwarding logic of [07-host-embedding.md](07-host-embedding.md).
+A **node** loads any subset of transport, discovery, security, and executor modules. A node loading **zero** transport modules is an in-process-only graph. A node loading **multiple** transport modules forwards `FWD` frames as [07-host-embedding.md](07-host-embedding.md) describes.
 
-A conforming **TLV** SHALL fit in the header layout of [01-data-format.md](01-data-format.md), use a type code from a defined range, and pass CRC-32C verification when the `CR` bit is set.
+A well-formed **TLV** fits the header layout of [01-data-format.md](01-data-format.md), uses a type code from a defined range, and passes its CRC check when the `CR` bit is set ([01 §CRC](01-data-format.md#crc)).
 
 ### Conformance profiles
 
