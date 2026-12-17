@@ -19,6 +19,6 @@ CONFIG_LIBTRACER_INSTRUMENT_COUNTERS=y
 # the main task and prints how much of these 8 KiB the call used.
 CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
 
-# Quiet the console while the arms run: the table is printed with printf after each arm, and
-# no other component logs at INFO in this image.
+# Quiet the console: the wrapper prints the table once, after the whole run, and no other
+# component should log at INFO between its lines.
 CONFIG_LOG_DEFAULT_LEVEL_WARN=y
