@@ -440,13 +440,13 @@ struct default_config_t {
      *
      * **Default: 16 B to 64 KiB, 8 classes per doubling, plus one for a 64 KiB payload's
      * segment.** Eight classes of 16 B up to 128 B, then eight evenly spaced classes in every
-     * doubling above it (144 ... 256, 288 ... 512, ... 61440, 65536), so no block wastes more
-     * than one eighth of its size; then 65584, a 64 KiB payload with the 48 B header of its
-     * one-block segment on a 64-bit host (#1990), where it would otherwise have fallen to the
+     * doubling above it (144 ... 256, 288 ... 512, ... 61440, 65536), so no block above 128 B
+     * wastes more than one eighth of its size; then 65584, a 64 KiB payload with the 48 B header of
+     * its one-block segment on a 64-bit host (#1990), where it would otherwise have fallen to the
      * root at about twice the cost of a classed draw. 81 rows. A class takes no memory until its
      * first request, so the extra row costs a node that never holds a 64 KiB value only its
      * table entry. A request above the last row, or one aligned past 64 B, is drawn from the
-     * root as whole slabs of its own (@ref kSlabBytes multiples) and returned there when freed.
+     * root as one block at its own size and returned there when freed.
      *
      * Every row must be a multiple of 16 (`alignof(std::max_align_t)` on the reference hosts),
      * so every block keeps the platform allocator's alignment, and the table must be non-empty
