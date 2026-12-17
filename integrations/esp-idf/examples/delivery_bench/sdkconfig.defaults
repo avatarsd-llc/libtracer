@@ -15,7 +15,8 @@ CONFIG_COMPILER_OPTIMIZATION_SIZE=y
 # times; a non-zero readout means a delivery re-resolved its target.
 CONFIG_LIBTRACER_INSTRUMENT_COUNTERS=y
 
-# The bench keeps one sample vector per arm on the main task's stack frame and the heap.
+# The stack tr_bench_delivery_run's header asks a caller's task for. The wrapper calls it from
+# the main task and prints how much of these 8 KiB the call used.
 CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
 
 # Quiet the console while the arms run: the table is printed with printf after each arm, and

@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
+#
+# tr_bench_delivery (#3185): the on-chip per-delivery bench as a linkable component. One entry,
+# tr_bench_delivery_run() in include/tr_bench_delivery.h, writes the whole table into the
+# caller's buffer. No app_main, no console. Arm sets are listed in bench_run.cpp.
+
+idf_component_register(
+    SRCS "bench_run.cpp" "bench_delivery_arms.cpp"
+    INCLUDE_DIRS "include"
+    REQUIRES libtracer
+    PRIV_REQUIRES esp_hw_support esp_rom heap freertos
+)
+
+target_compile_features(${COMPONENT_LIB} PUBLIC cxx_std_23)
