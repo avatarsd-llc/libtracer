@@ -306,6 +306,22 @@ menu "libtracer"
             a data write to a missing child is refused with not_found and creates
             nothing. This is a per-image choice.
 
+    config LIBTRACER_INSTRUMENT_COUNTERS
+        bool "Compile in graph_t's bench instrumentation counters"
+        default n
+        help
+            Bind tr::graph::config_t::kInstrumentCounters = true (#1664): the
+            ancestor-walk and canonical-fallback counters graph_t::ancestor_walks
+            and graph_t::target_canonical_resolves read, and the pin/copy branch
+            counters of pin_instrument.hpp. A bench image sets it to prove a
+            measured write took the leg it claims; the delivery_bench example
+            does (#3185).
+
+            OFF by default, the lean choice. On, graph_t grows by two 64-bit
+            counters, and each increment is a libatomic call on a 32-bit RISC-V
+            chip; the bound target-edge delivery and a write with no ancestor
+            subscriber increment nothing. Never set it on a shipped image.
+
     config LIBTRACER_SESSION_ADMISSION
         bool "Let the embedder admit each session's subscriptions"
         default n
