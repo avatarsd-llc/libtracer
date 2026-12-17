@@ -38,6 +38,24 @@
  * `assign` too, and not by accident: with nobody observing at or above the vertex, `assign`
  * skips marking it pending, so `publish-assign` fan 0 → fan 1 prices exactly that bookkeeping.
  *
+ * @section target The target-vertex-edge arms (#3185)
+ *
+ * Two more `write` arms deliver to ONE local target vertex instead of a callback: the edge a
+ * wire `SUBSCRIBER{PATH}` makes, served by `graph_t::dispatch_edge_target`. They are the host
+ * twin of the on-chip `delivery_bench` example (`integrations/esp-idf/examples/`), so host and
+ * chip time the same leg:
+ *
+ *   - `publish-target` — the edge is made by a `:subscribers[]` write under the caller
+ *     `"peer"`, so it stores that caller. No subject lookup is installed: the ACL gate is the
+ *     one presence test that answers "enforcement off".
+ *   - `publish-target-acl` — the same edge, with the subject lookup installed and one inherited
+ *     ALLOW ACE for `"peer"` on the parent. Every delivery runs the full judge: the lookup call
+ *     and the cached-merge evaluation. The row minus `publish-target` is the gate's price.
+ *
+ * Both rows carry fan 1. `target_canonical_resolves()` is printed in the NOTE line; it answers
+ * 0 on this (lean) build because the counter is compiled out, and the on-chip example, which
+ * compiles it in, is where it proves the bound leg ran.
+ *
  * @section reading What the RESULT columns mean here
  *
  *     RESULT libtracer publish-assign 64 <fan> 1 <ops/s> <deliv/s> <MB/s> p50 p99 mean
@@ -68,10 +86,13 @@
 #include <cstdio>
 #include <cstring>
 #include <span>
+#include <utility>
 #include <vector>
 
 #include "bench_common.hpp"
 #include "libtracer/rope.hpp"
+#include "libtracer/security_acl.hpp"
+#include "libtracer/tlv_emit.hpp"
 #include "libtracer/tracer.hpp"
 
 namespace {
@@ -111,12 +132,69 @@ constexpr std::uint64_t kLatencyWindowNs = 300'000'000;
     return view_t::over(std::move(seg));
 }
 
-/** @brief Which half of a write an arm drives. */
-enum class verb_t { ASSIGN, WRITE };
+/** @brief Which half of a write an arm drives, and where a write delivers. */
+enum class verb_t { ASSIGN, WRITE, TARGET, TARGET_ACL };
 
 /** @brief The RESULT `mode` string for @p v. */
 [[nodiscard]] const char* verb_name(verb_t v) {
-    return v == verb_t::ASSIGN ? "publish-assign" : "publish-write";
+    constexpr const char* kNames[] = {"publish-assign", "publish-write", "publish-target",
+                                      "publish-target-acl"};
+    return kNames[static_cast<int>(v)];
+}
+
+/** @brief A view owning a copy of @p b — the value an owner write hands the graph. */
+[[nodiscard]] view_t owned_bytes(const tr::mem::bytes_t& b) {
+    return owned_view(std::span<const std::byte>(b.data(), b.size()));
+}
+
+/** @brief Subject lookups the gate made — proof the ACL-on arm ran the judge. One thread. */
+std::uint64_t g_lookups = 0;
+
+/** @brief The subject lookup: a non-empty caller's own bytes are its token. */
+std::expected<void, tr::wire::err_t> caller_is_subject(void*, std::string_view caller,
+                                                       tr::mem::bytes_t& out, std::uint64_t&) {
+    ++g_lookups;
+    if (!out.append(reinterpret_cast<const std::byte*>(caller.data()), caller.size()))
+        return std::unexpected(tr::wire::err_t::ACCESS_DENIED);
+    return {};
+}
+
+/**
+ * @brief Make `/bench/publish` deliver to the local target `/bench/sink`, as the caller `peer`.
+ *
+ * The edge is written into `:subscribers[]` under a NON-EMPTY caller so it stores one: an
+ * owner's edge carries the empty context, which the gate waves through before the lookup, and
+ * the ACL-on arm would then time nothing. One inherited ALLOW of READ and WRITE for `peer` on
+ * `/bench` lets the subscribe and every delivery pass. @p acl installs the subject lookup;
+ * without it the ACE is stored and never read.
+ *
+ * @return Whether the edge was admitted.
+ */
+bool wire_target_edge(graph_t& g, vertex_handle_t src, bool acl) {
+    using tr::graph::acl_right_t;
+    tr::mem::bytes_t aces_tlv(tr::mem::heap_source());
+    const tr::graph::ace_t ace{.type = tr::graph::ace_type_t::ALLOW,
+                               .flags = tr::graph::kAceInherit,
+                               .subject = tr::graph::subject_of("peer"),
+                               .access_mask = static_cast<std::uint32_t>(acl_right_t::READ) |
+                                              static_cast<std::uint32_t>(acl_right_t::WRITE),
+                               .expires_ns = 0};
+    if (!tr::graph::encode_acl(std::span<const tr::graph::ace_t>(&ace, 1), aces_tlv)) return false;
+    (void)g.register_vertex(*path_t::parse("/bench"), role_t::STORED_VALUE);  // holds the :acl
+    if (!g.write(*path_t::parse("/bench:acl"), owned_bytes(aces_tlv))) return false;
+    if (acl) g.set_hook(&tr::graph::graph_hooks_t::subject_lookup, {&caller_is_subject, nullptr});
+
+    tr::mem::bytes_t segs(tr::mem::heap_source());
+    tr::mem::bytes_t path_tlv(tr::mem::heap_source());
+    tr::mem::bytes_t sub(tr::mem::heap_source());
+    const bool built =
+        tr::wire::emit_path_segment(segs, "bench") && tr::wire::emit_path_segment(segs, "sink") &&
+        tr::wire::emit_tlv(path_tlv, tr::wire::type_t::PATH, {}, tr::mem::as_span(segs)) &&
+        tr::wire::emit_tlv(sub, tr::wire::type_t::SUBSCRIBER, {.pl = true},
+                           tr::mem::as_span(path_tlv));
+    if (!built) return false;
+    const auto field = *path_t::parse("/bench/publish:subscribers[]");
+    return g.write(src, field.field(), owned_bytes(sub), "peer").has_value();
 }
 
 /**
@@ -133,13 +211,20 @@ void run(verb_t verb, std::size_t subs) {
     graph_t g;
     const path_t path = *path_t::parse("/bench/publish");
     const vertex_handle_t v = g.register_vertex(path, role_t::STORED_VALUE);
+    const bool to_target = verb == verb_t::TARGET || verb == verb_t::TARGET_ACL;
+    const vertex_handle_t sink =
+        g.register_vertex(*path_t::parse("/bench/sink"), role_t::STORED_VALUE);
+    if (to_target && !wire_target_edge(g, v, verb == verb_t::TARGET_ACL)) {
+        std::printf("WARN %s the target edge was refused — no row\n", verb_name(verb));
+        return;
+    }
 
     std::atomic<std::uint64_t> received{0};
     // Function scope, NOT the `if` below: the `F&` subscribe overload binds the callback by
     // reference, so a lambda declared inside the branch would be destroyed while the edge
     // still pointed at it — and the arm would time a dangling call rather than a delivery.
     auto cb = [&](const tr::graph::value_t&) { received.fetch_add(1, std::memory_order_relaxed); };
-    if (subs != 0) (void)g.subscribe(path, cb);
+    if (subs != 0 && !to_target) (void)g.subscribe(path, cb);
 
     const std::vector<std::byte> tlv = value_tlv(kSize);
     std::atomic<std::uint64_t> ok{0};
@@ -174,14 +259,28 @@ void run(verb_t verb, std::size_t subs) {
     // `assign` delivers nothing, and neither does a `write` with no edges: publishing the
     // operation rate under a column named "deliveries" is the definitional confusion the
     // §4.6.2 erratum corrects. Zero means "this row does not measure throughput" (#553).
-    const bool delivers = verb == verb_t::WRITE && subs != 0;
+    const bool delivers = verb != verb_t::ASSIGN && subs != 0;
     const double deliv_s = delivers ? ops_per_s : 0.0;
     const double mb_s = deliv_s * static_cast<double>(kSize) / 1e6;
     emit("libtracer", verb_name(verb), kSize, subs, 1, ops_per_s, deliv_s, mb_s, lat.summarize());
 
-    std::printf("NOTE %s fan=%zu batch=%zu published=%llu delivered=%llu\n", verb_name(verb), subs,
-                batch, static_cast<unsigned long long>(published),
-                static_cast<unsigned long long>(received.load(std::memory_order_relaxed)));
+    // A target delivery lands as the sink's stored value, so it has no callback to count it:
+    // every write that published delivered unless a drop counter says otherwise (a denial
+    // would leave the arm timing the refusal).
+    const auto drops = g.delivery_drops();
+    if (to_target && g.read(sink).has_value())
+        received.store(ok.load() - drops.no_target - drops.denied - drops.out_of_memory);
+    std::printf(
+        "NOTE %s fan=%zu batch=%zu published=%llu delivered=%llu denied=%llu resolves=%llu "
+        "lookups=%llu\n",
+        verb_name(verb), subs, batch, static_cast<unsigned long long>(published),
+        static_cast<unsigned long long>(received.load(std::memory_order_relaxed)),
+        static_cast<unsigned long long>(drops.denied),
+        static_cast<unsigned long long>(g.target_canonical_resolves()),
+        static_cast<unsigned long long>(std::exchange(g_lookups, 0)));
+    if (to_target && drops.denied != 0)
+        std::printf("WARN %s denied %llu deliveries — the arm timed the refusal\n", verb_name(verb),
+                    static_cast<unsigned long long>(drops.denied));
     if (published != kBulkOps) {
         std::printf("WARN %s fan=%zu published %llu of %zu — the arm measured a DECLINED path\n",
                     verb_name(verb), subs, static_cast<unsigned long long>(published), kBulkOps);
@@ -200,5 +299,7 @@ int main() {
         run(verb_t::ASSIGN, subs);
         run(verb_t::WRITE, subs);
     }
+    run(verb_t::TARGET, 1);
+    run(verb_t::TARGET_ACL, 1);
     return 0;
 }
