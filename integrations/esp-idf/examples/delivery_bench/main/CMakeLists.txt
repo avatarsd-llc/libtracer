@@ -1,11 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
 
+# The bench is the tr_bench_delivery component (components/, found by IDF on its own); this is
+# only the console wrapper that calls it.
 idf_component_register(
     SRCS "app_main.cpp"
     INCLUDE_DIRS "."
-    REQUIRES libtracer
-    PRIV_REQUIRES esp_hw_support esp_rom heap
+    PRIV_REQUIRES tr_bench_delivery freertos
 )
-
-target_compile_features(${COMPONENT_LIB} PUBLIC cxx_std_23)
