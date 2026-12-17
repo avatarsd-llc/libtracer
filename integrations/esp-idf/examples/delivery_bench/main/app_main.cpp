@@ -13,7 +13,7 @@
  * @section db_arms The arms
  *
  * Every arm times ONE verb on `/bench/publish`, a 64 B VALUE, and nothing else; building the
- * value happens before the timed span. A fresh `graph_t` per arm per round.
+ * value happens before the timed span. A fresh `graph_t` per arm per pass (see below).
  *
  *   - `assign-0` — `graph_t::assign`, no subscriber: the state transition alone.
  *   - `write-0` — `graph_t::write`, no subscriber: the state transition plus asking for edges.
@@ -46,31 +46,45 @@
  * the equivalent that needs none. All are MEAN cycles per write, so they add up against the
  * arm's mean.
  *
- *   - **multi_heap allocation** — measured directly. The graph is built over
- *     @ref timed_source_t, a `block_source_t` that forwards to `tr::mem::heap_source()` (the
- *     platform heap, `multi_heap` on this chip) and brackets each `try_alloc` and `release`
- *     with the cycle counter while a timed span is open. Every block the graph draws, values,
- *     tables and rings alike, goes through it. Its own bracket cost is subtracted per call.
+ * Each arm runs twice per round, each time on a fresh graph. The TIMING pass opens no bracket
+ * inside the library's calls, so p50, p99 and mean carry no instrument cost. The TALLY pass
+ * then brackets the heap and the subject lookup and supplies only the attribution columns;
+ * its whole-write times are discarded.
+ *
+ *   - **multi_heap allocation** — measured directly, in the tally pass. The graph is built
+ *     over @ref timed_source_t, a `block_source_t` that forwards to `tr::mem::heap_source()`
+ *     (`malloc` / `aligned_alloc` on this build, which ESP-IDF serves from `multi_heap`) and
+ *     brackets each `try_alloc` and `release` with the cycle counter. The graph's values,
+ *     tables and rings draw through it; the LKV hazard and retire nodes do not (they come from
+ *     the process node slab pool), so their cost sits in "rest". `frees/write` exceeds
+ *     `allocs/write` by design: it includes freeing the producer's segment, whose allocation
+ *     happens before the timed span. Its own bracket cost is subtracted per call.
  *   - **ACL check** — the difference `write-tgt-acl` minus `write-tgt-1`: the same edge, the
  *     same write, with only the gate's lookup installed. The part spent inside the subject
  *     lookup (application code, so timed directly) is printed beside it.
  *   - **ring** — the difference `write-tgt-stream` minus `write-tgt-1`: the same edge into a
  *     STREAM target, which differs from the STORED_VALUE one by the ring admission.
- *   - **refcount** — one retain plus one release of a value block (`value_ref_t::share` then
- *     its destructor), calibrated on this chip, times the pairs a target delivery takes: the
- *     target ADOPTS the published block (one retain) and drops the value it replaces (one
- *     release), RFC-0028 D2. An atomic increment is one instruction; bracketing each one
- *     inside the library would cost more than the operation, so a calibrated unit is the
- *     closer figure. The count is from the code, and is labelled so.
+ *   - **refcount, target adopt + drop only** — one retain plus one non-final release of a
+ *     value block (`value_ref_t::share` then its destructor), calibrated on this chip, times
+ *     the ONE pair the target leg takes: the target ADOPTS the published block (one retain)
+ *     and drops the value it replaces (one release), RFC-0028 D2. It does NOT count the source
+ *     LKV swap's release, any retain the dispatch scope takes, or the segment refcounts a
+ *     value's destruction drops; those sit in "rest", so this row is a floor on refcount, not
+ *     its total. An atomic increment is one instruction; bracketing each one inside the
+ *     library would cost more than the operation, so a calibrated unit is the closer figure.
  *
  * @section db_proof Proof the hot path ran
  *
  * The image binds `kInstrumentCounters` (sdkconfig.defaults), so `graph_t` counts every
  * target delivery that fell back to the canonical `find_ptr` resolve (the `tick_resolve`
  * counter) and every ancestor walk. Each row prints both deltas over its timed spans. A
- * correct run reads 0 and 0 on every row: the bound leg ran and nothing re-resolved. Each row
- * also prints the deliveries and drops it saw, so a denied or dropped delivery cannot pass as
- * a fast one.
+ * correct run reads 0 and 0 on every row: the bound leg ran and nothing re-resolved. Both are
+ * the MAXIMUM over every round and both passes, as is `dropped`, so one bad round shows
+ * whichever round's times are kept. Zero re-resolves only means something if deliveries
+ * happened, so they are observed: callbacks count themselves, and after each timing pass
+ * every target vertex is read once and must hold the very block the source published last; a
+ * row whose sink is empty or stale is refused. `lookups/write` reads 1.00 on `write-tgt-acl`
+ * and 0 elsewhere: the judge ran once per delivery.
  */
 
 #include <algorithm>
@@ -123,8 +137,8 @@ std::uint32_t g_bracket = 0;
 /**
  * @brief The platform heap with a cycle bracket around every call made while a span is open.
  *
- * Forwards to `tr::mem::heap_source()`, which on this chip is `heap_caps_aligned_alloc` over
- * `multi_heap`. Outside a span it forwards and counts nothing.
+ * Forwards to `tr::mem::heap_source()`: `malloc` / `aligned_alloc` on this build, which
+ * ESP-IDF serves from `multi_heap`. Outside a tally pass it forwards and counts nothing.
  */
 class timed_source_t final : public tr::mem::block_source_t {
    public:
@@ -146,7 +160,7 @@ class timed_source_t final : public tr::mem::block_source_t {
         ++frees;
     }
 
-    bool open = false;        /**< @brief A timed span is running. */
+    bool open = false;        /**< @brief A tally pass's write is running. */
     std::uint64_t spent = 0;  /**< @brief Cycles inside the heap while open. */
     std::uint32_t allocs = 0; /**< @brief `try_alloc` calls while open. */
     std::uint32_t frees = 0;  /**< @brief `release` calls while open. */
@@ -166,13 +180,20 @@ tr::mem::source_backend_t g_values{g_heap};
 std::uint64_t g_lookup_cycles = 0;
 std::uint32_t g_lookups = 0;
 
-/** @brief The subject lookup: the caller's own bytes are its token. Timed, it is app code. */
+/**
+ * @brief The subject lookup: the caller's own bytes are its token. It is app code, so a tally
+ *        pass times it; a timing pass only counts it, which costs one add.
+ */
 std::expected<void, tr::wire::err_t> caller_is_subject(void*, std::string_view caller, bytes_t& out,
                                                        std::uint64_t&) {
+    ++g_lookups;
+    if (!g_heap.open)
+        return out.append(reinterpret_cast<const std::byte*>(caller.data()), caller.size())
+                   ? std::expected<void, tr::wire::err_t>{}
+                   : std::unexpected(tr::wire::err_t::ACCESS_DENIED);
     const std::uint32_t t0 = cycles();
     const bool ok = out.append(reinterpret_cast<const std::byte*>(caller.data()), caller.size());
     g_lookup_cycles += cycles() - t0 - g_bracket;
-    ++g_lookups;
     if (!ok) return std::unexpected(tr::wire::err_t::ACCESS_DENIED);
     return {};
 }
@@ -258,7 +279,8 @@ constexpr std::size_t kArmCount = sizeof(kArms) / sizeof(kArms[0]);
 
 /** @brief One arm's figures for one round. */
 struct cell_t {
-    bool ran = false;
+    bool ran = false;               /**< @brief A timing pass produced times. */
+    bool tallied = false;           /**< @brief A tally pass produced the attribution columns. */
     std::uint32_t p50 = 0, p99 = 0; /**< @brief Cycles. */
     std::uint32_t mean = 0;         /**< @brief Cycles. */
     std::uint32_t heap = 0;         /**< @brief Mean cycles per write inside the heap. */
@@ -271,8 +293,14 @@ struct cell_t {
 /** @brief Count each callback delivery. */
 void on_delivery(void* ctx, const tr::graph::value_t&) { ++*static_cast<std::uint64_t*>(ctx); }
 
-/** @brief Run one arm once: a fresh graph, @ref kWarm untimed writes, @ref kIters timed. */
-cell_t run_arm(const arm_t& arm, std::vector<std::uint32_t>& lat) {
+/**
+ * @brief Run one arm once: a fresh graph, @ref kWarm untimed writes, @ref kIters timed.
+ *
+ * @param tally false for the TIMING pass (no bracket inside the library's calls: p50, p99,
+ *              mean), true for the TALLY pass (heap and lookup bracketed: the attribution
+ *              columns). Both passes fill the proof columns.
+ */
+cell_t run_arm(const arm_t& arm, std::vector<std::uint32_t>& lat, bool tally) {
     cell_t c;
     graph_t g(g_heap);
     (void)g.register_vertex(path_t("/bench"), role_t::STORED_VALUE);
@@ -293,7 +321,7 @@ cell_t run_arm(const arm_t& arm, std::vector<std::uint32_t>& lat) {
     const bytes_t tlv = value_tlv();
     const auto once = [&](bool timed) -> std::uint32_t {
         tr::view::view_t value = own(tr::mem::as_span(tlv));  // untimed: the producer's value
-        g_heap.open = timed;
+        g_heap.open = timed && tally;
         const std::uint32_t t0 = cycles();
         const bool ok = arm.verb == verb_t::ASSIGN ? g.assign(v, std::move(value)).has_value()
                                                    : g.write(v, std::move(value)).has_value();
@@ -322,7 +350,16 @@ cell_t run_arm(const arm_t& arm, std::vector<std::uint32_t>& lat) {
                 (drops1.fan_out_truncated - drops0.fan_out_truncated);
     c.resolves = g.target_canonical_resolves() - res0;
     c.walks = g.ancestor_walks() - walk0;
-    c.delivered = called + static_cast<std::uint64_t>(kIters) * arm.targets - c.dropped;
+    // Observed, outside any span: every target vertex must hold the very block the source
+    // published last. An empty or stale sink means the deliveries this row times did not land.
+    const auto last = g.read(v);
+    if (!last) return c;
+    for (const vertex_handle_t sink : sinks) {
+        const auto held = g.read(sink);
+        if (!held || held->get() != last->get()) return c;
+    }
+    // Callbacks count themselves; a verified sink took every write its drops did not refuse.
+    c.delivered = called + static_cast<std::uint64_t>(kIters) * sinks.size() - c.dropped;
     std::sort(lat.begin(), lat.end());
     c.p50 = lat[lat.size() / 2];
     c.p99 = lat[std::min(lat.size() - 1, lat.size() * 99 / 100)];
@@ -336,24 +373,40 @@ cell_t run_arm(const arm_t& arm, std::vector<std::uint32_t>& lat) {
     return c;
 }
 
-/** @brief Keep the better (lower) figure of each column; tallies come from the best-p50 round. */
-void keep_best(cell_t& best, const cell_t& c) {
-    if (!c.ran) return;
-    if (!best.ran) {
-        best = c;
+/**
+ * @brief Fold one pass into an arm's result.
+ *
+ * Times (timing pass) and tallies (tally pass) are each the best of their rounds: the lowest
+ * p50, p99 and mean, and the tally columns of the tally round with the least heap time. The
+ * proof columns are the WORST over every round of both passes, so one round that re-resolved,
+ * walked or dropped shows whichever round's figures are kept. A refused pass marks the arm
+ * refused outright.
+ */
+void fold(cell_t& best, const cell_t& c, bool tally, bool& refused) {
+    if (!c.ran) {
+        refused = true;
         return;
     }
-    if (c.p50 < best.p50) {
-        const std::uint32_t p99 = best.p99, mean = best.mean;
-        best = c;
-        best.p99 = std::min(p99, c.p99), best.mean = std::min(mean, c.mean);
-        return;
-    }
-    best.p99 = std::min(best.p99, c.p99);
-    best.mean = std::min(best.mean, c.mean);
-    best.resolves = std::max(best.resolves, c.resolves);  // any re-resolve in any round shows
+    best.resolves = std::max(best.resolves, c.resolves);
     best.walks = std::max(best.walks, c.walks);
     best.dropped = std::max(best.dropped, c.dropped);
+    if (tally) {
+        if (!best.tallied || c.heap < best.heap) {
+            best.tallied = true;
+            best.heap = c.heap, best.allocs_x100 = c.allocs_x100, best.frees_x100 = c.frees_x100;
+            best.lookup = c.lookup, best.lookups_x100 = c.lookups_x100;
+        }
+        return;
+    }
+    if (!best.ran) {
+        best.p50 = c.p50, best.p99 = c.p99, best.mean = c.mean, best.delivered = c.delivered;
+        best.ran = true;
+        return;
+    }
+    best.p50 = std::min(best.p50, c.p50);
+    best.p99 = std::min(best.p99, c.p99);
+    best.mean = std::min(best.mean, c.mean);
+    best.delivered = std::min(best.delivered, c.delivered);
 }
 
 /** @brief Cycles of one retain + release pair on a value block, best of the rounds. */
@@ -419,13 +472,15 @@ extern "C" void app_main() {
         static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_DEFAULT)), g_bracket);
 
     cell_t best[kArmCount] = {};
+    bool refused[kArmCount] = {};
     std::vector<std::uint32_t> lat;
     lat.reserve(kIters);
     for (int r = 0; r < kRounds; ++r) {
         for (std::size_t j = 0; j < kArmCount; ++j) {
             // Rotate the start so no arm always runs first on a fresh heap.
             const std::size_t a = (static_cast<std::size_t>(r) + j) % kArmCount;
-            keep_best(best[a], run_arm(kArms[a], lat));
+            fold(best[a], run_arm(kArms[a], lat, false), false, refused[a]);  // timing pass
+            fold(best[a], run_arm(kArms[a], lat, true), true, refused[a]);    // tally pass
             vTaskDelay(1);  // let the idle task run between arms
         }
     }
@@ -433,24 +488,26 @@ extern "C" void app_main() {
 
     std::printf(
         "| arm | what | p50 cyc | p99 cyc | p50 ns | p99 ns | mean cyc | heap cyc/write "
-        "| allocs/write | frees/write | lookup cyc/write | delivered | dropped "
+        "| allocs/write | frees/write | lookup cyc/write | lookups/write | delivered | dropped "
         "| tick_resolve | ancestor_walks |\n");
-    std::printf("|---|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|\n");
+    std::printf("|---|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|\n");
     for (std::size_t a = 0; a < kArmCount; ++a) {
         const cell_t& c = best[a];
-        if (!c.ran) {
+        if (refused[a] || !c.ran || !c.tallied) {
             std::printf(
-                "| %s | %s | REFUSED: the arm's setup or a write failed; no figures "
-                "| | | | | | | | | | | | |\n",
+                "| %s | %s | REFUSED: in some round the arm's setup or a write failed, or a "
+                "target vertex did not hold the last value; no figures "
+                "| | | | | | | | | | | | | |\n",
                 kArms[a].name, kArms[a].what);
             continue;
         }
         std::printf("| %s | %s | %" PRIu32 " | %" PRIu32 " | %u | %u | %" PRIu32 " | %" PRIu32
                     " | %" PRIu32 ".%02" PRIu32 " | %" PRIu32 ".%02" PRIu32 " | %" PRIu32
-                    " | %llu | %llu | %llu | %llu |\n",
+                    " | %" PRIu32 ".%02" PRIu32 " | %llu | %llu | %llu | %llu |\n",
                     kArms[a].name, kArms[a].what, c.p50, c.p99, ns(c.p50), ns(c.p99), c.mean,
                     c.heap, c.allocs_x100 / 100, c.allocs_x100 % 100, c.frees_x100 / 100,
-                    c.frees_x100 % 100, c.lookup, static_cast<unsigned long long>(c.delivered),
+                    c.frees_x100 % 100, c.lookup, c.lookups_x100 / 100, c.lookups_x100 % 100,
+                    static_cast<unsigned long long>(c.delivered),
                     static_cast<unsigned long long>(c.dropped),
                     static_cast<unsigned long long>(c.resolves),
                     static_cast<unsigned long long>(c.walks));
@@ -461,7 +518,7 @@ extern "C" void app_main() {
     const cell_t& acl = best[4];
     const cell_t& ring = best[5];
     std::printf("\n### Where a target-vertex delivery's cycles go (mean cycles per write)\n\n");
-    if (!tgt.ran || !acl.ran || !ring.ran) {
+    if (refused[3] || refused[4] || refused[5] || !tgt.tallied || !acl.tallied) {
         std::printf("not computed: a target-vertex arm did not run\n");
     } else {
         const std::int64_t total = tgt.mean;
@@ -489,8 +546,11 @@ extern "C" void app_main() {
             static_cast<int>(acl_d * 1000 / static_cast<std::int64_t>(mhz)), s, acl.lookup);
         share(s, sizeof s, rc_d, total);
         std::printf(
-            "| refcount | %lld | %u | %s | one retain + release pair, calibrated "
-            "(%" PRIu32 " cycles), x 1 pair per target delivery (from the code) |\n",
+            "| refcount, target adopt + drop only | %lld | %u | %s | one retain + non-final "
+            "release pair, calibrated (%" PRIu32
+            " cycles), x the 1 pair the target leg takes "
+            "(from the code); the source swap's release and segment refcounts are in rest, so "
+            "this is a floor |\n",
             static_cast<long long>(rc_d), ns(static_cast<std::uint64_t>(rc_d)), s, rc);
         share(s, sizeof s, ring_d, total);
         std::printf(
@@ -500,9 +560,11 @@ extern "C" void app_main() {
             static_cast<int>(ring_d * 1000 / static_cast<std::int64_t>(mhz)), s);
         const std::int64_t rest = total - tgt.heap - rc_d;
         share(s, sizeof s, rest, total);
-        std::printf("| rest of write-tgt-1 | %lld | %d | %s | whole minus heap and refcount |\n",
-                    static_cast<long long>(rest),
-                    static_cast<int>(rest * 1000 / static_cast<std::int64_t>(mhz)), s);
+        std::printf(
+            "| rest of write-tgt-1 | %lld | %d | %s | whole minus heap and the refcount floor; "
+            "holds the LKV node pool, the other refcounts, dispatch and store |\n",
+            static_cast<long long>(rest),
+            static_cast<int>(rest * 1000 / static_cast<std::int64_t>(mhz)), s);
     }
     std::printf(
         "\ntick_resolve must read 0 on every row: the bound target leg ran and no delivery "
