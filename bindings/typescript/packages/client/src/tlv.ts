@@ -257,27 +257,34 @@ export function pathSegments(path: Tlv): string[] {
  * spells its `dst` with — or `null` when it teaches nothing.
  *
  * The body is adopted verbatim: head-first, one element per node, each a NAME record or a PAIR
- * escape. It is `null` unless the records tile the body, every escape is a well-formed PAIR, and
- * at least one PAIR is present: a chain of NAMEs only is the canonical path again and saves
- * nothing, and an escape this client does not know is not one it can vouch for.
+ * escape. It is `null` unless the records tile the body, every NAME record is a 1..64-byte
+ * segment, every escape is a well-formed PAIR, there are at most 255 elements, at least one is
+ * a PAIR, and the body is shorter than @p limit. A chain that is not shorter than the canonical
+ * path saves nothing, and an escape this client does not know is not one it can vouch for. The
+ * limit also bounds what a peer's reply can make the client keep.
  *
- * @param src a decoded REPLY's `src` TLV
+ * @param src   a decoded REPLY's `src` TLV
+ * @param limit the canonical path's body length in bytes: the chain must be shorter
  * @returns a copy of its packed body, or `null`
  */
-export function learnedChain(src: Tlv): Uint8Array | null {
+export function learnedChain(src: Tlv, limit: number): Uint8Array | null {
   if (src.type !== TYPE.PATH || src.opt.pl || src.children.length > 0) return null;
   const body = src.payload;
+  if (body.length >= limit) return null;
   let pairs = 0;
+  let elements = 0;
   let at = 0;
   while (at < body.length) {
     const len = body[at];
     // A NAME record is `len` bytes after its length; a PAIR is `00 16 08` and eight more.
     const escape = len === PACKED_ESCAPE_LEN;
-    if (escape && (body[at + 1] !== PAIR_ESCAPE_KIND || body[at + 2] !== PAIR_PAYLOAD_BYTES)) return null;
+    if (escape ? body[at + 1] !== PAIR_ESCAPE_KIND || body[at + 2] !== PAIR_PAYLOAD_BYTES : len > MAX_SEGMENT_BYTES)
+      return null;
     pairs += escape ? 1 : 0;
+    elements += 1;
     at += escape ? 3 + PAIR_PAYLOAD_BYTES : 1 + len;
   }
-  return at === body.length && pairs > 0 ? body.slice() : null;
+  return at === body.length && pairs > 0 && elements <= MAX_SEGMENTS ? body.slice() : null;
 }
 
 /**

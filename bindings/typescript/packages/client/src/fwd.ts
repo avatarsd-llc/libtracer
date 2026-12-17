@@ -355,6 +355,9 @@ export interface FwdRequest {
   /**
    * @brief Forward route: the destination path segments, or the packed body of a chain a reply
    * taught (RFC-0029 §6.2, `learnedChain` in `./tlv.ts`), spelled verbatim as the PATH `dst`.
+   *
+   * A body is NOT validated: it may hold any record, escapes included. Pass only a body
+   * `learnedChain` returned, or one you built to the PATH grammar yourself.
    */
   readonly dst: string[] | Uint8Array;
   /** @brief Accumulated return route: the originator's reply endpoint segments (the PATH `src`). */

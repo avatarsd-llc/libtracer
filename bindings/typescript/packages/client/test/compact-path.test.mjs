@@ -132,16 +132,16 @@ test('a write by the canonical path teaches the PAIR; the next write to that pat
 
 test('the chain is per path: another path is written canonically until it learns its own', async () => {
   const node = new FakeNode();
-  node.add('a', 1);
-  node.add('b', 2);
+  node.add('device/alpha', 1);
+  node.add('device/bravo', 2);
   const c = new LibtracerClient(node);
 
-  await c.write('/a', value(1));
-  await c.write('/b', value(1));
-  await c.write('/b', value(2));
-  await c.write('/a', value(2));
+  await c.write('/device/alpha', value(1));
+  await c.write('/device/bravo', value(1));
+  await c.write('/device/bravo', value(2));
+  await c.write('/device/alpha', value(2));
 
-  assert.deepEqual(node.requests, [canonical(['a']), canonical(['b']), pairBody(2, 1), pairBody(1, 1)]);
+  assert.deepEqual(node.requests, [canonical(['device', 'alpha']), canonical(['device', 'bravo']), pairBody(2, 1), pairBody(1, 1)]);
 });
 
 test('NOT_FOUND on a stale PAIR: the write is sent again by the canonical path, which re-teaches', async () => {
@@ -165,14 +165,14 @@ test('NOT_FOUND on a stale PAIR: the write is sent again by the canonical path, 
 
 test('NOT_FOUND on an unknown index falls back the same way', async () => {
   const node = new FakeNode();
-  node.add('x', 9);
+  node.add('device/xray0', 9);
   const c = new LibtracerClient(node);
-  await c.write('/x', value(1));
+  await c.write('/device/xray0', value(1));
   // The node restarted and handed out new slots: the old index names nothing now.
-  node.vertices.get('x').index = 42;
-  await c.write('/x', value(2));
-  assert.deepEqual(node.requests.slice(1), [pairBody(9, 1), canonical(['x'])]);
-  await c.write('/x', value(3));
+  node.vertices.get('device/xray0').index = 42;
+  await c.write('/device/xray0', value(2));
+  assert.deepEqual(node.requests.slice(1), [pairBody(9, 1), canonical(['device', 'xray0'])]);
+  await c.write('/device/xray0', value(3));
   assert.deepEqual(node.requests[3], pairBody(42, 1));
 });
 
@@ -186,24 +186,59 @@ test('a canonical NOT_FOUND is the caller\'s error, sent once and nothing learne
 
 test('if the fallback also answers NOT_FOUND, the caller sees it and the next write is canonical', async () => {
   const node = new FakeNode();
-  node.add('gone', 3);
+  node.add('device/gone0', 3);
   const c = new LibtracerClient(node);
-  await c.write('/gone', value(1));
-  node.vertices.delete('gone');
-  await assert.rejects(c.write('/gone', value(2)), (err) => err instanceof FwdError && err.code === FWD_ERROR.NOT_FOUND);
-  await assert.rejects(c.write('/gone', value(3)), FwdError);
-  assert.deepEqual(node.requests, [canonical(['gone']), pairBody(3, 1), canonical(['gone']), canonical(['gone'])]);
+  await c.write('/device/gone0', value(1));
+  node.vertices.delete('device/gone0');
+  await assert.rejects(c.write('/device/gone0', value(2)), (err) => err instanceof FwdError && err.code === FWD_ERROR.NOT_FOUND);
+  await assert.rejects(c.write('/device/gone0', value(3)), FwdError);
+  assert.deepEqual(node.requests, [canonical(['device', 'gone0']), pairBody(3, 1), canonical(['device', 'gone0']), canonical(['device', 'gone0'])]);
 });
 
 test('learnedChain adopts a src with a PAIR, and refuses NAMEs only, unknown escapes and a cut record', () => {
   const path = (body) => bare(TYPE.PATH, body);
   const hop = Uint8Array.from([...pairBody(4, 2), 3, ...new TextEncoder().encode('dev'), ...pairBody(5, 1)]);
-  assert.deepEqual(learnedChain(path(pairBody(1, 1))), pairBody(1, 1));
-  assert.deepEqual(learnedChain(path(hop)), hop, 'a mixed chain is adopted verbatim');
-  assert.equal(learnedChain(path(canonical(['sensor', 'temp']))), null, 'NAMEs only teach nothing');
-  assert.equal(learnedChain(path(Uint8Array.of(0x00, 0x17, 0x01, 0xaa))), null, 'an unknown escape');
-  assert.equal(learnedChain(path(Uint8Array.of(0x00, 0x16, 0x04, 1, 2, 3, 4))), null, 'a retired 4-byte label');
-  assert.equal(learnedChain(path(pairBody(1, 1).subarray(0, 10))), null, 'a cut PAIR');
-  assert.equal(learnedChain(path(Uint8Array.of(5, 0x61))), null, 'a NAME running past the body');
-  assert.equal(learnedChain(bare(TYPE.NAME, pairBody(1, 1))), null, 'not a PATH');
+  const roomy = 1024;
+  assert.deepEqual(learnedChain(path(pairBody(1, 1)), roomy), pairBody(1, 1));
+  assert.deepEqual(learnedChain(path(hop), roomy), hop, 'a mixed chain is adopted verbatim');
+  assert.equal(learnedChain(path(canonical(['sensor', 'temp'])), roomy), null, 'NAMEs only teach nothing');
+  assert.equal(learnedChain(path(Uint8Array.of(0x00, 0x17, 0x01, 0xaa)), roomy), null, 'an unknown escape');
+  assert.equal(learnedChain(path(Uint8Array.of(0x00, 0x16, 0x04, 1, 2, 3, 4)), roomy), null, 'a retired 4-byte label');
+  assert.equal(learnedChain(path(pairBody(1, 1).subarray(0, 10)), roomy), null, 'a cut PAIR');
+  assert.equal(learnedChain(path(Uint8Array.of(5, 0x61)), roomy), null, 'a NAME running past the body');
+  assert.equal(learnedChain(bare(TYPE.NAME, pairBody(1, 1)), roomy), null, 'not a PATH');
+});
+
+test('learnedChain bounds what a reply can make the client keep', () => {
+  const path = (body) => bare(TYPE.PATH, body);
+  const pair = pairBody(1, 1);
+  assert.equal(learnedChain(path(pair), 11), null, 'a chain as long as the canonical body saves nothing');
+  assert.deepEqual(learnedChain(path(pair), 12), pair, 'one byte shorter is adopted');
+  const long = Uint8Array.from([65, ...new Uint8Array(65).fill(0x61), ...pair]);
+  assert.equal(learnedChain(path(long), 4096), null, 'a NAME record over 64 bytes');
+  const ok = Uint8Array.from([64, ...new Uint8Array(64).fill(0x61), ...pair]);
+  assert.deepEqual(learnedChain(path(ok), 4096), ok, 'a 64-byte NAME record is a segment');
+  const many = Uint8Array.from([...Array(255).fill([1, 0x61]).flat(), ...pair]);
+  assert.equal(learnedChain(path(many), 4096), null, 'more than 255 elements');
+  const most = Uint8Array.from([...Array(254).fill([1, 0x61]).flat(), ...pair]);
+  assert.deepEqual(learnedChain(path(most), 4096), most, '255 elements are adopted');
+});
+
+test('a reply chain longer than the canonical path is not kept', async () => {
+  const node = new FakeNode();
+  node.add('a', 7); // canonical body 2 B: the 11-byte PAIR is longer, so it saves nothing
+  const c = new LibtracerClient(node);
+  await c.write('/a', value(1));
+  await c.write('/a', value(2));
+  assert.deepEqual(node.requests, [canonical(['a']), canonical(['a'])]);
+});
+
+test('the chain is keyed by the segments: a segment holding "/" does not find /a/b\'s chain', async () => {
+  const node = new FakeNode();
+  node.add('sensor/temp', 7);
+  const c = new LibtracerClient(node);
+  await c.write('/sensor/temp', value(1));
+  // The canonical spelling of this path is refused (a reserved "/"), so it must not borrow a chain.
+  await assert.rejects(c.write(['sensor/temp'], value(2)), RangeError);
+  assert.equal(node.requests.length, 1, 'nothing was sent for it');
 });

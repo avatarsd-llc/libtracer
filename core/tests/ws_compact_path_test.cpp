@@ -38,6 +38,7 @@
 
 #include "fwd_frame_builder.hpp"
 #include "libtracer/byteorder.hpp"
+#include "libtracer/error.hpp"
 #include "libtracer/fwd_router.hpp"
 #include "libtracer/path_pair.hpp"
 #include "libtracer/tlv_emit.hpp"
@@ -59,8 +60,8 @@ using tr::testing::b_path_pair;
 using tr::testing::check;
 using tr::wire::type_t;
 
-/** @brief `tr::path::not_found`'s registered wire code (RFC-0002 §C). */
-constexpr std::uint16_t kNotFound = 0x0020;
+/** @brief `tr::path::not_found`'s registered wire code (RFC-0002 §C), from the library. */
+constexpr auto kNotFound = static_cast<std::uint16_t>(tr::wire::err_t::PATH_NOT_FOUND);
 
 /** @brief Every frame the client receives, in arrival order, with a deadline wait. */
 struct reply_sink_t {
@@ -205,6 +206,9 @@ void test_stale_generation() {
     (void)rig.graph.retire(v);
     const auto revived = rig.graph.register_vertex(path, tr::graph::role_t::STORED_VALUE);
     (void)rig.graph.write(revived, tr::testing::make_value(b_value(0x33)));
+    const auto revived_slot = rig.graph.vertex_slot(revived);
+    check(revived_slot && revived_slot->index == learned.pair->index,
+          "the path's new tenancy reuses the same slot index");
     check(rig.graph.retire_generation(revived) != learned.pair->generation,
           "the path's new tenancy has a new generation");
 
@@ -229,11 +233,15 @@ void test_stale_generation() {
 void test_unknown_index() {
     std::printf("ws session: an index no vertex holds answers NOT_FOUND (RFC-0029 §6.3):\n");
     rig_t rig;
-    (void)rig.graph.register_vertex(tr::graph::path_t("/sensor/temp"),
-                                    tr::graph::role_t::STORED_VALUE);
+    const auto v = rig.graph.register_vertex(tr::graph::path_t("/sensor/temp"),
+                                             tr::graph::role_t::STORED_VALUE);
+    (void)rig.graph.write(v, tr::testing::make_value(b_value(0x33)));
     const reply_t r = rig.ask(fwd_op_t::WRITE, b_path_pair(0x00FF'FFF0u, 1), "q1", b_value(0x11));
     check(r.kind == reply_kind_t::ERROR && r.code == kNotFound,
           "the write by an unknown index answers NOT_FOUND");
+    check(r.pair && r.pair->index == 0x00FF'FFF0u, "and its src echoes the refused PAIR");
+    const reply_t untouched = rig.ask(fwd_op_t::READ, b_path({"sensor", "temp"}), "q2");
+    check(untouched.value == std::vector{std::byte{0x33}}, "and it applied nothing");
 }
 
 }  // namespace
