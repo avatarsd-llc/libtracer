@@ -332,8 +332,9 @@ class wait_module_t {
      * @brief End the wait of a blocked @ref run_once (or of @ref run 's current pass) early,
      *        so an application's own work, posted from another task, is looked at now.
      *
-     * Thread-safe: any task may call it, at any time; called on the driving thread it does
-     * nothing, since that thread looks again before it waits. Not ISR-safe on either adapter:
+     * Thread-safe: any task may call it, at any time. Called on the driving thread it does
+     * nothing on the poll adapter, since that thread looks again before it waits; on `epoll` it
+     * makes the next pass return at once, which is harmless. Not ISR-safe on either adapter:
      * it is an `eventfd` write or, on lwIP, a socket send, so an interrupt hands it to a task.
      * Wakes coalesce: several before a pass end one wait.
      */

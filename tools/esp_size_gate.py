@@ -169,7 +169,9 @@ TRANSPORT_ROWS = (
     # 11,900 -> 11,962 B (+62, #2152, ruled): the shared errno classifier for stream reads
     # compiles into this object instead of the TCP object; TCP plus this row is -12 B net.
     # Static RAM unchanged.
-    ("socket endpoint (shared by UDP and TCP)", ("posix_endpoint", "socket_send_lwip"), 11962,
+    # 11,962 -> 11,996 B (+34, #2152, ruled): the lwIP wait module's run_once, one pass with
+    # the caller's timeout, and run() as its loop. Static RAM unchanged.
+    ("socket endpoint (shared by UDP and TCP)", ("posix_endpoint", "socket_send_lwip"), 11996,
      None),
     ("CAN (transport_can + TWAI link)", ("transport_can", "twai_link", "socketcan_link_stub"),
      None, "compiled, not linked: full_node creates no CAN connection, so --gc-sections drops it"),
@@ -293,7 +295,10 @@ FOOTPRINT_PINS = {
     # 21,611 -> 22,083 B (+472, #2152, ruled): the same three review fixes, and the server
     # names each session's counters on the send path. Static RAM unchanged.
     # 22,083 -> 22,081 B (-2, #2152): the handshake read's errno test is the shared classifier.
-    "WebSocket (server + client link)": 22081,
+    # 22,081 -> 22,223 B (+142, #2152, ruled): the busy refusal's close carries a reason, cut
+    # at a whole UTF-8 character, from the admission seam's refusal_close_reason. Static RAM
+    # unchanged.
+    "WebSocket (server + client link)": 22223,
 }
 
 
