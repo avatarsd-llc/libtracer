@@ -1,5 +1,8 @@
 # Reference 20 — The bindings map
 
+> **Status**: descriptive. It explains v1 and the reference implementation; v1 wins.
+> **Audience**: anyone choosing a language binding or a platform port, or adding one.
+
 libtracer ships in more than one language and on more than one platform. This page is the canonical answer to *what exists*, *what each thing is for*, *which of them are independent implementations of the protocol and which are wrappers around one implementation*, *how they are held to the same wire format*, and *how a reader picks one*. Other pages and READMEs should link here rather than restate any of it — that is the rule the article set was minted under ([#1382](https://github.com/avatarsd-llc/libtracer/issues/1382)).
 
 The enumeration below is taken from the [`bindings/`](https://github.com/avatarsd-llc/libtracer/tree/main/bindings/) and [`integrations/`](https://github.com/avatarsd-llc/libtracer/tree/main/integrations/) trees as they stand, not from a plan. Per-artifact maturity that is derived from CI evidence lives in the [capability matrix](../capability-matrix.md), which a CI check regenerates and compares; this page carries the *structure* the matrix reports against. Implementations maintained outside this repository are registered in [`docs/implementations.md`](../implementations.md) — that registry is currently empty.
@@ -138,7 +141,7 @@ One empty Python module under `components/libtracer/`. The README documents an i
 
 Selecting `RMW_IMPLEMENTATION=rmw_tracer` is intended to put any ROS 2 node — `rclcpp`, `rclpy`, `rclc`/micro-ROS — on a libtracer graph with no node code changes ([ADR-0023](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0023-ros2-binding-via-rmw-tracer.md)). Today it is an early stub: one real translation unit (the implementation-identifier entry points, eighteen lines), a package manifest and a CMake file. It is build-verified in a `ros:jazzy` container by a helper script, never in CI, because the runners carry no ROS toolchain. The full RMW C ABI is roughly 198 entry points and the package README carries the phased plan for them.
 
-The mapping question a reader should know about before relying on it: **ROS QoS has no single carrier in libtracer, and the page that said it did was retracted.** Reliability and durability ride the *subscription's* packed delivery policy; history depth is owner-side and a remote subscriber cannot set it; deadline, liveliness and lifespan map to nothing at all. Reference 12's rung 4 describes the composition an `rmw_tracer` node would sit in ([12-deployment-profiles.md](12-deployment-profiles.md)); the QoS carriers and the retraction are set out in the package's own README, which is canonical for them until a reference article on the ROS 2 integration exists ([#1382](https://github.com/avatarsd-llc/libtracer/issues/1382) article 4).
+The mapping question a reader should know about before relying on it: **ROS QoS has no single carrier in libtracer.** Reliability and durability ride the *subscription's* packed delivery policy; history depth is owner-side and a remote subscriber cannot set it; deadline, liveliness and lifespan map to nothing at all. Reference 12's rung 4 describes the composition an `rmw_tracer` node would sit in ([12-deployment-profiles.md](12-deployment-profiles.md)); the QoS carriers and the retraction are set out in the package's own README, which is canonical for them until a reference article on the ROS 2 integration exists ([#1382](https://github.com/avatarsd-llc/libtracer/issues/1382) article 4).
 
 ---
 
@@ -170,3 +173,10 @@ On the target spectrum: the **C++** core is the only one that spans NARROW throu
 - **Assuming a port inherits every transport.** It does not. A PlatformIO `espressif32` build has no WebSocket; an ESP-IDF chip build registers no `ws` kind in the built-in catalog, so a creation SPEC naming `kind=ws` written to a `ws` module's `conn` endpoint with no staged link answers `SCHEMA_NOT_FOUND` — its WebSocket links are handed in by the application rather than constructed by a factory.
 - **Reading a build gate as a runtime gate.** The ESP and PlatformIO CAN jobs prove compile-and-link. Neither drives a bus. A green check on those workflows is not evidence that frames moved.
 - **Quoting a version number from prose.** Every artifact is stamped from `VERSION` on release with no doc edit, so any number written into a README is a snapshot of the day it was written.
+
+## History
+
+:::{dropdown} How the bindings map got here
+- The page that said ROS QoS had a single carrier in libtracer was retracted; the retraction is set
+  out in the `rmw_tracer` package's own README.
+:::

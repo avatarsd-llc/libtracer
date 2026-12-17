@@ -1,14 +1,17 @@
 # 16 — WebSocket session authentication
 
-*Descriptive reference. This section describes SESSION behaviour on the WebSocket transport
-— who a node will talk to, and when. It is not part of the normative wire protocol: nothing
-here changes a TLV, a frame layout or a codec, and an implementation that never
-authenticates is still conformant. The normative surface is [`../spec/v1.md`](../spec/v1.md).*
+> **Status**: descriptive. It explains v1 and the reference implementation; v1 wins.
+> **Audience**: anyone exposing a node over WebSocket, to browsers in particular.
+
+This section describes SESSION behaviour on the WebSocket transport — who a node will talk to, and
+when. It is not part of the normative wire protocol: nothing here changes a TLV, a frame layout or a
+codec, and an implementation that never authenticates is still conformant. The normative surface is
+[`../spec/v1.md`](../spec/v1.md).
 
 ## The problem: a browser cannot present a header
 
 A libtracer node reachable over WebSocket has two natural places to decide whether it will
-serve a peer, and until now both were **before the HTTP 101**:
+serve a peer, and both are **before the HTTP 101**:
 
 - a **token header** on the opening GET, which is what a native dialer (board-to-board,
   a CLI, a gateway) sends;
@@ -109,7 +112,7 @@ the other end, as text (an identity that is natively bytes — a public key — 
 hex or base64).
 
 The session *carries* the subject and publishes it for operators. The **handler-side half**
-now exists: `on_write` takes a `write_ctx_t` whose `subject` is the writer's resolved subject
+exists: `on_write` takes a `write_ctx_t` whose `subject` is the writer's resolved subject
 token — the very value the vertex's ACL gate was evaluated against
 ([#375](https://github.com/avatarsd-llc/libtracer/issues/375) Part 1). **Part 2 built the
 transport half**: every locally-terminating frame carries the opaque `peer_handle_t` its link
@@ -139,9 +142,8 @@ an auth decision. `peer_named` stays **off** by default for exactly that reason.
 
 ## The deadline
 
-An unauthenticated session is a **new** kind of resource holder. Before the frame existed, a
-peer that failed admission never reached a session slot at all — it was refused at the
-handshake. Now it holds one while it is deciding what to send, which on an embedded node
+An unauthenticated session is a resource holder of its own kind: a peer that has not passed
+admission holds a session slot while it is deciding what to send, which on an embedded node
 with a small peer cap is a cheap denial of service: open sockets, say nothing, and the cap
 is spent.
 
@@ -240,3 +242,10 @@ host suite (`httpd_ws_auth_test`) pins each property above against the real tran
 See also [12-deployment-profiles.md](12-deployment-profiles.md) for where a browser-facing
 node sits, and [13-network-formation.md](13-network-formation.md) for how peers find each
 other once they are allowed to talk.
+
+## History
+
+:::{dropdown} How WebSocket session authentication got here
+- Before the authentication frame existed, a peer that failed admission never reached a session slot
+  at all — it was refused at the handshake.
+:::

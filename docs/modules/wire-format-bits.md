@@ -1,5 +1,8 @@
 # Wire format, bit by bit
 
+> **Status**: descriptive. It documents the reference C++ implementation; v1 wins on the wire.
+> **Audience**: anyone checking a frame's bytes by hand.
+
 A byte-level tour of libtracer's TLV — the protobuf-encoding-guide view of the
 format. Every example is a **real frame**, reproducible with `tr::wire::encode`
 (`core/include/libtracer/frame.hpp`).

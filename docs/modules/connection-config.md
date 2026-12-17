@@ -5,6 +5,9 @@ SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
 
 # connection config — the SPEC config keys (L4)
 
+> **Status**: descriptive. It documents the reference C++ implementation; v1 wins on the wire.
+> **Audience**: anyone writing a connection's `SPEC` config, or a transport kind that parses one.
+
 ```{admonition} In one paragraph
 :class: tip
 Creating a connection is an ordinary write — `write /net/<module>/conn = SPEC{name,
@@ -156,12 +159,10 @@ factory receives the parsed record alongside the raw config TLV.
 
 ### `keepalive` — accepted, ignored
 
-A `keepalive` pair (`VALUE` u32, ms) is still **accepted**, so an existing config that
-spells it parses and creates exactly as before, and `conn_spec_t::keepalive_ms` still
-emits it. Nothing reads it: it is an unknown pair to the universal parse, dropped like any
-other ([#1666](https://github.com/avatarsd-llc/libtracer/issues/1666)). It used to be
-stored in `conn_settings_t::keepalive_ms`, a field with no consumer that every transport
-vertex carried; that field is gone. UDP is connectionless, TCP has its own, WS handles
+A `keepalive` pair (`VALUE` u32, ms) is **accepted**, so a config that spells it parses
+and creates, and `conn_spec_t::keepalive_ms` emits it. Nothing reads it: it is an unknown
+pair to the universal parse, dropped like any other ([#1666](https://github.com/avatarsd-llc/libtracer/issues/1666)), and no
+`conn_settings_t` field stores it. UDP is connectionless, TCP has its own, WS handles
 PING/PONG at the protocol layer — a kind that ever needs a keepalive knob parses it from
 its own config, like any kind-private key.
 
@@ -176,12 +177,8 @@ keys the source reads, and this rule is bound on an ABSENT key).
 | --- | --- | --- |
 | no `kind`, and **no** `provide_link` staging under `<module>/<name>` | `TYPE_MISMATCH` | Nothing can carry the connection's bytes: with no `kind` there is no factory to construct a link, and with no staging there is no pre-built one to adopt ([#1062](https://github.com/avatarsd-llc/libtracer/issues/1062)). The config is missing a required field — the `addr`/`port` precedent — so the answer is the config-shape status, and deliberately **never** `NOT_FOUND`: RFC-0014 reserves that wire form (`tr::path::not_found`) for an *absent creator endpoint*, which is the creatability probe. The endpoint here exists and answered; it is the SPEC that is unusable. (`make_connection_locked`, the final arm of the link-resolution `if`.) |
 
-The rule outlives the spelling it was written against. Before S7 retired the
-`/net:children[]` creation door, an absent `kind` meant "resolve the module from the
-staging", so this refusal read as "no staging matched". At the `conn` endpoint the
-module comes from the PATH, so an absent `kind` is no longer a module selector at
-all — and the refusal binds one step later, on the link resolution, where it is
-still exactly as live.
+At the `conn` endpoint the module comes from the PATH, so an absent `kind` selects no
+module, and the refusal binds on the link resolution.
 
 ## Kind-private keys
 
@@ -299,9 +296,8 @@ one with a resource to name and the only one with an H3 handshake to bound:
 
 `tools/gen-dev-cert.sh` emits a self-signed pair for a profile's LISTEN side.
 
-The keys `ca`, `cert` and `key` no longer exist. Through v0.16 they carried
-filesystem paths straight from the SPEC. A SPEC that still carries any of them is
-now **refused** with `TYPE_MISMATCH` — the same answer as an unknown profile, before
+There are no `ca`, `cert` or `key` keys. A SPEC that carries any of them is
+**refused** with `TYPE_MISMATCH` — the same answer as an unknown profile, before
 any file is opened — rather than skipped like an unknown pair: skipping would move a
 stale dial that pinned a private CA onto the system trust store without a word.
 Migration: move
@@ -409,8 +405,7 @@ out of the raw config TLV it already receives, and in a block on this page. Not 
 - **`peer_named` is off by default**, so a SPEC-created `tcp`/`ws` listener is a
   broadcast link and one request over it draws one reply *per peer*.
 - **`peer_named` may be REFUSED outright, not downgraded.** A target that does not carry
-  the ADR-0044 bus module (`tr::graph::default_config_t::kBusLinks = false`, the default
-  since v0.17.0 — see
+  the ADR-0044 bus module (`tr::graph::default_config_t::kBusLinks = false`, the default — see
   [transport.md](transport.md) §"Closing the bus module out at build time") carries no
   peer-named tier at all, so both stream factories answer `peer_named = 1` with
   `TYPE_MISMATCH` and create no connection. The status is deliberately the **permanent**
@@ -421,9 +416,8 @@ out of the raw config TLV it already receives, and in a block on this page. Not 
   nothing installed.
 - **The builder types the universal keys, not the kind-private ones.**
   `conn_spec_t`'s named setters ([#902]) make `kind`, `addr`, `port` and the four u32s
-  unmisspellable, and they replaced the sixteen hand-written emitters that used to
-  exist. (The `role` setter is gone with the key: S7 made the role positional — it is
-  the module in the endpoint's path.) A kind's PRIVATE keys still go through the generic
+  unmisspellable. (There is no `role` setter: the role is positional — it is the module
+  in the endpoint's path.) A kind's PRIVATE keys still go through the generic
   `text`/`u8`/`u16`/`u32`/`flag` pairs — the builder cannot know them without the
   coupling ADR-0043 §5 forbids — so for those, a key's spelling is still only as good
   as the string literal next to it.
@@ -451,6 +445,20 @@ ACL walk constructs no reader at all.
 tools/check_config_keys.py            # the gate
 tools/check_config_keys.py --list     # the derived inventory, one key per line
 ```
+
+## History
+
+:::{dropdown} How the connection config got here
+- The `keepalive` pair used to be stored in `conn_settings_t::keepalive_ms`, a field with no
+  consumer that every transport vertex carried; that field is gone
+  ([#1666](https://github.com/avatarsd-llc/libtracer/issues/1666), delete the keepalive field).
+- Before S7 retired the `/net:children[]` creation door, an absent `kind` meant "resolve the module
+  from the staging", so the missing-`kind` refusal read as "no staging matched".
+- Through v0.16 the keys `ca`, `cert` and `key` carried filesystem paths straight from the SPEC.
+- `kBusLinks = false` is the default since v0.17.0.
+- The named setters replaced the sixteen hand-written emitters that used to exist. The `role` setter
+  is gone with the key: S7 made the role positional.
+:::
 
 [#902]: https://github.com/avatarsd-llc/libtracer/issues/902
 [#918]: https://github.com/avatarsd-llc/libtracer/issues/918

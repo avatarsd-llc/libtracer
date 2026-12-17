@@ -1,5 +1,8 @@
 # frame-codec — the TLV wire codec (L2/L3)
 
+> **Status**: descriptive. It documents the reference C++ implementation; v1 wins on the wire.
+> **Audience**: anyone encoding or decoding TLV frames in C++.
+
 ```{admonition} In one paragraph
 :class: tip
 The codec turns wire bytes into a validated, borrowed `tlv_node_t` and a `tlv_t` model
@@ -17,10 +20,7 @@ that fills the input: it reads the header, rejects reserved bits and bad structu
 verifies the trailer CRC, and — when `opt.PL=1` (payload-is-structured) — walks child
 TLVs **iteratively**, never recursively. It builds nothing: the result is the input span
 plus the root's header facts, so holding it requires keeping the bytes alive (that is
-what [views](views.md) provide). The owning `decode` that copied the frame into a `tlv_t`
-tree with vector children was deleted in
-[#1829](https://github.com/avatarsd-llc/libtracer/issues/1829); `tlv_t` stays as the
-encode-side model.
+what [views](views.md) provide). `tlv_t` is the encode-side model.
 `encode(tlv)` does the reverse, recomputing the CRC over the body when `opt.CR` is
 set. It does **not** take the length width from the model verbatim: a body over
 `0xFFFF` widens to the u32 `LL` form whatever `tlv.opt.ll` says, because `encode`
@@ -204,10 +204,8 @@ structural byte-builder in the tree share it instead of each hand-rolling
 
 Building a PATH is `emit_path_segment` per segment into one buffer
 (`packed_path.hpp`); that concatenation of packed `[u8 len][utf8]` records is exactly
-the canonical PATH key `path_key` produces from a decoded PATH, and — since
-[RFC-0018](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0018-packed-path-segments.md)
-gave an address exactly one spelling — the body a resolver can key on **in place,
-unconditionally**, where a flag on the arena node used to say whether it could. The
+the canonical PATH key `path_key` produces from a decoded PATH, and the body a resolver can key
+on **in place, unconditionally**. The
 PATH's own header carries `opt_t{}`: a packed body is not a child run, so `PL` stays
 clear. Building an FWD request is `emit_tlv` for the outer frame over a body built the
 same way. Pass `opt_t{.pl = true}` for a structured payload.
@@ -542,7 +540,7 @@ and the caller is handed real bytes from the wrong place and told it succeeded.
 | `region` (both) | debug-asserted only |
 
 The guarantee is spent on the bulk reader alone **because it was priced**. Giving
-the contiguous cursor the same clamp-and-latch measured the (since retired) `compact-forward` row at
+the contiguous cursor the same clamp-and-latch measured the `compact-forward` row at
 x0.66 deliveries/s and `compact-terminus` at x0.82 — reproduced in 4/4 and 3/4
 interleaved pairs with disjoint ranges — since a `min()`-derived `subspan` length
 costs the CRC feed loop what a directly-derived one gives it, and carrying a latch
@@ -613,6 +611,18 @@ connection.
 :project: libtracer
 :members:
 ```
+
+## History
+
+:::{dropdown} How the frame codec got here
+- The owning `decode` that copied the frame into a `tlv_t` tree with vector children was deleted in
+  [#1829](https://github.com/avatarsd-llc/libtracer/issues/1829); `tlv_t` stays as the encode-side
+  model.
+- [RFC-0018](../spec/rfcs/0018-packed-path-segments.md) gave an address exactly one spelling, which
+  made the packed body one a resolver can key on in place, unconditionally, where a flag on the
+  arena node used to say whether it could.
+- The `compact-forward` row the clamp-and-latch pricing measured has since been retired.
+:::
 
 See the [reference data-format](../reference/01-data-format.md) for the normative
 rules and [wire-format-bits](wire-format-bits.md) for worked byte dumps.
