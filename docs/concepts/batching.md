@@ -117,7 +117,9 @@ and checks them; `stream/batch-packed-roundtrip` is the packed vector.
 
 ## Cost
 
-**Wire bytes.** A record is a 4-byte header, a 12-byte `TIME` base, a 4-byte header plus 4 bytes
+### Wire bytes
+
+A record is a 4-byte header, a 12-byte `TIME` base, a 4-byte header plus 4 bytes
 per sample of offsets on a non-uniform stream, then the samples: `4 + width` bytes each framed,
 or one 4-byte header plus `n × width` packed. Above 64 KiB of body the record header grows to 6
 bytes (`opt.LL`). For `u16` samples:
@@ -131,17 +133,23 @@ bytes (`opt.LL`). For `u16` samples:
 
 Packed and uniform is the one shape whose overhead stays flat (20 bytes) as the batch grows.
 
-**Allocations.** `compose_batch` allocates one head segment per composition, about 196 bytes,
+### Allocations
+
+`compose_batch` allocates one head segment per composition, about 196 bytes,
 flat from 64 B to 64 KiB per sample; the copying spelling spends 459 KB at the top of that
 ladder (`batch_compose_alloc_test`, figures from
 [reference 22 §3.5](../reference/22-backpressure-and-sizing.md#35-high-rate-acquisition--recipe-c-compose--swap--push)).
 `encode_packed_batch` and both readers allocate nothing. Delivery is the ordinary write path:
 one ring entry per batch at the receiving vertex, not one per sample.
 
-**Latency.** One delivery per batch. A sample waits until the application decides the batch is
-full, and that wait is the application's own choice. There is no separate batch benchmark.
+### Latency
 
-**Flash and RAM per target.**
+One delivery per batch. A sample waits until the application decides the batch is
+full, and that wait is the application's own choice.
+Not benched: no bench isolates batching; a compose-and-propagate row in
+`bench_compose_net` would cover it.
+
+### Flash and RAM per target
 
 | Target | Graph RAM | Flash |
 | --- | --- | --- |
@@ -149,8 +157,8 @@ full, and that wait is the application's own choice. There is no separate batch 
 | MID | none | same |
 | WIDE | none | same |
 
-Flash is not measured. The size gates pin one flash row per transport, but none for the batch
-functions.
+Flash is not measured. The size gates pin one flash row per transport (see
+[Transports](transports.md)), but none for the batch functions.
 
 ## What the library does not do
 
@@ -205,7 +213,7 @@ the header in [reference 01 §Frame layout](../reference/01-data-format.md#frame
   policy, outside the library.
 :::
 
-Go deeper:
+Next concept: [Transports](transports.md). Go deeper:
 [reference 22 §3.5](../reference/22-backpressure-and-sizing.md#35-high-rate-acquisition--recipe-c-compose--swap--push),
 then [reference 05 §User range](../reference/05-protocol-tlvs.md#user-range-0x80--0xff), then
 [v1 §3](../spec/v1.md#3-wire-format).
