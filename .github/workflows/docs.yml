@@ -34,7 +34,7 @@ on:
     branches: [main]
   pull_request:
     # The default three plus `edited`: a PR body that adds or changes its
-    # `Docs-Style-Baseline:` line re-runs the baseline ratchet with the new body.
+    # `Docs-Style-Baseline:` lines re-run the baseline ratchet with the new body.
     types: [opened, synchronize, reopened, edited]
   workflow_dispatch:
   workflow_run:
@@ -346,8 +346,9 @@ jobs:
       - name: Docs style lint (gate)
         run: python3 tools/check_docs_style.py --gate
       # The baseline ratchet: against the PR's base, a page/rule count may fall or stay; it
-      # rises only when the PR body carries a `Docs-Style-Baseline:` line saying why, and a
-      # concept page is never baselined. A base with no baseline yet passes. It fetches the
+      # rises only when the PR body carries a `Docs-Style-Baseline: <page> [<rule>]: <why>`
+      # line naming it, and a concept page is never baselined. A base with no baseline yet
+      # passes; a base baseline that cannot be read fails. It fetches the
       # base commit alone, so the shallow checkout above stays shallow.
       - name: Docs style baseline ratchet
         if: github.event_name == 'pull_request'
