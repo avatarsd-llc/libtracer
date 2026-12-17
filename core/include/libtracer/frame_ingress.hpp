@@ -162,9 +162,11 @@ class frame_ingress_t {
                                           : ::iovec{scratch.data(), std::min(room, scratch.size())};
             const ::iovec next{hdr.iov_base, std::size_t{into.iov_len == room} * hdr.iov_len};
             std::array<::iovec, 2> iov = between ? std::array{hdr, ahead} : std::array{into, next};
+            // Only the entries that hold room are offered: lwIP's recvmsg refuses an empty
+            // one (EINVAL), and with no read-ahead, or a refused body, one is empty.
             ::msghdr msg{};
-            msg.msg_iov = iov.data();
-            msg.msg_iovlen = iov.size();
+            msg.msg_iov = iov.data() + std::size_t{iov[0].iov_len == 0};
+            msg.msg_iovlen = std::size_t{iov[0].iov_len != 0} + std::size_t{iov[1].iov_len != 0};
             const ::ssize_t n = ::recvmsg(fd, &msg, flags);
             if (n <= 0) return read_end_of(n);
 

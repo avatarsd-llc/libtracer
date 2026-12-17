@@ -12,7 +12,9 @@
  * drain (framing sync survives exhaustion), an end-to-end two-node FWD delivery
  * through graph_t + fwd_router_t over TCP (ADR-0040 explicit source routing), and
  * a config-created `kind=tcp` connection via a SPEC written to a module's creator
- * endpoint `/net/<module>/conn` (RFC-0014 §2 — S7 retired the `:children[]` door). Built under
+ * endpoint `/net/<module>/conn` (RFC-0014 §2 — S7 retired the `:children[]` door). A dial
+ * link receives, and a server sheds a refused body, under lwIP's recvmsg rule (`recvmsg` is
+ * wrapped to apply it). Built under
  * TSan (the recv thread + receiver handoff) and ASan+UBSan. Listeners bind
  * ephemeral ports (local_port()) except the fixed-port config test.
  */
@@ -26,6 +28,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
@@ -65,6 +68,29 @@ using tr::wire::type_t;
 
 using tr::testing::check;
 using tr::testing::frame_sink_t;
+
+/** @brief lwIP's `lwip_recvmsg` refuses an iovec entry with a null base or no length (EINVAL),
+ *         where glibc takes it; with this set, the wrapped `recvmsg` below refuses it the
+ *         same way, so the host runs the socket rule a chip target's stack applies. */
+std::atomic<bool> lwip_rule{false};
+/** @brief The reads the lwIP rule refused. */
+std::atomic<int> lwip_refused{0};
+}  // namespace
+
+extern "C" ssize_t __real_recvmsg(int fd, msghdr* msg, int flags);
+extern "C" ssize_t __wrap_recvmsg(int fd, msghdr* msg, int flags) {
+    const std::span<const ::iovec> iov(msg->msg_iov, msg->msg_iovlen);
+    if (lwip_rule.load() && std::ranges::any_of(iov, [](const ::iovec& v) {
+            return v.iov_base == nullptr || v.iov_len == 0;
+        })) {
+        lwip_refused.fetch_add(1);
+        errno = EINVAL;
+        return -1;
+    }
+    return __real_recvmsg(fd, msg, flags);
+}
+
+namespace {
 
 /**
  * @brief A raw POSIX TCP client — the test's hand on the wire, so writes can be split and coalesced
@@ -620,6 +646,61 @@ void test_frame_above_receive_capacity_is_shed() {
         check(tr::mem::heap_backend().max_segment_size() == ~std::size_t{0},
               "elsewhere the heap backend keeps the unbounded default");
     }
+}
+
+/**
+ * @brief Under lwIP's socket rule a dial link receives every frame its peer sends: its
+ *        ingress, with no read-ahead, offers `recvmsg` no empty entry.
+ */
+void test_dial_link_receives_on_lwip() {
+    std::printf("TCP transport — a dial link receives under the lwIP socket rule:\n");
+    frame_sink_t at_dialer;
+    auto dialer_rx = [&](std::span<const std::byte> f) { at_dialer.push(f); };
+    tcp_transport_t listener(std::uint16_t{0});
+    lwip_refused.store(0);
+    lwip_rule.store(true);
+    tcp_transport_t dialer("127.0.0.1", listener.local_port());
+    dialer.set_receiver(dialer_rx);
+    dialer.start_receiving();
+    for (int i = 0; i < 200 && !listener.link_up(); ++i) std::this_thread::sleep_for(10ms);
+    const auto f1 = test_frame(5, 0x10);
+    const auto f2 = test_frame(300, 0x20);
+    const auto f3 = test_frame(2000, 0x30);
+    for (const auto& f : {f1, f2, f3}) listener.send(f);
+    check(at_dialer.wait_for_count(3, 3000ms), "all three frames reached the dial link");
+    check(at_dialer.count() == 3 && at_dialer.at(0) == f1 && at_dialer.at(1) == f2 &&
+              at_dialer.at(2) == f3,
+          "byte-identical, in order");
+    check(lwip_refused.load() == 0 && dialer.link_up(), "no read refused, the link is up");
+    lwip_rule.store(false);
+}
+
+/**
+ * @brief Under lwIP's socket rule a server session sheds a body its receive source refused,
+ *        longer than the read-ahead, and keeps the connection: the reads past the refused body
+ *        offer `recvmsg` no empty entry.
+ */
+void test_server_sheds_refused_body_on_lwip() {
+    std::printf("TCP transport — a server sheds a refused body under the lwIP socket rule:\n");
+    constexpr std::size_t kCap = 1024;
+    frame_sink_t sink;
+    auto rx = [&](std::span<const std::byte> f) { sink.push(f); };
+    alloc_watch_backend_t watch(kCap);
+    tr::net::tcp_server_transport_t server(0, {.memory = {.rx = &watch}});
+    check(server.ok(), "server bound over a 1 KiB receive source");
+    server.set_receiver(rx);
+    lwip_refused.store(0);
+    lwip_rule.store(true);
+    raw_client_t client(server.local_port());
+    const auto over = test_frame(4096, 0x11);  // longer than the 1152-byte read-ahead
+    const auto next = test_frame(16, 0x22);
+    client.write(record(over));
+    client.write(record(next));
+    check(sink.wait_for_count(1, 3000ms), "the next frame is delivered");
+    check(sink.count() == 1 && sink.at(0) == next, "byte-identical after the shed frame");
+    check(server.drop_stats().dropped_rx == 1, "the refused body is counted in dropped_rx");
+    check(lwip_refused.load() == 0 && server.link_up(), "no read refused, the session stays");
+    lwip_rule.store(false);
 }
 
 void test_scatter_gather() {
@@ -1915,6 +1996,8 @@ int main() {
     test_view_delivery_segment_identity();
     test_backpressure_drain();
     test_frame_above_receive_capacity_is_shed();
+    test_dial_link_receives_on_lwip();
+    test_server_sheds_refused_body_on_lwip();
     test_scatter_gather();
     test_two_nodes_over_tcp();
     test_config_constructed_tcp();
