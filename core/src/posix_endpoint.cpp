@@ -770,7 +770,7 @@ void slot_server_t::close_after_flush(session_base_t& s, bool force) {
     // the socket no longer full. A second call finds the mark and stops waiting.
     const bool again = s.condemned.exchange(true, std::memory_order_relaxed);
     std::atomic_thread_fence(std::memory_order_seq_cst);
-    if (force || again || !s.egress.wants_write()) condemn_fd(s.fd.load(std::memory_order_relaxed));
+    if (force || again || !s.egress.busy()) condemn_fd(s.fd.load(std::memory_order_relaxed));
 }
 
 bool slot_server_t::close_peer(std::string_view peer) {
@@ -850,6 +850,11 @@ void slot_server_t::send_one(session_base_t& s, function_ref_t<egress_frame_t*()
         [&] { return word.load(std::memory_order_acquire) == want; });
     note_egress(r);
     resume_reads(s, s.egress);
+    // A session the application closed while this send held its egress is shut once the
+    // egress is idle, by the driving thread (the fd is its to shut once the role is let go):
+    // a write turn tells it. Against close_after_flush, both fenced.
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    if (s.condemned.load(std::memory_order_relaxed) && !s.egress.busy()) arm_write(s);
     if (counters == nullptr) return;
     std::uint32_t bytes = 0;
     for (const ::iovec& v : rec) bytes += static_cast<std::uint32_t>(v.iov_len);
@@ -885,9 +890,10 @@ void slot_server_t::flush_peer(session_base_t& s) {
     note_egress(r);
     if (session_counters_t* c = counters_of(s))
         c->tx_drops.fetch_add(r.shed, std::memory_order_relaxed);
-    // A session closing behind a full socket is shut once its flush wrote the rest.
+    // A session closing behind a full socket, or behind another thread's write, is shut once
+    // its egress is idle: its last word is out.
     std::atomic_thread_fence(std::memory_order_seq_cst);
-    if (s.condemned.load(std::memory_order_relaxed) && !s.egress.wants_write()) condemn();
+    if (s.condemned.load(std::memory_order_relaxed) && !s.egress.busy()) condemn();
     disarm_flushed(s, s.egress);
     resume_reads(s, s.egress);
 }

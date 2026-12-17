@@ -200,9 +200,10 @@ revoked controller reading its close as a network fault reconnects forever.
 The code is written to the peer **before** the socket is shut down. A close that shut the
 socket first would deliver no code at all, and a client left to infer the reason from a bare
 disconnect will infer it wrong — most often by retrying a credential that will never be
-accepted. A session whose socket is full when it is closed holds the code behind what it
-already owes: its socket is shut once its flush has written the code, and a session still
-closing at the next liveness check is shut then, written or not.
+accepted. A session whose socket is full, or whose egress another thread is writing, when it
+is closed holds the code behind what it already owes: its socket is shut once its egress is
+idle and the code is written, and a session still closing at the next liveness check is shut
+then, written or not.
 
 A handshake refused after its upgrade (`REFUSE_AFTER_UPGRADE`) reads the code the
 application configured (`ws_admission_seam_t::refusal_close_code`, `1013` "try again later"
