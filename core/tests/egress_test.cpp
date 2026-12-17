@@ -41,6 +41,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
 #include <span>
@@ -104,11 +105,13 @@ int vertex_b = 0;
  */
 struct fake_sock_t {
     std::size_t room = SIZE_MAX; /**< @brief Bytes it still takes. */
-    bool fail = false;           /**< @brief Every write fails (a dead socket). */
+    bool fail = false;           /**< @brief Every write fails (a refused call). */
+    bool dead = false;           /**< @brief Every write finds the socket dead. */
     bytes_t got;                 /**< @brief Everything it took, in order. */
     int condemned = 0;           /**< @brief Times the egress condemned it. */
 
     egress_step_t write(std::span<const std::byte> bytes) {
+        if (dead) return {0, false, true, true};
         if (fail) return {0, false, true};
         const std::size_t n = bytes.size() < room ? bytes.size() : room;
         got.insert(got.end(), bytes.begin(), bytes.begin() + static_cast<std::ptrdiff_t>(n));
@@ -125,6 +128,7 @@ struct fake_sock_t {
             if (s.held || s.failed) {
                 total.held = s.held;
                 total.failed = s.failed;
+                total.gone = s.gone;
                 return total;
             }
         }
@@ -780,6 +784,99 @@ void test_empty_flush_takes_no_role() {
     check(src.live.load() == 0, "nothing leaked");
 }
 
+/** @brief Run @p body on a thread; true iff it returned within 5 s. A body that never returns
+ *         fails the case and ends the test, so a spin cannot hang the suite. */
+template <class Body>
+bool returns(const char* what, Body&& body) {
+    std::atomic<bool> done{false};
+    std::thread t([&] {
+        body();
+        done.store(true);
+    });
+    const auto deadline = std::chrono::steady_clock::now() + 5s;
+    while (!done.load() && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::sleep_for(1ms);
+    if (!done.load()) {
+        check(false, what);
+        std::fflush(stdout);
+        std::_Exit(1);  // the thread spins on: nothing else can end it
+    }
+    t.join();
+    return true;
+}
+
+/**
+ * @brief with_role on a peer a write found dead, with frames still queued: it runs its
+ *        function once and lets the role go, asking for nothing more.
+ */
+void test_with_role_on_a_dead_peer() {
+    std::printf("with_role on a dead peer with frames queued returns, arms nothing:\n");
+    counting_source_t src;
+    egress_t eg(src);
+    egress_peer_t p;
+    eg.open(p);
+    fake_sock_t sock;
+    sock.room = 0;  // the first frame stays on the wire, the next two wait in a lane
+    const delivery_lane_t a = lane_of(&vertex_a, 4);
+    for (std::uint8_t m = 1; m <= 3; ++m) (void)send(eg, p, sock, src, m, a);
+    sock.dead = true;
+    (void)flush(eg, p, sock);  // the write finds the socket dead: the lane keeps its frames
+    check(!p.busy(), "a dead peer is not busy, frames queued or not");
+    int ran = 0;
+    int armed = 0;
+    bool idle = false;
+    check(returns("with_role returned",
+                  [&] {
+                      (void)eg.with_role(
+                          p,
+                          [&](bool nothing_more) {
+                              ++ran;
+                              idle = nothing_more;
+                          },
+                          [&] { ++armed; });
+                  }),
+          "with_role returned");
+    check(ran == 1 && idle, "its function ran once, told nothing more can be written");
+    check(armed == 0, "and nothing was asked of a dead socket");
+    check(eg.close(p).lost == 2, "the close counts the two frames still queued");
+    check(src.live.load() == 0, "nothing leaked");
+}
+
+/**
+ * @brief A sender pushes while with_role holds the role and leaves its frame to the holder:
+ *        with_role asks for writability and lets the role go, and the flush that follows
+ *        writes the frame.
+ */
+void test_with_role_leaves_a_push_to_the_flush() {
+    std::printf("with_role leaves a frame pushed meanwhile to the writability flush:\n");
+    counting_source_t src;
+    egress_t eg(src);
+    egress_peer_t p;
+    eg.open(p);
+    fake_sock_t sock;
+    const delivery_lane_t a = lane_of(&vertex_a, 4);
+    int armed = 0;
+    egress_result_t pushed;
+    check(returns("with_role returned",
+                  [&] {
+                      (void)eg.with_role(
+                          p,
+                          [&](bool) {
+                              // Another thread's send finds the role held: it pushes and leaves.
+                              std::thread sender([&] { pushed = send(eg, p, sock, src, 9, a); });
+                              sender.join();
+                          },
+                          [&] { ++armed; });
+                  }),
+          "with_role returned");
+    check(pushed.shed == 0 && sock.got.empty(), "the sender's frame waits, unwritten");
+    check(armed == 1, "with_role asked for writability once");
+    (void)flush(eg, p, sock);
+    check(marks(sock.got) == std::vector<std::uint8_t>{9}, "the flush writes it");
+    eg.close(p);
+    check(src.live.load() == 0, "nothing leaked");
+}
+
 int main() {
     std::printf("== #2144: the shared-frame egress module ==\n");
     test_slot_size();
@@ -795,5 +892,7 @@ int main() {
     test_lane_lock_is_per_peer();
     test_close_races_senders();
     test_concurrent_handoff();
+    test_with_role_on_a_dead_peer();
+    test_with_role_leaves_a_push_to_the_flush();
     return tr::testing::summary("egress_test");
 }
