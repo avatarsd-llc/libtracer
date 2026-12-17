@@ -284,8 +284,8 @@ void app_loop() {  // the application's one task
   pending at once, each for up to one and a half auth windows at a check every half window,
   and a connection holds a slot even before its request is read. A burst of tab connects can
   hold the reserved slots for that long; the liveness check closes a pending one past the auth
-  window and one that stops sending its request by the frozen-peer rule. A guarantee would need the peer nodes on a listener of
-  their own.
+  window and one that stops sending its request by the frozen-peer rule. A guarantee would
+  need the peer nodes on a listener of their own.
 
 ## Observability
 
