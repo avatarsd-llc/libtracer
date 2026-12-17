@@ -17,11 +17,11 @@ namespace {
  * this component (list it in CMakeLists.txt SRCS), declare it in tr_bench_table.hpp, and
  * append it below. It writes its own heading and rows through `out.put`, reads its clock only
  * in its own file, and keeps large objects (a router, a graph) in static storage, not on the
- * caller's stack (see `arm_graph_t` and tr_bench_delivery.h). The full-vs-compact path arms of
- * #3186 go here next.
+ * caller's stack (see `arm_graph_t` and tr_bench_delivery.h).
  */
 constexpr tr::bench::arm_set_fn kArmSets[] = {
     &tr::bench::delivery_arms,
+    &tr::bench::spelling_arms,
 };
 
 }  // namespace

@@ -6,7 +6,7 @@
 # caller's buffer. No app_main, no console. Arm sets are listed in bench_run.cpp.
 
 idf_component_register(
-    SRCS "bench_run.cpp" "bench_delivery_arms.cpp"
+    SRCS "bench_run.cpp" "bench_delivery_arms.cpp" "bench_spelling_arms.cpp"
     INCLUDE_DIRS "include"
     # `libtracer` is the name the in-tree component directory (integrations/esp-idf/libtracer)
     # registers under; an image that vendors it under another name renames this requirement.
