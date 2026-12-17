@@ -153,9 +153,9 @@ that closes frozen peers on every stream transport, stamps each pending session 
 first `now` that sees it, and the first later call whose `now` is more than the auth window
 (`config_t::kWsAuthWindow`, a compile-time value, 10 s by default) past that stamp closes it:
 with no response if it has not completed its opening request, and with `4408` after its
-upgrade. The window applies with or without an auth hook. The window is the server's own, judged apart from the `deadline` the call passes
-for frozen peers, so an application can bound authentication at 10 s and liveness at a minute
-with one call. A node whose application never makes the check leaves such a session until it
+upgrade. It applies with or without an auth hook, and it is the server's own, judged apart
+from the `deadline` the call passes for frozen peers, so an application can bound
+authentication at 10 s and liveness at a minute with one call. A node whose application never makes the check leaves such a session until it
 departs.
 
 - **The deadline is not extended by the peer's own traffic.** A multi-frame handshake gets

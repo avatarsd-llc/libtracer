@@ -519,11 +519,19 @@ read_end_t ws_server_transport_t::read_handshake(session_t& s, int fd) {
     if (key.empty()) {
         // Not an upgrade: the raw-HTTP seam (#2152). Off the wait first, so the application
         // may close the socket at once, then out of the slot, whose teardown then closes
-        // nothing; the request bytes are lent for the call.
+        // nothing; the request bytes are lent for the call. The slot is emptied under the
+        // peer lock, as teardown un-names one, so a liveness check or close_peer, which hold
+        // it, acts on this fd wholly before the hand-off or finds the slot empty after it.
+        // The wait is left first and apart: the two locks are never held together here.
         if (http_.fn == nullptr) return read_end_t::CLOSED;
         waiter().disarm(s);
-        http_.fn(http_.ctx, s.fd.exchange(-1, std::memory_order_acq_rel),
-                 std::span<const std::byte>(s.hs_buf.data(), s.hs_buf.size()));
+        int fd = -1;
+        {
+            const std::lock_guard lock(peers_m_);
+            s.name[0] = '\0';
+            fd = s.fd.exchange(-1, std::memory_order_acq_rel);
+        }
+        http_.fn(http_.ctx, fd, std::span<const std::byte>(s.hs_buf.data(), s.hs_buf.size()));
         return read_end_t::CLOSED;
     }
     // The admission hook sees the request before any reply; unset, every handshake is admitted.

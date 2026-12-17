@@ -27,6 +27,7 @@
 #include <cstdio>
 #include <cstring>
 #include <memory>
+#include <mutex>
 #include <span>
 #include <string>
 #include <string_view>
@@ -481,6 +482,68 @@ void test_handed_off_socket_is_the_applications() {
     ::close(fd);
 }
 
+/** @brief True if this end of @p fd is still open: no end of stream or error reads back. */
+bool fd_alive(int fd) {
+    char c = 0;
+    const ssize_t n = ::recv(fd, &c, 1, MSG_PEEK | MSG_DONTWAIT);
+    return n > 0 || (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK));
+}
+
+/**
+ * @brief Hand-offs to the raw-HTTP seam race a check on another thread whose window closes
+ *        every pending slot: a socket the application received open is never shut by the
+ *        server after it, whichever side of the hand-off the check lands on.
+ */
+void test_handoff_races_the_sweep() {
+    std::printf("-- raw-HTTP hand-offs race a sweep that closes pending slots\n");
+    struct http_app_t {
+        std::mutex m;
+        std::vector<int> open_at_handoff;
+        std::atomic<int> handed{0};
+        static void serve(void* ctx, int fd, std::span<const std::byte>) {
+            auto& a = *static_cast<http_app_t*>(ctx);
+            a.handed.fetch_add(1);
+            if (!fd_alive(fd)) {  // closed by the window before it came
+                ::close(fd);
+                return;
+            }
+            const std::lock_guard lock(a.m);
+            a.open_at_handoff.push_back(fd);
+        }
+    } http;
+    app_t app;
+    tr::net::ws_server_config_t cfg = config_of(app);
+    cfg.http = {.fn = &http_app_t::serve, .ctx = &http};
+    ws_server_transport_t server{0, cfg};
+    std::atomic<bool> stop{false};
+    std::thread sweeper([&] {
+        // Every call is a window past the last: each pending slot is stamped, then closed.
+        for (std::uint64_t now = tr::net::kWsAuthWindow; !stop.load();
+             now += tr::net::kWsAuthWindow + 1)
+            (void)server.sweep(now, now - 1);
+    });
+    constexpr std::string_view kGet = "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
+    std::vector<int> clients;
+    for (int i = 0; i < 200; ++i) {
+        const int fd = raw_connect(server.local_port());
+        (void)::send(fd, kGet.data(), kGet.size(), MSG_NOSIGNAL);
+        clients.push_back(fd);
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));  // more sweeps after the last
+    stop.store(true);
+    sweeper.join();
+    std::size_t shut_after = 0;
+    {
+        const std::lock_guard lock(http.m);
+        for (const int fd : http.open_at_handoff) shut_after += fd_alive(fd) ? 0U : 1U;
+        std::printf("   %d handed off, %zu open at hand-off\n", http.handed.load(),
+                    http.open_at_handoff.size());
+        for (const int fd : http.open_at_handoff) ::close(fd);
+    }
+    check(shut_after == 0, "  no socket the application received open was shut after");
+    for (const int fd : clients) ::close(fd);
+}
+
 void test_deadline_through_the_sweep() {
     std::printf("-- the sweep closes a pending session at its deadline, its traffic no matter\n");
     app_t app;
@@ -683,5 +746,6 @@ int main() {
     test_request_phase_window(true);
     test_request_phase_window(false);
     test_handed_off_socket_is_the_applications();
+    test_handoff_races_the_sweep();
     return tr::testing::summary("ws_session_auth_test");
 }

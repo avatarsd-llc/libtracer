@@ -305,7 +305,9 @@ FOOTPRINT_PINS = {
     # unchanged.
     # 22,223 -> 22,245 B (+22, #3196): the WebSocket server's frame ingress offers recvmsg
     # only the entries that hold room, since lwIP refuses an empty one. Static RAM unchanged.
-    "WebSocket (server + client link)": 22245,
+    # 22,245 -> 22,267 B (+22, #2152, ruled): the raw-HTTP hand-off empties its slot under the
+    # peer lock. Static RAM unchanged.
+    "WebSocket (server + client link)": 22267,
 }
 
 
