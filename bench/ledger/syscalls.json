@@ -111,7 +111,7 @@
       "value": 4,
       "goal": null,
       "moved_by": "#2152 (WS server frame ingress without read-ahead, #3154: a small frame costs a header read and a body read)",
-      "waiver": "Ruling 323 (2026-12-17): the WS server reads each header first so one read completes at most kFramesPerRead frames, which the control lane always holds (#3154, a produced reply is never dropped silently). A frame up to 1,152 B now costs two reads, not one, and copies none of its body; the pass charges kFramesPerRead credit per read, so it ends on a short read and spends no read on EAGAIN."
+      "waiver": "The WS server reads each header first so one read completes at most kFramesPerRead frames, which the control lane always holds (#3154, a produced reply is never dropped silently). A frame up to 1,152 B now costs two reads, not one, and copies none of its body; the pass charges kFramesPerRead credit per read, so it ends on a short read and spends no read on EAGAIN."
     },
     {
       "id": "ws-relay-srv @1024",
@@ -123,7 +123,7 @@
       "value": 4,
       "goal": null,
       "moved_by": "#2152 (WS server frame ingress without read-ahead, #3154: a small frame costs a header read and a body read)",
-      "waiver": "Ruling 323 (2026-12-17): the WS server reads each header first so one read completes at most kFramesPerRead frames, which the control lane always holds (#3154, a produced reply is never dropped silently). A frame up to 1,152 B now costs two reads, not one, and copies none of its body; the pass charges kFramesPerRead credit per read, so it ends on a short read and spends no read on EAGAIN."
+      "waiver": "The WS server reads each header first so one read completes at most kFramesPerRead frames, which the control lane always holds (#3154, a produced reply is never dropped silently). A frame up to 1,152 B now costs two reads, not one, and copies none of its body; the pass charges kFramesPerRead credit per read, so it ends on a short read and spends no read on EAGAIN."
     },
     {
       "id": "ws-relay-srv @4096",
@@ -157,7 +157,7 @@
       "value": 4,
       "goal": null,
       "moved_by": "#2152 (WS server frame ingress without read-ahead, #3154: a small frame costs a header read and a body read)",
-      "waiver": "Ruling 323 (2026-12-17): the WS server reads each header first so one read completes at most kFramesPerRead frames, which the control lane always holds (#3154, a produced reply is never dropped silently). A frame up to 1,152 B now costs two reads, not one, and copies none of its body; the pass charges kFramesPerRead credit per read, so it ends on a short read and spends no read on EAGAIN."
+      "waiver": "The WS server reads each header first so one read completes at most kFramesPerRead frames, which the control lane always holds (#3154, a produced reply is never dropped silently). A frame up to 1,152 B now costs two reads, not one, and copies none of its body; the pass charges kFramesPerRead credit per read, so it ends on a short read and spends no read on EAGAIN."
     },
     {
       "id": "ws-relay-cli @1024",
@@ -169,7 +169,7 @@
       "value": 4,
       "goal": null,
       "moved_by": "#2152 (WS server frame ingress without read-ahead, #3154: a small frame costs a header read and a body read)",
-      "waiver": "Ruling 323 (2026-12-17): the WS server reads each header first so one read completes at most kFramesPerRead frames, which the control lane always holds (#3154, a produced reply is never dropped silently). A frame up to 1,152 B now costs two reads, not one, and copies none of its body; the pass charges kFramesPerRead credit per read, so it ends on a short read and spends no read on EAGAIN."
+      "waiver": "The WS server reads each header first so one read completes at most kFramesPerRead frames, which the control lane always holds (#3154, a produced reply is never dropped silently). A frame up to 1,152 B now costs two reads, not one, and copies none of its body; the pass charges kFramesPerRead credit per read, so it ends on a short read and spends no read on EAGAIN."
     },
     {
       "id": "ws-relay-cli @4096",
