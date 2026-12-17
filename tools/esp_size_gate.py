@@ -107,7 +107,9 @@ TRANSPORT_ROWS = (
     # reads the fd on both sides of the dial state. Accepted by the maintainer.
     # 10,072 -> 7,994 B (-2,078, #2152): ruling 323. The TCP server's read answers how it
     # ended and its sessions keep no traffic counters. Static RAM unchanged.
-    ("stream (TCP)", ("transport_tcp", "builtin_transport_tcp"), 7994, None),
+    # 7,994 -> 8,186 B (+192, #2152, ruled): a write that finds the socket dead shuts it and
+    # stops the drain, in the egress the TCP links instantiate. Static RAM unchanged.
+    ("stream (TCP)", ("transport_tcp", "builtin_transport_tcp"), 8186, None),
     # 8,896 -> 9,080 B (#2147): the poll loops give way to turn functions, the write-interest
     # arm and disarm, and the thread-per-link fallback's block (maintainer ruling 60).
     # 9,080 -> 9,262 B: ruling 73 (2026-11-11), #2751 teardown fix; follow-up #2801 buys back
@@ -157,7 +159,9 @@ TRANSPORT_ROWS = (
     # pending session (sweep, open_session), the close that waits for its last word, the
     # idle-egress read and the per-session stats walk. Static RAM unchanged.
     # 11,394 -> 11,376 B (-18, #2152): the session counters are found without a virtual.
-    ("socket endpoint (shared by UDP and TCP)", ("posix_endpoint", "socket_send_lwip"), 11376,
+    # 11,376 -> 11,764 B (+388, #2152, ruled): paused reads leave the wait, a dead socket ends
+    # the session, and a close waits out another thread's write. Static RAM unchanged.
+    ("socket endpoint (shared by UDP and TCP)", ("posix_endpoint", "socket_send_lwip"), 11764,
      None),
     ("CAN (transport_can + TWAI link)", ("transport_can", "twai_link", "socketcan_link_stub"),
      None, "compiled, not linked: full_node creates no CAN connection, so --gc-sections drops it"),
@@ -278,7 +282,9 @@ FOOTPRINT_PINS = {
     # 35,103 -> 21,625 B (-13,478, #2152): ruling 323. Core's WebSocket server replaces the
     # httpd link; the row is the core server plus the client link.
     # 21,625 -> 21,611 B (-14, #2152): the session counters are found without a virtual.
-    "WebSocket (server + client link)": 21611,
+    # 21,611 -> 22,083 B (+472, #2152, ruled): the same three review fixes, and the server
+    # names each session's counters on the send path. Static RAM unchanged.
+    "WebSocket (server + client link)": 22083,
 }
 
 
