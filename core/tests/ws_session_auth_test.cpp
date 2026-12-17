@@ -227,6 +227,7 @@ void test_refusal_reason() {
         {"busy; retry in 5 s", "busy; retry in 5 s", "the reason follows it"},
         {std::string(200, 'r'), std::string(123, 'r'), "a reason past 123 B is cut there"},
         {straddle, std::string(121, 'r'), "a cut inside a UTF-8 character backs off before it"},
+        {std::string(124, '\x80'), "", "no whole character before the bound: the code alone"},
     };
     for (const auto& k : cases) {
         app_t app;

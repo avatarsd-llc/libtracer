@@ -268,7 +268,9 @@ void app_loop() {  // the application's one task
 
 - **The pass.** `run_once` waits at most its timeout, dispatches what is ready, and returns;
   a wake from another thread (an attach, a write armed by a sender, `stop`) ends the wait
-  early. `run()` is the same pass in a loop, for an application that gives the module a task.
+  early. An application's other tasks post work and call `wait.wake()`, from a task, not an
+  interrupt, so the loop needs no short timeout to notice it. `run()` is the same pass in a
+  loop, for an application that gives the module a task.
 - **Busy refusal.** A connection past `max_peers` is closed before its request is read, so it
   can carry no code. Leaving `kSpare` slots above the application's own limit lets the hook
   refuse after the upgrade instead: `1013` and the reason. Each spare costs one session while
@@ -279,10 +281,10 @@ void app_loop() {  // the application's one task
   is accepted never enters the count and never leaks it.
 - **The peer reserve is soft.** The hook keeps `kReserved` slots free of served tabs, so a
   peer node finds one. Pending tabs are not in the count: up to `max_peers` sessions can be
-  pending at once, each for at most the auth window, and a connection holds a slot even
-  before its request is read. A burst of tab connects can hold the reserved slots for that
-  long; the liveness check closes a pending one at the auth window and one that stops sending
-  its request by the frozen-peer rule. A guarantee would need the peer nodes on a listener of
+  pending at once, each for up to one and a half auth windows at a check every half window,
+  and a connection holds a slot even before its request is read. A burst of tab connects can
+  hold the reserved slots for that long; the liveness check closes a pending one past the auth
+  window and one that stops sending its request by the frozen-peer rule. A guarantee would need the peer nodes on a listener of
   their own.
 
 ## Observability
