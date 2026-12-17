@@ -251,6 +251,20 @@ bool goes_down(const Link& link) {
     return !link.link_up();
 }
 
+/**
+ * @brief Wait (bounded) until @p link reads down and @p downs counts the report, then settle:
+ *        the link reads down at the egress close, before the driving thread reports it, so the
+ *        count is read only once it has arrived, and once more a moment on.
+ * @return The number of down reports after the settle; 0 if none arrived in the bound.
+ */
+template <class Link>
+int goes_down(const Link& link, const std::atomic<int>& downs) {
+    if (!goes_down(link)) return 0;
+    for (int i = 0; i < 200 && downs.load() == 0; ++i) std::this_thread::sleep_for(10ms);
+    std::this_thread::sleep_for(50ms);  // a second report would land here
+    return downs.load();
+}
+
 /** @brief The u32-LE length prefix of a 16-byte frame. */
 constexpr std::array<std::byte, 4> kPrefix16{std::byte{16}, std::byte{0}, std::byte{0},
                                              std::byte{0}};
@@ -430,11 +444,12 @@ void test_ws_server() {
     // server delivers settles that: its pass starts only after the handshake pass is over.
     server.set_receiver(rx);
     tr::net::ws_client_transport_t client("127.0.0.1", server.local_port(), {});
-    check(client.ok() && wait_peers(server, 1), "the client is open");
     std::atomic<int> taken{0};
     auto take = [&](std::span<const std::byte>) { taken.fetch_add(1, std::memory_order_release); };
     client.set_receiver(take);
     client.start_receiving();
+    check(client.ok() && wait_peers(server, 1) && tr::testing::wait_until_up(client),
+          "the client is open");
     const std::array<std::byte, 4> probe{};
     client.send(std::span<const std::byte>(probe));
     for (int i = 0; i < 200 && delivered.load(std::memory_order_acquire) == 0; ++i)
@@ -491,7 +506,8 @@ void test_ws_client() {
     tr::net::ws_client_transport_t client("127.0.0.1", l.port, {});
     client.start_receiving();
     srv.join();
-    check(client.ok() && peer >= 0, "the handshake completed, and the server never reads");
+    check(client.ok() && peer >= 0 && tr::testing::wait_until_up(client),
+          "the handshake completed, and the server never reads");
     check(client.sweep(100, 50) == 0 && client.frozen_closed() == 0,
           "an idle peer owes nothing: kept, and nothing is due");
     client.send(std::span(kBig));
@@ -506,7 +522,8 @@ void test_ws_client() {
     tr::net::ws_client_transport_t stuck("127.0.0.1", l2.port, {});
     stuck.start_receiving();
     srv2.join();
-    check(owes(stuck), "  the driving thread feeds the partial frame");
+    check(tr::testing::wait_until_up(stuck) && owes(stuck),
+          "  the driving thread feeds the partial frame");
     check(stuck.ok() && judge(stuck) == 1, "a server frozen mid-frame is closed");
     check(stuck.frozen_closed() == 1 && goes_down(stuck), "  counted, and the link goes down");
     check(sees_close(peer), "  the server sees the connection go");
@@ -594,7 +611,7 @@ struct dialed_t {
             downs.fetch_add(1);
         link->start_receiving();
         srv.join();
-        // A connect in flight holds a send and sheds the rest (#2857): every arm starts from a
+        // A send before the dial is up is a counted drop (#2857): every arm starts from a
         // connected link, so a burst lands on the socket, not on a dial.
         connected = tr::testing::wait_until_up(*link);
     }
@@ -676,7 +693,7 @@ void stopped_reader_closed_by_the_sweep_alone(bool ws) {
         check(d.link->frozen_closed() == 0 && d.link->drop_stats().dropped_tx > 0,
               "  its excess is shed and counted, and nothing is frozen yet");
         check(judge(*d.link) == 1, "  the check closes it one full interval on");
-        check(goes_down(*d.link) && d.downs.load() == 1, "  the link goes down, once");
+        check(goes_down(*d.link, d.downs) == 1, "  the link goes down, once");
         check(sees_close(d.peer), "  the reader sees the connection go");
     }
     if constexpr (tr::graph::kFaultInjection)
@@ -698,7 +715,7 @@ void socket_error_condemns_at_once(bool ws) {
     ::close(d.peer);  // RST
     d.peer = -1;
     d.link->send(std::span(kSmall));  // resumes the held frame into the reset socket
-    check(goes_down(*d.link), "  the link goes down with no check run");
+    check(goes_down(*d.link, d.downs) == 1, "  the link goes down once, with no check run");
     check(d.link->frozen_closed() == 0, "  and it was not the liveness check that closed it");
 }
 

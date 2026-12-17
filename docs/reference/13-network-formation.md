@@ -380,9 +380,9 @@ write-only, non-propagating creator endpoint.
 | State | Value | Role | Meaning |
 | --- | --- | --- | --- |
 | `dormant` | `0` | DIAL | The vertex exists; no socket. Refcount is 0 here, but refcount 0 does not imply this state (RFC-0014 §4.1). |
-| `dialing` | `1` | DIAL | A connect attempt is in flight (first-ever or resumed). |
+| `dialing` | `1` | DIAL | A dial attempt is in flight (first-ever or resumed): from the connect's start until the transport's own opening handshake completes — the connect for `tcp`, the connect and the `101` for `ws`. A handshake the peer rejects is a failed dial, as a refused connect is. |
 | `reconnecting` | `2` | DIAL | Retrying toward `up` between backoff waits, whether or not previously up. |
-| `up` | `3` | DIAL | Socket connected, bidirectional. |
+| `up` | `3` | DIAL | Connected and past the transport's opening handshake, bidirectional. |
 | `listening` | `4` | LISTEN | Listen socket bound and accepting (0 or more peers). |
 | `bind-failed` | `5` | LISTEN | The listen socket could not bind — e.g. port in use. |
 

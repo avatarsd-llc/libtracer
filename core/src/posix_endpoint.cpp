@@ -475,7 +475,7 @@ bool stream_endpoint_t::start_dial(int fd, const ::sockaddr* to, ::socklen_t len
         ::close(fd);
         return false;
     }
-    // Published before the wait sees the socket: a send from here on is held, not shed.
+    // Published before the fd: a send from here on is a counted drop until the dial is up.
     dial_.store(kDialing, std::memory_order_relaxed);
     conn_fd_.store(fd, std::memory_order_release);
     return true;
@@ -483,7 +483,8 @@ bool stream_endpoint_t::start_dial(int fd, const ::sockaddr* to, ::socklen_t len
 
 stream_endpoint_t::dial_turn_t stream_endpoint_t::finish_dial(int fd) {
     // SO_ERROR names a connect that failed; a connected socket also has a peer. A connect the
-    // liveness check shut down reports neither on every platform, so both are asked.
+    // liveness check shut down reports neither on every platform, so both are asked. A negative
+    // fd is no socket, so its getsockopt fails: that is the failed dial the caller names.
     int err = 0;
     ::socklen_t err_len = sizeof(err);
     ::sockaddr_storage peer{};

@@ -328,6 +328,9 @@ class ws_rig_t final : public link_rig_t {
         : server_([this] { serve_handshake(); }),
           link_("127.0.0.1", peer_.port(),
                 tr::net::ws_client_config_t{.memory = {.rx = &rx_}, .max_frame = kMaxFrame}) {
+        // The handshake runs on the wait (#2857): the link starts receiving here, with no sink
+        // yet, and the peer sends nothing past its 101 until a case installs one.
+        (void)link_.start_receiving();
         server_.join();
     }
 

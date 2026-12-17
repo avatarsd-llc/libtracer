@@ -186,7 +186,7 @@ bool tcp_transport_t::start_receiving() {
     // unconditionally on every link it wires.
     if (recv_started_.exchange(true, std::memory_order_relaxed)) return true;
     // Write interest is armed for the first turn: writability is how the connect reports it
-    // completed (#2857), and that turn sends what was held meanwhile.
+    // completed (#2857).
     if (start(recv_stack_, *stack_src_) && attach(src_, fd, &tcp_transport_t::on_conn, true))
         return true;
     // A refused wait (#2288) is the connection dying before its first byte: closed, and
@@ -306,8 +306,8 @@ void tcp_transport_t::send_record(std::span<const std::span<const std::byte>> pa
 
 void tcp_transport_t::on_conn(void* ctx, wait_source_t& self, std::uint8_t ready) {
     auto& link = *static_cast<tcp_transport_t*>(static_cast<posix_endpoint_t*>(ctx));
-    // A dial's first turn is its connect ending (#2857): up, and this turn goes on to send what
-    // was held and read what came; or failed, and the link reports down as for a lost peer.
+    // A dial's first turn is its connect ending (#2857): up, and this turn goes on to read what
+    // came; or failed, and the link reports down as for a lost peer.
     if (link.dial_pending()) {
         const dial_turn_t turn = link.finish_dial(self.fd.load(std::memory_order_relaxed));
         if (turn != dial_turn_t::UP) {

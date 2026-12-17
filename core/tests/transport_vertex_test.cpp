@@ -1696,7 +1696,8 @@ void test_ws_peer_named_config() {
     c1.start_receiving();
     tr::net::ws_client_transport_t c2("127.0.0.1", bus_port);
     c2.start_receiving();
-    check(c1.ok() && c2.ok(), "both ws clients handshook against the in-band-created listener");
+    check(c1.ok() && c2.ok() && tr::testing::wait_until_up(c1) && tr::testing::wait_until_up(c2),
+          "both ws clients handshook against the in-band-created listener");
 
     // A bus listing walks no vertices, so a waiting map writer never refuses this poll.
     std::optional<std::set<std::string>> peers;

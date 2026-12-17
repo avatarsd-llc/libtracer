@@ -45,6 +45,7 @@
 #include <cstdio>
 #include <mutex>
 #include <span>
+#include <thread>
 #include <vector>
 
 #include "libtracer/transport.hpp"
@@ -132,6 +133,9 @@ int main() {
     dialer.set_receiver(at_dialer);
     dialer.start_receiving();
     check(ok, dialer.ok(), "DIAL started — the connect is under way");
+    // A send before the connect completes is a counted drop, so wait for the link to rise.
+    for (int i = 0; i < 400 && !dialer.link_up(); ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
 
     // Past bring-up neither end is privileged: the same call, both ways, through a reference
     // that has forgotten which constructor ran.

@@ -653,8 +653,8 @@ void test_ws_client_send_drops_then_recovers() {
     std::size_t n_allocs = 0;
     {
         tr::net::ws_client_transport_t probe("127.0.0.1", server.local_port(), kRawWs);
-        check(probe.ok(), "ws probe client handshaken");
         probe.start_receiving();
+        check(probe.ok() && tr::testing::wait_until_up(probe), "ws probe client handshaken");
         n_allocs = count_allocs([&] { probe.send(payload); });
         check(at_server.wait_for(1, 2s), "the unrefused baseline frame arrived");
     }
@@ -670,8 +670,8 @@ void test_ws_client_send_drops_then_recovers() {
     // EVERY injection point, each on a client whose tx_buf_ is still COLD.
     for (std::size_t k = 1; k <= n_allocs; ++k) {
         tr::net::ws_client_transport_t client("127.0.0.1", server.local_port(), kRawWs);
-        check(client.ok(), "ws client handshaken");
         client.start_receiving();
+        check(client.ok() && tr::testing::wait_until_up(client), "ws client handshaken");
         const bool escaped = escapes_at(k, [&] { client.send(payload); });
         check(!escaped, "send with the frame-buffer growth refused does not throw");
     }
@@ -679,8 +679,8 @@ void test_ws_client_send_drops_then_recovers() {
     check(at_server.n() == 1, "every refused frame was DROPPED (only the baseline arrived)");
 
     tr::net::ws_client_transport_t client("127.0.0.1", server.local_port(), kRawWs);
-    check(client.ok(), "ws client handshaken");
     client.start_receiving();
+    check(client.ok() && tr::testing::wait_until_up(client), "ws client handshaken");
     client.send(payload);
     check(at_server.wait_for(2, 2s), "the node is LIVE: the next send arrives");
     check(at_server.bytes() == payload, "and its bytes are intact");
@@ -1131,8 +1131,8 @@ void test_ws_client_frame_uses_injected_egress_source() {
     // for its cold send. If this ever reads 0 the arm below proves nothing.
     {
         tr::net::ws_client_transport_t bare("127.0.0.1", server.local_port(), kRawWs);
-        check(bare.ok(), "raw-heap ws client handshaken");
         bare.start_receiving();
+        check(bare.ok() && tr::testing::wait_until_up(bare), "raw-heap ws client handshaken");
         check(count_allocs([&] { bare.send(payload); }) == 1,
               "on the raw heap, a cold send draws ONE block from the process heap");
         check(at_server.wait_for(1, 2s), "and that baseline frame arrived");
@@ -1143,8 +1143,9 @@ void test_ws_client_frame_uses_injected_egress_source() {
     {
         tr::net::ws_client_transport_t wired("127.0.0.1", server.local_port(),
                                              {.memory = {.io = &roomy.store}});
-        check(wired.ok(), "store-injected ws client handshaken");
         wired.start_receiving();
+        check(wired.ok() && tr::testing::wait_until_up(wired),
+              "store-injected ws client handshaken");
         check(count_allocs([&] { wired.send(payload); }) == 0,
               "wired, the cold send draws NOTHING from the process heap");
         check(roomy.store.used() > 0, "and the INJECTED store is where the frame came from");
@@ -1152,13 +1153,14 @@ void test_ws_client_frame_uses_injected_egress_source() {
         check(at_server.bytes() == payload, "with its bytes intact");
     }
 
-    // A store too small to serve the masked frame bounds this link: the send is DROPPED and
-    // counted, never truncated and never escalated to the process heap.
+    // A store that serves nothing bounds this link: the Upgrade request is its first frame, so
+    // the dial is refused, and a send is DROPPED and counted, never truncated and never
+    // escalated to the process heap.
     {
         tight_egress_t tight;
         tr::net::ws_client_transport_t bounded("127.0.0.1", server.local_port(),
                                                {.memory = {.io = &tight.store}});
-        check(bounded.ok(), "hard-bounded ws client handshaken");
+        check(!bounded.ok(), "a store that cannot hold the Upgrade request refuses the dial");
         bounded.start_receiving();
         check(count_allocs([&] { bounded.send(payload); }) == 0,
               "a refused injected store draws NOTHING from the heap");

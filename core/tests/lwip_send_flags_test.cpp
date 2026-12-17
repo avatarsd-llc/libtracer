@@ -115,7 +115,8 @@ void test_tcp_kept_value_frame_arrives() {
         std::make_unique<tr::net::tcp_transport_t>("127.0.0.1", port, tr::net::tcp_config_t{});
     link->start_receiving();
     const int peer = ::accept(listener, nullptr, nullptr);
-    check(link->ok() && peer >= 0, "the tcp link dialled and the peer accepted");
+    check(link->ok() && peer >= 0 && tr::testing::wait_until_up(*link),
+          "the tcp link dialled and the peer accepted");
 
     const auto before = tr::net::write_fault_stats();
     const int gathered = g_gathered.load();
