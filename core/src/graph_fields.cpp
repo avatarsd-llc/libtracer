@@ -692,10 +692,10 @@ struct graph_t::field_surface_t {
         std::uint32_t gen = 0;
         if (sel == field_sel_t::SLOT) {
             gen = v->retire_gen();
-            // `[N]` needs READ on `v` and WRITE on the target of the edge in it, for every
-            // party (RFC-0036 Amendment 1), and is gated before its payload is looked at
-            // (`graph_t::may_write_slot`). The append is gated inside `admit_subscriber`
-            // alone, by the same two rights.
+            // `[N]` needs READ on `v` and the target's right for the edge in it, for every
+            // party (RFC-0036 Amendment 1, RFC-0014 Amendment 6), and is gated before its
+            // payload is looked at (`graph_t::may_write_slot`). The append is gated inside
+            // `admit_subscriber` alone, by the same two rights.
             slot = field.steps[0].index;
             // An address that carries a generation names one entry (RFC-0030 §9.7): the edge
             // the gate judged, only while its generation is that one. Any other slot content,
@@ -1580,17 +1580,21 @@ bool graph_t::may_subscribe(vertex_t* v, bool read, bool callback, const target_
     // An in-process callback delivers into the owner's own process, which no ACE grants.
     if (callback) return false;
     if (!subject_lookup_.installed()) return true;  // enforcement disabled: every gate is open
-    // WRITE on the target as this node can judge it: a local vertex by its key, and a remote one
-    // by the connection vertex the edge delivers through, the door a forwarded WRITE crosses
-    // (`fwd_router_t::door_allows`), failing closed on one that retired. A local target that
-    // does not exist yet is judged when it binds, by the delivery gate.
+    // The target as this node can judge it, and the right it takes (RFC-0014 Amendment 6): WRITE
+    // on a local vertex, by its key; READ on the connection vertex a remote edge delivers
+    // through, failing closed on one that retired. Delivery over a connection is a read of the
+    // source carried out through that door; WRITE there stays the right to forward a write
+    // (`fwd_router_t::door_allows`). A local target that does not exist yet is judged when it
+    // binds, by the delivery gate.
     vertex_t* target = key ? find_ptr(*key) : nullptr;
+    acl_right_t right = acl_right_t::WRITE;
     if (!key && remote != nullptr && remote->link.valid()) {
         const std::optional<vertex_handle_t> conn = registered_vertex_at(remote->link.conn);
         if (!conn) return false;
         target = conn->get();
+        right = acl_right_t::READ;
     }
-    return target == nullptr || acl_allows(target, caller, acl_right_t::WRITE);
+    return target == nullptr || acl_allows(target, caller, right);
 }
 
 result_t<std::size_t> graph_t::expire_subscriptions() {

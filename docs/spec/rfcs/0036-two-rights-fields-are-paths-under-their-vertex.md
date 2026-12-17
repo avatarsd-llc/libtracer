@@ -177,7 +177,10 @@ this RFC lands (§12 Q7, §13).
 
 > **As amended by Amendment 1 (2026-12-10).** This section is the rule as it now stands. It
 > replaces the holder test that the section stated at acceptance; §Amendment 1 records what changed
-> and why.
+> and why. [RFC-0014](0014-creator-endpoint-connection-lifecycle-and-link-liveness.md) Amendment 6
+> (2026-12-16, §5.2) amends it again: a remote target takes READ, not WRITE, on the connection
+> vertex the entry delivers through. Where this section says WRITE on a target, a remote target
+> takes READ on that connection vertex; WRITE there stays the right to forward a write through it.
 
 Creating, clearing, suspending, resuming and replacing a subscription A→B are one operation,
 whoever performs it: the subscriber, the publisher or a third party. Only the caller's rights decide.
@@ -197,10 +200,10 @@ The owner, the empty caller context (§3.3), passes every row, as it passes ever
 - **A local target** (the entry's `PATH` names a vertex of this node) is judged on that vertex.
   A target that does not exist yet is not judged at the write: the entry is admitted, and the
   delivery gate below judges it once the target exists.
-- **A remote target** (the entry delivers over a return route) is judged on the **connection
-  vertex the entry delivers through**. That is the door a forwarded `WRITE` toward the same peer
-  crosses ([RFC-0029](0029-one-path-primitive.md) §6.4). A connection vertex that has retired grants
-  nothing, so the write is refused.
+- **A remote target** (the entry delivers over a return route) is judged by **READ on the
+  connection vertex the entry delivers through** (RFC-0014 Amendment 6). WRITE on that vertex stays
+  the right to forward a `WRITE` through it ([RFC-0029](0029-one-path-primitive.md) §6.4). A
+  connection vertex that has retired grants nothing, so the write is refused.
 - **An in-process callback** is the owner's own process, which no ACE names. Only the owner
   creates, clears, toggles or replaces such an entry.
 

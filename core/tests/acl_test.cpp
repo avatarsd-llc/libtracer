@@ -13,8 +13,9 @@
  * everything allowed (today's behavior); an empty effective ACL => open. With a
  * resolver installed the gates are READ (reads, `:` field reads, subscribe) and WRITE
  * (writes, `:` field writes, creation); `:acl` writes are the owner's alone and
- * every `:subscribers` write needs READ on the producer and WRITE on the target, for every
- * party (RFC-0036 Amendment 1); denial = PERMISSION_DENIED, and fan-in
+ * every `:subscribers` write needs READ on the producer and WRITE on a local target, or READ
+ * on the connection vertex a remote one delivers through, for every party (RFC-0036
+ * Amendment 1, RFC-0014 Amendment 6); denial = PERMISSION_DENIED, and fan-in
  * re-dispatch is gated by the TARGET's WRITE right under the edge's stored
  * caller context. The remote path (op_resolver_t with an inbound_link) replies
  * kind=ERROR STATUS{ERROR{VALUE 0x0050 tr::access::denied}}.
@@ -1632,10 +1633,12 @@ void test_any_party_creates_and_clears() {
 
 /**
  * @brief A remote target is judged on the connection vertex its edge delivers through
- *        (RFC-0036 Amendment 1), at the create and at a third party's clear.
+ *        (RFC-0036 Amendment 1), for READ (RFC-0014 Amendment 6), at the create and at a third
+ *        party's clear: WRITE there alone admits neither.
  */
 void test_remote_target_is_judged_on_its_connection_vertex() {
-    std::printf("a remote target is judged on the connection vertex it delivers through:\n");
+    std::printf(
+        "a remote target is judged by READ on the connection vertex it delivers through:\n");
     graph_t g;
     g.set_hook(&tr::graph::graph_hooks_t::subject_lookup, {caller_is_subject, nullptr});
     op_resolver_t resolver(g);
@@ -1649,7 +1652,7 @@ void test_remote_target_is_judged_on_its_connection_vertex() {
         make_value(make_acl({{.subject = "link-ok", .mask = bit(acl_right_t::READ)},
                              {.subject = "link-other", .mask = bit(acl_right_t::READ)}})));
     (void)g.write(path_t("/net/l:acl"),
-                  make_value(make_acl({{.subject = "link-ok", .mask = bit(acl_right_t::READ)}})));
+                  make_value(make_acl({{.subject = "link-ok", .mask = bit(acl_right_t::WRITE)}})));
 
     std::vector<std::byte> field_body;
     tr::wire::emit_name(field_body, "subscribers");
@@ -1665,30 +1668,30 @@ void test_remote_target_is_judged_on_its_connection_vertex() {
     const auto refused = resolve_bytes(resolver, fwd, "link-ok");
     const reply_info_t info = reply_info(*refused);
     check(refused.has_value() && info.kind == reply_kind_t::ERROR && info.code == 0x0050,
-          "READ on /x but no WRITE on its connection vertex: the remote subscribe is 0x0050");
-    (void)g.write(
-        path_t("/net/l:acl"),
-        make_value(make_acl(
-            {{.subject = "link-ok", .mask = bit(acl_right_t::READ) | bit(acl_right_t::WRITE)}})));
+          "READ on /x and WRITE alone on its connection vertex: the remote subscribe is 0x0050");
+    (void)g.write(path_t("/net/l:acl"),
+                  make_value(make_acl({{.subject = "link-ok", .mask = bit(acl_right_t::READ)}})));
     const auto admitted = resolve_bytes(resolver, fwd, "link-ok");
     check(admitted.has_value() && reply_info(*admitted).kind == reply_kind_t::RESULT,
-          "with WRITE on the connection vertex it is admitted");
+          "with READ on the connection vertex it is admitted");
 
     const std::vector<std::byte> clear = empty_status();
-    check(denied(write_subscribers(g, x, "/x:subscribers[0]", clear, "link-other")),
-          "a third party without WRITE on that connection vertex cannot clear the edge");
     (void)g.write(
         path_t("/net/l:acl"),
         make_value(make_acl({{.subject = "link-other", .mask = bit(acl_right_t::WRITE)}})));
+    check(denied(write_subscribers(g, x, "/x:subscribers[0]", clear, "link-other")),
+          "a third party with WRITE alone on that connection vertex cannot clear the edge");
+    (void)g.write(
+        path_t("/net/l:acl"),
+        make_value(make_acl({{.subject = "link-other", .mask = bit(acl_right_t::READ)}})));
     check(write_subscribers(g, x, "/x:subscribers[0]", clear, "link-other").has_value(),
-          "with WRITE on it, the third party clears the remote subscriber's edge");
+          "with READ on it, the third party clears the remote subscriber's edge");
     check(!slot_live(g, x, 0), "…and the edge is gone");
 
     (void)g.write(
         path_t("/net/l:acl"),
-        make_value(make_acl(
-            {{.subject = "link-ok", .mask = bit(acl_right_t::READ) | bit(acl_right_t::WRITE)},
-             {.subject = "link-other", .mask = bit(acl_right_t::WRITE)}})));
+        make_value(make_acl({{.subject = "link-ok", .mask = bit(acl_right_t::READ)},
+                             {.subject = "link-other", .mask = bit(acl_right_t::READ)}})));
     const auto again = resolve_bytes(resolver, fwd, "link-ok");
     check(
         again.has_value() && reply_info(*again).kind == reply_kind_t::RESULT && slot_live(g, x, 0),

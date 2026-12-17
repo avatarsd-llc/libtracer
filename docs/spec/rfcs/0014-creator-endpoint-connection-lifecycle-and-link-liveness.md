@@ -11,7 +11,7 @@ SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
 | ---- | ---- |
 | **RFC** | 0014 |
 | **Title** | Creator endpoint: connection lifecycle and link liveness |
-| **Status** | **accepted** (2026-07-24 — maintainer ruling; comment window waived on this solo-maintained spec, per the RFC-0009 precedent). **Amendment 1 (2026-08-21, §4.1)** replaces §4's literal "refcount → 0 → close socket" steady-state reading with MAY-shape wording: an op-woken socket with no standing binding **MAY** remain up until loss (the reference implementation does) or be closed eagerly, and only three MUSTs bind — no background retry at refcount 0, re-dormant with no retry on loss or a failed wake-dial at refcount 0, and close-plus-re-dormant on the last **standing** release. Ruled on the divergence flagged in [PR #1455](https://github.com/avatarsd-llc/libtracer/pull/1455). **Amendment 2 (2026-08-24, §5.1)** generalizes §5: the demanded right is a **payload-type → required-ACL-right table the vertex declares**, keyed on the written TLV's type only, consulted by the one write gate, which does not move — absent declaration is plain `WRITE`. The creator endpoint declares §5's own mapping and §5 is discharged. **Amendment 2 is retired by [RFC-0036](0036-two-rights-fields-are-paths-under-their-vertex.md)** (accepted 2026-10-10): the registry keeps READ and WRITE only, the payload-right table is deleted, and both a `SPEC` and a `NAME` written to the creator endpoint demand `WRITE`. **Amendment 3 (2026-08-24, §2.1)** pins the `conn:schema` catalog envelope as the ordinary `POINT{NAME, SETTINGS{…}}` record, with an **empty `SETTINGS`** — never `SCHEMA_NOT_FOUND` — for a module that declares no catalog. **Amendment 4 (2026-08-26, §Compatibility)** EXECUTES the supersession: the `:children[]` `client`/`listener` creation registrations are removed, so the creator endpoint is the only wire creation path and the `role` config key is retired with the catalog type it overrode; and, the conformance vectors having landed, every `proposed pending` byte clause is promoted to **normative**. BREAKING for an orchestrator still using the old spelling. **Amended by [RFC-0033](0033-noise-nnpsk0-datagram-link-binding.md)** (accepted 2026-10-10), **for a Noise link only**: §4 as amended by Amendment 1 (§4.1). An operation on a dormant Noise link fails at once with link-down and starts an attempt, instead of waiting one `connect_timeout`, and an attempt an operation started on an unheld link stops at its attempt deadline. The rule lives in [reference/23](../../reference/23-noise-link-binding.md) §1 and §7. **Amendment 5 (2026-10-24, §4.2)** extends the fail-at-once half of that rule to every `DIAL` link: an operation on a `dormant` or `dialing` link fails at once with `link-down`, its frame is a counted drop, and on a `dormant` link it starts one dial attempt. No operation waits for a dial; a caller that wants the link up awaits `up` on the connection vertex. Ruled by the maintainer ([#2303](https://github.com/avatarsd-llc/libtracer/issues/2303)); comment window waived. |
+| **Status** | **accepted** (2026-07-24 — maintainer ruling; comment window waived on this solo-maintained spec, per the RFC-0009 precedent). **Amendment 1 (2026-08-21, §4.1)** replaces §4's literal "refcount → 0 → close socket" steady-state reading with MAY-shape wording: an op-woken socket with no standing binding **MAY** remain up until loss (the reference implementation does) or be closed eagerly, and only three MUSTs bind — no background retry at refcount 0, re-dormant with no retry on loss or a failed wake-dial at refcount 0, and close-plus-re-dormant on the last **standing** release. Ruled on the divergence flagged in [PR #1455](https://github.com/avatarsd-llc/libtracer/pull/1455). **Amendment 2 (2026-08-24, §5.1)** generalizes §5: the demanded right is a **payload-type → required-ACL-right table the vertex declares**, keyed on the written TLV's type only, consulted by the one write gate, which does not move — absent declaration is plain `WRITE`. The creator endpoint declares §5's own mapping and §5 is discharged. **Amendment 2 is retired by [RFC-0036](0036-two-rights-fields-are-paths-under-their-vertex.md)** (accepted 2026-10-10): the registry keeps READ and WRITE only, the payload-right table is deleted, and both a `SPEC` and a `NAME` written to the creator endpoint demand `WRITE`. **Amendment 3 (2026-08-24, §2.1)** pins the `conn:schema` catalog envelope as the ordinary `POINT{NAME, SETTINGS{…}}` record, with an **empty `SETTINGS`** — never `SCHEMA_NOT_FOUND` — for a module that declares no catalog. **Amendment 4 (2026-08-26, §Compatibility)** EXECUTES the supersession: the `:children[]` `client`/`listener` creation registrations are removed, so the creator endpoint is the only wire creation path and the `role` config key is retired with the catalog type it overrode; and, the conformance vectors having landed, every `proposed pending` byte clause is promoted to **normative**. BREAKING for an orchestrator still using the old spelling. **Amended by [RFC-0033](0033-noise-nnpsk0-datagram-link-binding.md)** (accepted 2026-10-10), **for a Noise link only**: §4 as amended by Amendment 1 (§4.1). An operation on a dormant Noise link fails at once with link-down and starts an attempt, instead of waiting one `connect_timeout`, and an attempt an operation started on an unheld link stops at its attempt deadline. The rule lives in [reference/23](../../reference/23-noise-link-binding.md) §1 and §7. **Amendment 5 (2026-10-24, §4.2)** extends the fail-at-once half of that rule to every `DIAL` link: an operation on a `dormant` or `dialing` link fails at once with `link-down`, its frame is a counted drop, and on a `dormant` link it starts one dial attempt. No operation waits for a dial; a caller that wants the link up awaits `up` on the connection vertex. Ruled by the maintainer ([#2303](https://github.com/avatarsd-llc/libtracer/issues/2303)); comment window waived. **Amendment 6 (2026-12-16, §5.2)** separates the right to receive over a connection from the right to forward through it: a subscription whose target is remote is admitted, cleared and delivered on **READ** on the source and **READ** on the connection vertex it delivers through, and **WRITE** on a connection vertex stays the right to forward a write through it. One gate, no new right. Ruled by the maintainer ([#3139](https://github.com/avatarsd-llc/libtracer/issues/3139)); comment window waived. |
 | **Author(s)** | AvatarSD (maintainer) |
 | **Created** | 2026-07-24 |
 | **Comment window closes** | waived |
@@ -491,6 +491,64 @@ the fallback for an undeclared type, and the single `denied` counter. There is n
 because there are no new bytes to bank — the conformance instrument for a clause with no
 wire-observable bytes is the bound host test (`tests/conformance/HARNESS.md`).
 
+#### 5.2 Amendment 6 (2026-12-16, ruled) — READ on a connection vertex is the right to receive over it; WRITE stays the right to forward a write through it
+
+**Instrument: amendment** ([GOVERNANCE.md](../../../.github/GOVERNANCE.md)). A conforming peer can
+observe the change: a `:subscribers[]` write that
+[RFC-0036](0036-two-rights-fields-are-paths-under-their-vertex.md) §3.4 refused for want of WRITE on
+a connection vertex is now admitted on READ there, and one it admitted on WRITE alone is now
+refused. No TLV, verb, right, error code or conformance vector changes; the refusal is
+`tr::access::denied` (`0x0050`), as before. Ruled by the maintainer
+([#3139](https://github.com/avatarsd-llc/libtracer/issues/3139), receive right over a connection
+vertex), and the ruling is the maintainer approval. The comment window is **waived by default**
+under the solo-maintainer clause and is not invoked.
+
+**What it replaces.** RFC-0036 §3.4, as its Amendment 1 states it, judges "WRITE on the target" of a
+remote target on the connection vertex the entry delivers through. WRITE on a connection vertex is
+also the right to forward a write through it (§6, [RFC-0029](0029-one-path-primitive.md) §6.4). A
+deployment that wants a class of peers to receive values over a connection therefore has to let
+them forward writes through it too, and a least-privilege grant for a read-only client cannot be
+written.
+
+**The rule.**
+
+1. **Receiving over a connection takes READ there.** A subscription A→B whose target B is remote
+   is created, cleared, toggled or replaced by a caller with **READ on A** and **READ on the
+   connection vertex the entry delivers through**. A replace needs the right of the target it
+   displaces and of the one it installs, each as this rule or RFC-0036 §3.4 judges it.
+2. **A producer's delivery over a connection is judged on the same right.** Where a producer
+   validates the first element of an edge's chain against its own connection vertex, it tests READ
+   there under the subject the edge was admitted under. That check still only chooses between the
+   chain and the canonical return route.
+3. **WRITE on a connection vertex stays the right to forward a write through it.** A forwarded
+   `WRITE` that crosses a connection vertex, a `:subscribers[]` append relayed through a mount and a
+   delivery relayed into a session included, needs WRITE there, as §6 and RFC-0029 §6.4 state.
+4. **A local target is unchanged.** It is judged on WRITE on the target vertex, at the write and at
+   every delivery (ADR-0026's second gate), and an in-process callback is the owner's alone.
+5. **One gate, no new right.** The `:subscribers[]` gate asks one question, which right the target
+   takes, and answers READ for a connection vertex and WRITE for a local vertex. The registry keeps
+   READ and WRITE only (RFC-0036 §4).
+
+**Why.** A subscription delivers what a read of its source returns. Over a connection, the vertex
+that stands for the far party is the connection vertex, and what the far party is granted there is
+whether it may receive, not whether it may push writes onward. The host that holds a remote target
+still judges WRITE on that target when the delivery arrives, so nothing is written there that its
+own ACL refuses. This read-only least privilege holds over a direct connection: a delivery relayed
+through another host is an ordinary forwarded `FWD{WRITE}` there, so a client behind a relay still
+needs WRITE on the relay's listener (rule 3).
+
+**Compatibility.** A breaking change before 1.0.
+
+- A peer that holds READ on the producer and READ on the connection vertex it subscribes over now
+  receives deliveries, with no WRITE anywhere on this node.
+- A peer that holds only WRITE on a connection vertex no longer creates, clears or receives
+  subscriptions over it. It still forwards writes through it.
+- A node with no resolver installed admits every such write from every peer, as before.
+
+**RAM, perf and size.** No byte is added per vertex, per edge or per ACE. The gate picks its right
+on the branch it already takes for a remote target, on the cold control-plane path. The chain check
+of rule 2 tests a different bit of the same mask; the delivery path does no more work.
+
 ### 6. Discovery and multi-hop reach (the orchestrator contract)
 
 An orchestrator that manages a **remote** board — including one reachable only *through* a peer (the
@@ -523,8 +581,9 @@ scoped to the link plane accordingly.
 > **Forward note ([RFC-0036](0036-two-rights-fields-are-paths-under-their-vertex.md) Amendment 1,
 > 2026-12-10).** Who may originate or remove such a subscription is no longer tied to who made it:
 > any party with READ on the producer and WRITE on the target creates, toggles or clears it through
-> the producer's `:subscribers[]`, the orchestrator included. For a target on another node, WRITE is
-> judged on the connection vertex the subscription delivers through. The origination surface itself
+> the producer's `:subscribers[]`, the orchestrator included. For a target on another node, the
+> right is READ on the connection vertex the subscription delivers through (§5.2, Amendment 6).
+> The origination surface itself
 > (which multi-hop `SUBSCRIBER` spelling an orchestrator writes) is still outside this RFC.
 
 **Teardown, soft vs hard.** *Soft* = drop the last binding → the `DIAL` link goes dormant, the vertex

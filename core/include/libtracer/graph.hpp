@@ -3844,7 +3844,7 @@ class graph_t {
     [[nodiscard]] gate_verdict_t acl_judge(vertex_t* v, std::string_view caller,
                                            acl_right_t right) const;
     // The `:subscribers[N]` gate (RFC-0036 Amendment 1): the owner (an empty `caller`) passes;
-    // anyone else needs READ on `v`, tested first, and then WRITE on the target of the edge in
+    // anyone else needs READ on `v`, tested first, and then the target's right for the edge in
     // slot `slot` (@ref may_subscribe). Who made the edge plays no part. `edge` is left
     // holding the edge slot `slot` carried at the check (empty for a cleared slot), for the
     // owner too; the slot verb is handed it and lands only on that edge, its whole identity
@@ -3855,11 +3855,12 @@ class graph_t {
     // The subscription gate (RFC-0036 Amendment 1), one for every party and every
     // `:subscribers` write; who made an edge plays no part. The owner (an empty `caller`)
     // passes. Anyone else needs READ on `v` when `read` (a replace's admission was judged at its
-    // `[N]` door), recorded in `reg`, then WRITE on the target: an in-process `callback` is the
+    // `[N]` door), recorded in `reg`, then the target's right: an in-process `callback` is the
     // owner's alone; with no resolver every caller passes; otherwise WRITE on the local target
-    // vertex `key` names or, for an edge with no local target, on the connection vertex its
-    // `remote` cold half delivers through (refused when that vertex retired). A local target
-    // that does not exist yet passes here and is judged by the delivery gate once it binds.
+    // vertex `key` names or, for an edge with no local target, READ on the connection vertex its
+    // `remote` cold half delivers through (RFC-0014 Amendment 6; refused when that vertex
+    // retired). A local target that does not exist yet passes here and is judged by the
+    // delivery gate once it binds.
     [[nodiscard]] bool may_subscribe(vertex_t* v, bool read, bool callback, const target_key_t& key,
                                      const subscriber_remote_t* remote, std::string_view caller,
                                      reg_read_t& reg) const;
