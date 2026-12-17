@@ -27,6 +27,7 @@ of those pins.
 | `flash` | text+rodata of the libtracer component, and of each transport's own objects, per image | `tools/esp_size_gate.py` on the `full_node` and `transport_footprint` images |
 | `static_ram` | data+bss+iram of the libtracer component per image, with its bytes per memory type (`DIRAM`, ...) | `tools/esp_size_gate.py` |
 | `object_ram` | library RAM per peer, per link at rest and per remote subscription; a few rows count blocks | the counted ledger, `bench/ledger/ram_per_peer.json` with `bench/ram_census_pins.json` |
+| `node` | flash and static RAM (data+bss) of the required-modules node, linked on its own for a Cortex-M0 and for the ESP32-C6's RV32 core | `tools/cortexm0_footprint.py` and `tools/rv32_footprint.py` |
 
 ## Fields
 
@@ -39,7 +40,7 @@ Top level:
 | `release` | string | The release tag, for example `v0.24.0`. |
 | `commit` | 40-hex string | The tagged commit. |
 | `framing` | string | How to read the figures: measured consumption for this release. |
-| `stack`, `flash`, `static_ram`, `object_ram` | arrays of figures | The four sections above. |
+| `stack`, `flash`, `static_ram`, `object_ram`, `node` | arrays of figures | The five sections above. A manifest of an earlier release has no `node`. |
 
 Every figure has these fields:
 
@@ -49,9 +50,9 @@ Every figure has these fields:
 | `value` | integer ≥ 0 | The measured figure. |
 | `unit` | `"bytes"` or `"blocks"` | `blocks` only for the per-subscription block counts in `object_ram`. |
 | `config` | object | The build the figure was measured in (below). |
-| `measure` | string | `stack`, `flash`, `static_ram`: what the number counts and what it leaves out. |
+| `measure` | string | `stack`, `flash`, `static_ram`, `node`: what the number counts and what it leaves out. |
 | `entry_point`, `arm` | string | `stack` only: the function whose task the path runs on, and the delivery arm. |
-| `scope` | `"component"` or `"transport"` | `flash`, `static_ram`: the whole component, or one transport's objects. |
+| `scope` | string | `flash`, `static_ram`: `"component"` or `"transport"`, the whole component or one transport's objects. `node`: `"flash"` or `"static_ram"`. |
 | `by_memory_type` | object of integers | `static_ram` only: the component's bytes per esp-idf-size memory type. |
 | `method` | `"measured"` or `"static"` | `object_ram` only: measured by the host census, or a static count read from the code. |
 | `basis` | string | `object_ram`, static counts: the reading that produced the number. |
@@ -65,6 +66,15 @@ Every figure has these fields:
 | `image` | The example under `integrations/esp-idf/examples/` the figure was measured on. |
 | `sdkconfig_defaults` | That image's `sdkconfig.defaults` path at the tagged commit. |
 | `kconfig` | Its `CONFIG_*` settings, as strings. |
+
+`config` for a `node` figure:
+
+| Field | Meaning |
+| --- | --- |
+| `target` | The core, `cortex-m0` or `esp32c6 (RV32 core)`. |
+| `toolchain` | The compiler's `--version` first line. |
+| `policy` | The build flags and the config fragment the node is built with. |
+| `required_modules` | The core modules the node links. |
 
 `config` for an `object_ram` figure:
 
