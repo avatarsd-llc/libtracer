@@ -28,7 +28,8 @@
  *       that an application task runs, so no libtracer or HTTP-server task is on
  *       the path; a request that is not an upgrade reaches the HTTP responder
  *       (#3194) on the same task, which serves the application's routes: a
- *       pre-compressed page with its ETag and 304, a redirect and a REST call;
+ *       pre-compressed page with its ETag and 304, a redirect, a REST call,
+ *       HEAD for each, and 405 for other methods;
  *     - a publish loop writing the sensor (each write fans out a real
  *       FWD{WRITE} to every remote subscriber), which also runs the WebSocket
  *       server's liveness check from the application's own clock.
@@ -115,7 +116,8 @@ constexpr std::uint16_t kWebPort = 47380;
  *
  * `tr::net::http_server_t` takes every request the WebSocket server's raw-HTTP seam passes on and
  * serves it on the application's wait module. Its routes show what a node serves: a
- * pre-compressed page with its ETag and 304, a redirect and a REST call.
+ * pre-compressed page with its ETag and 304, a redirect, a REST call, HEAD for each, and 405
+ * for other methods.
  */
 
 /** @brief The node's page, stored gzip-compressed: it is sent as it is, with
@@ -163,8 +165,12 @@ struct web_app_t {
     }
 
     static void head(void*, tr::net::http_conn_t& c, const tr::net::http_request_t& req) {
-        const std::string_view t = req.method == "GET" ? req.target : std::string_view{};
-        if (t == "/") {
+        // The method is the application's to judge. A HEAD takes the same call as its GET: the
+        // responder sends the head only, with the GET's length, and pulls no body.
+        const std::string_view t = req.target;
+        if (req.method != "GET" && req.method != "HEAD") {
+            c.respond(405, "Allow: GET, HEAD\r\n");
+        } else if (t == "/") {
             c.respond(302, "Location: /index.html\r\n");
         } else if (t == "/index.html" && req.header("if-none-match") == kIndexEtag) {
             c.respond(304, "ETag: \"full-node-1\"\r\n");
@@ -640,6 +646,15 @@ int run_host_probe(device_node_t& dev) {
     check(http_exchange("POST /api/temp HTTP/1.1\r\nContent-Length: 2\r\n\r\n")
               .starts_with("HTTP/1.1 413 "),
           "a request with a body is refused 413");
+    const std::string head =
+        http_exchange("HEAD /index.html HTTP/1.1\r\nConnection: close\r\n\r\n");
+    check(head.find("Content-Length: " + std::to_string(sizeof(kIndexGz)) + "\r\n") !=
+                  std::string::npos &&
+              head.ends_with("\r\n\r\n"),
+          "HEAD answers the page's head, with its length and no body");
+    check(http_exchange("DELETE /api/temp HTTP/1.1\r\nConnection: close\r\n\r\n")
+                  .find("Allow: GET, HEAD\r\n") != std::string::npos,
+          "a method the node does not serve is refused 405, naming the ones it does");
 #endif
 
     return g_failures;

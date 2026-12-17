@@ -12,10 +12,10 @@
  * thread of its own: it parses each request head, hands it to the application, writes the
  * application's response and, on a kept-alive connection, reads the next request.
  *
- * **Requests carry no body.** A request that declares one (a Content-Length above 0, or any
- * Transfer-Encoding) is answered 413 with `Connection: close`, and the connection closes once
- * that is out: its body is never read, so no byte of it is ever taken for a request. Data
- * reaches a node over its WebSocket sessions, as graph writes.
+ * **Requests carry no body.** A request that declares one (any Transfer-Encoding line, or any
+ * Content-Length but a single `0`) is answered 413 with `Connection: close`, and the connection
+ * closes once that is out: its body is never read, so no byte of it is ever taken for a request.
+ * Data reaches a node over its WebSocket sessions, as graph writes.
  *
  * **Who pays.** A connection is one @ref tr::net::http_conn_t record the application owns,
  * statically or in its own pool (@ref tr::net::http_server_t). Its one buffer, sized at
@@ -23,9 +23,10 @@
  * head and each chunk-size line in turn. The responder draws no memory and copies no body: a
  * response body is written from the application's own memory.
  *
- * **Bounds.** A request head longer than the buffer is answered 431, a malformed request line
- * or Content-Length 400; each closes the connection. It speaks HTTP/1.1 only: another
- * version is a malformed request line. The WebSocket server's own handshake budget
+ * **Bounds.** A request head longer than the buffer is answered 431; a malformed one (no target,
+ * a line with no header name or with space before its colon, a CR or LF that is not part of a
+ * CRLF) 400; each closes the connection. It speaks HTTP/1.1 only:
+ * another version is a malformed request line. The WebSocket server's own handshake budget
  * (`ws_server_config_t::max_handshake`) bounds the first head before it reaches the seam: one
  * past it is closed there, unanswered.
  *
@@ -33,13 +34,15 @@
  * its `Content-Encoding: gzip` byte for byte (the responder compresses nothing), and an
  * `ETag`, a `Location` or a `Cache-Control` go out as given. The application answers a
  * conditional request (`If-None-Match`) with 304, or a moved page with 302, itself. A 204 or
- * 304 is sent with no framing header and no body.
+ * 304 is sent with no framing header and no body. The method is the application's to judge
+ * (a 405 is its own); a HEAD is answered with the same call as its GET, and the responder
+ * sends that response's head only, its framing unchanged, without pulling its body.
  *
  * **Keep-alive.** A connection is kept open between requests unless either side says
- * `Connection: close`, or a refusal or a cut response closes it. It reads no pipelined request
- * before the previous response is out. It reads no clock and keeps no deadline: an idle
- * kept-alive connection holds its record until the peer closes it, the application closes it,
- * or @ref tr::net::http_server_t takes it for a newcomer.
+ * `Connection: close` (a request, anywhere in its Connection list), or a refusal or a cut response
+ * closes it. It reads no pipelined request before the previous response is out. It reads no clock
+ * and keeps no deadline: an idle kept-alive connection holds its record until the peer closes it,
+ * the application closes it, or @ref tr::net::http_server_t takes it for a newcomer.
  */
 #pragma once
 
@@ -143,7 +146,8 @@ class http_conn_t {
      * or its close. Made from the head callback, it is written once the callback returns;
      * made later, from the application's own loop, it is written at once, and a response that
      * closes the connection runs the `closed` callback before this returns. The response head
-     * is formatted into the connection's buffer: one that does not fit closes the connection.
+     * is formatted into the connection's buffer: one that does not fit closes the connection,
+     * and @p headers must not view that buffer (the request's own bytes are gone by then).
      * @retval false No request awaits a response here; nothing was sent.
      */
     bool respond(std::uint16_t status, std::string_view headers,
@@ -190,6 +194,9 @@ class http_conn_t {
     static constexpr std::uint8_t kClose = 2;
     /** @brief `flags_` : a chunk of the response was written (later ones lead with CRLF). */
     static constexpr std::uint8_t kChunkSent = 4;
+    /** @brief `flags_` : the request is a HEAD: the response's head is sent, its body is not
+     *         (and never pulled). */
+    static constexpr std::uint8_t kNoBody = 8;
 
     /** @brief The wait module's callback for @p ctx , a connection. */
     static void fire(void* ctx, wait_source_t& self, std::uint8_t ready) noexcept;
