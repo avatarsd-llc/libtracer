@@ -154,6 +154,11 @@ class bus_link_t {
      *    `p<slot>~<gen>`, so a recycled slot answers a fresh name and a stale one resolves
      *    nothing. The returned POINTER is still slot-scoped: resolve per use.
      *
+     * The link outlives every send through the pointer: a caller that sends from its own
+     * thread stops sending before the link is destroyed. A router-held link has this from
+     * `remove_child` and `graph_t::collect()`; a caller that keeps the pointer itself must
+     * give it.
+     *
      * @retval nullptr @p peer names no currently-known bus peer.
      */
     [[nodiscard]] virtual transport_t* peer_link(std::string_view peer) = 0;
