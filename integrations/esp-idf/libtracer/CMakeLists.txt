@@ -486,12 +486,6 @@ if(CONFIG_LIBTRACER_SESSION_ADMISSION)
 else()
     set(LIBTRACER_SESSION_ADMISSION false)
 endif()
-# Worker stack bytes; 0 = the IDF pthread default. Same early-pass fallback reasoning.
-if(CONFIG_LIBTRACER_SELF_HEAL_WORKER_STACK)
-    set(LIBTRACER_SELF_HEAL_WORKER_STACK ${CONFIG_LIBTRACER_SELF_HEAL_WORKER_STACK})
-else()
-    set(LIBTRACER_SELF_HEAL_WORKER_STACK 0)
-endif()
 # Ingress drain budget (ADR-0085). DEFINED, not truthy: 0 is a legal value (no budget) and
 # must not fall back to the default. Absent — the early pass, or a build without the WS
 # server — binds the core defaults, which only httpd_ws_link_t reads.
@@ -579,7 +573,6 @@ struct esp_config_t : default_config_t {
     static constexpr bool kSessionAdmission = ${LIBTRACER_SESSION_ADMISSION};
     static constexpr std::uint8_t kReadBudget = ${LIBTRACER_READ_BUDGET};
     static constexpr bool kListedWaitSources = ${LIBTRACER_LISTED_WAIT_SOURCES};
-    static constexpr std::size_t kSelfHealWorkerStackBytes = ${LIBTRACER_SELF_HEAL_WORKER_STACK};
     static constexpr std::size_t kRxDrainFrames = ${LIBTRACER_RX_DRAIN_FRAMES};
     static constexpr std::size_t kRxDrainBytes = ${LIBTRACER_RX_DRAIN_BYTES};
     static constexpr std::size_t kWsPendingMaxMessage = ${LIBTRACER_WS_PENDING_MAX_MESSAGE};

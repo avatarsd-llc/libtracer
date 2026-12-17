@@ -243,7 +243,6 @@ is a knob the fragment does not state at all (#1244).
 | `kSpinWaitSafe` (`config.hpp:inline constexpr bool kSpinWaitSafe`) | target fact | `true` | derived from `IDF_TARGET` — `false` on every chip, `true` on `linux` (`integrations/esp-idf/libtracer/CMakeLists.txt:set(LIBTRACER_SPIN_WAIT_SAFE true)`) |
 | `kBusLinks` (`config.hpp:default_config_t::kBusLinks`) | module presence | `false` — opt-in since v0.17.0 (#1670) | menuconfig `CONFIG_LIBTRACER_BUS_LINKS`, default `n`; CAN is offered only with it |
 | `kSelfHealLinks` (`config.hpp:default_config_t::kSelfHealLinks`) | module presence | `false` — opt-in since v0.17.0 (#1670) | menuconfig `CONFIG_LIBTRACER_SELF_HEAL_LINKS`, default `n` (`integrations/esp-idf/libtracer/CMakeLists.txt:set(LIBTRACER_SELF_HEAL_LINKS true)`) |
-| `kSelfHealWorkerStackBytes` (`config.hpp:default_config_t::kSelfHealWorkerStackBytes`) | size | `0` — the platform default | menuconfig `CONFIG_LIBTRACER_SELF_HEAL_WORKER_STACK` (`integrations/esp-idf/libtracer/CMakeLists.txt:if(CONFIG_LIBTRACER_SELF_HEAL_WORKER_STACK)`) |
 | `kRxDrainFrames` / `kRxDrainBytes` (`config.hpp:default_config_t::kRxDrainFrames` / `config.hpp:default_config_t::kRxDrainBytes`) | ingress budget | 32 frames / 32,768 B per drain; `0` = none (ADR-0085) | menuconfig `CONFIG_LIBTRACER_WS_SERVER_RX_DRAIN_FRAMES` / `CONFIG_LIBTRACER_WS_SERVER_RX_DRAIN_BYTES` (`integrations/esp-idf/libtracer/CMakeLists.txt:if(DEFINED CONFIG_LIBTRACER_WS_SERVER_RX_DRAIN_FRAMES)`) |
 | `kInstrumentCounters` (`config.hpp:default_config_t::kInstrumentCounters`) | instrumentation | `false` — compiled out | inherited — only the core test build and `bench/`'s `LIBTRACER_INSTRUMENT_COUNTERS` bind it (#1664) |
 | `kFaultInjection` (`config.hpp:default_config_t::kFaultInjection`) | instrumentation | `false` — compiled out | inherited — only the core test build binds it, through `core/tests/instrumented/` (#1719) |
@@ -260,12 +259,11 @@ went in #2247, since a stale one now gets the same answer or only counters. The 
 list were deleted with the template (#1142).
 
 Each is documented at its declaration with what it costs and when to move it; that header is
-the reference, not this table. What matters here is the shape: **twenty knobs, all named, all
+the reference, not this table. What matters here is the shape: **nineteen knobs, all named, all
 finite.** Four are counts (`kVertexLockStripes`, `kHazardReaderSlots`, `kEdgePinSlots`,
-`kSlabClassCap`), one is a padding width, one is a per-target RAM ceiling, four are sizes
+`kSlabClassCap`), one is a padding width, one is a per-target RAM ceiling, three are sizes
 (the slab pool's size-class table `kSizeClasses`, its base slab
-`kSlabBytes`, the MCU static arena `kArenaBytes`, and the thread stack size
-`kSelfHealWorkerStackBytes`), two are an ingress budget
+`kSlabBytes` and the MCU static arena `kArenaBytes`), two are an ingress budget
 (`kRxDrainFrames` and `kRxDrainBytes`, the frames and bytes a receive context reads before it
 waits for its core to idle), one chooses the default root (`kSlabPool`: the host slab pool or the MCU static arena), two are type
 bindings, one is a
@@ -287,7 +285,7 @@ supplies (#1664). `kFaultInjection` is its twin for the test-only fault-injectio
 (`probe_fail_hook_t::hook` and three transport seams): closed out, the default allocation path carries
 no hook branch and no hook variable reaches the archive (#1719).
 
-Several of the twenty carry no build-system variable at all. `kMaxVertexBytes64` / `kMaxVertexBytes32`,
+Several of the nineteen carry no build-system variable at all. `kMaxVertexBytes64` / `kMaxVertexBytes32`,
 `kSizeClasses`, `kSlabPool`, `kSlabBytes` and `kSlabClassCap` are preset members: an application moves them by declaring its own
 traits type, not by passing `-D`.
 
