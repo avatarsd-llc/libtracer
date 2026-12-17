@@ -817,7 +817,7 @@ std::uint64_t slot_server_t::sweep(std::uint64_t now, std::uint64_t deadline) {
         if (pending && !again) on_closing(*s, true);
         close_after_flush(*s, !pending);
         s->live_since = now;
-        closed += again ? 0U : 1U;
+        closed += !again;
     }
     frozen_closed_.fetch_add(closed, std::memory_order_relaxed);
     sw.due(held.next);

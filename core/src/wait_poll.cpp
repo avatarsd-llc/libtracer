@@ -192,8 +192,9 @@ void wait_module_t::run() noexcept {
         int left = ::select(top + 1, &rd, &wr, nullptr, nullptr);
         // A socket closed while still attached fails the whole wait (EBADF): each source then
         // hears whether its own socket is the bad one, as a hang-up its read reports, so a
-        // link that broke the detach-before-close rule is told rather than spun on.
-        const bool failed = left < 0 && errno != EINTR;
+        // link that broke the detach-before-close rule is told rather than spun on. An
+        // interrupted wait is judged the same way: a socket that is still open reports nothing.
+        const bool failed = left < 0;
         if (left > 0 && FD_ISSET(fd_[0], &rd)) {
             --left;
             char drain[16];
@@ -204,8 +205,8 @@ void wait_module_t::run() noexcept {
         // still ready come back next pass. Each source is read only under its firing mark, so
         // a detach of it has either stopped this walk or waits for it; its successor is taken
         // before its callback runs, which may detach it. `select` counted the ready bits, so the
-        // walk ends at the last one.
-        for (wait_source_t* s = first; s != nullptr && (left > 0 || failed);) {
+        // walk ends at the last one; a failed wait counts below zero and never reaches it.
+        for (wait_source_t* s = first; s != nullptr && left != 0;) {
             wait_source_t* next = nullptr;
             const bool live = fire_marked(*s, seen, [&] {
                 next = link_of(*s).load(std::memory_order_relaxed);
