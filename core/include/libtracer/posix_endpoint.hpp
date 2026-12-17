@@ -1577,10 +1577,11 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
 
     /**
      * @brief Close @p s once what it holds is written: mark it @ref session_base_t::condemned
-     *        and shut its socket down now, unless its socket is full (@ref
-     *        egress_peer_t::wants_write). Then the driving thread shuts it once its flush has
-     *        written the rest (the kind's last word included), and a session still closing at
-     *        a second call, or with @p force, is shut down at once.
+     *        and shut its socket down now, unless its egress is busy (@ref
+     *        egress_peer_t::busy: its socket is full, or another thread is writing it). Then
+     *        the driving thread shuts it once the egress is idle and the rest is written (the
+     *        kind's last word included), and a session still closing at a second call, or
+     *        with @p force, is shut down at once.
      *
      * Under @ref peers_m_, or on the driving thread: the fd is still the session's own.
      */
