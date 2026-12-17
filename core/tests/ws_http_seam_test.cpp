@@ -69,10 +69,10 @@ struct app_t {
     static void serve(void* ctx, int fd, std::span<const std::byte> req) {
         auto& a = *static_cast<app_t*>(ctx);
         a.request.assign(reinterpret_cast<const char*>(req.data()), req.size());
+        a.calls.fetch_add(1);  // before the answer: the client checks it once it has read it
         constexpr std::string_view kOk = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
         (void)::send(fd, kOk.data(), kOk.size(), MSG_NOSIGNAL);
         ::close(fd);
-        a.calls.fetch_add(1);
     }
 };
 
