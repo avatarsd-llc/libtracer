@@ -38,8 +38,8 @@ extern "C" {
  * the `tick_resolve` and `ancestor_walks` columns prove nothing.
  *
  * A buffer of 8 KiB holds the table with room to spare. A smaller one is filled as far as it
- * goes, and its last line is replaced by `[TRUNCATED: ...]`, naming the size the whole table
- * needs.
+ * goes, and then its last bytes (before the closing NUL) are overwritten with a
+ * `[TRUNCATED: buffer of N B, the table needs M B]` line, which may cut the table mid-line.
  *
  * @param out_table The caller's buffer.
  * @param cap       Its size in bytes, NUL included.
