@@ -169,8 +169,9 @@ enum class ws_auth_verdict_t : std::uint8_t {
     REJECT    /**< @brief Credential bad: closed with `kCloseAuthFailed`. */
 };
 
-/** @brief One auth hook answer. The spans are lent for the call: the server copies what it
- *         keeps before it returns. */
+/** @brief One auth hook answer. The server reads and copies its spans only after the hook
+ *         has returned, before it reads the session's next frame: they must stay valid until
+ *         the hook's next call (in its `ctx` or static storage, never on the hook's stack). */
 struct ws_auth_result_t {
     /** @brief What to do; value-initialises to REJECT, so a hook that forgets fails closed. */
     ws_auth_verdict_t verdict = ws_auth_verdict_t::REJECT;

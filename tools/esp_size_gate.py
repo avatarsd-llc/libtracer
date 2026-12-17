@@ -111,7 +111,10 @@ TRANSPORT_ROWS = (
     # stops the drain, in the egress the TCP links instantiate. Static RAM unchanged.
     # 8,186 -> 8,112 B (-74, #2152): the stream read's errno test is the shared classifier,
     # which compiles into the socket endpoint (see that row). Static RAM unchanged.
-    ("stream (TCP)", ("transport_tcp", "builtin_transport_tcp"), 8112, None),
+    # 8,112 -> 8,154 B (+42, #3196): frame ingress offers recvmsg only the entries that hold
+    # room, since lwIP refuses an empty one; in both TCP ingress instances. Static RAM
+    # unchanged.
+    ("stream (TCP)", ("transport_tcp", "builtin_transport_tcp"), 8154, None),
     # 8,896 -> 9,080 B (#2147): the poll loops give way to turn functions, the write-interest
     # arm and disarm, and the thread-per-link fallback's block (maintainer ruling 60).
     # 9,080 -> 9,262 B: ruling 73 (2026-11-11), #2751 teardown fix; follow-up #2801 buys back
@@ -298,7 +301,9 @@ FOOTPRINT_PINS = {
     # 22,081 -> 22,223 B (+142, #2152, ruled): the busy refusal's close carries a reason, cut
     # at a whole UTF-8 character, from the admission seam's refusal_close_reason. Static RAM
     # unchanged.
-    "WebSocket (server + client link)": 22223,
+    # 22,223 -> 22,245 B (+22, #3196): the WebSocket server's frame ingress offers recvmsg
+    # only the entries that hold room, since lwIP refuses an empty one. Static RAM unchanged.
+    "WebSocket (server + client link)": 22245,
 }
 
 

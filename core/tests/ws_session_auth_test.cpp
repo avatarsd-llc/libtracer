@@ -7,7 +7,9 @@
  * @brief #2152: the WebSocket server's admission and in-band authentication. The admission
  *        hook sees the handshake's bytes; a pending session reaches its auth hook and nothing
  *        else, is held to the pending message cap, and is closed at its deadline by the
- *        application's liveness check, called from a thread that is not the server's.
+ *        application's liveness check, called from a thread that is not the server's. A
+ *        served session stays open across its frames and the checks, and a multi-message
+ *        handshake completes, under lwIP's recvmsg rule (`recvmsg` is wrapped to apply it).
  */
 
 #include <arpa/inet.h>
@@ -15,6 +17,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cerrno>
@@ -31,7 +34,10 @@
 #include <vector>
 
 #include "libtracer/config.hpp"
+#include "libtracer/fwd_router.hpp"
+#include "libtracer/tracer.hpp"
 #include "libtracer/transport_ws.hpp"
+#include "libtracer/wait.hpp"
 #include "test_support.hpp"
 
 namespace {
@@ -41,6 +47,29 @@ using tr::net::ws_auth_result_t;
 using tr::net::ws_auth_verdict_t;
 using tr::net::ws_server_transport_t;
 using tr::testing::check;
+
+/** @brief lwIP's `lwip_recvmsg` refuses an iovec entry with a null base or no length (EINVAL),
+ *         where glibc takes it; with this set, the wrapped `recvmsg` below refuses it the
+ *         same way, so the host runs the socket rule a chip target's stack applies. */
+std::atomic<bool> lwip_rule{false};
+/** @brief The reads the lwIP rule refused. */
+std::atomic<int> lwip_refused{0};
+}  // namespace
+
+extern "C" ssize_t __real_recvmsg(int fd, msghdr* msg, int flags);
+extern "C" ssize_t __wrap_recvmsg(int fd, msghdr* msg, int flags) {
+    const std::span<const ::iovec> iov(msg->msg_iov, msg->msg_iovlen);
+    if (lwip_rule.load() && std::ranges::any_of(iov, [](const ::iovec& v) {
+            return v.iov_base == nullptr || v.iov_len == 0;
+        })) {
+        lwip_refused.fetch_add(1);
+        errno = EINVAL;
+        return -1;
+    }
+    return __real_recvmsg(fd, msg, flags);
+}
+
+namespace {
 
 constexpr std::string_view kUpgrade =
     "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
@@ -441,6 +470,96 @@ void test_sweep_from_another_thread() {
     check(listed(server) == 1, "the served session lives");
 }
 
+/** @brief A served session on an application-driven module, with a router attached, stays
+ *         open across its frames and a liveness check every 5 s of the application's clock,
+ *         under the lwIP socket rule. */
+void test_served_session_stays_open(bool named, bool in_band, std::uint64_t window) {
+    std::printf("-- a served session stays open (named=%d, in-band auth=%d, window %llu ms)\n",
+                int(named), int(in_band), static_cast<unsigned long long>(window));
+    app_t app;
+    if (!in_band) app.verdict = ws_admission_t::ADMIT_AUTHENTICATED;
+    tr::net::wait_module_t module;
+    tr::graph::graph_t graph;
+    tr::net::fwd_router_t router(graph);
+    tr::net::ws_server_config_t cfg = config_of(app);
+    cfg.wait = &module;
+    cfg.peer_named = named;
+    ws_server_transport_t server{0, cfg};
+    check(router.attach_link("web", server), "  the router attached");
+    std::atomic<bool> stop{false};
+    std::thread driver([&] {
+        while (!stop.load()) (void)module.run_once(50);
+    });
+    lwip_refused.store(0);
+    lwip_rule.store(true);
+    client_t c{server.local_port()};
+    check(c.upgraded(), "  upgraded");
+    if (in_band) c.send_binary("let-me-in");
+    check(eventually([&] { return listed(server) == 1; }), "  served");
+    bool answered = true;
+    for (std::uint64_t now = 100'000; now < 160'000; now += 5'000) {
+        c.send_frame(0x9, "ping");
+        answered = answered && c.next().op == 0xA;
+        c.send_binary("data");
+        (void)server.sweep(now, now - window);
+    }
+    check(answered, "  every PING answered");
+    check(listed(server) == 1 && server.frozen_closed() == 0, "  still served, none frozen");
+    check(lwip_refused.load() == 0, "  no read the lwIP rule refuses");
+    lwip_rule.store(false);
+    stop.store(true);
+    module.wake();
+    driver.join();
+}
+
+/** @brief A multi-message in-band handshake under the lwIP socket rule: a short first
+ *         frame, a challenge answered with CONTINUE, the response, then ACCEPT. Every read
+ *         of a frame offers lwIP no empty iovec entry. */
+void test_challenge_response_on_lwip() {
+    std::printf("-- a challenge/response handshake under the lwIP socket rule\n");
+    struct hook_t {
+        std::atomic<int> calls{0};
+        static ws_auth_result_t auth(void* ctx, int, std::span<const std::byte> payload) {
+            auto& h = *static_cast<hook_t*>(ctx);
+            static constexpr std::string_view kChallenge = "challenge-nonce-0123456789";
+            if (h.calls.fetch_add(1) == 0)
+                return {.verdict = payload.size() == 7 ? ws_auth_verdict_t::CONTINUE
+                                                       : ws_auth_verdict_t::REJECT,
+                        .reply = std::as_bytes(std::span(kChallenge.data(), kChallenge.size()))};
+            return {.verdict = ws_auth_verdict_t::ACCEPT, .subject = "user:alice"};
+        }
+    } hook;
+    tr::net::wait_module_t module;
+    tr::graph::graph_t graph;
+    tr::net::fwd_router_t router(graph);
+    tr::net::ws_server_config_t cfg{};
+    cfg.auth = {.fn = &hook_t::auth, .ctx = &hook};
+    cfg.wait = &module;
+    cfg.peer_named = true;
+    ws_server_transport_t server{0, cfg};
+    check(router.attach_link("web", server), "  the router attached");
+    std::atomic<bool> stop{false};
+    std::thread driver([&] {
+        while (!stop.load()) (void)module.run_once(50);
+    });
+    lwip_refused.store(0);
+    lwip_rule.store(true);
+    client_t c{server.local_port()};
+    check(c.upgraded(), "  upgraded");
+    c.send_binary("hello-7");
+    const client_t::frame_t challenge = c.next();
+    check(challenge.op == 0x2 && challenge.payload == "challenge-nonce-0123456789",
+          "  the challenge comes back as one BINARY frame");
+    c.send_binary("response");
+    check(eventually([&] { return listed(server) == 1; }), "  served after the response");
+    check(hook.calls.load() == 2, "  the hook was asked twice");
+    check(lwip_refused.load() == 0 && server.stats().socket_error == 0,
+          "  no read the lwIP rule refuses, no socket error");
+    lwip_rule.store(false);
+    stop.store(true);
+    module.wake();
+    driver.join();
+}
 }  // namespace
 
 int main() {
@@ -455,5 +574,10 @@ int main() {
     test_pending_cap();
     test_deadline_through_the_sweep();
     test_sweep_from_another_thread();
+    for (const bool named : {false, true})
+        for (const bool in_band : {true, false})
+            for (const std::uint64_t window : {5'000U, 15'000U})
+                test_served_session_stays_open(named, in_band, window);
+    test_challenge_response_on_lwip();
     return tr::testing::summary("ws_session_auth_test");
 }

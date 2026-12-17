@@ -1800,6 +1800,8 @@ if(LIBTRACER_NET_PLANE AND LIBTRACER_TRANSPORT_TCP)
     # FWD end-to-end, and a config-created `kind=tcp` connection).
     add_executable(tcp_test tcp_test.cpp)
     target_link_libraries(tcp_test PRIVATE libtracer)
+    # recvmsg wrapped to apply lwIP's rule: no empty or null iovec entry.
+    target_link_options(tcp_test PRIVATE "-Wl,--wrap=recvmsg")
     libtracer_test_warnings(tcp_test)
     add_test(NAME tcp COMMAND tcp_test)
     # #2857 — a tcp dial never blocks its caller: the connect completes on the wait, a silent
@@ -1958,6 +1960,8 @@ if(LIBTRACER_TRANSPORT_WS)
     add_test(NAME ws_http_seam COMMAND ws_http_seam_test)
     add_executable(ws_session_auth_test ws_session_auth_test.cpp)
     target_link_libraries(ws_session_auth_test PRIVATE libtracer)
+    # recvmsg wrapped to apply lwIP's rule: no empty or null iovec entry.
+    target_link_options(ws_session_auth_test PRIVATE "-Wl,--wrap=recvmsg")
     libtracer_test_warnings(ws_session_auth_test)
     add_test(NAME ws_session_auth COMMAND ws_session_auth_test)
 endif()
