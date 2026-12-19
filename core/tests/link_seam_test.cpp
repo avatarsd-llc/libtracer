@@ -304,7 +304,7 @@ class tcp_server_rig_t final : public link_rig_t {
     void peer_leave() override { peer_.leave(); }
 
     [[nodiscard]] tr::net::transport_t* peer_facade() override {
-        std::string_view name;
+        std::string name;  // the visit's name is valid during the visit only: keep a copy
         link_.enumerate_peers([&](std::string_view p) { name = p; });
         return name.empty() ? nullptr : link_.peer_link(name);
     }
@@ -521,7 +521,7 @@ class ws_server_rig_t final : public link_rig_t {
     void peer_leave() override { peer_.leave(); }
 
     [[nodiscard]] tr::net::transport_t* peer_facade() override {
-        std::string_view name;
+        std::string name;  // the visit's name is valid during the visit only: keep a copy
         link_.enumerate_peers([&](std::string_view p) { name = p; });
         return name.empty() ? nullptr : link_.peer_link(name);
     }

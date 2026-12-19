@@ -92,8 +92,8 @@ QUIC; a WebSocket arm in `bench_transports` would.
 | Target | Flash | RAM per link (host) |
 | --- | --- | --- |
 | NARROW | does not build | not measured |
-| MID | TCP 10,072 B, plus the 10,446 B socket endpoint shared with UDP; WebSocket 35,103 B on the footprint image | not measured |
-| WIDE | not measured | TCP server 504 B plus 296 B per connection; WebSocket server 520 B plus 392 B per connection |
+| MID | TCP 8,266 B, plus the 11,650 B socket endpoint shared with UDP; WebSocket 22,193 B on the footprint image | not measured |
+| WIDE | not measured | TCP server 504 B plus 248 B per connection; WebSocket server 616 B plus 360 B per connection |
 
 The MID figures are the pinned `stream (TCP)` and `socket endpoint (shared by UDP and TCP)` rows
 of `tools/esp_size_gate.py`, linked into the ESP-IDF `full_node` image on an ESP32-C6. That image

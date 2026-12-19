@@ -118,7 +118,10 @@ TRANSPORT_ROWS = (
     # constructor (162 B) is now linked from the TCP object: the WebSocket client, which
     # opens its own peer since #2857, has it folded into its own constructor and emits no
     # copy, so the TCP object's copy is the one kept. The WebSocket object shrank with it.
-    ("stream (TCP)", ("transport_tcp", "builtin_transport_tcp"), 8316, None),
+    # 8,316 -> 8,266 B (-50, #3208): the TCP server's session is made through the server's
+    # session kind, and its make_session override and owning-pointer table code are gone.
+    # Static RAM unchanged.
+    ("stream (TCP)", ("transport_tcp", "builtin_transport_tcp"), 8266, None),
     # 8,896 -> 9,080 B (#2147): the poll loops give way to turn functions, the write-interest
     # arm and disarm, and the thread-per-link fallback's block.
     # 9,080 -> 9,262 B: #2751 teardown fix; follow-up #2801 buys back
@@ -188,7 +191,10 @@ TRANSPORT_ROWS = (
     # code added.
     # 11,788 -> 11,792 B (+4, #3224): socket_send reads the hold-for-more hint (MSG_MORE)
     # from msg_flags, for the HTTP responder's pulled bodies. Static RAM unchanged.
-    ("socket endpoint (shared by UDP and TCP)", ("posix_endpoint", "socket_send_lwip"), 11792,
+    # 11,792 -> 11,650 B (-142, #3208): the slot table holds plain pointers and no session keeps
+    # a name, so the per-slot name copies and the name-compare walks of peer_route and
+    # close_peer give way to one handle lookup. Static RAM unchanged.
+    ("socket endpoint (shared by UDP and TCP)", ("posix_endpoint", "socket_send_lwip"), 11650,
      None),
     ("CAN (transport_can + TWAI link)", ("transport_can", "twai_link", "socketcan_link_stub"),
      None, "compiled, not linked: full_node creates no CAN connection, so --gc-sections drops it"),
@@ -326,7 +332,9 @@ FOOTPRINT_PINS = {
     # 22,183 -> 22,297 B (+114, #3224): ws::header_value answers std::optional, so the
     # handshake's three lookups and the server's key lookup unwrap it (+130); the client's
     # Connection token loop is the shared ws::has_token (-16). Static RAM unchanged.
-    "WebSocket (server + client link)": 22297,
+    # 22,297 -> 22,193 B (-104, #3208): the WebSocket server's make_session override goes and its
+    # sessions keep no name. Static RAM unchanged.
+    "WebSocket (server + client link)": 22193,
 }
 
 
