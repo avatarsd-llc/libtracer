@@ -1971,8 +1971,11 @@ if(LIBTRACER_TRANSPORT_WS)
     set_tests_properties(http_responder PROPERTIES TIMEOUT 120)
     add_executable(ws_session_auth_test ws_session_auth_test.cpp)
     target_link_libraries(ws_session_auth_test PRIVATE libtracer)
-    # recvmsg wrapped to apply lwIP's rule: no empty or null iovec entry.
-    target_link_options(ws_session_auth_test PRIVATE "-Wl,--wrap=recvmsg")
+    # recvmsg and shutdown wrapped to apply lwIP's rules: no empty or null iovec entry, and a
+    # shut-down with unread bytes resets the connection; send and sendmsg wrapped to give a
+    # socket a small send buffer, so a long response waits in the session's egress.
+    target_link_options(ws_session_auth_test PRIVATE "-Wl,--wrap=recvmsg" "-Wl,--wrap=shutdown"
+        "-Wl,--wrap=sendmsg" "-Wl,--wrap=send")
     libtracer_test_warnings(ws_session_auth_test)
     add_test(NAME ws_session_auth COMMAND ws_session_auth_test)
 endif()

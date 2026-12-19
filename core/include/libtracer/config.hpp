@@ -1187,15 +1187,35 @@ struct default_config_t {
      * The server reads no clock. A session is pending from accept: `sweep` stamps it with the
      * first `now` that sees it and closes it at the first call whose `now` is more than this
      * window past that stamp, whatever deadline the same call passes for frozen peers and
-     * however much it sends meanwhile. One that has not completed its opening request is
-     * closed with no response; one upgraded and not yet authenticated with close code 4408. With
-     * calls every half window a pending session lives between one and one and a half windows.
-     * 0 judges pending sessions by the call's own deadline.
+     * however much it sends meanwhile. One upgraded and not yet authenticated is closed with
+     * close code 4408; one that has not completed its opening request is judged by
+     * @ref kWsRequestWindow instead. With calls every half window a pending session lives
+     * between one and one and a half windows. 0 judges pending sessions by the call's own
+     * deadline.
      *
      * **Default 10000**, 10 s for a clock in milliseconds. Override fragment:
      * `static constexpr std::uint64_t kWsAuthWindow = 5000;`
      */
     static constexpr std::uint64_t kWsAuthWindow = 10'000;
+
+    /**
+     * @brief How long a WebSocket server connection may take to complete its opening request
+     *        (request line and headers), in the units of the `now` the application passes to
+     *        `sweep`.
+     *
+     * The first part of @ref kWsAuthWindow 's rule, with its own bound: the same stamp, the
+     * first `now` that sees the connection after accept, and the first call whose `now` is
+     * more than this window past it closes the connection, with no response, however much of
+     * the request it has sent. It is counted in the server's `request_expired`. A connection that
+     * sends nothing and one whose request is still partial are closed alike. Once the request
+     * is whole, @ref kWsAuthWindow alone bounds the session, from the same stamp. 0 judges
+     * such connections by the call's own deadline.
+     *
+     * **Default 5000**, 5 s for a clock in milliseconds: a client sends its request at once,
+     * and a connection that does not holds a server slot and a socket meanwhile. Override
+     * fragment: `static constexpr std::uint64_t kWsRequestWindow = 2000;`
+     */
+    static constexpr std::uint64_t kWsRequestWindow = 5'000;
 
     /**
      * @brief Whether @ref tr::graph::graph_t carries its two INSTRUMENTATION counters —
@@ -1723,5 +1743,14 @@ inline constexpr std::size_t kWsPendingMaxMessage = tr::graph::config_t::kWsPend
  * carries the rationale. Its one consumer is the stream servers' `sweep`.
  */
 inline constexpr std::uint64_t kWsAuthWindow = tr::graph::config_t::kWsAuthWindow;
+
+/**
+ * @brief How long a WebSocket server connection may take to complete its opening request, in
+ *        the units of the `now` the application passes to `sweep`.
+ *
+ * The transport plane's spelling of @ref tr::graph::default_config_t::kWsRequestWindow, which
+ * carries the rationale. Its one consumer is the stream servers' `sweep`.
+ */
+inline constexpr std::uint64_t kWsRequestWindow = tr::graph::config_t::kWsRequestWindow;
 
 }  // namespace tr::net

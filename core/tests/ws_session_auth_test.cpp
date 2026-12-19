@@ -10,10 +10,14 @@
  *        application's liveness check, called from a thread that is not the server's. A
  *        served session stays open across its frames and the checks, and a multi-message
  *        handshake completes, under lwIP's recvmsg rule (`recvmsg` is wrapped to apply it).
+ *        #3199: a connection owes its opening request within its own window, and one past
+ *        `max_sockets` gets the busy response whole, under lwIP's close rule (`shutdown` is
+ *        wrapped to apply it).
  */
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
+#include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -55,7 +59,47 @@ using tr::testing::check;
 std::atomic<bool> lwip_rule{false};
 /** @brief The reads the lwIP rule refused. */
 std::atomic<int> lwip_refused{0};
+/** @brief The shut-downs the lwIP rule turned into a reset: lwIP's `tcp_close_shutdown` resets
+ *         a connection shut for reading while received bytes are still unread, and the reset
+ *         drops what the server wrote and the client has not read. */
+std::atomic<int> lwip_resets{0};
+/** @brief With this set, every socket the server writes gets a small send buffer, so a
+ *         response larger than it waits in the session's egress for the client to read. */
+std::atomic<bool> small_send_buffer{false};
+/** @brief The bytes the server's writes put on the wire while @ref small_send_buffer is set. */
+std::atomic<std::size_t> sent_small{0};
 }  // namespace
+
+/** @brief Gives @p fd the small send buffer and counts what @p n moved, for a nonblocking
+ *         write (the server's; the test's own blocking sends pass untouched). */
+ssize_t small_buffer_write(int fd, int flags, const auto& write) {
+    if (!small_send_buffer.load() || (flags & MSG_DONTWAIT) == 0) return write();
+    const int small = 4096;
+    ::setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &small, sizeof(small));
+    const ssize_t n = write();
+    sent_small.fetch_add(n > 0 ? static_cast<std::size_t>(n) : 0);
+    return n;
+}
+
+extern "C" ssize_t __real_sendmsg(int fd, const msghdr* msg, int flags);
+extern "C" ssize_t __wrap_sendmsg(int fd, const msghdr* msg, int flags) {
+    return small_buffer_write(fd, flags, [&] { return __real_sendmsg(fd, msg, flags); });
+}
+extern "C" ssize_t __real_send(int fd, const void* buf, std::size_t len, int flags);
+extern "C" ssize_t __wrap_send(int fd, const void* buf, std::size_t len, int flags) {
+    return small_buffer_write(fd, flags, [&] { return __real_send(fd, buf, len, flags); });
+}
+
+extern "C" int __real_shutdown(int fd, int how);
+extern "C" int __wrap_shutdown(int fd, int how) {
+    int unread = 0;
+    if (lwip_rule.load() && how != SHUT_WR && ::ioctl(fd, FIONREAD, &unread) == 0 && unread > 0) {
+        lwip_resets.fetch_add(1);
+        const ::linger reset{.l_onoff = 1, .l_linger = 0};  // the close that follows resets
+        ::setsockopt(fd, SOL_SOCKET, SO_LINGER, &reset, sizeof(reset));
+    }
+    return __real_shutdown(fd, how);
+}
 
 extern "C" ssize_t __real_recvmsg(int fd, msghdr* msg, int flags);
 extern "C" ssize_t __wrap_recvmsg(int fd, msghdr* msg, int flags) {
@@ -103,6 +147,11 @@ struct client_t {
 
     /** @brief One masked frame of @p op carrying @p payload (any length up to 64 KiB). */
     void send_frame(std::uint8_t op, std::string_view payload) const {
+        const std::vector<std::byte> f = frame_of(op, payload);
+        (void)::send(fd, f.data(), f.size(), MSG_NOSIGNAL);
+    }
+    /** @brief One masked client frame's bytes. */
+    static std::vector<std::byte> frame_of(std::uint8_t op, std::string_view payload) {
         std::vector<std::byte> f{std::byte(0x80U | op)};
         if (payload.size() < 126) {
             f.push_back(std::byte(0x80U | payload.size()));
@@ -115,7 +164,7 @@ struct client_t {
         f.insert(f.end(), mask.begin(), mask.end());
         for (std::size_t i = 0; i < payload.size(); ++i)
             f.push_back(std::byte(payload[i]) ^ mask[i % 4]);
-        (void)::send(fd, f.data(), f.size(), MSG_NOSIGNAL);
+        return f;
     }
     void send_binary(std::string_view payload) const { send_frame(0x2, payload); }
 
@@ -338,6 +387,25 @@ void test_reject_closes() {
     check(server.stats().auth_rejected == 1, "counted in auth_rejected");
 }
 
+/** @brief A message behind a REJECT in the same read is counted in `dropped_rx`: a closing
+ *         session's messages reach no auth hook (#3199). */
+void test_no_auth_after_reject() {
+    std::printf("-- a message behind a REJECT never reaches the auth hook\n");
+    app_t app;
+    ws_server_transport_t server{0, config_of(app)};
+    client_t c{server.local_port()};
+    check(c.upgraded(), "upgraded");
+    std::vector<std::byte> both = client_t::frame_of(0x2, "wrong");
+    const std::vector<std::byte> second = client_t::frame_of(0x2, "let-me-in");
+    both.insert(both.end(), second.begin(), second.end());
+    (void)::send(c.fd, both.data(), both.size(), MSG_NOSIGNAL);
+    check(c.close_code() == ws_server_transport_t::kCloseAuthFailed, "CLOSE 4401");
+    check(eventually([&] { return server.drop_stats().dropped_rx == 1; }),
+          "the message behind it is counted in dropped_rx");
+    check(app.auths.load() == 1 && listed(server) == 0,
+          "the auth hook saw only the first, and nothing was served");
+}
+
 void test_illegal_subject_is_a_reject() {
     std::printf("-- an ACCEPT binding a subject past kMaxSubjectChars is a REJECT\n");
     app_t app;
@@ -402,17 +470,132 @@ int read_state(int fd) {
     return n == 0 || (errno != EAGAIN && errno != EWOULDBLOCK) ? 0 : -1;
 }
 
+/** @brief A server holding one served session, refusing past @p max_sockets with
+ *         @p busy (empty: no response), with @p max_peers slots. */
+struct busy_server_t {
+    app_t app;
+    std::unique_ptr<ws_server_transport_t> server;
+    std::unique_ptr<client_t> served;
+    busy_server_t(std::uint16_t max_sockets, std::size_t max_peers, std::string_view busy,
+                  bool auth = false) {
+        tr::net::ws_server_config_t cfg = config_of(app, auth);
+        cfg.max_peers = max_peers;
+        cfg.max_sockets = max_sockets;
+        cfg.busy_response = std::as_bytes(std::span(busy.data(), busy.size()));
+        server = std::make_unique<ws_server_transport_t>(0, cfg);
+        server->set_receiver(app);
+        served = std::make_unique<client_t>(server->local_port());
+    }
+};
+
+/** @brief With an empty `busy_response`, a connection past `max_sockets` is closed with no
+ *         response, counted once (#3199). */
+void test_busy_with_no_response() {
+    std::printf("-- past max_sockets with no busy response: closed, nothing sent\n");
+    busy_server_t b{1, 4, {}};
+    check(b.served->upgraded(), "  the first connection is served");
+    client_t late{b.server->local_port()};
+    check(late.head.empty() && late.closed(), "  the newest is closed with no byte sent");
+    check(eventually([&] { return b.server->stats().busy_refused == 1; }),
+          "  counted once in busy_refused");
+    check(b.server->drop_stats().dropped_tx == 0, "  no response was shed: there was none");
+}
+
+/** @brief A busy response larger than the socket buffer waits in the session's egress: the
+ *         connection stays open while the client reads nothing, and closes at the auth
+ *         window with no 4408 after the response; a frame it sends meanwhile reaches no auth
+ *         hook. Counted once (#3199). */
+void test_busy_larger_than_the_socket() {
+    std::printf("-- a busy response larger than the socket: no 4408, counted once\n");
+    std::string busy = "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 48000\r\n\r\n";
+    busy.append(48'000, 'x');
+    busy_server_t b{1, 4, busy, true};
+    b.served->send_binary("let-me-in");
+    check(eventually([&] { return listed(*b.server) == 1; }), "  the first connection is served");
+    std::uint64_t now = 100'000;
+    (void)b.server->sweep(now, now - 60'000);
+    sent_small.store(0);
+    small_send_buffer.store(true);
+    const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    const int small = 2048;
+    ::setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &small, sizeof(small));
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(b.server->local_port());
+    ::inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
+    check(::connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0, "  connected");
+    (void)::send(fd, kUpgrade.data(), kUpgrade.size(), MSG_NOSIGNAL);
+    check(eventually([&] { return b.server->stats().busy_refused == 1; }),
+          "  the newest is refused");
+    // The client reads nothing: the response stops part-way, and the connection waits for it.
+    std::size_t was = 0;
+    check(eventually([&] {
+              std::this_thread::sleep_for(std::chrono::milliseconds(50));
+              const std::size_t now_sent = sent_small.load();
+              const bool settled = now_sent == was && now_sent > 0;
+              was = now_sent;
+              return settled;
+          }),
+          "  the response's writes stop");
+    check(was < busy.size(), "  part-way: the rest waits in the egress");
+    const std::vector<std::byte> f = client_t::frame_of(0x2, "let-me-in");
+    (void)::send(fd, f.data(), f.size(), MSG_NOSIGNAL);
+    (void)b.server->sweep(now, now - 60'000);
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    char peek = 0;
+    check(::recv(fd, &peek, 1, MSG_PEEK | MSG_DONTWAIT) == 1,
+          "  still open inside the auth window");
+    check(b.app.auths.load() == 1, "  its frame reached no auth hook");
+    // Past the auth window the sweep closes it; what it reads is the response's start alone.
+    now += tr::net::kWsAuthWindow + 1;
+    (void)b.server->sweep(now, now - 60'000);
+    small_send_buffer.store(false);
+    timeval tv{.tv_sec = 2, .tv_usec = 0};
+    ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    std::string got;
+    char buf[4096];
+    ssize_t n = 0;
+    while ((n = ::recv(fd, buf, sizeof(buf), 0)) > 0) got.append(buf, static_cast<std::size_t>(n));
+    check(n == 0 || errno == ECONNRESET, "  closed past the auth window");
+    check(!got.empty() && got.size() < busy.size() && busy.starts_with(got),
+          "  it read the response's start, nothing after it, no 4408");
+    const auto st = b.server->stats();
+    check(st.busy_refused == 1 && st.peers_refused == 0 && st.auth_expired == 0 &&
+              st.request_expired == 0,
+          "  counted once, in busy_refused alone");
+    check(b.app.auths.load() == 1, "  the auth hook saw only the served session's credential");
+    ::close(fd);
+}
+
+/** @brief `max_sockets` at `max_peers` never acts: the slots fill with served sessions and
+ *         the next connection is closed at accept, with no busy response (#3199). */
+void test_max_sockets_at_max_peers() {
+    std::printf("-- max_sockets at max_peers never answers busy\n");
+    static constexpr std::string_view kBusy = "HTTP/1.1 503 Service Unavailable\r\n\r\n";
+    busy_server_t b{2, 2, kBusy};
+    client_t second{b.server->local_port()};
+    check(b.served->upgraded() && second.upgraded(), "  both slots serve");
+    client_t third{b.server->local_port()};
+    check(third.head.empty(), "  the next is closed at accept, with no busy response");
+    check(eventually([&] { return listed(*b.server) == 2; }), "  the served sessions stay");
+}
+
 /**
  * @brief A connection is pending from accept: one that sends nothing, one that sends its
  *        request a byte at a time, and one that stops partway through it are each closed at
- *        the auth window from the first check that saw them, with no response, counted in
- *        `auth_expired`, with an auth hook (@p hook) or without one.
+ *        the request window from the first check that saw them, with no response, counted
+ *        in `request_expired`, with an auth hook (@p hook) or without one (#3199). A session
+ *        upgraded at that check and owing its credential is judged by the auth window.
  */
 void test_request_phase_window(bool hook) {
-    std::printf("-- the auth window covers the opening request (auth hook: %d)\n", int(hook));
+    std::printf("-- the request window covers the opening request (auth hook: %d)\n", int(hook));
+    static_assert(tr::net::kWsRequestWindow < tr::net::kWsAuthWindow,
+                  "the default request window is the shorter one");
     app_t app;
     ws_server_transport_t server{0, config_of(app, hook)};
-    constexpr std::uint64_t kWindow = tr::net::kWsAuthWindow;
+    client_t upgraded{server.local_port()};  // pending its credential when there is a hook
+    check(upgraded.upgraded(), "  one connection completes its request");
+    constexpr std::uint64_t kWindow = tr::net::kWsRequestWindow;
     constexpr std::uint64_t kLiveness = 60'000;
     std::uint64_t now = 100'000;
     const int silent = raw_connect(server.local_port());
@@ -438,17 +621,67 @@ void test_request_phase_window(bool hook) {
         check(read_state(silent) == -1 && read_state(trickle) == -1 && read_state(partial) == -1,
               "  inside the window all three stay open");
     }
-    check(server.stats().auth_expired == 0, "  none expired inside the window");
+    check(server.stats().request_expired == 0, "  none expired inside the window");
     (void)server.sweep(now, now - kLiveness);
     check(eventually([&] {
               return read_state(silent) == 0 && read_state(trickle) == 0 &&
                      read_state(partial) == 0;
           }),
           "  past the window all three end, with no byte sent back");
-    check(server.stats().auth_expired == 3, "  each counted in auth_expired");
+    check(server.stats().request_expired == 3 && server.stats().auth_expired == 0,
+          "  each counted in request_expired, none in auth_expired");
     check(server.frozen_closed() == 3, "  and in the check's own closes");
-    check(app.admissions.load() == 0, "  no request reached the admission hook");
+    check(app.admissions.load() == 1, "  no partial request reached the admission hook");
+    check(read_state(upgraded.fd) == -1, "  the upgraded session outlives the request window");
     for (const int fd : {silent, trickle, partial}) ::close(fd);
+}
+
+/**
+ * @brief Past `max_sockets`, the newest connection to complete its request gets the
+ *        application's busy response, whole, under lwIP's close rule, and is closed and
+ *        counted in `busy_refused`; the older connections, served or still sending their
+ *        request, are untouched (#3199).
+ */
+void test_busy_past_max_sockets() {
+    std::printf("-- a connection past max_sockets gets the busy response whole\n");
+    static constexpr std::string_view kBusy =
+        "HTTP/1.1 503 Service Unavailable\r\nRetry-After: 5\r\nContent-Length: 4\r\n"
+        "Connection: close\r\n\r\nbusy";
+    app_t app;
+    tr::net::ws_server_config_t cfg = config_of(app, false);
+    cfg.max_peers = 4;
+    cfg.max_sockets = 2;
+    cfg.busy_response = std::as_bytes(std::span(kBusy.data(), kBusy.size()));
+    ws_server_transport_t server{0, cfg};
+    server.set_receiver(app);
+    client_t served{server.local_port()};
+    check(served.upgraded(), "  the first connection is served");
+    const int quiet = raw_connect(server.local_port());  // holds the second place, no request
+    check(eventually([&] { return app.admissions.load() == 1; }), "  one request admitted");
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));  // the quiet one accepted
+    lwip_resets.store(0);
+    lwip_rule.store(true);
+    // Its request, then bytes the server never asked for, in one write.
+    std::string req(kUpgrade);
+    req += "trailing bytes";
+    client_t late{server.local_port(), req};
+    std::string got = late.head;
+    char c = 0;
+    while (got.size() < kBusy.size() && ::recv(late.fd, &c, 1, 0) == 1) got.push_back(c);
+    check(got == kBusy, "  the newest gets the busy response, whole");
+    check(late.closed(), "  and its connection ends");
+    check(eventually([&] { return server.stats().busy_refused == 1; }),
+          "  counted in busy_refused");
+    check(server.stats().peers_refused == 0, "  and not in peers_refused");
+    check(lwip_resets.load() == 0, "  shut with nothing unread: no reset under lwIP's rule");
+    lwip_rule.store(false);
+    check(app.admissions.load() == 1, "  its request never reached the admission hook");
+    served.send_binary("data");
+    check(eventually([&] { return app.delivered.load() == 1; }), "  the served session works");
+    (void)::send(quiet, kUpgrade.data(), kUpgrade.size(), MSG_NOSIGNAL);
+    check(eventually([&] { return listed(server) == 2; }),
+          "  the older connection is served once its request completes");
+    ::close(quiet);
 }
 
 /** @brief A request handed to the raw-HTTP seam leaves the server with its socket: the
@@ -614,6 +847,10 @@ void test_sweep_from_another_thread() {
     constexpr int kIdle = 8;
     std::vector<std::unique_ptr<client_t>> idle;
     for (int i = 0; i < kIdle; ++i) idle.push_back(std::make_unique<client_t>(server.local_port()));
+    // Each past its 101 before the clock moves, so each is judged by the auth window and owes
+    // the 4408; one still before its 101 would be closed with no response (#3199).
+    for (const auto& c : idle)
+        check(c->upgraded(), "each idle one is upgraded before the clock moves");
     stop.store(false);
     std::thread mover([&] {
         // A frozen-peer deadline of 0 closes no served session; only the auth window acts.
@@ -733,6 +970,7 @@ int main() {
     test_refusal_reason();
     test_pending_gets_nothing_until_accepted();
     test_reject_closes();
+    test_no_auth_after_reject();
     test_illegal_subject_is_a_reject();
     test_admit_authenticated_skips_the_frame();
     test_pending_cap();
@@ -745,6 +983,10 @@ int main() {
     test_challenge_response_on_lwip();
     test_request_phase_window(true);
     test_request_phase_window(false);
+    test_busy_past_max_sockets();
+    test_busy_with_no_response();
+    test_busy_larger_than_the_socket();
+    test_max_sockets_at_max_peers();
     test_handed_off_socket_is_the_applications();
     test_handoff_races_the_sweep();
     return tr::testing::summary("ws_session_auth_test");

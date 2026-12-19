@@ -287,9 +287,12 @@ struct ws_server_transport_t::framing_t {
      * `dropped_rx`.
      */
     void hand_up(tr::view::rope_t message) const {
-        // A pending session's messages reach its auth hook, and nothing else (#2152).
+        // A pending session's messages reach its auth hook, and nothing else (#2152); once it
+        // is closing (answered busy, rejected or expired) they reach nothing, counted (#3199).
         if (s.pending.load(std::memory_order_relaxed))
-            return link.authenticate(s, std::move(message));
+            return s.condemned.load(std::memory_order_relaxed)
+                       ? link.drops_.count_dropped_rx()
+                       : link.authenticate(s, std::move(message));
         link.delivering_ = s.handle;
         const auto bytes = static_cast<std::uint32_t>(message.total_length());
         const bool delivered =
@@ -309,12 +312,23 @@ ws_server_transport_t::ws_server_transport_t(std::uint16_t bind_port,
     : stream_server_base_t(config.max_peers, config.peer_named, config.memory.io_or_default(),
                            config.memory.state_or_default(), config.wait, kind_of<session_t>()),
       backend_(config.memory.rx) {
-    max_frame_ = length_prefix_framer_t::configured_cap(config.max_frame);  // tighten-only (#1035)
-    max_handshake_ = handshake_cap(config.max_handshake);                   // tighten-only (#934)
+    // Tighten-only (#1035, #934): neither exceeds its 32-bit default.
+    max_frame_ =
+        static_cast<std::uint32_t>(length_prefix_framer_t::configured_cap(config.max_frame));
+    max_handshake_ = static_cast<std::uint32_t>(handshake_cap(config.max_handshake));
     http_ = config.http;
     admission_ = config.admission;
+    // Unset, every handshake is admitted: the one hook the handshake calls, never a null test.
+    if (admission_.fn == nullptr)
+        admission_.fn = [](void*, int, std::span<const std::byte>) {
+            return ws_admission_t::ADMIT;
+        };
     auth_ = config.auth;
-    if (!bind_listen(bind_port)) return;
+    max_sockets_ = config.max_sockets;
+    busy_ = config.busy_response.data();
+    busy_len_ = static_cast<std::uint16_t>(config.busy_response.size());
+    // A busy response past the 16-bit length refuses the configuration: never cut short.
+    if (config.busy_response.size() > UINT16_MAX || !bind_listen(bind_port)) return;
     // A refused poll-loop spawn (#2288) leaves the listener inert: ok() false.
     if (!serve(config.recv_stack, config.memory.stack_or_default())) close_listen();
 }
@@ -502,7 +516,7 @@ read_end_t ws_server_transport_t::read_handshake(session_t& s, int fd) {
         drops_.count_malformed_rx();
         return read_end_t::CLOSED;
     }
-    const std::size_t room = std::min(max_handshake_ - have, kHandshakeReadBytes);
+    const std::size_t room = std::min<std::size_t>(max_handshake_ - have, kHandshakeReadBytes);
     if (!s.hs_buf.resize_for_overwrite(have + room)) {  // the session store refused: shed
         drops_.count_dropped_rx();
         return read_end_t::CLOSED;
@@ -521,6 +535,7 @@ read_end_t ws_server_transport_t::read_handshake(session_t& s, int fd) {
         return read_end_t::FAILED;
     if (hdr_end == std::string_view::npos) return read_end_t::DRAINED;  // keep accumulating
 
+    if (answered_busy(s, fd)) return read_end_t::DRAINED;  // torn down once its answer is out
     const std::string_view key =
         ws::header_value(as_text(s.hs_buf).substr(0, hdr_end + 4), "sec-websocket-key")
             .value_or("");
@@ -544,10 +559,7 @@ read_end_t ws_server_transport_t::read_handshake(session_t& s, int fd) {
     }
     // The admission hook sees the request before any reply; unset, every handshake is admitted.
     const ws_admission_t verdict =
-        admission_.fn == nullptr
-            ? ws_admission_t::ADMIT
-            : admission_.fn(admission_.ctx, fd,
-                            std::span<const std::byte>(s.hs_buf.data(), hdr_end + 4));
+        admission_.fn(admission_.ctx, fd, std::span<const std::byte>(s.hs_buf.data(), hdr_end + 4));
     if (verdict == ws_admission_t::REFUSE) {
         refused_.fetch_add(1, std::memory_order_relaxed);
         return read_end_t::CLOSED;
@@ -592,10 +604,38 @@ read_end_t ws_server_transport_t::read_handshake(session_t& s, int fd) {
     return read_end_t::DRAINED;
 }
 
+bool ws_server_transport_t::answered_busy(session_t& s, int fd) {
+    // Past max_sockets, a connection not among the oldest the server holds is answered busy
+    // and closed; no other connection is touched (#3199). Age is the tenancy's generation,
+    // drawn from one process counter at each accept, compared as a serial number.
+    const std::uint32_t mine = s.gen_seq.load(std::memory_order_relaxed);
+    const auto older = [mine](const session_base_t* o) {
+        return o->fd.load(std::memory_order_relaxed) >= 0 &&
+               static_cast<std::int32_t>(o->gen_seq.load(std::memory_order_relaxed) - mine) < 0;
+    };
+    if (max_sockets_ == 0 ||
+        static_cast<std::size_t>(std::count_if(slots_.begin(), slots_.end(), older)) < max_sockets_)
+        return false;
+    busy_n_.fetch_add(1, std::memory_order_relaxed);
+    // What else it sent is read off first, within the handshake budget, so the shut-down that
+    // follows the response is orderly: lwIP resets a connection shut with unread bytes, and
+    // the reset can cost the client the response.
+    for (std::size_t left = max_handshake_, got = 1; left > 0 && got > 0; left -= got)
+        got = static_cast<std::size_t>(std::max<ssize_t>(
+            ::recv(fd, s.hs_buf.data(), std::min(left, s.hs_buf.size()), MSG_DONTWAIT), 0));
+    // With no response the session never opens: its egress stays closed and the shut-down is
+    // at once.
+    if (busy_len_ != 0) (void)open_session(s, std::span<const std::byte>(busy_, busy_len_), false);
+    close_after_flush(s, busy_len_ == 0);
+    return true;
+}
+
 ws_server_transport_t::stats_t ws_server_transport_t::stats() const noexcept {
     return {.peers_refused = refused_.load(std::memory_order_relaxed),
+            .busy_refused = busy_n_.load(std::memory_order_relaxed),
             .auth_rejected = rejected_.load(std::memory_order_relaxed),
             .auth_expired = expired_.load(std::memory_order_relaxed),
+            .request_expired = unasked_.load(std::memory_order_relaxed),
             .rx_dropped_oversize = oversize_.load(std::memory_order_relaxed),
             .lost = lost_.load(std::memory_order_relaxed),
             .cut_frame = cut_.load(std::memory_order_relaxed),
@@ -661,8 +701,10 @@ void ws_server_transport_t::close_with(session_t& s, std::uint16_t code, bool sh
 }
 
 void ws_server_transport_t::on_closing(session_base_t& base, bool expired) {
-    // Under peers_m_, on the application's thread, before the caller's own shutdown.
-    expired_.fetch_add(expired ? 1U : 0U, std::memory_order_relaxed);
+    // Under peers_m_, on the application's thread, before the caller's own shutdown. One
+    // whose egress has not opened has not completed its request: the request window (#3199).
+    (base.egress.closed() ? unasked_ : expired_)
+        .fetch_add(expired ? 1U : 0U, std::memory_order_relaxed);
     close_with(static_cast<session_t&>(base), expired ? kCloseAuthTimeout : kCloseRevoked, false);
 }
 
