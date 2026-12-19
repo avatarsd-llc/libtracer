@@ -8,6 +8,36 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.24.0] — 2026-12-19
+
+### Fixed
+
+- **An oversize TLV length is `FrameInvalid` (#2885).** This aligns `decode` with RFC-0001 §C.3 and RFC-0002. A declared `length` above the new `MAX_TLV_BYTES` (16 MiB, the C++ reference's default) is now `Error::FrameInvalid` on every header, whether or not the TLV's bytes are all present. A short TLV at or under it is still `Error::FrameTruncated`.
+
+### Changed (breaking)
+
+- **A subscriber entry's identity is decoded, and a `FIELD` level may name one entry
+  (#3114, RFC-0030 §9.7).**
+  - **Identity:** `subscriber_entry` reads an append's or a replace's result payload, one 8-byte
+    `VALUE` holding the `u32` slot then the `u32` generation, little-endian, into the new
+    `SubscriberEntry { slot, generation }`. `subscriber_entry_value` builds that payload.
+  - **Generation on a level:** `FieldLevel` gains a public `generation: Option<u32>`, so a struct
+    literal must now set it. `FieldLevel::entry(name, entry)` builds the `[slot]` level carrying
+    the generation, and `field_tlv` emits it after the index.
+  - **`parse_field_tlv` reads a level's `VALUE`s by position, as the C++ reference does.** One is
+    the `index_mode`; two are the index and the mode; three are the index, the generation and the
+    mode. A 1-byte index is no longer misread as a mode. The decoder now refuses:
+    - with `BuildError::InvalidField`: an `index_mode` outside 0 to 2, a generation that is not
+      4 bytes, one that does not follow an `Element` index, or a second one in a selector;
+    - with the new `BuildError::NoEntry`, after that: an index above `MAX_FIELD_INDEX` (65535) or
+      wider than 4 bytes. `BuildError` is not `#[non_exhaustive]`, so an exhaustive `match` on it
+      needs the new arm.
+  - **`parse_field_tlv` also refuses what the C++ reference refuses, with `InvalidField`:** a
+    level that does not start with a `NAME` (a fourth `VALUE` included, which was
+    `TypeMismatch`), a name over 64 bytes, and more than 8 levels. `field_tlv` refuses a
+    generation anywhere but an `Element` level with an index, and encodes a `Scalar` level's
+    index when it has one.
+
 ## [0.23.0] — 2026-11-27
 
 ### Removed (breaking)

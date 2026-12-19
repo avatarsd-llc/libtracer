@@ -10,9 +10,643 @@ All notable changes to the **public API** of the `core/` reference implementatio
 two surfaces differ in which instrument a change needs, not in whether one is permitted.)
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The
-reference implementation is pre-1.0; the first cut release is `[0.3.0]`, below.
+reference implementation is pre-1.0; the first cut release is `[0.3.0]`, in [CHANGELOG-0.3-0.6.md](CHANGELOG-0.3-0.6.md).
 
 ## [Unreleased]
+
+## [0.24.0] — 2026-12-19
+
+### Added
+
+- **The WebSocket server admits, authenticates and serves HTTP on its own port (#2152, own
+  WebSocket server on lwIP).** `ws_server_config_t` gains three seams, set at construction:
+  `http` (`ws_http_seam_t`): a request that is not an upgrade is handed to the application with
+  its socket and its request line and headers (a body stays on the socket), so its pages share
+  the WebSocket port; `admission`
+  (`ws_admission_seam_t`): asked with the handshake's bytes before the 101, it answers `REFUSE`,
+  `ADMIT`, `ADMIT_AUTHENTICATED` or `REFUSE_AFTER_UPGRADE` (the 101, then
+  `refusal_close_code` and, when set, `refusal_close_reason`, at most `kMaxCloseReason` (123)
+  bytes); `auth` (`ws_auth_seam_t`): every message of a pending session reaches
+  it and nothing else until it answers `ACCEPT` (with an optional reply frame and a subject that
+  `peer_subject` then answers), `CONTINUE` or `REJECT` (close `kCloseAuthFailed`, 4401). A
+  pending session is not listed, broadcast to, resolved or announced, its messages are held to
+  `config_t::kWsPendingMaxMessage` bytes off the frame header, and the application's
+  `sweep(now, deadline)` closes it with `kCloseAuthTimeout` (4408) once the first check that saw
+  it falls below the deadline, however much it sends. The same window covers the opening
+  request: a connection is pending from accept, and one that has not completed its request
+  within the window is closed with no response, also counted in `auth_expired`. `close_peer`
+  sends `kCloseRevoked` (4403) first. `ws_server_transport_t::stats()` counts `peers_refused`,
+  `auth_rejected`, `auth_expired` and `rx_dropped_oversize`. The auth window is the
+  compile-time `config_t::kWsAuthWindow` (10 000 in the caller's clock units), judged apart
+  from the frozen-peer deadline `sweep` is passed.
+- **The WebSocket server counts what its sessions lose at close (#3154, a produced reply is
+  never dropped silently).** `ws_server_transport_t::stats()` answers frames still held as sessions
+  closed (`lost`), sessions closed by a cut frame (`cut_frame`) and sessions closed by a socket
+  error with no frame cut (`socket_error`), each told by the read that ended it, not by `errno`.
+  A session is read only while its egress is idle (no frame held for the socket, none waiting in
+  a lane, no other sender writing), and one read completes at most as many requests as the
+  control lane holds replies, so a reply it produced is never shed while it lives. Frames
+  pipelined behind the opening handshake stay on the socket for that same bounded read.
+- `slot_server_t::peer_stats_t` gains `endpoint_str` (the peer's `<ipv4>:<port>`), `subject`
+  and this session's traffic, `rx_frames`, `rx_bytes`, `rx_drops`, `tx_frames`, `tx_bytes` and
+  `tx_drops`, kept with no clock read in a WebSocket session's own record (24 B per session);
+  a TCP session keeps none and reports them as 0. A kind whose sessions keep them names each
+  session's counters to `broadcast` and `send_session` (their new `counters` argument), with no
+  dispatch on the send path, and answers `counters_of` for the stats walk.
+  `slot_server_t::tx_slots_busy()` counts the sessions whose egress holds a frame, of
+  `tx_slot_capacity()`, the session cap.
+- `wait_source_t::pauses_read`: a source whose write interest is armed is not read until it is
+  disarmed. `wait_module_t::pause_reads` pauses a source's read interest whatever its write
+  interest: the WebSocket server pauses a session whose egress another thread is writing, and
+  that writer lifts the pause as it lets the egress go idle, so the wait never reports bytes
+  nobody reads yet. That writer lifts it inside `egress_t::with_role`, which runs a function in
+  a peer's writer role, where its socket is still its own, and lets the role go, leaving what
+  waits to the socket's writability. On
+  the lwIP wait, a change made on the driving thread rings no doorbell.
+- **`wait_module_t::run_once(timeout_ms)` runs one pass and returns (#2152).** It waits at most
+  `timeout_ms` for a ready source or a wake from another thread, dispatches what is ready, and
+  answers false once `stop` was called, so an application loop of its own drives the node's
+  module and its sockets' readiness. The module reads no clock: the caller derives the timeout
+  from its own. `run()` is `run_once(kWaitForever)` in a loop. `wake()` ends a blocked pass's
+  wait from any task (not an interrupt), so work posted from elsewhere is looked at at once.
+- **READ-budget refusals are counted (#2890, RFC-0010 Amendment 7).** With
+  `config_t::kReadBudget` non-zero, a READ refused over the budget is counted in the session
+  that sent it. `read_tally_t` gains `refused` beside its word, read through `refused_count()`.
+  Every link publishes `read_budget_refused` in `:stats.link.<child>`: the refusals it could not
+  attribute to one of its sessions, which on a link that is one session is all of them. It counts
+  per tenancy and is cleared when the link is attached again. A stream server's slot keeps its
+  own count, reset with its tally at a new session. With the budget off, nothing is added:
+  `no_read_tally_t` stays empty and the noun is not published.
+  `read_census_t::over` now returns the tally a refused READ was counted in, or null.
+- **`transport_t::set_session_down_notifier` (#2910).** A flat link that carries several
+  sessions (a TCP or WS listener with `peer_named` false) reports each session's departure with
+  the session's handle, from the thread that saw it and with no transport lock held. The default
+  ignores the call, so a single-session link, a datagram link and a peer-named link are unchanged.
+  `bus_link_t::store_peer_down` is the protected store behind it and behind
+  `set_peer_down_notifier`.
+- **The posix stream listeners publish per-session READ-budget refusals (#2997).**
+  `slot_server_t::enumerate_peer_stats` visits every session `enumerate_peers` lists, with a
+  `peer_stats_t` of its name, slot, generation and `read_budget_refused`: the READs that session
+  was refused over the budget in its tenancy (0 with the budget off). It covers the TCP and
+  WebSocket server transports and is read under the lock a new tenancy resets the count
+  under.
+- **The retire park gives capacity back in `graph_t::collect()`, and `graph_t::park_capacity()`
+  reports it (#3059).** When the most the park held during a `collect()` call (parked entries
+  plus the room `reserve_park` promised) is at most a quarter of its block, the park moves into
+  a block of twice that, or returns the block when that is zero. So the call that drains a burst
+  keeps the block and the call after it gives it back, and a park that fills to the same level
+  between calls keeps its block. Best effort: a refused smaller block leaves the park as it is
+  and `collect()` still frees every ripe entry. The new `tr::mem::block_array_t::shrink(keep)`
+  is the one shrink path. `reserve_park` falls back to exact growth when the doubled request is
+  refused, as `retire` does.
+- **`config_t::kWsPendingMaxMessage` bounds what a WebSocket server session not yet admitted
+  assembles (#3067).** Default 4096 bytes; `tr::net::kWsPendingMaxMessage` is its transport-plane
+  spelling. Its consumer is `ws_server_transport_t`; the ESP-IDF component binds it from
+  `CONFIG_LIBTRACER_WS_SERVER_PENDING_MAX_MESSAGE`.
+- **`transport_t::link_epoch` and `link_epoch_t`.** A link whose connections can follow one another
+  answers which one is the present one, as a `peer_handle_t`; the default, not valid, is a link
+  that has none. `tcp_transport_t` and the TCP and WS servers answer it. `send_on` and the
+  retained `send_to` take it as a token, and a send, reply or delivery for an epoch that has passed
+  is dropped and counted in `drop_stats().dropped_tx`. On the TCP and WS servers the gathered
+  `send_to(reply_to, iov)` takes a session's handle, never the epoch: a frame given the epoch there
+  names no session and is dropped and counted the same way. `self_heal_link_t` answers the default,
+  no epoch: its sockets come and go under one link, and a subscription made over it is delivered on
+  the socket a heal brings up.
+- **`transport_t::send_on` and `bus_link_t::peer_route`.** A forwarded frame leaves through
+  `send_on(to, iov)`, where `to` is the session the hop resolved, or the link's epoch; the default
+  ignores `to` and sends. `peer_route(name)` is `peer_link` with that session, as a `peer_route_t`;
+  the default answers no session. A custom kind that overrides `link_epoch` overrides `send_on`
+  too, and a link that wraps another one forwards both or neither.
+- **`tr::net::draw_generation` and `tr::net::generation_for` (`peer_handle.hpp`).**
+  `draw_generation()` draws a generation from the one process-wide counter that links' epochs and
+  sessions' generations share; it is never 0. `generation_for(word, to)` is the generation a send
+  is for: the one token `to` carries, or `word`'s present one for a token that carries none.
+- **`graph_t::expire_subscriptions()` clears the subscription edges admitted under a subject
+  that no longer has READ.** READ is tested when a subscription is admitted and on every read; an
+  admitted edge delivers until it is cleared or its link departs. The application calls this from
+  its own expiry or housekeeping tick, and after an `:acl` write that withdraws READ. Each edge is
+  judged as a read by the subject the edge was admitted under would be, by the same gate and the
+  `now` the subject hook supplies: the library reads no clock and runs no timer for it. A cleared
+  edge is cleared as its owner clears it with `:subscribers[N]`; an edge the owner made itself is
+  never cleared, and no ACE is removed. It returns the number of edges cleared, 0 when no subject
+  hook is installed, and `BACKPRESSURE` when the table source refused the list of vertices to
+  visit or a thread was waiting to take the map lock exclusively; a later call may succeed. It is
+  one walk of the vertex tree and one READ judgement per held edge, paid when the application
+  calls it; nothing is added to a write, a read or a delivery, and nothing is stored per edge or
+  per vertex.
+- **`vertex_t::edge_slots()`** answers how many `:subscribers[N]` slots a vertex has handed
+  out, cleared ones included.
+
+### Changed
+
+- **Every connected transport now fires its link-state notifier with an up (#2835).** A
+  one-peer TCP listener fires one at every accept, a QUIC link at every CONNECTED, a WebTransport
+  link when its session comes up, a flat `tcp_server_transport_t` or `ws_server_transport_t` when
+  its first session opens, and `noise_link_t` when its first session, or the one after a session
+  boundary, is sending. Ups and downs alternate and agree with `link_up()` when they fire, except
+  a Noise session boundary's down, which fires while the new session already sends. A flat
+  server's `link_up()` is now false while it has no open session, and takes the server's session
+  lock, so a visitor passed to `enumerate_peers` or `enumerate_peer_stats` must not call it on
+  the same server. Noise's first session is an up, no longer a down.
+  `stream_endpoint_t::accept_one` now returns `[[nodiscard]] bool`: whether the link came up. A
+  notifier that only evicts ignores `up = true` and is unaffected.
+- **Fault-injection seams are tag types, called through one helper (#2849).** Each test-only
+  hook is now the static `hook` member of a tag type, called through
+  `tr::detail::fire_fault_hook<Tag>(args...)`. That helper holds the `kFaultInjection` test
+  and the null test, so no call site branches. A test arms `tr::detail::probe_fail_hook_t::hook`
+  where it armed `tr::detail::probe_fail_hook`, and likewise for `write_fault_inject_hook`,
+  `egress_open_close_hook`, `egress_flush_hook`, `tr::net::detail::slot_taken_hook`,
+  `slot_teardown_hook`, `directed_send_hook`, `tcp_peer_publishing_hook` and
+  `ws_peer_published_hook`. A default build still emits none of them, now also under clang at
+  `-O0 -g`. The new seam `tr::detail::admit_count_raised_hook_t` is called by
+  `graph_t::admit_subscriber` between the subscriber-count raise and the edge slot change,
+  under the shared map hold; the graph tests run a racing write or assign there.
+- **A subtree walk's tables draw from the receiving link's source (#2872).** The composed read
+  and the `:children[]` listing build tables a peer sizes: the collect stack, the node table,
+  the member chain and the reply chain. When a peer's request drives the walk, they now draw
+  from the source of the link it arrived on, which the router passes as
+  `tr::graph::inbound_ref_t::walk` (its `rx_for` source, the one the request was decoded into).
+  A refusal there answers `BACKPRESSURE`, with no fallback to the graph's table source. A local
+  read is unchanged. API: `graph_t::read` (both the value and the field form),
+  `read_subtree_folded` and `read_children_folded` take a trailing `mem::block_source_t* walk`,
+  defaulting to null, the graph's table source. `inbound_ref_t` gains the `walk` member and a
+  fifth constructor argument for it.
+- **`retire` reserves park room per detached value seam (#3059)**, found with the new
+  `vertex_t::has_value_seam()`. A retirement that detaches no seam takes no park room.
+- **A connection's removal retires its identity vertex first (#3059).**
+  `transport_vertex_t::remove_connection`, and a `NAME` write to a module's `conn` endpoint,
+  retire the vertex before the entry and the route go. When the retire is refused (a table
+  cannot grow, or the park is at `kParkEntries`: a retire takes one slot per value seam in the
+  subtree, and the plane reserves only its own), the removal answers `BACKPRESSURE` and the
+  connection is left exactly as it was, so it can be removed again: retire the application's own
+  vertices beneath the connection first, or call `collect()`, and repeat the removal.
+- **A plane destroyed while a connection's retire is refused asks once more (#3059).**
+  `transport_vertex_t`'s destructor calls `collect()` and repeats the removal. If the retire is
+  refused again, the connection is taken down all the same, and so is a creation that is rolled
+  back under a refused retire: the identity vertex stays registered, and its `:children[]`
+  listing answers an empty listing that names no link.
+- **A QUIC or WebTransport server link admits a new peer once the previous connection has
+  closed.** A peer that reconnects at once may be refused and connects again.
+- **A heap-rooted build bounds the receive segment its default rx backend draws (#3066).** A new
+  compile-time `config_t::kRxMaxSegment` (default 16 MiB) is the receive-source capacity where
+  `tr::mem::kHeapRoot` is `true`: `heap_backend_t::max_segment_size()` answers it there instead
+  of an unbounded size, and on such a build `tr::view::alloc_rx` draws nothing for a frame above
+  a backend's `max_segment_size()`. A frame above it is shed whole and counted, a resource
+  refusal like an exhausted source, and the peer is not told: a TCP link reads it past, counts
+  it in `dropped_rx` and stays up; a UDP link refuses the datagram whole and counts it in
+  `malformed_rx`; a WebSocket link's cap is already the smaller of `max_frame` and the backend's
+  capacity, so the frame is counted in `malformed_rx` and the connection fails. On a heap-rooted
+  build whose bound is below a peer's frame (for example the 32 KiB ESP-IDF default), a WebSocket
+  peer that sends a frame over the bound therefore has its connection closed; #3069 tracks
+  shedding such a frame as TCP does. No frame is
+  truncated, no counter or byte of RAM is added, and slab-pool and static-arena builds are
+  unchanged, their receive path included.
+- **A value delivered from the writer's stack and kept by several sinks costs one block (#3092).**
+  `value_ref_t::keep` of a HANDLER vertex's write, a `retention_t::NONE` relay's value or a
+  branch slice draws one block from the graph's value source on the first keep, and every later
+  keep of the same delivery shares it with one refcount bump, from any thread during the call.
+  `value_storage_t` carries one word for this, and its constructors take an optional
+  `mem::block_source_t*` to draw from; storage given none draws a block per keep from `keep`'s
+  `source` argument. A delivery that nothing keeps draws nothing.
+- **What a subject hook (`subject_lookup_fn_t`) answers, and what each answer means for a held
+  edge.** `ACCESS_DENIED` says the caller is not a subject: the operation is refused, and
+  `graph_t::expire_subscriptions()` clears the edges that caller holds. Any other error code
+  says the hook reached no answer this time: the operation is refused, and the edges stay and
+  are judged again on the door's next call. A hook whose append to the token buffer is refused
+  (the source is exhausted) returns `FLOW_BACKPRESSURE` or another code that is not a denial.
+  One that answers `ACCESS_DENIED` there works, and its caller's edges are cleared by the door,
+  because that is what the answer means. The examples' `put_subject` answers
+  `FLOW_BACKPRESSURE`.
+- **Docs: who evaluates the per-hop authorization (RFC-0029 erratum 2026-12-07).** A hop is a
+  host that receives a `FWD`. A producer originating a delivery is not one: where the edge holds
+  a chain it validates the chain's first element to choose between the chain and the canonical
+  return route, a refused first element sends the same delivery by the canonical route, and the
+  delivery is authorized by WRITE on the target. Reference 05, 03 and `docs/spec/v1.md` carry the
+  scoping, and reference 05's note on the connection-vertex layout says it describes a host
+  relaying a frame through a mount.
+- **Docs: what an ACE's expiry bounds (RFC-0035 erratum 2026-12-07).** Reference 05 §`0x0A`
+  states that READ is evaluated at admission and on every read, and that an admitted edge
+  delivers until it is cleared or its link departs. `delivery_drops_t::denied` counts a WRITE
+  refused by the target's `:acl`; the producer's choice of route counts nothing.
+- **Removing a bus link's child departs its open sessions.** `fwd_router_t::remove_child` on a
+  bus mount runs each seated session's departure, so its tenancy word is cleared and its anchor
+  retired; a re-add of the same name finds no holder, and a departure the link announces after
+  the removal changes nothing. The link-token seam is asked twice per remote subscribe or field
+  write it answers with a pair: once to admit, and once to re-test the session after the write
+  lands.
+- **A `:subscribers` write that names its session with no pair is refused.**
+  `graph_t::write` on a `:subscribers` field (an append or an `[N]` replace) with a non-empty
+  `session` and no `session_link` pair answers `INVALID_PATH`, as `subscribe_wire` does for a
+  subscribe with no pair. Only a write with an empty `session` falls back to the caller.
+
+### Fixed
+
+- **An attach and a disarm of one source are ordered (#2147).** `wait_module_t::attach` on the
+  epoll adapter takes the module's lock, as the lwIP adapter's does. A disarm that comes second
+  takes the source off the wait; one that comes first does nothing. `attach` and `disarm` lock on
+  a stopped module too.
+- **A disarm on the epoll adapter removes the descriptor its attach registered (#2147).**
+  `wait_source_t` records it in `registered`, which replaces `attached` on an `epoll` build
+  (-1 while detached; `want_write` modifies the same descriptor). The record grows 24 -> 32 B
+  on x86-64 and `posix_endpoint_t` 48 -> 56 B; the lwIP adapter's record is unchanged. A delete
+  refused for any reason but EBADF or ENOENT leaves the source attached.
+- **No server session opens while its link is shutting down (#2147).** An accept or a WebSocket
+  handshake that completes after the shut-down began leaves the slot closed and announces no
+  arrival.
+- **The size-class table's documentation matches the allocator.** `default_config_t`'s
+  table comment states that the one-eighth waste bound holds above 128 B, and that a request
+  above the last row is drawn from the root as one block at its own size. No class, size or
+  behaviour changes.
+- **A Noise dial before the first sweep keeps its whole handshake budget (#2736).** A
+  `noise_link_t` measured its retry and attempt deadlines, and a responder its pending-session
+  expiry, from a `now` of 0 when the handshake started before the link's first `sweep`, so the
+  first real `now` could abandon the attempt at once. Those deadlines now count from the first
+  `now` the application supplies. No clock is read.
+- **An oversize TLV length is `FRAME_INVALID` (#2885).** This aligns the codec with RFC-0001 §C.3
+  and RFC-0002's `tr::frame::invalid`. `parse_header` refuses a declared `length` above the new
+  compile-time `config_t::kMaxTlvBytes` as `FRAME_INVALID` on every header, whether or not the
+  TLV's bytes are all present. The default is 16 MiB; a NARROW build may lower it in its override
+  fragment, never below `0xFFFF` (a `static_assert` holds that). A short TLV at or under the bound
+  is still `FRAME_TRUNCATED`.
+- **A flush with nothing waiting takes no writer role (#2888).** `egress_t::flush` returns before
+  its claim when no lane and no held frame wait. A send that landed while an empty flush held the
+  role took the waiting path, where a frame its builder could not keep (the ESP WebSocket
+  client's frame sized to its TX budget) was shed instead of written. The ESP client's receive
+  loop flushes on every poll turn, so this also drops a compare-and-swap per turn there.
+  `tr::detail::egress_flush_hook` is a new fault-injection seam, called with the role held.
+- **A session that leaves a flat TCP or WS listener releases its deferred AWAITs at once
+  (#2910).** The router used to keep them until a write to the vertex, the next session in the
+  same slot, the link going down or teardown. A departure now releases exactly the departed
+  session's waiters; another session's, including a successor's in the same slot, stay parked.
+- **A stream server's broadcast counts the sessions it skips, and a session closed by the
+  liveness check is no longer listed (#2970).** A TCP or WS listener's broadcast reaches only
+  open sessions. One accepted but not yet open (a WS peer before its 101) used to be skipped
+  without a trace; each such skip is now one shed frame in `drop_stats().dropped_tx`. A session
+  that `sweep` closed drops out of `enumerate_peers` at once, rather than when its teardown runs.
+- **`heap_source_t` returns `nullptr` on exhaustion on runtimes built without exceptions (#3059).** A new
+  compile-time `config_t::kCxxExceptions` (default `true`) says whether the build's C++ runtime
+  can catch its own allocation throw; `tr::mem::kCxxExceptions` reads it back, and
+  `tr::mem::kTuHasExceptions` says whether the translation unit itself has exceptions. Where it
+  is `false`, `tr::mem::heap_source_t::acquire` / `reclaim` (and `tr::detail::probe_bytes`,
+  which draws through them) take `std::malloc` / the C library's `aligned_alloc` / `std::free`
+  instead of the global nothrow `operator new`, which a runtime built without exceptions
+  implements by calling the throwing form. `false` is always safe; `true` in a translation unit
+  built without exceptions fails a `static_assert`. Hosted builds keep `true` and behave as before. The
+  PlatformIO package binds it from the compiler's `__cpp_exceptions`, the ESP-IDF component
+  from `CONFIG_COMPILER_CXX_EXCEPTIONS`.
+- **A write overlapped by a retire stores and delivers nothing (RFC-0009 §B.6.1).** The store now
+  re-checks the vertex's retirement generation and registration inside the slot's own ordering
+  against the retire's clear of the last-known value. When a retire completed after the write
+  resolved its vertex, the value is dropped and the write delivers nothing; it still answers
+  success and is counted in `delivery_drops().no_target`. Awaiters are still woken. Each LKV slot
+  policy gains `store_if`, the predicate-guarded form of `store`.
+- **An operation that overlaps a retire and a new registration at the same address answers
+  `NOT_FOUND` (RFC-0009 §B.6.1).** An operation now reads the vertex's retirement generation when
+  it resolves the vertex and re-tests it before it acts, so it is never applied to a later
+  registration at that address. A handler write runs the `on_write` seam it loaded only while
+  that registration holds, and uses that seam's `deliver_written`; a retention-`NONE` write
+  delivers only while it holds; an app-field write stores and fires its apply seam only while it
+  holds; a read serves its stored value, its `on_read` / `on_children` seam, a `:field` value or
+  a live app-field reader only while it holds; a `:subscribers[N]` clear or replace lands nothing
+  and answers `NOT_FOUND`. A value write refused this way answers `NOT_FOUND` and is counted in
+  `delivery_drops().no_target`, as is a write to a handler with no `on_write`; a read refused this
+  way answers `NOT_FOUND`.
+- **A write to a handler vertex with no `on_write` is counted in `delivery_drops().no_target`.**
+  It was counted under `denied` when it arrived over a subscription edge and not counted at all
+  when written directly. What the writer receives is unchanged: `NOT_FOUND`.
+- **An await is answered against the registration it was armed under (RFC-0009 §B.6.2).** An
+  await whose vertex is retired after it was armed answers `NOT_FOUND` when it wakes, as a read
+  of the retired address does, and the caller may await again. A `retire` wakes nothing; the
+  waiter stays armed, and the first write after a new registration at the address wakes it.
+  Local and remote awaits answer alike: `graph_t::await`, an armed waiter served by
+  `graph_t::await_value`, and a remote `AWAIT`, whose reply is `tr::path::not_found`. An await
+  begun on a vertex that is not registered, through a handle kept across a `retire`, answers
+  `NOT_FOUND` at once and arms nothing. `await_waiter_t` records the vertex's retirement
+  generation when it is armed: 4 more bytes per waiter on a 32-bit target, none on a 64-bit
+  one.
+- **A session that leaves while its subscribe is admitted leaves nothing behind.** A remote
+  subscribe or `:subscribers` write whose session leaves while it is admitted leaves no edge,
+  index entry or admission charge. The router's link-token supplier asks the link for the
+  session the way a delivery does, and answers no pair for one the link does not resolve, so
+  that admission is refused. The resolver re-tests the session once the write lands and evicts
+  what a departed session holds. `graph_t::evict_link_edges` takes an optional vertex to evict
+  at as well, for an edge that lands after the departure took the index entry naming it.
+- **A delivery whose link or session does not resolve is counted.** It is dropped and counted
+  in `router_stats_t::delivery_iov_dropped`.
+- **A removed link's sessions are cleaned up.** Removing a bus link's child with
+  `fwd_router_t::remove_child` runs the departure of every session it still seats: the edges,
+  deferred AWAITs, index entries and anchors filed under each session's own name go with it.
+  This holds for a link that does not announce its sessions' departures before removal.
+- **The core WebSocket client and server answer a CLOSE with a CLOSE (#3126).** RFC 6455
+  §5.5.1 requires it; both ends used to close the connection without a reply. The reply
+  echoes the received status code (or carries none, when the peer sent none), goes through
+  the connection's egress control lane like a PONG, and the connection then closes as
+  before. Behind a frame the peer's window still holds, the reply is dropped with the
+  connection: a peer that sends CLOSE and stops reading does not hold it open, and nothing is
+  written into the middle of a frame. Neither end sends a CLOSE of its own, so none is
+  answered twice. A peer that sends bytes after its CLOSE, which RFC 6455 forbids, may see the
+  connection reset before it reads the reply.
+- **Gathered socket writes reach the peer on lwIP (#3127).** A stream record or datagram of more
+  than one span went out through `sendmsg(MSG_NOSIGNAL | MSG_DONTWAIT)`, and lwIP's `sendmsg`
+  refuses every flag but `MSG_DONTWAIT` and `MSG_MORE`, so on a chip every such frame was
+  counted as a malformed call and dropped: a tcp record, a kept value behind its head, a
+  gathered udp datagram. The socket write is now one of two source files, picked by the build
+  as the wait adapter is: `socket_send_posix.cpp` (the C library's sockets, with
+  `MSG_NOSIGNAL`) or `socket_send_lwip.cpp` (`MSG_DONTWAIT` only), in the new source groups
+  `LIBTRACER_SOURCES_SOCKET_SEND_POSIX` and `LIBTRACER_SOURCES_SOCKET_SEND_LWIP`. A write the
+  socket refuses as malformed is no longer re-attempted with the same arguments: it is
+  counted in `write_fault_stats()` and its record abandoned, as the second identical attempt
+  always was.
+- **A tcp link reads down after a teardown during `shut_down()` (#3137, tcp link_up after a
+  shut_down teardown).** `tcp_transport_t::link_up()` answers false once its connection is torn
+  down, until the link is destroyed, whether or not `shut_down()` ran first. It reads the peer's
+  egress, which every teardown closes and only a new connection opens, so the descriptor a shut
+  link keeps for its destructor never reads as a live connection.
+- **Pool census reads are race-free (#3140).** `synchronized_pool_t::in_use()` reads the pool's
+  count under the pool's guard, so sampling it while another thread allocates is defined
+  behaviour. `pool_source_t`'s `stats()`, `used()`, `classes_used()`, `overflowed()`,
+  `refused()` and `largest_refused()` read their counters under the pool's own `Sync` section.
+  The allocation path is unchanged.
+- **TCP dial links on ESP-IDF chip targets receive again (#3196).** Frame ingress offered
+  lwIP's `recvmsg` an empty iovec entry, which lwIP refuses with `EINVAL`: a TCP dial link
+  failed its first read of an incoming frame and shut the connection, and a TCP server
+  session dropped its connection on a body its receive source refused instead of shedding
+  it. Ingress now offers only the entries that hold room, so a dial link receives and the
+  server sheds the refused body, counted in `dropped_rx`, and keeps the connection.
+
+### Changed (breaking)
+
+- **A subscriber append answers its entry's identity, appends are idempotent, and an address can
+  name one entry (#1932, RFC-0030 §9.7 and its Amendment 1).** A remote `:subscribers[]` append now
+  answers `RESULT` with one 8-byte `VALUE`: the `u32` slot, then the `u32` generation, little-endian.
+  An append by the same party (the same arrival link, caller and return route) whose record names the
+  same target and the same `delivery_policy` as a live entry installs no second edge and answers that
+  entry, so a retry after a lost reply no longer doubles every delivery. The retry answers its
+  entry even when the session's admission budget is spent, and is charged nothing. An owner's local
+  subscribes, which return their own handles, are never merged. A `:subscribers[N]` address
+  may carry the generation, on the wire after the `[N]` index of its `FIELD` level, or on the host
+  through the new `path_t::set_generation`: it then reaches that entry only, and a read, a replace
+  and a clear all answer `NOT_FOUND` once the entry was cleared or its slot reused. A generation on
+  any other field, or a generation of 0, answers `NOT_FOUND`, and a second one in a selector, one
+  that does not follow an `[N]` index, or one that is not exactly 4 bytes is `INVALID_PATH`. A
+  replace that installs an edge answers its entry's identity too (the slot it named, the new
+  generation), as an append does; a clear answers the empty result. An index outside the slot
+  range, or wider than its `u32`, names no entry and answers `NOT_FOUND`.
+  Every edge with a cold half (each edge a link or a caller admitted) is minted its generation from
+  one counter per graph. It is never 0, and it wraps after 2^32 admissions on the graph rather than
+  saturating, so an identity held across that many admissions could name a later entry in the same
+  slot. An edge with no cold half (an owner's local edge) has generation 0.
+  API: `graph_t::subscribe_wire`, `graph_t::write` (the field overload) and
+  `graph_t::field_write` take an optional `subscriber_entry_t*` (the new `{slot, generation}`
+  pair) that an installing `:subscribers` append or replace fills, and that an append duplicating
+  a live entry fills with that entry's identity. `field_steps_t` carries the decoded
+  generation (`generation()`, `set_generation()`), `subscriber_remote_t` gains `generation`,
+  `edge_view_t` gains `generation()`, `vertex_t::add_edge` takes an optional duplicate test and match
+  out-parameter, `vertex_t::duplicate_of` finds the live entry an append duplicates, and
+  `vertex_t::edge_source` takes an optional generation.
+  Cost: the cold half is 88 B on a 64-bit host as before and 52 -> 56 B on ILP32; `graph_t` and
+  `field_path_t` keep their size on a 64-bit host, and `field_path_t` grows 4 B on ILP32.
+  **Migration:** a caller of `subscribe_wire` that ignored its result is unchanged; one that tested it
+  as `result_t<void>` reads `.has_value()` or the entry. A requester that cleared before every append
+  to avoid a duplicate edge can drop the clear.
+- **`wait_source_t::attached` is replaced by `registered` on an `epoll` build (#2147).** The new
+  member holds the descriptor `wait_module_t::attach` registered, or -1 while the source is
+  detached, so code that read `attached` reads `registered >= 0` instead. `attached` stays on
+  a build with the lwIP adapter (`kListedWaitSources`), where `registered` is an empty member.
+  **Migration:** replace `s.attached.load()` with `s.registered.load() >= 0` on an `epoll` build.
+- **`transport_t::peer_link_of` is pure virtual (#2152, own WebSocket server on lwIP).** Its
+  default, which formatted the peer's name and parsed it back, is deleted.
+  **Migration:** a transport that serves peers by handle overrides it with a slot lookup; a test
+  fake may forward to `peer_link(name)`.
+- **`peer_down_fn_t` takes a fourth argument, `std::uint32_t lost` (#3154, a produced reply is
+  never dropped silently):** the frames the departed session still held as it closed.
+  `transport_t::notify_peer_down` takes it as an optional third argument. `session_down_fn_t`,
+  which `set_session_down_notifier` takes on a flat listener, is the same type and changes with it.
+  **Migration:** add the parameter to the notifier; ignore it if unused.
+- **`egress_t::close` returns `egress_closed_t`** (the frames the session still held, whether
+  a failed write cut one mid-way, and whether a write found the socket dead) in place of `void`.
+  A write that finds the socket dead, between frames or mid-frame, shuts it, so the session's
+  read ends and its close counts what still waits.
+  **Migration:** ignore the result where it is not wanted.
+- **`write_outcome_t` gains `GONE`** (the socket is dead), and `FAILED` now means only a call the
+  socket refused; `egress_step_t` gains `gone`, and a drain stops only on it, so a refused call no
+  longer strands the frames behind it. `egress_frame_t::spans_from` is a template: it also fills
+  an `iovec` table directly.
+  **Migration:** treat `GONE` where `FAILED` meant a dead socket.
+- **`frame_ingress_t::read` and `slot_server_t::on_readable` answer `read_end_t`** in place of
+  `bool`: `FAILED` (a read error) and `CLOSED` (the peer closed, or the framing refused) close the
+  stream, `DRAINED` (the last read came up short) and `MORE` (it filled what it offered) keep it.
+  The cause is the read's own, never read back from `errno`.
+  `read_end_of(n)` maps a `recv` return that took no byte to `CLOSED`, `DRAINED` or `FAILED`
+  the same way for any stream read on a nonblocking socket.
+  **Migration:** test `read(...) >= read_end_t::DRAINED` where `read(...)` was tested.
+- **`wait_source_t::write` is `wait_source_t::interest`**, a byte of `kWrite` and
+  `kReadsPaused`.
+  **Migration:** test `interest & wait_source_t::kWrite` where `write` was read.
+
+- **One subscription gate for every party (#2253, RFC-0036 Amendment 1).** Creating, clearing,
+  suspending, resuming or replacing a subscription A→B through `:subscribers[]` or
+  `:subscribers[N]` now needs `READ` on A and `WRITE` on B, whoever made the edge: its subscriber,
+  its publisher or a third party. The holder test is removed. `WRITE` on B is judged on this node:
+  on B when it is a local vertex (not at all while B does not exist yet, so subscribing before B is
+  registered still works), on the connection vertex the edge delivers through when B is remote, and
+  only the owner may write an in-process callback edge. A replace needs `WRITE` on the target it
+  displaces and on the one it installs. The owner (a local call with the empty caller) passes as
+  before. With no resolver installed, every caller has both rights, so any peer may clear any edge
+  except an in-process callback. A node that untrusted peers can reach installs a resolver. The
+  per-delivery `WRITE` gate and `graph_t::expire_subscriptions()` are unchanged: both judge the
+  subject the edge was admitted under. `vertex_t::edge_holder(slot)` is replaced by
+  `vertex_t::edge_at(slot)`, which returns the slot's whole `edge_view_t`; its `remote` member is
+  what `edge_holder` returned. The `expect` argument of `vertex_t::clear_edge` and
+  `vertex_t::replace_edge` is that `edge_view_t`: a slot verb lands only on the edge it names,
+  whole identity compared, or on a slot still cleared when it names none. `edge_view_t::empty()`
+  and `same_record(target_key_t, target_key_t)` are added.
+  **Migration:** a node with a resolver installed grants `WRITE` to its remote subscribers on the
+  connection vertex they subscribe over. On a flat listener every peer arrives over the listener's
+  one connection vertex, so the grant is per listener. A local target needs `WRITE` for the
+  subscribing caller as well. For example, the owner writes this `:acl` on
+  `/net/ws-listener/main`:
+
+  ```cpp
+  const tr::graph::ace_t aces[] = {
+      {.subject = tr::graph::subject_of("guest"),
+       .access_mask = std::to_underlying(tr::graph::acl_right_t::READ) |
+                      std::to_underlying(tr::graph::acl_right_t::WRITE)},
+  };
+  ```
+
+  A deployment that relied on a peer being unable to clear an edge it did not make withholds
+  `WRITE` on that edge's target from the peer. Code that called `edge_holder(slot)` calls
+  `edge_at(slot).remote`.
+- **`child_registry_t::tombstoned` is deleted, and `entry_by_name` answers a tombstone (#2328).**
+  `entry_by_name` returns the one slot a name holds for the registry's life, live or tombstoned,
+  and nullptr only for a name the registry never held; `child_t::live()` tells the two states
+  apart. `fwd_router_t::on_frame` and `on_frame_rope` make one registry lookup per frame: the
+  ingress gate that drops a removed child's frames and the forward hop that grows `src` by the
+  child's mount run read the same slot.
+  **Migration:** replace `reg.tombstoned(name)` with
+  `const auto* c = reg.entry_by_name(name); c != nullptr && !c->live()`, and test `live()` on an
+  `entry_by_name` result that must name a live child.
+- **A Noise link's session block is sized by its role, and a handshake keeps no copy of the
+  peer's ephemeral key (#2762).** A DIAL link's block holds the handshake it keeps between its
+  two messages, and a LISTEN link's holds the second message it retransmits. On an ESP32-C6 the
+  block drops from 496 B to 416 B on DIAL and to 328 B on LISTEN. `handshake_t::write_second`
+  now takes the first message `read_first` accepted as its first argument and reads the peer's
+  ephemeral key from it, so `handshake_t` is 32 B smaller.
+- **The built-in `ws` kind is a dial half and a listen half (#2816).** `register_ws_transport`
+  is gone. `register_ws_dial_transport(vertex, rx_backend, egress_src, ws)` registers the `ws`
+  kind with the core WebSocket client as its DIAL, and takes its LISTEN from `ws`, a
+  `ws_halves_t` that `register_ws_listen_transport(ws)` fills with the core WebSocket server.
+  Each half is its own source file (`builtin_transport_ws_dial.cpp`,
+  `builtin_transport_ws_listen.cpp`, the CMake groups `LIBTRACER_SOURCES_BUILTIN_WS_DIAL` and
+  `LIBTRACER_SOURCES_BUILTIN_WS_LISTEN`), and the generated `register_builtin_transports`
+  calls both where both are compiled. A build without the listen half answers a `ws` LISTEN
+  with `SCHEMA_NOT_FOUND` and links no `ws_server_transport_t`. The host build compiles both,
+  so a host node behaves as before.
+
+- **A tcp or ws dial no longer blocks its caller, and `ok()` on a dial means the dial started
+  (#2857).** `tcp_transport_t(peer_host, peer_port)` and `ws_client_transport_t(host, port)`
+  start a nonblocking connect and return. The dial completes on the wait once
+  `start_receiving()` arms the link. For ws that covers the connect and the opening handshake:
+  the Upgrade request goes out as the connection's first frame, and the `101` is read on the
+  wait.
+  - `link_up()` rises when the dial completes, and the link-state notifier reports an up.
+  - A dial that fails reports a link-down, and so does one the application's
+    `sweep(now, deadline)` abandons after a window with no progress. For ws, failing includes a
+    reply that is not a valid `101`, a wrong `Sec-WebSocket-Accept`, a server that closes
+    first, and a reply over the handshake budget (still counted in `malformed_rx`). A
+    self-healed link dials again.
+  - A send made before the dial completes is dropped and counted in `dropped_tx`, as is a send
+    after an abandon or a failure. No frame waits for a dial, so a ws client never sends ahead
+    of the `101`.
+
+  With the self-heal engine compiled out, a dial link publishes `DIALING` at creation, `UP`
+  once its dial completes, and `DORMANT` when the dial fails or the connection is lost. The
+  engine keeps a dial `DIALING` (or `RECONNECTING`) until the socket reports up, and counts a
+  dial that fails before then as a failed attempt. Traffic that arrives while a dial is in
+  flight is remembered: if that dial fails, one retry starts at once, and a retry that fails in
+  turn waits for the next event or the application's `now`.
+
+  On lwIP a connect still in flight cannot be shut down. A connect the sweep abandons there is
+  closed for libtracer at once: the link-down is reported and later sends are dropped. The
+  socket itself ends when lwIP's own connect retries run out, and is closed then with no
+  second report.
+
+  **Migration:** code that read `ok()` as "connected" reads `link_up()`, or waits for the
+  link-state notifier's up. A caller that sends on a tcp or ws dial it constructed directly
+  waits for `link_up()` (or the notifier's up) before it sends: a send made earlier is dropped.
+  Call `start_receiving()` on a dial before expecting anything from it: a dial that is never
+  armed never connects.
+
+  **Added:** `fwd_router_t::set_link_edge_observer(link_edge_fn_t, void*)`, one observer per
+  router that receives each child link's up and down edges by name, a down after the router's
+  own departure eviction. `transport_vertex_t` installs it to publish a dial link's state.
+- **The Noise handshake keeps its cipher key only in the backend key slot (#3040).**
+  `symmetric_state_t` no longer holds a copy of the handshake cipher key, so a Noise link's session
+  block is 32 B smaller on LISTEN and 64 B smaller on DIAL: on an ESP32-C6, 352 B on DIAL (was
+  416 B) and 296 B on LISTEN (was 328 B). `symmetric_state_t::mix_key` now takes the handshake
+  cipher as its second argument and keys it directly; the same step's `encrypt_and_hash` or
+  `decrypt_and_hash` clears it. `symmetric_state_t::cipher_key()` is removed, and `mix_key_and_hash`
+  keys no cipher.
+- **A build without C++ exceptions must bind `config_t::kCxxExceptions = false` (#3059).** The
+  default stays `true`, and a translation unit built without exceptions under `true` fails a
+  `static_assert`. **Migration:** bind `static constexpr bool kCxxExceptions = false;` in your
+  config override when building without exceptions.
+- **The retire park is bounded at compile time by `config_t::kParkEntries`, counted in slots
+  (#3059).** The default is 1024 slots; a NARROW build binds 64 and a WIDE one 16384, through
+  the override fragment. Every live owner holds its slots from creation, for the vertices it
+  registers itself, so retiring those never meets the bound: a point-to-point connection 1, a
+  bus connection 2, a declared module's creator endpoint 2. A retired value seam takes 1 until `collect()`. One slot is 12 B on a
+  32-bit target and 24 B on a 64-bit one, drawn as the park fills and given back by `collect()`.
+  Past the bound, `graph_t::reserve_park` (and so a connection create) and a seam-bearing
+  `graph_t::retire` answer `BACKPRESSURE`, counted in `reclaim_refusals()` as `park_refused`
+  and `retire_refused`. Nothing is evicted and nothing waits; `collect()` makes room. The bound
+  therefore also caps live connections: a NARROW node with one declared module keeps at most 62
+  point-to-point (31 bus) connections live. **Migration:** call `collect()` after removals and
+  retirements, or bind a larger `kParkEntries` in the config override. A retirement can answer
+  `BACKPRESSURE` while other threads are inside frames, even when the application calls
+  `collect()` every cycle, because an entry is freed only once those frames have ended: retry
+  after a later `collect()`, or bind a larger `kParkEntries`.
+- **Park reservations name their slots (#3059).** `graph_t::make_parked<T>(slots, args...)` and
+  `graph_t::drop_parked(made, slots)` take the number of park slots the context's teardown
+  uses. `graph_t::reserve_park(n = 1)` and `graph_t::unreserve_park(n = 1)` reserve and give
+  back `n` slots. `graph_t::retire(vh, reserved = 0)` takes the slots the caller reserved for
+  the retirement's value seams; they are consumed on success and stay the caller's on failure.
+  **Migration:** pass the slot count as the first argument of `make_parked` and the last of
+  `drop_parked`; a context whose teardown parks only itself passes `1`. Callers of
+  `reserve_park`, `unreserve_park` and `retire` compile unchanged.
+- **`graph_t::await_value` takes the waiter that woke, and `vertex_t::arm_waiter` takes the
+  generation to record.** `await_value(v)` becomes `await_value(v, w)`: it serves the value only
+  while the registration `w` was armed under holds. `arm_waiter(w)` becomes
+  `arm_waiter(w, gen)`, with `gen` the vertex's `retire_gen()` read when the await began.
+  `await_waiter_t` gains `gen` before `armed`, which shifts a positional aggregate
+  initialisation of it; designated initialisers are unaffected.
+  **Migration:** a caller of `graph_t::arm_await` passes its waiter to `await_value` in its fire
+  callback; a caller of `vertex_t::arm_waiter` passes `v.retire_gen()`.
+- **A session's generation is not a stable identity: do not rely on its value; name a peer by
+  identity, not `p0~1`.** The
+  generation in a TCP or WS listener's session name `p<slot>~<gen>`, and in its `peer_handle_t`,
+  is drawn from one counter for the whole process. It no longer starts at 1 in each slot or grows
+  by one per session; a reused slot's is still different. Nothing changes on the wire.
+  **Migration:** an `:acl` or a program that spells a session's name takes it from
+  `enumerate_peers` or `peer_name`, and an ACE that must outlive a session names an identity (a
+  bound subject) instead.
+- **`child_registry_t::resolve_peer` by name takes the caller's `egress_t` and returns a
+  `peer_route_t`: the directed link and the session it was resolved for.** A caller that passed
+  the child passes `child.egress()` and reads `.link`. The overload by handle still returns the
+  link; given a handle that holds a link's epoch it answers the child's own link.
+- **`tr::graph::same_link` and `link_pair_t::has_peer` are removed; `link_pair_t::belongs_to` replaces
+  `same_link`.** `edge.belongs_to(link)` asks one way: the same connection slot, and the same peer,
+  or an edge that carries a flat link's epoch asked of the link itself. An edge made on a flat link
+  that answers `link_epoch` now carries that epoch in `link_pair_t::peer`.
+- **`egress_t::condemn_held` takes a fourth, required argument, `current`.** It is asked inside
+  the role; when it answers false, the peer's connection is no longer the one the liveness check
+  looked at, and nothing is condemned. A caller passes a callable that compares the connection it
+  read with the present one, or one that answers true to keep the old behaviour.
+- **`grammar::parse_header` writes the header into the caller's `header_t` (#3116).** It is now
+  `parse_header(cur, h, crc_policy)` and returns `std::expected<void, err_t>`; `h` is untouched
+  when the grammar rejects. On a 32-bit `-Os` build the by-value return was a `memcpy` per TLV,
+  and an inbound field write now decodes with fewer copies: the arena keeps each node's `opt`
+  without a `memcpy`, the resolver no longer zeroes its subject scratch or a field path's unused
+  steps, and `load_le` of a `u64` gathers two 32-bit halves instead of calling the 64-bit shift
+  helper per byte.
+
+- **READ on a connection vertex is the right to receive over it (#3139, receive right over a
+  connection vertex; RFC-0014 Amendment 6).** A subscription whose target is remote is created,
+  cleared, suspended, resumed or replaced by a caller with `READ` on the source and `READ` on the
+  connection vertex the edge delivers through. `WRITE` on a connection vertex stays the right to
+  forward a write through it, and a local target still takes `WRITE`. A producer that checks an
+  edge's chain against its own connection vertex tests `READ` there too. No ACL bit is added.
+  **Migration:** a peer that holds only `WRITE` on a connection vertex no longer creates, clears
+  or receives subscriptions over it; grant it `READ` there. A read-only client is granted `READ`
+  on the connection vertex it subscribes over and nothing more; for example, the owner writes this
+  `:acl` on `/net/ws-listener/main`:
+
+  ```cpp
+  const tr::graph::ace_t aces[] = {
+      {.subject = tr::graph::subject_of("viewer"),
+       .access_mask = std::to_underlying(tr::graph::acl_right_t::READ)},
+  };
+  ```
+
+- **`pool_t::available()` and `synchronized_pool_t::available()` are removed (#3140).** Read
+  `in_use()` and derive free slots as `capacity() - in_use()`.
+
+### Removed (breaking)
+
+- **`config_t::kRxDrainFrames` and `config_t::kRxDrainBytes` are removed (#2152, own WebSocket
+  server on lwIP)**, with their transport-plane spellings `tr::net::kRxDrainFrames` and
+  `tr::net::kRxDrainBytes`. Their one consumer, the ESP-IDF `httpd_ws_link_t`, is removed. Core's
+  WebSocket server bounds what one session takes of its driving task by a per-pass read credit,
+  and a session's reads pause while its egress holds a frame.
+  **Migration:** delete an override fragment's `kRxDrainFrames` / `kRxDrainBytes` lines.
+- **`libtracer/playout.hpp` is removed; playout is application policy (#2366, RFC-0025
+  Amendment 6).** `tr::wire::playout_batch`, `playout_cursor_t`, `playout_clock_t`,
+  `playout_sample_t`, `playout_report_t` and `playout_continuity_t` are gone, with no
+  replacement in the library. A receiver takes each sample's time from the decoded batch
+  (`tr::wire::batch_view_t::sample_time_ns`) and keeps its own clock-offset estimation,
+  de-jitter and late flagging. Loss still surfaces as `tr::flow::address_shift_gap` from the
+  STREAM ring. No wire byte changes.
 
 ## [0.23.0] — 2026-11-27
 
@@ -11243,2079 +11877,4 @@ without it.
   API is behavior-unchanged; a churn-of-distinct-names case plus a concurrent
   writer×`clear_link` case (TSan) were added.
 
-## [0.6.0] — 2026-07-23
-
-### Fixed
-
-- **A SUCCESS reply whose assembly OOMs now replies an addressed `BACKPRESSURE`, never a
-  silent drop.** A composed-root READ (`read_subtree_folded`, RFC-0005 §C) serves a folded
-  hundreds-of-links snapshot; the fold itself is nothrow-guarded, but it can SUCCEED and
-  then the reply builder's own link-table reserve — a second large contiguous block, one
-  link larger — fail on a fragmented heap. `op_resolver_t::resolve`'s success sites
-  previously returned that empty rope, which `fwd_router_t`'s `link_count() == 0` guard
-  dropped with NO reply at all; a WebSocket client read the missing reply as a dead session
-  and churned teardown+redial (each redial re-primed the same failing snapshot, so the page
-  stayed wedged — and the churn fed the dead-peer accounting). The reply builder now (a)
-  returns an empty rope on a head-segment alloc failure instead of a headerless/malformed
-  frame, and (b) wraps every READ/WRITE/AWAIT/`:subscribers[]` success reply in
-  `or_backpressure`, turning an empty (OOM) reply into an addressed
-  `STATUS{ ERROR{ VALUE tr::flow::backpressure } }` the client falls back on over the same
-  link. The `BACKPRESSURE` reply's only allocation is a 14-byte head segment, so it succeeds
-  on exactly the heap that could not reserve the snapshot. Non-OOM replies are byte-identical.
-  `graph_oom_softfail_test` gains a composed-read case that fails without the wrap.
-
-- **The residual writer-thread store/delivery allocations are nothrow soft-fail (#477) —
-  drop or `BACKPRESSURE`, never `abort()`.** The 2026-07-22 storm HIL reproduced the
-  #453/#454 failure class on the ENGINE task: a throwing `operator new` reachable from the
-  local write path (`store_value` → fan-out → dispatch) aborts the node under the MCU
-  profile's `-fno-exceptions` on a heap-exhausted allocation. Per the d352998 discipline
-  (store legs report status, delivery legs drop): `vertex_t::store`'s LKV
-  control-block+rope allocation soft-fails (`store_value` maps it to
-  `status_t::BACKPRESSURE`; the handler-role null-`shared_ptr` "consumed" sentinel is
-  unaffected); a STREAM's ring append is shed on OOM (bounded-lossy history — the LKV
-  still publishes); `drain_unflushed` DEFERS its batch (cursor kept — redelivered next
-  sweep) instead of a throwing snapshot; the wide fan-out edge snapshot degrades to the
-  inline prefix and skips an uncloneable edge; a spilled (>2-link) value's target-edge /
-  handler-notify delivery clone drops that leg; the sweep-set legs
-  (`mark_pending`/`clear_pending`/`propagate` and the branch-write plan) render keys and
-  grow nothrow (branch-write OOM ⇒ `BACKPRESSURE`); and `fwd_router_t::deliver_remote`
-  drops a delivery whose iov table, flatten, or COMPACT/ADVERTISE frame cannot allocate.
-  Success paths are byte-identical.
-
-### Added
-
-- **`tr::net::try_encode_advertise` / `try_encode_compact` — nothrow forms of the
-  route-handle frame encoders (#477).** Build the frame into a caller vector and return
-  `false` on OOM (the writer-thread delivery egress drops instead of aborting); the
-  throwing forms stay for setup-time callers. New `tr::detail` nothrow growth primitives
-  beside `try_reserve`/`try_push_back`: `try_assign(std::vector<std::byte>&, span)` and
-  `try_assign(std::string&, string_view)` (soft-fail copy-assign), plus the test-only
-  OOM-injection seam `tr::detail::probe_fail_hook` consulted by `probe_bytes` — the
-  global-heap twin of the failing-`mem_backend_t` injection `graph_value_backend_test`
-  uses; `graph_oom_softfail_test` exercises every converted class through it.
-
-- **`tr::net::transport_tcp_server` — the multi-peer raw-TCP listener (the board↔board
-  default).** The transport_ws_server slot/poll machinery (#362) over the shared u32-LE
-  length-prefix stream framing: ONE poll thread accepts and serves N concurrent peers
-  (slots recycled on departure; `max_peers` is the RFC-0006 injected admission cap), each
-  frame reassembled per-slot by a chunk-fed `length_prefix_framer` into one owning segment
-  from the injected `mem_backend_t` (ADR-0042). With `peer_named` the ADR-0044 `bus_link_t`
-  facet tags inbound frames per peer (`<ip>:<port>`), resolves directed per-peer links
-  (span and zero-copy gathered sends), and evicts a departed peer's edges
-  (`notify_peer_down`, RFC-0009 §D.5); FLAT mode keeps point-to-point semantics. The
-  built-in `kind=tcp` LISTEN factory now constructs this server (a single-client
-  deployment behaves exactly as the one-peer listener always did) and parses the two
-  ws-mirrored kind-private keys `peer_named` / `max_peers` (ADR-0043 §5). No HTTP
-  upgrade, no frame masking — leaner than WS packaging for device↔device links.
-  `tcp_transport_t`'s DIAL and one-peer LISTEN modes are unchanged.
-
-- **`graph_t::subscribe(...)` now returns a `subscription_t` handle, and `graph_t::unsubscribe(handle)`
-  removes one in-process subscription.** The callback-form `subscribe` overloads return an opaque
-  `subscription_t` (`{vertex, slot}`) instead of `void`; `unsubscribe` is the host-SDK-sugar
-  counterpart of the wire `:subscribers[N]` clear (ADR-0049) — it deactivates the edge slot and
-  unwinds the RFC-0005 listener bookkeeping via the same `note_subscriber_removed` path the wire door
-  uses, so both leave identical counters. Only DEACTIVATES: an in-flight delivery already snapshotted
-  the edge (ADR-0041 §2) and completes, so the callback `ctx` must outlive it. Fills the "the substrate
-  has no local edge removal" gap (link-eviction was remote-only; retire is vertex-wide) that blocked
-  per-subscriber unbinding for host consumers. Source-compatible: existing callers use `(void)` or
-  `.has_value()`, both valid on the new return type.
-
-- **`mem::sync_pool_t` — a thread-safe `pool_t` for the graph's `value_backend_` on a
-  multi-core host (ADR-0060 §2).** `value_backend_` must be thread-safe: a `segment`
-  self-routes its reclaim on whatever thread drops the last ref (a reader/subscriber),
-  concurrent with a writer's `alloc`, and `pool_t` is single-threaded-reclamation.
-  `sync_pool_t` guards the O(1) free-list with a spinlock — the multi-core-host variant
-  (`is_isr_safe == false`), avoiding the ~2 µs OS-mutex round-trip that would dominate
-  the ~120 ns op. It composes over `pool_t` and re-points each fresh segment to itself
-  with an `UNKNOWN` tag, so reclaim routes through the locked virtual `destroy` rather
-  than the devirtualized POOL fast path. The single-core interrupt-disable crit-section
-  and the many-core lock-free index+tag CAS variants are the recorded ADR-0060 §2
-  follow-ups. New bench series `syncpool-mt{1,2,4,8}` / `heap-mt*` track the contended
-  path; a `mem_sync_pool_test` proves it TSan-clean under contended + cross-thread reclaim.
-
-## [0.5.0] — 2026-07-21
-
-### Added
-
-- **`graph_t` gains a second injected memory seam — the ADR-0060 write-path value
-  byte-buffer backend.** The constructor takes an optional
-  `mem::mem_backend_t* value_backend` (defaulted to `mem::heap_backend()`, so the
-  full signature is now `graph_t(std::pmr::memory_resource* mr =
-  get_default_resource(), mem::mem_backend_t* value_backend = &heap_backend())`).
-  The write-path copy-store — the single `materialize()` flatten of a branch or
-  field write (`graph.cpp` sites 825/1017), the last unpoolable allocation on the
-  write hot path — now draws its owned value `segment` from `value_backend` instead
-  of the default heap. A bounded host points it (and the ADR-0042 transport-receive
-  backend) at one `pool_t` slab for deterministic, fragmentation-free value memory;
-  passing nothing keeps the standard heap and behaviour is **byte-identical**. On
-  pool exhaustion / oversize the write rejects with `status_t::BACKPRESSURE` rather
-  than silently falling back to the heap (ADR-0060 §3). An injected `value_backend`
-  **must be thread-safe** — a value `segment` self-routes its reclaim on whatever
-  thread drops the last ref (§2); the default heap already is. New coverage:
-  `graph_value_backend_test` (routing / read-back / backpressure / default-idle) and
-  the `bench/` `lkv-alloc-*` / `lkv-store-*` series gated by `perf_gate.py`.
-
-### Changed
-
-- **A plain `read` of a vertex with ≥ 1 registered child now serves the COMPOSED
-  BRANCH READ** (RFC-0005 §C follow-on) — the folded POINT tree of the target's
-  registered subtree, a view over the live last-known-value ropes (not a copy):
-  `composed(target) = POINT{ [stored TLV of target]?, child_node* }`,
-  `child_node(c) = POINT{ NAME(c), [stored TLV of c]?, child_node(grandchild)* }`. Each
-  node's value is that vertex's stored TLV **verbatim** (the landed LKV bytes, opaque —
-  a non-VALUE TLV such as a STATUS composes as-is; descendant HANDLER `on_read` seams
-  are **not** invoked). A vertex the caller may not READ **prunes** its whole subtree
-  (siblings unaffected); unregistered placeholders are skipped as in `:children[]`;
-  synthesized `on_children` transport listings are not graph children and are absent; a
-  value-free branch serves a names-only topology tree instead of `NOT_FOUND`. Leaf reads
-  and HANDLER-target reads (`on_read` precedence, `NOT_FOUND` without one) are
-  **byte-identical to before**; field reads (`read(v, field, caller)`) are unchanged.
-  The new public composer `graph_t::read_subtree_folded(vertex_handle_t,
-  string_view)` builds the reply as a scatter-gather rope — per-node owned POINT
-  headers, borrowed NAME records, refcount-cloned LKV links, zero flatten
-  (`subtree_read_test` gates the differential, round-trip, prune, regression, and
-  link-accounting batteries).
-
-- **The composed-reply path is now NOTHROW / soft-fail — a heap-exhausted reply is
-  DROPPED, never an `abort()`.** Assembling a large composed `read` reply (the folded
-  POINT tree of RFC-0005 §C) on a fragmented heap used to grow several throwing
-  `std::vector` / rope transients whose `std::bad_alloc` is an `abort()` under the MCU
-  profile's `-fno-exceptions` — observed as an ESP32-C6 reboot when the ~12.7 KB
-  composed `/` reply was built low on memory. Every residual throwing allocation on the
-  reply path is converted to a nothrow soft-fail that drops the reply as
-  `status_t::BACKPRESSURE` (a dropped reply is already valid — the client retries), with
-  **no wire-behavior change** on the success path (byte-identical, `subtree_read_test` /
-  `folded_children_test` stay green): the `read_subtree_folded` pre-order `nodes` / work
-  `stack` growth (nothrow `try_push_back`), its per-node POINT header (emitted by cursor
-  into a nothrow `heap_alloc`, retiring the throwing `std::vector<std::byte>` +
-  `emit_header`), the reply rope's `heap_` chain spill (pre-`try_reserve`'d to the exact
-  final link count), the FWD{REPLY} `assemble` head+payload chain (pre-`try_reserve`'d;
-  an OOM yields an empty rope the router drops), and the `resolve_terminus` /
-  `resolve_terminus_rope` egress span table (`try_to_iovec`). This finishes the residual
-  half of the production-node OOM crash begun by the `assemble_result_rope` link-table fix.
-
-### Added
-
-- **Zero-copy scatter-gather WebSocket SERVER egress (`tr::net::transport_ws_server`).**
-  The WS server path now makes libtracer's "zero-copy everywhere" claim true on egress:
-  server→client frames are UNMASKED (RFC 6455 §5.1), so the frame header and the payload
-  spans go to the wire in one gathered `sendmsg` with no flatten and no re-copy. Previously
-  `send(iov)` fell back to the base `transport_t` default (flatten the rope into one buffer,
-  then `encode_frame` copied again to prepend the header = 2 allocs + 2 copies per send).
-  New public API:
-  - `transport_ws_server::send(std::span<const std::span<const std::byte>>)` — overrides
-    the base scatter-gather default; encodes the frame header once and fans
-    `[header, span0, span1, …]` to every open peer via one gathered write per peer (each
-    peer writes from a fresh copy of the iovec array, since the write consumes it).
-  - `transport_ws_server::peer_endpoint_t::send(std::span<const std::span<const std::byte>>)`
-    — the directed single-peer twin (one consumer, no per-peer copy).
-  - `tr::net::ws::encode_frame_header(std::array<std::byte, kMaxServerFrameHeader>&,
-    opcode_t, std::size_t, bool = true)` plus the `kMaxServerFrameHeader` (10) bound —
-    the extracted header-only length encoder now shared by `encode_frame` and the
-    scatter-gather egress (one length-encoding implementation). The MASKED client path
-    (`transport_ws_client`) is unchanged (it stays on the base flatten default — a client
-    XORs every payload byte, so its bytes cannot ride uncopied). The shared stream
-    scatter-gather writer moved to `stream_endpoint_t::write_all_iov` (tcp now uses it too).
-
-- **`rope_t` nothrow soft-fail growth API (`tr::view::rope_t`).** For assembling a
-  scatter-gather reply on a constrained/fragmented heap without an `-fno-exceptions`
-  `abort()`:
-  - `[[nodiscard]] bool rope_t::try_reserve(std::size_t links) noexcept` — reserve the
-    heap chain for `links` more `append`/`concat` links; after success those appends are
-    guaranteed non-reallocating (hence nothrow). Returns `false` (rope untouched) on OOM
-    or an impossible count.
-  - `[[nodiscard]] bool rope_t::try_to_iovec(std::vector<std::span<const std::byte>>&)
-    const noexcept` — the nothrow form of `to_iovec` (one zero-copy span per link);
-    returns `false` (output left empty) when the span table cannot be grown. The throwing
-    `to_iovec()` is unchanged for existing callers.
-  - `tr::detail::try_reserve(std::vector<T>&, std::size_t)` /
-    `tr::detail::try_push_back(std::vector<T>&, T&&)` (in `mem_heap.hpp`) — the generic
-    nothrow `std::vector` growth primitives both rope methods and the composed-read
-    collection stacks build on (probe with `operator new(..., std::nothrow)`, then the
-    throwing grow only once the allocation is known to succeed).
-
-- **Subscriber-edge eviction on peer departure (RFC-0009 §D, extended to link
-  teardown) + edge-slot reuse.** Nothing evicted a departed link's subscriber edges:
-  every browser session left its remote edges ACTIVE in every write fan-out (~27 KB
-  and ~70 orphaned edges per session measured on the C6), a redialed peer never
-  matched its old edges (new ephemeral port in the name), and `add_edge` never
-  reused a freed slot. New public API:
-  - `graph_t::evict_link_edges(std::string_view link_name)` — deactivates **and
-    reclaims** (releases route/link/caller state in place, slot shell kept) every
-    subscriber edge whose stored link is `link_name`, unwinding the RFC-0005
-    listener counters; returns the evicted count. Slot indices of survivors never
-    renumber (§D.2); local edges and other links are untouched.
-  - `vertex_t::add_edge` now **reuses the first inactive slot** before growing
-    `subs_` (a §D.2 "cleared slot MAY be reused" append); in-flight deliveries are
-    unaffected — their `edge_view_t` snapshots own copies/refcount clones.
-  - `fwd_router_t::link_down(std::string_view)` — the link-departure hook: graph
-    eviction + `clear_link` label-state drop, in that order.
-  - `transport_t::set_down_notifier` / `bus_link_t::set_peer_down_notifier` — the
-    teardown seam `fwd_router_t::add_child` now installs on every child;
-    `transport_ws_server` (peer-named and flat), `transport_ws_client`,
-    `tcp_transport_t` (both roles) and the ESP-IDF `httpd_ws_link_t` fire it when
-    a session dies. Connectionless kinds (UDP) and announce-census buses (CAN)
-    have no closure event and never fire it.
-
-- **`graph_t::retire(vertex_handle_t)` — owner-facing vertex retirement (#407,
-  RFC-0009 §B/§C/§E.6)** — the mirror of `register_vertex`. Marks a vertex and its
-  whole subtree **logically absent**: invisible to `find` / `read` / `:children[]`,
-  reading `tr::path::not_found` exactly like a never-built path. The allocation is
-  **not freed** and every `vertex_handle_t` stays dereferenceable (ADR-0057
-  insert-only — the vertex is *emptied*, never erased). Retirement **re-virginizes**
-  each vertex: it clears the previous owner's `:acl`, value seam, stored value,
-  history, app-field table, subscribers, settings, and delivery mode, so a later
-  write-creates revive of the same address inherits **nothing** — in particular the
-  revived path inherits its live ancestor's ACL policy, never the retired owner's
-  (an ACL does not survive churn). `write_seq_` survives (monotonic per address).
-  Retirement delivers nothing and wakes no `await`; it is idempotent; the root cannot
-  be retired. There is **no wire operation** that reaches it — a peer goes through the
-  device's own logic (RFC-0009 §A.1).
-  Two defects a naive `registered_ = false` would have shipped are closed by
-  construction, and pinned by `retire_test` (including a ThreadSanitizer read-vs-retire
-  race): a **confused-deputy** (the retired owner's ACEs stayed live to the gate — the
-  effective-ACL walk climbs on `has_own_aces()`, not `registered()`) and a
-  **use-after-free** on the value seam (read lock-free, so retirement swaps the pointer
-  atomically and **parks** the old block rather than freeing it under a concurrent
-  reader).
-- **`vertex_t` value-seam pointer is now atomic (`std::atomic<value_handlers_t*>`)** —
-  the `on_read`/`on_write`/`on_children` group was a `unique_ptr` read lock-free under a
-  "set once, never changes" contract. Retirement needs to clear it, so it became an
-  atomic published with `store(release)` and swapped with `exchange(acq_rel)`; a
-  swapped-out block is parked in `vertex_ext_t::retired_handlers` and reclaimed only by
-  the destructor. The `handlers()` accessor is unchanged (still returns a stable
-  `const value_handlers_t&`); no call site changed. Cold-block (`vertex_ext_t`) growth
-  only — `sizeof(vertex_t)` is unaffected.
-- **Node identity facet: `graph_t::set_identity` / `clear_identity`, serving
-  `read <vertex>:identity` (#406, RFC-0011, ADR-0045 decision 3)** — a node-scoped
-  identity record, synthesized on read at **every** vertex (the `read_schema`
-  pattern: zero stored per-vertex bytes). `set_identity(kind, key)` installs the
-  RFC-0011 §B record — `SETTINGS{ NAME "kind" VALUE u8, NAME "key" VALUE <key> }`,
-  60 bytes for `kind=0x01` (ed25519) — pre-serialized at install so every vertex
-  returns **byte-identical** bytes by construction; that invariant is what makes the
-  record a valid **cross-path key**, letting a client prove `/b` and `/c/a/b` are one
-  device (ADR-0044 pt 3: the core never dedups; the client does, keyed by an identity
-  it chooses). A kind outside the registry, or a key length contradicting the kind,
-  is rejected `TYPE_MISMATCH`; `clear_identity()` returns the node to the keyless
-  surface.
-  **The read is pre-auth** (RFC-0011 §C.2) — a narrow, named exemption from the READ
-  gate applying to `:identity` alone, because the public key is precisely what an
-  unauthenticated peer must obtain to TOFU-pin and to verify the ADR-0045 challenge;
-  gating it would deadlock first contact against the closed default ACL. There is
-  **no write surface** — the identity is the owner's, installed locally.
-  **The record is served whole** (RFC-0011 §C.4): the entire `identity` field namespace
-  resolves above the READ gate, so `:identity.key` (member addressing) and
-  `:identity[0]` (indexed addressing) are `SCHEMA_NOT_FOUND` for **every** caller —
-  sub-addressing buys nothing and costs a resolver branch on MCU-class nodes. Resolving
-  the whole namespace, not just the bare spelling, is what makes that refusal
-  caller-independent as §C.4 requires; it discloses nothing, since the record itself is
-  world-readable by design.
-  **No crypto is involved:** the facet stores and serves a *claim*; proving a node
-  holds the key is authentication and lives elsewhere. A node without a keypair keeps
-  today's `SCHEMA_NOT_FOUND` byte-for-byte (the surface is absent, not empty).
-- **ws-private `peer_named` / `max_peers` connection-config keys (#408, ADR-0043 §5,
-  ADR-0044)** — the built-in `ws` factory now parses two LISTEN-side kind-private keys
-  from the SPEC's raw config TLV (as `quic` does for `cert`/`key` and `can` for
-  `ifname`/`node`); neither lands on the shared `conn_settings_t`, and both are ignored
-  on a DIAL. `peer_named` (`VALUE` u8, nonzero = true; default **false**, so existing
-  behaviour is unchanged) constructs the server with the ADR-0044 `bus_link_t` facet, so
-  each inbound peer gets its own return-route identity and `make_connection` installs the
-  synthesized `:children[]` peer listing on the connection vertex. `max_peers` (`VALUE`
-  u32; default 0 = unbounded) is the concurrent-peer admission cap. Previously a
-  SPEC-created ws listener was *always* constructed `peer_named=false`, so its `bus()` was
-  null and ADR-0044's peer enumeration was reachable only by direct construction +
-  `provide_link` — i.e. not at all to the in-band creator (a web UI forming a link on a
-  remote device) that ADR-0027 exists for. Non-wire (a kind-private config key, not a
-  protocol change), no RFC.
-- **First-level-child existence test: `graph_t::has_first_level_child`
-  (#373)** — a placeholder-inclusive predicate (`std::span<const std::byte>` NAME
-  record → `bool`) reporting whether the graph root has a top-level child by that
-  name, whether it is a registered vertex or a mere structural placeholder (unlike
-  `find`, which excludes placeholders). The transport plane uses it to reject a
-  child-link name that would shadow a first-level subtree: a FWD's first `dst`
-  segment resolves against the child-link registry before the local graph, so a
-  link named e.g. `system` otherwise black-holes every `/system/...` read onto the
-  transport. Non-wire, no RFC.
-- **Borrowed (static-storage) app-field install: `graph_t::set_app_fields_static`
-  (#388, ADR-0058)** — a non-owning overload beside the owning
-  `set_app_fields(std::vector<app_field_t>)`, taking
-  `std::span<const app_field_static_t>` whose `name`/`descriptor` are
-  `std::string_view`/`std::span` **views into caller storage that must outlive the
-  vertex** (pass pointers into flash/`.rodata`). An MCU owner whose field table is
-  `constexpr` in flash now installs it at **zero declaration RAM** — the runtime
-  stores views, never a heap copy of `.rodata`. The owning overload stays the safe
-  default for runtime-formed tables. Wire-invariant (`:schema` serves the same
-  verbatim bytes either way), so no RFC.
-- **Slim `transport_vertex_t` ctor: the `slim_net` tag overload** — a fifth
-  constructor parameter (`slim_net_t`, via the `slim_net` inline tag) selects a
-  `transport_vertex_t` that registers the `client`/`listener` catalog types under
-  `/net` but omits the built-in udp/tcp/ws factory auto-registration. Because the
-  slim ctor's translation unit never names `register_builtin_transports`, a node
-  that binds its links directly (`provide_link`) sheds the unbound socket
-  transports under `--gc-sections` — a flash trim for slim device/VB nodes — and
-  re-adds exactly the factories it wants via `register_transport_type`.
-  Non-breaking: the default full-node ctor is unchanged; only a node opting in
-  with the tag sheds the builtins. Non-wire, no RFC.
-
-### Fixed
-
-- **Departed QUIC / WebTransport peers now evict their subscriber edges (RFC-0009 §D.5,
-  closing the [#453](https://github.com/avatarsd-llc/libtracer/issues/453) eviction
-  gap — [#455](https://github.com/avatarsd-llc/libtracer/issues/455)).** The
-  connection-oriented ws/tcp/esp transports fire `transport_t::notify_down` on peer
-  departure, but the `quic` and `webtransport` modules never did — so a departed
-  QUIC/WebTransport peer's remote subscriber edges leaked (stayed ACTIVE in every write
-  fan-out). The shared `msquic_endpoint_t` base now fires the outer transport's link-down
-  notifier from the msquic connection-shutdown callback (and the one-peer replacement
-  harvest that displaces an old peer), guarded by a `stopping` latch so our OWN teardown
-  never fires it and deduped by a `link_established` latch so it fires at most once per
-  established connection (a link that never came up, and the trailing `SHUTDOWN_COMPLETE`,
-  do not fire). Both kinds are point-to-point (one peer at a time), so a departure is the
-  whole link down (`notify_down`, not the multi-peer bus facet's `notify_peer_down`).
-  No public-API change (the notifier seam is #453's) and no wire change; module-only —
-  exercised by the `quic` CI job (msquic).
-
-- **A read reply's link table is no longer heap-copied per reply (OOM-abort hardening,
-  on-device crash)** — `assemble_result_rope` staged the stored payload rope's links
-  through a fresh `std::vector<view_t>` before handing them to `assemble`, a per-reply
-  transient that scaled with the value's link count (~9 KB for a composed-root read) and,
-  on an `-fno-exceptions` MCU where the throwing `std::allocator` has no failure path,
-  turned heap exhaustion into `abort()` mid-request (decoded on-device: 3/3 browser-session
-  crashes on the httpd task). `assemble` now takes
-  `std::span<const view_t>` and borrows the payload rope's own link span — zero staging
-  allocation. Internal helper (`core/src/`), no public-API change. The companion
-  `integrations/esp-idf` fix makes the WS link's TX/RX buffers nothrow end-to-end
-  (gather-once into the queued work item, drop-on-OOM backpressure per the existing
-  `note_tx_result` contract) instead of aborting. Known residual throwing transients
-  on the same reply path (follow-up): `rope_t`'s heap-spill link vector,
-  `rope_t::to_iovec()`'s span vector at the router boundary (`fwd_router.cpp`
-  `resolve_terminus`), and `assemble`'s headerless-degrade when the nothrow header
-  alloc fails.
-
-- **Gated reads no longer fail-open while an `:acl` rewrite is in flight**
-  — the ADR-0050 effective-ACE cache cleared its dirty flag at the *entry* of the lazy
-  rebuild (`vertex_t::with_effective_aces` did an `exchange(false)` before the fresh merge
-  was published), so a second reader arriving during the unlocked rebuild window saw
-  `dirty == false` and evaluated a not-yet-populated (empty ⇒ open-by-default) merge —
-  momentarily **allowing a caller that should have been denied**, on every gated op. The
-  rebuild is now **generation-gated**: a new per-vertex `acl_gen` counter is bumped — ahead
-  of the dirty flag — by every invalidator (`set_acl`, `mark_acl_cache_dirty` for the
-  ancestor-subtree fan-out, and the placeholder revert); the rebuild snapshots it before the
-  unlocked ancestor walk and, back under the stripe lock, **publishes AND clears only when
-  the generation is unchanged**, otherwise discarding the (stale or torn) merge and retrying.
-  So `dirty == false` under the lock now always means `eff_aces` holds a *current* published
-  merge, a slow rebuilder can never clobber a fresh merge a faster one published (a
-  *persistent* fail-open), and no `:acl` mark is ever lost (no stale-forever cache).
-  Reproduced at ~10% on a 2-core ASAN build; a new `effective_acl` subtest races
-  different-valued ancestor rewrites (which the prior same-grant storm could not surface).
-  0 failures after across ASAN/TSAN and the full suite (#425).
-- **`write <vertex>:acl.<anything>` and `write <vertex>:acl[N]` no longer REPLACE the
-  vertex's entire ACL** — the `:acl` write branch matched on the name alone, with no
-  step bound and no selector check, so every unresolved shape fell through to
-  `set_acl()`, which replaces wholesale. A caller holding `WRITE_ACL` who typoed the
-  field name, or emitted a stray selector, **silently swapped the vertex's whole
-  access-control list for the payload** — and if the new list did not grant them,
-  locked themselves out. Now `SCHEMA_NOT_FOUND`, resolved before the gate. The ACL is
-  addressed whole; an ACE is not separately writable.
-  **Not a privilege escalation** — the `WRITE_ACL` gate always ran, so only a caller
-  already entitled to replace the ACL could trip this. It is an integrity and
-  typo-safety fix. Reads are bounded to match: `:acl[N]` and `:schema[N]` served the
-  *entire* record under an OK status and are now `SCHEMA_NOT_FOUND` (the schema is one
-  synthesized POINT, not an array).
-  Found by a systematic sweep for the defect class behind the `:settings` and
-  `:identity` fixes below: *a field branch that matches on NAME but not SHAPE.*
-
-### Changed
-
-- **A `write <vertex>:settings.<knob>` now resolves the knob NAME *before* the `:acl`
-  WRITE right, and rejects a knob path that is not exactly two plain steps (#373
-  follow-up; `docs/reference/05` §`0x0B` validation).** The §`0x0B` rule — "unknown
-  NAMEs MUST be ... rejected with `ERROR{tr::schema::not_found}` if in the core
-  namespace" — carries **no caller qualifier**, but the flat-knob branch gated on the
-  ACL first, so a caller lacking `WRITE` received `PERMISSION_DENIED` for a knob that
-  does not exist. The `settings.app.` branch already resolved names first (an
-  undeclared field is ENOTTY before the ACL right) and the terminal branch has no gate
-  at all; all three now agree.
-  **Two interop-visible behavior changes**, both narrowing what is accepted:
-  1. `write :settings.<unknown>` is now `SCHEMA_NOT_FOUND` for **every** caller
-     (was `PERMISSION_DENIED` for a caller without the `WRITE` right).
-  2. `write :settings.<knob>.<tail>` and `write :settings.<knob>[N]` are now
-     `SCHEMA_NOT_FOUND`. **They previously succeeded**, silently ignoring the tail or
-     selector and writing `<knob>` — accepting a shape the read surface has always
-     rejected. No knob has a nested or indexed surface.
-  **Accepted cost:** a caller without the `WRITE` right can enumerate flat knob NAMES
-  by probing. Knob names are a fixed, published constant of the protocol, not a
-  per-node secret, and app fields already leak their names the same way.
-- **In-process SUBSCRIBER delivery now terminates at its target (ADR-0051 /
-  RFC-0007); the dispatch-depth cap `kMaxDispatchDepth` is deleted with no
-  replacement.** A delivery into a target vertex applies exactly the target-local
-  effects of a write — store (LKV/history per role), `await` wake, and the target's
-  own handler reaction — gated by the target's `WRITE` `:acl`, and **never**
-  re-dispatches to the target's own `:subscribers[]`. Propagation past a target is
-  exclusively the target's own logic (a controller re-emits on its execution; a
-  handler re-emits when it chooses), so a dispatch-level subscription cycle is
-  impossible **by construction** — no cap, no dedup, no drain queue, and the
-  internal `depth` parameter threads out of the graph runtime entirely.
-  **Behavior change (interop-visible):** chained plain-vertex subscriptions
-  (`A→B`, `B→C`) no longer relay `A`'s writes onward to `C` — the write is still
-  *stored* at `B`, but `B`'s subscribers are not notified. Migration: subscribe the
-  final consumer directly to the source (subtree subscriptions make this cheap), or
-  make the intermediary a `HANDLER` that re-emits. Suspicious topologies (cycles,
-  dead relay chains) are a design-time analyzer/reconciler concern, never runtime
-  enforcement.
-- **`vertex_ext_t` value-seam handlers and app-field table are now lazily-allocated
-  groups (#388, ADR-0058 Step 2)** — the value seam (`on_read`/`on_write`/
-  `on_children`) moved behind a `std::unique_ptr<value_handlers_t>` (HANDLER-role
-  only) and the RFC-0010 table + its `on_app_field_write` apply seam behind a
-  `std::unique_ptr<app_field_group_t>`. A plain STORED_VALUE or app-field-only
-  vertex no longer pays the ~96 B of value-seam `std::function`s the extension
-  block carried inline for every role. `on_app_field_write` moved out of the
-  stored handler block into the app-field group (it co-occurs with the table, not
-  the value seam); the public `handlers_t` install input is unchanged (still its
-  four seams — `graph_t::register_vertex` splits them). `acl`, `settings`, and
-  `history`/`last_flushed_seq` stay inline (the effective-ACL cache is stored per
-  gated vertex, so the ACL group is not sheddable — see ADR-0058). Behaviour and
-  wire output unchanged.
-
-- **RFC-0010 app-field storage is now view-slots + a lazy value store (#388,
-  ADR-0058)** — the resident table dropped from an owning `std::vector<app_field_t>`
-  (each ≈ 88 B, plus a per-field descriptor allocation) to a `std::vector` of
-  view-shaped slots (`{string_view name; app_access_t; span descriptor}`). The
-  owning `set_app_fields` copies the runtime table's declaration bytes into **one
-  backing buffer** (one allocation for the whole table, not N); field **values**
-  moved to a separately, lazily-allocated index-keyed store that stays null until
-  the first field write — a declared-but-never-written table costs zero value RAM.
-  The `:schema`/settings read surface (`app_fields_snapshot()` and the emitted
-  bytes) is unchanged.
-
-- **STREAM history ring is lazily allocated (#388)** — `vertex_ext_t::history`
-  is now a pointer-to-deque, allocated on the first STREAM append: an empty
-  libstdc++ `std::deque` allocates its ~512 B map node at construction, which
-  every extension-bearing vertex (handlers, RFC-0010 app fields, `:acl`,
-  non-default settings) paid despite only the STREAM role using the ring.
-  Measured: a leaf with a 5-field app table drops 1664 → 1008 live B (64-bit
-  host); the new `vertex_app5` heap-probe row tracks this economy in CI.
-
-- **`path_key_t` is now a small-buffer type (#380 §2)** — records ≤ 16 B (names up
-  to 12 characters) live inline; a named vertex no longer allocates a ~32 B heap
-  block for its NAME record (per-leaf live heap 160 → 136 B in the steady-heap
-  probe). The `bytes` member became a `bytes()` span accessor; construction from a
-  span or byte vector copies. Move-only spill ownership; moved-from keys read empty.
-
-- **Subscription-edge wire state split to a lazily-allocated cold half (#380 §3)** —
-  `subscriber_t` is now 80 B (was 160) and **move-only**: `return_route`, `link`,
-  `caller`, and `delivery_compact` moved to `subscriber_remote_t` behind a
-  `unique_ptr` that stays null for plain in-process edges (callback or local
-  target under the empty caller context) — the common MCU wiring shape halves
-  its per-edge RAM. Wire subscribers and caller-gated edges allocate the cold
-  half at admission time (never on a dispatch path); `edge_view_t` (the
-  dispatch snapshot) is unchanged.
-
-- **Vertex child storage collapsed to one lazily-allocated sorted list (#380 §1)** —
-  a leaf (the common MCU vertex) now pays exactly one null pointer for child
-  storage instead of 40 B of inline slots + spill vector; `sizeof(vertex_t)`
-  112 B (144 post-#377). `vertex_t::kInlineChildren` is removed; child
-  enumeration (`for_each_child`, `:children[]` listings) is now always in
-  sorted name-record order (previously insertion order for ≤2 children).
-
-- **Stripe-lock hot path recovered to pre-stripe latency (#370)** — the #361 §2
-  striped locks had cost ~10 ns on the 1:1 write. The stripe table is now
-  `constinit` (guard-free lookup: `vertex_stripes` / `vertex_stripe_index`), the
-  condvars moved to a separate cold table (`vertex_stripe_cv`), stripes are
-  `alignas(64)` (no false sharing between adjacent stripes), and a **waiterless
-  publish skips the condvar call entirely** (per-stripe waiter count, mutated
-  only under the stripe mutex). Measured interleaved vs the pre-stripe build:
-  parity on p50, better mean/throughput. `vertex_stripe_t` lost its `cv` member
-  (use `vertex_stripe_cv(vertex_stripe_index(v))` — the stripe machinery is an
-  implementation detail exposed in the header, not a supported API).
-
-### Added
-
-- **`can_tx_pool_t` — owned in-flight TX frame storage for asynchronous
-  `can_link_t` backends (#383).** New header `can_tx_pool.hpp`: a
-  fixed-capacity slot pool (non-blocking acquire, lock-free ISR-safe release)
-  in which a link whose driver transmits asynchronously — queues the frame
-  POINTER and formats it later, like ESP-IDF's `esp_driver_twai` — owns each
-  frame until the driver's tx-done callback returns it. The
-  `can_link_t::write_raw` contract now states the lifetime rule explicitly:
-  `frame` is borrowed only for the duration of the call; an async
-  implementation must copy into link-owned storage (the ESP component's
-  `twai_link_t` was handing the driver `write_raw`'s stack — a use-after-free
-  formatted from the tx-done ISR). The pool is mechanism-only; the FULL
-  policy (bounded backpressure, then a counted — never silent — drop) lives
-  in the owning link.
-
-- **RFC-0010 owner app fields — the field descriptor table, `:settings.app.*`, and
-  the two-part `:schema`.** New types `app_access_t` / `app_field_t` and the owner
-  declaration API `graph_t::set_app_fields(vertex_handle_t, std::vector<app_field_t>)`
-  (mirrored by `vertex_t::set_app_fields` and the `app_field_access` /
-  `app_field_store` / `app_field_get` / `app_fields_snapshot` verbs on the #338 seam).
-  `field_write` admits declared `:settings.app.<name…>` writes (owner always; remote
-  callers per the declared `ro`/`rw`/`wo` access, then the vertex WRITE right — the
-  RFC's gate order); reads serve stored bytes verbatim (`wo` has no read surface;
-  declared-but-unset reads `NOT_FOUND`); undeclared names keep `SCHEMA_NOT_FOUND`.
-  New read surfaces: bare `:settings` (protocol knobs + nested `app` record) and
-  `:settings.app` (the app container). `read :schema` appends the owner part —
-  `NAME "app" SETTINGS{…}` with the runtime-projected `access` member leading each
-  field's descriptor, owner bytes verbatim. `handlers_t` gained the owner apply seam
-  `on_app_field_write(name, value)`, fired outside the vertex lock after the store.
-  Field writes still never wake `await` and never propagate (the RFC-0010 §C
-  announce-write convention). Storage rides the lazy cold block: `sizeof(vertex_t)`
-  unchanged (168 B x86-64, gate 192/128 holds); `vertex_ext_t` +56 B, and a leaf
-  with no app fields (and no other ext trigger) still allocates nothing.
-
-- **`graph_t` now takes an ADR-0039 §1 injected `std::pmr::memory_resource*`
-  (#361 §5)** — `graph_t(mr)`, defaulting to `std::pmr::get_default_resource()`
-  (zero churn for existing callers). Every `assign`'s LKV allocation (control
-  block + rope, the per-write heap churn) draws from it; an MCU node installs a
-  pool/slab resource over a static arena and per-write allocations stop
-  fragmenting the global heap. `vertex_t::store` gained the corresponding
-  defaulted `mr` parameter. Contract: the resource outlives the graph and every
-  value handle obtained from it.
-
-### Changed
-
-- **Per-vertex `std::mutex` + `std::condition_variable` replaced by a process-wide
-  striped lock table (#361 §2)** — `vertex_stripe_of(vertex*)` hashes the pinned
-  vertex address into `LIBTRACER_VERTEX_LOCK_STRIPES` (default 16, a per-target
-  compile definition) shared `{mutex, condvar}` stripes. `sizeof(vertex_t)` drops
-  248 → 160 B on x86-64; on ESP-IDF this also removes the lazily-allocated
-  per-vertex FreeRTOS mutex/condvar (~150–200 B heap per touched vertex) — the
-  largest single on-device win of the diet. `await` waits on the stripe condvar
-  with the per-vertex `write_seq_` predicate (a stripe collision costs a spurious
-  wake + re-check, never a semantic change). `with_effective_aces` now snapshots
-  the vertex's own ACEs and runs the ancestor-merge rebuild UNLOCKED (one stripe
-  at a time, never nested) — required because an ancestor may share the stripe —
-  with the same dirty-flag convergence guarantee.
-
-- **ACL state evaluates at the nearest BEARING ancestor (#361 §3)** — a vertex
-  with no own ACEs no longer builds or caches an effective merge (previously
-  every gated descendant allocated its extension block and duplicated the
-  merged ancestor list). `acl_allows` walks the immutable parent chain
-  lock-free (new `vertex_t::has_own_aces()` atomic) to the nearest vertex with
-  own ACEs and evaluates its cached merge through the `kAceInherit` projection
-  (new `vertex_ext_t::eff_aces_inherit`, rebuilt with the merge) — which is
-  exactly the descendant's effective list. Verdicts are unchanged; RAM stops
-  scaling as ancestors × descendants. `with_effective_aces`'s `eval` now
-  receives `(merged, inherited)`.
-
-### Changed
-
-- **`transport_ws_server` serves MANY concurrent inbound peers (#362)** — the
-  `listen(fd, 1)` single-client-per-boot limit is gone. One poll-based thread
-  multiplexes the listen socket and every peer (no per-peer thread). New
-  constructor parameters `max_peers` (admission cap, 0 = unbounded) and
-  `peer_named` (both defaulted — source-compatible). `send()` now fans out to
-  every open peer. With `peer_named = true` the server exposes the ADR-0044
-  `bus_link_t` facet: inbound frames are tagged per peer (`<ip>:<port>`), so
-  each browser tab gets its own return-route identity, `peer_link(name)` gives
-  a directed per-peer sender, and the connection vertex's `:children[]` lists
-  the live peers. Default (point-to-point naming) behavior is unchanged.
-  Handshake fix: bytes pipelined after the HTTP Upgrade header are now carried
-  into the frame stream instead of dropped.
-
-- **`vertex_t` hot/cold split (#361 §1)**: the cold, conditionally-needed members —
-  `handlers_t`, the STREAM history ring, the `:acl` state + ADR-0050 effective-merge
-  cache, non-default QoS `settings_t`, and the stream drain cursor — moved behind one
-  lazily-allocated `vertex_ext_t` block (`new` `vertex_ext_t`, public in `vertex.hpp`).
-  A default STORED_VALUE leaf allocates no block; `sizeof(vertex_t)` drops 536 → 248 B
-  on x86-64. Behavior-preserving: `settings()` / `settings_snapshot()` return the shared
-  `kDefaultSettings` (new public constant) when no block exists, and the first `:acl` /
-  `:settings` write allocates transparently. `settings_t` gained defaulted `operator==`.
-  A new `vertex_size_test` gates `sizeof(vertex_t)` at compile time per ABI.
-
-## [0.4.0] — 2026-07-09
-
-### Changed
-
-- **`vertex_t::store` now returns the published `std::shared_ptr<const rope_t>`**
-  (previously `void`) — the exact LKV pointer a concurrent `read_stored` observes.
-  The eager write path delivers `*sp` instead of a pre-store rope clone (RFC-0008
-  §D "deliver exactly what was stored"), removing one rope clone+destroy per write
-  (`inproc 64B fan1` ~101→~92 ns/op). Migration: callers that ignored the old
-  `void` result need no change; the return value may be discarded.
-
-- **`vertex_t::snapshot_edges` now fills a `graph::edge_snapshot_t` (new type)
-  instead of a `std::span<edge_view_t>` inline buffer.** The snapshot buffer is
-  raw stack storage that placement-constructs ONLY the views actually
-  snapshotted; default-constructing a `std::array<edge_view_t, 8>` per publish
-  zeroed ~900 bytes of dead stack (GCC lowers it to eight `rep stos` blocks),
-  a fixed ~18 ns/op on the fan-out hot path — the post-v0.3.0 `inproc 64B fan1`
-  delivery regression (126→144 ns/op; back to ~105 ns/op with the fix).
-  `vertex_t::kInlineFanout` is now an alias of `edge_snapshot_t::kCapacity`
-  (same value, 8). Migration: declare `edge_snapshot_t buf;` where you declared
-  the `std::array`; indexing and the overflow-vector contract are unchanged.
-
-### Removed
-
-- **`wire::view_as_tlv` — folded into a `wire::decode(const view::view_t&)`
-  overload (frame.hpp).** The function was a pure alias (`return
-  decode(v.bytes());`) that failed the deletion test. The overload keeps the
-  identical contract (the L1↔L2 cast lives at L2 because it produces a `tlv_t`;
-  the returned tree borrows the view's bytes, so keep the view — and its
-  segment — alive) under the codec's own name. Migration: replace
-  `wire::view_as_tlv(v)` with `wire::decode(v)`.
-
-### Added
-
-- **`length_prefix_framer::kDefaultMaxFrame` — one home for the 16 MiB default
-  receive cap.** The default that applies when `:settings max_frame` is unset,
-  previously duplicated as a literal `static constexpr kMaxFrame` in
-  `transport_tcp.hpp`, `transport_quic.hpp`, and `transport_webtransport.hpp`.
-  The three per-class `kMaxFrame` constants remain (tests and callers keep
-  their spelling) but are now aliases of the shared default — same value, no
-  behavior change.
-
-- **`fwd_frame_view.hpp` — the FWD forward-plane offset-dispatch cluster as a
-  public, unit-testable header (`tr::net`).** `fwd_hdr_t` / `read_fwd_header`
-  (absolute-offset header reads over the one grammar, CRC deferred),
-  `peek_fwd_first_dst_seg` / `peek_fwd_op` / `peek_control` (the forward-vs-
-  terminus and control-frame dispatch peeks), `stack_writer<N>` (the zero-heap
-  clamp-to-empty head builder, ADR-0038 inv. #2), and `fwd_rebuild_t` /
-  `rebuild_fwd_forward` (the shrunk-dst / grown-src head rebuild +
-  cursor-seam `gather`). Extracted from `fwd_router.cpp`, which now delegates
-  mechanically — forwarded frames are byte-identical. Cursor-templated
-  (ADR-0053 ④b), so span and rope sources share the identical logic; covered
-  directly by `fwd_frame_view_test` (the `length_prefix_framer` precedent).
-- **`graph::effective_acl_t` (`security_acl.hpp`) + the ADR-0050 cached
-  effective-ACE merge.** The effective-ACL semantics that lived inline in
-  `graph_t::acl_allows` — own ACEs before ancestors, nearest-first, ancestor
-  ACEs filtered to `kAceInherit`, open-by-default over an empty merge,
-  any-present-ACE-closes (even expired), verdicts via the ADR-0050 policy — are
-  now a pure, graph-free class (`append_own` / `append_ancestor` / `merged` /
-  `release` / `allows`). On top, the graph caches the merged list per vertex
-  (`vertex_t::with_effective_aces` + `mark_acl_cache_dirty`; `set_acl` now marks
-  its own cache stale), so a gated read/write/await evaluates ONE pre-merged
-  list under the target's own lock — the per-operation ancestor mutex-walk
-  leaves the data plane. Invalidation is subtree-precise via the ADR-0057 child
-  links: a `:acl` write re-marks the written vertex's subtree dirty
-  (wiring-frequency); the rebuild is lazy on the next check. Verdicts are
-  bit-identical — the cache is a pure optimization (~3.5× aggregate throughput
-  and ~10× p99 latency on the new contended `acl-inherit-d4-mt4` bench row;
-  single-threaded parity).
-
-- **`wire::check_frame(const view::rope_t&)` — the cheap ingress check
-  (CONTEXT.md §Validation timing).** Top-level `parse_header` + the
-  `total == size` anchor + the whole-frame trailer CRC when `opt.CR` (a linear
-  link-by-link scan) — and nothing more. No tree walk at ingress: a malformed
-  child TLV surfaces its error where that level is CONSUMED (per-TLV
-  verify-at-access, ADR-0053). `wire::validate_rope` keeps its strict whole-tree
-  semantics as the opt-in eager validator; the rope terminus now verifies only
-  the root (`tlv_view_t::over` + `verify()`), its recursive whole-tree
-  `verify_view_tree` pre-pass deleted.
-
-### Changed
-
-- **BREAKING — the graph is a Composite vertex tree; `vertex_t::key()` is replaced by
-  `vertex_t::name()`** ([ADR-0057](../docs/adr/0057-graph-composite-vertex-tree.md)).
-  `graph_t`'s flat full-key `unordered_map` is replaced by parent/children links on
-  `vertex_t`: each vertex stores its **own canonical NAME record** (`name()`) plus a
-  parent pointer and a children container (`parent()` / `registered()` / `fill()` /
-  `add_child()` / `child_by_record()` / `for_each_child()`, and the `kInlineChildren`
-  inline-first width); the full key is rendered on demand by the graph. Vertical
-  bubbling and the ACL inheritance walk follow parent pointers lock-free instead of one
-  shared-lock map hop per ancestor level. `graph_t`'s public data API — handles,
-  register / find / read / write / await / subscribe / propagate — is unchanged, and
-  vertex lifetime stays insert-only (no erasure; handles remain stable for the graph's
-  lifetime). Callers never dereferenced `vertex_t` (opaque behind `vertex_handle_t`,
-  ADR-0056), so the impact is limited to code constructing bare vertices.
-
-- **BREAKING — `wire::kMaxDepth` is deleted; nesting depth is
-  receiver-resource-bounded (RFC-0006).** `grammar::walk` no longer takes
-  `(std::pmr::memory_resource&, std::size_t max_depth)`: it takes a
-  `grammar::walk_stack_t<Cursor>&` — inline caller-provided
-  `walk_frame_t<Cursor>` slots (a tuning knob, not a limit) that spill into
-  geometrically grown blocks drawn from a `std::pmr::memory_resource*`. A null
-  spill makes the inline span the receiver's whole decode budget: exhaustion is
-  a clean non-throwing reject with `TLV_NESTING_TOO_DEEP`, whose meaning is
-  amended to "exceeds this receiver's decode resources". `decode` /
-  `validate_rope` spill to the default (heap) resource; `decode_into` spills to
-  the caller's arena, so the arena IS the depth bound. `graph_t`'s branch-write
-  decomposition walk is now iterative (an explicit open-node stack) — no
-  recursion over wire-derived structure remains behind the removed cap.
-- **BREAKING — the in-process subscription callback is `{fn-ptr, ctx}`-based, and
-  `vertex_t` grows a verb interface.** `subscriber_t::callback` is no longer a
-  `std::function<void(const rope_t&)>` but a plain `{subscriber_fn_t, void* ctx}` pair
-  (the same ADR-0047 hot-path shape as the transport `receiver_slot_t` seam), so the
-  per-publish edge snapshot is a trivial copy — no `std::function` clone (which
-  heap-allocates once captures exceed the SBO). `graph_t::subscribe(path, callback)`
-  becomes `subscribe(path, subscriber_fn_t, void* ctx)` plus a template lvalue-callable
-  sugar mirroring `transport_t::set_receiver`: the callable is bound by address and
-  must outlive every delivery — **temporaries no longer compile**
-  (`auto cb = [&](const rope_t&){...}; g.subscribe(path, cb);`). `vertex_t` now exposes
-  its state behind public verbs — `store` / `note_write` / `read_stored` /
-  `wait_for_change` / `current_seq` / `mark_flushed` / `drain_unflushed` /
-  `history_snapshot`, edge verbs `add_edge` / `clear_edge` / `snapshot_edges` (with the
-  new `edge_view_t` dispatch view and `edge_latch_t` durability latch) / `edge_source` /
-  `edge_sources`, ACL verbs `set_acl` / `acl_bytes` / `with_aces`, settings accessors
-  `settings_snapshot` / `update_settings`, `delivery_mode` / `set_delivery_mode`,
-  `handlers`, and the RFC-0005 counter accessors — and the `friend class graph_t` grant
-  is deleted; `graph_t` goes through the verbs only. Behavior-preserving: store order
-  (LKV publish before the lock), ring keep-last trim, await predicate, the
-  snapshot-under-lock/dispatch-outside discipline, and the `kInlineFanout` no-heap
-  small-fan-out path are unchanged. The duplicated three-leg delivery (per-write
-  fan-out vs. the admission durability latch) now shares ONE `dispatch_edge` helper.
-
-- **BREAKING — the transport receiver seam is `{fn-ptr, ctx}`-based and lives in the
-  base (`receiver_slot_t`).** `transport_t::set_receiver` / `set_rope_receiver` and
-  `bus_link_t::set_peer_receiver` / `set_peer_rope_receiver` are now NON-virtual base
-  functions storing plain `{function pointer, void* context}` pairs in a shared
-  `tr::net::receiver_slot_t` (new header `libtracer/receiver_slot.hpp`) — the one home
-  of the owning-rope-vs-borrowed-span tier select every adapter used to re-implement.
-  The `std::function` aliases `transport_t::receiver_t` / `rope_receiver_t` /
-  `bus_link_t::peer_receiver_t` / `peer_rope_receiver_t` are **removed**; new fn-ptr
-  aliases are `receiver_fn_t` / `rope_receiver_fn_t` / `peer_receiver_fn_t` /
-  `peer_rope_receiver_fn_t`. A template lvalue-callable sugar keeps call sites terse
-  (`auto rx = [&](...){...}; t.set_receiver(rx);`) — the callable is bound by address
-  and must outlive delivery (temporaries no longer compile). Adapter authors: dispatch
-  inbound frames via the protected `rx_` / `peer_rx_` slot (`deliver` /
-  `deliver_rope` / `deliver_borrowed`, strategy query `has_rope()`); the per-adapter
-  receiver members, setter overrides, and `rx_dirty_` snapshot dances are gone.
-
-## [0.3.0] — 2026-07-08
-
-<!-- The following subsections are the work landed after the initial
-     0.3.0 cut but before the tag; all of it ships in 0.3.0. -->
-
-### Added
-
-- **PlatformIO: ESP32 CAN bus driver (best-effort).** The PlatformIO package gains a
-  `build.extraScript` hook (`integrations/platformio/pio_esp32_can.py`) that, on
-  `espressif32` targets, compiles the ESP-IDF TWAI `can_link_t`
-  (`twai_link.cpp`, already CI-built via the ESP-IDF component) so `transport_can` has a
-  real on-chip bus driver; a no-op on every other platform. **Not yet verified on a
-  physical board or in CI** — see the tracking issue.
-- **Per-module build-time modularity — a node compiles only the modules it needs
-  (CMake options, no feature macros).** `core/CMakeLists.txt` gains per-module options
-  that toggle whether a module's translation unit(s) are **compiled** into `libtracer`
-  (they are NOT compile-definitions — a dropped module leaves neither code nor a
-  symbol): `LIBTRACER_TRANSPORT_TCP` / `_UDP` / `_WS` / `_CAN` (each adds/omits its
-  `transport_*.cpp`, plus shared deps — `posix_endpoint.cpp` when any socket transport
-  is on, `socketcan_link*.cpp` when CAN is on) and `LIBTRACER_NET_PLANE` (the FWD routing
-  plane: `op_resolve*` / `route_handle` / `fwd_router` / `transport_vertex`). All default
-  **ON**, so the default build is byte-for-byte the full node it is today; modularity is
-  opt-**out**. The required core — the L2/L3 wire codec, the L0/L1 substrate, `path`, and
-  the L4 graph runtime — always compiles, so a pure in-process node (`-DLIBTRACER_NET_PLANE=OFF`)
-  or a graph+udp node (`-DLIBTRACER_TRANSPORT_TCP=OFF -DLIBTRACER_TRANSPORT_WS=OFF
-  -DLIBTRACER_TRANSPORT_CAN=OFF`) links with no reference to the excluded modules
-  (measured: the minimal graph+udp `libtracer.a` drops ~250 KB vs. the full node). The
-  built-in `udp`/`tcp`/`ws` transport-factory registrations move out of
-  `transport_vertex.cpp` — which hard-referenced the concrete transports — into one glue
-  TU each (`builtin_transport_{udp,tcp,ws}.cpp`) behind the new internal
-  `builtin_transports.hpp` seam, called through a `register_builtin_transports()`
-  dispatcher (the hand-written `builtin_transports.cpp` for a full node; a
-  CMake-generated variant naming only the enabled transports for a partial build), so a
-  dropped transport leaves no dangling reference. Selection is by which TUs compile — no
-  preprocessor `#ifdef` (the project's no-feature-macro doctrine, cf. `socketcan_link.cpp`
-  vs. its stub). `LIBTRACER_WITH_CUDA` / `_QUIC`, `LIBTRACER_ACL_FULL`, and
-  `LIBTRACER_INSTALL` are unchanged; the ESP-IDF component and the PlatformIO portable set
-  still build the full node.
-
-### Changed
-
-- **Opaque `vertex_handle_t` + infallible `register_vertex` retire the raw-pointer graph
-  API ([ADR-0056](../docs/adr/0056-vertex-handle-infallible-register.md) — breaking).**
-  The caller-held vertex token is now `tr::graph::vertex_handle_t`, a non-null,
-  pointer-sized, trivially-copyable opaque wrapper over the internal `vertex_t*` (identical
-  pointer-load codegen; graph-only construction, no `operator*`/raw accessor). Every public
-  `graph_t` taker — `read` / `write` (both overloads) / `await` / `assign` / `propagate` /
-  `set_delivery_mode` / `history` / `read_subscribers` / `subscribe_wire` / field-write —
-  now takes a `vertex_handle_t`; `find` returns `std::optional<vertex_handle_t>`;
-  `ensure_vertex` / `register_vertex_key` and the `child_factory_t` return
-  `result_t<vertex_handle_t>`. `register_vertex(const path_t&, …)` is now **infallible**,
-  returning a `vertex_handle_t` directly and aborting on a `PATH_IN_USE` collision (a source
-  bug on a literal path, like `path_t(std::string_view)`) — the pervasive
-  `*g.register_vertex(...)` unchecked-deref idiom is gone. A fallible
-  `try_register_vertex(const path_t&, …) -> result_t<vertex_handle_t>` covers genuine
-  runtime-string sites. Added `settings(vertex_handle_t)` to read a vertex's QoS settings
-  through the handle. Migration: drop the `*` on `register_vertex` and change held
-  `vertex_t*` to `vertex_handle_t` (or `auto`); use `try_register_vertex` where a duplicate
-  path is a real runtime outcome. Wire protocol and conformance vectors unaffected.
-
-### Performance
-
-- **Hardware-dispatched CRC-32C (byte-exact).** `tr::crc::crc32c` / `crc32c_state::feed`
-  (`include/libtracer/crc.hpp`) now route their runtime path through a CPU-dispatched
-  CRC-32C: the SSE4.2 `_mm_crc32_u8/u64` instruction on x86 (selected once via
-  `__builtin_cpu_supports("sse4.2")`), the ARMv8 `__crc32cb/__crc32cd` instruction on
-  aarch64 (`__ARM_FEATURE_CRC32`), and a portable **slice-by-8** table fallback for CPUs
-  with neither. The SSE4.2 intrinsics are confined to a `target("sse4.2")`-attributed
-  function, so the translation unit is **not** built for SSE4.2 and still runs on older
-  CPUs. Compile-time CRCs keep the `constexpr` Sarwate table loop (guarded by
-  `std::is_constant_evaluated`). The hardware, slice-by-8, and Sarwate paths produce
-  **byte-identical** CRCs — the frozen conformance vectors and the CRC-16-CCITT path are
-  unchanged. Header-only (no new translation unit).
-- **Zero-allocation, transparent vertex-key lookup.** `path_key_hash_t` and the new
-  `path_key_eq_t` (`include/libtracer/path.hpp`) are now heterogeneous (`is_transparent`),
-  so `graph_t::find_ptr` keys the vertex map straight off a `std::span<const std::byte>`
-  with **no** owned `path_key_t` copy and **no** FNV re-hash of a fresh vector on every
-  internal by-key lookup (fan-out, ancestor bubble-up, ACL walk, FWD resolve). The by-span
-  hash is byte-identical to the owned-key hash.
-- **Transport receivers snapshotted into a local, re-copied only on change — not per frame.**
-  The TCP / UDP / WebSocket RX loops (`src/transport_tcp.cpp`, `transport_udp.cpp`,
-  `transport_ws.cpp`) took a mutex and copied the `std::function` receiver on **every**
-  inbound frame — and the installed `fwd_router_t` receiver closure exceeds the
-  `std::function` small-buffer, so that copy heap-allocated per frame. Each loop now holds a
-  local snapshot and re-copies it under the lock **only** when `set_receiver` /
-  `set_rope_receiver` set a per-transport `rx_dirty_` flag; the steady-state per-frame cost is
-  one relaxed atomic load, no lock, copy, or allocation. Mid-run receiver swaps still take
-  effect (they set the flag), and UDP no longer re-copies on idle-timeout wakeups.
-
-### Changed
-
-- **Project version derives from the git tag, not a hardcoded number
-  (packaging).** `core/CMakeLists.txt` now sets `project(VERSION …)` from
-  `git describe --tags` (a `vX.Y.Z` tag), falling back to
-  `LIBTRACER_FALLBACK_VERSION` (`0.3.0`) for an untagged checkout — so there is
-  no hardcoded C++ version to drift from the tag. This **supersedes** the earlier
-  pre-release must-fix bundle's hardcoded `project(libtracer VERSION 0.1.0)`
-  (recorded further below) and aligns the reference with the `0.3.0` package
-  manifests (`library.json`, `library.properties`, `idf_component.yml`).
-
-- **The structural TLV descent is unified in `grammar::walk` (ADR-0048 §1
-  completion — internal).** ADR-0048 unified the header *grammar*
-  (`parse_header`); the open-node stack machine that turns headers into a tree
-  was still hand-written twice (`frame.cpp decode` and `tlv_arena.cpp
-  decode_into`), held equal only by the decode↔decode_into equivalence test. It
-  now lives once in `grammar::walk`, driven by a per-decoder sink (owning-tree vs
-  pre-order arena). Recursion-free and depth-capped as before; the walk's cursor
-  stack draws from a caller-supplied `memory_resource`, so the slab-bound
-  terminus decode stays heap-free. Public `decode` / `decode_into` signatures and
-  output are byte-identical (verified: the equivalence + reject-parity test over
-  every conformance vector, plus the rope-decode fuzzer, pass under ASan/UBSan).
-
-- **`field_write` is the single SUBSCRIBER admission door (ADR-0049 — breaking).**
-  `graph_t::add_remote_subscriber` is retired; the FWD resolver's wire append now
-  enters `graph_t::subscribe_wire(v, source_view, return_route, link)`, which parses
-  the SUBSCRIBER TLV ONCE (the resolver's parallel `delivery_compact` parse is gone)
-  and lands in the same internal admission step as every other door. Deliberate
-  behavior alignment, uniform across sugar / field-write / wire subscriptions:
-  the SUBSCRIBE ACL gate and the transient-local (`durability == 1`) LKV latch now
-  apply at every door — a LOCAL callback/target subscriber receives the latched
-  value at subscribe exactly as a remote one always did. The `subscribe(src, target)`
-  sugar now encodes a `SUBSCRIBER{PATH}` TLV through the field-write door, so its
-  edge reads back from `:subscribers[]` byte-identically to a wire-made one
-  (previously sugar edges were invisible to `:subscribers[]` reads).
-
-### Added
-
-- **CMake install/export — `find_package(libtracer)` now works (release
-  packaging).** `core/` gains `install(TARGETS … EXPORT)`, header installation,
-  and a generated package config (`libtracerConfig.cmake` +
-  `libtracerConfigVersion.cmake`, `SameMinorVersion` compatibility for the pre-1.0
-  API), so a downstream consumes the core with
-  `find_package(libtracer 0.3 REQUIRED)` and
-  `target_link_libraries(app PRIVATE libtracer::libtracer)` instead of
-  source-vendoring the tree. Gated on `LIBTRACER_INSTALL` (default: on only when
-  libtracer is the top-level project), so an embedding parent that
-  `add_subdirectory()`s core never inherits install rules. The optional
-  `libtracer_quic` module is intentionally not part of the installed package yet
-  (its imported-`msquic` dependency can't be faithfully re-exported — a follow-up).
-  The static-library artifact now ships as **`libtracer.a`** (target `OUTPUT_NAME
-  tracer`), not the double-prefixed `liblibtracer.a`, so a non-CMake consumer links
-  `-ltracer`; CMake consumers use the `libtracer::libtracer` imported target and
-  are unaffected by the file name. A namespaced `libtracer::libtracer` **alias** is
-  also defined in the build tree, so an `add_subdirectory()` / `FetchContent`
-  consumer links the exact same target name as a `find_package` consumer.
-
-- **`posix_endpoint.hpp` — the shared POSIX recv-thread/endpoint scaffold
-  (internal).** `posix_endpoint_t` is a protected base owning the `stop_` flag +
-  receive `thread_` (with `start()` / `stop_and_join()`) and the 100 ms
-  shutdown-responsive socket idioms (`set_rcv_timeout` / `poll_readable` /
-  `poll_accept`) that `tcp`/`udp`/`ws` (server + client) each open-coded. The
-  teardown invariants (stop-and-join before releasing thread-touched resources;
-  reset the fd under the write mutex before `::close`) are documented once on the
-  base. No public transport API or wire behavior changes; the transports' own
-  fds, receivers, counters, and write mutexes stay where they were. Also
-  concentrates the thrice-cloned DIAL/LISTEN factory boilerplate in
-  `transport_vertex.cpp` into `make_checked` / `dial_or_listen` helpers.
-
-- **`security_acl.hpp` — the pure ACL policy seam (ADR-0050).** ACE evaluation
-  leaves `graph.cpp`'s anonymous namespace for a pure per-target policy:
-  `allow_only_policy_t` (the ALLOW-only MCU profile, the default) and
-  `full_acl_policy_t` (ordered first-match-per-bit with DENY), selected at build
-  time via the new CMake option `LIBTRACER_ACL_FULL` (ADR-0047 §1 — a
-  target-configuration change, never an edit to `graph.cpp`). The typed ACE
-  surface lands with it: `parse_acl<Policy>()` (strictness follows the policy —
-  ALLOW-only rejects DENY at write time) and `encode_acl()` (replaces the
-  hand-rolled ACE byte builders in `acl_test`/`subtree_test`). `ace_t` gains a
-  leading `type` field (`ace_type_t::ALLOW`/`DENY`). Effective-ACL semantics
-  (ADR-0020) are unchanged; the graph still owns the ancestor walk — the
-  ADR-0050 cached effective-ACE merge is the follow-up behind the same
-  interface.
-
-- **`length_prefix_framer` exposes the shared framing-rule kernel.** New public
-  statics `effective_cap(backend, max_frame)` (the RX cap =
-  `min(max_frame, backend.max_segment_size())`) and
-  `on_prefix(backend, cap, len)` → `prefix_decision_t`
-  (`EMPTY` / `MALFORMED` / `DROP` / `ACCEPT{seg}`), plus a public `kPrefixBytes`.
-  These are the per-prefix rules `feed()` already applied, now callable by
-  pull-mode readers: `tcp_transport_t` consumes them directly instead of
-  open-coding the identical logic, while keeping its direct-into-segment body
-  read (ADR-0042 §2/§4 — chunk-feeding `feed()` there would add a copy).
-  Behavior on the wire is unchanged.
-
-- **`path_t(std::string_view)` — a parse-once constructor for literal paths (ADR-0054).**
-  `path_t p("/sensor/temp");` parses the string ONCE; hold `p` and reuse it across
-  operations (the graph API takes `const path_t&`, so a held path never re-parses on the
-  hot path). `explicit`, and **infallible by hard-abort** — a malformed *literal* is a
-  source bug, so it `std::abort()`s rather than returning a `result_t` the caller would
-  `*`-deref unchecked (no exceptions; usable under `-fno-exceptions`). Use the fallible
-  `path_t::parse` for a genuine RUNTIME string. This retires the repo-wide
-  `*path_t::parse("…")` unchecked-deref idiom at 168 literal call sites (the two
-  runtime-string sites keep `parse` + a check). `path_t() = default` is restored.
-
-### Changed
-
-- **`fwd_router_t::on_reply` is now rope-native (ADR-0055 — breaking).** The reply sink
-  changes from `std::function<void(const wire::tlv_t&)>` to
-  `std::function<void(const view::rope_t&)>`. The router no longer decodes or flattens a
-  terminating `FWD{REPLY}` on the consumer's behalf — a rope-delivered reply reaches the
-  sink zero-copy, and the sink materializes on demand: `reply.materialize()` yields the
-  contiguous bytes (a single-link reply — the common case — is returned zero-copy, no
-  alloc; only a multi-link reply pays one flatten), which feed `wire::decode` for the
-  eager tree (the ADR-0052 escape hatch, now at the consumer). Migration for an existing
-  `[](const tlv_t& r){ … wire::encode(r) … }` sink: take
-  `[](const view::rope_t& r){ const view::view_t m = r.materialize(); const auto b =
-  m.bytes(); … }` — hold `m` while reading its span; this also drops the old
-  decode-then-re-encode round-trip. Deletes the `on_frame_rope` whole-frame flatten for
-  replies; `tlv_t` and the ADR-0041 §2 span-arena contract are untouched. A follow-on
-  (ADR-0055 §2/§3) makes the **control-frame** egress (`ADVERTISE` / `COMPACT` /
-  `HANDLE_NACK`) rope-native too — the label is read off the rope and only the child
-  sub-rope a handler needs contiguous (the route to re-encode, the payload to store) is
-  materialized — which **deletes the `on_frame_rope` whole-frame flatten entirely**,
-  completing the ADR-0053 ⑥ flatten sweep for the net plane. The only flattens left on the
-  receive path are the legitimate span-tier decodes on the contiguous `on_frame` path and
-  the on-demand payload/route sub-rope materializes at the control egress/store boundary.
-
-- **Vertex value operations split into `assign` + `propagate`; `write` retained as
-  their composition (RFC-0008 — breaking).** `graph_t` now exposes the two irreducible
-  operations a `write` was hiding: `assign(v, value)` performs only the state transition
-  (swap the last-known-value, append the stream ring, bump the write sequence, mark the
-  vertex for the next sweep) and delivers **nothing**; `propagate(v)` performs only the
-  edge transition — it delivers `v` (always — the argument is the explicit target) and
-  sweeps its subtree, flushing the descendants assigned since the last covering sweep in
-  *O((pending + unconditional)-in-subtree)*. `write(v, value)` stays as the eager
-  convenience (assign, then a targeted delivery of the written vertex), which is exactly
-  a `FWD{WRITE}` terminus, so existing callers are unaffected — but nothing fans out from
-  `assign` itself.
-- **`delivery_mode` redefined value-agnostic and moved per-vertex (RFC-0008 — breaking).**
-  No longer a per-subscriber value filter — now a per-vertex policy governing whether an
-  *ancestor's* `propagate` sweep includes the vertex: `IF_NEWER` (default — included only
-  if assigned since the last covering sweep, the structural coalescing flush),
-  `UNCONDITIONAL` (always — a sweep-driven keepalive), `EXPLICIT` (never by an ancestor;
-  deliverable only by a direct `propagate` on the vertex). Set via the new
-  `graph_t::set_delivery_mode`. The `delivery_mode_t mode` parameter is gone from
-  `subscribe` / `add_remote_subscriber` (a subscription no longer carries a delivery
-  policy), and `delivery_mode_t`'s values are now `IF_NEWER` / `UNCONDITIONAL` /
-  `EXPLICIT`.
-
-### Removed
-
-- **Value-based delivery filtering (`delivery_mode_t::ON_CHANGE` byte-diff) and the
-  throttle (`THROTTLED` / `min_interval_ns` / `keepalive_ns`) (RFC-0008).** The runtime no
-  longer compares stored bytes (or wall-clock) to decide delivery — a vertex never parses
-  its value (ADR-0053 §1), so what counts as "changed" is an application judgement, not the
-  graph's. Selective delivery is now structural (the write-sequence sweep above). The
-  `subscriber_t::mode` / `last_delivered` fields and the `rope_bytes_equal` /
-  `rope_snapshot_bytes` helpers are gone. On the wire, `SUBSCRIBER.qos_settings` loses
-  `delivery_mode` / `min_interval_ns` / `keepalive_ns` (reference/05); `delivery_compact`
-  (label compaction) is orthogonal and retained.
-
-### Added
-
-- **`tr::view::rope_t` small-buffer inline storage + `only()` / `materialize()`
-  (`rope.hpp`, ADR-0053 §6).** A `rope_t` now keeps its first two links in inline
-  storage, so a single-link value (or a two-link head+payload) allocates nothing for
-  the chain — the third link spills it to the heap. This is the trivial-case cost
-  guard that lets the L4 graph store rope values without a per-write regression: a
-  scalar write is still one allocation (`make_shared<rope_t>`), what the old `view_t`
-  slot cost. Two consumer-facing accessors make the consumption form explicit:
-  `only()` returns the sole link (asserts single-link, zero copy — for callers that
-  know the value is contiguous), and `materialize()` returns the rope as one
-  contiguous `view_t` (zero copy when single-link, one flatten copy otherwise —
-  distinct from `flatten()`, which always copies). Locked by `tests/rope_test.cpp`,
-  which structurally asserts 1–2 link ropes stay inline and the 3rd spills.
-- **`tr::wire::tlv_view_t` (`tlv_view.hpp`) — the lazy rope-backed decode view
-  (ADR-0053 §1).** What a rope-delivered frame becomes on the decode side:
-  `tlv_view_t::over(rope)` anchors the bounds (root header, CRC **deferred**, exact
-  `total == rope size`) and everything after is on-demand — `children().next()`
-  parses exactly one child header per step, `body()`/`wire()` hand out refcounted
-  subropes (zero copy, links keep their segments alive past the transport read
-  loop — the owning tier, a scoped ADR-0041 §2 revision that leaves the span arena
-  untouched), `verify()` checks *this* TLV's CRC trailer at access time (fully lazy
-  validation, ADR-0053 §4; endpoints needing atomicity use verify-all-then-apply),
-  `timestamp()` reads the trailer, and `materialize()` is the single explicit copy
-  point (flatten + eager `decode` → `{flat, tlv_t}`). Own TU (`tlv_view.cpp`);
-  a span-only target never instantiates the lazy tier. Gated by a lazy-vs-eager
-  differential test and a full-lazy-walk mode in the rope fuzzer.
-- **`tr::view::rope_t::subrope(off, len)` (`rope.hpp`)** — the `[off, off+len)`
-  sub-range as its own rope: covering links trimmed via `view_t::subview`, so the
-  result refcounts exactly the segments its window touches (chaining, no copy).
-  The region primitive of the lazy decode tier.
-- **`tr::wire::grammar::crc_check_t` (`grammar.hpp`)** — CRC-trailer policy for
-  `parse_header`: `VERIFY` (the default — every pre-existing caller unchanged) or
-  `DEFER` (sizing/bounds validated, payload never walked) for the lazy tier, so
-  stepping over a sibling costs O(header), not O(payload).
-
-- **`tr::wire::emit_header` (`tlv_emit.hpp`)** — the single home of the TLV header
-  byte layout (`<type> <opt> <length>`, ADR-0048 §3). `emit_tlv` now delegates to it
-  (still auto-widening `LL` for an oversize body), and `frame.cpp`'s `encode` routes
-  its formerly hand-rolled header push through it (respecting the `tlv_t`'s existing
-  `opt.ll`) — byte-identical output (conformance-gated), retiring the last hand-rolled
-  header emission.
-
-- **Rope-aware grammar: `tr::wire::validate_rope` + the rope byte-source cursor
-  (ADR-0048 §1).** `validate_rope(const view::rope_t&) -> std::expected<void, err_t>`
-  (`rope_decode.hpp`) runs the one grammar core (`grammar::parse_header`) over a
-  scatter-gather rope through a new `grammar::rope_cursor`, so CAN reassembly / WS
-  fragments can be **validated without flattening** — a header or trailer straddling
-  a link boundary is stitched byte-by-byte, and a CRC-covered payload is fed
-  link-by-link. It reaches the byte-for-byte identical verdict (and `err_t`) as
-  `decode(flatten(rope))` for every adversarial split, gated by a differential test.
-  Every link must be HOST (a device link is rejected `FRAME_INVALID`). The rope
-  cursor lives in its **own TU** (`rope_decode.cpp`) so a span-only target never
-  instantiates it. **Structure + CRC only** — materializing a rope into a `tlv_t` /
-  arena node is the ratification-gated sink-type follow-on (both sink node types
-  hold a borrowed contiguous `std::span` that cannot name a straddling payload,
-  ADR-0041 §2).
-- **`tr::crc::crc32c_state` / `tr::crc::crc16_ccitt_state` (`crc.hpp`)** — running
-  CRC accumulators (feed contiguous chunks, then read `value()`) that are now the
-  single home of the CRC init/final-xor constants; the existing single-/two-span
-  `crc32c`/`crc16_ccitt` overloads delegate to them (byte-identical), and the
-  grammar's incremental CRC over rope links uses them instead of open-coding the
-  constants a third time.
-
-- **Per-connection receive frame cap via `:settings max_frame` (kMaxFrame→:settings,
-  tcp first).** `tr::net::conn_settings_t` gains a `max_frame` field (parsed from a
-  `max_frame` SPEC `:settings` key), and `tcp_transport_t`'s constructors gain a
-  trailing `std::size_t max_frame = 0` (`0` = the protocol default `kMaxFrame`,
-  16 MiB). The receive cap is `min(max_frame, backend.max_segment_size())` — a
-  connection can **tighten** its accepted frame size below the protocol ceiling
-  (e.g. a heap-backed host connection wanting a hard cap without a bounded pool),
-  but never raise it. Behavior-preserving default (unset ⇒ `kMaxFrame`, exactly
-  the #216 behavior). The send-side `kMaxFrame` check is unchanged (it is the
-  peer's limit, not the local receive cap). **`quic` and `webtransport` now honor
-  the same `:settings max_frame`** — a trailing `std::size_t max_frame = 0` on their
-  constructors flows through the pImpl to the shared `length_prefix_framer`, and
-  their factories pass `settings.max_frame` — so all three length-prefix transports
-  cap uniformly.
-
-- **`tr::net::length_prefix_framer` (`length_prefix_framer.hpp`)** — the
-  u32-LE length-prefix stream reassembler extracted from the **byte-for-byte
-  identical** RX state machines `transport_quic` and `transport_webtransport` each
-  open-coded (review finding #4, self-labeled "verbatim"). A chunk-fed state
-  machine: each complete frame is reassembled into ONE exactly-sized refcounted
-  segment from the caller's backend (ADR-0042 §2/§4), an `alloc` failure is
-  backpressure (drain + a per-chunk `dropped` count), and an oversize prefix is
-  `malformed` (the caller shuts the peer down). It carries **no msquic type, no
-  atomic, no connection handle** — the transport keeps its counters/shutdown and
-  drives them from the per-chunk `result_t` — so it is unit-tested directly
-  (`length_prefix_framer_test`, 11 cases incl. split prefix/body, multi-frame,
-  empty records, oversize, backpressure resync, reset) in the default build
-  without a live QUIC connection. Behavior-preserving for both transports.
-
-- **`tr::wire::opt_t::without_trailer()`** — returns the `opt` with the trailer
-  bits (TS/CR/CW/TF) cleared, keeping only the structural bits (PL/LL). It
-  replaces the raw `opt & 0x48` mask (`kStructOptMask`) that `op_resolve.cpp`'s
-  ADR-0041 §4 trailer-sliced copy open-coded — the third representation of the
-  `opt` bitfield (review finding #7) is gone; there is now one typed representation.
-  Byte-identical to the retired mask for any validated opt byte (compile-time
-  asserted). Behavior-preserving (byte-exact under conformance + the FWD suites).
-
-- **One wire-grammar core behind a chunk-cursor seam (ADR-0048 §1, first
-  increment).** The TLV header/trailer grammar — `type == 0x00` reject,
-  reserved-bit reject, `LL` length width, trailer sizing, the two-span CRC verify
-  — now lives **once** in `grammar.hpp`'s `tr::wire::grammar::parse_header`, read
-  through a `span_cursor` byte-source seam. Both materializing decoders delegate
-  to it: the owning `tlv_t` tree (`frame.cpp` `decode`) and the terminus arena
-  (`tlv_arena.cpp` `decode_into`). Previously the grammar was **forked**
-  (`parse_one` vs the arena's `parse_header`, ~40 lines held byte-for-byte equal
-  only by the `decode`↔`decode_into` equivalence test — every future rule a
-  two-file edit; review finding #7). **Behavior-preserving** (byte-exact under the
-  conformance vectors + the equivalence test); the two decoders' iterative walks
-  stay distinct (sinks differ). The cursor seam is where the ADR-0048 rope cursor
-  (rope-aware decode) plugs in next. Net Cortex-M0 footprint: **−296 B** (the two
-  forked parse functions fold to one instantiation).
-
-- **Build-time-closed backend set + tag dispatch for segment release (ADR-0047
-  §2, first increment).** `segment_t` now carries a `tr::mem::backend_tag`
-  (inherited from its backend like `space`), and `segment_ptr_t::reset` reclaims
-  through `tr::mem::destroy_dispatch` — a `switch` to a devirtualized (`final`-
-  class, qualified) direct call per linked backend, with the backend's virtual
-  `destroy` as the fallback for any unlisted tag (so dispatch is identical to the
-  prior `backend->destroy` for every backend; **behavior-preserving**, validated
-  under ASan/TSan + the full suite). `mem_backend_t` gains a `virtual tag()`;
-  `heap_backend_t` is now a public type in `mem_heap.hpp` (was TU-local) so the
-  dispatch can see it. A target that links only `mem_pool` defines
-  `-DLIBTRACER_BACKEND_SET_POOL_ONLY` and the dispatch **folds to a single direct
-  call** (the MCU single-member set). The follow-up that inlines the dispatch
-  into `reset` (removing the small out-of-line seam — currently ~+20 B on the
-  Cortex-M0 sentinel) needs the `mem_pool`↔`segment` header decouple, tracked for
-  the next increment.
-
-- **L0 module-set `constexpr` traits + `tr::mem::transfer` (ADR-0047 §2, second
-  increment).** Each concrete backend now carries compile-time contracts as
-  `static constexpr` members in place of prose: `needs_cache_ops` (does a transfer
-  need the DMA cache hooks), `is_isr_safe` (`alloc`/`destroy` callable from an ISR
-  — `mem_pool` yes, `mem_heap`/`mem_borrowed` no), and `owns_bytes` (bytes
-  backend-owned and thus durably storable — false for a borrow). New
-  **`tr::mem::transfer(seg, host, io_dir_t)`** is the tag-dispatched host↔device
-  byte-mover: a host backend `memcpy`s (bracketed by `before_io`/`after_io` only
-  when `needs_cache_ops`, so the bracket folds away at compile time on cacheless
-  cores — the traits' and the I/O hooks' first in-tree consumer, review finding
-  #8); a `DEVICE` backend (`mem_cuda`) routes to `cudaMemcpy` + the `after_io`
-  stream barrier. Single-member (`-DLIBTRACER_BACKEND_SET_POOL_ONLY`) builds fold
-  the transfer dispatch to one direct call. No Cortex-M0 footprint delta (the
-  sentinel doesn't call `transfer`; `--gc-sections` drops it, traits are
-  compile-time).
-
-### Removed
-
-- **`tr::view::cuda_copy_from_host` / `cuda_copy_to_host`** (public API, CUDA-only
-  build): retired in favor of the general `tr::mem::transfer(seg, host, io_dir_t)`
-  which subsumes both directions (`CPU_TO_DEVICE` / `DEVICE_TO_CPU`) and every
-  host backend (ADR-0047 §2). `tr::view::cuda_alloc` is unchanged.
-
-- **`tr::wire::key_view_t` — canonical-key NAME navigation (`key_view.hpp`).** One
-  locus for walking a vertex-map key (the concatenated NAME-TLV encodings):
-  `last_segment` / `parent` / `is_ancestor_of` / `child_record_under` /
-  `split_levels`. The L4 graph previously open-coded this walking across ~seven
-  sites in `graph.cpp` (last-segment, parent, ancestor/child, level split); those
-  now funnel through the module. Behavior-preserving — no wire or existing-API
-  change beyond the new header; contract pinned by `key_view_test.cpp`.
-
-- **Stateless transport-peer enumeration + transparent per-peer FWD (ADR-0044,
-  Brick C).** New kind-neutral bus capability on the transport seam:
-  `tr::net::bus_link_t` (`enumerate_peers` / `peer_link` / `set_peer_receiver`)
-  and `transport_t::bus()` (default `nullptr`). `child_registry_t::by_name` now
-  falls back to asking each bus child to resolve an unknown segment as a live
-  peer, and `fwd_router_t::add_child` installs a peer-named receiver on a bus
-  link — so an announced bus peer's name is a routable next-hop segment and
-  replies route back per-peer, with zero stored routing state. `transport_can`
-  implements the capability: an insert-only last-heard peer table (one entry per
-  distinct node id; `peer_ttl` silence expiry — new
-  `transport_can_config_t::peer_ttl`, default `kCanDefaultPeerTtl`), peers named
-  `n<node-id>`, a join-time **hello** advertise, and **directed** groups (the
-  module-internal advertise framing is now format `0x02`: an 18-byte header with
-  an explicit `target_node`; `advertise_t` gained `target` and
-  `kCanBroadcastNode`). New `can_transport_factory()` registers a `kind = "can"`
-  connection type (CAN-private config — `ifname`/`node`/`version`/`fd`/`path`/
-  `peer_ttl_ms` — parsed by the factory from the raw config TLV, per the
-  ADR-0043 §5 leanness ruling). On the graph side, `handlers_t` gained
-  `on_children` (a synthesized `:children[]` listing hook honored for any role)
-  and `graph_t` now serves the **`:children[]` field READ** (member enumeration:
-  a `POINT` of `POINT{NAME}` members — the read dual of the SPEC-creating
-  append), locally and through the FWD terminus; `transport_vertex_t` wires
-  `on_children` for any bus-capable connection so `/net/<conn>:children[]`
-  lists the currently-audible peers without creating any vertex.
-
-- **Subtree subscriptions, branch-write decomposition, write-creates
-  (RFC-0005).** Every subscription now observes writes to its vertex AND to any
-  descendant: a write fans out to subscribers at the vertex and at each ancestor
-  ("vertical bubbling"), delivering the written TLV as-is (local view clone /
-  remote return-route FWD — unchanged machinery). The idle write path stays
-  near-free — per-vertex listener counters gate the ancestor walk on one relaxed
-  atomic load; the new `graph_t::ancestor_walks()` accessor exposes the walk
-  count for tests/benches. A write whose payload is a `POINT` (`0x07`) tree
-  rooted at the target vertex **decomposes**: each value-carrying node lands at
-  the corresponding descendant vertex as a refcount SUBVIEW of the written frame
-  (zero copy), missing vertices are created on the way, and each covered
-  subscription point is notified once with its slice. New
-  `graph_t::ensure_vertex(key, caller)` implements **write-creates** (`mkdir -p`,
-  CREATE-ACL-gated on the nearest existing ancestor).
-
-### Changed
-
-- **The L4 graph value type is `tr::view::rope_t` (ADR-0053 §6 / step ④a) —
-  breaking.** A vertex's stored value, its stream history, and subscriber fan-out
-  now hold ropes, so a chunked stream (e.g. RTSP fragments reassembled by a
-  transport) is stored and drained link-by-link with no per-chunk copy; a scalar is
-  the single-link trivial case (unchanged cost, guarded by the new inline storage).
-  The data API migrates rename-and-migrate (the #230 rope-receiver precedent,
-  pre-1.0): `graph_t::read` / `await` / `read(v, field)` / `read(path)` /
-  `await(path)` now return `result_t<rope_t>`; `history` returns
-  `result_t<std::vector<rope_t>>`; `write` / the field-write overload / `write(path)`
-  take `rope_t` (an existing `view_t` caller compiles unchanged via the implicit
-  `view_t → rope_t`); `handlers_t::on_read` returns `result_t<rope_t>` and `on_write`
-  takes `const rope_t&`; `subscribe(callback)` / `subscriber_t::callback` take
-  `const rope_t&`; and `set_remote_delivery_sink`'s value is `const rope_t&`. A
-  consumer needing contiguous bytes calls `rope_t::only()` (single-link, zero copy)
-  or `materialize()` — the consumption form is now legible in the type; there is no
-  silent-flattening parallel view API. The [ADR-0042](../docs/adr/0042-refcounted-receiver-seam-view-delivery.md)
-  §3 referenced store generalizes to *subrope into the slot*. ON_CHANGE compares the
-  new value against the last-delivered snapshot across links without flattening. One
-  documented interim: `deliver_remote` materializes a multi-link value to contiguous
-  bytes until step ⑤ makes the emission path scatter-gather.
-- **WS supports RFC 6455 fragmented messages and delivers ropes (ADR-0053 §5 /
-  step ②).** Both `transport_ws_server` and `transport_ws_client` now reassemble
-  fragmented BINARY messages — previously a non-final fragment was delivered as if
-  it were a whole frame and CONT frames were dropped — and join the owning tier:
-  `set_rope_receiver` / `delivers_ropes() == true`, each completed message a rope
-  with **one owning link per fragment** (reassembly is chaining, never a flat
-  memcpy; the per-fragment copy out of the reused connection buffer is the single
-  legitimate substrate-boundary copy). Control frames (PING) interleave mid-message
-  per RFC 6455 §5.4; a BINARY mid-assembly (protocol error) restarts the assembly;
-  a stray CONT is dropped. The span tier is unchanged for unfragmented messages
-  (borrowed, zero-copy) and pays a single flatten for fragmented ones.
-  `ws::encode_frame` / `ws::encode_client_frame` gain a trailing `bool fin = true`
-  (existing callers byte-identical).
-
-- **CAN reassembly delivers ropes (ADR-0053 §5 / step ③).** `bus_link_t` gains the
-  owning peer-named seam — `peer_rope_receiver_t` / `set_peer_rope_receiver`
-  (default no-op, same honesty rule as `set_rope_receiver`) and
-  `bus_link_t::delivers_ropes()` — and `transport_can` implements it: a completed
-  group crosses the seam as the rope its reassembly already built (one refcounted
-  owning link per slice), with CAN-FD DLC padding trimmed by **shortening the tail
-  link** (`rope_t::subrope`), never by flattening. The span-tier sinks
-  (`set_peer_receiver` / `set_receiver`) still receive contiguous bytes and now pay
-  their single flatten inside `deliver()` — the legitimate bridge-boundary copy —
-  instead of every delivery paying it. `fwd_router_t::add_child` prefers the owning
-  bus seam when available. Byte-exact delivery unchanged (existing round-trip /
-  DLC-padding tests untouched and passing).
-
-- **The owning delivery seam is rope-typed (ADR-0053 §5 / ADR-0042 generalized).**
-  `transport_t::view_receiver_t` / `set_view_receiver` / `delivers_views()` are now
-  `rope_receiver_t` (`std::function<void(view::rope_t)>`) / `set_rope_receiver` /
-  `delivers_ropes()` — "delivers views" and "delivers ropes" are ONE capability
-  (CONTEXT.md §ingress rope delivery), a contiguous frame being the trivial
-  single-link rope. All four owning transports (tcp/udp/quic/webtransport) deliver
-  exactly the single-link ropes their old views were (behavior-preserving);
-  `fwd_router_t` routes a single-link rope over the identical zero-heap span path
-  as before, and flattens a multi-link rope ONCE (the documented ADR-0053 interim
-  recipe, removed when partial-path routing lands). This unblocks CAN/WS
-  reassembly delivering their scatter-gather frames as the ropes they already are.
-
-- **The stream transports' receive frame cap is now the injected backend's real
-  capacity** — `min(kMaxFrame, backend.max_segment_size())` (kMaxFrame→pool-bound,
-  first slice). A length prefix claiming more than the rx backend could ever
-  allocate (e.g. a bounded `mem_pool`'s slot) is now rejected up front as
-  malformed, so an undeliverable frame is never drained (the no-synthetic-limits
-  doctrine: the bound is the injected resource, not just a magic constant). The
-  cap lives in `length_prefix_framer::feed` (so `transport_quic`/`transport_webtransport`
-  get it with no change) and inline in `transport_tcp`'s receive loop. **No
-  regression for heap-backed connections** (`max_segment_size()` ≈ unbounded ⇒ the
-  cap stays `kMaxFrame`). Full removal of `kMaxFrame` (a per-connection `:settings`
-  override) is a follow-up.
-
-- **`tr::view::over_bytes` returns `std::optional<view_t>`** (was `view_t`,
-  review finding #9 / L1 contracts). It no longer conflates the two outcomes an
-  unowned `view_t` used to share: **`std::nullopt`** is an allocation failure the
-  caller maps to BACKPRESSURE; an **engaged, empty** view is a legitimately-empty
-  input span. The call sites (graph read_schema/read_acl/read_children, the FWD
-  resolver's `own_tlv`, `fwd_router` local delivery, `transport_vertex`,
-  `transport_can`, and the two heap benchmarks) branch on the optional instead of
-  hand-disambiguating an empty view. Behavior-preserving (each site's prior
-  failure semantics kept).
-
-- **CAN reassembly rehomed `tr::mem::mem_can_reassembly_t` →
-  `tr::net::can_reassembly_t` (ADR-0048 round 2).** The header moves
-  `mem_can_reassembly.hpp` → **`can_reassembly.hpp`** and the type moves to
-  **`tr::net`**, beside `transport_can`. This resolves a self-admitted layer
-  inversion — an L0 (`tr::mem`) type that referenced the L1 `rope_t` it assembles;
-  the reassembly is a transport-plane concern that composes L1 views, like any
-  transport. The two internal `std::map`s become `std::pmr::map`s over an
-  **injected `std::pmr::memory_resource`** with a **config-bounded live-group
-  count** (evict-oldest + a `dropped_groups()` counter), so a constrained node
-  degrades by a bounded drop, never OOM (the no-synthetic-limits doctrine). The
-  defaults — the process heap, unbounded — preserve the prior behavior
-  (verified by the existing `can_frames` / `transport_can` suites); `reassembly_key_t`
-  and `can_origin_id_t` move to `tr::net` with the same shape. Public API change
-  for anyone naming the type directly (transports use it internally).
-
-- **The wire decoders return `tr::wire::err_t` (error.hpp), not the deleted
-  decode-local `error_t` (ADR-0048).** `decode`, `decode_into`, and `view_as_tlv`
-  now yield the RFC-0002 registry code directly — so `err_path` / `err_severity` /
-  `err_disposition` come for free and there is no parallel decode-only error
-  vocabulary. The four decode outcomes keep their names (`FRAME_TRUNCATED` /
-  `FRAME_INVALID` / `FRAME_CRC_FAIL` / `TLV_NESTING_TOO_DEEP`) and the conformance
-  `ERR:<name>` strings are unchanged; a `std::expected<…, wire::error_t>` in a
-  caller becomes `wire::err_t` (value-compatible, same names). Behavior-preserving.
-
-- **`view_t::subview` / `view_t::bytes()` now assert their bounds preconditions
-  in debug builds** (`sub_offset + sub_length <= length`; `offset + length <=
-  segment size`). Zero release cost — `assert` compiles out under `NDEBUG`, so the
-  Cortex-M0 footprint is unchanged (the sentinel build now passes `-DNDEBUG`, a
-  release profile) — while the fuzz + sanitizer CI catches an out-of-bounds view
-  at its source instead of as a silent over-read. Hardens the L1 window invariant
-  the review flagged as prose-only.
-
-- **The raw-TLV byte emitters moved from `tr::detail` to `tr::wire`
-  (`tlv_emit.hpp`): `emit_tlv` / `emit_name` are now `tr::wire::emit_tlv` /
-  `tr::wire::emit_name`.** They produce wire bytes from wire types (`type_t`,
-  `opt_t`), so they are a codec (L2/L3) concern, not a layer-free `tr::detail`
-  primitive — removing the `tr::detail`-reaches-up-into-`tr::wire` anomaly the
-  architecture review flagged. Pure relocation: identical bytes (conformance
-  vectors unchanged); the LE byte helper `detail::append_le` (byteorder.hpp)
-  stays in `tr::detail`. Update callers `detail::emit_*` → `wire::emit_*`.
-
-- **`transport_can` ingress now filters by protocol-version prefix and ignores
-  self-echoed frames** (frames whose CAN-ID `version` differs from the
-  transport's, or whose `node` equals its own, are dropped before any map/table
-  processing) — the ADR-0030 discovery-layer-versioning band made explicit.
-  `transport_can::send` is unchanged for callers; broadcast sends stamp
-  `target_node = kCanBroadcastNode`. The CAN advertise frame layout changed
-  incompatibly (format `0x01` → `0x02`); it is transport-internal framing
-  (ADR-0030), not the L2 wire spec — all nodes of one bus run one binding
-  version.
-
-- **A data write to a nonexistent path now creates it (RFC-0005 write-creates)**
-  instead of returning `NOT_FOUND` — both the local `graph_t::write(path, …)`
-  and the remote `FWD{WRITE}` terminus (`op_resolver_t`). `:field` writes,
-  `read`, and `await` on a nonexistent vertex keep `NOT_FOUND`. A `POINT`
-  payload written to a stored-value/stream vertex is now a branch write
-  (decomposed) rather than an opaque store; handler-role vertices still receive
-  it as-is via `on_write`.
-- **`socketcan_link_t` moved to its own translation units — the last in-source
-  platform `#ifdef` is gone** (#183). `core/src/transport_can.cpp` is now 100%
-  portable (it talks only to the `can_link_t` seam); the Linux `PF_CAN`
-  implementation lives in `core/src/socketcan_link.cpp` and the always-off
-  stub in `core/src/socketcan_link_stub.cpp`, selected by the build system
-  (`CMAKE_SYSTEM_NAME`), per the no-feature-macro ruling. No API change; the
-  `transport_can.hpp` doc comment now states the build-system selection, and
-  platform ports (the ESP-IDF component's `twai_link_t`) implement the same
-  seam in their own tree.
-- **`udp_transport_t` RX is now bounded by the injected backend and keeps its
-  scratch off the recv-thread stack** (#183). RX segments are sized
-  `min(kMaxDatagram, backend->max_segment_size())`, so a `pool_t` over an
-  MCU-sized static slab (slot payload ≪ 64 KiB) receives datagrams instead of
-  dropping every one (ADR-0042 backpressure by injection); the legacy
-  borrowed-span path's 64 KiB scratch is allocated lazily on the heap on first
-  use instead of living in the recv thread's stack frame (which would overflow
-  FreeRTOS/pthread stacks on-target). Heap-backed hosts see identical behavior.
-
-### Fixed
-
-- **`route_handle_t::clear_link` data race / use-after-free (leak).** `tables()` and
-  `find_tables` release the registry `shared_mutex` before the caller locks the
-  per-link mutex, so the `link_tables_t&` they return could dangle: `clear_link`
-  `erase`d that registry entry, and a concurrent `ensure_egress`/`bind_ingress`
-  mid-write then operated on a destroyed `link_tables_t` — a use-after-free that
-  orphaned the egress buffer (a leak LeakSanitizer intermittently caught in the
-  `fwd_fanout` writer-vs-clear stress). `clear_link` now **empties the entry in
-  place** under the per-link mutex instead of erasing it, leaving `links_`
-  insert-only so every handed-out table reference is stable for the object's
-  lifetime (`std::map` nodes never move). Semantically identical (cleared bindings,
-  allocator restart at label 1, counts) — regression-covered by `route_handle_test`
-  and the now-deterministic `fwd_fanout` concurrency test (100× ASan / 40× TSan clean).
-
-- **v0.1 release must-fix bundle (pre-release hardening).** The CMake project now
-  declares its version (`project(libtracer VERSION 0.1.0 CXX)`), aligning the C++
-  reference with the `0.1.0` TypeScript packages. Fixed the two `-Wunused-result`
-  warnings in `socketcan_link_t::write_raw` (`core/src/transport_can.cpp`): the
-  `::write` return is now checked and a failed/short write drops the frame
-  best-effort, mirroring the RX side's skip-and-continue policy. A full build is
-  warning-free again.
-
-### Added
-
-- **ADR-0043 Phase B — `webtransport_transport_t`, the WebTransport-over-HTTP/3
-  endpoint in the `libtracer_quic` module** (new public header
-  `transport_webtransport.hpp`; NOT in the `tracer.hpp` umbrella; same module
-  target — one msquic investment serves QUIC and WebTransport, and the core
-  library still has **zero** msquic/H3 references). LISTEN mode serves browsers:
-  H3 SETTINGS advertising extended CONNECT (RFC 9220), H3 datagrams (RFC 9297)
-  and ENABLE_WEBTRANSPORT/WT_MAX_SESSIONS; the extended CONNECT
-  (`:method=CONNECT, :protocol=webtransport`) answered with 200; then ONE
-  WebTransport bidirectional stream (the browser's
-  `createBidirectionalStream()`) carrying the SAME 4-byte u32-LE length-prefix
-  framing as `tcp_transport_t`/`quic_transport_t`, with ADR-0042 owning view
-  delivery and backpressure. DIAL mode implements the client half of the same
-  handshake (self-contained C++ e2e; native clients). The H3/QPACK layer is a
-  deliberately minimal, module-private codec (`src/wt_h3.hpp`: SETTINGS+HEADERS
-  frames, zero-dynamic-table QPACK with the static-table subset, Huffman
-  decode-only — no ls-qpack, nothing vendored; the subset's sufficiency is
-  documented in the header and pinned against RFC vectors). Registered via
-  `webtransport_transport_factory()` as kind `webtransport`, with the
-  kind-PRIVATE `cert`/`key` config keys (the ADR-0043 §5 leanness ruling —
-  `conn_settings_t` unchanged). New `session_up()` observer reports the
-  extended-CONNECT state. Companion TS package:
-  `@avatarsd-llc/libtracer-webtransport` (browser client, identical framing).
-
-- **ADR-0043 Phase A — `quic_transport_t`, the msquic QUIC transport as a SEPARATE
-  MODULE** (new library target `libtracer_quic` + public header
-  `transport_quic.hpp`; NOT in the `tracer.hpp` umbrella). A host that talks QUIC
-  links the module and registers its factory —
-  `net.register_transport_type("quic", quic_transport_factory())` — through the
-  existing catalog extension seam; a host that doesn't simply never compiles these
-  sources: the core library has **no msquic reference, no feature macro, no `quic`
-  builtin** (open/closed — `transport_vertex` is extended, not modified). The
-  `-DLIBTRACER_WITH_QUIC=ON` CMake option only controls whether the module target
-  is configured (msquic must be installed; OFF by default). One QUIC connection
-  carries ONE bidirectional stream with the SAME 4-byte u32-LE length-prefix
-  framing as `tcp_transport_t` (16 MiB cap; an oversize prefix is malformed —
-  `malformed_rx()` ticks and the connection is shut down). DIAL
-  (`quic_transport_t(host, port, quic_dial_tls_t)`, synchronous handshake; trust
-  via a CA bundle or the DEV-ONLY `insecure_no_verify` flag for self-signed certs)
-  and LISTEN (`quic_transport_t(port, cert_pem, key_pem)`, one inbound peer at a
-  time; ephemeral `0` resolved via `local_port()`). RX reassembles msquic RECEIVE
-  chunks into ONE exactly-sized refcounted segment from the injected
-  `mem::mem_backend_t*` — ADR-0042 owning delivery (`delivers_views() == true`);
-  backend exhaustion is backpressure (frame skipped, `dropped_rx()` ticks,
-  framing sync survives). TX copies each frame ONCE into a heap buffer msquic
-  owns until SEND_COMPLETE (the msquic buffer-lifetime contract — the only
-  library-held buffer); `send(iov)` makes that same single gather copy (msquic's
-  multi-buffer send cannot borrow the seam's call-scoped spans). Link state via
-  the QUIC connection events (`link_up()`). The factory consumes `addr` + `port`
-  (DIAL, dev-grade no-verify TLS) or `port` + the new **`cert`/`key` config keys**
-  (LISTEN). `cert`/`key` are quic-PRIVATE config keys the factory parses ITSELF
-  from the raw config SETTINGS TLV — the shared `conn_settings_t` stays lean with
-  only the universal keys (the ADR-0043 §5 leanness ruling); accordingly
-  `transport_vertex_t::transport_factory_t` now receives
-  `(const conn_settings_t&, const wire::tlv_t* raw_config)` (`raw_config` = the
-  SPEC's config SETTINGS TLV, may be null; the built-ins ignore it). A new
-  `tools/gen-dev-cert.sh` emits a self-signed dev certificate pair. Per-flow
-  streams, RFC 9221 datagrams, and WebTransport are staged follow-ons
-  (ADR-0043 Phase B). CI: a dedicated `quic` workflow builds msquic and runs the
-  full suite + ASan/UBSan + TSan with the module on; default jobs are unchanged.
-
-- **M6 — `tcp_transport_t`, the reliable stream transport** (new public header
-  `transport_tcp.hpp`, included by the `tracer.hpp` umbrella). A TCP `transport_t`
-  with **4-byte u32-LE length-prefix framing** — the prefix is transport framing, NOT
-  part of the TLV; a prefix announcing more than `kMaxFrame` (16 MiB) is malformed:
-  counted via the new `malformed_rx()` and the connection is torn down. Two modes,
-  one class: DIAL (`tcp_transport_t(host, port)`, synchronous connect) and LISTEN
-  (`tcp_transport_t(port)`, one inbound peer at a time — the `transport_ws_server`
-  model; an ephemeral `0` resolved via `local_port()`). The receive thread
-  reassembles partial reads and honors record boundaries on coalesced writes, reading
-  each frame straight into ONE refcounted segment from the injected
-  `mem::mem_backend_t*` (default heap) — ADR-0042 owning delivery
-  (`delivers_views() == true`); without a view receiver the span receiver borrows the
-  same segment bytes. Backend exhaustion is backpressure: the frame is drained off
-  the stream (framing sync survives) and `dropped_rx()` ticks. `send(iov)` puts the
-  prefix as the first iovec entry ahead of the rope's spans — one gathered `sendmsg`,
-  no flatten copy. Reconnect is out of scope (#66 owns link lifecycle). The transport
-  factory gains a **`tcp` builtin** beside `udp`/`ws` (DIAL: `addr` + `port`; LISTEN:
-  `port`), threading the `rx_backend` seam like `udp`.
-
-- **The refcounted receiver seam — transports MAY hand up owning frames, and big WRITE
-  payloads may store zero-copy as frame subviews**
-  ([#173](https://github.com/avatarsd-llc/libtracer/issues/173),
-  [ADR-0042](../docs/adr/0042-refcounted-receiver-seam-view-delivery.md)). New public
-  API, all additive and defaulted:
-  - `transport.hpp`: `transport_t::set_view_receiver(view_receiver_t)` — the optional
-    OWNING inbound sink (each frame a `view::view_t` over a refcounted segment; base
-    impl is a documented no-op) — and `transport_t::delivers_views()` (default `false`),
-    the capability a view-delivering transport overrides. No adapter wraps a borrowed
-    span into a lying view; span-only transports keep span semantics.
-  - `transport_udp.hpp`: `udp_transport_t` gains a `mem::mem_backend_t* backend`
-    constructor parameter (default `&mem::heap_backend()`; listener mode included) —
-    with a view receiver installed, each datagram is `recvfrom`'d straight into a fresh
-    `kMaxDatagram` segment from that backend and handed up owning (one datagram = one
-    frame = one segment); backend exhaustion is backpressure (drop + the new
-    `dropped_rx()` counter), never an OOM. Without a view receiver the span path is
-    byte-identical to before. `delivers_views()` returns `true`.
-  - `transport_vertex.hpp`: `transport_vertex_t` gains an optional `rx_backend`
-    constructor parameter (default heap) threaded into the built-in `udp` factory, so
-    config-constructed sockets participate in owning delivery with the host's memory
-    policy.
-  - `vertex.hpp` / graph `:settings`: `settings_t::store_ref_min_bytes` (u32, default
-    0 = disabled; writable via `:settings.store_ref_min_bytes`) — on a view-delivered
-    terminus frame, a WRITE whose trailer-less payload TLV is ≥ the threshold stores a
-    **subview of the frame** (refcount pin, zero copy) instead of the ADR-0041 one-copy
-    `own_tlv`; smaller/trailered payloads and span-delivered frames keep the copy, and
-    the remote-subscriber return route keeps its subscription-scoped one-copy behavior.
-  - `op_resolve.hpp`: `op_resolver_t::resolve` gains an optional
-    `const view::view_t* frame_view = nullptr` parameter (the owning frame, threaded by
-    `fwd_router_t` from a view-delivering link); existing callers are unchanged.
-  `fwd_router_t::add_child` now installs the receiver matching the link's capability;
-  the forward hop stays span-based zero-heap (`ZEROHEAP_MAX=0` unaffected) — the
-  refcount rides only to the terminus. The big-payload WRITE path thus copies its bytes
-  **zero** times between the socket and the LKV.
-
-- **Config-constructed socket transports — the `:children[]` SPEC now builds the real
-  socket** ([#83](https://github.com/avatarsd-llc/libtracer/issues/83) final piece;
-  [ADR-0027](../docs/adr/0027-transport-and-connections-are-vertices.md)). New public API
-  in `transport_vertex.hpp`: `transport_vertex_t::register_transport_type(kind, factory)`
-  — a transport-factory catalog mirroring the graph's child-type catalog — with
-  `transport_factory_t` returning an owning `std::unique_ptr<transport_t>` from the
-  parsed `conn_settings_t`; `conn_settings_t` gains `kind` (the config's transport
-  selector, parsed from a `NAME "kind" NAME <kind>` pair). Built-ins registered by the
-  constructor: **`udp`** (DIAL: bind ephemeral, peer = `addr:port`; LISTEN: bind `port`,
-  peer learned from inbound datagrams — `udp_transport_t` constructed peer-less now
-  adopts each datagram's source, so a listener replies to a dialing client's ephemeral
-  port) and **`ws`** (DIAL: `transport_ws_client(addr, port)`, a synchronous
-  connect+handshake at creation; LISTEN: `transport_ws_server(port)`, one inbound peer).
-  When a connection SPEC names a `kind` and no `provide_link` was staged, the connection
-  vertex **constructs and owns** the transport, wires it into `fwd_router_t` exactly as a
-  provided link, and writes its link state up; `provide_link` remains the test/manual
-  seam and **takes precedence** when staged. Errors are clean statuses: unknown `kind` ⇒
-  `SCHEMA_NOT_FOUND`, config missing the fields the kind requires ⇒ `TYPE_MISMATCH`,
-  bind/dial failure ⇒ `NOT_FOUND` (no vertex is created on any failure). Lifecycle
-  (honest): with no child-removal model yet (#66) an owned transport lives as long as its
-  `transport_vertex_t`, whose destructor joins the recv threads — declare it after the
-  router it feeds. Verified: `transport_vertex_test` grows a two-node
-  config-created-UDP end-to-end (FWD{READ} out A's SPEC-built socket to B's terminus and
-  the REPLY back over B's learned peer), provide-link-precedence, and creation-error
-  cases; all sanitizers clean; forward-hop zero-heap gate unaffected (setup-time only).
-
-- **ACL enforcement, core subset** (#81; [ADR-0018](../docs/adr/0018-access-control-authorization-pluggable-subject-token.md)/[0020](../docs/adr/0020-acl-nfsv4-style-aces-with-inheritance.md)/[0026](../docs/adr/0026-consumer-initiated-subscription-client-write.md)).
-  New public API in `graph.hpp`/`vertex.hpp`: `subject_token_t`, `subject_resolver_t`,
-  `graph_t::set_subject_resolver` (the pluggable subject-token seam — **no resolver ⇒
-  enforcement disabled**, today's behavior, one null check on the hot path), `acl_right_t`
-  (the §0x0A access-mask bits), `ace_t` + `kAceInherit` (the parsed ALLOW-only ACE), and a
-  defaulted `std::string_view caller` on `graph_t` `read`/`write`/`await`/
-  `read_subscribers` (source-compatible; the FWD terminus passes its `inbound_link`
-  through as the caller context, local calls default to trusted). A `:acl` write now
-  **parses** the ACEs (rejecting a DENY ACE or flag bits beyond the single `INHERIT` with
-  `TYPE_MISMATCH` so subset evaluation never silently weakens stored semantics) and, with
-  a resolver installed, gates: READ/AWAIT by `READ`, writes by `WRITE`, `:subscribers[]`
-  append by the producer's `SUBSCRIBE` and fan-out re-dispatch by the *target's* `WRITE`
-  under the edge's stored caller (the ADR-0026 two-ACL pair; `subscriber_t` gains
-  `caller`), `:children[]` by `CREATE`, `:acl` read/write by `READ_ACL`/`WRITE_ACL`.
-  Effective ACL = own ACEs + `INHERIT`-flagged ancestor ACEs (walked at check time; empty
-  ⇒ open). Denial returns `status_t::PERMISSION_DENIED` (`tr::access::denied` `0x0050` on
-  the wire). New conformance vector `acl/acl-aces`.
-
-### Removed
-
-- **`op_resolver_t::resolve(const wire::tlv_t&, …)` — the `tlv_t` resolver overloads are
-  deleted** ([ADR-0041](../docs/adr/0041-terminus-arena-decode-span-contract.md) §5; Brick 5
-  part 2). `op_resolver_t::resolve` is rewritten over the **terminus arena**:
-  `resolve(const wire::tlv_arena_t&, std::string_view inbound_link = {})`. Callers migrate
-  to `wire::decode_into` (the terminus never builds a `tlv_t` anymore). Behavior fixes
-  riding the rewrite: **trailer-sliced stores** (§4 — a CRC/TS-carrying WRITE stores
-  header+body only, with the copied opt byte's trailer bits cleared; fixes the
-  trailer-less-at-rest violation where `encode()` re-emitted arriving trailers into stored
-  values), **span-aliased vertex lookup** (§3 — a canonical PATH body IS the vertex-map
-  key: zero key materialization; non-canonical PATHs fall back to a re-emit), and the
-  **direct-emitted reply head** (one exactly-sized segment replaces the 4-stage
-  encode→children→head→segment staging: route bytes copied once). The remote-subscriber
-  `return_route` is likewise a single trailer-sliced copy of the `src` span.
-
-### Changed
-
-- **`kind=ERROR` replies emit the RFC-0002 structured ERROR and a new `error.hpp`
-  registry header ships** ([RFC-0002](../docs/spec/rfcs/0002-protocol-error-model.md),
-  ADR-0009/0010). New header-only `include/libtracer/error.hpp` (`tr::wire`): `err_t`
-  (the frozen u16 registered codes of the `tr::<concept>::<error>` namespace),
-  `err_severity_t` / `err_disposition_t`, and constexpr `err_path` / `err_severity` /
-  `err_disposition` lookups. `op_resolve.cpp` now emits
-  `STATUS{ ERROR{ VALUE u16 LE code } }` (ERROR always structured, first child = the
-  identity) instead of the withdrawn flat `STATUS{ ERROR u8 }` byte codes — breaking
-  for pre-freeze draft consumers only (no released v1). The
-  `fwd/fwd-reply-error` conformance vector is regenerated to the new layout and three
-  `errors/` vectors are seeded (`error-registered-code`, `error-registered-detail`,
-  `error-string-form`); the TypeScript client's `FWD_ERROR` / `replyErrorCode` follow
-  the registry, and a `replyErrorPath` accessor is added for the string-form identity.
-
-- **`route_handle_t` label state is per-connection and pmr-backed** (Brick 4 of the #83
-  Stage-2 flip; [ADR-0038](../docs/adr/0038-net-plane-performance-model-two-plane-forwarding-and-buffer-lifetime.md)
-  §3 / [ADR-0039](../docs/adr/0039-pmr-memory-model-host-aligned-allocation.md)). The
-  node-global `std::mutex` + four node-global `std::map`s are gone: each link owns its
-  own flat pmr entry tables (ingress bindings, egress routes — which double as the
-  `route → label` index — and the label allocator) guarded by **its own mutex**, so
-  label traffic on one connection never contends with another; the only cross-link lock
-  is a `shared_mutex` over the link registry, taken exclusively at create/clear
-  (setup/reconnect frequency). New ctor
-  `route_handle_t(std::pmr::memory_resource* = get_default_resource())`; `fwd_router_t`
-  passes its injected resource through, so a bounded node's label state lives entirely
-  in the host slab (proven by the new `route_handle_test`, which runs the whole
-  lifecycle over a slab resource with a `null_memory_resource` upstream). Public
-  accessor API unchanged.
-
-- **The remote-subscriber `return_route` is a refcounted segment view**
-  ([ADR-0041](../docs/adr/0041-terminus-arena-decode-span-contract.md) §2; Brick 5
-  part 3). `graph_t::add_remote_subscriber` takes `view_t return_route` (was
-  `std::vector<std::byte>`), `subscriber_t::return_route` and
-  `remote_delivery_t::return_route` are `view_t` (were vector/span). The route is
-  copied **once** at subscribe (trailer-sliced); every later delivery snapshot is a
-  refcount clone — **O(deliveries) route copies → O(1)** — and an in-flight delivery
-  keeps the route alive across a concurrent unsubscribe. The full-route producer
-  delivery is now **scatter-gathered** (fresh stack heads + the roped stored route and
-  value views — a delivery copies no payload/route byte; `build_delivery`'s
-  per-delivery frame materialization is gone); a transport without native
-  scatter-gather gathers once in the seam's default `send(iov)`.
-
-- **`fwd_router_t` gains a defaulted `std::pmr::memory_resource*` constructor parameter**
-  ([ADR-0039](../docs/adr/0039-pmr-memory-model-host-aligned-allocation.md) §1 /
-  [ADR-0041](../docs/adr/0041-terminus-arena-decode-span-contract.md) §5):
-  `fwd_router_t(graph, mr = std::pmr::get_default_resource())`. The terminus arena draws
-  from it **directly — the library holds no internal buffer**: a bounded node injects a
-  pool resource over its static slab (one slab, whole stack) and the terminus then
-  allocates nothing from the global heap; the default is the standard heap (a terminus may
-  allocate). The FWD plane no longer builds a `tlv_t` anywhere: forward hops offset-dispatch
-  (unchanged, zero-heap, CI-gated), terminus requests arena-decode, and only the originator
-  `on_reply` sink and the ADVERTISE/COMPACT/NACK control frames keep the owning
-  `wire::decode`. `bench_forward_heap` gains a report-only **terminus mode** (armed window
-  around one local READ resolve) making the terminus allocation count visible; the
-  `ZEROHEAP_MAX=0` forward gate is unchanged and still passes.
-
-- **`bridge_t` and the ROUTER-flood mechanism are retired**
-  ([ADR-0040](../docs/adr/0040-net-plane-is-explicit-source-routed-only.md); Brick 3b of the
-  #83 Stage-2 flip). The net plane is now **`FWD` explicit-source-routed only** — every remote
-  endpoint is addressed by an explicit path (`/net/ws/<peer>/…` vs `/net/can/<peer>/…` are
-  *different* addresses, so parallel links are deliberate redundancy, never auto-multipath that
-  needs `(origin, ts)` dedup). Removed public API: `bridge_t` (with `export_vertex`, `set_mount`,
-  `set_status_path` and its recent-set/`hop_count`/HLC-clock machinery) and the ROUTER codec
-  helpers `router_wrap`/`router_unwrap`/`router_meta_t` (`router.hpp`/`router.cpp`) — they served
-  only `bridge_t`. The `0x0D ROUTER` **wire codepoint stays reserved and decodable** (the
-  `router-wrapped` conformance vector is unchanged; retiring a codepoint would be a needless spec
-  change) for a possible future flooding profile. FWD is loop-free by construction
-  (`dst`-monotonicity + `INVALID_PATH` on revisit), so no loop safety is lost; provenance is the
-  accumulated `src` route (RFC-0004 §B). `peer_id_t` stays (the node identity). Two-node delivery
-  over a real transport is now covered by `udp_test`'s FWD path. This resolves ADR-0037/0038's
-  "the two side-channels dissolve": `fwd_router_t::children_` → `child_registry_t` (Brick 3a),
-  `bridge_t` → *retired*, not relocated.
-
-### Added
-
-- **`wire::decode_into` + `tlv_arena_t`/`arena_tlv_t` — the terminus arena decoder**
-  ([ADR-0041](../docs/adr/0041-terminus-arena-decode-span-contract.md), implementing
-  [ADR-0038](../docs/adr/0038-net-plane-performance-model-two-plane-forwarding-and-buffer-lifetime.md)
-  invariant #5 / [ADR-0039](../docs/adr/0039-pmr-memory-model-host-aligned-allocation.md) §3;
-  Brick 5 of the #83 Stage-2 flip, part 1). New header `tlv_arena.hpp`:
-  `wire::decode_into(span, std::pmr::memory_resource&) → std::expected<tlv_arena_t, error_t>`
-  parses a frame into a **flat, pre-order arena of `arena_tlv_t` nodes** drawn from the
-  injected resource — each node `{type, opt, wire (header+body span, trailer excluded),
-  body, end (one-past-last-descendant), canonical_path}`, every span zero-copy into the
-  input. Identical validation to `decode` (bounds, reserved bits, type `0x00`, `kMaxDepth`,
-  two-span trailer CRC, trailing-byte rejection), iterative, no recursion. `canonical_path`
-  marks a PATH whose body is byte-identical to its `path_key` form, enabling the ADR-0041 §3
-  span-aliased vertex lookup. `frame.hpp` (`tlv_t`/`decode`/`encode`) is byte-for-byte
-  untouched — the arena is a distinct terminus-local representation, not a codec change.
-  Verified by the new `tlv_arena_test`: `decode` ↔ `decode_into` equivalence over **every**
-  conformance vector, all four trailer shapes trailer-sliced, pre-order/`end`/sibling
-  iteration, canonical + all non-canonical PATH fallbacks, the depth cap, 11 rejection
-  branches error-for-error, and a zero-spill decode inside a 4 KiB stack
-  `monotonic_buffer_resource` with a `null_memory_resource` upstream. The resolver rewrite
-  over the arena (deleting the `resolve(const tlv_t&)` overloads) is part 2.
-- **`tr::net::child_registry_t`** — the connection demux table (`NAME → transport
-  link`, `by_name`/`by_segment`), extracted from `fwd_router_t`'s private `children_`
-  field into one named, shareable owner (Brick 3a of the #83 Stage-2 flip;
-  [ADR-0037](../docs/adr/0037-net-side-channels-dissolve-into-vertex-tree-compositor.md)
-  compositor demux, [ADR-0038](../docs/adr/0038-net-plane-performance-model-two-plane-forwarding-and-buffer-lifetime.md)
-  §3b). The `NAME → link` table is no longer duplicated between `fwd_router_t` and
-  `transport_vertex_t` — the router owns the single registry (exposed read-only via
-  `fwd_router_t::registry()`), and `transport_vertex_t` populates it. Layering-safe:
-  the registry is `tr::net` (L5) and holds `transport_t*`, *not* a `graph.find` against
-  an L4 vertex (which must never know a transport). Pure dedup — byte-identical routing,
-  zero-heap forward gate still PASSES, no behavior change. `fwd_router_t::add_child` is
-  unchanged; the private `child_by_segment`/`link_by_name` are gone.
-- **Transport / connection as a `/` vertex — Stage-1 shell** ([ADR-0027](../docs/adr/0027-transport-and-connections-are-vertices.md)
-  / [ADR-0037](../docs/adr/0037-net-side-channels-dissolve-into-vertex-tree-compositor.md)
-  Stage-1; [#83](https://github.com/avatarsd-llc/libtracer/issues/83)). New
-  `tr::net::transport_vertex_t` registers `client`/`listener` child types on a `graph_t`
-  (via the #82 `register_child_type` seam), so an in-band `write /net:children[] +=
-  SPEC{type, name, config{addr,port,role,keepalive}}` instantiates a connection at
-  `/net/<name>` — a first-class `/` vertex that carries its transport-private
-  `:settings`, is `await`-able for link up/down (`set_link_state`), and — Stage-1 — wires
-  its pre-supplied `transport_t&` (`provide_link`) into `fwd_router_t` so **bytes still
-  flow the tested FWD path unchanged**. This is the (A) shell over the live path
-  (ADR-0037 Stage-1): the vertex/compositor model is proven with zero regression; the
-  dissolution of `fwd_router_t::children_` into `graph.find` is the Stage-2 flip, and
-  real per-transport socket construction from the config replaces `provide_link` as a
-  follow-on that plugs into the same catalog seam. New public API:
-  `transport_vertex_t`, `conn_role_t`, `conn_settings_t`. Verified: new
-  `transport_vertex_test` (in-band create + resolve, `:settings` parse, `await` link
-  up/down, FWD-still-routes zero-regression, and the intra-device-path-untouched
-  invariant); 24/24 ctest, ASan/UBSan/TSan clean, perf-gate PASS — the local
-  write→subscriber path is unchanged (ADR-0038 §3a: a same-device edge is a direct
-  call + deref, the net plane off its hot path by construction).
-- **In-band `:children[]` SPEC vertex creation** ([ADR-0017](../docs/adr/0017-in-band-vertex-creation-controller-orchestration.md)
-  / [ADR-0021](../docs/adr/0021-colon-field-plane-is-the-vertex-ioctl.md); [#82](https://github.com/avatarsd-llc/libtracer/issues/82),
-  the ADR-0037/0038 Stage-1 prerequisite). A `write` of a `SPEC{ type, name, config? }`
-  (`0x0E`) into a parent's `:children[]` field now instantiates a child vertex of a
-  **device-catalog type** — the graph composes the child's canonical key (parent key +
-  the SPEC `name` NAME) and dispatches on `type`; unknown type ⇒ `SCHEMA_NOT_FOUND`
-  (the ENOTTY of creation), duplicate name ⇒ `PATH_IN_USE`, non-SPEC value ⇒
-  `TYPE_MISMATCH`. New public API: `graph_t::register_child_type(type, factory)` (the
-  device populates its creation catalog; the built-in `stored_value` type is registered
-  by the constructor) and `graph_t::register_vertex_key(key, role, …)` (register by a
-  pre-composed key, the in-band creation dual of the string-parsed `register_vertex`).
-  The `graph_t::child_factory_t` seam is where #83 plugs transport-connection types.
-  Verified: new `children_test` (create+resolve / built-in / unknown / duplicate /
-  non-SPEC / custom factory); 23/23 ctest, ASan/UBSan/TSan clean, perf-gate PASS (the
-  catalog is off the read/write hot path).
-- **Bridge hop-limit local error** ([ADR-0014](../docs/adr/0014-router-cycle-termination-hop-count.md)
-  "MUST emit a local error", [#77](https://github.com/avatarsd-llc/libtracer/issues/77)).
-  A `hop_count >= MAX_HOPS` drop now emits `STATUS=ERROR(NESTING_TOO_DEEP)` (wire code
-  `0x0D`) to the subscribers of the bridge's status path — new public API
-  `bridge_t::set_status_path(const path_t&)` (mirrors `set_mount`: resolves the vertex
-  once; the receive thread emits through it with no per-frame lookup). Unset status
-  path ⇒ silent drop (counter-only), as before. The spec reuses `NESTING_TOO_DEEP` for
-  hop exhaustion; a distinct `HOP_LIMIT` code would be a spec change (RFC), not done
-  here. Verified: new `bridge_test` hop-limit case asserts the emission (not just the
-  `hop_dropped()` counter); 22/22 ctest, ASan/UBSan/TSan clean, perf-gate PASS.
-- **Two consolidated byte-idiom helpers** (one audited locus each, used across the
-  codec/router/graph). `view::over_bytes(span) → view_t` collapses the repeated
-  `heap_alloc` + `memcpy` + `view_t::over` triplet (graph `read_schema`/`read_acl`,
-  the FWD resolver's reply-head and WRITE-payload, `fwd_router`'s local delivery, the
-  bridge's ingress materialize, the CAN reassembly slice) into one place — and skips
-  the allocation entirely for an empty span. `detail::as_string_view(span) →
-  std::string_view` is the byte↔char-string counterpart, replacing the
-  `reinterpret_cast<const char*>` idiom repeated across the codec/router (NAME
-  payloads, link names). Pure refactor — no behavior change on the hot path (verified:
-  22/22 ctest, perf-gate PASS, ASan/UBSan/TSan clean).
-- **Producer remote fan-out + `delivery_compact` auto-promotion**
-  ([RFC-0004](../docs/spec/rfcs/0004-remote-operation-addressing.md) §D/§E.1 /
-  [ADR-0035](../docs/adr/0035-implementing-rfc-0004-remote-operation-addressing.md)
-  slice-4 completion, [#136](https://github.com/avatarsd-llc/libtracer/issues/136)). A
-  write to a vertex that has a remote subscriber now
-  fans out a delivery back over the subscriber's link with no explicit
-  advertise/send. New public API: `graph_t::set_remote_delivery_sink(...)` and
-  `graph_t::add_remote_subscriber(v, source_view, return_route, link, delivery_compact,
-  mode)`; the `graph::remote_delivery_t` sink contract; `subscriber_t` gains
-  `return_route` + `link`; `op_resolver_t::resolve(fwd, inbound_link)` (an overload —
-  the no-arg form is unchanged); and `route_handle_t::ensure_egress(link, route) →
-  {label, fresh}` (the lazy advertise-once primitive). `fwd_router_t` registers the
-  graph sink in its constructor and emits a full-route `FWD{WRITE}` by default, or —
-  for a `delivery_compact` subscriber — auto-advertises a label once then streams
-  `COMPACT` (re-advertising after `clear_link`). A **transient-local** producer
-  (`durability == 1`) latches its current value to a fresh subscriber on subscribe.
-  No wire-format change (the codec and all conformance vectors are unaffected). Tested
-  in `fwd_fanout_test.cpp` (incl. a TSan writer × `clear_link` race) and end-to-end
-  against the TS client over a live socket (`fwd_node_server` no longer hand-rolls the
-  delivery).
-
-- **`tr::net::route_handle_t` + `fwd_router_t` route-handle — ws delivery-compaction**
-  ([RFC-0004](../docs/spec/rfcs/0004-remote-operation-addressing.md) §E.1 /
-  [ADR-0035](../docs/adr/0035-implementing-rfc-0004-remote-operation-addressing.md),
-  slice 4). A new `route_handle.hpp` (`tr::net::route_handle_t`) holds per-link
-  `label ↔ route` tables; `fwd_router_t` gains the producer-side `advertise(link,
-  route) → u16 label` and `send_compact(link, label, payload)`, the inbound
-  `ADVERTISE`/`COMPACT`/`HANDLE_NACK` handlers, `clear_link(link)` (the reconnect
-  self-heal hook), `handles()` (introspection), and the `on_raw` / `on_compact_delivery`
-  / `on_stale_label` observers. An established, `delivery_compact`-flagged delivery
-  flow is compacted to a per-link **u16 label** (swapped each hop, MPLS-style)
-  advertised in-band; lean `COMPACT` frames then carry only the label + value instead
-  of a full-route `FWD{WRITE}`. One-shot / cold / non-compact flows allocate **no**
-  label state (the slice-3 stateless property holds). New transport-plane type codes
-  `ADVERTISE=0x11`, `COMPACT=0x12`, `HANDLE_NACK=0x13` (`tr::wire::type_t`) — these
-  ride a link alongside `FWD`, are not core conformance TLVs, and carry no vectors.
-- **`SUBSCRIBER.qos_settings.delivery_compact`** (`graph::subscriber_t::delivery_compact`)
-  — the consumer's opt-in to label-compacted deliveries, decoded from the SUBSCRIBER's
-  `qos_settings` SETTINGS (`NAME "delivery_compact" VALUE u8`). Optional / NAME-tagged
-  ⇒ back-compatible; absent leaves the full-route delivery path unchanged.
-- **`tr::net::fwd_router_t` — stateless multi-hop `FWD` forwarding + zero-copy
-  `src` accumulation across transports** ([RFC-0004](../docs/spec/rfcs/0004-remote-operation-addressing.md)
-  §A/§B / [ADR-0035](../docs/adr/0035-implementing-rfc-0004-remote-operation-addressing.md),
-  slice 3). Wires a local `graph::graph_t` (terminus op resolution via the slice-2
-  `op_resolver_t`) to a set of NAMED transport children (ADR-0027). On an inbound
-  `FWD` (`add_child(name, link)` installs the receiver): if the first `dst` segment
-  names a local non-transport vertex, the op is applied and the `FWD{REPLY}` is sent
-  back over the link the request arrived on; if it names a transport child, the
-  segment is **stripped from `dst`** and the inbound-link `NAME` is **prepended to
-  `src`** as a rope head-insert (the original accumulated route and the payload ride
-  on as zero-copy views — no byte of the route or payload is moved) before the
-  shortened `FWD` is sent onward. A `FWD{op=REPLY}` routes by the same step but does
-  **not** accumulate `src`; when its `dst` is fully consumed it is delivered to the
-  `on_reply` sink. Forwarders are **stateless** — the forward route (`dst`) and the
-  return route (`src`) live in the frame, so there is no per-request table and a hop
-  may reboot mid-operation. New public API: `fwd_router_t` with `add_child`,
-  `on_reply`, `on_inbound` (an observability/ACL-seam hook), and `on_frame`. Proven
-  over live `transport_ws` by the `fwd_multihop` integration test (byte-exact
-  `dst`-shrink / `src`-grow + round-tripped value; ThreadSanitizer-clean). The
-  route-handle (per-link label compaction) is slice 4.
-- **`tr::graph::op_resolver_t` — local FWD operation resolution + the zero-copy
-  `FWD{REPLY}` builder** ([RFC-0004](../docs/spec/rfcs/0004-remote-operation-addressing.md) /
-  [ADR-0035](../docs/adr/0035-implementing-rfc-0004-remote-operation-addressing.md),
-  slice 2). `op_resolver_t::resolve(const tr::wire::tlv_t& fwd)` resolves a decoded
-  `FWD` against a local vertex (the router's PATH-keyed dispatch), applies
-  `READ`/`WRITE`/`AWAIT` plus any `FIELD` `:field` selector, and builds the
-  `FWD{REPLY}` as a `tr::view::rope_t`: a small fresh head (`op=REPLY`, `dst`=the
-  request's `src`, `src`=the responder endpoint, `kind`) **roped onto refcount-clones
-  of the vertex's stored payload view(s)** — never flattened into a fresh buffer
-  (ADR-0035 zero-copy reply rule). A `:subscribers[]` read ropes the populated slot
-  `SUBSCRIBER` views under a fresh `PL=1` wrapper. New supporting public API:
-  `tr::graph::fwd_op_t`, `tr::graph::reply_kind_t`, `tr::graph::kDefaultAwaitTimeout`;
-  the field-read-by-handle overload `graph_t::read(vertex_t*, const field_path_t&)`
-  and `graph_t::read_subscribers(vertex_t*)`; a `wildcard` flag on `field_step_t`
-  and a retained `source_view` on `subscriber_t`. Slice 2 is **local-only**: a
-  non-local `dst` replies `ERROR(NOT_FOUND)`; a `[*]` (`index_mode=WILDCARD`) level
-  on a non-subscriber path replies `ERROR(INVALID_PATH)` (the `fwd-wildcard-reject`
-  conformance vector). Transport/multi-hop forwarding and the route-handle are
-  slices 3–4.
-- **`FWD` (`0x0F`) and `FIELD` (`0x10`) type codes registered in `tr::wire::type_t`**
-  ([RFC-0004](../docs/spec/rfcs/0004-remote-operation-addressing.md) /
-  [ADR-0035](../docs/adr/0035-implementing-rfc-0004-remote-operation-addressing.md),
-  slice 1). The two remote-operation frames are **structured** (`opt.PL=1`) and
-  decode/encode through the existing generic structured-TLV codec — no codec
-  change. New cross-core conformance vectors under
-  `tests/conformance/vectors/v1/{fwd,field}/` pin the canonical bytes (RFC-0004
-  §B/§C) and round-trip byte-for-byte across the C++/TS/Rust cores. Op-resolution,
-  forwarding, and `:field` selector validation are later slices (codec only here).
-
-### Changed
-
-- **Substrate hardening — `tr::` namespaces, snake_case `_t` naming, strict docs**
-  ([ADR-0016](../docs/adr/0016-substrate-zero-copy-layer-namespaces-no-templates-through-seam.md),
-  [core/STYLE.md](STYLE.md)). A **breaking** rename of the L0/L1 memory substrate;
-  the wire format and protocol are unaffected (still **protocol v1**; conformance
-  vectors unchanged).
-  - **Root namespace `tracer::` → `tr::`.** Sub-namespaces mirror the layer model:
-    L0 substrate in **`tr::mem`**, L1 views/ownership in **`tr::view`**.
-  - **Types are now snake_case with a `_t` suffix** (std-lib/kernel style):
-    `MemBackend`→`tr::mem::mem_backend_t`, `Segment`→`tr::view::segment_t`,
-    `SegmentPtr`→`tr::view::segment_ptr_t`, `View`→`tr::view::view_t`,
-    `Rope`→`tr::view::rope_t`, `IoDir`→`tr::mem::io_dir_t`, and the concrete
-    backends `heap_backend_t` / `pool_t` / `borrowed_backend_t`.
-  - **Enums are scoped `SCREAMING_SNAKE`:** `io_dir_t::DEVICE_TO_CPU` /
-    `io_dir_t::CPU_TO_DEVICE` (were `IoDir::DeviceToCpu` / `…CpuToDevice`).
-  - **Cache hooks renamed** `prepare_for_io`/`finalize_after_io` →
-    **`before_io`/`after_io`** (method = timing, `io_dir_t` = direction).
-  - **`mem_backend_t::alloc` now takes `alloc_hint_t`** (an opaque, backend-private
-    strong typedef; `NONE` default) instead of a raw `std::uint32_t` hint.
-  - **Handle-producing helpers moved L0→L1:** `heap_alloc`, `borrow`,
-    `borrow_const` are now in **`tr::view`** (they return a `segment_ptr_t`);
-    `tr::mem::heap_backend()` (returns `mem_backend_t&`) stays at L0. `segment_t`
-    is the one sanctioned L0↔L1 boundary type the backend interface may name.
-  - **Doxygen `@brief` discipline, CI-enforced** (`core/Doxyfile`,
-    `WARN_AS_ERROR`) and rendered into the Sphinx site as source references via
-    Breathe; conventions in `core/STYLE.md`.
-
-- **Phase 2 — snake_case `_t` across the rest of the API (breaking).** The L2/L3
-  codec, L4 graph, and transport plane lose their PascalCase, matching the
-  substrate convention. Wire format unchanged.
-  - **Types:** `Tlv`→`tlv_t`, `Opt`→`opt_t`, `Type`→`type_t`, `Error`→`error_t`,
-    `Trailer`/`Crc`/`Timestamp`/`Width`→`*_t` (codec); `Graph`→`graph_t`,
-    `Vertex`→`vertex_t`, `Path`→`path_t`, `Status`→`status_t`, `Result`→`result_t`,
-    `Settings`→`settings_t`, `Handlers`→`handlers_t`, `Role`→`role_t`,
-    `Subscriber`→`subscriber_t`, `FieldPath`→`field_path_t`, `PathKey`→`path_key_t`
-    (graph); `Transport`→`transport_t`, `Bridge`→`bridge_t`,
-    `RouterMeta`→`router_meta_t`, `PeerId`→`peer_id_t`,
-    `UdpTransport`→`udp_transport_t`, `LoopbackChannel`/`LoopbackEndpoint`→`*_t`
-    (transport plane).
-  - **Enum values are scoped `SCREAMING_SNAKE`:** `type_t::VALUE`/`NAME`/`PATH`/…,
-    `status_t::NOT_FOUND`/`INVALID_PATH`/…, `role_t::STORED_VALUE`/`STREAM`/`HANDLER`,
-    `error_t::FRAME_INVALID`/`FRAME_TRUNCATED`/…
-  - **Layer namespaces.** The codec moves to **`tr::wire`** (L2/L3:
-    `tlv_t`/`opt_t`/`type_t`/`error_t`/`decode`/`encode`), the transport plane to
-    **`tr::net`** (`transport_t`/`bridge_t`/`router_meta_t`/`udp_transport_t`/…);
-    L4 stays `tr::graph`. The full namespace tree now mirrors the six-layer model
-    (`tr::mem`→`tr::view`→`tr::wire`→`tr::graph`/`tr::net`).
-  - **`view_as_tlv` moved L1→L2.** The TLV-as-cast now lives in `frame.hpp`
-    (`tr::wire`), taking a `view::view_t`, so `view.hpp` (L1) no longer depends
-    upward on the codec (L2). Two nested CRC enum values also normalized
-    (`width_t::CRC32C`/`CRC16_CCITT`).
-
-### Added
-
-- **Differential fuzzer for the RFC 6455 WebSocket frame decoder**
-  ([#60](https://github.com/avatarsd-llc/libtracer/issues/60), hardening). The ws
-  frame layer (`tr::net::ws::decode_frame`) is network-facing attack surface — it
-  parses untrusted bytes (FIN/opcode, the 7/16/64-bit length encodings, the client
-  mask, and the overflow-safe 64-bit-over-long path) *before* the TLV layer. A new
-  decode harness (`core/tests/ws_fuzz_harness.cpp`, the `ws_fuzz_harness` helper
-  binary — like `ws_interop_server`, not an `add_test()`) emits a canonical decode
-  result per hex frame; its TS twin
-  (`bindings/typescript/packages/transport-ws/fuzz/decode_harness.mjs`) emits the
-  byte-identical contract, and `tests/conformance/ws_diff_fuzz.py` feeds thousands
-  of seed-derived well-formed + adversarial frames (truncated at every boundary,
-  64-bit over-long lengths, missing mask keys, reserved bits, multi-frame buffers)
-  to both, asserting the C++ and TS decoders agree and neither crashes. Gated by a
-  standalone `ws-diff-fuzz` job in `.github/workflows/ws-interop.yml`. No core API
-  change.
-- **ESP-IDF managed component — on-silicon build gate** ([#64](https://github.com/avatarsd-llc/libtracer/issues/64)).
-  The `integrations/esp-idf/` component now genuinely builds the **P0 in-process
-  profile** (L0/L1 substrate, L2/L3 wire codec, L4 graph runtime) as an ESP-IDF
-  managed component. A new `inprocess_mirror` example
-  (`integrations/esp-idf/examples/inprocess_mirror/`) links the core and exercises
-  the in-process mirror surface — `register_vertex` / `write` / `read` / `await`,
-  including the `<atomic>` segment-refcount path (`tr::view::segment_ptr_t`). A
-  standalone CI workflow (`.github/workflows/esp-idf.yml`) builds it in the
-  `espressif/idf:release-v5.3` image for **esp32c6** (required) and **esp32c3** on
-  single-core FreeRTOS. The component's `REQUIRES pthread` was corrected to
-  `PRIV_REQUIRES pthread` (pthread is a private link dependency of libstdc++
-  threading, not a public-header dependency). No core API change.
-  - **Host (`linux`) target support** ([#64](https://github.com/avatarsd-llc/libtracer/issues/64)
-    follow-up). The component manifest (`idf_component.yml`) now lists the ESP-IDF
-    `linux` (POSIX host) target alongside the esp32 family, so a downstream
-    **host_test** suite can depend on the real `libtracer` component instead of a
-    local wrapper. A new `host_smoke` example
-    (`integrations/esp-idf/examples/host_smoke/`) drives the same in-process
-    surface (`register_vertex` / `write` / `read`) with **no FreeRTOS and no
-    `esp_log`** and is built + run for the `linux` target in CI. The host build
-    needs a C++23 `<expected>` compiler: the `espressif/idf:release-v5.3` image's
-    default g++-11 lacks it, so the example documents / CI selects **g++-12**. The
-    stale `override_path`/`main/idf_component.yml` comment in the component
-    `CMakeLists.txt` was corrected to describe the actual `EXTRA_COMPONENT_DIRS`
-    wiring. No core API change.
-
-- **CAN transport — SocketCAN binding (increment 2 of [#55](https://github.com/avatarsd-llc/libtracer/issues/55); [ADR-0030](../docs/adr/0030-can-transport-dynamic-in-transport-map-advertise-reassembly.md)).**
-  `tr::net::transport_can` (`transport_can.hpp`): a `transport_t` over Linux
-  **SocketCAN** that wires the increment-1 framing to a live bus.
-  - **Egress** fragments the frame via `view_can_frames_t`, emits an in-band
-    `advertise` manifest (exact total length + slice count) on the node's control ID,
-    then the lean id-matched data frames — CAN-FD tail windows DLC-padded
-    (`can_fd_dlc_round_up`). **Ingress** learns the `id ↔ path` map from advertise
-    frames, reassembles data slices via `mem_can_reassembly_t` keyed off the CAN ID
-    alone, and trims back to the advertised total (undoing FD padding) → byte-exact.
-  - **`can_link_t` seam** decouples the transport from the socket: `socketcan_link_t`
-    is the production `PF_CAN`/`SOCK_RAW` impl (Linux-only via `#ifdef __linux__`,
-    classic + CAN-FD, `transport_ws`-style concurrency hardening); tests pair two
-    transports over an in-memory fake link, so the binding is fully testable with no
-    kernel `vcan`.
-  - Tested two ways: `core/tests/transport_can_test.cpp` (fake link — multi-frame
-    byte-exact round trip classic + FD, advertise learning, DLC padding, lifecycle;
-    under ASan/UBSan + TSan) and `core/tests/transport_can_vcan_test.cpp` (real `vcan0`,
-    self-skipping; the dedicated `can-vcan-e2e` CI job sets `vcan0` up).
-
-- **CAN transport — pure framing layer (increment 1 of [#55](https://github.com/avatarsd-llc/libtracer/issues/55); [ADR-0022](../docs/adr/0022-transport-framing-modes-elided-full-tlv-advertise.md), [ADR-0030](../docs/adr/0030-can-transport-dynamic-in-transport-map-advertise-reassembly.md)).**
-  The host-testable, socket-free part of header-elided CAN. No SocketCAN / `vcan` /
-  real socket — the `transport_can : transport_t` binding is a deferred increment.
-  - `tr::net::can` (`can.hpp`): the structured **29-bit extended-CAN-ID codec**
-    (`[version:4 | node:13 | endpoint:12]`; lower ID = higher bus priority), the
-    `slice_can_id` address-shift helper, and the in-band **`advertise`** frame codec
-    (`encode_advertise` / `decode_advertise`) — the identity↔path manifest.
-  - `tr::view::view_can_frames_t` (`view_can.hpp`): L1 header-elided framing of one
-    payload onto classic (≤8B) / CAN-FD (≤64B) data fields — zero-copy subviews,
-    `to_rope()` reassembly, plus the `can_fd_dlc_round_up` DLC-lattice helper.
-  - `tr::mem::mem_can_reassembly_t` (`mem_can_reassembly.hpp`): L0 multi-frame
-    reassembly via `(origin, ts) + index → rope` (address-shift / advertise+id-match,
-    **not** ISO-TP) with out-of-order, interior-gap, and totality-opt-in handling.
-  - Documented in [docs/reference/14-can-transport.md](../docs/reference/14-can-transport.md);
-    tested host-side in `core/tests/can_frames_test.cpp`.
-
-- **`transport_t::send(iov)` — scatter-gather egress (the "rope we put into tx").**
-  Ship a rope's `to_iovec()` as one frame with no flatten copy; `udp_transport_t`
-  lowers it to a single `sendmsg(iovec)` syscall. Structural batching (the
-  composition *is* the batch) rather than a Nagle-style timer: one syscall per
-  composite, so network throughput scales with composition size while p50 latency
-  stays flat. Measured (`bench/bench_scatter`): 5.1M values/s @ ~3µs (K=8) up to
-  46.6M values/s @ ~12µs (K=256) — beating zenoh-c (3.5M/s @ 62µs) on **both**
-  throughput and latency. Default impl gathers + calls `send(span)` (other
-  transports unchanged). Tested in `udp_test` (`test_scatter_gather`).
-
-- **`mem_cuda` GPU backend ([ADR-0024](../docs/adr/0024-mem-cuda-gpu-backend-heterogeneous-rope.md)) — gated, GPU-tested.**
-  `tr::mem::cuda_backend()` (DEVICE space; `cudaMalloc`/`cudaFree`) plus
-  `tr::view::cuda_alloc` / `cuda_copy_from_host` / `cuda_copy_to_host`. A GPU-backed
-  value is a **heterogeneous host(header)+device(payload) rope**. Built only with
-  `-DLIBTRACER_WITH_CUDA=ON` (off by default; **never in CI** — no GPU). Built and
-  **run on a real GPU locally** via `tools/test-cuda.sh` (Docker + CDI;
-  `cuda_test` passed alloc, H2D/D2H round-trip, and the heterogeneous-rope checks).
-
-- **Memory-space tag (`tr::mem::mem_space_t` HOST/DEVICE) — the L1/L2 groundwork
-  for `mem_cuda` and heterogeneous host+device ropes ([ADR-0024](../docs/adr/0024-mem-cuda-gpu-backend-heterogeneous-rope.md)).**
-  `mem_backend_t::space()` (default `HOST`) is inherited by each `segment_t.space`;
-  `view_t::is_host()`/`is_device()` expose it; `rope_t::all_host()` reports whether
-  a rope is CPU-walkable; `rope_t::flatten()` now **refuses a heterogeneous rope**
-  (returns an empty view rather than CPU-`memcpy`'ing a DEVICE link). A
-  `tr::view::borrow_device()` helper tags caller memory `DEVICE` (a CUDA-free
-  stand-in for tests / custom bindings). No behaviour change for existing all-HOST
-  code. Tested in `substrate_test` (`test_memory_space`).
-
-- **`graph::delivery_mode_t` + per-subscriber delivery policy (first slice of the
-  L4/L5 control-surface implementation).** `subscribe(...)` gains a defaulted
-  `delivery_mode_t mode` (`EVERY` | `THROTTLED` reserved | `ON_CHANGE`). `ON_CHANGE`
-  is enforced **producer-side** in `fan_out` (a subscriber is skipped when the new
-  value bytes equal the bytes last delivered to it) — byte-agnostic, exactly the
-  `SUBSCRIBER.qos_settings.delivery_mode` of [reference 05](../docs/reference/05-protocol-tlvs.md)
-  ([ADR-0021](../docs/adr/0021-colon-field-plane-is-the-vertex-ioctl.md)). The
-  `ON_CHANGE` compare/update happens under the vertex mutex (TSan-clean); dispatch
-  stays outside it. Numeric filtering (deadband) remains an application filter
-  vertex, not a field.
-
-- **Internal — `<libtracer/byteorder.hpp>`:** one `constexpr` little-endian
-  (de)serialization primitive (`detail::load_le` / `store_le` / `append_le`). The
-  frame codec, router, graph, and path canonicalizer now funnel through it instead
-  of each hand-rolling shift/mask loops — byte order lives in exactly one tested
-  place. No wire change (conformance vectors unchanged; output byte-identical).
-
-- **Internal — `<libtracer/tlv_emit.hpp>`:** one raw-bytes TLV header emitter
-  (`wire::emit_tlv` / `emit_name`, built on `byteorder`). The ROUTER wrap, PATH
-  canonicalizer, and `:schema` POINT builder now share it — with named `Type`/`Opt`
-  constants instead of magic bytes — instead of each hand-rolling the
-  type/opt/length header. No wire change (conformance vectors unchanged).
-
-- **`graph::Graph::write(Vertex*, const FieldPath&, View)`** — a handle-based
-  field-write so the control surface (`:settings.*`, `:subscribers[]`) is also
-  string-free on the hot path: parse the path once (`Path::parse`), resolve the
-  `Vertex*` + `FieldPath` once, then reuse them — no string parse, no map lookup
-  per call. The string/`Path` overloads now route through it.
-
-- **M5 — UDP socket transport.** The first transport that crosses the kernel
-  network stack; the bridge/router/graph above it are unchanged.
-  - `<libtracer/transport_udp.hpp>` — `UdpTransport(bind_port, peer_host,
-    peer_port) : Transport` over POSIX UDP. `send` = `sendto`; an internal receive
-    thread (`SO_RCVTIMEO` for clean shutdown) drains the socket into the receiver.
-    One datagram = one whole frame (no stream reassembly), so it pairs with the
-    flat decoder. `ok()`, `local_port()`. Validated raw + end-to-end through the
-    full Graph+Bridge+ROUTER stack over localhost UDP (`tests/udp_test.cpp`);
-    TSan/ASan/UBSan clean.
-  - **`Bridge` perf/correctness:** the mount target is now resolved to a `Vertex*`
-    once at `set_mount` (atomic) instead of a per-frame key copy + map lookup —
-    faster, and data-race-free against the transport's receive thread (the mount
-    vertex must be registered before `set_mount`).
-
-- **M4 — first transport + bridge.** Two nodes talk over a "wire" (P2 bridge
-  conformance); no sockets yet — an in-process loopback transport.
-  - `<libtracer/transport.hpp>` — the `Transport` seam (`send` + `set_receiver`)
-    and `PeerId` (the 16-byte ROUTER `origin_peer_id`).
-  - `<libtracer/loopback.hpp>` — `LoopbackChannel`/`LoopbackEndpoint`, a dev/test
-    transport over an in-memory channel with per-endpoint receive threads.
-  - `<libtracer/router.hpp>` — `RouterMeta`, `router_wrap`/`router_unwrap` for the
-    ROUTER envelope (docs/reference/05 §0x0D): NAME-tagged origin/ts/hop_count +
-    the wrapped data TLV last; LL-aware emit, zero-copy unwrap.
-  - `<libtracer/bridge.hpp>` — `Bridge`: `export_vertex` (egress — subscribe →
-    ROUTER-wrap → send), ingress (unwrap → recent-set dedup on `(origin, ts)` →
-    `hop_count`/`kMaxHops` termination → write the bare TLV to the mount vertex),
-    `set_mount`/`set_recent_set_capacity`/`set_reforward`.
-  - `examples/two_node_loopback.cpp` — node A publishes, node B receives over the
-    loopback wire (encode→ROUTER→decode roundtrip). `tests/bridge_test.cpp` covers
-    golden ROUTER, two-node delivery, dedup, and `hop_count` cycle termination.
-    TSan/ASan/UBSan clean.
-
-- **M3b — L4 subscriptions, dispatch, and the in-process P0 node.** Completes the
-  in-process graph: pub/sub fan-out + field-write control surface.
-  - `graph::Graph::subscribe(src, target)` and `subscribe(src, callback)` — a write
-    to `src` fans out (a `SegmentPtr`-clone, no byte copy) to each target vertex
-    (spec-faithful SUBSCRIBER re-dispatch) and/or in-process callback.
-  - Field-write via `Graph::write(Path, View)` when the path has a field tail:
-    `:subscribers[]` (append a SUBSCRIBER TLV target), `:subscribers[N]`
-    (unsubscribe), `:settings.<field>` (QoS scalar update). `:schema` read returns
-    a `POINT` descriptor.
-  - `graph::Subscriber` and `kMaxDispatchDepth` (the in-process cycle bound,
-    [ADR-0015](../docs/adr/0015-graph-runtime-concurrency-and-in-process-cycle-cap.md)).
-  - `examples/in_process_pubsub.cpp` — the P0 node end to end (callback + target +
-    `await` delivery), built and run as a CTest smoke test. TSan/ASan/UBSan clean.
-
-- **M3a — L4 in-process graph runtime (core).** The data API per ADR-0006:
-  `read` / `write` / `await`, keyed on canonical PATH-TLV payload bytes.
-  - `<libtracer/status.hpp>` — `graph::Status` (the documented protocol error
-    codes) and `graph::Result<T> = std::expected<T, Status>`.
-  - `<libtracer/path.hpp>` — `graph::Path::parse` (canonical PATH payload bytes +
-    `:field.sub[N]` tail, validated/canonicalized per `docs/reference/03`) and the
-    `PathKey`/`PathKeyHash` vertex-map key.
-  - `<libtracer/vertex.hpp>` — `graph::Vertex` with `Role` {stored-value, stream,
-    handler}, `Settings` (core QoS), and the `Handlers` (`on_read`/`on_write`) seam.
-  - `<libtracer/graph.hpp>` — `graph::Graph`: `register_vertex`, `read`/`write`/
-    `await` (lock-free LKV read/write via an atomic `shared_ptr` swap; per-vertex
-    condvar for blocking `await`), and `history` for streams. Validated race-free
-    under TSan, leak/UB-free under ASan+UBSan (`tests/graph_test.cpp`). Subscriber
-    fan-out + field-write follow in M3b.
-
-- **M2 — L0/L1 memory substrate.** The layer that owns the lifetime of the bytes
-  M1's borrowed `Tlv` points at; makes the zero-copy claim safe, not just fast.
-  - `<libtracer/backend.hpp>` — `MemBackend`, the small user-implementable
-    allocation seam (subclass it to bind any allocator / arena), and `IoDir`.
-    Each backend declares its own concurrency/coherency contract (ADR-0012).
-  - `<libtracer/segment.hpp>` — `Segment` (refcounted bytes + backend) and the
-    intrusive `SegmentPtr` handle. Uses the canonical intrusive_ptr orderings
-    required by `docs/reference/02-graph-model.md` (increment `relaxed`,
-    decrement `acq_rel`). Build with `-DLIBTRACER_NO_ATOMIC` for single-threaded
-    / Cortex-M0 targets (plain integer refcount; no cross-thread sharing).
-  - `<libtracer/mem_heap.hpp>` — `mem::heap_backend()`, `mem::heap_alloc()`: the
-    owning host allocator backend.
-  - `<libtracer/mem_borrowed.hpp>` — `mem::borrow()`, `mem::borrow_const()`: wrap
-    caller-owned bytes with a no-op-on-bytes destroy. The transparent
-    byte-router / live-raw MVP (ADR-0012).
-  - `<libtracer/mem_pool.hpp>` — `mem::Pool`: a bounded fixed-slab backend over a
-    caller-owned buffer; `alloc` returns `nullptr` on exhaustion (BACKPRESSURE).
-    The free list is threaded through the slab — no auxiliary allocation.
-  - `<libtracer/view.hpp>` — `View` (zero-copy `(segment, offset, length)`
-    window; copy = clone) and `view_as_tlv()` (the L1→L2 cast: a TLV is a cast
-    from a view).
-  - `<libtracer/rope.hpp>` — `Rope` (a chain of views spanning segments):
-    `concat`, `walk`, `to_iovec` (scatter-gather egress), `flatten` (one-copy
-    materialize).
-
-- **M1 — protocol-v1 wire codec.** The L2/L3 borrowed (zero-copy) codec.
-  - `<libtracer/tlv.hpp>` — `Type` (the `0x01`–`0x0D` registry) and the `Opt`
-    options bitfield (decode/encode, reserved-bit rejection).
-  - `<libtracer/crc.hpp>` — `crc::crc32c()` (Castagnoli, default) and
-    `crc::crc16_ccitt()`; header-only, `constexpr` tables.
-  - `<libtracer/frame.hpp>` — the `Tlv` model (`Tlv`, `Trailer`, `Timestamp`,
-    `Crc`), `decode()` (→ `std::expected<Tlv, Error>`, iterative, depth-capped,
-    CRC-verified), `encode()`, and `equal()`.
-  - `<libtracer/tracer.hpp>` — umbrella header including the whole public API.
+Releases 0.3.0 to 0.6.0 are in [CHANGELOG-0.3-0.6.md](CHANGELOG-0.3-0.6.md).

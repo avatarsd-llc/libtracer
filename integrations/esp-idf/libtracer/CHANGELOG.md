@@ -10,6 +10,143 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.24.0] — 2026-12-19
+
+### Changed
+
+- **`esp_ws_client_link_t` fires its link-state notifier with an up at every reconnect
+  (#2835).** Ups and downs alternate. A notifier that only evicts ignores `up = true` and is
+  unaffected.
+- **The tcp dial no longer blocks the calling task (#2857).** The connect completes on the
+  node's wait, `link_up()` and the link-state notifier's up follow it, and `ok()` means the dial
+  started. A send made before the connect completes is dropped and counted. lwIP cannot shut a
+  connect in flight down. A connect the application's `sweep(now, deadline)` abandons is closed
+  for libtracer at once: the link-down is reported and later sends are dropped. The socket
+  itself ends when lwIP's own connect retries (`TCP_SYNMAXRTX`) run out, and is closed then.
+- **The WebSocket client's owning receive arm uses at most 6,624 B of `recv_loop`'s stack on
+  esp32c6, up from 6,592 B (#2872).** A peer's composed read or `:children[]` listing now draws
+  its walk tables from the receiving link's own source, and the terminus carries that source to
+  the resolver. Size `recv_stack` with the extra 32 B when `memory.rx` is set; the borrowed arm
+  is unchanged at 5,296 B.
+- **The WebSocket client uses at most 5,376 B of `recv_loop`'s stack on the borrowed receive arm
+  and 6,720 B on the owning arm on esp32c6, up from 5,296 B and 6,640 B (#3060).** A write now
+  carries the registration generation it resolved down to the store, one more word in four frames
+  of the delivery path. Size `recv_stack` with the extra 80 B.
+
+### Fixed
+
+- **The generated config binds core's `kCxxExceptions` from `CONFIG_COMPILER_CXX_EXCEPTIONS` (#3059)**,
+  so with C++ exceptions off (the IDF default) `heap_source_t` draws from `malloc` /
+  `aligned_alloc` / `free` and returns `nullptr` on exhaustion, as `heap_source_t` documents.
+- **`esp_ws_client_link_t::link_up()` stays false once `shut_down()` has returned (#3109).** A
+  dial that resolved just before the shutdown no longer publishes the connection after it, so
+  `link_up()` and `stats().up` no longer read true for a moment until the receive loop ends.
+- **tcp and udp connections deliver gathered frames on a chip (#3127).** A frame of more than
+  one span (a tcp record, a kept value behind its head, a gathered udp datagram) was refused
+  by lwIP's `sendmsg` and dropped. A chip target now compiles core's lwIP socket write, which
+  passes `sendmsg` only the flags lwIP takes.
+
+### Breaking
+
+- **`httpd_ws_link_t` is removed; core's `ws_server_transport_t` serves WebSocket on lwIP
+  (#2152, own WebSocket server on lwIP).** With `CONFIG_LIBTRACER_WS_SERVER=y` a chip target
+  compiles core's server, registered as the built-in `ws_listen` kind. Given the node's
+  `wait_module_t` (`ws_server_config_t::wait`) it owns no task: the application's task runs the
+  module, and lwIP's own socket events wake its `select()`. The component no longer requires
+  `esp_http_server`, and `CONFIG_LIBTRACER_WS_SERVER` no longer selects `HTTPD_WS_SUPPORT` or the
+  bus tier. **The server has no TLS: link security is Noise inside WebSocket (#2296).**
+  `CONFIG_LIBTRACER_WS_SERVER_RX_DRAIN_FRAMES` and `_RX_DRAIN_BYTES` are removed.
+  **Migration**, one line per member:
+  - The esp_http_server instance: the application's own pages and OTA move to
+    `ws_server_config_t::http` (`ws_http_seam_t`), which receives every request on the WebSocket
+    port that is not an upgrade, with its socket and the bytes read so far.
+  - `set_admission_cb` / `set_admission_verdict_cb`: `ws_server_config_t::admission`, whose hook
+    receives the socket and the request's bytes in place of `httpd_req_t*` and answers
+    `ws_admission_t` (`REFUSE`, `ADMIT`, `ADMIT_AUTHENTICATED`, `REFUSE_AFTER_UPGRADE`).
+    `httpd_ws_config_t::refusal_close_code` is `ws_admission_seam_t::refusal_close_code`
+    (default 1013); `refusal_close_reason` is
+    `ws_admission_seam_t::refusal_close_reason` (at most 123 bytes).
+  - `set_auth_cb`: `ws_server_config_t::auth`; `auth_result_t` / `auth_verdict_t` are
+    `ws_auth_result_t` / `ws_auth_verdict_t` with the same members and verdicts.
+    `kCloseAuthFailed` (4401), `kCloseAuthTimeout` (4408) and `kMaxSubjectChars` (127) keep their
+    values on `ws_server_transport_t`; a `close_peer` sends `kCloseRevoked` (4403).
+  - `sweep(now, deadline)`: `ws_server_transport_t::sweep(now, deadline)`. **Call it from a
+    periodic loop of the application's own**, from any task: it takes the server's peer lock and
+    writes its close codes through each session's egress, which accepts any sender. `now` is
+    the caller's clock; the auth window is the compile-time `config_t::kWsAuthWindow` in the
+    same units (`CONFIG_LIBTRACER_WS_SERVER_AUTH_WINDOW_MS`, default 10 000, 10 s), and `deadline` is `now` minus the caller's
+    own frozen-peer window, judged apart. Every half auth window is enough: every 5 s at the
+    default. One call closes each pending session first stamped more than the auth window
+    before `now`, counted in `stats().auth_expired`: a connection that has not completed its
+    opening request with no response, and one upgraded with no credential yet with close
+    4408; and, by the frozen-peer rule every stream transport's `sweep`
+    applies, each served session that owed a direction and moved no byte in it since its record
+    fell below `deadline`, counted in `frozen_closed()`. A served session that owes nothing is
+    never closed. Without the call no pending session is ever closed.
+  - `flush_held`: none. A held frame is written when the socket turns writable, on the server's
+    driving task.
+  - `enumerate_peers`, `enumerate_peer_stats`, `close_peer`, `peer_link`, `peer_subject`,
+    `drop_stats`: same names on `ws_server_transport_t`. `peer_stats_t::endpoint_str` and
+    `subject` keep their meaning (`subject` is the session's name when no credential bound one).
+    `peer_stats_t::c` (`link_counters_t`) becomes flat fields of `peer_stats_t`: `c.rx_frames`,
+    `c.rx_bytes`, `c.tx_frames`, `c.tx_bytes` keep their names (`tx_*` count the frames the
+    session's egress took, framing included), `c.rx_drops` is `rx_drops`, `c.tx_drops` is
+    `tx_drops`. `c.last_rx_us` and `c.connected_at_us` have no counterpart: they read a clock.
+    `c.tx_conflated` and `c.tx_queue_peak` have no counterpart: the egress conflates per lane
+    and keeps no per-session queue peak.
+  - `stats()`: `ws_server_transport_t::stats()` answers `peers_refused`, `auth_rejected`,
+    `auth_expired` and `rx_dropped_oversize`; the shed-frame counters are `drop_stats()`, and the
+    frames lost at close are `stats().lost`, `cut_frame` and `socket_error`. The remaining fields (`enqueue_drops`,
+    `tx_conflated`, `tx_large_*`, `tx_send_failed`, `rx_drain_waits` and the rest) counted the
+    removed link's own queue and buffers and have no counterpart.
+  - `tx_large_in_use`: `tx_slots_busy()`, the sessions whose egress holds a frame the socket
+    has not taken. `tx_large_slot_capacity`: `tx_slot_capacity()`, the session cap
+    (`max_peers()`), since each session's egress is its own transmit slot.
+  - `tx_large_bytes`, `tx_inline_bytes`, `peer_tx_bytes`, `rx_scratch_bytes`, `buffer_bytes` and
+    `httpd_ws_config_t::tx_large`, `tx_inline_bytes`, `rx_scratch_bytes`, `send_timeout_ms`:
+    none. The server keeps no transmit buffer pool: a frame that cannot be written at once
+    waits in its session's own egress, and that session's reads pause until it is written.
+  - `kMaxPendingHandshakes` / `kMaxPreauthenticated`: none. A pending session holds one of
+    `max_peers` slots, and the deadline closes it.
+  - `CONFIG_LIBTRACER_LINK_TRAFFIC_STATS` now covers `esp_ws_client_link_t` only.
+- **`link_counters_t::tx_conflated` is removed (#2152).** Its one writer was the removed
+  `httpd_ws_link_t`; the client link never wrote it.
+  **Migration:** drop the read; a server's displaced frames are in `drop_stats()`.
+
+- **The graph's retire park is bounded by `CONFIG_LIBTRACER_PARK_ENTRIES` (default 64), which
+  binds core's `kParkEntries` (#3059).** The bound is counted in slots: a point-to-point
+  connection holds 1, a bus connection 2, each declared module's creator endpoint 2, and a
+  retired value seam 1 until `graph_t::collect()`. Past it a connection create or a seam-bearing
+  retirement answers `BACKPRESSURE`, counted in `graph_t::reclaim_refusals()`; nothing is
+  evicted. One slot is 12 B, drawn from the graph's table source as the park fills.
+  **Migration:** at the default of 64 with one declared module, a node keeps at most 62
+  point-to-point or 31 bus connections live at once. A node that needs more raises
+  `CONFIG_LIBTRACER_PARK_ENTRIES`. A retirement can answer `BACKPRESSURE` while other threads
+  are inside frames, even when the application calls `collect()` every cycle, because an entry
+  is freed only once those frames have ended: retry after a later `collect()`, or raise
+  `CONFIG_LIBTRACER_PARK_ENTRIES`.
+- **With `CONFIG_LIBTRACER_DEFAULT_ROOT_HEAP`, a received frame's segment is bounded by
+  `CONFIG_LIBTRACER_RX_MAX_SEGMENT` (default 32 KiB) (#3066).** The new option binds core's
+  `kRxMaxSegment`, this receiver's capacity on the default rx backend. A frame above it is a
+  resource refusal and the peer is not told: a TCP link reads it past and counts it in
+  `dropped_rx`, a UDP link refuses the datagram whole and counts it in `malformed_rx`, and a
+  WebSocket link counts the frame in `malformed_rx` and fails the connection: a WebSocket peer
+  that sends a frame over the bound has its connection closed; #3069 tracks shedding such a frame
+  as TCP does.
+  The arena-rooted default is unchanged. **Migration:** raise `CONFIG_LIBTRACER_RX_MAX_SEGMENT`
+  to receive larger frames.
+- **A WebSocket server session not yet admitted assembles at most 4 KiB per message (#3067).**
+  A session before admission carries only its credential, so until the auth hook admits a
+  session, `ws_server_transport_t` holds each of its messages to
+  `CONFIG_LIBTRACER_WS_SERVER_PENDING_MAX_MESSAGE` bytes (default 4096, range 256 to 32768),
+  judged off the frame header before any receive buffer is drawn for it. Past the bound the
+  frame is counted in `stats().rx_dropped_oversize` and the session closes. An admitted session
+  is held to the per-frame cap. The library's own largest message before admission is the
+  58-byte first Noise handshake message, and a dialer's token rides the opening request header,
+  so only an application credential sent in frames is affected. **Migration:** if your auth
+  hook's credential is larger than 4 KiB, raise `CONFIG_LIBTRACER_WS_SERVER_PENDING_MAX_MESSAGE`
+  (or bind `config_t::kWsPendingMaxMessage`) to fit it.
+
 ## [0.23.0] — 2026-11-27
 
 ### Added
