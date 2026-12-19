@@ -108,9 +108,10 @@
       "arm": "ws-relay-srv",
       "metric": "syscalls@64",
       "payload": 64,
-      "value": 3,
+      "value": 4,
       "goal": null,
-      "moved_by": "#2137 (seeded from the peer-cost study)"
+      "moved_by": "#2152 (WS server frame ingress without read-ahead, #3154: a small frame costs a header read and a body read)",
+      "waiver": "The WS server reads each header first so one read completes at most kFramesPerRead frames, which the control lane always holds (#3154, a produced reply is never dropped silently). A frame up to 1,152 B now costs two reads, not one, and copies none of its body; the pass charges kFramesPerRead credit per read, so it ends on a short read and spends no read on EAGAIN."
     },
     {
       "id": "ws-relay-srv @1024",
@@ -119,9 +120,10 @@
       "arm": "ws-relay-srv",
       "metric": "syscalls@1024",
       "payload": 1024,
-      "value": 3,
+      "value": 4,
       "goal": null,
-      "moved_by": "#2137 (seeded from the peer-cost study)"
+      "moved_by": "#2152 (WS server frame ingress without read-ahead, #3154: a small frame costs a header read and a body read)",
+      "waiver": "The WS server reads each header first so one read completes at most kFramesPerRead frames, which the control lane always holds (#3154, a produced reply is never dropped silently). A frame up to 1,152 B now costs two reads, not one, and copies none of its body; the pass charges kFramesPerRead credit per read, so it ends on a short read and spends no read on EAGAIN."
     },
     {
       "id": "ws-relay-srv @4096",
@@ -152,9 +154,10 @@
       "arm": "ws-relay-cli",
       "metric": "syscalls@64",
       "payload": 64,
-      "value": 3,
+      "value": 4,
       "goal": null,
-      "moved_by": "#2137 (seeded from the peer-cost study)"
+      "moved_by": "#2152 (WS server frame ingress without read-ahead, #3154: a small frame costs a header read and a body read)",
+      "waiver": "The WS server reads each header first so one read completes at most kFramesPerRead frames, which the control lane always holds (#3154, a produced reply is never dropped silently). A frame up to 1,152 B now costs two reads, not one, and copies none of its body; the pass charges kFramesPerRead credit per read, so it ends on a short read and spends no read on EAGAIN."
     },
     {
       "id": "ws-relay-cli @1024",
@@ -163,9 +166,10 @@
       "arm": "ws-relay-cli",
       "metric": "syscalls@1024",
       "payload": 1024,
-      "value": 3,
+      "value": 4,
       "goal": null,
-      "moved_by": "#2137 (seeded from the peer-cost study)"
+      "moved_by": "#2152 (WS server frame ingress without read-ahead, #3154: a small frame costs a header read and a body read)",
+      "waiver": "The WS server reads each header first so one read completes at most kFramesPerRead frames, which the control lane always holds (#3154, a produced reply is never dropped silently). A frame up to 1,152 B now costs two reads, not one, and copies none of its body; the pass charges kFramesPerRead credit per read, so it ends on a short read and spends no read on EAGAIN."
     },
     {
       "id": "ws-relay-cli @4096",
@@ -196,7 +200,7 @@
       "value": 4,
       "goal": null,
       "moved_by": "#2137 (seeded from the peer-cost study)",
-      "basis": "IDF httpd_req_new reads the first header byte, httpd_ws_recv_frame(req, 0) the second and the 4 B mask key, httpd_ws_recv_frame(req, len) the payload: 4 lwip_recv. The select wake is shared by a burst and not counted."
+      "basis": "IDF httpd_req_new reads the first header byte, httpd_ws_recv_frame(req, 0) the second and the 4 B mask key, httpd_ws_recv_frame(req, len) the payload: 4 lwip_recv. The select wake is shared by a burst and not counted. Retired by #2152 (own WebSocket server on lwIP): the httpd link is deleted, so nothing measures this row; it stays pinned at its final value."
     },
     {
       "id": "httpd-ws queued send, per peer",
@@ -205,7 +209,7 @@
       "value": 4,
       "goal": 2,
       "moved_by": "#2137 (seeded from the peer-cost study)",
-      "basis": "httpd_queue_work: sendto + recvfrom on the control socket (2), then httpd_ws_send_frame_async: 2 lwip_send (header, payload). Goal: one doorbell per burst (#2136 egress), leaving the 2 lwip_send."
+      "basis": "httpd_queue_work: sendto + recvfrom on the control socket (2), then httpd_ws_send_frame_async: 2 lwip_send (header, payload). Goal: one doorbell per burst (#2136 egress), leaving the 2 lwip_send. Retired by #2152 (own WebSocket server on lwIP): the httpd link is deleted, so nothing measures this row; it stays pinned at its final value."
     },
     {
       "id": "httpd-ws push on the server task, per peer",
@@ -214,7 +218,25 @@
       "value": 1,
       "goal": null,
       "moved_by": "#3091 (a push on the server task is flushed in the call)",
-      "basis": "No control message: the frame is staged, then flushed in the call, one gathered sendmsg with MSG_DONTWAIT (header and payload, #2891)."
+      "basis": "No control message: the frame is staged, then flushed in the call, one gathered sendmsg with MSG_DONTWAIT (header and payload, #2891). Retired by #2152 (own WebSocket server on lwIP): the httpd link is deleted, so nothing measures this row; it stays pinned at its final value."
+    },
+    {
+      "id": "ws-server rx frame",
+      "target": "MID",
+      "source": "static",
+      "value": 2,
+      "goal": null,
+      "moved_by": "#2152 (core's WebSocket server serves ESP-IDF)",
+      "basis": "Two lwip_recvmsg: the header slot (and the first body bytes), then the rest of the body into its exact segment. The pass ends on that short read; the select wake is shared by a burst and not counted."
+    },
+    {
+      "id": "ws-server send, per peer",
+      "target": "MID",
+      "source": "static",
+      "value": 1,
+      "goal": null,
+      "moved_by": "#2152 (core's WebSocket server serves ESP-IDF)",
+      "basis": "Any thread: the frame is written in the call, one gathered lwip_sendmsg (header and payload) with MSG_DONTWAIT. No control socket; the wait module's doorbell rings only if the socket would block and write interest is armed from another thread."
     }
   ],
   "_counted": "The wrappers interposed are read, write, readv, writev, recv, recvfrom, recvmsg, send, sendto, sendmsg, poll, ppoll, select and epoll_wait (and the fortified _chk forms). A syscall outside that set (epoll_pwait, accept4, recvmmsg, futex, ...) is not counted: futex is a disclosed gap (the peer-cost study measured 0.00 per frame), and a link moving to an uncounted call would read as a fall here, so such a change must extend the wrapper set."

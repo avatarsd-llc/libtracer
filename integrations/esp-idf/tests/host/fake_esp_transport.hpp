@@ -38,10 +38,9 @@
  * link, and @ref handle_misuse is the counter the whole teardown suite rests on.
  *
  * There is NO socket in this fake, at any layer: nothing is opened, and every byte the
- * link reads comes from the script above. The ESP-IDF WebSocket plane must never use
- * POSIX sockets (#947), and a fake that opened one would quietly make the suite prove the
- * wrong thing. `esp_transport_get_socket` therefore answers -1 unless a suite opts in
- * with @ref set_socket_fd, which hands back a descriptor NUMBER — enough to reach the
+ * link reads comes from the script above. A fake that opened one would quietly make the
+ * suite prove the wrong thing. `esp_transport_get_socket` therefore answers -1 unless a
+ * suite opts in with @ref set_socket_fd, which hands back a descriptor NUMBER — enough to reach the
  * link's best-effort socket-option block (#957), with `setsockopt` interposed on the
  * opting-in target so no option reaches the kernel either. A frame is one non-blocking
  * `send()` on that socket (#2787); every client target wraps `send` into this fake, which

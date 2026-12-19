@@ -95,7 +95,13 @@ STACK_PINS = {
     # generation). The selector now decodes into the caller's field_path_t, which removed a
     # whole copy and returned 48 B of that frame's growth. Measured in the pinned IDF image
     # (transport_footprint, esp32c6).
-    "borrowed": 5392,
+    # #2152: the reply path runs on the application's task into core's WebSocket server:
+    # send_delivery 224, send_record 272, send_one 176, write_frame 256, write_all_iov 112.
+    # Measured in the pinned IDF image (transport_footprint, esp32c6). Trim: #3170.
+    # #2152 with #2857: +16 B in send_record (304 -> 320 B). The WebSocket client no longer
+    # keeps an atomic<bool> link flag, so too few loads remain in transport_ws.cpp for GCC to
+    # keep std::atomic<bool>::load out of line, and send_record inlines it. No source change.
+    "borrowed": 6096,
     # #2871: 6,864 B at 9964668f0, cut by 352 B by the same reply table and framing merges; the
     # multi-link terminus (rope tier) keeps its name copy. (Receive and terminus path alone:
     # 5,776 B at v0.21.0, 6,048 B at 9964668f0, 5,792 B here.)
@@ -110,7 +116,11 @@ STACK_PINS = {
     # #1932: +48 B in op_resolver_t::resolve's view instantiation (2,032 -> 2,080 B), for the
     # same two causes as the borrowed row: the 12-byte identity VALUE and field_path_t +4 B on
     # ILP32.
-    "owning": 6768,
+    # #2152: the reply path runs on the application's task into core's WebSocket server,
+    # through the same frames as the borrowed row. Measured in the pinned IDF image
+    # (transport_footprint, esp32c6). Trim: #3170.
+    # #2152 with #2857: +16 B in send_record, as the borrowed row.
+    "owning": 7472,
 }
 
 ROOT = r"^tr::net::esp_ws_client_link_t::recv_loop\(\)$"
@@ -144,7 +154,7 @@ INDIRECT_EDGES = (
     ("router sends", r"^([^(]* )?tr::net::fwd_router_t::"
      r"|^fwd_router\.cpp:([^(]* )?tr::net::\(anonymous namespace\)::",
      r"(\.|->)send(_to|_on)?\(",
-     r"^tr::net::(esp_ws_client_link_t|httpd_ws_link_t|can_transport_t)::send(_on)?\("),
+     r"^tr::net::(esp_ws_client_link_t|ws_server_transport_t|can_transport_t)::send(_on)?\("),
     # The CAN transport's frames into its raw link, the TWAI link this image links.
     ("CAN raw link", r"^tr::net::can_transport_t::", r"->write_raw\(",
      r"^tr::net::twai_link_t::write_raw\("),

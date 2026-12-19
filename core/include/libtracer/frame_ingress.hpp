@@ -83,6 +83,32 @@ struct ingress_header_t {
 };
 
 /**
+ * @brief How one `frame_ingress_t::read` ended, ordered so that `>= DRAINED` is a stream
+ *        still open.
+ */
+enum class read_end_t : std::int8_t {
+    FAILED = -2, /**< @brief A read failed: the socket errored. The stream must close. */
+    CLOSED = -1, /**< @brief The peer closed the stream, or the framing refused it. */
+    DRAINED = 0, /**< @brief The socket had nothing more: the last read came up short. */
+    MORE = 1,    /**< @brief The last read filled everything it offered: more may wait. */
+};
+
+/**
+ * @brief How a stream read that took no byte ends, read from @p n and `errno`: the one
+ *        classification every stream read on a nonblocking socket shares.
+ *
+ * @param n A `recv` / `recvmsg` return value that is not positive.
+ * @return @ref read_end_t::CLOSED for 0 (the peer closed the stream), @ref
+ *         read_end_t::DRAINED for a read that would block or was interrupted (the bytes come
+ *         on the next readiness), else @ref read_end_t::FAILED.
+ */
+[[nodiscard]] inline read_end_t read_end_of(::ssize_t n) noexcept {
+    if (n == 0) return read_end_t::CLOSED;
+    const int e = errno;
+    return e == EAGAIN || e == EWOULDBLOCK || e == EINTR ? read_end_t::DRAINED : read_end_t::FAILED;
+}
+
+/**
  * @brief The frame-ingress state of one stream (see the file comment): the header being read,
  *        then the exact-length segment its body is received into.
  *
@@ -110,14 +136,15 @@ class frame_ingress_t {
      * @param rx      The receiving link's own source, which every body is drawn from.
      * @param framing The link's framing (see the file comment).
      * @param flags   The `recvmsg` flags: `MSG_DONTWAIT` (the default), for a link driven by
-     *                the wait module's readiness. A read that would block returns true with
-     *                the partial frame kept.
-     * @return False when the stream must close: the peer closed it, a read failed, or the
-     *         framing said so.
+     *                the wait module's readiness. A read that would block ends
+     *                @ref read_end_t::DRAINED with the partial frame kept.
+     * @return How it ended (@ref read_end_t): the cause itself, never read back from `errno`
+     *         after the framing's handlers ran.
      */
     template <class Framing>
-    [[nodiscard]] bool read(int fd, mem::mem_backend_t& rx, Framing& framing,
-                            int flags = MSG_DONTWAIT) {
+    [[nodiscard]] read_end_t read(int fd, mem::mem_backend_t& rx, Framing& framing,
+                                  int flags = MSG_DONTWAIT) {
+        bool full = true;
         for (bool more = true; more;) {
             // A body in progress takes its remaining bytes (or, refused by the source, this
             // scratch as throwaway space) and the header slot whatever follows. Between
@@ -135,11 +162,13 @@ class frame_ingress_t {
                                           : ::iovec{scratch.data(), std::min(room, scratch.size())};
             const ::iovec next{hdr.iov_base, std::size_t{into.iov_len == room} * hdr.iov_len};
             std::array<::iovec, 2> iov = between ? std::array{hdr, ahead} : std::array{into, next};
+            // Only the entries that hold room are offered: lwIP's recvmsg refuses an empty
+            // one (EINVAL), and with no read-ahead, or a refused body, one is empty.
             ::msghdr msg{};
-            msg.msg_iov = iov.data();
-            msg.msg_iovlen = iov.size();
+            msg.msg_iov = iov.data() + std::size_t{iov[0].iov_len == 0};
+            msg.msg_iovlen = std::size_t{iov[0].iov_len != 0} + std::size_t{iov[1].iov_len != 0};
             const ::ssize_t n = ::recvmsg(fd, &msg, flags);
-            if (n <= 0) return n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR);
+            if (n <= 0) return read_end_of(n);
 
             const auto got = static_cast<std::size_t>(n);
             const std::size_t first = std::min(got, iov[0].iov_len);
@@ -151,10 +180,11 @@ class frame_ingress_t {
                 !between || done < 0
                     ? 0
                     : feed(std::span<const std::byte>(scratch.data(), second), rx, framing);
-            if (done < 0 || fed < 0) return false;
-            more = got == iov[0].iov_len + iov[1].iov_len && done + fed == 0;
+            if (done < 0 || fed < 0) return read_end_t::CLOSED;
+            full = got == iov[0].iov_len + iov[1].iov_len;
+            more = full && done + fed == 0;
         }
-        return true;
+        return full ? read_end_t::MORE : read_end_t::DRAINED;
     }
 
     /**

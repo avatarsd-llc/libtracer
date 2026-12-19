@@ -321,7 +321,10 @@ void tcp_transport_t::on_conn(void* ctx, wait_source_t& self, std::uint8_t ready
         link.rx_.deliver(std::move(frame));
     });
     if (link.peer_turn(
-            ready, [&](int fd) { return link.ingress_.read(fd, *link.backend_, framing); },
+            ready,
+            [&](int fd) {
+                return link.ingress_.read(fd, *link.backend_, framing) >= read_end_t::DRAINED;
+            },
             [&link] { return link.ingress_.mid_frame(); }))
         return;
     // Departure seam (RFC-0009 §D extended): the one connection died under us, so report the
@@ -495,7 +498,7 @@ void tcp_server_transport_t::peer_endpoint_t::send(std::span<const std::span<con
     send_to(0, head, value, lane);
 }
 
-void tcp_server_transport_t::on_readable(session_base_t& base, int fd) {
+read_end_t tcp_server_transport_t::on_readable(session_base_t& base, int fd) {
     session_t& s = static_cast<session_t&>(base);
     // Tier select per frame: the constructed MODE picks the slot (#889), and `bus_mode()` is
     // that member conjoined with whether this BUILD carries a bus module at all (#375
@@ -512,7 +515,7 @@ void tcp_server_transport_t::on_readable(session_base_t& base, int fd) {
     });
     // Frame ingress reads each prefix first and each body straight into its exact segment
     // (ADR-0087 §1); false is a peer that closed, a read error, or a desynced stream.
-    if (!s.ingress.read(fd, *backend_, framing)) teardown_slot(s);
+    return s.ingress.read(fd, *backend_, framing);
 }
 
 }  // namespace tr::net

@@ -116,7 +116,7 @@ void on_peer_up(void* ctx, peer_handle_t handle, std::string_view peer) {
 }
 
 /** @brief The `{fn, ctx}` departure notifier. */
-void on_peer_down(void* ctx, peer_handle_t handle, std::string_view) {
+void on_peer_down(void* ctx, peer_handle_t handle, std::string_view, std::uint32_t) {
     static_cast<lifecycle_probe_t*>(ctx)->note_down(handle);
 }
 

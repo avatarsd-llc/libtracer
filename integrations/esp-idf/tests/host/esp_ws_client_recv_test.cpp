@@ -6,12 +6,10 @@
  * SPDX-License-Identifier: Apache-2.0
  * SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
  *
- * Same construction as the #816 / #835 httpd suites: the REAL chip translation unit
- * (`integrations/esp-idf/libtracer/esp_ws_client_link.cpp`) is compiled here against a
- * host fake of the one IDF facility each contract rests on — `tcp_transport`'s byte
- * stream (fake_esp_transport.hpp). No socket is
- * opened at any layer: the ESP-IDF WebSocket plane must never use POSIX sockets (#947),
- * and a fake that opened one would prove the wrong thing.
+ * The REAL chip translation unit (`integrations/esp-idf/libtracer/esp_ws_client_link.cpp`)
+ * is compiled here against a host fake of the one IDF facility each contract rests on —
+ * `tcp_transport`'s byte stream (fake_esp_transport.hpp). No socket is opened at any
+ * layer: a fake that opened one would prove the wrong thing.
  *
  * What is pinned here:
  *
@@ -25,7 +23,7 @@
  *   2. #901, #2484 — nothing of an over-cap message is ever delivered. Since #2484 the link
  *      frames its raw stream with core's rules, so a frame announcing more than `rx_bytes`,
  *      or fragments whose charged cost passes it, CLOSES the connection, counted on
- *      `drop_stats().malformed_rx`, exactly as core's own WS links and the httpd sibling answer it;
+ *      `drop_stats().malformed_rx`, exactly as core's own WS links answer it;
  *      the link re-dials and the next message arrives on the new connection.
  *
  *   3. The two adjacent gaps: a stray CONTINUATION with no message open is dropped (core's
@@ -396,7 +394,7 @@ void test_fragmented_fitting_message_reassembles() {
 
 /**
  * @brief #2478 — a new BINARY frame mid-assembly starts a new message and drops the stale
- *        part, on core's rule (`core/src/transport_ws.cpp`) and the httpd sibling's.
+ *        part, on core's rule (`core/src/transport_ws.cpp`).
  *
  * BINARY(fin=0) then BINARY(fin=1) used to deliver both payloads glued together.
  */
@@ -419,8 +417,8 @@ void test_binary_mid_assembly_drops_the_stale_part() {
 }
 
 /**
- * @brief #2478 — a TEXT frame is ignored, never delivered as data, as core and the httpd
- *        sibling ignore it; an assembly open around it is left as it was.
+ * @brief #2478 — a TEXT frame is ignored, never delivered as data, as core ignores it; an
+ *        assembly open around it is left as it was.
  */
 void test_text_frame_is_ignored() {
     std::printf("#2478 a TEXT frame is ignored:\n");
@@ -513,10 +511,9 @@ void test_unarmed_link_holds_the_dial() {
  * The asymmetry this closes (finding 5 of #1503): this link shipped the RICH half of the
  * #932 contract (`stats()`) without the GENERIC half, so a consumer holding only a
  * `transport_t&` — which is all `fwd_router_t` and any kind-agnostic host hold — saw ZERO
- * drops from a link that was counting them, and saw them again the moment it swapped in
- * `httpd_ws_link_t`. Read through the BASE reference on purpose: an override reachable only
- * from the concrete type would pass a `link->drop_stats()` assertion and still leave the
- * seam broken for its only real caller.
+ * drops from a link that was counting them. Read through the BASE reference on purpose: an
+ * override reachable only from the concrete type would pass a `link->drop_stats()`
+ * assertion and still leave the seam broken for its only real caller.
  *
  * A PROJECTION, never a second tally, so the case asserts agreement with the counter that
  * owns the truth rather than a number of its own.

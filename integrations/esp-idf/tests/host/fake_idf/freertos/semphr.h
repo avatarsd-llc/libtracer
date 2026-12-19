@@ -56,9 +56,9 @@ typedef struct {
 /**
  * @brief Create a BINARY semaphore (max 1, starting empty) in caller-provided storage.
  *
- * Modelled by fake_httpd.cpp, for the ingress drain's idle gate. fake_twai.cpp models the
- * counting API the TWAI link uses; the two are never linked into one binary, so each fake
- * owns the semaphore model of the one link it stands behind.
+ * Modelled by static_thread_freertos_test.cpp, for the static thread's join. fake_twai.cpp
+ * models the counting API the TWAI link uses; the two are never linked into one binary, so
+ * each owns the semaphore model of the code it stands behind.
  */
 SemaphoreHandle_t xSemaphoreCreateBinaryStatic(StaticSemaphore_t* storage);
 

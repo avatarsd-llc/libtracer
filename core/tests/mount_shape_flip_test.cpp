@@ -55,6 +55,7 @@
 #include "fwd_frame_builder.hpp"
 #include "libtracer/tlv_emit.hpp"
 #include "libtracer/tracer.hpp"
+#include "peer_link_by_name.hpp"
 #include "test_support.hpp"
 
 namespace {
@@ -96,6 +97,9 @@ struct bus_link_t : transport_t, tr::net::bus_link_t {
         broadcasts.fetch_add(1, std::memory_order_relaxed);
     }
     tr::net::bus_link_t* bus() override { return this; }
+    transport_t* peer_link_of(tr::net::peer_handle_t p) override {
+        return tr::testing::peer_link_by_name(*this, p);
+    }
     transport_t* peer_link(std::string_view name) override {
         for (auto& [n, l] : peers) {
             if (n == name) return l;

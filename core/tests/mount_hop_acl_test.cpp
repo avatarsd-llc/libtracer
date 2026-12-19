@@ -391,10 +391,13 @@ void upgrade_layout() {
     check(!root.has_value() && root.error() == tr::graph::status_t::NOT_FOUND,
           "a write to /:acl answers NOT_FOUND");
 
-    // The last dial may still be running on the listener's receive thread: destroying the
-    // listener joins it, before `net`, `b2` and the channel it reaches go out of scope.
-    n.quiesce();
+    // The channel's threads forward into the listener's sessions: stop them first, since no
+    // thread may send through a server while it is destroyed. A send the listener makes into
+    // the stopped channel is dropped. Then the last dial may still be running on the
+    // listener's receive thread: destroying the listener joins it, before `net`, `b2` and the
+    // channel it reaches go out of scope.
     ch.shutdown();
+    n.quiesce();
     (void)r_b.remove_child("net/down/a");
 }
 

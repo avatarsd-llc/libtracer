@@ -121,14 +121,13 @@ The socket transports sharing one dependency (`posix_endpoint`) is handled by th
 by the modules: it compiles when *any* of them is on.
 
 **One option, two implementations.** `LIBTRACER_TRANSPORT_WS` names the WebSocket *module*,
-not a fixed pair of types, and on ESP-IDF the target decides which pair it builds. A chip
-target gets the IDF-native links (`httpd_ws_link_t`, `esp_ws_client_link_t`) and does **not**
-compile `transport_ws_*` at all, so no `ws` entry is registered in the built-in catalog there
-and a `kind=ws` SPEC with no staged link answers `SCHEMA_NOT_FOUND`; the `linux` target and
-every non-IDF build get the portable pair. This is still selection-by-which-TU-compiles — the
-same rule as `socketcan_link.cpp` versus its stub — and it is a correctness split, not a size
-one: the portable pair's gather egress asks `sendmsg` for `MSG_NOSIGNAL`, which lwIP rejects
-with `EOPNOTSUPP`, so on silicon it silently drops every data frame. See
+not a fixed pair of types, and on ESP-IDF the target decides what it builds. A chip target
+serves WebSocket with core's `ws_server_transport_t` on lwIP's sockets, compiled with
+`LIBTRACER_WS_SERVER` and registered as the built-in `ws_listen` kind (#2152, WebSocket server
+on lwIP), and dials with the IDF-native `esp_ws_client_link_t`, so no `ws_dial` kind is
+registered there and a `kind=ws` dial SPEC answers `SCHEMA_NOT_FOUND`; the `linux` target and
+every non-IDF build get core's portable pair. This is still selection-by-which-TU-compiles,
+the same rule as `socketcan_link.cpp` versus its stub. See
 [the ESP-IDF integration README](https://github.com/avatarsd-llc/libtracer/blob/main/integrations/esp-idf/README.md).
 
 ### The one module that is not a TU list — `kBusLinks`
@@ -244,7 +243,6 @@ is a knob the fragment does not state at all (#1244).
 | `kBusLinks` (`config.hpp:default_config_t::kBusLinks`) | module presence | `false` — opt-in since v0.17.0 (#1670) | menuconfig `CONFIG_LIBTRACER_BUS_LINKS`, default `n`; CAN is offered only with it |
 | `kSelfHealLinks` (`config.hpp:default_config_t::kSelfHealLinks`) | module presence | `false` — opt-in since v0.17.0 (#1670) | menuconfig `CONFIG_LIBTRACER_SELF_HEAL_LINKS`, default `n` (`integrations/esp-idf/libtracer/CMakeLists.txt:set(LIBTRACER_SELF_HEAL_LINKS true)`) |
 | `kSelfHealWorkerStackBytes` (`config.hpp:default_config_t::kSelfHealWorkerStackBytes`) | size | `0` — the platform default | menuconfig `CONFIG_LIBTRACER_SELF_HEAL_WORKER_STACK` (`integrations/esp-idf/libtracer/CMakeLists.txt:if(CONFIG_LIBTRACER_SELF_HEAL_WORKER_STACK)`) |
-| `kRxDrainFrames` / `kRxDrainBytes` (`config.hpp:default_config_t::kRxDrainFrames` / `config.hpp:default_config_t::kRxDrainBytes`) | ingress budget | 32 frames / 32,768 B per drain; `0` = none (ADR-0085) | menuconfig `CONFIG_LIBTRACER_WS_SERVER_RX_DRAIN_FRAMES` / `CONFIG_LIBTRACER_WS_SERVER_RX_DRAIN_BYTES` (`integrations/esp-idf/libtracer/CMakeLists.txt:if(DEFINED CONFIG_LIBTRACER_WS_SERVER_RX_DRAIN_FRAMES)`) |
 | `kInstrumentCounters` (`config.hpp:default_config_t::kInstrumentCounters`) | instrumentation | `false` — compiled out | inherited — only the core test build and `bench/`'s `LIBTRACER_INSTRUMENT_COUNTERS` bind it (#1664) |
 | `kFaultInjection` (`config.hpp:default_config_t::kFaultInjection`) | instrumentation | `false` — compiled out | inherited — only the core test build binds it, through `core/tests/instrumented/` (#1719) |
 | `kAllowInsecureTls` (`config.hpp:default_config_t::kAllowInsecureTls`) | capability | `false` — a SPEC `insecure` key is refused | inherited — only the `quic` workflow's second run binds it, through `core/tests/insecure-tls/` |
@@ -260,14 +258,12 @@ went in #2247, since a stale one now gets the same answer or only counters. The 
 list were deleted with the template (#1142).
 
 Each is documented at its declaration with what it costs and when to move it; that header is
-the reference, not this table. What matters here is the shape: **twenty knobs, all named, all
+the reference, not this table. What matters here is the shape: **eighteen knobs, all named, all
 finite.** Four are counts (`kVertexLockStripes`, `kHazardReaderSlots`, `kEdgePinSlots`,
 `kSlabClassCap`), one is a padding width, one is a per-target RAM ceiling, four are sizes
 (the slab pool's size-class table `kSizeClasses`, its base slab
 `kSlabBytes`, the MCU static arena `kArenaBytes`, and the thread stack size
-`kSelfHealWorkerStackBytes`), two are an ingress budget
-(`kRxDrainFrames` and `kRxDrainBytes`, the frames and bytes a receive context reads before it
-waits for its core to idle), one chooses the default root (`kSlabPool`: the host slab pool or the MCU static arena), two are type
+`kSelfHealWorkerStackBytes`), one chooses the default root (`kSlabPool`: the host slab pool or the MCU static arena), two are type
 bindings, one is a
 target fact rather than a preference, and two — `kBusLinks`, below, and `kSelfHealLinks` (the
 RFC-0014 S5 link-liveness engine, #1470) — state whether a *module* is present at all. `kSpinWaitSafe` says whether a task on this target may spin
@@ -287,7 +283,7 @@ supplies (#1664). `kFaultInjection` is its twin for the test-only fault-injectio
 (`probe_fail_hook_t::hook` and three transport seams): closed out, the default allocation path carries
 no hook branch and no hook variable reaches the archive (#1719).
 
-Several of the twenty carry no build-system variable at all. `kMaxVertexBytes64` / `kMaxVertexBytes32`,
+Several of the eighteen carry no build-system variable at all. `kMaxVertexBytes64` / `kMaxVertexBytes32`,
 `kSizeClasses`, `kSlabPool`, `kSlabBytes` and `kSlabClassCap` are preset members: an application moves them by declaring its own
 traits type, not by passing `-D`.
 

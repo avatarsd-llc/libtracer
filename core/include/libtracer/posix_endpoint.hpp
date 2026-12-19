@@ -37,6 +37,7 @@
 #include <utility>
 
 #include "libtracer/egress.hpp"
+#include "libtracer/frame_ingress.hpp"
 #include "libtracer/function_ref.hpp"
 #include "libtracer/inline_fn.hpp"
 #include "libtracer/iov_table.hpp"
@@ -187,8 +188,9 @@ enum class write_outcome_t : std::uint8_t {
     COMPLETE, /**< @brief Every byte of the record reached the socket. */
     STALLED,  /**< @brief The socket filled with the record unfinished — the peer is not
                           taking bytes right now. */
-    FAILED,   /**< @brief Abandoned: the socket is dead (#66 lifecycle), or the call itself
-                          was rejected (counted in `write_fault_stats`). */
+    FAILED,   /**< @brief Abandoned: the call itself was rejected (counted in
+                          `write_fault_stats`); the socket is fine. */
+    GONE,     /**< @brief Abandoned: the socket is dead (#66 lifecycle). */
 };
 
 /**
@@ -298,6 +300,14 @@ class posix_endpoint_t {
     void arm_write(wait_source_t& s) noexcept {
         if (wait_module_t* const w = wait_.load(std::memory_order_acquire)) w->want_write(s, true);
     }
+
+    /**
+     * @brief Pause reading @p s while @p egress is busy (#3154), so a level-triggered wait
+     *        does not report bytes nobody reads yet. Driving thread.
+     * @return True when it stays paused; false when the egress went idle meanwhile, the
+     *         pause is lifted again and the caller reads on.
+     */
+    bool pause_reads_while_busy(wait_source_t& s, const egress_peer_t& egress) noexcept;
 
     /**
      * @brief Stop waiting and wait it out (idempotent): @ref stop_waiting , then join the
@@ -925,12 +935,17 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
 
     /**
      * @brief One open session's statistics, as @ref enumerate_peer_stats hands them out
-     *        (#2997), the counterpart of the ESP-IDF httpd WebSocket link's per-peer stats.
+     *        (#2997, #2152).
      */
     struct peer_stats_t {
         std::string_view name; /**< @brief `p<slot>~<gen>`, valid during the visit only. */
         std::size_t slot = 0;  /**< @brief Slot index, stable while the session is open. */
         std::uint32_t gen = 0; /**< @brief This tenancy's generation: a new one at every accept. */
+        /** @brief The peer's address, `<ipv4>:<port>`, valid during the visit only. */
+        std::string_view endpoint_str;
+        /** @brief The session's @ref peer_subject, valid during the visit only: the identity
+         *         its credential bound, or its name when none was bound. */
+        std::string_view subject;
         /**
          * @brief READs this session was refused over the node's READ budget since it was
          *        accepted (#2890); always 0 when `config_t::kReadBudget` is 0.
@@ -940,6 +955,12 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
          * link could not attribute to a session (RFC-0010 Amendment 7).
          */
         std::uint32_t read_budget_refused = 0;
+        std::uint32_t rx_frames = 0; /**< @brief Messages from this peer handed up. */
+        std::uint32_t rx_bytes = 0;  /**< @brief Their payload bytes. */
+        std::uint32_t rx_drops = 0;  /**< @brief Messages from this peer shed or refused. */
+        std::uint32_t tx_frames = 0; /**< @brief Frames toward this peer its egress took. */
+        std::uint32_t tx_bytes = 0;  /**< @brief Their bytes, framing included. */
+        std::uint32_t tx_drops = 0;  /**< @brief Frames toward this peer its egress shed. */
     };
     /** @brief The visitor @ref enumerate_peer_stats takes, a non-owning reference to the
      *         caller's callable, called only during the visit. */
@@ -1037,7 +1058,9 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
     /**
      * @brief Close the open peer named @p peer, freeing its slot for reuse.
      *
-     * Shuts the socket down (`SHUT_RDWR`) under @ref peers_m_ (teardown un-names a slot
+     * The kind's last word first (@ref on_closing; a WS peer reads close code 4403), then
+     * shuts the socket down (`SHUT_RDWR`) once that word is written (@ref close_after_flush)
+     * under @ref peers_m_ (teardown un-names a slot
      * under the same lock before it closes the fd); the driving thread's next pass observes the
      * close and runs the IDENTICAL remote-FIN teardown, so the recycle is asynchronous (the
      * shut-down socket reports a hangup at once) and no buffer the driving thread alone
@@ -1056,6 +1079,15 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
      * no byte in it since its record fell below @p deadline is shut down exactly as
      * @ref close_peer does it, under @ref peers_m_, and counted in @ref frozen_closed. An
      * idle peer — owing nothing — is never closed.
+     *
+     * A session not yet served (@ref session_base_t::pending; it owes its opening request or
+     * its credential) is judged stuck at every check, so its own traffic never extends it: the
+     * first check that sees it stamps it, and the first whose deadline is past that stamp
+     * closes it, after the kind's last word (@ref on_closing). That deadline is
+     * `now - kWsAuthWindow` (@p deadline when the window is 0), apart from @p deadline.
+     *
+     * Callable from any thread: it reads and writes the sessions only under @ref peers_m_,
+     * and what it sends goes through the session's egress, which takes any sender.
      * @return When the earliest owing peer is next due, 0 when none owes.
      */
     std::uint64_t sweep(std::uint64_t now, std::uint64_t deadline) override;
@@ -1070,6 +1102,14 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
     [[nodiscard]] std::size_t frozen_closed() const noexcept {
         return frozen_closed_.load(std::memory_order_relaxed);
     }
+
+    /** @brief Sessions whose egress holds a frame the socket has not taken yet: the busy
+     *         part of @ref tx_slot_capacity. Core keeps no shared transmit pool; each
+     *         session's frames wait in its own egress, and its reads pause meanwhile
+     *         (#3154). Any thread. */
+    [[nodiscard]] std::size_t tx_slots_busy() const;
+    /** @brief The session cap, @ref max_peers; at most one egress per session can be busy. */
+    [[nodiscard]] std::size_t tx_slot_capacity() const noexcept { return max_peers_; }
 
    protected:
     /** @brief Bytes a session's `p<slot>~<gen>` name holds, terminator included: `p`, the
@@ -1091,8 +1131,9 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
     struct session_base_t : wait_source_t {
         /** @brief Constructs a free slot (no fd, not open, unnamed). Its inherited
          *         @ref wait_source_t is the session's registration with the wait module, and
-         *         its `fd` is the peer socket: -1 ⇒ free slot. */
-        session_base_t() = default;
+         *         its `fd` is the peer socket: -1 ⇒ free slot. Its reads pause while its
+         *         egress holds a frame (@ref wait_source_t::pauses_read , #3154). */
+        session_base_t() noexcept { pauses_read = true; }
         session_base_t(const session_base_t&) = delete;
         session_base_t& operator=(const session_base_t&) = delete;
 
@@ -1115,6 +1156,13 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
          *         A link's own closes (a refused first frame, a write error) are not marked:
          *         the driving thread's next pass tears those sessions down. */
         std::atomic<bool> condemned{false};
+        /** @brief The session is not yet served: it owes its opening request, or past it
+         *         its credential (#2152). Not `open`, so it is not listed, broadcast to,
+         *         resolved by name or announced; the liveness check closes it once the first
+         *         check that saw it falls below its deadline, however much it sends
+         *         (@ref sweep). Set at accept for a slot that does not open there, and set or
+         *         cleared by @ref open_session on the driving thread. */
+        std::atomic<bool> pending{false};
         /** @brief The peer's routable NAME, `p<slot>~<gen>` — the slot index and this
          *         tenancy's generation (ADR-0073 §2, #426): stamped at accept, moved out by
          *         teardown (the eviction seam), so a reused slot gets a FRESH name and a
@@ -1150,8 +1198,10 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
          *         the slot. */
         egress_peer_t egress;
         /** @brief The application's `now` at the last liveness check that found this peer
-         *         moving, or owing nothing (#2198). Written only by @ref sweep,
-         *         under @ref peers_m_. */
+         *         moving, or owing nothing (#2198); for a @ref pending session, at the first
+         *         check that saw it. The maximum before any check has: set as the session is
+         *         accepted and served, otherwise written only by @ref sweep, under
+         *         @ref peers_m_. */
         std::uint64_t live_since = 0;
         /** @brief The slot admitted before this one, or null: the chain @ref broadcast walks
          *         without @ref peers_m_ (#2263). Stored once, before this slot is published
@@ -1197,6 +1247,9 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
      *
      * Runs AFTER the derived destructor, whose first act was `stop_and_join` — the poll
      * thread is gone, so nothing races this sweep and no virtual is dispatched from it.
+     * The server outlives its senders: its owner stops every thread that sends through it
+     * (a router's forward, a facade's send) before destroying it, since a send touches the
+     * server's egress, its counters and the session until it returns.
      */
     ~slot_server_t();
 
@@ -1261,9 +1314,44 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
      * through the session-departure notifier when flat, #2910); a flat link also reports
      * the whole link down, once no open session is left (#889).
      *
-     * @param s The slot to recycle.
+     * @param s     The slot to recycle.
+     * @param error A socket error on its read closed it (@ref on_closed).
      */
-    void teardown_slot(session_base_t& s);
+    void teardown_slot(session_base_t& s, bool error = false);
+
+    /** @brief A session's traffic, as @ref peer_stats_t reports it (#2152): relaxed counters
+     *         a kind keeps in its own session record. RX is counted on the driving thread,
+     *         TX by whichever thread sends. No clock is read for them. */
+    struct session_counters_t {
+        std::atomic<std::uint32_t> rx_frames{0}; /**< @brief Messages handed up. */
+        std::atomic<std::uint32_t> rx_bytes{0};  /**< @brief Their payload bytes. */
+        std::atomic<std::uint32_t> rx_drops{0};  /**< @brief Messages shed or refused. */
+        std::atomic<std::uint32_t> tx_frames{0}; /**< @brief Frames the egress took. */
+        std::atomic<std::uint32_t> tx_bytes{0};  /**< @brief Their bytes. */
+        std::atomic<std::uint32_t> tx_drops{0};  /**< @brief Frames the egress shed. */
+    };
+
+    /** @brief The traffic counters @p s carries, or null for a kind that keeps none (a TCP
+     *         session pays no bytes for them). Asked by the stats walk and the driving
+     *         thread's flush, never on the send path: a kind counts what it sends through the
+     *         `sent` argument of @ref broadcast and the result of @ref send_session. */
+    [[nodiscard]] virtual session_counters_t* counters_of(session_base_t& s) const noexcept {
+        (void)s;
+        return nullptr;
+    }
+
+    /** @brief The `counters` of a kind whose sessions keep none: no session's. */
+    struct no_counters_t {
+        /** @brief None. */
+        session_counters_t* operator()(session_base_t&) const noexcept { return nullptr; }
+    };
+
+    /** @brief A session closed holding the frames @p lost counts, by a socket error on its
+     *         read when @p error (#3154). Called once per session from @ref teardown_slot;
+     *         a kind that reports closes counts them here. */
+    virtual void on_closed(const egress_closed_t& lost, bool error) noexcept {
+        (void)lost, (void)error;
+    }
 
     /**
      * @brief The @ref transport_t::shut_down of a stream server: stop waiting, tear every
@@ -1308,7 +1396,31 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
      * @param epoch The link's epoch the record is for (`link_epoch_t::of`, read at the send's
      *              entry): asked per session inside its egress; once the epoch has moved, the
      *              record is shed, counted.
+     * @param counters Each open session's traffic counters, or null: a kind whose sessions
+     *              keep them names them here, where its session type is known, so the send
+     *              path dispatches nothing.
      */
+    template <class Counters>
+    void broadcast(std::span<const ::iovec> rec, const graph::value_t* value,
+                   const graph::delivery_lane_t& lane, std::uint32_t epoch, Counters counters) {
+        // ONE shared frame for the whole fan-out, built only if some peer has to wait for it
+        // (ADR-0087 §2). No lock (#2263): the chain only ever grows and its slots are never
+        // freed, so a loaded slot stays walkable, and the egress role, not peers_m_, is what
+        // keeps a departing session's fd its own while a write is in it.
+        egress_once_t once([&] { return frame_of(rec, value); });
+        // A session accepted and not yet open takes nothing, a counted shed (#2970).
+        std::size_t unopened = 0;
+        for (session_base_t* s = first_.load(std::memory_order_acquire); s != nullptr;
+             s = s->next.load(std::memory_order_acquire)) {
+            if (s->open.load(std::memory_order_acquire))
+                send_one(*s, once, rec, lane, epoch_.word(), epoch, counters(*s));
+            else
+                unopened += s->fd.load(std::memory_order_relaxed) >= 0;
+        }
+        if (unopened != 0) count_unopened(unopened);
+    }
+
+    /** @brief @ref broadcast for a kind whose sessions keep no counters. */
     void broadcast(std::span<const ::iovec> rec, const graph::value_t* value,
                    const graph::delivery_lane_t& lane, std::uint32_t epoch);
 
@@ -1317,9 +1429,11 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
      *        door. Parameters as @ref broadcast; a departed session sheds, counted.
      * @param tenancy The generation of the session the record is for (#2911). Once the
      *                slot holds another generation the record is shed, counted.
+     * @param counters @p s 's traffic counters, or null (see @ref broadcast).
      */
     void send_session(session_base_t& s, std::span<const ::iovec> rec, const graph::value_t* value,
-                      const graph::delivery_lane_t& lane, std::uint32_t tenancy);
+                      const graph::delivery_lane_t& lane, std::uint32_t tenancy,
+                      session_counters_t* counters = nullptr);
 
     /**
      * @brief A retained send's record laid out on the stack for @p server's `send_record`; a
@@ -1385,13 +1499,16 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
      *
      * The read is the derived server's, so each kind receives straight into the buffer
      * its framing draws (ADR-0087 §1) rather than through a chunk of this tier's. Runs on
-     * the driving thread with no transport lock held. The hook owns the decision to
-     * @ref teardown_slot, for a peer that closed as for a framing violation.
+     * the driving thread with no transport lock held. It reads only while the session's
+     * egress holds no frame (#3154): a frame held for the socket pauses its reads, so the
+     * peer's requests wait in TCP, never as replies shed here.
      *
      * @param s  The slot whose socket polled readable.
      * @param fd Its socket.
+     * @return How the read ended: below @ref read_end_t::DRAINED the session must close, and
+     *         the caller tears it down, counting @ref read_end_t::FAILED as a socket error.
      */
-    virtual void on_readable(session_base_t& s, int fd) = 0;
+    [[nodiscard]] virtual read_end_t on_readable(session_base_t& s, int fd) = 0;
 
     /**
      * @brief Reset the slot's protocol buffers as it is recycled (teardown side).
@@ -1438,11 +1555,33 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
     void publish_peer_up(const session_base_t& s, bool first_open);
 
     /** @brief Open @p s to senders: its egress, then @p first as its first frame (a WS
-     *         server's 101; empty: none), then `open` (driving thread; the fd is already
-     *         published).
+     *         server's 101; empty: none), then, when @p serve, `open` (driving thread; the
+     *         fd is already published).
+     *
+     * A session opened without @p serve stays @ref session_base_t::pending; its egress
+     * carries the kind's own frames (a credential exchange), and nothing else reaches it. A
+     * later call with @p serve and no @p first serves it, its egress already open.
      *  @return True when no other session was open: the server's first open session, decided
      *          under the lock that also decides its last departure (#2835). */
-    bool open_session(session_base_t& s, std::span<const std::byte> first = {});
+    bool open_session(session_base_t& s, std::span<const std::byte> first = {}, bool serve = true);
+
+    /** @brief The kind's last word to a session the application closes: a
+     *         @ref session_base_t::pending one at its deadline (@p expired, from @ref sweep)
+     *         or one @ref close_peer revokes. Said under @ref peers_m_ before its socket is
+     *         shut down (the WS server's close code). None by default. */
+    virtual void on_closing(session_base_t& s, bool expired) { (void)s, (void)expired; }
+
+    /**
+     * @brief Close @p s once what it holds is written: mark it @ref session_base_t::condemned
+     *        and shut its socket down now, unless its egress is busy (its socket is full,
+     *        or another thread is writing it, @ref egress_peer_t::busy). Then the thread
+     *        that leaves the egress idle shuts it, once the rest is written (the kind's last
+     *        word included), and a session still closing at a second call, or with
+     *        @p force, is shut down at once.
+     *
+     * Under @ref peers_m_, or on the driving thread: the fd is still the session's own.
+     */
+    void close_after_flush(session_base_t& s, bool force);
 
     /** @brief Whether any slot's session is open; the caller holds @ref peers_m_. */
     [[nodiscard]] bool any_open_locked() const;
@@ -1467,10 +1606,13 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
         (void)handle;
         (void)peer;
     }
-    /** @brief Announce a departure to the facet (no-op without one). */
-    virtual void announce_peer_down(peer_handle_t handle, std::string_view peer) {
+    /** @brief Announce a departure to the facet (no-op without one), with the frames the
+     *         session lost as it closed (@p lost ). */
+    virtual void announce_peer_down(peer_handle_t handle, std::string_view peer,
+                                    std::uint32_t lost) {
         (void)handle;
         (void)peer;
+        (void)lost;
     }
     /** @} */
 
@@ -1540,13 +1682,23 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
      *         (@ref egress_t::flush). */
     void flush_peer(session_base_t& s);
 
+    /** @brief Once @p s 's egress is idle: lift a reader's pause, and shut a session the
+     *         application closed (@ref close_after_flush). Any thread, after a send or a
+     *         flush let the writer role go; the work runs inside the role, where the fd is
+     *         still the session's. */
+    void settle(session_base_t& s);
+
     /** @brief One record to @p s through its egress, every write nonblocking: @p rec direct
      *         when @p s is idle, else the shared frame @p frame builds, in @p lane. Shed
      *         unless @p word, the session's generation or the link's epoch, still holds
-     *         @p want. */
+     *         @p want. What it did is counted into @p counters when there are any. */
     void send_one(session_base_t& s, function_ref_t<egress_frame_t*()> frame,
                   std::span<const ::iovec> rec, const graph::delivery_lane_t& lane,
-                  const std::atomic<std::uint32_t>& word, std::uint32_t want);
+                  const std::atomic<std::uint32_t>& word, std::uint32_t want,
+                  session_counters_t* counters);
+
+    /** @brief Count @p n sessions a broadcast found not yet open as shed (#2970). */
+    void count_unopened(std::size_t n) noexcept;
 };
 
 /**
@@ -1578,9 +1730,11 @@ class flat_slot_server_t : public slot_server_t {
     ~flat_slot_server_t() = default;
 
     /** @brief Departure: fire the session-departure notifier (#2910). */
-    void announce_peer_down(peer_handle_t handle, std::string_view peer) override {
+    void announce_peer_down(peer_handle_t handle, std::string_view peer,
+                            std::uint32_t lost) override {
         const session_down_fn_t fn = session_down_fn_.load(std::memory_order_acquire);
-        if (fn != nullptr) fn(session_down_ctx_.load(std::memory_order_relaxed), handle, peer);
+        if (fn != nullptr)
+            fn(session_down_ctx_.load(std::memory_order_relaxed), handle, peer, lost);
     }
 
     /**
@@ -1705,8 +1859,9 @@ class bus_slot_server_t : public slot_server_t, public bus_link_t {
 
     /** @brief Departure: fire the facet's departure slot (RFC-0009 §D.5): the peer-down
      *         notifier, or a flat listener's session-departure notifier (#2910). */
-    void announce_peer_down(peer_handle_t handle, std::string_view peer) override {
-        notify_peer_down(handle, peer);
+    void announce_peer_down(peer_handle_t handle, std::string_view peer,
+                            std::uint32_t lost) override {
+        notify_peer_down(handle, peer, lost);
     }
 
     /**

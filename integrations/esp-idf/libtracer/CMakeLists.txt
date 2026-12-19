@@ -19,9 +19,8 @@
 #     can_link_t, needs esp_driver_twai + FreeRTOS headers);
 #   * the `linux` (POSIX host) target compiles the REAL socketcan_link.cpp
 #     (glibc has <linux/can.h>) and no twai_link (no TWAI peripheral);
-#   * chip targets compile the IDF-native WS links (httpd_ws_link.cpp,
-#     esp_ws_client_link.cpp) and NOT core's POSIX-socket transport_ws.cpp; the
-#     `linux` target does the opposite (#947).
+#   * chip targets compile core's WS server (transport_ws.cpp, #2152) and the IDF-native
+#     WS dialer (esp_ws_client_link.cpp); the `linux` target compiles core's WS pair.
 #
 # Requires the GCC 13+ toolchain (C++23: std::expected, std::span) shipped with
 # ESP-IDF >= 5.3; CI builds with release-v6.0 (GCC 15).
@@ -80,28 +79,14 @@ endif()
 # PRIV_REQUIRES below therefore stay UNCONDITIONAL, for the same reason a Kconfig-gated
 # REQUIRES never propagates (it evaluates false in the early pass).
 
-# --- Which WS PLANE this target gets (#947, ruling; #948) ---------------------------
-# ESP-IDF WebSocket never uses POSIX sockets. core's ws_server_transport_t /
-# ws_client_transport_t are the HOST implementation: they open their own ::socket, run
-# their own poll thread, and egress through posix_endpoint's sendmsg(MSG_NOSIGNAL) —
-# a flag lwIP DEFINES but lwip_sendmsg REJECTS with EOPNOTSUPP, which write_all_iov
-# reads as peer-gone. On a chip target they are therefore not merely 18 KB of code no
-# node reaches; every scatter-gather data frame they emit is silently discarded while
-# the handshake and PING/PONG still work (#948). So on chip targets they are ABSENT,
-# not fixed: the sanctioned plane is the IDF-native links below (httpd_ws_link_t on
-# esp_http_server, esp_ws_client_link_t on esp_websocket_client), which the
-# application binds via provide_link.
-#
-# This is a TU choice, exactly as socketcan_link.cpp vs. socketcan_link_stub.cpp is —
-# never an in-source #if defined(ESP_PLATFORM) (the no-feature-macro doctrine). The
-# `linux` (POSIX host) target keeps the portable pair: it has glibc's sendmsg, and it
-# has no esp_http_server to host the native links.
-#
-# Consequence on a chip target: no register_ws_dial_transport call is generated, so a
-# `:children[]` SPEC carrying `kind=ws` and NO staged link resolves to
-# SCHEMA_NOT_FOUND — the same answer any un-registered kind gets. A node serving
-# WebSocket on silicon stages an IDF-native link with provide_link instead, which
-# bypasses the factory catalog entirely (register_module never consults it).
+# --- Which WS PLANE this target gets (#947, #2152) -------------------------------------------
+# The `linux` target keeps core's portable pair (ws_server_transport_t and ws_client_transport_t),
+# registered as the built-in `ws_listen` and `ws_dial` kinds. A chip target serves WebSocket with
+# the same core server, on lwIP's sockets and the node's wait module (#2152): it compiles when
+# CONFIG_LIBTRACER_WS_SERVER is on, as the built-in `ws_listen` kind, and owns no task. A chip's
+# dialer is esp_ws_client_link_t (below), so no `ws_dial` kind is registered there and a
+# `:children[]` SPEC carrying `kind=ws` and DIAL resolves to SCHEMA_NOT_FOUND, as any
+# un-registered kind does.
 if(IDF_TARGET STREQUAL "linux")
     set(LIBTRACER_PORTABLE_WS TRUE)
 else()
@@ -123,13 +108,16 @@ if(CONFIG_LIBTRACER_TRANSPORT_WS AND LIBTRACER_PORTABLE_WS)
     list(APPEND LIBTRACER_SRCS ${LIBTRACER_SOURCES_BUILTIN_WS_DIAL}
          ${LIBTRACER_SOURCES_BUILTIN_WS_LISTEN} ${LIBTRACER_SOURCES_TRANSPORT_WS})
     list(APPEND LIBTRACER_BUILTIN_KINDS ws_listen ws_dial)
+elseif(CONFIG_LIBTRACER_WS_SERVER)
+    list(APPEND LIBTRACER_SRCS ${LIBTRACER_SOURCES_BUILTIN_WS_LISTEN}
+         ${LIBTRACER_SOURCES_TRANSPORT_WS})
+    list(APPEND LIBTRACER_BUILTIN_KINDS ws_listen)
 endif()
 
-# posix_endpoint_t — the recv-thread/endpoint scaffold shared by every socket transport.
-# WS counts toward it only where the PORTABLE (socket-owning) WS pair compiles; the
-# IDF-native links never touch posix_endpoint_t.
+# posix_endpoint_t — the wait/endpoint scaffold shared by every socket transport, the WS
+# server included; the esp_ws_client_link_t dialer never touches it.
 set(LIBTRACER_LISTED_WAIT_SOURCES false)
-if(CONFIG_LIBTRACER_TRANSPORT_UDP OR CONFIG_LIBTRACER_TRANSPORT_TCP
+if(CONFIG_LIBTRACER_TRANSPORT_UDP OR CONFIG_LIBTRACER_TRANSPORT_TCP OR CONFIG_LIBTRACER_WS_SERVER
    OR (CONFIG_LIBTRACER_TRANSPORT_WS AND LIBTRACER_PORTABLE_WS))
     list(APPEND LIBTRACER_SRCS ${LIBTRACER_SOURCES_POSIX_ENDPOINT})
     # The wait module's adapter (#2147) and the socket write (#3127): epoll and the C
@@ -195,42 +183,16 @@ if(NOT IDF_TARGET STREQUAL "linux")
     # Nothing links against it by default — it is opt-in construction, so an application
     # that never names critical_pool_t leaves the symbols for --gc-sections to drop.
     list(APPEND LIBTRACER_SRCS "critical_pool.cpp")
-    # Chip targets: the esp_http_server-backed WS transport link (httpd_ws_link_t) — the
-    # embedded-native REPLACEMENT for core's raw-socket ws_server_transport_t, a platform
-    # link picked by which TU compiles (never an in-source #ifdef). Since #947 that is a
-    # true replacement, not a coexistence: transport_ws.cpp is NOT compiled here at all
-    # (LIBTRACER_PORTABLE_WS is FALSE on chips), so nothing relies on --gc-sections to
-    # drop it — the registration in the built-in catalog kept it reachable and it never
-    # got dropped. Gated on CONFIG_LIBTRACER_WS_SERVER (#1670), which depends on the WS
-    # module (#393) and SELECTS both CONFIG_HTTPD_WS_SUPPORT (the TU rides esp_http_server's
-    # native WS API) and CONFIG_LIBTRACER_BUS_LINKS (the link is a bus by construction, and
-    # the TU static_asserts kBusLinks) — so an image that serves WebSocket always carries
-    # the bus tier, and one that does not keeps the lean default.
-    if(CONFIG_LIBTRACER_WS_SERVER)
-        list(APPEND LIBTRACER_SRCS "httpd_ws_link.cpp")
-    elseif(CONFIG_LIBTRACER_TRANSPORT_WS AND CONFIG_HTTPD_WS_SUPPORT)
-        # The pre-v0.17.0 shape: TRANSPORT_WS=y used to select HTTPD_WS_SUPPORT and compile
-        # the server with it, so an sdkconfig carried over from then has both and no
-        # WS_SERVER. Say so at configure time rather than leaving a bare undefined reference
-        # to httpd_ws_link_t at link time naming no cause (the #963 lesson, re-applied).
-        message(WARNING
-            "libtracer: CONFIG_LIBTRACER_TRANSPORT_WS=y and CONFIG_HTTPD_WS_SUPPORT=y, but "
-            "CONFIG_LIBTRACER_WS_SERVER is off, so httpd_ws_link_t (the WebSocket SERVER link) "
-            "is NOT compiled. Since v0.17.0 (#1670) the server is its own option: set "
-            "CONFIG_LIBTRACER_WS_SERVER=y (it selects CONFIG_LIBTRACER_BUS_LINKS) if this node "
-            "serves WebSocket. Ignore this if CONFIG_HTTPD_WS_SUPPORT is on for another reason.")
-    endif()
     # Chip targets: the tcp_transport-backed WS *client* link (esp_ws_client_link_t), framed by
     # core's ws_framing_t (#2484) — the embedded-native replacement for core's raw-socket
-    # ws_client_transport_t (whose sendmsg egress lwIP rejects, #948), the dial mirror of
-    # httpd_ws_link_t. Uses tcp_transport (core IDF), so gated on CONFIG_LIBTRACER_TRANSPORT_WS alone (no esp_http_server dependency).
-    # It is the ONLY ws dialer on a chip target since #947.
+    # ws_client_transport_t. Uses tcp_transport (core IDF), so gated on
+    # CONFIG_LIBTRACER_TRANSPORT_WS alone. It is the ONLY ws dialer on a chip target (#947).
     if(CONFIG_LIBTRACER_TRANSPORT_WS)
         list(APPEND LIBTRACER_SRCS "esp_ws_client_link.cpp")
     endif()
     # esp_driver_gpio (twai_link.cpp names its pins via <driver/gpio.h>), esp_driver_twai
-    # (the TWAI peripheral) and esp_http_server (httpd_ws_link.cpp's native WS API) MUST be
-    # UNCONDITIONAL requirements — NOT gated on the transport bools or CONFIG_HTTPD_WS_SUPPORT.
+    # (the TWAI peripheral) and tcp_transport (the WS dialer) MUST be UNCONDITIONAL
+    # requirements — NOT gated on the transport bools.
     # IDF resolves component requirements in an early-expansion pass where CONFIG_* symbols
     # are not yet defined, so a Kconfig-gated REQUIRES silently evaluates false there and
     # never propagates the component's include dir; the TU (correctly gated on the same
@@ -244,11 +206,10 @@ if(NOT IDF_TARGET STREQUAL "linux")
     # PUBLIC vs PRIVATE, and the split is decided by ONE test: does a header under
     # `include/libtracer_esp/` name that component's header? PRIV_REQUIRES does not
     # propagate include dirs, so a dependent that includes one of ours and does not
-    # independently require the base component dies with "esp_http_server.h: No such file
+    # independently require the base component dies with "esp_transport.h: No such file
     # or directory" and no hint that libtracer is the cause (#963).
     #
-    # Three do, and they are REQUIRES:
-    #   esp_http_server   <- include/libtracer_esp/httpd_ws_link.hpp:119
+    # Two do, and they are REQUIRES:
     #   tcp_transport     <- include/libtracer_esp/esp_ws_client_link.hpp:157
     #   esp_driver_twai   <- include/libtracer_esp/twai_link.hpp:36-37
     # Two do not, and stay private: lwip (the socket transports' <sys/socket.h> resolves
@@ -257,7 +218,7 @@ if(NOT IDF_TARGET STREQUAL "linux")
     # Unconditional for the reason above this line — a Kconfig-gated REQUIRES evaluates
     # false in the early expansion pass — and free when the TU is absent: nothing
     # references the symbols, so --gc-sections drops the link dep.
-    list(APPEND LIBTRACER_REQUIRES esp_http_server tcp_transport esp_driver_twai)
+    list(APPEND LIBTRACER_REQUIRES tcp_transport esp_driver_twai)
     list(APPEND LIBTRACER_PRIV_REQUIRES lwip esp_driver_gpio)
     # compat/include: POSIX headers IDF's libc spells differently (<poll.h> ->
     # <sys/poll.h>) — private, so core sources stay pure POSIX and dependents
@@ -492,36 +453,14 @@ if(CONFIG_LIBTRACER_SELF_HEAL_WORKER_STACK)
 else()
     set(LIBTRACER_SELF_HEAL_WORKER_STACK 0)
 endif()
-# Ingress drain budget (ADR-0085). DEFINED, not truthy: 0 is a legal value (no budget) and
-# must not fall back to the default. Absent — the early pass, or a build without the WS
-# server — binds the core defaults, which only httpd_ws_link_t reads.
-if(DEFINED CONFIG_LIBTRACER_WS_SERVER_RX_DRAIN_FRAMES)
-    set(LIBTRACER_RX_DRAIN_FRAMES ${CONFIG_LIBTRACER_WS_SERVER_RX_DRAIN_FRAMES})
-else()
-    set(LIBTRACER_RX_DRAIN_FRAMES 32)
-endif()
-if(DEFINED CONFIG_LIBTRACER_WS_SERVER_RX_DRAIN_BYTES)
-    set(LIBTRACER_RX_DRAIN_BYTES ${CONFIG_LIBTRACER_WS_SERVER_RX_DRAIN_BYTES})
-else()
-    set(LIBTRACER_RX_DRAIN_BYTES 32768)
-endif()
 # What a WebSocket server session that has not been admitted yet may assemble as one message.
 # Absent — the early pass, or a build without the WS server — binds the core default.
 if(DEFINED CONFIG_LIBTRACER_WS_SERVER_PENDING_MAX_MESSAGE)
     set(LIBTRACER_WS_PENDING_MAX_MESSAGE ${CONFIG_LIBTRACER_WS_SERVER_PENDING_MAX_MESSAGE})
+    set(LIBTRACER_WS_AUTH_WINDOW_MS ${CONFIG_LIBTRACER_WS_SERVER_AUTH_WINDOW_MS})
 else()
     set(LIBTRACER_WS_PENDING_MAX_MESSAGE 4096)
-endif()
-# A non-zero budget waits for the idle task, so it must not be bound in a build that does not
-# watch the idle task: there a never-blocking low-priority task may keep it from ever running,
-# and the link would stop for good after one budget (ADR-0085). Kconfig defaults both to 0 in
-# that case; this names an explicit override that undid it.
-if(CONFIG_LIBTRACER_WS_SERVER AND NOT CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU0
-   AND (LIBTRACER_RX_DRAIN_FRAMES OR LIBTRACER_RX_DRAIN_BYTES))
-    message(WARNING "libtracer: CONFIG_LIBTRACER_WS_SERVER_RX_DRAIN_FRAMES/_BYTES are non-zero but "
-                    "CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU0 is off. The drain waits for the idle "
-                    "task; if a low-priority task never blocks, httpd_ws_link_t stops reading for "
-                    "good after one budget. Set both to 0 unless the idle task is known to run.")
+    set(LIBTRACER_WS_AUTH_WINDOW_MS 10000)
 endif()
 # The router's per-frame observer (#2595, completing #2580). It is an APPLICATION type, so it
 # is not a Kconfig option: the application names the header that defines it and the type,
@@ -580,9 +519,8 @@ struct esp_config_t : default_config_t {
     static constexpr std::uint8_t kReadBudget = ${LIBTRACER_READ_BUDGET};
     static constexpr bool kListedWaitSources = ${LIBTRACER_LISTED_WAIT_SOURCES};
     static constexpr std::size_t kSelfHealWorkerStackBytes = ${LIBTRACER_SELF_HEAL_WORKER_STACK};
-    static constexpr std::size_t kRxDrainFrames = ${LIBTRACER_RX_DRAIN_FRAMES};
-    static constexpr std::size_t kRxDrainBytes = ${LIBTRACER_RX_DRAIN_BYTES};
     static constexpr std::size_t kWsPendingMaxMessage = ${LIBTRACER_WS_PENDING_MAX_MESSAGE};
+    static constexpr std::uint64_t kWsAuthWindow = ${LIBTRACER_WS_AUTH_WINDOW_MS};
     static constexpr bool kSlabPool = false;
     static constexpr std::size_t kArenaBytes = ${LIBTRACER_ARENA_BYTES};
     static constexpr std::size_t kRxMaxSegment = ${LIBTRACER_RX_MAX_SEGMENT};

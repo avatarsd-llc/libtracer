@@ -62,6 +62,7 @@
 #include "fwd_frame_builder.hpp"
 #include "libtracer/tlv_emit.hpp"
 #include "libtracer/tracer.hpp"
+#include "peer_link_by_name.hpp"
 #include "test_support.hpp"
 #include "test_values.hpp"
 
@@ -94,6 +95,9 @@ struct bus_link_impl_t : tr::net::transport_t, tr::net::bus_link_t {
     void send(std::span<const std::byte>) override {}
     void send(std::span<const std::span<const std::byte>>) override {}
     tr::net::bus_link_t* bus() override { return this; }
+    tr::net::transport_t* peer_link_of(tr::net::peer_handle_t p) override {
+        return tr::testing::peer_link_by_name(*this, p);
+    }
     tr::net::transport_t* peer_link(std::string_view) override { return nullptr; }
     void enumerate_peers(const tr::net::bus_link_t::peer_visitor_t&) const override {}
     /** @brief The handle's index into @ref names is the peer's name (#1294). */

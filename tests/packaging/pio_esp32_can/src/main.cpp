@@ -89,12 +89,9 @@ extern "C" void app_main(void) {
     // #984's gate half: name register_builtin_transports, the dispatcher the hook
     // generates on espressif32 with udp and tcp only (#2439: from core's one template,
     // core/src/builtin_transports.cpp.in). Taking the address forces the linker to
-    // resolve the definition and every register_*_transport it calls. Before the ws
-    // exclusion that dragged the portable transport_ws pair into this image (the
-    // before-figure check_esp_ws_plane.py's --ws-plane none run is measured against);
-    // after it, an undefined reference here means the hook failed to compile the
-    // generated TU. Without this line nothing in the fixture reached the built-in
-    // catalog and --gc-sections alone could have made the symbol gate pass vacuously.
+    // resolve the definition and every register_*_transport it calls, so an undefined
+    // reference here means the hook failed to compile the generated TU. Without this line
+    // nothing in the fixture reaches the built-in catalog, so the generated TU goes unlinked.
     std::printf("builtin dispatcher=%p\n",
                 reinterpret_cast<void*>(&tr::net::register_builtin_transports));
     std::printf("libtracer PlatformIO espressif32 TWAI packaging fixture: linked\n");

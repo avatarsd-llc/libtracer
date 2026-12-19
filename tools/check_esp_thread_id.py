@@ -82,8 +82,8 @@ def find_libtracer_objects(build_dir: pathlib.Path) -> list[pathlib.Path]:
 
     ESP-IDF's CMake/Ninja mirrors the absolute source path under the component's
     ``CMakeFiles/<target>.dir`` tree, so a libtracer object's path contains ``core/src``. Both
-    object spellings are matched (``.cpp.obj`` and ``.cpp.o``) for the same reason
-    ``check_esp_ws_plane.py`` matches both.
+    object spellings are matched (``.cpp.obj`` by ESP-IDF's CMake, ``.cpp.o`` by PlatformIO's
+    SCons).
     """
     hits: list[pathlib.Path] = []
     for pattern in ("*.cpp.obj", "*.cpp.o"):

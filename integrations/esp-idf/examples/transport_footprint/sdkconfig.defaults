@@ -5,10 +5,7 @@
 # compared with full_node's, so it compiles the same way: for size (-Os).
 CONFIG_COMPILER_OPTIMIZATION_SIZE=y
 
-# The WebSocket server link rides esp_http_server's native WS API (off by default in IDF).
-CONFIG_HTTPD_WS_SUPPORT=y
-
-# The bus tier carries both bus links; CAN and the WS server are only offered with it.
+# The bus tier carries the bus links; CAN is only offered with it.
 # UDP and TCP stay off: full_node already pins their rows.
 CONFIG_LIBTRACER_BUS_LINKS=y
 CONFIG_LIBTRACER_WS_SERVER=y
