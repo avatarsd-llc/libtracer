@@ -9,11 +9,12 @@
  * SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
  *
  * Every transition is exercised DETERMINISTICALLY: the scripted transport factory below
- * BLOCKS each dial attempt on a condition variable until the test queues its outcome, so
- * the in-flight states (`DIALING`, `RECONNECTING`-mid-attempt) are held open for
- * inspection rather than raced; the published transitions are then awaited on the
- * connection vertex itself (`graph_t::await` in a re-read loop — edge-triggered, no
- * sleeps as rendezvous). Built under the sanitizer set like every threaded test here.
+ * starts each dial with its connect IN FLIGHT until the test queues its outcome, as a real
+ * nonblocking dial does (#2857), so the in-flight states (`DIALING`, `RECONNECTING`
+ * mid-attempt) are held open for inspection rather than raced; the published transitions
+ * are then awaited on the connection vertex itself (`graph_t::await` in a re-read loop —
+ * edge-triggered, no sleeps as rendezvous). Built under the sanitizer set like every
+ * threaded test here.
  */
 
 #include <arpa/inet.h>
@@ -47,6 +48,7 @@
 #include "libtracer/tracer.hpp"
 #include "libtracer/transport_tcp.hpp"
 #include "libtracer/wait.hpp"
+#include "link_teardown_table.hpp"
 #include "test_await.hpp"
 #include "test_support.hpp"
 #include "test_values.hpp"
@@ -68,6 +70,9 @@ using tr::testing::check;
 
 /** @brief Live fake sockets — release-to-dormant must reap down to zero. */
 std::atomic<int> g_socks_alive{0};
+/** @brief Live fake sockets not yet shut down: a removal shuts every one down at once, so its
+ *         peer sees the close, and `collect()` frees them (#2813, #2815). */
+std::atomic<int> g_socks_open{0};
 
 /**
  * @brief The engine's inner socket, controllable from the test: counts sends and can
@@ -77,14 +82,28 @@ struct fake_sock_t final : tr::net::transport_t {
     /** @brief Frames this socket carried — the "the op was SERVED" census. */
     std::atomic<std::size_t> sent{0};
 
-    fake_sock_t() { g_socks_alive.fetch_add(1); }
-    ~fake_sock_t() { g_socks_alive.fetch_sub(1); }
+    fake_sock_t() {
+        g_socks_alive.fetch_add(1);
+        g_socks_open.fetch_add(1);
+    }
+    ~fake_sock_t() {
+        if (on_destroy) on_destroy(this);
+        shut_down();
+        g_socks_alive.fetch_sub(1);
+    }
     fake_sock_t(const fake_sock_t&) = delete;
     fake_sock_t& operator=(const fake_sock_t&) = delete;
 
     /** @brief Record the frame; the wire itself is not under test. */
     void send(std::span<const std::byte>) override { sent.fetch_add(1); }
     void send(std::span<const std::span<const std::byte>>) override { sent.fetch_add(1); }
+
+    /** @brief The connection closes; its peer would see it here. Idempotent. */
+    void shut_down() override {
+        if (!shut.exchange(true)) g_socks_open.fetch_sub(1);
+    }
+    /** @brief @ref shut_down has run. */
+    std::atomic<bool> shut{false};
 
     /** @brief The remote hangup: fire the down-notifier (a protected base seam). */
     void die() { notify_down(); }
@@ -100,6 +119,8 @@ struct fake_sock_t final : tr::net::transport_t {
     [[nodiscard]] bool link_up() const noexcept override { return !in_flight.load(); }
     /** @brief Set once the engine wired its notifier and started the socket. */
     std::atomic<bool> started{false};
+    /** @brief Run by the destructor: the script forgets a socket the engine destroyed. */
+    std::function<void(fake_sock_t*)> on_destroy;
     [[nodiscard]] bool start_receiving() override {
         started.store(true);
         return true;
@@ -107,29 +128,49 @@ struct fake_sock_t final : tr::net::transport_t {
 };
 
 /**
- * @brief The scripted dial: each factory run REGISTERS itself (`attempts`), then BLOCKS
- *        until the test queues an outcome — so an attempt in flight is a state the test
- *        holds open and inspects, not a race it hopes to win.
+ * @brief The scripted dial: each factory run REGISTERS itself (`attempts`) and takes the next
+ *        queued verdict. With none queued, the dial's connect stays IN FLIGHT until the test
+ *        queues one (@ref script), so an attempt in flight is a state the test holds open and
+ *        inspects, not a race it hopes to win.
  */
 struct dial_script_t {
     std::mutex m;
     std::condition_variable cv;
-    std::deque<bool> outcomes;       /**< @brief Next attempts' verdicts (FIFO). */
-    bool auto_fail = false;          /**< @brief Empty queue answers DOWN immediately —
-                                                 armed before a teardown so the engine's
-                                                 in-flight-attempt join is bounded, the
-                                                 way a real connect deadline bounds it. */
-    int attempts = 0;                /**< @brief Factory runs so far. */
-    bool in_flight = false;          /**< @brief Build each socket with its connect in
-                                                 flight (#2857), not up at construction. */
-    std::vector<fake_sock_t*> built; /**< @brief Every socket ever constructed. */
-    tr::net::conn_settings_t last;   /**< @brief The settings the factory last saw. */
+    std::deque<bool> outcomes;        /**< @brief Next attempts' verdicts (FIFO). */
+    std::deque<fake_sock_t*> pending; /**< @brief Dials whose connect awaits a verdict. */
+    bool auto_fail = false;           /**< @brief Empty queue answers DOWN immediately —
+                                                  armed before a teardown, so no dial is
+                                                  left in flight. */
+    bool hold = false;                /**< @brief Keep the factory running until a verdict
+                                                  is queued: the build window, in which the
+                                                  engine holds no socket yet. Only from a
+                                                  thread the test can let block. */
+    int attempts = 0;                 /**< @brief Factory runs so far. */
+    bool in_flight = false;           /**< @brief Build each socket with its connect in
+                                                  flight (#2857), not up at construction. */
+    std::vector<fake_sock_t*> built;  /**< @brief Every socket ever constructed. */
+    tr::net::conn_settings_t last;    /**< @brief The settings the factory last saw. */
 
-    /** @brief Queue the next attempt's verdict and release a blocked factory. */
+    /** @brief The next attempt's verdict: concludes the oldest dial in flight that awaits
+     *         one (its connect comes up or fails), or else is queued for the next dial. */
     void script(bool up) {
-        const std::lock_guard l(m);
-        outcomes.push_back(up);
-        cv.notify_all();
+        fake_sock_t* sock = nullptr;
+        {
+            const std::lock_guard l(m);
+            if (pending.empty()) {
+                outcomes.push_back(up);
+            } else {
+                sock = pending.front();
+                pending.pop_front();
+            }
+            cv.notify_all();
+        }
+        if (sock == nullptr) return;
+        if (up) {
+            sock->come_up();
+        } else {
+            sock->die();
+        }
     }
 
     /** @brief Block until the factory has run @p n times total (the attempt rendezvous). */
@@ -141,9 +182,8 @@ struct dial_script_t {
 
 /**
  * @brief Arms the script's auto-fail on scope exit — declared AFTER the
- *        `transport_vertex_t`, so it runs BEFORE the engines' teardown joins their
- *        worker: even a test failing mid-heal tears down bounded instead of hanging on a
- *        gated factory (a real factory's connect deadline provides this bound).
+ *        `transport_vertex_t`, so it runs BEFORE the engines' teardown: a dial a teardown
+ *        starts is refused at once instead of being left in flight.
  */
 struct script_guard_t {
     dial_script_t& s;
@@ -170,14 +210,20 @@ void declare_fake_engine_module(transport_vertex_t& net, dial_script_t& script) 
             s->last = settings;
             ++s->attempts;
             s->cv.notify_all();
-            s->cv.wait(l, [&] { return !s->outcomes.empty() || s->auto_fail; });
-            if (s->outcomes.empty()) return std::unexpected(status_t::TRANSPORT_DOWN);
-            const bool up = s->outcomes.front();
-            s->outcomes.pop_front();
+            if (s->hold) s->cv.wait(l, [&] { return !s->outcomes.empty() || s->auto_fail; });
+            const bool pending = s->outcomes.empty();
+            if (pending && s->auto_fail) return std::unexpected(status_t::TRANSPORT_DOWN);
+            const bool up = pending || s->outcomes.front();
+            if (!pending) s->outcomes.pop_front();
             if (!up) return std::unexpected(status_t::TRANSPORT_DOWN);
             auto sock = tr::mem::make_poly<fake_sock_t>(src);
-            sock->in_flight.store(s->in_flight);
+            sock->in_flight.store(pending || s->in_flight);
+            sock->on_destroy = [s](fake_sock_t* gone) {
+                const std::lock_guard g(s->m);
+                std::erase(s->pending, gone);
+            };
             s->built.push_back(sock.get());
+            if (pending) s->pending.push_back(sock.get());
             return sock;
         },
         tr::net::transport_kind_traits_t{.self_heal_dial = true, .delivers_ropes = false});
@@ -317,8 +363,8 @@ void test_send_before_birth_write_is_not_hidden() {
         if (!routable) return;
         const std::byte frame[1] = {std::byte{0x00}};
         link->send(frame);
-        // Give a worker the send started every chance to report before the birth write: its
-        // UP is then the write the birth state would overwrite.
+        // Give a dial the send started every chance to report before the birth write: its UP
+        // would then be the write the birth state overwrites.
         {
             std::unique_lock l(script.m);
             if (!script.cv.wait_for(l, 300ms, [&] { return script.attempts >= 1; })) return;
@@ -343,7 +389,7 @@ void test_op_autowakes_and_dials() {
     transport_vertex_t net(node, router);
     declare_fake_engine_module(net, script);
     const script_guard_t guard{script};  // bounded teardown even on a failing test
-    // An 8 s connect_timeout, so a send that waited out the gated attempt would take all of
+    // An 8 s connect_timeout, so a send that waited out the attempt in flight would take all of
     // it; the never-wait path performs no wait at all — half of it is margin, not a window.
     (void)node.write(path_t("/net/fake-client/conn"), fake_spec("a", 1, 8000));
     tr::net::transport_t* const link = tr::testing::link_of(net, "net/fake-client/a");
@@ -351,7 +397,7 @@ void test_op_autowakes_and_dials() {
     check(!link->link_up(), "link_up() is false while dormant (#1059)");
 
     // RFC-0014 Amendment 5: the op never waits. It is dropped and counted on the calling
-    // thread, and the dial it kicked runs on the worker — gated in the factory, so DIALING is
+    // thread, and the dial it kicked starts there with its connect in flight, so DIALING is
     // held open for the second send below.
     const std::byte frame[1] = {std::byte{0x00}};
     const auto t0 = std::chrono::steady_clock::now();
@@ -444,10 +490,7 @@ void test_loss_at_refcount_zero_redormants() {
     // The reap is the bounded POSITIVE rendezvous for "the engine has finished handling
     // the loss"; with backoff at 1 ms a retry loop would have dialed many times over by
     // the time the dead socket is destroyed. Same backstop shape as the release path.
-    const auto reap_deadline = std::chrono::steady_clock::now() + 10s;
-    while (g_socks_alive.load() != 0 && std::chrono::steady_clock::now() < reap_deadline) {
-        std::this_thread::yield();  // the worker reaps off-thread; bounded backstop
-    }
+    (void)net.sweep(0, 0);  // the application's call destroys the parked sockets (#2304)
     check(g_socks_alive.load() == 0, "the dead socket was destroyed (no socket at rest)");
     {
         const std::lock_guard l(script.m);
@@ -491,7 +534,7 @@ void test_standing_binding_selfheals() {
     check(await_state(node, "/net/fake-client/a", link_state_t::RECONNECTING),
           "loss with refcount > 0 publishes RECONNECTING (0x02)");
     check(script.await_attempts(2), "the self-heal loop dialed again");
-    // While the retry attempt is gated in the factory, ops FAIL FAST — never block on a
+    // While the retry attempt's connect is in flight, ops FAIL FAST — never block on a
     // dead peer (RFC-0014 §4). The elapsed bound is what distinguishes fail-fast from a
     // timeout-drop: this connection's connect_timeout is 8 s (see fake_spec below), so a
     // send that waited out the in-flight attempt would take all of it, while the genuine
@@ -511,16 +554,13 @@ void test_standing_binding_selfheals() {
     script.script(true);  // retry #2 succeeds
     check(await_state(node, "/net/fake-client/a", link_state_t::UP),
           "self-heal reaches UP again (up → reconnecting → up)");
-    check(script.built.size() == 2, "the heal constructed a fresh socket");
+    check(script.built.size() == 3, "the heal constructed a fresh socket per dial");
 
     // The last release closes the healthy socket: refcount → 0 → close, dormant (§4).
     check(net.release_link("net/fake-client/a").has_value(), "release_link drops the hold");
     check(await_state(node, "/net/fake-client/a", link_state_t::DORMANT),
           "the last release re-dormants the link");
-    const auto reap_deadline = std::chrono::steady_clock::now() + 10s;
-    while (g_socks_alive.load() != 0 && std::chrono::steady_clock::now() < reap_deadline) {
-        std::this_thread::yield();  // the worker reaps off-thread; bounded backstop
-    }
+    (void)net.sweep(0, 0);  // the application's call destroys the parked sockets (#2304)
     check(g_socks_alive.load() == 0, "the closed socket was destroyed (no socket at rest)");
 }
 
@@ -577,7 +617,7 @@ void test_release_during_heal_stops_retry() {
     check(await_state(node, "/net/fake-client/a", link_state_t::UP), "the link comes UP");
     script.built[0]->die();
     check(await_state(node, "/net/fake-client/a", link_state_t::RECONNECTING), "the heal begins");
-    check(script.await_attempts(2), "a retry attempt is in flight (gated in the factory)");
+    check(script.await_attempts(2), "a retry attempt is in flight (its connect pending)");
     // Release while the attempt is in flight: the loop must stop at its next gate.
     check(net.release_link("net/fake-client/a").has_value(), "release during the heal");
     script.script(false);  // the in-flight attempt concludes down
@@ -616,7 +656,9 @@ void test_remove_while_healing_tears_down() {
     check(rm.has_value(), "NAME{a} removes the healing connection (hard teardown)");
     check(!node.find(path_t::parse("/net/fake-client/a")->key()).has_value(),
           "the vertex is retired — no ghost engine keeps publishing");
-    check(g_socks_alive.load() == 0, "no socket survives the removal");
+    check(g_socks_open.load() == 0, "the removal shut every socket down: the peer sees the close");
+    node.collect();
+    check(g_socks_alive.load() == 0, "collect() frees every socket the removal shut down");
 }
 
 /**
@@ -647,27 +689,31 @@ void test_backoff_runs_on_the_app_now() {
     check(script.await_attempts(2), "the loss started the first retry");
     check(net.sweep(1000, 1000) == 1100, "the first sweep stamps the wait: now + backoff");
     check(net.sweep(1099, 1099) == 1100, "one tick short of backoff: still due at the stamp");
-    // Retry #2 is released by the clock and HELD in the factory (no outcome queued), so the
-    // worker cannot take the next release: the answer must still lie strictly after `now`.
-    check(net.sweep(1100, 1100) == 1200,
-          "backoff elapsed on the app's clock: the retry starts, the next is stamped");
-    check(script.await_attempts(3), "...and the factory runs the retry (held there)");
+    // Retry #2 is released by the clock; its connect stays in flight (no outcome queued), and
+    // the wait is now the dial's own: `connect_timeout`, the 5 s default, from this call.
+    check(net.sweep(1100, 1100) == 6100,
+          "backoff elapsed on the app's clock: the retry starts, bounded by connect_timeout");
+    check(script.await_attempts(3), "...and the factory ran the retry");
     // The app drives the clock now, so traffic no longer starts retries. An op or acquire that
     // did would also restart the wait's stamp, which the next answer would show at once.
     const std::byte frame[1] = {std::byte{0x00}};
     link->send(frame);
     check(net.acquire_link("net/fake-client/a").has_value(), "a second standing binding");
-    check(net.sweep(1150, 1150) == 1200,
+    check(net.sweep(1150, 1150) == 6100,
           "neither the op nor the acquire touched the clock's stamp");
-    check(net.sweep(1200, 1200) == 1300, "a release the busy worker has not taken yet...");
-    check(net.sweep(1300, 1300) == 1400, "...still answers a time after now, never <= now");
-    check(net.sweep(1350, 1350) == 1400, "and nothing is due before the stamp");
+    check(net.sweep(6099, 6099) == 6100, "one tick short of connect_timeout: still in flight");
+    // An attempt older than connect_timeout on the app's clock is abandoned, a failed one.
+    check(net.sweep(6100, 6100) == 6200, "the dial is abandoned, and the next waits backoff");
+    check(state_byte(node, "/net/fake-client/a") ==
+              static_cast<std::uint8_t>(link_state_t::RECONNECTING),
+          "the abandoned dial leaves the link RECONNECTING");
+    check(net.sweep(6150, 6150) == 6200, "and nothing is due before the stamp");
 
-    // The held retry fails; the release pending behind it runs and comes UP.
-    script.script(false);
+    // The next retry comes UP; the abandoned dial's late verdict changes nothing.
     script.script(true);
+    check(net.sweep(6200, 6200) == 0, "the clock released the retry, which came UP at once");
     check(await_state(node, "/net/fake-client/a", link_state_t::UP), "the heal reaches UP");
-    check(net.sweep(5000, 5000) == 0, "an UP link with an idle socket answers nothing due");
+    check(net.sweep(9000, 9000) == 0, "an UP link with an idle socket answers nothing due");
     {
         const std::lock_guard l(script.m);
         check(script.attempts == 4,
@@ -797,22 +843,21 @@ void test_traffic_during_a_dial_retries_once() {
     check(attempts() == 6, "one attempt per event, and one per remembered traffic");
 
     // Traffic while the attempt is still being built (before the engine holds its socket)
-    // is remembered the same way.
+    // is remembered the same way. The factory is held, so the loss that starts the dial is
+    // reported from a thread of its own.
     {
         const std::lock_guard l(script.m);
+        script.hold = true;
         script.in_flight = true;
     }
-    script.built[4]->die();
+    std::thread loss([&] { script.built[4]->die(); });
     check(script.await_attempts(7), "the loss started one attempt");
     link->send(frame);  // the factory is still running
     script.script(true);
-    const auto started7 = [&] {
-        const std::lock_guard l(script.m);
-        return script.built.size() == 6 && script.built[5]->started.load();
-    };
-    while (!started7()) std::this_thread::yield();
+    loss.join();
     {
         const std::lock_guard l(script.m);
+        script.hold = false;
         script.in_flight = false;  // the retry connects at once
     }
     script.script(true);
@@ -821,6 +866,83 @@ void test_traffic_during_a_dial_retries_once() {
     check(await_state(node, "/net/fake-client/a", link_state_t::UP), "which came UP");
     check(attempts() == 8, "exactly one");
     (void)net.release_link("net/fake-client/a");
+}
+
+/**
+ * @brief RFC-0014 §4 close-on-last-release, with the dial still being built: the last
+ *        standing release lands while the factory runs, and the socket it returns is
+ *        parked. The link ends `DORMANT` and never comes `UP` at refcount 0.
+ */
+void test_last_release_during_a_build_closes() {
+    std::printf("RFC-0014 §4: the last release during a dial's build closes it:\n");
+    dial_script_t script;  // outlives `net`: the engine's factory copy holds its address
+    graph_t node;
+    fwd_router_t router(node);
+    transport_vertex_t net(node, router);
+    declare_fake_engine_module(net, script);
+    const script_guard_t guard{script};
+    (void)node.write(path_t("/net/fake-client/conn"), fake_spec("a", /*backoff_ms=*/1));
+    {
+        const std::lock_guard l(script.m);
+        script.hold = true;  // the factory runs until a verdict is queued
+    }
+    // The binding's own thread runs the dial it demands, so it blocks in the build window.
+    std::thread binder([&] { (void)net.acquire_link("net/fake-client/a"); });
+    check(script.await_attempts(1), "the binding started a dial, still being built");
+    check(net.release_link("net/fake-client/a").has_value(),
+          "the last standing release lands during the build");
+    {
+        const std::lock_guard l(script.m);
+        script.hold = false;
+    }
+    script.script(true);  // the factory returns a socket that is already up
+    binder.join();
+    check(await_state(node, "/net/fake-client/a", link_state_t::DORMANT), "the link ends DORMANT");
+    (void)net.sweep(0, 0);  // destroys the parked socket off a callback thread
+    check(
+        state_byte(node, "/net/fake-client/a") == static_cast<std::uint8_t>(link_state_t::DORMANT),
+        "and does not come UP at refcount 0");
+    check(script.attempts == 1, "nothing dials again");
+    check(g_socks_alive.load() == 0, "the built socket was parked and destroyed, never adopted");
+}
+
+/**
+ * @brief A publish the owner refuses (its thread holds the owner's lock) stays owed: the next
+ *        send publishes it, then the state after it, though the socket came up at adoption
+ *        and no up report follows.
+ */
+template <bool kOn = tr::net::kSelfHealLinks>
+void test_refused_publish_is_sent_by_the_next_op() {
+    if constexpr (kOn) {
+        std::printf("a refused publish goes out with the next op:\n");
+        tr::net::conn_settings_t settings;
+        settings.addr = "203.0.113.1";
+        settings.port = 9;
+        auto engine = std::make_unique<tr::net::self_heal_link_t>(
+            [](const tr::net::conn_settings_t&, const tr::wire::tlv_node_t*,
+               tr::mem::block_source_t& src) -> tr::graph::result_t<tr::net::transport_ptr_t> {
+                return tr::mem::make_poly<fake_sock_t>(src);  // up at construction
+            },
+            settings, std::span<const std::byte>{}, false, tr::mem::default_root());
+        bool refuse = true;
+        std::vector<link_state_t> written;
+        engine->set_liveness_publisher([&](link_state_t s) {
+            if (refuse) return false;
+            written.push_back(s);
+            return true;
+        });
+        for (auto s = engine->born(); s; s = engine->born()) written.push_back(*s);
+        written.clear();  // the birth state, if any, is not under test
+        const std::byte frame[1] = {std::byte{0x01}};
+        engine->send(std::span<const std::byte>(frame));  // dials; its DIALING is refused
+        check(written.empty(), "the refused DIALING was not written");
+        refuse = false;
+        engine->send(std::span<const std::byte>(frame));
+        check(written.size() == 2 && written[0] == link_state_t::DIALING &&
+                  written[1] == link_state_t::UP,
+              "the next send publishes DIALING, then UP");
+        engine->stop();
+    }
 }
 
 /** @brief The `:subscribers[N]` eviction sentinel — an empty `STATUS` (RFC-0009 §D.1). */
@@ -878,10 +1000,7 @@ void test_routed_subscription_holds_the_link() {
     check(clear_slot(node, "/sensor", 0), "the `:subscribers[0]` clear lands");
     check(await_state(node, "/net/fake-client/a", link_state_t::DORMANT),
           "the subscription's teardown re-dormants the link");
-    const auto reap_deadline = std::chrono::steady_clock::now() + 10s;
-    while (g_socks_alive.load() != 0 && std::chrono::steady_clock::now() < reap_deadline) {
-        std::this_thread::yield();  // the worker reaps off-thread; bounded backstop
-    }
+    (void)net.sweep(0, 0);  // the application's call destroys the parked sockets (#2304)
     check(g_socks_alive.load() == 0, "the closed socket was destroyed");
     {
         const std::lock_guard l(script.m);
@@ -940,7 +1059,9 @@ void test_each_routed_subscription_is_one_hold() {
           "the connection vertex is retired");
     check(node.link_edge_candidates("net/fake-client/a") == 0,
           "the departure evicted the routed edges with it");
-    check(g_socks_alive.load() == 0, "no socket survives the removal");
+    check(g_socks_open.load() == 0, "the removal shut every socket down: the peer sees the close");
+    node.collect();
+    check(g_socks_alive.load() == 0, "collect() frees every socket the removal shut down");
 }
 
 /**
@@ -1365,11 +1486,15 @@ void test_socket_ref_outlives_engine() {
             settings, std::span<const std::byte>{}, false, tr::mem::default_root());
         std::promise<void> up;
         std::atomic<bool> fired{false};
-        engine->set_liveness_publisher([&up, &fired](link_state_t s) {
+        const auto publish = [&up, &fired](link_state_t s) {
             if (s == link_state_t::UP && !fired.exchange(true)) up.set_value();
-        });
-        engine->born();
-        engine->acquire();  // a standing binding: the worker dials and reaches UP
+            return true;
+        };
+        engine->set_liveness_publisher(publish);
+        // The owner's part: each state handed back is written, then `born` asks for the next.
+        // A standing binding: the engine dials and reaches UP.
+        for (auto s = engine->born(); s; s = engine->born()) publish(*s);
+        for (auto s = engine->acquire(); s; s = engine->born()) publish(*s);
         check(up.get_future().wait_for(10s) == std::future_status::ready, "the engine reached UP");
 
         const std::byte frame[1] = {std::byte{0x01}};
@@ -1413,6 +1538,110 @@ void test_socket_ref_outlives_engine() {
 }
 
 /**
+ * @brief A socket with a receive thread of its own, as a built-in kind without a wait module
+ *        has: the thread reports the socket down when the test kills it, and exits once the
+ *        socket is shut down. The destructor joins it.
+ */
+struct threaded_sock_t final : tr::net::transport_t {
+    static inline std::atomic<int> alive{0}; /**< @brief Live sockets of this type. */
+    std::mutex m;
+    std::condition_variable cv;
+    bool killed = false; /**< @brief The remote hangup the thread reports. */
+    bool shut = false;   /**< @brief @ref shut_down ran. */
+    std::thread rx;
+
+    threaded_sock_t() { alive.fetch_add(1); }
+    ~threaded_sock_t() {
+        shut_down();
+        if (rx.joinable()) rx.join();
+        alive.fetch_sub(1);
+    }
+    threaded_sock_t(const threaded_sock_t&) = delete;
+    threaded_sock_t& operator=(const threaded_sock_t&) = delete;
+    void send(std::span<const std::byte>) override {}
+    void send(std::span<const std::span<const std::byte>>) override {}
+    [[nodiscard]] bool start_receiving() override {
+        rx = std::thread([this] {
+            std::unique_lock l(m);
+            cv.wait(l, [&] { return killed || shut; });
+            if (shut) return;
+            l.unlock();
+            notify_down();  // the engine's heal runs here, on this socket's own thread
+            l.lock();
+            cv.wait(l, [&] { return shut; });
+        });
+        return true;
+    }
+    void shut_down() override {
+        const std::lock_guard l(m);
+        shut = true;
+        cv.notify_all();
+    }
+    /** @brief The remote hangup, reported from the socket's own thread. */
+    void kill() {
+        const std::lock_guard l(m);
+        killed = true;
+        cv.notify_all();
+    }
+};
+
+/**
+ * @brief The engine's destructor frees a socket a dial in flight on a receive thread builds
+ *        during the teardown: the dial started before the stop, and parks what it built only
+ *        once the teardown has shut its own socket down.
+ */
+template <bool kOn = tr::net::kSelfHealLinks>
+void test_destructor_frees_a_dial_built_during_it() {
+    if constexpr (kOn) {
+        std::printf("the destructor frees the socket of a dial built during it:\n");
+        struct rig_t {
+            std::mutex m;
+            std::condition_variable cv;
+            int dials = 0;
+            threaded_sock_t* first = nullptr;
+        } rig;
+        rig_t* const r = &rig;
+        tr::net::conn_settings_t settings;
+        settings.addr = "203.0.113.1";
+        settings.port = 9;
+        auto engine = std::make_unique<tr::net::self_heal_link_t>(
+            [r](const tr::net::conn_settings_t&, const tr::wire::tlv_node_t*,
+                tr::mem::block_source_t& src) -> tr::graph::result_t<tr::net::transport_ptr_t> {
+                std::unique_lock l(r->m);
+                if (++r->dials == 2) {
+                    // The heal's dial, on the first socket's thread: it returns only once the
+                    // teardown has shut that socket down.
+                    r->cv.notify_all();
+                    threaded_sock_t* const first = r->first;
+                    l.unlock();
+                    std::unique_lock g(first->m);
+                    first->cv.wait(g, [&] { return first->shut; });
+                    return tr::mem::make_poly<threaded_sock_t>(src);
+                }
+                auto sock = tr::mem::make_poly<threaded_sock_t>(src);
+                r->first = sock.get();
+                return sock;
+            },
+            settings, std::span<const std::byte>{}, false, tr::mem::default_root());
+        engine->set_liveness_publisher([](link_state_t) { return true; });
+        for (auto s = engine->born(); s; s = engine->born()) {
+        }
+        for (auto s = engine->acquire(); s; s = engine->born()) {
+        }
+        check(engine->state() == link_state_t::UP, "a standing binding brought the link UP");
+        rig.first->kill();
+        {
+            std::unique_lock l(rig.m);
+            check(rig.cv.wait_for(l, 10s, [&] { return rig.dials == 2; }),
+                  "the loss started a dial on the socket's own thread");
+        }
+        engine.reset();  // the dial is still in flight
+        check(threaded_sock_t::alive.load() == 0,
+              "the destructor freed both sockets, the one the dial built during it included");
+    }
+}
+
+/**
  * @brief The last hold on a self-heal socket is never a send's on a callback thread: a send
  *        made on a thread that runs link callbacks still holds the socket when the engine
  *        retires it, and the socket is destroyed by the engine, not by that send's release.
@@ -1437,20 +1666,17 @@ void test_last_socket_hold_is_never_a_callback_send() {
         struct publish_t {
             std::promise<void> up;
             std::atomic<bool> fired{false};
-            std::atomic<bool> on_callback{false};
         } pub;
         publish_t* const p = &pub;
-        engine->set_liveness_publisher([p](link_state_t s) {
-            if (s == link_state_t::UP && !p->fired.exchange(true)) {
-                p->on_callback.store(tr::net::on_callback_thread());
-                p->up.set_value();
-            }
-        });
-        engine->born();
-        engine->acquire();
+        const auto publish = [p](link_state_t s) {
+            if (s == link_state_t::UP && !p->fired.exchange(true)) p->up.set_value();
+            return true;
+        };
+        engine->set_liveness_publisher(publish);
+        for (auto s = engine->born(); s; s = engine->born()) publish(*s);
+        for (auto s = engine->acquire(); s; s = engine->born()) publish(*s);
         check(pub.up.get_future().wait_for(10s) == std::future_status::ready,
               "the engine reached UP");
-        check(pub.on_callback.load(), "the worker's liveness publish runs as a callback thread");
 
         const std::byte frame[1] = {std::byte{0x01}};
         std::thread sender([&] {
@@ -1463,7 +1689,8 @@ void test_last_socket_hold_is_never_a_callback_send() {
             check(sock->cv.wait_for(l, 10s, [&] { return sock->entered; }),
                   "a send on a callback thread holds the socket");
         }
-        engine->release();  // the last standing hold: the engine retires the UP socket
+        // The last standing hold: the engine retires the UP socket.
+        for (auto s = engine->release(); s; s = engine->born()) publish(*s);
         bool shut = false;
         for (int i = 0; i < 5000 && !shut; ++i) {
             {
@@ -1472,7 +1699,7 @@ void test_last_socket_hold_is_never_a_callback_send() {
             }
             if (!shut) std::this_thread::sleep_for(1ms);
         }
-        check(shut, "the engine's worker shut the retired socket down");
+        check(shut, "the release shut the retired socket down");
         {
             const std::lock_guard l(sock->m);
             sock->open = true;
@@ -1483,6 +1710,90 @@ void test_last_socket_hold_is_never_a_callback_send() {
         engine.reset();
         check(!rig.alive.load(), "the engine's destructor destroyed the socket");
         check(!rig.died_on_callback.load(), "no socket was destroyed on a callback thread");
+    }
+}
+
+/**
+ * @brief The teardown table's self-heal rig (#2813, #2815): the engine over a real TCP dial
+ *        to a one-peer listener that sends it frames, on a thread of its own per socket
+ *        (@p kOn false) or on a node wait module that another thread drives. The engine is
+ *        brought UP by a standing binding before the table runs.
+ */
+template <bool kOn>
+struct self_heal_rig_t {
+    static constexpr const char* name =
+        kOn ? "self-heal over tcp dial on a wait module" : "self-heal over tcp dial";
+    self_heal_rig_t() {
+        if constexpr (kOn) driver_ = std::thread([this] { module_.run(); });
+        tr::net::wait_module_t* const wait = kOn ? &module_ : nullptr;
+        peer_ = std::make_unique<tr::net::tcp_transport_t>(0);
+        peer_->set_receiver(heard_rx_);
+        tr::net::conn_settings_t settings;
+        settings.addr = "127.0.0.1";
+        settings.port = peer_->local_port();
+        link_ = std::make_unique<tr::net::self_heal_link_t>(
+            [wait](const tr::net::conn_settings_t& s, const tr::wire::tlv_node_t*,
+                   tr::mem::block_source_t& src) -> tr::graph::result_t<tr::net::transport_ptr_t> {
+                return tr::mem::make_poly<tr::net::tcp_transport_t>(
+                    src, s.addr, s.port, tr::net::tcp_config_t{.wait = wait});
+            },
+            settings, std::span<const std::byte>{}, true, tr::mem::default_root());
+        link_->set_liveness_publisher([](link_state_t) { return true; });
+        for (auto st = link_->born(); st; st = link_->born()) {
+        }
+        for (auto st = link_->acquire(); st; st = link_->born()) {
+        }
+        // The listener sends only once its accept has finished: a frame it heard from the
+        // engine was read on the session that accept opened.
+        const std::byte hello[1] = {std::byte{0x01}};
+        up_ = tr::testing::teardown::eventually([&] {
+            link_->send(std::span<const std::byte>(hello));
+            std::this_thread::sleep_for(5ms);
+            return heard_.load() != 0;
+        });
+    }
+    ~self_heal_rig_t() {
+        link_.reset();
+        peer_.reset();
+        if constexpr (kOn) {
+            module_.stop();
+            driver_.join();
+        }
+    }
+    self_heal_rig_t(const self_heal_rig_t&) = delete;
+    self_heal_rig_t& operator=(const self_heal_rig_t&) = delete;
+    bool ok() { return up_ && link_->link_up() && peer_->ok(); }
+    tr::net::transport_t& link() { return *link_; }
+    void poke() {
+        const std::byte frame[1] = {std::byte{0x02}};
+        peer_->send(std::span<const std::byte>(frame));
+    }
+    void destroy_link() { link_.reset(); }
+    /** @brief The one-peer listener is between peers again. */
+    bool peer_saw_close() { return !peer_->link_up(); }
+    tr::net::wait_module_t module_;
+    std::thread driver_;
+    std::atomic<int> heard_{0};
+    std::function<void(std::span<const std::byte>)> heard_rx_ = [this](std::span<const std::byte>) {
+        heard_.fetch_add(1);
+    };
+    std::unique_ptr<tr::net::tcp_transport_t> peer_;
+    std::unique_ptr<tr::net::self_heal_link_t> link_;
+    bool up_ = false;
+};
+
+/**
+ * @brief #2813, #2815: the engine against the one teardown table. Its stop is the disarm
+ *        every link makes: it waits for nothing and frees nothing on any thread, and its
+ *        destructor is the one free. Rows 1-4; row 5 needs the read wraps of
+ *        `link_teardown_table_test`.
+ */
+template <bool kOn = tr::net::kSelfHealLinks>
+void test_teardown_table() {
+    if constexpr (kOn) {
+        const auto report = [](bool ok, std::string_view what) { check(ok, what); };
+        tr::testing::teardown::run_table<self_heal_rig_t<false>>(report);
+        tr::testing::teardown::run_table<self_heal_rig_t<true>>(report);
     }
 }
 
@@ -1508,6 +1819,8 @@ int main() {
     test_backoff_runs_on_the_app_now();
     test_unclocked_heal_retries_on_events();
     test_traffic_during_a_dial_retries_once();
+    test_last_release_during_a_build_closes();
+    test_refused_publish_is_sent_by_the_next_op();
     test_routed_subscription_holds_the_link();
     test_each_routed_subscription_is_one_hold();
     test_retiring_the_producer_releases_its_holds();
@@ -1516,5 +1829,7 @@ int main() {
     test_conformance_vectors();
     test_socket_ref_outlives_engine();
     test_last_socket_hold_is_never_a_callback_send();
+    test_destructor_frees_a_dial_built_during_it();
+    test_teardown_table();
     return tr::testing::summary("link_liveness");
 }
