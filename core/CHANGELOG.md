@@ -294,15 +294,12 @@ reference implementation is pre-1.0; the first cut release is `[0.3.0]`, below.
   built without exceptions fails a `static_assert`. Hosted builds keep `true` and behave as before. The
   PlatformIO package binds it from the compiler's `__cpp_exceptions`, the ESP-IDF component
   from `CONFIG_COMPILER_CXX_EXCEPTIONS`.
-- **A write overlapped by a retire stores and delivers nothing to the next registration
-  (RFC-0009 §B.6.1).** A write that resolved its vertex before a `retire` could land its value
-  after the retire had cleared the last-known value, so the next registration at that address read
-  the old value back instead of `NOT_FOUND`, and the write delivered it to that registration's
-  subscribers. The store now re-checks the vertex's retirement generation and registration inside
-  the slot's own ordering against that clear. When a retire overtook it, the value is dropped, the
-  write delivers nothing and still answers success, and the store is counted in
-  `delivery_drops().no_target`. Awaiters are still woken. Each LKV slot policy gains `store_if`,
-  the predicate-guarded form of `store`.
+- **A write overlapped by a retire stores and delivers nothing (RFC-0009 §B.6.1).** The store now
+  re-checks the vertex's retirement generation and registration inside the slot's own ordering
+  against the retire's clear of the last-known value. When a retire completed after the write
+  resolved its vertex, the value is dropped and the write delivers nothing; it still answers
+  success and is counted in `delivery_drops().no_target`. Awaiters are still woken. Each LKV slot
+  policy gains `store_if`, the predicate-guarded form of `store`.
 - **An operation that overlaps a retire and a new registration at the same address answers
   `NOT_FOUND` (RFC-0009 §B.6.1).** An operation now reads the vertex's retirement generation when
   it resolves the vertex and re-tests it before it acts, so it is never applied to a later
@@ -339,8 +336,7 @@ reference implementation is pre-1.0; the first cut release is `[0.3.0]`, below.
 - **A removed link's sessions are cleaned up.** Removing a bus link's child with
   `fwd_router_t::remove_child` runs the departure of every session it still seats: the edges,
   deferred AWAITs, index entries and anchors filed under each session's own name go with it.
-  This holds for a link that does not announce its sessions' departures before removal, such as
-  the ESP-IDF HTTP-server link.
+  This holds for a link that does not announce its sessions' departures before removal.
 - **The core WebSocket client and server answer a CLOSE with a CLOSE (#3126).** RFC 6455
   §5.5.1 requires it; both ends used to close the connection without a reply. The reply
   echoes the received status code (or carries none, when the peer sent none), goes through

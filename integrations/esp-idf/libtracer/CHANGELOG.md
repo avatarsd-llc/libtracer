@@ -113,8 +113,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `httpd_ws_link_t`; the client link never wrote it.
   **Migration:** drop the read; a server's displaced frames are in `drop_stats()`.
 
-### Changed (breaking)
-
 - **The graph's retire park is bounded by `CONFIG_LIBTRACER_PARK_ENTRIES` (default 64), which
   binds core's `kParkEntries` (#3059).** The bound is counted in slots: a point-to-point
   connection holds 1, a bus connection 2, each declared module's creator endpoint 2, and a
