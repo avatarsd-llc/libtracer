@@ -4392,8 +4392,9 @@ class graph_t {
      * inline to nothing.
      */
     struct instrument_counters_t {
-        // 64-bit on purpose (#1697): only a test or bench build binds this, never an MCU
-        // image, so the rv32 libatomic call these would be is never linked.
+        // 64-bit on purpose (#1697): only a test or bench build binds this. The one MCU image
+        // that does is the ESP delivery_bench example (#3185), which links the rv32 libatomic
+        // call and never takes it on a timed leg; a shipped image never binds it.
         /** @brief Bubbling-walk instrumentation (RFC-0005) — see ancestor_walks(). */
         std::atomic<std::uint64_t> walks{0};
         /** @brief Canonical-fallback instrumentation (#830) — see target_canonical_resolves().

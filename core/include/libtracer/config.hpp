@@ -1241,7 +1241,9 @@ struct default_config_t {
      *
      * **Who sets it.** The core test build and the `bench/` build's
      * `LIBTRACER_INSTRUMENT_COUNTERS` option opt in through the checked-in preset fragment
-     * `core/tests/instrumented/libtracer/config_override.hpp`. A test that asserts on either
+     * `core/tests/instrumented/libtracer/config_override.hpp`. On ESP-IDF,
+     * `CONFIG_LIBTRACER_INSTRUMENT_COUNTERS` binds it; only the `delivery_bench` example sets it
+     * (#3185). A test that asserts on either
      * counter gates the assertion on this knob, so a CI leg binding its own fragment (which
      * inherits `false`) still runs the rest of the test. Override fragment:
      * `static constexpr bool kInstrumentCounters = true;`
