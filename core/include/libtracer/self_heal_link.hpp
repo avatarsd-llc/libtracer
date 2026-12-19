@@ -19,14 +19,13 @@
 #pragma once
 
 #include <atomic>
-#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
+#include <optional>
 #include <span>
 
 #include "libtracer/config.hpp"
-#include "libtracer/static_thread.hpp"
 #include "libtracer/sync.hpp"
 #include "libtracer/thread_id.hpp"
 #include "libtracer/transport.hpp"
@@ -40,10 +39,10 @@ namespace tr::net {
  *         compared against the application's `now` (#2304), so it is in `now`'s units. */
 inline constexpr std::uint32_t kDefaultBackoffMs = 1000;
 
-/** @brief The value handed to the kind's factory in `conn_settings_t` when the SPEC's
- *         `connect_timeout` is 0/absent (RFC-0014 §4). The key is kept and still parsed;
- *         nothing on the send path waits on it (Amendment 5). #2304 makes it the `:settings`
- *         value compared against the app's `now`. */
+/** @brief The bound on a dial in flight when the SPEC's `connect_timeout` is 0/absent
+ *         (RFC-0014 §4), also handed to the kind's factory in `conn_settings_t`. Nothing
+ *         waits on it (Amendment 5): it is compared against the application's `now` in
+ *         @ref tr::net::self_heal_link_t::sweep (#2304), so it is in `now`'s units. */
 inline constexpr std::uint32_t kDefaultConnectTimeoutMs = 5000;
 
 /**
@@ -100,17 +99,20 @@ inline constexpr std::uint32_t kDefaultConnectTimeoutMs = 5000;
  * @ref sweep has run, those events no longer start retries, so traffic cannot bypass the
  * spacing.
  *
- * **Threading.** One worker thread per engine, started lazily on the first transition
- * and joined by @ref stop / the destructor; it is the only thread that dials and the only
- * publisher of liveness, so transitions publish in order. It sleeps until an event
- * wakes it, never on a timeout, so a dormant or backing-off link costs no wakeup. The
- * factory's dial blocks it, so the thread stays until a dial can run without blocking
- * (#2147's wait module). Dead sockets are reaped off the
- * notifier thread (a socket's down-notifier fires ON its own receive thread, which its
- * destructor joins — reaping in place would self-deadlock). The engine takes no lock of
- * `transport_vertex_t` or the router; the publisher writes the graph vertex directly, so
- * the owner may hold its control mutex while joining this engine (`stop()`), and the
- * declared lock order is never entered backwards.
+ * **Threading.** The engine owns no thread (#2304). Whichever thread makes a transition
+ * runs what it released, on the spot: an op, a binding, @ref sweep, or a socket's own
+ * report on the wait module (#2147). A dial does not block that thread: the factory starts a
+ * connect and returns, and the connect concludes on the wait (#2857). One thread at a time
+ * drives the engine, its dials and its publishes. A thread that finds another driving
+ * leaves what it released to that one, so transitions publish in order. A dormant or
+ * backing-off link costs no wakeup at all. A dead socket is shut down and parked; its
+ * destruction, which waits out its receive callback, runs in @ref sweep or at teardown,
+ * never on a thread that runs link callbacks. The engine takes no lock of
+ * `transport_vertex_t` or the router. The owner, which calls @ref acquire, @ref release and
+ * @ref born under its control mutex, writes the states those hand back itself, after that
+ * mutex is down, so the declared lock order is never entered backwards.
+ * A binding that takes or gives back its hold in answer to its own link's liveness drives
+ * that loop on the publishing thread; the engine does not damp it.
  *
  * @note Engine-managed kinds are POINT-TO-POINT: @ref bus is nullptr by construction
  *       (there is no socket to ask at creation, and a bus kind must not be registered
@@ -120,8 +122,10 @@ class self_heal_link_t final : public transport_t {
    public:
     /** @brief The liveness sink the engine publishes every transition through —
      *         installed once by the owner (a write of the 1-byte `link_state_t` VALUE
-     *         to the connection vertex), before the link is wired into the router. */
-    using liveness_publish_fn_t = inline_fn_t<void(link_state_t)>;
+     *         to the connection vertex), before the link is wired into the router. It
+     *         answers false when it cannot write on the calling thread (the thread holds
+     *         the owner's lock): the engine then keeps the state for its next publish. */
+    using liveness_publish_fn_t = inline_fn_t<bool(link_state_t)>;
 
     /**
      * @brief Bind the engine over @p factory with the connection's creation-time config.
@@ -144,13 +148,10 @@ class self_heal_link_t final : public transport_t {
      *                       the ENGINE exactly once, at registration.
      * @param src            The store each dial's socket, and the engine's record of it, is
      *                       drawn from — the factory's third argument (receiver pays).
-     * @param stack          The engine's thread-stack store (`link_memory_t::stack`, #2288):
-     *                       its worker's stack and task block. Default
-     *                       `tr::mem::stack_source()`; must outlive the engine.
      */
     self_heal_link_t(transport_factory_t factory, conn_settings_t settings,
                      std::span<const std::byte> raw_config, bool inner_delivers_ropes,
-                     mem::block_source_t& src, mem::block_source_t& stack = mem::stack_source());
+                     mem::block_source_t& src);
 
     /** @brief Stops the engine (see @ref stop) and destroys any remaining socket. Runs off
      *         every callback thread. A send made directly on the engine (not routed by a
@@ -167,51 +168,62 @@ class self_heal_link_t final : public transport_t {
      * @brief Install the liveness publisher — call after the connection vertex exists and
      *        BEFORE the engine is wired into the router (no transition can fire earlier).
      *
-     * The engine's worker invokes it with no engine lock held, so the sink may take graph
-     * locks freely; it must tolerate a write to an already-retired vertex (teardown
-     * stops the worker first, but the sink is the safety net).
+     * The engine invokes it with no engine lock held, so the sink may take graph locks
+     * freely; it must tolerate a write to an already-retired vertex.
      */
     void set_liveness_publisher(liveness_publish_fn_t fn);
 
     /**
-     * @brief The owner has written the connection's birth state: the worker may run (#2353).
+     * @brief The owner has written the state it holds: the birth state (#2353), or one that
+     *        @ref acquire, @ref release or this call handed back. Answers the next state to
+     *        write, if any.
      *
-     * A new engine starts no worker, so nothing it reports can be lost before the owner's
-     * `DORMANT` birth write or overwritten by it. A demand that arrives first (a frame routed
-     * to the just-wired link, a binding) is still answered at once and still recorded; it
-     * dials from here. Call it once, after @ref set_liveness_publisher.
+     * A new engine dials nothing and publishes nothing before its birth, so nothing it
+     * reports can be lost before the owner's `DORMANT` birth write or overwritten by it. A
+     * demand that arrives first (a frame routed to the just-wired link, a binding) is still
+     * answered at once and still recorded; it dials from here.
+     *
+     * While it hands a state back the engine publishes nothing itself: the owner writes that
+     * state, then calls this again, until it answers none. So the owner's writes and the
+     * engine's own stay in order.
      */
-    void born();
+    [[nodiscard]] std::optional<link_state_t> born();
 
     /**
      * @brief A STANDING binding takes its hold (RFC-0014 §4: a routed subscription or
      *        `await` that needs the peer reachable).
      *
-     * Non-blocking: a dormant link is kicked toward `UP` (the worker dials), and so is a
-     * `RECONNECTING` one whose application has not called @ref sweep; the caller that must
-     * WAIT for `UP` uses `await` on the connection vertex (S6's verb). While refcount > 0
-     * the engine self-heals on loss, forever.
+     * Non-blocking: a dormant link is kicked toward `UP`, and so is a `RECONNECTING` one whose
+     * application has not called @ref sweep; the caller that must WAIT for `UP` uses `await`
+     * on the connection vertex (S6's verb). While refcount > 0 the engine self-heals on loss,
+     * forever.
+     *
+     * @return The state the caller writes to the connection vertex once its own lock is
+     *         down, then calls @ref born for the next one; none when nothing changed.
      */
-    void acquire();
+    [[nodiscard]] std::optional<link_state_t> acquire();
 
     /**
      * @brief The standing binding releases its hold.
      *
-     * The LAST release closes an `UP` socket and re-dormants the link, and stops an
-     * in-flight self-heal at its next gate (§4: refcount → 0 → close socket, go dormant,
-     * stop retrying). Unbalanced releases are ignored.
+     * The LAST release closes the socket, `UP` or still dialing, re-dormants the link and
+     * stops a self-heal (§4: refcount → 0 → close socket, go dormant, stop retrying). A dial
+     * another thread is still building parks its socket when it returns, and never comes
+     * `UP`. Unbalanced releases are ignored.
+     *
+     * @return As for @ref acquire.
      */
-    void release();
+    [[nodiscard]] std::optional<link_state_t> release();
 
     /**
-     * @brief Stop the engine: join the worker, tear down every socket. Idempotent.
+     * @brief Stop the engine: tear down every socket. Idempotent.
      *
      * `transport_vertex_t::remove_connection` runs this through @ref shut_down once its own
      * locks are released. After it returns @ref send drops everything, and a liveness
-     * publish still in flight finds the connection gone. A dial attempt in flight is waited
-     * for (the factory's own connect deadline bounds the wait). On a thread that runs link
-     * callbacks (`%tr::net::on_callback_thread`) it waits for nothing: it stops the worker and
-     * shuts the sockets down, and the destructor joins and frees them.
+     * publish still in flight finds the connection gone. A dial another thread is building
+     * parks its socket when it returns. On a thread that runs link callbacks
+     * (`%tr::net::on_callback_thread`) it waits for nothing: it shuts the sockets down, and
+     * the destructor frees them.
      */
     void stop();
 
@@ -249,8 +261,9 @@ class self_heal_link_t final : public transport_t {
     [[nodiscard]] transport_drop_stats_t drop_stats() const noexcept override;
 
     /**
-     * @brief The application's clock (#2481): spaces the heal's attempts by `backoff`, and
-     *        forwards to the CURRENT socket (#2198), whose frozen peer goes down as any other.
+     * @brief The application's clock (#2481): spaces the heal's attempts by `backoff`, bounds
+     *        a dial in flight by `connect_timeout`, and forwards to the CURRENT socket
+     *        (#2198), whose frozen peer goes down as any other.
      *
      * While the link is `RECONNECTING` under a standing binding, the first call stamps the
      * wait at `now + backoff` and answers it; a call at or past the stamp starts the next
@@ -260,13 +273,17 @@ class self_heal_link_t final : public transport_t {
      * between that loss and the next call the link has nothing to answer yet: an
      * application that wants a lost link retried within a bound caps its sleep at that
      * bound, as it does for a peer that starts owing bytes (@ref transport_vertex_t::sweep).
-     * `backoff` is read in @p now's units: the key is spelled in milliseconds, so a node
-     * with self-heal links passes `now` in milliseconds. Attempts are spaced start to start:
-     * a dial that blocks longer than `backoff` (up to the kind's own connect bound) is
-     * followed by the next with no gap.
+     * A dial in flight is timed the same way: the first call that finds it stamps
+     * `now + connect_timeout`, and a call at or past that abandons it as a failed attempt,
+     * then waits `backoff` for the next. Both keys are read in @p now's units: they are
+     * spelled in milliseconds, so a node with self-heal links passes `now` in milliseconds.
      *
      * The first call also hands the retry spacing to the application for good: from then on
      * an op or an @ref acquire no longer starts a retry on a `RECONNECTING` link.
+     *
+     * Off a callback thread it also destroys the dead sockets the engine parked, which waits
+     * out each one's receive callback: the call from the application's own thread is where
+     * that wait belongs.
      */
     std::uint64_t sweep(std::uint64_t now, std::uint64_t deadline) override;
 
@@ -305,9 +322,9 @@ class self_heal_link_t final : public transport_t {
     /**
      * @brief One counted hold on a `sock_t` — what `inner_` and an in-flight send keep.
      *        The last hold to go destroys the socket (joining its receive thread) and
-     *        returns its block. That last hold is always the corpse list's, dropped by the
-     *        worker or the destructor, never a send's: the list lets go only of a corpse no
-     *        one else holds.
+     *        returns its block. That last hold is always the corpse list's, dropped by
+     *        @ref sweep, @ref stop or the destructor, never a send's: the list lets go only of
+     *        a corpse no one else holds.
      */
     class sock_ref_t {
        public:
@@ -349,12 +366,31 @@ class self_heal_link_t final : public transport_t {
         sock_t* s_ = nullptr; /**< @brief The held record, or null. */
     };
 
-    /** @brief The worker body — sole dialer and sole liveness publisher. */
-    void worker_main();
+    /** @brief Marks `owed_` empty: every state is published. */
+    static constexpr link_state_t kNothingOwed = static_cast<link_state_t>(0xFF);
 
-    /** @brief One dial: run the factory (UNLOCKED — it may block for its connect
-     *         deadline), wire the socket's sinks, adopt it as `inner_`. Returns true on
-     *         `UP`. @p l is held on entry and exit. */
+    /**
+     * @brief Run what the last transitions released, on this thread, unless a thread drives
+     *        the engine already (that one runs it): publish the owed states in order, and dial
+     *        a released attempt. Nothing before @ref born.
+     *
+     * @p hand_out (the owner's calls, under its lock) publishes nothing: the first owed
+     * state is answered instead, and this thread keeps the seat until it calls @ref born.
+     * Caller holds `m_`; it is released around each dial and publish.
+     */
+    std::optional<link_state_t> drive_locked(std::unique_lock<tr::mutex_t>& l, bool hand_out);
+
+    /** @brief `state_` becomes @p s ; the publish owes it unless an earlier state is still
+     *         owed (that one goes first). Caller holds `m_`. */
+    void set_state_locked(link_state_t s) noexcept;
+
+    /** @brief Park @p dead and shut it down with `m_` released, so a socket no longer
+     *         wanted closes now rather than at its reap. Caller holds `m_`. */
+    void close_locked(std::unique_lock<tr::mutex_t>& l, sock_ref_t dead);
+
+    /** @brief One dial: run the factory (UNLOCKED; it starts a connect and returns),
+     *         wire the socket's sinks, adopt it as `inner_`. Returns true when adopted.
+     *         @p l is held on entry and exit. */
     [[nodiscard]] bool attempt_locked(std::unique_lock<tr::mutex_t>& l);
 
     /** @brief Install the engine's trampolines on a fresh socket and start it receiving
@@ -364,9 +400,13 @@ class self_heal_link_t final : public transport_t {
     [[nodiscard]] bool wire_socket(sock_t& sock);
 
     /** @brief The inner socket's down event, on the socket's own thread — flags the loss
-     *         (or the failed dial, #2857), parks the corpse, wakes the worker. Never
-     *         destroys, never publishes. */
+     *         (or the failed dial, #2857), parks the corpse and runs the heal's first
+     *         attempt. Never destroys. */
     void on_socket_down(sock_t& sock);
+    /** @brief The live socket is gone — lost, failed before it came up, or abandoned by the
+     *         app's clock: it is parked, and the link heals or goes dormant. Caller holds `m_`
+     *         and runs what that released (`drive_locked`). */
+    void lose_locked();
     /** @brief The live socket's connection came up (#2857): a dial the engine adopted while
      *         it was in flight is `UP` from here. */
     void on_socket_up(sock_t& sock);
@@ -374,17 +414,6 @@ class self_heal_link_t final : public transport_t {
     /** @brief Destroy parked corpses with the lock RELEASED (each destruction joins a
      *         receive thread that may itself be blocked reporting down against `m_`). */
     void reap_locked(std::unique_lock<tr::mutex_t>& l);
-
-    /** @brief Publish @p s through the installed sink with the lock RELEASED (the write
-     *         fans out to subscribers, which may re-enter this engine's `send`). */
-    void publish_unlocked(std::unique_lock<tr::mutex_t>& l, link_state_t s);
-
-    /** @brief Spawn the worker if it is not running and the engine is not stopping;
-     *         caller holds `m_`. */
-    void ensure_worker_locked();
-
-    /** @brief Thread trampoline into `%worker_main` (the `void*` is `this`). */
-    static void worker_entry(void* self);
 
     /** @brief The op-side gate: the §4 transient hold. Returns the socket to send on, or
      *         nullptr = drop (any state but `UP`; the link is kicked first, see
@@ -395,10 +424,9 @@ class self_heal_link_t final : public transport_t {
      *         link, or on a `RECONNECTING` one that no app clock drives. Caller holds `m_`. */
     void demand_locked();
 
-    /** @brief The body of @ref stop and of the destructor: stop the worker and tear every
-     *         socket down. @p defer (a teardown on a callback thread only, never the
-     *         destructor) joins nothing and shuts the sockets down, keeping them for the
-     *         destructor. */
+    /** @brief The body of @ref stop and of the destructor: tear every socket down. @p defer
+     *         (a teardown on a callback thread only, never the destructor) joins nothing and
+     *         shuts the sockets down, keeping them for the destructor. */
     void halt(bool defer);
 
     /** @brief Park @p dead on the corpse list (it adopts the hold); caller holds `m_`. */
@@ -416,7 +444,6 @@ class self_heal_link_t final : public transport_t {
      *         owner's control mutex (acquire/release under `ctl_m_`) and never before it;
      *         nothing under `m_` calls back into `transport_vertex_t` or the router. */
     mutable tr::mutex_t m_;
-    tr::condvar_t cv_; /**< @brief Worker wake. */
 
     const transport_factory_t factory_;           /**< @brief Re-run per dial. */
     const conn_settings_t settings_;              /**< @brief Universal keys, defaults resolved. */
@@ -424,7 +451,6 @@ class self_heal_link_t final : public transport_t {
                                                               (borrowed, see the ctor). */
     const bool inner_ropes_;                      /**< @brief The kind's delivery capability. */
     mem::block_source_t& src_;      /**< @brief Where each socket and its record come from. */
-    mem::block_source_t& stack_;    /**< @brief Where the worker's stack comes from (#2288). */
     liveness_publish_fn_t publish_; /**< @brief Set once, before @ref born. */
 
     link_state_t state_ = link_state_t::DORMANT; /**< @brief The machine (DIAL subset). */
@@ -436,33 +462,25 @@ class self_heal_link_t final : public transport_t {
     /** @brief An event asked for an attempt while a dial was in flight (#2857): if that dial
      *         fails, the next attempt starts at once, as the event would have started it. */
     bool redial_ = false;
-    std::uint64_t retry_at_ = 0;   /**< @brief The app's `now` at which the heal's
-                                               next attempt is due; 0 = not
-                                               stamped yet (#2304). */
-    bool clocked_ = false;         /**< @brief @ref sweep has run: the app's
-                                               `now` spaces the retries. */
-    bool publish_pending_ = false; /**< @brief A non-worker thread changed `state_`;
-                                               the worker owes the publish. */
-    bool stop_ = false;            /**< @brief Terminal; set by @ref stop. */
-    bool born_ = false;            /**< @brief @ref born has run: the worker may
-                                               start (#2353). */
-    bool reap_due_ = false;        /**< @brief A corpse was parked since the last reap. */
+    /** @brief The app's `now` at which the engine's timed step is due (#2304): the heal's
+     *         next attempt, or the abandoning of the dial in flight. 0 = not stamped yet. */
+    std::uint64_t retry_at_ = 0;
+    bool clocked_ = false; /**< @brief @ref sweep has run: the app's
+                                       `now` spaces the retries. */
+    /** @brief The first state not yet published, or `kNothingOwed`. A later one follows
+     *         from `state_` once it is out, so `DIALING` is published even when the dial
+     *         is up before anyone publishes. */
+    link_state_t owed_ = kNothingOwed;
+    bool stop_ = false; /**< @brief Terminal; set by @ref stop. */
+    bool born_ = false; /**< @brief @ref born has run: the engine may dial and
+                                    publish (#2353). */
 
     sock_ref_t inner_;          /**< @brief The live socket (UP only). */
     sock_t* corpses_ = nullptr; /**< @brief Dead sockets awaiting reap — an intrusive list
                                             through `sock_t::next_corpse`, one hold each. */
-
-    // A @ref static_thread_t (#2288) rather than a `std::thread`: the latter's constructor
-    // THROWS on spawn failure, which is a `std::abort()` under `-fno-exceptions`, and on
-    // ESP-IDF it takes its stack (`CONFIG_PTHREAD_TASK_STACK_SIZE_DEFAULT`, 12,288 B stock)
-    // from the platform heap per link. Here the worker's stack and control block come from
-    // @ref stack_ on ESP-IDF (one block, sized by
-    // `tr::net::kSelfHealWorkerStackBytes`), and a refused spawn is an error the engine absorbs.
-    static_thread_t worker_;          /**< @brief Joined by @ref stop. */
-    bool worker_started_ = false;     /**< @brief Lazy; claimed and cleared by @ref stop. */
-    detail::thread_id_t worker_id_{}; /**< @brief Re-entrancy guard: the worker's own
-                                                  publish fan-out must not kick a dial
-                                                  (see `ready_socket`). */
+    /** @brief The thread driving the engine (`drive_locked`), or none. Also the re-entrancy
+     *         guard: its own publish fan-out must not kick a dial (see `ready_socket`). */
+    detail::thread_id_t driver_{};
     /**
      * @brief Dial-generation mint. 64-bit ON PURPOSE (#1697): a generation is an identity a
      *        stale socket is compared against, so it must never alias, and the one bump per
