@@ -24,6 +24,7 @@
 #include <string_view>
 #include <utility>
 
+#include "libtracer/config.hpp"
 #include "libtracer/frame_ingress.hpp"
 #include "libtracer/iov_table.hpp"
 #include "libtracer/mem_heap.hpp"
@@ -47,8 +48,18 @@ namespace {
  *        masked client frame's 2 + 4 header bytes.
  */
 constexpr int kFramesPerRead = 1 + static_cast<int>(ws::kMaxClientFrameHeader / (2 + 4));
-static_assert(kFramesPerRead <= kEgressControlDepth,
-              "the replies one read provokes must fit the control lane, or one is shed (#3154)");
+
+/** @brief The most reads one pass of the driver makes of a session, so one busy peer cannot
+ *         hold the driver (#3154). Fairness only: each read starts on an idle egress. */
+constexpr int kReadsPerPass = 2;
+
+// Each read starts only on an idle egress, so the session's own read replies waiting in the
+// control lane are at most one read's. Beside them, one answer per AWAIT the session has
+// parked, which a writer's thread produces whenever the awaited vertex changes. Both fit, so
+// neither sheds the other (#3154, #3197).
+static_assert(kFramesPerRead + static_cast<int>(graph::config_t::kMaxAwaitsPerLink) <=
+                  kEgressControlDepth,
+              "one read's replies and the session's AWAIT answers must fit the control lane");
 
 /**
  * @brief What a CLOSE reply carries (RFC 6455 §5.5.1, #3126): the status code of the CLOSE it
@@ -467,13 +478,13 @@ read_end_t ws_server_transport_t::on_readable(session_base_t& base, int fd) {
     // waits in the control lane while the socket is full or another sender holds the
     // session's writer role. So a read starts only while the egress is idle (no writer, no
     // frame waiting), and one read completes at most kFramesPerRead frames, which that lane
-    // always has room for: no reply is shed. Each read is charged kFramesPerRead of the
-    // pass's credit, so one busy peer takes at most two reads of the driver; the rest waits
-    // for the next pass, and in TCP meanwhile (#3154). An egress busy on another thread
-    // pauses the session's reads on the wait until that writer lets the egress go idle.
+    // always has room for, beside an answer to each AWAIT the session has parked (#3197): the
+    // session's own read replies and AWAIT answers are never shed. One busy peer takes at most
+    // kReadsPerPass reads of the driver; the rest waits for the next pass, and in TCP meanwhile
+    // (#3154). An egress busy on another thread pauses the session's reads on the wait until that
+    // writer lets the egress go idle.
     read_end_t got = read_end_t::MORE;
-    for (int credit = kEgressControlDepth; got == read_end_t::MORE && credit >= kFramesPerRead;
-         credit -= kFramesPerRead) {
+    for (int reads = 0; got == read_end_t::MORE && reads < kReadsPerPass; ++reads) {
         if (s.egress.busy() && pause_reads_while_busy(s, s.egress)) return read_end_t::DRAINED;
         got = s.ingress.read(fd, *backend_, framing);
     }
