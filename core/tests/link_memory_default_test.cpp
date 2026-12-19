@@ -55,6 +55,7 @@
 #include "libtracer/mem_source_backend.hpp"
 #include "libtracer/tracer.hpp"
 #include "libtracer/transport_ws.hpp"
+#include "transport_vertex_test_access.hpp"
 
 /** @brief Global nothrow `operator new` calls: the heap source's draws (see the file note). */
 std::atomic<std::size_t> g_nothrow_news{0};
@@ -124,19 +125,6 @@ constexpr kind_arm_t kArms[] = {
     {"tcp", tr::net::kTcpServerSuggestedModule, true},
     {"ws", tr::net::kWsServerSuggestedModule, true},
 };
-
-/** @brief A TCP port free right now: bind an ephemeral port, read it back, close it. */
-std::uint16_t free_port() {
-    const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
-    sockaddr_in a{};
-    a.sin_family = AF_INET;
-    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    socklen_t len = sizeof a;
-    (void)::bind(fd, reinterpret_cast<const sockaddr*>(&a), sizeof a);
-    (void)::getsockname(fd, reinterpret_cast<sockaddr*>(&a), &len);
-    ::close(fd);
-    return ntohs(a.sin_port);
-}
 
 /** @brief Connect a plain TCP socket to `127.0.0.1:port`; the caller closes it. */
 int connect_peer(std::uint16_t port) {
@@ -238,7 +226,6 @@ void run_arm(const kind_arm_t& arm, bool with_default) {
     counting_source_t state("state");
     counting_source_t stack("stack");
     const tr::net::link_memory_t node{.io = &io, .state = &state, .stack = &stack};
-    const std::uint16_t port = free_port();
     const std::string name = "net/" + std::string(arm.module) + "/peer";
 
     // The graph on the plane source too, so a net-pool draw in the window is the link's alone.
@@ -254,7 +241,7 @@ void run_arm(const kind_arm_t& arm, bool with_default) {
               "link_memory() answers what the ctor was given");
         (void)net.register_module(std::string(arm.module), arm.kind, tr::net::conn_role_t::LISTEN);
         const tr::graph::path_t creator("/net/" + std::string(arm.module) + "/conn");
-        auto spec = tr::net::conn_spec("peer", port, arm.kind);
+        auto spec = tr::net::conn_spec("peer", 0, arm.kind);
         // Opened before the SPEC write: building a listener draws nothing from its state or io
         // plane, so a net-pool draw while it is built is the receive thread's start.
         net_window_t window;
@@ -276,7 +263,7 @@ void run_arm(const kind_arm_t& arm, bool with_default) {
         if (arm.keeps_peers) {
             const std::size_t state_idle = state.draws.load();
             const std::size_t net_idle = net_draws();
-            peer = connect_peer(port);
+            peer = connect_peer(tr::testing::listen_port(net, name));
             if (with_default) {
                 check(eventually([&] { return state.draws.load() > state_idle; }),
                       "state: the connected peer's session drew from the default's state");
@@ -317,7 +304,7 @@ void omitted_io_is_the_net_pool() {
             (void)net.register_module(std::string(tr::net::kTcpServerSuggestedModule), "tcp",
                                       tr::net::conn_role_t::LISTEN);
             const auto w = g.write(tr::graph::path_t("/net/tcp-server/conn"),
-                                   tr::net::conn_spec("peer", free_port(), "tcp"));
+                                   tr::net::conn_spec("peer", 0, "tcp"));
             check(w.has_value(), "the SPEC write created the listener");
             const tr::mem::block_source_t* const egress = egress_of(net, "net/tcp-server/peer");
             check(node == &omitted ? egress == &tr::mem::net_source() : egress == &plane,
@@ -342,7 +329,6 @@ void own_memory_wins() {
     counting_source_t own("own");
     tr::mem::source_backend_t own_rx(own);
     const tr::net::link_memory_t node{.io = &def_io, .state = &def_state, .stack = &def_stack};
-    const std::uint16_t port = free_port();
 
     tr::graph::graph_t g;
     tr::net::fwd_router_t router(
@@ -365,11 +351,11 @@ void own_memory_wins() {
         (void)net.register_module(std::string(tr::net::kTcpServerSuggestedModule), "tcp",
                                   tr::net::conn_role_t::LISTEN);
         const auto w = g.write(tr::graph::path_t("/net/tcp-server/conn"),
-                               tr::net::conn_spec("peer", port, "tcp"));
+                               tr::net::conn_spec("peer", 0, "tcp"));
         check(w.has_value(), "the SPEC write created the listener");
         check(egress_of(net, "net/tcp-server/peer") == &own, "io: the factory's own source");
         const std::size_t own_idle = own.draws.load();
-        peer = connect_peer(port);
+        peer = connect_peer(tr::testing::listen_port(net, "net/tcp-server/peer"));
         check(eventually([&] { return own.draws.load() > own_idle; }),
               "state and stack: the peer and the receive thread drew from the factory's own");
         check(
