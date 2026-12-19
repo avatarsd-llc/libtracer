@@ -1,4 +1,4 @@
-# The release's consumption manifest (#2892, ruling 161): the library's measured consumption
+# The release's consumption manifest (#2892): the library's measured consumption
 # for a release (stack, flash, static RAM, RAM per object, the required-modules node), attached
 # to that release as consumption-manifest.json.
 #

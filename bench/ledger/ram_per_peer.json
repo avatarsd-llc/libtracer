@@ -82,7 +82,7 @@
       "value": 318,
       "goal": null,
       "moved_by": "#2875 (the SUBSCRIBER TLV, return route and reverse chain are one segment of the router's link plane, now counted: 238 -> 318 B; the bytes were held before as two uncounted segments of about 144 B, now one counted segment of 80 B; previously #2737 (the slot table is gone, its view rides the published array's tail; the caller rides the cold half's block: 542 -> 238 B; previously #2673 (the vertex's own-subs count moves into the edge block: edge_block_t 48 -> 56 B, charged at slab class 64, drawn on a vertex's first subscription; previously #1941 (a remote edge stores its link as a pair, not a name: the name's own block is gone))))",
-      "waiver": "Ruling 131 (option (a)): the rise is bytes main already held outside the census; real memory per subscription falls, 144 -> 80 B and one block fewer.",
+      "waiver": "Waived: the rise is bytes main already held outside the census; real memory per subscription falls, 144 -> 80 B and one block fewer.",
       "note": "Live bytes one more remote subscription holds (a peer's `:subscribers[]` append to a vertex with no subscriber yet, after the link's first subscription), charged at the slab class each block takes. #2737 (x86-64): edge block 32 B (slab 32), one-entry published array 16 + 56 + 24 = 96 B, cold half 88 B + caller (slab 96 for a caller of 8 B or less), plus about 14 B amortized link-index growth. #2875: the SUBSCRIBER TLV, the return route and any reverse chain are one counted segment of the router's link plane, 48 B of header (the source's address and the segment) plus about 20-32 B of TLVs, slab 80; before #2875 they were two segments of the uncounted default backend, about 48 B plus their bytes each (slab 64 + 80)."
     },
     {
@@ -94,7 +94,7 @@
       "value": 318,
       "goal": null,
       "moved_by": "#2875 (the SUBSCRIBER TLV, return route and reverse chain are one segment of the router's link plane, now counted: 238 -> 318 B; the bytes were held before as two uncounted segments of about 144 B, now one counted segment of 80 B; previously #2737 (the slot table is gone, its view rides the published array's tail; the caller rides the cold half's block: 542 -> 238 B; previously #2673 (the vertex's own-subs count moves into the edge block: edge_block_t 48 -> 56 B, charged at slab class 64, drawn on a vertex's first subscription; previously #1941 (a remote edge stores its link as a pair, not a name: the name's own block is gone))))",
-      "waiver": "Ruling 131 (option (a)): the rise is bytes main already held outside the census; real memory per subscription falls, 144 -> 80 B and one block fewer.",
+      "waiver": "Waived: the rise is bytes main already held outside the census; real memory per subscription falls, 144 -> 80 B and one block fewer.",
       "note": "Live bytes one more remote subscription holds (a peer's `:subscribers[]` append to a vertex with no subscriber yet, after the link's first subscription), charged at the slab class each block takes. #2737 (x86-64): edge block 32 B (slab 32), one-entry published array 16 + 56 + 24 = 96 B, cold half 88 B + caller (slab 96 for a caller of 8 B or less), plus about 14 B amortized link-index growth. #2875: the SUBSCRIBER TLV, the return route and any reverse chain are one counted segment of the router's link plane, 48 B of header (the source's address and the segment) plus about 20-32 B of TLVs, slab 80; before #2875 they were two segments of the uncounted default backend, about 48 B plus their bytes each (slab 64 + 80)."
     },
     {
@@ -106,7 +106,7 @@
       "value": 318,
       "goal": null,
       "moved_by": "#2875 (the SUBSCRIBER TLV, return route and reverse chain are one segment of the router's link plane, now counted: 238 -> 318 B; the bytes were held before as two uncounted segments of about 144 B, now one counted segment of 80 B; previously #2737 (the slot table is gone, its view rides the published array's tail; the caller rides the cold half's block: 542 -> 238 B; previously #2673 (the vertex's own-subs count moves into the edge block: edge_block_t 48 -> 56 B, charged at slab class 64, drawn on a vertex's first subscription; previously #1941 (a remote edge stores its link as a pair, not a name: the name's own block is gone))))",
-      "waiver": "Ruling 131 (option (a)): the rise is bytes main already held outside the census; real memory per subscription falls, 144 -> 80 B and one block fewer.",
+      "waiver": "Waived: the rise is bytes main already held outside the census; real memory per subscription falls, 144 -> 80 B and one block fewer.",
       "note": "Live bytes one more remote subscription holds (a peer's `:subscribers[]` append to a vertex with no subscriber yet, after the link's first subscription), charged at the slab class each block takes. #2737 (x86-64): edge block 32 B (slab 32), one-entry published array 16 + 56 + 24 = 96 B, cold half 88 B + caller (slab 96 for a caller of 8 B or less), plus about 14 B amortized link-index growth. #2875: the SUBSCRIBER TLV, the return route and any reverse chain are one counted segment of the router's link plane, 48 B of header (the source's address and the segment) plus about 20-32 B of TLVs, slab 80; before #2875 they were two segments of the uncounted default backend, about 48 B plus their bytes each (slab 64 + 80)."
     },
     {
@@ -120,7 +120,7 @@
       "goal": 2,
       "moved_by": "#2875 (the retained block is now counted: 3 -> 4 blocks; it replaces two uncounted segments; previously #2737 (the slot table and the caller's own block are gone: 5 -> 3 blocks; previously #1941 (a remote edge stores its link as a pair, not a name: the name's own block is gone)))",
       "note": "Blocks one more remote subscription holds. Goal from #2136 user story 28: 2 blocks.",
-      "waiver": "Ruling 131 (option (a)): one counted block replaces two uncounted segments; previously Ruling 121, on #2876 (subscription RAM cut): the 2-block aim is waived at 3 blocks because the bytes meet the target (542 -> 238 B). The one block that would reach 2, a one-entry array riding the edge block's own room, saves at most 16 B at one subscriber and costs +96 B (x86-64) / +48 B (rv32) at two or more, so it was dropped."
+      "waiver": "Waived: one counted block replaces two uncounted segments; previously waived on #2876 (subscription RAM cut): the 2-block aim is waived at 3 blocks because the bytes meet the target (542 -> 238 B). The one block that would reach 2, a one-entry array riding the edge block's own room, saves at most 16 B at one subscriber and costs +96 B (x86-64) / +48 B (rv32) at two or more, so it was dropped."
     },
     {
       "id": "ws remote subscription, blocks",
@@ -133,7 +133,7 @@
       "goal": 2,
       "moved_by": "#2875 (the retained block is now counted: 3 -> 4 blocks; it replaces two uncounted segments; previously #2737 (the slot table and the caller's own block are gone: 5 -> 3 blocks; previously #1941 (a remote edge stores its link as a pair, not a name: the name's own block is gone)))",
       "note": "Blocks one more remote subscription holds. Goal from #2136 user story 28: 2 blocks.",
-      "waiver": "Ruling 131 (option (a)): one counted block replaces two uncounted segments; previously Ruling 121, on #2876 (subscription RAM cut): the 2-block aim is waived at 3 blocks because the bytes meet the target (542 -> 238 B). The one block that would reach 2, a one-entry array riding the edge block's own room, saves at most 16 B at one subscriber and costs +96 B (x86-64) / +48 B (rv32) at two or more, so it was dropped."
+      "waiver": "Waived: one counted block replaces two uncounted segments; previously waived on #2876 (subscription RAM cut): the 2-block aim is waived at 3 blocks because the bytes meet the target (542 -> 238 B). The one block that would reach 2, a one-entry array riding the edge block's own room, saves at most 16 B at one subscriber and costs +96 B (x86-64) / +48 B (rv32) at two or more, so it was dropped."
     },
     {
       "id": "udp remote subscription, blocks",
@@ -146,7 +146,7 @@
       "goal": 2,
       "moved_by": "#2875 (the retained block is now counted: 3 -> 4 blocks; it replaces two uncounted segments; previously #2737 (the slot table and the caller's own block are gone: 5 -> 3 blocks; previously #1941 (a remote edge stores its link as a pair, not a name: the name's own block is gone)))",
       "note": "Blocks one more remote subscription holds. Goal from #2136 user story 28: 2 blocks.",
-      "waiver": "Ruling 131 (option (a)): one counted block replaces two uncounted segments; previously Ruling 121, on #2876 (subscription RAM cut): the 2-block aim is waived at 3 blocks because the bytes meet the target (542 -> 238 B). The one block that would reach 2, a one-entry array riding the edge block's own room, saves at most 16 B at one subscriber and costs +96 B (x86-64) / +48 B (rv32) at two or more, so it was dropped."
+      "waiver": "Waived: one counted block replaces two uncounted segments; previously waived on #2876 (subscription RAM cut): the 2-block aim is waived at 3 blocks because the bytes meet the target (542 -> 238 B). The one block that would reach 2, a one-entry array riding the edge block's own room, saves at most 16 B at one subscriber and costs +96 B (x86-64) / +48 B (rv32) at two or more, so it was dropped."
     },
     {
       "id": "ws-server peer after a 16 KiB frame",
@@ -178,7 +178,7 @@
       "goal": 85,
       "moved_by": "#2548 (re-measured; the 288 B seed was never read from an image)",
       "basis": "sizeof(httpd_ws_link_t::session_t) on riscv32, read as DW_AT_byte_size of session_t in httpd_ws_link.cpp.obj of the esp32c6 full_node build (espressif/idf:release-v6.0) at 408c6e4e2: subject[128] + endpoint_str[52] + name[25] (205 B of strings), link_counters_t (24 B), ws_assembler_t (20 B, #2483), the TX frame + wait queue (48 B, #2195), live_since (8 B, #2198). The TX queue peak (#2464) adds 0 B: link_counters_t::tx_queue_peak fills that block's padding before connected_at_us (24 B, 48 B with traffic stats, either way), and the slot's one-byte tx_peak the padding after tx_spare_used. Goal from #2136 user story 27. Retired by #2152 (own WebSocket server on lwIP): the httpd link is deleted, so nothing measures this row; it stays pinned at its final value.",
-      "waiver": "Bookkeeping waiver granted by the maintainer (ruling 37, 2026-11-06): none of this growth had been waived when it shipped. The same method at the seed commit f6007ae39 (#2137) reads 336 B, so the 288 B seed was 48 B short from the start. Since the seed, +40 B: +20 B #2196/#2197 (#2195: tx_frame_t gains the 4 B lane word, tx_wire gives way to tx_head/tx_tail/tx_spare/tx_spare_used); +12 B #2207 (#2198: live_since 8 B plus 4 B of alignment; tx_moved and tx_frozen sit in padding); +4 B #2233 (kSlotNameChars 22 -> 24, name 23 -> 25 B, plus alignment); +4 B #2502 (#2483: ws_assembler_t 20 B replaces the 16 B asm_buf)."
+      "waiver": "Bookkeeping waiver granted by the maintainer (2026-11-06): none of this growth had been waived when it shipped. The same method at the seed commit f6007ae39 (#2137) reads 336 B, so the 288 B seed was 48 B short from the start. Since the seed, +40 B: +20 B #2196/#2197 (#2195: tx_frame_t gains the 4 B lane word, tx_wire gives way to tx_head/tx_tail/tx_spare/tx_spare_used); +12 B #2207 (#2198: live_since 8 B plus 4 B of alignment; tx_moved and tx_frozen sit in padding); +4 B #2233 (kSlotNameChars 22 -> 24, name 23 -> 25 B, plus alignment); +4 B #2502 (#2483: ws_assembler_t 20 B replaces the 16 B asm_buf)."
     },
     {
       "id": "ws-server session",

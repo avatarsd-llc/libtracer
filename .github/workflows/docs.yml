@@ -389,7 +389,7 @@ jobs:
       # no install/build needed; it imports src/*.mjs, not the dist build), and
       # rust-core (cargo --example perf, via the rust-toolchain step above).
       #
-      # A PR preview builds the bench harnesses only (CI time audit, ruling 24, 2026-11-01).
+      # A PR preview builds the bench harnesses only (CI time audit, 2026-11-01).
       # The core test tree feeds the live ctest report and the cross-core driver, and a
       # preview runs neither (build-test runs every suite and is the gate; conformance.yml
       # runs the driver), and the Zenoh vendor feeds only the comparison sweep, which a
@@ -410,7 +410,7 @@ jobs:
       # (LIBTRACER_COMPARE_TSV). It is the job's longest step: 11-22 minutes for three
       # rounds before the endpoint rows' budget was scaled (bench_common.hpp's
       # endpoint_budget), several minutes less after. Not on a pull request (CI time
-      # audit, ruling 24, 2026-11-01): there it ran one round labelled "not a measurement"
+      # audit, 2026-11-01): there it ran one round labelled "not a measurement"
       # and fed only a preview page and a PR comment. main, nightly and tags run it, and
       # perf-local measures on bench-local every night.
       - name: Run the libtracer-vs-Zenoh comparison sweep

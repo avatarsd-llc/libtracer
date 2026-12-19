@@ -187,7 +187,7 @@ void check_length_classification(const char* width) {
                                           std::byte{0xCC}};
     const auto ok = parse_at<Cursor>(fits_buf);
     check(ok && ok->total == 7 && ok->length == 3, "a TLV that fits still parses (total = 7)");
-    // The bound applies on EVERY header (ruling 127): a whole TLV of exactly kMaxTlvBytes is
+    // The bound applies on EVERY header: a whole TLV of exactly kMaxTlvBytes is
     // accepted, and a whole TLV one byte longer is FRAME_INVALID though every byte is present.
     const auto whole_at = parse_at<Cursor>(hostile_frame(0x01, 0x08, kMax, 6u + kMax));
     check(whole_at && whole_at->total == std::size_t{kMax} + 6u,

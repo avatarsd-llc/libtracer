@@ -31,7 +31,7 @@
  * private module holding only that link's sockets: the thread-per-link adapter, kept for
  * applications that do not drive a module. The config's `wait` stays a runtime pointer while
  * some links still lack the node module; once every link has it, the fallback becomes a
- * compile-time policy (ADR-0071 §Amendment, ruling 44).
+ * compile-time policy (ADR-0071 §Amendment).
  *
  * **Who pays for the table: the receiving link.** A source's place in the lwIP adapter's list
  * is its own @ref tr::net::wait_source_t::next, in the record its link owns, so each peer is

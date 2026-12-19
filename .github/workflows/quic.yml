@@ -194,7 +194,7 @@ jobs:
           cmake --install "$RUNNER_TEMP/msquic-src"/build
 
       - name: Configure + build (LIBTRACER_WITH_QUIC=ON) + the module's tests
-        # Only the module's targets and its three tests (CI time audit, ruling 24,
+        # Only the module's targets and its three tests (CI time audit,
         # 2026-11-01). LIBTRACER_WITH_QUIC adds the libtracer_quic target and the tests
         # that link it and changes nothing else, so the rest of the suite built here would
         # be the same binaries with the same flags that core-ci already runs: build-test
