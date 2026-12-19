@@ -580,6 +580,24 @@ stalled peer is counted, its frame held and resumed on writability, and never bl
 :protected-members:
 ```
 
+Frame ingress takes each frame of a stream link into a segment of its exact length, drawn from the
+receiving link's own source, and reports how a read ended, ordered so that `>= DRAINED` is a
+stream still open:
+
+```{doxygenclass} tr::net::frame_ingress_t
+:project: libtracer
+:members:
+```
+
+```{doxygenstruct} tr::net::ingress_header_t
+:project: libtracer
+:members:
+```
+
+```{doxygenenum} tr::net::read_end_t
+:project: libtracer
+```
+
 ```{doxygenclass} tr::net::slot_server_t
 :project: libtracer
 :members:
@@ -643,6 +661,33 @@ stalled peer is counted, its frame held and resumed on writability, and never bl
 ```
 
 ```{doxygenclass} tr::net::ws_client_transport_t
+:project: libtracer
+:members:
+```
+
+The server's three application hooks: the raw-HTTP hand-off, admission before the 101, and
+the in-band credential check ([16-websocket-session-auth.md](../reference/16-websocket-session-auth.md)):
+
+```{doxygenstruct} tr::net::ws_http_seam_t
+:project: libtracer
+:members:
+```
+
+```{doxygenenum} tr::net::ws_admission_t
+:project: libtracer
+```
+
+```{doxygenstruct} tr::net::ws_admission_seam_t
+:project: libtracer
+:members:
+```
+
+```{doxygenstruct} tr::net::ws_auth_result_t
+:project: libtracer
+:members:
+```
+
+```{doxygenstruct} tr::net::ws_auth_seam_t
 :project: libtracer
 :members:
 ```
