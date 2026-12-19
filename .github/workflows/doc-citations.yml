@@ -76,6 +76,8 @@ on:
       - "tools/check_type_names.py"
       - "tools/tests/test_check_type_names.py"
       - "tools/check_builtin_transports.py"
+      - "tools/check_private_rulings.py"
+      - "tools/tests/test_check_private_rulings.py"
       - ".github/workflows/doc-citations.yml"
       # Non-source files a doc may cite outside the trees above (#1095). Listed exactly
       # rather than as `.github/workflows/**` and `bindings/**`, for the same reason
@@ -106,6 +108,8 @@ on:
       - "tools/check_type_names.py"
       - "tools/tests/test_check_type_names.py"
       - "tools/check_builtin_transports.py"
+      - "tools/check_private_rulings.py"
+      - "tools/tests/test_check_private_rulings.py"
       - ".github/workflows/doc-citations.yml"
       - ".github/workflows/core-ci.yml"
       - ".github/workflows/footprint-cortexm0.yml"
@@ -187,6 +191,13 @@ jobs:
         run: python3 -m unittest discover -s tools/tests -p "test_check_type_names.py" -v
       - name: Every public type follows the _t rule
         run: python3 tools/check_type_names.py
+      # No decision cited by a bare private number (#3198): a ruling is anchored to its
+      # issue, RFC or ADR, or cited by date. It reads every tracked text file, and needs no
+      # build.
+      - name: Private-ruling check unit tests
+        run: python3 -m unittest discover -s tools/tests -p "test_check_private_rulings.py" -v
+      - name: No decision is cited by a private number
+        run: python3 tools/check_private_rulings.py
       - name: Every CI image reference matches the Dockerfile hash
         run: python3 tools/check_ci_image_tag.py
       # One source for built-in transport registration (#2439): the CMake and PlatformIO
