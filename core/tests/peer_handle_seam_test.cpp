@@ -8,7 +8,7 @@
  * Four properties, each of which a consumer of the seam is entitled to build on:
  *
  *  1. The handle is an 8-byte POD with a reserved-zero generation, so "no peer" is
- *     expressible and every handle the seam hands down is valid — no null arm (ruling 3).
+ *     expressible and every handle the seam hands down is valid — no null arm (#1294 ruling 3).
  *  2. `bus_link_t::peer_name` is the ONE bridge back to the routing plane's name, and it is
  *     a pure function of the handle — the same `p<slot>~<gen>` the accept edge stamps, and
  *     the same string `enumerate_peers` lists, resolved with no lock.

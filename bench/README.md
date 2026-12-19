@@ -445,7 +445,7 @@ ratchet may **stop the job**:
 
 Since #2433 both run on the pinned bench host's CPUs (`bench-local`, `BENCH_CPU`); no perf
 comparison runs on a GitHub-hosted runner. The tiers are what still tells the two apart.
-Since ruling 23 (2026-11-01) the ratchet runs one replica per push to main and three in the
+The ratchet runs one replica per push to main and three in the
 nightly schedule, one at a time (`max-parallel: 1`). The history records the push's single
 replica, so a `dev/bench` point is one repeat on that host, and the series shows a level
 shift at the commit that moved it off hosted runners.

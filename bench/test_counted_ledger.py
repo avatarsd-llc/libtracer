@@ -155,7 +155,7 @@ class gate_tests(unittest.TestCase):
 
     def test_the_checked_in_census_pins_fail(self):
         ram = json.loads(cl.RAM_PINS.read_text())
-        self.assertEqual(ram["activation"]["mode"], "fail")  # #2827, ruling 102
+        self.assertEqual(ram["activation"]["mode"], "fail")  # #2827
 
     def test_measured_ram_rows_read_the_conn_transcript_and_fail(self):
         led = ledger(RAM_MEASURED)
