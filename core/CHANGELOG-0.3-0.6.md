@@ -1,6 +1,6 @@
 # libtracer core changelog: 0.3.0 to 0.6.0
 
-Releases 0.7.0 and later are in [CHANGELOG.md](CHANGELOG.md).
+Releases 0.7.0 to 0.15.1 are in [CHANGELOG-0.7-0.15.md](CHANGELOG-0.7-0.15.md), and later ones in [CHANGELOG-0.16-0.23.md](CHANGELOG-0.16-0.23.md) and [CHANGELOG.md](CHANGELOG.md).
 
 ## [0.6.0] — 2026-07-23
 
