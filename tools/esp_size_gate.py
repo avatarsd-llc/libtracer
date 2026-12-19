@@ -194,7 +194,11 @@ TRANSPORT_ROWS = (
     # 11,792 -> 11,650 B (-142, #3208): the slot table holds plain pointers and no session keeps
     # a name, so the per-slot name copies and the name-compare walks of peer_route and
     # close_peer give way to one handle lookup. Static RAM unchanged.
-    ("socket endpoint (shared by UDP and TCP)", ("posix_endpoint", "socket_send_lwip"), 11650,
+    # 11,650 -> 11,718 B (+68, #3199): the stream servers' sweep judges a pending session by
+    # the request window while it owes its opening request and by the auth window after it,
+    # each session's window chosen in the loop, and a first frame the io source cannot supply
+    # is counted in dropped_tx before the session closes. Static RAM unchanged.
+    ("socket endpoint (shared by UDP and TCP)", ("posix_endpoint", "socket_send_lwip"), 11718,
      None),
     ("CAN (transport_can + TWAI link)", ("transport_can", "twai_link", "socketcan_link_stub"),
      None, "compiled, not linked: full_node creates no CAN connection, so --gc-sections drops it"),
@@ -334,7 +338,15 @@ FOOTPRINT_PINS = {
     # Connection token loop is the shared ws::has_token (-16). Static RAM unchanged.
     # 22,297 -> 22,193 B (-104, #3208): the WebSocket server's make_session override goes and its
     # sessions keep no name. Static RAM unchanged.
-    "WebSocket (server + client link)": 22193,
+    # 22,193 -> 22,555 B (+362, #3199): the server's busy answer past max_sockets
+    # (answered_busy: the age count over the slots, the read of what the client sent past its
+    # request, the response through the session's egress, about 200 B), the constructor
+    # storing max_sockets and the busy response and binding the admit-all hook when none is
+    # set (about 50 B, plus its 8 B thunk), read_handshake's call into it, the
+    # request_expired and busy_refused counters with the close choosing between
+    # request_expired and auth_expired, and a closing pending session's messages counted in
+    # dropped_rx instead of reaching the auth hook (about 100 B). Static RAM unchanged.
+    "WebSocket (server + client link)": 22555,
 }
 
 
