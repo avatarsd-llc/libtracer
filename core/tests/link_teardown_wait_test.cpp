@@ -84,6 +84,7 @@
 #include "libtracer/transport_udp.hpp"
 #include "libtracer/transport_ws.hpp"
 #include "libtracer/wait.hpp"
+#include "transport_vertex_test_access.hpp"
 
 namespace {
 
@@ -174,29 +175,6 @@ std::size_t sockets_on(std::uint16_t port, int type) {
     return n;
 }
 
-/** @brief A port free right now, for @p type (a UDP port by default). */
-std::uint16_t free_port(int type = SOCK_DGRAM) {
-    const int fd = ::socket(AF_INET, type, 0);
-    sockaddr_in a{};
-    a.sin_family = AF_INET;
-    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    socklen_t len = sizeof a;
-    (void)::bind(fd, reinterpret_cast<const sockaddr*>(&a), sizeof a);
-    (void)::getsockname(fd, reinterpret_cast<sockaddr*>(&a), &len);
-    ::close(fd);
-    return ntohs(a.sin_port);
-}
-
-/** @brief Up to 8 tries of @p op on a fresh UDP port each: a port another process takes
- *         between @ref free_port and the bind is tried again (#2889).
- *  @return Whether one try succeeded; @p port holds its port. */
-template <class Op>
-bool on_fresh_port(std::uint16_t& port, Op op) {
-    for (int i = 0; i < 8; ++i)
-        if (op(port = free_port())) return true;
-    return false;
-}
-
 /** @brief A latch the `gate` kind's factory waits on, so a creation holds the control plane. */
 struct gate_t {
     std::mutex m;
@@ -267,10 +245,13 @@ struct node_b_t {
                 return tr::net::make_transport<gate_link_t>(src);
             });
     }
-    /** @brief Create the @p kind listener @p name on @p port . */
-    bool listen(std::string_view name, std::uint16_t port, std::string_view kind = "udp") {
-        const std::string conn = "/net/" + std::string(kind) + "-server/conn";
-        return g.write(path_t(conn), tr::net::conn_spec(name, port, kind)).has_value();
+    /** @brief Create the @p kind listener @p name on a port the OS grants; answer that port,
+     *         0 when the listener was not created. */
+    std::uint16_t listen(std::string_view name, std::string_view kind = "udp") {
+        const std::string module = "net/" + std::string(kind) + "-server/";
+        if (!g.write(path_t("/" + module + "conn"), tr::net::conn_spec(name, 0, kind)).has_value())
+            return 0;
+        return tr::testing::listen_port(net, module + std::string(name));
     }
     /** @brief Whether connection @p qualified still exists. */
     bool has(std::string_view qualified) { return net.settings_of(qualified).has_value(); }
@@ -331,9 +312,8 @@ void test_removed_by_its_own_write(bool on_module) {
         // B's link's own threads (none on the wait module), then a census once A has dialed:
         // at the end neither may remain.
         const std::vector<long> census = thread_ids();
-        std::uint16_t port = 0;
-        check(on_fresh_port(port, [&](std::uint16_t p) { return b.listen("srv", p); }),
-              "B listens");
+        const std::uint16_t port = b.listen("srv");
+        check(port != 0, "B listens");
         const std::vector<long> b_threads = new_since(census);
         check(a.dial("tob", port), "A dials B");
         const std::vector<long> before = thread_ids();
@@ -359,11 +339,9 @@ void test_removed_while_its_callback_waits_for_the_control_plane() {
     std::printf("-- a link removed by another link's write while its own callback waits\n");
     node_b_t b(nullptr);
     node_a_t a;
-    std::uint16_t px = 0;
-    std::uint16_t py = 0;
-    check(on_fresh_port(px, [&](std::uint16_t p) { return b.listen("x", p); }) &&
-              on_fresh_port(py, [&](std::uint16_t p) { return b.listen("y", p); }),
-          "B listens twice");
+    const std::uint16_t px = b.listen("x");
+    const std::uint16_t py = b.listen("y");
+    check(px != 0 && py != 0, "B listens twice");
     check(a.dial("tox", px) && a.dial("toy", py), "A dials both");
 
     // Hold B's control plane: a creation whose factory waits on the latch.
@@ -399,11 +377,9 @@ void test_two_links_removing_each_other() {
     node_b_t b(nullptr);
     node_a_t a;
     const std::vector<long> census = thread_ids();
-    std::uint16_t px = 0;
-    std::uint16_t py = 0;
-    check(on_fresh_port(px, [&](std::uint16_t p) { return b.listen("x", p); }) &&
-              on_fresh_port(py, [&](std::uint16_t p) { return b.listen("y", p); }),
-          "B listens twice");
+    const std::uint16_t px = b.listen("x");
+    const std::uint16_t py = b.listen("y");
+    check(px != 0 && py != 0, "B listens twice");
     const std::vector<long> b_threads = new_since(census);  // B's links' own
     check(a.dial("tox", px) && a.dial("toy", py), "A dials twice");
     const std::vector<long> before = thread_ids();
@@ -452,10 +428,8 @@ struct removed_by_its_own_write_t {
     explicit removed_by_its_own_write_t(std::string_view k = "tcp", bool with_half_open = false)
         : kind(k) {
         const std::vector<long> before = thread_ids();
-        bool listening = false;  // a port another test takes first is tried again
-        for (int i = 0; i < 8 && !listening; ++i)
-            listening = b.listen("srv", port = free_port(SOCK_STREAM), kind);
-        check(listening, "B listens");
+        port = b.listen("srv", kind);
+        check(port != 0, "B listens");
         link_threads = new_since(before);
         check(a.dial("tob", port, kind), "A connects to B");
         check(eventually([&] { return sockets_on(port, SOCK_STREAM) == 2; }),
@@ -597,17 +571,11 @@ void test_listener_removed_by_another_link_while_peers_arrive() {
     tr::net::link_memory_t memory{.state = &state};
     node_b_t b(nullptr, &memory);
     node_a_t a;
-    // B binds its control port before A's dialer takes an ephemeral one, and on a fresh port
-    // when another socket took it after free_port (#2889).
-    std::uint16_t pctl = 0;
-    check(on_fresh_port(pctl, [&](std::uint16_t p) { return b.listen("ctl", p); }),
-          "B listens on UDP");
+    const std::uint16_t pctl = b.listen("ctl");
+    check(pctl != 0, "B listens on UDP");
     check(a.dial("toctl", pctl), "A dials B's control link");
-    std::uint16_t psrv = 0;
-    bool listening = false;
-    for (int i = 0; i < 8 && !listening; ++i)
-        listening = b.listen("srv", psrv = free_port(SOCK_STREAM), "tcp");
-    check(listening, "B listens on TCP");
+    const std::uint16_t psrv = b.listen("srv", "tcp");
+    check(psrv != 0, "B listens on TCP");
 
     // Queue the removal behind a creation that holds B's control plane.
     g_gate.entered.store(0);
@@ -659,26 +627,14 @@ void test_transport_shut_down_by_its_own_callback_on_a_shared_module() {
     std::thread driver([&] { module.run(); });
     const std::vector<long> before = thread_ids();
     {
-        // Three links on fresh ports; the three are made again on new ports when another
-        // process took one between free_port and the bind (#2889).
+        // Three links on OS-granted ports, each made after the one it sends to. b never sends,
+        // so it has no peer: a link with peer port 0 learns it from what arrives.
         const tr::net::udp_config_t on_module{.wait = &module};
-        std::uint16_t pb = 0;
-        std::uint16_t pc = 0;
-        std::unique_ptr<tr::net::udp_transport_t> a_link;
-        std::unique_ptr<tr::net::udp_transport_t> b;
-        std::unique_ptr<tr::net::udp_transport_t> c_link;
-        std::uint16_t pa = 0;
-        const bool links_up = on_fresh_port(pa, [&](std::uint16_t p) {
-            pb = free_port();
-            pc = free_port();
-            a_link = std::make_unique<tr::net::udp_transport_t>(p, "127.0.0.1", pb, on_module);
-            b = std::make_unique<tr::net::udp_transport_t>(pb, "127.0.0.1", p, on_module);
-            c_link = std::make_unique<tr::net::udp_transport_t>(pc, "127.0.0.1", p, on_module);
-            return a_link->ok() && b->ok() && c_link->ok();
-        });
-        check_or_exit(links_up, "three UDP links up on one wait module");
-        tr::net::udp_transport_t& a = *a_link;
-        tr::net::udp_transport_t& c = *c_link;
+        auto b = std::make_unique<tr::net::udp_transport_t>(0, "127.0.0.1", 0, on_module);
+        const std::uint16_t pb = b->local_port();
+        tr::net::udp_transport_t a(0, "127.0.0.1", pb, on_module);
+        tr::net::udp_transport_t c(0, "127.0.0.1", a.local_port(), on_module);
+        check_or_exit(b->ok() && a.ok() && c.ok(), "three UDP links up on one wait module");
         std::atomic<bool> shut{false};
         auto b_rx = [&](std::span<const std::byte>) {
             if (!shut.exchange(true)) b->shut_down();  // from b's own callback, on the module
