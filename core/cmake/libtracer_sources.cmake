@@ -123,6 +123,7 @@ set(LIBTRACER_SOURCES_TRANSPORT_TCP
 )
 set(LIBTRACER_SOURCES_TRANSPORT_WS
     "${_libtracer_src}/transport_ws.cpp"
+    "${_libtracer_src}/http_responder.cpp"
 )
 set(LIBTRACER_SOURCES_BUILTIN_UDP
     "${_libtracer_src}/builtin_transport_udp.cpp"

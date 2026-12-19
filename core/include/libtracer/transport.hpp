@@ -966,7 +966,7 @@ class transport_t {
         // failable seam does not route through, so a drop leg reached only via
         // `block_source_t::try_alloc` would otherwise be untestable without genuinely
         // exhausting the host heap.
-        if (!detail::probe_hook_ok(total)) return;
+        if (!tr::detail::probe_hook_ok(total)) return;
         if (!tmp.reserve(total)) return;  // heap exhausted ⇒ drop, never abort
         // Reserved exactly, so the copies below cannot grow the block and cannot fail.
         std::byte* out = tmp.data();

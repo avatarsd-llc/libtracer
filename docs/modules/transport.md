@@ -702,6 +702,35 @@ the in-band credential check ([16-websocket-session-auth.md](../reference/16-web
 :members:
 ```
 
+The HTTP/1.1 responder (`http_responder.hpp`) serves what the raw-HTTP hand-off passes
+on, on the same wait module: the application's routes, one buffer per connection in its own
+memory, and a fixed pool of connections whose `seam()` is the server's `ws_http_seam_t`:
+
+```{doxygenstruct} tr::net::http_request_t
+:project: libtracer
+:members:
+```
+
+```{doxygenstruct} tr::net::http_handler_t
+:project: libtracer
+:members:
+```
+
+```{doxygenclass} tr::net::http_conn_t
+:project: libtracer
+:members:
+```
+
+```{doxygenclass} tr::net::http_conn_storage_t
+:project: libtracer
+:members:
+```
+
+```{doxygenclass} tr::net::http_server_t
+:project: libtracer
+:members:
+```
+
 The WebSocket wire layer itself — opcodes, frame decode, the accept-key
 computation — is pure and lives in `tr::net::ws`:
 
