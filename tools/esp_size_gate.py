@@ -180,12 +180,18 @@ TRANSPORT_ROWS = (
     # the caller's timeout, and run() as its loop. Static RAM unchanged.
     # 11,996 -> 12,000 B (+4, #2152, ruled): a slot that does not open at accept starts
     # pending, so the auth window covers its opening request. Static RAM unchanged.
-    ("socket endpoint (shared by UDP and TCP)", ("posix_endpoint", "socket_send_lwip"), 12000,
+    # 12,000 -> 11,788 B (-212, #3194): no code removed; code moves between objects.
+    # full_node links the HTTP responder, whose object now holds the kept copy of the
+    # libstdc++ template std::__detail::__to_chars_10<unsigned> (212 B) this object held;
+    # the WebSocket row counts that object. Static RAM unchanged. The kept copy follows
+    # link order, so a change there can move these 212 B back and trip this pin with no
+    # code added.
+    ("socket endpoint (shared by UDP and TCP)", ("posix_endpoint", "socket_send_lwip"), 11788,
      None),
     ("CAN (transport_can + TWAI link)", ("transport_can", "twai_link", "socketcan_link_stub"),
      None, "compiled, not linked: full_node creates no CAN connection, so --gc-sections drops it"),
     ("WebSocket (server + client link)",
-     ("transport_ws", "builtin_transport_ws_listen", "esp_ws_client_link"),
+     ("transport_ws", "builtin_transport_ws_listen", "esp_ws_client_link", "http_responder"),
      None, "pinned on the transport_footprint image"),
     ("Noise link", (), None,
      "not built: header-only, and full_node leaves LIBTRACER_NOISE_CRYPTO_PSA off"),
@@ -311,7 +317,11 @@ FOOTPRINT_PINS = {
     # only the entries that hold room, since lwIP refuses an empty one. Static RAM unchanged.
     # 22,245 -> 22,267 B (+22, #2152, ruled): the raw-HTTP hand-off empties its slot under the
     # peer lock. Static RAM unchanged.
-    "WebSocket (server + client link)": 22267,
+    # 22,267 -> 22,183 B (-84, #3194): the row now counts http_responder, which compiles only
+    # with the WebSocket sources; this image links no responder, so the row is unchanged by
+    # it. The 84 B are slack this image already showed on main (22,183 B measured there).
+    # Static RAM unchanged.
+    "WebSocket (server + client link)": 22183,
 }
 
 
