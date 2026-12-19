@@ -114,7 +114,11 @@ TRANSPORT_ROWS = (
     # 8,112 -> 8,154 B (+42, #3196): frame ingress offers recvmsg only the entries that hold
     # room, since lwIP refuses an empty one; in both TCP ingress instances. Static RAM
     # unchanged.
-    ("stream (TCP)", ("transport_tcp", "builtin_transport_tcp"), 8154, None),
+    # 8,154 -> 8,316 B (+162, #2152 with #2857): no new code. stream_endpoint_t's inline
+    # constructor (162 B) is now linked from the TCP object: the WebSocket client, which
+    # opens its own peer since #2857, has it folded into its own constructor and emits no
+    # copy, so the TCP object's copy is the one kept. The WebSocket object shrank with it.
+    ("stream (TCP)", ("transport_tcp", "builtin_transport_tcp"), 8316, None),
     # 8,896 -> 9,080 B (#2147): the poll loops give way to turn functions, the write-interest
     # arm and disarm, and the thread-per-link fallback's block (maintainer ruling 60).
     # 9,080 -> 9,262 B: ruling 73 (2026-11-11), #2751 teardown fix; follow-up #2801 buys back
