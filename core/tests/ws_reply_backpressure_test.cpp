@@ -539,10 +539,16 @@ struct big_counter_t {
  * @brief With a real router: a client that does not read while its READs are answered, and
  *        while @p awaits parked AWAITs of its own are answered from a writer's thread, gets
  *        every reply once it reads, and none is shed.
+ *
+ * With @p pings, each READ goes out with that many empty PINGs behind it, which the same read
+ * completes, so its PONGs wait in the control lane behind the reply the socket holds when the
+ * AWAITs are answered into it (#3197).
  */
-void router_replies_case(std::size_t reads, std::size_t awaits) {
-    std::printf("-- router: %zu READs and %zu AWAITs answered off the driving thread, unread\n",
-                reads, awaits);
+void router_replies_case(std::size_t reads, std::size_t awaits, std::size_t pings = 0) {
+    std::printf(
+        "-- router: %zu READs (%zu PINGs each) and %zu AWAITs answered off the driving "
+        "thread, unread\n",
+        reads, pings, awaits);
     tr::graph::graph_t graph;
     const tr::graph::vertex_handle_t sink =
         graph.register_vertex(*tr::graph::path_t::parse("/sink"), tr::graph::role_t::STORED_VALUE);
@@ -565,8 +571,11 @@ void router_replies_case(std::size_t reads, std::size_t awaits) {
     for (int i = 0; i < 400 && !parked(); ++i) std::this_thread::sleep_for(5ms);
     check(parked(), "every AWAIT parked");
 
-    const auto read = masked(tr::testing::b_fwd(
-        tr::graph::fwd_op_t::READ, tr::testing::b_path({"sink"}), tr::testing::b_path({"cli"})));
+    auto read = masked(tr::testing::b_fwd(tr::graph::fwd_op_t::READ, tr::testing::b_path({"sink"}),
+                                          tr::testing::b_path({"cli"})));
+    const std::array<std::byte, 6> ping{std::byte{0x89}, std::byte{0x80}, std::byte{0x37},
+                                        std::byte{0xFA}, std::byte{0x21}, std::byte{0x3D}};
+    for (std::size_t i = 0; i < pings; ++i) read.insert(read.end(), ping.begin(), ping.end());
     std::thread writer([&] {
         for (std::size_t i = 0; i < reads; ++i) (void)write_all(fd, read.data(), read.size());
     });
@@ -581,7 +590,7 @@ void router_replies_case(std::size_t reads, std::size_t awaits) {
     for (int i = 0; i < 25 && !stalled; ++i) {
         const std::size_t at = sent();
         std::this_thread::sleep_for(200ms);
-        stalled = sent() == at && at < reads;
+        stalled = sent() == at && at < reads * (1 + pings);
     }
     check(stalled, "the replies stalled on the unread socket");
     (void)graph.write(sink, tr::testing::make_value(big_value(0x22)));  // wakes every AWAIT
@@ -619,6 +628,7 @@ int main() {
     concurrent_broadcaster_case();
     router_replies_case(2000, 0);
     router_replies_case(2000, 8);
+    router_replies_case(2000, tr::graph::config_t::kMaxAwaitsPerLink, 2);
     if constexpr (tr::graph::config_t::kFaultInjection) {
         paused_read_does_not_spin_case();
         dead_between_frames_case();
