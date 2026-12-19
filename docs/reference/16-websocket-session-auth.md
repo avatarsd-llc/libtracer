@@ -292,11 +292,12 @@ void app_loop() {  // the application's one task
   early. An application's other tasks post work and call `wait.wake()`, from a task, not an
   interrupt, so the loop needs no short timeout to notice it. `run()` is the same pass in a
   loop, for an application that gives the module a task.
-- **Busy refusal.** A connection past `max_peers` is closed before its request is read, so it
-  can carry no code. Leaving `kSpare` slots above the application's own limit lets the hook
-  refuse after the upgrade instead: `1013` and the reason. Each spare costs one session while
-  the refusal goes out. `max_sockets` below `max_peers`, with a `busy_response`, does the same
-  before the upgrade with an HTTP answer, and counts every connection, served or not.
+- **Busy refusal.** A connection past `max_peers` is closed before its request is read, so
+  it can carry no code; it is counted in `peers_refused`. Leaving `kSpare` slots above the
+  application's own limit lets the hook refuse after the upgrade instead: `1013` and the
+  reason. Each spare costs one session while the refusal goes out. `max_sockets` below
+  `max_peers`, with a `busy_response`, does the same before the upgrade with an HTTP answer,
+  and counts every connection, served or not.
 - **The tab count.** It counts served tabs only: a tab is counted when its credential is
   accepted, and the recount after each pass drops the ones that departed. A pending session
   is never listed, so a tab that fails its credential, expires with `4408` or drops before it
@@ -317,7 +318,7 @@ about different actors and summing them hides which is happening
 
 | Signal | Says |
 | --- | --- |
-| `peers_refused` | the admission hook turned a handshake away, before or after the upgrade |
+| `peers_refused` | a connection was closed at accept because no slot was free (`max_peers`), or the admission hook turned a handshake away, before or after the upgrade |
 | `busy_refused` | a connection past `max_sockets` was refused: sent the busy response, or closed with none when it is empty or the `io` source could not hold its frame |
 | `auth_rejected` | a credential was **offered and refused** — the shape of a brute-force attempt, or of a fleet holding a stale token |
 | `request_expired` | connections whose opening request was not whole within the request window, closed with no response |
