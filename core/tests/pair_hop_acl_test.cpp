@@ -62,6 +62,7 @@
 #include "libtracer/tlv_emit.hpp"
 #include "libtracer/transport.hpp"
 #include "pair_body.hpp"
+#include "peer_link_by_name.hpp"
 #include "test_support.hpp"
 #include "test_values.hpp"
 
@@ -156,6 +157,9 @@ struct fake_bus_t final : tr::net::transport_t, tr::net::bus_link_t {
     tr::net::bus_link_t* bus() override { return this; }
     void enumerate_peers(const peer_visitor_t& visit) const override {
         for (const std::string& name : names_) visit(name);
+    }
+    tr::net::transport_t* peer_link_of(tr::net::peer_handle_t p) override {
+        return tr::testing::peer_link_by_name(*this, p);
     }
     tr::net::transport_t* peer_link(std::string_view peer) override {
         const auto it = peers_.find(std::string(peer));

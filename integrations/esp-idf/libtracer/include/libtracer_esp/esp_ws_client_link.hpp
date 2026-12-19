@@ -18,23 +18,18 @@
  * the rest itself on core's code: the opening handshake (the Upgrade request for the
  * configured `ws_path`, and the `101` + Sec-WebSocket-Accept check, `ws::upgrade_accepted`),
  * and the receive side, which reads raw bytes and frames them with core's
- * @ref ws_framing_t and @ref ws_assembler_t — the rules core's own WS links and the httpd
- * sibling use, so a fragment, a TEXT frame or an over-cap message gets one answer
- * everywhere. It used to ride `esp_transport_ws`, whose frame-state reads made this link
- * keep a private reassembly that grew its own receive bugs (#901, #2478). It is the client
- * mirror of @ref httpd_ws_link_t (the esp_http_server-backed *server* link) — the
- * same "platform link picked by which TU compiles, never an in-source #ifdef"
- * split as `twai_link_t` is for CAN. The portable `ws_client_transport_t` stays for
- * the linux virtual board (glibc sockets); the two are selected by the build.
+ * @ref ws_framing_t and @ref ws_assembler_t — the rules core's own WS links use, so a
+ * fragment, a TEXT frame or an over-cap message gets one answer everywhere. It used to ride
+ * `esp_transport_ws`, whose frame-state reads made this link keep a private reassembly that
+ * grew its own receive bugs (#901, #2478). It is a platform link picked by which TU
+ * compiles, never an in-source #ifdef, the same split as `twai_link_t` is for CAN. The
+ * portable `ws_client_transport_t` stays for the linux virtual board (glibc sockets); the
+ * two are selected by the build.
  *
- * Since #947 the selection is EXCLUSIVE and nothing rests on `--gc-sections`: on a
- * chip target `core/src/transport_ws.cpp` is not compiled, so this link is the only
- * `ws` dialer there. Relying on the collector never worked anyway — the built-in
- * transport catalog REGISTERED the portable factory, which kept 46 of its symbols
- * reachable in a measured chip image. Excluding the TU is the fix, because on lwIP
- * the portable pair is not just unreachable but unusable: its scatter-gather egress
- * asks `sendmsg` for `MSG_NOSIGNAL`, `lwip_sendmsg` rejects it with `EOPNOTSUPP`,
- * and every data frame is dropped in silence (#948).
+ * On a chip target this link is the only `ws` dialer: the built-in catalog registers no
+ * `ws_dial` kind there, and `core/src/transport_ws.cpp` compiles only for the server,
+ * `ws_server_transport_t`, under `CONFIG_LIBTRACER_WS_SERVER` (#2152, WebSocket server on
+ * lwIP).
  *
  * It presents the same `transport_t` contract as `ws_client_transport_t`: one
  * inbound BINARY WebSocket message is one libtracer TLV, delivered borrowed
@@ -43,8 +38,7 @@
  * (`bus() == nullptr`) and delivers borrowed spans (`delivers_ropes() == false`)
  * unless the application names an owning receive source (#1661).
  * It drops into the node's construction site behind the request-plane admission
- * gate with the same `provide_link("ws-client", name, link)` + DIAL creator-endpoint
- * SPEC wiring `httpd_ws_link_t` uses for the listener.
+ * gate with `provide_link("ws-client", name, link)` + the DIAL creator-endpoint SPEC.
  *
  * Threading (the review-critical part):
  *   - EVERY DIAL INPUT IS SETTLED BEFORE THE RECV THREAD EXISTS. The recv thread dials as
@@ -170,9 +164,8 @@
  *     the loop does: `esp_transport_poll_read` reports "no data" forever, so `link_up()`
  *     would answer true for a dead peer indefinitely on an idle link. Every dialed socket
  *     therefore gets `SO_KEEPALIVE` plus the idle/interval/count tunables ESP-IDF
- *     documents for `esp_http_server`'s own keepalive — the same three the server sibling
- *     applies to accepted sockets — so a vanished peer surfaces as an ordinary poll/read
- *     error within tens of seconds and takes the drop path above.
+ *     documents for its own HTTP server's keepalive, so a vanished peer surfaces as an
+ *     ordinary poll/read error within tens of seconds and takes the drop path above.
  *   - `send()` builds the whole frame in a block drawn from `memory.io` (#2265): the header,
  *     then the payload gathered and masked in ONE pass (RFC 6455 client rule), written as one
  *     non-blocking `send()` on the TCP parent's socket (#2787). A delivered frame may be shared
@@ -235,20 +228,20 @@ namespace tr::net {
  *        peer address.
  *
  * Every member defaults to the historical default, so `esp_ws_client_config_t{}` is the
- * unconfigured link. Its @ref link_memory_t (#1661) is the server sibling's shape
- * (`httpd_ws_config_t::memory`): `rx` opts in to OWNING delivery from an application
+ * unconfigured link. Its @ref link_memory_t (#1661) is the server's shape
+ * (`ws_server_config_t::memory`): `rx` opts in to OWNING delivery from an application
  * source, and `io` is where the send side draws its storage.
  */
 struct esp_ws_client_config_t {
-    /** @brief The WS URI requested in the handshake (default "/ws", matching the
-     *         `httpd_ws_link_t` server mount). Borrowed for the constructor call only: the
-     *         link copies it into its dial slot, drawn from `memory.state` (#1880). */
+    /** @brief The WS URI requested in the handshake (default "/ws"). Borrowed for the
+     *         constructor call only: the link copies it into its dial slot, drawn from
+     *         `memory.state` (#1880). */
     std::string_view ws_path = "/ws";
     /**
      * @brief Extra HTTP header lines appended to the opening-handshake request, each
      *        `Name: value\r\n`-terminated (emitted verbatim); empty adds none, so the
-     *        request carries only the standard Upgrade lines. The
-     *        client counterpart to `httpd_ws_link_t::set_admission_cb`: a board-to-board dial
+     *        request carries only the standard Upgrade lines. The client counterpart to the
+     *        server's admission hook (`ws_server_config_t::admission`): a board-to-board dial
      *        carries no browser session cookie, so a token header here is how a dialing node
      *        authenticates itself. A CONSTRUCTOR knob, not a setter, because the recv thread
      *        dials as soon as it exists (#959). Applied to the first dial and every re-dial.
@@ -284,7 +277,7 @@ struct esp_ws_client_config_t {
      *  and an application handler's or subscriber's own frames are not counted in it. */
     std::size_t recv_stack = 0;
     /**
-     * @brief The link's memory (@ref link_memory_t, #1661), as `httpd_ws_link_t` takes it.
+     * @brief The link's memory (@ref link_memory_t, #1661), as `ws_server_transport_t` takes it.
      *
      * `rx` opts in to OWNING RX delivery: each inbound frame is received into a block drawn
      * from this source — with the RFC-0028 §6.9 ingress-loan reserve where the reserve is
@@ -357,7 +350,7 @@ class esp_ws_client_link_t final : public transport_t {
      *
      * @param host     The peer's IPv4 dotted-quad or hostname (the graph plane's WS host),
      *                 copied into the dial slot.
-     * @param port     The peer's TCP port (its :80 esp_http_server, for the /ws mount).
+     * @param port     The peer's TCP port, where its WebSocket server listens.
      * @param config   The link's knobs (@ref esp_ws_client_config_t): memory, URI, handshake
      *                 headers, buffer sizes, recv-thread stack.
      */
@@ -619,7 +612,7 @@ class esp_ws_client_link_t final : public transport_t {
      *
      * This link shipped the #932 contract's RICH half (@ref stats) without its GENERIC
      * half, so a consumer holding only a `transport_t&` lost every drop this link counts
-     * the moment it swapped `httpd_ws_link_t` for this one — the exact asymmetry #932
+     * the moment it swapped a server link for this one — the exact asymmetry #932
      * exists to remove, recorded as finding 5 of #1503.
      *
      * A PROJECTION, never a second tally, on the rule this link already states for

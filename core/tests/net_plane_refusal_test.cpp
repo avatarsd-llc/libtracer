@@ -36,6 +36,7 @@
 #include <vector>
 
 #include "libtracer/tracer.hpp"
+#include "peer_link_by_name.hpp"
 #include "test_support.hpp"
 
 namespace {
@@ -85,6 +86,9 @@ struct fake_bus_t final : tr::net::transport_t, tr::net::bus_link_t {
     void send(std::span<const std::byte>) override {}
     void send(std::span<const std::span<const std::byte>>) override {}
     tr::net::bus_link_t* bus() override { return this; }
+    tr::net::transport_t* peer_link_of(tr::net::peer_handle_t p) override {
+        return tr::testing::peer_link_by_name(*this, p);
+    }
     tr::net::transport_t* peer_link(std::string_view) override { return nullptr; }
     void enumerate_peers(const tr::net::bus_link_t::peer_visitor_t&) const override {}
     [[nodiscard]] std::string_view peer_name(tr::net::peer_handle_t,

@@ -23,8 +23,14 @@
  *       `write /net/udp-server/conn <- SPEC{name, config{kind=udp, port}}` to the
  *       module's creator endpoint — config-created, exactly how a deployed node is
  *       wired, and since RFC-0014 S7 the only door there is;
+ *     - a WebSocket server and the node's own HTTP on ONE port (#2152, own
+ *       WebSocket server on lwIP): `ws_server_transport_t` on a `wait_module_t`
+ *       that an application task runs, so no libtracer or HTTP-server task is on
+ *       the path; a request that is not an upgrade reaches the application's
+ *       raw-HTTP handler, which serves the node's page;
  *     - a publish loop writing the sensor (each write fans out a real
- *       FWD{WRITE} to every remote subscriber).
+ *       FWD{WRITE} to every remote subscriber), which also runs the WebSocket
+ *       server's liveness check from the application's own clock.
  *
  *   HOST-PEER node (the self-proof; what CI runs on the `linux` target)
  *     - a second graph/router/transport_vertex in the same process that DIALS
@@ -32,12 +38,18 @@
  *       loopback, not an in-process shortcut), then drives the consumer
  *       surface end to end: FWD{READ} → reply; `:subscribers[]` subscribe →
  *       latch delivery; device writes → remote fan-out observed via
- *       `graph.await` on the host side.
+ *       `graph.await` on the host side; then fetches the node's page with a
+ *       plain GET on the WebSocket port.
  *
  * On the `linux` target the app exits 0/1 with the self-proof (the CI gate);
  * on a chip it parks in the publish loop, so a real host on the LAN (Wi-Fi
  * creds via menuconfig) can dial the same listener — the on-silicon e2e.
  */
+
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
 
 #include <array>
 #include <atomic>
@@ -66,6 +78,8 @@
 #include "libtracer/tlv_emit.hpp"
 #include "libtracer/tracer.hpp"
 #include "libtracer/transport_vertex.hpp"
+#include "libtracer/transport_ws.hpp"
+#include "libtracer/wait.hpp"
 #include "link_tally.hpp"
 #include "platform.hpp"
 
@@ -85,6 +99,25 @@ using tr::wire::type_t;
 
 /** @brief The device's UDP listener port (the host peer dials it over loopback). */
 constexpr std::uint16_t kNodePort = 47301;
+
+/** @brief The device's WebSocket and HTTP port: one port, one origin for both. */
+constexpr std::uint16_t kWebPort = 47380;
+
+/** @brief The node's page, what a plain GET on the WebSocket port answers. */
+constexpr std::string_view kPage =
+    "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 10\r\n"
+    "Connection: close\r\n\r\nfull node\n";
+
+/**
+ * @brief The application's raw-HTTP handler (`ws_http_seam_t`): every request on the
+ *        WebSocket port that is not an upgrade, with its socket, on the server's driving
+ *        task. A real node would route on the request line (its pages, its OTA upload); this
+ *        one answers its one page and closes.
+ */
+void serve_page(void*, int fd, std::span<const std::byte>) {
+    (void)::send(fd, kPage.data(), kPage.size(), 0);
+    ::close(fd);
+}
 
 // The project CMakeLists.txt binds the router's frame observer through the component (#2595).
 static_assert(std::is_same_v<tr::graph::config_t::frame_observer_t, full_node::link_tally_t>,
@@ -306,6 +339,15 @@ struct device_node_t {
      */
     transport_vertex_t net{graph, router, "/net", &rx_pool};
 
+    /** @brief The node's wait module: the application's task below runs it, and every
+     *         WebSocket session is read, answered and written on that task. */
+    tr::net::wait_module_t wait;
+    /** @brief The WebSocket server, its HTTP on the same port. */
+    tr::net::ws_server_transport_t web{
+        kWebPort, tr::net::ws_server_config_t{.wait = &wait, .http = {.fn = &serve_page}}};
+    /** @brief The application's task that drives @ref wait. */
+    std::thread web_task{[this] { wait.run(); }};
+
     std::optional<tr::graph::vertex_handle_t> sensor;
 
     bool bring_up() {
@@ -339,6 +381,26 @@ struct device_node_t {
 };
 
 /** @name the host-peer probe (the self-proof CI runs) */
+
+/** @brief A plain GET on the WebSocket port: what the node's HTTP answered. */
+std::string fetch_page() {
+    const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return {};
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(kWebPort);
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    std::string out;
+    if (::connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0) {
+        constexpr std::string_view kGet = "GET / HTTP/1.1\r\nHost: node\r\n\r\n";
+        (void)::send(fd, kGet.data(), kGet.size(), 0);
+        char buf[128];
+        for (ssize_t n; (n = ::recv(fd, buf, sizeof(buf), 0)) > 0;)
+            out.append(buf, static_cast<std::size_t>(n));
+    }
+    ::close(fd);
+    return out;
+}
 
 int run_host_probe(device_node_t& dev) {
     std::printf("host peer: dialing the device node over real datagrams (127.0.0.1:%u)\n",
@@ -465,6 +527,12 @@ int run_host_probe(device_node_t& dev) {
     check(full_node::link_tally_t::frames.load(std::memory_order_relaxed) != 0,
           "the bound config_t::frame_observer_t observed inbound frames");
 
+    // 5) The node's HTTP on its WebSocket port (#2152): a plain GET reaches the application's
+    //    handler on the server's driving task, and its page comes back.
+    check(dev.web.ok(), "the WebSocket server listens");
+    check(fetch_page().ends_with("full node\n"),
+          "a GET on the WebSocket port is answered by the application's page");
+
     return g_failures;
 }
 
@@ -537,10 +605,22 @@ extern "C" void app_main(void) {
     // is fine: the router brackets every frame they hand it, and `collect()` frees a parked
     // link only once no frame that could reach it is still inside. This loop's own graph
     // operations have returned by each call, which settles the in-process readers.
+    //
+    // It is also the WebSocket server's liveness check, timed by the application's own clock:
+    // a session that has not finished its handshake or credential within the window is closed,
+    // as is a served one that owes bytes and moved none. Once a second is well inside the half
+    // window the check needs.
     std::uint32_t v = 23;
+    const auto start = std::chrono::steady_clock::now();
     while (true) {
         (void)dev.write_sensor(v++);
         std::this_thread::sleep_for(1s);
         dev.graph.collect();
+        const auto now =
+            static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                           std::chrono::steady_clock::now() - start)
+                                           .count());
+        constexpr std::uint64_t kWindow = tr::net::kWsAuthWindow;
+        (void)dev.web.sweep(now, now > kWindow ? now - kWindow : 0);
     }
 }

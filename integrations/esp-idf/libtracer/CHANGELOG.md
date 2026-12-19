@@ -2,7 +2,7 @@
 
 Notable behavior changes of the `integrations/esp-idf/libtracer` component (the
 ESP-IDF packaging of the `core/` reference implementation plus the chip-native
-platform links: `httpd_ws_link_t`, `twai_link_t`), per
+platform links: `esp_ws_client_link_t`, `twai_link_t`), per
 [CLAUDE.md](../../../CLAUDE.md). The core C++ API itself is tracked in
 [core/CHANGELOG.md](../../../core/CHANGELOG.md).
 

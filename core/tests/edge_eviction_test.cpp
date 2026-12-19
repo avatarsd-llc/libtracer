@@ -58,6 +58,7 @@
 #include "libtracer/tlv_emit.hpp"
 #include "libtracer/tracer.hpp"
 #include "libtracer/transport.hpp"
+#include "peer_link_by_name.hpp"
 #include "test_support.hpp"
 #include "test_values.hpp"
 #include "tlv_tree.hpp"  // host-only owning tree (#1829)
@@ -281,6 +282,9 @@ class fake_bus_t : public transport_t, public bus_link_t {
         for (const auto& [name, ep] : peers_) visit(name);
     }
     /** @brief Resolve a peer NAME to its directed recording endpoint. */
+    transport_t* peer_link_of(tr::net::peer_handle_t p) override {
+        return tr::testing::peer_link_by_name(*this, p);
+    }
     transport_t* peer_link(std::string_view peer) override {
         const auto it = peers_.find(std::string(peer));
         return it == peers_.end() ? nullptr : it->second.get();

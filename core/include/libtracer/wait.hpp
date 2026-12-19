@@ -156,8 +156,22 @@ struct wait_source_t {
      *         because a link's senders read it too (a server session's fd is this one).
      */
     std::atomic<int> fd{-1};
-    /** @brief Write interest, as last armed (@ref wait_module_t::want_write). */
-    std::atomic<bool> write{false};
+    /** @brief @ref interest : write interest is armed (@ref wait_module_t::want_write). */
+    static constexpr std::uint8_t kWrite = 1;
+    /** @brief @ref interest : reads are paused (@ref wait_module_t::pause_reads). */
+    static constexpr std::uint8_t kReadsPaused = 2;
+    /** @brief The interest as last set: @ref kWrite | @ref kReadsPaused . */
+    std::atomic<std::uint8_t> interest{0};
+    /** @brief Read interest yields to write interest: while @ref kWrite is armed the source is
+     *         not waited on for reading, so a peer whose frames are held is not read until
+     *         they drain, and TCP flow control slows it (receiver pays, #3154). Set by the owner
+     *         before @ref wait_module_t::attach and never changed while attached. */
+    bool pauses_read = false;
+
+    /** @brief Whether interest @p i waits on reading. */
+    [[nodiscard]] bool reads(std::uint8_t i) const noexcept {
+        return (i & kReadsPaused) == 0 && ((i & kWrite) == 0 || !pauses_read);
+    }
     /** @brief The lwIP adapter's: true while attached. Read and written only under the
      *         module's lock, which orders it: set by @ref wait_module_t::attach once the source
      *         is listed, cleared by @ref wait_module_t::disarm . An empty member on the
@@ -220,7 +234,7 @@ class wait_module_t {
     [[nodiscard]] bool ok() const noexcept { return fd_[0] >= 0 && fd_[1] >= 0; }
 
     /**
-     * @brief Start waiting on @p s : read interest, plus write interest when `s.write` is set.
+     * @brief Start waiting on @p s : the interest `s.interest` holds.
      *
      * Takes the module's lock and waits for no callback. A crossing @ref disarm of @p s lands
      * whole before it (a no-op) or whole after it (the source is off the wait). On `epoll` it
@@ -263,25 +277,71 @@ class wait_module_t {
     void disarm(wait_source_t& s) noexcept;
 
     /**
-     * @brief Arm or disarm write interest on @p s .
+     * @brief Arm or disarm write interest on @p s ; on a source that @ref
+     *        wait_source_t::pauses_read , read interest goes off while write interest is armed.
      *
      * A link arms it inside its egress writer role when a write leaves a frame held, so the
      * socket cannot be closed under the call, and disarms it on the driving thread once the
      * frame is out. A no-op when the interest is already as asked. Takes no lock: on `epoll`
-     * it modifies the descriptor @ref attach registered (`s.registered`, read seq_cst).
-     *
+     * it modifies the descriptor @ref attach registered (`s.registered`, read seq_cst). On the
+     * poll adapter a change made on the module's own driving thread rings nothing, since the
+     * next pass rebuilds its set anyway; from any other thread it rings once.
      */
     void want_write(wait_source_t& s, bool on) noexcept;
 
     /**
-     * @brief Dispatch ready sources until @ref stop is called. The caller's thread is the node's
-     * I/O context, and every callback runs on it.
-     *
-     * Blocks with no timeout between passes. Returns at once if @ref stop was already called.
+     * @brief Pause or resume read interest on @p s , whatever its write interest: a paused
+     *        source is not waited on for reading, so a level-triggered wait does not report
+     *        bytes its owner will not read yet. Any thread, the same way as @ref want_write ;
+     *        the flip is seq_cst, so an owner that pauses and then looks at what it waits
+     *        for pairs with a thread that changes that and then looks at the pause.
      */
-    void run() noexcept;
+    void pause_reads(wait_source_t& s, bool on) noexcept;
 
-    /** @brief Make @ref run return: wakes it if it is blocked. Idempotent. */
+    /** @brief The longest wait @ref run_once takes, in milliseconds (about 24.8 days): what
+     *         @ref run passes. */
+    static constexpr std::uint32_t kWaitForever = 0x7FFF'FFFFU;
+
+    /**
+     * @brief Dispatch ready sources until @ref stop is called: @ref run_once, again and again,
+     *        with @ref kWaitForever. The caller's thread is the node's I/O context, and every
+     *        callback runs on it. Returns at once if @ref stop was already called.
+     */
+    void run() noexcept {
+        while (run_once(kWaitForever)) {
+        }
+    }
+
+    /**
+     * @brief One pass: wait up to @p timeout_ms for a ready source or a wake, dispatch what is
+     *        ready, and return, so an application loop of its own drives the module.
+     *
+     * The caller's thread is the node's I/O context for the pass, and every callback runs on
+     * it; @ref run is the same pass in a loop, so one thread at a time calls either. The
+     * module reads no clock: the caller derives @p timeout_ms from its own, for example from
+     * the next due time a server's `sweep` answered. A wake from another thread (an attach,
+     * a write interest armed, a @ref stop) ends the wait early. Returns at once with nothing
+     * dispatched on a timeout, an interrupted wait or a pass whose sources were not ready.
+     *
+     * @param timeout_ms The longest wait, in milliseconds; 0 only looks.
+     * @retval false @ref stop was called: nothing was waited for or dispatched.
+     */
+    bool run_once(std::uint32_t timeout_ms) noexcept;
+
+    /**
+     * @brief End the wait of a blocked @ref run_once (or of @ref run 's current pass) early,
+     *        so an application's own work, posted from another task, is looked at now.
+     *
+     * Thread-safe: any task may call it, at any time. Called on the driving thread it does
+     * nothing on the poll adapter, since that thread looks again before it waits; on `epoll` it
+     * makes the next pass return at once, which is harmless. Not ISR-safe on either adapter:
+     * it is an `eventfd` write or, on lwIP, a socket send, so an interrupt hands it to a task.
+     * Wakes coalesce: several before a pass end one wait.
+     */
+    void wake() noexcept { ring(); }
+
+    /** @brief Make @ref run return, and every later @ref run_once answer false: wakes a
+     *         blocked pass. Idempotent. */
     void stop() noexcept;
 
    private:
@@ -319,7 +379,9 @@ class wait_module_t {
             park_wait(firing_, f, std::memory_order_seq_cst);
         waiters_.fetch_sub(1);
     }
-    /** @brief Wake a blocked @ref run (the stop and, on the poll adapter, a set change). */
+    /** @brief Wake a blocked pass (@ref wake, the stop and, on the poll adapter, a set change
+     *         made off its driving thread: the driver rebuilds its set before it waits again, so
+     *         a change it makes itself needs no wake). */
     void ring() noexcept;
 
     /** @brief The adapter's two descriptors: the `epoll` set and its `eventfd`, or the poll

@@ -61,11 +61,10 @@
  *
  * `idx-token`'s 104.0 B/link is a dense token-indexed vector THAT STORES NO KEY AT ALL. The
  * shipped index cannot be that: the NAME door is load-bearing — `link_down(name)` and
- * `evict_link_edges(name)` enter by name, and `integrations/esp-idf/tests/host/`
- * `httpd_ws_departure_cost_test.cpp` calls `link_edge_candidates("p0")` on a bare `graph_t`
- * with no router and no token at all. So the name has to be stored somewhere, and the naive
- * carry — a dense vector PLUS a name→token map — is byte-for-byte the shape `idx-token-intern`
- * already measured at 183.8 B/link, i.e. WORSE than today's 175.8.
+ * `evict_link_edges(name)` enter by name, and a test may call `link_edge_candidates("p0")`
+ * on a bare `graph_t` with no router and no token at all. So the name has to be stored somewhere,
+ * and the naive carry — a dense vector PLUS a name→token map — is byte-for-byte the shape
+ * `idx-token-intern` already measured at 183.8 B/link, i.e. WORSE than today's 175.8.
  *
  * `idx-token-carry` therefore stores the name EXACTLY ONCE, in the dense slot itself, and
  * deletes the map: one `pmr::vector<carry_slot_t>` indexed by token, plus a free list. The

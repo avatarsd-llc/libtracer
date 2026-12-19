@@ -25,7 +25,7 @@ byte source is the wrong shape:
 |---|---|---|
 | Ingress ownership | `rope_t::flatten` (`core/src/rope.cpp:rope_t::flatten_core`), frame ingress into the accepted segment (`core/src/transport_tcp.cpp:tcp_transport_t::on_conn`) | A transient recv buffer cannot be borrowed by a rope that outlives the receive call |
 | Mutation ownership | `own_wire` (`core/src/op_resolve_view.cpp:view_node::own_wire`) | A mutated multi-link value must own a contiguous, patchable, trailer-cleared segment |
-| WS TX gather | `httpd_ws_link_t::queue_send` (`integrations/esp-idf/libtracer/httpd_ws_link.cpp`; destination is a pre-allocated tx work slot — no slot free means a counted drop, not a heap item) | `httpd_ws_send_frame_async` takes one contiguous buffer and `httpd_queue_work` runs later, after the rope links are gone |
+| WS client mask | the WebSocket dialer's send (`integrations/esp-idf/libtracer/esp_ws_client_link.cpp` on a chip, `ws_client_transport_t` on a host): the payload is gathered and masked in one pass | RFC 6455 §5.3 has a client mask every frame it sends, so the bytes on the wire are never the borrowed spans |
 
 A fourth copy is bounded rather than structural: reply-route synthesis (`tlv_sliced`,
 `core/src/fwd_reply.hpp:emit_cursor_t::tlv_sliced`) emits rewritten route wires — tens of bytes, never
@@ -91,11 +91,11 @@ identifiers for the rest of this page.
 | ⑥ | Per-node parse contiguity — `ensure_cache` → `wire().materialize(backend())` (`core/src/op_resolve_view.cpp:wire().materialize(backend())`) | no — a single-link node adopts | only per **straddling** node | Fallback, span-node-shaped | Yes — rope-native node accessors remove it |
 | ⑦ | `deliver_rope` span fallback (`core/include/libtracer/receiver_slot.hpp:receiver_slot_t::deliver_rope`) | no | yes — only when no rope sink is installed; a refused materialize now DROPS the frame rather than handing the sink an empty span (#917) | Fallback — the cost of a span-only sink | Yes — installing the rope sink removes it; see §4.1 |
 | ⑧ | WS RX reassembly — RETIRED by #2483: each fragment is received into a segment and chained by the shared `ws_assembler_t` (`core/include/libtracer/ws_assembler.hpp`) | no — unfragmented delivers borrowed (scratch-backed, no per-frame alloc for fitting frames), or OWNING out of an injected bounded pool where an integrator named one (#1565, rank 2 below) | no copy on an owning link (the fragments are chained); a borrowed link, and a fragmented credential, copy the completed message once | — | Closed |
-| ⑨ | WS TX gather — memcpy into a pooled tx work slot in `queue_send` (`integrations/esp-idf/libtracer/httpd_ws_link.cpp`; an exhausted pool drops and counts, #949). Since #1566 an integrator may declare a second BOUNDED size class (`tx_large_bytes` × `tx_large_slots`), which takes the band above `tx_inline_bytes` and leaves only the exceptional tail past it, drawn from the link's `memory.io` store since #1880; exhausting the class is a named drop, never a heap fallback | copy per frame per peer; alloc only past the declared classes | yes | Structural within the `esp_http_server` seam | **No** — TX-side; the cursor is irrelevant |
+| ⑨ | WS client mask — the dialer gathers the payload and masks it in the same pass (`integrations/esp-idf/libtracer/esp_ws_client_link.cpp`); the server side writes its frames gathered, with no copy | one pass per frame | yes | Structural: RFC 6455 §5.3 client masking | **No** — TX-side; the cursor is irrelevant |
 | ⑫ | Reply-route synthesis — `tlv_sliced` (`core/src/fwd_reply.hpp:emit_cursor_t::tlv_sliced`, called at `core/src/fwd_reply.cpp:assemble_reply`) | yes | yes | Bounded frame synthesis: the route wires are rewritten | No — these are emitted bytes, not a copy of payload |
 
 On the single-link path the only copies that fire are ① (the recv floor), ④ (the structure arena),
-⑨ (the `esp_http_server` WS TX gather) and ⑫ (bounded route synthesis). ①, ⑨ and ⑫ are structural
+⑨ (the WS client's masked write, on a node that dials) and ⑫ (bounded route synthesis). ①, ⑨ and ⑫ are structural
 or bounded, which leaves **④ as the one always-paid removable cost on that path — and it is not a
 payload copy.** Every payload flatten (②③⑤⑥⑦⑧) is multi-link-only. Completing the rope-cursor
 migration is therefore insurance against fragmented-transport load, not a single-link win.
@@ -128,7 +128,7 @@ single-link traffic. It is a fallback.
 **Cost B, the arena (`graph.cpp:graph_t::write_branch`)** is the storage behind `decode_into`'s node
 array (`std::pmr::vector<arena_tlv_t>`) plus the grammar walk stack and the open-node stack. It is
 structure-only scratch, drawn on every branch write regardless of link count. Until #2879 it was a
-4 KiB stack array on the deepest thread, the httpd/WS receive task; it now draws from the graph's
+4 KiB stack array on the deepest thread, the WS receive task; it now draws from the graph's
 table source and is given back when the write returns.
 
 `sizeof(arena_tlv_t)` is **48 bytes on an LP64 host** (compiled against
@@ -183,18 +183,12 @@ before the read returns, so it holds nothing between reads. It is not a decode a
 no structure, but it occupies the same frames. The WS client's receive path is measured and
 pinned per delivery arm by `tools/esp_stack_gate.py` (#2871), branch writes included (#2879).
 
-That receive task is the binding constraint on a single-core, RAM-constrained node. In the ESP-IDF
-WS integration, servicing a graph request in-call was measured overflowing an 8 KB stack and needing
-~12 KB on the raw WS receive thread, against the 4 KB `esp_http_server` default; the integration
-therefore sizes the task at `kRequiredHttpdStack = 12288`
-(`integrations/esp-idf/libtracer/include/libtracer_esp/httpd_ws_link.hpp:httpd_ws_link_t::kRequiredHttpdStack` — a PUBLIC constant
-since #955, because only the port-binding ctor can apply it and an adopting embedder must size the
-task itself; the 8 KB the deep path was measured overflowing is the other half of the same
-measurement, at `integrations/esp-idf/libtracer/httpd_ws_link.cpp:kMeasuredOverflowStack`, and the 4 KB platform
-default is named at
-`integrations/esp-idf/libtracer/include/libtracer_esp/httpd_ws_link.hpp:the batch apply overflows the 4 KB httpd default`). Against a 4096-byte
-default the stack arena was a full half of the frame and the single largest consumer on the write
-path, which is why #2879 moved it to the table source.
+That receive task is the binding constraint on a single-core, RAM-constrained node. On a chip the
+WebSocket server owns no task: given the node's wait module (`ws_server_config_t::wait`) it reads,
+answers and writes every session on the application's task that drives the module, so that task's
+stack carries the in-call service of a graph request and the application sizes it. Against a
+4096-byte task stack a 4 KiB stack arena would be the whole frame and the single largest consumer on
+the write path, which is why #2879 (decode arena from the table source) moved it to the table source.
 
 ### 3.4 Arena exhaustion
 
@@ -297,11 +291,8 @@ There is no latency-versus-RAM trade-off for the decode walk. The one genuine co
 The ingress ownership copy (①) is structural as a copy, but it is not always an *extra* copy.
 
 **Why it must own.** `vertex_t::store` refcounts rather than copies, so durability rests on stored
-segments being long-lived. The receive buffer is transient: the ESP-IDF WS link reads a fitting
-frame into a once-per-link reusable scratch, falling back to an exact-size
-`new (std::nothrow) std::byte[frame.len]` only for oversized frames
-(`httpd_ws_link_t::on_data_frame`), and either buffer is reused or dies when the receive
-call returns, while the rope outlives it — pinned in a last-known-value slot, fanned out
+segments being long-lived. The receive buffer is transient: a stream server's read-ahead
+scratch is reused by the next read, while the rope outlives it — pinned in a last-known-value slot, fanned out
 asynchronously, awaited. A borrowed view of that buffer would dangle. Ingress must therefore land
 bytes in an owned segment.
 
@@ -316,19 +307,10 @@ larger than the scratch still lands in its segment. The only stack scratch on th
 frame ingress's 256-byte throwaway for a body the source refused, which runs when a frame is
 dropped, not when one is delivered.
 
-**Where the pull-path shape is not followed**, the residual costs are pool-recv questions, not
-flatten questions:
-
-- **The ESP-IDF WS link delivers borrowed** (`httpd_ws_link_t::deliver`),
-  forcing a downstream ownership copy at store. The per-frame `new[]` itself is gone for fitting
-  frames (they read into the once-per-link scratch); the residual is the shape: landing the
-  payload in a bounded rx pool, adopting it and delivering owning — the TCP/UDP shape — would, by
-  feeding the rope tier an owned segment, let the branch and field decode collapse to refcount
-  bumps once the sink is rope-native.
-- **WS reassembly (⑧)** used to regrow a copy buffer per fragment, O(n²) in total bytes copied.
-  Since #2483 the httpd link receives each fragment straight into a segment and chains it with
-  the shared assembler (`core/include/libtracer/ws_assembler.hpp:ws_assembler_t::on_piece`), the CAN
-  model and what core's WS links do: no copy on an owning link.
+**WS reassembly (⑧) chains rather than copies.** Each fragment is received straight into a
+segment and chained by the shared assembler
+(`core/include/libtracer/ws_assembler.hpp:ws_assembler_t::on_piece`), the CAN model, on core's WS
+links and the ESP-IDF client alike: an owning link copies nothing.
 
 **The DEVICE-link constraint never conflicts with pool-recv.** Receive targets are always host
 memory, so a host pool slot is a legal recv-and-adopt target; only a CPU-side *flatten* of a DEVICE
@@ -337,8 +319,7 @@ link would fault, and `flatten` refuses that up front (`core/src/rope.cpp:rope_t
 
 **Removing even the ownership copy** requires `LWIP_NETCONN` plus a pbuf-wrapping `mem_backend`
 (`destroy = pbuf_free`, the pbuf *is* the rope link). That collapses ①, but it is non-portable — no
-pbuf on a Linux host — and incompatible with `esp_http_server`'s WS framing. For a BSD-socket API,
-① stays.
+pbuf on a Linux host. For a BSD-socket API, ① stays.
 
 **Every pool-recv change shares one precondition, and it is built.** A segment
 self-routes reclaim on whichever subscriber thread drops the last reference, concurrent with a
@@ -364,12 +345,11 @@ the gate.
 | Rank | Change | Removes | Saving | Fires on the single-link path? | Gate |
 |:--:|--------|---------|-------------|:--:|-------------|
 | **1** | Streaming branch decode (walk-callback driven, no node array) | ④'s node array | The stack high-water half **LANDED with #2879**: the arena draws from the table source, not a 4 KiB stack array. What remains is the node array's pool draw. | yes — always paid | Latency: the walk stack becomes pool- or heap-drawn |
-| **2** | WS receive into a pooled segment, deliver owning — **LANDED for the ESP `esp_http_server` link, opt-in** (#1565: `httpd_ws_link_t`'s `rx_backend`, unfragmented frames; borrowed stays the default) | ⑧'s per-frame `new[]`; the borrowed-then-store copy | One allocation per WS frame per session removed, and the rope tier gets an owned segment | yes — every WS frame | Changes the WS delivery contract, which is why it is opt-in and per link rather than a flip; the pool is the INTEGRATOR's injection, not a library buffer |
+| **2** | WS receive into a pooled segment, deliver owning — **LANDED** (#1565, owning WS receive): core's `ws_server_transport_t`, the WebSocket server on every target (#2152, WebSocket server on lwIP), copies each fragment into a segment drawn from its `memory.rx` | ⑧'s per-frame `new[]`; the borrowed-then-store copy | One allocation per WS frame per session removed, and the rope tier gets an owned segment | yes — every WS frame | The pool is the INTEGRATOR's injection, not a library buffer |
 | **3** | Rope-native branch and field node type | ②③, the multi-link branch/field flatten | Nothing on single-link, which is a refcount bump; one flatten becomes a refcount bump on fragmented POINT writes | **no — multi-link only** | Ratification-gated sink type (ADR-0041 §2); needs rank 1 to matter |
 | **4** | Rope-native walk accessors plus a scatter-gather reply head | ⑥, the per-straddling-node `ensure_cache` | On straddling route TLVs, fuses flatten and memcpy into one gather | **no — multi-link only** | Converts the shared span-based `resolve_node` concept — non-local |
-| **5** | Rope-chaining WS reassembler — **LANDED** (#2483: the httpd link shares core's `ws_assembler_t`) | ⑧'s O(n²) regrow | O(n²) → zero copies on an owning link, one on a borrowed one; no 2×n transient heap peak. Fragmentation may worsen (k small segments), and each fragment is charged its segment and chain slot against the cap. | **no — fragmented only** | — |
-| — | `LWIP_NETCONN` pbuf-as-rope-link | ①, the ingress ownership copy | Collapses even the structural copy | yes | Non-portable (no pbuf on a Linux host); incompatible with `esp_http_server` framing |
-| — | Raw `sendmsg` WS TX, leaving `esp_http_server` | ⑨, the TX gather | One full-payload allocation and memcpy per frame per peer | yes | Abandons the threadless HTTP-server seam; breaks the `send_fn` indirection; lwIP still copies at the socket |
+| **5** | Rope-chaining WS reassembler — **LANDED** (#2483: core's WS links and the ESP-IDF client share `ws_assembler_t`) | ⑧'s O(n²) regrow | O(n²) → zero copies on an owning link, one on a borrowed one; no 2×n transient heap peak. Fragmentation may worsen (k small segments), and each fragment is charged its segment and chain slot against the cap. | **no — fragmented only** | — |
+| — | `LWIP_NETCONN` pbuf-as-rope-link | ①, the ingress ownership copy | Collapses even the structural copy | yes | Non-portable (no pbuf on a Linux host) |
 
 ### Structural copies
 
@@ -378,17 +358,10 @@ the gate.
   Removable only by the non-portable `LWIP_NETCONN` route.
 - **⑤ `own_wire`** — a mutated multi-link value must own a patchable contiguous segment (ADR-0041
   §2). This step is the ownership copy, not its removal.
-- **⑨ the WS TX gather** — `httpd_ws_send_frame_async` takes one contiguous `{payload, len}` and
-  `httpd_queue_work` is asynchronous, so the rope links are gone before the send runs; the reply
-  must be flattened into one owned buffer. `httpd_ws_link_t::queue_send` gathers once, straight
-  into a pre-allocated tx work slot claimed lock-free (nothrow heap only for an oversize
-  payload; an exhausted pool drops and counts, #949), and the directed reply path hands it the
-  reply rope's iovec
-  with no intermediate flatten temporary. One irreducible gather-copy remains — now
-  allocation-free in steady state. It is the price
-  of threadlessness — riding the existing HTTP-server task, adding no FreeRTOS task — and is
-  removable only by leaving the seam. The rope cursor is irrelevant to it: the sink is a send API,
-  not a decoder.
+- **⑨ the WS client mask** — RFC 6455 §5.3 has a client mask every frame it sends, so the
+  dialer gathers the payload and masks it in one pass into the frame it writes. The server side
+  has no counterpart: its frames are unmasked and written gathered from the value's links. The
+  rope cursor is irrelevant to it: the sink is a send path, not a decoder.
 - **⑫ reply-route synthesis** — `tlv_sliced` (`core/src/fwd_reply.hpp:emit_cursor_t::tlv_sliced`) emits rewritten
   route wires. Bounded at tens of bytes, never payload-scaled.
 

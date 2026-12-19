@@ -8,7 +8,7 @@
  * Same construction as the #900/#901 receive-path suite and the #952 teardown suite: the
  * REAL chip translation unit (`integrations/esp-idf/libtracer/esp_ws_client_link.cpp`) is
  * compiled against the host fake of `tcp_transport` (fake_esp_transport.hpp). No socket
- * is opened at any layer — this plane must never use POSIX sockets (#947).
+ * is opened at any layer.
  *
  * The defect #959 names is an ORDERING one. `set_handshake_headers()` was the only way to
  * supply a board-to-board auth token, and it necessarily ran AFTER the constructor had

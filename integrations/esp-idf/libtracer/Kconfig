@@ -35,149 +35,25 @@ menu "libtracer"
             Compile the WebSocket plane: the IDF-native CLIENT link
             (esp_ws_client_link_t) on chip targets, the portable pair on the
             `linux` target. ON by default. Turn OFF on a node that neither serves
-            nor dials a WebSocket link. The SERVER link is its own option,
-            LIBTRACER_WS_SERVER, below.
+            nor dials a WebSocket link. The SERVER is its own option on a chip
+            target, LIBTRACER_WS_SERVER, below.
 
     config LIBTRACER_WS_SERVER
-        bool "Build the WebSocket SERVER link (httpd_ws_link_t; needs the bus tier)"
+        bool "Build the WebSocket SERVER (core's ws_server_transport_t on lwIP)"
         depends on LIBTRACER_TRANSPORT_WS
         default n
-        select LIBTRACER_BUS_LINKS
-        select HTTPD_WS_SUPPORT
-        select HTTPD_WS_PRE_HANDSHAKE_CB_SUPPORT if HTTPD_WS_SUPPORT
-        select HTTPD_WS_POST_HANDSHAKE_CB_SUPPORT if HTTPD_WS_SUPPORT
         help
-            Compile httpd_ws_link_t, the esp_http_server-backed WebSocket SERVER
-            link (e.g. the SPA at /tracer-ws). It serves many inbound sessions
-            and names each one, so it is a BUS by construction: this option
-            SELECTS LIBTRACER_BUS_LINKS (#1670), and an image that serves
-            WebSocket can never be built without the bus tier.
-            httpd_ws_link.cpp also static_asserts kBusLinks, so a hand-made
-            configuration that got around the select fails at BUILD time.
+            Compile core's WebSocket server on lwIP's sockets (#2152), registered as
+            the built-in `ws_listen` kind. Given the node's wait module through its
+            config, it owns no task: the application's task drives the module, and
+            every session is read, answered and written there. A request that is not
+            an upgrade goes to the application's raw-HTTP handler on the same port
+            (ws_server_config_t::http), so its pages and OTA keep one port and origin.
 
-            OFF by default since v0.17.0 (the lean default): a node that only
-            dials, or does not speak WebSocket, carries neither the server TU
-            nor the ~2 KB bus tier.
+            It has no TLS: link security comes from Noise inside WebSocket (#2296).
 
-            HTTPD_WS_SUPPORT is SELECTED, not merely depended on (#963). It
-            defaults n in ESP-IDF, and httpd_ws_link.cpp needs its native WS
-            API — without the select a project that asked for the server would
-            get a bare `undefined reference to
-            tr::net::httpd_ws_link_t::httpd_ws_link_t(...)` at link time naming
-            no cause. The public header stays includable either way (it only
-            names httpd_handle_t / httpd_req_t).
-
-            The `select` is what makes httpd_ws_link_t's admission predicate
-            (set_admission_cb) reachable: esp_http_server answers the opening
-            WebSocket GET itself and, once it has, does NOT call the URI handler
-            for it (httpd_uri.c returns before `uri->handler` on the handshake
-            branch), so the ONLY point at which a registered handler sees the
-            parsed opening GET — method, URI and headers — is the server's
-            ws_pre_handshake_cb, and that member exists only behind
-            CONFIG_HTTPD_WS_PRE_HANDSHAKE_CB_SUPPORT. It is present at this
-            component's ESP-IDF floor (>=5.5.5, see idf_component.yml), so there
-            is no second tier behind it. Conditioned on CONFIG_HTTPD_WS_SUPPORT
-            because the upstream symbol depends on it and because that same
-            config already gates whether httpd_ws_link.cpp compiles at all; a
-            build without it selects nothing.
-
-            CONFIG_HTTPD_WS_POST_HANDSHAKE_CB_SUPPORT is selected the same way:
-            a peer refused after its upgrade (admission_verdict_t::
-            REFUSE_AFTER_UPGRADE) reads its close code from the frame the link
-            writes in ws_post_handshake_cb, which the server calls right after
-            it writes the 101.
-
-            The link also requires CONFIG_HTTPD_QUEUE_WORK_BLOCKING=n (the
-            default); a build with it set stops at compile time with that
-            message.
-
-            WHICH plane you get is decided by the TARGET, not by this bool (#947):
-
-              * chip targets get the IDF-NATIVE links only — esp_ws_client_link_t
-                (on tcp_transport, framed by core) and, with LIBTRACER_WS_SERVER=y,
-                httpd_ws_link_t (adopts your running esp_http_server). ESP-IDF
-                WebSocket never uses POSIX sockets: core's portable
-                ws_server_transport_t / ws_client_transport_t are the HOST
-                implementation and are NOT compiled here. They are not merely
-                unreachable on lwIP, they are unusable — their scatter-gather
-                egress asks sendmsg for MSG_NOSIGNAL, which lwip_sendmsg rejects
-                with EOPNOTSUPP, and every data frame is then silently discarded
-                while the handshake and PING/PONG still work.
-              * the `linux` (POSIX host) target gets the portable pair, which is
-                the right implementation there and the only one available (that
-                target has no esp_http_server).
-
-            Consequence on a chip target: no `ws` entry is registered in the
-            built-in transport catalog, so a `:children[]` SPEC carrying `kind=ws`
-            with no staged link answers SCHEMA_NOT_FOUND. Serve or dial WebSocket
-            on silicon by constructing an IDF-native link and handing it to
-            transport_vertex_t::provide_link.
-
-    config LIBTRACER_WS_SERVER_RX_DRAIN_FRAMES
-        int "WebSocket server: frames read per drain before waiting for idle (0 = no limit)"
-        depends on LIBTRACER_WS_SERVER
-        range 0 254
-        default 32 if ESP_TASK_WDT_CHECK_IDLE_TASK_CPU0 && (FREERTOS_UNICORE || ESP_TASK_WDT_CHECK_IDLE_TASK_CPU1)
-        default 0
-        help
-            How many inbound frames httpd_ws_link_t reads back to back, while its
-            core never goes idle, before it stops reading and waits until that
-            core's idle task has run once, or until the application's next
-            sweep() or flush_held() call (ADR-0085). The unread bytes stay in
-            the socket, the TCP window closes and the peer is throttled by its
-            own stack: nothing is dropped, nothing is buffered, and no timer or
-            clock is involved. A link that is not saturating its core never
-            waits, because the count restarts each time the core idles.
-
-            The budget is the link's, not a session's (#2958): every session's
-            frames count toward one total, and reaching it is the only thing that
-            makes the link wait. A drain therefore reads at most the budget plus
-            the one frame that crosses it, for one session or many. At most 254,
-            the range the link asserts at compile time.
-
-            When the application hands operations to a work ring that a task at a
-            lower priority than httpd drains, that task runs only while the link
-            waits: size this budget to the ring's depth or below, so one drain
-            cannot overflow it (docs/reference/22-backpressure-and-sizing.md,
-            section 3.1, rule 5).
-
-            Binds tr::graph::config_t::kRxDrainFrames. The default keeps the
-            longest idle-free stretch near 0.23 s at the ~7 ms per small request
-            measured on an ESP32-C6, well inside the 1 s minimum task watchdog.
-            0 removes the frame budget; with the byte budget also 0 the link
-            reads without pause, which on a core shared with the idle task lets
-            a peer that never stops sending starve it.
-
-            A NON-ZERO BUDGET REQUIRES THAT THE CORE IDLES, OR THAT THE
-            APPLICATION TICKS. The wait ends at the core's next idle pass or at
-            the application's next sweep() or flush_held() call, whichever comes
-            first. Without that tick, a spent budget makes the httpd task (and
-            every session on it) wait for EVERY lower-priority ready task on its
-            core to block, not just for the flood to stop. A build that turned
-            the idle-task watchdog check off because it runs a low-priority task
-            that never blocks would never see the idle task run: if the
-            application never calls sweep() or flush_held() either, the link
-            stops for good after one budget and httpd_stop() hangs behind it.
-            That is why both budgets default to 0 unless the task watchdog
-            watches the idle task of every core httpd may run on
-            (ESP_TASK_WDT_CHECK_IDLE_TASK_CPU0, and CPU1 on a dual-core build).
-            Leave both at 0 in such a build unless the application calls
-            sweep() or flush_held() on a cadence of its own.
-
-    config LIBTRACER_WS_SERVER_RX_DRAIN_BYTES
-        int "WebSocket server: payload bytes read per drain before waiting for idle (0 = no limit)"
-        depends on LIBTRACER_WS_SERVER
-        range 0 1048576
-        default 32768 if ESP_TASK_WDT_CHECK_IDLE_TASK_CPU0 && (FREERTOS_UNICORE || ESP_TASK_WDT_CHECK_IDLE_TASK_CPU1)
-        default 0
-        help
-            The byte half of LIBTRACER_WS_SERVER_RX_DRAIN_FRAMES: a drain ends when
-            either budget is spent. Frames bound a flood of small writes; bytes
-            bound a flood of large frames. The frame that crosses the line is
-            read whole. Binds tr::graph::config_t::kRxDrainBytes. The default is
-            the link's own per-frame cap, so one maximum-size frame is one drain.
-            Same requirement as the frame budget: 0 unless the core idles or the
-            application calls sweep() or flush_held().
+            OFF by default (the lean default): a node that only dials, or does not
+            speak WebSocket, carries no server.
 
     config LIBTRACER_WS_SERVER_PENDING_MAX_MESSAGE
         int "WebSocket server: largest message a session not yet admitted may send (bytes)"
@@ -187,16 +63,27 @@ menu "libtracer"
         help
             A session before admission carries only its credential, so a
             session that has not been admitted yet assembles at most this
-            many bytes as one message: an unfragmented frame, or a fragmented
-            message with each fragment's chain cost included. Past it the frame is counted in
-            rx_dropped_oversize and the session closes. An admitted session is
-            held to the link's per-frame cap (32768) instead.
-            The library's own largest message before admission is the first
-            Noise NNpsk0 handshake message (58 bytes); a credential checked by
-            the application's auth hook is opaque to the library; a dialer's
-            token rides the opening request header, not a frame. 4096 leaves
-            wide margin for an application credential. Raise it if yours is
-            larger. Binds tr::graph::config_t::kWsPendingMaxMessage.
+            many bytes as one message, judged off the frame header before any
+            receive buffer is drawn. Past it the frame is counted in
+            rx_dropped_oversize and the session closes. The library's own largest
+            message before admission is the first Noise NNpsk0 handshake message
+            (58 bytes); 4096 leaves wide margin for an application credential.
+            Binds tr::graph::config_t::kWsPendingMaxMessage.
+
+    config LIBTRACER_WS_SERVER_AUTH_WINDOW_MS
+        int "WebSocket server: how long a session may stay pending (ms)"
+        depends on LIBTRACER_WS_SERVER
+        range 0 600000
+        default 10000
+        help
+            A connection that has not completed its opening request, or its
+            credential, is closed once it outlives this window, counted from
+            the first check after accept (with no response before the
+            upgrade, with 4408 after it), judged by the
+            application's own clock through ws_server_transport_t::sweep
+            (call it every half window). The window is apart from the
+            frozen-peer deadline the same call applies. 0 judges pending
+            sessions by that deadline. Binds tr::graph::config_t::kWsAuthWindow.
 
     # WebSocket CLIENT timing (#1160). These three are the esp_ws_client_link_t recv
     # loop's cadence and its re-dial policy: POLICY, not derivations, and with no
@@ -272,10 +159,9 @@ menu "libtracer"
         default n
         help
             Adds the TRAFFIC half of link_counters_t (rx_frames, rx_bytes,
-            tx_frames, tx_bytes, last_rx_us) to esp_ws_client_link_t::stats()
-            and httpd_ws_link_t::enumerate_peer_stats(). Each delivered or
-            written message then takes a lock (the client's counter mutex, the
-            server's link-wide peers_m_) and, on receive, reads the timer.
+            tx_frames, tx_bytes, last_rx_us) to esp_ws_client_link_t::stats().
+            Each delivered or written message then takes the client's counter
+            mutex and, on receive, reads the timer.
             OFF by default: the fields are absent, no success path takes a lock
             or reads the clock for them, and the client link carries no counter
             mutex. The drop counters and connected_at_us are always kept. This
@@ -292,10 +178,9 @@ menu "libtracer"
 
             OFF by default since v0.17.0, the lean choice: a point-to-point node
             does not pay for it (measured on rv32: 2,078 B of flash across
-            fwd_router.cpp and transport_vertex.cpp, 0 B of .bss). The WS server
-            (LIBTRACER_WS_SERVER) SELECTS it, because httpd_ws_link_t is a bus by
-            construction; CAN, the other bus by construction, is only offered
-            below when this is on. With it off, a peer-named SPEC is refused
+            fwd_router.cpp and transport_vertex.cpp, 0 B of .bss). A WS server that
+            names each browser tab (ws_server_config_t::peer_named) needs it; CAN, a
+            bus by construction, is only offered below when this is on. With it off, a peer-named SPEC is refused
             rather than quietly served as a flat link.
 
     config LIBTRACER_TRANSPORT_CAN

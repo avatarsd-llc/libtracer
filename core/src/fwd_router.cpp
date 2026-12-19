@@ -941,7 +941,7 @@ bool fwd_router_t::add_child(std::string_view name, transport_t& link, mem::bloc
             },
             &bctx);
         bus->set_peer_down_notifier(
-            [](void* c, peer_handle_t handle, std::string_view peer) {
+            [](void* c, peer_handle_t handle, std::string_view peer, std::uint32_t) {
                 auto* const cc = static_cast<child_rx_ctx_t*>(c);
                 const frame_scope_t scope;
                 cc->self->bus_peer_down(*cc, handle, peer);
@@ -1004,7 +1004,7 @@ bool fwd_router_t::add_child(std::string_view name, transport_t& link, mem::bloc
     // deferred AWAITs filed under that session's handle are released at once. Its edges stay:
     // they are the link's, and leave with the link's down above.
     link.set_session_down_notifier(
-        [](void* c, peer_handle_t handle, std::string_view) {
+        [](void* c, peer_handle_t handle, std::string_view, std::uint32_t) {
             // An invalid handle names no session: releasing by it would take every session's.
             if (!handle.valid()) return;
             auto* const cc = static_cast<child_rx_ctx_t*>(c);
