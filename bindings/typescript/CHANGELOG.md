@@ -7,6 +7,40 @@ versioning/publish strategy.
 
 ## [Unreleased]
 
+## [0.24.0] — 2026-12-19
+
+### Changed
+
+- **BREAKING — `subscribe` resolves with the producer's entry, and a `FIELD` level may name one entry
+  (#3114, RFC-0030 §9.7).**
+  - **`LibtracerClient.subscribe` now resolves to a `Subscription { entry, unsubscribe }`** instead
+    of the bare unsubscribe function. `entry` is the `SubscriberEntry { slot, generation }` the
+    producer answered, and a RESULT without that 8-byte identity rejects with a `RangeError`.
+    **Migration:** `const unsubscribe = await client.subscribe(...)` becomes
+    `const { unsubscribe } = await client.subscribe(...)`.
+  - **`writeField` resolves to the RESULT's payload** (`Tlv | null`) instead of `void`.
+    `decodeSubscriberEntry` reads an append's or a replace's identity from it.
+  - **Generation on a level:** `FieldLevel` gains an optional `generation`, which `encodeField`
+    emits after the index. `entryLevel(entry)` builds the `:subscribers[slot]` level that names
+    that one entry.
+  - **The new `decodeField` reads a `FIELD` back by position, as the C++ reference does.** It
+    throws a `FieldError` whose `.code` is:
+    - `FWD_ERROR.INVALID_PATH` for an `index_mode` outside 0 to 2, a generation that is not
+      4 bytes, one that does not follow an `ELEMENT` index, or a second one;
+    - `FWD_ERROR.NOT_FOUND`, after that, for an index above `MAX_FIELD_INDEX` (65535) or wider
+      than 4 bytes.
+
+    It also refuses, with INVALID_PATH, a fourth `VALUE` on a level, a name over 64 bytes or not
+    UTF-8, and more than 8 levels. `encodeField` refuses a generation anywhere but an `ELEMENT`
+    level with an index, and encodes a `SCALAR` level's index when it has one.
+
+### Fixed
+
+- **An oversize TLV length is `FRAME_INVALID` (#2885).** This aligns the core package's codec
+  with RFC-0001 §C.3 and RFC-0002. A declared `length` above the new exported `MAX_TLV_BYTES`
+  (16 MiB, the C++ reference's default) is now `FRAME_INVALID` on every header, whether or not the
+  TLV's bytes are all present. A short TLV at or under it is still `FRAME_TRUNCATED`.
+
 ## [0.23.0] — 2026-11-27
 
 No TypeScript-binding changes. Released in lockstep with core 0.23.0.
