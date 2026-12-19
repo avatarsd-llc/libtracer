@@ -36,6 +36,7 @@
 #include <cstdio>
 #include <cstring>
 #include <future>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <span>
@@ -1078,6 +1079,73 @@ void test_server_multi_peer_bus() {
 }
 
 /**
+ * @brief #3207: a socket refused at accept because every slot is held is counted in
+ *        `peers_refused`: N + 2 silent connections to a server with `max_peers = N` move it
+ *        by 2, and the N admitted sessions stay open.
+ */
+void test_server_cap_refusal_is_counted() {
+    std::printf("TCP transport — a refusal at the max_peers cap is counted:\n");
+    constexpr std::size_t kN = 3;
+    tr::net::tcp_server_transport_t server(0, {.max_peers = kN});
+    check(server.ok() && server.peers_refused() == 0, "  capped server bound, nothing refused");
+    std::vector<std::unique_ptr<raw_client_t>> held;
+    for (std::size_t i = 0; i < kN + 2; ++i)
+        held.push_back(std::make_unique<raw_client_t>(server.local_port()));
+    const auto deadline = std::chrono::steady_clock::now() + 2s;
+    while (server.peers_refused() < 2 && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::sleep_for(10ms);
+    check(server.peers_refused() == 2, "  the two past the cap are counted in peers_refused");
+    std::size_t open = 0;
+    server.enumerate_peers([&](std::string_view) { ++open; });
+    check(open == kN, "  the admitted sessions are untouched");
+}
+
+/** @brief A state store that, once armed, serves one draw and refuses every one after it. */
+class serve_one_source_t final : public tr::mem::block_source_t {
+   public:
+    serve_one_source_t() noexcept : block_source_t("test_serve_one") {}
+    [[nodiscard]] void* try_alloc(std::size_t bytes, std::size_t align) noexcept override {
+        if (armed && served == 1) {
+            ++refused;
+            return nullptr;
+        }
+        served += armed ? 1 : 0;
+        return tr::mem::heap_source().try_alloc(bytes, align);
+    }
+    void release(void* p, std::size_t bytes, std::size_t align) noexcept override {
+        released += armed ? 1 : 0;
+        tr::mem::heap_source().release(p, bytes, align);
+    }
+    bool armed = false;
+    int served = 0;
+    int refused = 0;
+    int released = 0;
+};
+
+/**
+ * @brief #3207: a newcomer whose session the slot table cannot hold (its growth refused) is
+ *        refused as the cap refuses one: closed, its session unmade, counted in
+ *        `peers_refused`.
+ */
+void test_server_table_refusal_is_counted() {
+    std::printf("TCP transport — a slot-table growth refusal is counted:\n");
+    serve_one_source_t state;
+    tr::net::tcp_server_transport_t server(0, {.memory = {.state = &state}, .max_peers = 8});
+    check(server.ok(), "  server bound on the test state store");
+    state.armed = true;  // the newcomer's session is served, the table's growth refused
+    const raw_client_t client(server.local_port());
+    const auto deadline = std::chrono::steady_clock::now() + 2s;
+    while (server.peers_refused() < 1 && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::sleep_for(10ms);
+    check(state.served == 1 && state.refused == 1, "  the session drawn, the growth refused");
+    check(server.peers_refused() == 1, "  counted in peers_refused");
+    check(state.released == 1, "  and the session unmade");
+    std::size_t open = 0;
+    server.enumerate_peers([&](std::string_view) { ++open; });
+    check(open == 0, "  nothing half-built in the table");
+}
+
+/**
  * @brief The max_peers deployment cap (RFC-0006 injected bound) + the FLAT
  *        (non-peer-named) surface: a peer beyond the cap is refused cleanly
  *        (its connection closes — no handshake exists to fail), a departure
@@ -2059,6 +2127,8 @@ int main() {
     test_config_constructed_tcp();
     test_server_multi_peer_bus();
     test_server_max_peers_cap();
+    test_server_cap_refusal_is_counted();
+    test_server_table_refusal_is_counted();
     test_flat_server_down_only_on_last_session();
     test_flat_server_inbound_peer_only_inside_a_delivery();
     test_flat_server_rejects_peer_receiver();
