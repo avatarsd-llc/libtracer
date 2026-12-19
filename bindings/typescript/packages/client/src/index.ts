@@ -36,6 +36,8 @@ export {
   firstChild,
   pathSegments,
   PACKED_ESCAPE_LEN,
+  PAIR_ESCAPE_KIND,
+  learnedChain,
   DELIVERY_DURABILITY_REQUEST,
   DELIVERY_CLASS,
   deliveryClassBits,
