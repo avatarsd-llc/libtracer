@@ -82,6 +82,7 @@
 #include "libtracer/wait.hpp"
 #include "link_tally.hpp"
 #include "platform.hpp"
+#include "sdkconfig.h"
 
 namespace {
 
@@ -100,6 +101,9 @@ using tr::wire::type_t;
 /** @brief The device's UDP listener port (the host peer dials it over loopback). */
 constexpr std::uint16_t kNodePort = 47301;
 
+// The WebSocket server is its own option (LIBTRACER_WS_SERVER): a build that trims it out, as the
+// CI trim overlay does with the WebSocket plane, has no server, so no page and no probe of it.
+#if defined(CONFIG_LIBTRACER_WS_SERVER)
 /** @brief The device's WebSocket and HTTP port: one port, one origin for both. */
 constexpr std::uint16_t kWebPort = 47380;
 
@@ -118,6 +122,27 @@ void serve_page(void*, int fd, std::span<const std::byte>) {
     (void)::send(fd, kPage.data(), kPage.size(), 0);
     ::close(fd);
 }
+
+/** @brief A plain GET on the WebSocket port: what the node's HTTP answered. */
+std::string fetch_page() {
+    const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return {};
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(kWebPort);
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    std::string out;
+    if (::connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0) {
+        constexpr std::string_view kGet = "GET / HTTP/1.1\r\nHost: node\r\n\r\n";
+        (void)::send(fd, kGet.data(), kGet.size(), 0);
+        char buf[128];
+        for (ssize_t n; (n = ::recv(fd, buf, sizeof(buf), 0)) > 0;)
+            out.append(buf, static_cast<std::size_t>(n));
+    }
+    ::close(fd);
+    return out;
+}
+#endif
 
 // The project CMakeLists.txt binds the router's frame observer through the component (#2595).
 static_assert(std::is_same_v<tr::graph::config_t::frame_observer_t, full_node::link_tally_t>,
@@ -339,6 +364,7 @@ struct device_node_t {
      */
     transport_vertex_t net{graph, router, "/net", &rx_pool};
 
+#if defined(CONFIG_LIBTRACER_WS_SERVER)
     /** @brief The node's wait module: the application's task below runs it, and every
      *         WebSocket session is read, answered and written on that task. */
     tr::net::wait_module_t wait;
@@ -347,6 +373,7 @@ struct device_node_t {
         kWebPort, tr::net::ws_server_config_t{.wait = &wait, .http = {.fn = &serve_page}}};
     /** @brief The application's task that drives @ref wait. */
     std::thread web_task{[this] { wait.run(); }};
+#endif
 
     std::optional<tr::graph::vertex_handle_t> sensor;
 
@@ -381,26 +408,6 @@ struct device_node_t {
 };
 
 /** @name the host-peer probe (the self-proof CI runs) */
-
-/** @brief A plain GET on the WebSocket port: what the node's HTTP answered. */
-std::string fetch_page() {
-    const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
-    if (fd < 0) return {};
-    sockaddr_in addr{};
-    addr.sin_family = AF_INET;
-    addr.sin_port = htons(kWebPort);
-    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    std::string out;
-    if (::connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0) {
-        constexpr std::string_view kGet = "GET / HTTP/1.1\r\nHost: node\r\n\r\n";
-        (void)::send(fd, kGet.data(), kGet.size(), 0);
-        char buf[128];
-        for (ssize_t n; (n = ::recv(fd, buf, sizeof(buf), 0)) > 0;)
-            out.append(buf, static_cast<std::size_t>(n));
-    }
-    ::close(fd);
-    return out;
-}
 
 int run_host_probe(device_node_t& dev) {
     std::printf("host peer: dialing the device node over real datagrams (127.0.0.1:%u)\n",
@@ -527,11 +534,13 @@ int run_host_probe(device_node_t& dev) {
     check(full_node::link_tally_t::frames.load(std::memory_order_relaxed) != 0,
           "the bound config_t::frame_observer_t observed inbound frames");
 
+#if defined(CONFIG_LIBTRACER_WS_SERVER)
     // 5) The node's HTTP on its WebSocket port (#2152): a plain GET reaches the application's
     //    handler on the server's driving task, and its page comes back.
     check(dev.web.ok(), "the WebSocket server listens");
     check(fetch_page().ends_with("full node\n"),
           "a GET on the WebSocket port is answered by the application's page");
+#endif
 
     return g_failures;
 }
@@ -611,16 +620,20 @@ extern "C" void app_main(void) {
     // as is a served one that owes bytes and moved none. Once a second is well inside the half
     // window the check needs.
     std::uint32_t v = 23;
+#if defined(CONFIG_LIBTRACER_WS_SERVER)
     const auto start = std::chrono::steady_clock::now();
+#endif
     while (true) {
         (void)dev.write_sensor(v++);
         std::this_thread::sleep_for(1s);
         dev.graph.collect();
+#if defined(CONFIG_LIBTRACER_WS_SERVER)
         const auto now =
             static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
                                            std::chrono::steady_clock::now() - start)
                                            .count());
         constexpr std::uint64_t kWindow = tr::net::kWsAuthWindow;
         (void)dev.web.sweep(now, now > kWindow ? now - kWindow : 0);
+#endif
     }
 }
