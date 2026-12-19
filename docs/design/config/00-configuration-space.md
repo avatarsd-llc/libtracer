@@ -216,7 +216,7 @@ type-erasure bloat and template-instantiation bloat alike.
 Every knob is overridden the same way — as a member of the fragment's traits type. The column
 below names the member; a knob the fragment does not state keeps the default beside it.
 
-The **ESP-IDF column is that component's fragment**: it derives six knobs from its Kconfig
+The **ESP-IDF column is that component's fragment**: it derives its knobs from its Kconfig
 values and chip facts and writes them into a generated `libtracer/config_override.hpp`, listed
 ahead of `core/include` on the component's include path. Everything the column calls *inherited*
 is a knob the fragment does not state at all (#1244).
@@ -257,14 +257,13 @@ went in #2247, since a stale one now gets the same answer or only counters. The 
 list were deleted with the template (#1142).
 
 Each is documented at its declaration with what it costs and when to move it; that header is
-the reference, not this table. What matters here is the shape: **seventeen knobs, all named, all
-finite.** Four are counts (`kVertexLockStripes`, `kHazardReaderSlots`, `kEdgePinSlots`,
-`kSlabClassCap`), one is a padding width, one is a per-target RAM ceiling, three are sizes
-(the slab pool's size-class table `kSizeClasses`, its base slab
-`kSlabBytes` and the MCU static arena `kArenaBytes`), one chooses the default root (`kSlabPool`: the host slab pool or the MCU static arena), two are type
-bindings, one is a
-target fact rather than a preference, and two — `kBusLinks`, below, and `kSelfHealLinks` (the
-RFC-0014 S5 link-liveness engine, #1470) — state whether a *module* is present at all. `kSpinWaitSafe` says whether a task on this target may spin
+the reference, not this table. What matters here is the shape: **every knob is named and
+finite**, and the table's *kind* column sorts them: counts, a padding width, a per-target RAM
+ceiling, sizes, the default root's choice (`kSlabPool`: the host slab pool or the MCU static
+arena), policy-type bindings, target facts rather than preferences, module presence,
+instrumentation, and a capability. The module-presence pair — `kBusLinks`, below, and
+`kSelfHealLinks` (the RFC-0014 S5 link-liveness engine, #1470) — states whether a *module* is
+present at all. `kSpinWaitSafe` says whether a task on this target may spin
 for a lock another task holds, and the guard in `mem_pool.hpp` reads it to refuse
 `synchronized_pool_t<spin_sync_t>` where the answer is no (#1158). The memory-ordering fact
 that used to sit beside it, `kWeaklyOrdered`, was removed (#1717): the guard in `vertex.hpp`
@@ -281,7 +280,7 @@ supplies (#1664). `kFaultInjection` is its twin for the test-only fault-injectio
 (`probe_fail_hook_t::hook` and three transport seams): closed out, the default allocation path carries
 no hook branch and no hook variable reaches the archive (#1719).
 
-Several of the seventeen carry no build-system variable at all. `kMaxVertexBytes64` / `kMaxVertexBytes32`,
+Several knobs carry no build-system variable at all. `kMaxVertexBytes64` / `kMaxVertexBytes32`,
 `kSizeClasses`, `kSlabPool`, `kSlabBytes` and `kSlabClassCap` are preset members: an application moves them by declaring its own
 traits type, not by passing `-D`.
 

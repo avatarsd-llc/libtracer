@@ -207,10 +207,9 @@ when it did not. Both were counted at the flat seam as oversize.
 
 Four sizing rules follow. §3.1 is where an embedder should apply them:
 
-1. **A slow subscriber costs its own lanes, not the other sessions' delivery.** The 3-session
-   run above shared one TX pool among every session, so a fan-out wider than the pool missed.
-   The WebSocket server holds, per session, one frame on the wire and one ring per lane behind
-   it (§1's TX slot row), so a slow peer sheds or refuses its own frames, counted in
+1. **A slow subscriber costs its own lanes, not the other sessions' delivery.** The WebSocket
+   server holds, per session, one frame on the wire and one ring per lane behind it (§1's TX
+   slot row), so a slow peer sheds or refuses its own frames, counted in
    `drop_stats()`, and nobody else waits for it. A peer that never drains is closed by the
    application's liveness check (`sweep`) and counted in `frozen_closed()`.
 2. **The seam budgets are not the bound; the heap and the task stacks are.** The flat seam never
@@ -519,8 +518,8 @@ Five traps this loop has to name, because each one has produced a wrong size:
 
 Beyond the block sources, the same loop reads: `synchronized_pool_t`'s `in_use()`
 beside `capacity()` for the shared-pool archetype; `transport_t::drop_stats()` for every link kind
-(both ESP WebSocket links answer it, so a kind-agnostic supervisor does not read zero from a
-link that is counting); and `graph_t::delivery_drops()` for the fan-out plane.
+(on ESP-IDF the WebSocket server and the WebSocket client link answer it too, so a
+kind-agnostic supervisor does not read zero from a link that is counting); and `graph_t::delivery_drops()` for the fan-out plane.
 
 **When the designated pressure point is remote and unacknowledged** — the §3.3 empty-src ingest —
 there is no refusal reply to feed step 5. Recipe A's polled `peak` / `refused` replaces that
@@ -674,8 +673,10 @@ A knob whose overflow changes only cost, such as the rope's inline link count or
   references one frame on the wire and (since #2195) up to `kTxWaitDepth` waiting behind it.
 - The RFC-0027 path-label plane and its `label_not_found()` counter went with RFC-0029 slice S3
   (#2244).
-- Both ESP WebSocket links answer `transport_t::drop_stats()`, so a kind-agnostic supervisor no
-  longer reads zero from a link that was counting.
+- The ESP-IDF WebSocket links came to answer `transport_t::drop_stats()`, so a kind-agnostic
+  supervisor no longer reads zero from a link that was counting.
+- The measured 3-session run in §3.1 shared one TX pool among every session, so a fan-out wider
+  than the pool missed; sizing rule 1 holds for the per-session lanes that replaced it.
 :::
 
 ## Where to go next
