@@ -12,7 +12,7 @@
  * against a host fake of `tcp_transport` (fake_esp_transport.hpp). That suite scripts
  * the fake's inbound frames; this one scripts its BLOCKING — a dial that hangs, a dial
  * that fails, a write that parks — because every defect here is a wait nobody bounded.
- * No socket is opened at any layer (#947).
+ * No socket is opened at any layer.
  *
  * The three defects, all on one seam (`write_m_` and `stop_` were treated as if the
  * operations under them were prompt):
@@ -139,7 +139,7 @@ bool wait_until(pred_t pred, std::chrono::milliseconds limit) {
  * `esp_ws_client_link.cpp` reads `CONFIG_ESP_TASK_WDT_TIMEOUT_S` when sdkconfig.h
  * defines it and falls back to IDF's own Kconfig default otherwise. There is no
  * sdkconfig on the host, so this build takes the fallback — five seconds. The same
- * fallback `twai_link.cpp` and `httpd_ws_link.cpp` take in their host suites.
+ * fallback `twai_link.cpp` takes in its host suite.
  */
 constexpr long long kHostWdtMs = 5000;
 

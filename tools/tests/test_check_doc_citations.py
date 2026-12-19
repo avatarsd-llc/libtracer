@@ -136,6 +136,12 @@ class HistoricalGenreTest(unittest.TestCase):
                     "docs/research/2026-07-04-architecture-deepening-review.md"):
             self.assertTrue(cdc.is_historical(rel), rel)
 
+    def test_a_changelog_of_released_entries_is_historical(self):
+        for rel in ("CHANGELOG.md", "core/CHANGELOG.md",
+                    "integrations/esp-idf/libtracer/CHANGELOG.md"):
+            self.assertTrue(cdc.is_historical(rel), rel)
+        self.assertFalse(cdc.is_historical("core/changelog.d/2152.added.md"))
+
     def test_the_living_doc_surfaces_are_not(self):
         for rel in ("CONTEXT.md", "docs/modules/transport.md", "docs/reference/00-overview.md",
                     "docs/design/allocation-and-backpressure.md", "docs/getting-started.md",
@@ -296,7 +302,7 @@ class SymbolCitationScanTest(unittest.TestCase):
 
     def test_prose_after_a_colon_is_not_a_citation(self):
         # A compiler message in a CHANGELOG: a space follows the colon, so no symbol branch.
-        m = [x for x in cdc.CITATION_RE.finditer("`esp_http_server.h: No such file`")
+        m = [x for x in cdc.CITATION_RE.finditer("`esp_transport.h: No such file`")
              if x.group("sympath")]
         self.assertEqual(m, [])
 

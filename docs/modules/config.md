@@ -248,14 +248,6 @@ plane read their own spellings, so that neither L0 nor `tr::net` has to name an 
 :project: libtracer
 ```
 
-```{doxygenvariable} tr::net::kRxDrainFrames
-:project: libtracer
-```
-
-```{doxygenvariable} tr::net::kRxDrainBytes
-:project: libtracer
-```
-
 ### The selectable policies
 
 ```{doxygenstruct} tr::graph::allow_only_policy_t

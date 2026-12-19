@@ -98,9 +98,9 @@ namespace tr::net {
  * a consumer: only the minting link knows what an index means, and a consumer may only compare
  * handles, hash them, and hand them back.
  *
- * **It is not a session reference.** A session ref (`httpd_ws_link_t::session_ref_t`,
- * #1146/#1262) is ONE SUPPLIER of a handle, not the handle itself: an announce-census CAN
- * peer has no session at all and still needs a stable link key, so the handle is the general
+ * **It is not a session reference.** A session ref (a server slot's index and
+ * generation, #1146/#1262) is ONE SUPPLIER of a handle, not the handle itself: an announce-census
+ * CAN peer has no session at all and still needs a stable link key, so the handle is the general
  * concept and the session ref produces one.
  *
  * **It does not carry the subject.** A per-peer auth subject is DERIVED from the handle at
@@ -172,8 +172,8 @@ inline constexpr char kTenancySeparator = '~';
 
 /**
  * @brief The slot index session name @p name spells, `p<slot>` with or without its `~<gen>`:
- *        the inverse of the one spelling both slot servers write (`slot_server_t` and the
- *        ESP httpd link); nullopt for any other name (`n<node>`, a registered name).
+ *        the inverse of the one spelling `slot_server_t` writes; nullopt for any other name
+ * (`n<node>`, a registered name).
  *
  * How the router finds a slot's tenancy word from an anchor keyed by its slot name (#2234).
  * Leading zeros and values past `u32` are refused rather than folded: no speller writes them.

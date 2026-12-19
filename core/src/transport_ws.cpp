@@ -32,9 +32,23 @@
 #include "libtracer/ws_assembler.hpp"
 #include "libtracer/ws_framing.hpp"
 
+// ESP-IDF's getrandom never blocks and defines no flag for it; the C library's needs one.
+#ifndef GRND_NONBLOCK
+#define GRND_NONBLOCK 0
+#endif
+
 namespace tr::net {
 
 namespace {
+
+/**
+ * @brief The most frames one header-first read of a session completes (#3154): the body in
+ *        progress, then whole frames inside the header slot it reads past it, each at least a
+ *        masked client frame's 2 + 4 header bytes.
+ */
+constexpr int kFramesPerRead = 1 + static_cast<int>(ws::kMaxClientFrameHeader / (2 + 4));
+static_assert(kFramesPerRead <= kEgressControlDepth,
+              "the replies one read provokes must fit the control lane, or one is shed (#3154)");
 
 /**
  * @brief What a CLOSE reply carries (RFC 6455 §5.5.1, #3126): the status code of the CLOSE it
@@ -180,11 +194,14 @@ struct ws_server_transport_t::session_t : slot_server_t::session_base_t {
     session_t(mem::block_source_t& src, mem::block_source_t& rx) noexcept
         : hs_buf(src), assembler(rx) {}
     mem::bytes_t hs_buf; /**< @brief HTTP Upgrade request accumulation. */
-    /** @brief Frame ingress (ADR-0087 §1): no stream buffer, the body lands in its segment. */
-    frame_ingress_t<ws::kMaxClientFrameHeader> ingress;
-    ws_rx_frame_t frame;      /**< @brief The header of the frame being received. */
-    ws_assembler_t assembler; /**< @brief RFC 6455 fragment reassembly. */
-    peer_endpoint_t endpoint; /**< @brief The directed facade `peer_link` returns. */
+    /** @brief Frame ingress (ADR-0087 §1): no stream buffer, the body lands in its segment.
+     *         No read-ahead, so one read completes at most @ref kFramesPerRead frames, and a
+     *         pass stops reading once the session's egress holds a frame (#3154). */
+    frame_ingress_t<ws::kMaxClientFrameHeader, 0> ingress;
+    ws_rx_frame_t frame;         /**< @brief The header of the frame being received. */
+    ws_assembler_t assembler;    /**< @brief RFC 6455 fragment reassembly. */
+    peer_endpoint_t endpoint;    /**< @brief The directed facade `peer_link` returns. */
+    session_counters_t counters; /**< @brief This tenancy's traffic (#2152). */
 };
 
 /**
@@ -203,23 +220,30 @@ struct ws_server_transport_t::framing_t {
      *         what stops a declared 64-bit length from naming the receiver's memory, so it
      *         must be the live answer, not a snapshot. */
     [[nodiscard]] std::size_t cap() const {
-        return length_prefix_framer_t::effective_cap(*link.backend_, link.max_frame_);
+        const std::size_t live =
+            length_prefix_framer_t::effective_cap(*link.backend_, link.max_frame_);
+        // A pending session carries only its credential (#2152).
+        return s.pending.load(std::memory_order_relaxed) ? std::min(live, kWsPendingMaxMessage)
+                                                         : live;
     }
-    /** @brief Count a frame that broke the rules. */
-    void malformed() const { link.drops_.count_malformed_rx(); }
-    /** @brief Count a body the source refused. */
-    void dropped() const { link.drops_.count_dropped_rx(); }
+    /** @brief Count a frame that broke the rules; a pending session's in its own counter. */
+    void malformed() const {
+        link.drops_.count_malformed_rx();
+        link.oversize_.fetch_add(s.pending.load(std::memory_order_relaxed) ? 1U : 0U,
+                                 std::memory_order_relaxed);
+    }
+    /** @brief Count a body the source refused, the link's and the session's. */
+    void dropped() const {
+        link.drops_.count_dropped_rx();
+        s.counters.rx_drops.fetch_add(1, std::memory_order_relaxed);
+    }
 
     /** @brief Send one control frame built on the STACK: the payload is <= 125 bytes, so it
      *         cannot fail to be built (#848). Through the session's egress like any other
      *         frame (#2144): never a wait on the driving thread, and never interleaved with a
      *         frame in flight. */
     void reply(ws::opcode_t op, std::span<const std::byte> payload) const {
-        std::array<std::byte, ws::kMaxServerControlFrame> frame_bytes{};
-        const std::size_t len = ws::encode_server_control(frame_bytes, op, payload);
-        const ::iovec v{frame_bytes.data(), len};
-        link.send_session(s, std::span<const ::iovec>(&v, 1), nullptr, {},
-                          s.gen_seq.load(std::memory_order_relaxed));
+        link.control(s, op, payload);
     }
     /** @brief Answer a PING with a PONG carrying its payload. */
     void pong(std::span<const std::byte> payload) const { reply(ws::opcode_t::PONG, payload); }
@@ -248,12 +272,19 @@ struct ws_server_transport_t::framing_t {
      * `dropped_rx`.
      */
     void hand_up(tr::view::rope_t message) const {
+        // A pending session's messages reach its auth hook, and nothing else (#2152).
+        if (s.pending.load(std::memory_order_relaxed))
+            return link.authenticate(s, std::move(message));
         link.delivering_ = s.handle;
+        const auto bytes = static_cast<std::uint32_t>(message.total_length());
         const bool delivered =
             link.bus_mode()
                 ? link.deliver_to_peer_rope(s.handle, std::move(message), *link.backend_)
                 : link.rx_.deliver_rope(std::move(message), *link.backend_);
         link.drops_.count_dropped_rx(static_cast<std::size_t>(!delivered));
+        (delivered ? s.counters.rx_frames : s.counters.rx_drops)
+            .fetch_add(1, std::memory_order_relaxed);
+        s.counters.rx_bytes.fetch_add(delivered ? bytes : 0U, std::memory_order_relaxed);
         link.delivering_ = {};
     }
 };
@@ -265,6 +296,9 @@ ws_server_transport_t::ws_server_transport_t(std::uint16_t bind_port,
       backend_(config.memory.rx) {
     max_frame_ = length_prefix_framer_t::configured_cap(config.max_frame);  // tighten-only (#1035)
     max_handshake_ = handshake_cap(config.max_handshake);                   // tighten-only (#934)
+    http_ = config.http;
+    admission_ = config.admission;
+    auth_ = config.auth;
     if (!bind_listen(bind_port)) return;
     // A refused poll-loop spawn (#2288) leaves the listener inert: ok() false.
     if (!serve(config.recv_stack, config.memory.stack_or_default())) close_listen();
@@ -300,9 +334,14 @@ bool ws_server_transport_t::on_accept(session_base_t& base, int fd) {
     s.hs_buf.clear();
     s.ingress.reset();
     s.assembler.reset();
+    for (std::atomic<std::uint32_t>* c :
+         {&s.counters.rx_frames, &s.counters.rx_bytes, &s.counters.rx_drops, &s.counters.tx_frames,
+          &s.counters.tx_bytes, &s.counters.tx_drops})
+        c->store(0, std::memory_order_relaxed);  // a new tenancy has moved nothing
     // A WS slot is published NOT-open: its 101 has not been written yet, so nothing may
-    // send on it. `on_readable` opens it once the response is out — the handshake
-    // variance, localised here and there alone.
+    // send on it. `read_handshake` opens it once the response is out — the handshake
+    // variance, localised here and there alone — and leaves it pending while it owes a
+    // credential.
     return false;
 }
 
@@ -379,10 +418,12 @@ void ws_server_transport_t::send_record(session_base_t* to,
     // Every idle peer writes this ONE gather (read-only, #932), and a peer that has to wait
     // gets one shared frame of it in that vertex's ring; sheds and stalls are counted.
     const std::span<const ::iovec> rec(vec, n);
+    // Every session here is a session_t: its counters are named with no dispatch.
+    const auto counters = [](session_base_t& s) { return &static_cast<session_t&>(s).counters; };
     if (to == nullptr)
-        broadcast(rec, value, lane, tenancy);
-    else
-        send_session(*to, rec, value, lane, tenancy);  // shed unless it is still this generation
+        broadcast(rec, value, lane, tenancy, counters);
+    else  // shed unless it is still this generation
+        send_session(*to, rec, value, lane, tenancy, counters(*to));
 }
 
 void ws_server_transport_t::peer_endpoint_t::send(std::span<const std::byte> frame) {
@@ -415,30 +456,97 @@ void ws_server_transport_t::peer_endpoint_t::send(std::span<const std::span<cons
     send_to(0, head, value, lane);
 }
 
-void ws_server_transport_t::on_readable(session_base_t& base, int fd) {
+read_end_t ws_server_transport_t::on_readable(session_base_t& base, int fd) {
     session_t& s = static_cast<session_t&>(base);
+    // The egress opens with the 101: before it, the bytes are the handshake.
+    if (s.egress.closed()) return read_handshake(s, fd);
     framing_t end{*this, s, s.frame, s.assembler};
     ws_framing_t<framing_t> framing{end};
     // Past the 101, frame ingress reads each header first and each body straight into its
-    // exact segment (ADR-0087 §1). Either phase answers false for a peer that closed or broke
-    // the protocol, and both tear down through the one teardown.
-    const bool keep = s.open.load(std::memory_order_relaxed)
-                          ? s.ingress.read(fd, *backend_, framing)
-                          : read_handshake(s, fd);
-    if (!keep) teardown_slot(s);
+    // exact segment (ADR-0087 §1). Each request is answered on this thread, and its reply
+    // waits in the control lane while the socket is full or another sender holds the
+    // session's writer role. So a read starts only while the egress is idle (no writer, no
+    // frame waiting), and one read completes at most kFramesPerRead frames, which that lane
+    // always has room for: no reply is shed. Each read is charged kFramesPerRead of the
+    // pass's credit, so one busy peer takes at most two reads of the driver; the rest waits
+    // for the next pass, and in TCP meanwhile (#3154). An egress busy on another thread
+    // pauses the session's reads on the wait until that writer lets the egress go idle.
+    read_end_t got = read_end_t::MORE;
+    for (int credit = kEgressControlDepth; got == read_end_t::MORE && credit >= kFramesPerRead;
+         credit -= kFramesPerRead) {
+        if (s.egress.busy() && pause_reads_while_busy(s, s.egress)) return read_end_t::DRAINED;
+        got = s.ingress.read(fd, *backend_, framing);
+    }
+    return got;
 }
 
-bool ws_server_transport_t::read_handshake(session_t& s, int fd) {
-    // Opening handshake: the HTTP Upgrade request, read into the slot's request buffer under
-    // the deployment's PRE-AUTH budget. The peer here has completed a TCP connect and nothing
-    // else — no ACL, no subscription, no router — so the buffer never grows past the budget.
-    const std::ptrdiff_t hdr_len = read_header_block(fd, s.hs_buf, max_handshake_, drops_);
-    if (hdr_len <= 0) return hdr_len == 0;
-    const auto hdr_end = static_cast<std::size_t>(hdr_len);
+read_end_t ws_server_transport_t::read_handshake(session_t& s, int fd) {
+    // Opening handshake: read the HTTP Upgrade request straight into the slot's request
+    // buffer until CRLFCRLF, under the deployment's PRE-AUTH budget. The peer here has
+    // completed a TCP connect and nothing else — no ACL, no subscription, no router — so the
+    // buffer never grows past the budget: refuse early, never carefully allocate (#934).
+    const std::size_t have = s.hs_buf.size();
+    if (have == max_handshake_) {
+        // The budget is spent and the request has not ended. Count it, then close — the same
+        // disposition an over-cap frame declaration gets, and for the same reason (#838's
+        // shape, ruled for this path 2026-08-15): backpressure would let the attacker's own
+        // stall hold the slot, and a silent drop would leave the attack invisible to every
+        // counter.
+        drops_.count_malformed_rx();
+        return read_end_t::CLOSED;
+    }
+    const std::size_t room = std::min(max_handshake_ - have, kHandshakeReadBytes);
+    if (!s.hs_buf.resize_for_overwrite(have + room)) {  // the session store refused: shed
+        drops_.count_dropped_rx();
+        return read_end_t::CLOSED;
+    }
+    // Looked at first, then taken up to the request's end only: frames pipelined behind it
+    // stay on the socket for frame ingress, under its per-read bound (#3154).
+    const ssize_t n = ::recv(fd, s.hs_buf.data() + have, room, MSG_PEEK | MSG_DONTWAIT);
+    // Shrinking to what arrived never draws, so it cannot fail.
+    (void)s.hs_buf.resize_for_overwrite(have + static_cast<std::size_t>(std::max<ssize_t>(n, 0)));
+    if (n <= 0) return read_end_of(n);  // 0: the peer closed the TCP connection
+    const std::size_t hdr_end = as_text(s.hs_buf).find("\r\n\r\n");
+    const std::size_t take =
+        hdr_end == std::string_view::npos ? static_cast<std::size_t>(n) : hdr_end + 4 - have;
+    (void)s.hs_buf.resize_for_overwrite(have + take);
+    if (::recv(fd, s.hs_buf.data() + have, take, MSG_DONTWAIT) != static_cast<ssize_t>(take))
+        return read_end_t::FAILED;
+    if (hdr_end == std::string_view::npos) return read_end_t::DRAINED;  // keep accumulating
 
     const std::string_view key =
-        ws::header_value(as_text(s.hs_buf).substr(0, hdr_end), "sec-websocket-key");
-    if (key.empty()) return false;
+        ws::header_value(as_text(s.hs_buf).substr(0, hdr_end + 4), "sec-websocket-key");
+    if (key.empty()) {
+        // Not an upgrade: the raw-HTTP seam (#2152). Off the wait first, so the application
+        // may close the socket at once, then out of the slot, whose teardown then closes
+        // nothing; the request bytes are lent for the call. The slot is emptied under the
+        // peer lock, as teardown un-names one, so a liveness check or close_peer, which hold
+        // it, acts on this fd wholly before the hand-off or finds the slot empty after it.
+        // The wait is left first and apart: the two locks are never held together here.
+        if (http_.fn == nullptr) return read_end_t::CLOSED;
+        waiter().disarm(s);
+        int fd = -1;
+        {
+            const std::lock_guard lock(peers_m_);
+            s.name[0] = '\0';
+            fd = s.fd.exchange(-1, std::memory_order_acq_rel);
+        }
+        http_.fn(http_.ctx, fd, std::span<const std::byte>(s.hs_buf.data(), s.hs_buf.size()));
+        return read_end_t::CLOSED;
+    }
+    // The admission hook sees the request before any reply; unset, every handshake is admitted.
+    const ws_admission_t verdict =
+        admission_.fn == nullptr
+            ? ws_admission_t::ADMIT
+            : admission_.fn(admission_.ctx, fd,
+                            std::span<const std::byte>(s.hs_buf.data(), hdr_end + 4));
+    if (verdict == ws_admission_t::REFUSE) {
+        refused_.fetch_add(1, std::memory_order_relaxed);
+        return read_end_t::CLOSED;
+    }
+    // Served at its 101 unless it owes a credential, or is refused after the upgrade.
+    const bool serve = verdict == ws_admission_t::ADMIT_AUTHENTICATED ||
+                       (verdict == ws_admission_t::ADMIT && auth_.fn == nullptr);
     // Built on the stack: the reply is fixed text plus the 28-character accept value, and
     // the buffer is sized from exactly those pieces, so it cannot come up short.
     static constexpr std::string_view kHead =
@@ -454,27 +562,131 @@ bool ws_server_transport_t::read_handshake(session_t& s, int fd) {
     // wire, so no frame can go ahead of it, and `open` is stored before the reply is
     // written, so every send that follows a peer which has read it finds the slot open.
     // The write never waits: a reply the socket cuts short finishes on writability.
-    const bool first_open = open_session(s, bytes);
+    // The request leaves the slot's buffer before the session opens: an open session's buffer
+    // holds only the subject a credential binds, which peer_subject reads off this thread.
+    s.hs_buf = mem::bytes_t(s.hs_buf.source());
+    const bool first_open = open_session(s, bytes, serve);
     // The seam that makes the line above testable: here the response is out AND the slot
     // is published, so a send that lands in this instant must reach the peer. Move the
     // store below this point and the same probe reads an empty socket — that is the
     // regression this hook exists to redden (`ws_transport_test`, the handshake race).
     ::tr::detail::fire_fault_hook<detail::ws_peer_published_hook_t>();
     // The WS slot's OPEN transition is here, not at accept — so this is where its arrival
-    // seam fires (#1223). Before the pipelined frames are fed, so a session that departs inside the
-    // very first drain still sees its arrival announced ahead of its departure.
-    publish_peer_up(s, first_open);
-    // Bytes pipelined past the header are the start of the frame stream: frame ingress
-    // takes them exactly as if they had come off the socket. On a link being shut down,
-    // where open_session refused to open the slot, they still reach ingress for a slot that
-    // never opened; it announced no arrival.
-    framing_t end{*this, s, s.frame, s.assembler};
-    ws_framing_t<framing_t> framing{end};
-    const bool ok = s.ingress.feed(std::span<const std::byte>(s.hs_buf.data() + hdr_end,
-                                                              s.hs_buf.size() - hdr_end),
-                                   *backend_, framing) >= 0;
-    s.hs_buf = mem::bytes_t(s.hs_buf.source());
-    return ok;
+    // seam fires (#1223), before any frame is read, so a session that departs inside its very
+    // first read still sees its arrival announced ahead of its departure. A pending session
+    // announces itself when its credential is accepted.
+    if (serve) publish_peer_up(s, first_open);
+    if (verdict == ws_admission_t::REFUSE_AFTER_UPGRADE) {
+        refused_.fetch_add(1, std::memory_order_relaxed);
+        close_with(s, admission_.refusal_close_code, true, admission_.refusal_close_reason);
+        return read_end_t::DRAINED;  // torn down once the 101 and the CLOSE are out
+    }
+    return read_end_t::DRAINED;
+}
+
+ws_server_transport_t::stats_t ws_server_transport_t::stats() const noexcept {
+    return {.peers_refused = refused_.load(std::memory_order_relaxed),
+            .auth_rejected = rejected_.load(std::memory_order_relaxed),
+            .auth_expired = expired_.load(std::memory_order_relaxed),
+            .rx_dropped_oversize = oversize_.load(std::memory_order_relaxed),
+            .lost = lost_.load(std::memory_order_relaxed),
+            .cut_frame = cut_.load(std::memory_order_relaxed),
+            .socket_error = error_.load(std::memory_order_relaxed)};
+}
+
+slot_server_t::session_counters_t* ws_server_transport_t::counters_of(
+    session_base_t& s) const noexcept {
+    return &static_cast<session_t&>(s).counters;
+}
+
+void ws_server_transport_t::on_closed(const egress_closed_t& lost, bool error) noexcept {
+    lost_.fetch_add(lost.lost, std::memory_order_relaxed);
+    cut_.fetch_add(lost.cut ? 1U : 0U, std::memory_order_relaxed);
+    error_.fetch_add(!lost.cut && (error || lost.gone) ? 1U : 0U, std::memory_order_relaxed);
+}
+
+std::string_view ws_server_transport_t::peer_subject(peer_handle_t peer,
+                                                     std::span<char> scratch) const {
+    // The bound subject lives in the slot's handshake buffer, empty past the 101 until an
+    // ACCEPT fills it, and written before the session is served: asked on the driving thread
+    // or under peers_m_ for a served session, it is never written meanwhile.
+    if (peer.valid() && peer.index < slots_.size()) {
+        const session_t& s = static_cast<const session_t&>(*slots_[peer.index]);
+        if (s.handle == peer && !s.hs_buf.empty())
+            return std::string_view(reinterpret_cast<const char*>(s.hs_buf.data()),
+                                    s.hs_buf.size());
+    }
+    return slot_server_t::peer_subject(peer, scratch);
+}
+
+void ws_server_transport_t::control(session_t& s, ws::opcode_t op,
+                                    std::span<const std::byte> payload) {
+    // Built on the STACK: the payload is <= 125 bytes, so it cannot fail to be built (#848).
+    // Through the session's egress like any other frame (#2144): never a wait, and never
+    // interleaved with a frame in flight.
+    std::array<std::byte, ws::kMaxServerControlFrame> frame_bytes{};
+    const std::size_t len = ws::encode_server_control(frame_bytes, op, payload);
+    const ::iovec v{frame_bytes.data(), len};
+    send_session(s, std::span<const ::iovec>(&v, 1), nullptr, {},
+                 s.gen_seq.load(std::memory_order_relaxed), &s.counters);
+}
+
+void ws_server_transport_t::close_with(session_t& s, std::uint16_t code, bool shut,
+                                       std::string_view reason) {
+    // The close frame goes first, through the egress (a session that never reached its 101
+    // has none, and is only shut down), and the socket is shut once it is written. The next
+    // pass reads the end and tears the session down. The code, then the reason cut to the
+    // control frame's bound.
+    std::array<std::byte, 2 + kMaxCloseReason> payload{std::byte(code >> 8),
+                                                       std::byte(code & 0xFFU)};
+    std::size_t len = std::min(reason.size(), kMaxCloseReason);
+    // A cut inside a UTF-8 sequence backs off to its first byte: a reason must be valid UTF-8
+    // (RFC 6455 §5.5.1), and a browser fails the connection on one that is not. With no whole
+    // character before the bound, the reason is empty and the code goes alone.
+    while (len > 0 && len < reason.size() &&
+           (static_cast<std::uint8_t>(reason[len]) & 0xC0U) == 0x80U)
+        --len;
+    std::copy_n(reinterpret_cast<const std::byte*>(reason.data()), len, payload.data() + 2);
+    if (!s.egress.closed())
+        control(s, ws::opcode_t::CLOSE, std::span<const std::byte>(payload.data(), 2 + len));
+    if (shut) close_after_flush(s, false);
+}
+
+void ws_server_transport_t::on_closing(session_base_t& base, bool expired) {
+    // Under peers_m_, on the application's thread, before the caller's own shutdown.
+    expired_.fetch_add(expired ? 1U : 0U, std::memory_order_relaxed);
+    close_with(static_cast<session_t&>(base), expired ? kCloseAuthTimeout : kCloseRevoked, false);
+}
+
+void ws_server_transport_t::authenticate(session_t& s, tr::view::rope_t message) {
+    // One whole message, at most kWsPendingMaxMessage bytes; a refused flatten is a shed
+    // message like any other, and the session stays pending.
+    const std::expected<tr::view::view_t, tr::view::flatten_err_t> flat =
+        message.try_materialize(*backend_);
+    if (!flat) return drops_.count_dropped_rx();
+    const ws_auth_result_t r =
+        auth_.fn(auth_.ctx, s.fd.load(std::memory_order_relaxed), flat->bytes());
+    if (!r.reply.empty()) {
+        const std::span<const std::byte> part = r.reply;
+        send_record(&s, std::span<const std::span<const std::byte>>(&part, 1), nullptr, {},
+                    s.gen_seq.load(std::memory_order_relaxed));
+    }
+    if (r.verdict == ws_auth_verdict_t::CONTINUE) return;
+    // An ACCEPT binds its subject into the slot's handshake buffer before the session is
+    // served; one too long, holding a NUL, or refused by the store is answered as a REJECT,
+    // so a subject is never shortened into another one.
+    const bool bound =
+        r.verdict == ws_auth_verdict_t::ACCEPT && r.subject.size() <= kMaxSubjectChars &&
+        std::ranges::none_of(
+            r.subject,
+            [](char c) { return static_cast<unsigned char>(c) < 0x20 || c == '\x7f'; }) &&
+        s.hs_buf.resize_for_overwrite(r.subject.size());
+    if (!bound) {
+        rejected_.fetch_add(1, std::memory_order_relaxed);
+        return close_with(s, kCloseAuthFailed);
+    }
+    std::memcpy(s.hs_buf.data(), r.subject.data(), r.subject.size());
+    publish_peer_up(s, open_session(s, {}, true));
 }
 
 // ---------------------------------------------------------------------------
@@ -790,7 +1002,7 @@ void ws_client_transport_t::on_conn(void* ctx, wait_source_t& /*self*/, std::uin
                 if (!open()) return link.read_upgrade(fd);
                 framing_t end{link, rx.op.frame, rx.op.assembler};
                 ws_framing_t<framing_t> framing{end};
-                return rx.ingress.read(fd, *link.backend_, framing);
+                return rx.ingress.read(fd, *link.backend_, framing) >= read_end_t::DRAINED;
             },
             [&] { return rx.ingress.mid_frame() || (open() && rx.op.assembler.assembling()); }))
         return;

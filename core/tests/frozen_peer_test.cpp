@@ -437,7 +437,16 @@ void test_ws_server() {
     server.send(std::span<const std::byte>(kPrefix16));
     check(server.drop_stats().dropped_tx == shed + 1,
           "  a broadcast it cannot take yet is counted as shed");
-    check(judge(server) == 1, "a peer frozen in its handshake is closed");
+    // Before its 101 the peer is pending (#2152): the auth window judges it, apart from the
+    // check's deadline, and what it sends never extends it. `owes` stamped it at 1.
+    constexpr std::uint64_t kWindow = tr::net::kWsAuthWindow;
+    const std::size_t before = server.frozen_closed();
+    check(server.sweep(kWindow + 1, kWindow - 4) == kWindow + 2,
+          "  a peer in its handshake is due one auth window after its record");
+    check(server.frozen_closed() == before, "  nothing is closed within the window");
+    (void)server.sweep(kWindow + 2, kWindow - 3);
+    check(server.frozen_closed() == before + 1 && server.stats().auth_expired == 1,
+          "a peer stalled in its handshake is closed at the auth window");
     check(sees_close(hs), "it sees the connection go");
     ::close(hs);
     // A real client, open and idle, owes nothing; one that drains every broadcast is kept.

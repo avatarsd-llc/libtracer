@@ -566,9 +566,8 @@ int esp_transport_get_socket(esp_transport_handle_t t) {
     // the historical answer and keeps the suites that do not care about the option seam
     // byte-identical. Opting in does not open, read or write anything: it makes the
     // link's best-effort setsockopt block REACHABLE, and the opting-in target interposes
-    // `setsockopt` so no option reaches the kernel either. Still no POSIX socket anywhere
-    // in this plane (#947) — that ruling is about the transport, and this fake continues
-    // to serve every byte from its own script.
+    // `setsockopt` so no option reaches the kernel either. Still no POSIX socket anywhere:
+    // this fake serves every byte from its own script.
     std::unique_lock<std::mutex> lk(st().m);
     if (st().park_socket) {
         st().socket_parked = true;

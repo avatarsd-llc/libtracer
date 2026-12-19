@@ -79,7 +79,8 @@ TRANSPORT_ROWS = (
     # link_epoch, send_on and peer_route (defaults: no epoch, no session).
     # 2,488 -> 2,476 B (-12): #3127, the datagram goes out through the socket write the
     # endpoint row counts (socket_send_lwip), not a sendto/sendmsg pair of its own.
-    ("datagram (UDP)", ("transport_udp", "builtin_transport_udp"), 2476, None),
+    # 2,476 -> 2,360 B (-116, #2152, ruled): measured on full_node. Static RAM unchanged.
+    ("datagram (UDP)", ("transport_udp", "builtin_transport_udp"), 2360, None),
     # 9,216 -> 9,446 B (#2147): a frame read resumes across readiness turns, so frame ingress is
     # out of line and the connection and listener each gain a callback (maintainer ruling 60).
     # 9,446 -> 9,422 B (#2830): image-only re-pin; no byte from the image, 24 B of old slack.
@@ -104,7 +105,20 @@ TRANSPORT_ROWS = (
     # connection turn finishes a connect in flight, and the sweep reports an abandoned one.
     # 10,054 -> 10,072 B (+18): #2857 review fixes, measured on the landing build: liveness
     # reads the fd on both sides of the dial state. Accepted by the maintainer.
-    ("stream (TCP)", ("transport_tcp", "builtin_transport_tcp"), 10072, None),
+    # 10,072 -> 7,994 B (-2,078, #2152, ruled): The TCP server's read answers how it
+    # ended and its sessions keep no traffic counters. Static RAM unchanged.
+    # 7,994 -> 8,186 B (+192, #2152, ruled): a write that finds the socket dead shuts it and
+    # stops the drain, in the egress the TCP links instantiate. Static RAM unchanged.
+    # 8,186 -> 8,112 B (-74, #2152): the stream read's errno test is the shared classifier,
+    # which compiles into the socket endpoint (see that row). Static RAM unchanged.
+    # 8,112 -> 8,154 B (+42, #3196): frame ingress offers recvmsg only the entries that hold
+    # room, since lwIP refuses an empty one; in both TCP ingress instances. Static RAM
+    # unchanged.
+    # 8,154 -> 8,316 B (+162, #2152 with #2857): no new code. stream_endpoint_t's inline
+    # constructor (162 B) is now linked from the TCP object: the WebSocket client, which
+    # opens its own peer since #2857, has it folded into its own constructor and emits no
+    # copy, so the TCP object's copy is the one kept. The WebSocket object shrank with it.
+    ("stream (TCP)", ("transport_tcp", "builtin_transport_tcp"), 8316, None),
     # 8,896 -> 9,080 B (#2147): the poll loops give way to turn functions, the write-interest
     # arm and disarm, and the thread-per-link fallback's block (maintainer ruling 60).
     # 9,080 -> 9,262 B: ruling 73 (2026-11-11), #2751 teardown fix; follow-up #2801 buys back
@@ -150,12 +164,29 @@ TRANSPORT_ROWS = (
     # sweep abandons it. Component flash +1,218 B, static RAM unchanged.
     # 10,440 -> 10,446 B (+6): #2857 review fixes, measured on the landing build: a teardown
     # resets the fd before the dial state. Accepted by the maintainer.
-    ("socket endpoint (shared by UDP and TCP)", ("posix_endpoint", "socket_send_lwip"), 10446,
+    # 10,446 -> 11,394 B (+948, #2152, ruled): The shared stream server gains the
+    # pending session (sweep, open_session), the close that waits for its last word, the
+    # idle-egress read and the per-session stats walk. Static RAM unchanged.
+    # 11,394 -> 11,376 B (-18, #2152): the session counters are found without a virtual.
+    # 11,376 -> 11,764 B (+388, #2152, ruled): paused reads leave the wait, a dead socket ends
+    # the session, and a close waits out another thread's write. Static RAM unchanged.
+    # 11,764 -> 11,930 B (+166, #2152, ruled with the row above): a sender lifts the read
+    # pause and shuts a closed session inside the writer role. Static RAM unchanged.
+    # 11,930 -> 11,900 B (-30, #2152): with_role claims once and never loops.
+    # 11,900 -> 11,962 B (+62, #2152, ruled): the shared errno classifier for stream reads
+    # compiles into this object instead of the TCP object; TCP plus this row is -12 B net.
+    # Static RAM unchanged.
+    # 11,962 -> 11,996 B (+34, #2152, ruled): the lwIP wait module's run_once, one pass with
+    # the caller's timeout, and run() as its loop. Static RAM unchanged.
+    # 11,996 -> 12,000 B (+4, #2152, ruled): a slot that does not open at accept starts
+    # pending, so the auth window covers its opening request. Static RAM unchanged.
+    ("socket endpoint (shared by UDP and TCP)", ("posix_endpoint", "socket_send_lwip"), 12000,
      None),
     ("CAN (transport_can + TWAI link)", ("transport_can", "twai_link", "socketcan_link_stub"),
      None, "compiled, not linked: full_node creates no CAN connection, so --gc-sections drops it"),
-    ("WebSocket (httpd server + client link)", ("httpd_ws_link", "esp_ws_client_link"),
-     None, "compiled, not linked: full_node creates no WebSocket connection"),
+    ("WebSocket (server + client link)",
+     ("transport_ws", "builtin_transport_ws_listen", "esp_ws_client_link"),
+     None, "pinned on the transport_footprint image"),
     ("Noise link", (), None,
      "not built: header-only, and full_node leaves LIBTRACER_NOISE_CRYPTO_PSA off"),
 )
@@ -186,7 +217,8 @@ FOOTPRINT_PINS = {
     # 14,510 -> 14,524 B (+14): #2910, the session-departure vtable slot. RAM unchanged.
     # 14,524 -> 14,628 B (+104): #3070, the virtuals a link inherits from transport_t:
     # link_epoch, send_on and peer_route (defaults: no epoch, no session).
-    "CAN (transport_can + TWAI link)": 14628,
+    # 14,628 -> 13,464 B (-1,164, #2152, ruled): measured on this image.
+    "CAN (transport_can + TWAI link)": 13464,
     # 33,387 -> 33,513 B: ruling 73 (2026-11-11), #2751 teardown fix; follow-up #2801 buys
     # back ~110 B.
     # 33,513 -> 33,511 B (#2830): image-only re-pin. GCC 15.3.0 adds 2 B (33,509 on 15.2.0),
@@ -266,7 +298,20 @@ FOOTPRINT_PINS = {
     # 35,045 -> 35,103 B (+58, #3109): a dial publishes connected only under write_m_ and while
     # stop_ is clear; a late dial drops its pipelined bytes. Static RAM unchanged (component
     # 50,248 B).
-    "WebSocket (httpd server + client link)": 35103,
+    # 35,103 -> 21,625 B (-13,478, #2152, ruled): Core's WebSocket server replaces the
+    # httpd link; the row is the core server plus the client link.
+    # 21,625 -> 21,611 B (-14, #2152): the session counters are found without a virtual.
+    # 21,611 -> 22,083 B (+472, #2152, ruled): the same three review fixes, and the server
+    # names each session's counters on the send path. Static RAM unchanged.
+    # 22,083 -> 22,081 B (-2, #2152): the handshake read's errno test is the shared classifier.
+    # 22,081 -> 22,223 B (+142, #2152, ruled): the busy refusal's close carries a reason, cut
+    # at a whole UTF-8 character, from the admission seam's refusal_close_reason. Static RAM
+    # unchanged.
+    # 22,223 -> 22,245 B (+22, #3196): the WebSocket server's frame ingress offers recvmsg
+    # only the entries that hold room, since lwIP refuses an empty one. Static RAM unchanged.
+    # 22,245 -> 22,267 B (+22, #2152, ruled): the raw-HTTP hand-off empties its slot under the
+    # peer lock. Static RAM unchanged.
+    "WebSocket (server + client link)": 22267,
 }
 
 

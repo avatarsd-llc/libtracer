@@ -70,6 +70,7 @@
 #include "libtracer/transport_tcp.hpp"
 #include "libtracer/transport_vertex.hpp"
 #include "libtracer/transport_ws.hpp"
+#include "peer_link_by_name.hpp"
 #include "test_support.hpp"
 #include "transport_vertex_test_access.hpp"
 
@@ -130,6 +131,9 @@ struct fake_bus_t : tr::net::transport_t, tr::net::bus_link_t {
     void send(std::span<const std::byte>) override {}
     void send(std::span<const std::span<const std::byte>>) override {}
     tr::net::bus_link_t* bus() override { return this; }
+    tr::net::transport_t* peer_link_of(tr::net::peer_handle_t p) override {
+        return tr::testing::peer_link_by_name(*this, p);
+    }
     tr::net::transport_t* peer_link(std::string_view peer) override {
         return peer == "n7" ? &peer_endpoint : nullptr;
     }

@@ -126,6 +126,11 @@ struct peer_bus_t : tr::net::transport_t, tr::net::bus_link_t {
         ++lookups;
         return name == "p0" ? &peer : nullptr;
     }
+    /** @brief The handle's resolution, counted as a by-name one: the one peer for any valid
+     *         handle. */
+    [[nodiscard]] tr::net::transport_t* peer_link_of(tr::net::peer_handle_t peer_h) override {
+        return peer_h.valid() ? peer_link("p0") : nullptr;
+    }
     /** @brief The one peer this bus exposes, for any valid handle (#1294). */
     [[nodiscard]] std::string_view peer_name(tr::net::peer_handle_t peer_h,
                                              std::span<char>) const override {

@@ -72,33 +72,22 @@ the package and `pio run`s the `framework = espidf` consumer in
 [`tests/packaging/pio_esp32_can/`](../../tests/packaging/pio_esp32_can/). Moving frames
 on a real bus is a separate, still-open sign-off — the job energises no pin.
 
-## No WebSocket on `espressif32`
+## WebSocket on `espressif32`
 
-**A PlatformIO `espressif32` build ships no WebSocket transport at all** (#984, applying
-the #947 maintainer ruling: *ESP-IDF WebSocket must never use POSIX sockets*).
+**A PlatformIO `espressif32` build serves WebSocket with core's `ws_server_transport_t`**
+(#2152, own WebSocket server on lwIP), registered as the built-in `ws_listen` kind. Given the
+node's wait module it owns no task, and lwIP's socket write takes no flag it refuses (#3127,
+lwIP socket write).
 
-- The portable `ws_server_transport_t` / `ws_client_transport_t` pair is **excluded
-  per-environment** by the build hook: on lwIP its scatter-gather egress is rejected
-  (`lwip_sendmsg` returns `EOPNOTSUPP` for `MSG_NOSIGNAL`), so every data frame was
-  silently dropped while the handshake and PING/PONG still worked (#948) — it was a
-  working-looking transport that never delivered data on silicon. The hook generates
-  `register_builtin_transports` there with udp and tcp only, so no dangling reference
-  drags the pair back in. TU selection, no feature macros.
-- The IDF-native replacements (`httpd_ws_link_t` / `esp_ws_client_link_t`) are **not
-  packaged for PlatformIO**: they depend on `esp_http_server` / `esp_websocket_client`,
-  and the latter is an IDF managed component whose availability under PlatformIO's
-  `framework-espidf` is not established. Packaging them is the sanctioned follow-up on
-  #984 once that dependency verifies — and it must update the CI gate alongside.
+- The built-in `ws_dial` kind is **left out** there by the build hook, as the ESP-IDF
+  component leaves it out on a chip; the hook generates `register_builtin_transports` with
+  udp, tcp and ws_listen. TU selection, no feature macros.
+- The IDF-native `esp_ws_client_link_t` dialer is **not packaged for PlatformIO**; dialing
+  WebSocket from an ESP32 uses the [ESP-IDF component](../esp-idf/) packaging (#984,
+  PlatformIO WebSocket plane).
 
-Need WS on an ESP32 today? Use the [ESP-IDF component](../esp-idf/) packaging, which
-ships the native links. Every other transport this package compiles (udp, tcp, can)
-is unaffected, on every platform; non-`espressif32` platforms keep the portable WS
-pair.
-
-The state is CI-gated on the linked fixture image by the same `pio-esp32-can` workflow:
-`tools/check_esp_ws_plane.py --ws-plane none` asserts zero portable-WS **and** zero
-native-link symbols via `nm` (with a symbol-table floor so a stripped ELF cannot pass
-vacuously), plus the object-tree check.
+Every other transport this package compiles (udp, tcp, can) is unaffected, on every platform;
+non-`espressif32` platforms keep the portable WS pair.
 
 ## Files
 

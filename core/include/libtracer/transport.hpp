@@ -154,6 +154,11 @@ class bus_link_t {
      *    `p<slot>~<gen>`, so a recycled slot answers a fresh name and a stale one resolves
      *    nothing. The returned POINTER is still slot-scoped: resolve per use.
      *
+     * The link outlives every send through the pointer: a caller that sends from its own
+     * thread stops sending before the link is destroyed. A router-held link has this from
+     * `remove_child` and `graph_t::collect()`; a caller that keeps the pointer itself must
+     * give it.
+     *
      * @retval nullptr @p peer names no currently-known bus peer.
      */
     [[nodiscard]] virtual transport_t* peer_link(std::string_view peer) = 0;
@@ -180,16 +185,11 @@ class bus_link_t {
      * same way: to the SESSION the handle names, so a departed session's handle names nobody
      * once its slot is reused. The same resolve-per-use rule holds.
      *
-     * The default IS that composition, so a kind that overrides nothing behaves exactly as
-     * before. A kind whose table is indexed by the handle overrides it to skip the name.
+     * Every kind indexes its table by the handle, so no name is formatted or parsed (#2152).
      *
      * @retval nullptr @p peer names no currently-known bus peer.
      */
-    [[nodiscard]] virtual transport_t* peer_link_of(peer_handle_t peer) {
-        std::array<char, kPeerNameChars> scratch{};
-        const std::string_view name = peer_name(peer, scratch);
-        return name.empty() ? nullptr : peer_link(name);
-    }
+    [[nodiscard]] virtual transport_t* peer_link_of(peer_handle_t peer) = 0;
 
     /**
      * @brief Close one peer's connection by NAME, freeing its slot for reuse.
@@ -239,10 +239,12 @@ class bus_link_t {
      */
     [[nodiscard]] virtual bool peer_named() const noexcept { return true; }
 
-    /** @brief The peer-departure notifier fn: (ctx, the departed peer's HANDLE, its NAME).
-     *         The handle is the one minted at arrival and is RETIRED by this call — after
-     *         it the link may hand the same index back at a higher generation. */
-    using peer_down_fn_t = void (*)(void* ctx, peer_handle_t handle, std::string_view peer);
+    /** @brief The peer-departure notifier fn: (ctx, the departed peer's HANDLE, its NAME, the
+     *         frames its session still held as it closed, which it lost: #3154). The handle
+     *         is the one minted at arrival and is RETIRED by this call — after it the link may
+     *         hand the same index back at a higher generation. */
+    using peer_down_fn_t = void (*)(void* ctx, peer_handle_t handle, std::string_view peer,
+                                    std::uint32_t lost);
 
     /**
      * @brief Register the peer-departure notifier — the bus half of the link-teardown
@@ -407,15 +409,17 @@ class bus_link_t {
     }
 
     /**
-     * @brief Fire the peer-departure notifier for @p peer (no-op when none installed).
+     * @brief Fire the peer-departure notifier for @p peer (no-op when none installed), with
+     *        the @p lost frames its session held as it closed.
      *
      * The bus adapter calls this from the thread that OBSERVED the departure, after its
      * own slot bookkeeping is done and with none of its internal locks held — the
      * notifier re-enters the routing plane (router → graph), which takes graph locks.
      */
-    void notify_peer_down(peer_handle_t handle, std::string_view peer) const {
+    void notify_peer_down(peer_handle_t handle, std::string_view peer,
+                          std::uint32_t lost = 0) const {
         const peer_down_fn_t fn = peer_down_fn_.load(std::memory_order_acquire);
-        if (fn != nullptr) fn(peer_down_ctx_.load(std::memory_order_relaxed), handle, peer);
+        if (fn != nullptr) fn(peer_down_ctx_.load(std::memory_order_relaxed), handle, peer, lost);
     }
 
     /**
@@ -465,7 +469,7 @@ struct link_memory_t {
      * @brief The RX memory seam (ADR-0042 §2): each inbound frame is read into a segment drawn
      *        from it. Exhaustion is backpressure — the frame is dropped and counted, never an
      *        OOM. Default: the process net sub-pool (#1777). A kind whose zero-copy delivery is
-     *        opt-in (the ESP-IDF `httpd_ws_link_t`) defaults it to null, meaning "borrowed
+     *        opt-in (the ESP-IDF `esp_ws_client_link_t`) defaults it to null, meaning "borrowed
      *        delivery".
      */
     mem::mem_backend_t* rx = &mem::net_backend();
@@ -547,7 +551,7 @@ enum class drop_cause_t : std::uint8_t {
  * @ref drop_tally_t and answers with its snapshot. A transport that
  * does not count a given class leaves it zero. Named `drop_stats`, not `stats`: a
  * platform link may already publish a RICHER, kind-specific stats block of its own
- * (`httpd_ws_link_t::stats()`), and this seam is only the shed-frame subset every
+ * (`ws_server_transport_t::stats()`), and this seam is only the shed-frame subset every
  * kind can answer.
  *
  * Monotonic since construction, sampled without synchronization: the three fields

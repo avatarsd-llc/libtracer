@@ -1847,7 +1847,7 @@ class fwd_router_t {
      * no live anchor and nothing to do. Then it registers (or REVIVES, at the same slot, one
      * generation up) the anchor vertex for `:<mount>/<slot>`, after storing @p handle in the word.
      *
-     * Fired ONLY by an accepting listener (`slot_server_t` and the ESP httpd link), never by
+     * Fired ONLY by an accepting listener (`slot_server_t`), never by
      * an announce-census bus, so CAN peers keep ADR-0044 §Decision 1 in full force and grow
      * no vertices at all. Runs on the transport's driving thread with no transport lock held.
      */

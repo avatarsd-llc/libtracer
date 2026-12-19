@@ -39,6 +39,7 @@
 #include <utility>
 
 #include "libtracer/tracer.hpp"
+#include "peer_link_by_name.hpp"
 #include "test_support.hpp"
 
 namespace {
@@ -236,6 +237,9 @@ class bus_capable_link_t final : public tr::net::transport_t, public tr::net::bu
     void send(std::span<const std::span<const std::byte>>) override {}
     [[nodiscard]] tr::net::bus_link_t* bus() override { return this; }
     void enumerate_peers(const peer_visitor_t& visit) const override { visit("p0"); }
+    tr::net::transport_t* peer_link_of(tr::net::peer_handle_t p) override {
+        return tr::testing::peer_link_by_name(*this, p);
+    }
     [[nodiscard]] tr::net::transport_t* peer_link(std::string_view peer) override {
         return peer == "p0" ? this : nullptr;
     }

@@ -53,6 +53,10 @@ static_assert(alignof(wait_source_t*) >= std::atomic_ref<wait_source_t*>::requir
               "the list link must meet std::atomic_ref's required alignment");
 
 namespace {
+/** @brief The module the calling thread is driving (inside its @ref wait_module_t::run), or
+ *         null: a change made there needs no doorbell. */
+thread_local const wait_module_t* g_driving = nullptr;
+
 /** @brief @p s 's list link, as the atomic both the lock holder and the driver use. */
 std::atomic_ref<wait_source_t*> link_of(wait_source_t& s) noexcept {
     return std::atomic_ref<wait_source_t*>(s.next);
@@ -100,7 +104,7 @@ std::uint8_t ready_of(int fd, const fd_set& rd, const fd_set& wr) noexcept {
 wait_module_t::wait_module_t() noexcept : fd_{open_doorbell(), -1} { fd_[1] = fd_[0]; }
 
 wait_module_t::~wait_module_t() {
-    if (fd_[0] >= 0) ::close(fd_[0]);
+    ::close(fd_[0]);  // -1 when the doorbell never opened: EBADF, nothing closed
 }
 
 bool wait_module_t::attach(wait_source_t& s) noexcept {
@@ -131,8 +135,10 @@ void wait_module_t::disarm(wait_source_t& s) noexcept {
         for (wait_source_t* p = head_; p != &s; p = link_of(*p).load(std::memory_order_relaxed))
             at = p;
         wait_source_t* const after = link_of(s).load(std::memory_order_relaxed);
-        if (at == nullptr) head_ = after;
-        if (at != nullptr) link_of(*at).store(after, std::memory_order_relaxed);
+        if (at == nullptr)
+            head_ = after;
+        else
+            link_of(*at).store(after, std::memory_order_relaxed);
         s.attached.store(false, std::memory_order_relaxed);
         gen_.fetch_add(1);  // seq_cst: the other half of fire_marked's handshake
     }
@@ -144,14 +150,29 @@ void wait_module_t::detach(wait_source_t& s) noexcept {
     await_quiet(s);
 }
 
+namespace {
+/** @brief Flip @p bit of @p s 's interest to @p on ; true iff it moved. seq_cst. */
+bool flip_interest(wait_source_t& s, std::uint8_t bit, bool on) noexcept {
+    const std::uint8_t was =
+        on ? s.interest.fetch_or(bit) : s.interest.fetch_and(static_cast<std::uint8_t>(~bit));
+    return ((was & bit) != 0) != on;
+}
+}  // namespace
+
 void wait_module_t::want_write(wait_source_t& s, bool on) noexcept {
-    if (s.write.exchange(on, std::memory_order_acq_rel) != on) ring();
+    if (flip_interest(s, wait_source_t::kWrite, on)) ring();
 }
 
-void wait_module_t::run() noexcept {
+void wait_module_t::pause_reads(wait_source_t& s, bool on) noexcept {
+    if (flip_interest(s, wait_source_t::kReadsPaused, on)) ring();
+}
+
+bool wait_module_t::run_once(std::uint32_t timeout_ms) noexcept {
+    if (stopping_.load()) return false;
     const callback_thread_scope_t delivering;
-    std::unique_lock lock(m_);
-    while (!stopping_.load()) {
+    g_driving = this;
+    {
+        std::unique_lock lock(m_);
         // Rebuild under the lock, where the list changes: the sets are the doorbell and every
         // attached socket, with write interest where it is armed.
         const std::uint32_t seen = gen_.load();
@@ -165,16 +186,21 @@ void wait_module_t::run() noexcept {
         for (wait_source_t* s = first; s != nullptr;
              s = link_of(*s).load(std::memory_order_relaxed)) {
             const int fd = s->fd.load(std::memory_order_relaxed);
-            FD_SET(fd, &rd);
-            if (s->write.load(std::memory_order_acquire)) FD_SET(fd, &wr);
+            const std::uint8_t i = s->interest.load(std::memory_order_acquire);
+            if (s->reads(i)) FD_SET(fd, &rd);
+            if ((i & wait_source_t::kWrite) != 0) FD_SET(fd, &wr);
             top = std::max(top, fd);
         }
         lock.unlock();
-        int left = ::select(top + 1, &rd, &wr, nullptr, nullptr);
+        // The caller's timeout, read from no clock: a pass that finds nothing ready returns.
+        ::timeval tv{.tv_sec = static_cast<decltype(tv.tv_sec)>(timeout_ms / 1000U),
+                     .tv_usec = static_cast<decltype(tv.tv_usec)>(timeout_ms % 1000U * 1000U)};
+        int left = ::select(top + 1, &rd, &wr, nullptr, &tv);
         // A socket closed while still attached fails the whole wait (EBADF): each source then
         // hears whether its own socket is the bad one, as a hang-up its read reports, so a
-        // link that broke the detach-before-close rule is told rather than spun on.
-        const bool failed = left < 0 && errno != EINTR;
+        // link that broke the detach-before-close rule is told rather than spun on. An
+        // interrupted wait is judged the same way: a socket that is still open reports nothing.
+        const bool failed = left < 0;
         if (left > 0 && FD_ISSET(fd_[0], &rd)) {
             --left;
             char drain[16];
@@ -185,8 +211,8 @@ void wait_module_t::run() noexcept {
         // still ready come back next pass. Each source is read only under its firing mark, so
         // a detach of it has either stopped this walk or waits for it; its successor is taken
         // before its callback runs, which may detach it. `select` counted the ready bits, so the
-        // walk ends at the last one.
-        for (wait_source_t* s = first; s != nullptr && (left > 0 || failed);) {
+        // walk ends at the last one; a failed wait counts below zero and never reaches it.
+        for (wait_source_t* s = first; s != nullptr && left != 0;) {
             wait_source_t* next = nullptr;
             const bool live = fire_marked(*s, seen, [&] {
                 next = link_of(*s).load(std::memory_order_relaxed);
@@ -201,8 +227,9 @@ void wait_module_t::run() noexcept {
             if (!live) break;
             s = next;
         }
-        lock.lock();
     }
+    g_driving = nullptr;
+    return true;
 }
 
 void wait_module_t::stop() noexcept {
@@ -211,6 +238,9 @@ void wait_module_t::stop() noexcept {
 }
 
 void wait_module_t::ring() noexcept {
+    // The driver's own change, made inside a callback, is in the set it rebuilds before its
+    // next wait, and a stop it makes is read there too: the doorbell is for other threads.
+    if (g_driving == this) return;
     // No wake may be lost: a stop or a set change that never reaches a blocked pass would
     // leave it blocked. A full doorbell is already readable; a send lwIP refuses for want of a
     // buffer is retried until it goes.
