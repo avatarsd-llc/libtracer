@@ -57,10 +57,11 @@ self_heal_link_t::self_heal_link_t(transport_factory_t factory, conn_settings_t 
 self_heal_link_t::~self_heal_link_t() {
     assert(!on_callback_thread() && "a link's destructor runs off every callback thread");
     stop();
-    // The one free (#2815). A send routed by a frame has returned by now (the engine is freed where
-    // no frame can reach it); one made directly and still in flight is waited out, so every socket
-    // is destroyed here, before the engine goes (#2288, #2813). `stop` joined nothing, so a
-    // receive thread may still be inside a heal dial it began before the stop. Destroying its
+    // The one free (#2815). Every call into the engine has returned by now: a send routed by a
+    // frame because the engine is freed where no frame can reach it, and one made directly
+    // because the application lets it return first (the lifetime contract in the header). So
+    // every socket is destroyed here, before the engine goes (#2288, #2813). `stop` joined nothing,
+    // so a receive thread may still be inside a heal dial it began before the stop. Destroying its
     // socket joins it, and the dial parks the socket it built before that join returns (see
     // `attempt_locked`). So the list is swapped out under `m_`, and destroyed with `m_`
     // released (a parking thread takes `m_`), until a swap comes back empty. No dial begins
@@ -117,11 +118,14 @@ self_heal_link_t::sock_t* self_heal_link_t::drop_corpses(sock_t* head, bool all)
         // Shut down before the list lets go: no new receive starts (#2288).
         head->link->shut_down();
         // The list's hold is the last one to go. A corpse is out of `inner_`, so no new hold
-        // is taken on it: when the count is one, this release destroys it, here. Otherwise a
-        // send still holds it, and the list keeps it for a later reap or the destructor.
-        // The destructor (@p all) waits for that send instead, one non-blocking write: the
-        // socket is then destroyed here, while the engine lives, and a receive already running
-        // on it finishes against a live engine (#2813).
+        // is taken on it: when the count is one, this release destroys it, here. Otherwise
+        // another hold is still out, and the list keeps it for a later reap or the destructor.
+        // That hold is one of the engine's own threads' (mainly a dial in flight closing the
+        // socket it built, `close_locked`) or a send's. The destructor (@p all) waits for the
+        // hold to go: the socket is then destroyed here, while the engine lives, and a receive
+        // already running on it finishes against a live engine (#2813). The wait covers only
+        // the time the hold is held, not a whole call, so it does not make destroying the
+        // engine during a send safe: every send returns first (the header's lifetime note).
         if (all) {
             std::uint32_t r = head->refs.fetch_or(sock_t::kHoldWaiting, std::memory_order_acquire);
             while ((r & ~sock_t::kHoldWaiting) != 1) {

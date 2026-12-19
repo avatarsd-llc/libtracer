@@ -114,6 +114,12 @@ inline constexpr std::uint32_t kDefaultConnectTimeoutMs = 5000;
  * A binding that takes or gives back its hold in answer to its own link's liveness drives
  * that loop on the publishing thread; the engine does not damp it.
  *
+ * **Lifetime.** Every call into the engine, a @ref send made from another thread included,
+ * must have returned before the engine is destroyed, as with any C++ object. A frame the
+ * router routes has returned by then, because the engine is destroyed where no frame can
+ * reach it. A send the application makes directly on the engine is the application's to
+ * finish first: the destructor does not wait out a call another thread is still making.
+ *
  * @note Engine-managed kinds are POINT-TO-POINT: @ref bus is nullptr by construction
  *       (there is no socket to ask at creation, and a bus kind must not be registered
  *       `self_heal_dial` — its peer facet would be invisible to the router's bus wiring).
@@ -153,9 +159,12 @@ class self_heal_link_t final : public transport_t {
                      std::span<const std::byte> raw_config, bool inner_delivers_ropes,
                      mem::block_source_t& src);
 
-    /** @brief Stops the engine (see @ref stop) and destroys any remaining socket. Runs off
-     *         every callback thread. A send made directly on the engine (not routed by a
-     *         frame) must be quiesced before the engine is destroyed. */
+    /** @brief Stops the engine (see @ref stop) and destroys every socket it holds. Runs off
+     *         every callback thread. It waits out the receive threads of those sockets, and
+     *         any dial those threads have in flight. It does not wait out a call another
+     *         thread is still making into the engine (a hold that call has on a socket is
+     *         waited for, the rest of the call is not): every @ref send must have returned
+     *         first (see the class's lifetime note). */
     ~self_heal_link_t();
 
     /** @brief See @ref transport_t::shut_down. */
@@ -236,6 +245,7 @@ class self_heal_link_t final : public transport_t {
      * @brief Emit one frame — the §4 op door. `UP` sends on the inner socket; any other
      *        state drops the frame at once, never waiting, and a `DORMANT` link is kicked
      *        toward `UP` (RFC-0014 Amendment 5). Every drop counts in @ref drop_stats.
+     *        It must return before the engine is destroyed, whichever thread makes it.
      */
     void send(std::span<const std::byte> frame) override;
 
@@ -298,8 +308,10 @@ class self_heal_link_t final : public transport_t {
      *  engine's store, the count is in the block, and the corpse list threads through it,
      *  so parking a dead socket can never fail for want of memory. */
     struct sock_t {
-        /** @brief Set in `refs` by the engine's destructor while it waits for a send's hold
-         *         to go: the send whose release leaves only the list's hold wakes it (#2813). */
+        /** @brief Set in `refs` by the engine's destructor while it waits for a hold to go:
+         *         one an engine thread (mainly a dial in flight) or a send still has on the
+         *         socket. The release that leaves only the list's hold wakes it (#2813). It
+         *         covers the hold, not the whole call that took it. */
         static constexpr std::uint32_t kHoldWaiting = 1U << 31;
         transport_ptr_t link;               /**< @brief The factory-constructed socket. */
         self_heal_link_t* self = nullptr;   /**< @brief Back-pointer for the receive sinks
