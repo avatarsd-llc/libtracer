@@ -65,4 +65,7 @@ using arm_set_fn = void (*)(table_t& out);
 /** @brief The per-delivery arms of #3185 (bench_delivery_arms.cpp). */
 void delivery_arms(table_t& out);
 
+/** @brief The remote-write arms of #3186, canonical path vs PAIR (bench_spelling_arms.cpp). */
+void spelling_arms(table_t& out);
+
 }  // namespace tr::bench
