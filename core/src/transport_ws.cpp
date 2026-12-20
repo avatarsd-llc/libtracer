@@ -179,7 +179,7 @@ std::pair<::iovec*, std::size_t> build_server_iov(
     vec[0] = ::iovec{header.data(), header_len};
     std::size_t n = 1;
     for (const std::span<const std::byte>& s : iov) {
-        if (s.empty()) continue;  // an empty span is a no-op gather entry
+        if (s.empty()) continue;  // no empty entry, as socket_send takes them (#3235)
         vec[n++] = ::iovec{const_cast<std::byte*>(s.data()), s.size()};
     }
     return {vec, n};

@@ -22,6 +22,9 @@
 #include <sys/socket.h>
 #include <sys/types.h>
 
+#include <algorithm>
+#include <cstddef>
+
 namespace tr::net::detail {
 
 /**
@@ -35,7 +38,15 @@ namespace tr::net::detail {
  * One entry goes out through `send(2)`, or `sendto(2)` when @p msg names an address, which
  * skips the kernel's msghdr and iovec copy-in; more go out through `sendmsg(2)`. Ancillary data
  * is not supported.
- * @return The bytes the socket took, or -1 with `errno` set, as the call returned it.
+ *
+ * A stream's entries each hold bytes (#3235): lwIP's TCP write fails the call at an entry
+ * with no base, even an empty one, after the entries before it are queued, so every caller
+ * leaves out its empty ones; the host's socket write asserts it, so the test suites catch a
+ * caller that does not. A datagram may carry empty
+ * entries: lwIP's datagram write copies them into one buffer and takes an empty one.
+ * @return The bytes the socket took, or -1 with `errno` set, as the call returned it. lwIP can
+ *         answer -1 after queueing part of the bytes when the connection itself fails under
+ *         the write (no route, or closed); a stream so failed is not written again.
  */
 ssize_t socket_send(int fd, const ::msghdr& msg) noexcept;
 
@@ -46,6 +57,16 @@ inline constexpr int kSendMore = MSG_MORE;
 /** @brief No `MSG_MORE` in this socket layer: every write goes out as it is. */
 inline constexpr int kSendMore = 0;
 #endif
+
+/**
+ * @brief @ref socket_send 's precondition: a stream's entries each hold bytes (#3235).
+ *        Asserted by the host's socket write; a datagram may carry empty ones.
+ */
+[[nodiscard]] inline bool entries_hold_bytes(const ::msghdr& msg) noexcept {
+    const auto* const first = static_cast<const ::iovec*>(msg.msg_iov);
+    return msg.msg_name != nullptr || std::all_of(first, first + msg.msg_iovlen,
+                                                  [](const ::iovec& v) { return v.iov_len != 0; });
+}
 
 /**
  * @brief Turn Nagle's algorithm off on stream socket @p fd .

@@ -52,6 +52,7 @@
 #include "libtracer/tracer.hpp"
 #include "libtracer/wait.hpp"
 #include "link_edge_log.hpp"
+#include "lwip_send_rule.hpp"
 #include "test_support.hpp"
 #include "tlv_tree.hpp"  // host-only owning tree (#1829)
 

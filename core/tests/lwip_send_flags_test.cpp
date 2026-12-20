@@ -21,6 +21,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cerrno>
 #include <cstddef>
@@ -37,18 +38,35 @@
 #include "libtracer/transport_tcp.hpp"
 #include "libtracer/transport_udp.hpp"
 #include "libtracer/value.hpp"
+#include "socket_send.hpp"
 #include "test_support.hpp"
 
 namespace {
 std::atomic<int> g_gathered{0}; /**< @brief `sendmsg` calls of 2+ entries lwIP's rule passed. */
 std::atomic<int> g_refused{0};  /**< @brief `sendmsg` calls lwIP's rule refused. */
+std::atomic<int> g_calls{0};    /**< @brief Every `sendmsg` call. */
 }  // namespace
 
 extern "C" {
 ssize_t __real_sendmsg(int fd, const struct msghdr* msg, int flags);
 
-/** @brief lwIP's `sendmsg` flag rule (lwip/src/api/sockets.c), then the real call. */
+/** @brief lwIP's `sendmsg` rules (lwip/src/api/sockets.c, api_msg.c, tcp_out.c), then the real
+ *         call: a flag but MSG_DONTWAIT and MSG_MORE is refused, and on a stream an entry with
+ *         no base fails the call (`tcp_write` checks the pointer before the length) after the
+ *         entries before it are queued (#3235). */
 ssize_t __wrap_sendmsg(int fd, const struct msghdr* msg, int flags) {
+    g_calls.fetch_add(1, std::memory_order_relaxed);
+    const std::span<const iovec> iov(msg->msg_iov, msg->msg_iovlen);
+    const auto null =
+        std::ranges::find_if(iov, [](const iovec& v) { return v.iov_base == nullptr; });
+    if (msg->msg_name == nullptr && null != iov.end()) {
+        g_refused.fetch_add(1, std::memory_order_relaxed);
+        struct msghdr before = *msg;
+        before.msg_iovlen = static_cast<std::size_t>(null - iov.begin());
+        if (before.msg_iovlen != 0) (void)__real_sendmsg(fd, &before, flags);
+        errno = EIO;
+        return -1;
+    }
     if ((flags & ~(MSG_DONTWAIT | MSG_MORE)) != 0) {
         g_refused.fetch_add(1, std::memory_order_relaxed);
         errno = EOPNOTSUPP;
@@ -102,6 +120,26 @@ void test_the_rule_is_lwips() {
     check(::sendmsg(sv[0], &msg, MSG_NOSIGNAL | MSG_DONTWAIT) < 0 && errno == EOPNOTSUPP,
           "MSG_NOSIGNAL is refused with EOPNOTSUPP: the instrument is live");
     check(::sendmsg(sv[0], &msg, MSG_DONTWAIT) == 2, "MSG_DONTWAIT alone is taken");
+    ::close(sv[0]);
+    ::close(sv[1]);
+}
+
+/** @brief The wrapped sendmsg applies lwIP's empty-entry rule: a stream's entry with no base
+ *         fails the call after the entries before it are queued (#3235). */
+void test_the_empty_entry_rule_is_lwips() {
+    std::printf("the wrapped sendmsg fails a stream at an entry with no base, as lwIP's does:\n");
+    int sv[2] = {-1, -1};
+    check(::socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0, "a socketpair");
+    std::byte b[1] = {std::byte{7}};
+    ::iovec v[2] = {{&b[0], 1}, {nullptr, 0}};
+    msghdr msg{};
+    msg.msg_iov = v;
+    msg.msg_iovlen = 2;
+    errno = 0;
+    check(::sendmsg(sv[0], &msg, MSG_DONTWAIT) < 0 && errno == EIO,
+          "the call fails at the empty entry: the instrument is live");
+    std::byte got{};
+    check(read_n(sv[1], &got, 1) && got == b[0], "after the entry before it was queued");
     ::close(sv[0]);
     ::close(sv[1]);
 }
@@ -173,6 +211,7 @@ void test_udp_gathered_datagram_arrives() {
 int main() {
     std::printf("== #3127: gathered writes under lwIP's sendmsg flag rule ==\n");
     test_the_rule_is_lwips();
+    test_the_empty_entry_rule_is_lwips();
     test_tcp_kept_value_frame_arrives();
     test_udp_gathered_datagram_arrives();
     return tr::testing::summary("lwip_send_flags");

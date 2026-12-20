@@ -49,11 +49,19 @@
  * one of its callbacks too). It reads no pipelined request before the previous response is out.
  * It reads no clock and runs no timer: the application's own clock reaches it through
  * @ref tr::net::http_server_t::sweep , which closes a connection that waits too long for a
- * request head, or whose response the peer stops taking. Without it, an idle kept-alive
- * connection holds its record until the peer closes it, the application closes it, or
- * @ref tr::net::http_server_t takes it for a newcomer. A connection awaiting the application's
- * response is closed by a hang-up from its peer, a half-close included: a client that shuts
- * its sending side after its request loses a response the application defers to its loop.
+ * request head, whose response the peer stops taking, or that is closing and whose peer has
+ * not ended its side. Without it, an idle kept-alive connection holds its record until the
+ * peer closes it, the application closes it, or @ref tr::net::http_server_t takes it for a
+ * newcomer. A connection awaiting the application's response is closed by a hang-up from its
+ * peer, a half-close included: a client that shuts its sending side after its request loses a
+ * response the application defers to its loop.
+ *
+ * **Closing.** A connection that closes once its response is out (a refusal, either side's
+ * `Connection: close`) ends its sending side, then reads off and drops what the peer still
+ * sends until the peer's own end, so its close is never a reset that could cost the peer the
+ * response. Every response such a connection sends says `Connection: close`, except a
+ * Content-Length response cut short, whose head went out before the cut. Any other close ends
+ * the sending side and drops what was already received first, the same way, without waiting.
  */
 #pragma once
 
@@ -72,6 +80,22 @@
 namespace tr::net {
 
 class http_conn_t;
+template <std::size_t Bytes, std::size_t Conns, std::size_t HeaderRoom>
+class http_server_t;
+
+/** @brief Why a connection closed, as the handler's `closed` callback hears it (#3235). */
+enum class http_close_t : std::uint8_t {
+    IDLE,    /**< @brief @ref http_server_t::sweep : no request head before its idle deadline. */
+    STALL,   /**< @brief @ref http_server_t::sweep : the peer took no byte of a response
+                  before its stall deadline. */
+    EVICTED, /**< @brief Idle, and taken by @ref http_server_t for a newcomer. */
+    BUSY,    /**< @brief The wait module refused the socket. */
+    PEER,    /**< @brief The peer ended or broke the connection, or a write to it failed. */
+    APP,     /**< @brief The application closed it (@ref http_conn_t::close). */
+    RESPONSE_CLOSE, /**< @brief Closed once its response was out (a refusal, or either side's
+                         `Connection: close`), at the peer's end of the connection or at
+                         @ref http_server_t::sweep 's idle deadline. */
+};
 
 /** @brief One request head, as the head callback sees it: views into the connection's
  *         buffer, valid for that call only. */
@@ -109,10 +133,12 @@ struct http_handler_t {
      *        has ended, and a Content-Length body is cut, so the connection closes.
      */
     using more_fn_t = std::size_t (*)(void* ctx, http_conn_t& c, std::span<std::byte> window);
-    /** @brief The connection closed: its record is free once this returns, and every view the
-     *         application lent it (a whole response body) is released. @ref http_conn_t::fd
-     *         still names the socket, which closes after this call. */
-    using closed_fn_t = void (*)(void* ctx, http_conn_t& c);
+    /** @brief The connection closed, for reason @p why : its record is free once this
+     *         returns, and every view the application lent it (a whole response body) is
+     *         released. @ref http_conn_t::fd still names the socket, which closes after this
+     *         call, so an application that wants the error behind a @ref http_close_t::PEER
+     *         reads `SO_ERROR` on it here. */
+    using closed_fn_t = void (*)(void* ctx, http_conn_t& c, http_close_t why);
     head_fn_t head = nullptr;     /**< @brief Required. */
     more_fn_t more = nullptr;     /**< @brief Needed only for a pulled response body. */
     closed_fn_t closed = nullptr; /**< @brief Optional. */
@@ -222,8 +248,9 @@ class http_conn_t {
      * From the application's own loop it closes now. From one of this connection's callbacks it
      * closes once that callback returns: a request dropped from the head callback is never
      * answered, and a pulled body stopped from @ref http_handler_t::more_fn_t ends where it is.
+     * Either way the reason heard is @ref http_close_t::APP.
      */
-    void close() noexcept;
+    void close() noexcept { close(http_close_t::APP); }
     /**
      * @brief The application's clock reached @p now : close the connection if it waited for a
      *        request head since before @p idle_deadline , or if its peer took no byte of a
@@ -248,8 +275,11 @@ class http_conn_t {
     /** @brief True from @ref adopt until the connection closes. */
     [[nodiscard]] bool open() const noexcept { return phase_ != phase_t::CLOSED; }
     /** @brief True on a kept-alive connection waiting for its next request, of which no
-     *         byte has come: closing it loses nothing (RFC 9112 §9.8). */
-    [[nodiscard]] bool idle() const noexcept { return phase_ == phase_t::HEAD && fill_ == 0; }
+     *         byte has come, or on one closing once its response is out: closing it loses
+     *         nothing (RFC 9112 §9.8). */
+    [[nodiscard]] bool idle() const noexcept {
+        return (phase_ == phase_t::HEAD && fill_ == 0) || phase_ == phase_t::DRAIN;
+    }
     /** @brief The connection's socket, from @ref adopt through its `closed` callback; -1 on a
      *         record that never served one. */
     [[nodiscard]] int fd() const noexcept { return src_.fd.load(std::memory_order_relaxed); }
@@ -261,12 +291,20 @@ class http_conn_t {
     void* user = nullptr;
 
    private:
+    template <std::size_t, std::size_t, std::size_t>
+    friend class http_server_t;
+
+    /** @brief Close for @p why ; from one of this connection's callbacks, once it returns,
+     *         heard as @ref http_close_t::APP. */
+    void close(http_close_t why) noexcept;
+
     /** @brief Where the connection is in its request. */
     enum class phase_t : std::uint8_t {
         CLOSED, /**< @brief No socket. */
         HEAD,   /**< @brief Reading a request head. */
         AWAIT,  /**< @brief Waiting for the response (reads paused). */
         WRITE,  /**< @brief Writing the response (reads paused). */
+        DRAIN,  /**< @brief Closing: sent all, reading off the peer's rest until its end. */
     };
     /** @brief `flags_` : a response was made for the current request. */
     static constexpr std::uint8_t kResponded = 1;
@@ -365,9 +403,15 @@ class http_conn_storage_t : private detail::http_buffer_t<Bytes>, public http_co
  * @ref http_conn_t::kResponseRoom is answered 431.
  *
  * A request the WebSocket server passes on takes a closed connection. With none closed it
- * takes an idle kept-alive one, which it closes first (no request of it is lost, and a
- * browser reopens it on its next request), so a browser that holds its connections open does
- * not starve the next client. With none idle it is answered 503 and closed.
+ * takes an idle one (kept alive with no byte of a next request, or closing once its response
+ * is out), which it closes first in order, its sending side ended so the peer reads an end
+ * of stream and no reset (no request of it is lost, and a browser reopens it on its next
+ * request), so a browser that holds its connections open does not starve the next client. A
+ * busy connection is never taken: with none idle the newcomer is answered 503 and closed.
+ *
+ * **Sizing.** Give @p Conns at least the parallel connections a client opens (a browser opens
+ * about six to one host); with fewer, its idle connections are taken for each other's
+ * requests and closed between them.
  */
 template <std::size_t Bytes, std::size_t Conns, std::size_t HeaderRoom>
 class http_server_t {
@@ -408,7 +452,7 @@ class http_server_t {
             if (c.idle()) idle = &c;
         }
         if (idle == nullptr) return http_conn_t::refuse_busy(fd);
-        idle->close();
+        idle->close(http_close_t::EVICTED);
         idle->adopt(self.handler_, fd, request);
     }
 
