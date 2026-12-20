@@ -1792,6 +1792,16 @@ using config_t = listed_wait_config_t;
     target_link_options(wait_poll_eintr_test PRIVATE "-Wl,--wrap=select")
     libtracer_test_warnings(wait_poll_eintr_test)
     add_test(NAME wait_poll_eintr COMMAND wait_poll_eintr_test)
+    if(LIBTRACER_TRANSPORT_WS)
+        # #3235: the HTTP responder's suite again on the lwIP adapter, the chip's wait.
+        target_sources(libtracer_listed_wait PRIVATE ${LIBTRACER_SOURCES_TRANSPORT_WS})
+        add_executable(http_responder_poll_test http_responder_test.cpp)
+        target_link_libraries(http_responder_poll_test PRIVATE libtracer_listed_wait)
+        target_link_options(http_responder_poll_test PRIVATE "-Wl,--wrap=sendmsg")
+        libtracer_test_warnings(http_responder_poll_test)
+        add_test(NAME http_responder_poll COMMAND http_responder_poll_test)
+        set_tests_properties(http_responder_poll PROPERTIES TIMEOUT 120)
+    endif()
 endif()
 
 if(LIBTRACER_NET_PLANE AND LIBTRACER_TRANSPORT_TCP)
@@ -1800,8 +1810,9 @@ if(LIBTRACER_NET_PLANE AND LIBTRACER_TRANSPORT_TCP)
     # FWD end-to-end, and a config-created `kind=tcp` connection).
     add_executable(tcp_test tcp_test.cpp)
     target_link_libraries(tcp_test PRIVATE libtracer)
-    # recvmsg wrapped to apply lwIP's rule: no empty or null iovec entry.
-    target_link_options(tcp_test PRIVATE "-Wl,--wrap=recvmsg")
+    # recvmsg and sendmsg wrapped to apply lwIP's rules: no empty or null recvmsg entry, and a
+    # sendmsg entry with no base fails the call (lwip_send_rule.hpp, #3235).
+    target_link_options(tcp_test PRIVATE "-Wl,--wrap=recvmsg" "-Wl,--wrap=sendmsg")
     libtracer_test_warnings(tcp_test)
     add_test(NAME tcp COMMAND tcp_test)
     # #2857 — a tcp dial never blocks its caller: the connect completes on the wait, a silent
@@ -1932,6 +1943,8 @@ if(LIBTRACER_TRANSPORT_WS)
     # #54 — transport_ws server socket layer (TCP accept + RFC6455 handshake + transport_t).
     add_executable(ws_transport_test ws_transport_test.cpp)
     target_link_libraries(ws_transport_test PRIVATE libtracer)
+    # sendmsg wrapped to apply lwIP's rule (lwip_send_rule.hpp, #3235).
+    target_link_options(ws_transport_test PRIVATE "-Wl,--wrap=sendmsg")
     libtracer_test_warnings(ws_transport_test)
     add_test(NAME ws_transport COMMAND ws_transport_test)
     # A send that waits on the parked peer hangs rather than fails (#3158 full-window checks),
@@ -1966,6 +1979,8 @@ if(LIBTRACER_TRANSPORT_WS)
     # #3194: the HTTP responder on that seam: limits, streamed bodies, keep-alive.
     add_executable(http_responder_test http_responder_test.cpp)
     target_link_libraries(http_responder_test PRIVATE libtracer)
+    # sendmsg wrapped to apply lwIP's rule (lwip_send_rule.hpp, #3235).
+    target_link_options(http_responder_test PRIVATE "-Wl,--wrap=sendmsg")
     libtracer_test_warnings(http_responder_test)
     add_test(NAME http_responder COMMAND http_responder_test)
     set_tests_properties(http_responder PROPERTIES TIMEOUT 120)

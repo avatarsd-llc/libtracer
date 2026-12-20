@@ -8,6 +8,8 @@
  *
  * A build compiles this TU or its twin, never both: see socket_send.hpp.
  */
+#include <cassert>
+
 #include "socket_send.hpp"
 
 namespace tr::net::detail {
@@ -23,6 +25,7 @@ constexpr int kSendFlags = MSG_NOSIGNAL | MSG_DONTWAIT;
 }  // namespace
 
 ssize_t socket_send(int fd, const ::msghdr& msg) noexcept {
+    assert(entries_hold_bytes(msg));
     const int flags = kSendFlags | (msg.msg_flags & kSendMore);
     if (msg.msg_iovlen != 1 || msg.msg_controllen != 0) return ::sendmsg(fd, &msg, flags);
     if (msg.msg_name == nullptr)

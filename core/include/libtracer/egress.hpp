@@ -230,6 +230,7 @@ class egress_frame_t {
     std::size_t spans_from(std::size_t off, Entry* out) const noexcept {
         std::size_t n = 0;
         const auto put = [&](std::span<const std::byte> s) {
+            // An empty span takes no entry, as socket_send takes them (#3235).
             if (off >= s.size()) {
                 off -= s.size();
                 return;

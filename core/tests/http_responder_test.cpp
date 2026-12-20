@@ -25,6 +25,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cerrno>
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
@@ -42,6 +43,7 @@
 
 #include "libtracer/transport_ws.hpp"
 #include "libtracer/wait.hpp"
+#include "lwip_send_rule.hpp"
 #include "test_support.hpp"
 
 namespace {
@@ -93,6 +95,7 @@ struct app_t {
     bool refused_second = false;   /**< A second respond to one request was refused. */
     /** @brief The socket of every connection at its head callback, and at its close. */
     std::vector<int> head_fds, closed_fds;
+    std::vector<tr::net::http_close_t> reasons; /**< Each closed callback's reason, in order. */
     /** @brief `X-Empty` (sent with no value) and `X-Absent` (not sent), as `header` told them. */
     std::optional<std::string_view> empty_header, absent_header;
     bool closed_inside_call = false; /**< A closed callback ran inside a head or more call. */
@@ -129,7 +132,7 @@ struct app_t {
             c.respond(302, put(c, "Location: /page\r\n"));
         } else if (t == "/chunks" || t.starts_with("/bigchunks") || t == "/stop-chunks") {
             c.respond_pulled(200, 0, http_conn_t::kChunked);
-        } else if (t == "/pulled" || t == "/cut" || t == "/overfill") {
+        } else if (t == "/pulled" || t == "/cut" || t == "/overfill" || t == "/sweep-in-more") {
             c.respond_pulled(200, 0, 10);
         } else if (t.starts_with("/big")) {
             c.respond_pulled(200, 0, std::stoul(std::string(t.substr(5))));
@@ -175,6 +178,15 @@ struct app_t {
             s.sent += k;
             return k;
         }
+        if (s.route == "/sweep-in-more" && n == 0) {
+            a.in_call = true;
+            // The liveness check, run from inside this callback: the first stamps the write,
+            // the second finds it stuck past its deadline and closes it once this returns.
+            (void)c.sweep(100, 0, 0);
+            (void)c.sweep(1000, 900, 900);
+            a.in_call = false;
+            return give("never sent");
+        }
         if (s.route == "/stop-chunks" && n == 1) {
             a.in_call = true;
             c.close();  // stops the body here: no last chunk goes out
@@ -189,10 +201,11 @@ struct app_t {
         if (s.route == "/overfill") return n == 0 ? give("0123456789") + w.size() : 0;
         return give(n == 0 ? "01234" : n == 1 ? "56789" : "");
     }
-    static void on_closed(void* ctx, http_conn_t& c) {
+    static void on_closed(void* ctx, http_conn_t& c, tr::net::http_close_t why) {
         auto& a = *static_cast<app_t*>(ctx);
         const std::lock_guard lock(a.m);
         ++a.closed;
+        a.reasons.push_back(why);
         a.closed_fds.push_back(c.fd());
         a.closed_inside_call = a.closed_inside_call || a.in_call;
         a.conns.erase(&c);
@@ -204,6 +217,10 @@ struct app_t {
     std::size_t closed_seen() {
         const std::lock_guard lock(m);
         return closed;
+    }
+    std::vector<tr::net::http_close_t> reasons_seen() {
+        const std::lock_guard lock(m);
+        return reasons;
     }
     std::size_t pulls_seen() {
         const std::lock_guard lock(m);
@@ -396,6 +413,210 @@ void test_keep_alive_sequence() {
     check(r.status == 200 && r.body == "bye", "a response with Connection: close");
     check(cl.closed_by_peer(), "closes the connection once it is out");
     check(node.app.heads_seen() == 9, "every request reached the head callback");
+}
+
+/** @brief A client that asks to keep the connection gets it kept (#3235): after the answer the
+ *         connection stays open, unclosed and with no `Connection: close`, and the next request
+ *         on the same socket is answered. */
+void test_keep_alive_header() {
+    std::printf("-- Connection: keep-alive: the connection stays open for the next request\n");
+    node_t<4> node;
+    client_t cl(node.port());
+    client_t::resp_t r = (cl.send(get("/pulled", "Connection: keep-alive\r\n")), cl.read());
+    check(r.status == 200 && r.body == "0123456789" && !hv(r.head, "connection"),
+          "answered, with no Connection: close");
+    check(!cl.closed_by_peer(200), "the connection stays open after the answer");
+    r = (cl.send(get("/pulled", "Connection: keep-alive\r\n")), cl.read());
+    check(r.status == 200 && r.body == "0123456789", "the next request on it is answered");
+    check(!cl.closed_by_peer(200), "and it stays open again");
+}
+
+/** @brief A refused body is answered whole and the connection ends in an orderly close, never
+ *         a reset, although the body was never read (#3235). */
+void test_refusal_closes_without_reset() {
+    std::printf("-- a refused body: the whole 413, then an orderly close, no reset\n");
+    node_t<4> node;
+    client_t cl(node.port());
+    check(cl.send("POST /page HTTP/1.1\r\nHost: node\r\nContent-Length: 5\r\n\r\nhello"),
+          "a POST with a five-byte body");
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));  // the close happens meanwhile
+    const client_t::resp_t r = cl.read();
+    check(r.status == 413 && hv(r.head, "connection") == "close", "the whole 413 arrives");
+    char c = 0;
+    errno = 0;
+    const ssize_t n = ::recv(cl.fd, &c, 1, 0);
+    check(n == 0 && errno != ECONNRESET, "then an orderly end of stream, not a reset");
+}
+
+/** @brief A kept-alive connection taken for a newcomer is closed in order: its client reads an
+ *         end of stream, not a reset (#3235). */
+void test_eviction_closes_without_reset() {
+    std::printf("-- an idle connection taken for a newcomer: an orderly end, no reset\n");
+    node_t<1> node;
+    client_t a(node.port());
+    check(a.send(get("/pulled")) && a.read().status == 200, "one kept-alive connection, idle");
+    client_t b(node.port());
+    check(b.send(get("/pulled")) && b.read().status == 200, "a newcomer takes its record");
+    pollfd p{.fd = a.fd, .events = POLLIN, .revents = 0};
+    char c = 0;
+    errno = 0;
+    check(::poll(&p, 1, 2000) == 1 && ::recv(a.fd, &c, 1, 0) == 0 && errno != ECONNRESET,
+          "the idle one reads an end of stream, not a reset");
+}
+
+/** @brief A lone kept-alive connection stays open beside WebSocket sessions upgraded through
+ *         the same seam, one of them after the HTTP connection is open, for a HEAD and for a GET
+ *         (#3235). */
+void test_keep_alive_beside_websockets() {
+    std::printf("-- keep-alive beside WebSocket sessions on the same listener\n");
+    static constexpr std::string_view kUpgrade =
+        "GET / HTTP/1.1\r\nHost: node\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+        "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n";
+    const auto upgraded = [](client_t& ws) {
+        return ws.send(kUpgrade) && ws.read(false).status == 101;
+    };
+    for (const std::string_view method : {"HEAD", "GET"}) {
+        node_t<2> node;
+        client_t ws1(node.port());
+        check(upgraded(ws1), "  a WebSocket session upgraded before");
+        client_t cl(node.port());
+        const std::string req =
+            std::string(method) + " /page HTTP/1.1\r\nHost: node\r\nConnection: keep-alive\r\n\r\n";
+        client_t::resp_t r = (cl.send(req), cl.read(method == "GET"));
+        check(r.status == 200 && !hv(r.head, "connection"), "  the lone connection is answered");
+        client_t ws2(node.port());
+        check(upgraded(ws2), "  a WebSocket session upgraded while it is open");
+        // Both liveness checks run, as a node's loop runs them.
+        // A node's loop: now in ms, both deadlines the absolute cutoff now - 10 s, checks at
+        // irregular steps of 2 ms to 2 s, 9.2 s in all; then a stall window of 10 ms beside it.
+        std::uint64_t now = 20'000;
+        for (const std::uint64_t step : {0, 2, 5, 250, 2000, 13, 1000, 400, 2000, 7, 1500, 2000}) {
+            now += step;
+            node.sweep(now, now - 10'000, now - 10'000);
+            (void)node.ws.sweep(now, now - 10'000);
+        }
+        for (std::uint64_t at = now; at <= now + 200; at += 2) node.sweep(at, at - 10'000, at - 10);
+        check(!cl.closed_by_peer(100) && node.app.reasons_seen().empty(),
+              "  it stays open: nothing closed, by stall or otherwise");
+        r = (cl.send(req), cl.read(method == "GET"));
+        check(r.status == 200, "  and the next request on it is answered");
+    }
+}
+
+/** @brief fd() names the connection's socket for its whole open life, between a response and
+ *         the next request too, and in its closed callback; -1 once it has closed (#3235). */
+void test_fd_held_for_open_life() {
+    std::printf("-- fd(): the socket for the whole open life, -1 only after\n");
+    for (const std::string_view target : {"/pulled", "/big/400000"}) {
+        node_t<2> node;
+        client_t cl(node.port());
+        check(cl.send(get(target)) && cl.read().status == 200, "  a kept-alive response");
+        const int fd = node.app.head_fds.back();
+        const auto held = [&] {
+            for (const auto& c : node.http.conns())
+                if (c.fd() == fd) return true;
+            return false;
+        };
+        bool always = true;
+        for (int i = 0; i < 50; ++i, std::this_thread::sleep_for(std::chrono::milliseconds(2)))
+            always = always && held();
+        check(always, "  held between the response and the next request");
+        check(cl.send(get("/pulled")) && cl.read().status == 200 && held(),
+              "  and after the next response");
+        ::shutdown(cl.fd, SHUT_WR);
+        while (node.app.closed_seen() == 0)
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        check(node.app.closed_fds.back() == fd, "  its closed callback still reads it");
+        check(!held() && node.app.reasons_seen().back() == tr::net::http_close_t::PEER,
+              "  then -1, the close heard as PEER");
+    }
+}
+
+/** @brief Each close is heard with its reason (#3235). */
+void test_close_reasons() {
+    std::printf("-- the closed callback's reason\n");
+    using tr::net::http_close_t;
+    node_t<1> node;
+    const auto last = [&] { return node.app.reasons_seen().back(); };
+    const auto wait_closed = [&](std::size_t n) {
+        while (node.app.closed_seen() < n)
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    };
+    {
+        client_t cl(node.port());
+        check(cl.send(get("/drop")), "a request the application drops");
+        wait_closed(1);
+        check(last() == http_close_t::APP, "  APP");
+    }
+    {
+        client_t cl(node.port());
+        check(cl.send(get("/close")) && cl.read().status == 200,
+              "a response with Connection: close");
+        ::shutdown(cl.fd, SHUT_WR);
+        wait_closed(2);
+        check(last() == http_close_t::RESPONSE_CLOSE, "  RESPONSE_CLOSE, at the client's end");
+    }
+    {
+        client_t cl(node.port());
+        check(cl.send(get("/pulled")) && cl.read().status == 200, "an idle kept-alive connection");
+        client_t next(node.port());
+        check(next.send(get("/pulled")) && next.read().status == 200, "taken for a newcomer");
+        wait_closed(3);
+        check(last() == http_close_t::EVICTED, "  EVICTED");
+    }
+}
+
+/** @brief The board's own shape (#3235): a 1024-byte, 4-connection server leaving 112 bytes of
+ *         header room, a handler set positionally with no closed callback, 103 bytes of the
+ *         application's header lines (its own Content-Length among them), and a client's HEAD and
+ *         GET with Connection: keep-alive, each one write. The connection stays open for the
+ *         next request either way. */
+constexpr std::size_t kBoardBody = 161 * 1024;
+constexpr std::string_view kBoardLines =
+    "Content-Type: text/html\r\nContent-Encoding: gzip\r\nContent-Length: 164864\r\n"
+    "ETag: \"a\"\r\nCache-Control: ma\r\n";
+static_assert(kBoardLines.size() == 103);
+
+void test_board_shape_keeps_alive() {
+    std::printf("-- the board's shape: <1024, 4, 112>, 103 B of lines, HEAD and GET kept alive\n");
+    struct board_t {
+        std::atomic<std::size_t> sent{0};
+        static void on_head(void* ctx, http_conn_t& c, const http_request_t&) {
+            auto& b = *static_cast<board_t*>(ctx);
+            b.sent = 0;
+            c.respond_pulled(200, put(c, kBoardLines), kBoardBody);
+        }
+        static std::size_t on_more(void* ctx, http_conn_t&, std::span<std::byte> w) {
+            auto& b = *static_cast<board_t*>(ctx);
+            const std::size_t k = std::min(w.size(), kBoardBody - b.sent);
+            std::memset(w.data(), 'x', k);
+            b.sent += k;
+            return k;
+        }
+    } board;
+    tr::net::wait_module_t wait;
+    tr::net::http_server_t<1024, 4, 112> http{
+        wait, tr::net::http_handler_t{&board_t::on_head, &board_t::on_more, nullptr, &board}};
+    tr::net::ws_server_transport_t ws{
+        0, tr::net::ws_server_config_t{.wait = &wait, .http = http.seam()}};
+    std::thread driver{[&] {
+        while (wait.run_once(tr::net::wait_module_t::kWaitForever)) {
+        }
+    }};
+    for (const bool head : {true, false}) {
+        client_t cl(ws.local_port());
+        const std::string req = std::string(head ? "HEAD" : "GET") +
+                                " / HTTP/1.1\r\nHost: 10.1.2.3\r\nConnection: keep-alive\r\n\r\n";
+        for (int round = 0; round < 3; ++round) {
+            const client_t::resp_t r = (cl.send(req), cl.read(!head));
+            check(r.status == 200 && !hv(r.head, "connection") &&
+                      (head || r.body.size() == kBoardBody),
+                  head ? "  HEAD answered, no Connection: close" : "  GET answered whole");
+            check(!cl.closed_by_peer(100), "  and the connection stays open");
+        }
+    }
+    wait.stop();
+    driver.join();
 }
 
 void test_head() {
@@ -706,10 +927,21 @@ void test_self_close() {
         check(cl.in.ends_with("\r\n5\r\nalpha") && cl.in.find("never") == std::string::npos,
               "ends at the last whole chunk, with no last chunk, and closes");
     }
-    while (node.app.closed_seen() < 3) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    {
+        client_t cl(node.port());
+        check(cl.send(get("/sweep-in-more")), "a liveness check deferred inside a more callback");
+        while (cl.fill(cl.in.size() + 1)) {
+        }
+        check(cl.in.find("never") == std::string::npos, "sends nothing of the piece, and closes");
+    }
+    while (node.app.closed_seen() < 4) std::this_thread::sleep_for(std::chrono::milliseconds(5));
     const std::lock_guard lock(node.app.m);
-    check(node.app.closed == 3 && !node.app.closed_inside_call,
+    check(node.app.closed == 4 && !node.app.closed_inside_call,
           "each closed callback ran once, after the callback that asked returned");
+    check(std::ranges::all_of(
+              node.app.reasons,
+              [](tr::net::http_close_t r) { return r == tr::net::http_close_t::APP; }),
+          "each heard as APP, a more callback's stop and a deferred check among them");
 }
 
 void test_sweep() {
@@ -723,6 +955,7 @@ void test_sweep() {
         check(node.sweep(140, 90, 90) == 151 && !cl.closed_by_peer(50), "kept inside the window");
         check(node.sweep(160, 110, 110) == 0, "past it: closed, nothing more due");
         check(cl.closed_by_peer(), "the idle connection is closed");
+        check(node.app.reasons_seen().back() == tr::net::http_close_t::IDLE, "heard as IDLE");
     }
     {
         client_t cl(node.port());
@@ -762,7 +995,9 @@ void test_sweep() {
         check(node.sweep(1050, 0, 950) == 1101 && !cl.closed_by_peer(50), "kept inside the window");
         const std::size_t closed = node.app.closed_seen();
         node.sweep(1200, 0, 1100);
-        check(node.app.closed_seen() == closed + 1, "past it, with no byte taken: closed");
+        check(node.app.closed_seen() == closed + 1 &&
+                  node.app.reasons_seen().back() == tr::net::http_close_t::STALL,
+              "past it, with no byte taken: closed, heard as STALL");
     }
     {
         client_t cl(node.port());
@@ -790,6 +1025,13 @@ void test_sweep() {
 int main() {
     std::printf("== #3194: the HTTP responder on the raw-HTTP seam ==\n");
     test_keep_alive_sequence();
+    test_keep_alive_header();
+    test_refusal_closes_without_reset();
+    test_eviction_closes_without_reset();
+    test_keep_alive_beside_websockets();
+    test_fd_held_for_open_life();
+    test_close_reasons();
+    test_board_shape_keeps_alive();
     test_head();
     test_body_refused_unread();
     test_limits();
