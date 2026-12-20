@@ -969,16 +969,17 @@ void slot_server_t::accept_peer() {
             // A refused session refuses the peer exactly as the cap does: a clean close and
             // nothing half-built in the table. The fd was never published, so its close never
             // waits.
+            // A session the table cannot hold is unmade at once, and refused the same way.
             void* block = nullptr;
-            if (slots_.size() >= max_peers_ ||
-                (block = slots_.source().try_alloc(kind_->bytes, kind_->align)) == nullptr) {
-                ::close(fd);  // a clean refusal, not a hung SYN
-                return;
-            }
-            slot = kind_->make(block, *this);
-            if (!slots_.push_back(slot)) {
+            if (slots_.size() < max_peers_ &&
+                (block = slots_.source().try_alloc(kind_->bytes, kind_->align)) != nullptr &&
+                !slots_.push_back(slot = kind_->make(block, *this))) {
                 slots_.source().release(kind_->destroy(slot), kind_->bytes, kind_->align);
-                ::close(fd);
+                slot = nullptr;
+            }
+            if (slot == nullptr) {
+                ::close(fd);  // a clean refusal, not a hung SYN
+                refused_.fetch_add(1, std::memory_order_relaxed);  // and counted (#3207)
                 return;
             }
             idx = slots_.size() - 1;

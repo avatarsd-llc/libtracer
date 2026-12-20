@@ -26,6 +26,7 @@
 
 #include <sys/socket.h>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstddef>
@@ -936,6 +937,14 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
     /**
      * @brief One open session's statistics, as @ref enumerate_peer_stats hands them out
      *        (#2997, #2152).
+     *
+     * They carry no time: the library reads no clock, and the only per-session time it holds,
+     * the liveness check's record, says when a check last found the session moving or owing
+     * nothing, which is neither its age nor its last receive. An application that wants a
+     * session's age keeps its own session clock (#3207): it stamps a session from its own
+     * clock the first time it sees its tenancy, the pair @ref slot and @ref gen, and drops the
+     * stamp once that pair is no longer listed. A new generation in the same slot is a new
+     * session.
      */
     struct peer_stats_t {
         std::string_view name; /**< @brief `p<slot>~<gen>`, valid during the visit only. */
@@ -1102,6 +1111,16 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
      *         peer this server has carried (#2198). */
     [[nodiscard]] std::size_t frozen_closed() const noexcept {
         return frozen_closed_.load(std::memory_order_relaxed);
+    }
+
+    /** @brief Connections this server refused, summed over its life (#3207): a socket closed
+     *         at accept because no slot was free (the `max_peers` cap reached, or the slot
+     *         store refused a new slot), and, on the WebSocket server, a handshake its
+     *         admission hook refused; one answered busy past `max_sockets` is counted in
+     *         `busy_refused`, never here. No admitted peer is ever evicted for a newcomer.
+     *         Any thread. */
+    [[nodiscard]] std::uint32_t peers_refused() const noexcept {
+        return refused_.load(std::memory_order_relaxed);
     }
 
     /** @brief Sessions whose egress holds a frame the socket has not taken yet: the busy
@@ -1271,7 +1290,8 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
         : stream_endpoint_t(src, false, node),
           slots_(state_src),
           kind_(&kind),
-          max_peers_(max_peers != 0 ? max_peers : kDefaultMaxPeers),
+          max_peers_(static_cast<std::uint32_t>(
+              std::min<std::size_t>(max_peers != 0 ? max_peers : kDefaultMaxPeers, UINT32_MAX))),
           peer_named_(peer_named) {}
 
     /**
@@ -1660,8 +1680,11 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
      *         chain, newest first (#2263). Stored only by the driving thread, release. */
     std::atomic<session_base_t*> first_{nullptr};
     /** @brief The ENFORCED admission cap (RFC-0006), resolved once at construction — never
-     *         0. */
-    std::size_t max_peers_ = 1;
+     *         0. 32 bits: a slot is named by a 32-bit index, so no larger cap is reachable. */
+    std::uint32_t max_peers_ = 1;
+    /** @brief @ref peers_refused. Relaxed: a diagnostic tally. Beside the cap, in the word
+     *         the cap leaves free. */
+    std::atomic<std::uint32_t> refused_{0};
 
     /**
      * @brief The constructed mode AS THIS BUILD CAN HONOUR IT — the one predicate every

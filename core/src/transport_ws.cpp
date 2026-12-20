@@ -631,7 +631,7 @@ bool ws_server_transport_t::answered_busy(session_t& s, int fd) {
 }
 
 ws_server_transport_t::stats_t ws_server_transport_t::stats() const noexcept {
-    return {.peers_refused = refused_.load(std::memory_order_relaxed),
+    return {.peers_refused = peers_refused(),
             .busy_refused = busy_n_.load(std::memory_order_relaxed),
             .auth_rejected = rejected_.load(std::memory_order_relaxed),
             .auth_expired = expired_.load(std::memory_order_relaxed),
