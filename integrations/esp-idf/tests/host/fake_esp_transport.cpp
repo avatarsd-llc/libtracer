@@ -189,7 +189,7 @@ bool answer_handshake(esp_transport_handle_t t, std::string_view req) {
     }
     st().dialed_headers.push_back(extra.empty() ? std::nullopt
                                                 : std::optional<std::string>(std::move(extra)));
-    const std::string_view key = tr::net::ws::header_value(req, "sec-websocket-key");
+    const std::string_view key = tr::net::ws::header_value(req, "sec-websocket-key").value_or("");
     const std::string accept(st().reject_upgrade ? std::string_view("AAAAAAAAAAAAAAAAAAAAAAAAAAA=")
                                                  : tr::net::ws::accept_key(key).view());
     const std::string resp = st().answer
