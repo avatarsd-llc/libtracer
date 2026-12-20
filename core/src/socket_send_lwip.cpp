@@ -20,10 +20,11 @@ constexpr int kSendFlags = MSG_DONTWAIT;
 }  // namespace
 
 ssize_t socket_send(int fd, const ::msghdr& msg) noexcept {
-    if (msg.msg_iovlen != 1 || msg.msg_controllen != 0) return ::sendmsg(fd, &msg, kSendFlags);
+    const int flags = kSendFlags | (msg.msg_flags & kSendMore);
+    if (msg.msg_iovlen != 1 || msg.msg_controllen != 0) return ::sendmsg(fd, &msg, flags);
     if (msg.msg_name == nullptr)
-        return ::send(fd, msg.msg_iov[0].iov_base, msg.msg_iov[0].iov_len, kSendFlags);
-    return ::sendto(fd, msg.msg_iov[0].iov_base, msg.msg_iov[0].iov_len, kSendFlags,
+        return ::send(fd, msg.msg_iov[0].iov_base, msg.msg_iov[0].iov_len, flags);
+    return ::sendto(fd, msg.msg_iov[0].iov_base, msg.msg_iov[0].iov_len, flags,
                     static_cast<const ::sockaddr*>(msg.msg_name), msg.msg_namelen);
 }
 

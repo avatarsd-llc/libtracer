@@ -526,7 +526,8 @@ read_end_t ws_server_transport_t::read_handshake(session_t& s, int fd) {
     if (hdr_end == std::string_view::npos) return read_end_t::DRAINED;  // keep accumulating
 
     const std::string_view key =
-        ws::header_value(as_text(s.hs_buf).substr(0, hdr_end + 4), "sec-websocket-key");
+        ws::header_value(as_text(s.hs_buf).substr(0, hdr_end + 4), "sec-websocket-key")
+            .value_or("");
     if (key.empty()) {
         // Not an upgrade: the raw-HTTP seam (#2152). Off the wait first, so the application
         // may close the socket at once, then out of the slot, whose teardown then closes

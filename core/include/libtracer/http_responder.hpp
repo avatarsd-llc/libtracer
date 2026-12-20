@@ -82,8 +82,7 @@ struct http_request_t {
     /** @brief The value of header @p name (given in lower case), trimmed: empty for a header
      *         sent with no value, `std::nullopt` for one not sent. */
     [[nodiscard]] std::optional<std::string_view> header(std::string_view name) const noexcept {
-        const std::string_view value = ws::header_value(head, name);
-        return value.data() != nullptr ? std::optional{value} : std::nullopt;
+        return ws::header_value(head, name);
     }
 };
 
@@ -165,8 +164,9 @@ class http_conn_t {
      *        handler's wait module.
      *
      * The socket is the connection's from here on (@ref fd), and it closes it. The record must
-     * be closed (`!open()`); @p handler must outlive the connection, and its `header_room` plus
-     * @ref kResponseRoom must leave room for a request head in the buffer. Bytes the client
+     * be closed (`!open()`); @p handler must outlive the connection. A handler with no `wait`,
+     * or whose `header_room` plus @ref kResponseRoom leaves no room for a request head in the
+     * buffer, has @p fd answered 503 and closed, and the record stays closed. Bytes the client
      * sent behind the first head, inside the seam's read, are dropped: a client that pipelines
      * its second request that early waits for the idle deadline.
      */

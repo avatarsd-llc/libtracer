@@ -45,14 +45,6 @@ bool send_text(int fd, std::string_view text) noexcept {
     return detail::socket_send(fd, msg) == static_cast<ssize_t>(text.size());
 }
 
-/** @brief Whether a Connection value carries `close`, anywhere in its list and in any case.
- *         Lower case is the ASCII letter with bit 5 set. */
-bool says_close(std::string_view value) noexcept {
-    return !std::ranges::search(value, std::string_view{"close"}, {}, [](char c) {
-                return static_cast<char>(c | 0x20);
-            }).empty();
-}
-
 }  // namespace
 
 http_conn_t::~http_conn_t() {
@@ -68,7 +60,14 @@ void http_conn_t::refuse_busy(int fd) noexcept {
 
 void http_conn_t::adopt(const http_handler_t& handler, int fd,
                         std::span<const std::byte> request) noexcept {
+    // A handler with no module, or whose header room leaves no request head in this buffer,
+    // serves nothing: the socket is answered as a connection no record can take.
+    if (handler.wait == nullptr || cap_ <= kResponseRoom + handler.header_room)
+        return refuse_busy(fd);
     h_ = &handler;
+    // No Nagle on an HTTP connection: a response goes out as its head and then each pulled
+    // piece, and the last write of one must not wait on the peer's ACK of the one before it.
+    detail::set_nodelay(fd);
     src_.fire = &fire;
     src_.ctx = this;
     src_.fd.store(fd);
@@ -195,7 +194,8 @@ void http_conn_t::parse_head(std::size_t size) noexcept {
                 static_cast<std::size_t>(cl) + static_cast<std::size_t>(cl && value != "0");
         // `close` anywhere in a Connection list closes once the response is out (closing
         // early is always safe).
-        flags_ |= ws::equals_lower(name, "connection") && says_close(value) ? kClose : 0;
+        flags_ |=
+            ws::equals_lower(name, "connection") && ws::has_token(value, "close") ? kClose : 0;
         // No colon (npos) and no name (0) are the two values `colon - 1` wraps past the line.
         bad = bad || colon - 1 >= text.size() || name.find_first_of(" \t") != npos;
     }
@@ -235,8 +235,9 @@ void http_conn_t::begin_write() noexcept {
     char* const at = reinterpret_cast<char*>(buf_);
     std::size_t used = head_end_ - fill_;
     std::memmove(at, at + fill_, used);
-    const bool app_close =
-        says_close(ws::header_value({at + kStatusLine, used - kStatusLine}, "connection"));
+    const bool app_close = ws::has_token(
+        ws::header_value({at + kStatusLine, used - kStatusLine}, "connection").value_or(""),
+        "close");
     const bool chunked = out_left_ == kChunked;
     std::array<char, 40> framing{{"Content-Length: "}};
     const std::to_chars_result len = std::to_chars(
@@ -277,6 +278,9 @@ void http_conn_t::flush() noexcept {
         msghdr msg{};
         msg.msg_iov = iov.data();
         msg.msg_iovlen = iov.size();
+        // Body still to pull: these bytes may wait for the next piece. The write that ends the
+        // response goes out unheld.
+        msg.msg_flags = out_left_ != 0 ? detail::kSendMore : 0;
         const ssize_t n = detail::socket_send(fd, msg);
         if (n < 0) {
             // Full: the rest goes on the socket's writability. Anything else: it is gone.
