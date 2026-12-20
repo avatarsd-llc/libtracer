@@ -1963,6 +1963,12 @@ if(LIBTRACER_TRANSPORT_WS)
     target_link_libraries(ws_http_seam_test PRIVATE libtracer)
     libtracer_test_warnings(ws_http_seam_test)
     add_test(NAME ws_http_seam COMMAND ws_http_seam_test)
+    # #3194: the HTTP responder on that seam: limits, streamed bodies, keep-alive.
+    add_executable(http_responder_test http_responder_test.cpp)
+    target_link_libraries(http_responder_test PRIVATE libtracer)
+    libtracer_test_warnings(http_responder_test)
+    add_test(NAME http_responder COMMAND http_responder_test)
+    set_tests_properties(http_responder PROPERTIES TIMEOUT 120)
     add_executable(ws_session_auth_test ws_session_auth_test.cpp)
     target_link_libraries(ws_session_auth_test PRIVATE libtracer)
     # recvmsg wrapped to apply lwIP's rule: no empty or null iovec entry.

@@ -489,7 +489,7 @@ class self_heal_link_t final : public transport_t {
                                             through `sock_t::next_corpse`, one hold each. */
     /** @brief The thread driving the engine (`drive_locked`), or none. Also the re-entrancy
      *         guard: its own publish fan-out must not kick a dial (see `ready_socket`). */
-    detail::thread_id_t driver_{};
+    tr::detail::thread_id_t driver_{};
     /**
      * @brief Dial-generation mint. 64-bit ON PURPOSE (#1697): a generation is an identity a
      *        stale socket is compared against, so it must never alias, and the one bump per
