@@ -339,6 +339,14 @@ INSTRUMENTS: tuple[instrument_t, ...] = (
         "A diagnostic, not a gate.",
         "writer µs p50 / max · walks · yields"),
     instrument_t(
+        "bench_write_spelling.cpp", "framed", (),
+        "Times one remote write, request in and acknowledgement out, through a `fwd_router_t` "
+        "whose link hands each request up as the WebSocket server does: `write-path` names the "
+        "target by its canonical path, `write-pair` by the compact PAIR element the client "
+        "learned. Target depth 2, 4 and 8 segments, payload 64 B to 16 KiB, with and without "
+        "ACL enforcement; the two spellings alternate at each point. A diagnostic, not a gate.",
+        "ns p50 / p99 · instructions per write · dst bytes"),
+    instrument_t(
         "bench_chain_delivery_pair.cpp", "framed", (),
         "Stream delivery over the RFC-0029 PAIR chain at 1 and 3 hops, 64 B to 16 KiB, "
         "unbatched and with BATCH, with the reply leg priced separately. A report, not a gate.",
