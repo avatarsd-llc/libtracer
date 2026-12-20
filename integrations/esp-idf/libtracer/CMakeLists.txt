@@ -441,6 +441,13 @@ if(CONFIG_LIBTRACER_CREATION_HOOKS)
 else()
     set(LIBTRACER_CREATION_HOOKS false)
 endif()
+# The bench instrumentation counters (#1664, #3185): off by default, the same early-pass
+# fallback. Only a bench image such as examples/delivery_bench turns them on.
+if(CONFIG_LIBTRACER_INSTRUMENT_COUNTERS)
+    set(LIBTRACER_INSTRUMENT_COUNTERS true)
+else()
+    set(LIBTRACER_INSTRUMENT_COUNTERS false)
+endif()
 # The session-admission seam (#1841): off by default, the same early-pass fallback.
 if(CONFIG_LIBTRACER_SESSION_ADMISSION)
     set(LIBTRACER_SESSION_ADMISSION true)
@@ -509,6 +516,7 @@ struct esp_config_t : default_config_t {
     static constexpr bool kBusLinks = ${LIBTRACER_BUS_LINKS};
     static constexpr bool kSelfHealLinks = ${LIBTRACER_SELF_HEAL_LINKS};
     static constexpr bool kCreationHooks = ${LIBTRACER_CREATION_HOOKS};
+    static constexpr bool kInstrumentCounters = ${LIBTRACER_INSTRUMENT_COUNTERS};
     static constexpr bool kSessionAdmission = ${LIBTRACER_SESSION_ADMISSION};
     static constexpr std::uint8_t kReadBudget = ${LIBTRACER_READ_BUDGET};
     static constexpr bool kListedWaitSources = ${LIBTRACER_LISTED_WAIT_SOURCES};
