@@ -263,16 +263,18 @@ void test_one_ring_per_vertex() {
         // A frame from no vertex rides the control lane: kEgressControlDepth, best-effort.
         sock.room = 0;
         std::uint32_t displaced = 0;
-        for (std::uint8_t m = 51; m <= 60; ++m)
+        constexpr std::uint8_t kLast = 51 + tr::net::kEgressControlDepth + 1;
+        for (std::uint8_t m = 51; m <= kLast; ++m)
             displaced += send(eg, p, sock, src, m, {}).displaced;
         check(displaced == 1,
               "the control lane holds kEgressControlDepth behind the wire, then "
               "sheds its oldest");
         sock.room = SIZE_MAX;
         (void)flush(eg, p, sock);
-        check(marks(sock.got) == std::vector<std::uint8_t>{51, 53, 54, 55, 56, 57, 58, 59, 60},
-              "and keeps the order of what it holds");
-        static_assert(tr::net::kEgressControlDepth == 8);
+        std::vector<std::uint8_t> kept{51};
+        for (std::uint8_t m = 53; m <= kLast; ++m) kept.push_back(m);
+        check(marks(sock.got) == kept, "and keeps the order of what it holds");
+        static_assert(tr::net::kEgressControlDepth == 11);
         eg.close(p);
     }
     check(src.live.load() == 0, "every frame and lane went back to the store");

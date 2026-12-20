@@ -68,7 +68,7 @@ flowchart LR
 | **ring admission** | a **byte** budget: `try_alloc(retained_bytes)` against the receiving vertex's own source | `vertex_policy_t::ring_source` (`core/include/libtracer/graph.hpp:vertex_policy_t::ring_source`), per vertex, never a shared pool | **arm-dependent** — see §2 | `ring_reserved_bytes()` / `stream_gaps()` (`core/include/libtracer/graph.hpp:graph_t::ring_reserved_bytes`) |
 | **fan-out** | the subscriber snapshot's inline prefix, then a stack frame of `8 * kInlineFanout` views, then one block of the graph's table source | `kInlineFanout`, then the source `graph_t` was given — a wide fan-out sizes it (#1912) | counted shed of the tail past the inline prefix (`fan_out_truncated`) | `graph_t::delivery_drops()` |
 | **flat / egress seams** | the reply-flatten and egress span tables | `fwd_router_t`'s `flat` / `egress` seams — `flatten_backend()`, `egress_backend()` (`core/include/libtracer/fwd_router.hpp:fwd_router_t::flatten_backend`) | counted drop of the reply or the forward hop — **drop, never truncate** | `router_stats_t::flatten_dropped`, `reply_iov_dropped`, `forward_iov_dropped`, `delivery_iov_dropped` |
-| **TX slot** | one frame on the wire per peer and, behind it, one ring per lane: a lane is a (peer, vertex) pair at the depth its vertex declared, where depth 1 is a SAMPLE whose newest frame wins and depth N a STREAM that leaves in order; frames from no vertex (a reply, a control frame) ride the control lane, depth `kEgressControlDepth` (8) (ADR-0087 §2) | a frame that has to wait is built once, in one block from the link's own egress source, and every peer it reaches holds a reference to it; a published value is kept by reference, never copied; a lane's ring is drawn when its first frame waits and returned when its last one leaves (`core/include/libtracer/egress.hpp:kEgressControlDepth`) | a full best-effort lane sheds its oldest waiting frame and a full reliable lane refuses the newest, both counted; the writer never waits, and a peer that stopped reading is closed by the application's liveness check (`sweep`), counted in `frozen_closed()` | `transport_t::drop_stats()`; the link's own richer `stats()` where it has one |
+| **TX slot** | one frame on the wire per peer and, behind it, one ring per lane: a lane is a (peer, vertex) pair at the depth its vertex declared, where depth 1 is a SAMPLE whose newest frame wins and depth N a STREAM that leaves in order; frames from no vertex (a reply, a control frame) ride the control lane, depth `kEgressControlDepth` (11) (ADR-0087 §2) | a frame that has to wait is built once, in one block from the link's own egress source, and every peer it reaches holds a reference to it; a published value is kept by reference, never copied; a lane's ring is drawn when its first frame waits and returned when its last one leaves (`core/include/libtracer/egress.hpp:kEgressControlDepth`) | a full best-effort lane sheds its oldest waiting frame and a full reliable lane refuses the newest, both counted; the writer never waits, and a peer that stopped reading is closed by the application's liveness check (`sweep`), counted in `frozen_closed()` | `transport_t::drop_stats()`; the link's own richer `stats()` where it has one |
 
 Two reading rules for this table:
 
@@ -164,7 +164,7 @@ queue or shed — and what every other stage does instead.
   §folded).
 - **TX**: per peer, one frame on the wire and one ring per lane behind it (ADR-0087 §2): a
   SAMPLE lane holds the newest frame, a STREAM lane its vertex's declared depth, and replies
-  and control frames the control lane of `kEgressControlDepth` (8). Each send's waiting frame
+  and control frames the control lane of `kEgressControlDepth` (11). Each send's waiting frame
   is one shared block, whatever the peer count. A slow peer holds only its own lanes and never
   the task that drives the server: a sender to an idle peer writes its frame itself, a sender
   that finds a write in flight leaves a reference in the ring and returns, and a full lane sheds
@@ -222,7 +222,7 @@ Four sizing rules follow. §3.1 is where an embedder should apply them:
    widening actually eats. The WebSocket server keeps no transmit buffer pool: a frame that
    has to wait is one block from the link's egress source, shared by every peer it reaches, so
    budget a stalled peer at its lanes' declared depths of frame references (the control lane's
-   8 included), not at one frame.
+   11 included), not at one frame.
 3. **Budget the transient heap, not the idle heap.** Steady-state RAM was never the constraint.
    The constraint was a working-set dip of about 56 KiB under saturating ingest, against about
    80 KiB free. A deployment sized from idle free heap passes every static audit and still fails
@@ -299,7 +299,7 @@ The #1491/#1494 topology: one producer streaming into one node as fast as the no
 - **A streamer must not be able to silence the control plane** — a producer that consumed every
   TX slot would otherwise starve the replies that carry every control answer (the #1494 severity
   case).
-- A reply rides the peer's control lane, a ring of its own of depth `kEgressControlDepth` (8),
+- A reply rides the peer's control lane, a ring of its own of depth `kEgressControlDepth` (11),
   served round-robin with the stream lanes (`core/include/libtracer/egress.hpp:kEgressControlDepth`),
   so a stream that fills its own ring never takes a reply's place, and a reply to an idle peer
   is written straight from the caller's memory. A fan-out sweep of any width costs throughput
