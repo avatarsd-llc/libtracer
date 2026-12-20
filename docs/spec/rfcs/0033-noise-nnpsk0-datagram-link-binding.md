@@ -11,7 +11,7 @@ SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
 | ---- | ---- |
 | **RFC** | 0033 |
 | **Title** | A minimal Noise link binding: NNpsk0 over a datagram carrier |
-| **Status** | **accepted** (2026-10-10; proposed 2026-10-09). The maintainer approved the direction on 2026-10-09 (issue [#2063](https://github.com/avatarsd-llc/libtracer/issues/2063)) and ruled **"all rec"** on every §15 question on 2026-10-10. Q7 was ruled as (a) together with (b), with three refinements, which §5.4 carries. The comment window was waived by default and not invoked. **The binding's normative text lives in [reference/23](../../reference/23-noise-link-binding.md)** (slice S1, [#2071](https://github.com/avatarsd-llc/libtracer/issues/2071)), which `docs/spec/v1.md` §3 incorporates as an annex for a link that uses the binding (§10.1). Where that page and this record disagree, the page wins. **Amendment 1 (2026-10-10, ruled)** moves §6.8's two MUST clauses (constant-time primitives; no ephemeral key reuse, in either role) into §5.2, so that they bind an implementation ([#2084](https://github.com/avatarsd-llc/libtracer/issues/2084)). **Erratum (2026-10-10)**: Appendix A.4 no longer says the generator prints all of A.3. **Erratum (2026-10-11)**: Appendix A.3 now shows the responder's empty acknowledgement at n = 0 and `pang` at n = 1, as §5.4 step 7 requires. **Amendment 2 (2026-11-10, ruled)** adds a WebSocket carrier for browser peers, leaving the UDP wire unchanged ([#2296](https://github.com/avatarsd-llc/libtracer/issues/2296), ruling 69); reference/23 §13 carries it. |
+| **Status** | **accepted** (2026-10-10; proposed 2026-10-09). The maintainer approved the direction on 2026-10-09 (issue [#2063](https://github.com/avatarsd-llc/libtracer/issues/2063)) and ruled **"all rec"** on every §15 question on 2026-10-10. Q7 was ruled as (a) together with (b), with three refinements, which §5.4 carries. The comment window was waived by default and not invoked. **The binding's normative text lives in [reference/23](../../reference/23-noise-link-binding.md)** (slice S1, [#2071](https://github.com/avatarsd-llc/libtracer/issues/2071)), which `docs/spec/v1.md` §3 incorporates as an annex for a link that uses the binding (§10.1). Where that page and this record disagree, the page wins. **Amendment 1 (2026-10-10, ruled)** moves §6.8's two MUST clauses (constant-time primitives; no ephemeral key reuse, in either role) into §5.2, so that they bind an implementation ([#2084](https://github.com/avatarsd-llc/libtracer/issues/2084)). **Erratum (2026-10-10)**: Appendix A.4 no longer says the generator prints all of A.3. **Erratum (2026-10-11)**: Appendix A.3 now shows the responder's empty acknowledgement at n = 0 and `pang` at n = 1, as §5.4 step 7 requires. **Amendment 2 (2026-11-10, ruled)** adds a WebSocket carrier for browser peers, leaving the UDP wire unchanged ([#2296](https://github.com/avatarsd-llc/libtracer/issues/2296)); reference/23 §13 carries it. |
 | **Author(s)** | AvatarSD (maintainer), with AI drafting |
 | **Created** | 2026-10-09 |
 | **Comment window** | Waived by default while the project is solo-maintained ([GOVERNANCE.md](../../../.github/GOVERNANCE.md) §"Errata, amendments, and the comment window"). Invoke it explicitly if outside input is wanted. At drafting, `docs/implementations.md` still lists no registered implementation, so the waiver's revert trigger has not fired. |
@@ -1139,7 +1139,7 @@ conformance case `tests/conformance/vectors/v1/noise/nnpsk0-appendix-a` carry th
 
 ## Amendment 2 (2026-11-10, ruled) — the binding over a WebSocket carrier
 
-**Status: accepted 2026-11-10** (maintainer ruling 69,
+**Status: accepted 2026-11-10** (maintainer ruling,
 [#2296](https://github.com/avatarsd-llc/libtracer/issues/2296)): every question of A2.13 is ruled as
 recommended. The questions are marked **(ruled)** where they arise. As ruled at §15 Q1, the
 normative text is carried by [reference/23](../../reference/23-noise-link-binding.md) §13, and this
@@ -1451,7 +1451,7 @@ The browser `WebSocket` API fixes what an initiator can do. These rules are the 
 
 [#2296](https://github.com/avatarsd-llc/libtracer/issues/2296) rules that this carrier uses the
 same handshake, pattern and identity as the rest of the binding, including XX and IK from #1993, and
-describes the text as an amendment to the #1993 RFC. Maintainer ruling 62 of 2026-11-09 placed it as
+describes the text as an amendment to the #1993 RFC. A maintainer ruling of 2026-11-09 placed it as
 an amendment to this RFC, first. Because #1993 is not yet specified, this text differs from the
 issue in one respect: **only NNpsk0 is conforming on this carrier until #1993 lands. (ruled: Q1)**
 
@@ -1519,7 +1519,7 @@ after the PSK proof. The mark is 8 B per PSK instead of per link.
 
 ### A2.13 Questions for the maintainer
 
-Each one carries a recommendation. **Ruled 2026-11-10 (ruling 69): all ten as recommended.**
+Each one carries a recommendation. **Ruled 2026-11-10: all ten as recommended.**
 
 1. **Lift "Blocked by #1993" for this text?** Recommend yes for A2.2–A2.7 and an NNpsk0-only A2.8.
    XX and IK on this carrier stay blocked by #1993.

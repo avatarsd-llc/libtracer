@@ -1441,7 +1441,7 @@ wire surface moves.** No frame, type code, error identity or conformance vector 
 
 ## Amendment 6 (2026-11-12) — `:stats.link.<child>` names why a link last dropped an outbound frame ([#2788](https://github.com/avatarsd-llc/libtracer/issues/2788))
 
-**Status:** accepted on merge (maintainer ruling 84 put #2788 on v0.23.0; the 14-day window is
+**Status:** accepted on merge (a maintainer ruling put #2788 on v0.23.0; the 14-day window is
 waived per [GOVERNANCE.md](../../../.github/GOVERNANCE.md), the solo-maintainer default, as on
 Amendments 1–5).
 
@@ -1493,7 +1493,7 @@ other than `NONE` is that race, not a contradiction of the `NONE` row.
 
 ## Amendment 7 (2026-11-30) — `:stats.link.<child>` counts the READs a session was refused over the READ budget ([#2890](https://github.com/avatarsd-llc/libtracer/issues/2890))
 
-**Status:** accepted on merge (maintainer rulings 157 and 158 on #2890; the 14-day window is waived per
+**Status:** accepted on merge (maintainer rulings on #2890; the 14-day window is waived per
 [GOVERNANCE.md](../../../.github/GOVERNANCE.md), the solo-maintainer default, as on
 Amendments 1–6).
 
