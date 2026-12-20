@@ -756,6 +756,11 @@ struct default_config_t {
      * the router counts a link's waiters by walking its list, and only once the router as a
      * whole holds this many. Must be at least 1.
      *
+     * An override above `tr::net::kEgressControlDepth` less the three frames one read may
+     * leave waiting fails to compile the WebSocket server: every parked AWAIT's answer may land
+     * in a stalled session's control lane beside that read's replies, and the lane holds both
+     * so that neither sheds the other (#3197).
+     *
      * Override fragment: `static constexpr std::size_t kMaxAwaitsPerLink = 4;`.
      */
     static constexpr std::size_t kMaxAwaitsPerLink = 8;

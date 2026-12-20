@@ -118,10 +118,18 @@ namespace tr::net {
 
 /**
  * @brief The depth of a peer's control lane: frames that come from no vertex (a reply, a
- *        control frame, a forwarded record). Compile-time, and best-effort, as every link's
- *        one queue was before #2144: a full control lane sheds its oldest frame, counted.
+ *        control frame, a forwarded record). Compile-time, and best-effort: a full control
+ *        lane sheds its oldest frame, counted.
+ *
+ * Exactly deep enough for a stalled WebSocket session's own read replies and AWAIT answers
+ * (#3197): the replies of the one read that may wait (3 frames), plus one answer per AWAIT the
+ * session may park (`config_t::kMaxAwaitsPerLink`, 8), which a writer's thread may produce at
+ * any time. The server checks the sum at compile time. Forwarded records, replies to requests from
+ * other links and link-wide sends share the lane with no such bound. The ring is drawn only
+ * while a frame waits, from the link's own source, so a peer that keeps up pays nothing for
+ * its depth.
  */
-inline constexpr std::uint16_t kEgressControlDepth = 8;
+inline constexpr std::uint16_t kEgressControlDepth = 11;
 
 /**
  * @brief One outbound frame, built once and shared by every peer it reaches.
