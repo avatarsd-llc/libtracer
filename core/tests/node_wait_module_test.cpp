@@ -16,11 +16,6 @@
  * Only threads the links add are counted, so a runtime's helper thread is never taken for one.
  */
 
-#include <arpa/inet.h>
-#include <netinet/in.h>
-#include <sys/socket.h>
-#include <unistd.h>
-
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -39,6 +34,7 @@
 #include "libtracer/transport_udp.hpp"
 #include "libtracer/transport_ws.hpp"
 #include "libtracer/wait.hpp"
+#include "transport_vertex_test_access.hpp"
 
 namespace {
 
@@ -75,19 +71,6 @@ std::size_t spawned_since(const std::vector<long>& old) {
     return n;
 }
 
-/** @brief A port free right now on @p type : bind an ephemeral one, read it back, close it. */
-std::uint16_t free_port(int type) {
-    const int fd = ::socket(AF_INET, type, 0);
-    sockaddr_in a{};
-    a.sin_family = AF_INET;
-    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    socklen_t len = sizeof a;
-    (void)::bind(fd, reinterpret_cast<const sockaddr*>(&a), sizeof a);
-    (void)::getsockname(fd, reinterpret_cast<sockaddr*>(&a), &len);
-    ::close(fd);
-    return ntohs(a.sin_port);
-}
-
 /** @brief The 1-byte link state a connection vertex at @p path publishes, or 0xFF. */
 std::uint8_t link_state(tr::graph::graph_t& g, const std::string& path) {
     const auto h = g.find(tr::graph::path_t::parse(path)->key());
@@ -103,13 +86,12 @@ struct kind_arm_t {
     std::string_view kind;   /**< @brief The SPECs' `kind`. */
     std::string_view server; /**< @brief The LISTEN module the arm declares. */
     std::string_view client; /**< @brief The DIAL module the arm declares. */
-    int type;                /**< @brief The socket type the listener binds. */
 };
 
 constexpr kind_arm_t kArms[] = {
-    {"udp", tr::net::kUdpServerSuggestedModule, tr::net::kUdpClientSuggestedModule, SOCK_DGRAM},
-    {"tcp", tr::net::kTcpServerSuggestedModule, tr::net::kTcpClientSuggestedModule, SOCK_STREAM},
-    {"ws", tr::net::kWsServerSuggestedModule, tr::net::kWsClientSuggestedModule, SOCK_STREAM},
+    {"udp", tr::net::kUdpServerSuggestedModule, tr::net::kUdpClientSuggestedModule},
+    {"tcp", tr::net::kTcpServerSuggestedModule, tr::net::kTcpClientSuggestedModule},
+    {"ws", tr::net::kWsServerSuggestedModule, tr::net::kWsClientSuggestedModule},
 };
 
 void run_arm(const kind_arm_t& arm) {
@@ -126,18 +108,17 @@ void run_arm(const kind_arm_t& arm) {
         check(net.wait_module() == &module, "wait_module() answers what the ctor was given");
         (void)net.register_module(std::string(arm.server), arm.kind, tr::net::conn_role_t::LISTEN);
         (void)net.register_module(std::string(arm.client), arm.kind, tr::net::conn_role_t::DIAL);
-        const std::uint16_t port = free_port(arm.type);
         const std::string server = "/net/" + std::string(arm.server);
         const std::string client = "/net/" + std::string(arm.client);
 
-        check(
-            g.write(tr::graph::path_t(server + "/conn"), tr::net::conn_spec("srv", port, arm.kind))
-                .has_value(),
-            "the SPEC write created the listener");
+        check(g.write(tr::graph::path_t(server + "/conn"), tr::net::conn_spec("srv", 0, arm.kind))
+                  .has_value(),
+              "the SPEC write created the listener");
         check(link_state(g, server + "/srv") ==
                   static_cast<std::uint8_t>(tr::net::link_state_t::LISTENING),
               "the listener is listening");
         check(spawned_since(before) == 0, "the listener spawned no thread");
+        const std::uint16_t port = tr::testing::listen_port(net, server.substr(1) + "/srv");
 
         check(g.write(tr::graph::path_t(client + "/conn"),
                       tr::net::conn_spec("cli", port, arm.kind, "127.0.0.1"))
