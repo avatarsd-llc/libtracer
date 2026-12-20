@@ -49,10 +49,11 @@
  * one of its callbacks too). It reads no pipelined request before the previous response is out.
  * It reads no clock and runs no timer: the application's own clock reaches it through
  * @ref tr::net::http_server_t::sweep , which closes a connection that waits too long for a
- * request head, whose response the peer stops taking, or that is closing and whose peer has
- * not ended its side. Without it, an idle kept-alive connection holds its record until the
- * peer closes it, the application closes it, or @ref tr::net::http_server_t takes it for a
- * newcomer. A connection awaiting the application's response is closed by a hang-up from its
+ * request head (the idle deadline before its first byte, the stall deadline once it has
+ * begun), whose response the peer stops taking (the stall deadline), or that is closing and
+ * whose peer has not ended its side. Without it, an idle kept-alive connection holds its record
+ * until the peer closes it, the application closes it, or @ref tr::net::http_server_t takes it for
+ * a newcomer. A connection awaiting the application's response is closed by a hang-up from its
  * peer, a half-close included: a client that shuts its sending side after its request loses a
  * response the application defers to its loop.
  *
@@ -252,9 +253,10 @@ class http_conn_t {
      */
     void close() noexcept { close(http_close_t::APP); }
     /**
-     * @brief The application's clock reached @p now : close the connection if it waited for a
-     *        request head since before @p idle_deadline , or if its peer took no byte of a
-     *        response since before @p stall_deadline , and answer when it is due next.
+     * @brief The application's clock reached @p now : close the connection if it has waited,
+     *        idle, for the first byte of a request head since before @p idle_deadline , or if
+     *        it is in flight (a head begun, or a response its peer took no byte of) since
+     *        before @p stall_deadline , and answer when it is due next.
      *
      * The rule of the WebSocket server's liveness check (@ref sweep_t::frozen). The first call
      * that sees the connection reading a head, or writing a response, stamps it with its
@@ -264,9 +266,9 @@ class http_conn_t {
      * callbacks the close waits for it to return. @ref http_server_t::sweep calls it on each.
      *
      * @param now            The application's clock, now, in whatever unit it picks.
-     * @param idle_deadline  The oldest stamp a connection waiting for a head keeps (at most @p
-     * now).
-     * @param stall_deadline The oldest stamp a stalled response keeps (at most @p now).
+     * @param idle_deadline  The oldest stamp an idle connection keeps (at most @p now).
+     * @param stall_deadline The oldest stamp a begun head or a stalled response keeps (at most
+     *                       @p now).
      * @return The earliest @p now at which a call has work here; 0 when none.
      */
     std::uint64_t sweep(std::uint64_t now, std::uint64_t idle_deadline,
@@ -403,11 +405,17 @@ class http_conn_storage_t : private detail::http_buffer_t<Bytes>, public http_co
  * @ref http_conn_t::kResponseRoom is answered 431.
  *
  * A request the WebSocket server passes on takes a closed connection. With none closed it
- * takes an idle one (kept alive with no byte of a next request, or closing once its response
- * is out), which it closes first in order, its sending side ended so the peer reads an end
- * of stream and no reset (no request of it is lost, and a browser reopens it on its next
- * request), so a browser that holds its connections open does not starve the next client. A
- * busy connection is never taken: with none idle the newcomer is answered 503 and closed.
+ * takes the idle one (kept alive with no byte of a next request, or closing once its response
+ * is out) idle longest as of the last @ref sweep , by the stamp it keeps, which it closes first in
+ * order, its sending side ended so the peer reads an end of stream and no reset (no request of it
+ * is lost, and a browser reopens it on its next request), so a browser that holds its connections
+ * open does not starve the next client. A busy connection is never taken: one with a response in
+ * flight, awaited, or a request head begun. With none idle the newcomer is answered 503 and closed.
+ * So a flood of connections that send heads slowly holds records only until the stall deadline, and
+ * meanwhile meets 503s; it never takes the record of a client being served. A response is done, and
+ * its connection idle, once the socket has taken its last byte: bytes the stack still holds
+ * for a client that stopped reading keep nothing busy, since neither socket layer reports them
+ * portably (lwIP answers no unsent-bytes query).
  *
  * **Sizing.** Give @p Conns at least the parallel connections a client opens (a browser opens
  * about six to one host); with fewer, its idle connections are taken for each other's
@@ -449,7 +457,9 @@ class http_server_t {
         http_conn_t* idle = nullptr;
         for (http_conn_t& c : self.conns_) {
             if (!c.open()) return c.adopt(self.handler_, fd, request);
-            if (c.idle()) idle = &c;
+            // The idle one idle longest: the oldest stamp sweep keeps (an unstamped one has
+            // been idle since sweep last looked, so it goes last).
+            if (c.idle() && (idle == nullptr || c.since_ < idle->since_)) idle = &c;
         }
         if (idle == nullptr) return http_conn_t::refuse_busy(fd);
         idle->close(http_close_t::EVICTED);
