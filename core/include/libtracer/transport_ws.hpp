@@ -261,6 +261,36 @@ struct ws_server_config_t {
      *        given.
      */
     std::size_t max_peers = 0;
+    /**
+     * @brief How many connections the server holds before it answers busy (#3199): served
+     *        sessions, sessions owing their credential, and connections still sending their
+     *        opening request alike. 0: no such limit.
+     *
+     * A connection whose request completes while it is not among the oldest `max_sockets`
+     * connections the server holds is sent @ref busy_response and closed, counted in
+     * `busy_refused`; no other connection is touched, and no admitted session ever is. Age
+     * is the order of accept. Only the slots `max_peers` allows can hold such a connection
+     * while its request arrives, so set it below `max_peers`: a connection past `max_peers`
+     * is closed at accept, with no response, and at or above `max_peers` this limit never
+     * acts.
+     */
+    std::uint16_t max_sockets = 0;
+    /**
+     * @brief What a connection refused at @ref max_sockets is sent before it is closed: the
+     *        application's whole response, for example a `503` with its own headers and body.
+     *        Empty: closed with no response. Must outlive the server.
+     *
+     * It is copied once per refused connection into one frame drawn from the link's `io`
+     * source (@ref link_memory_t), so its practical limit is the smaller of 65,535 bytes and
+     * that source's largest block. A longer one than 65,535 bytes leaves the server unbound
+     * (`ok()` false); one the source cannot hold closes the connection with no response,
+     * counted in `drop_stats().dropped_tx` as well. The request is read through its headers,
+     * and what else the client has sent by then is read off and dropped before the close, so
+     * the close is an orderly one if the client sends nothing more: a stack such as lwIP
+     * answers a close with unread bytes with a reset, which can cost the client the response.
+     * Bytes that arrive later are not waited for.
+     */
+    std::span<const std::byte> busy_response{};
     /** @brief Expose the @ref bus_link_t facet (see @ref transport_t::bus): the browser-tabs
      *         server sets it so each tab gets its own return route. */
     bool peer_named = false;
@@ -492,12 +522,19 @@ class ws_server_transport_t final : public stream_server_base_t {
     struct stats_t {
         /** @brief Handshakes the admission hook refused, before or after the upgrade. */
         std::uint32_t peers_refused = 0;
+        /** @brief Connections refused past `ws_server_config_t::max_sockets` (#3199): sent
+         *         the busy response, or closed with none when it is empty or the `io` source
+         *         could not hold its frame. */
+        std::uint32_t busy_refused = 0;
         /** @brief Sessions the auth hook rejected, or whose ACCEPT bound an illegal subject. */
         std::uint32_t auth_rejected = 0;
-        /** @brief Sessions the liveness check closed at the auth window: before their
-         *         opening request was read (closed with no response), or upgraded with no
+        /** @brief Sessions the liveness check closed at the auth window, upgraded with no
          *         credential accepted (`kCloseAuthTimeout`). */
         std::uint32_t auth_expired = 0;
+        /** @brief Connections the liveness check closed at the request window
+         *         (`config_t::kWsRequestWindow`, #3199) before their opening request was
+         *         whole, with no response. */
+        std::uint32_t request_expired = 0;
         /** @brief Pending sessions closed for a frame over `config_t::kWsPendingMaxMessage`
          *         or the framing rules, judged off the header before any buffer was drawn. */
         std::uint32_t rx_dropped_oversize = 0;
@@ -611,6 +648,10 @@ class ws_server_transport_t final : public stream_server_base_t {
     /** @brief Read the opening handshake; answer 101 and feed what was pipelined behind it
      *         to frame ingress once it is whole. A CLOSED or FAILED end tears it down. */
     read_end_t read_handshake(session_t& s, int fd);
+    /** @brief Past `max_sockets`, answer @p s , whose request is whole, with the busy response
+     *         and close it, counted in `peers_refused`.
+     *  @return False, and nothing done, when @p s is among the oldest `max_sockets`. */
+    bool answered_busy(session_t& s, int fd);
     void on_closing(session_base_t& s, bool expired) override;
     [[nodiscard]] session_counters_t* counters_of(session_base_t& s) const noexcept override;
     void on_closed(const egress_closed_t& lost, bool error) noexcept override;
@@ -634,20 +675,27 @@ class ws_server_transport_t final : public stream_server_base_t {
     // RX segment source for message reassembly (ADR-0042 §2) + the ingress bound and
     // its counters — the same four members tcp/quic/webtransport carry.
     mem::mem_backend_t* backend_;
-    std::size_t max_frame_ = kMaxFrame;  // per-connection receive cap (:settings; 0 => kMaxFrame)
+    // Both bounds are tighten-only, so 32 bits hold them (16 MiB and 16 KiB at most), and the
+    // pair takes one word.
+    std::uint32_t max_frame_ = kMaxFrame;  // per-connection receive cap (:settings; 0 => kMaxFrame)
     // The PRE-AUTH handshake budget (#934): a separate bound from max_frame_ because it
     // guards a separate phase — bytes from a host that has authenticated nothing.
-    std::size_t max_handshake_ = kMaxHandshakeBytes;
+    std::uint32_t max_handshake_ = kMaxHandshakeBytes;
     ws_http_seam_t http_{};           /**< @brief Where a request that is not an upgrade goes. */
     ws_admission_seam_t admission_{}; /**< @brief Who may upgrade. */
     ws_auth_seam_t auth_{};           /**< @brief The in-band credential check. */
+    const std::byte* busy_ = nullptr; /**< @brief The busy response's bytes, or null. */
     std::atomic<std::uint32_t> refused_{0};  /**< @brief @ref stats_t::peers_refused. */
     std::atomic<std::uint32_t> rejected_{0}; /**< @brief @ref stats_t::auth_rejected. */
     std::atomic<std::uint32_t> expired_{0};  /**< @brief @ref stats_t::auth_expired. */
+    std::atomic<std::uint32_t> unasked_{0};  /**< @brief @ref stats_t::request_expired. */
+    std::atomic<std::uint32_t> busy_n_{0};   /**< @brief @ref stats_t::busy_refused. */
     std::atomic<std::uint32_t> oversize_{0}; /**< @brief @ref stats_t::rx_dropped_oversize. */
     std::atomic<std::uint32_t> lost_{0};     /**< @brief @ref stats_t::lost. */
     std::atomic<std::uint32_t> cut_{0};      /**< @brief @ref stats_t::cut_frame. */
     std::atomic<std::uint32_t> error_{0};    /**< @brief @ref stats_t::socket_error. */
+    std::uint16_t max_sockets_ = 0; /**< @brief Connections held before busy; 0: no limit. */
+    std::uint16_t busy_len_ = 0;    /**< @brief The busy response's length; 0: none. */
 };
 
 /**

@@ -1084,7 +1084,8 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
      * its credential) is judged stuck at every check, so its own traffic never extends it: the
      * first check that sees it stamps it, and the first whose deadline is past that stamp
      * closes it, after the kind's last word (@ref on_closing). That deadline is
-     * `now - kWsAuthWindow` (@p deadline when the window is 0), apart from @p deadline.
+     * `now - kWsRequestWindow` while it owes its opening request and `now - kWsAuthWindow`
+     * past it (@p deadline when the window is 0), apart from @p deadline.
      *
      * Callable from any thread: it reads and writes the sessions only under @ref peers_m_,
      * and what it sends goes through the session's egress, which takes any sender.

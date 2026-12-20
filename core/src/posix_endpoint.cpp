@@ -811,9 +811,11 @@ std::uint64_t slot_server_t::sweep(std::uint64_t now, std::uint64_t deadline) {
     // Under peers_m_, the close_peer discipline: teardown un-names a slot under this lock
     // before it closes the fd, so a named slot's fd is still its own here.
     sweep_t sw{.now = now, .deadline = deadline};
-    // A pending session is judged against its own window when the kind set one (#2152).
-    sweep_t held{.now = now,
-                 .deadline = kWsAuthWindow == 0 ? deadline : now - std::min(kWsAuthWindow, now)};
+    // A pending session is judged against its kind's own window (#2152): one that has not
+    // completed its opening request (its egress opens with the reply to it) against the
+    // request window, one that owes its credential against the auth window (#3199). A window
+    // of 0, a served session's included, is the call's own deadline.
+    static constexpr std::array<std::uint64_t, 2> kPendingWindow{kWsAuthWindow, kWsRequestWindow};
     std::size_t closed = 0;
     const std::lock_guard lock(peers_m_);
     for (session_base_t* const s : slots_) {
@@ -831,10 +833,13 @@ std::uint64_t slot_server_t::sweep(std::uint64_t now, std::uint64_t deadline) {
         // its own traffic never extends it (#2152).
         const bool pending = s->pending.load(std::memory_order_relaxed);
         s->live_since = std::min(s->live_since, now);
-        if (!(pending ? held : sw)
-                 .frozen(pending || tx_owed || rx_owed,
-                         pending || (!tx && tx_owed) || (!rx && rx_owed), s->live_since))
-            continue;
+        const std::uint64_t w = pending ? kPendingWindow[s->egress.closed()] : 0;
+        sweep_t by{.now = now, .deadline = w == 0 ? deadline : now - std::min(w, now)};
+        const bool frozen =
+            by.frozen(pending || tx_owed || rx_owed,
+                      pending || (!tx && tx_owed) || (!rx && rx_owed), s->live_since);
+        sw.due(by.next);
+        if (!frozen) continue;
         // A frozen peer is shut at once; a pending one hears the kind's last word first. The
         // driving thread's next pass runs the remote-FIN teardown; no longer listed (#2970).
         // A session already closing is not told or counted twice: this call only shuts it.
@@ -845,7 +850,6 @@ std::uint64_t slot_server_t::sweep(std::uint64_t now, std::uint64_t deadline) {
         closed += !again;
     }
     frozen_closed_.fetch_add(closed, std::memory_order_relaxed);
-    sw.due(held.next);
     return sw.next;
 }
 
@@ -1050,7 +1054,10 @@ bool slot_server_t::open_session(session_base_t& s, std::span<const std::byte> f
     // read it finds the session open. A first frame with no block closes the session.
     const ::iovec v{const_cast<std::byte*>(first.data()), first.size()};
     egress_frame_t* const f = first.empty() ? nullptr : frame_of(std::span<const ::iovec>(&v, 1));
-    if (f == nullptr && !first.empty()) condemn_fd(s.fd.load(std::memory_order_relaxed));
+    if (f == nullptr && !first.empty()) {  // never put on the wire: shed, and the session closed
+        drops_.count_dropped_tx();
+        condemn_fd(s.fd.load(std::memory_order_relaxed));
+    }
     bool first_open = false;
     {
         // Under the lock teardown_slot clears `open` and asks for the last one under, so of
