@@ -52,6 +52,7 @@ INPUT                  = core/include/libtracer/config.hpp \
                          core/include/libtracer/link_index.hpp \
                          core/include/libtracer/thread_id.hpp \
                          core/include/libtracer/transport.hpp \
+                         core/include/libtracer/http_responder.hpp \
                          core/include/libtracer/frame.hpp \
                          core/include/libtracer/graph.hpp \
                          core/include/libtracer/hook.hpp \
@@ -106,6 +107,7 @@ INPUT                  = core/include/libtracer/config.hpp \
                          core/include/libtracer/fwd_frame_view.hpp \
                          core/include/libtracer/grammar.hpp \
                          core/include/libtracer/ws.hpp \
+                         core/include/libtracer/ws_http.hpp \
                          core/include/libtracer/ws_assembler.hpp \
                          core/include/libtracer/ws_framing.hpp \
                          core/include/libtracer/frame_ingress.hpp \

@@ -29,6 +29,7 @@
 
 #include "libtracer/mem_heap.hpp"
 #include "libtracer/mem_source.hpp"
+#include "libtracer/ws_http.hpp"
 
 /**
  * @file
@@ -246,46 +247,6 @@ struct accept_key_t {
     accept_key_t out;
     (void)base64_into(digest, out.text);
     return out;
-}
-
-/**
- * @brief Whether ASCII @p text equals @p lower ignoring case, @p lower given in lower case.
- *
- * Compared in place, so nothing is lowered into a copy (#1780).
- */
-[[nodiscard]] inline bool equals_lower(std::string_view text, std::string_view lower) noexcept {
-    return std::ranges::equal(text, lower, [](char c, char l) {
-        return ((c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c) == l;
-    });
-}
-
-/** @brief @p text without its leading and trailing spaces and tabs (HTTP's OWS). */
-[[nodiscard]] inline std::string_view trim_ows(std::string_view text) noexcept {
-    const std::size_t b = std::min(text.find_first_not_of(" \t"), text.size());
-    return text.substr(b, text.find_last_not_of(" \t") + 1 - b);
-}
-
-/**
- * @brief Case-insensitive lookup of one HTTP header in a raw header block; its value,
- *        trimmed of spaces and tabs, as a view into @p block (empty when absent).
- *
- * Each line is matched in place, so nothing is lowered into a copy (#1780). HTTP header names
- * are ASCII (RFC 9110 §5.1).
- *
- * @param block The header block, request or status line first, CRLF-separated.
- * @param name  The header's name in lower case, e.g. `"sec-websocket-key"`.
- */
-[[nodiscard]] inline std::string_view header_value(std::string_view block,
-                                                   std::string_view name) noexcept {
-    for (std::size_t line = 0; line < block.size();) {
-        const std::size_t eol = std::min(block.find("\r\n", line), block.size());
-        const std::string_view text = block.substr(line, eol - line);
-        line = eol + 2;
-        if (text.size() > name.size() && text[name.size()] == ':' &&
-            equals_lower(text.substr(0, name.size()), name))
-            return trim_ows(text.substr(name.size() + 1));
-    }
-    return {};
 }
 
 /**
