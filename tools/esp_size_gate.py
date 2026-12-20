@@ -68,7 +68,7 @@ TRANSPORT_ROWS = (
     # byte here; the 140 B were slack the report-only rows left behind (2,468 on 15.2.0 too).
     # 2,468 -> 2,464 B (#2827): the shut flag sits in the wait registration's tail padding.
     # 2,464 -> 2,450 B (#2813): the endpoint's attach is out of line.
-    # 2,450 -> 2,454 B (+4): rulings 83/85/93, #2774 per-session READ budget, built off:
+    # 2,450 -> 2,454 B (+4): #2774 per-session READ budget, built off:
     # the off build's cost is accepted. Main's pin plus the measured delta.
     # 2,454 -> 2,472 B (+18): #2911, a reply goes to the session that asked
     # and a send to one session checks its tenancy inside the egress (item 108).
@@ -82,11 +82,11 @@ TRANSPORT_ROWS = (
     # 2,476 -> 2,360 B (-116, #2152, ruled): measured on full_node. Static RAM unchanged.
     ("datagram (UDP)", ("transport_udp", "builtin_transport_udp"), 2360, None),
     # 9,216 -> 9,446 B (#2147): a frame read resumes across readiness turns, so frame ingress is
-    # out of line and the connection and listener each gain a callback (maintainer ruling 60).
+    # out of line and the connection and listener each gain a callback.
     # 9,446 -> 9,422 B (#2830): image-only re-pin; no byte from the image, 24 B of old slack.
     # 9,422 -> 9,418 B (#2827): the shut flag sits in the wait registration's tail padding.
     # 9,418 -> 9,178 B (#2813): shut_down never waits, and the endpoint's attach is out of line.
-    # 9,178 -> 9,194 B (+16): rulings 83/85/93, #2774 per-session READ budget, built off:
+    # 9,178 -> 9,194 B (+16): #2774 per-session READ budget, built off:
     # the off build's cost is accepted. Main's pin plus the measured delta.
     # 9,194 -> 9,124 B (-70, #2899): the egress stall verdict is deleted (no strike count,
     # no strike cap, no condemn on a stall).
@@ -120,18 +120,18 @@ TRANSPORT_ROWS = (
     # copy, so the TCP object's copy is the one kept. The WebSocket object shrank with it.
     ("stream (TCP)", ("transport_tcp", "builtin_transport_tcp"), 8316, None),
     # 8,896 -> 9,080 B (#2147): the poll loops give way to turn functions, the write-interest
-    # arm and disarm, and the thread-per-link fallback's block (maintainer ruling 60).
-    # 9,080 -> 9,262 B: ruling 73 (2026-11-11), #2751 teardown fix; follow-up #2801 buys back
+    # arm and disarm, and the thread-per-link fallback's block.
+    # 9,080 -> 9,262 B: #2751 teardown fix; follow-up #2801 buys back
     # ~110 B. Ruled at 9,264; pinned at the 9,262 measured on the rebased batch.
     # 9,262 -> 9,184 B (#2801): one shut-down walk of the sessions, the flat "any session
     # open" read folded into the teardown's own lock, one shut_down override for both servers.
-    # 9,184 -> 9,296 B: ruling 76 (2026-11-12), #2812: the one-peer liveness check owes RX
+    # 9,184 -> 9,296 B: #2812: the one-peer liveness check owes RX
     # too (a dialer closes a server frozen mid-frame); two atomic flag calls in sweep_one.
     # 9,296 B held by the image-only re-pin (#2830): equal on GCC 15.2.0 and 15.3.0.
     # 9,296 -> 9,292 B (#2827): the shut flag sits in the wait registration's tail padding.
     # 9,292 -> 9,282 B (#2813): shut_down never waits; its join-or-defer branch is deleted, and
     # attach (now out of line) keeps a shut link off the wait.
-    # 9,282 -> 9,290 B (+8): rulings 83/85/93, #2774 per-session READ budget, built off:
+    # 9,282 -> 9,290 B (+8): #2774 per-session READ budget, built off:
     # the off build's cost is accepted. Main's pin plus the measured delta.
     # 9,290 -> 9,184 B (-106, #2899): the egress stall verdict is deleted.
     # 9,184 -> 9,318 B (+134): #2911, a reply goes to the session that asked
@@ -199,12 +199,12 @@ FOOTPRINT_IMAGE = "transport_footprint"
 FOOTPRINT_PINS = {
     # 14,248 B at this PR's first base; +20 B from #2704 (CAN egress sends through the native
     # gather path), which landed first. Measured on the serial run at 119d76e6.
-    # 14,268 -> 14,290 B: ruling 73 (2026-11-11), #2751 teardown fix; follow-up #2801 buys
+    # 14,268 -> 14,290 B: #2751 teardown fix; follow-up #2801 buys
     # back ~110 B.
     # 14,290 B held by the image-only re-pin (#2830): equal on GCC 15.2.0 and 15.3.0.
-    # 14,290 -> 14,306 B (+16): rulings 83/85/93, #2774 per-session READ budget, built off:
+    # 14,290 -> 14,306 B (+16): #2774 per-session READ budget, built off:
     # the off build's cost is accepted. Main's pin plus the measured delta.
-    # 14,306 -> 14,376 B (+70): Ruling 125, #2737 (subscription RAM cut). No new code: the
+    # 14,306 -> 14,376 B (+70): #2737 (subscription RAM cut). No new code: the
     # 70 B is the out-of-line copy of the inline `mem::string_t::assign`. On base the linker
     # kept graph.cpp's copy of that COMDAT; #2737 moves the cold half's caller off `string_t`,
     # so graph.cpp no longer emits one and the kept copy is transport_can.cpp's. The library
@@ -219,15 +219,15 @@ FOOTPRINT_PINS = {
     # link_epoch, send_on and peer_route (defaults: no epoch, no session).
     # 14,628 -> 13,464 B (-1,164, #2152, ruled): measured on this image.
     "CAN (transport_can + TWAI link)": 13464,
-    # 33,387 -> 33,513 B: ruling 73 (2026-11-11), #2751 teardown fix; follow-up #2801 buys
+    # 33,387 -> 33,513 B: #2751 teardown fix; follow-up #2801 buys
     # back ~110 B.
     # 33,513 -> 33,511 B (#2830): image-only re-pin. GCC 15.3.0 adds 2 B (33,509 on 15.2.0),
     # under the 4 B of slack the report-only row left behind.
     # 33,511 -> 33,463 B (#2813): the client link's shut_down never waits and shuts the
     # connection down; drop() is the one release of a connection.
-    # 33,463 -> 33,465 B (+2): rulings 83/85/93, #2774 per-session READ budget, built off:
+    # 33,463 -> 33,465 B (+2): #2774 per-session READ budget, built off:
     # the off build's cost is accepted. Main's pin plus the measured delta.
-    # 33,465 -> 33,567 B (+102): rulings 86/116/117, #2788: the WS client link's kind_stats()
+    # 33,465 -> 33,567 B (+102): #2788: the WS client link's kind_stats()
     # and the dropped_tx_cause literal; every other row and the RAM stay at main.
     # 33,567 -> 33,509 B (-58, #2871): the framing's unfragmented message goes through the
     # assembler, one message path instead of two, and the framing's frames merge into the

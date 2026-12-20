@@ -2,7 +2,7 @@
 
 <!-- status: accepted -->
 
-Status: **accepted** (2026-11-08, ruling 47, for #2442 (T1 of the #2432 from-scratch cleanup); the six open questions are answered in §Rulings, and the work is ticketed as #2679 (step 1), #2680 (step 2) and #2681 (step 3)). Reference-implementation domain per [GOVERNANCE.md](../../.github/GOVERNANCE.md): it changes the C++ `tr::net::transport_t` contract and no wire byte, so it is an ADR, not an RFC (see §Why not an RFC). Amends the send surface that [ADR-0047](0047-build-time-closed-module-sets-compile-time-seams.md) §1 kept virtual, without changing that ruling. Keeps the standing design rules of [`CLAUDE.md`](../../CLAUDE.md) §Design rules: no timers or clock reads, complexity lowered by deletion, compile-time by default, receiver pays, no library-internal buffers.
+Status: **accepted** (2026-11-08, for #2442 (T1 of the #2432 from-scratch cleanup); the six open questions are answered in §Rulings, and the work is ticketed as #2679 (step 1), #2680 (step 2) and #2681 (step 3)). Reference-implementation domain per [GOVERNANCE.md](../../.github/GOVERNANCE.md): it changes the C++ `tr::net::transport_t` contract and no wire byte, so it is an ADR, not an RFC (see §Why not an RFC). Amends the send surface that [ADR-0047](0047-build-time-closed-module-sets-compile-time-seams.md) §1 kept virtual, without changing that ruling. Keeps the standing design rules of [`CLAUDE.md`](../../CLAUDE.md) §Design rules: no timers or clock reads, complexity lowered by deletion, compile-time by default, receiver pays, no library-internal buffers.
 
 Every `file:line` below is read at `origin/main` `3f0def32f62fd80319bd3ceb8354de1630d8172c`. Figures marked [est] are read from code, not measured.
 
@@ -189,7 +189,7 @@ The change reaches no normative page. [v1.md §3](../spec/v1.md) incorporates re
 - **UDP's span path changes syscall** from `sendto` to a one-entry `sendmsg`. Same datagram; the cost difference is the `msghdr` setup [est, not measured]. The UDP rows in `bench_transports.cpp` cover it (Q6).
 - **Out-of-tree links break at compile time, not at run time.** This is the safe direction: no link silently falls back to a gather that no longer exists.
 
-## Rulings (2026-11-08, ruling 47)
+## Rulings (2026-11-08)
 
 The maintainer took every recommendation below.
 

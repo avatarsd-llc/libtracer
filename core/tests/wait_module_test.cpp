@@ -369,7 +369,7 @@ void test_detach_waits_out_a_callback() {
 void test_detach_waits_for_its_own_source_only() {
     std::printf("-- a foreign detach does not wait for another source's callback\n");
     // Source A's callback blocks on a lock the detaching thread holds while it detaches source
-    // B. Waiting for the whole batch would deadlock (ruling 44); waiting for B alone returns.
+    // B. Waiting for the whole batch would deadlock; waiting for B alone returns.
     driven_t d;
     counted_t b;
     struct blocked_t {

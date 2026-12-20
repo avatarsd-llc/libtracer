@@ -20,6 +20,9 @@ import unittest
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 FIXTURES = os.path.join(REPO, "tools", "tests", "fixtures")
+# Each package's 0.7.0 and 0.9.0 sections as released, laid out like the tree, so the
+# probes of those releases do not depend on what the live changelogs still carry.
+HISTORY = os.path.join(FIXTURES, "release-history")
 sys.path.insert(0, os.path.join(REPO, "tools"))
 
 import consolidate_changelog as cc  # noqa: E402
@@ -38,20 +41,21 @@ def bullets(text):
 
 
 def packages_dating_back_to(version):
-    """`DEFAULT_CHANGELOGS` entries whose history reaches back to @p version.
+    """`DEFAULT_CHANGELOGS` entries whose frozen history reaches back to @p version.
 
-    A package changelog that *starts* after the probed release contributes nothing
-    to that older body, and correctly so: `bindings/ros2/CHANGELOG.md` begins at
-    `[0.13.0]`, so it has no 0.7.0 or 0.9.0 section to publish and no `[Unreleased]`
-    content to fall back to. Filtering on the changelog's OWN earliest version keeps
-    #676's invariant strict — every package that existed at @p version must still
+    Read from the `HISTORY` fixture. A package changelog that *starts* after the probed
+    release contributes nothing to that older body, and correctly so:
+    `bindings/ros2/CHANGELOG.md` begins at `[0.13.0]`, so it has no 0.7.0 or 0.9.0
+    section to publish and no fixture. Filtering on the changelog's OWN earliest version
+    keeps #676's invariant strict — every package that existed at @p version must still
     contribute — instead of weakening it to "whoever happens to have content".
     """
     out = []
     for path in grn.DEFAULT_CHANGELOGS:
-        versions = re.findall(
-            r"(?m)^##\s*\[(\d+)\.(\d+)\.(\d+)\]", read(os.path.join(REPO, path))
-        )
+        fixture = os.path.join(HISTORY, path)
+        if not os.path.exists(fixture):
+            continue
+        versions = re.findall(r"(?m)^##\s*\[?(\d+)\.(\d+)\.(\d+)\]?", read(fixture))
         earliest = min((tuple(int(p) for p in v) for v in versions), default=None)
         if earliest is not None and earliest <= tuple(int(p) for p in version.split(".")):
             out.append(path)
@@ -310,7 +314,7 @@ class ReleaseNotesTest(unittest.TestCase):
         """The regression itself: v0.9.0's body was 191 358 characters and 422'd."""
         expected = packages_dating_back_to("0.9.0")
         cwd = os.getcwd()
-        os.chdir(REPO)
+        os.chdir(HISTORY)
         try:
             sections = grn.collect_sections(expected, "0.9.0")
             full = grn.render_sections(sections)
@@ -402,13 +406,13 @@ class ReleaseNotesTest(unittest.TestCase):
 
 
 class RepoChangelogTest(unittest.TestCase):
-    """The tools, applied to the real tree — the release path they will actually take."""
+    """The tools, applied to released changelogs: the frozen 0.7.0 history and the live tree."""
 
     def test_every_package_contributes_to_a_release_body(self):
         """Every package that existed at the probed release has content to publish."""
         expected = packages_dating_back_to("0.7.0")
         cwd = os.getcwd()
-        os.chdir(REPO)
+        os.chdir(HISTORY)
         try:
             sections = grn.collect_sections(expected, "0.7.0")
         finally:
@@ -435,7 +439,7 @@ class RepoChangelogTest(unittest.TestCase):
     def test_the_676_ts_breaking_entries_reach_the_body(self):
         """#676's residue: the TS BREAKING text must be in the release body."""
         cwd = os.getcwd()
-        os.chdir(REPO)
+        os.chdir(HISTORY)
         try:
             body = grn.render_sections(grn.collect_sections(packages_dating_back_to("0.7.0"), "0.7.0"))
         finally:

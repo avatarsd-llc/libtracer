@@ -2,7 +2,7 @@
 
 <!-- status: accepted -->
 
-Status: **accepted** (2026-11-07, maintainer ruling 42, on an analysis of the coroutine execution model for single-core targets). Builds on [ADR-0087](0087-the-peer-path-is-one-frame-ingress-one-shared-egress-frame-one-wait-module-per-node.md) §3 (one wait module per node). Keeps the standing design rules of [`CLAUDE.md`](../../CLAUDE.md) §Design rules: no timers or clock reads, complexity lowered by deletion, compile-time by default, receiver pays. No wire surface moves.
+Status: **accepted** (2026-11-07, maintainer ruling, on an analysis of the coroutine execution model for single-core targets). Builds on [ADR-0087](0087-the-peer-path-is-one-frame-ingress-one-shared-egress-frame-one-wait-module-per-node.md) §3 (one wait module per node). Keeps the standing design rules of [`CLAUDE.md`](../../CLAUDE.md) §Design rules: no timers or clock reads, complexity lowered by deletion, compile-time by default, receiver pays. No wire surface moves.
 
 ## Context
 

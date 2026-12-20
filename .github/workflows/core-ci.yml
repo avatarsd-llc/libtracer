@@ -1895,7 +1895,7 @@ jobs:
             -DCMAKE_CXX_FLAGS="-fsanitize=thread -g -O1 -I${CI_SRC:-$PWD}/core/tests/presets/reclaim-qsbr-membarrier"
           cmake --build core/build-tsan-membarrier --parallel "$BUILD_JOBS"
           setarch "$(uname -m)" -R ctest --test-dir core/build-tsan-membarrier --output-on-failure
-      # The fenced fallback (#2121), on the SAME build (CI time audit, ruling 24, 2026-11-01:
+      # The fenced fallback (#2121), on the SAME build (CI time audit, 2026-11-01:
       # this was qsbr-fenced.yml, a second TSan build with identical flags). A Linux runner
       # always accepts the membarrier registration, so the run above only takes the plain
       # entry. The two steps below run the whole suite again under

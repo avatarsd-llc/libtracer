@@ -1,6 +1,6 @@
 /**
  * @file
- * @brief #2672 (ruling 49) — a parent's child list keeps each child's name prefix beside its
+ * @brief #2672 — a parent's child list keeps each child's name prefix beside its
  *        pointer, and a lookup that ties on the prefix still finds the right child.
  *
  * SPDX-License-Identifier: Apache-2.0

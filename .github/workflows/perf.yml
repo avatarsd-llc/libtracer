@@ -36,7 +36,7 @@
 #     (bench/ratchet_baseline.py, #2466; HEAD's parent only when the lookup fails), on the
 #     pinned bench host's CPUs as gate-pr does (#2433). ONE replica per benched main push
 #     (a landing batch benches once, see the concurrency note below), THREE
-#     in the nightly schedule (ruling 23, 2026-11-01), one after another on the same CPUs, so
+#     in the nightly schedule, one after another on the same CPUs, so
 #     they are repeats on one machine, not draws of hosted hardware. Every replica is
 #     ADVISORY (see the tier note below): it announces its own comparison and does not stop
 #     the job. A push's lone replica therefore reports one verdict, the same comparison and
@@ -86,7 +86,7 @@ on:
       - 'docs/methodology.md'
       - '.github/workflows/perf*.yml'
       - "!**/*.md" # Markdown is never an input here (core-ci.yml, DOCS-ONLY PULL REQUESTS)
-  # The nightly three-replica ratchet (ruling 23), on core-ci's nightly cron. Only `ratchet`
+  # The nightly three-replica ratchet, on core-ci's nightly cron. Only `ratchet`
   # runs on it; every other job's `if` excludes `schedule`.
   schedule:
     - cron: "0 0 * * *"
@@ -556,7 +556,7 @@ jobs:
       # not by the accident of bench-local having one runner.
       max-parallel: 1
       matrix:
-        # One replica per main push, three nightly (ruling 23).
+        # One replica per main push, three nightly.
         replica: ${{ fromJSON(github.event_name == 'schedule' && '[1,2,3]' || '[1]') }}
     steps:
       - name: Check the runner workspace has room

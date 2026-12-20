@@ -1049,7 +1049,7 @@ jobs:
       # routes (core-ci.yml's CONTAINER header). CPU is bounded host-side by runners.slice;
       # 10g is the per-job memory budget.
       options: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '--memory 10g --cgroup-parent=runners-ci.slice -v /home/lt-runner/ci-build-ct:/ci-build' || '--memory 10g' }}
-    # The six examples in ONE job, built one after another (CI time audit, ruling 24,
+    # The six examples in ONE job, built one after another (CI time audit,
     # 2026-11-01): one IDF container start and one runner slot instead of six, same six
     # -Os builds. A leg took 0.2 to 2.6 min (6.07 max for esp-build's comparable esp32c6
     # leg); 45 is six of that worst case plus headroom, an estimate to re-measure.
