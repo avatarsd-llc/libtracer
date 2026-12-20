@@ -186,7 +186,9 @@ TRANSPORT_ROWS = (
     # the WebSocket row counts that object. Static RAM unchanged. The kept copy follows
     # link order, so a change there can move these 212 B back and trip this pin with no
     # code added.
-    ("socket endpoint (shared by UDP and TCP)", ("posix_endpoint", "socket_send_lwip"), 11788,
+    # 11,788 -> 11,792 B (+4, #3224): socket_send reads the hold-for-more hint (MSG_MORE)
+    # from msg_flags, for the HTTP responder's pulled bodies. Static RAM unchanged.
+    ("socket endpoint (shared by UDP and TCP)", ("posix_endpoint", "socket_send_lwip"), 11792,
      None),
     ("CAN (transport_can + TWAI link)", ("transport_can", "twai_link", "socketcan_link_stub"),
      None, "compiled, not linked: full_node creates no CAN connection, so --gc-sections drops it"),
@@ -321,7 +323,10 @@ FOOTPRINT_PINS = {
     # with the WebSocket sources; this image links no responder, so the row is unchanged by
     # it. The 84 B are slack this image already showed on main (22,183 B measured there).
     # Static RAM unchanged.
-    "WebSocket (server + client link)": 22183,
+    # 22,183 -> 22,297 B (+114, #3224): ws::header_value answers std::optional, so the
+    # handshake's three lookups and the server's key lookup unwrap it (+130); the client's
+    # Connection token loop is the shared ws::has_token (-16). Static RAM unchanged.
+    "WebSocket (server + client link)": 22297,
 }
 
 

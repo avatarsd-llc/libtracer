@@ -7,7 +7,6 @@
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
-#include <netinet/tcp.h>
 #include <sys/socket.h>
 #include <sys/uio.h>
 #include <unistd.h>
@@ -23,6 +22,7 @@
 #include "libtracer/frame_ingress.hpp"
 #include "libtracer/iov_table.hpp"
 #include "libtracer/length_prefix_framer.hpp"
+#include "socket_send.hpp"
 
 namespace tr::net {
 
@@ -30,15 +30,6 @@ namespace {
 
 /** @brief The u32-LE length prefix (transport framing) — the framer's, shared verbatim. */
 constexpr std::size_t kPrefixBytes = length_prefix_framer_t::kPrefixBytes;
-
-/**
- * @brief Frames are small and latency-sensitive (a READ round-trip is two tiny records); Nagle
- *        coalescing would serialize them behind ACKs.
- */
-void set_nodelay(int fd) {
-    const int one = 1;
-    ::setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
-}
 
 /**
  * @brief The gathered `[u32-LE prefix, spans...]` record EVERY stream sender
@@ -167,7 +158,7 @@ tcp_transport_t::tcp_transport_t(std::string_view peer_host, std::uint16_t peer_
         ::close(fd);
         return;
     }
-    set_nodelay(fd);
+    detail::set_nodelay(fd);
     // The ok() fact (#1059): the dial started. The connect completes on the wait, and
     // link_up() rises with it (#2857).
     came_up_ = start_dial(fd, reinterpret_cast<const sockaddr*>(&peer), sizeof(peer));
@@ -344,7 +335,7 @@ void tcp_transport_t::on_listen(void* ctx, wait_source_t& self, std::uint8_t rea
     if (link.accept_one(
             link.listen_fd_,
             [&link](int fd) {
-                set_nodelay(fd);
+                detail::set_nodelay(fd);
                 link.ingress_.reset();
                 return true;
             },
@@ -406,7 +397,7 @@ transport_drop_stats_t tcp_server_transport_t::peer_endpoint_t::drop_stats() con
 }
 
 bool tcp_server_transport_t::on_accept(session_base_t& s, int fd) {
-    set_nodelay(fd);
+    detail::set_nodelay(fd);
     static_cast<session_t&>(s).ingress.reset();
     // No handshake phase: the peer is open the moment it is accepted.
     return true;

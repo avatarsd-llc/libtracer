@@ -267,17 +267,12 @@ struct accept_key_t {
  */
 [[nodiscard]] inline bool upgrade_accepted(std::string_view header, std::string_view key) noexcept {
     if (!(header.starts_with("HTTP/1.1 101 ") || header.starts_with("HTTP/1.1 101\r\n")) ||
-        !equals_lower(header_value(header, "upgrade"), "websocket"))
+        !equals_lower(header_value(header, "upgrade").value_or(""), "websocket"))
         return false;
     // Connection is a comma-separated token list (RFC 9110 §7.6.1).
-    bool upgrade = false;
-    for (std::string_view list = header_value(header, "connection"); !upgrade && !list.empty();) {
-        const std::size_t end = std::min(list.find(','), list.size());
-        upgrade = equals_lower(trim_ows(list.substr(0, end)), "upgrade");
-        list.remove_prefix(std::min(end + 1, list.size()));
-    }
-    const std::string_view accept = header_value(header, "sec-websocket-accept");
-    return upgrade && !accept.empty() && accept_key(key) == accept;
+    const std::string_view accept = header_value(header, "sec-websocket-accept").value_or("");
+    return has_token(header_value(header, "connection").value_or(""), "upgrade") &&
+           !accept.empty() && accept_key(key) == accept;
 }
 
 /** @brief RFC 6455 frame opcodes (the subset libtracer cares about). */

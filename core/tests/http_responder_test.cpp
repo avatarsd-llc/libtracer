@@ -508,6 +508,35 @@ void test_limits() {
         check(cl.send(over) && cl.read().status == 431 && cl.closed_by_peer(),
               "one byte longer is refused 431 and closed");
     }
+    // The same bound on a kept-alive request, read by the responder itself.
+    for (const std::size_t extra : {std::size_t{0}, std::size_t{1}}) {
+        client_t cl(node.port());
+        const std::string head =
+            get("/pulled", "X-Pad: " + std::string(kHeadMax - 45 + extra, 'p') + "\r\n");
+        check(cl.send(get("/pulled")) && cl.read().status == 200 && cl.send(head),
+              "a kept-alive head " + std::to_string(head.size()) + " B long");
+        const int got = cl.read().status;
+        check(
+            extra == 0 ? got == 200 && !cl.closed_by_peer(100) : got == 431 && cl.closed_by_peer(),
+            extra == 0 ? "  at the bound: served, kept alive" : "  one past it: 431, closed");
+    }
+    // A handler that leaves no head room, or names no module, serves nothing.
+    for (const bool no_wait : {false, true}) {
+        int sv[2];
+        check(::socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0, "a socket pair");
+        tr::net::wait_module_t wait;
+        tr::net::http_handler_t h{.head = &app_t::head, .ctx = &node.app};
+        h.wait = no_wait ? nullptr : &wait;
+        h.header_room = no_wait ? 0 : 128 - http_conn_t::kResponseRoom;
+        tr::net::http_conn_storage_t<128> c;
+        c.adopt(h, sv[0], bytes_of(get("/pulled")));
+        char buf[64] = {};
+        const ssize_t n = ::recv(sv[1], buf, sizeof(buf) - 1, 0);
+        check(!c.open() && n > 0 && std::string_view(buf).starts_with("HTTP/1.1 503 "),
+              no_wait ? "  no module: answered 503, the record stays closed"
+                      : "  no head room: answered 503, the record stays closed");
+        ::close(sv[1]);
+    }
 }
 
 void test_malformed() {

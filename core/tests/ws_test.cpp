@@ -13,7 +13,8 @@
  *   - the need-more (nullopt) signal on a truncated buffer, and
  *   - the 16-bit extended-length (126 marker) path, and
  *   - the word-wide unmask (#1922) against a byte-wise reference at every length mod 8 and
- *     every starting mask offset.
+ *     every starting mask offset, and
+ *   - header_value's present, empty and absent answers (#3224).
  */
 
 #include "libtracer/ws.hpp"
@@ -97,6 +98,21 @@ std::vector<std::byte> raw_op_frame(std::uint8_t op, std::size_t len, bool fin =
 int main() {
     using namespace tr::net::ws;
     std::printf("transport_ws RFC 6455 protocol layer:\n");
+
+    // #3224: header_value tells a header not sent from one sent empty, by type.
+    {
+        constexpr std::string_view block = "GET / HTTP/1.1\r\nX-Empty:\r\nHost:  node \r\n\r\n";
+        check(header_value(block, "host") == "node", "header_value: a present header, trimmed");
+        check(header_value(block, "x-empty").has_value() && header_value(block, "x-empty")->empty(),
+              "header_value: a header sent with no value is present and empty");
+        check(!header_value(block, "x-absent").has_value(),
+              "header_value: a header not sent is std::nullopt");
+    }
+    // A Connection list matches by token, not by substring.
+    check(has_token("keep-alive, Close", "close") && has_token(" upgrade ", "upgrade") &&
+              !has_token("closed", "close") && !has_token("", "close") &&
+              !has_token("keep-alive,", "close"),
+          "has_token: whole tokens only, in any case and with any OWS");
 
     // RFC 6455 §1.3 — the canonical Sec-WebSocket-Accept worked example.
     {
