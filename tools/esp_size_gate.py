@@ -124,7 +124,10 @@ TRANSPORT_ROWS = (
     # 8,266 -> 8,270 B (+4, #3207): the slot_server_t members after the new counter sit 4 B
     # further on, and the TCP server's code reaching them encodes a longer offset. Static RAM
     # unchanged.
-    ("stream (TCP)", ("transport_tcp", "builtin_transport_tcp"), 8270, None),
+    # 8,270 -> 8,322 B (+52, #3210): the TCP server reads a session through the shared
+    # read_pass loop (busy gate, two reads per pass), instantiated in this object. Static RAM
+    # unchanged.
+    ("stream (TCP)", ("transport_tcp", "builtin_transport_tcp"), 8322, None),
     # 8,896 -> 9,080 B (#2147): the poll loops give way to turn functions, the write-interest
     # arm and disarm, and the thread-per-link fallback's block.
     # 9,080 -> 9,262 B: #2751 teardown fix; follow-up #2801 buys back

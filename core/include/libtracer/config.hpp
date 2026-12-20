@@ -757,9 +757,10 @@ struct default_config_t {
      * whole holds this many. Must be at least 1.
      *
      * An override above `tr::net::kEgressControlDepth` less the three frames one read may
-     * leave waiting fails to compile the WebSocket server: every parked AWAIT's answer may land
-     * in a stalled session's control lane beside that read's replies, and the lane holds both
-     * so that neither sheds the other (#3197).
+     * leave waiting fails to compile the WebSocket server, and one above it less two the TCP
+     * server: every parked AWAIT's answer may land in a stalled session's control lane beside
+     * that read's replies, and the lane holds both so that neither sheds the other (#3197,
+     * #3210).
      *
      * Override fragment: `static constexpr std::size_t kMaxAwaitsPerLink = 4;`.
      */

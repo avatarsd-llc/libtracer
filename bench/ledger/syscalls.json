@@ -20,9 +20,9 @@
       "arm": "tcp-relay-srv",
       "metric": "syscalls@64",
       "payload": 64,
-      "value": 3,
+      "value": 4,
       "goal": null,
-      "moved_by": "#2137 (seeded from the peer-cost study)"
+      "moved_by": "#3210 (TCP server reply bound: no read-ahead, so a lone small record is read as its prefix, then its body)"
     },
     {
       "id": "tcp-relay-srv @1024",
@@ -31,9 +31,9 @@
       "arm": "tcp-relay-srv",
       "metric": "syscalls@1024",
       "payload": 1024,
-      "value": 3,
+      "value": 4,
       "goal": null,
-      "moved_by": "#2137 (seeded from the peer-cost study)"
+      "moved_by": "#3210 (TCP server reply bound: no read-ahead, so a lone small record is read as its prefix, then its body)"
     },
     {
       "id": "tcp-relay-srv @4096",
@@ -64,9 +64,9 @@
       "arm": "tcp-relay-cli",
       "metric": "syscalls@64",
       "payload": 64,
-      "value": 3,
+      "value": 4,
       "goal": null,
-      "moved_by": "#2137 (seeded from the peer-cost study)"
+      "moved_by": "#3210 (TCP server reply bound: no read-ahead, so a lone small record is read as its prefix, then its body)"
     },
     {
       "id": "tcp-relay-cli @1024",
@@ -75,9 +75,9 @@
       "arm": "tcp-relay-cli",
       "metric": "syscalls@1024",
       "payload": 1024,
-      "value": 3,
+      "value": 4,
       "goal": null,
-      "moved_by": "#2137 (seeded from the peer-cost study)"
+      "moved_by": "#3210 (TCP server reply bound: no read-ahead, so a lone small record is read as its prefix, then its body)"
     },
     {
       "id": "tcp-relay-cli @4096",

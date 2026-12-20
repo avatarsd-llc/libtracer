@@ -19,9 +19,9 @@
       "arm": "tcp-relay-srv",
       "metric": "copy_bytes@64",
       "payload": 64,
-      "value": 97,
+      "value": 0,
       "goal": 64,
-      "moved_by": "#2143 (copy-or-share trait: the stored value shares its exact-class receive segment)"
+      "moved_by": "#3210 (TCP server reply bound: no read-ahead, so every body is received straight into its segment, none through the stack scratch)"
     },
     {
       "id": "tcp-relay-srv @1024",
@@ -30,9 +30,9 @@
       "arm": "tcp-relay-srv",
       "metric": "copy_bytes@1024",
       "payload": 1024,
-      "value": 1057,
+      "value": 0,
       "goal": 1024,
-      "moved_by": "#2143 (copy-or-share trait: the stored value shares its exact-class receive segment)"
+      "moved_by": "#3210 (TCP server reply bound: no read-ahead, so every body is received straight into its segment, none through the stack scratch)"
     },
     {
       "id": "tcp-relay-srv @4096",
@@ -41,9 +41,9 @@
       "arm": "tcp-relay-srv",
       "metric": "copy_bytes@4096",
       "payload": 4096,
-      "value": 1152,
+      "value": 0,
       "goal": 0,
-      "moved_by": "#2141 (TCP server and self-healing links on frame ingress: a body at or above the share threshold is drawn at its size and shared, not copied out of a read buffer)"
+      "moved_by": "#3210 (TCP server reply bound: no read-ahead, so every body is received straight into its segment, none through the stack scratch)"
     },
     {
       "id": "tcp-relay-srv @16384",
@@ -52,9 +52,9 @@
       "arm": "tcp-relay-srv",
       "metric": "copy_bytes@16384",
       "payload": 16384,
-      "value": 1152,
+      "value": 0,
       "goal": 0,
-      "moved_by": "#2141 (TCP server and self-healing links on frame ingress: a body at or above the share threshold is drawn at its size and shared, not copied out of a read buffer)"
+      "moved_by": "#3210 (TCP server reply bound: no read-ahead, so every body is received straight into its segment, none through the stack scratch)"
     },
     {
       "id": "tcp-relay-cli @64",
@@ -63,9 +63,9 @@
       "arm": "tcp-relay-cli",
       "metric": "copy_bytes@64",
       "payload": 64,
-      "value": 97,
+      "value": 0,
       "goal": 112,
-      "moved_by": "#2143 (copy-or-share trait: the stored value shares its exact-class receive segment)"
+      "moved_by": "#3210 (TCP server reply bound: no read-ahead, so every body is received straight into its segment, none through the stack scratch)"
     },
     {
       "id": "tcp-relay-cli @1024",
@@ -74,9 +74,9 @@
       "arm": "tcp-relay-cli",
       "metric": "copy_bytes@1024",
       "payload": 1024,
-      "value": 1057,
+      "value": 0,
       "goal": 1072,
-      "moved_by": "#2143 (copy-or-share trait: the stored value shares its exact-class receive segment)"
+      "moved_by": "#3210 (TCP server reply bound: no read-ahead, so every body is received straight into its segment, none through the stack scratch)"
     },
     {
       "id": "tcp-relay-cli @4096",
@@ -85,9 +85,9 @@
       "arm": "tcp-relay-cli",
       "metric": "copy_bytes@4096",
       "payload": 4096,
-      "value": 1152,
+      "value": 0,
       "goal": 48,
-      "moved_by": "#2141 (TCP server and self-healing links on frame ingress: a body at or above the share threshold is drawn at its size and shared, not copied out of a read buffer)"
+      "moved_by": "#3210 (TCP server reply bound: no read-ahead, so every body is received straight into its segment, none through the stack scratch)"
     },
     {
       "id": "tcp-relay-cli @16384",
@@ -96,9 +96,9 @@
       "arm": "tcp-relay-cli",
       "metric": "copy_bytes@16384",
       "payload": 16384,
-      "value": 1152,
+      "value": 0,
       "goal": 48,
-      "moved_by": "#2141 (TCP server and self-healing links on frame ingress: a body at or above the share threshold is drawn at its size and shared, not copied out of a read buffer)"
+      "moved_by": "#3210 (TCP server reply bound: no read-ahead, so every body is received straight into its segment, none through the stack scratch)"
     },
     {
       "id": "ws-relay-srv @64",
