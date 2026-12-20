@@ -1938,6 +1938,11 @@ if(LIBTRACER_TRANSPORT_WS)
     # so a hang ends here: the test runs about 4 s plain and under 10 s under TSan with three
     # processes per CPU.
     set_tests_properties(ws_transport PROPERTIES TIMEOUT 60)
+    # #3186 — a WebSocket session writes by its learned PAIR and falls back on NOT_FOUND.
+    add_executable(ws_compact_path_test ws_compact_path_test.cpp)
+    target_link_libraries(ws_compact_path_test PRIVATE libtracer)
+    libtracer_test_warnings(ws_compact_path_test)
+    add_test(NAME ws_compact_path COMMAND ws_compact_path_test)
 endif()
 
 if(LIBTRACER_TRANSPORT_WS)

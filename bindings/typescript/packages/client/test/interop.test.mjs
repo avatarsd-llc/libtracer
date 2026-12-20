@@ -29,7 +29,7 @@ import { existsSync } from 'node:fs';
 import { WebSocket } from 'ws';
 import { TransportWs } from '@avatarsd-llc/libtracer-ws';
 import { TYPE } from '@avatarsd-llc/libtracer';
-import { LibtracerClient, FwdError, encodeValue, DELIVERY_DURABILITY_REQUEST } from '../dist/index.js';
+import { LibtracerClient, FwdError, encodeValue, decodeFwd, DELIVERY_DURABILITY_REQUEST } from '../dist/index.js';
 
 const SERVER = process.env.LIBTRACER_FWD_NODE_SERVER;
 const skip = !SERVER || !existsSync(SERVER);
@@ -181,6 +181,38 @@ test(
         client.await_('/sensor/temp', 200_000_000n), // 200 ms
         (err) => err instanceof FwdError && err.codeName === 'TIMEOUT',
       );
+    } finally {
+      await transport.close();
+      child.kill('SIGTERM');
+      await waitExit(child);
+    }
+  },
+);
+
+test(
+  'TS LibtracerClient writes by the PAIR the live C++ node taught (RFC-0029 §6.2, #3186)',
+  { skip: skip ? 'set LIBTRACER_FWD_NODE_SERVER to the built fwd_node_server binary' : false },
+  async () => {
+    const { child, port } = await startServer();
+    const transport = new TransportWs(`ws://127.0.0.1:${port}`, { WebSocket });
+    await transport.connect();
+    // Record each request's dst body as it leaves, to see which spelling went out.
+    const sentDst = [];
+    const send = transport.send.bind(transport);
+    transport.send = (frame) => {
+      sentDst.push(decodeFwd(frame).dst.payload);
+      send(frame);
+    };
+    const client = new LibtracerClient(transport);
+
+    try {
+      await client.write('/sensor/temp', encodeValue(le32(WRITTEN)));
+      await client.write('/sensor/temp', encodeValue(le32(SECOND_SAMPLE)));
+      const back = await client.read('/sensor/temp');
+      assert.ok(sameBytes(back.payload, le32(SECOND_SAMPLE)), 'the write by the PAIR was applied');
+      assert.equal(sentDst[0][0], 'sensor'.length, 'the first write is canonical');
+      assert.deepEqual([...sentDst[1].subarray(0, 3)], [0x00, 0x16, 0x08], 'the second is one PAIR');
+      assert.equal(sentDst[1].length, 11, 'and nothing else');
     } finally {
       await transport.close();
       child.kill('SIGTERM');

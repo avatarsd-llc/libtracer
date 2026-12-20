@@ -32,7 +32,7 @@
 
 import { TYPE, decode, CodecError } from '@avatarsd-llc/libtracer';
 import type { Tlv } from '@avatarsd-llc/libtracer';
-import { encodeValue, encodePath, encodeSubscriber, pathSegments } from './tlv.js';
+import { encodeValue, encodePath, encodeSubscriber, pathSegments, pathTlv, learnedChain } from './tlv.js';
 import type { ValueOptions, SubscriberOptions } from './tlv.js';
 import {
   FWD_OP,
@@ -228,6 +228,13 @@ export class LibtracerClient {
   /** @brief The number the next one-shot request's reply token (`q<n>`) carries. */
   private nextRequest = 1;
   private readonly pending: Pending[] = [];
+  /**
+   * @brief The chain each written path's last canonical acknowledgement taught (RFC-0029 §6.2),
+   * keyed by the path's segments as JSON: the packed `dst` body {@link write} sends instead of
+   * the canonical path. One entry per distinct path this client has written, each shorter than
+   * that path's canonical body, dropped on `NOT_FOUND`.
+   */
+  private readonly chains = new Map<string, Uint8Array>();
   /** @brief The `dst` of the most recent timed-out requests, oldest first, at most {@link EXPIRED_CAP}. */
   private readonly expired: string[][] = [];
   private errorHandler: ((err: Error) => void) | null = null;
@@ -514,6 +521,15 @@ export class LibtracerClient {
   /**
    * @brief Write a value to a remote vertex: `FWD{ op=WRITE, dst=path, src=…, payload }`.
    *
+   * The compact element (RFC-0029 §6.2, §6.3): an acknowledgement's `src` carries the route as
+   * one element per node, the target's `(index, generation)` PAIR among them. A canonical write
+   * teaches the client that chain for the path, and later writes spell their `dst` with it: 11
+   * bytes for a node that issued a PAIR instead of its canonical segments, and no name lookup
+   * there. When the node answers `NOT_FOUND` to a chain-spelled write (the vertex was retired,
+   * or the node restarted), the client drops the chain and sends the same write once more by the
+   * canonical path, whose acknowledgement teaches the chain again. One failed request is the
+   * whole cost; nothing else is sent and nothing expires.
+   *
    * @param path     the destination path (string or segments)
    * @param valueTLV a complete VALUE TLV's bytes (e.g. from {@link encodeValue})
    * @returns once the responder acks `kind=RESULT`
@@ -521,11 +537,22 @@ export class LibtracerClient {
    */
   async write(path: string | string[], valueTLV: Uint8Array): Promise<void> {
     const dst = splitPath(path);
-    const reply = await this.request(
-      (src) => encodeFwd({ op: FWD_OP.WRITE, dst, src, payload: valueTLV }),
-      dst,
-    );
+    // The segments themselves, not a `/`-join: `['a/b']` must not find the chain `/a/b` taught.
+    const key = JSON.stringify(dst);
+    const chain = this.chains.get(key);
+    const send = (spelled: string[] | Uint8Array): Promise<ParsedFwd> =>
+      this.request((src) => encodeFwd({ op: FWD_OP.WRITE, dst: spelled, src, payload: valueTLV }), dst);
+    let reply = chain === undefined ? undefined : await send(chain);
+    if (reply !== undefined && reply.kind === FWD_KIND.ERROR && replyErrorCode(reply) === FWD_ERROR.NOT_FOUND) {
+      // A concurrent write may already have learned a fresher chain; keep that one.
+      if (this.chains.get(key) === chain) this.chains.delete(key);
+      reply = undefined;
+    }
+    const canonical = reply === undefined;
+    reply ??= await send(dst);
     this.result(reply); // throws on ERROR; RESULT carries no payload
+    const learned = canonical ? learnedChain(reply.src, pathTlv(dst).payload.length) : null;
+    if (learned !== null) this.chains.set(key, learned);
   }
 
   /**
