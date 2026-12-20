@@ -1861,6 +1861,13 @@ if(LIBTRACER_TRANSPORT_TCP)
     libtracer_test_warnings(send_stall_test)
     add_test(NAME send_stall COMMAND send_stall_test)
     set_tests_properties(send_stall PROPERTIES TIMEOUT 60)
+    # #3210 — a TCP server session's own replies are never shed while its reader stalls: reads
+    # start on an idle egress and complete at most two records each (the WebSocket shape).
+    add_executable(tcp_reply_backpressure_test tcp_reply_backpressure_test.cpp)
+    target_link_libraries(tcp_reply_backpressure_test PRIVATE libtracer)
+    libtracer_test_warnings(tcp_reply_backpressure_test)
+    add_test(NAME tcp_reply_backpressure COMMAND tcp_reply_backpressure_test)
+    set_tests_properties(tcp_reply_backpressure PROPERTIES TIMEOUT 120)
 endif()
 
 if(LIBTRACER_TRANSPORT_TCP AND LIBTRACER_TRANSPORT_UDP)
