@@ -137,7 +137,8 @@ class HistoricalGenreTest(unittest.TestCase):
             self.assertTrue(cdc.is_historical(rel), rel)
 
     def test_a_changelog_of_released_entries_is_historical(self):
-        for rel in ("CHANGELOG.md", "core/CHANGELOG.md",
+        for rel in ("CHANGELOG.md", "core/CHANGELOG.md", "core/CHANGELOG-0.3-0.6.md",
+                    "core/CHANGELOG-0.16-0.23.md",
                     "integrations/esp-idf/libtracer/CHANGELOG.md"):
             self.assertTrue(cdc.is_historical(rel), rel)
         self.assertFalse(cdc.is_historical("core/changelog.d/2152.added.md"))
