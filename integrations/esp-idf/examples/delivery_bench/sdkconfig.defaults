@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
+#
+# Defaults for the delivery_bench example (#3185). Nothing here needs editing before a run.
+
+# The clock the issue's figures are quoted at. 160 MHz is also the ESP32-C6 default; it is
+# stated so the run does not depend on that.
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_160=y
+
+# The shipped optimisation level (ADR-0039 erratum): -Os, as pin_bench and the reference node.
+CONFIG_COMPILER_OPTIMIZATION_SIZE=y
+
+# graph_t's instrumentation counters, so the run can read target_canonical_resolves (the
+# tick_resolve counter) and ancestor_walks. Neither is incremented on the legs this example
+# times; a non-zero readout means a delivery re-resolved its target.
+CONFIG_LIBTRACER_INSTRUMENT_COUNTERS=y
+
+# The stack tr_bench_delivery_run's header asks a caller's task for. The wrapper calls it from
+# the main task and prints how much of these 8 KiB the call used.
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
+
+# Quiet the console: the wrapper prints the table once, after the whole run, and no other
+# component should log at INFO between its lines.
+CONFIG_LOG_DEFAULT_LEVEL_WARN=y
