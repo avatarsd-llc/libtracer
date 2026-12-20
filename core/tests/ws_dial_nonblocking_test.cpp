@@ -241,16 +241,20 @@ void test_a_reset_before_the_101_is_healed() {
             int ups = 0;
         } states;
         states_t* const st = &states;
-        engine->set_liveness_publisher([st](tr::net::link_state_t s) {
+        const auto publish = [st](tr::net::link_state_t s) {
             {
                 const std::lock_guard lock(st->m);
                 st->reconnecting += s == tr::net::link_state_t::RECONNECTING ? 1 : 0;
                 st->ups += s == tr::net::link_state_t::UP ? 1 : 0;
             }
             st->cv.notify_all();
-        });
-        engine->born();
-        engine->acquire();  // a standing binding: the engine dials
+            return true;
+        };
+        engine->set_liveness_publisher(publish);
+        // The owner's part: each state the engine hands back is written, then `born` asks for
+        // the next. A standing binding: the engine dials.
+        for (auto s = engine->born(); s; s = engine->born()) publish(*s);
+        for (auto s = engine->acquire(); s; s = engine->born()) publish(*s);
         {
             std::unique_lock lock(states.m);
             check(states.cv.wait_for(lock, 4s, [&] { return states.reconnecting != 0; }),
@@ -269,7 +273,7 @@ void test_a_reset_before_the_101_is_healed() {
             const std::lock_guard lock(states.m);
             check(states.ups == 0 && !engine->link_up(), "and never came up");
         }
-        engine->release();
+        for (auto s = engine->release(); s; s = engine->born()) publish(*s);
         engine.reset();
         stop = true;
         resetter.join();

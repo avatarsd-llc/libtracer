@@ -447,12 +447,6 @@ if(CONFIG_LIBTRACER_SESSION_ADMISSION)
 else()
     set(LIBTRACER_SESSION_ADMISSION false)
 endif()
-# Worker stack bytes; 0 = the IDF pthread default. Same early-pass fallback reasoning.
-if(CONFIG_LIBTRACER_SELF_HEAL_WORKER_STACK)
-    set(LIBTRACER_SELF_HEAL_WORKER_STACK ${CONFIG_LIBTRACER_SELF_HEAL_WORKER_STACK})
-else()
-    set(LIBTRACER_SELF_HEAL_WORKER_STACK 0)
-endif()
 # What a WebSocket server session that has not been admitted yet may assemble as one message.
 # Absent — the early pass, or a build without the WS server — binds the core default.
 if(DEFINED CONFIG_LIBTRACER_WS_SERVER_PENDING_MAX_MESSAGE)
@@ -518,7 +512,6 @@ struct esp_config_t : default_config_t {
     static constexpr bool kSessionAdmission = ${LIBTRACER_SESSION_ADMISSION};
     static constexpr std::uint8_t kReadBudget = ${LIBTRACER_READ_BUDGET};
     static constexpr bool kListedWaitSources = ${LIBTRACER_LISTED_WAIT_SOURCES};
-    static constexpr std::size_t kSelfHealWorkerStackBytes = ${LIBTRACER_SELF_HEAL_WORKER_STACK};
     static constexpr std::size_t kWsPendingMaxMessage = ${LIBTRACER_WS_PENDING_MAX_MESSAGE};
     static constexpr std::uint64_t kWsAuthWindow = ${LIBTRACER_WS_AUTH_WINDOW_MS};
     static constexpr bool kSlabPool = false;
