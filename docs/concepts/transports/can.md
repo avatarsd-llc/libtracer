@@ -89,7 +89,7 @@ Not benched end to end: the bus needs a privileged `vcan0` the bench host lacks.
 | Target | Flash | RAM per link |
 | --- | --- | --- |
 | NARROW | framing and reassembly 1,912 B; the transport vertex does not build | in-flight receive budget, `config_t::kCanRxInflightBytes` (default two maximum messages) |
-| MID | 14,628 B, on the footprint image | same |
+| MID | 13,464 B, on the footprint image | same |
 | WIDE | not measured | same; not pinned by `bench_conn_ram`, whose CAN arms need `vcan0` |
 
 The NARROW figure is the pinned `CAN framing + reassembly` row of `tools/cortexm0_footprint.py`:

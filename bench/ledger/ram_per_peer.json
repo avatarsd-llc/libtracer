@@ -16,7 +16,7 @@
       "arm": "tcp-server",
       "metric": "per_conn",
       "goal": 170,
-      "moved_by": "#2272 (lock-free server broadcast, #2263: the session's 8 B next link puts it one block class up, 290 -> 306 B; re-pinned by #2512)",
+      "moved_by": "#3208 (a TCP server peer within the NARROW 256 B budget: the slot table keeps one pointer per session, its shape once per server, -32 B, and the session keeps no name, its handle spelled out on demand, -24 B: per_conn 296 -> 248 B); before it #2272 (lock-free server broadcast, #2263: the session's 8 B next link puts it one block class up, 290 -> 306 B; re-pinned by #2512)",
       "waiver": "#2144 maintainer ruling (one ring per (peer, vertex), review blocker 4): the 24 B egress slot is the at-rest cost of the shared-frame egress; rings are drawn only while frames wait. Since #2176 removed the WS session's stream buffer, the same slot shows on the ws-server row too (+32 B, one block class). The +16 B of #2272 is the price of a broadcast that holds no lock across its writes (#2263, recorded in core/CHANGELOG.md): each session carries the 8 B link of the chain the walk follows.",
       "note": "Goal: today's value less the per-peer transport_t stand-in (120 B on x86), deleted by the #2136 peer record."
     },
@@ -27,8 +27,8 @@
       "arm": "ws-server",
       "metric": "per_conn",
       "goal": 282,
-      "moved_by": "#2152 (own WebSocket server on lwIP: each WS session carries its 24 B of traffic counters, per_conn 392 -> 424 B, one block class up); before it #2280 (WS fragment budget: the fragment assembler keeps its links in a chain drawn from the rx source, not an idle rope_t, -48 B: 434 -> 402 B per peer; #2272's 8 B next link fits inside the class; re-pinned by #2512)",
-      "waiver": "#2152 maintainer ruling (the WebSocket server on lwIP serves ESP-IDF itself): +32 B per ws-server peer. Each WS session carries its own traffic counters (24 B), which moves the session up one block class, 392 -> 424 B. The session's pending flag sits in session_base_t's padding, shared by every kind, and costs 0 B. tcp-server holds 296 B per peer. Earlier: #2144 maintainer ruling (one ring per (peer, vertex), review blocker 4): the 24 B egress slot is the at-rest cost of the shared-frame egress, here rounded up one block class.",
+      "moved_by": "#3208 (the slot table keeps one pointer per session, its shape once per server, -32 B, and the session keeps no name, 24 B, which moves it down one block class, 368 -> 344 B charged at 384 -> 352 B, -32 B: per_conn 424 -> 360 B); before it #2152 (own WebSocket server on lwIP: each WS session carries its 24 B of traffic counters, per_conn 392 -> 424 B, one block class up); before it #2280 (WS fragment budget: the fragment assembler keeps its links in a chain drawn from the rx source, not an idle rope_t, -48 B: 434 -> 402 B per peer; #2272's 8 B next link fits inside the class; re-pinned by #2512)",
+      "waiver": "#2152 maintainer ruling (the WebSocket server on lwIP serves ESP-IDF itself): +32 B per ws-server peer. Each WS session carries its own traffic counters (24 B), which moves the session up one block class, 392 -> 424 B. The session's pending flag sits in session_base_t's padding, shared by every kind, and costs 0 B. At this ruling tcp-server held 296 B per peer (#3208 cuts it to 248 B). Earlier: #2144 maintainer ruling (one ring per (peer, vertex), review blocker 4): the 24 B egress slot is the at-rest cost of the shared-frame egress, here rounded up one block class.",
       "note": "Goal: today's value less the per-peer transport_t stand-in (120 B on x86), deleted by the #2136 peer record."
     },
     {

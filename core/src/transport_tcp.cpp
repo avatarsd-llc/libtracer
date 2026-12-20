@@ -350,13 +350,16 @@ void tcp_transport_t::on_listen(void* ctx, wait_source_t& self, std::uint8_t rea
 // ---------------------------------------------------------------------------
 
 /**
- * @brief One peer slot: the protocol-agnostic half (fd/open/name/endpoint,
+ * @brief One peer slot: the protocol-agnostic half (fd/open/handle/endpoint,
  *        and the threading rule that governs them) is slot_server_t's; this
  *        adds the frame-ingress state and the directed facade object.
  *
  * The ingress state is the driving thread's alone, like every protocol buffer a slot carries.
  */
 struct tcp_server_transport_t::session_t : slot_server_t::session_base_t {
+    /** @brief A fresh slot of @p server (its @ref slot_server_t::session_kind_t), its directed
+     *         facade wired to it. */
+    explicit session_t(slot_server_t& /*server*/) noexcept { endpoint.slot_ = this; }
     /** @brief Frame ingress (ADR-0087 §1, #2141): no stream buffer, the body lands in its
      *         segment. */
     frame_ingress_t<kPrefixBytes> ingress;
@@ -366,7 +369,7 @@ struct tcp_server_transport_t::session_t : slot_server_t::session_base_t {
 tcp_server_transport_t::tcp_server_transport_t(std::uint16_t bind_port,
                                                const tcp_server_config_t& config)
     : stream_server_base_t(config.max_peers, config.peer_named, config.memory.io_or_default(),
-                           config.memory.state_or_default(), config.wait),
+                           config.memory.state_or_default(), config.wait, kind_of<session_t>()),
       backend_(config.memory.rx) {
     max_frame_ = length_prefix_framer_t::configured_cap(config.max_frame);  // tighten-only (#1035)
     if (!bind_listen(bind_port)) return;
@@ -379,13 +382,6 @@ tcp_server_transport_t::~tcp_server_transport_t() {
     // be off the wait (and a fallback thread joined) while the derived object is still whole.
     // ~slot_server_t closes the listen socket and sweeps the slot fds after this body.
     stop_and_join();
-}
-
-mem::poly_ptr_t<slot_server_t::session_base_t> tcp_server_transport_t::make_session() {
-    mem::poly_ptr_t<session_t> slot = mem::make_poly<session_t>(slots_.source());
-    if (!slot) return nullptr;
-    slot->endpoint.slot_ = slot.get();
-    return slot;
 }
 
 transport_t& tcp_server_transport_t::endpoint_of(session_base_t& s) noexcept {

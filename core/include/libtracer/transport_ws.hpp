@@ -587,10 +587,6 @@ class ws_server_transport_t final : public stream_server_base_t {
                      const graph::value_t* value, const graph::delivery_lane_t& lane,
                      std::uint32_t tenancy);
 
-    /** @brief One fresh slot with its handshake buffer, frame-ingress state, reassembler and
-     *         facade. */
-    mem::poly_ptr_t<session_base_t> make_session() override;
-
     /** @brief The slot's directed facade, its own `endpoint` member. */
     transport_t& endpoint_of(session_base_t& s) noexcept override;
 
