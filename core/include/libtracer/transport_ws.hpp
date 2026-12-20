@@ -520,7 +520,10 @@ class ws_server_transport_t final : public stream_server_base_t {
     /** @brief The server's admission, authentication and close counters, summed over every
      *         session it has carried. */
     struct stats_t {
-        /** @brief Handshakes the admission hook refused, before or after the upgrade. */
+        /** @brief Connections refused (@ref slot_server_t::peers_refused): closed at accept
+         *         because no slot was free (`max_peers`), or handshakes the admission hook
+         *         refused, before or after the upgrade. A connection past
+         *         `ws_server_config_t::max_sockets` is counted in @ref busy_refused instead. */
         std::uint32_t peers_refused = 0;
         /** @brief Connections refused past `ws_server_config_t::max_sockets` (#3199): sent
          *         the busy response, or closed with none when it is empty or the `io` source
@@ -685,7 +688,6 @@ class ws_server_transport_t final : public stream_server_base_t {
     ws_admission_seam_t admission_{}; /**< @brief Who may upgrade. */
     ws_auth_seam_t auth_{};           /**< @brief The in-band credential check. */
     const std::byte* busy_ = nullptr; /**< @brief The busy response's bytes, or null. */
-    std::atomic<std::uint32_t> refused_{0};  /**< @brief @ref stats_t::peers_refused. */
     std::atomic<std::uint32_t> rejected_{0}; /**< @brief @ref stats_t::auth_rejected. */
     std::atomic<std::uint32_t> expired_{0};  /**< @brief @ref stats_t::auth_expired. */
     std::atomic<std::uint32_t> unasked_{0};  /**< @brief @ref stats_t::request_expired. */
