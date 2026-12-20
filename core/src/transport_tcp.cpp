@@ -79,7 +79,7 @@ struct prefixed_iov_t {
         vec[0] = ::iovec{prefix.data(), prefix.size()};
         n = 1;
         for (const std::span<const std::byte>& s : iov) {
-            if (s.empty()) continue;  // writev rejects nothing, but skip no-op entries
+            if (s.empty()) continue;  // no empty entry, as socket_send takes them (#3235)
             vec[n++] = ::iovec{const_cast<std::byte*>(s.data()), s.size()};
         }
         ok = true;

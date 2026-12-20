@@ -22,6 +22,7 @@
 #include <charconv>
 #include <cstring>
 #include <initializer_list>
+#include <span>
 
 #include "socket_send.hpp"
 
@@ -45,17 +46,35 @@ bool send_text(int fd, std::string_view text) noexcept {
     return detail::socket_send(fd, msg) == static_cast<ssize_t>(text.size());
 }
 
+/** @brief Reads a closing connection takes per pass, or before its close: a peer that keeps
+ *         sending holds the driving thread no longer, and sweep's idle deadline bounds the
+ *         rest. */
+constexpr int kDrainReads = 4;
+
+/** @brief Close @p fd in order: its sending side ends, and what the peer sent and nothing
+ *         read is dropped first into @p sink , up to @ref kDrainReads reads, since a close with
+ *         bytes unread is a reset, which can cost the peer the response before it. Bytes that
+ *         come later are not waited for. */
+void end_socket(int fd, std::span<std::byte> sink) noexcept {
+    ::shutdown(fd, SHUT_WR);
+    for (int reads = 0;
+         reads < kDrainReads && ::recv(fd, sink.data(), sink.size(), MSG_DONTWAIT) > 0; ++reads) {
+    }
+    ::close(fd);
+}
+
 }  // namespace
 
 http_conn_t::~http_conn_t() {
     if (phase_ == phase_t::CLOSED) return;
     h_->wait->detach(src_);
-    ::close(src_.fd.exchange(-1));
+    end_socket(src_.fd.exchange(-1), {buf_, cap_});
 }
 
 void http_conn_t::refuse_busy(int fd) noexcept {
     (void)send_text(fd, "HTTP/1.1 503 \r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
-    ::close(fd);
+    std::array<std::byte, 64> sink;  // no record holds this socket, so no buffer of its own
+    end_socket(fd, sink);
 }
 
 void http_conn_t::adopt(const http_handler_t& handler, int fd,
@@ -81,10 +100,10 @@ void http_conn_t::adopt(const http_handler_t& handler, int fd,
     fill_ = static_cast<std::uint16_t>(std::min(request.size(), head_max()));
     std::memcpy(buf_, request.data(), fill_);
     take_head(as_text({buf_, fill_}).find("\r\n\r\n"));
-    if (phase_ != phase_t::CLOSED && !h_->wait->attach(src_)) close();
+    if (phase_ != phase_t::CLOSED && !h_->wait->attach(src_)) close(http_close_t::BUSY);
 }
 
-void http_conn_t::close() noexcept {
+void http_conn_t::close(http_close_t why) noexcept {
     // Closed already, or asked from one of this connection's callbacks: the caller of that
     // callback closes once it returns (an adopt clears the flags of a closed record).
     // Nothing more is pulled or sent for the response either way.
@@ -95,23 +114,27 @@ void http_conn_t::close() noexcept {
     }
     h_->wait->detach(src_);
     phase_ = phase_t::CLOSED;
-    if (h_->closed != nullptr) h_->closed(h_->ctx, *this);
-    ::close(src_.fd.exchange(-1));
+    if (h_->closed != nullptr) h_->closed(h_->ctx, *this, why);
+    end_socket(src_.fd.exchange(-1), {buf_, cap_});
 }
 
 std::uint64_t http_conn_t::sweep(std::uint64_t now, std::uint64_t idle_deadline,
                                  std::uint64_t stall_deadline) noexcept {
-    // A head is owed by the peer, and a response it is writing is taken by the peer; a
-    // response awaited is the application's, and a closed record owes nothing.
+    // A head, or the end of a closing connection, is owed by the peer, and a response it is
+    // writing is taken by the peer; a response awaited is the application's, and a closed
+    // record owes nothing.
     const bool writing = phase_ == phase_t::WRITE;
-    if (phase_ != phase_t::HEAD && !writing) return 0;
+    if (phase_ == phase_t::AWAIT || phase_ == phase_t::CLOSED) return 0;
     sweep_t pass{.now = now, .deadline = writing ? stall_deadline : idle_deadline};
     since_ = std::min(since_, now);
     // Only a write marks progress, so a head is stuck at every call whatever bytes of it come:
     // only its first stamp counts.
     const bool stuck = (flags_ & kMoved) == 0;
     flags_ &= static_cast<std::uint8_t>(~kMoved);
-    if (pass.frozen(true, stuck, since_)) close();
+    if (pass.frozen(true, stuck, since_))
+        close(phase_ == phase_t::DRAIN ? http_close_t::RESPONSE_CLOSE
+              : writing                ? http_close_t::STALL
+                                       : http_close_t::IDLE);
     return pass.next;
 }
 
@@ -119,9 +142,21 @@ void http_conn_t::fire(void* ctx, wait_source_t& /*self*/, std::uint8_t /*ready*
     auto& c = *static_cast<http_conn_t*>(ctx);
     // Reads are paused while a response is awaited or written: a write readiness, or a
     // hang-up, is all that comes then. A hang-up mid-write fails the write, which closes.
+    // A closing connection reads off and drops what its peer still sends, and closes at its
+    // end: a close with bytes unread would be a reset, which can cost the peer the response.
+    const int fd = c.src_.fd.load(std::memory_order_relaxed);
     if (c.phase_ == phase_t::WRITE) return c.flush();
-    if (c.phase_ == phase_t::AWAIT) return c.close();
-    if (c.read_head(c.src_.fd.load(std::memory_order_relaxed)) < read_end_t::DRAINED) c.close();
+    if (c.phase_ == phase_t::AWAIT) return c.close(http_close_t::PEER);
+    ssize_t n = 0;
+    for (int reads = 0; c.phase_ == phase_t::DRAIN && reads < kDrainReads &&
+                        (n = ::recv(fd, c.buf_, c.cap_, MSG_DONTWAIT)) > 0;
+         ++reads) {
+    }
+    // A drain cut at its reads is taken up on the next pass, the socket still readable.
+    const bool draining = c.phase_ == phase_t::DRAIN;
+    if (draining && n > 0) return;
+    if ((draining ? read_end_of(n) : c.read_head(fd)) < read_end_t::DRAINED)
+        c.close(draining ? http_close_t::RESPONSE_CLOSE : http_close_t::PEER);
 }
 
 bool http_conn_t::start(std::uint16_t status, std::size_t header_bytes,
@@ -216,7 +251,7 @@ void http_conn_t::parse_head(std::size_t size) noexcept {
     flags_ |= kInCall;
     h_->head(h_->ctx, *this, req);
     flags_ &= static_cast<std::uint8_t>(~kInCall);
-    if ((flags_ & kDrop) != 0) return close();
+    if ((flags_ & kDrop) != 0) return close(http_close_t::APP);
     if ((flags_ & kResponded) != 0) begin_write();
 }
 
@@ -275,16 +310,19 @@ void http_conn_t::flush() noexcept {
     while (fill_ < head_end_ || !body_.empty() || refill()) {
         std::array<iovec, 2> iov{{{buf_ + fill_, static_cast<std::size_t>(head_end_ - fill_)},
                                   {const_cast<std::byte*>(body_.data()), body_.size()}}};
+        // Only the entries that hold bytes, as socket_send takes them (#3235). The loop's test
+        // leaves at least one.
+        const bool lines = iov[0].iov_len != 0;
         msghdr msg{};
-        msg.msg_iov = iov.data();
-        msg.msg_iovlen = iov.size();
+        msg.msg_iov = iov.data() + (lines ? 0 : 1);
+        msg.msg_iovlen = static_cast<std::size_t>(lines) + static_cast<std::size_t>(!body_.empty());
         // Body still to pull: these bytes may wait for the next piece. The write that ends the
         // response goes out unheld.
         msg.msg_flags = out_left_ != 0 ? detail::kSendMore : 0;
         const ssize_t n = detail::socket_send(fd, msg);
         if (n < 0) {
             // Full: the rest goes on the socket's writability. Anything else: it is gone.
-            if (read_end_of(n) != read_end_t::DRAINED) return close();
+            if (read_end_of(n) != read_end_t::DRAINED) return close(http_close_t::PEER);
             return h_->wait->want_write(src_, true);
         }
         flags_ |= kMoved;
@@ -327,9 +365,15 @@ bool http_conn_t::refill() noexcept {
 }
 
 void http_conn_t::finish() noexcept {
-    if ((flags_ & kClose) != 0) return close();
+    // A closing response ends the sending side only: the socket stays open, reading, until
+    // the peer's own end, or until sweep's idle deadline, so the close resets nothing.
+    // A close the application made from a callback of this response, or a check deferred
+    // there, is its own: heard as APP, as everywhere else.
+    if ((flags_ & kDrop) != 0) return close(http_close_t::APP);
+    const bool closing = (flags_ & kClose) != 0;
+    if (closing) ::shutdown(src_.fd.load(std::memory_order_relaxed), SHUT_WR);
     h_->wait->want_write(src_, false);
-    phase_ = phase_t::HEAD;
+    phase_ = closing ? phase_t::DRAIN : phase_t::HEAD;
     fill_ = 0;
     flags_ = 0;
     since_ = kUnseen;
