@@ -234,8 +234,9 @@ The order is the weaker half of the discipline. It says which lock may nest insi
 and nothing about a call that leaves the class and comes back round the outside — which two
 of this class's own calls do. A liveness publish fans out to the connection's subscribers,
 and RFC-0014 §4's standing-binding seam is driven by a routing plane watching exactly that
-liveness, so the subscriber calls `acquire_link` straight back in. A teardown joins the
-liveness engine's worker, which is the thread doing the publishing. So the binding rule is
+liveness, so the subscriber calls `acquire_link` straight back in. A teardown destroys a
+socket, which waits out the socket's receive callback, and that callback may be the one
+publishing. So the binding rule is
 the second one: **`transport_vertex_t` never holds its control mutex across a call that can
 re-enter it** — a subscriber fan-out or a thread join. Those run in phase 2 of a
 `ctl_txn_t`, an RAII transaction that decides under the lock and discharges with it

@@ -566,11 +566,15 @@ void test_self_heal_redials() {
                                                                     tr::net::tcp_config_t{});
             },
             settings, std::span<const std::byte>{}, false, tr::mem::default_root());
-        engine.set_liveness_publisher([&ups](tr::net::link_state_t s) {
+        const auto publish = [&ups](tr::net::link_state_t s) {
             if (s == tr::net::link_state_t::UP) ups.fetch_add(1);
-        });
-        engine.born();
-        engine.acquire();
+            return true;
+        };
+        engine.set_liveness_publisher(publish);
+        // The owner's part: each state the engine hands back is written, then `born` asks for
+        // the next.
+        for (auto s = engine.born(); s; s = engine.born()) publish(*s);
+        for (auto s = engine.acquire(); s; s = engine.born()) publish(*s);
         const int first = ::accept(l.fd, nullptr, nullptr);
         for (int i = 0; i < 500 && ups.load() == 0; ++i) std::this_thread::sleep_for(10ms);
         check(first >= 0 && ups.load() == 1, "the link dialed and came up");
@@ -592,7 +596,7 @@ void test_self_heal_redials() {
         acc.join();
         check(ups.load() == 2 && second >= 0, "the link redialed and came up again");
         ::close(second);
-        engine.release();
+        for (auto s = engine.release(); s; s = engine.born()) publish(*s);
     }
 }
 
