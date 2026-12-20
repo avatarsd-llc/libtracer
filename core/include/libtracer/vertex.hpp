@@ -1292,7 +1292,7 @@ class vertex_t {
             if (children_ == nullptr) return nullptr;
         }
         // The list grows by 4 up to 16, then by a quarter (#2676), not by the array's default
-        // doubling: an entry is a pointer and a prefix (ruling 49), so doubling's up-to-half slack
+        // doubling: an entry is a pointer and a prefix, so doubling's up-to-half slack
         // costs a wide parent up to one more entry per child, and a parent holds most of a node's
         // vertices. Growth stays geometric, so an insert is still amortized O(1) copies on top of
         // its shift.
@@ -4107,7 +4107,7 @@ class vertex_t {
 
     /**
      * @brief A child's name prefix: the first `sizeof(name_prefix_t)` record bytes, big-endian,
-     *        zero-padded past a shorter record (#2672, ruling 49).
+     *        zero-padded past a shorter record (#2672).
      *
      * Pointer-wide: 4 B on a 32-bit target, 8 B on a 64-bit host, where an entry is 16 B either
      * way, since a 4 B prefix would leave the other four as padding. A packed
@@ -4152,7 +4152,7 @@ class vertex_t {
     }
 
     /** @brief One child-list entry: the owned child and its `%name_prefix`, kept beside the
-     *         pointer so a lookup compares in the array (#2672, ruling 49). */
+     *         pointer so a lookup compares in the array (#2672). */
     struct child_entry_t {
         vertex_t* child;      /**< @brief The owned child. */
         name_prefix_t prefix; /**< @brief `name_prefix(child->name())`, set once at insert. */
@@ -4175,7 +4175,7 @@ class vertex_t {
          *        the one binary search insert, lookup and sibling ascent share.
          *
          * A probe compares the in-array prefixes first, so a search over distinct prefixes
-         * touches no child at all (#2672, ruling 49). A tie reads the child's length, and its
+         * touches no child at all (#2672). A tie reads the child's length, and its
          * name bytes only past the prefix (`%tie_order`), so a hit on a short name never loads
          * the out-of-line record.
          */

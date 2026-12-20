@@ -78,7 +78,7 @@ STACK_PINS = {
     # body/data/hand_up frames merge into the ingress's. (On the receive and terminus path
     # alone, before the graph's hooks were resolved: 4,080 B at v0.21.0, 5,232 B at
     # 9964668f0, 4,496 B here.)
-    # #2879 (Ruling 128): the row widens to branch writes, which no longer carry a 4 KiB stack
+    # #2879: the row widens to branch writes, which no longer carry a 4 KiB stack
     # array. Between write_impl and fan_out the worst path is now write_branch (384) and
     # fan_out_slice (80) instead of handler_write_deliver, deliver_vertex and bubble_up (288),
     # so the pin moves to 5,392 B; no frame that was pinned before grew. The path through a
@@ -96,8 +96,9 @@ STACK_PINS = {
     # whole copy and returned 48 B of that frame's growth. Measured in the pinned IDF image
     # (transport_footprint, esp32c6).
     # #2152: the reply path runs on the application's task into core's WebSocket server:
-    # send_delivery 224, send_record 272, send_one 176, write_frame 256, write_all_iov 112.
-    # Measured in the pinned IDF image (transport_footprint, esp32c6). Trim: #3170.
+    # send_delivery 224, send_record 320, send_one 176, write_frame 256, write_all_iov 112.
+    # Measured in the pinned IDF image (transport_footprint, esp32c6) on main after #3184
+    # (own ESP-IDF WebSocket server). Trim: #3170.
     # #2152 with #2857: +16 B in send_record (304 -> 320 B). The WebSocket client no longer
     # keeps an atomic<bool> link flag, so too few loads remain in transport_ws.cpp for GCC to
     # keep std::atomic<bool>::load out of line, and send_record inlines it. No source change.
@@ -105,9 +106,9 @@ STACK_PINS = {
     # #2871: 6,864 B at 9964668f0, cut by 352 B by the same reply table and framing merges; the
     # multi-link terminus (rope tier) keeps its name copy. (Receive and terminus path alone:
     # 5,776 B at v0.21.0, 6,048 B at 9964668f0, 5,792 B here.)
-    # #2879 (Ruling 128): the same widening, +176 B by the same two frames; the path through a
+    # #2879: the same widening, +176 B by the same two frames; the path through a
     # branch write fell from 10,832 B to 6,688 B, then 6,592 B by the same 96 B cut.
-    # #2872 (Ruling 166): +32 B in resolve_terminus_rope (576 -> 608 B), the walk tables'
+    # #2872: +32 B in resolve_terminus_rope (576 -> 608 B), the walk tables'
     # receiver source: 16 B for inbound_ref_t::walk (24 -> 28 B on rv32, a 16 B frame step)
     # and 16 B for rx_for evaluated before the resolve call.
     # #3070: +16 B in on_frame_rope_impl (608 -> 624 B), the mount descent carries the resolved

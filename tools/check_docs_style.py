@@ -9,7 +9,7 @@ page, its line and its rule:
 
 - `alt-text`: a `{mermaid}` directive without `accTitle:` and `accDescr`, an image
   with empty alt text, or an `{image}`/`{figure}` without `:alt:`. Bare ```` ```mermaid ````
-  fences are kept for GitHub and not linted (ruling 6).
+  fences are kept for GitHub and not linted.
 - `diagram-style`: a `style`, `classDef` or `linkStyle` line in a Mermaid diagram, bare
   fence or directive. Colour comes from the vocabulary classes in
   `docs/_static/diagram-vocabulary.css`, never from the page (#2373).
