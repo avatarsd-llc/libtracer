@@ -150,28 +150,43 @@ cheap denial of service: open sockets, say nothing, and the cap is spent.
 So the window is bounded. The server reads no clock and runs no timer for it. The
 application's liveness check, `ws_server_transport_t::sweep(now, deadline)`, the same call
 that closes frozen peers on every stream transport, stamps each pending session with the
-first `now` that sees it, and the first later call whose `now` is more than the auth window
-(`config_t::kWsAuthWindow`, a compile-time value, 10 s by default) past that stamp closes it:
-with no response if it has not completed its opening request, and with `4408` after its
-upgrade. It applies with or without an auth hook, and it is the server's own, judged apart
-from the `deadline` the call passes for frozen peers, so an application can bound
-authentication at 10 s and liveness at a minute with one call. A node whose application never makes the check leaves such a session until it
-departs.
+first `now` that sees it, and the first later call whose `now` is more than its window past
+that stamp closes it. A connection that has not completed its opening request is judged by
+the request window (`config_t::kWsRequestWindow`, a compile-time value, 5 s by default) and
+closed with no response; a session upgraded and owing its credential is judged by the auth
+window (`config_t::kWsAuthWindow`, 10 s by default) and closed with `4408`. The first is
+counted in `stats_t::request_expired`, the second in `stats_t::auth_expired`. It applies with
+or without an auth hook, and it is the server's own, judged apart from the `deadline` the call
+passes for frozen peers, so an application can bound authentication at 10 s and liveness at a
+minute with one call. A node whose application
+never makes the check leaves such a session until it departs.
 
 - **The deadline is not extended by the peer's own traffic.** A multi-frame handshake gets
   the whole window for *all* of its frames. A peer that could refresh the deadline by
   sending anything at all would effectively have none.
-- **It runs from accept.** A connection is pending from accept until it is served, so the
-  window covers the opening request and the credential together: a connection whose request
-  stalls, or arrives a little at a time, is closed at the same deadline as one that upgrades
-  and says nothing. The request itself is held to `max_handshake` bytes. A request handed to
-  the raw-HTTP seam leaves the server with its socket, and the window no longer applies to it.
+- **It runs from accept.** A connection is pending from accept until it is served, and both
+  windows count from the same stamp: a connection whose request stalls, or arrives a little at
+  a time, is closed at the request window, and one that upgrades and says nothing at the auth
+  window. The request itself is held to `max_handshake` bytes. A request handed to the
+  raw-HTTP seam leaves the server with its socket, and no window applies to it any more.
 - **It bounds only the sessions whose entitlement is not yet known.** A handshake answered
   *admit, authenticated* is served at its 101 and has no deadline; it may stay silent
   indefinitely, judged only by the frozen-peer rule below.
 - **An expired session holds its slot only until the next check**, so the check's cadence
   bounds that exposure. How many sessions can be pending at once is bounded by the server's
   `max_peers`.
+- **Connections past `max_sockets` are answered busy.** With `ws_server_config_t::max_sockets`
+  set (below `max_peers`), a connection whose request completes while it is not among the
+  oldest `max_sockets` connections the server holds (served, pending its credential, or still
+  sending its request) is sent `ws_server_config_t::busy_response`, the application's own
+  bytes (for example a `503` with its headers and body), and closed, counted in
+  `stats_t::busy_refused`. No older connection and no admitted session is touched. What the
+  client sent past its request headers is read off first, so the close after the response is
+  an orderly one if the client sends nothing more (lwIP resets a connection shut with unread
+  bytes, and a reset can cost the client the response); later bytes are not waited for. The
+  response is copied into one frame from the `io` source per refused connection; when the
+  source cannot hold it, the connection is closed with none. At or above `max_peers` the
+  limit never acts: a connection past `max_peers` is closed at accept, with no response.
 - **Its messages are bounded too.** A pending session carries only its credential, so it
   assembles at most `kWsPendingMaxMessage` bytes as one message (4096 by default;
   `CONFIG_LIBTRACER_WS_SERVER_PENDING_MAX_MESSAGE` on ESP-IDF), unfragmented or fragmented
@@ -182,10 +197,10 @@ departs.
 
 | Question | Answer |
 | --- | --- |
-| The call | `ws_server_transport_t::sweep(now, deadline)` (the `transport_t::sweep` seam). `now` is the application's own clock; `deadline` is `now` minus the application's frozen-peer window, in that clock's units. The auth window is the compile-time `config_t::kWsAuthWindow`, in the same units, 10 000 (10 s for a millisecond clock) by default; ESP-IDF binds it from `CONFIG_LIBTRACER_WS_SERVER_AUTH_WINDOW_MS`. |
+| The call | `ws_server_transport_t::sweep(now, deadline)` (the `transport_t::sweep` seam). `now` is the application's own clock; `deadline` is `now` minus the application's frozen-peer window, in that clock's units. The auth window is the compile-time `config_t::kWsAuthWindow`, in the same units, 10 000 (10 s for a millisecond clock) by default, and the request window `config_t::kWsRequestWindow`, 5 000 by default; ESP-IDF binds them from `CONFIG_LIBTRACER_WS_SERVER_AUTH_WINDOW_MS` and `CONFIG_LIBTRACER_WS_SERVER_REQUEST_WINDOW_MS`. |
 | Which thread | Any. The check reads and writes the sessions only under the server's peer lock, and the close code it writes goes through the session's egress, which takes any sender. It may run on a periodic task of the application's own while the server's driving task serves sessions. |
-| How often | Every half auth window is enough: 5 s at the 10 s default. A pending session then lives between one and one and a half windows. The call returns when the next session is due under either window (0: none), so an application may also call it exactly then. |
-| What one call does | It closes every pending session whose first stamp is more than the auth window before `now`, counted in `stats_t::auth_expired`: one that has not completed its opening request with no response, one upgraded with no credential accepted with `4408`. In the same call, and under the same rule every other stream transport's `sweep` applies (the frozen-peer check), it closes every served session that owed a direction (a frame of ours it has not taken, or one of its own it began) and moved no byte in it since its record fell below `deadline`, counted in `frozen_closed()`. A served session that owes nothing is never closed, however long it is silent. |
+| How often | Every half of the shorter window is enough: 2.5 s at the 5 s request-window default. A pending session then lives between one and one and a half windows. The call returns when the next session is due under any window (0: none), so an application may also call it exactly then. |
+| What one call does | It closes every pending session whose first stamp is more than its window before `now`, one that has not completed its opening request at the request window with no response, counted in `stats_t::request_expired`, and one upgraded with no credential accepted at the auth window with `4408`, counted in `stats_t::auth_expired`. In the same call, and under the same rule every other stream transport's `sweep` applies (the frozen-peer check), it closes every served session that owed a direction (a frame of ours it has not taken, or one of its own it began) and moved no byte in it since its record fell below `deadline`, counted in `frozen_closed()`. A served session that owes nothing is never closed, however long it is silent. |
 
 ## Close codes
 
@@ -257,7 +272,8 @@ void app_loop() {  // the application's one task
         const std::uint64_t now = app_now_ms();  // the application's clock, not libtracer's
         if (now >= check_at) {
             (void)web.sweep(now, now - kFrozenWindowMs);
-            check_at = now + config_t::kWsAuthWindow / 2;  // every half auth window is enough
+            // Every half of the shorter window is enough.
+            check_at = now + std::min(config_t::kWsRequestWindow, config_t::kWsAuthWindow) / 2;
         }
         const std::uint64_t due = std::min(check_at, app_next_due());
         const std::uint64_t wait_ms = due - std::min(due, now);
@@ -279,7 +295,8 @@ void app_loop() {  // the application's one task
 - **Busy refusal.** A connection past `max_peers` is closed before its request is read, so it
   can carry no code. Leaving `kSpare` slots above the application's own limit lets the hook
   refuse after the upgrade instead: `1013` and the reason. Each spare costs one session while
-  the refusal goes out.
+  the refusal goes out. `max_sockets` below `max_peers`, with a `busy_response`, does the same
+  before the upgrade with an HTTP answer, and counts every connection, served or not.
 - **The tab count.** It counts served tabs only: a tab is counted when its credential is
   accepted, and the recount after each pass drops the ones that departed. A pending session
   is never listed, so a tab that fails its credential, expires with `4408` or drops before it
@@ -288,9 +305,9 @@ void app_loop() {  // the application's one task
   peer node finds one. Pending tabs are not in the count: up to `max_peers` sessions can be
   pending at once, each for up to one and a half auth windows at a check every half window,
   and a connection holds a slot even before its request is read. A burst of tab connects can
-  hold the reserved slots for that long; the liveness check closes each one past the auth
-  window, whether its request or its credential is outstanding. A guarantee would
-  need the peer nodes on a listener of their own.
+  hold the reserved slots for that long; the liveness check closes each one past the request
+  window while its request is outstanding, and past the auth window while its credential is.
+  A guarantee would need the peer nodes on a listener of their own.
 
 ## Observability
 
@@ -301,8 +318,10 @@ about different actors and summing them hides which is happening
 | Signal | Says |
 | --- | --- |
 | `peers_refused` | the admission hook turned a handshake away, before or after the upgrade |
+| `busy_refused` | a connection past `max_sockets` was refused: sent the busy response, or closed with none when it is empty or the `io` source could not hold its frame |
 | `auth_rejected` | a credential was **offered and refused** — the shape of a brute-force attempt, or of a fleet holding a stale token |
-| `auth_expired` | connections **not served within the auth window**: an opening request not completed in time (closed with no response), or an upgrade with no credential accepted in time (`4408`). A trickle is normal (a tab closed mid-login); a rate that tracks connection attempts is not |
+| `request_expired` | connections whose opening request was not whole within the request window, closed with no response |
+| `auth_expired` | upgrades with **no credential accepted within the auth window** (`4408`). A trickle is normal (a tab closed mid-login); a rate that tracks connection attempts is not |
 | `rx_dropped_oversize` | a pending session sent a frame past the pending cap or the framing rules |
 | `lost`, `cut_frame`, `socket_error` | frames sessions still held as they closed, and which closes a failed write cut mid-frame or a socket error on the read ended |
 
