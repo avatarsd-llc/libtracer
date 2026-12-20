@@ -175,6 +175,12 @@ Releases 0.24.0 and later are in [CHANGELOG.md](CHANGELOG.md), and 0.7.0 to 0.15
   `to` names (a `peer_handle_t::bits()`, 0 for whichever session holds the slot). The default
   calls the retained `send`, so a single-session link is unchanged; the TCP and WebSocket
   listeners' per-session endpoints check it.
+- **`link_count()` on both grammar cursors, and `tr::net::kFwdStackRopeLinks` (#2471).**
+  `rope_cursor_t::link_count()` answers the links in the chain it walks and
+  `span_cursor_t::link_count()` answers 1, so one cursor-generic caller can size by it. The
+  forward hop uses it: a rope over at most `kFwdStackRopeLinks` (4) links gathers into the
+  stack table first, as before; a wider rope gathers once, straight into one block from the
+  receiving link's source, sized twice the stack table.
 
 ### Changed
 
@@ -471,6 +477,20 @@ Releases 0.24.0 and later are in [CHANGELOG.md](CHANGELOG.md), and 0.7.0 to 0.15
   a new connection has taken its slot by then, the push is dropped and counted in `dropped_tx`.
   On a WebSocket listener, a directed push whose value is too wide for the stack table now draws
   its overflow table from the listener's injected egress source, so the receiving link pays.
+- **`ws::upgrade_accepted` checks the status line and both upgrade headers (#2515).** It
+  parses the status line's code as `101` instead of finding "101" anywhere in the block, and
+  requires `Upgrade: websocket` and a `Connection` header carrying the `Upgrade` token, both
+  case-insensitive (RFC 6455 §4.1, client steps 1–3), before the Sec-WebSocket-Accept check.
+  Core's dial-out client and the ESP-IDF client link both refuse an answer that lacks them.
+  The status line must be `HTTP/1.1 101`. A `Connection` list split over two header lines is
+  refused (only the first line is read). `ws::equals_lower` (in-place ASCII case-insensitive
+  compare) and `ws::trim_ows` (strip HTTP whitespace) are added; `ws::header_value` now uses
+  them.
+- **Every POSIX stream link object is 8 B smaller again (#2512).** Since #2351 (static thread
+  spawn, #2288) the receive thread is a `static_thread_t` member, and declared after `stop_`
+  it closed `posix_endpoint_t`'s tail padding to the derived link's first members:
+  `stream_endpoint_t` grew 136 -> 144 B on x86-64. `stop_` is now declared last, which gives the
+  padding back. No signature changes.
 
 ### Changed (breaking)
 
@@ -779,17 +799,6 @@ Releases 0.24.0 and later are in [CHANGELOG.md](CHANGELOG.md), and 0.7.0 to 0.15
   | `tr::crc::crc32c_state` | `tr::crc::crc32c_state_t` |
   | `tr::crc::crc16_ccitt_state` | `tr::crc::crc16_ccitt_state_t` |
 
-## [0.22.0] — 2026-11-02
-
-### Added
-
-- **`link_count()` on both grammar cursors, and `tr::net::kFwdStackRopeLinks` (#2471).**
-  `rope_cursor_t::link_count()` answers the links in the chain it walks and
-  `span_cursor_t::link_count()` answers 1, so one cursor-generic caller can size by it. The
-  forward hop uses it: a rope over at most `kFwdStackRopeLinks` (4) links gathers into the
-  stack table first, as before; a wider rope gathers once, straight into one block from the
-  receiving link's source, sized twice the stack table.
-
 ### Performance
 
 - **A rope wider than four links forwards from one gather into one block (#2471).** On
@@ -803,26 +812,6 @@ Releases 0.24.0 and later are in [CHANGELOG.md](CHANGELOG.md), and 0.7.0 to 0.15
   (it now fails a point that forwards nothing), main just after 0.22.0, whose forward path is
   0.22.0's, was 4–16% faster than 0.21.0 at 1–4 links and slower only at 8 links from 1 KiB
   and at 16 links, which this release restores.
-
-### Fixed
-
-- **`ws::upgrade_accepted` checks the status line and both upgrade headers (#2515).** It
-  parses the status line's code as `101` instead of finding "101" anywhere in the block, and
-  requires `Upgrade: websocket` and a `Connection` header carrying the `Upgrade` token, both
-  case-insensitive (RFC 6455 §4.1, client steps 1–3), before the Sec-WebSocket-Accept check.
-  Core's dial-out client and the ESP-IDF client link both refuse an answer that lacks them.
-  The status line must be `HTTP/1.1 101`. A `Connection` list split over two header lines is
-  refused (only the first line is read). `ws::equals_lower` (in-place ASCII case-insensitive
-  compare) and `ws::trim_ows` (strip HTTP whitespace) are added; `ws::header_value` now uses
-  them.
-
-### Fixed
-
-- **Every POSIX stream link object is 8 B smaller again (#2512).** Since #2351 (static thread
-  spawn, #2288) the receive thread is a `static_thread_t` member, and declared after `stop_`
-  it closed `posix_endpoint_t`'s tail padding to the derived link's first members:
-  `stream_endpoint_t` grew 136 -> 144 B on x86-64. `stop_` is now declared last, which gives the
-  padding back. No signature changes.
 
 ## [0.22.0] — 2026-11-02
 
