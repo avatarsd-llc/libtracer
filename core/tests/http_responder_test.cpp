@@ -33,6 +33,7 @@
 #include <cstdio>
 #include <cstring>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <span>
@@ -84,6 +85,14 @@ std::size_t put(http_conn_t& c, std::string_view lines) {
 char pattern(std::size_t at) { return static_cast<char>('a' + at % 26); }
 
 /** @brief The application: routes on the target, and counts what reached it. */
+/** @brief The board's response (#3235, #3239): 103 B of header lines and a 161 KB pulled
+ *         body. */
+constexpr std::size_t kBoardBody = 161 * 1024;
+constexpr std::string_view kBoardLines =
+    "Content-Type: text/html\r\nContent-Encoding: gzip\r\nContent-Length: 164864\r\n"
+    "ETag: \"a\"\r\nCache-Control: ma\r\n";
+static_assert(kBoardLines.size() == 103);
+
 struct app_t {
     std::mutex m;
     std::size_t heads = 0;         /**< Head callbacks. */
@@ -134,6 +143,16 @@ struct app_t {
             c.respond_pulled(200, 0, http_conn_t::kChunked);
         } else if (t == "/pulled" || t == "/cut" || t == "/overfill" || t == "/sweep-in-more") {
             c.respond_pulled(200, 0, 10);
+        } else if (t == "/board" || t == "/board-whole") {
+            // The board's send buffer: lwIP's default TCP_SND_BUF, or the least the host takes.
+            const int snd = 5760;
+            ::setsockopt(c.fd(), SOL_SOCKET, SO_SNDBUF, &snd, sizeof(snd));
+            // Pulled, or whole from read-only memory as the board's flash page is.
+            static const std::array<std::byte, kBoardBody> whole{};
+            if (t == "/board")
+                c.respond_pulled(200, put(c, kBoardLines), kBoardBody);
+            else
+                c.respond(200, put(c, kBoardLines), whole);
         } else if (t.starts_with("/big")) {
             c.respond_pulled(200, 0, std::stoul(std::string(t.substr(5))));
         } else if (t == "/close") {
@@ -169,6 +188,12 @@ struct app_t {
             std::memcpy(w.data(), piece.data(), std::min(piece.size(), w.size()));
             return piece.size();
         };
+        if (s.route == "/board") {
+            const std::size_t k = std::min(w.size(), kBoardBody - s.sent);
+            std::memset(w.data(), 'x', k);
+            s.sent += k;
+            return k;
+        }
         if (s.route.starts_with("/big")) {
             // Every window filled, to the length asked (a chunked one stops at 16 KiB).
             const std::size_t want =
@@ -231,13 +256,13 @@ struct app_t {
 /** @brief The node: a wait module its own thread drives, the WebSocket server on it, and an
  *         HTTP server of @p Conns connections on its raw-HTTP seam. The driver also runs each
  *         liveness check the test posts, between two passes, as an application loop does. */
-template <std::size_t Conns>
+template <std::size_t Conns, std::size_t Bytes = kBuf, std::size_t Room = kRoom>
 struct node_t {
     app_t app;
     tr::net::http_handler_t handler{
         .head = &app_t::head, .more = &app_t::more, .closed = &app_t::on_closed, .ctx = &app};
     tr::net::wait_module_t wait;
-    tr::net::http_server_t<kBuf, Conns, kRoom> http{wait, handler};
+    tr::net::http_server_t<Bytes, Conns, Room> http{wait, handler};
     tr::net::ws_server_transport_t ws{
         0, tr::net::ws_server_config_t{.wait = &wait, .http = http.seam()}};
     std::mutex sweep_m;
@@ -571,12 +596,6 @@ void test_close_reasons() {
  *         application's header lines (its own Content-Length among them), and a client's HEAD and
  *         GET with Connection: keep-alive, each one write. The connection stays open for the
  *         next request either way. */
-constexpr std::size_t kBoardBody = 161 * 1024;
-constexpr std::string_view kBoardLines =
-    "Content-Type: text/html\r\nContent-Encoding: gzip\r\nContent-Length: 164864\r\n"
-    "ETag: \"a\"\r\nCache-Control: ma\r\n";
-static_assert(kBoardLines.size() == 103);
-
 void test_board_shape_keeps_alive() {
     std::printf("-- the board's shape: <1024, 4, 112>, 103 B of lines, HEAD and GET kept alive\n");
     struct board_t {
@@ -617,6 +636,162 @@ void test_board_shape_keeps_alive() {
     }
     wait.stop();
     driver.join();
+}
+
+/** @brief A response the client stopped reading is in flight: never taken for a newcomer, and
+ *         closed as STALL at the stall deadline, not the idle one (#3239). */
+void test_stalled_response_is_busy() {
+    std::printf("-- a response its client stopped reading: busy, never evicted, closed as STALL\n");
+    node_t<2> node;
+    client_t slow(node.port());
+    const int small = 4096;
+    ::setsockopt(slow.fd, SOL_SOCKET, SO_RCVBUF, &small, sizeof(small));
+    check(slow.send(get("/big/67108864")), "a large body the client stops reading");
+    for (std::size_t seen = 0; seen != node.app.pulls_seen();) {
+        seen = node.app.pulls_seen();
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    client_t idle(node.port());
+    check(idle.send(get("/pulled")) && idle.read().status == 200, "and one idle connection");
+    client_t next(node.port());
+    check(next.send(get("/pulled")) && next.read().status == 200, "a newcomer is served");
+    check(idle.closed_by_peer(500), "  taking the idle connection's record");
+    check(node.app.reasons_seen().back() == tr::net::http_close_t::EVICTED, "  heard as EVICTED");
+    // The idle window is long, the stall window short: only the stall deadline closes it.
+    const std::size_t closed = node.app.closed_seen();
+    node.sweep(1000, 0, 0);
+    node.sweep(2000, 0, 1500);
+    check(node.app.closed_seen() == closed + 1 &&
+              node.app.reasons_seen().back() == tr::net::http_close_t::STALL,
+          "the stalled response closes at the stall deadline, as STALL");
+}
+
+/** @brief With every record busy, a newcomer is answered 503 (#3239). */
+void test_all_busy_is_503() {
+    std::printf("-- four connections in flight and a newcomer: 503\n");
+    node_t<4> node;
+    std::vector<std::unique_ptr<client_t>> held;
+    for (int i = 0; i < 4; ++i) {
+        held.push_back(std::make_unique<client_t>(node.port()));
+        check(held.back()->send(get("/hold")), "  a request the application holds");
+    }
+    while (node.app.heads_seen() < 4) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    client_t next(node.port());
+    const client_t::resp_t r = (next.send(get("/pulled")), next.read());
+    check(r.status == 503 && hv(r.head, "connection") == "close", "the newcomer is answered 503");
+    check(node.app.closed_seen() == 0, "and no connection in flight was taken");
+}
+
+/** @brief With every record idle, a newcomer takes the one idle longest (#3239). */
+void test_evicts_the_longest_idle() {
+    std::printf("-- four idle connections and a newcomer: the one idle longest is taken\n");
+    node_t<4> node;
+    std::vector<std::unique_ptr<client_t>> idle;
+    for (std::uint64_t i = 0; i < 4; ++i) {
+        // Each served, then stamped by its own check: the first is idle longest.
+        idle.push_back(std::make_unique<client_t>(node.port()));
+        check(idle.back()->send(get("/pulled")) && idle.back()->read().status == 200,
+              "  a kept-alive connection");
+        node.sweep(100 * (i + 1), 0, 0);
+    }
+    client_t next(node.port());
+    check(next.send(get("/pulled")) && next.read().status == 200, "a newcomer is served");
+    check(idle[0]->closed_by_peer(500), "  taking the record of the one idle longest");
+    bool others = true;
+    for (std::size_t i = 1; i < 4; ++i) others = others && !idle[i]->closed_by_peer(50);
+    check(others, "  and no other");
+}
+
+/** @brief A connection whose next head has begun is in flight: never taken for a newcomer, and
+ *         closed as STALL at the stall deadline (#3239). */
+void test_half_head_is_busy() {
+    std::printf("-- a head begun: busy, never evicted, closed as STALL\n");
+    node_t<2> node;
+    client_t half(node.port());
+    check(half.send(get("/pulled")) && half.read().status == 200 &&
+              half.send("GET /pulled HTTP/1.1\r\n"),
+          "a kept-alive connection whose next head stops half-way");
+    client_t idle(node.port());
+    check(idle.send(get("/pulled")) && idle.read().status == 200, "and one idle connection");
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    client_t next(node.port());
+    check(next.send(get("/pulled")) && next.read().status == 200, "a newcomer is served");
+    check(idle.closed_by_peer(500) && !half.closed_by_peer(50),
+          "  taking the idle connection's record, not the half head's");
+    const std::size_t closed = node.app.closed_seen();
+    node.sweep(1000, 0, 0);
+    node.sweep(2000, 0, 1500);
+    check(half.closed_by_peer(500) && node.app.closed_seen() == closed + 1 &&
+              node.app.reasons_seen().back() == tr::net::http_close_t::STALL,
+          "the half head closes at the stall deadline, as STALL");
+}
+
+/** @brief The board's stalled body, modelled (#3239): a <1024, 4, 112> server whose socket
+ *         takes 5,760 B, a 161 KB body (pulled, or whole from read-only memory), a client with a
+ *         4 KB receive buffer that reads a few KB and stops, three idle connections and a
+ *         newcomer, and the board's checks (now in ms, both deadlines now - 10 s, every 250 ms).
+ *         The stalled response is never taken; the newcomer takes an idle record; the stalled
+ *         one closes as STALL. */
+/** @brief A head that begins after a long idle phase gets a whole stall window from its first
+ *         bytes: the idle phase's stamp does not count against it (#3239). */
+void test_half_head_after_long_idle() {
+    std::printf("-- a head begun after a long idle phase: a whole stall window from its start\n");
+    node_t<2> node;
+    client_t cl(node.port());
+    check(cl.send(get("/pulled")) && cl.read().status == 200, "a kept-alive connection");
+    // Idle, stamped, then kept well past one stall window (500) by checks with no idle limit.
+    node.sweep(1000, 0, 0);
+    node.sweep(2000, 0, 1500);
+    check(cl.send("GET /pulled HTTP/1.1\r\n"), "its next head begins");
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    node.sweep(2100, 0, 1600);
+    node.sweep(2500, 0, 2000);
+    check(!cl.closed_by_peer(100) && node.app.closed_seen() == 0,
+          "it is kept for a stall window from the head's first check");
+    node.sweep(2700, 0, 2200);
+    check(cl.closed_by_peer(500) && node.app.reasons_seen().back() == tr::net::http_close_t::STALL,
+          "and closed as STALL past it");
+}
+
+void test_board_stalled_body() {
+    for (const std::string_view target : {"/board", "/board-whole"}) {
+        std::printf("-- the board's stalled body (%.*s): busy, never evicted, STALL\n",
+                    static_cast<int>(target.size()), target.data());
+        node_t<4, 1024, 112> node;
+        client_t slow(node.port());
+        const int rcv = 4096;
+        ::setsockopt(slow.fd, SOL_SOCKET, SO_RCVBUF, &rcv, sizeof(rcv));
+        check(slow.send(get(target, "Connection: keep-alive\r\n")) && slow.fill(1),
+              "  a client reads the first of the board's response, then stops");
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        std::vector<std::unique_ptr<client_t>> idle;
+        for (int i = 0; i < 3; ++i) {
+            idle.push_back(std::make_unique<client_t>(node.port()));
+            check(idle.back()->send(get("/pulled")) && idle.back()->read().status == 200,
+                  "  an idle kept-alive connection");
+        }
+        std::uint64_t now = 20'000;
+        for (int i = 0; i < 8; ++i, now += 250) node.sweep(now, now - 10'000, now - 10'000);
+        client_t next(node.port());
+        check(next.send(get("/pulled")) && next.read().status == 200, "  a newcomer is served");
+        check(node.app.closed_seen() == 1 &&
+                  node.app.reasons_seen().back() == tr::net::http_close_t::EVICTED,
+              "  taking an idle record");
+        for (; now <= 31'000; now += 250) node.sweep(now, now - 10'000, now - 10'000);
+        // The stalled one: read off what it was sent, to the end the stall close makes.
+        bool ended = false;
+        for (char buf[4096]; !ended;) {
+            const ssize_t got = ::recv(slow.fd, buf, sizeof(buf), 0);
+            ended = got == 0 || (got < 0 && errno != EAGAIN && errno != EWOULDBLOCK);
+            if (got < 0 && !ended) break;  // the read timeout: never closed
+        }
+        // Each idle one meets the idle deadline in the same checks; the stalled one alone
+        // closes as STALL.
+        const std::vector<tr::net::http_close_t> why = node.app.reasons_seen();
+        check(ended && std::ranges::count(why, tr::net::http_close_t::STALL) == 1 &&
+                  std::ranges::count(why, tr::net::http_close_t::EVICTED) == 1,
+              "  the stalled response closes at the stall deadline, as STALL");
+    }
 }
 
 void test_head() {
@@ -1032,6 +1207,12 @@ int main() {
     test_fd_held_for_open_life();
     test_close_reasons();
     test_board_shape_keeps_alive();
+    test_stalled_response_is_busy();
+    test_all_busy_is_503();
+    test_evicts_the_longest_idle();
+    test_half_head_is_busy();
+    test_half_head_after_long_idle();
+    test_board_stalled_body();
     test_head();
     test_body_refused_unread();
     test_limits();

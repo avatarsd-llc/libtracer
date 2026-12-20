@@ -123,7 +123,8 @@ std::uint64_t http_conn_t::sweep(std::uint64_t now, std::uint64_t idle_deadline,
     // A head, or the end of a closing connection, is owed by the peer, and a response it is
     // writing is taken by the peer; a response awaited is the application's, and a closed
     // record owes nothing.
-    const bool writing = phase_ == phase_t::WRITE;
+    // In flight, judged by the stall deadline: a response being written, or a head begun.
+    const bool writing = phase_ == phase_t::WRITE || (phase_ == phase_t::HEAD && fill_ != 0);
     if (phase_ == phase_t::AWAIT || phase_ == phase_t::CLOSED) return 0;
     sweep_t pass{.now = now, .deadline = writing ? stall_deadline : idle_deadline};
     since_ = std::min(since_, now);
@@ -182,6 +183,8 @@ read_end_t http_conn_t::read_head(int fd) noexcept {
     // socket until this request is answered.
     const ssize_t n = ::recv(fd, buf_ + fill_, head_max() - fill_, MSG_PEEK | MSG_DONTWAIT);
     if (n <= 0) return read_end_of(n);
+    // A head's first bytes start its stall clock: the idle phase's stamp is not its own.
+    if (fill_ == 0) since_ = kUnseen;
     const std::size_t end = as_text({buf_, fill_ + static_cast<std::size_t>(n)}).find("\r\n\r\n");
     const std::size_t take = end == npos ? static_cast<std::size_t>(n) : end + 4 - fill_;
     if (::recv(fd, buf_ + fill_, take, MSG_DONTWAIT) != static_cast<ssize_t>(take))
