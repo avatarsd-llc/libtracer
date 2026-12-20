@@ -202,6 +202,14 @@ A dial then publishes `UP` when its connect completes and `DORMANT` when it fail
 connection is lost ([#2857](https://github.com/avatarsd-llc/libtracer/issues/2857)). A provided
 link reports through `set_link_state`.
 
+**Every send returns before the engine is destroyed.** As with any C++ object, every call
+into a `self_heal_link_t`, a `send` made from another thread included, must have returned
+before the engine is destroyed. A frame the router routes has returned by then, because the
+connection's engine is destroyed only where no frame can reach it. A send the application
+makes directly on the engine is the application's to finish first. The destructor waits out
+the receive threads of the sockets it holds, and any dial those threads have in flight; it
+does not wait out a call another thread is still making into the engine.
+
 ### 3. Structural vertices nobody declared
 
 Making the plane addressable means minting positions that hold no application datum: the net
