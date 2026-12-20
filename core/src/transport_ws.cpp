@@ -191,7 +191,7 @@ std::pair<::iovec*, std::size_t> build_server_iov(
  * @brief One peer slot: the WebSocket half of a single inbound client's connection
  *        state.
  *
- * The protocol-agnostic half — fd/open/name/endpoint and the threading rule that
+ * The protocol-agnostic half — fd/open/handle/endpoint and the threading rule that
  * governs them — is `slot_server_t::session_base_t`'s; this adds the handshake
  * accumulation, the frame-ingress state (the header being read and the body's segment while
  * it fills), the current frame's header, the fragment reassembler and the directed facade
@@ -200,10 +200,14 @@ std::pair<::iovec*, std::size_t> build_server_iov(
  * published NOT-open and opens only once its `101` is on the wire (`read_handshake` below).
  */
 struct ws_server_transport_t::session_t : slot_server_t::session_base_t {
-    /** @brief Draw the handshake buffer from @p src — the server's session store (#1780) —
-     *         and the fragment chain from @p rx, the server's rx source. */
-    session_t(mem::block_source_t& src, mem::block_source_t& rx) noexcept
-        : hs_buf(src), assembler(rx) {}
+    /** @brief A fresh slot of @p server (its @ref slot_server_t::session_kind_t): the
+     *         handshake buffer drawn from the server's session store (#1780), the fragment
+     *         chain from its rx source, and the directed facade wired to it. */
+    explicit session_t(slot_server_t& server) noexcept
+        : hs_buf(static_cast<ws_server_transport_t&>(server).slots_.source()),
+          assembler(*static_cast<ws_server_transport_t&>(server).backend_) {
+        endpoint.slot_ = this;
+    }
     mem::bytes_t hs_buf; /**< @brief HTTP Upgrade request accumulation. */
     /** @brief Frame ingress (ADR-0087 §1): no stream buffer, the body lands in its segment.
      *         No read-ahead, so one read completes at most @ref kFramesPerRead frames, and a
@@ -303,7 +307,7 @@ struct ws_server_transport_t::framing_t {
 ws_server_transport_t::ws_server_transport_t(std::uint16_t bind_port,
                                              const ws_server_config_t& config)
     : stream_server_base_t(config.max_peers, config.peer_named, config.memory.io_or_default(),
-                           config.memory.state_or_default(), config.wait),
+                           config.memory.state_or_default(), config.wait, kind_of<session_t>()),
       backend_(config.memory.rx) {
     max_frame_ = length_prefix_framer_t::configured_cap(config.max_frame);  // tighten-only (#1035)
     max_handshake_ = handshake_cap(config.max_handshake);                   // tighten-only (#934)
@@ -320,14 +324,6 @@ ws_server_transport_t::~ws_server_transport_t() {
     // be off the wait (and a fallback thread joined) while the derived object is still whole.
     // ~slot_server_t closes the listen socket and sweeps the slot fds after this body.
     stop_and_join();
-}
-
-mem::poly_ptr_t<slot_server_t::session_base_t> ws_server_transport_t::make_session() {
-    mem::poly_ptr_t<session_t> slot =
-        mem::make_poly<session_t>(slots_.source(), slots_.source(), *backend_);
-    if (!slot) return nullptr;
-    slot->endpoint.slot_ = slot.get();
-    return slot;
 }
 
 transport_t& ws_server_transport_t::endpoint_of(session_base_t& s) noexcept {
@@ -540,7 +536,7 @@ read_end_t ws_server_transport_t::read_handshake(session_t& s, int fd) {
         int fd = -1;
         {
             const std::lock_guard lock(peers_m_);
-            s.name[0] = '\0';
+            s.handle = peer_handle_t{};  // never announced
             fd = s.fd.exchange(-1, std::memory_order_acq_rel);
         }
         http_.fn(http_.ctx, fd, std::span<const std::byte>(s.hs_buf.data(), s.hs_buf.size()));

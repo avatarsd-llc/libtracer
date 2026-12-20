@@ -104,8 +104,8 @@ page.
 | Target | Flash | RAM per link (measured on a host) |
 | --- | --- | --- |
 | NARROW | CAN framing and reassembly 1,912 B; no other transport builds | not measured |
-| MID | UDP 2,476 B; TCP 10,072 B; the socket endpoint they share 10,446 B; CAN 14,628 B and WebSocket 35,103 B on the footprint image | not measured |
-| WIDE | not measured | UDP 248 B; TCP server 504 B plus 296 B per connection; WebSocket server 520 B plus 392 B per connection |
+| MID | UDP 2,360 B; TCP 8,266 B; the socket endpoint they share 11,650 B; CAN 13,464 B and WebSocket 22,193 B on the footprint image | not measured |
+| WIDE | not measured | UDP 248 B; TCP server 504 B plus 248 B per connection; WebSocket server 616 B plus 360 B per connection |
 
 The flash figures are the pinned per-transport rows of the two size gates. Each gate fails when
 a row grows past its pin. MID is the `TRANSPORT_ROWS` table in `tools/esp_size_gate.py`: each

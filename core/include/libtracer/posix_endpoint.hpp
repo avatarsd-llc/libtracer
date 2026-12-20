@@ -839,7 +839,7 @@ class stream_endpoint_t : protected posix_endpoint_t {
  * session's egress (which waits out its writer), and only then resets and closes the fd.
  * A sender reads the fd only INSIDE the session's egress writer role (ADR-0087 §2), which
  * the egress hands over with acquire/release, so it never sees a half-published slot or a
- * closed one. @ref session_base_t::name and the slot table's growth are guarded by
+ * closed one. @ref session_base_t::handle and the slot table's growth are guarded by
  * @ref peers_m_, which no write is ever made under (#2263): a broadcast walks the slots by
  * @ref session_base_t::next with no lock, and the driving thread, the table's only mutator,
  * reads it with none. Every protocol buffer a slot carries is the driving thread's alone. The
@@ -1112,8 +1112,9 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
     [[nodiscard]] std::size_t tx_slot_capacity() const noexcept { return max_peers_; }
 
    protected:
-    /** @brief Bytes a session's `p<slot>~<gen>` name holds, terminator included: `p`, the
-     *         widest slot index, `~` and the widest generation. */
+    /** @brief Bytes a session's `p<slot>~<gen>` name takes, terminator included: `p`, the
+     *         widest slot index, `~` and the widest generation. The name is spelled from
+     *         the session's handle on the stack wherever it is needed; no session keeps it. */
     static constexpr std::size_t kPeerNameChars = 24;
 
     /**
@@ -1163,24 +1164,22 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
          *         (@ref sweep). Set at accept for a slot that does not open there, and set or
          *         cleared by @ref open_session on the driving thread. */
         std::atomic<bool> pending{false};
-        /** @brief The peer's routable NAME, `p<slot>~<gen>` — the slot index and this
-         *         tenancy's generation (ADR-0073 §2, #426): stamped at accept, moved out by
-         *         teardown (the eviction seam), so a reused slot gets a FRESH name and a
-         *         route held for the previous session names nobody. A legal path
-         *         segment, unlike the old `<ip>:<port>`. It identifies a SESSION, not a
-         *         device — a reconnecting peer may land in a different slot; device-stable
-         *         identity is a named link (RFC-0014). */
-        char name[kPeerNameChars] = {};
-        /** @brief @ref name as a view; empty while the slot is unnamed. */
-        [[nodiscard]] std::string_view name_view() const noexcept { return name; }
         /** @brief This session's identity HANDLE, `(slot index, generation)` — what the
          *         peer-receiver seam tags every inbound frame with (#1294).
          *
          * Minted at accept and RETIRED at teardown (`generation = 0`, i.e. not
          * @ref peer_handle_t::valid), so a handle minted against the session that used to
          * hold this slot never matches its successor — the same validate-on-use stamp the
-         * ESP link's session ref carries. Written on the driving thread under @ref peers_m_
-         * beside @ref name, and read on that thread by the delivery path.
+         * ESP link's session ref carries. Written on the driving thread under @ref peers_m_,
+         * and read on that thread by the delivery path. Retired early, before teardown, for
+         * a session that is never to be announced (a link shut before it opened, a WebSocket
+         * request handed to the raw-HTTP seam).
+         *
+         * It is also the peer's routable NAME, `p<slot>~<gen>`, spelled from it on demand
+         * (ADR-0073 §2, #426): a reused slot gets a FRESH name, so a route held for the
+         * previous session names nobody. A legal path segment. It identifies a SESSION, not
+         * a device — a reconnecting peer may land in a different slot; device-stable
+         * identity is a named link (RFC-0014).
          */
         peer_handle_t handle;
         /** @brief The generation @ref handle was last minted at, or 0 before the slot's first
@@ -1210,11 +1209,42 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
         std::atomic<session_base_t*> next{nullptr};
 
        protected:
-        /** @brief Destroyed only as the derived slot it is: the slot table's
-         *         `%tr::mem::poly_ptr_t` records that slot's destructor (#2022), so the base
+        /** @brief Destroyed only as the derived slot it is: the server's
+         *         @ref session_kind_t runs that slot's destructor (#2022), so the base
          *         carries no vtable and no deleting destructor. */
         ~session_base_t() = default;
     };
+
+    /**
+     * @brief How the derived server's sessions are made and unmade: every slot of one server
+     *        is the same class, so its shape is recorded once per server (@ref kind_of), not
+     *        once per slot.
+     */
+    struct session_kind_t {
+        /** @brief Construct the derived session in @p block (of @ref bytes and @ref align)
+         *         for @p server, its endpoint facade wired to it. */
+        session_base_t* (*make)(void* block, slot_server_t& server) noexcept;
+        /** @brief Run the derived session's destructor and answer the block it was made in. */
+        void* (*destroy)(session_base_t* s) noexcept;
+        std::uint32_t bytes; /**< @brief The derived session's size. */
+        std::uint32_t align; /**< @brief The derived session's alignment. */
+    };
+
+    /** @brief The @ref session_kind_t of session class @p S, constructed as `S(server)`. */
+    template <class S>
+    [[nodiscard]] static const session_kind_t& kind_of() noexcept {
+        static constexpr session_kind_t kKind{
+            [](void* block, slot_server_t& server) noexcept -> session_base_t* {
+                return ::new (block) S(server);
+            },
+            [](session_base_t* s) noexcept -> void* {
+                S* const d = static_cast<S*>(s);
+                d->~S();
+                return d;
+            },
+            static_cast<std::uint32_t>(sizeof(S)), static_cast<std::uint32_t>(alignof(S))};
+        return kKind;
+    }
 
     /**
      * @brief Constructs inert: no listen socket, no slots, no thread.
@@ -1233,12 +1263,13 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
      *                   server.
      * @param node       The node's wait module, or null for a thread of the server's own
      *                   (@ref posix_endpoint_t).
+     * @param kind       The derived server's session class (@ref kind_of); static.
      */
-    slot_server_t(std::size_t max_peers, bool peer_named,
-                  mem::block_source_t& src = mem::net_source(),
-                  mem::block_source_t& state_src = mem::net_source(), wait_module_t* node = nullptr)
+    slot_server_t(std::size_t max_peers, bool peer_named, mem::block_source_t& src,
+                  mem::block_source_t& state_src, wait_module_t* node, const session_kind_t& kind)
         : stream_endpoint_t(src, false, node),
           slots_(state_src),
+          kind_(&kind),
           max_peers_(max_peers != 0 ? max_peers : kDefaultMaxPeers),
           peer_named_(peer_named) {}
 
@@ -1295,6 +1326,10 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
      *         which the accept grows the table under, so a walk by index is safe against a
      *         concurrent accept on the link's driving thread. */
     [[nodiscard]] session_base_t* slot_at(std::size_t i);
+
+    /** @brief The open session @p peer names, or null when no open session holds that
+     *         handle (a departed tenancy, an unused slot). Caller holds @ref peers_m_. */
+    [[nodiscard]] session_base_t* open_slot_locked(peer_handle_t peer) const;
 
     /**
      * @brief Tear one slot down and free it for reuse (driving thread only).
@@ -1462,14 +1497,6 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
      * @{
      */
 
-    /**
-     * @brief Allocate one fresh slot of the derived server's session type, with its
-     *        endpoint facade wired to the slot.
-     *
-     * Called under @ref peers_m_ when no free slot exists and the cap allows growth.
-     */
-    virtual mem::poly_ptr_t<session_base_t> make_session() = 0;
-
     /** @brief The directed facade @ref peer_link returns for @p s : the derived slot's own
      *         member. A virtual rather than a pointer in every slot, so a peer pays no bytes
      *         for it. */
@@ -1617,27 +1644,23 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
     /** @} */
 
     /**
-     * @brief Guards the slot vector's growth and every slot's NAME — the cross-thread reads
+     * @brief Guards the slot vector's growth and every slot's HANDLE — the cross-thread reads
      *        (@ref enumerate_peers / @ref peer_link) against the driving thread's
      *        accept/teardown. See the class-level threading rule. Never held across a write
      *        (#2263): a broadcast walks @ref first_ instead.
      */
     mutable tr::mutex_t peers_m_;
-    /** @brief The peer slots: insert-only, recycled in place, never freed early. */
-    mem::block_array_t<mem::poly_ptr_t<session_base_t>> slots_;
+    /** @brief The peer slots: insert-only, recycled in place, freed by the destructor as
+     *         @ref kind_ says. */
+    mem::block_array_t<session_base_t*> slots_;
+    /** @brief The derived server's session class: how each slot is made and unmade. */
+    const session_kind_t* kind_;
     /** @brief The slot admitted last, or null: the head of the @ref session_base_t::next
      *         chain, newest first (#2263). Stored only by the driving thread, release. */
     std::atomic<session_base_t*> first_{nullptr};
-    int listen_fd_ = -1;           /**< @brief The bound+listening socket (-1 = not bound). */
-    std::uint16_t bound_port_ = 0; /**< @brief The resolved bound port (see local_port()). */
     /** @brief The ENFORCED admission cap (RFC-0006), resolved once at construction — never
      *         0. */
     std::size_t max_peers_ = 1;
-    /** @brief Expose the bus facet — a wiring-time deployment choice. Stored HERE rather
-     *         than in the facet arm because @ref ok reads it to refuse a peer-named server
-     *         on a build that carries no facet at all (#375), and that refusal has to work
-     *         in the arm where the facet does not exist. */
-    const bool peer_named_ = false;
 
     /**
      * @brief The constructed mode AS THIS BUILD CAN HONOUR IT — the one predicate every
@@ -1662,6 +1685,13 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
      *         hands a frame up the FLAT tier, on the driving thread, and never read off it;
      *         reset to the default handle after each frame, delivered or not (#1915). */
     peer_handle_t delivering_{};
+    int listen_fd_ = -1;           /**< @brief The bound+listening socket (-1 = not bound). */
+    std::uint16_t bound_port_ = 0; /**< @brief The resolved bound port (see local_port()). */
+    /** @brief Expose the bus facet — a wiring-time deployment choice. Stored HERE rather
+     *         than in the facet arm because @ref ok reads it to refuse a peer-named server
+     *         on a build that carries no facet at all (#375), and that refusal has to work
+     *         in the arm where the facet does not exist. */
+    const bool peer_named_ = false;
 
    private:
     /** @brief Admit one inbound connection into a free (or newly grown) slot, refused when

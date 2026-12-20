@@ -85,7 +85,7 @@ no figure from them.
 | Target | Flash | RAM per link |
 | --- | --- | --- |
 | NARROW | does not build | not measured |
-| MID | 2,476 B, plus the 10,446 B socket endpoint shared with TCP | not measured |
+| MID | 2,360 B, plus the 11,650 B socket endpoint shared with TCP | not measured |
 | WIDE | not measured | 248 B, nothing per peer |
 
 The MID figures are the pinned `datagram (UDP)` and `socket endpoint (shared by UDP and TCP)`

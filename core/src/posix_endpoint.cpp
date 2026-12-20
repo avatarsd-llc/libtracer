@@ -321,9 +321,9 @@ egress_step_t step_of(const write_result_t& r) noexcept {
  * @brief Write the session name of @p peer, `p<slot>~<gen>`, into @p out; empty when it
  *        does not fit.
  *
- * The ONE spelling both the accept-side stamp and @ref slot_server_t::peer_name use, so the
- * name a frame is tagged with and the name the slot holds cannot disagree. The tenancy
- * generation is part of it: a reused slot gets a fresh name, so a route another node still
+ * The ONE spelling of a session's name: @ref slot_server_t::peer_name answers with it and
+ * @ref parse_session_name reads only what it writes, so a name and a handle cannot disagree. The
+ * tenancy generation is part of it: a reused slot gets a fresh name, so a route another node still
  * holds for the previous session names nobody, and a delivery along it is refused.
  */
 std::string_view format_session_name(peer_handle_t peer, std::span<char> out) noexcept {
@@ -336,6 +336,23 @@ std::string_view format_session_name(peer_handle_t peer, std::span<char> out) no
     r = std::to_chars(r.ptr + 1, last, peer.generation);
     if (r.ec != std::errc{}) return {};
     return std::string_view(out.data(), static_cast<std::size_t>(r.ptr - out.data()));
+}
+
+/**
+ * @brief The handle session name @p name spells, or a handle that is not valid: only the exact
+ *        spelling @ref format_session_name writes reads back, so a name names a session exactly
+ *        when it is that session's handle spelled out.
+ */
+peer_handle_t parse_session_name(std::string_view name) noexcept {
+    // Read the two numbers wherever they are, then accept only the handle whose spelling is
+    // `name` itself: a malformed name reads back to some handle whose spelling differs.
+    const std::size_t sep = name.find(kTenancySeparator);
+    if (sep == std::string_view::npos || sep == 0) return {};
+    peer_handle_t h{};
+    (void)std::from_chars(name.data() + 1, name.data() + sep, h.index);
+    (void)std::from_chars(name.data() + sep + 1, name.data() + name.size(), h.generation);
+    std::array<char, kPeerNameChars> spelled{};
+    return format_session_name(h, spelled) == name ? h : peer_handle_t{};
 }
 }  // namespace
 
@@ -582,10 +599,11 @@ slot_server_t::~slot_server_t() {
     // The derived destructor's first act was stop_and_join, so the link is off the wait
     // and nothing races either close below.
     if (listen_fd_ >= 0) ::close(listen_fd_);
-    for (const mem::poly_ptr_t<session_base_t>& s : slots_) {
+    for (session_base_t* const s : slots_) {
         const int fd = s->fd.exchange(-1, std::memory_order_relaxed);
         if (fd >= 0) ::close(fd);
         egress_.close(s->egress);  // its waiting frames and lanes back to the link's store
+        slots_.source().release(kind_->destroy(s), kind_->bytes, kind_->align);
     }
 }
 
@@ -620,13 +638,15 @@ void slot_server_t::close_listen() noexcept {
 }
 
 void slot_server_t::enumerate_peer_stats(const peer_stats_visitor_t& visit) const {
-    // The address and subject are spelled on the stack for the visit: no session keeps either.
+    // The name, address and subject are spelled on the stack for the visit: no session keeps
+    // any of them.
+    char name[kPeerNameChars];
     char subject[kPeerNameChars];
     std::array<char, INET_ADDRSTRLEN + 6> at{};
     const std::lock_guard lock(peers_m_);
     for (std::size_t i = 0; i < slots_.size(); ++i) {
         session_base_t& s = *slots_[i];
-        if (!s.open.load(std::memory_order_relaxed) || s.name[0] == '\0' ||
+        if (!s.open.load(std::memory_order_relaxed) || !s.handle.valid() ||
             s.condemned.load(std::memory_order_relaxed))
             continue;
         ::sockaddr_in peer{};
@@ -647,17 +667,18 @@ void slot_server_t::enumerate_peer_stats(const peer_stats_visitor_t& visit) cons
         static const session_counters_t none{};
         const session_counters_t* kept = counters_of(s);
         const session_counters_t& c = kept != nullptr ? *kept : none;
-        visit(peer_stats_t{s.name_view(), i, s.handle.generation, std::string_view(at.data(), n),
-                           peer_subject(s.handle, subject), s.read_tally.refused_count(),
-                           read(c.rx_frames), read(c.rx_bytes), read(c.rx_drops), read(c.tx_frames),
-                           read(c.tx_bytes), read(c.tx_drops)});
+        visit(peer_stats_t{peer_name(s.handle, name), i, s.handle.generation,
+                           std::string_view(at.data(), n), peer_subject(s.handle, subject),
+                           s.read_tally.refused_count(), read(c.rx_frames), read(c.rx_bytes),
+                           read(c.rx_drops), read(c.tx_frames), read(c.tx_bytes),
+                           read(c.tx_drops)});
     }
 }
 
 std::size_t slot_server_t::tx_slots_busy() const {
     const std::lock_guard lock(peers_m_);
     std::size_t busy = 0;
-    for (const mem::poly_ptr_t<session_base_t>& s : slots_)
+    for (const session_base_t* const s : slots_)
         busy += s->fd.load(std::memory_order_relaxed) >= 0 && s->egress.wants_write();
     return busy;
 }
@@ -674,14 +695,14 @@ bool slot_server_t::link_up() const noexcept {
 
 bool slot_server_t::any_open_locked() const {
     // The lock orders this read after every growth of the table.
-    for (const mem::poly_ptr_t<session_base_t>& o : slots_)
+    for (const session_base_t* const o : slots_)
         if (o->open.load(std::memory_order_acquire)) return true;
     return false;
 }
 
 std::string_view slot_server_t::peer_name(peer_handle_t peer, std::span<char> scratch) const {
-    // The name a slot is stamped with at accept IS `p<slot>~<gen>` of its handle, so the
-    // inverse is that same formatting and needs neither peers_m_ nor the slot vector. That
+    // A session's name IS `p<slot>~<gen>` spelled from its handle, kept by no slot, so the
+    // answer is that formatting and needs neither peers_m_ nor the slot vector. That
     // is what makes this callable per frame from the delivery callback at the cost the free
     // string_view tag used to have.
     if (!peer.valid()) return {};
@@ -722,24 +743,29 @@ std::string_view slot_server_t::peer_subject(peer_handle_t peer, std::span<char>
  * #1013's resolution is the precedent to point at, not a plan already decided.
  */
 peer_route_t slot_server_t::peer_route(std::string_view peer) {
-    // The exact compare IS the tenancy check: a name carrying a departed session's
-    // generation, or none at all, equals no open slot's name and is refused.
-    const std::lock_guard lock(peers_m_);
-    for (const mem::poly_ptr_t<session_base_t>& s : slots_)
-        if (s->open.load(std::memory_order_relaxed) && s->name_view() == peer)
-            return {.link = &endpoint_of(*s), .session = s->handle};
-    return {};
+    // The name is the handle spelled out, so it reads back to the handle it names, and the
+    // handle's lookup is the tenancy check: a name carrying a departed session's generation,
+    // or none at all, names no open slot and is refused.
+    const peer_handle_t handle = parse_session_name(peer);
+    transport_t* const link = peer_link_of(handle);
+    return link != nullptr ? peer_route_t{.link = link, .session = handle} : peer_route_t{};
+}
+
+slot_server_t::session_base_t* slot_server_t::open_slot_locked(peer_handle_t peer) const {
+    // `p<slot>~<gen>` names slot `slot` in tenancy `gen` (see `peer_name`), so the slot IS
+    // the lookup and the handle compare IS the tenancy check: a departed session's handle
+    // equals no open slot's. An open slot's handle is always valid (teardown_slot retires the
+    // handle and clears `open` in one section under peers_m_), so a handle that is not valid
+    // equals none.
+    if (peer.index >= slots_.size()) return nullptr;
+    session_base_t* const s = slots_[peer.index];
+    return s->open.load(std::memory_order_relaxed) && s->handle == peer ? s : nullptr;
 }
 
 transport_t* slot_server_t::peer_link_of(peer_handle_t peer) {
-    // `p<slot>~<gen>` names slot `slot` in tenancy `gen` (see `peer_name`), so the slot IS
-    // the lookup and the handle compare IS `peer_link`'s tenancy check: a departed session's
-    // handle equals no open slot's, without the name compare across every slot.
-    if (!peer.valid()) return nullptr;
     const std::lock_guard lock(peers_m_);
-    if (peer.index >= slots_.size()) return nullptr;
-    session_base_t& s = *slots_[peer.index];
-    return s.open.load(std::memory_order_relaxed) && s.handle == peer ? &endpoint_of(s) : nullptr;
+    session_base_t* const s = open_slot_locked(peer);
+    return s != nullptr ? &endpoint_of(*s) : nullptr;
 }
 
 void slot_server_t::send_to(std::uint64_t reply_to,
@@ -772,14 +798,13 @@ bool slot_server_t::close_peer(std::string_view peer) {
     // the IDENTICAL remote-FIN teardown — no duplicate logic, and no off-thread touch of the
     // driving-thread-only buffers teardown_slot's on_slot_reset hook clears. The fd cannot be
     // closed under us: teardown un-names the slot under this same lock before it closes it.
+    const peer_handle_t handle = parse_session_name(peer);
     const std::lock_guard plock(peers_m_);
-    for (const mem::poly_ptr_t<session_base_t>& s : slots_) {
-        if (!s->open.load(std::memory_order_relaxed) || s->name_view() != peer) continue;
-        on_closing(*s, false);
-        close_after_flush(*s, false);  // no longer listed (#2970)
-        return true;
-    }
-    return false;
+    session_base_t* const s = open_slot_locked(handle);
+    if (s == nullptr) return false;
+    on_closing(*s, false);
+    close_after_flush(*s, false);  // no longer listed (#2970)
+    return true;
 }
 
 std::uint64_t slot_server_t::sweep(std::uint64_t now, std::uint64_t deadline) {
@@ -791,11 +816,11 @@ std::uint64_t slot_server_t::sweep(std::uint64_t now, std::uint64_t deadline) {
                  .deadline = kWsAuthWindow == 0 ? deadline : now - std::min(kWsAuthWindow, now)};
     std::size_t closed = 0;
     const std::lock_guard lock(peers_m_);
-    for (const mem::poly_ptr_t<session_base_t>& s : slots_) {
+    for (session_base_t* const s : slots_) {
         // Acquire pairs with accept_peer's release of the fd: a slot whose fd is seen
         // published also shows its fresh progress flags, never a reused slot's stale ones.
         const int fd = s->fd.load(std::memory_order_acquire);
-        if (fd < 0 || s->name[0] == '\0') continue;
+        if (fd < 0 || !s->handle.valid()) continue;
         // Owed first, with acquire (the order sweep_one explains, #2812): progress marked
         // before a debt was published is then never missed.
         const bool tx_owed = s->egress.wants_write();
@@ -930,7 +955,7 @@ void slot_server_t::accept_peer() {
         std::size_t idx = 0;
         for (std::size_t i = 0; i < slots_.size(); ++i)
             if (slots_[i]->fd.load(std::memory_order_relaxed) < 0) {
-                slot = slots_[i].get();
+                slot = slots_[i];
                 idx = i;
                 break;
             }
@@ -940,13 +965,18 @@ void slot_server_t::accept_peer() {
             // A refused session refuses the peer exactly as the cap does: a clean close and
             // nothing half-built in the table. The fd was never published, so its close never
             // waits.
-            mem::poly_ptr_t<session_base_t> fresh;
-            if (slots_.size() >= max_peers_ || !(fresh = make_session()) ||
-                !slots_.push_back(std::move(fresh))) {
+            void* block = nullptr;
+            if (slots_.size() >= max_peers_ ||
+                (block = slots_.source().try_alloc(kind_->bytes, kind_->align)) == nullptr) {
                 ::close(fd);  // a clean refusal, not a hung SYN
                 return;
             }
-            slot = slots_.back().get();
+            slot = kind_->make(block, *this);
+            if (!slots_.push_back(slot)) {
+                slots_.source().release(kind_->destroy(slot), kind_->bytes, kind_->align);
+                ::close(fd);
+                return;
+            }
             idx = slots_.size() - 1;
             // Its wait callback and context, the same for every tenancy of the slot: the
             // context every callback casts back, and the server its facade reaches.
@@ -967,14 +997,10 @@ void slot_server_t::accept_peer() {
         slot->gen_seq.store(gen, std::memory_order_relaxed);
         slot->handle = peer_handle_t{static_cast<std::uint32_t>(idx), gen};
         slot->read_tally = session_read_tally_t{};  // a new tenancy has read nothing (#2774)
-        // The routable NAME is the handle spelled out — `p<slot>~<gen>`, legal by
+        // The routable NAME is this handle spelled out — `p<slot>~<gen>`, legal by
         // construction (ADR-0073 §2). It carries the generation, so a reused slot gets a
         // FRESH name: a route another node still holds for the previous session names
         // nobody, its delivery is refused, and that refusal reaps the stale edge.
-        // kPeerNameChars holds the widest index and generation: never truncated.
-        const std::string_view named =
-            format_session_name(slot->handle, std::span<char>(slot->name, kPeerNameChars - 1));
-        slot->name[named.size()] = '\0';
     }
     ::tr::detail::fire_fault_hook<detail::slot_taken_hook_t>();
     // Socket options and the slot's protocol buffers, then its handshake stance: a raw
@@ -1037,7 +1063,7 @@ bool slot_server_t::open_session(session_base_t& s, std::span<const std::byte> f
         const std::lock_guard lock(peers_m_);
         if (shut_seq()) {
             egress_frame_t::release(f);
-            s.name[0] = '\0';
+            s.handle = peer_handle_t{};  // never announced
             return false;
         }
         // A pending session served later has its egress open already: only `open` is new.
@@ -1062,22 +1088,21 @@ void slot_server_t::publish_peer_up(const session_base_t& s, bool first_open) {
         if (first_open) notify_up();
         return;
     }
-    char name[kPeerNameChars];
     peer_handle_t handle;
     {
-        // The name is peers_m_-guarded state (enumerate_peers / peer_link read it off this
+        // The handle is peers_m_-guarded state (enumerate_peers / peer_link read it off this
         // thread), so COPY it out under the lock and notify outside: the notifier re-enters
         // the routing plane, and holding a transport lock across that inverts the documented
         // order (`transport_vertex_t::ctl_m_` → router → `graph_t::map_mutex_`).
         const std::lock_guard lock(peers_m_);
-        std::memcpy(name, s.name, sizeof(name));
         handle = s.handle;
     }
+    char name[kPeerNameChars];
     // Through the arrival HOOK, not `notify_peer_up` directly (#1438): the notifier is the
     // bus facet's, and this tier is no longer a `bus_link_t`. `bus_slot_server_t` overrides
     // the hook to fire it; the flat arm's inherited no-op is unreachable behind the
     // `bus_mode()` guard above.
-    if (name[0] != '\0') announce_peer_up(handle, name);
+    if (handle.valid()) announce_peer_up(handle, peer_name(handle, name));
 }
 
 void slot_server_t::service_peer(session_base_t& s) {
@@ -1103,19 +1128,16 @@ void slot_server_t::teardown_slot(session_base_t& s, bool error) {
     // already in flight may tear the same session down beside this one; the exchanges below
     // make every step run once.
     if (wait_module_t* const w = waiting()) w->disarm(s);
-    char departed[kPeerNameChars];
     peer_handle_t departed_handle;
     bool was_open = false;
     bool open_left = false;
     {
         // Stop peer_link/enumerate resolution FIRST, so no new sender targets the dying
-        // slot by name. Keep the name: it identifies the departed session to the eviction
-        // seam below.
+        // slot by name. Keep the handle: spelled out, it names the departed session to the
+        // eviction seam below.
         const std::lock_guard lock(peers_m_);
-        std::memcpy(departed, s.name, sizeof(departed));
-        s.name[0] = '\0';
         s.condemned.store(false, std::memory_order_relaxed);  // the next tenancy starts listed
-        // RETIRE the handle with the name (#1294): the seam's contract is "valid until
+        // RETIRE the handle, and with it the name (#1294): the seam's contract is "valid until
         // depart", so nothing this slot delivers after this point may carry the departed
         // session's identity. `gen_seq` survives, so the next accept mints a fresh one.
         departed_handle = s.handle;
@@ -1156,8 +1178,9 @@ void slot_server_t::teardown_slot(session_base_t& s, bool error) {
     // ONE routing identity for every peer it carries — the registered child NAME — and
     // reporting it on a mid-life close evicts the SURVIVING peers' edges too, which is why it
     // waits for the last open session to go.
-    if (was_open && departed[0] != '\0') {
-        announce_peer_down(departed_handle, departed, lost.lost);
+    if (was_open && departed_handle.valid()) {
+        char departed[kPeerNameChars];
+        announce_peer_down(departed_handle, peer_name(departed_handle, departed), lost.lost);
         if (!bus_mode() && !open_left) notify_down();
     }
 }
@@ -1186,7 +1209,7 @@ slot_server_t::session_base_t* slot_server_t::slot_at(std::size_t i) {
     // Under the lock the accept grows the table under: a growth never meets this read, and a
     // session, never removed once added, stays valid after it.
     const std::lock_guard lock(peers_m_);
-    return i < slots_.size() ? slots_[i].get() : nullptr;
+    return i < slots_.size() ? slots_[i] : nullptr;
 }
 
 bool slot_server_t::serve(std::size_t stack_size, mem::block_source_t& stack_src) {

@@ -89,7 +89,9 @@ struct peer_route_t {
 class bus_link_t {
    public:
     /** @brief Visitor invoked once per currently-audible peer name — a synchronous,
-     *         non-owning callable reference (ADR-0083 Q10): passing a lambda costs nothing. */
+     *         non-owning callable reference (ADR-0083 Q10): passing a lambda costs nothing.
+     *         The name is spelled for the call and valid during it only; a visitor that keeps
+     *         it keeps a copy. */
     using peer_visitor_t = function_ref_t<void(std::string_view)>;
     /** @brief The peer-named inbound sink fn: (ctx, sending peer's HANDLE, frame bytes). */
     using peer_receiver_fn_t = receiver_slot_t<peer_handle_t>::span_fn_t;
