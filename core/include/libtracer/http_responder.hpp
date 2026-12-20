@@ -22,7 +22,7 @@
  * compile time (@ref tr::net::http_conn_storage_t), holds the request head, then the response
  * head, then each pulled piece of the body. The application writes its header lines and its
  * pulled pieces straight into that buffer, through a window the connection lends it
- * (@ref tr::net::http_conn_t::head_window, @ref tr::net::http_handler_t::more_fn): the
+ * (@ref tr::net::http_conn_t::head_window, @ref tr::net::http_handler_t::more_fn_t): the
  * responder draws no memory and the application stages nothing. A whole body is written from
  * the application's own memory, uncopied.
  *
@@ -102,22 +102,22 @@ struct http_handler_t {
      *        the application's own loop on the driving thread, or drop it with
      *        @ref http_conn_t::close . The connection reads nothing more until it has answered.
      */
-    using head_fn = void (*)(void* ctx, http_conn_t& c, const http_request_t& req);
+    using head_fn_t = void (*)(void* ctx, http_conn_t& c, const http_request_t& req);
     /**
      * @brief Write the next piece of a pulled response body (@ref http_conn_t::respond_pulled )
      *        into @p window , a span of the connection's own buffer, and answer how many bytes
      *        were written (more than the window holds count as the window). 0: a chunked body
      *        has ended, and a Content-Length body is cut, so the connection closes.
      */
-    using more_fn = std::size_t (*)(void* ctx, http_conn_t& c, std::span<std::byte> window);
+    using more_fn_t = std::size_t (*)(void* ctx, http_conn_t& c, std::span<std::byte> window);
     /** @brief The connection closed: its record is free once this returns, and every view the
      *         application lent it (a whole response body) is released. @ref http_conn_t::fd
      *         still names the socket, which closes after this call. */
-    using closed_fn = void (*)(void* ctx, http_conn_t& c);
-    head_fn head = nullptr;     /**< @brief Required. */
-    more_fn more = nullptr;     /**< @brief Needed only for a pulled response body. */
-    closed_fn closed = nullptr; /**< @brief Optional. */
-    void* ctx = nullptr;        /**< @brief Passed back to each callback. */
+    using closed_fn_t = void (*)(void* ctx, http_conn_t& c);
+    head_fn_t head = nullptr;     /**< @brief Required. */
+    more_fn_t more = nullptr;     /**< @brief Needed only for a pulled response body. */
+    closed_fn_t closed = nullptr; /**< @brief Optional. */
+    void* ctx = nullptr;          /**< @brief Passed back to each callback. */
     /** @brief The module the connections are served on; required. @ref http_server_t sets it. */
     wait_module_t* wait = nullptr;
     /** @brief The bytes of header lines every awaited request leaves room for in
@@ -153,7 +153,7 @@ class http_conn_t {
      *         pieces. 128 to 65535 bytes. */
     explicit http_conn_t(std::span<std::byte> buf) noexcept
         : buf_(buf.data()), cap_(static_cast<std::uint16_t>(buf.size())) {}
-    /** @brief Closes an open connection, without its @ref http_handler_t::closed_fn , off the
+    /** @brief Closes an open connection, without its @ref http_handler_t::closed_fn_t , off the
      *         driving thread's callbacks (a detach waits for one in flight). */
     ~http_conn_t();
     http_conn_t(const http_conn_t&) = delete;
@@ -208,7 +208,7 @@ class http_conn_t {
         return start(status, header_bytes, body, body.size());
     }
     /**
-     * @brief @ref respond with a body pulled through @ref http_handler_t::more_fn while the
+     * @brief @ref respond with a body pulled through @ref http_handler_t::more_fn_t while the
      *        socket takes it: @p length bytes under a Content-Length, or chunked when
      *        @p length is @ref kChunked .
      */
@@ -221,7 +221,7 @@ class http_conn_t {
      *
      * From the application's own loop it closes now. From one of this connection's callbacks it
      * closes once that callback returns: a request dropped from the head callback is never
-     * answered, and a pulled body stopped from @ref http_handler_t::more_fn ends where it is.
+     * answered, and a pulled body stopped from @ref http_handler_t::more_fn_t ends where it is.
      */
     void close() noexcept;
     /**

@@ -250,12 +250,13 @@ void http_conn_t::begin_write() noexcept {
         body_ = {};
         out_left_ = 0;
     }
+    // A line left out is "", never a default view: memcpy takes no null source, even for 0.
     for (const std::string_view part :
-         {bodiless  ? std::string_view{}
+         {bodiless  ? std::string_view{""}
           : chunked ? std::string_view{"Transfer-Encoding: chunked\r\n"}
                     : std::string_view{framing.data(), len.ptr + 2},
           (flags_ & kClose) != 0 && !app_close ? std::string_view{"Connection: close\r\n"}
-                                               : std::string_view{},
+                                               : std::string_view{""},
           std::string_view{"\r\n"}}) {
         std::memcpy(at + used, part.data(), part.size());
         used += part.size();
