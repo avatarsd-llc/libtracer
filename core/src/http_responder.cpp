@@ -7,8 +7,10 @@
  *
  * Reads never go past the current request: a head is peeked and taken through its blank
  * line only, and a request that declares a body is refused and closed unread. So the buffer
- * holds nothing of the next request while a response is written, and that response's head is
- * formatted into it.
+ * holds nothing of the next request while a response is written: the application writes its
+ * header lines behind the request head, its status line before them, and the head is moved to
+ * the front of the buffer and completed there; each pulled piece is then written into the
+ * buffer behind the room of its chunk-size line.
  */
 #include "libtracer/http_responder.hpp"
 
@@ -34,11 +36,6 @@ std::string_view as_text(std::span<const std::byte> bytes) noexcept {
     return {reinterpret_cast<const char*>(bytes.data()), bytes.size()};
 }
 
-/** @brief @p text as bytes. */
-std::span<const std::byte> as_bytes(std::string_view text) noexcept {
-    return {reinterpret_cast<const std::byte*>(text.data()), text.size()};
-}
-
 /** @brief Send @p text whole on @p fd , or report it did not go. */
 bool send_text(int fd, std::string_view text) noexcept {
     iovec iov{const_cast<char*>(text.data()), text.size()};
@@ -47,9 +44,6 @@ bool send_text(int fd, std::string_view text) noexcept {
     msg.msg_iovlen = 1;
     return detail::socket_send(fd, msg) == static_cast<ssize_t>(text.size());
 }
-
-/** @brief The last chunk of a chunked body, after the CRLF that ends the chunk before it. */
-constexpr std::string_view kLastChunk = "\r\n0\r\n\r\n";
 
 }  // namespace
 
@@ -74,24 +68,45 @@ void http_conn_t::adopt(wait_module_t& wait, const http_handler_t& handler, int 
     src_.interest.store(0);
     phase_ = phase_t::HEAD;
     flags_ = 0;
+    since_ = kUnseen;
     // Answered before the attach, so nothing else runs this record meanwhile; any interest
-    // it sets is kept, and the attach registers it.
-    fill_ = static_cast<std::uint16_t>(std::min(request.size(), buf_.size()));
-    std::memcpy(buf_.data(), request.data(), fill_);
-    if (request.size() > buf_.size()) {
-        fail(431);
-    } else {
-        take_head(as_text(buf_.first(fill_)).find("\r\n\r\n"));
-    }
+    // it sets is kept, and the attach registers it. Bytes past the room a head may take are
+    // never needed: a head that ends inside it is served, and one that does not is refused.
+    fill_ = static_cast<std::uint16_t>(std::min(request.size(), cap_ - kResponseRoom));
+    std::memcpy(buf_, request.data(), fill_);
+    take_head(as_text({buf_, fill_}).find("\r\n\r\n"));
     if (phase_ != phase_t::CLOSED && !wait.attach(src_)) close();
 }
 
 void http_conn_t::close() noexcept {
-    if (phase_ == phase_t::CLOSED) return;
+    // Closed already, or asked from one of this connection's callbacks: the caller of that
+    // callback closes once it returns (an adopt clears the flags of a closed record).
+    // Nothing more is pulled or sent for the response either way.
+    if (phase_ == phase_t::CLOSED || (flags_ & kInCall) != 0) {
+        flags_ |= kDrop | kClose;
+        out_left_ = 0;
+        return;
+    }
     wait_->detach(src_);
-    ::close(src_.fd.exchange(-1));
     phase_ = phase_t::CLOSED;
     if (h_->closed != nullptr) h_->closed(h_->ctx, *this);
+    ::close(src_.fd.exchange(-1));
+}
+
+std::uint64_t http_conn_t::sweep(std::uint64_t now, std::uint64_t idle_deadline,
+                                 std::uint64_t stall_deadline) noexcept {
+    // A head is owed by the peer, and a response it is writing is taken by the peer; a
+    // response awaited is the application's, and a closed record owes nothing.
+    const bool writing = phase_ == phase_t::WRITE;
+    if (phase_ != phase_t::HEAD && !writing) return 0;
+    sweep_t pass{.now = now, .deadline = writing ? stall_deadline : idle_deadline};
+    since_ = std::min(since_, now);
+    // Only a write marks progress, so a head is stuck at every call whatever bytes of it come:
+    // only its first stamp counts.
+    const bool stuck = (flags_ & kMoved) == 0;
+    flags_ &= static_cast<std::uint8_t>(~kMoved);
+    if (pass.frozen(true, stuck, since_)) close();
+    return pass.next;
 }
 
 void http_conn_t::fire(void* ctx, wait_source_t& /*self*/, std::uint8_t /*ready*/) noexcept {
@@ -103,27 +118,33 @@ void http_conn_t::fire(void* ctx, wait_source_t& /*self*/, std::uint8_t /*ready*
     if (c.read_head(c.src_.fd.load(std::memory_order_relaxed)) < read_end_t::DRAINED) c.close();
 }
 
-bool http_conn_t::start(std::uint16_t status, std::string_view headers,
+bool http_conn_t::start(std::uint16_t status, std::size_t header_bytes,
                         std::span<const std::byte> body, std::size_t length) noexcept {
-    const bool awaited = phase_ == phase_t::AWAIT;
-    if ((phase_ != phase_t::ASKED && !awaited) || (flags_ & kResponded) != 0) return false;
-    status_ = status;
-    out_ = {as_bytes(headers), body};
+    if (header_bytes > head_window().size() || phase_ != phase_t::AWAIT ||
+        (flags_ & kResponded) != 0 || static_cast<unsigned>(status - 100) > 899U)
+        return false;
+    // The status line goes just before the application's lines, behind the request head.
+    char* const line = reinterpret_cast<char*>(buf_) + fill_;
+    std::memcpy(line, "HTTP/1.1 ", 9);
+    (void)std::to_chars(line + 9, line + 12, status);
+    std::memcpy(line + 12, " \r\n", 3);
+    head_end_ = static_cast<std::uint16_t>(fill_ + kStatusLine + header_bytes);
+    body_ = body;
     out_left_ = length == kChunked ? kChunked : length - body.size();
-    flags_ |= kResponded;
-    if (awaited) begin_write();
+    flags_ |= kResponded | (status == 204 || status == 304 ? kBodiless : 0);
+    if ((flags_ & kInCall) == 0) begin_write();
     return true;
 }
 
 read_end_t http_conn_t::read_head(int fd) noexcept {
     // Looked at first, then taken through the blank line only: whatever follows stays on the
     // socket until this request is answered.
-    const ssize_t n = ::recv(fd, buf_.data() + fill_, buf_.size() - fill_, MSG_PEEK | MSG_DONTWAIT);
+    const ssize_t n =
+        ::recv(fd, buf_ + fill_, cap_ - kResponseRoom - fill_, MSG_PEEK | MSG_DONTWAIT);
     if (n <= 0) return read_end_of(n);
-    const std::size_t end =
-        as_text(buf_.first(fill_ + static_cast<std::size_t>(n))).find("\r\n\r\n");
+    const std::size_t end = as_text({buf_, fill_ + static_cast<std::size_t>(n)}).find("\r\n\r\n");
     const std::size_t take = end == npos ? static_cast<std::size_t>(n) : end + 4 - fill_;
-    if (::recv(fd, buf_.data() + fill_, take, MSG_DONTWAIT) != static_cast<ssize_t>(take))
+    if (::recv(fd, buf_ + fill_, take, MSG_DONTWAIT) != static_cast<ssize_t>(take))
         return read_end_t::FAILED;
     fill_ = static_cast<std::uint16_t>(fill_ + take);
     take_head(end);
@@ -132,11 +153,11 @@ read_end_t http_conn_t::read_head(int fd) noexcept {
 
 void http_conn_t::take_head(std::size_t end) noexcept {
     if (end != npos) return parse_head(end + 4);
-    if (fill_ == buf_.size()) fail(431);
+    if (fill_ == cap_ - kResponseRoom) fail(431);
 }
 
 void http_conn_t::parse_head(std::size_t size) noexcept {
-    const std::string_view head = as_text(buf_.first(size));
+    const std::string_view head = as_text({buf_, size});
     const std::string_view line = head.substr(0, head.find("\r\n"));
     // HTTP/1.1 only. The target runs from after the method's space to the version's: a line
     // with no version, or nothing between, leaves it empty. With the version there is a
@@ -184,114 +205,118 @@ void http_conn_t::parse_head(std::size_t size) noexcept {
     // none of it is ever taken for a request. The method is the application's to judge.
     const std::uint16_t refuse = bad ? 400 : body > 1 ? 413 : 0;
     if (refuse != 0) return fail(refuse);
-    fill_ = 0;
+    // The head window starts behind this head; bytes the seam passed past it are dropped.
+    fill_ = static_cast<std::uint16_t>(size);
     // Reads pause until the response is out, so a request pipelined behind this one waits
-    // on the socket. Asked in ASKED, a response made in the callback is only recorded: it
-    // is written once the callback returns, and a close it causes never runs inside it.
+    // on the socket. Inside the callback a response is only recorded, and a close only
+    // marked: each runs once it returns.
     wait_->pause_reads(src_, true);
-    phase_ = phase_t::ASKED;
-    h_->head(h_->ctx, *this, req);
     phase_ = phase_t::AWAIT;
+    flags_ |= kInCall;
+    h_->head(h_->ctx, *this, req);
+    flags_ &= static_cast<std::uint8_t>(~kInCall);
+    if ((flags_ & kDrop) != 0) return close();
     if ((flags_ & kResponded) != 0) begin_write();
 }
 
 void http_conn_t::fail(std::uint16_t status) noexcept {
-    status_ = status;
-    out_ = {};
-    out_left_ = 0;
-    flags_ |= kResponded | kClose;
+    // The request is spent: its head is overwritten from the front of the buffer.
     wait_->pause_reads(src_, true);
     phase_ = phase_t::AWAIT;
-    begin_write();
+    fill_ = 0;
+    flags_ = kClose;
+    (void)start(status, 0, {}, 0);
 }
 
 void http_conn_t::begin_write() noexcept {
-    const std::string_view app = as_text(out_[0]);
-    const bool app_close = ws::equals_lower(ws::header_value(app, "connection"), "close");
+    // The status line and the application's lines move to the front; the request is spent. The
+    // window left room behind them for the longest lines added here.
+    char* const at = reinterpret_cast<char*>(buf_);
+    std::size_t used = head_end_ - fill_;
+    std::memmove(at, at + fill_, used);
+    const bool app_close = ws::equals_lower(
+        ws::header_value({at + kStatusLine, used - kStatusLine}, "connection"), "close");
     const bool chunked = out_left_ == kChunked;
     std::array<char, 40> framing{{"Content-Length: "}};
     const std::to_chars_result len = std::to_chars(
-        framing.data() + 16, framing.data() + framing.size() - 2, out_[1].size() + out_left_);
+        framing.data() + 16, framing.data() + framing.size() - 2, body_.size() + out_left_);
     std::memcpy(len.ptr, "\r\n", 2);
     // A 204 or 304 carries no body, so no framing header (RFC 9110 §8.6, §15.4.5); a HEAD's
     // response keeps the framing its GET's would have. Neither sends a body the application
     // passed, nor pulls one: with nothing left owed, `refill` never asks.
-    const bool bodiless = status_ == 204 || status_ == 304;
-    if (bodiless || (flags_ & kNoBody) != 0) {
-        out_[1] = {};
+    const bool bodiless = (flags_ & kBodiless) != 0;
+    if ((flags_ & (kBodiless | kNoBody)) != 0) {
+        body_ = {};
         out_left_ = 0;
     }
-    std::array<char, 8> code{};
-    const char* code_end = std::to_chars(code.data(), code.data() + code.size(), status_).ptr;
-    char* const at = reinterpret_cast<char*>(buf_.data());
-    std::size_t used = 0;
     for (const std::string_view part :
-         {std::string_view{"HTTP/1.1 "}, std::string_view{code.data(), code_end},
-          std::string_view{" \r\n"}, app,
-          bodiless  ? std::string_view{}
+         {bodiless  ? std::string_view{}
           : chunked ? std::string_view{"Transfer-Encoding: chunked\r\n"}
                     : std::string_view{framing.data(), len.ptr + 2},
           (flags_ & kClose) != 0 && !app_close ? std::string_view{"Connection: close\r\n"}
                                                : std::string_view{},
           std::string_view{"\r\n"}}) {
-        if (used + part.size() > buf_.size()) return close();  // the headers outgrow the buffer
         std::memcpy(at + used, part.data(), part.size());
         used += part.size();
     }
     flags_ |= app_close ? kClose : 0;
-    out_[0] = buf_.first(used);
+    fill_ = 0;
+    head_end_ = static_cast<std::uint16_t>(used);
     phase_ = phase_t::WRITE;
+    since_ = kUnseen;
     flush();
 }
 
 void http_conn_t::flush() noexcept {
     const int fd = src_.fd.load(std::memory_order_relaxed);
-    while (!out_[0].empty() || !out_[1].empty() || refill()) {
-        std::array<iovec, 2> iov{};
+    while (fill_ < head_end_ || !body_.empty() || refill()) {
+        std::array<iovec, 2> iov{{{buf_ + fill_, static_cast<std::size_t>(head_end_ - fill_)},
+                                  {const_cast<std::byte*>(body_.data()), body_.size()}}};
         msghdr msg{};
         msg.msg_iov = iov.data();
-        for (const std::span<const std::byte> o : out_) {
-            if (!o.empty()) iov[msg.msg_iovlen++] = {const_cast<std::byte*>(o.data()), o.size()};
-        }
+        msg.msg_iovlen = iov.size();
         const ssize_t n = detail::socket_send(fd, msg);
         if (n < 0) {
             // Full: the rest goes on the socket's writability. Anything else: it is gone.
             if (read_end_of(n) != read_end_t::DRAINED) return close();
             return wait_->want_write(src_, true);
         }
-        for (std::size_t left = static_cast<std::size_t>(n);
-             std::span<const std::byte> & o : out_) {
-            const std::size_t k = std::min(left, o.size());
-            o = o.subspan(k);
-            left -= k;
-        }
+        flags_ |= kMoved;
+        const std::size_t head = std::min(static_cast<std::size_t>(n), iov[0].iov_len);
+        fill_ = static_cast<std::uint16_t>(fill_ + head);
+        body_ = body_.subspan(static_cast<std::size_t>(n) - head);
     }
     finish();
 }
 
 bool http_conn_t::refill() noexcept {
     if (out_left_ == 0) return false;
-    const std::span<const std::byte> piece =
-        h_->more != nullptr ? h_->more(h_->ctx, *this) : std::span<const std::byte>{};
+    const std::span<std::byte> window{buf_ + kChunkLine, cap_ - kChunkLine};
+    flags_ |= kInCall;
+    const std::size_t wrote = h_->more != nullptr ? h_->more(h_->ctx, *this, window) : 0;
+    flags_ &= static_cast<std::uint8_t>(~kInCall);
+    const std::size_t got = std::min(wrote, window.size());
+    // A close from the callback left nothing owed: the body stops where it is, chunked or not.
     if (out_left_ != kChunked) {
         // A Content-Length body takes what it still owes; a piece that never comes cuts it,
         // and a cut response closes the connection.
-        out_[1] = piece.first(std::min(piece.size(), out_left_));
-        out_left_ = piece.empty() ? 0 : out_left_ - out_[1].size();
-        flags_ |= piece.empty() ? kClose : 0;
-        return !piece.empty();
+        body_ = window.first(std::min(got, out_left_));
+        out_left_ = body_.empty() ? 0 : out_left_ - body_.size();
+        flags_ |= body_.empty() ? kClose : 0;
+        return !body_.empty();
     }
-    // Each chunk after the first leads with the CRLF that ends the one before it.
-    const std::size_t skip = (flags_ & kChunkSent) != 0 ? 0 : 2;
-    flags_ |= kChunkSent;
-    out_left_ = piece.empty() ? 0 : kChunked;
-    char* const line = reinterpret_cast<char*>(buf_.data());
+    // Each chunk after the first leads with the CRLF that ends the one before it; the last,
+    // of size 0, ends in the empty trailer's CRLF too. The window's size has 4 hex digits.
+    char* const line = reinterpret_cast<char*>(buf_);
     std::memcpy(line, "\r\n", 2);
-    char* const end = std::to_chars(line + 2, line + 2 + 16, piece.size(), 16).ptr;
-    std::memcpy(end, "\r\n", 2);
-    out_[0] = piece.empty() ? as_bytes(kLastChunk.substr(skip))
-                            : buf_.subspan(skip, static_cast<std::size_t>(end + 2 - line) - skip);
-    out_[1] = piece;
+    char* const end = std::to_chars(line + 2, line + 6, got, 16).ptr;
+    const std::string_view tail = got == 0 ? "\r\n\r\n" : "\r\n";
+    std::memcpy(end, tail.data(), tail.size());
+    fill_ = (flags_ & kChunkSent) != 0 ? 0 : 2;
+    head_end_ = static_cast<std::uint16_t>(end + tail.size() - line);
+    flags_ |= kChunkSent;
+    out_left_ = got == 0 ? 0 : kChunked;
+    body_ = window.first(got);
     return true;
 }
 
@@ -301,6 +326,7 @@ void http_conn_t::finish() noexcept {
     phase_ = phase_t::HEAD;
     fill_ = 0;
     flags_ = 0;
+    since_ = kUnseen;
     wait_->pause_reads(src_, false);
 }
 

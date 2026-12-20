@@ -267,7 +267,8 @@ struct accept_key_t {
 
 /**
  * @brief Case-insensitive lookup of one HTTP header in a raw header block; its value,
- *        trimmed of spaces and tabs, as a view into @p block (empty when absent).
+ *        trimmed of spaces and tabs, as a view into @p block : empty for a header sent with no
+ *        value, and empty with a null `data()` for one not sent.
  *
  * Each line is matched in place, so nothing is lowered into a copy (#1780). HTTP header names
  * are ASCII (RFC 9110 §5.1).
