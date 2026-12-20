@@ -704,7 +704,10 @@ the in-band credential check ([16-websocket-session-auth.md](../reference/16-web
 
 The HTTP/1.1 responder (`http_responder.hpp`) serves what the raw-HTTP hand-off passes
 on, on the same wait module: the application's routes, one buffer per connection in its own
-memory, and a fixed pool of connections whose `seam()` is the server's `ws_http_seam_t`:
+memory, which the application writes its header lines and pulled body pieces into, and a fixed
+pool of connections whose `seam()` is the server's `ws_http_seam_t`. It reads no clock: the
+pool's `sweep(now, ...)`, called with the application's own clock, closes a connection idle
+past its deadline or one whose peer stopped taking its response:
 
 ```{doxygenstruct} tr::net::http_request_t
 :project: libtracer

@@ -137,7 +137,7 @@ constexpr std::string_view kPlainPage = "full node\n";
 std::atomic<std::uint32_t> g_last_temp{0};
 
 /** @brief The node's HTTP connections: each request head is read into a 1536-byte buffer,
- *         which bounds it (431 past it) and holds each response head. */
+ *         which bounds it (431 past it) and holds each response head and pulled piece. */
 constexpr std::size_t kHttpBuffer = 1536;
 /** @brief Concurrent HTTP connections; a browser's idle ones are reused for newcomers. */
 constexpr std::size_t kHttpConns = 4;
@@ -145,51 +145,69 @@ constexpr std::size_t kHttpConns = 4;
  *         gets 304. A real node derives it from the image it serves. */
 constexpr std::string_view kIndexEtag = "\"full-node-1\"";
 
+/** @brief How long a kept-alive HTTP connection may wait for its next request head, and a
+ *         response its peer stopped taking may wait for it, in the web task's milliseconds. */
+constexpr std::uint64_t kHttpIdle = 10'000;
+
 /**
- * @brief The application's HTTP: its routes, and per connection the room a REST answer needs.
+ * @brief The application's HTTP: its routes, and per connection what its REST answer has sent.
  *        Every callback runs on the web task, which drives the wait module.
  *
  * Requests carry no body here (the responder refuses one 413): data reaches the node over its
- * WebSocket sessions, as graph writes.
+ * WebSocket sessions, as graph writes. Header lines and the REST answer are written straight
+ * into the connection's own buffer, so the application stages nothing.
  */
 struct web_app_t {
-    /** @brief One connection's state, reached through its `user` pointer: the body of its REST
-     *         answer, lent to the connection until its next request. */
+    /** @brief One connection's state, reached through its `user` pointer. */
     struct conn_t {
-        std::array<char, 32> reply{}; /**< @brief The JSON text. */
+        bool sent = false; /**< @brief The REST answer's one chunk went out. */
     };
     std::array<conn_t, kHttpConns> conns{};
 
     static std::span<const std::byte> text(std::string_view s) {
         return {reinterpret_cast<const std::byte*>(s.data()), s.size()};
     }
+    /** @brief Write @p lines into @p c 's head window; their length (each line fits). */
+    static std::size_t lines(tr::net::http_conn_t& c, std::string_view lines) {
+        std::memcpy(c.head_window().data(), lines.data(), lines.size());
+        return lines.size();
+    }
 
     static void head(void*, tr::net::http_conn_t& c, const tr::net::http_request_t& req) {
         // The method is the application's to judge. A HEAD takes the same call as its GET: the
-        // responder sends the head only, with the GET's length, and pulls no body.
+        // responder sends the head only, with the GET's framing, and pulls no body.
         const std::string_view t = req.target;
         if (req.method != "GET" && req.method != "HEAD") {
-            c.respond(405, "Allow: GET, HEAD\r\n");
+            c.respond(405, lines(c, "Allow: GET, HEAD\r\n"));
         } else if (t == "/") {
-            c.respond(302, "Location: /index.html\r\n");
+            c.respond(302, lines(c, "Location: /index.html\r\n"));
         } else if (t == "/index.html" && req.header("if-none-match") == kIndexEtag) {
-            c.respond(304, "ETag: \"full-node-1\"\r\n");
+            c.respond(304, lines(c, "ETag: \"full-node-1\"\r\n"));
         } else if (t == "/index.html") {
             c.respond(200,
-                      "Content-Type: text/html\r\nContent-Encoding: gzip\r\n"
-                      "ETag: \"full-node-1\"\r\nCache-Control: no-cache\r\n",
+                      lines(c,
+                            "Content-Type: text/html\r\nContent-Encoding: gzip\r\n"
+                            "ETag: \"full-node-1\"\r\nCache-Control: no-cache\r\n"),
                       std::as_bytes(std::span(kIndexGz)));
         } else if (t == "/text") {
-            c.respond(200, "Content-Type: text/plain\r\n", text(kPlainPage));
+            c.respond(200, lines(c, "Content-Type: text/plain\r\n"), text(kPlainPage));
         } else if (t == "/api/temp") {
-            auto& reply = static_cast<conn_t*>(c.user)->reply;
-            const int n = std::snprintf(reply.data(), reply.size(), "{\"temp\":%" PRIu32 "}\n",
-                                        g_last_temp.load(std::memory_order_relaxed));
-            c.respond(200, "Content-Type: application/json\r\n",
-                      text({reply.data(), static_cast<std::size_t>(n)}));
+            static_cast<conn_t*>(c.user)->sent = false;
+            c.respond_pulled(200, lines(c, "Content-Type: application/json\r\n"),
+                             tr::net::http_conn_t::kChunked);
         } else {
-            c.respond(404, "Content-Type: text/plain\r\n", text("no such page\n"));
+            c.respond(404, lines(c, "Content-Type: text/plain\r\n"), text("no such page\n"));
         }
+    }
+    /** @brief The REST answer, one chunk of JSON written into the connection's buffer. */
+    static std::size_t more(void*, tr::net::http_conn_t& c, std::span<std::byte> window) {
+        bool& sent = static_cast<conn_t*>(c.user)->sent;
+        if (sent) return 0;
+        sent = true;
+        const int n =
+            std::snprintf(reinterpret_cast<char*>(window.data()), window.size(),
+                          "{\"temp\":%" PRIu32 "}\n", g_last_temp.load(std::memory_order_relaxed));
+        return static_cast<std::size_t>(n);
     }
 };
 
@@ -445,7 +463,8 @@ struct device_node_t {
     /** @brief The node's HTTP routes and their per-connection state. */
     web_app_t web_app;
     /** @brief Its callbacks, which every HTTP connection shares. */
-    tr::net::http_handler_t web_handler{.head = &web_app_t::head, .ctx = &web_app};
+    tr::net::http_handler_t web_handler{
+        .head = &web_app_t::head, .more = &web_app_t::more, .ctx = &web_app};
     /** @brief The HTTP connections, in this node's own memory, served on @ref wait . */
     tr::net::http_server_t<kHttpBuffer, kHttpConns> http{wait, web_handler};
     /** @brief Each connection's `user` names its state, before the server below listens. */
@@ -456,8 +475,21 @@ struct device_node_t {
     /** @brief The WebSocket server, its HTTP on the same port. */
     tr::net::ws_server_transport_t web{
         kWebPort, tr::net::ws_server_config_t{.wait = &wait, .http = http.seam()}};
-    /** @brief The application's task that drives @ref wait. */
-    std::thread web_task{[this] { wait.run(); }};
+    /** @brief The application's task that drives @ref wait , and between its passes runs the
+     *         HTTP connections' deadlines from its own clock: an idle kept-alive connection, or
+     *         a response its peer stopped taking, is closed after @ref kHttpIdle . */
+    std::thread web_task{[this] {
+        const auto start = std::chrono::steady_clock::now();
+        std::uint64_t next = 0;
+        do {
+            const auto now =
+                static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                               std::chrono::steady_clock::now() - start)
+                                               .count());
+            const std::uint64_t deadline = now > kHttpIdle ? now - kHttpIdle : 0;
+            if (now >= next) next = http.sweep(now, deadline, deadline);
+        } while (wait.run_once(1000));
+    }};
 #endif
 
     std::optional<tr::graph::vertex_handle_t> sensor;

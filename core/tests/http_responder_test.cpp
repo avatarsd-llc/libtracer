@@ -8,7 +8,9 @@
  *        (431 for a head past the buffer, 413 for any request that declares a body, closed
  *        with the body unread and never parsed as a request), a keep-alive sequence of pages,
  *        conditional and redirect answers, pulled and chunked bodies and pipelined requests,
- *        malformed requests, and the connection pool's 503 and idle reuse.
+ *        malformed requests, the connection pool's 503 and idle reuse; the TX window (header
+ *        lines and pulled pieces written into the connection's buffer), header() presence, the
+ *        socket a connection names, a close from its own callback, and sweep(now).
  */
 
 #include "libtracer/http_responder.hpp"
@@ -21,16 +23,22 @@
 #include <sys/time.h>
 #include <unistd.h>
 
+#include <algorithm>
+#include <array>
 #include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
 #include <thread>
+#include <vector>
 
 #include "libtracer/transport_ws.hpp"
 #include "libtracer/wait.hpp"
@@ -57,67 +65,139 @@ constexpr unsigned char kGz[] = {0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00,
 /** @brief The page's entity tag. */
 constexpr std::string_view kEtag = "\"hello-1\"";
 
+/** @brief Write @p lines into the connection's head window; their length, or SIZE_MAX (which
+ *         every respond refuses) when they do not fit. */
+std::size_t put(http_conn_t& c, std::string_view lines) {
+    const std::span<char> w = c.head_window();
+    if (lines.size() > w.size()) return SIZE_MAX;
+    std::memcpy(w.data(), lines.data(), lines.size());
+    return lines.size();
+}
+
+/** @brief Byte @p at of a large pulled body: a pattern a reader can check anywhere. */
+char pattern(std::size_t at) { return static_cast<char>('a' + at % 26); }
+
 /** @brief The application: routes on the target, and counts what reached it. */
 struct app_t {
     std::mutex m;
-    std::size_t heads = 0;  /**< Head callbacks. */
-    std::size_t closed = 0; /**< Closed callbacks. */
-    std::size_t pulled = 0; /**< Pieces pulled, over every connection. */
-    std::string last_head;  /**< The last request head it saw. */
-    /** @brief Per connection: its route, its pulled pieces so far. */
+    std::size_t heads = 0;         /**< Head callbacks. */
+    std::size_t closed = 0;        /**< Closed callbacks. */
+    std::size_t pulled = 0;        /**< Pieces pulled, over every connection. */
+    std::string last_head;         /**< The last request head it saw. */
+    std::size_t window = 0;        /**< The last head window offered, in bytes. */
+    bool refused_overlong = false; /**< A respond past the window was refused. */
+    bool refused_second = false;   /**< A second respond to one request was refused. */
+    /** @brief The socket of every connection at its head callback, and at its close. */
+    std::vector<int> head_fds, closed_fds;
+    /** @brief `X-Empty` (sent with no value) and `X-Absent` (not sent), as `header` told them. */
+    std::optional<std::string_view> empty_header, absent_header;
+    bool closed_inside_call = false; /**< A closed callback ran inside a head or more call. */
+    bool in_call = false;            /**< A head or more callback is running. */
+    /** @brief Per connection: its route, its pulled pieces and bytes so far. */
     struct conn_state_t {
         std::string route;
         int pulls = 0;
+        std::size_t sent = 0;
     };
     std::map<const http_conn_t*, conn_state_t> conns;
 
     static void head(void* ctx, http_conn_t& c, const http_request_t& req) {
         auto& a = *static_cast<app_t*>(ctx);
         const std::lock_guard lock(a.m);
+        a.in_call = true;
         ++a.heads;
         a.last_head = std::string(req.head);
-        a.conns[&c] = {std::string(req.target), 0};
+        a.conns[&c] = {std::string(req.target), 0, 0};
+        a.head_fds.push_back(c.fd());
+        a.window = c.head_window().size();
         const std::string_view t = req.target;
         if (t == "/page" && req.header("if-none-match") == kEtag) {
-            c.respond(304, "ETag: \"hello-1\"\r\n");
+            c.respond(304, put(c, "ETag: \"hello-1\"\r\n"));
         } else if (t == "/page") {
             c.respond(200,
-                      "Content-Type: text/plain\r\nContent-Encoding: gzip\r\n"
-                      "ETag: \"hello-1\"\r\n",
+                      put(c,
+                          "Content-Type: text/plain\r\nContent-Encoding: gzip\r\n"
+                          "ETag: \"hello-1\"\r\n"),
                       std::as_bytes(std::span(kGz)));
         } else if (t == "/etag-body") {
-            c.respond(304, "ETag: \"hello-1\"\r\n", std::as_bytes(std::span(kGz)));
+            c.respond(304, put(c, "ETag: \"hello-1\"\r\n"), std::as_bytes(std::span(kGz)));
         } else if (t == "/old") {
-            c.respond(302, "Location: /page\r\n");
-        } else if (t == "/chunks") {
-            c.respond_pulled(200, "", http_conn_t::kChunked);
-        } else if (t == "/pulled" || t == "/cut") {
-            c.respond_pulled(200, "", 10);
+            c.respond(302, put(c, "Location: /page\r\n"));
+        } else if (t == "/chunks" || t.starts_with("/bigchunks") || t == "/stop-chunks") {
+            c.respond_pulled(200, 0, http_conn_t::kChunked);
+        } else if (t == "/pulled" || t == "/cut" || t == "/overfill") {
+            c.respond_pulled(200, 0, 10);
+        } else if (t.starts_with("/big")) {
+            c.respond_pulled(200, 0, std::stoul(std::string(t.substr(5))));
         } else if (t == "/close") {
-            c.respond(200, "Connection: close\r\n", bytes_of("bye"));
+            c.respond(200, put(c, "Connection: close\r\n"), bytes_of("bye"));
+        } else if (t == "/headers") {
+            a.empty_header = req.header("x-empty");
+            a.absent_header = req.header("x-absent");
+            c.respond(204, 0);
+        } else if (t == "/window") {
+            a.refused_overlong = !c.respond(200, c.head_window().size() + 1);
+            const std::size_t n = put(c, "X-Fill: " + std::string(a.window - 10, 'w') + "\r\n");
+            c.respond(200, n);
+            a.refused_second = !c.respond(200, 0) && c.head_window().empty();
+        } else if (t == "/drop") {
+            c.close();  // never answered, closed once this returns
+        } else if (t == "/answer-then-drop") {
+            c.respond(200, 0, bytes_of("never sent"));
+            c.close();
         } else if (t != "/hold") {  // /hold is never answered: its connection stays busy
-            c.respond(404, "", bytes_of("no such page"));
+            c.respond(404, 0, bytes_of("no such page"));
         }
+        a.in_call = false;
     }
-    static std::span<const std::byte> more(void* ctx, http_conn_t& c) {
+    static std::size_t more(void* ctx, http_conn_t& c, std::span<std::byte> w) {
         auto& a = *static_cast<app_t*>(ctx);
         const std::lock_guard lock(a.m);
         conn_state_t& s = a.conns[&c];
         const int n = s.pulls++;
         ++a.pulled;
-        if (s.route == "/chunks") return bytes_of(n == 0 ? "alpha" : n == 1 ? "beta" : "");
-        if (s.route == "/cut") return bytes_of(n == 0 ? "01234" : "");
-        return bytes_of(n == 0 ? "01234" : n == 1 ? "56789" : "");
+        const auto give = [&](std::string_view piece) {
+            std::memcpy(w.data(), piece.data(), std::min(piece.size(), w.size()));
+            return piece.size();
+        };
+        if (s.route.starts_with("/big")) {
+            // Every window filled, to the length asked (a chunked one stops at 16 KiB).
+            const std::size_t want =
+                s.route.starts_with("/bigchunks") ? 16384 : std::stoul(s.route.substr(5));
+            const std::size_t k = std::min(w.size(), want - s.sent);
+            for (std::size_t i = 0; i < k; ++i) w[i] = static_cast<std::byte>(pattern(s.sent + i));
+            s.sent += k;
+            return k;
+        }
+        if (s.route == "/stop-chunks" && n == 1) {
+            a.in_call = true;
+            c.close();  // stops the body here: no last chunk goes out
+            a.in_call = false;
+            return give("never sent");
+        }
+        if (s.route == "/chunks" || s.route == "/stop-chunks")
+            return give(n == 0 ? "alpha" : n == 1 ? "beta" : "");
+        if (s.route == "/cut") return give(n == 0 ? "01234" : "");
+        // More than the window holds counts as the window, and a Content-Length body takes
+        // only what it still owes.
+        if (s.route == "/overfill") return n == 0 ? give("0123456789") + w.size() : 0;
+        return give(n == 0 ? "01234" : n == 1 ? "56789" : "");
     }
     static void on_closed(void* ctx, http_conn_t& c) {
         auto& a = *static_cast<app_t*>(ctx);
         const std::lock_guard lock(a.m);
         ++a.closed;
+        a.closed_fds.push_back(c.fd());
+        a.closed_inside_call = a.closed_inside_call || a.in_call;
         a.conns.erase(&c);
     }
     std::size_t heads_seen() {
         const std::lock_guard lock(m);
         return heads;
+    }
+    std::size_t closed_seen() {
+        const std::lock_guard lock(m);
+        return closed;
     }
     std::size_t pulls_seen() {
         const std::lock_guard lock(m);
@@ -126,7 +206,8 @@ struct app_t {
 };
 
 /** @brief The node: a wait module its own thread drives, the WebSocket server on it, and an
- *         HTTP server of @p Conns connections on its raw-HTTP seam. */
+ *         HTTP server of @p Conns connections on its raw-HTTP seam. The driver also runs each
+ *         liveness check the test posts, between two passes, as an application loop does. */
 template <std::size_t Conns>
 struct node_t {
     app_t app;
@@ -136,13 +217,41 @@ struct node_t {
     tr::net::http_server_t<kBuf, Conns> http{wait, handler};
     tr::net::ws_server_transport_t ws{
         0, tr::net::ws_server_config_t{.wait = &wait, .http = http.seam()}};
-    std::thread driver{[this] { wait.run(); }};
+    std::mutex sweep_m;
+    std::condition_variable sweep_cv;
+    std::optional<std::array<std::uint64_t, 3>> sweep_ask; /**< now, idle and stall deadlines */
+    std::optional<std::uint64_t> sweep_next;               /**< what the check answered */
+    std::thread driver{[this] {
+        while (wait.run_once(tr::net::wait_module_t::kWaitForever)) {
+            const std::lock_guard lock(sweep_m);
+            if (!sweep_ask) continue;
+            sweep_next = http.sweep((*sweep_ask)[0], (*sweep_ask)[1], (*sweep_ask)[2]);
+            sweep_ask.reset();
+            sweep_cv.notify_all();
+        }
+    }};
     ~node_t() {
         wait.stop();
         driver.join();
     }
     std::uint16_t port() const { return ws.local_port(); }
+    /** @brief The application's clock reads @p now : the check, on the driving thread. */
+    std::uint64_t sweep(std::uint64_t now, std::uint64_t idle_deadline,
+                        std::uint64_t stall_deadline) {
+        std::unique_lock lock(sweep_m);
+        sweep_ask = {now, idle_deadline, stall_deadline};
+        sweep_next.reset();
+        wait.wake();
+        sweep_cv.wait(lock, [&] { return sweep_next.has_value(); });
+        return *sweep_next;
+    }
 };
+
+/** @brief The value of header @p name in a response head, as the responder's own lookup reads it.
+ */
+std::optional<std::string_view> hv(std::string_view head, std::string_view name) {
+    return http_request_t{.head = head}.header(name);
+}
 
 /** @brief A blocking client connection, with a read timeout so a hang fails the check. */
 struct client_t {
@@ -214,10 +323,9 @@ struct client_t {
         in.erase(0, end + 4);
         r.status = r.head.size() > 12 ? std::atoi(r.head.c_str() + 9) : 0;
         if (r.status < 200 || !body) return r;
-        const std::string_view te = tr::net::ws::header_value(r.head, "transfer-encoding");
-        if (te.empty()) {
-            const std::size_t len = static_cast<std::size_t>(std::atoll(
-                std::string(tr::net::ws::header_value(r.head, "content-length")).c_str()));
+        if (!hv(r.head, "transfer-encoding")) {
+            const std::size_t len = static_cast<std::size_t>(
+                std::atoll(std::string(hv(r.head, "content-length").value_or("")).c_str()));
             if (!fill(len)) return {};
             r.body = in.substr(0, len);
             in.erase(0, len);
@@ -252,31 +360,25 @@ void test_keep_alive_sequence() {
     check(r.status == 200 &&
               r.body == std::string_view(reinterpret_cast<const char*>(kGz), sizeof(kGz)),
           "a pre-compressed page comes back byte for byte");
-    check(tr::net::ws::header_value(r.head, "content-encoding") == "gzip" &&
-              tr::net::ws::header_value(r.head, "etag") == kEtag,
+    check(hv(r.head, "content-encoding") == "gzip" && hv(r.head, "etag") == kEtag,
           "with the application's Content-Encoding and ETag");
-    check(tr::net::ws::header_value(r.head, "content-length") == std::to_string(sizeof(kGz)),
-          "and its Content-Length");
+    check(hv(r.head, "content-length") == std::to_string(sizeof(kGz)), "and its Content-Length");
     r = (cl.send(get("/page", "If-None-Match: \"hello-1\"\r\n")), cl.read());
-    check(r.status == 304 && r.body.empty() &&
-              tr::net::ws::header_value(r.head, "content-length").empty() &&
-              tr::net::ws::header_value(r.head, "etag") == kEtag,
+    check(r.status == 304 && r.body.empty() && !hv(r.head, "content-length") &&
+              hv(r.head, "etag") == kEtag,
           "If-None-Match on the current tag: 304, its ETag, no framing header and no body");
     r = (cl.send(get("/old")), cl.read());
-    check(r.status == 302 && tr::net::ws::header_value(r.head, "location") == "/page" &&
-              r.body.empty(),
+    check(r.status == 302 && hv(r.head, "location") == "/page" && r.body.empty(),
           "a moved page: 302 with the application's Location");
     r = (cl.send(get("/etag-body", "If-None-Match: \"hello-1\"\r\n")), cl.read());
     check(r.status == 304 && r.body.empty() && cl.in.empty(),
           "a 304 the application gave a body is sent without it");
     r = (cl.send("POST /pulled HTTP/1.1\r\nHost: node\r\nContent-Length: 0\r\n\r\n"), cl.read());
-    check(r.status == 200 && r.body == "0123456789" &&
-              tr::net::ws::header_value(r.head, "content-length") == "10",
+    check(r.status == 200 && r.body == "0123456789" && hv(r.head, "content-length") == "10",
           "a POST with one Content-Length: 0 reaches the application; a pulled body comes in its "
           "pieces");
     r = (cl.send(get("/chunks")), cl.read());
-    check(r.status == 200 && r.body == "alphabeta" &&
-              tr::net::ws::header_value(r.head, "transfer-encoding") == "chunked",
+    check(r.status == 200 && r.body == "alphabeta" && hv(r.head, "transfer-encoding") == "chunked",
           "a chunked response");
     // Two requests in one write: the second waits on the socket, unread, for the first's
     // response to go out.
@@ -299,14 +401,13 @@ void test_head() {
         return "HEAD " + std::string(target) + " HTTP/1.1\r\nHost: node\r\n\r\n";
     };
     client_t::resp_t r = (cl.send(head("/page")), cl.read(false));
-    check(r.status == 200 && tr::net::ws::header_value(r.head, "content-length") == "26" &&
-              tr::net::ws::header_value(r.head, "etag") == kEtag,
+    check(r.status == 200 && hv(r.head, "content-length") == "26" && hv(r.head, "etag") == kEtag,
           "HEAD of a sized page carries its GET's Content-Length");
     r = (cl.send(head("/pulled")), cl.read(false));
-    check(r.status == 200 && tr::net::ws::header_value(r.head, "content-length") == "10",
+    check(r.status == 200 && hv(r.head, "content-length") == "10",
           "HEAD of a pulled sized body carries its length");
     r = (cl.send(head("/chunks")), cl.read(false));
-    check(r.status == 200 && tr::net::ws::header_value(r.head, "transfer-encoding") == "chunked",
+    check(r.status == 200 && hv(r.head, "transfer-encoding") == "chunked",
           "HEAD of a chunked body says chunked");
     check(node.app.pulls_seen() == pulls, "no HEAD pulled a piece of its body");
     r = (cl.send(get("/chunks")), cl.read());
@@ -328,8 +429,8 @@ void test_body_refused_unread() {
         const std::size_t before = node.app.heads_seen();
         check(cl.send(req), what);
         const client_t::resp_t r = cl.read();
-        check(r.status == 413 && tr::net::ws::header_value(r.head, "connection") == "close" &&
-                  tr::net::ws::header_value(r.head, "content-length") == "0",
+        check(r.status == 413 && hv(r.head, "connection") == "close" &&
+                  hv(r.head, "content-length") == "0",
               "  answered 413 with Connection: close");
         check(cl.closed_by_peer(), "  and closed with nothing after it");
         check(node.app.heads_seen() == before, "  never reaching the application");
@@ -387,9 +488,16 @@ void test_limits() {
     }
     {
         client_t cl(node.port());
-        const std::string fits = get("/pulled", "X-Pad: " + std::string(kBuf - 60, 'p') + "\r\n");
-        check(fits.size() <= kBuf && cl.send(fits) && cl.read().status == 200,
-              "a head just inside the buffer is served");
+        const std::string fits = get("/pulled", "X-Pad: " + std::string(kBuf - 119, 'p') + "\r\n");
+        check(fits.size() == kBuf - http_conn_t::kResponseRoom && cl.send(fits) &&
+                  cl.read().status == 200,
+              "a head that leaves the shortest response head's room is served");
+    }
+    {
+        client_t cl(node.port());
+        const std::string over = get("/pulled", "X-Pad: " + std::string(kBuf - 118, 'p') + "\r\n");
+        check(cl.send(over) && cl.read().status == 431 && cl.closed_by_peer(),
+              "one byte longer is refused 431 and closed");
     }
 }
 
@@ -473,6 +581,167 @@ void test_pool() {
     check(a_closed != b_closed, "which alone was closed");
 }
 
+void test_windows() {
+    std::printf("-- the TX window: header lines and pulled pieces written into the buffer\n");
+    node_t<4> node;
+    client_t cl(node.port());
+    client_t::resp_t r = (cl.send(get("/window")), cl.read());
+    const std::size_t head = get("/window").size();
+    check(node.app.window == kBuf - http_conn_t::kResponseRoom - head,
+          "the head window is the buffer behind the request head, less the response's room");
+    check(node.app.refused_overlong, "a respond past the window is refused, nothing sent");
+    check(r.status == 200 && hv(r.head, "x-fill").value_or("").size() == node.app.window - 10,
+          "header lines that fill the window go out whole, framing and all");
+    check(node.app.refused_second, "a second respond is refused, and the window is gone");
+    r = (cl.send(get("/overfill")), cl.read());
+    check(r.status == 200 && r.body == "0123456789" && cl.in.empty(),
+          "a piece past the window counts as the window; a sized body takes what it owes");
+    for (const std::size_t n : {std::size_t{1024}, std::size_t{4096}, std::size_t{16384}}) {
+        r = (cl.send(get("/big/" + std::to_string(n))), cl.read());
+        bool same = r.body.size() == n;
+        for (std::size_t i = 0; same && i < n; ++i) same = r.body[i] == pattern(i);
+        check(r.status == 200 && same,
+              "a " + std::to_string(n) + "-byte pulled body comes whole, window by window");
+    }
+    r = (cl.send(get("/bigchunks")), cl.read());
+    bool same = r.body.size() == 16384;
+    for (std::size_t i = 0; same && i < r.body.size(); ++i) same = r.body[i] == pattern(i);
+    check(r.status == 200 && same, "and a 16 KiB chunked one, chunk by chunk");
+    check(!cl.closed_by_peer(200), "the connection stays open");
+}
+
+void test_header_presence() {
+    std::printf("-- header(): a header sent empty is told from one not sent\n");
+    node_t<4> node;
+    client_t cl(node.port());
+    check(cl.send(get("/headers", "X-Empty:\r\n")) && cl.read().status == 204, "a request");
+    const std::lock_guard lock(node.app.m);
+    check(node.app.empty_header.has_value() && node.app.empty_header->empty(),
+          "a header sent with no value is present and empty");
+    check(!node.app.absent_header.has_value(), "a header not sent is absent");
+}
+
+void test_socket_identity() {
+    std::printf("-- fd(): each connection names its socket, at its head and at its close\n");
+    node_t<4> node;
+    {
+        client_t a(node.port());
+        client_t b(node.port());
+        check(a.send(get("/pulled")) && a.read().status == 200 && b.send(get("/pulled")) &&
+                  b.read().status == 200,
+              "two kept-alive connections, open together");
+    }
+    while (node.app.closed_seen() < 2) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    const std::lock_guard lock(node.app.m);
+    std::vector<int> heads = node.app.head_fds;
+    std::vector<int> closes = node.app.closed_fds;
+    std::ranges::sort(heads);
+    std::ranges::sort(closes);
+    check(heads.size() == 2 && heads[0] >= 0 && heads[0] != heads[1],
+          "hold two sockets, each named at its head callback");
+    check(closes == heads, "and each closed callback names the socket its head callback did");
+}
+
+void test_self_close() {
+    std::printf("-- close() from a callback: deferred until it returns\n");
+    node_t<4> node;
+    {
+        client_t cl(node.port());
+        check(cl.send(get("/drop")) && cl.closed_by_peer(),
+              "a request the head callback drops is never answered, and the connection closes");
+    }
+    {
+        client_t cl(node.port());
+        check(cl.send(get("/answer-then-drop")) && cl.closed_by_peer(),
+              "a close after a respond in the same callback sends nothing");
+    }
+    {
+        client_t cl(node.port());
+        check(cl.send(get("/stop-chunks")), "a chunked body its more callback stops");
+        while (cl.fill(cl.in.size() + 1)) {
+        }
+        check(cl.in.ends_with("\r\n5\r\nalpha") && cl.in.find("never") == std::string::npos,
+              "ends at the last whole chunk, with no last chunk, and closes");
+    }
+    while (node.app.closed_seen() < 3) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    const std::lock_guard lock(node.app.m);
+    check(node.app.closed == 3 && !node.app.closed_inside_call,
+          "each closed callback ran once, after the callback that asked returned");
+}
+
+void test_sweep() {
+    std::printf("-- sweep(now): the idle and stalled-write deadlines on the application's clock\n");
+    node_t<4> node;
+    check(node.sweep(10, 0, 0) == 0, "no connection: nothing due");
+    {
+        client_t cl(node.port());
+        check(cl.send(get("/pulled")) && cl.read().status == 200, "a kept-alive connection");
+        check(node.sweep(100, 50, 50) == 151, "the first check stamps it, due one window later");
+        check(node.sweep(140, 90, 90) == 151 && !cl.closed_by_peer(50), "kept inside the window");
+        check(node.sweep(160, 110, 110) == 0, "past it: closed, nothing more due");
+        check(cl.closed_by_peer(), "the idle connection is closed");
+    }
+    {
+        client_t cl(node.port());
+        // A first head reaches a connection whole (the WebSocket server holds it until then);
+        // the next one, on the kept-alive connection, comes in pieces.
+        check(cl.send(get("/pulled")) && cl.read().status == 200 &&
+                  cl.send("GET /pulled HTTP/1.1\r\n"),
+              "a kept-alive connection whose next head trickles");
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        check(node.sweep(200, 150, 150) == 251, "stamped by the first check");
+        check(cl.send("Host: node\r\n"), "more of it comes");
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        node.sweep(260, 210, 210);
+        check(cl.closed_by_peer(), "it is judged from its first stamp, and closed unanswered");
+    }
+    {
+        client_t cl(node.port());
+        const std::size_t heads = node.app.heads_seen();
+        check(cl.send(get("/hold")), "a request the application holds");
+        while (node.app.heads_seen() == heads)
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        check(node.sweep(300, 250, 250) == 0 && node.sweep(900, 850, 850) == 0 &&
+                  !cl.closed_by_peer(100),
+              "a response awaited is the application's: never judged");
+    }
+    {
+        client_t cl(node.port());
+        const int small = 4096;
+        ::setsockopt(cl.fd, SOL_SOCKET, SO_RCVBUF, &small, sizeof(small));
+        check(cl.send(get("/big/67108864")), "a large body the client stops reading");
+        // The socket fills: the pulls stop.
+        for (std::size_t seen = 0; seen != node.app.pulls_seen();) {
+            seen = node.app.pulls_seen();
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
+        check(node.sweep(1000, 0, 900) == 1101, "a stalled write is stamped");
+        check(node.sweep(1050, 0, 950) == 1101 && !cl.closed_by_peer(50), "kept inside the window");
+        const std::size_t closed = node.app.closed_seen();
+        node.sweep(1200, 0, 1100);
+        check(node.app.closed_seen() == closed + 1, "past it, with no byte taken: closed");
+    }
+    {
+        client_t cl(node.port());
+        check(cl.send(get("/big/67108864")), "a large body the client reads");
+        check(cl.fill(1 << 16), "some of it comes");
+        node.sweep(2000, 0, 1900);
+        const std::size_t closed = node.app.closed_seen();
+        bool kept = true;
+        for (std::uint64_t now = 2200; kept && now < 3000; now += 200) {
+            // Read until the server writes again (it pulls a piece), then check.
+            const std::size_t pulls = node.app.pulls_seen();
+            while (kept && node.app.pulls_seen() == pulls) {
+                cl.in.clear();
+                kept = cl.fill(1 << 16);
+            }
+            node.sweep(now, 0, now - 100);
+        }
+        check(kept && node.app.closed_seen() == closed,
+              "a write that moves between checks is restamped and kept");
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -483,5 +752,10 @@ int main() {
     test_limits();
     test_malformed();
     test_pool();
+    test_windows();
+    test_header_presence();
+    test_socket_identity();
+    test_self_close();
+    test_sweep();
     return tr::testing::summary("http_responder_test");
 }

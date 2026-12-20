@@ -20,35 +20,44 @@
  * **Who pays.** A connection is one @ref tr::net::http_conn_t record the application owns,
  * statically or in its own pool (@ref tr::net::http_server_t). Its one buffer, sized at
  * compile time (@ref tr::net::http_conn_storage_t), holds the request head, then the response
- * head and each chunk-size line in turn. The responder draws no memory and copies no body: a
- * response body is written from the application's own memory.
+ * head, then each pulled piece of the body. The application writes its header lines and its
+ * pulled pieces straight into that buffer, through a window the connection lends it
+ * (@ref tr::net::http_conn_t::head_window, @ref tr::net::http_handler_t::more_fn): the
+ * responder draws no memory and the application stages nothing. A whole body is written from
+ * the application's own memory, uncopied.
  *
- * **Bounds.** A request head longer than the buffer is answered 431; a malformed one (no target,
- * a line with no header name or with space before its colon, a CR or LF that is not part of a
- * CRLF) 400; each closes the connection. It speaks HTTP/1.1 only:
- * another version is a malformed request line. The WebSocket server's own handshake budget
- * (`ws_server_config_t::max_handshake`) bounds the first head before it reaches the seam: one
- * past it is closed there, unanswered.
+ * **Bounds.** A request head is taken while it leaves room behind it for the shortest response
+ * head, 74 bytes (@ref tr::net::http_conn_t::kResponseRoom); a longer one is answered 431. A
+ * malformed one (no target, a line with no header name or with space before its colon, a CR or
+ * LF that is not part of a CRLF) is answered 400; each closes the connection. It speaks
+ * HTTP/1.1 only: another version is a malformed request line. The WebSocket server's own
+ * handshake budget (`ws_server_config_t::max_handshake`) bounds the first head before it reaches
+ * the seam: one past it is closed there, unanswered.
  *
  * **Responses.** The application sets its own header lines: a pre-compressed page is sent with
  * its `Content-Encoding: gzip` byte for byte (the responder compresses nothing), and an
- * `ETag`, a `Location` or a `Cache-Control` go out as given. The application answers a
+ * `ETag`, a `Location` or a `Cache-Control` go out as written. The application answers a
  * conditional request (`If-None-Match`) with 304, or a moved page with 302, itself. A 204 or
  * 304 is sent with no framing header and no body. The method is the application's to judge
  * (a 405 is its own); a HEAD is answered with the same call as its GET, and the responder
  * sends that response's head only, its framing unchanged, without pulling its body.
  *
- * **Keep-alive.** A connection is kept open between requests unless either side says
- * `Connection: close` (a request, anywhere in its Connection list), or a refusal or a cut response
- * closes it. It reads no pipelined request before the previous response is out. It reads no clock
- * and keeps no deadline: an idle kept-alive connection holds its record until the peer closes it,
- * the application closes it, or @ref tr::net::http_server_t takes it for a newcomer.
+ * **Keep-alive and deadlines.** A connection is kept open between requests unless either side
+ * says `Connection: close` (a request, anywhere in its Connection list), a refusal or a cut
+ * response closes it, or the application closes it (@ref tr::net::http_conn_t::close , from
+ * one of its callbacks too). It reads no pipelined request before the previous response is out.
+ * It reads no clock and runs no timer: the application's own clock reaches it through
+ * @ref tr::net::http_server_t::sweep , which closes a connection that waits too long for a
+ * request head, or whose response the peer stops taking. Without it, an idle kept-alive
+ * connection holds its record until the peer closes it, the application closes it, or
+ * @ref tr::net::http_server_t takes it for a newcomer.
  */
 #pragma once
 
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string_view>
 
@@ -67,9 +76,11 @@ struct http_request_t {
     std::string_view method; /**< @brief The method, as sent (`GET`, `HEAD`, ...). */
     std::string_view target; /**< @brief The request target, as sent (`/index.html?x=1`). */
     std::string_view head;   /**< @brief The request line and headers, through the blank line. */
-    /** @brief The value of header @p name (given in lower case), trimmed; empty when absent. */
-    [[nodiscard]] std::string_view header(std::string_view name) const noexcept {
-        return ws::header_value(head, name);
+    /** @brief The value of header @p name (given in lower case), trimmed: empty for a header
+     *         sent with no value, `std::nullopt` for one not sent. */
+    [[nodiscard]] std::optional<std::string_view> header(std::string_view name) const noexcept {
+        const std::string_view value = ws::header_value(head, name);
+        return value.data() != nullptr ? std::optional{value} : std::nullopt;
     }
 };
 
@@ -77,25 +88,27 @@ struct http_request_t {
  * @brief The application's side of an HTTP connection: three callbacks and their context,
  *        shared by every connection it serves.
  *
- * Every callback runs on the wait module's driving thread, in-call, and must not block. None
- * may call @ref http_conn_t::close on the connection it was called for: a callback that wants
- * the connection closed responds with a `Connection: close` header.
+ * Every callback runs on the wait module's driving thread, in-call, and must not block. A
+ * callback may close the connection it was called for (@ref http_conn_t::close): the close
+ * runs once the callback returns.
  */
 struct http_handler_t {
     /**
      * @brief A request arrived: answer it here (@ref http_conn_t::respond ), or later from
-     *        the application's own loop on the driving thread. The connection reads nothing
-     *        more until it has answered.
+     *        the application's own loop on the driving thread, or drop it with
+     *        @ref http_conn_t::close . The connection reads nothing more until it has answered.
      */
     using head_fn = void (*)(void* ctx, http_conn_t& c, const http_request_t& req);
     /**
-     * @brief The next piece of a pulled response body (@ref http_conn_t::respond_pulled ),
-     *        valid until the next call or @ref closed_fn . Empty: a chunked body has ended,
-     *        and a Content-Length body is cut, so the connection closes.
+     * @brief Write the next piece of a pulled response body (@ref http_conn_t::respond_pulled )
+     *        into @p window , a span of the connection's own buffer, and answer how many bytes
+     *        were written (more than the window holds count as the window). 0: a chunked body
+     *        has ended, and a Content-Length body is cut, so the connection closes.
      */
-    using more_fn = std::span<const std::byte> (*)(void* ctx, http_conn_t& c);
-    /** @brief The connection closed: its record is free, and every view the application lent
-     *         it (a response's headers and body) is released. */
+    using more_fn = std::size_t (*)(void* ctx, http_conn_t& c, std::span<std::byte> window);
+    /** @brief The connection closed: its record is free once this returns, and every view the
+     *         application lent it (a whole response body) is released. @ref http_conn_t::fd
+     *         still names the socket, which closes after this call. */
     using closed_fn = void (*)(void* ctx, http_conn_t& c);
     head_fn head = nullptr;     /**< @brief Required. */
     more_fn more = nullptr;     /**< @brief Needed only for a pulled response body. */
@@ -116,10 +129,20 @@ class http_conn_t {
    public:
     /** @brief @ref respond_pulled 's length for a chunked body. */
     static constexpr std::size_t kChunked = SIZE_MAX;
+    /** @brief The status line every response head starts with, `HTTP/1.1 NNN ` and its CRLF. */
+    static constexpr std::size_t kStatusLine = 15;
+    /** @brief The longest lines the responder adds behind the application's: its framing header,
+     *         `Connection: close` and the blank line. */
+    static constexpr std::size_t kFramingRoom = 59;
+    /** @brief What a request head leaves free in the buffer: the shortest response head. */
+    static constexpr std::size_t kResponseRoom = kStatusLine + kFramingRoom;
+    /** @brief Where in the buffer a pulled piece goes: behind the room of its chunk-size line. */
+    static constexpr std::size_t kChunkLine = 8;
 
-    /** @brief A closed connection over @p buf : its request heads and response heads. At least
-     *         64 bytes. */
-    explicit http_conn_t(std::span<std::byte> buf) noexcept : buf_(buf) {}
+    /** @brief A closed connection over @p buf : its request heads, response heads and pulled
+     *         pieces. 128 to 65535 bytes. */
+    explicit http_conn_t(std::span<std::byte> buf) noexcept
+        : buf_(buf.data()), cap_(static_cast<std::uint16_t>(buf.size())) {}
     /** @brief Closes an open connection, without its @ref http_handler_t::closed_fn , off the
      *         driving thread's callbacks (a detach waits for one in flight). */
     ~http_conn_t();
@@ -130,48 +153,88 @@ class http_conn_t {
      * @brief Serve socket @p fd , whose first @p request head was read already (the raw-HTTP
      *        seam's call): it is answered now, if it is whole, then the socket goes on @p wait .
      *
-     * The socket is the connection's from here on, and it closes it. The record must be
-     * closed (`!open()`); @p handler and @p wait must outlive the connection.
+     * The socket is the connection's from here on (@ref fd), and it closes it. The record must
+     * be closed (`!open()`); @p handler and @p wait must outlive the connection.
      */
     void adopt(wait_module_t& wait, const http_handler_t& handler, int fd,
                std::span<const std::byte> request) noexcept;
 
     /**
-     * @brief Answer the current request with @p status , the application's header lines
-     *        @p headers (each ending in CRLF; no framing header), and the whole @p body ,
-     *        sent with its Content-Length (none for a 204 or 304, which carry no body).
+     * @brief Where the application writes the header lines of the response it is about to
+     *        make (each ending in CRLF; no framing header): a span of the connection's buffer,
+     *        behind the request head, empty when no response is awaited.
      *
-     * Allowed once per request, from its head callback on, on the driving thread. Neither
-     * view is copied: both must stay valid until the next head callback on this connection
-     * or its close. Made from the head callback, it is written once the callback returns;
-     * made later, from the application's own loop, it is written at once, and a response that
-     * closes the connection runs the `closed` callback before this returns. The response head
-     * is formatted into the connection's buffer: one that does not fit closes the connection,
-     * and @p headers must not view that buffer (the request's own bytes are gone by then).
-     * @retval false No request awaits a response here; nothing was sent.
+     * Valid until the response is made or the connection closes. In the head callback the
+     * request's views stay valid beside it, so a line can be derived from them.
      */
-    bool respond(std::uint16_t status, std::string_view headers,
-                 std::span<const std::byte> body = {}) noexcept {
-        return start(status, headers, body, body.size());
+    [[nodiscard]] std::span<char> head_window() noexcept {
+        const bool awaited = phase_ == phase_t::AWAIT && (flags_ & kResponded) == 0;
+        return {reinterpret_cast<char*>(buf_) + fill_ + kStatusLine,
+                awaited ? cap_ - kResponseRoom - fill_ : 0};
     }
     /**
-     * @brief @ref respond with a body pulled from @ref http_handler_t::more_fn while the
+     * @brief Answer the current request with @p status (100 to 999), the first
+     *        @p header_bytes of @ref head_window , and the whole @p body , sent with its
+     *        Content-Length (none for a 204 or 304, which carry no body).
+     *
+     * Allowed once per request, from its head callback on, on the driving thread. The body is
+     * not copied: it must stay valid until the next head callback on this connection or its
+     * close. Made from the head callback, it is written once the callback returns; made later,
+     * from the application's own loop, it is written at once, and a response that closes the
+     * connection runs the `closed` callback before this returns.
+     * @retval false No request awaits a response here, the status is out of range, or
+     *               @p header_bytes is past the window; nothing was sent.
+     */
+    bool respond(std::uint16_t status, std::size_t header_bytes,
+                 std::span<const std::byte> body = {}) noexcept {
+        return start(status, header_bytes, body, body.size());
+    }
+    /**
+     * @brief @ref respond with a body pulled through @ref http_handler_t::more_fn while the
      *        socket takes it: @p length bytes under a Content-Length, or chunked when
      *        @p length is @ref kChunked .
      */
-    bool respond_pulled(std::uint16_t status, std::string_view headers,
+    bool respond_pulled(std::uint16_t status, std::size_t header_bytes,
                         std::size_t length) noexcept {
-        return start(status, headers, {}, length);
+        return start(status, header_bytes, {}, length);
     }
-    /** @brief Close the connection now; the handler's `closed` callback runs. Not from one of
-     *         this connection's own callbacks. */
+    /**
+     * @brief Close the connection; the handler's `closed` callback runs.
+     *
+     * From the application's own loop it closes now. From one of this connection's callbacks it
+     * closes once that callback returns: a request dropped from the head callback is never
+     * answered, and a pulled body stopped from @ref http_handler_t::more_fn ends where it is.
+     */
     void close() noexcept;
+    /**
+     * @brief The application's clock reached @p now : close the connection if it waited for a
+     *        request head since before @p idle_deadline , or if its peer took no byte of a
+     *        response since before @p stall_deadline , and answer when it is due next.
+     *
+     * The rule of the WebSocket server's liveness check (@ref sweep_t::frozen). The first call
+     * that sees the connection reading a head, or writing a response, stamps it with its
+     * @p now ; a write that moves a byte between two calls stamps it again. A head is judged
+     * from its stamp whatever bytes of it come; a connection awaiting the application's
+     * response, or closed, is not judged. On the driving thread; from one of this connection's
+     * callbacks the close waits for it to return. @ref http_server_t::sweep calls it on each.
+     *
+     * @param now            The application's clock, now, in whatever unit it picks.
+     * @param idle_deadline  The oldest stamp a connection waiting for a head keeps (at most @p
+     * now).
+     * @param stall_deadline The oldest stamp a stalled response keeps (at most @p now).
+     * @return The earliest @p now at which a call has work here; 0 when none.
+     */
+    std::uint64_t sweep(std::uint64_t now, std::uint64_t idle_deadline,
+                        std::uint64_t stall_deadline) noexcept;
 
     /** @brief True from @ref adopt until the connection closes. */
     [[nodiscard]] bool open() const noexcept { return phase_ != phase_t::CLOSED; }
     /** @brief True on a kept-alive connection waiting for its next request, of which no
      *         byte has come: closing it loses nothing (RFC 9112 §9.8). */
     [[nodiscard]] bool idle() const noexcept { return phase_ == phase_t::HEAD && fill_ == 0; }
+    /** @brief The connection's socket, from @ref adopt through its `closed` callback; -1 on a
+     *         record that never served one. */
+    [[nodiscard]] int fd() const noexcept { return src_.fd.load(std::memory_order_relaxed); }
     /** @brief Answer @p fd 503 and close it: a connection no record can take. */
     static void refuse_busy(int fd) noexcept;
 
@@ -184,7 +247,6 @@ class http_conn_t {
     enum class phase_t : std::uint8_t {
         CLOSED, /**< @brief No socket. */
         HEAD,   /**< @brief Reading a request head. */
-        ASKED,  /**< @brief In the head callback: a response is recorded, not yet written. */
         AWAIT,  /**< @brief Waiting for the response (reads paused). */
         WRITE,  /**< @brief Writing the response (reads paused). */
     };
@@ -197,41 +259,55 @@ class http_conn_t {
     /** @brief `flags_` : the request is a HEAD: the response's head is sent, its body is not
      *         (and never pulled). */
     static constexpr std::uint8_t kNoBody = 8;
+    /** @brief `flags_` : the response is a 204 or 304: no framing header and no body. */
+    static constexpr std::uint8_t kBodiless = 16;
+    /** @brief `flags_` : one of this connection's callbacks is running. */
+    static constexpr std::uint8_t kInCall = 32;
+    /** @brief `flags_` : a callback closed the connection; it closes once the callback returns. */
+    static constexpr std::uint8_t kDrop = 64;
+    /** @brief `flags_` : the response moved a byte since the last @ref sweep . */
+    static constexpr std::uint8_t kMoved = 128;
+    /** @brief `since_` : no @ref sweep has seen the connection in its current phase. */
+    static constexpr std::uint64_t kUnseen = UINT64_MAX;
 
     /** @brief The wait module's callback for @p ctx , a connection. */
     static void fire(void* ctx, wait_source_t& self, std::uint8_t ready) noexcept;
-    /** @brief Record the response; write it unless the head callback is still running. */
-    bool start(std::uint16_t status, std::string_view headers, std::span<const std::byte> body,
+    /** @brief Record the response; write it unless one of the callbacks is running. */
+    bool start(std::uint16_t status, std::size_t header_bytes, std::span<const std::byte> body,
                std::size_t length) noexcept;
     /** @brief Read more of the request head into the buffer, never past its blank line. */
     read_end_t read_head(int fd) noexcept;
     /** @brief The head is in the buffer through @p end (npos: not yet): parse it, or refuse
-     *         431 when the buffer is full without it. */
+     *         431 when the buffer has no more room for it. */
     void take_head(std::size_t end) noexcept;
     /** @brief Parse the request head of @p size bytes, refuse it or hand it to the
      *         application, and write the response if it made one. */
     void parse_head(std::size_t size) noexcept;
     /** @brief Answer @p status with no body and close. */
     void fail(std::uint16_t status) noexcept;
-    /** @brief Format the response head into the buffer and start writing. */
+    /** @brief Complete the response head at the front of the buffer and start writing. */
     void begin_write() noexcept;
     /** @brief Write what is pending until done or the socket is full. */
     void flush() noexcept;
-    /** @brief Queue the next piece of a pulled body; false when the response is complete. */
+    /** @brief Pull the next piece of the body; false when the response is complete. */
     bool refill() noexcept;
     /** @brief The response is out: close, or read the next request. */
     void finish() noexcept;
 
     wait_source_t src_{};               /**< @brief The socket's registration. */
-    std::span<std::byte> buf_;          /**< @brief The connection's one buffer. */
+    std::byte* buf_;                    /**< @brief The connection's one buffer, of `cap_` bytes. */
     wait_module_t* wait_ = nullptr;     /**< @brief The module it is served on. */
     const http_handler_t* h_ = nullptr; /**< @brief The application's callbacks. */
-    /** @brief What is left to write: the response head or a chunk-size line, then a body
-     *         piece. Before the write starts, the application's headers, then its body. */
-    std::array<std::span<const std::byte>, 2> out_{};
-    std::size_t out_left_ = 0;        /**< @brief Response body bytes still to pull, or kChunked. */
-    std::uint16_t fill_ = 0;          /**< @brief Request head bytes in the buffer. */
-    std::uint16_t status_ = 0;        /**< @brief The response's status. */
+    std::span<const std::byte> body_{}; /**< @brief The body bytes left to write. */
+    std::size_t out_left_ = 0;          /**< @brief Body bytes still to pull, or kChunked. */
+    std::uint64_t since_ = kUnseen;     /**< @brief The @ref sweep stamp of the current phase. */
+    std::uint16_t cap_;                 /**< @brief The buffer's size. */
+    /** @brief The request head's bytes in the buffer; while writing, the next byte of the
+     *         response head or chunk-size line to send. */
+    std::uint16_t fill_ = 0;
+    /** @brief The end of the status line and header lines; while writing, of the response head
+     *         or chunk-size line. */
+    std::uint16_t head_end_ = 0;
     phase_t phase_ = phase_t::CLOSED; /**< @brief Where the connection is. */
     std::uint8_t flags_ = 0;          /**< @brief `kResponded` and its siblings. */
 };
@@ -246,12 +322,12 @@ struct http_buffer_t {
 }  // namespace detail
 
 /**
- * @brief An @ref http_conn_t with its buffer: @p Bytes , the longest request head it takes and
- *        the room for its response head.
+ * @brief An @ref http_conn_t with its buffer: @p Bytes , which holds the longest request head
+ *        (@p Bytes less @ref http_conn_t::kResponseRoom) and the response head behind it.
  */
 template <std::size_t Bytes>
 class http_conn_storage_t : private detail::http_buffer_t<Bytes>, public http_conn_t {
-    static_assert(Bytes >= 64 && Bytes <= 0xFFFF, "an HTTP connection buffer is 64..65535 B");
+    static_assert(Bytes >= 128 && Bytes <= 0xFFFF, "an HTTP connection buffer is 128..65535 B");
 
    public:
     /** @brief A closed connection over its own buffer. */
@@ -277,6 +353,17 @@ class http_server_t {
     [[nodiscard]] ws_http_seam_t seam() noexcept { return {.fn = &serve, .ctx = this}; }
     /** @brief The connections, for the application's per-connection setup (`user`). */
     [[nodiscard]] std::span<http_conn_storage_t<Bytes>, Conns> conns() noexcept { return conns_; }
+    /**
+     * @brief The application's clock reached @p now : @ref http_conn_t::sweep on every
+     *        connection, on the driving thread (between two `wait_module_t::run_once` passes).
+     * @return The earliest @p now at which a call has work; 0 when none.
+     */
+    std::uint64_t sweep(std::uint64_t now, std::uint64_t idle_deadline,
+                        std::uint64_t stall_deadline) noexcept {
+        sweep_t pass{.now = now};
+        for (http_conn_t& c : conns_) pass.due(c.sweep(now, idle_deadline, stall_deadline));
+        return pass.next;
+    }
 
    private:
     /** @brief The seam: hand @p fd and its @p request to a connection. */
