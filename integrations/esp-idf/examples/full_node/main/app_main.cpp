@@ -137,8 +137,11 @@ constexpr std::string_view kPlainPage = "full node\n";
 std::atomic<std::uint32_t> g_last_temp{0};
 
 /** @brief The node's HTTP connections: each request head is read into a 1536-byte buffer,
- *         which bounds it (431 past it) and holds each response head and pulled piece. */
+ *         which holds each response head and pulled piece too. */
 constexpr std::size_t kHttpBuffer = 1536;
+/** @brief The header lines every request leaves room for: the longest block below (the page's,
+ *         95 B) with margin. A request head is then at most 1536 - 128 - 74 = 1334 B. */
+constexpr std::size_t kHttpHeaderRoom = 128;
 /** @brief Concurrent HTTP connections; a browser's idle ones are reused for newcomers. */
 constexpr std::size_t kHttpConns = 4;
 /** @brief The page's entity tag: a browser that holds this copy asks with If-None-Match and
@@ -167,9 +170,13 @@ struct web_app_t {
     static std::span<const std::byte> text(std::string_view s) {
         return {reinterpret_cast<const std::byte*>(s.data()), s.size()};
     }
-    /** @brief Write @p lines into @p c 's head window; their length (each line fits). */
+    /** @brief Write @p lines into @p c 's head window; their length, or SIZE_MAX when they do
+     *         not fit, which every respond refuses. kHttpHeaderRoom covers every block below,
+     *         so that does not happen; the check keeps a longer block from writing past it. */
     static std::size_t lines(tr::net::http_conn_t& c, std::string_view lines) {
-        std::memcpy(c.head_window().data(), lines.data(), lines.size());
+        const std::span<char> window = c.head_window();
+        if (lines.size() > window.size()) return SIZE_MAX;
+        std::memcpy(window.data(), lines.data(), lines.size());
         return lines.size();
     }
 
@@ -177,27 +184,31 @@ struct web_app_t {
         // The method is the application's to judge. A HEAD takes the same call as its GET: the
         // responder sends the head only, with the GET's framing, and pulls no body.
         const std::string_view t = req.target;
+        bool answered = false;
         if (req.method != "GET" && req.method != "HEAD") {
-            c.respond(405, lines(c, "Allow: GET, HEAD\r\n"));
+            answered = c.respond(405, lines(c, "Allow: GET, HEAD\r\n"));
         } else if (t == "/") {
-            c.respond(302, lines(c, "Location: /index.html\r\n"));
+            answered = c.respond(302, lines(c, "Location: /index.html\r\n"));
         } else if (t == "/index.html" && req.header("if-none-match") == kIndexEtag) {
-            c.respond(304, lines(c, "ETag: \"full-node-1\"\r\n"));
+            answered = c.respond(304, lines(c, "ETag: \"full-node-1\"\r\n"));
         } else if (t == "/index.html") {
-            c.respond(200,
-                      lines(c,
-                            "Content-Type: text/html\r\nContent-Encoding: gzip\r\n"
-                            "ETag: \"full-node-1\"\r\nCache-Control: no-cache\r\n"),
-                      std::as_bytes(std::span(kIndexGz)));
+            answered = c.respond(200,
+                                 lines(c,
+                                       "Content-Type: text/html\r\nContent-Encoding: gzip\r\n"
+                                       "ETag: \"full-node-1\"\r\nCache-Control: no-cache\r\n"),
+                                 std::as_bytes(std::span(kIndexGz)));
         } else if (t == "/text") {
-            c.respond(200, lines(c, "Content-Type: text/plain\r\n"), text(kPlainPage));
+            answered = c.respond(200, lines(c, "Content-Type: text/plain\r\n"), text(kPlainPage));
         } else if (t == "/api/temp") {
             static_cast<conn_t*>(c.user)->sent = false;
-            c.respond_pulled(200, lines(c, "Content-Type: application/json\r\n"),
-                             tr::net::http_conn_t::kChunked);
+            answered = c.respond_pulled(200, lines(c, "Content-Type: application/json\r\n"),
+                                        tr::net::http_conn_t::kChunked);
         } else {
-            c.respond(404, lines(c, "Content-Type: text/plain\r\n"), text("no such page\n"));
+            answered =
+                c.respond(404, lines(c, "Content-Type: text/plain\r\n"), text("no such page\n"));
         }
+        // A refused response still owes the connection an end: it closes once this returns.
+        if (!answered) c.close();
     }
     /** @brief The REST answer, one chunk of JSON written into the connection's buffer. */
     static std::size_t more(void*, tr::net::http_conn_t& c, std::span<std::byte> window) {
@@ -466,7 +477,7 @@ struct device_node_t {
     tr::net::http_handler_t web_handler{
         .head = &web_app_t::head, .more = &web_app_t::more, .ctx = &web_app};
     /** @brief The HTTP connections, in this node's own memory, served on @ref wait . */
-    tr::net::http_server_t<kHttpBuffer, kHttpConns> http{wait, web_handler};
+    tr::net::http_server_t<kHttpBuffer, kHttpConns, kHttpHeaderRoom> http{wait, web_handler};
     /** @brief Each connection's `user` names its state, before the server below listens. */
     bool http_bound = [this] {
         for (std::size_t i = 0; i < kHttpConns; ++i) http.conns()[i].user = &web_app.conns[i];
@@ -684,6 +695,18 @@ int run_host_probe(device_node_t& dev) {
                   std::string::npos &&
               head.ends_with("\r\n\r\n"),
           "HEAD answers the page's head, with its length and no body");
+    // The longest head a connection takes still leaves the page's header lines their room; one
+    // byte more is refused 431.
+    const auto padded = [](std::size_t head) {
+        const std::string start = "GET /index.html HTTP/1.1\r\nConnection: close\r\nX-Pad: ";
+        return start + std::string(head - start.size() - 4, 'p') + "\r\n\r\n";
+    };
+    constexpr std::size_t kHeadMax =
+        kHttpBuffer - tr::net::http_conn_t::kResponseRoom - kHttpHeaderRoom;
+    check(http_exchange(padded(kHeadMax)).find("Content-Encoding: gzip\r\n") != std::string::npos,
+          "the longest head a connection takes gets the page, its header lines whole");
+    check(http_exchange(padded(kHeadMax + 1)).starts_with("HTTP/1.1 431 "),
+          "a head one byte longer is refused 431");
     check(http_exchange("DELETE /api/temp HTTP/1.1\r\nConnection: close\r\n\r\n")
                   .find("Allow: GET, HEAD\r\n") != std::string::npos,
           "a method the node does not serve is refused 405, naming the ones it does");

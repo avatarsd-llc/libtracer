@@ -50,8 +50,12 @@ using tr::net::http_conn_t;
 using tr::net::http_request_t;
 using tr::testing::check;
 
-/** @brief Each connection's buffer: the longest request head. */
+/** @brief Each connection's buffer: a request head, and its response's head behind it. */
 constexpr std::size_t kBuf = 1024;
+/** @brief The header lines every request leaves room for. */
+constexpr std::size_t kRoom = 128;
+/** @brief The longest request head a connection takes. */
+constexpr std::size_t kHeadMax = kBuf - http_conn_t::kResponseRoom - kRoom;
 
 std::span<const std::byte> bytes_of(std::string_view s) {
     return {reinterpret_cast<const std::byte*>(s.data()), s.size()};
@@ -131,6 +135,8 @@ struct app_t {
             c.respond_pulled(200, 0, std::stoul(std::string(t.substr(5))));
         } else if (t == "/close") {
             c.respond(200, put(c, "Connection: close\r\n"), bytes_of("bye"));
+        } else if (t == "/close-list") {
+            c.respond(200, put(c, "Connection: keep-alive, Close\r\n"), bytes_of("bye"));
         } else if (t == "/headers") {
             a.empty_header = req.header("x-empty");
             a.absent_header = req.header("x-absent");
@@ -214,7 +220,7 @@ struct node_t {
     tr::net::http_handler_t handler{
         .head = &app_t::head, .more = &app_t::more, .closed = &app_t::on_closed, .ctx = &app};
     tr::net::wait_module_t wait;
-    tr::net::http_server_t<kBuf, Conns> http{wait, handler};
+    tr::net::http_server_t<kBuf, Conns, kRoom> http{wait, handler};
     tr::net::ws_server_transport_t ws{
         0, tr::net::ws_server_config_t{.wait = &wait, .http = http.seam()}};
     std::mutex sweep_m;
@@ -488,14 +494,17 @@ void test_limits() {
     }
     {
         client_t cl(node.port());
-        const std::string fits = get("/pulled", "X-Pad: " + std::string(kBuf - 119, 'p') + "\r\n");
-        check(fits.size() == kBuf - http_conn_t::kResponseRoom && cl.send(fits) &&
-                  cl.read().status == 200,
-              "a head that leaves the shortest response head's room is served");
+        const std::string fits =
+            get("/pulled", "X-Pad: " + std::string(kHeadMax - 45, 'p') + "\r\n");
+        check(fits.size() == kHeadMax && cl.send(fits) && cl.read().status == 200,
+              "a head that leaves exactly the header room and the response's room is served");
+        const std::lock_guard lock(node.app.m);
+        check(node.app.window == kRoom, "and its head window is the header room, whole");
     }
     {
         client_t cl(node.port());
-        const std::string over = get("/pulled", "X-Pad: " + std::string(kBuf - 118, 'p') + "\r\n");
+        const std::string over =
+            get("/pulled", "X-Pad: " + std::string(kHeadMax - 44, 'p') + "\r\n");
         check(cl.send(over) && cl.read().status == 431 && cl.closed_by_peer(),
               "one byte longer is refused 431 and closed");
     }
@@ -587,7 +596,7 @@ void test_windows() {
     client_t cl(node.port());
     client_t::resp_t r = (cl.send(get("/window")), cl.read());
     const std::size_t head = get("/window").size();
-    check(node.app.window == kBuf - http_conn_t::kResponseRoom - head,
+    check(node.app.window == kBuf - http_conn_t::kResponseRoom - head && node.app.window >= kRoom,
           "the head window is the buffer behind the request head, less the response's room");
     check(node.app.refused_overlong, "a respond past the window is refused, nothing sent");
     check(r.status == 200 && hv(r.head, "x-fill").value_or("").size() == node.app.window - 10,
@@ -608,6 +617,11 @@ void test_windows() {
     for (std::size_t i = 0; same && i < r.body.size(); ++i) same = r.body[i] == pattern(i);
     check(r.status == 200 && same, "and a 16 KiB chunked one, chunk by chunk");
     check(!cl.closed_by_peer(200), "the connection stays open");
+    r = (cl.send(get("/close-list")), cl.read());
+    check(r.status == 200 && r.body == "bye" &&
+              r.head.find("Connection") == r.head.rfind("Connection"),
+          "an application Connection list carrying close goes out once, unchanged");
+    check(cl.closed_by_peer(), "and closes the connection once the response is out");
 }
 
 void test_header_presence() {

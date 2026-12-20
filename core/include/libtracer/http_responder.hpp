@@ -26,8 +26,9 @@
  * responder draws no memory and the application stages nothing. A whole body is written from
  * the application's own memory, uncopied.
  *
- * **Bounds.** A request head is taken while it leaves room behind it for the shortest response
- * head, 74 bytes (@ref tr::net::http_conn_t::kResponseRoom); a longer one is answered 431. A
+ * **Bounds.** A request head is taken while it leaves room behind it for the application's
+ * header lines (`http_server_t`'s `HeaderRoom`) and the rest of the response head, 74 bytes
+ * (@ref tr::net::http_conn_t::kResponseRoom); a longer one is answered 431. A
  * malformed one (no target, a line with no header name or with space before its colon, a CR or
  * LF that is not part of a CRLF) is answered 400; each closes the connection. It speaks
  * HTTP/1.1 only: another version is a malformed request line. The WebSocket server's own
@@ -50,7 +51,9 @@
  * @ref tr::net::http_server_t::sweep , which closes a connection that waits too long for a
  * request head, or whose response the peer stops taking. Without it, an idle kept-alive
  * connection holds its record until the peer closes it, the application closes it, or
- * @ref tr::net::http_server_t takes it for a newcomer.
+ * @ref tr::net::http_server_t takes it for a newcomer. A connection awaiting the application's
+ * response is closed by a hang-up from its peer, a half-close included: a client that shuts
+ * its sending side after its request loses a response the application defers to its loop.
  */
 #pragma once
 
@@ -85,8 +88,9 @@ struct http_request_t {
 };
 
 /**
- * @brief The application's side of an HTTP connection: three callbacks and their context,
- *        shared by every connection it serves.
+ * @brief The application's side of an HTTP connection: three callbacks and their context, the
+ *        wait module its connections are served on, and the room each request leaves for its
+ *        response's header lines; shared by every connection it serves.
  *
  * Every callback runs on the wait module's driving thread, in-call, and must not block. A
  * callback may close the connection it was called for (@ref http_conn_t::close): the close
@@ -114,6 +118,12 @@ struct http_handler_t {
     more_fn more = nullptr;     /**< @brief Needed only for a pulled response body. */
     closed_fn closed = nullptr; /**< @brief Optional. */
     void* ctx = nullptr;        /**< @brief Passed back to each callback. */
+    /** @brief The module the connections are served on; required. @ref http_server_t sets it. */
+    wait_module_t* wait = nullptr;
+    /** @brief The bytes of header lines every awaited request leaves room for in
+     *         @ref http_conn_t::head_window : a request head that would leave less is answered
+     *         431. @ref http_server_t sets it from its `HeaderRoom`. */
+    std::uint16_t header_room = 0;
 };
 
 /**
@@ -151,21 +161,29 @@ class http_conn_t {
 
     /**
      * @brief Serve socket @p fd , whose first @p request head was read already (the raw-HTTP
-     *        seam's call): it is answered now, if it is whole, then the socket goes on @p wait .
+     *        seam's call): it is answered now, if it is whole, then the socket goes on the
+     *        handler's wait module.
      *
      * The socket is the connection's from here on (@ref fd), and it closes it. The record must
-     * be closed (`!open()`); @p handler and @p wait must outlive the connection.
+     * be closed (`!open()`); @p handler must outlive the connection, and its `header_room` plus
+     * @ref kResponseRoom must leave room for a request head in the buffer. Bytes the client
+     * sent behind the first head, inside the seam's read, are dropped: a client that pipelines
+     * its second request that early waits for the idle deadline.
      */
-    void adopt(wait_module_t& wait, const http_handler_t& handler, int fd,
-               std::span<const std::byte> request) noexcept;
+    void adopt(const http_handler_t& handler, int fd, std::span<const std::byte> request) noexcept;
 
     /**
      * @brief Where the application writes the header lines of the response it is about to
      *        make (each ending in CRLF; no framing header): a span of the connection's buffer,
      *        behind the request head, empty when no response is awaited.
      *
-     * Valid until the response is made or the connection closes. In the head callback the
-     * request's views stay valid beside it, so a line can be derived from them.
+     * On an awaited request it holds at least the handler's `header_room` bytes, since a head
+     * that would leave less is refused 431 before the application sees it. Valid until the
+     * response is made or the connection closes. In the head callback the request's views stay
+     * valid beside it, so a line can be derived from them. An application that writes more
+     * than the guaranteed room checks `size()` first; one whose @ref respond is refused still
+     * owes an answer or a @ref close , since a connection awaiting its response is never
+     * closed by @ref sweep .
      */
     [[nodiscard]] std::span<char> head_window() noexcept {
         const bool awaited = phase_ == phase_t::AWAIT && (flags_ & kResponded) == 0;
@@ -275,6 +293,10 @@ class http_conn_t {
     /** @brief Record the response; write it unless one of the callbacks is running. */
     bool start(std::uint16_t status, std::size_t header_bytes, std::span<const std::byte> body,
                std::size_t length) noexcept;
+    /** @brief The longest request head the buffer takes: what leaves the response its room. */
+    [[nodiscard]] std::size_t head_max() const noexcept {
+        return cap_ - kResponseRoom - h_->header_room;
+    }
     /** @brief Read more of the request head into the buffer, never past its blank line. */
     read_end_t read_head(int fd) noexcept;
     /** @brief The head is in the buffer through @p end (npos: not yet): parse it, or refuse
@@ -296,8 +318,7 @@ class http_conn_t {
 
     wait_source_t src_{};               /**< @brief The socket's registration. */
     std::byte* buf_;                    /**< @brief The connection's one buffer, of `cap_` bytes. */
-    wait_module_t* wait_ = nullptr;     /**< @brief The module it is served on. */
-    const http_handler_t* h_ = nullptr; /**< @brief The application's callbacks. */
+    const http_handler_t* h_ = nullptr; /**< @brief The application's callbacks and module. */
     std::span<const std::byte> body_{}; /**< @brief The body bytes left to write. */
     std::size_t out_left_ = 0;          /**< @brief Body bytes still to pull, or kChunked. */
     std::uint64_t since_ = kUnseen;     /**< @brief The @ref sweep stamp of the current phase. */
@@ -338,17 +359,29 @@ class http_conn_storage_t : private detail::http_buffer_t<Bytes>, public http_co
  * @brief @p Conns connections of @p Bytes each, and the raw-HTTP seam that hands them out:
  *        the application's HTTP server, in its own memory.
  *
+ * Every request leaves @p HeaderRoom bytes of its connection's buffer for its response's header
+ * lines (@ref http_conn_t::head_window): the application states its longest header block once,
+ * and a request head longer than @p Bytes less @p HeaderRoom and
+ * @ref http_conn_t::kResponseRoom is answered 431.
+ *
  * A request the WebSocket server passes on takes a closed connection. With none closed it
  * takes an idle kept-alive one, which it closes first (no request of it is lost, and a
  * browser reopens it on its next request), so a browser that holds its connections open does
  * not starve the next client. With none idle it is answered 503 and closed.
  */
-template <std::size_t Bytes, std::size_t Conns>
+template <std::size_t Bytes, std::size_t Conns, std::size_t HeaderRoom>
 class http_server_t {
+    static_assert(Bytes >= http_conn_t::kResponseRoom + HeaderRoom + 64,
+                  "the buffer leaves a request head at least 64 B beside its response's room");
+
    public:
-    /** @brief Serve through @p handler on @p wait ; both must outlive the server. */
-    http_server_t(wait_module_t& wait, const http_handler_t& handler) noexcept
-        : wait_(wait), handler_(handler) {}
+    /** @brief Serve through @p handler 's callbacks on @p wait , which must outlive the
+     *         server; the server keeps its own copy of @p handler , with `wait` and
+     *         `header_room` set. */
+    http_server_t(wait_module_t& wait, const http_handler_t& handler) noexcept : handler_(handler) {
+        handler_.wait = &wait;
+        handler_.header_room = HeaderRoom;
+    }
     /** @brief The seam to set as `ws_server_config_t::http`. */
     [[nodiscard]] ws_http_seam_t seam() noexcept { return {.fn = &serve, .ctx = this}; }
     /** @brief The connections, for the application's per-connection setup (`user`). */
@@ -371,16 +404,15 @@ class http_server_t {
         auto& self = *static_cast<http_server_t*>(ctx);
         http_conn_t* idle = nullptr;
         for (http_conn_t& c : self.conns_) {
-            if (!c.open()) return c.adopt(self.wait_, self.handler_, fd, request);
+            if (!c.open()) return c.adopt(self.handler_, fd, request);
             if (c.idle()) idle = &c;
         }
         if (idle == nullptr) return http_conn_t::refuse_busy(fd);
         idle->close();
-        idle->adopt(self.wait_, self.handler_, fd, request);
+        idle->adopt(self.handler_, fd, request);
     }
 
-    wait_module_t& wait_;                                   /**< @brief Where they are served. */
-    const http_handler_t& handler_;                         /**< @brief The application. */
+    http_handler_t handler_; /**< @brief The application's, with the module and the room. */
     std::array<http_conn_storage_t<Bytes>, Conns> conns_{}; /**< @brief The connections. */
 };
 

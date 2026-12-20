@@ -45,11 +45,19 @@ bool send_text(int fd, std::string_view text) noexcept {
     return detail::socket_send(fd, msg) == static_cast<ssize_t>(text.size());
 }
 
+/** @brief Whether a Connection value carries `close`, anywhere in its list and in any case.
+ *         Lower case is the ASCII letter with bit 5 set. */
+bool says_close(std::string_view value) noexcept {
+    return !std::ranges::search(value, std::string_view{"close"}, {}, [](char c) {
+                return static_cast<char>(c | 0x20);
+            }).empty();
+}
+
 }  // namespace
 
 http_conn_t::~http_conn_t() {
     if (phase_ == phase_t::CLOSED) return;
-    wait_->detach(src_);
+    h_->wait->detach(src_);
     ::close(src_.fd.exchange(-1));
 }
 
@@ -58,9 +66,8 @@ void http_conn_t::refuse_busy(int fd) noexcept {
     ::close(fd);
 }
 
-void http_conn_t::adopt(wait_module_t& wait, const http_handler_t& handler, int fd,
+void http_conn_t::adopt(const http_handler_t& handler, int fd,
                         std::span<const std::byte> request) noexcept {
-    wait_ = &wait;
     h_ = &handler;
     src_.fire = &fire;
     src_.ctx = this;
@@ -72,10 +79,10 @@ void http_conn_t::adopt(wait_module_t& wait, const http_handler_t& handler, int 
     // Answered before the attach, so nothing else runs this record meanwhile; any interest
     // it sets is kept, and the attach registers it. Bytes past the room a head may take are
     // never needed: a head that ends inside it is served, and one that does not is refused.
-    fill_ = static_cast<std::uint16_t>(std::min(request.size(), cap_ - kResponseRoom));
+    fill_ = static_cast<std::uint16_t>(std::min(request.size(), head_max()));
     std::memcpy(buf_, request.data(), fill_);
     take_head(as_text({buf_, fill_}).find("\r\n\r\n"));
-    if (phase_ != phase_t::CLOSED && !wait.attach(src_)) close();
+    if (phase_ != phase_t::CLOSED && !h_->wait->attach(src_)) close();
 }
 
 void http_conn_t::close() noexcept {
@@ -87,7 +94,7 @@ void http_conn_t::close() noexcept {
         out_left_ = 0;
         return;
     }
-    wait_->detach(src_);
+    h_->wait->detach(src_);
     phase_ = phase_t::CLOSED;
     if (h_->closed != nullptr) h_->closed(h_->ctx, *this);
     ::close(src_.fd.exchange(-1));
@@ -139,8 +146,7 @@ bool http_conn_t::start(std::uint16_t status, std::size_t header_bytes,
 read_end_t http_conn_t::read_head(int fd) noexcept {
     // Looked at first, then taken through the blank line only: whatever follows stays on the
     // socket until this request is answered.
-    const ssize_t n =
-        ::recv(fd, buf_ + fill_, cap_ - kResponseRoom - fill_, MSG_PEEK | MSG_DONTWAIT);
+    const ssize_t n = ::recv(fd, buf_ + fill_, head_max() - fill_, MSG_PEEK | MSG_DONTWAIT);
     if (n <= 0) return read_end_of(n);
     const std::size_t end = as_text({buf_, fill_ + static_cast<std::size_t>(n)}).find("\r\n\r\n");
     const std::size_t take = end == npos ? static_cast<std::size_t>(n) : end + 4 - fill_;
@@ -153,7 +159,7 @@ read_end_t http_conn_t::read_head(int fd) noexcept {
 
 void http_conn_t::take_head(std::size_t end) noexcept {
     if (end != npos) return parse_head(end + 4);
-    if (fill_ == cap_ - kResponseRoom) fail(431);
+    if (fill_ == head_max()) fail(431);
 }
 
 void http_conn_t::parse_head(std::size_t size) noexcept {
@@ -188,13 +194,8 @@ void http_conn_t::parse_head(std::size_t size) noexcept {
         body += 2 * static_cast<std::size_t>(ws::equals_lower(name, "transfer-encoding")) +
                 static_cast<std::size_t>(cl) + static_cast<std::size_t>(cl && value != "0");
         // `close` anywhere in a Connection list closes once the response is out (closing
-        // early is always safe). Lower case is the ASCII letter with bit 5 set.
-        flags_ |= ws::equals_lower(name, "connection") &&
-                          !std::ranges::search(value, std::string_view{"close"}, {},
-                                               [](char c) { return static_cast<char>(c | 0x20); })
-                               .empty()
-                      ? kClose
-                      : 0;
+        // early is always safe).
+        flags_ |= ws::equals_lower(name, "connection") && says_close(value) ? kClose : 0;
         // No colon (npos) and no name (0) are the two values `colon - 1` wraps past the line.
         bad = bad || colon - 1 >= text.size() || name.find_first_of(" \t") != npos;
     }
@@ -210,7 +211,7 @@ void http_conn_t::parse_head(std::size_t size) noexcept {
     // Reads pause until the response is out, so a request pipelined behind this one waits
     // on the socket. Inside the callback a response is only recorded, and a close only
     // marked: each runs once it returns.
-    wait_->pause_reads(src_, true);
+    h_->wait->pause_reads(src_, true);
     phase_ = phase_t::AWAIT;
     flags_ |= kInCall;
     h_->head(h_->ctx, *this, req);
@@ -221,7 +222,7 @@ void http_conn_t::parse_head(std::size_t size) noexcept {
 
 void http_conn_t::fail(std::uint16_t status) noexcept {
     // The request is spent: its head is overwritten from the front of the buffer.
-    wait_->pause_reads(src_, true);
+    h_->wait->pause_reads(src_, true);
     phase_ = phase_t::AWAIT;
     fill_ = 0;
     flags_ = kClose;
@@ -234,8 +235,8 @@ void http_conn_t::begin_write() noexcept {
     char* const at = reinterpret_cast<char*>(buf_);
     std::size_t used = head_end_ - fill_;
     std::memmove(at, at + fill_, used);
-    const bool app_close = ws::equals_lower(
-        ws::header_value({at + kStatusLine, used - kStatusLine}, "connection"), "close");
+    const bool app_close =
+        says_close(ws::header_value({at + kStatusLine, used - kStatusLine}, "connection"));
     const bool chunked = out_left_ == kChunked;
     std::array<char, 40> framing{{"Content-Length: "}};
     const std::to_chars_result len = std::to_chars(
@@ -279,7 +280,7 @@ void http_conn_t::flush() noexcept {
         if (n < 0) {
             // Full: the rest goes on the socket's writability. Anything else: it is gone.
             if (read_end_of(n) != read_end_t::DRAINED) return close();
-            return wait_->want_write(src_, true);
+            return h_->wait->want_write(src_, true);
         }
         flags_ |= kMoved;
         const std::size_t head = std::min(static_cast<std::size_t>(n), iov[0].iov_len);
@@ -322,12 +323,12 @@ bool http_conn_t::refill() noexcept {
 
 void http_conn_t::finish() noexcept {
     if ((flags_ & kClose) != 0) return close();
-    wait_->want_write(src_, false);
+    h_->wait->want_write(src_, false);
     phase_ = phase_t::HEAD;
     fill_ = 0;
     flags_ = 0;
     since_ = kUnseen;
-    wait_->pause_reads(src_, false);
+    h_->wait->pause_reads(src_, false);
 }
 
 }  // namespace tr::net
