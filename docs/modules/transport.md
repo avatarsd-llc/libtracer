@@ -719,6 +719,10 @@ past its deadline or one whose peer stopped taking its response:
 :members:
 ```
 
+```{doxygenenum} tr::net::http_close_t
+:project: libtracer
+```
+
 ```{doxygenclass} tr::net::http_conn_t
 :project: libtracer
 :members:
