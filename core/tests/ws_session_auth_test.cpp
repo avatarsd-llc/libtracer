@@ -961,6 +961,47 @@ void test_challenge_response_on_lwip() {
     module.wake();
     driver.join();
 }
+/** @brief #3207: N + 2 silent connections to a server with `max_peers = N` move
+ *         `peers_refused` by 2, the two closed at accept; the N held are untouched. */
+void test_cap_refusal_is_counted() {
+    std::printf("-- a refusal at the max_peers cap is counted in peers_refused\n");
+    constexpr std::size_t kN = 3;
+    app_t app;
+    tr::net::ws_server_config_t cfg = config_of(app);
+    cfg.max_peers = kN;
+    ws_server_transport_t server{0, cfg};
+    std::vector<int> fds;
+    for (std::size_t i = 0; i < kN + 2; ++i) fds.push_back(raw_connect(server.local_port()));
+    check(eventually([&] { return server.stats().peers_refused == 2; }),
+          "  the two past the cap are counted in peers_refused");
+    check(eventually([&] {
+              return std::ranges::count_if(fds, [](int fd) { return read_state(fd) == 0; }) == 2;
+          }),
+          "  and only those two are closed");
+    for (const int fd : fds) ::close(fd);
+}
+
+/** @brief A connection refused at accept while another is answered busy is counted once
+ *         each, in its own counter: `peers_refused` for the first, `busy_refused` for the
+ *         second (#3207). */
+void test_cap_and_busy_counted_apart() {
+    std::printf("-- refused at max_peers while max_sockets answers busy: one count each\n");
+    static constexpr std::string_view kBusy = "HTTP/1.1 503 Service Unavailable\r\n\r\n";
+    busy_server_t b{1, 2, kBusy};
+    check(b.served->upgraded(), "  the first connection is served");
+    const int pending = raw_connect(b.server->local_port());  // holds the second slot
+    const int capped = raw_connect(b.server->local_port());   // no slot left
+    check(eventually([&] { return b.server->stats().peers_refused == 1; }),
+          "  the one past max_peers is counted in peers_refused");
+    check(eventually([&] { return read_state(capped) == 0; }), "  and closed at accept");
+    (void)::send(pending, kUpgrade.data(), kUpgrade.size(), MSG_NOSIGNAL);
+    check(eventually([&] { return b.server->stats().busy_refused == 1; }),
+          "  the pending one, past max_sockets, is counted in busy_refused");
+    const auto st = b.server->stats();
+    check(st.peers_refused == 1 && st.busy_refused == 1, "  neither is counted twice");
+    ::close(pending);
+    ::close(capped);
+}
 }  // namespace
 
 int main() {
@@ -987,6 +1028,8 @@ int main() {
     test_busy_with_no_response();
     test_busy_larger_than_the_socket();
     test_max_sockets_at_max_peers();
+    test_cap_refusal_is_counted();
+    test_cap_and_busy_counted_apart();
     test_handed_off_socket_is_the_applications();
     test_handoff_races_the_sweep();
     return tr::testing::summary("ws_session_auth_test");

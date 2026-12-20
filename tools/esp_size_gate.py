@@ -121,7 +121,10 @@ TRANSPORT_ROWS = (
     # 8,316 -> 8,266 B (-50, #3208): the TCP server's session is made through the server's
     # session kind, and its make_session override and owning-pointer table code are gone.
     # Static RAM unchanged.
-    ("stream (TCP)", ("transport_tcp", "builtin_transport_tcp"), 8266, None),
+    # 8,266 -> 8,270 B (+4, #3207): the slot_server_t members after the new counter sit 4 B
+    # further on, and the TCP server's code reaching them encodes a longer offset. Static RAM
+    # unchanged.
+    ("stream (TCP)", ("transport_tcp", "builtin_transport_tcp"), 8270, None),
     # 8,896 -> 9,080 B (#2147): the poll loops give way to turn functions, the write-interest
     # arm and disarm, and the thread-per-link fallback's block.
     # 9,080 -> 9,262 B: #2751 teardown fix; follow-up #2801 buys back
@@ -198,7 +201,10 @@ TRANSPORT_ROWS = (
     # the request window while it owes its opening request and by the auth window after it,
     # each session's window chosen in the loop, and a first frame the io source cannot supply
     # is counted in dropped_tx before the session closes. Static RAM unchanged.
-    ("socket endpoint (shared by UDP and TCP)", ("posix_endpoint", "socket_send_lwip"), 11718,
+    # 11,718 -> 11,736 B (+18, #3207): a connection closed at accept because no slot was free
+    # is counted in peers_refused, and the slot_server_t members after the new counter sit 4 B
+    # further on, which a few loads encode longer. Static RAM unchanged.
+    ("socket endpoint (shared by UDP and TCP)", ("posix_endpoint", "socket_send_lwip"), 11736,
      None),
     ("CAN (transport_can + TWAI link)", ("transport_can", "twai_link", "socketcan_link_stub"),
      None, "compiled, not linked: full_node creates no CAN connection, so --gc-sections drops it"),
