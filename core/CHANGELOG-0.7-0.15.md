@@ -2048,7 +2048,7 @@ Releases 0.16.0 and later are in [CHANGELOG-0.16-0.23.md](CHANGELOG-0.16-0.23.md
   not be registered, and then declares nothing.
 - **`graph::vertex_t::fill()`, `mark_unregistered()` and `add_child()` are `private` — the
   map-lock mutators belong to `graph_t`, and the compiler now says so**
-  ([#867](https://github.com/avatarsd-llc/libtracer/issues/867), ruling 2). All three mutate
+  ([#867](https://github.com/avatarsd-llc/libtracer/issues/867) ruling 2). All three mutate
   state whose invariant is "written only under `graph_t`'s UNIQUE map lock" — the registration
   identity, the placeholder bit and the Composite child list — yet all three sat in `vertex_t`'s
   first `public:` block, so any caller holding a `vertex_t*` could stamp an identity, retire a
