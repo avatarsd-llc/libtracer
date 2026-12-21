@@ -14,6 +14,183 @@ reference implementation is pre-1.0; the first cut release is `[0.3.0]`, in [CHA
 
 ## [Unreleased]
 
+## [0.24.1] — 2026-12-21
+
+### Added
+
+- **An HTTP/1.1 responder on the WebSocket server's raw-HTTP seam (#3194, a node's pages and calls
+  on the WebSocket port).** `http_responder.hpp`: `http_conn_t` takes the socket and first request
+  head the seam hands over, and serves the connection on the same `wait_module_t` with no thread
+  of its own. Its one buffer, sized at compile time (`http_conn_storage_t<Bytes>`, 128 to 65535
+  bytes), holds the request head, the response head and each pulled piece of the body. The
+  application writes its header lines into `head_window()` and passes their length to `respond` or
+  `respond_pulled`; every request leaves that window at least `http_handler_t::header_room` bytes
+  (`http_server_t`'s `HeaderRoom`), since a request head that would leave less than it plus the
+  rest of the response head (`kResponseRoom`, 74 bytes) is answered 431. `http_handler_t` also
+  names the connections' `wait_module_t`. `http_handler_t::more` writes each pulled piece into a
+  window of the same buffer, so the application stages nothing and the responder draws no memory;
+  a whole body passed to `respond` is sent from the application's memory, uncopied. A malformed
+  head (no target, a bare CR or LF, a line with no name or with space before its colon) is
+  answered 400. Requests carry no body: one that declares a body (any Transfer-Encoding line, or
+  any Content-Length but a single `0`) is answered 413 with `Connection: close` and the connection
+  closes, the body unread. The method is the application's to judge. A 204 or 304 goes out with no
+  framing header and no body; a HEAD is answered with its GET's call, and only the head is sent,
+  framing unchanged, the body neither sent nor pulled. Connections are kept alive between requests
+  unless a `Connection` list carries `close`. A callback may `close()` its own connection, to drop
+  a request unanswered or stop a pulled body: the close runs once the callback returns. `fd()`
+  names the connection's socket from `adopt` through its `closed` callback.
+  `http_request_t::header` answers `std::nullopt` for a header not sent and an empty view for one
+  sent empty. `http_server_t<Bytes, Conns, HeaderRoom>` is a fixed pool of connections and the
+  seam that hands them out: a newcomer takes a closed connection, else an idle kept-alive one,
+  else it is answered 503. The responder reads no clock: `http_server_t::sweep(now, idle_deadline,
+  stall_deadline)`, called on the driving thread with the application's own clock, closes a
+  connection that waited for a request head since before the idle deadline, or whose peer took no
+  byte of a response since before the stall deadline, and answers when it is due next.
+- **WebSocket server: a request window and a busy limit (#3199).** A connection that has not
+  completed its opening request (request line and headers) is closed with no response at its
+  own window, `config_t::kWsRequestWindow` (5 000 in the caller's clock units by default),
+  judged by the same `sweep(now, deadline)` as the auth window and counted in the new
+  `stats_t::request_expired`; a session past its request and owing its credential keeps the
+  auth window and `auth_expired`. `ws_server_config_t::max_sockets` and `busy_response` set
+  how many connections the server holds (served, pending, or still sending their request)
+  before the newest whose request completes is sent the application's busy response and
+  closed, counted in the new `stats_t::busy_refused`; no older connection or admitted session
+  is touched. The response is copied into one frame from the link's `io` source per refused
+  connection, so its limit is the smaller of 65,535 bytes and that source's largest block; a
+  connection whose response the source cannot hold is closed with none. What the client sent
+  past its request headers is read off before the close, a best effort against a stack that
+  resets a close with unread bytes. `max_sockets` at or above `max_peers` never acts.
+  `stats_t::peers_refused` counts only the admission hook's refusals. The library reads no
+  clock for either window.
+- **Stream servers count a connection refused at accept (#3207).** A socket the WebSocket or
+  TCP server closes at accept because no slot is free (`max_peers` reached, or the slot store
+  refused a new slot) is counted in `peers_refused`, beside the WebSocket server's admission
+  hook refusals; a connection answered busy past `max_sockets` stays in `busy_refused` alone.
+  `slot_server_t::peers_refused()` reads it on both servers;
+  `ws_server_transport_t::stats().peers_refused` is the same count. No admitted peer is ever
+  evicted for a newcomer. `peer_stats_t` documents that it carries no time: an application
+  that wants a session's age stamps each `(slot, gen)` tenancy from its own clock.
+- **`ws::has_token` matches a token in a comma-separated header list (#3224, header lookup tells
+  absent from empty).** `ws_http.hpp`: whole tokens only, in any case and with any OWS, as RFC
+  9110 lists are read; `ws::upgrade_accepted` and the HTTP responder's `Connection: close` test
+  both use it.
+
+### Changed
+
+- **Self-heal's `stop()` is the same disarm as every link (#2815, self-heal stop disarm).**
+  `self_heal_link_t::stop()`, and `shut_down()` through it, shuts every socket down on any
+  thread and waits for nothing: the peer sees each connection close at once. It frees nothing.
+  The shut-down sockets and their file descriptors are freed by the next `sweep` (those no send
+  holds) or by the engine's destructor, which for a connection a `transport_vertex_t` owns runs
+  at `graph_t::collect()`.
+- **A peer's control lane holds 11 frames (#3197, AWAIT answers never displace a queued reply).**
+  `kEgressControlDepth` is 11: the replies of the one read a stalled WebSocket session may
+  leave waiting (3) plus an answer to every AWAIT it may park (`config_t::kMaxAwaitsPerLink`,
+  8), checked at compile time, so an AWAIT answered from a writer's thread while the session is
+  not reading never sheds the session's own read replies or AWAIT answers. A
+  `kMaxAwaitsPerLink` override above 8 fails to compile the WebSocket server. Forwarded records,
+  replies to requests from other links and link-wide sends share the lane with no such bound;
+  a full lane still sheds its oldest frame, counted. The ring is drawn only while a frame
+  waits, from the link's own source: a stalled peer's control lane holds up to 11 waiting
+  frames, each a copy of its reply (about 1 KiB for a 1 KiB READ reply), and a 60 B ring on a
+  32-bit target; a peer that keeps up holds none of it.
+- **A TCP server session's own replies are never shed while its reader stalls (#3210, TCP
+  server reply bound).** The TCP server takes the WebSocket server's shape: it reads a session
+  only while its egress is idle, at most twice per pass of the driver, and with no read-ahead,
+  so one read completes at most two records (each prefix is read alone, each body straight into
+  its segment with the next prefix). The replies one read leaves waiting, beside an answer to
+  each AWAIT the session has parked, always fit the control lane (`kEgressControlDepth`); a
+  `static_assert` checks the sum, so a `kMaxAwaitsPerLink` override above 9 fails to compile the
+  server. A lone small record costs two `recv` calls, one for its prefix and one for its body.
+  With a 1,152-byte read-ahead, one read completes every record it holds, and with the socket
+  nearly full the lane sheds the oldest replies, counted in `dropped_tx`; the read-ahead is
+  gone. A full control lane still sheds its oldest frame (ADR-0087 §2).
+
+- **`self_heal_link_t` documents that every send returns before the engine is destroyed
+  (#3201, self-heal send lifetime).** Documentation only; no signature or behaviour change. A
+  send the application makes directly on the engine, from any thread, must return before the
+  engine is destroyed; a frame the router routes already has. The destructor waits out its
+  sockets' receive threads and any dial they have in flight, not a call another thread is
+  still making.
+
+### Fixed
+
+- **An HTTP connection turns Nagle's algorithm off (#3224, TCP_NODELAY on raw-HTTP sockets).**
+  `http_conn_t::adopt` sets `TCP_NODELAY` on the socket the raw-HTTP seam hands over, on POSIX
+  and on lwIP, and a pulled response body asks the socket to hold each write for the next piece
+  (`MSG_MORE`), the response's last write going out unheld. Without it, a response written as a
+  head and then a body piece waits on the client's delayed ACK: about 40 ms per pulled response
+  on loopback. A WebSocket session keeps Nagle's algorithm, which merges a burst of small frames
+  into full segments; the TCP link sets `TCP_NODELAY` through the same setter.
+- **HTTP responder: a kept-alive connection stays open on lwIP (#3235).** A response with no
+  body view (a `HEAD`, a `204` or `304`, a response with no body, the first write of a pulled
+  one) closed its connection right after its head on an lwIP target, with no
+  `Connection: close`: the write handed lwIP an empty entry with no base, which lwIP's TCP
+  write refuses after queueing the head. The responder now passes only the entries that hold
+  bytes, as every other stream write already did.
+- **HTTP responder: closes without a reset (#3235).** A connection that closes once its
+  response is out (a refused request body, either side's `Connection: close`) ends its sending
+  side, then reads off and drops what the client still sends until the client's own end, or
+  until `http_server_t::sweep`'s idle deadline, so the client receives the whole response
+  instead of a reset. The busy `503`, an idle kept-alive connection taken for a newcomer, and
+  every other close end the sending side and drop what was already received first, without
+  waiting for more. `http_server_t` documents its sizing: give it at least as many
+  connections as a client opens in parallel (about six for a browser), or idle ones are
+  taken for each other's requests.
+- **HTTP responder: the closed callback hears why (#3235).** `http_handler_t::closed_fn_t`
+  takes a third argument, `tr::net::http_close_t`: `IDLE` or `STALL` (closed by
+  `http_server_t::sweep`), `EVICTED` (an idle connection taken for a newcomer), `BUSY` (the wait
+  module refused the socket), `PEER` (the client ended or broke the connection, or a write
+  failed), `APP` (`http_conn_t::close`), or `RESPONSE_CLOSE` (closed once its response was out).
+  The socket is still open in the callback, so the error behind a `PEER` can be read there.
+- **HTTP responder: a begun head is judged by the stall deadline, and the connection idle
+  longest goes first (#3239).** A connection whose next request head has begun is now judged by
+  `http_server_t::sweep`'s stall deadline, from the head's first bytes, and closed as `STALL`
+  (it was already never taken for a newcomer). When the pool is full, a newcomer takes the idle
+  connection idle longest as of the last `sweep`, by the stamp it keeps, instead of whichever
+  was found last; with none idle it is answered `503`. A flood of slow request heads therefore
+  meets `503`s and stall closes, and never takes the record of a client being served.
+
+### Changed (breaking)
+
+- **The self-heal engine owns no thread (#2304, self-heal without a worker thread).**
+  `self_heal_link_t` runs each transition on the thread that makes it: an op, a binding, the
+  application's `sweep(now, deadline)`, or a socket's own report on the wait. A dial starts a
+  connect and returns, so a dormant or backing-off link costs no wakeup at all.
+  - `acquire()`, `release()` and `born()` answer `std::optional<link_state_t>`: the state the
+    caller writes to the connection vertex once its own lock is down. The caller then calls
+    `born()` for the next one, until it answers none. `transport_vertex_t` does this for every
+    connection it owns.
+  - `liveness_publish_fn_t` answers `bool`: false when the calling thread cannot write (it holds
+    the owner's lock), and the engine keeps the state for its next publish.
+  - `connect_timeout` bounds a dial in flight on the application's clock: `sweep` stamps
+    `now + connect_timeout` for it, and a call at or past that abandons it as a failed attempt.
+  - The engine destroys a dead socket in `sweep`, called off a callback thread, or at its
+    teardown. A socket the last release closes is shut down at once.
+  - The constructor takes no thread-stack source.
+- **A stream server keeps one pointer per slot and no per-session name (#3208, a TCP server peer
+  within the NARROW 256 B budget).** A TCP server peer reads 248 B on x86-64 and a WebSocket
+  server peer 360 B; the link object is the same size. The slot table keeps one pointer per
+  session, and how a session is made and unmade is recorded once per server: a server derived
+  from `tr::net::slot_server_t` passes `slot_server_t::kind_of<session_t>()` to its constructor,
+  and the `make_session()` variance point is gone; the session class is constructed as
+  `session_t(slot_server_t&)`. A session keeps no name: `session_base_t::name` and `name_view()`
+  are gone, and the `p<slot>~<gen>` name is the session's `handle` spelled out wherever it is
+  needed (`peer_name`). A name given to `peer_link`, `peer_route` or `close_peer` is read back
+  to its handle, so the lookup is one slot rather than a walk. A name `enumerate_peers` hands
+  its visitor is valid during that call only, for every bus link, the TCP and WebSocket servers
+  included: a visitor of either server that keeps the name past the call keeps a copy.
+- **`ws::header_value` answers `std::optional<std::string_view>` (#3224, header lookup tells
+  absent from empty).** A header not sent is `std::nullopt`, and one sent with no value is an
+  empty view; no null-`data()` sentinel is part of the contract. A caller that only wants the
+  value writes `.value_or("")`. `http_request_t::header` returns it unchanged.
+
+### Removed (breaking)
+
+- **`kSelfHealWorkerStackBytes` is removed (#2304, self-heal without a worker thread).** The
+  self-heal engine has no thread to size. Nothing reads a binding of it in an override
+  fragment: delete the line.
+
 ## [0.24.0] — 2026-12-19
 
 ### Added

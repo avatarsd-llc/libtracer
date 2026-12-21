@@ -10,6 +10,26 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.24.1] — 2026-12-21
+
+### Added
+
+- **`CONFIG_LIBTRACER_INSTRUMENT_COUNTERS` binds `kInstrumentCounters` on an ESP image (#3185).**
+  Off by default. A bench image turns it on to read `graph_t::target_canonical_resolves` and
+  `graph_t::ancestor_walks` on the chip; the new `delivery_bench` example does, to show its
+  measured deliveries never re-resolve their target. A shipped image leaves it off.
+- **`CONFIG_LIBTRACER_WS_SERVER_REQUEST_WINDOW_MS` (#3199, WebSocket request window).** How
+  long a WebSocket server connection may take to complete its opening request, in ms, judged
+  through `ws_server_transport_t::sweep`; default 5000. Binds
+  `tr::graph::config_t::kWsRequestWindow`. `CONFIG_LIBTRACER_WS_SERVER_AUTH_WINDOW_MS`
+  bounds only a session that owes its credential.
+
+### Removed
+
+- **`CONFIG_LIBTRACER_SELF_HEAL_WORKER_STACK` is removed (#2304, self-heal without a worker
+  thread).** The link-liveness engine owns no thread, so an engine-managed connection draws no
+  task stack. Drop the option from `sdkconfig.defaults`.
+
 ## [0.24.0] — 2026-12-19
 
 ### Changed

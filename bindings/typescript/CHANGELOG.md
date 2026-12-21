@@ -7,6 +7,24 @@ versioning/publish strategy.
 
 ## [Unreleased]
 
+## [0.24.1] — 2026-12-21
+
+### Changed (breaking)
+
+- **`FwdRequest.dst` is now `string[] | Uint8Array` (#3186, compact-path writes).** A
+  `Uint8Array` is a packed body sent verbatim and unvalidated. Code that reads `req.dst` as
+  `string[]` must narrow it first.
+
+### Changed
+
+- **`write` addresses a path by the compact element it learned (#3186, RFC-0029 §6.2, §6.3).**
+  A write's acknowledgement carries the target's `(index, generation)` PAIR in its `src`; the
+  client keeps that chain per path and spells the next write's `dst` with it. On `NOT_FOUND` it
+  drops the chain and sends the same write once more by the canonical path, whose acknowledgement
+  teaches the chain again. The new `learnedChain(src, limit)` reads a chain from a reply's
+  `src`; it is `null` unless the chain carries a PAIR, knows every escape, tiles its body, and is
+  shorter than `limit` (the canonical body). `PAIR_ESCAPE_KIND` (`0x16`) is exported.
+
 ## [0.24.0] — 2026-12-19
 
 ### Changed

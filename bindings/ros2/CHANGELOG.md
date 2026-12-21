@@ -18,6 +18,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.24.1] — 2026-12-21
+
+No `rmw_tracer`-specific changes. Released in lockstep with core 0.24.1 (see core's 0.24.1 section).
+
 ## [0.24.0] — 2026-12-19
 
 No `rmw_tracer`-specific changes. Released in lockstep with core 0.24.0 (see core's 0.24.0 section).
