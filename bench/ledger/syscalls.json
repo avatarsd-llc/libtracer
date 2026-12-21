@@ -20,9 +20,10 @@
       "arm": "tcp-relay-srv",
       "metric": "syscalls@64",
       "payload": 64,
-      "value": 3,
+      "value": 4,
       "goal": null,
-      "moved_by": "#2137 (seeded from the peer-cost study)"
+      "moved_by": "#3210 (TCP server reply bound: no read-ahead, so a lone small record is read as its prefix, then its body)",
+      "waiver": "one more recv for a lone small record: the control-lane bound (#3210) reads with no read-ahead, so a record of at most 1 KiB takes its prefix and its body in two reads; a batched read that keeps the bound is tracked in #3244"
     },
     {
       "id": "tcp-relay-srv @1024",
@@ -31,9 +32,10 @@
       "arm": "tcp-relay-srv",
       "metric": "syscalls@1024",
       "payload": 1024,
-      "value": 3,
+      "value": 4,
       "goal": null,
-      "moved_by": "#2137 (seeded from the peer-cost study)"
+      "moved_by": "#3210 (TCP server reply bound: no read-ahead, so a lone small record is read as its prefix, then its body)",
+      "waiver": "one more recv for a lone small record: the control-lane bound (#3210) reads with no read-ahead, so a record of at most 1 KiB takes its prefix and its body in two reads; a batched read that keeps the bound is tracked in #3244"
     },
     {
       "id": "tcp-relay-srv @4096",
@@ -64,9 +66,10 @@
       "arm": "tcp-relay-cli",
       "metric": "syscalls@64",
       "payload": 64,
-      "value": 3,
+      "value": 4,
       "goal": null,
-      "moved_by": "#2137 (seeded from the peer-cost study)"
+      "moved_by": "#3210 (TCP server reply bound: no read-ahead, so a lone small record is read as its prefix, then its body)",
+      "waiver": "one more recv for a lone small record: the control-lane bound (#3210) reads with no read-ahead, so a record of at most 1 KiB takes its prefix and its body in two reads; a batched read that keeps the bound is tracked in #3244"
     },
     {
       "id": "tcp-relay-cli @1024",
@@ -75,9 +78,10 @@
       "arm": "tcp-relay-cli",
       "metric": "syscalls@1024",
       "payload": 1024,
-      "value": 3,
+      "value": 4,
       "goal": null,
-      "moved_by": "#2137 (seeded from the peer-cost study)"
+      "moved_by": "#3210 (TCP server reply bound: no read-ahead, so a lone small record is read as its prefix, then its body)",
+      "waiver": "one more recv for a lone small record: the control-lane bound (#3210) reads with no read-ahead, so a record of at most 1 KiB takes its prefix and its body in two reads; a batched read that keeps the bound is tracked in #3244"
     },
     {
       "id": "tcp-relay-cli @4096",

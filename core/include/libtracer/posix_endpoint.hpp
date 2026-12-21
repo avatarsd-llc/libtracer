@@ -1549,7 +1549,8 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
      * its framing draws (ADR-0087 §1) rather than through a chunk of this tier's. Runs on
      * the driving thread with no transport lock held. It reads only while the session's
      * egress holds no frame (#3154): a frame held for the socket pauses its reads, so the
-     * peer's requests wait in TCP, never as replies shed here.
+     * peer's requests wait in TCP, never as replies shed here. Each server's reads go through
+     * @ref read_pass , which also waits out an egress busy on another thread.
      *
      * @param s  The slot whose socket polled readable.
      * @param fd Its socket.
@@ -1557,6 +1558,34 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
      *         the caller tears it down, counting @ref read_end_t::FAILED as a socket error.
      */
     [[nodiscard]] virtual read_end_t on_readable(session_base_t& s, int fd) = 0;
+
+    /** @brief The most reads one pass of the driver makes of a session, so one busy peer
+     *         cannot hold the driver (#3154). Fairness only: each read starts on an idle
+     *         egress. */
+    static constexpr int kReadsPerPass = 2;
+
+    /**
+     * @brief One pass of @p s 's reads, the shape every stream server's @ref on_readable takes
+     *        (#3154, #3197): at most @ref kReadsPerPass calls of @p read , each only while the
+     *        session's egress is idle (no writer, no frame waiting).
+     *
+     * A session's own replies wait in its control lane while the socket is full or another
+     * sender holds its writer role, so a read that starts only on an idle egress leaves at most
+     * one read's replies waiting. An egress busy on another thread pauses the session's reads on
+     * the wait until that writer lets it go idle; the peer's requests wait in TCP meanwhile.
+     *
+     * @param read One read of the session's socket, framed: its frame ingress's `read`.
+     * @return How the last read ended, or @ref read_end_t::DRAINED for reads paused.
+     */
+    template <class Read>
+    [[nodiscard]] read_end_t read_pass(session_base_t& s, Read&& read) {
+        read_end_t got = read_end_t::MORE;
+        for (int reads = 0; got == read_end_t::MORE && reads < kReadsPerPass; ++reads) {
+            if (s.egress.busy() && pause_reads_while_busy(s, s.egress)) return read_end_t::DRAINED;
+            got = read();
+        }
+        return got;
+    }
 
     /**
      * @brief Reset the slot's protocol buffers as it is recycled (teardown side).

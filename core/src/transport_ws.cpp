@@ -49,10 +49,6 @@ namespace {
  */
 constexpr int kFramesPerRead = 1 + static_cast<int>(ws::kMaxClientFrameHeader / (2 + 4));
 
-/** @brief The most reads one pass of the driver makes of a session, so one busy peer cannot
- *         hold the driver (#3154). Fairness only: each read starts on an idle egress. */
-constexpr int kReadsPerPass = 2;
-
 // Each read starts only on an idle egress, so the session's own read replies waiting in the
 // control lane are at most one read's. Beside them, one answer per AWAIT the session has
 // parked, which a writer's thread produces whenever the awaited vertex changes. Both fit, so
@@ -484,21 +480,11 @@ read_end_t ws_server_transport_t::on_readable(session_base_t& base, int fd) {
     framing_t end{*this, s, s.frame, s.assembler};
     ws_framing_t<framing_t> framing{end};
     // Past the 101, frame ingress reads each header first and each body straight into its
-    // exact segment (ADR-0087 §1). Each request is answered on this thread, and its reply
-    // waits in the control lane while the socket is full or another sender holds the
-    // session's writer role. So a read starts only while the egress is idle (no writer, no
-    // frame waiting), and one read completes at most kFramesPerRead frames, which that lane
-    // always has room for, beside an answer to each AWAIT the session has parked (#3197): the
-    // session's own read replies and AWAIT answers are never shed. One busy peer takes at most
-    // kReadsPerPass reads of the driver; the rest waits for the next pass, and in TCP meanwhile
-    // (#3154). An egress busy on another thread pauses the session's reads on the wait until that
-    // writer lets the egress go idle.
-    read_end_t got = read_end_t::MORE;
-    for (int reads = 0; got == read_end_t::MORE && reads < kReadsPerPass; ++reads) {
-        if (s.egress.busy() && pause_reads_while_busy(s, s.egress)) return read_end_t::DRAINED;
-        got = s.ingress.read(fd, *backend_, framing);
-    }
-    return got;
+    // exact segment (ADR-0087 §1). Each read starts on an idle egress (read_pass) and completes
+    // at most kFramesPerRead frames, which the control lane always has room for, beside an
+    // answer to each AWAIT the session has parked (#3197): the session's own read replies and
+    // AWAIT answers are never shed.
+    return read_pass(s, [&] { return s.ingress.read(fd, *backend_, framing); });
 }
 
 read_end_t ws_server_transport_t::read_handshake(session_t& s, int fd) {

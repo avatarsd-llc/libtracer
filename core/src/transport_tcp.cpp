@@ -19,6 +19,7 @@
 #include <utility>
 
 #include "libtracer/byteorder.hpp"
+#include "libtracer/config.hpp"
 #include "libtracer/frame_ingress.hpp"
 #include "libtracer/iov_table.hpp"
 #include "libtracer/length_prefix_framer.hpp"
@@ -30,6 +31,22 @@ namespace {
 
 /** @brief The u32-LE length prefix (transport framing) — the framer's, shared verbatim. */
 constexpr std::size_t kPrefixBytes = length_prefix_framer_t::kPrefixBytes;
+
+/**
+ * @brief The most records one server read completes with no read-ahead (#3210): the body in
+ *        progress, then the next prefix, which the prefix slot holds whole and which completes
+ *        a record of its own when it declares an empty body. A request is answered on this
+ *        thread, so these are the most replies one read leaves waiting in the control lane.
+ */
+constexpr int kFramesPerRead = 2;
+
+// Each read starts only on an idle egress, so a session's own read replies waiting in the
+// control lane are at most one read's. Beside them, one answer per AWAIT the session has
+// parked, which a writer's thread produces whenever the awaited vertex changes. Both fit, so
+// neither sheds the other (#3197, #3210).
+static_assert(kFramesPerRead + static_cast<int>(graph::config_t::kMaxAwaitsPerLink) <=
+                  kEgressControlDepth,
+              "one read's replies and the session's AWAIT answers must fit the control lane");
 
 /**
  * @brief The gathered `[u32-LE prefix, spans...]` record EVERY stream sender
@@ -360,9 +377,10 @@ struct tcp_server_transport_t::session_t : slot_server_t::session_base_t {
     /** @brief A fresh slot of @p server (its @ref slot_server_t::session_kind_t), its directed
      *         facade wired to it. */
     explicit session_t(slot_server_t& /*server*/) noexcept { endpoint.slot_ = this; }
-    /** @brief Frame ingress (ADR-0087 §1, #2141): no stream buffer, the body lands in its
-     *         segment. */
-    frame_ingress_t<kPrefixBytes> ingress;
+    /** @brief Frame ingress (ADR-0087 §1, #2141) with no read-ahead: each prefix is read
+     *         alone, and each body straight into its segment with the next prefix, so one read
+     *         completes at most kFramesPerRead records (#3210). */
+    frame_ingress_t<kPrefixBytes, 0> ingress;
     peer_endpoint_t endpoint; /**< @brief The directed facade `peer_link` returns. */
 };
 
@@ -501,8 +519,10 @@ read_end_t tcp_server_transport_t::on_readable(session_base_t& base, int fd) {
         delivering_ = {};
     });
     // Frame ingress reads each prefix first and each body straight into its exact segment
-    // (ADR-0087 §1); false is a peer that closed, a read error, or a desynced stream.
-    return s.ingress.read(fd, *backend_, framing);
+    // (ADR-0087 §1). Each read starts on an idle egress (read_pass) and completes at most
+    // kFramesPerRead records, which the control lane always has room for beside an answer to
+    // each AWAIT the session has parked: the session's own replies are never shed (#3210).
+    return read_pass(s, [&] { return s.ingress.read(fd, *backend_, framing); });
 }
 
 }  // namespace tr::net
