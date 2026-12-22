@@ -20,14 +20,14 @@ question a host-side operation asks before it touches a byte.
   no byte-mover, so `mem::transfer` declines it — and it declines it for the *space* tag, which
   is the same refusal a real device link gets. Every verdict on this page is deterministic in a
   stock build with no accelerator present.
-- **The real device backend is a `backends/`-tier module.** It registers its own transfer hook
+- **The real device backend is a `cpp/backends/`-tier module.** It registers its own transfer hook
   through `register_device_backend`; core assigns the space and nothing else. That tiering is
   why this example needs no CUDA and takes no skip.
 - **Nothing here is conditional** — the target builds and runs under every CI leg.
 
 ## Source
 
-```{literalinclude} /core/examples/view_device_rope.cpp
+```{literalinclude} /cpp/core/examples/view_device_rope.cpp
 :language: cpp
 :linenos:
 ```

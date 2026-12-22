@@ -55,7 +55,7 @@ check runs on the arena-rooted archives only; it is not a gate for that image.
 
 CI gates two archives: ``cortex-m0`` (the required-module archive
 ``tools/cortexm0_footprint.py --archive-out`` writes) and ``esp32c6`` (the ESP-IDF component
-archive of ``integrations/esp-idf/examples/full_node``). ``--target`` only labels the messages.
+archive of ``cpp/integrations/esp-idf/examples/full_node``). ``--target`` only labels the messages.
 
 Usage::
 

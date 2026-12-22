@@ -32,7 +32,7 @@ and a policy for what happens when it overflows.
 
 ## Source
 
-```{literalinclude} /core/examples/route_reply_home.cpp
+```{literalinclude} /cpp/core/examples/route_reply_home.cpp
 :language: cpp
 :linenos:
 ```

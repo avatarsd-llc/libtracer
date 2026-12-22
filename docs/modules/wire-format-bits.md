@@ -5,7 +5,7 @@
 
 A byte-level tour of libtracer's TLV — the protobuf-encoding-guide view of the
 format. Every example is a **real frame**, reproducible with `tr::wire::encode`
-(`core/include/libtracer/frame.hpp`).
+(`cpp/core/include/libtracer/frame.hpp`).
 
 This page is **implementation-independent**. It describes the bytes any conformant
 implementation puts on the wire, in any language; it lives under `docs/modules/`
@@ -129,7 +129,7 @@ length byte, jump `1 + len`, repeat — no option decode and no header to constr
 A record carries no type byte and no option byte, which is the whole point: an
 address has exactly **one** spelling. And those 12 payload bytes are **exactly** the
 vertex-map key ([path](path.md); `path_t::key`,
-`core/include/libtracer/path.hpp`): the address on the wire and the address in
+`cpp/core/include/libtracer/path.hpp`): the address on the wire and the address in
 memory are the same bytes. `len == 0` is the reserved escape record
 (`00 <kind> <len> <bytes>`) — a forwarder steps over one, a key rejects it.
 
@@ -155,7 +155,7 @@ concatenated. A forwarding hop reads just the three leading headers **by offset*
 it strips the record `01 62` (`"b"`) from `dst` (shrinking it toward the target),
 prepends its own segment record for the inbound link to `src` (the return route), and sends the rest of the
 frame onward **untouched** — the payload bytes are never copied or re-encoded
-(`rebuild_fwd_forward`, `core/include/libtracer/fwd_frame_view.hpp`, emits two
+(`rebuild_fwd_forward`, `cpp/core/include/libtracer/fwd_frame_view.hpp`, emits two
 rebuilt headers and gathers every other region as an offset window into the source).
 When `dst` no longer starts with a link name, the frame has arrived: the terminus
 decodes it and applies the op.
@@ -198,7 +198,7 @@ a value to N subscribers is N refcount bumps rather than N copies.
 
 ## API reference
 
-Generated from `core/include/libtracer/tlv.hpp` by Doxygen.
+Generated from `cpp/core/include/libtracer/tlv.hpp` by Doxygen.
 
 ```{doxygenstruct} tr::wire::opt_t
 :project: libtracer

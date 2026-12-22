@@ -51,7 +51,7 @@ The steady-state forward hop takes **neither** seam: no `tlv_t` (offset-dispatch
 ## Consequences
 
 - **`bench_forward_heap`'s "0" is now precise**: zero allocations from the global heap *or* the node's `memory_resource` on the steady-state forward hop. Init/setup/terminus/host allocations are explicitly out of scope, measured by the armed window.
-- **Stage-2 signatures gain a defaulted `std::pmr::memory_resource*`** on `graph_t`/`fwd_router_t`/the connection-vertex/the terminus arena — additive, defaulted to `get_default_resource()`, so no existing caller changes. Public API note in `core/CHANGELOG.md` when it lands.
+- **Stage-2 signatures gain a defaulted `std::pmr::memory_resource*`** on `graph_t`/`fwd_router_t`/the connection-vertex/the terminus arena — additive, defaulted to `get_default_resource()`, so no existing caller changes. Public API note in `cpp/core/CHANGELOG.md` when it lands.
 - **New surface**: `wire::decode_into(span, memory_resource&)` (arena decode). The container seam itself needs **no new `tr::mem` class** — a standard `std::pmr::monotonic_buffer_resource` over a caller slab is the resource (see §2; the earlier "`pool_t`-backed adapter" is dropped — `pool_t`'s fixed-`segment_t`-slot shape does not fit `do_allocate`). `wire::decode(span)`, `mem_backend_t`, and `pool_t` are unchanged.
 - **One slab, whole stack**: a 16KB node constructs one static arena → feeds the segment pool and a container `memory_resource` → every libtracer allocation (segments, terminus trees, label tables) comes from it. Host-aligned by construction, boundable, no global heap dependency.
 
@@ -120,7 +120,7 @@ Every vertex but the root sits in exactly one parent's `children_->sorted`, so t
 costs **+4 B per vertex** — against a benefit measured at *~4 B of allocator header per vertex*. It
 pays exactly what it saves, and it additionally changes the ownership type of both `vertex_t` and
 `vertex_ext_t` at ~7 sites (a public API break) while a release deleter has no owner to run it,
-because no `~graph_t` exists in `core/` ([#576](https://github.com/avatarsd-llc/libtracer/issues/576)).
+because no `~graph_t` exists in `cpp/core/` ([#576](https://github.com/avatarsd-llc/libtracer/issues/576)).
 The stateless form is free in bytes only by resolving a **process-wide** source, which contradicts
 the per-graph injection this seam exists for.
 
@@ -145,7 +145,7 @@ null check no test covers".
 **5. `std::pmr::memory_resource` cannot report allocation failure by value, which makes this seam
 unusable for a failable operation on the `-fno-exceptions` profile.** `allocate` is specified to
 return storage or throw; there is no null return. ESP-IDF builds with exceptions off (the IDF
-default, and a commitment in `integrations/esp-idf/README.md`) and link-wraps `__cxa_throw` /
+default, and a commitment in `cpp/integrations/esp-idf/README.md`) and link-wraps `__cxa_throw` /
 `__cxa_allocate_exception` to `abort()` stubs. So on the deployment profile, an injected resource
 that runs out has exactly one way to say so: reboot the node.
 

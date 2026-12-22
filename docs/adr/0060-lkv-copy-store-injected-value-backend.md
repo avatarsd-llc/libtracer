@@ -20,7 +20,18 @@ Four sub-decisions, each with its rejected alternative:
 
 2. **One thread-safe pool, not per-stripe; sync is an arch-selected trait, never an OS mutex.** A `segment` self-routes its own reclaim: `segment_ptr_t::release` fires `destroy_dispatch(seg)` → the segment's own backend `destroy`, **on whatever thread drops the last ref** (`segment.hpp:80`, `:137`) — typically a *reader/subscriber* thread, concurrent with a writer's `alloc`. Because reclamation is cross-thread, sharding the pool per lock-stripe removes no race (each shard still sees reader-free vs writer-alloc) while adding partition imbalance (false exhaustion when one shard fills and another is empty). So `value_backend_` MUST be thread-safe — but the sync mechanism is chosen by the target's concurrency model (an [ADR-0047](0047-build-time-closed-module-sets-compile-time-seams.md) §2 module-set trait, alongside `is_isr_safe`), **not** a heavyweight OS mutex, which at ~2 µs (a FreeRTOS semaphore round-trip) would dominate the ~120 ns O(1) free-list op and negate the pool. The spectrum: an **interrupt-disable critical section** on single-core targets (the ESP32-C6, Cortex-M — fastest, est. ~150–250 ns alloc+free); a **spinlock** on multi-core (the ESP32-S3, host — negligible contention for an O(1) section); and a **lock-free index+tag CAS** held as a *measured* upgrade for a many-core host under contention. Lock-free is cheap to reach here: `pool_t`'s free-list is already index-based (`free_head_` is a slot index, `mem_pool.cpp`), so `[index | ABA-tag]` fits one word — **no double-width CAS** — and libtracer already assumes atomic CAS (the segment refcount, `segment.hpp:54`), so this adds **no new arch floor**. The default `heap_backend()` is already thread-safe, so a non-pool host pays none of this.
 
-**Acceptance gate:** a bench (`bench/bench_libtracer.cpp` → the `lkv-alloc-*` / `lkv-store-*` series, gated by `bench/perf_gate.py`) must show the pooled path decisively cheaper than the default heap with **zero fragmentation growth** (fixed slots, every allocation reclaimed) before the pool backend is recommended. Measured (host, glibc): the pooled alloc/free clears **~2.5×** the default heap and the end-to-end flatten **~2.4×** — *not* the ≳10× first estimated, because glibc's tcache serves a hot same-size `malloc`/`free` in ~15 ns, against which the pool's ~6 ns O(1) free-list is only ~2.5×. The **≳10× margin is the constrained-target figure** — the ESP-IDF `multi_heap` alloc is hundreds of ns and fragments under churn, where the pool's flat cost and zero fragmentation dominate — and is validated **on-device** (with the FreeRTOS-mutex-vs-crit-section numbers) as the recorded follow-up. The host gate therefore asserts the robust invariants (routing works — no heap fallback — and the pool is deterministically faster, ≥2×), not the host-allocator-dependent multiple.
+**Acceptance gate:** a bench (`cpp/bench/bench_libtracer.cpp` → the `lkv-alloc-*` / `lkv-store-*`
+series, gated by `cpp/bench/perf_gate.py`) must show the pooled path decisively cheaper than the
+default heap with **zero fragmentation growth** (fixed slots, every allocation reclaimed) before the
+pool backend is recommended. Measured (host, glibc): the pooled alloc/free clears **~2.5×** the
+default heap and the end-to-end flatten **~2.4×** — *not* the ≳10× first estimated, because glibc's
+tcache serves a hot same-size `malloc`/`free` in ~15 ns, against which the pool's ~6 ns O(1)
+free-list is only ~2.5×. The **≳10× margin is the constrained-target figure** — the ESP-IDF
+`multi_heap` alloc is hundreds of ns and fragments under churn, where the pool's flat cost and zero
+fragmentation dominate — and is validated **on-device** (with the FreeRTOS-mutex-vs-crit-section
+numbers) as the recorded follow-up. The host gate therefore asserts the robust invariants (routing
+works — no heap fallback — and the pool is deterministically faster, ≥2×), not the
+host-allocator-dependent multiple.
 
 3. **Graph stays size-agnostic — `alloc`-or-BACKPRESSURE.** On `nullptr` (pool exhausted *or* value > slot) the write returns a resource-reject, not a silent `heap_backend` fallback (which would breach the bounded-memory guarantee the host bought by injecting a pool). Value-size distribution is the **host's** to compose — a uniform-telemetry pool, or a size-class / pool-plus-heap-fallback composite `mem_backend_t` — never graph logic. This holds the "no synthetic limits" line: exhaustion is an injected-resource signal, not a hardcoded constant.
 
@@ -75,10 +86,10 @@ Decision 2 described the mechanism spectrum in prose and left `sync_pool_t` — 
 `std::atomic_flag` spinlock — as its only realization, which
 [ADR-0063](0063-connection-table-lock-free-reads-trait-serialized-writes.md) Erratum 1 correctly
 called out as "the trait does not exist to be reused". It exists now, for the **data-path pool**
-only: `mem::synchronized_pool_t<Sync>` (`core/include/libtracer/mem_pool.hpp:170`) takes the
+only: `mem::synchronized_pool_t<Sync>` (`cpp/core/include/libtracer/mem_pool.hpp:170`) takes the
 critical section as a template parameter constrained by `mem::pool_sync_policy`, with
-`mem::spin_sync_t` (the multi-core host) in `core/` and `tr::esp::portmux_sync_t` (the single-core
-interrupt-disable section) in the ESP-IDF component, where the FreeRTOS headers are.
+`mem::spin_sync_t` (the multi-core host) in `cpp/core/` and `tr::esp::portmux_sync_t` (the
+single-core interrupt-disable section) in the ESP-IDF component, where the FreeRTOS headers are.
 `sync_pool_t` is retained as the alias for the host pairing, so nothing that used it changed.
 
 Two limits this does **not** lift. It is a *compile-time* choice per ADR-0068 — the target knows

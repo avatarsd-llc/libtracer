@@ -18,7 +18,7 @@ back with `tlv_node_t::over`, and proves the round-trip is exact.
 
 ## Source
 
-```{literalinclude} /core/examples/wire_roundtrip.cpp
+```{literalinclude} /cpp/core/examples/wire_roundtrip.cpp
 :language: cpp
 :linenos:
 ```

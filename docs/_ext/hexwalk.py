@@ -3,7 +3,7 @@
 """The ``{hex-walk}`` directive: a worked example's bytes, read from a conformance vector (#2372).
 
 A concept page never types hex (#2374). It names a vector and labels the vector's leaves; the
-build reads ``tests/conformance/vectors/v1/<name>/input.bin``, walks its TLVs by the header
+build reads ``conformance/vectors/v1/<name>/input.bin``, walks its TLVs by the header
 layout of reference 01 (type, opt, u16 or u32 length, optional trailers) and renders one
 collapsible row per TLV, nested as the TLVs nest. A changed vector changes the page; a vector
 that no longer decodes, or no longer matches the page's labels, fails the build.
@@ -207,7 +207,7 @@ def setup(app):
 
         def run(self):
             env = self.state.document.settings.env
-            path = pathlib.Path(env.srcdir) / "tests/conformance/vectors/v1" / self.arguments[0] / "input.bin"
+            path = pathlib.Path(env.srcdir) / "conformance/vectors/v1" / self.arguments[0] / "input.bin"
             env.note_dependency(str(path))
             try:
                 data = path.read_bytes()

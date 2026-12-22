@@ -17,7 +17,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "docs" / "modules" / "file-map.md"
-HEADER_GLOBS = ("core/include/libtracer/*.hpp", "backends/*/include/libtracer/*.hpp")
+HEADER_GLOBS = ("cpp/core/include/libtracer/*.hpp", "cpp/backends/*/include/libtracer/*.hpp")
 BLOB = "https://github.com/avatarsd-llc/libtracer/blob/main/"
 
 # Module page (under docs/modules/) -> the public headers it owns. Every public header

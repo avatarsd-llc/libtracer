@@ -3,15 +3,15 @@
 # SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
 """Hold every build of core to the ONE core source list (#1702).
 
-``core/cmake/libtracer_sources.cmake`` is the only place a ``core/src/*.cpp`` is
-named. ``core/CMakeLists.txt`` and the ESP-IDF component
-(``integrations/esp-idf/libtracer/CMakeLists.txt``) ``include()`` it and select
-its groups; PlatformIO cannot include CMake, so it compiles ``core/src`` by filter
-(``+<*>`` minus the ``DENY_*`` lists in ``integrations/platformio/pio_esp32_can.py``).
+``cpp/core/cmake/libtracer_sources.cmake`` is the only place a ``cpp/core/src/*.cpp`` is
+named. ``cpp/core/CMakeLists.txt`` and the ESP-IDF component
+(``cpp/integrations/esp-idf/libtracer/CMakeLists.txt``) ``include()`` it and select
+its groups; PlatformIO cannot include CMake, so it compiles ``cpp/core/src`` by filter
+(``+<*>`` minus the ``DENY_*`` lists in ``cpp/integrations/platformio/pio_esp32_can.py``).
 
 This check fails when:
 
-* a ``core/src/*.cpp`` on disk is in no group, a group names a file that is gone,
+* a ``cpp/core/src/*.cpp`` on disk is in no group, a group names a file that is gone,
   or a file is in two groups;
 * either CMake consumer names a core source itself instead of using a group, or
   leaves a group unmentioned (every group is a decision each consumer makes; the
@@ -30,11 +30,11 @@ import re
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-CORE_SRC = ROOT / "core" / "src"
-SOURCE_LIST = ROOT / "core" / "cmake" / "libtracer_sources.cmake"
-CORE_CMAKE = ROOT / "core" / "CMakeLists.txt"
-ESP_CMAKE = ROOT / "integrations" / "esp-idf" / "libtracer" / "CMakeLists.txt"
-PIO_SCRIPT = ROOT / "integrations" / "platformio" / "pio_esp32_can.py"
+CORE_SRC = ROOT / "cpp" / "core" / "src"
+SOURCE_LIST = ROOT / "cpp" / "core" / "cmake" / "libtracer_sources.cmake"
+CORE_CMAKE = ROOT / "cpp" / "core" / "CMakeLists.txt"
+ESP_CMAKE = ROOT / "cpp" / "integrations" / "esp-idf" / "libtracer" / "CMakeLists.txt"
+PIO_SCRIPT = ROOT / "cpp" / "integrations" / "platformio" / "pio_esp32_can.py"
 
 # Groups core's own CMake deliberately never compiles.
 CORE_OPT_OUT = {
@@ -100,7 +100,7 @@ def parse_groups(errors: list[str]) -> dict[str, list[str]]:
 
 
 def check_groups(groups: dict[str, list[str]], errors: list[str]) -> None:
-    """The groups partition core/src/*.cpp exactly."""
+    """The groups partition cpp/core/src/*.cpp exactly."""
     owner: dict[str, str] = {}
     for group, files in groups.items():
         for name in files:
@@ -110,10 +110,10 @@ def check_groups(groups: dict[str, list[str]], errors: list[str]) -> None:
             owner.setdefault(name, group)
     on_disk = {p.name for p in CORE_SRC.glob("*.cpp")}
     for name in sorted(on_disk - owner.keys()):
-        errors.append(f"core/src/{name} is in no group of {_rel(SOURCE_LIST)}: add it to "
+        errors.append(f"cpp/core/src/{name} is in no group of {_rel(SOURCE_LIST)}: add it to "
                       "the group of the module it belongs to")
     for name in sorted(owner.keys() - on_disk):
-        errors.append(f"{_rel(SOURCE_LIST)} names core/src/{name}, which does not exist")
+        errors.append(f"{_rel(SOURCE_LIST)} names cpp/core/src/{name}, which does not exist")
 
 
 def check_cmake_consumer(path: pathlib.Path, groups: dict[str, list[str]],

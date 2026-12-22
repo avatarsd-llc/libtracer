@@ -24,9 +24,9 @@ name: changelog-fragment
 on:
   pull_request:
     paths:
-      - "core/include/**"
-      - "backends/*/include/**"
-      - "integrations/esp-idf/libtracer/include/**"
+      - "cpp/core/include/**"
+      - "cpp/backends/*/include/**"
+      - "cpp/integrations/esp-idf/libtracer/include/**"
       - "**/changelog.d/**"
       - "**/CHANGELOG.md"
       - "tools/changelog_assemble.py"

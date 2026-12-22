@@ -27,7 +27,7 @@ and [reference 22](../reference/22-backpressure-and-sizing.md) on sizing.
 
 ## Source
 
-```{literalinclude} /core/examples/graph_batch.cpp
+```{literalinclude} /cpp/core/examples/graph_batch.cpp
 :language: cpp
 :linenos:
 ```

@@ -15,12 +15,12 @@ to that endpoint (RFC-0004 §C/§D).
 
 ## Source
 
-```{literalinclude} /bindings/rust/examples/fwd_subscribe.rs
+```{literalinclude} /rust/examples/fwd_subscribe.rs
 :language: rust
 :linenos:
 ```
 
-Run it from `bindings/rust/`:
+Run it from `rust/`:
 
 ```console
 $ cargo run --example fwd_subscribe

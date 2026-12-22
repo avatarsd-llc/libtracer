@@ -1,4 +1,4 @@
-# In-process latency/throughput gate (bench/perf_gate.py) — split out of conformance.yml.
+# In-process latency/throughput gate (cpp/bench/perf_gate.py) — split out of conformance.yml.
 #
 # Design (all comparisons are SAME-RUNNER, because GitHub-hosted runners vary ~2x in
 # absolute speed — cross-runner nanoseconds cannot gate):
@@ -6,13 +6,13 @@
 #  1. Path filter — perf only runs when this job's VERDICT can actually change. Two
 #     things can change it, and both are enrolled:
 #       a) what is MEASURED — C++ core, the bench harness, CMake. Note what is NOT here:
-#          `integrations/**` and `bindings/**` compile into no binary this workflow
-#          builds (`bench/CMakeLists.txt` adds `core/` and nothing else), so enrolling
+#          `cpp/integrations/**`, `rust/**` and `typescript/**` compile into no binary this workflow
+#          builds (`cpp/bench/CMakeLists.txt` adds `cpp/core/` and nothing else), so enrolling
 #          them would interleave two byte-identical binaries for 8-30 min and call the
 #          tie a pass. That is a vacuous green, not coverage; an ESP or a bindings
 #          regression needs an instrument that builds them, which this job is not.
 #       b) what the job ASSERTS before it measures — the unit-test steps below read
-#          files outside bench/, and a stale one reds this job while the filter keeps
+#          files outside cpp/bench/, and a stale one reds this job while the filter keeps
 #          the job from running at all. `test_perf_gate.py` reads `docs/methodology.md`
 #          (`PointsAreDocumented` / `MemPointsAreDocumented`: the gated-point count and
 #          every point's key are stated there, and that prose is spliced into the
@@ -20,20 +20,20 @@
 #          `.github/workflows/` for its `--tier` flag; `test_store_guard.py` asserts on
 #          `perf-local.yml`'s trigger and density wiring by name. So `docs/methodology.md`
 #          and `perf*.yml` are enrolled — editing either can break this job.
-#     A PR touching only bindings/**, integrations/**, the rest of docs/**, packaging,
+#     A PR touching only rust/**, typescript/**, cpp/integrations/**, the rest of docs/**, packaging,
 #     etc. still does NOT run perf.
 #  2. PR gate (`gate-pr`) — main's bench_libtracer and the PR's bench_libtracer are BOTH
 #     built on the SAME runner and then timed INTERLEAVED, family by family (A B / B A / …,
 #     8 ABBA pairs each), in one job, so a drift window in the machine is shared by the two
 #     arms instead of landing on whichever one happened to be running (#763). A fail needs
 #     the median per-pair ratio past the row's threshold — 3x its banked A/A-null spread,
-#     floor 3%, capped at the flat +15% / +12% / -12% (bench/aa_null.json; flat for a row
+#     floor 3%, capped at the flat +15% / +12% / -12% (cpp/bench/aa_null.json; flat for a row
 #     the null lacks) — AND
 #     a bootstrap 95% interval on that median that excludes 1 (#1807) — AND the arms'
 #     second-best samples past it too, so a bimodal row's slow mode cannot fail it (#2168).
 #     No Actions cache feeds the gate.
 #  3. Ratchet (`ratchet`) — re-runs the same gate, HEAD against the LAST BENCHED main commit
-#     (bench/ratchet_baseline.py, #2466; HEAD's parent only when the lookup fails), on the
+#     (cpp/bench/ratchet_baseline.py, #2466; HEAD's parent only when the lookup fails), on the
 #     pinned bench host's CPUs as gate-pr does (#2433). ONE replica per benched main push
 #     (a landing batch benches once, see the concurrency note below), THREE
 #     in the nightly schedule, one after another on the same CPUs, so
@@ -55,7 +55,7 @@
 #     which is argued at the invocation, next to the flag, not here — that is the whole
 #     point of moving the policy out of a comment.
 #  6. Measurement CONDITIONS (#1676) — every timed bench execution, inside `perf_gate.py`
-#     and in the transcript steps below, goes through `bench/bench_conditions.py`, which
+#     and in the transcript steps below, goes through `cpp/bench/bench_conditions.py`, which
 #     samples foreign CPU time on the measured CPUs and the host's CPU pressure around it
 #     and re-runs a contended execution. Only a clean run may PASS or FAIL: a gate whose
 #     executions stayed contended prints `PERF: INCONCLUSIVE` (blocking tier: exit 3, re-run
@@ -69,20 +69,20 @@ on:
   push:
     branches: [main]
     paths:
-      # The CMake this job builds lives under core/ and bench/ (bench/CMakeLists.txt adds
+      # The CMake this job builds lives under cpp/core/ and cpp/bench/ (cpp/bench/CMakeLists.txt adds
       # `../core` and nothing else), and both trees are enrolled whole — so an UNANCHORED
       # `**/CMakeLists.txt` / `**/*.cmake` added no coverage and did add the exact vacuous
       # run 1a warns about: an ESP-side or bindings-side CMake edit triggering an 8-30 min
       # interleave of two BYTE-IDENTICAL binaries, whose tie reads as a pass on the PR page
       # (#1479). Enrolling a path this job cannot measure is worse than not enrolling it.
-      - 'core/**'
-      - 'bench/**'
+      - 'cpp/core/**'
+      - 'cpp/bench/**'
       - 'docs/methodology.md'
       - '.github/workflows/perf*.yml'
   pull_request:
     paths:
-      - 'core/**'
-      - 'bench/**'
+      - 'cpp/core/**'
+      - 'cpp/bench/**'
       - 'docs/methodology.md'
       - '.github/workflows/perf*.yml'
       - "!**/*.md" # Markdown is never an input here (core-ci.yml, DOCS-ONLY PULL REQUESTS)
@@ -115,7 +115,7 @@ concurrency:
 # alike. A change that only moves code, so that a hot function crosses a 64 B boundary,
 # then cannot move a row past its threshold: on #2165 a fan-out loop shifted 16-48 B and
 # failed inproc/64/1024 at x1.034, and aligned it measured +0.1%. The flag is bench-only
-# and passed on the configure line, so a baseline's own bench/CMakeLists.txt takes it too;
+# and passed on the configure line, so a baseline's own cpp/bench/CMakeLists.txt takes it too;
 # shipped builds and the library's default flags never see it. A layout-only regression
 # in the shipped build is invisible here by design (docs/methodology.md).
 env:
@@ -182,21 +182,21 @@ jobs:
       - uses: actions/checkout@v4
       - name: Build the PR (candidate) benchmark (Release)
         run: |
-          cmake -S bench -B bench/build -DCMAKE_BUILD_TYPE=Release \
+          cmake -S cpp/bench -B cpp/bench/build -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_CXX_FLAGS="$BENCH_CXX_FLAGS"
-          cmake --build bench/build --target bench_libtracer bench_forward_heap \
+          cmake --build cpp/bench/build --target bench_libtracer bench_forward_heap \
             bench_chain_delivery bench_forward_demux bench_store_sweep --parallel "$BUILD_JOBS"
       # A hard, absolute gate (no baseline needed): the FWD forward hop MUST allocate
       # zero heap (ADR-0038 §16KB-RAM), measured by a global operator-new counter.
       - name: Zero-heap forward gate (ADR-0038 §16KB-RAM)
-        run: ZEROHEAP_MAX=0 ./bench/build/bench_forward_heap
+        run: ZEROHEAP_MAX=0 ./cpp/bench/build/bench_forward_heap
       # The same run also holds the ADR-0060 LKV-ROUTE gate (#1695): the pool alloc/free path
       # must reach the global heap zero times. This is its negative check: with the pool arm
       # routed to the heap on purpose, the binary MUST exit 1 (exit 2 = blind probe, also red).
       - name: LKV-ROUTE gate goes red on a deliberate heap fallback (#1695)
         run: |
           set +e
-          LKV_ROUTE_BREAK=1 ./bench/build/bench_forward_heap >/dev/null
+          LKV_ROUTE_BREAK=1 ./cpp/bench/build/bench_forward_heap >/dev/null
           rc=$?
           [ "$rc" -eq 1 ] || { echo "::error::LKV_ROUTE_BREAK=1 exited $rc, expected 1"; exit 1; }
       # Build main's bench_libtracer in a worktree on THIS runner, record its numbers
@@ -226,7 +226,7 @@ jobs:
           # builds against that baseline's library unchanged, so the stream-delivery pair is
           # A/B-gated from its first run instead of reading "absent from one arm".
           if ! grep -q bench_chain_delivery ../main-baseline/bench/CMakeLists.txt; then
-            cp bench/bench_chain_delivery.cpp ../main-baseline/bench/
+            cp cpp/bench/bench_chain_delivery.cpp ../main-baseline/bench/
             printf '\nadd_executable(bench_chain_delivery bench_chain_delivery.cpp)\ntarget_link_libraries(bench_chain_delivery PRIVATE libtracer)\n' \
               >>../main-baseline/bench/CMakeLists.txt
           fi
@@ -238,11 +238,11 @@ jobs:
       # defect in the gate, not in what it measures, so the rules are regression-tested
       # against the recorded false-failure and true-regression sample sets.
       - name: Perf-gate decision-rule tests
-        run: python3 bench/test_perf_gate.py
+        run: python3 cpp/bench/test_perf_gate.py
       # The ratchet's baseline rule (#2466): the last benched ancestor, never a superseded
       # batch member, and the once-per-batch wiring of both perf workflows.
       - name: Ratchet-baseline rule tests
-        run: python3 bench/test_ratchet_baseline.py
+        run: python3 cpp/bench/test_ratchet_baseline.py
       # The pinned host's quiescence rules (#1236), tested here because the guard decides
       # whether a sample is banked AT ALL, and because its verdicts are what the BLOCKING
       # tier consumes: `perf_gate.py --sample-note` refuses to render a blocking verdict
@@ -255,13 +255,13 @@ jobs:
       # absolute trend and runs no `perf_gate.py` leg at all. The seam the blocking tier
       # would use exists and is tested; the pinned-host leg that would use it does not.
       - name: Bench-host quiescence-guard tests
-        run: python3 bench/test_host_guard.py
+        run: python3 cpp/bench/test_host_guard.py
       # The measurement-condition classifier (#1676): clean, contended, and
       # contended-then-clean-on-re-run, on synthetic /proc samples, plus one live case — a
       # busy neighbour pinned onto the measured CPU must read CONTENDED. It decides whether
       # the verdict below may be PASS/FAIL at all, so it is tested before anything is timed.
       - name: Measurement-condition classifier tests
-        run: python3 bench/test_bench_conditions.py
+        run: python3 cpp/bench/test_bench_conditions.py
       # The BANKED-SERIES rules (#1301), tested in the same place and for the same
       # reason: they decide whether the pinned store has a point for a commit at all,
       # and the rolling comparator is warn-only, so a wrong verdict there is as
@@ -269,14 +269,14 @@ jobs:
       # so they belong before anything is timed.
       - name: Banked-series validity tests (density, rolling drift, toolchain)
         run: |
-          python3 bench/test_store_guard.py
-          python3 bench/test_store_prune.py
+          python3 cpp/bench/test_store_guard.py
+          python3 cpp/bench/test_store_prune.py
       # The RAM-census series + warn ratchet (#1228), tested here for the same reason:
       # it runs on the pinned host, and for its whole warn-first life a wrong verdict is
       # INVISIBLE — nothing turns red to report it. These are the only check that the
       # ratchet warns on drift rather than on nothing, and they need no build.
       - name: RAM-census decision-rule tests
-        run: python3 bench/test_ram_census.py
+        run: python3 cpp/bench/test_ram_census.py
       # The ADR-0079 store-sweep series + warn ratchet (#1428), here for the third time
       # for the same reason, plus one of its own: this gate's whole value is that it banks
       # ONLY the deterministic columns, and "the T-sweep and the escape high-water are
@@ -284,7 +284,7 @@ jobs:
       # make that rule enforced rather than documented — a pin naming either column must
       # fail the gate — and they need no build.
       - name: Store-sweep gated-series decision-rule tests
-        run: python3 bench/test_store_sweep_gate.py
+        run: python3 cpp/bench/test_store_sweep_gate.py
       # The bench's ARGV contract (#1040), also before anything is timed. An unrecognised
       # mode used to fall through into the full default sweep and exit 0, which in a
       # cross-commit A/B silently joins one axis against every axis on the same row keys.
@@ -292,41 +292,41 @@ jobs:
       # step instead of skipping it.
       - name: Bench argv-contract tests (an unknown mode must refuse to run)
         env:
-          LIBTRACER_BENCH: bench/build/bench_libtracer
-        run: python3 bench/test_bench_cli.py
+          LIBTRACER_BENCH: cpp/bench/build/bench_libtracer
+        run: python3 cpp/bench/test_bench_cli.py
       # The composition bench's wire-use guard (#568 criterion 3), tested in BOTH directions
       # against the real strace: a process that transmits must pass, and one that does not
       # must fail. It needs no build and no network, and it is the check that stops a
       # comparison from ever again reporting a rate for an engine that never reached the wire.
       - name: Composition-bench wire-use guard tests
-        run: python3 bench/test_compose_guard.py
+        run: python3 cpp/bench/test_compose_guard.py
       # The best-of-rounds reduction behind the published libtracer-vs-Zenoh charts. The
       # property under test is even-handedness — the same reduction applied to both
       # engines' rows — which the charts themselves cannot show, since they display only
       # the reduced output.
       - name: Comparison best-of-rounds reduction tests
-        run: python3 bench/test_best_of_rounds.py
+        run: python3 cpp/bench/test_best_of_rounds.py
       # The receiver-side half of the same harness: the per-point nonce that rejects a
       # concurrent run of this bench at the same K, and the sample floor under which a point
       # publishes nothing. Bytes built in-process — no network, no subprocess, no timing.
       - name: Composition-bench receiver guard tests
         run: |
-          cmake --build bench/build --target test_compose_record --parallel "$BUILD_JOBS"
-          ./bench/build/test_compose_record
+          cmake --build cpp/bench/build --target test_compose_record --parallel "$BUILD_JOBS"
+          ./cpp/bench/build/test_compose_record
       # The in-process rows' delivery figure (#1481): `delivery_count.hpp` against a
       # path-target topology that sheds on purpose, where a counted figure and
       # `pub_s * fanout` part company. The happy path cannot show this — the two agree
       # exactly whenever the graph delivers in full, which on an idle runner it does.
       - name: In-process delivery-count guard test
         run: |
-          cmake --build bench/build --target test_delivery_count --parallel "$BUILD_JOBS"
-          ./bench/build/test_delivery_count
+          cmake --build cpp/bench/build --target test_delivery_count --parallel "$BUILD_JOBS"
+          ./cpp/bench/build/test_delivery_count
       # The batch-row estimator (#1804): picosecond figures, every window over the 20 µs
       # floor, the sample floor, and the clock floor every run records.
       - name: Batch-timing estimator test
         run: |
-          cmake --build bench/build --target test_batch_timing --parallel "$BUILD_JOBS"
-          ./bench/build/test_batch_timing
+          cmake --build cpp/bench/build --target test_batch_timing --parallel "$BUILD_JOBS"
+          ./cpp/bench/build/test_batch_timing
       # TIER: blocking. This is the repo's only PRE-MERGE perf verdict, and it is the one
       # shape hardened against runner noise from the inside — same runner, interleaved
       # A/B, and a fail that needs effect + disjoint ranges + a majority of pairs (#763).
@@ -357,7 +357,7 @@ jobs:
         env:
           PERF_GATE_REQUIRE_INSTR: ${{ runner.environment == 'self-hosted' && '1' || '' }}
         run: |
-          python3 bench/perf_gate.py --tier blocking \
+          python3 cpp/bench/perf_gate.py --tier blocking \
             --baseline-bench ../main-baseline/bench/build/bench_libtracer \
             --baseline-bench-fwd ../main-baseline/bench/build/bench_forward_heap
       # Put the runner's processes back where the move above found them (#1890), whatever
@@ -383,7 +383,7 @@ jobs:
         run: w="${GITHUB_WORKSPACE%/}"; w="${w:?}"; t="${RUNNER_TEMP:?}"; r=0; if [ "$(id -u)" != 0 ] && [ "$RUNNER_ENVIRONMENT" = self-hosted ]; then docker run --rm -v "$w/..:/w" -v "$t:/t" ghcr.io/avatarsd-llc/libtracer-ci:noble-c24fa6268d1d sh -c 'read -r a h b </proc/self/uid_map; [ "$h" = 0 ] || set -- 0:0; chown -R "$1" /w /t' sh "$(id -u):$(id -g)" || r=1; fi; find "$w/.." -mindepth 1 -maxdepth 1 ! -path "$w/../${w##*/}" -exec rm -rf {} + || r=1; find "$w" -mindepth 1 -maxdepth 1 -exec rm -rf {} + || r=1; find "$t" -mindepth 1 -maxdepth 1 ! -name '_*' -exec rm -rf {} + || r=1; chown -R "$(stat -c '%u:%g' "$w/..")" "$t" || r=1; [ "$r" = 0 ] || echo "::warning::this job left files in the runner workspace; the next job's free-space check names a full disk"
 
   # --- the composition harness, EXECUTED (audit pass only) -----------------------
-  # bench/run_compose.sh is the two-process, delivery-counted composition harness (#568).
+  # cpp/bench/run_compose.sh is the two-process, delivery-counted composition harness (#568).
   # Until #1151 nothing ran it: `grep -rn run_compose .github/` matched one COMMENT. Its two
   # unit tests above (test_compose_guard.py, test_compose_record) check parsers — neither
   # starts a process, opens a socket, or counts a delivery, so a refactor could break any of
@@ -395,7 +395,7 @@ jobs:
   # deterministic — the publisher reached the wire, the values arrived intact, and
   # values/message == K, which is the composite send itself.
   #
-  # The Zenoh arm is optional (bench/fetch_zenoh.sh vendors it) and is not fetched here,
+  # The Zenoh arm is optional (cpp/bench/fetch_zenoh.sh vendors it) and is not fetched here,
   # matching how the ratchet job treats the Zenoh control series: absent is not a failure.
   compose-audit:
     if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/')) && github.event_name != 'schedule'
@@ -470,8 +470,8 @@ jobs:
         run: apt-get update && apt-get install -y --no-install-recommends strace
       - name: Build the composition arm
         run: |
-          cmake -S bench -B bench/build -DCMAKE_BUILD_TYPE=Release
-          cmake --build bench/build --target bench_compose_net --parallel "$BUILD_JOBS"
+          cmake -S cpp/bench -B cpp/bench/build -DCMAKE_BUILD_TYPE=Release
+          cmake --build cpp/bench/build --target bench_compose_net --parallel "$BUILD_JOBS"
       # The missing-arm contract, asserted rather than assumed: pointed at a build directory
       # it cannot build into, the harness must exit non-zero instead of reporting on an arm
       # that is not there. This is a live negative control on every run, not a one-off demo.
@@ -481,7 +481,7 @@ jobs:
       - name: The harness must fail when the libtracer arm is missing
         run: |
           rm -rf /tmp/no-arm && : > /tmp/no-arm
-          if COMPOSE_AUDIT_ONLY=1 COMPOSE_WIDTHS="1" ./bench/run_compose.sh /tmp/no-arm; then
+          if COMPOSE_AUDIT_ONLY=1 COMPOSE_WIDTHS="1" ./cpp/bench/run_compose.sh /tmp/no-arm; then
             echo "::error::run_compose.sh exited 0 with no libtracer arm — the guard is vacuous"
             exit 1
           fi
@@ -494,9 +494,9 @@ jobs:
           COMPOSE_AUDIT_WINDOW_MS: "60000"
         run: |
           set -o pipefail
-          ./bench/run_compose.sh ./bench/build 2>&1 | tee compose-audit.log
+          ./cpp/bench/run_compose.sh ./cpp/bench/build 2>&1 | tee compose-audit.log
       - name: Assert the audit (SYSCALL_AUDIT PASS, bad=0, values/message == K)
-        run: python3 bench/check_compose_audit.py --widths 1 4 --log compose-audit.log
+        run: python3 cpp/bench/check_compose_audit.py --widths 1 4 --log compose-audit.log
       - name: Compiler cache statistics (this job)
         # Hit rate of THIS job only: the stats log is per-job, the cache's own counters
         # are shared by every runner. Absent on the hosted route (no `/ccache`).
@@ -578,9 +578,9 @@ jobs:
       - uses: actions/checkout@v4
       - name: Build HEAD's benchmark (Release)
         run: |
-          cmake -S bench -B bench/build -DCMAKE_BUILD_TYPE=Release \
+          cmake -S cpp/bench -B cpp/bench/build -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_CXX_FLAGS="$BENCH_CXX_FLAGS"
-          cmake --build bench/build --target bench_libtracer bench_forward_heap \
+          cmake --build cpp/bench/build --target bench_libtracer bench_forward_heap \
             bench_forward_demux bench_chain_delivery bench_store_sweep --parallel "$BUILD_JOBS"
       # The baseline is the LAST BENCHED main commit (#2466): the newest ancestor whose own
       # push run succeeded, so the members of a batch whose runs were superseded are inside
@@ -590,7 +590,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
-          base="$(python3 bench/ratchet_baseline.py --repo "$GITHUB_REPOSITORY" --head "$(git rev-parse HEAD)")"
+          base="$(python3 cpp/bench/ratchet_baseline.py --repo "$GITHUB_REPOSITORY" --head "$(git rev-parse HEAD)")"
           if [ -z "$base" ]; then
             base="$(git cat-file -p HEAD | sed -n 's/^parent //p' | head -n 1)"
             [ -z "$base" ] || echo "::warning::no benched ancestor found; the ratchet falls back to HEAD's first parent ${base:0:8}, and a superseded batch member before it is compared nowhere"
@@ -607,7 +607,7 @@ jobs:
             # A baseline that predates bench_chain_delivery (#1951) gets this commit's copy, as
             # the gate's baseline build does.
             if ! grep -q bench_chain_delivery ../ratchet-baseline/bench/CMakeLists.txt; then
-              cp bench/bench_chain_delivery.cpp ../ratchet-baseline/bench/
+              cp cpp/bench/bench_chain_delivery.cpp ../ratchet-baseline/bench/
               printf '\nadd_executable(bench_chain_delivery bench_chain_delivery.cpp)\ntarget_link_libraries(bench_chain_delivery PRIVATE libtracer)\n' \
                 >>../ratchet-baseline/bench/CMakeLists.txt
             fi
@@ -638,25 +638,25 @@ jobs:
       - name: Zero-heap forward gate (ADR-0038 §16KB-RAM)
         run: |
           set -o pipefail
-          ZEROHEAP_MAX=0 ./bench/build/bench_forward_heap | tee bench/bench_forward_heap_raw.txt
+          ZEROHEAP_MAX=0 ./cpp/bench/build/bench_forward_heap | tee cpp/bench/bench_forward_heap_raw.txt
       # One full-bench transcript per replica; on a push the history job records it.
       # Each family prints its own `RSS family=` delta into the transcript (#1808), which
       # feeds the memory-footprint series in place of the old whole-run max RSS.
       - name: Run the bench once (this replica's history transcript)
         run: |
           # Through the condition classifier (#1676): re-run while contended, and recorded
-          # in bench/conditions.jsonl beside the transcript. CPU set (#1906): BENCH_CPU, as
+          # in cpp/bench/conditions.jsonl beside the transcript. CPU set (#1906): BENCH_CPU, as
           # gate-pr's. The single-threaded families are one invocation, and each narrows
           # itself to ONE logical CPU, the first of that set (the advisory gate below pins
           # each single-threaded step to one CPU too, sharded over the set, #2467). The
           # multi-threaded families are a second invocation on the
           # whole set: they size T from its affinity mask and are judged on foreign time only
           # (`--multi`). One transcript, single first, as perf-local writes it.
-          measure="python3 bench/bench_conditions.py run --record bench/conditions.jsonl"
-          $measure --out bench/bench_libtracer_st.txt -- ./bench/build/bench_libtracer --family-set single
-          $measure --multi --out bench/bench_libtracer_mt.txt \
-            -- ./bench/build/bench_libtracer --family-set multi
-          cat bench/bench_libtracer_st.txt bench/bench_libtracer_mt.txt >bench/bench_libtracer_raw.txt
+          measure="python3 cpp/bench/bench_conditions.py run --record cpp/bench/conditions.jsonl"
+          $measure --out cpp/bench/bench_libtracer_st.txt -- ./cpp/bench/build/bench_libtracer --family-set single
+          $measure --multi --out cpp/bench/bench_libtracer_mt.txt \
+            -- ./cpp/bench/build/bench_libtracer --family-set multi
+          cat cpp/bench/bench_libtracer_st.txt cpp/bench/bench_libtracer_mt.txt >cpp/bench/bench_libtracer_raw.txt
       # The NETWORK-plane series. These emit the same 12-column RESULT rows as
       # bench_libtracer, so they feed the same history store with no emitter change — and
       # without them the routing and delivery numbers are untracked, which is how a 63%
@@ -666,13 +666,13 @@ jobs:
         env:
           LIBTRACER_BENCH_SECONDS: "1"
         run: |
-          measure="python3 bench/bench_conditions.py run --record bench/conditions.jsonl"
-          $measure --out bench/bench_forward_demux_raw.txt -- ./bench/build/bench_forward_demux || true
-          $measure --out bench/bench_chain_delivery_raw.txt -- ./bench/build/bench_chain_delivery || true
+          measure="python3 cpp/bench/bench_conditions.py run --record cpp/bench/conditions.jsonl"
+          $measure --out cpp/bench/bench_forward_demux_raw.txt -- ./cpp/bench/build/bench_forward_demux || true
+          $measure --out cpp/bench/bench_chain_delivery_raw.txt -- ./cpp/bench/build/bench_chain_delivery || true
           # `|| true` keeps a crashing bench from costing this commit its whole history
           # point — but it also silently swallowed a MISSING BINARY once, producing a green
           # job that recorded nothing. Make an empty transcript visible in the log.
-          for f in bench/bench_forward_demux_raw.txt bench/bench_chain_delivery_raw.txt; do
+          for f in cpp/bench/bench_forward_demux_raw.txt cpp/bench/bench_chain_delivery_raw.txt; do
             [ -s "$f" ] || echo "::warning::$f is empty — its series will not be recorded"
           done
       # NIGHTLY ONLY, first replica only (#2466): 3-6 min of bench host per run, and a control
@@ -688,16 +688,16 @@ jobs:
       - name: Run the Zenoh comparison bench (control series, optional)
         if: github.event_name == 'schedule' && matrix.replica == 1
         run: |
-          if bash bench/fetch_zenoh.sh; then
-            cmake -S bench -B bench/build -DCMAKE_BUILD_TYPE=Release
-            if cmake --build bench/build --target bench_zenoh --parallel "$BUILD_JOBS"; then
-              python3 bench/bench_conditions.py run --record bench/conditions.jsonl \
-                --out bench/bench_zenoh_raw.txt -- ./bench/build/bench_zenoh || true
+          if bash cpp/bench/fetch_zenoh.sh; then
+            cmake -S cpp/bench -B cpp/bench/build -DCMAKE_BUILD_TYPE=Release
+            if cmake --build cpp/bench/build --target bench_zenoh --parallel "$BUILD_JOBS"; then
+              python3 cpp/bench/bench_conditions.py run --record cpp/bench/conditions.jsonl \
+                --out cpp/bench/bench_zenoh_raw.txt -- ./cpp/bench/build/bench_zenoh || true
             fi
           fi
           # Same visibility rule as the network-plane benches above: an empty transcript is
           # a silent non-recording, so say so rather than letting the job go green quietly.
-          [ -s bench/bench_zenoh_raw.txt ] || \
+          [ -s cpp/bench/bench_zenoh_raw.txt ] || \
             echo "::warning::no Zenoh transcript — its control series will not be recorded this commit"
       # TIER: advisory. Every replica renders this verdict on its own. When three replicas
       # each could red main alone, that was strictly stronger than the ruled policy, and the
@@ -712,12 +712,12 @@ jobs:
         run: |
           if [ -x ../ratchet-baseline/bench/build/bench_libtracer ]; then
             echo "== gate HEAD against the last benched commit, interleaved on this runner =="
-            python3 bench/perf_gate.py --tier advisory \
+            python3 cpp/bench/perf_gate.py --tier advisory \
               --baseline-bench ../ratchet-baseline/bench/build/bench_libtracer \
               --baseline-bench-fwd ../ratchet-baseline/bench/build/bench_forward_heap
           else
             echo "== no baseline build — absolute floors only =="
-            python3 bench/perf_gate.py --tier advisory --update-baseline
+            python3 cpp/bench/perf_gate.py --tier advisory --update-baseline
           fi
       # if: always() is load-bearing, not defensive. Under the ADVISORY tier the ratchet
       # step above no longer exits non-zero on a regression — but it still can on a
@@ -742,12 +742,12 @@ jobs:
         with:
           name: bench-raw-r${{ matrix.replica }}
           path: |
-            bench/bench_libtracer_raw.txt
-            bench/bench_forward_heap_raw.txt
-            bench/bench_forward_demux_raw.txt
-            bench/bench_chain_delivery_raw.txt
-            bench/bench_zenoh_raw.txt
-            bench/conditions.jsonl
+            cpp/bench/bench_libtracer_raw.txt
+            cpp/bench/bench_forward_heap_raw.txt
+            cpp/bench/bench_forward_demux_raw.txt
+            cpp/bench/bench_chain_delivery_raw.txt
+            cpp/bench/bench_zenoh_raw.txt
+            cpp/bench/conditions.jsonl
           # A hand-off to the aggregate job of this same run, nothing more.
           retention-days: 1
       - name: Clean this job's workspace off the host runner
@@ -801,39 +801,39 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           pattern: bench-raw-r*
-          path: bench/raws
+          path: cpp/bench/raws
       - name: Emit best-across-runners history metrics (github-action-benchmark JSON)
         run: |
           args=""
-          for f in bench/raws/*/bench_libtracer_raw.txt \
-                   bench/raws/*/bench_forward_demux_raw.txt \
-                   bench/raws/*/bench_chain_delivery_raw.txt \
-                   bench/raws/*/bench_zenoh_raw.txt; do
+          for f in cpp/bench/raws/*/bench_libtracer_raw.txt \
+                   cpp/bench/raws/*/bench_forward_demux_raw.txt \
+                   cpp/bench/raws/*/bench_chain_delivery_raw.txt \
+                   cpp/bench/raws/*/bench_zenoh_raw.txt; do
             [ -s "$f" ] && args="$args --raw $f"
           done
           if [ -z "$args" ]; then
             echo "no replica produced a transcript — nothing to record"; exit 1
           fi
-          zh=$(ls bench/raws/*/bench_forward_heap_raw.txt 2>/dev/null | head -1)
-          python3 bench/perf_emit_benchmark.py $args \
+          zh=$(ls cpp/bench/raws/*/bench_forward_heap_raw.txt 2>/dev/null | head -1)
+          python3 cpp/bench/perf_emit_benchmark.py $args \
             ${zh:+--zeroheap-raw "$zh"} \
-            --out-smaller bench/benchmark_output.json \
-            --out-bigger bench/benchmark_throughput.json
+            --out-smaller cpp/bench/benchmark_output.json \
+            --out-bigger cpp/bench/benchmark_throughput.json
       - name: Upload the aggregated bench results (rich per-commit record)
         uses: actions/upload-artifact@v4
         with:
           name: bench-results-${{ github.sha }}
           path: |
-            bench/raws
-            bench/benchmark_output.json
-            bench/benchmark_throughput.json
+            cpp/bench/raws
+            cpp/bench/benchmark_output.json
+            cpp/bench/benchmark_throughput.json
           retention-days: 90
       # STORE SIZE (#2937), the same bound #2229 put on bench-local. `dev/bench/data.js`
       # grows by ~0.2 MB per banked point (both suites) and passed GitHub's 100 MB file
       # limit at ~970 points, so every push below was rejected (GH001) and no point was
       # banked. Before the two tracking steps push, keep the newest 150 points per series
       # live and move older entries into immutable `data-archive-NNN.js` files beside it;
-      # nothing is deleted, and bench/store_load.py (the results page's loader) reads the
+      # nothing is deleted, and cpp/bench/store_load.py (the results page's loader) reads the
       # archives back. Pruning waits for 200 points (hysteresis: one gh-pages commit per
       # ~50 points; 150 points of the real store are 32 MB, so the peak is ~43 MB). The
       # soft alert compares each point with the previous one only, so the live window does
@@ -844,7 +844,7 @@ jobs:
         # prune is idempotent), never rebases a shallow fetch (#2939); the guard checks what
         # is on gh-pages after the step, pushed or not. The tool always removes its worktree.
         run: >-
-          python3 bench/store_prune.py sync --dir dev/bench --keep 150 --trigger 200
+          python3 cpp/bench/store_prune.py sync --dir dev/bench --keep 150 --trigger 200
           --worktree ../ghp-prune-hosted --message "bench: archive older points, keep the live store small (#2937)"
       - name: Track latency + memory history + soft-alert on drift
         uses: benchmark-action/github-action-benchmark@v1
@@ -852,7 +852,7 @@ jobs:
           # Keep the historical suite name so the pre-existing ns series continue.
           name: libtracer in-process latency (ns, smaller is better)
           tool: customSmallerIsBetter
-          output-file-path: bench/benchmark_output.json
+          output-file-path: cpp/bench/benchmark_output.json
           github-token: ${{ secrets.GITHUB_TOKEN }}
           auto-push: true
           gh-pages-branch: gh-pages
@@ -868,7 +868,7 @@ jobs:
           # direction (bigger is better); same gh-pages store, its own chart set.
           name: libtracer in-process throughput (deliveries/s, bigger is better)
           tool: customBiggerIsBetter
-          output-file-path: bench/benchmark_throughput.json
+          output-file-path: cpp/bench/benchmark_throughput.json
           github-token: ${{ secrets.GITHUB_TOKEN }}
           auto-push: true
           gh-pages-branch: gh-pages

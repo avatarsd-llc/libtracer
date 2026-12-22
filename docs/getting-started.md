@@ -3,7 +3,7 @@
 > Build the reference node, register a vertex, wire up pub/sub, then send a value
 > between two nodes over a wire — about ten minutes. Every snippet below is the real
 > API, and each one is lifted from a program that compiles and self-checks under
-> `ctest`: `core/examples/` holds **seven** such programs, catalogued in
+> `ctest`: `cpp/core/examples/` holds **seven** such programs, catalogued in
 > [Examples](examples/index.md).
 
 A libtracer node is a **graph of addressable vertices**. A vertex is addressed by a
@@ -25,16 +25,16 @@ flowchart LR
 
 ```sh
 git clone https://github.com/avatarsd-llc/libtracer
-cmake -S core -B core/build -DBUILD_TESTING=ON
-cmake --build core/build -j
-ctest --test-dir core/build
+cmake -S cpp/core -B cpp/core/build -DBUILD_TESTING=ON
+cmake --build cpp/core/build -j
+ctest --test-dir cpp/core/build
 ```
 
 C++23 (GCC 13+ / Clang 16+). The example programs drop out of the same build:
 
 ```sh
-./core/build/examples/in_process_pubsub      # §3–§4 below
-./core/build/examples/two_node_fwd           # §5 below
+./cpp/core/build/examples/in_process_pubsub      # §3–§4 below
+./cpp/core/build/examples/two_node_fwd           # §5 below
 ```
 
 ### Build options
@@ -45,14 +45,14 @@ first build; the rest of the module set is enumerated in
 
 | option | default | what it selects |
 | --- | --- | --- |
-| `BUILD_TESTING` | unset (off) | compiles `core/tests` and registers the example programs as `example_*` smoke tests (`core/CMakeLists.txt:if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND EXISTS`) |
-| `LIBTRACER_BUILD_EXAMPLES` | on when libtracer is the top-level project | compiles the seven programs under `core/examples/` (`core/CMakeLists.txt:option(LIBTRACER_BUILD_EXAMPLES`) |
-| `LIBTRACER_NET_PLANE` | `ON` | the FWD routing plane — `op_resolve`, `fwd_router_t`, `transport_vertex` (`core/CMakeLists.txt:option(LIBTRACER_NET_PLANE`) |
-| `LIBTRACER_WITH_QUIC` | `OFF` | configures the separate `libtracer_quic` target (QUIC and WebTransport); needs msquic installed (`core/CMakeLists.txt:option(LIBTRACER_WITH_QUIC`) |
+| `BUILD_TESTING` | unset (off) | compiles `cpp/core/tests` and registers the example programs as `example_*` smoke tests (`cpp/core/CMakeLists.txt:if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND EXISTS`) |
+| `LIBTRACER_BUILD_EXAMPLES` | on when libtracer is the top-level project | compiles the seven programs under `cpp/core/examples/` (`cpp/core/CMakeLists.txt:option(LIBTRACER_BUILD_EXAMPLES`) |
+| `LIBTRACER_NET_PLANE` | `ON` | the FWD routing plane — `op_resolve`, `fwd_router_t`, `transport_vertex` (`cpp/core/CMakeLists.txt:option(LIBTRACER_NET_PLANE`) |
+| `LIBTRACER_WITH_QUIC` | `OFF` | configures the separate `libtracer_quic` target (QUIC and WebTransport); needs msquic installed (`cpp/core/CMakeLists.txt:option(LIBTRACER_WITH_QUIC`) |
 
 Two of the seven examples — `two_node_fwd` and `tree_of_ropes` — are built and
 registered only under `LIBTRACER_NET_PLANE`, so `ctest -R example_` runs five of seven
-when the net plane is off (`core/examples/CMakeLists.txt:if(BUILD_TESTING)`).
+when the net plane is off (`cpp/core/examples/CMakeLists.txt:if(BUILD_TESTING)`).
 
 Sizes and policy types — the axes that decide a node's static RAM — are a separate
 kind of knob from the module set, and they are not visible from the integrator's CMake
@@ -61,16 +61,16 @@ three axis kinds and what each costs on a given target.
 
 ## 2. Use it as a dependency
 
-`core/` installs as a CMake package, so a downstream project links libtracer without
+`cpp/core/` installs as a CMake package, so a downstream project links libtracer without
 vendoring and gets one namespaced target, `libtracer::libtracer`, however it was pulled
 in.
 
 **Installed, via `find_package`:**
 
 ```sh
-cmake -S core -B core/build -DCMAKE_BUILD_TYPE=Release
-cmake --build core/build -j
-cmake --install core/build --prefix /usr/local   # any prefix on CMAKE_PREFIX_PATH
+cmake -S cpp/core -B cpp/core/build -DCMAKE_BUILD_TYPE=Release
+cmake --build cpp/core/build -j
+cmake --install cpp/core/build --prefix /usr/local   # any prefix on CMAKE_PREFIX_PATH
 ```
 
 ```cmake
@@ -79,7 +79,7 @@ target_link_libraries(app PRIVATE libtracer::libtracer)
 ```
 
 The package version file is written with `COMPATIBILITY SameMinorVersion`
-(`core/CMakeLists.txt:write_basic_package_version_file(`): pre-1.0, a minor bump may break the C++ API, so a
+(`cpp/core/CMakeLists.txt:write_basic_package_version_file(`): pre-1.0, a minor bump may break the C++ API, so a
 request for one minor never silently accepts another. The repository version is
 `0.6.0`; asking for `0.3` against it fails to configure.
 
@@ -99,9 +99,9 @@ target_link_libraries(app PRIVATE libtracer::libtracer)   # same target either w
 ```
 
 **Embedded / platform:** consume a prebuilt integration rather than building the core
-directly — the [ESP-IDF managed component](https://github.com/avatarsd-llc/libtracer/tree/main/integrations/esp-idf)
+directly — the [ESP-IDF managed component](https://github.com/avatarsd-llc/libtracer/tree/main/cpp/integrations/esp-idf)
 (`REQUIRES libtracer`)
-or [PlatformIO](https://github.com/avatarsd-llc/libtracer/tree/main/integrations/platformio).
+or [PlatformIO](https://github.com/avatarsd-llc/libtracer/tree/main/cpp/integrations/platformio).
 
 ## 3. A first node — register, write, read
 
@@ -144,24 +144,24 @@ a runtime string uses the fallible `path_t::parse`. The infallible-register rule
 [ADR-0056](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0056-vertex-handle-infallible-register.md);
 a path whose collision is a genuine runtime outcome uses `try_register_vertex` instead.
 
-`tr::view::over_bytes` (`core/include/libtracer/mem_heap.hpp:over_bytes(std::span<const std::byte> bytes)`) is the one audited
+`tr::view::over_bytes` (`cpp/core/include/libtracer/mem_heap.hpp:over_bytes(std::span<const std::byte> bytes)`) is the one audited
 place that turns a byte span into an owned `view_t`. A hand-rolled
 `heap_alloc` + `memcpy` + `view_t::over` triplet is the pattern it replaces, and it
 loses the allocation-failure signal that `std::optional` carries.
 
 **`read` returns a reference, not a copy.** `graph_t::read` and `graph_t::await` return
-`result_t<value_ref_t>` (`core/include/libtracer/graph.hpp:graph_t::read(vertex_handle_t v, std::string_view caller`, `core/include/libtracer/graph.hpp:graph_t::await(vertex_handle_t v, std::uint64_t now`), so `(*got)` is a
+`result_t<value_ref_t>` (`cpp/core/include/libtracer/graph.hpp:graph_t::read(vertex_handle_t v, std::string_view caller`, `cpp/core/include/libtracer/graph.hpp:graph_t::await(vertex_handle_t v, std::uint64_t now`), so `(*got)` is a
 `value_ref_t` and `(*got)->…` reaches the referenced `value_t`. The rule: *a read of a
 published value returns a reference to it; a read that composes a new value returns a
 reference to a fresh block* — so `read_children_folded`, its siblings and a handler's
 `on_read` answer the same `value_ref_t` (RFC-0028 D11: one read type).
 Under an injected `std::pmr::memory_resource` an outstanding `value_ref_t` **pins** the
-value it names (`core/include/libtracer/value.hpp:value_ref_t`), so a long-lived reference
+value it names (`cpp/core/include/libtracer/value.hpp:value_ref_t`), so a long-lived reference
 holds the graph's memory; take the bytes and drop it.
 
 ```{note}
 `rope_t::only()` has a precondition — `link_count() == 1`, debug-asserted
-(`core/include/libtracer/rope.hpp:rope_t::only`). It is the consumer's explicit "this value
+(`cpp/core/include/libtracer/rope.hpp:rope_t::only`). It is the consumer's explicit "this value
 is one segment", correct for a scalar written as above. A consumer that cannot promise
 contiguity calls `materialize()` instead, which returns the single link when there is
 one and pays a single flatten copy otherwise.
@@ -194,14 +194,14 @@ auto r = g.await(temp, now, deadline);
 The callback form is sugar over the primitive
 `subscribe(const path_t&, subscriber_fn_t fn, void* ctx)` with
 `subscriber_fn_t = void (*)(void*, const rope_t&)`
-(`core/include/libtracer/subscriber.hpp:subscriber_fn_t`). The sugar takes the callable as `F&`
-(`core/include/libtracer/graph.hpp:graph_t::subscribe(const path_t& src, F&`), so a temporary lambda written inline at
+(`cpp/core/include/libtracer/subscriber.hpp:subscriber_fn_t`). The sugar takes the callable as `F&`
+(`cpp/core/include/libtracer/graph.hpp:graph_t::subscribe(const path_t& src, F&`), so a temporary lambda written inline at
 the call site does not compile — and would dangle if it did. **Lifetime obligation:**
 the bound callable is the `ctx`, and `ctx` must outlive every possible delivery;
 `unsubscribe` only deactivates the edge slot, and a delivery already in flight
 completes against it.
 
-Full program: [`in_process_pubsub.cpp`](https://github.com/avatarsd-llc/libtracer/blob/main/core/examples/in_process_pubsub.cpp)
+Full program: [`in_process_pubsub.cpp`](https://github.com/avatarsd-llc/libtracer/blob/main/cpp/core/examples/in_process_pubsub.cpp)
 (walked through in [in-process pub/sub](examples/in-process-pubsub.md)); it also
 declares the STREAM ring depth owner-side with `vertex_policy_t::retention` and reads the vertex
 shape back through `:schema`.
@@ -258,15 +258,15 @@ frame the *client* builds, from the `tr::wire::emit_tlv` / `emit_name` primitive
 empty `src` PATH TLV that grows per hop, then the payload, all wrapped in one FWD TLV.
 The emitter contract is in [frame-codec](modules/frame-codec.md); a working copy is the
 `fwd_write` helper in
-[`two_node_fwd.cpp`](https://github.com/avatarsd-llc/libtracer/blob/main/core/examples/two_node_fwd.cpp).
+[`two_node_fwd.cpp`](https://github.com/avatarsd-llc/libtracer/blob/main/cpp/core/examples/two_node_fwd.cpp).
 ```
 
 **Going to a real socket is a one-line swap:** replace the loopback endpoints with two
 **`udp_transport_t`** instances — `tr::net::udp_transport_t(bind_port, "127.0.0.1",
 peer_port)` — and the routers and graphs above are unchanged. That exact swap is
-[`udp_test.cpp`](https://github.com/avatarsd-llc/libtracer/blob/main/core/tests/udp_test.cpp)'s
+[`udp_test.cpp`](https://github.com/avatarsd-llc/libtracer/blob/main/cpp/core/tests/udp_test.cpp)'s
 two-node test, and the two-*process* UDP version powers the
-[network benchmark](https://github.com/avatarsd-llc/libtracer/tree/main/bench). Measured
+[network benchmark](https://github.com/avatarsd-llc/libtracer/tree/main/cpp/bench). Measured
 hop and end-to-end figures are on the generated
 [performance page](performance.md).
 

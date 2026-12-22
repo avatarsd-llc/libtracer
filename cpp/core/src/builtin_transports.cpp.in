@@ -1,0 +1,41 @@
+/**
+ * @file
+ * @brief The ONE source of register_builtin_transports (#2439): every build generates its
+ *        dispatcher from this template.
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ * SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
+ *
+ * GENERATED from cpp/core/src/builtin_transports.cpp.in — DO NOT EDIT the generated copy.
+ *
+ * Each call below carries a `// builtin: <kind>` marker. A generator keeps the call of
+ * every transport its build compiles, drops the marker, and deletes the line of every
+ * other kind, so a dropped transport contributes neither its glue TU nor a call here and
+ * nothing references it. Module selection is by which TUs get compiled, with no
+ * preprocessor macros. The two generators, which tools/check_builtin_transports.py holds
+ * byte-identical on every kind set:
+ *   - `libtracer_generate_builtin_transports` in cpp/core/cmake/libtracer_sources.cmake, at
+ *     configure time, for cpp/core/CMakeLists.txt and the ESP-IDF component;
+ *   - cpp/integrations/platformio/libtracer_builtin_transports.py, from the PlatformIO build
+ *     script, which has no CMake.
+ * Self-registration was rejected: a static initialiser in an archive member nothing
+ * references does not survive static linking.
+ */
+#include "libtracer/builtin_transports.hpp"
+
+namespace tr::net {
+
+void register_builtin_transports(transport_vertex_t& vertex, mem::mem_backend_t* rx_backend,
+                                 mem::block_source_t* egress_src) {
+    (void)vertex;
+    (void)rx_backend;
+    (void)egress_src;
+    register_udp_transport(vertex, rx_backend, egress_src);  // builtin: udp
+    register_tcp_transport(vertex, rx_backend, egress_src);  // builtin: tcp
+    ws_halves_t ws{};  // the `ws` kind's optional LISTEN half (#2816)
+    (void)ws;
+    register_ws_listen_transport(ws);  // builtin: ws_listen
+    register_ws_dial_transport(vertex, rx_backend, egress_src, ws);  // builtin: ws_dial
+}
+
+}  // namespace tr::net

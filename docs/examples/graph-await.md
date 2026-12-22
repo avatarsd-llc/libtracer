@@ -28,7 +28,7 @@ sweep). The mental model is `epoll` on one identity — `read`/`write` are the d
 
 ## Source
 
-```{literalinclude} /core/examples/graph_await.cpp
+```{literalinclude} /cpp/core/examples/graph_await.cpp
 :language: cpp
 :linenos:
 ```

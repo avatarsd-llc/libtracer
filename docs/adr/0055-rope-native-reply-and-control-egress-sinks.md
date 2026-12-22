@@ -69,7 +69,7 @@ ADR-0052 escape hatch itself.
    > 2026-07-08 amendment and [ADR-0068](0068-build-configuration-is-plain-cpp-config-header.md) §3
    > moved the router's per-frame callbacks to function-pointer + `void* ctx`, so the shipped
    > signature is `void on_reply(reply_fn_t fn, void* ctx = nullptr) noexcept`
-   > (`core/include/libtracer/fwd_router.hpp:418`, with the rationale at `:379`). What **this**
+   > (`cpp/core/include/libtracer/fwd_router.hpp:418`, with the rationale at `:379`). What **this**
    > decision fixed — that the payload crossing the sink is a `const view::rope_t&`, and the router
    > neither decodes nor flattens a reply — is unchanged and is what `reply_fn_t` carries.
 
@@ -104,7 +104,7 @@ happens.
 spec surface — no RFC, no conformance-vector change, no cross-core mirror. The blast
 radius is six in-tree call sites (five transport/router tests + the `full_node` example),
 each of which *shrinks*: `wire::encode(reply)` → `reply.materialize().bytes()` drops the
-decode+re-encode round-trip. A public-API note lands in `core/CHANGELOG.md`. The
+decode+re-encode round-trip. A public-API note lands in `cpp/core/CHANGELOG.md`. The
 alternative — the router flattening on every consumer's behalf forever — is exactly the
 "flatten as end state" ADR-0052 rejected.
 
@@ -126,7 +126,7 @@ alternative — the router flattening on every consumer's behalf forever — is 
 
 ## Consequences
 
-- `on_reply`'s signature changes; `core/CHANGELOG.md` gets a breaking-change note; the
+- `on_reply`'s signature changes; `cpp/core/CHANGELOG.md` gets a breaking-change note; the
   six in-tree consumers migrate to `reply.materialize().bytes()`, holding the returned view (a net simplification).
 - `on_frame_rope` has no owning-path flatten left; the ADR-0053 ⑥ "flatten sweep" is
   complete for the net plane. The only remaining flattens are the **legitimate**

@@ -12,7 +12,7 @@ ADR-0068 landed the config header and sketched a follow-on: thread the configura
 
 > A global `inline constexpr` count cannot fix [the stripe table's 896 B of padding], because the *alignment* is part of the type. A traits parameter can. That is the counterexample ADR-0068's mechanism structurally cannot express.
 
-The first clause is true and the second does not follow. The *count* cannot reach the alignment — but the alignment is itself expressible as a config constant, and the type stays one type per build. Measured on rv32 with the ESP toolchain (GCC 15.2, `-Os -fno-exceptions -fno-rtti`, compiling the real `core/src/graph.cpp`), changing `alignas(64)` to `alignas(kCacheLineBytes)`:
+The first clause is true and the second does not follow. The *count* cannot reach the alignment — but the alignment is itself expressible as a config constant, and the type stays one type per build. Measured on rv32 with the ESP toolchain (GCC 15.2, `-Os -fno-exceptions -fno-rtti`, compiling the real `cpp/core/src/graph.cpp`), changing `alignas(64)` to `alignas(kCacheLineBytes)`:
 
 | | stripe table `.bss` | TU `.bss` + `.sbss` |
 | --- | ---: | ---: |
@@ -39,7 +39,7 @@ Four probes, each attacked by three adversarial verifiers, on the real tree:
 
 ### The argument that survived
 
-One pro is real and was not raised before the measurement: a template parameter would let **one** host translation unit `static_assert` every preset's `sizeof(vertex_t)`. That mattered, because the ceiling was in `core/tests/vertex_size_test.cpp` — which gated exactly the one configuration the build had chosen, and **never the 32-bit arm at all**, since no CI leg cross-compiled that test. `sizeof(vertex_t)` on rv32 is *exactly* `kMax32` = 80, with zero headroom, so the ceiling that mattered most was the one not being checked.
+One pro is real and was not raised before the measurement: a template parameter would let **one** host translation unit `static_assert` every preset's `sizeof(vertex_t)`. That mattered, because the ceiling was in `cpp/core/tests/vertex_size_test.cpp` — which gated exactly the one configuration the build had chosen, and **never the 32-bit arm at all**, since no CI leg cross-compiled that test. `sizeof(vertex_t)` on rv32 is *exactly* `kMax32` = 80, with zero headroom, so the ceiling that mattered most was the one not being checked.
 
 That gap has a cheaper and stricter fix, and it is part of this decision.
 
@@ -66,7 +66,7 @@ This is strictly stronger than what the template parameter offered. Templating w
 
 ## Consequences
 
-- **Zero codegen change**, verified rather than assumed: `core/src/graph.cpp` compiled from `main` and from this change gives byte-identical disassembly and identical section sizes on host x86-64 `-O2` and rv32 `-Os`. (The comparison initially showed one byte of `.rodata` difference; that was an assertion string carrying the two scratch worktrees' differing directory-name lengths, and it vanishes when both are built from equal-length paths.)
+- **Zero codegen change**, verified rather than assumed: `cpp/core/src/graph.cpp` compiled from `main` and from this change gives byte-identical disassembly and identical section sizes on host x86-64 `-O2` and rv32 `-Os`. (The comparison initially showed one byte of `.rodata` difference; that was an assertion string carrying the two scratch worktrees' differing directory-name lengths, and it vanishes when both are built from equal-length paths.)
 - **Zero call-site churn.** The derived names are the ones in use.
 - **The 32-bit ceiling is enforced for the first time.** It has no headroom, so the next inlined 32-bit member is a build failure by design — which is what the gate is for.
 - **A ceiling is now raised in the configuration**, where it appears in a diff, rather than by editing a test until it passes.

@@ -3,10 +3,10 @@
 Worked, **compile-tested** examples of the C++ reference implementation, of the Rust and
 TypeScript bindings, and of the ESP-IDF component. Every example on these pages is a real source
 file — under
-[`core/examples/`](https://github.com/avatarsd-llc/libtracer/tree/main/core/examples),
-[`bindings/rust/examples/`](https://github.com/avatarsd-llc/libtracer/tree/main/bindings/rust/examples),
-[`bindings/typescript/examples/`](https://github.com/avatarsd-llc/libtracer/tree/main/bindings/typescript/examples)
-or [`integrations/esp-idf/examples/concepts/`](https://github.com/avatarsd-llc/libtracer/tree/main/integrations/esp-idf/examples/concepts)
+[`cpp/core/examples/`](https://github.com/avatarsd-llc/libtracer/tree/main/cpp/core/examples),
+[`rust/examples/`](https://github.com/avatarsd-llc/libtracer/tree/main/rust/examples),
+[`typescript/examples/`](https://github.com/avatarsd-llc/libtracer/tree/main/typescript/examples)
+or [`cpp/integrations/esp-idf/examples/concepts/`](https://github.com/avatarsd-llc/libtracer/tree/main/cpp/integrations/esp-idf/examples/concepts)
 — that CI **builds and runs as a smoke test** on every change. The code shown is included
 verbatim from that file, so it cannot drift from what actually compiles.
 
@@ -115,7 +115,7 @@ The examples build by default with the core (`LIBTRACER_BUILD_EXAMPLES`, on when
 libtracer is the top-level project):
 
 ```console
-$ cmake -S core -B build -DBUILD_TESTING=ON
+$ cmake -S cpp/core -B build -DBUILD_TESTING=ON
 $ cmake --build build
 $ ./build/examples/in_process_pubsub
 $ ./build/examples/pubsub_fanout
@@ -131,10 +131,10 @@ mismatch: `ctest --test-dir build -R example_`.
 
 Ten targets need the FWD routing plane and exist only when
 `LIBTRACER_NET_PLANE` is on: `two_node_fwd` and `tree_of_ropes` are declared inside
-`if(LIBTRACER_NET_PLANE)` blocks (`core/examples/CMakeLists.txt:add_executable(two_node_fwd two_node_fwd.cpp)`, `core/examples/CMakeLists.txt:add_executable(tree_of_ropes tree_of_ropes.cpp)`), and so are
-their test registrations (`core/examples/CMakeLists.txt:if(BUILD_TESTING)`); the eight `route_*` targets sit
+`if(LIBTRACER_NET_PLANE)` blocks (`cpp/core/examples/CMakeLists.txt:add_executable(two_node_fwd two_node_fwd.cpp)`, `cpp/core/examples/CMakeLists.txt:add_executable(tree_of_ropes tree_of_ropes.cpp)`), and so are
+their test registrations (`cpp/core/examples/CMakeLists.txt:if(BUILD_TESTING)`); the eight `route_*` targets sit
 inside a third such block at the end of the file. The option defaults to
-`ON` (`core/CMakeLists.txt:option(LIBTRACER_NET_PLANE`), so the recipe above builds every example. Configured with
+`ON` (`cpp/core/CMakeLists.txt:option(LIBTRACER_NET_PLANE`), so the recipe above builds every example. Configured with
 `-DLIBTRACER_NET_PLANE=OFF`, those ten binaries are never produced. For the
 `route_*` group that absence is not a choice: `fwd_router_t` and `op_resolve`
 are the net plane, so at `-DLIBTRACER_NET_PLANE=OFF` the types those examples name do not exist
@@ -234,7 +234,7 @@ by build, with the count recorded here: **70** C++ examples under ctest, plus **
 **5** TypeScript, **80** in all. Each binding's own toolchain job builds and runs its five:
 
 - **Rust** — `conformance.yml`. Its `cargo test` step compiles every file under
-  `bindings/rust/examples/` (that is cargo's default), and the step after it runs the five by
+  `rust/examples/` (that is cargo's default), and the step after it runs the five by
   name with `cargo run --example`. Each one asserts what it prints, so a mismatch exits
   non-zero and fails the job. `perf.rs` and `conformance.rs` in the same directory are
   harnesses that other steps drive, and they are not counted.
@@ -246,13 +246,13 @@ by build, with the count recorded here: **70** C++ examples under ctest, plus **
 Neither list has a conditional entry: no build option removes one and none skips at run time,
 so a green job is a pass for five examples that all ran. Both lists are explicit — the
 `cargo run` loop in `conformance.yml` and the `examples` script in
-`bindings/typescript/package.json` — so a sixth file that nobody adds to its list is not run,
+`typescript/package.json` — so a sixth file that nobody adds to its list is not run,
 and the count above is what to check it against. The ros2 binding has no example yet: its one
 translation unit is the `rmw_tracer` identity, which has nothing to demonstrate on its own.
 The ranking reads unchanged for the C++ rows, and adds one rung for a binding: **built and run
 by its own toolchain job, with the list explicit and the count recorded here**.
 `esp-idf` is the sixth case, and the first row that needs a **second toolchain and a board**.
-Its five examples are ESP-IDF projects under `integrations/esp-idf/examples/concepts/`, absent
+Its five examples are ESP-IDF projects under `cpp/integrations/esp-idf/examples/concepts/`, absent
 from every ctest run above, so the count is **70** C++ examples under ctest, **5** Rust, **5**
 TypeScript and **5** ESP-IDF, **85** in all. `esp-idf.yml` carries them twice. The `concepts`
 job builds each one for `esp32c6`, one matrix leg per example, which is the compile gate on the

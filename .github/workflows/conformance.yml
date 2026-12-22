@@ -2,11 +2,11 @@
 #
 # conformance: every enabled native core runs the shared vectors and must agree
 #   byte-for-byte. The C++ reference, the TypeScript core (#56) and the native Rust
-#   core (#57) are all enabled (tests/conformance/harnesses.json), so this is a real
+#   core (#57) are all enabled (conformance/harnesses.json), so this is a real
 #   three-core cross-match — a DISAGREE fails CI.
 #
 # The in-process latency/throughput gate moved to perf.yml: it is path-filtered to
-# core/bench/CMake changes and compares against a baseline measured on the SAME runner
+# cpp/core, cpp/bench and CMake changes and compares against a baseline measured on the SAME runner
 # (no cross-runner jitter), so it no longer false-fails docs/TS/packaging-only PRs.
 name: conformance
 
@@ -115,33 +115,33 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            bindings/rust/target
-          key: cargo-${{ runner.os }}-${{ hashFiles('bindings/rust/Cargo.toml', 'bindings/rust/src/**', 'bindings/rust/examples/**', 'bindings/rust/tests/**') }}
+            rust/target
+          key: cargo-${{ runner.os }}-${{ hashFiles('rust/Cargo.toml', 'rust/src/**', 'rust/examples/**', 'rust/tests/**') }}
           restore-keys: cargo-${{ runner.os }}-
       - name: Build the C++ conformance harness (C++23)
         run: |
-          cmake -S core -B core/build -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo
-          cmake --build core/build --target conformance_runner --parallel "$BUILD_JOBS"
+          cmake -S cpp/core -B cpp/core/build -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          cmake --build cpp/core/build --target conformance_runner --parallel "$BUILD_JOBS"
       - name: Cross-core conformance driver (C++ + TypeScript + Rust must agree)
         env:
-          LIBTRACER_CXX_HARNESS: ${{ github.workspace }}/core/build/tests/conformance_runner
-        run: python3 tests/conformance/run-all.py
+          LIBTRACER_CXX_HARNESS: ${{ github.workspace }}/cpp/core/build/tests/conformance_runner
+        run: python3 conformance/run-all.py
       - name: Cross-core differential fuzzer (random valid frames, all 3 cores agree)
         env:
-          LIBTRACER_CXX_HARNESS: ${{ github.workspace }}/core/build/tests/conformance_runner
-        run: python3 tests/conformance/diff_fuzz.py -n 2000
+          LIBTRACER_CXX_HARNESS: ${{ github.workspace }}/cpp/core/build/tests/conformance_runner
+        run: python3 conformance/diff_fuzz.py -n 2000
       # The Rust binding's in-crate suite (typed builders/PATH/ERROR/FWD/FIELD/
       # structured + the structural check that loads each vector's input.bin AND
       # expected.json). The cross-core driver above only exercises the round-trip
       # example; this gates the typed-decode semantics so they can't rot.
       - name: Rust binding in-crate tests (typed codec + structural vectors)
-        working-directory: bindings/rust
+        working-directory: rust
         run: cargo test
       # The five one-concept binding examples (docs/examples/rust-*.md, #1785). `cargo test`
       # above already compiled them; this runs each one, and each asserts what it prints.
       # The list is explicit and its count is recorded in docs/examples/index.md.
       - name: Rust binding examples (one concept each)
-        working-directory: bindings/rust
+        working-directory: rust
         run: |
           set -e
           for e in value_crc path_tlv fwd_write fwd_subscribe fwd_read_stats; do

@@ -104,7 +104,7 @@ A single name segment. UTF-8 bytes, **no NUL terminator on the wire**.
 - MUST NOT contain reserved characters (`/ : . [ ] * ?`).
 - MUST be valid UTF-8. Invalid byte sequences MUST be rejected with `ERROR{tr::path::invalid}`.
 
-> ⚠️ **Conformance gap — the reference implementation accepts `[` and `]` in a NAME.** Its segment predicate rejects only `/ : . * ?`, by its own account a deliberate temporary subset held until address-index parsing lands ([03-addressing.md](03-addressing.md) §reserved characters, `core/include/libtracer/path.hpp:valid_segment`). The rule above is unchanged.
+> ⚠️ **Conformance gap — the reference implementation accepts `[` and `]` in a NAME.** Its segment predicate rejects only `/ : . * ?`, by its own account a deliberate temporary subset held until address-index parsing lands ([03-addressing.md](03-addressing.md) §reserved characters, `cpp/core/include/libtracer/path.hpp:valid_segment`). The rule above is unchanged.
 
 ### Where it appears
 
@@ -669,7 +669,7 @@ The encoder's invariants:
 - **No inner headers and no inner trailers.** A record is length byte plus text — there is no per-segment type byte, no option byte, and nothing inside a PATH that can carry a TS or a CRC; the outer (when in transit) covers everything. This is what gives an address exactly **one** spelling.
 - **Reserved characters** (`/ : . [ ] * ?`) MUST NOT appear inside any segment_bytes.
 
-> ⚠️ **Conformance gap — the reference encoder does not enforce the bracket half of that rule** (`core/include/libtracer/path.hpp:valid_segment` rejects only `/ : . * ?`; §`0x02` NAME §constraints, [03-addressing.md](03-addressing.md) §reserved characters). The invariant above is unchanged.
+> ⚠️ **Conformance gap — the reference encoder does not enforce the bracket half of that rule** (`cpp/core/include/libtracer/path.hpp:valid_segment` rejects only `/ : . * ?`; §`0x02` NAME §constraints, [03-addressing.md](03-addressing.md) §reserved characters). The invariant above is unchanged.
 
 A path that resolves to more than 255 segments ([RFC-0023](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0023-path-segment-cap-repriced-32-to-255.md)), has a single segment longer than 64 bytes, or whose **encoded `PATH` body** exceeds the addressing-level cap MUST fail to encode.
 
@@ -997,15 +997,15 @@ ACL (PL=1) {                                ; outer = ACE collection
 
 **There is no graph-root `:acl`.** *Informative.* The graph keeps no `:acl` for the root `/`: a write to `/:acl` answers `NOT_FOUND` and installs nothing. An application that means to set a graph-wide default writes an inheritable ACE on each top-level vertex it wants covered (`/net` for the network plane) and checks each write's result.
 
-**Upgrading to two rights (RFC-0036).** *Informative.* Rewrite each ACE the application installs: `SUBSCRIBE` becomes `READ` (subscribing needs READ on the producer); `CREATE` becomes `WRITE` on the parent or on the creator endpoint; `READ_ACL` becomes `READ`; `WRITE_ACL` is dropped, and remote administration goes through an owner-app vertex ([reference/13](13-network-formation.md)); `DELETE` and `WRITE_OWNER` are dropped, since neither gated anything. A remote tool that cleared or retargeted other parties' subscriptions with WRITE is now refused and moves into an owner-app vertex. The full table is in [core/CHANGELOG.md](https://github.com/avatarsd-llc/libtracer/blob/main/core/CHANGELOG.md).
+**Upgrading to two rights (RFC-0036).** *Informative.* Rewrite each ACE the application installs: `SUBSCRIBE` becomes `READ` (subscribing needs READ on the producer); `CREATE` becomes `WRITE` on the parent or on the creator endpoint; `READ_ACL` becomes `READ`; `WRITE_ACL` is dropped, and remote administration goes through an owner-app vertex ([reference/13](13-network-formation.md)); `DELETE` and `WRITE_OWNER` are dropped, since neither gated anything. A remote tool that cleared or retargeted other parties' subscriptions with WRITE is now refused and moves into an owner-app vertex. The full table is in [cpp/core/CHANGELOG.md](https://github.com/avatarsd-llc/libtracer/blob/main/cpp/core/CHANGELOG.md).
 
-**Upgrading to 0.18.1: the connection-vertex layout.** *Informative.* Since 0.18.1 every hop through a mount is authorized at that mount's connection vertex for the operation's own right: the dial's `/net/<module>/<name>`, or the listener's for a delivery into an accepted session ([core/CHANGELOG-0.16-0.23.md](https://github.com/avatarsd-llc/libtracer/blob/main/core/CHANGELOG-0.16-0.23.md) 0.18.1). The `:subscribers[]` append is a WRITE, and a delivery into a session is a WRITE, so both need **WRITE** at the connection vertex they cross, on top of `READ` at the producer (before RFC-0036, `SUBSCRIBE`). A layout that grants only READ and SUBSCRIBE through an inheritable ACE on `/net` or `/net/<module>` admitted both on 0.18.0 and refuses both on 0.18.1: the refused subscribe answers `NOT_FOUND`, and the refused delivery into a session is dropped without an answer. This is the gate of a host relaying a frame through a mount: a delivery relayed into a session needs WRITE at the connection vertex it crosses, and a refused one is dropped there. A producer's own delivery to its subscriber is not such a hop: the producer sends it by the edge's chain or its canonical return route, its edge is admitted on READ on the connection vertex it delivers through, and the delivery is authorized by WRITE on the target, at the host that holds the target ([RFC-0014](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0014-creator-endpoint-connection-lifecycle-and-link-liveness.md) Amendment 6). So a subscriber whose subscribe ends at this node needs only READ on the connection vertex it arrived over; WRITE there is the right to forward writes through it, which a relay topology needs. The layout that works (as rewritten by RFC-0036, which folded SUBSCRIBE into READ and CREATE into WRITE):
+**Upgrading to 0.18.1: the connection-vertex layout.** *Informative.* Since 0.18.1 every hop through a mount is authorized at that mount's connection vertex for the operation's own right: the dial's `/net/<module>/<name>`, or the listener's for a delivery into an accepted session ([cpp/core/CHANGELOG-0.16-0.23.md](https://github.com/avatarsd-llc/libtracer/blob/main/cpp/core/CHANGELOG-0.16-0.23.md) 0.18.1). The `:subscribers[]` append is a WRITE, and a delivery into a session is a WRITE, so both need **WRITE** at the connection vertex they cross, on top of `READ` at the producer (before RFC-0036, `SUBSCRIBE`). A layout that grants only READ and SUBSCRIBE through an inheritable ACE on `/net` or `/net/<module>` admitted both on 0.18.0 and refuses both on 0.18.1: the refused subscribe answers `NOT_FOUND`, and the refused delivery into a session is dropped without an answer. This is the gate of a host relaying a frame through a mount: a delivery relayed into a session needs WRITE at the connection vertex it crosses, and a refused one is dropped there. A producer's own delivery to its subscriber is not such a hop: the producer sends it by the edge's chain or its canonical return route, its edge is admitted on READ on the connection vertex it delivers through, and the delivery is authorized by WRITE on the target, at the host that holds the target ([RFC-0014](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0014-creator-endpoint-connection-lifecycle-and-link-liveness.md) Amendment 6). So a subscriber whose subscribe ends at this node needs only READ on the connection vertex it arrived over; WRITE there is the right to forward writes through it, which a relay topology needs. The layout that works (as rewritten by RFC-0036, which folded SUBSCRIBE into READ and CREATE into WRITE):
 
 - an inheritable READ grant on `/net`;
 - READ and WRITE on each connection vertex, written once the connection exists;
 - no WRITE on `/net/<module>/conn`. The creator endpoint demands WRITE for both a `SPEC` (create) and a `NAME` (remove), so withholding WRITE is what stops a remote peer from opening connections. Under the default ALLOW-only policy (the core subset above) an ACE on the endpoint cannot take back a right inherited from an ancestor, so WRITE stays off `/net` and `/net/<module>`; a host that binds the full policy (`full_acl_policy_t`) can use a DENY ACE instead.
 
-`core/tests/mount_hop_acl_test.cpp` pins this layout end to end: a session's subscribe through a dial and the deliveries back into its session pass, and the same session's attempt to create a connection is refused.
+`cpp/core/tests/mount_hop_acl_test.cpp` pins this layout end to end: a session's subscribe through a dial and the deliveries back into its session pass, and the same session's attempt to create a connection is refused.
 
 ### Header settings
 
@@ -1195,7 +1195,7 @@ Worked bytes — the graph-door block on a fresh node, **113 bytes** (the `setti
 Normative rules:
 
 - **One READ is one SEAM is one BLOCK, sampled in ONE call.** The snapshot-coherence clause
-  (`core/STYLE.md` §Introspection: monotonic since construction, sampled unsynchronized, read as
+  (`cpp/core/STYLE.md` §Introspection: monotonic since construction, sampled unsynchronized, read as
   the *difference* between two snapshots) is unachievable across separate field reads, so
   per-counter fields are not this surface.
 - **NAME validity resolves ABOVE the READ gate.** Bare `:stats`, a bare `:stats.<class>`, an
@@ -1530,7 +1530,7 @@ publish, and calls `propagate`/push. The graph composes nothing, derives no time
 flush counter or window. The `TIME` base and any uniform-rate fact are payload bytes the app chose,
 which is why claim 5 holds trivially here: the graph does not know the value is a batch. Both
 carriages come out of one layout — the reference helper is
-`tr::wire::compose_batch` (`core/include/libtracer/batch.hpp`).
+`tr::wire::compose_batch` (`cpp/core/include/libtracer/batch.hpp`).
 
 ---
 

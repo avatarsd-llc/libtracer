@@ -81,19 +81,19 @@ class GateArms(unittest.TestCase):
 
     def test_committed_elf_fails(self):
         # The #1356 shape: a build tree the ignore rules did not anticipate.
-        self.repo.write("bench/out/bench_path_label", ELF_BYTES)
+        self.repo.write("cpp/bench/out/bench_path_label", ELF_BYTES)
         self.repo.commit()
         offenders = self.repo.offenders()
-        self.assertEqual([p for p, _ in offenders], ["bench/out/bench_path_label"])
+        self.assertEqual([p for p, _ in offenders], ["cpp/bench/out/bench_path_label"])
         self.assertIn("ELF", offenders[0][1])
 
     def test_conformance_vector_passes(self):
         self.repo.write(
-            "tests/conformance/vectors/v1/framing/pl-bit-opaque/input.bin",
+            "conformance/vectors/v1/framing/pl-bit-opaque/input.bin",
             VECTOR_BYTES,
         )
         self.repo.write(
-            "tests/conformance/vectors/v1/framing/pl-bit-opaque/expected.json",
+            "conformance/vectors/v1/framing/pl-bit-opaque/expected.json",
             b'{"ok": true}\n',
         )
         self.repo.commit()
@@ -101,14 +101,14 @@ class GateArms(unittest.TestCase):
 
     def test_reject_vector_passes(self):
         self.repo.write(
-            "tests/conformance/vectors/v1/framing/reserved-bit0-reject/reject.bin",
+            "conformance/vectors/v1/framing/reserved-bit0-reject/reject.bin",
             VECTOR_BYTES,
         )
         self.repo.commit()
         self.assertEqual(self.repo.offenders(), [])
 
     def test_ordinary_source_change_passes(self):
-        self.repo.write("core/src/graph.cpp", b"int main() { return 0; }\n")
+        self.repo.write("cpp/core/src/graph.cpp", b"int main() { return 0; }\n")
         self.repo.commit()
         self.assertEqual(self.repo.offenders(), [])
 
@@ -124,7 +124,7 @@ class Evasions(unittest.TestCase):
     def test_elf_wearing_a_vector_path_still_fails(self):
         # Magic is tested BEFORE the allowlist precisely for this case.
         self.repo.write(
-            "tests/conformance/vectors/v1/framing/sneaky/input.bin", ELF_BYTES
+            "conformance/vectors/v1/framing/sneaky/input.bin", ELF_BYTES
         )
         self.repo.commit()
         offenders = self.repo.offenders()
@@ -139,7 +139,7 @@ class Evasions(unittest.TestCase):
 
     def test_bin_nested_at_the_wrong_depth_is_not_exempt(self):
         self.repo.write(
-            "tests/conformance/vectors/v1/framing/case/extra/input.bin", VECTOR_BYTES
+            "conformance/vectors/v1/framing/case/extra/input.bin", VECTOR_BYTES
         )
         self.repo.commit()
         self.assertEqual(len(self.repo.offenders()), 1)
@@ -206,7 +206,7 @@ class Evasions(unittest.TestCase):
 
     def test_oversize_vector_fails(self):
         self.repo.write(
-            "tests/conformance/vectors/v1/framing/huge/input.bin",
+            "conformance/vectors/v1/framing/huge/input.bin",
             b"\x21" * (cnb.VECTOR_MAX_BYTES + 1),
         )
         self.repo.commit()
@@ -228,13 +228,13 @@ class DiffPlumbing(unittest.TestCase):
         # the topic branch: the post-image has no exemption, so the move must fail.
         self.repo._git("checkout", "-q", "main")
         self.repo.write(
-            "tests/conformance/vectors/v1/framing/moved/input.bin", VECTOR_BYTES
+            "conformance/vectors/v1/framing/moved/input.bin", VECTOR_BYTES
         )
         self.repo.commit("vector")
         self.repo._git("checkout", "-q", "topic")
         self.repo._git("merge", "-q", "main")
         self.repo._git(
-            "mv", "tests/conformance/vectors/v1/framing/moved/input.bin", "moved.bin"
+            "mv", "conformance/vectors/v1/framing/moved/input.bin", "moved.bin"
         )
         self.repo.commit("move it out")
         self.assertEqual([p for p, _ in self.repo.offenders()], ["moved.bin"])
@@ -250,7 +250,7 @@ class ThisRepo(unittest.TestCase):
 
     def test_every_tracked_vector_is_accepted(self):
         tracked = subprocess.run(
-            ["git", "-C", REPO, "ls-files", "-z", "tests/conformance/vectors"],
+            ["git", "-C", REPO, "ls-files", "-z", "conformance/vectors"],
             check=True,
             stdout=subprocess.PIPE,
         ).stdout.decode()

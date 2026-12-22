@@ -223,7 +223,7 @@ retired by Amendment 2.
 > RFC-0005 (§Motivation-3 and §E, *"rate caps, flush intervals, dirty tracking and timers
 > are explicitly not libtracer concerns"*, ruled 2026-07-03) **STANDS, now unqualified** —
 > the §8.9 crack Amendment 3 opened narrowly is closed again. Explicit flush stays the
-> host-side `graph_t::propagate` (`core/include/libtracer/graph.hpp`), which already exists.
+> host-side `graph_t::propagate` (`cpp/core/include/libtracer/graph.hpp`), which already exists.
 
 #### 4.1.2 Amendment 3 (2026-08-21, ruled) — `batch` is the wire encoding of RFC-0008's assign/propagate flush
 
@@ -341,7 +341,7 @@ granularity to push."* A `batch_window_ns` is a magnitude the producer's own cad
 it does not authorise the graph plane to own a timer.
 
 Flush therefore stays **explicit**, and its host-side surface already exists: **`graph_t::propagate`**
-(`core/include/libtracer/graph.hpp`). A **remote** flush request, if one is ever wanted, is a
+(`cpp/core/include/libtracer/graph.hpp`). A **remote** flush request, if one is ever wanted, is a
 **`:`-field write** to the vertex's control surface — the same mechanism RFC-0008 §C defers the
 `delivery_mode` configuration to. **The wire op set is untouched**: `READ` / `WRITE` / `AWAIT` /
 `REPLY` (the `FWD` `op` byte, `docs/reference/05-protocol-tlvs.md` §the fast-track range) gains
@@ -484,8 +484,8 @@ What the assignment does and does not do:
 The `subscriber/policy-reserved-bits` conformance vector is repaired **IN PLACE — same bytes**.
 Its `delivery_policy` word is `0xFFC1`, which under §4.1's layout already carries
 `delivery_class = 3`; only the vector's **description** and its **three-language gates**
-(`core/tests/qos_policy_test.cpp`, `bindings/rust/tests/conformance_vectors.rs`,
-`bindings/typescript/packages/client/test/vectors.test.mjs`) narrow from "bits 6–15 reserved"
+(`cpp/core/tests/qos_policy_test.cpp`, `rust/tests/conformance_vectors.rs`,
+`typescript/packages/client/test/vectors.test.mjs`) narrow from "bits 6–15 reserved"
 to **"bits 8–15 reserved"**. That repair lands in the **SAME COMMIT** that ships
 `delivery_class` ([#1204](https://github.com/avatarsd-llc/libtracer/issues/1204) phase 3), never
 before and never after: until that commit the bits are reserved-and-ignored and the vector's
@@ -719,7 +719,7 @@ width. A non-uniform stream adds the same `4 + 4n`-byte offset child to both col
 - **Claim 5.** The graph still never interprets a batch; `width` is a fact for the consumer, in
   the descriptor, beside `dt_ns`.
 - **Composition.** A packed batch is still a value the application composes and swaps in
-  (§4.1.3); the reference helpers in `core/include/libtracer/batch.hpp` encode one into a
+  (§4.1.3); the reference helpers in `cpp/core/include/libtracer/batch.hpp` encode one into a
   caller's buffer and read one as a view over the received bytes, with no allocation.
 
 ### 4.2 Wire shape — the batch convention (zero new grammar)
@@ -755,7 +755,7 @@ implementation gaps must close before a stamp set at the origin survives the wir
 (1) a writer-side API sets `opt.TS` + the trailer value from an **injected clock**
 (no ambient clock reads on the hot path); (2) the FWD/emit-cursor builders learn to
 append trailer bytes instead of hardcoding the opt byte
-(`core/src/op_resolve_walk.hpp`, `core/src/fwd_frame_view.hpp`); (3) the reply path
+(`cpp/core/src/op_resolve_walk.hpp`, `cpp/core/src/fwd_frame_view.hpp`); (3) the reply path
 echoes or re-stamps rather than unconditionally `without_trailer()`-stripping —
 scoped so a trailer-sliced copy stays self-consistent (the documented invariant in
 `op_resolve_walk.hpp` is kept, not removed). These fixes are independently useful
@@ -963,7 +963,7 @@ One code means one receiver-side gap-handling path — a consumer of an ordered 
 handles "something is missing here" identically whether the loss happened in
 slicing reassembly or at a producer's ring. The per-context classification
 (severity/disposition) is documented at the registry entry
-(`core/include/libtracer/error.hpp`), never re-derived per call site. The
+(`cpp/core/include/libtracer/error.hpp`), never re-derived per call site. The
 [CONTEXT.md](../../../CONTEXT.md) glossary entry is widened **in this RFC's PR**
 (the entry text rides this change, not a follow-up).
 
@@ -1138,9 +1138,9 @@ EPYC-class host at a single pinned logical CPU. The exact host, governor and com
 2026-08-20 banking were not recorded at the time and remain **not recoverable** from the record;
 that is why the figures are demoted here rather than re-stated, and the historical note stands.
 What has changed is that the two legs are no longer unhosted. They are now measured by
-**registered in-tree instruments** — `bench/bench_publish_leg.cpp` and
-`bench/bench_writer_fanin.cpp`, run through `bench/run_publish_leg.sh` — and the **current
-basis** for the percentages is that reading, stamped by `bench/host_guard.py`:*
+**registered in-tree instruments** — `cpp/bench/bench_publish_leg.cpp` and
+`cpp/bench/bench_writer_fanin.cpp`, run through `cpp/bench/run_publish_leg.sh` — and the **current
+basis** for the percentages is that reading, stamped by `cpp/bench/host_guard.py`:*
 
 | leg (as §4.6.2 defines it) | current basis | instrument |
 | --- | ---: | --- |
@@ -1334,7 +1334,7 @@ fan-out pressure.
   value the owner composes.
 - `docs/reference/22-backpressure-and-sizing.md` §3.5 — the high-rate-acquisition archetype and
   its Recipe C, **compose → swap → push** (Amendment 4 §4.1.3 clause 4).
-- `core/include/libtracer/batch.hpp` — the reference composition helper (Amendment 4
+- `cpp/core/include/libtracer/batch.hpp` — the reference composition helper (Amendment 4
   §4.1.3 clause 4): one layout, both carriages, sample bytes referenced rather than copied.
   **Amendment 5 (§4.1.4) adds the packed-block encode and decode beside it**, and the
   annex's §User range BATCH paragraph gains the packed shape (edited in this PR).
@@ -1351,7 +1351,7 @@ fan-out pressure.
 - `CONTEXT.md` — the widened `tr::flow::address_shift_gap` glossary entry
   (**edited in this PR**, §4.5) plus entries for *delivery class* / *batch
   convention* / *stream descriptor* when the reference pages land.
-- `core/include/libtracer/error.hpp` — per-context classification note on
+- `cpp/core/include/libtracer/error.hpp` — per-context classification note on
   `FLOW_ADDRESS_SHIFT_GAP` (phase 3).
 - Conformance vectors — §7.
 
@@ -1519,7 +1519,7 @@ solo-maintained.
 >
 > **The scope of the reference playout helper is RULED, and §4.7's SHOULD is DISCHARGED**
 > (2026-08-26, [#1546](https://github.com/avatarsd-llc/libtracer/issues/1546); shipped as
-> `core/include/libtracer/playout.hpp`, `tr::wire::playout_batch`). The helper does **exactly
+> `cpp/core/include/libtracer/playout.hpp`, `tr::wire::playout_batch`). The helper does **exactly
 > two things**: derives per-sample timestamps (uniform via the §4.3 descriptor's `dt_ns` at 0
 > bytes/sample, non-uniform out of the packed `i32` offset run) and flags late/gap against a
 > **caller-supplied** "now". It **explicitly refuses** to reorder, de-jitter, interpolate or
@@ -1687,7 +1687,7 @@ is a property of the host rather than of the code
 
 **What was wrong.** The selector, not the contract. Both arms of the §4.4 table — best-effort
 drop-oldest-with-a-gap, reliable refuse-and-backpressure — are implemented, pinned
-(`core/tests/ring_pressure_test.cpp`) and unchanged by this erratum. What no implementation can do
+(`cpp/core/tests/ring_pressure_test.cpp`) and unchanged by this erratum. What no implementation can do
 at the stated price is read the arm **per edge**. Reading a subscription bit at the shed point
 means carrying it in `edge_view_t`, the always-inlined per-edge body of the wide fan-out loop, and
 that body's size is a **cliff, not a slope**: one added field flipped GCC's inline estimate for
@@ -1732,15 +1732,15 @@ to the receiver — and (b) grows neither `edge_view_t` nor the dispatch inline 
 carrier for such a proposal already exists and is now inert: bits 0–1. Exploration is tracked as a
 standalone issue; **no commitment is implied, and nothing in this document reserves the behaviour**.
 
-**Text corrected alongside:** `core/include/libtracer/vertex.hpp` (`ring_state_t::reliable`'s doc
+**Text corrected alongside:** `cpp/core/include/libtracer/vertex.hpp` (`ring_state_t::reliable`'s doc
 block, which acknowledged §4.4 as selecting from the subscription's bits),
-`core/src/graph.cpp` (`dispatch_edge_local`'s receiver-seam comment),
-`core/include/libtracer/subscriber.hpp` (the *"awaiting the work that honours them"* promise, for
+`cpp/core/src/graph.cpp` (`dispatch_edge_local`'s receiver-seam comment),
+`cpp/core/include/libtracer/subscriber.hpp` (the *"awaiting the work that honours them"* promise, for
 `reliability` only — `priority` and `delivery_class` keep their wording),
 [reference/02](../../reference/02-graph-model.md),
 [reference/05](../../reference/05-protocol-tlvs.md),
 [reference/18](../../reference/18-composition-over-the-network.md) and
-`bindings/ros2/README.md` (the rmw `reliability` mapping is carried-but-unhonoured in the
+`cpp/integrations/ros2/README.md` (the rmw `reliability` mapping is carried-but-unhonoured in the
 reference implementation).
 
 ## Erratum (2026-11-08) — §4.1's "in order" is order per delivering thread ([#2662](https://github.com/avatarsd-llc/libtracer/issues/2662))
@@ -1755,10 +1755,10 @@ value and delivers it on its own thread the same way. The deliveries one thread 
 subscriber in that thread's order. Deliveries from different threads (two writers, or a writer and
 a concurrent `propagate` or ancestor sweep) are not ordered against each other.
 [reference/15](../../reference/15-concurrency-and-scaling.md) O3 states this, and
-`core/tests/writer_order_race_test.cpp` forces the overtake
+`cpp/core/tests/writer_order_race_test.cpp` forces the overtake
 ([#2658](https://github.com/avatarsd-llc/libtracer/pull/2658)).
 
 **What changes.** §4.1's class `1`, `2` and `3` bullets and the §7 vector description now say
 *per delivering thread*, and [reference/05](../../reference/05-protocol-tlvs.md) §class semantics
 says the same. Wording only: no frame shape, type code, bit or vector byte moves, and the vector
-`stream/class-immediate-order`, which `core/tests/delivery_class_honour_test.cpp` drives from one thread, passes unchanged.
+`stream/class-immediate-order`, which `cpp/core/tests/delivery_class_honour_test.cpp` drives from one thread, passes unchanged.

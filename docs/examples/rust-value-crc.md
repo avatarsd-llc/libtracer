@@ -16,12 +16,12 @@ The smallest whole frame the Rust core produces: a `VALUE` with the opt-in CRC-3
 
 ## Source
 
-```{literalinclude} /bindings/rust/examples/value_crc.rs
+```{literalinclude} /rust/examples/value_crc.rs
 :language: rust
 :linenos:
 ```
 
-Run it from `bindings/rust/`:
+Run it from `rust/`:
 
 ```console
 $ cargo run --example value_crc

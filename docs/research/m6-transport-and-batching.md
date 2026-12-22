@@ -3,7 +3,7 @@
 > **Status:** research / design note (not published). Declares the interfaces for
 > the next build work **before implementation**, per the interface-first rule, and
 > frames the two decisions to grill: **TCP vs QUIC** and **where the batch knob
-> lives**. Companion to the [bench finding](../../bench/README.md#network-results)
+> lives**. Companion to the [bench finding](../../cpp/bench/README.md#network-results)
 > (libtracer is `sendto`-syscall-bound) and the
 > [ROS note](./ros2-adapter.md) (a bridge needs reliable QoS = M6).
 
@@ -19,7 +19,7 @@ values, so throughput **should** scale with composition size *at flat latency*.
 Stated as a claim rather than a result on purpose: the benchmark that used to
 back it was withdrawn as invalid (its Zenoh side never reached the wire and its
 libtracer side published `rate x K` by arithmetic, egress-only). A valid
-two-process, delivery-counted harness now exists — `bench/run_compose.sh`, built
+two-process, delivery-counted harness now exists — `cpp/bench/run_compose.sh`, built
 to issue #568's acceptance criteria — but its numbers are **not published here**:
 the comparison is a claim, so drawing it is a separate reviewed step, and until
 that happens this remains a design property with a harness ready to test it. The
@@ -171,8 +171,8 @@ accelerators *inside* a transport, not part of this interface.
 3. **Rope-aware decode now or deferred?** M6 reassembly is its first true consumer.
    *Recommendation: ship carry-copy first (correct, simple), then a follow-up swaps
    in the rope path and the bench proves the zero-copy win — keep the PRs small.*
-4. **Does `BatchingTransport` belong in `core/` or as an opt-in module?** It's
-   ~100 lines and pure composition over the seam → `core/`, beside the transports.
+4. **Does `BatchingTransport` belong in `cpp/core/` or as an opt-in module?** It's
+   ~100 lines and pure composition over the seam → `cpp/core/`, beside the transports.
 
 ## Recommendation / sequence
 

@@ -45,7 +45,7 @@ def packages_dating_back_to(version):
 
     Read from the `HISTORY` fixture. A package changelog that *starts* after the probed
     release contributes nothing to that older body, and correctly so:
-    `bindings/ros2/CHANGELOG.md` begins at `[0.13.0]`, so it has no 0.7.0 or 0.9.0
+    `cpp/integrations/ros2/CHANGELOG.md` begins at `[0.13.0]`, so it has no 0.7.0 or 0.9.0
     section to publish and no fixture. Filtering on the changelog's OWN earliest version
     keeps #676's invariant strict — every package that existed at @p version must still
     contribute — instead of weakening it to "whoever happens to have content".
@@ -228,7 +228,7 @@ class ReleaseNotesTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             p = self._write(
                 tmp,
-                "core/CHANGELOG.md",
+                "cpp/core/CHANGELOG.md",
                 "# c\n\n## [Unreleased]\n\n- later\n\n## [0.7.0] — 2026-08-02\n\n- shipped\n",
             )
             self.assertEqual(grn.extract_changelog(p, "0.7.0"), "- shipped")
@@ -238,7 +238,7 @@ class ReleaseNotesTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             p = self._write(
                 tmp,
-                "bindings/typescript/CHANGELOG.md",
+                "typescript/CHANGELOG.md",
                 "# ts\n\n## Unreleased\n\n### Changed\n\n- **BREAKING — routes**\n\n## 0.6.0 — x\n",
             )
             self.assertIn("BREAKING — routes", grn.extract_changelog(p, "0.7.0"))
@@ -251,12 +251,12 @@ class ReleaseNotesTest(unittest.TestCase):
         """All four packages appear, each under its own heading, in argument order."""
         with tempfile.TemporaryDirectory() as tmp:
             paths = [
-                self._write(tmp, "core/CHANGELOG.md", "# c\n\n## [0.7.0] — d\n\n- core entry\n"),
-                self._write(tmp, "bindings/rust/CHANGELOG.md", "# r\n\n## [Unreleased]\n\n- rust entry\n"),
-                self._write(tmp, "bindings/typescript/CHANGELOG.md", "# t\n\n## Unreleased\n\n- ts entry\n"),
+                self._write(tmp, "cpp/core/CHANGELOG.md", "# c\n\n## [0.7.0] — d\n\n- core entry\n"),
+                self._write(tmp, "rust/CHANGELOG.md", "# r\n\n## [Unreleased]\n\n- rust entry\n"),
+                self._write(tmp, "typescript/CHANGELOG.md", "# t\n\n## Unreleased\n\n- ts entry\n"),
                 self._write(
                     tmp,
-                    "integrations/esp-idf/libtracer/CHANGELOG.md",
+                    "cpp/integrations/esp-idf/libtracer/CHANGELOG.md",
                     "# e\n\n## [Unreleased]\n\n- esp entry\n",
                 ),
             ]
@@ -274,13 +274,13 @@ class ReleaseNotesTest(unittest.TestCase):
                 self.assertIn(entry, body)
             self.assertEqual(body.count("#### "), 4)
             self.assertLess(body.index("core entry"), body.index("rust entry"))
-            self.assertIn("#### core — C++ reference implementation", body)
-            self.assertIn("bindings/rust", body)
+            self.assertIn("#### cpp/core — C++ reference implementation", body)
+            self.assertIn("rust", body)
 
     def test_empty_packages_are_skipped_not_headed(self):
         """A package with no section contributes no empty heading."""
         with tempfile.TemporaryDirectory() as tmp:
-            p = self._write(tmp, "core/CHANGELOG.md", "# c\n\n## [0.1.0] — d\n\n- old\n")
+            p = self._write(tmp, "cpp/core/CHANGELOG.md", "# c\n\n## [0.1.0] — d\n\n- old\n")
             self.assertEqual(grn.collect_sections([p], "0.7.0"), [])
 
     def test_a_fitting_body_is_not_trimmed_at_all(self):
@@ -336,7 +336,7 @@ class ReleaseNotesTest(unittest.TestCase):
     def test_defaults_cover_every_changelog_in_the_tree(self):
         """DEFAULT_CHANGELOGS must not go stale as packages are added."""
         # TRACKED files only. An `os.walk` also finds untracked copies of the repo —
-        # `.claude/` agent worktrees and ablation trees, `bench/vendor/`'s vendored
+        # `.claude/` agent worktrees and ablation trees, `cpp/bench/vendor/`'s vendored
         # changelog — and reddens on local scratch state that no release can publish.
         # It was green in CI only because CI has none of them.
         listing = subprocess.run(
@@ -360,8 +360,8 @@ class ReleaseNotesTest(unittest.TestCase):
         _package` — checks `DEFAULT_CHANGELOGS`. A `--changelog` override in the workflow
         escapes all of them at once, because it is the one place the list is spelled that
         nothing reads back. That is not hypothetical: the v0.13.0 cut added
-        `bindings/ros2/CHANGELOG.md` to the defaults, the tests and the probe, and the
-        `bindings/ros2` section was still absent from the v0.13.0 and v0.14.0 GitHub
+        `cpp/integrations/ros2/CHANGELOG.md` to the defaults, the tests and the probe, and the
+        `cpp/integrations/ros2` section was still absent from the v0.13.0 and v0.14.0 GitHub
         release bodies, with every gate green.
         """
         workflow = read(os.path.join(REPO, ".github", "workflows", "release.yml"))
@@ -378,8 +378,8 @@ class ReleaseNotesTest(unittest.TestCase):
         argv, stdout = sys.argv, sys.stdout
         try:
             with tempfile.TemporaryDirectory() as tmp:
-                self._write(tmp, "core/CHANGELOG.md", "# c\n\n## [Unreleased]\n\n- core entry\n")
-                self._write(tmp, "bindings/rust/CHANGELOG.md", "# r\n\n## [Unreleased]\n\n- rust entry\n")
+                self._write(tmp, "cpp/core/CHANGELOG.md", "# c\n\n## [Unreleased]\n\n- core entry\n")
+                self._write(tmp, "rust/CHANGELOG.md", "# r\n\n## [Unreleased]\n\n- rust entry\n")
                 cwd = os.getcwd()
                 os.chdir(tmp)
                 try:
@@ -388,8 +388,8 @@ class ReleaseNotesTest(unittest.TestCase):
                         "--version",
                         "0.7.0",
                         "--changelog",
-                        "core/CHANGELOG.md",
-                        "bindings/rust/CHANGELOG.md",
+                        "cpp/core/CHANGELOG.md",
+                        "rust/CHANGELOG.md",
                     ]
                     sys.stdout = io.StringIO()
                     grn.main()
@@ -424,7 +424,7 @@ class RepoChangelogTest(unittest.TestCase):
         """The cut itself: at the tree's own VERSION, nobody contributes nothing.
 
         The historical probes above cannot catch a package added this cycle whose
-        section is missing — `bindings/ros2` postdates both of them. This one reads
+        section is missing — `cpp/integrations/ros2` postdates both of them. This one reads
         `VERSION`, so it covers exactly the body the next tag will publish.
         """
         version = read(os.path.join(REPO, "VERSION")).strip()
@@ -449,7 +449,7 @@ class RepoChangelogTest(unittest.TestCase):
 
     def test_rust_semver_visible_changes_are_recorded(self):
         """The backfilled Rust entries name every semver-visible change since v0.6.0."""
-        text = read(os.path.join(REPO, "bindings", "rust", "CHANGELOG.md"))
+        text = read(os.path.join(REPO, "rust", "CHANGELOG.md"))
         head = text.split("## [0.6.0]")[0]
         for token in ("MAX_SEGMENTS", "admit_path_tlv", "DeliveryPolicy", "subscriber_policy"):
             self.assertIn(token, head)

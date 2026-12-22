@@ -17,8 +17,8 @@ node.write(*path_t::parse("/net:children[]"), spec("stored_value", "temp"));
 ```
 
 and immediately `*`-derefs the `std::expected` **unchecked**. Across the repo that was
-**173 occurrences in 168 lines** (159 in `core/tests`, 6 examples, 6 esp-idf, 1 in
-`core/src`). For a literal that pattern is pure ceremony: the `result_t` models a failure
+**173 occurrences in 168 lines** (159 in `cpp/core/tests`, 6 examples, 6 esp-idf, 1 in
+`cpp/core/src`). For a literal that pattern is pure ceremony: the `result_t` models a failure
 mode that cannot occur for a correct source constant, and the bare `*` is an
 unchecked-precondition footgun (a typo'd literal is a silent `std::bad_expected_access` /
 UB, not a clear diagnostic). Only **two** sites parse a real runtime string.
@@ -73,7 +73,7 @@ write(p, b);                // reuse — no re-parse
 ## Consequences
 
 - New public API: `path_t(std::string_view)` and a restored `path_t() = default`. Noted
-  in `core/CHANGELOG.md`. Not a wire/spec surface (`path_t` is reference-impl per
+  in `cpp/core/CHANGELOG.md`. Not a wire/spec surface (`path_t` is reference-impl per
   ADR-0013) — no RFC, no conformance-vector change.
 - 168 literal call sites shrink from `*path_t::parse("…")` to `path_t("…")`; the two
   runtime-string sites keep the fallible `parse` + check.

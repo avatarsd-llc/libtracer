@@ -21,7 +21,7 @@
 # core failure.
 #
 # ADVISORY BY DESIGN — do NOT add this to the required-checks ruleset. It is
-# path-filtered, so a PR that touches neither core/ nor the TS workspace would never
+# path-filtered, so a PR that touches neither cpp/core/ nor the TS workspace would never
 # report it, and a required-but-never-reported context blocks a merge forever.
 #
 # RUNNER (#2348): a HOST job on the ci-local runners, behind core-ci's trust guard (a
@@ -56,9 +56,9 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, labeled]
     paths:
-      - "core/**"
-      - "bindings/typescript/**"
-      - "tests/testbed/**"
+      - "cpp/core/**"
+      - "typescript/**"
+      - "cpp/tests/testbed/**"
       - ".github/workflows/mesh-testbed.yml"
       - "!**/*.md" # Markdown is never an input here (core-ci.yml, DOCS-ONLY PULL REQUESTS)
   workflow_dispatch:
@@ -87,7 +87,7 @@ jobs:
       # and the log dump included.
       - name: Place the mesh nodes in runners-ci.slice and a free subnet (host route)
         run: |
-          files=tests/testbed/compose.yml
+          files=cpp/tests/testbed/compose.yml
           if [ "$RUNNER_ENVIRONMENT" = "self-hosted" ]; then
             o="$RUNNER_TEMP/compose.ci-slice.yml"
             printf 'services:\n' > "$o"
@@ -139,7 +139,7 @@ jobs:
           node-version: "20"
 
       - name: Install + build the TypeScript workspace
-        working-directory: bindings/typescript
+        working-directory: typescript
         # `npm ci` is a registry round-trip; measured 0.02-0.13 min. 8 = install floor.
         timeout-minutes: 8
         run: |
@@ -150,7 +150,7 @@ jobs:
       # PEERS = each node's link listener, reached from INSIDE the mesh — static IPs,
       # because the built-in factories are inet_pton-only (no DNS).
       - name: Drive the mesh from the TS client SDK and assert multi-hop routing
-        working-directory: bindings/typescript/packages/client
+        working-directory: typescript/packages/client
         run: |
           m="${LIBTRACER_MESH_NET:-172.28.0}"
           export LIBTRACER_MESH_PEERS="a=$m.11:47311,b=$m.12:47311,c=$m.13:47311,bus=$m.14:47320"
@@ -161,7 +161,7 @@ jobs:
       # for #406 — the same ring yields ~170 nodes for 4 devices without an identity,
       # and exactly 4 with one.
       - name: Project the formed mesh with the topology walk (#409)
-        working-directory: bindings/typescript/packages/client
+        working-directory: typescript/packages/client
         run: node --test test/topology.test.mjs
 
       - name: Dump every node's log on failure

@@ -37,7 +37,7 @@ with two adapters, both always compiled:
 
 ## Source
 
-```{literalinclude} /core/examples/acl_policy_profiles.cpp
+```{literalinclude} /cpp/core/examples/acl_policy_profiles.cpp
 :language: cpp
 :linenos:
 ```

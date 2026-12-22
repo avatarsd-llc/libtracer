@@ -37,7 +37,7 @@ seam's [sized `release`](mem-block-source.md) makes one unnecessary.
 
 ## Source
 
-```{literalinclude} /core/examples/mem_pool_source.cpp
+```{literalinclude} /cpp/core/examples/mem_pool_source.cpp
 :language: cpp
 :linenos:
 ```

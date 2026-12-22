@@ -47,7 +47,7 @@ The example writes a complete kind in about twenty lines, then drives the shippe
 
 ## Source
 
-```{literalinclude} /core/examples/net_transport_seam.cpp
+```{literalinclude} /cpp/core/examples/net_transport_seam.cpp
 :language: cpp
 :linenos:
 ```

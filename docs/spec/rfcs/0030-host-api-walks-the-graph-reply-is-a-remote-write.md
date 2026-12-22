@@ -71,13 +71,13 @@ half the application sees, and it is the half that needs normative text.
 
 ### 2.2 A local write below a door does not reach the door
 
-`graph_t::write(const path_t&, view::rope_t)` (`core/src/graph.cpp`) looks a path up with
+`graph_t::write(const path_t&, view::rope_t)` (`cpp/core/src/graph.cpp`) looks a path up with
 `find_ptr`. On a miss it write-creates through `graph_t::ensure_vertex_ptr`, `mkdir -p` style
 (RFC-0005 §D, whose Amendment 1 kept the **local** arm on purpose). So
 `write("/net/ws/board/led", on)` on a node whose `/net/ws/board` is a connection vertex creates a
 local vertex `/net/ws/board/led`, stores `on` in it, and returns success. The board never receives
 the write, and a later local read returns a value the remote never had. Reaching the board takes
-`fwd_router_t::originate` (`core/include/libtracer/fwd_router.hpp`), a second entry point with its own
+`fwd_router_t::originate` (`cpp/core/include/libtracer/fwd_router.hpp`), a second entry point with its own
 record type (`fwd_router_t::origin_t`), its own reply sink and its own cancel.
 
 ### 2.3 The answer is a separate machine, matched by suffix
@@ -235,7 +235,7 @@ stays a compile-time option on the path object.
   packed chain body). A chain that does not fit is not cached, and the canonical form is used. No
   runtime member selects the capacity.
 - The path object and its chain cache are drawn from the graph's **injected allocation seam**
-  (`block_source_t`, `core/include/libtracer/mem_source.hpp`; ADR-0083). Exhaustion is reported by
+  (`block_source_t`, `cpp/core/include/libtracer/mem_source.hpp`; ADR-0083). Exhaustion is reported by
   value at creation (`tr::flow::backpressure`), and nothing is created.
 - The chain cache is stored **inline** in the path object, so learning never allocates. A learn
   rewrites the inline chain under a sequence counter. A reader that races a learn either retries or
@@ -276,7 +276,7 @@ connection vertex the only attachment point).
 ### 6.3 `originate` retires
 
 `fwd_router_t::originate`, `fwd_router_t::origin_t` and `fwd_router_t::cancel(origin_t&)`
-(`core/include/libtracer/fwd_router.hpp`, `core/src/fwd_originate.cpp`) are replaced by the host API
+(`cpp/core/include/libtracer/fwd_router.hpp`, `cpp/core/src/fwd_originate.cpp`) are replaced by the host API
 of §6.1 and the pending handle of §9. Their behaviour is kept where it was right: the request is
 built into one exactly-sized segment from the injected egress source, the router keeps no buffer,
 and the caller owns the record. The `~o<hex>` one-segment route they mint becomes the token of §9.1.
@@ -482,7 +482,7 @@ requester. No forwarding hop and no terminus holds anything for a `READ` or a `W
   still in flight from before the reboot could match a fresh request with the same slot, generation,
   door and shape. With it, every pre-boot token fails condition 1 of §9.2.
 - The reference implementation spells the token as `(epoch, slot, generation)`, hex-encoded behind a
-  fixed prefix (today's `~o<hex>` spelling, `core/src/fwd_originate.cpp`). Like a PAIR, it is
+  fixed prefix (today's `~o<hex>` spelling, `cpp/core/src/fwd_originate.cpp`). Like a PAIR, it is
   minted, never hashed (ruling 1). Matching it is an epoch compare, a bounds check, a generation
   compare and a state test, at a cost independent of how many requests are pending. A slot's
   generation advances every time its request ends, and it saturates and never wraps. A saturated slot
@@ -541,7 +541,7 @@ that needs to know who answered relies on those, not on the token.
 
 - it is not applied, it changes no record and it teaches no chain;
 - no frame is emitted in response (§8.1), because the reply endpoint never answers;
-- it is **counted** in the node's introspection, under the `core/STYLE.md` §Introspection counting
+- it is **counted** in the node's introspection, under the `cpp/core/STYLE.md` §Introspection counting
   doctrine (the row's name is #1946's).
 
 The cases this covers, each by construction rather than by a special branch:
@@ -654,7 +654,7 @@ request whose idempotence the protocol, rather than the application, owns:
   an empty `src` it drops the frame. A node receiving `op = 3` drops it and counts it as malformed.
   The old `REPLY` asks for nothing, and an old requester's deadline ends its wait.
 - The **`kind`** child (`REPLY` only) and the **`await_timeout`** child (`AWAIT` only) are retired with
-  their opcodes. The `kDefaultAwaitTimeout` constant (`core/include/libtracer/op_resolve.hpp`)
+  their opcodes. The `kDefaultAwaitTimeout` constant (`cpp/core/include/libtracer/op_resolve.hpp`)
   retires with them.
 
 ### 10.2 Async is a pending handle
@@ -807,7 +807,7 @@ Under `CLAUDE.md`'s precedence rule, each of these is named rather than overridd
   **field**, but matching is the **requester's** concern, done by a path segment it minted. A transport
   stream tag is no longer needed.
 - **ADR-0084**: the receiver-side waiter, its rx-source block and its `on_await_defer` sink
-  (`op_resolver_t::on_await_defer`, `core/include/libtracer/op_resolve.hpp`) are superseded by
+  (`op_resolver_t::on_await_defer`, `cpp/core/include/libtracer/op_resolve.hpp`) are superseded by
   §10.4's edge. Its decision 1a (the requester owns the deadline) is carried. It was the step toward
   this RFC.
 - **ADR-0006**: `await` leaves the verb set on the wire. The "no connect/subscribe; radical
@@ -837,8 +837,8 @@ Every row is breaking. No compatibility shim is owed (ruling 10 of RFC-0029).
 | B11 | Append result (if §9.7 adopted) | empty | entry identity; duplicate appends idempotent; `FIELD` generation child |
 | B12 | Host API (reference implementation) | `vertex_handle_t` arguments; `graph_t::await`; `originate`/`origin_t`/`cancel(origin_t&)`/`on_reply`; `path_t` label and binding slots | path object arguments; async forms returning a pending handle; sync forms taking a waiter; creation-hook installer |
 
-Each implementation slice carries its own `CHANGELOG.md` entry under **Breaking** (`core/`,
-`bindings/rust/`, `bindings/typescript/`) for the rows it lands. This RFC is not itself a public API
+Each implementation slice carries its own `CHANGELOG.md` entry under **Breaking** (`cpp/core/`,
+`rust/`, `typescript/`) for the rows it lands. This RFC is not itself a public API
 change.
 
 ## 14. Migration for bindings and embedders
@@ -852,10 +852,10 @@ change.
     door.
   - Code that relied on a local write creating its target must register the vertex first, or install
     a creation hook on the parent.
-- **Rust binding** (`bindings/rust/src/fwd.rs`): delete the `AWAIT` and `REPLY` op constants, the
+- **Rust binding** (`rust/src/fwd.rs`): delete the `AWAIT` and `REPLY` op constants, the
   `fwd_kind` discriminant and `await_timeout_ns`. Add the reply-write builder (§8.3) and the `0x15`
   child on replies. Correlate by token rather than by suffix.
-- **TypeScript client** (`bindings/typescript/packages/client`):
+- **TypeScript client** (`typescript/packages/client`):
   - `LibtracerClient` keeps its `replyEndpoint` option. Each request now seeds
     `replyEndpoint + token` rather than the bare endpoint, and the FIFO `Pending` list keyed by `dst`
     becomes a token map.

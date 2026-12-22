@@ -31,7 +31,7 @@ composition itself.
 
 ## Source
 
-```{literalinclude} /core/examples/view_rope_compose.cpp
+```{literalinclude} /cpp/core/examples/view_rope_compose.cpp
 :language: cpp
 :linenos:
 ```

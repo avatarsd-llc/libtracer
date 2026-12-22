@@ -30,7 +30,7 @@ a `bump_source_t` over a `std::array` and the whole decode allocates nothing.
 
 ## Source
 
-```{literalinclude} /core/examples/wire_arena_decode.cpp
+```{literalinclude} /cpp/core/examples/wire_arena_decode.cpp
 :language: cpp
 :linenos:
 ```

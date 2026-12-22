@@ -2,7 +2,7 @@
  * SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
  *
  * Styles for the unified per-family benchmark-history charts on the Performance
- * page (bench/render_history.py emits the markup; perf_history.js draws the
+ * page (cpp/bench/render_history.py emits the markup; perf_history.js draws the
  * SVGs: trend / sweep / heatmap / 3D views + release-tag markers). Theme-aware:
  * honours prefers-color-scheme AND Furo's data-theme toggle. The --ph-c0..c11
  * palette is the page-wide series palette — the generator assigns one index per

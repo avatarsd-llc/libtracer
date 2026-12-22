@@ -25,7 +25,8 @@ Status: accepted. **Refined by [ADR-0059](0059-creator-endpoint-creation-and-rem
 > 2026-07-30 erratum retracted ("**No such cap exists.** … And it must not be implemented"); that
 > erratum's own 2026-07-31 correction records that the retraction had to sweep the *citing* documents
 > and names three sites (ADR-0038 ×2, ADR-0037's Status line) — this one was missed. No hop counter,
-> hop cap or `MAX_HOPS` constant exists anywhere under `core/`. **What actually bounds a bare-FWD
+> hop cap or `MAX_HOPS` constant exists anywhere under `cpp/core/`. **What actually bounds a
+> bare-FWD
 > route is `dst`-monotonicity alone.** The arbitrary-folding / self-healing claim the clause was
 > attached to stands on its own and never depended on the cap.
 

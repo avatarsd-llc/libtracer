@@ -33,7 +33,7 @@ forwarder at all.
 
 ## Source
 
-```{literalinclude} /core/examples/route_multi_hop.cpp
+```{literalinclude} /cpp/core/examples/route_multi_hop.cpp
 :language: cpp
 :linenos:
 ```

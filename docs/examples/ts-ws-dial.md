@@ -4,7 +4,7 @@
 message. The listener here is a loopback `ws` server on port 0 in front of the stand-in node.
 
 The node on the other end is
-[`stand-in-node.mjs`](https://github.com/avatarsd-llc/libtracer/blob/main/bindings/typescript/examples/stand-in-node.mjs),
+[`stand-in-node.mjs`](https://github.com/avatarsd-llc/libtracer/blob/main/typescript/examples/stand-in-node.mjs),
 an in-memory stand-in. The TypeScript packages have no node of their own, and the stand-in lets
 the example run with no C++ build. Against a real node the client code is unchanged.
 
@@ -19,12 +19,12 @@ the example run with no C++ build. Against a real node the client code is unchan
 
 ## Source
 
-```{literalinclude} /bindings/typescript/examples/ws-dial.mjs
+```{literalinclude} /typescript/examples/ws-dial.mjs
 :language: javascript
 :linenos:
 ```
 
-Run it from `bindings/typescript/`, after `npm ci && npm run build`:
+Run it from `typescript/`, after `npm ci && npm run build`:
 
 ```console
 $ node examples/ws-dial.mjs

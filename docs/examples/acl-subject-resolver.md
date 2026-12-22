@@ -49,7 +49,7 @@ libtracer does **authorization**, and the transport does authentication.
 
 ## Source
 
-```{literalinclude} /core/examples/acl_subject_resolver.cpp
+```{literalinclude} /cpp/core/examples/acl_subject_resolver.cpp
 :language: cpp
 :linenos:
 ```

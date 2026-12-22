@@ -77,7 +77,7 @@ Not benched on this page. `bench_transports` and the UDP arm of `bench_compose_n
 link; their figures are on the generated Performance page. `bench_noise_link` measures the Noise
 link against the plain UDP link (request and reply, streaming, setup) at 64 B to 64 KiB, and
 `bench_noise_crypto` the seal, open and handshake cost of each crypto backend;
-`bench/run_noise.sh` runs both. Neither runs in the performance workflows, so this page quotes
+`cpp/bench/run_noise.sh` runs both. Neither runs in the performance workflows, so this page quotes
 no figure from them.
 
 ### Flash and RAM per target

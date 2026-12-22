@@ -30,7 +30,7 @@ because the view that produced them is still holding its segment.
 
 ## Source
 
-```{literalinclude} /core/examples/view_segment_refcount.cpp
+```{literalinclude} /cpp/core/examples/view_segment_refcount.cpp
 :language: cpp
 :linenos:
 ```

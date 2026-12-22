@@ -4,16 +4,16 @@
 """Derive the path gates of core-ci.yml and docs.yml from what their jobs actually read.
 
 ``core-ci`` is the one workflow that owns the whole host ``ctest`` suite, and its
-trigger was a HAND-WRITTEN allowlist: ``core/**``, ``bench/**``,
-``tests/packaging/**``. Several ctest targets compile or read files that live
+trigger was a HAND-WRITTEN allowlist: ``cpp/core/**``, ``cpp/bench/**``,
+``cpp/tests/packaging/**``. Several ctest targets compile or read files that live
 OUTSIDE those roots -- the ESP-IDF host suites name
-``integrations/esp-idf/libtracer/*.cpp`` directly as target sources, and a group of
-targets is handed ``tests/conformance/vectors/v1`` as a compile definition. Neither
+``cpp/integrations/esp-idf/libtracer/*.cpp`` directly as target sources, and a group of
+targets is handed ``conformance/vectors/v1`` as a compile definition. Neither
 tree was in the list, so a pull request confined to one of them ran NO host test at
 all, from the very suites written to cover it (#1082).
 
 Adding the two missing entries by hand would repair today and rot at the next suite
-that reaches outside ``core/``. So the list is DERIVED instead:
+that reaches outside ``cpp/core/``. So the list is DERIVED instead:
 
   * every ``cmake -S <dir>`` the workflow runs contributes ``<dir>/**`` -- those are
     the project roots its jobs configure (the core, the bench tree, the packaging
@@ -43,7 +43,7 @@ come from this ONE derived list, they are exhaustive and disjoint by constructio
 there is no hand-written complement to drift.
 
 Why this cannot silently rot: making a ctest target compile or read a new tree means
-editing a ``CMakeLists.txt`` under ``core/``, and ``core/**`` is a root, so
+editing a ``CMakeLists.txt`` under ``cpp/core/``, and ``cpp/core/**`` is a root, so
 core-ci's jobs run and this check runs with them. The derived list can go stale
 only in a run that is already gated on it.
 
@@ -61,7 +61,7 @@ gets the same shape: an always-triggered workflow, a ``changes`` job reading the
   * ``DOCS_DECLARED``: inputs that only script code names, each with its reason.
 
 This also closes the old residual that docs.yml's hand-written trigger named
-neither ``core/src/**`` nor ``integrations/**``, so its test-report sweep could
+neither ``cpp/core/src/**`` nor ``cpp/integrations/**``, so its test-report sweep could
 describe a tree it never re-ran on.
 
 Scope beyond those two. The other workflows that build or run ctest were audited
@@ -72,17 +72,17 @@ check, and none is changed by this script.
   * ``capability-matrix.yml`` -- NEGATIVE, and the premise is wrong:
     ``tools/gen_capability_matrix.py`` imports no ``subprocess`` and invokes no
     ctest. It cites ctest NAMES as evidence and checks the named artifacts exist.
-    Its ``pull_request`` filter already carries ``integrations/esp-idf/**`` and
-    ``tests/conformance/vectors/**``.
+    Its ``pull_request`` filter already carries ``cpp/integrations/esp-idf/**`` and
+    ``conformance/vectors/**``.
   * ``can-vcan-e2e.yml`` -- builds every core target (so it does compile the ESP-IDF
     host suites) but RUNS one test, ``-R '^transport_can_vcan$'``. It is not the gate
-    for the host suites and adding ``integrations/**`` to it would buy nothing that
+    for the host suites and adding ``cpp/integrations/**`` to it would buy nothing that
     core-ci does not now buy. Its own filter is narrow in the other direction -- four
-    named ``core/`` files while the test links all of ``libtracer`` -- which is the
+    named ``cpp/core/`` files while the test links all of ``libtracer`` -- which is the
     ``quic.yml`` defect, not this one.
   * ``quic.yml`` -- runs the FULL ctest with ``LIBTRACER_WITH_QUIC=ON``, so it does
     compile the host suites, and its ``pull_request`` allowlist names individual
-    ``core/`` files with no ``integrations/**``. Same SHAPE, but not a coverage hole
+    ``cpp/core/`` files with no ``cpp/integrations/**``. Same SHAPE, but not a coverage hole
     for those suites: core-ci is their gate and quic.yml's run of them is incidental.
     Its known residual -- an allowlist naming specific ``.cpp`` files while the QUIC
     TUs also consume shared core headers -- is pre-existing and out of scope here.
@@ -113,8 +113,8 @@ WORKFLOWS_REL = ".github/workflows"
 # The core project is the one whose test targets reach outside their own root, so it
 # is the one that gets configured. `-DBUILD_TESTING=ON` is what registers the tests;
 # core-ci's legs otherwise differ only by a config_override.hpp preset on the include path
-# (core/tests/presets/, #1722), which adds no sources, so they cannot change the derived set.
-CORE_PROJECT = "core"
+# (cpp/core/tests/presets/, #1722), which adds no sources, so they cannot change the derived set.
+CORE_PROJECT = "cpp/core"
 CONFIGURE_ARGS = ["-DBUILD_TESTING=ON"]
 
 # Every generated note line carries MARKER, which is how `--apply` recognises its own
@@ -134,9 +134,9 @@ def generated_note(workflow: str) -> list[str]:
 # or workflow command can report them. Each is declared here with its reason and is
 # part of the checked list like any derived entry; keep this list short.
 DOCS_DECLARED = {
-    # bench/gen_results_page.py runs tests/conformance/run-all.py for the published
+    # cpp/bench/gen_results_page.py runs conformance/run-all.py for the published
     # conformance matrix; the harness and its vectors live under this tree.
-    "tests/conformance": "conformance harness run by bench/gen_results_page.py",
+    "conformance": "conformance harness run by cpp/bench/gen_results_page.py",
     # tools/check_docs_style.py reads the glossary's avoid list, which sits beside CONTEXT.md.
     "CONTEXT-AVOID.md": "avoid-phrase list read by tools/check_docs_style.py",
 }
@@ -382,7 +382,7 @@ def derive_all() -> dict[str, list[str]]:
     """@brief The derived list of every gated workflow, self-reference last.
 
     One configure of the core project serves both: each workflow that runs
-    ``cmake -S core`` with ``-DBUILD_TESTING=ON`` consumes everything it references.
+    ``cmake -S cpp/core`` with ``-DBUILD_TESTING=ON`` consumes everything it references.
     """
     with tempfile.TemporaryDirectory(prefix="libtracer-ci-paths-") as tmp:
         build_dir = pathlib.Path(tmp) / "build"

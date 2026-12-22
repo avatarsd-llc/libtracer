@@ -377,13 +377,13 @@ bytes. Core host tests pin them in the reference implementation (§13 ticket 1).
 **Informative.** Both bindings are codecs. They carry the bit and render the record, and
 neither honours a delivery.
 
-- **Rust** (`bindings/rust/src/structured.rs`, `DeliveryPolicy`):
+- **Rust** (`rust/src/structured.rs`, `DeliveryPolicy`):
   - `ONE_SHOT: u16 = 0x0100` and `one_shot()`, if RFC-0030's tickets have not added them first.
   - `SUSPENDED: u16 = 0x0200`, `suspended()` and `with_suspended(bool) -> Self`.
   - `reserved()` narrows to bits 10–15 (`bits >> 10`).
   - `subscriber_rendered(record, suspended) -> Tlv` implements §5.1, so a caller builds the
     toggle record with it rather than by hand.
-- **TypeScript** (`bindings/typescript/packages/client/src/tlv.ts`):
+- **TypeScript** (`typescript/packages/client/src/tlv.ts`):
   - `DELIVERY_ONE_SHOT = 0x0100` (same proviso) and `DELIVERY_SUSPENDED = 0x0200`.
   - `isSuspended(policy)` and `withSuspended(policy, on)`.
   - `renderSubscriber(record, suspended)` implements §5.1.

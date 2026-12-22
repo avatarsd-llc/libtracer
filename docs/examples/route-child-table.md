@@ -38,7 +38,7 @@ registration leaves behind, and how many slots a name can ever own.
 
 ## Source
 
-```{literalinclude} /core/examples/route_child_table.cpp
+```{literalinclude} /cpp/core/examples/route_child_table.cpp
 :language: cpp
 :linenos:
 ```

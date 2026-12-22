@@ -32,7 +32,7 @@ signals the caller
 
 ## Source
 
-```{literalinclude} /core/examples/sub_unsubscribe.cpp
+```{literalinclude} /cpp/core/examples/sub_unsubscribe.cpp
 :language: cpp
 :linenos:
 ```

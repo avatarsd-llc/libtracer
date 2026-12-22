@@ -2,7 +2,7 @@
 
 <!-- status: accepted -->
 
-Status: **ACCEPTED (2026-08-03).** Implements [#795](https://github.com/avatarsd-llc/libtracer/issues/795). No wire change (the reply bytes are byte-for-byte identical); this is a *source-of-bytes* decision, recorded here plus a `core/CHANGELOG.md` note for the constructor signature change. Extends the bounded-seam programme of [ADR-0067](0067-bounded-recycling-source-and-per-owner-topology.md); reuses the by-value degrade of [ADR-0065](0065-failable-allocation-gets-its-own-seam-block-source.md).
+Status: **ACCEPTED (2026-08-03).** Implements [#795](https://github.com/avatarsd-llc/libtracer/issues/795). No wire change (the reply bytes are byte-for-byte identical); this is a *source-of-bytes* decision, recorded here plus a `cpp/core/CHANGELOG.md` note for the constructor signature change. Extends the bounded-seam programme of [ADR-0067](0067-bounded-recycling-source-and-per-owner-topology.md); reuses the by-value degrade of [ADR-0065](0065-failable-allocation-gets-its-own-seam-block-source.md).
 
 ## Context
 
@@ -16,11 +16,11 @@ The failure *half* was already closed: a null segment yields an empty rope, whic
 > It is exact for what the sentence is about: `view::segment_alloc` refuses by returning a null
 > handle, and the head/mint allocation this ADR moved cannot throw. It is NOT true of the reply
 > path as a whole. `assemble` first sizes the reply chain through
-> `rope_t::try_reserve` (`core/src/op_resolve_walk.hpp:575`), and once the chain exceeds the
+> `rope_t::try_reserve` (`cpp/core/src/op_resolve_walk.hpp:575`), and once the chain exceeds the
 > rope's inline capacity that delegates to `tr::detail::try_reserve`
-> (`core/include/libtracer/rope.hpp:299`), whose second step is the **throwing**
+> (`cpp/core/include/libtracer/rope.hpp:299`), whose second step is the **throwing**
 > `std::vector::reserve` run after a probe-and-free
-> (`core/include/libtracer/mem_heap.hpp:116-121`). The helper is declared `noexcept`, so a lost
+> (`cpp/core/include/libtracer/mem_heap.hpp:116-121`). The helper is declared `noexcept`, so a lost
 > race on the just-freed probe block terminates rather than degrading by value — its own comment
 > concedes the trick is sound only single-threaded. Tracked as
 > [#850](https://github.com/avatarsd-llc/libtracer/issues/850); the same residual makes
@@ -50,7 +50,7 @@ The segments are already `mem_backend_t`-shaped (`view_t::over(segment_ptr_t)`),
 ## Consequences
 
 - A bounded MCU node bounds its last terminus allocation by pointing `egress` at its slab. Exhaustion of that slab degrades through the **same** empty-rope → `or_backpressure` → addressed `STATUS{BACKPRESSURE}` path OOM already took: a refused RESULT head yields an empty rope, and if the smaller error head can still be built the answer is an addressed BACKPRESSURE on the same link; if it cannot, the reply is dropped. Both are by value; neither is an abort.
-- Public constructor signature change on `op_resolver_t` (adds `egress` after `flat`) and `fwd_router_t` (adds `egress` after `max_label_bindings_per_link`), both defaulted — source-compatible, noted in `core/CHANGELOG.md`.
+- Public constructor signature change on `op_resolver_t` (adds `egress` after `flat`) and `fwd_router_t` (adds `egress` after `max_label_bindings_per_link`), both defaulted — source-compatible, noted in `cpp/core/CHANGELOG.md`.
 - `egress` MUST be thread-safe on the same terms `flat` is (the terminus resolves on a transport child's receive thread; several children receive concurrently, and a reply `segment` self-routes its reclaim on whichever thread drops the last reference).
 - No spec instrument: the wire bytes are unchanged, so this is an ADR for the seam decision, not an RFC.
 

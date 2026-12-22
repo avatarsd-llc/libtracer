@@ -1,7 +1,7 @@
 # Write and delivery path
 
 **Scope:** the dispatch structure of the C++23 reference implementation under
-[`core/`](https://github.com/avatarsd-llc/libtracer/tree/main/core/) and what it costs on one host. Not the standard, and not
+[`cpp/core/`](https://github.com/avatarsd-llc/libtracer/tree/main/cpp/core/) and what it costs on one host. Not the standard, and not
 normative — the obligations any implementation must meet are in
 [`../../reference/15-concurrency-and-scaling.md`](../../reference/15-concurrency-and-scaling.md).
 The read half of the runtime is [`00-scaling-and-serialization.md`](00-scaling-and-serialization.md);
@@ -17,7 +17,7 @@ lock each stage takes, where the buffers come from, and what the delivery legs c
 
 ## 1. Write path
 
-`write_impl` (`core/src/graph.cpp:graph_t::write_impl`) is the one body behind every write overload. It takes
+`write_impl` (`cpp/core/src/graph.cpp:graph_t::write_impl`) is the one body behind every write overload. It takes
 **no map lock**. The stages, in order:
 
 | stage | what it does |
@@ -56,7 +56,7 @@ stateful "the caller holds a guard" assert was refused because the graph cannot 
 What the graph does owe is that the overlap is **well-defined rather than UB**: every member a
 lock-free reader touches here is atomic — the LKV slot, `edges_`, `ext_` and its value seam, the
 subscriber counters, `flags_`, `retire_gen_`, `delivery_mode_` (#895) and, since #1477, `role_`
-(`core/include/libtracer/vertex.hpp:vertex_t::role_`). `write_impl` snapshots the role **once** per frame
+(`cpp/core/include/libtracer/vertex.hpp:vertex_t::role_`). `write_impl` snapshots the role **once** per frame
 rather than re-reading it at each fork, so a write that overlaps a retire acts on one coherent
 answer — the retiring occupant's role or the placeholder default — and never on a mix.
 
@@ -70,10 +70,10 @@ unreachable. Any future two-phase scheme un-masks the same window and owes itsel
 
 Delivery runs outside the vertex lock, because a callback or a re-dispatch may re-enter the
 graph. The edge list therefore has to be copied out first. `fan_out` (`graph.cpp:graph_t::fan_out`) does that
-in one call to `snapshot_edges` (`core/include/libtracer/vertex.hpp:vertex_t::snapshot_edges`), which takes **no
+in one call to `snapshot_edges` (`cpp/core/include/libtracer/vertex.hpp:vertex_t::snapshot_edges`), which takes **no
 lock at all** (#635): it copies the vertex's PUBLISHED, immutable-after-publish edge array
 (`subscriber.hpp:edge_pub_t`) into one of two buffers under a bounded per-participant **edge pin**
-(`core/include/libtracer/edge_pin.hpp:pin_t`), and releases the pin before the caller's first
+(`cpp/core/include/libtracer/edge_pin.hpp:pin_t`), and releases the pin before the caller's first
 `dispatch_edge`. The stripe mutex used to be taken here, which serialized the publishes of
 every vertex that merely hashed to the same stripe — ×16.6 at twenty-four threads
 ([ADR-0075](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0075-a-vertexs-edges-are-published-and-read-under-an-edge-pin.md)). It
@@ -160,7 +160,7 @@ pre-#635 path for those threads and nobody else; correctness never depends on th
 
 ## 3. Dispatch tree
 
-Declared in `core/include/libtracer/graph.hpp`, all private:
+Declared in `cpp/core/include/libtracer/graph.hpp`, all private:
 
 | function | declaration | role |
 | --- | --- | --- |
@@ -226,7 +226,7 @@ target](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0007-
 
 ## 5. Remote delivery legs
 
-`fwd_router_t::deliver_remote` (`core/src/fwd_router.cpp:fwd_router_t::deliver_remote`) is the sink the remote leg calls.
+`fwd_router_t::deliver_remote` (`cpp/core/src/fwd_router.cpp:fwd_router_t::deliver_remote`) is the sink the remote leg calls.
 It has two legs, and only one of them copies payload bytes.
 
 **The default full-route leg copies nothing.** It emits
@@ -246,7 +246,7 @@ Until slice 9 this leg drew the iov table itself, as a `mem::block_array_t` over
 injected `ctl` `block_source_t`, and a refused reservation dropped the delivery. That container
 replaced `std::vector` + `tr::detail::try_reserve` in
 [#981](https://github.com/avatarsd-llc/libtracer/issues/981), because that helper answers by value
-only where the growth **throws** (`core/include/libtracer/mem_heap.hpp:try_grow`): under
+only where the growth **throws** (`cpp/core/include/libtracer/mem_heap.hpp:try_grow`): under
 `-fno-exceptions` it can only probe the global heap, free the probe block and then run the throwing
 `reserve`, so a writer-thread context switch in that window makes the `reserve` `abort()` the node
 ([#850](https://github.com/avatarsd-llc/libtracer/issues/850), the residual
@@ -375,7 +375,7 @@ for the fan-in gate.
 Every figure below carries its conditions from the record named beside it. Nothing here is
 re-derived, and no figure appears without its shape.
 
-**The delivery stripe lock.** Instrument `bench/bench_lkv_slot` in `graph` mode, ablation by
+**The delivery stripe lock.** Instrument `cpp/bench/bench_lkv_slot` in `graph` mode, ablation by
 deleting the lock, fan-1 writes, median of 3 runs, 24-thread host:
 
 | T | lock in place | lock removed | |
@@ -416,13 +416,13 @@ libstdc++). A control arm at 1.00× is the evidence that `write_impl` never took
 read side of the same table is in [`00-scaling-and-serialization.md`](00-scaling-and-serialization.md) §3.
 
 **The per-slot name digest on the forward demux mount scan.** Instrument
-`bench/bench_forward_demux`, 8 alternating rounds across two builds. The scan's marginal cost
+`cpp/bench/bench_forward_demux`, 8 alternating rounds across two builds. The scan's marginal cost
 over a fixed-position hop falls **35 ns to ~0 at 8 links, 86 to 2 at 16, and 333 to 17 at 64
 links (95% removed)**, with the fixed-position hop itself unchanged within ±2 ns
-(`core/CHANGELOG-0.7-0.15.md:slots carry a precomputed name digest`). The digest is a filter
+(`cpp/core/CHANGELOG-0.7-0.15.md:slots carry a precomputed name digest`). The digest is a filter
 and never a decision — `live()` and the full compare still gate every answer — and the two
 digest functions are pinned against each other directly by `test_digest_paths_agree`
-(`core/tests/registry_teardown_test.cpp:test_digest_paths_agree`), because a disagreement would throw nothing and
+(`cpp/core/tests/registry_teardown_test.cpp:test_digest_paths_agree`), because a disagreement would throw nothing and
 break no obvious test; the registry would simply stop resolving the affected name, which reads
 as a routing bug arbitrarily far away. Tracked at
 [#660](https://github.com/avatarsd-llc/libtracer/pull/660). The record for this figure names its

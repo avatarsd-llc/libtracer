@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Model-check the shipped QSBR header with GenMC (#2120): core/tests/genmc/qsbr_mc.cpp under
+# Model-check the shipped QSBR header with GenMC (#2120): cpp/core/tests/genmc/qsbr_mc.cpp under
 # each fence flavour's memory models. Exits non-zero on any violation.
 #
 # usage: tools/genmc_qsbr.sh            (GENMC=<path to genmc>, default `genmc` on PATH)
@@ -10,14 +10,14 @@
 set -euo pipefail
 GENMC=${GENMC:-genmc}
 root=$(cd "$(dirname "$0")/.." && pwd)
-src=$root/core/tests/genmc/qsbr_mc.cpp
+src=$root/cpp/core/tests/genmc/qsbr_mc.cpp
 scenarios=("SCENARIO_HORIZON BRACKETS=1" "SCENARIO_HORIZON BRACKETS=2" "SCENARIO_REUSE BRACKETS=1"
            "SCENARIO_RETIRE BRACKETS=1" "SCENARIO_RETIRE BRACKETS=2")
 fail=0
 run() {  # preset model scenario brackets
     local out
-    out=$("$GENMC" --disable-estimation "--$2" -- -std=c++20 "-I$root/core/tests/genmc/$1" \
-        "-I$root/core/include" "-D$3" "-D$4" "$src" 2>&1) || true
+    out=$("$GENMC" --disable-estimation "--$2" -- -std=c++20 "-I$root/cpp/core/tests/genmc/$1" \
+        "-I$root/cpp/core/include" "-D$3" "-D$4" "$src" 2>&1) || true
     local n
     n=$(grep -m1 'complete executions' <<<"$out" | grep -o '[0-9]*$' || true)
     if grep -q 'No errors were detected' <<<"$out"; then

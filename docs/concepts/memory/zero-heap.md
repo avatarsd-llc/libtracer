@@ -51,7 +51,7 @@ pin the call.
 
 **The two targets.** CI checks two archives: the Cortex-M0 required-modules archive that
 `tools/cortexm0_footprint.py --archive-out` writes, built with `arm-none-eabi-g++`, and the
-ESP-IDF component archive of `integrations/esp-idf/examples/full_node` for the ESP32-C6. Both
+ESP-IDF component archive of `cpp/integrations/esp-idf/examples/full_node` for the ESP32-C6. Both
 must reach no heap.
 
 **Leaving the profile.** `kSlabPool = false` with `kArenaBytes = 0`, or

@@ -27,7 +27,7 @@ CI-published figures live on the [performance page](../performance.md).
 
 ## Source
 
-```{literalinclude} /core/examples/pubsub_fanout.cpp
+```{literalinclude} /cpp/core/examples/pubsub_fanout.cpp
 :language: cpp
 :linenos:
 ```

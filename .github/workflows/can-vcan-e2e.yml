@@ -9,7 +9,7 @@
 #
 # WHERE vcan0 COMES FROM (#2348, #2523). The job never touches the host's network: no
 # modprobe, no `ip link add` on the host, nothing that needs root. ctest runs the test
-# through core/tests/vcan_private_ns.sh, which gives each run its OWN vcan0 inside a
+# through cpp/core/tests/vcan_private_ns.sh, which gives each run its OWN vcan0 inside a
 # fresh unprivileged user + network namespace, so two runs on one host (this job and a
 # sanitizer leg, or the two sanitizer slots) never share a bus. That needs only the
 # host's `vcan` module, which the host loads at boot (a namespace cannot load it), and
@@ -33,11 +33,11 @@ on:
     - cron: "0 0 * * *"
   pull_request:
     paths:
-      - "core/src/transport_can.cpp"
-      - "core/include/libtracer/transport_can.hpp"
-      - "core/include/libtracer/can.hpp"
-      - "core/tests/transport_can_vcan_test.cpp"
-      - "core/tests/vcan_private_ns.sh"
+      - "cpp/core/src/transport_can.cpp"
+      - "cpp/core/include/libtracer/transport_can.hpp"
+      - "cpp/core/include/libtracer/can.hpp"
+      - "cpp/core/tests/transport_can_vcan_test.cpp"
+      - "cpp/core/tests/vcan_private_ns.sh"
       - ".github/workflows/can-vcan-e2e.yml"
   workflow_dispatch:
 
@@ -81,11 +81,11 @@ jobs:
       - name: Build core (C++23)
         if: steps.vcan.outputs.up == 'true'
         run: |
-          cmake -S core -B core/build -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          cmake -S cpp/core -B cpp/core/build -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo
           # Bounded by BUILD_JOBS (#1637), as every build here is. Only the one test
           # target this job runs (#2348): on the host there is no compiler cache, and an
           # all-targets build at 2 jobs ran past the 15-minute ceiling.
-          cmake --build core/build --target transport_can_vcan_test --parallel "$BUILD_JOBS"
+          cmake --build cpp/core/build --target transport_can_vcan_test --parallel "$BUILD_JOBS"
 
       - name: Run the real-vcan transport_can E2E smoke test
         if: steps.vcan.outputs.up == 'true'
@@ -93,7 +93,7 @@ jobs:
         env:
           LIBTRACER_VCAN_NS: required
         run: |
-          ctest --test-dir core/build --output-on-failure -R '^transport_can_vcan$'
+          ctest --test-dir cpp/core/build --output-on-failure -R '^transport_can_vcan$'
 
       - name: Clean this job's workspace off the host runner
         # LAST, on every outcome (#2343): deletes this job's checkout, build trees, sibling

@@ -108,7 +108,7 @@ There is **no** user/application error range. An application failure is ordinary
 
 ### F. Conformance (§4)
 
-New vectors under `tests/conformance/vectors/v1/errors/`: a registered code-only error (`tr::path::not_found`), a registered error with a `DESCRIPTION` detail child, a string-form error (`tr::acme::widget::jammed`), and `tr::frame::invalid` for a reserved-bit-set input. `docs/spec/v1.md` §3 (once it incorporates `reference/05` per RFC-0001 §A.2) inherits the `ERROR` layout from §C above.
+New vectors under `conformance/vectors/v1/errors/`: a registered code-only error (`tr::path::not_found`), a registered error with a `DESCRIPTION` detail child, a string-form error (`tr::acme::widget::jammed`), and `tr::frame::invalid` for a reserved-bit-set input. `docs/spec/v1.md` §3 (once it incorporates `reference/05` per RFC-0001 §A.2) inherits the `ERROR` layout from §C above.
 
 ## Compatibility
 

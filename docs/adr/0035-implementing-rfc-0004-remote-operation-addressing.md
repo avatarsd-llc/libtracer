@@ -85,7 +85,7 @@ conformance-validated slices.**
    `ADVERTISE`/`COMPACT`/`HANDLE_NACK` frames (`0x11`–`0x13`) riding the link alongside `FWD`; the
    per-link **u16 label** is swapped each hop. A `delivery_compact`-flagged stream amortizes its
    full return route to the label; one-shot/cold flows stay stateless. Integration-tested over live
-   `transport_ws` (`core/tests/fwd_compact_test.cpp`): byte-delta vs full-route `FWD{WRITE}`,
+   `transport_ws` (`cpp/core/tests/fwd_compact_test.cpp`): byte-delta vs full-route `FWD{WRITE}`,
    byte-exact ordered delivery, stale-label drop + `HANDLE_NACK`, re-advertise self-heal, and
    zero label state for a parallel non-compact flow.
 
@@ -102,7 +102,8 @@ conformance-validated slices.**
    self-heal, no transport "up" event). The sink is an opaque `std::function`, so L4 (`graph`) gains
    no dependency on `tr::net`. A producer latches its LKV to a fresh subscriber that
    REQUESTED durability (RFC-0022 §3.A bit 5 — this ADR predates that split and read
-   `durability == 1` on the PRODUCER, which is where the flag lived then). Tested in `core/tests/fwd_fanout_test.cpp` (full-route routing, the
+   `durability == 1` on the PRODUCER, which is where the flag lived then). Tested in
+   `cpp/core/tests/fwd_fanout_test.cpp` (full-route routing, the
    latch, the auto-promote byte-delta, reconnect re-advertise, a TSan writer×`clear_link` race) and
    end-to-end against the TS client over a live socket (`fwd_node_server.cpp` no longer hand-rolls a
    delivery — the real fan-out drives it). Delivery semantics are described in
@@ -117,7 +118,8 @@ conformance-validated slices.**
   > [ADR-0040](0040-net-plane-is-explicit-source-routed-only.md) deleted `bridge_t`
   > (`bridge.hpp`/`bridge.cpp`), the ROUTER codec helpers (`router.hpp`/`router.cpp`:
   > `router_wrap`/`router_unwrap`/`router_meta_t`) and the `(origin, ts)` dedup machinery outright;
-  > none of those files exist under `core/`. `0x0D ROUTER` survives only as a **reserved, decodable,
+  > none of those files exist under `cpp/core/`. `0x0D ROUTER` survives only as a **reserved,
+  > decodable,
   > unimplemented** codepoint with no mechanism behind it (ADR-0040 §3/§Consequences; `docs/spec/v1.md:52`).
   > `MAX_HOPS` never existed in code at all and
   > was retracted by [ADR-0038](0038-net-plane-performance-model-two-plane-forwarding-and-buffer-lifetime.md)'s

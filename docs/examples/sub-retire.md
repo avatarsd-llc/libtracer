@@ -36,7 +36,7 @@ and shows which edge survived.
 
 ## Source
 
-```{literalinclude} /core/examples/sub_retire.cpp
+```{literalinclude} /cpp/core/examples/sub_retire.cpp
 :language: cpp
 :linenos:
 ```

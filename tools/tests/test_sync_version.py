@@ -83,7 +83,7 @@ class SandboxTest(unittest.TestCase):
         os.makedirs(os.path.join(self.tmp, "tools"), exist_ok=True)
         self.script = os.path.join(self.tmp, "tools", "sync-version.py")
         shutil.copy2(SCRIPT, self.script)
-        self.lock = self.path("bindings/typescript/package-lock.json")
+        self.lock = self.path("typescript/package-lock.json")
         self.version = read(self.path("VERSION")).strip()
 
     def path(self, rel):

@@ -6,7 +6,7 @@
 `tools/check_ci_workspace_cleanup.py` is a gate whose whole value is that it goes
 RED on the shapes that actually occurred. Two of thirteen self-hosted container
 jobs had silently lost the cleanup step, and one of the two is what left 129
-root-owned paths under `core/build-minimal` and took `perf-local / bench-local`
+root-owned paths under `cpp/core/build-minimal` and took `perf-local / bench-local`
 red on 2026-08-23. A gate that only ever runs against a tree it already passes is
 indistinguishable from a gate that reads nothing, so each arm below drives it over
 a synthetic workflow directory built to exhibit one failure:

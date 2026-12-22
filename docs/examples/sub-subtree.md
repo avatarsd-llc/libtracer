@@ -28,7 +28,7 @@ leaves.
 
 ## Source
 
-```{literalinclude} /core/examples/sub_subtree.cpp
+```{literalinclude} /cpp/core/examples/sub_subtree.cpp
 :language: cpp
 :linenos:
 ```

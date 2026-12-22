@@ -4,7 +4,7 @@
 and every later write to the producer is delivered to the handler.
 
 The node on the other end is
-[`stand-in-node.mjs`](https://github.com/avatarsd-llc/libtracer/blob/main/bindings/typescript/examples/stand-in-node.mjs),
+[`stand-in-node.mjs`](https://github.com/avatarsd-llc/libtracer/blob/main/typescript/examples/stand-in-node.mjs),
 an in-memory stand-in. The TypeScript packages have no node of their own, and the stand-in lets
 the example run with no C++ build. Against a real node the client code is unchanged.
 
@@ -23,12 +23,12 @@ the example run with no C++ build. Against a real node the client code is unchan
 
 ## Source
 
-```{literalinclude} /bindings/typescript/examples/subscribe.mjs
+```{literalinclude} /typescript/examples/subscribe.mjs
 :language: javascript
 :linenos:
 ```
 
-Run it from `bindings/typescript/`, after `npm ci && npm run build`:
+Run it from `typescript/`, after `npm ci && npm run build`:
 
 ```console
 $ node examples/subscribe.mjs

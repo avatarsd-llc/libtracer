@@ -14,12 +14,12 @@ exactly.
 
 ## Source
 
-```{literalinclude} /bindings/typescript/examples/value-crc.mjs
+```{literalinclude} /typescript/examples/value-crc.mjs
 :language: javascript
 :linenos:
 ```
 
-Run it from `bindings/typescript/`, after `npm ci && npm run build`:
+Run it from `typescript/`, after `npm ci && npm run build`:
 
 ```console
 $ node examples/value-crc.mjs

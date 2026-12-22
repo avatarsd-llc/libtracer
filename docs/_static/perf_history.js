@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
 //
 // Draws the UNIFIED per-family benchmark-history charts on the Performance page.
-// Data (emitted by bench/render_history.py at docs-build time) comes from the
+// Data (emitted by cpp/bench/render_history.py at docs-build time) comes from the
 // <script type="application/json" id="ph-data"> block. One chart per FAMILY,
 // every series of the family on shared axes — and for families whose series
 // differ by a NUMERIC parameter (fan-out, payload, topics, fold width, threads)
@@ -117,7 +117,7 @@
    *
    * The window counts RECORDED points, not slots: a contaminated sample is already
    * omitted from `pts`, so it cannot widen the band it would otherwise dominate.
-   * Self-contained on purpose: bench/test_render_history.py runs it under node against a
+   * Self-contained on purpose: cpp/bench/test_render_history.py runs it under node against a
    * series with a known spread.
    */
   function windowBand(pts, n) {
@@ -284,7 +284,7 @@
    *
    * Drawn at the NEW level, not on the line: the step's first point may be a contaminated
    * sample the line omits, and the level is what the step is about. The detector and its
-   * rule live in bench/step_detect.py; this only draws what the payload carries.
+   * rule live in cpp/bench/step_detect.py; this only draws what the payload carries.
    */
   function stepMark(x, y, cc, se, t, yf) {
     var up = t[2] > t[1], d = up ? -1 : 1, r = 6;

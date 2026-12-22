@@ -9,7 +9,7 @@ never conflict:
 
     <package>/changelog.d/<issue>.<kind>.md
 
-beside the package's ``CHANGELOG.md`` (``core/``, ``integrations/esp-idf/libtracer/``,
+beside the package's ``CHANGELOG.md`` (``cpp/core/``, ``cpp/integrations/esp-idf/libtracer/``,
 each binding). ``<issue>`` is the issue number; ``<kind>`` names the ``### `` heading the
 bullet goes under, spelled as a slug of the heading: lower case, every run of other
 characters one ``-``. So ``added``, ``changed``, ``deprecated``, ``removed``, ``fixed``,
@@ -42,7 +42,7 @@ Usage::
   tools/changelog_assemble.py --check            # the same dry run; exit 1 on a bad fragment
   tools/changelog_assemble.py --check --fail-on-pending   # also exit 1 if any fragment is left
   tools/changelog_assemble.py --write            # fold in and delete the fragments
-  tools/changelog_assemble.py core/CHANGELOG.md  # only these CHANGELOGs
+  tools/changelog_assemble.py cpp/core/CHANGELOG.md  # only these CHANGELOGs
 """
 import argparse
 import os

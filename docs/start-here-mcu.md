@@ -9,9 +9,9 @@ someone typed.
 ## What to build
 
 **Start from a packaged integration.** The
-[ESP-IDF component](https://github.com/avatarsd-llc/libtracer/tree/main/integrations/esp-idf)
+[ESP-IDF component](https://github.com/avatarsd-llc/libtracer/tree/main/cpp/integrations/esp-idf)
 and the
-[PlatformIO library](https://github.com/avatarsd-llc/libtracer/tree/main/integrations/platformio)
+[PlatformIO library](https://github.com/avatarsd-llc/libtracer/tree/main/cpp/integrations/platformio)
 carry the source list and the MCU defaults. Building the core directly with CMake is
 [Getting started §2](getting-started.md#2-use-it-as-a-dependency).
 
@@ -28,7 +28,7 @@ size gate's own node binds five of them, and they are the place to start:
 | `kCxxExceptions` | `false` | the platform heap is the C allocation functions, which return null on every runtime, so a build without C++ exceptions is safe |
 
 The fragment is
-[`core/tests/footprint/config`](https://github.com/avatarsd-llc/libtracer/tree/main/core/tests/footprint/config).
+[`cpp/core/tests/footprint/config`](https://github.com/avatarsd-llc/libtracer/tree/main/cpp/core/tests/footprint/config).
 Every other member, and which ones decide static RAM, is in
 [the configuration space](design/config/00-configuration-space.md).
 

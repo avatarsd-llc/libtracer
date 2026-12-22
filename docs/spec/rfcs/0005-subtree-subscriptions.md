@@ -352,7 +352,7 @@ trailer-carrying-node rejection is not tripped; ~~a composed subtree-read op (§
 - `CONTEXT.md` — glossary entries: *subtree subscription / vertical bubbling*,
   *branch write / decomposition*, *write-creates*; the composite-subscription
   entry updated to the ratified delivery semantics.
-- `core/` reference implementation + `core/CHANGELOG.md`.
+- `cpp/core/` reference implementation + `cpp/core/CHANGELOG.md`.
 
 ## Compatibility
 

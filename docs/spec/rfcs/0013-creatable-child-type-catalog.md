@@ -94,7 +94,7 @@ faces**, and MUST agree.
    — says: "The device validates `type` against its **catalog** (the
    `:children` field's `:schema`); an unknown type returns
    `ERROR{tr::schema::not_found}`." The validation half is implemented
-   (`core/src/graph.cpp` `create_child`: unknown selector ⇒ `SCHEMA_NOT_FOUND`,
+   (`cpp/core/src/graph.cpp` `create_child`: unknown selector ⇒ `SCHEMA_NOT_FOUND`,
    the `ENOTTY` of creation). The *read* half — "the `:children` field's
    `:schema`" — does not exist anywhere: `graph_t::read_schema` serves only the
    **per-vertex** schema (the RFC-0010 §B.2 two-part POINT), no per-field
@@ -112,7 +112,7 @@ faces**, and MUST agree.
 3. **The catalog already exists in-core; the read only exposes it.** The
    reference holds exactly this structure today: `graph_t::child_types_`
    (populated by `register_child_type` — the built-in `stored_value` in the
-   `graph_t` ctor, `client`/`listener` in `core/src/transport_vertex.cpp`), and
+   `graph_t` ctor, `client`/`listener` in `cpp/core/src/transport_vertex.cpp`), and
    modules extend it at runtime (the ADR-0043 quic module extends the transport
    catalog through `register_transport_type` — the open/closed seam the
    `transport_vertex.cpp` comments document). Nothing new is stored; bytes the
@@ -321,12 +321,12 @@ branch (`children` + `schema` plain steps) that emits the members from the
   connections ([ADR-0027](../../adr/0027-transport-and-connections-are-vertices.md))
   and `stored_value` create through it); §Module set's avoid-note
   ("runtime-queryable, per-device") points at the read.
-- `core/` reference implementation + `core/CHANGELOG.md` (§D seam) — follow
+- `cpp/core/` reference implementation + `cpp/core/CHANGELOG.md` (§D seam) — follow
   this RFC, not normative.
 
 ## Conformance vectors (what proves it)
 
-New vectors under `tests/conformance/vectors/v1/` (additive; no existing
+New vectors under `conformance/vectors/v1/` (additive; no existing
 vector changes):
 
 1. **`field/field-children-schema`** — the canonical encoding of a path

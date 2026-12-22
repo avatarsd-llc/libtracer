@@ -4,7 +4,7 @@
 > **Audience**: anyone finding which module exposes a type and who depends on it.
 
 The cross-cutting view: **what each module exposes, and who depends on whom.** Every
-type below is a real `core/` C++ symbol. For prose on each, follow the links.
+type below is a real `cpp/core/` C++ symbol. For prose on each, follow the links.
 
 ## Dependency graph
 

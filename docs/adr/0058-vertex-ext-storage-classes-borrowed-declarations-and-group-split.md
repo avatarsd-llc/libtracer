@@ -70,7 +70,7 @@ So Step 2 as shipped is the two *unconditionally-dead-for-a-leaf* groups (value 
 ## Consequences
 
 - **RAM.** Step 1 removes the declaration duplication (~520 B on the C6 for a 5-field table); Step 2 removes the ~230 B of unrelated handler + ACL dead weight an app-field-only vertex paid via `ensure_ext`. Together they take the RFC-0010 table below the `/meta` workaround it replaced, so the C6 fits.
-- **API.** Wire-invariant — `:schema` serves the same verbatim bytes regardless of install path — so **no RFC**; a `core/CHANGELOG.md` note under the public-API discipline. The exact `set_app_fields_static` signature is posted to #388 to claim the shape before either session writes it (avoids the #382-style host-API collision with the parallel session for the originating production firmware — an ESP32-C6 smart-agriculture node — which co-owns RFC-0010).
+- **API.** Wire-invariant — `:schema` serves the same verbatim bytes regardless of install path — so **no RFC**; a `cpp/core/CHANGELOG.md` note under the public-API discipline. The exact `set_app_fields_static` signature is posted to #388 to claim the shape before either session writes it (avoids the #382-style host-API collision with the parallel session for the originating production firmware — an ESP32-C6 smart-agriculture node — which co-owns RFC-0010).
 - **Cost.** The group-split adds a second pointer hop (hot core → slim ext → group) on *cold control-plane* paths only; the LKV read/write hot path never touches the ext. The owning read snapshot pays a cold transient copy.
 - **fn-ptr handlers stay deferred** (ADR-0047 §3, #215): `std::function` is heap-free for libtracer's `[this]`-shaped captures (measured), so converting saves no allocation; the only win is struct size (32 B → 16 B/slot), which the group-split already neutralises for the app-field case by removing handlers from that vertex's cost entirely.
 
@@ -107,7 +107,7 @@ both host and rv32, so the struct does not grow and the win is not partly given 
 **The contract is correspondingly stronger, and this is a real API change:** the caller must now
 keep the **array** alive for the vertex's lifetime, not merely the `name`/`descriptor` bytes it
 points at. Wire-invariant (`:schema` serves the same verbatim bytes), so no RFC — but noted in
-`core/CHANGELOG.md`. On rv32 (`sizeof(app_field_slot_t) == 20`, measured with
+`cpp/core/CHANGELOG.md`. On rv32 (`sizeof(app_field_slot_t) == 20`, measured with
 `riscv32-esp-elf-g++`) the saving is ~100-112 B per vertex including multi_heap block overhead;
 the 392/592 figures are host and do not transfer.
 
@@ -118,7 +118,7 @@ so viewing immutable caller storage is safe by construction, and `slots` is now
 ## Erratum 2 — the erratum-1 tightening reached callers silently
 
 Erratum 1 strengthened the borrowed install's contract: the caller must now keep the **array**
-alive, not merely the bytes it points at. That was documented, put in `core/CHANGELOG.md`, and
+alive, not merely the bytes it points at. That was documented, put in `cpp/core/CHANGELOG.md`, and
 audited against every in-tree caller. It still broke a downstream one, because the parameter was
 a `std::span<const app_field_static_t>` and **a `std::span` binds implicitly to a
 `std::vector`** — so a caller that built its table into a function-local vector kept compiling,

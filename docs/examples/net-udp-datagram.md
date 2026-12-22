@@ -36,7 +36,7 @@ seeing before wiring a datagram link.
 
 ## Source
 
-```{literalinclude} /core/examples/net_udp_datagram.cpp
+```{literalinclude} /cpp/core/examples/net_udp_datagram.cpp
 :language: cpp
 :linenos:
 ```

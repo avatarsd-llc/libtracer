@@ -36,7 +36,7 @@ there but the abort.
 - **It runs one direction, and the reverse must never be added.** Wrapping a
   `std::pmr::memory_resource` so it could be used *as* a `block_source_t` would have to answer
   `nullptr` from an `allocate` annotated `returns_nonnull` that signals only by throwing — the
-  exact defect the block seam exists to escape, and `core/tests/mem_source_pmr_test.cpp` asserts
+  exact defect the block seam exists to escape, and `cpp/core/tests/mem_source_pmr_test.cpp` asserts
   the two types stay non-interconvertible.
 - **Two adapters over the *same* source compare unequal.** `do_is_equal` is address identity
   rather than a `dynamic_cast` (the reference node ships `-fno-rtti`), so containers built over
@@ -52,7 +52,7 @@ there but the abort.
 
 ## Source
 
-```{literalinclude} /core/examples/mem_source_resource.cpp
+```{literalinclude} /cpp/core/examples/mem_source_resource.cpp
 :language: cpp
 :linenos:
 ```

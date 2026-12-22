@@ -7,7 +7,7 @@ Status: **accepted** (2026-08-15; drafted 2026-08-06 and merged 2026-08-06 as [P
 > **The status line lagged the facts.** This ADR read `proposed` from its merge until 2026-08-15
 > even though PR #940 had merged, the composition below was the one being scheduled against, and
 > shipped code cited it by number (family 1, [#1287](https://github.com/avatarsd-llc/libtracer/issues/1287),
-> named ADR-0079 in `core/CHANGELOG.md`). Ratifying it here is bookkeeping catching up with
+> named ADR-0079 in `cpp/core/CHANGELOG.md`). Ratifying it here is bookkeeping catching up with
 > practice, not a new decision.
 
 > **This ADR's `file:line` citations are maintained LIVE — do not freeze them.**
@@ -62,7 +62,12 @@ The figures behind the ✗/✓ (measured = this repo's own benches; est = alloca
 
 ## Building each configuration
 
-Composition is chosen entirely by **which `block_source_t` instances the deployer constructs and wires** — into `graph_t`'s `ctl` seam (`core/include/libtracer/graph.hpp:355`, the third argument of the constructor declared at `:353`) and into each transport factory. No core edit selects a configuration; it is deployment wiring, closed at build time. The `std::pmr::memory_resource* mr` ctor argument is demoted to the std-container adapter role on non-failable paths (or dropped); `ctl` is the primary failable seam.
+Composition is chosen entirely by **which `block_source_t` instances the deployer constructs and
+wires** — into `graph_t`'s `ctl` seam (`cpp/core/include/libtracer/graph.hpp:355`, the third
+argument of the constructor declared at `:353`) and into each transport factory. No core edit
+selects a configuration; it is deployment wiring, closed at build time. The
+`std::pmr::memory_resource* mr` ctor argument is demoted to the std-container adapter role on
+non-failable paths (or dropped); `ctl` is the primary failable seam.
 
 The block-source flavours are the tuning surface: `heap_source_t` (unbounded, wraps global `new` — hosts that accept an unbounded seam), `pool_source_t` (recycling, the long-lived bounded seam), `bump_source_t` (a hard buffer bound). Sketches (illustrative — exact transport-factory argument lands with the implementation):
 
@@ -102,16 +107,16 @@ why it lives here now.
 ### 1. The substrate already exists; the work is WIRING
 
 The remaining work is moving existing allocation sites onto an existing substrate, not building
-one. `block_source_t` (`core/include/libtracer/mem_source.hpp:69`) already has four production
+one. `block_source_t` (`cpp/core/include/libtracer/mem_source.hpp:69`) already has four production
 implementations — `heap_source_t` `:116`, `null_source_t` `:148`, `bump_source_t` `:184` and
 `pool_source_t<Sync>` `:316`, the bounded recycling arena already shipping on ESP per
 [ADR-0067](0067-bounded-recycling-source-and-per-owner-topology.md) — plus `block_array_t<T>` `:445` and
-`tlv_arena_t` (`core/include/libtracer/tlv_arena.hpp:75`). Three seams already take an injected
+`tlv_arena_t` (`cpp/core/include/libtracer/tlv_arena.hpp:75`). Three seams already take an injected
 source with a `heap_source()` default: `graph_t`'s `ctl`
-(`core/include/libtracer/graph.hpp:355`), `fwd_router_t`'s `rx`
-(`core/include/libtracer/fwd_router.hpp:179`) and `iov_table_t`
-(`core/include/libtracer/iov_table.hpp:90`). That is why this can be scheduled as families rather
-than as an epic.
+(`cpp/core/include/libtracer/graph.hpp:355`), `fwd_router_t`'s `rx`
+(`cpp/core/include/libtracer/fwd_router.hpp:179`) and `iov_table_t`
+(`cpp/core/include/libtracer/iov_table.hpp:90`). That is why this can be scheduled as families
+rather than as an epic.
 
 ### 2. Stage order
 
@@ -159,7 +164,7 @@ No `tr::net` site is deferred; the plane is taken whole.
 1. **The two hardcoded `heap_source()` defaults** — the base `transport_t::send(iov)` gather and
    `iov_table_t`'s overflow (tcp, udp, ws call sites). **LANDED** as
    [#1287](https://github.com/avatarsd-llc/libtracer/issues/1287) — `net::transport_t::egress_source()`
-   / `set_egress_source()` (`core/include/libtracer/transport.hpp:468`, `:488`).
+   / `set_egress_source()` (`cpp/core/include/libtracer/transport.hpp:468`, `:488`).
 2. **`fwd_router`'s nothrow delivery/gather `try_*` sites** — already failable; a mechanical move
    to `block_array_t`.
 3. **`route_handle` (#603 defect 1)** — carries the API change the code itself names: `link_tables_t`
@@ -207,11 +212,28 @@ This bench work is tracked separately (blocked on the substrate itself existing)
 
 ### The instrument exists (2026-08-20, [#941](https://github.com/avatarsd-llc/libtracer/issues/941))
 
-`bench/bench_store_sweep.cpp` + `bench/bench_store_escape.cpp`, driven by `bench/run_store_sweep.sh` and collated by `bench/collate_store_sweep.py`. It sweeps **four** arms — an `H-baseline` control (the shipped all-heap default) plus WIDE / MID / NARROW — over one workload that draws all four channels above, and reports latency by leg, fan-out throughput across T = {1, 2, 4, 8, 16, 24}, deterministic store high-water, and what still escapes to the process heap. The banked run is in `bench/README.md`. Three things about it belong here rather than only there:
+`cpp/bench/bench_store_sweep.cpp` + `cpp/bench/bench_store_escape.cpp`, driven by
+`cpp/bench/run_store_sweep.sh` and collated by `cpp/bench/collate_store_sweep.py`. It sweeps
+**four** arms — an `H-baseline` control (the shipped all-heap default) plus WIDE / MID / NARROW —
+over one workload that draws all four channels above, and reports latency by leg, fan-out throughput
+across T = {1, 2, 4, 8, 16, 24}, deterministic store high-water, and what still escapes to the
+process heap. The banked run is in `cpp/bench/README.md`. Three things about it belong here rather
+than only there:
 
 - **Its graph arm is Stage-1 only.** `vertex_t` placement is still `std::make_unique<vertex_t>` on the global heap — that is Stage 2 ([#843](https://github.com/avatarsd-llc/libtracer/issues/843), gated on [#1285](https://github.com/avatarsd-llc/libtracer/issues/1285)) and it has not landed. What the sweep varies on the graph side is the descent stacks (`ctl`) and the `std::pmr` control-block channel (`mr`, through the [#1401](https://github.com/avatarsd-llc/libtracer/issues/1401) adapter). The consequence is measured: injecting the whole substrate moves ~104 B of node construction off the process heap, and the escape is non-zero in every arm.
 - **The non-vacuity clause is half-confirmed and half-contradicted.** WIDE does show the predicted collapse under a multi-thread fan-out (0.01x of its own single-thread rate by T = 24). So does **MID** — its net-plane store is one `pool_source_t<sync_mutex_t>` shared by every receive thread, which is the same shape at a different granularity. Only NARROW tracks the platform heap's scaling curve. On the whole-node leg every injected arm collapses, because the graph plane is one locked store in all three.
-- **Half of it is a standing series; the other half never can be.** The DETERMINISTIC columns — store `used()` (and the store count it is spread over) per (arm, T), and the T = 1 latency cell per (arm, leg) — are banked on every `main` push by `perf-local.yml` and warn-ratcheted against measured pins in `bench/store_sweep_pins.json` ([#1428](https://github.com/avatarsd-llc/libtracer/issues/1428)). That is what satisfies "a standing bench so a regression in any configuration is visible". The fan-out T-sweep and the process-heap escape high-water are **excluded by measurement**: the unpinned throughput window's own A/A null read 58.9 % where the same run's pinned window read 0.87 %, every thread-contention bench in the tree already declines the gate on that ground, and `bench/ram_census_pins.json` records a high-water swinging 66 % across runs. Both exclusions are enforced rather than documented — `store_sweep_gate.py` fails on a pin naming either column. The one growth already priced is Stage 2 ([#843](https://github.com/avatarsd-llc/libtracer/issues/843)): it will step every `used_total` pin, and the pin file pre-declares that so the series cannot flag the fix as the regression.
+- **Half of it is a standing series; the other half never can be.** The DETERMINISTIC columns —
+  store `used()` (and the store count it is spread over) per (arm, T), and the T = 1 latency cell
+  per (arm, leg) — are banked on every `main` push by `perf-local.yml` and warn-ratcheted against
+  measured pins in `cpp/bench/store_sweep_pins.json` ([#1428](https://github.com/avatarsd-llc/libtracer/issues/1428)). That is what satisfies "a standing
+  bench so a regression in any configuration is visible". The fan-out T-sweep and the process-heap
+  escape high-water are **excluded by measurement**: the unpinned throughput window's own A/A null
+  read 58.9 % where the same run's pinned window read 0.87 %, every thread-contention bench in the
+  tree already declines the gate on that ground, and `cpp/bench/ram_census_pins.json` records a
+  high-water swinging 66 % across runs. Both exclusions are enforced rather than documented —
+  `store_sweep_gate.py` fails on a pin naming either column. The one growth already priced is Stage
+  2 ([#843](https://github.com/avatarsd-llc/libtracer/issues/843)): it will step every `used_total` pin, and the pin file pre-declares that so the
+  series cannot flag the fix as the regression.
 
 ## Considered options
 
@@ -233,7 +255,7 @@ This bench work is tracked separately (blocked on the substrate itself existing)
 Ruled by the maintainer on 2026-08-20 against the banked
 [#941](https://github.com/avatarsd-llc/libtracer/issues/941) sweep
 ([PR #1427](https://github.com/avatarsd-llc/libtracer/pull/1427), pins in
-`bench/store_sweep_pins.json`), closing
+`cpp/bench/store_sweep_pins.json`), closing
 [#1429](https://github.com/avatarsd-llc/libtracer/issues/1429). Two things change: **what the
 three points are called**, and **the claim that one of them is the default**. Nothing about the
 substrate, the injection seams, the §Staging programme, or the separation of need C changes.
@@ -270,8 +292,8 @@ when it was advice for the 24-core host. NARROW/WIDE from here on describe **tar
 (CONTEXT.md §Store composition); compositions are folded / per-plane / per-thread.
 
 Where the old spelling survives it is a **dated or banked record and stays as written**:
-`bench/README.md`'s banked #941 tables, `bench/store_sweep_pins.json`'s `arm` keys and
-`bench/bench_store_sweep.cpp`'s arm labels (the instrument's own identifiers — renaming them
+`cpp/bench/README.md`'s banked #941 tables, `cpp/bench/store_sweep_pins.json`'s `arm` keys and
+`cpp/bench/bench_store_sweep.cpp`'s arm labels (the instrument's own identifiers — renaming them
 would break every banked pin), and [ADR-0080](0080-reclamation-policy-is-a-build-time-closed-per-target-seam.md)
 §3's "ADR-0079's NARROW taken to its end", which means **per-thread**. Read them through the
 table above.
@@ -280,7 +302,7 @@ table above.
 
 Per-plane was made the default on a contention argument that discriminated it from folded. The
 measured sweep says it does not discriminate. On the `net-fwd` leg, T=1 → T=24 (ops/s per
-thread, banked in `bench/README.md`):
+thread, banked in `cpp/bench/README.md`):
 
 | composition | T=1 → T=24 | T=1 `net-fwd` latency |
 | --- | ---: | ---: |

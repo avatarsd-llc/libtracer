@@ -146,8 +146,8 @@ class RequireFragmentTest(unittest.TestCase):
             ["git", "config", "commit.gpgsign", "false"],
         ):
             subprocess.run(cmd, cwd=self.repo, check=True)
-        write(os.path.join(self.repo, "core/include/libtracer/a.hpp"), "// a\n")
-        write(os.path.join(self.repo, "core/src/a.cpp"), "// a\n")
+        write(os.path.join(self.repo, "cpp/core/include/libtracer/a.hpp"), "// a\n")
+        write(os.path.join(self.repo, "cpp/core/src/a.cpp"), "// a\n")
         self.commit()
         self.base = self.head()
 
@@ -170,29 +170,29 @@ class RequireFragmentTest(unittest.TestCase):
             os.chdir(cwd)
 
     def test_header_change_without_fragment_is_red(self):
-        write(os.path.join(self.repo, "core/include/libtracer/a.hpp"), "// b\n")
+        write(os.path.join(self.repo, "cpp/core/include/libtracer/a.hpp"), "// b\n")
         self.commit()
-        self.assertEqual(self.gaps(), {"core/changelog.d": ["core/include/libtracer/a.hpp"]})
+        self.assertEqual(self.gaps(), {"cpp/core/changelog.d": ["cpp/core/include/libtracer/a.hpp"]})
 
     def test_header_change_with_fragment_is_green(self):
-        write(os.path.join(self.repo, "core/include/libtracer/a.hpp"), "// b\n")
-        write(os.path.join(self.repo, "core/changelog.d/7.changed.md"), "- x (#7).\n")
+        write(os.path.join(self.repo, "cpp/core/include/libtracer/a.hpp"), "// b\n")
+        write(os.path.join(self.repo, "cpp/core/changelog.d/7.changed.md"), "- x (#7).\n")
         self.commit()
         self.assertEqual(self.gaps(), {})
 
     def test_fragment_in_the_wrong_package_does_not_count(self):
-        write(os.path.join(self.repo, "integrations/esp-idf/libtracer/include/libtracer_esp/b.hpp"), "// b\n")
-        write(os.path.join(self.repo, "core/changelog.d/7.added.md"), "- x (#7).\n")
+        write(os.path.join(self.repo, "cpp/integrations/esp-idf/libtracer/include/libtracer_esp/b.hpp"), "// b\n")
+        write(os.path.join(self.repo, "cpp/core/changelog.d/7.added.md"), "- x (#7).\n")
         self.commit()
-        self.assertIn("integrations/esp-idf/libtracer/changelog.d", self.gaps())
+        self.assertIn("cpp/integrations/esp-idf/libtracer/changelog.d", self.gaps())
 
     def test_backend_header_maps_to_core(self):
-        write(os.path.join(self.repo, "backends/cuda/include/libtracer/m.hpp"), "// m\n")
+        write(os.path.join(self.repo, "cpp/backends/cuda/include/libtracer/m.hpp"), "// m\n")
         self.commit()
-        self.assertIn("core/changelog.d", self.gaps())
+        self.assertIn("cpp/core/changelog.d", self.gaps())
 
     def test_source_only_change_needs_nothing(self):
-        write(os.path.join(self.repo, "core/src/a.cpp"), "// b\n")
+        write(os.path.join(self.repo, "cpp/core/src/a.cpp"), "// b\n")
         self.commit()
         self.assertEqual(self.gaps(), {})
 

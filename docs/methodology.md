@@ -2,14 +2,14 @@
 
 > **This file is not a published page.** Its sections are spliced into the
 > generated [Performance & conformance](performance.md) page by
-> `bench/gen_results_page.py`, each next to the results it explains — the method
+> `cpp/bench/gen_results_page.py`, each next to the results it explains — the method
 > for a surface belongs beside that surface's numbers, not one click away. It
 > lives here as ordinary Markdown so it stays editable and reviewable as a diff
 > rather than as a string inside a generator.
 >
 > Two consequences for editing it. **Section headings are the splice keys**: the
 > generator looks them up by name and *fails the docs build* if one goes missing,
-> so rename a heading only together with `bench/gen_results_page.py`. And the
+> so rename a heading only together with `cpp/bench/gen_results_page.py`. And the
 > `##`/`###` levels here land unchanged under the generated page's chapters, so
 > they must stay as they are.
 >
@@ -42,14 +42,14 @@ Two ideas run through everything below:
 Every number belongs to exactly one of these. They are deliberately kept separate
 so a value is never silently compared against an incomparable one. Which surface a
 harness serves, and which chapter it lands in, is the table at the top of this page —
-joined from the instrument registry in `bench/gen_results_page.py`, so it cannot
+joined from the instrument registry in `cpp/bench/gen_results_page.py`, so it cannot
 disagree with the benches on disk.
 
 ### 1 · Cross-core conformance (correctness, not speed)
 
 The three native cores — the C++ **golden reference**, and the from-scratch
 TypeScript and Rust reimplementations — must agree **byte-for-byte**. A shared set
-of versioned conformance vectors (`tests/conformance/vectors/v1`) is decoded and
+of versioned conformance vectors (`conformance/vectors/v1`) is decoded and
 re-encoded by every enabled core; the driver diffs the results, and a single
 `DISAGREE` fails CI
 ([ADR-0028](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0028-native-cores-kept-consistent-by-conformance-vectors.md)).
@@ -261,9 +261,9 @@ series stays in the bench history, not in these pages.
 A side-by-side against [Eclipse Zenoh](https://zenoh.io) (zenoh-c, peer mode). Both are
 measured **on the same runner in the same rounds** — libtracer compiled from source at
 `-O3`, Zenoh as the upstream prebuilt `zenoh-c 1.10.0` release binary that
-`bench/fetch_zenoh.sh` downloads (we do not build it, so its optimization profile is
+`cpp/bench/fetch_zenoh.sh` downloads (we do not build it, so its optimization profile is
 upstream's, not ours). The whole grid is swept **3 times** and each point keeps its best
-observation across those rounds (`bench/best_of_rounds.py`): contamination on a shared
+observation across those rounds (`cpp/bench/best_of_rounds.py`): contamination on a shared
 runner is one-sided — a busy neighbour can only ever make a round slower — so the best
 round is the estimator closest to what the code does, while a median would be an estimate
 of how busy the machine was. Both engines are executed in the same loop the same number of
@@ -334,7 +334,7 @@ thresholds, one hard invariant:
 
 | mechanism | when | comparison | threshold | effect |
 | --- | --- | --- | --- | --- |
-| **per-PR hard gate** ([`perf_gate.py`](https://github.com/avatarsd-llc/libtracer/blob/main/bench/perf_gate.py)) | every PR | PR build vs `main` build, **one runner, interleaved A/B per family** | per row and leg, **3× the row's A/A-null spread, floor 3%** (flat p50 **+15%** · mean **+12%** · deliveries/s **−12%** where the null has no row) · per-vertex bytes **+2%** — *and* a bootstrap 95% interval on the median pair ratio that excludes 1 (a row at the flat threshold is decided by the separated-arms + majority-of-pairs rule) | fails the PR |
+| **per-PR hard gate** ([`perf_gate.py`](https://github.com/avatarsd-llc/libtracer/blob/main/cpp/bench/perf_gate.py)) | every PR | PR build vs `main` build, **one runner, interleaved A/B per family** | per row and leg, **3× the row's A/A-null spread, floor 3%** (flat p50 **+15%** · mean **+12%** · deliveries/s **−12%** where the null has no row) · per-vertex bytes **+2%** — *and* a bootstrap 95% interval on the median pair ratio that excludes 1 (a row at the flat threshold is decided by the separated-arms + majority-of-pairs rule) | fails the PR |
 | **ratchet** | once per landing batch on `main` (one replica) and nightly (three) | HEAD vs the last benched `main` commit, **on the pinned bench host** | same as above | **advisory** — each replica reports (see the tier note below) |
 | **forward-hop zero-alloc gate** | every CI run | absolute | `> 0` allocations on the forward hop | fails the build |
 | **soft trend alert** | per `main` commit | vs previous point, **one repeat on the pinned bench host** | series drifts past **125%** | a comment, *not* a verdict |
@@ -357,7 +357,7 @@ Details that make these trustworthy:
 - **Only a clean run may PASS or FAIL.** Every *timed* bench execution — inside
   `perf_gate.py` and in the transcript steps of both perf workflows — runs through one
   classifier,
-  [`bench_conditions.py`](https://github.com/avatarsd-llc/libtracer/blob/main/bench/bench_conditions.py),
+  [`bench_conditions.py`](https://github.com/avatarsd-llc/libtracer/blob/main/cpp/bench/bench_conditions.py),
   which samples the conditions around it and records them: the measured CPU's **foreign
   time** (busy time in `/proc/stat` — including irq and hypervisor steal — minus the bench
   process's own CPU time), the bench's **involuntary context switches** (the
@@ -399,7 +399,7 @@ Details that make these trustworthy:
   (throughput and p50 per point). The whole sample is flagged `CONTAMINATED` when the
   **p75 row** disagrees by more than **6 %** or **any single row** by more than **15 %**
   (`AA_RUN_P75_BAND` and `AA_RUN_ROW_CAP` in
-  [`host_guard.py`](https://github.com/avatarsd-llc/libtracer/blob/main/bench/host_guard.py)),
+  [`host_guard.py`](https://github.com/avatarsd-llc/libtracer/blob/main/cpp/bench/host_guard.py)),
   and the flag records the measured p75 and max. The worst row alone is not the test: on a
   clean host the median row sits near 0.9 % and two rows of 45 can still exceed 6 %. Rows
   over 6 % are marked one by one for the charts, whatever the sample's verdict.
@@ -482,7 +482,7 @@ Details that make these trustworthy:
   never fails**, because it measures the runner: across 254 best-of-3 readings on the CI
   runners with healthy code, the 64 B ratio ran **1.4x–6.5x** (median 3.0x, bimodal), and
   main and an identical candidate read 2.1x and 1.6x in the same session. The per-PR report keeps the pairing so main's same-session
-  ratio sits beside the candidate's. `bench/test_perf_gate.py` pins that no ratio fails.
+  ratio sits beside the candidate's. `cpp/bench/test_perf_gate.py` pins that no ratio fails.
 
   The `inproc-target-*` pair is gated at **fan-out 8** and nowhere else, for two measured
   reasons. Fan 8 sits exactly on `vertex_t::kInlineFanout`, the no-heap small-fan-out
@@ -491,7 +491,7 @@ Details that make these trustworthy:
   layout-**stable** point of the whole sweep, **0.62%** across placements against ~15% for
   `fold-b4`, so the false-red risk from code placement is near zero here. Both legs are
   gated because `stored` carries the same shape as `handler`, and it reads reliably because
-  [`host_guard.py`](https://github.com/avatarsd-llc/libtracer/blob/main/bench/host_guard.py)
+  [`host_guard.py`](https://github.com/avatarsd-llc/libtracer/blob/main/cpp/bench/host_guard.py)
   rejects contaminated windows. Like the
   `lkv-store-*` pair they add **no wall-clock**: the default sweep already emits both rows
   at every fan width, so this is two more keys read out of output already collected. Both
@@ -589,8 +589,8 @@ Details that make these trustworthy:
   threshold (the effect is big enough), and a **bootstrap 95% confidence interval** on
   that median (2 000 resamples of the pairs, seeded) **excludes 1** (the effect is real).
   The threshold is **per row and per leg**, from a banked **A/A null**
-  ([`bench/aa_null.json`](https://github.com/avatarsd-llc/libtracer/blob/main/bench/aa_null.json),
-  written by [`bench/aa_null.py`](https://github.com/avatarsd-llc/libtracer/blob/main/bench/aa_null.py)):
+  ([`cpp/bench/aa_null.json`](https://github.com/avatarsd-llc/libtracer/blob/main/cpp/bench/aa_null.json),
+  written by [`cpp/bench/aa_null.py`](https://github.com/avatarsd-llc/libtracer/blob/main/cpp/bench/aa_null.py)):
   **3× the robust spread** of the gate's own statistic between *different builds of the
   same source* (one source built at three function alignments, so code layout moves the
   way an unrelated change moves it), **floor 3%**, and **capped at the flat thresholds**
@@ -617,7 +617,7 @@ Details that make these trustworthy:
   fit never sees is replayed into the null's meta, which records each window's date and
   rounds, the held-out A/A false-fail count and how many rows an injected 10% slowdown fails
   in every session.
-  [`bench/aa_null_campaign.sh`](https://github.com/avatarsd-llc/libtracer/blob/main/bench/aa_null_campaign.sh)
+  [`cpp/bench/aa_null_campaign.sh`](https://github.com/avatarsd-llc/libtracer/blob/main/cpp/bench/aa_null_campaign.sh)
   is that procedure on the bench host: it waits until no perf run is queued or running
   before each stop (or, with `DRAIN=1`, takes the runner's job label away and waits for its
   current job), and restarts the runner after every window, failures and signals included.
@@ -629,7 +629,7 @@ Details that make these trustworthy:
   direction, is named `within layout null`. It never changes a verdict, and because of the
   cap a move the gate fails is never inside it. A row the bank does not carry, or banks at a
   zero spread, prints `layout n/a` and is judged as before. The
-  [step detector](https://github.com/avatarsd-llc/libtracer/blob/main/bench/step_detect.py)
+  [step detector](https://github.com/avatarsd-llc/libtracer/blob/main/cpp/bench/step_detect.py)
   applies the same bar to the merge-by-merge history, where every point is a new build: a
   step on a banked row inside it is reported as `within layout null`, not as slower or
   faster.
@@ -763,7 +763,8 @@ Details that make these trustworthy:
   count, which does not move with the mode. The timed backstop also needs the fast-mode veto
   above, and that absorbs the mode only in part: the second-best sample decides, so a session
   passes with at most 6 of 8 candidate processes slow and fails at 7 or 8, on unchanged code as
-  well. `bench/test_perf_gate.py` pins both sides (6 of 8 slow passes, 8 of 8 fails at every size).
+  well. `cpp/bench/test_perf_gate.py` pins both sides (6 of 8 slow passes, 8 of 8 fails at every
+  size).
   The clean record since then does not come from the gate absorbing the mode. It comes from the
   mode no longer appearing: since `perf.yml` runs each pair on a fresh copy of each binary
   (#2215), the placement A/A spreads stay at x1.16 or below. The record:
@@ -848,7 +849,7 @@ Details that make these trustworthy:
   It is not a tolerance: it does not scale, does not accumulate, and is not a budget to
   spend later.
 - The gate's decision rules have their **own unit tests**
-  ([`bench/test_perf_gate.py`](https://github.com/avatarsd-llc/libtracer/blob/main/bench/test_perf_gate.py)),
+  ([`cpp/bench/test_perf_gate.py`](https://github.com/avatarsd-llc/libtracer/blob/main/cpp/bench/test_perf_gate.py)),
   run in the same CI job before anything is timed, pinning both directions: the recorded
   false-failure sample sets must pass, and the recorded real regressions must still fail.
 - The **ratchet** re-runs that gate on the pinned bench host, HEAD against the last benched
@@ -864,7 +865,7 @@ Details that make these trustworthy:
 
 The per-PR gate never compares against a *recorded* number at all: both binaries are
 in hand on the runner, so every sample on both sides is drawn in the same interleaved
-rotation, minutes apart at most. (`bench/perf_baseline.json` still exists for the
+rotation, minutes apart at most. (`cpp/bench/perf_baseline.json` still exists for the
 local / root-commit path, where there is no baseline binary to interleave with. It is
 **host-specific and never committed as a fixed number**, precisely so the gate can
 never encode one machine's speed as another machine's target.)
@@ -918,7 +919,7 @@ of work per operation*.
   which resolves nothing per put — would put a resolution term inside one arm and nowhere in
   the other, and any narrowing of the margin along that ladder could not be attributed to
   either engine's topic scaling. The `topics-bound` / `topics-addr` pair
-  (`bench/run_topics.sh`) measures **both** spellings on **both** engines over the same
+  (`cpp/bench/run_topics.sh`) measures **both** spellings on **both** engines over the same
   ladder — pre-bound handle / declared publisher, and destination resolved inside the
   operation — so the resolution term is visible as its own difference instead of hidden
   inside one arm. What is compared is
@@ -955,7 +956,7 @@ of work per operation*.
   in a second process on **both** sides, with deliveries counted at the receiver rather
   than sends counted at the publisher — an engine whose publisher has no peer emits
   nothing to the wire at all, and a per-send rate multiplied by a composition width is
-  arithmetic, not a measurement. That bench **exists** (`bench/run_compose.sh`): two
+  arithmetic, not a measurement. That bench **exists** (`cpp/bench/run_compose.sh`): two
   processes per engine over real loopback UDP, the composition width K swept on both
   sides, and every rate taken from the subscriber's own count over the subscriber's own
   clock. It carries two guards, and reports nothing unless both hold — the receiver emits
@@ -1017,7 +1018,7 @@ so has nothing to scale in the number of addresses.
 
 **What residency costs is bytes.** That is the axis the trade is paid on, and it is
 measured rather than derived: the vertex-count decomposition sweep (`bench_scale_sweep`,
-`bench/run_scale_sweep.sh`) reads **132 B of heap and
+`cpp/bench/run_scale_sweep.sh`) reads **132 B of heap and
 140 B of RSS per vertex** at 10⁶ vertices, converging from above as the upper tree's fixed
 cost amortizes, against a computed ~120 B floor — **+10 %** over the arithmetic. A million
 addresses is **132 MB of heap and 140 MB of RSS**. The **O(#addresses) residency is the
@@ -1043,7 +1044,7 @@ the cost, and they are real. A boundary can be genuine on one axis and absent on
 and saying which is which is the whole job of this section.
 
 **Topic count is not this boundary's evidence.** The `topics-bound` / `topics-addr` pair
-(`bench/run_topics.sh`) measures **both** spellings on **both** engines over one ladder:
+(`cpp/bench/run_topics.sh`) measures **both** spellings on **both** engines over one ladder:
 64 B payload, fan-1, deliveries counted at the subscriber,
 best-of-5-rounds with both arm orders and both engine orders, **two independent ladders**
 agreeing to ≤ 2 % on every arm:
@@ -1115,7 +1116,7 @@ decides it wants history. What it forecloses is symmetric and worth stating: the
 producer-side buffering to smooth a slow consumer with, no content-dependent routing
 decision inside the fan-out loop, and no way for a subscriber to make a producer pay for
 its own depth. The budget is instrumented rather than asserted — the write path's compiled
-size is ratcheted symbol by symbol (`bench/symbol_ratchet.json`), and a change that moves
+size is ratcheted symbol by symbol (`cpp/bench/symbol_ratchet.json`), and a change that moves
 it has to price the move on the bench before the pin is allowed to move with it.
 
 ---
@@ -1187,7 +1188,7 @@ it has to price the move on the bench before the pin is allowed to move with it.
   not.** When a commit changes a *bench source* — `bench_libtracer.cpp`,
   `bench_forward_demux.cpp`, the shared harness, the emitter — every series that bench
   feeds is marked at that commit, because points either side of it were taken with
-  different rulers and are not comparable. Changes under `core/**` are deliberately
+  different rulers and are not comparable. Changes under `cpp/core/**` are deliberately
   **never** marked: a core change moving the line is the signal the series exists to
   show, and marking both would reduce the annotation to "something happened," which is
   worth nothing. Comment- and whitespace-only bench edits are filtered out for the same
@@ -1218,7 +1219,7 @@ it has to price the move on the bench before the pin is allowed to move with it.
   defect.** Points of the fixed-host store are rounds of a slower experiment, so they
   inherit both halves of the rule above. First, a baseline drawn from them is the
   window's **best**, never its median:
-  [`store_guard.py`](https://github.com/avatarsd-llc/libtracer/blob/main/bench/store_guard.py)
+  [`store_guard.py`](https://github.com/avatarsd-llc/libtracer/blob/main/cpp/bench/store_guard.py)
   compares each banked point with the best of the last 20 **trusted** points, which is
   the comparison benchmark-action's point-to-point `alert-threshold` cannot express —
   five merges of +4 % never trip a 15 % step, and the series ends 22 % slower with no
@@ -1258,7 +1259,7 @@ it has to price the move on the bench before the pin is allowed to move with it.
   §4.6.2 states its figures as portable premiums and ratios on a host-stamped basis, is
   informative, and sets no normative cap.
 - **Record the load context on both sides of every measurement, and wait for
-  quiescence first.** `python3 bench/host_guard.py wait` before the run and
+  quiescence first.** `python3 cpp/bench/host_guard.py wait` before the run and
   `/proc/loadavg` either side of it: an absolute figure without its load context cannot
   be re-judged later, and this is the fact that the same pair of binaries reads inside
   ±0.5 % at load average ~2 and up to **+81 %** at load average 16–36. The contaminant
@@ -1339,24 +1340,24 @@ against another local reading taken the same way:
 
 ```sh
 # Build the bench Release (-O3) — same flags CI uses.
-cmake -S bench -B bench/build -DCMAKE_BUILD_TYPE=Release
-cmake --build bench/build -j
+cmake -S cpp/bench -B cpp/bench/build -DCMAKE_BUILD_TYPE=Release
+cmake --build cpp/bench/build -j
 
 # Pin to a core, take the best of several runs, compare only same-machine numbers.
 # The single-threaded families on one CPU, the multi-threaded ones on their own set: they
 # size their thread count from the affinity mask, so on CPU 2 alone they run T=1 only.
-taskset -c 2 ./bench/build/bench_libtracer --family-set single   # the sweep matrix
-taskset -c 2-5 ./bench/build/bench_libtracer --family-set multi  # the n-cores rows (T = 1, 2, 4)
-taskset -c 2 ./bench/build/bench_forward_heap        # the allocation probes (zero-alloc gate)
+taskset -c 2 ./cpp/bench/build/bench_libtracer --family-set single   # the sweep matrix
+taskset -c 2-5 ./cpp/bench/build/bench_libtracer --family-set multi  # the n-cores rows (T = 1, 2, 4)
+taskset -c 2 ./cpp/bench/build/bench_forward_heap        # the allocation probes (zero-alloc gate)
 
 # The network plane (§3b). Each takes a per-point wall-clock budget via
 # LIBTRACER_BENCH_SECONDS; longer means tighter percentiles, never a different measurement.
-taskset -c 2 ./bench/build/bench_forward_demux       # forward hop vs registry size
-taskset -c 2 ./bench/build/bench_terminus_tier       # terminus: eager arena vs lazy rope reader
-taskset -c 2 ./bench/build/bench_chain_delivery      # steady-state stream delivery, PAIR chain
+taskset -c 2 ./cpp/bench/build/bench_forward_demux       # forward hop vs registry size
+taskset -c 2 ./cpp/bench/build/bench_terminus_tier       # terminus: eager arena vs lazy rope reader
+taskset -c 2 ./cpp/bench/build/bench_chain_delivery      # steady-state stream delivery, PAIR chain
 
 # The comparison surface needs Zenoh vendored first:
-bench/fetch_zenoh.sh && cmake --build bench/build -j
+cpp/bench/fetch_zenoh.sh && cmake --build cpp/bench/build -j
 ```
 
 Compare a change against its own baseline **on the same machine in the same

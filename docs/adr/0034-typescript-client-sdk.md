@@ -20,8 +20,8 @@ A client SDK is the curated composition over those two that ADR-0033 §4 anticip
 `read` / `write` / `await` and "subscribe via field-write" are described as **API-level** operations in [reference/04-communication-flows.md](../reference/04-communication-flows.md) — but against a **local** router. The **wire encoding of a path-addressed remote operation** — a frame that carries `(verb, destination vertex:field, payload)` to a peer over a shared connection — is **not pinned anywhere in v1**:
 
 - [spec/v1.md](../spec/v1.md) §1 Scope, §2 Terminology, and **§3 Wire format are literally "(to be written)"**. The only normative wire content in v1 is §3.1 (the static **PATH TLV** byte layout) and §4 ("passes every test vector").
-- The conformance vectors (`tests/conformance/vectors/v1/`) are all **single TLVs** (VALUE, NAME, DESCRIPTION, SUBSCRIBER, PATH, STATUS, SETTINGS, ROUTER, TIME, CRC framing). **There is no request-envelope vector** that bundles a verb + a destination `vertex:field` + a payload.
-- The only frame↔graph mapping the C++ reference implements on the wire is the **bridge** (`core/src/bridge.cpp`): outbound = a subscribed vertex's VALUE wrapped in a ROUTER envelope (`export_vertex`); inbound = written to **one configured `mount` vertex** (`set_mount`). There is no per-frame "write to an arbitrary `vertex:field`" verb on the wire; destination addressing is the transport/mount binding (configured out-of-band) plus ROUTER `original_path` for sub-mount routing.
+- The conformance vectors (`conformance/vectors/v1/`) are all **single TLVs** (VALUE, NAME, DESCRIPTION, SUBSCRIBER, PATH, STATUS, SETTINGS, ROUTER, TIME, CRC framing). **There is no request-envelope vector** that bundles a verb + a destination `vertex:field` + a payload.
+- The only frame↔graph mapping the C++ reference implements on the wire is the **bridge** (`cpp/core/src/bridge.cpp`): outbound = a subscribed vertex's VALUE wrapped in a ROUTER envelope (`export_vertex`); inbound = written to **one configured `mount` vertex** (`set_mount`). There is no per-frame "write to an arbitrary `vertex:field`" verb on the wire; destination addressing is the transport/mount binding (configured out-of-band) plus ROUTER `original_path` for sub-mount routing.
 
 So a multiplexed, path-addressed client request protocol — the thing `read(path)`, `write(path, value)`, `await(path)`, and `subscribe(producerPath, …)` would each need to express on the wire — **does not exist in v1**. Inventing one here would be inventing protocol semantics the spec has not committed to, exactly what this delivery must not do.
 
@@ -92,14 +92,14 @@ The client's `write(value)`/`subscribe(targetPath)` therefore carry only the **p
 
 ### 4. Package, versioning, dependencies
 
-- New package **`@avatarsd-llc/libtracer-client`** at `bindings/typescript/packages/client/`, consistent with ADR-0033 §4 (a profile = one small package over the stable subpath API, minted on real demand).
+- New package **`@avatarsd-llc/libtracer-client`** at `typescript/packages/client/`, consistent with ADR-0033 §4 (a profile = one small package over the stable subpath API, minted on real demand).
 - **`private: true`, version `0.0.0`, clearly "experimental"** — the surface is not ratified (the addressing envelope is deferred), so it MUST NOT be published or imply a stable public API, exactly as `transport-ws` started as a `private` scaffold.
 - **`@avatarsd-llc/libtracer` is a `peerDependency`** (the cross-validated codec the consumer installs — ADR-0033 §3). `@avatarsd-llc/libtracer-ws` is an **optional** peer (structural seam; only needed for the production transport). ESM-only, `type: module`, `sideEffects: false`, `engines.node >= 18`.
 
 > **Erratum (2026-08-03) — §4's `private: true` / `0.0.0` / MUST-NOT-publish clause no longer holds,
 > and the §3 deferral it rested on has been lifted.** `@avatarsd-llc/libtracer-client` carries **no
 > `private` key**, declares `publishConfig.access: public`, and is versioned in lockstep with the
-> rest of the TS workspace (`bindings/typescript/packages/client/package.json:3` — 0.7.0 at the time
+> rest of the TS workspace (`typescript/packages/client/package.json:3` — 0.7.0 at the time
 > of writing, alongside `libtracer`, `libtracer-ws` and `libtracer-webtransport`). The ground moved
 > first: the path-addressed envelope §3 deferred is now [RFC-0004](../spec/rfcs/0004-remote-operation-addressing.md)'s
 > remote operations over `FWD`, and the client implements `read` / `readField` / `write` /

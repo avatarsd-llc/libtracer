@@ -37,19 +37,21 @@ The CPU walks the host links (frames, CRCs the header, validates structure); the
 - `mem_cuda` requires the **CUDA toolkit + a GPU** to build/test — **not present in this environment** — so it ships as a complete, buildable-elsewhere backend behind a `LIBTRACER_WITH_CUDA` CMake option, *not* in `core`'s default `ctest`.
 - Rope walking, CRC, and decode must tolerate a link whose bytes are non-host-readable: a `view_t`/`segment_t` carries a memory-space tag so the codec **skips CPU access to device links** (it only ever needs the host header/trailer). This is the one core change the GPU path asks of L1/L2.
 
-## Amendment 1 (2026-08-20): `mem_cuda` moves to the `backends/` tier and registers a transfer hook ([#1381](https://github.com/avatarsd-llc/libtracer/issues/1381))
+## Amendment 1 (2026-08-20): `mem_cuda` moves to the `cpp/backends/` tier and registers a transfer hook ([#1381](https://github.com/avatarsd-llc/libtracer/issues/1381))
 
 Nothing above is contradicted. The ADR never said *where* the file lives, and §Consequences'
 "ships as a complete, buildable-elsewhere backend … not in `core`'s default `ctest`" is preserved
 in substance — strengthened, in fact: it is now not in core's default *build* either. What this
 amendment records is the seam, because the original shape had core naming a vendor.
 
-**1. Location.** `mem_cuda.{hpp,cpp}` and its GPU test move from `core/` to **`backends/cuda/`**, a
-sibling of `bindings/` and `integrations/` and a standalone CMake project that *consumes* core the
-way [`bench/`](../../bench/CMakeLists.txt) does. `LIBTRACER_WITH_CUDA` disappears: the option was a
+**1. Location.** `mem_cuda.{hpp,cpp}` and its GPU test move from `cpp/core/` to
+**`cpp/backends/cuda/`**, a
+sibling of `bindings/` and `cpp/integrations/` and a standalone CMake project that *consumes* core
+the way [`cpp/bench/`](../../cpp/bench/CMakeLists.txt) does. `LIBTRACER_WITH_CUDA` disappears: the option was a
 core option, and with it goes the PUBLIC compile definition that every consumer TU of a
-CUDA-enabled build used to carry. Configuring `backends/cuda` and linking `libtracer_cuda` *is*
-the option now. `grep -rniE 'cuda|nvidia' core/src core/include` is empty and stays that way.
+CUDA-enabled build used to carry. Configuring `cpp/backends/cuda` and linking `libtracer_cuda` *is*
+the option now. `grep -rniE 'cuda|nvidia' cpp/core/src cpp/core/include` is empty and stays that
+way.
 
 **2. The `#ifdef` becomes a registration.** `backend_set.cpp` used to route a CUDA-tagged segment
 to `cuda_transfer` under `#ifdef LIBTRACER_WITH_CUDA`; every further device backend (ROCm, an NPU,
@@ -78,7 +80,7 @@ words that the tag is *a fast path, never a correctness dependency*: `CUDA` was 
 `destroy_dispatch`'s fast switch, so a CUDA segment already took the virtual `destroy` and takes
 the identical one now with the default `UNKNOWN` tag. It was the last enumerator, so every other
 value is unchanged and no segment layout moves. It is nevertheless a **public API break**, noted in
-`core/CHANGELOG.md`.
+`cpp/core/CHANGELOG.md`.
 
 **4. What core still owes the GPU path.** Everything §Decision and §Consequences describe:
 `mem_space_t` on `segment_t`/`view_t`, `flatten()`'s refusal of a heterogeneous rope, the

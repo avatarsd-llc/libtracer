@@ -26,7 +26,7 @@ lookup the dispatcher runs.
 
 ## Source
 
-```{literalinclude} /core/examples/graph_register.cpp
+```{literalinclude} /cpp/core/examples/graph_register.cpp
 :language: cpp
 :linenos:
 ```

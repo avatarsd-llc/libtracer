@@ -69,9 +69,9 @@ A `peer_named` session is visible in two places that do not know about each othe
 - **the link's peer list** (`bus_link_t::peer_link`, `bus_link_t::enumerate_peers`), which the NAME
   spelling `<door>/<peer>/…` reaches through the router's mount descent and
   `child_registry_t::resolve_peer` (ADR-0061);
-- **the anchor** (`graph_t::register_session_anchor`, `core/src/graph.cpp`), which hangs off the
-  private root `graph_t::anchor_root` (`core/include/libtracer/graph.hpp`) and is keyed by the
-  unspellable record `:<mount>/<peer>` (`fwd_router_t::session_anchor_id`, `core/src/fwd_router.cpp`).
+- **the anchor** (`graph_t::register_session_anchor`, `cpp/core/src/graph.cpp`), which hangs off the
+  private root `graph_t::anchor_root` (`cpp/core/include/libtracer/graph.hpp`) and is keyed by the
+  unspellable record `:<mount>/<peer>` (`fwd_router_t::session_anchor_id`, `cpp/core/src/fwd_router.cpp`).
 
 The graph's design note for the anchor says so on purpose: an anchor "exists to be REFERENCED and
 never to be ADDRESSED", so that `find`, every listing and RFC-0020 §3's premise stay unchanged. That
@@ -369,7 +369,7 @@ one. Per session, against today:
 
 | Item, per anchored session | Today (under the private root) | This RFC (under its door) |
 | --- | --- | --- |
-| `vertex_t` | 64 B rv32 / 88 B host (`kMaxVertexBytes32`, `kMaxVertexBytes64`, `core/include/libtracer/config.hpp`) | same |
+| `vertex_t` | 64 B rv32 / 88 B host (`kMaxVertexBytes32`, `kMaxVertexBytes64`, `cpp/core/include/libtracer/config.hpp`) | same |
 | Key record | `3 + len(mount) + len(peer)` B (`:<mount>/<peer>` plus the length byte) | `1 + len(peer)` B |
 | Vertex-index slot | 4 B rv32 / 8 B host | same |
 | Parent's child-list entry | one pointer in the private root's list | one pointer in the door's list |
@@ -483,7 +483,7 @@ mount" becomes "a census bus".
 Under `CLAUDE.md`'s precedence rule, each of these is named rather than overridden silently:
 
 - **The design note on `graph_t::register_session_anchor` and `graph_t::anchor_root`**
-  (`core/include/libtracer/graph.hpp`): "an anchor is not part of the addressable tree,
+  (`cpp/core/include/libtracer/graph.hpp`): "an anchor is not part of the addressable tree,
   deliberately … invisible to all of them". This RFC reverses it. The note's two reasons are answered
   here: `enumerate_peers` stops being the second source of a bus door's members (§14 Q5), and RFC-0020
   §3's premise is narrowed in §5.2.
@@ -512,8 +512,8 @@ Every row is breaking. No compatibility shim is owed (ruling 10 of RFC-0029).
 | B9a | Refusal at an anchor, PAIR spelling, non-empty `src` | silent drop on the last-element arm | `tr::path::not_found` to `src`, as the NAME spelling answers (§6.7) |
 | B9 | Host API (reference implementation) | `graph_t::register_session_anchor(id)`, `find_session_anchor`, `session_anchor_route`, `session_anchor_slots`; `fwd_router_t::session_anchor_id`; `session_anchor_id_t` | an anchor registered under its door by `(door, peer name)`; the id type, the route parse and the private census are deleted |
 
-Each implementation slice carries its own `CHANGELOG.md` entry under **Breaking** (`core/`, and
-`bindings/typescript/` if its client spells a bus route) for the rows it lands. This RFC is not
+Each implementation slice carries its own `CHANGELOG.md` entry under **Breaking** (`cpp/core/`, and
+`typescript/` if its client spells a bus route) for the rows it lands. This RFC is not
 itself a public API change.
 
 ## 11. Slices and conformance
@@ -633,7 +633,7 @@ shown to fail with its change ablated:
    already answers a name with no peer. A fallback to the link's peer list would let one session be
    two vertices with two gates.
 3. **If an anchor cannot be registered at admission (the table source refuses its block), is the
-   session refused?** *Recommendation: yes.* The link closes it and counts the refusal (`core/STYLE.md`
+   session refused?** *Recommendation: yes.* The link closes it and counts the refusal (`cpp/core/STYLE.md`
    §Introspection). Under Q2 a session without an anchor is unreachable and ungateable, so admitting it
    buys nothing. The receiver pays: admission fails on the receiver's own budget.
 4. **Is an arrival for a live anchor a session boundary (§5.3 rule 3)?** *Recommendation: yes,*

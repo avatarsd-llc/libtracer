@@ -31,7 +31,7 @@ enforce anything
 
 ## Source
 
-```{literalinclude} /core/examples/acl_open_by_default.cpp
+```{literalinclude} /cpp/core/examples/acl_open_by_default.cpp
 :language: cpp
 :linenos:
 ```

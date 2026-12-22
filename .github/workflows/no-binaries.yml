@@ -3,7 +3,7 @@
 #
 # The committed-binary gate (#1359).
 #
-# PR #1356 added 34 compiled ELFs — a whole `bench/buildA/` tree, ~49 MB — and every CI
+# PR #1356 added 34 compiled ELFs — a whole `cpp/bench/buildA/` tree, ~49 MB — and every CI
 # job in the repo went green. A human caught it at the merge gate. The `.gitignore`
 # widening that landed with it closes that one spelling; an ignore rule is a convenience
 # that stops accidental staging, not a gate. This job is the gate: it fails a PR whose

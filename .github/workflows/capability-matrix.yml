@@ -25,11 +25,13 @@ on:
       - docs/capability-matrix.md
       - tools/gen_capability_matrix.py
       - .github/workflows/capability-matrix.yml
-      - core/src/**
-      - core/tests/**
-      - tests/conformance/vectors/**
-      - bindings/**
-      - integrations/esp-idf/**
+      - cpp/core/src/**
+      - cpp/core/tests/**
+      - conformance/vectors/**
+      - rust/**
+      - typescript/**
+      - cpp/integrations/ros2/**
+      - cpp/integrations/esp-idf/**
   workflow_dispatch:
 
 permissions:

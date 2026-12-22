@@ -33,7 +33,7 @@ decoded.
 
 ## Source
 
-```{literalinclude} /core/examples/wire_lazy_view.cpp
+```{literalinclude} /cpp/core/examples/wire_lazy_view.cpp
 :language: cpp
 :linenos:
 ```

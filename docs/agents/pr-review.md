@@ -81,7 +81,7 @@ through or buries a docs typo in process.
 | Domain | Paths | Bar |
 |---|---|---|
 | **Protocol — the spec** | `docs/spec/`, plus every reference page [`docs/spec/v1.md` §3](../spec/v1.md) incorporates as a normative annex | **High.** Affects every implementation and every deployed device. RFC required (below). |
-| **Reference implementation** | `core/`, `bindings/`, `integrations/` | **Normal.** Cannot break a spec-conforming peer. Maintainer review, no RFC unless it implies a spec change. |
+| **Reference implementation** | `cpp/`, `rust/`, `typescript/` | **Normal.** Cannot break a spec-conforming peer. Maintainer review, no RFC unless it implies a spec change. |
 | **Tooling, docs, examples** | everything else | **Low.** PRs welcome. |
 
 **Classify by the spec's annex list, never by directory.** `v1.md` §3 is the
@@ -151,7 +151,7 @@ before assuming it still holds.
 - **A public API change requires a changelog note: add a fragment.** The note is a
   file, `<package>/changelog.d/<issue>.<kind>.md`, holding the bullet text, and never
   an edit to `CHANGELOG.md` itself ([CONTRIBUTING](../../.github/CONTRIBUTING.md) item
-  6). Its absence is a finding. `core/`, and each binding, keep their own. The
+  6). Its absence is a finding. `cpp/core/`, and each binding, keep their own. The
   `changelog-fragment` job enforces it for public headers; a binding's API surface
   is checked here.
 - **A change that contradicts an ADR must say so and argue it**, not slip past.
@@ -224,7 +224,7 @@ that makes `dst` not shrink silently reintroduces routing loops).
 ### 2b. The layer model, and the two hard rules
 
 The namespace for each layer, the two hard rules and where a cast lives are stated
-once, in [`core/STYLE.md` §Namespaces](../../core/STYLE.md#namespaces--mirror-the-layer-model). The
+once, in [`cpp/core/STYLE.md` §Namespaces](../../cpp/core/STYLE.md#namespaces--mirror-the-layer-model). The
 layers themselves are described in
 [`00-overview.md`](../reference/00-overview.md#the-six-layer-model). Check every new or
 moved symbol against that section; a breach of either hard rule is a finding, not a
@@ -243,7 +243,7 @@ name inside `tr::mem`.
 - **A claim with no number is not a claim.** "Faster", "smaller", "less
   allocation" without a before and an after **from the same build
   configuration** is unreviewed. The standing referees are named in
-  `core/STYLE.md`: ADR-0039's `bench_forward_heap == 0` steady-state hop and
+  `cpp/core/STYLE.md`: ADR-0039's `bench_forward_heap == 0` steady-state hop and
   ADR-0067's rv32 text figure, both measured per PR — cite them rather than
   inventing a benchmark.
 - **The ≤16 KiB Cortex-M0 sentinel (ADR-0047 §5) is the gate that keeps
@@ -266,7 +266,7 @@ name inside `tr::mem`.
 
 The introspection nouns, the snapshot-coherence clause and the six-rule counting
 doctrine are stated once, in
-[`core/STYLE.md` §Introspection](../../core/STYLE.md#introspection--one-vocabulary-for-every-bounded-resource).
+[`cpp/core/STYLE.md` §Introspection](../../cpp/core/STYLE.md#introspection--one-vocabulary-for-every-bounded-resource).
 They are mechanically checkable, so a new accessor, stats field or counter that
 disagrees with them is a defect, not a preference. Check every diff that adds a
 counter against all six doctrine rules. A new multi-field snapshot cites the
@@ -295,7 +295,7 @@ by name:
 - **"LIST"** — there is no LIST type and no `0x05`. Nesting is `opt.PL=1` plus a
   purpose type byte; an atomic multi-field write is a SETTINGS.
 - **"Core"** — the **required modules** (profile P0). Not a build, not a
-  privileged unit; the `core/` directory and the `0x01–0x1F` type codes are
+  privileged unit; the `cpp/core/` directory and the `0x01–0x1F` type codes are
   different things sharing a word.
 - **"registry"** — the wire type-code registry and the error registry are
   registries; the build-time module set is **not** — say **module set**.
@@ -329,13 +329,13 @@ them.
   CC BY 4.0 — a new normative document under `docs/spec/` carries the spec
   licence, not the code one.
 - **Naming, Doxygen comments and the language profile** are stated once, in
-  [`core/STYLE.md`](../../core/STYLE.md):
-  [§Type and value naming](../../core/STYLE.md#type-and-value-naming),
-  [§Documentation](../../core/STYLE.md#documentation--doxygen-ci-enforced) and
-  [§Language profile](../../core/STYLE.md#language-profile). Check a diff against
+  [`cpp/core/STYLE.md`](../../cpp/core/STYLE.md):
+  [§Type and value naming](../../cpp/core/STYLE.md#type-and-value-naming),
+  [§Documentation](../../cpp/core/STYLE.md#documentation--doxygen-ci-enforced) and
+  [§Language profile](../../cpp/core/STYLE.md#language-profile). Check a diff against
   those sections where the `Doxyfile` and `clang-format` gates do not already. A
   PascalCase type, a `///` comment, or a diff that assumes exceptions or RTTI in
-  `core/` is a finding.
+  `cpp/core/` is a finding.
 - **Complexity ratchet** (`tools/check_ccn.py`): flag a function that grows past
   CCN 15, or a pin in `tools/ccn_pins.json` that rises, and flag a lowered CCN
   that came from splitting into helpers (the per-file total in the job summary
@@ -382,7 +382,7 @@ Secondary seams, each worth naming when touched: the **type-code registry**
 severity, disposition — and a new error identity is an amendment, not a
 refactor); the **conformance profiles** P0–P3 (strict supersets — a required
 module added to P0 changes what "conforming" means for a 16 KB node); and the
-**public headers** of `core/` plus each binding's API surface, which carry a
+**public headers** of `cpp/core/` plus each binding's API surface, which carry a
 changelog-fragment obligation.
 
 ## The runbook to hand the contributor
@@ -393,24 +393,24 @@ yourself**; CI already did.
 
 | What | Command | Needs hardware? |
 |---|---|---|
-| Build and test the core, as `build-test` does | `cmake -S core -B core/build -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo && cmake --build core/build -j && ctest --test-dir core/build --output-on-failure` | no |
-| Conformance suite | `cmake --build core/build --target conformance_runner -j && python3 tests/conformance/run-all.py` | no |
-| Differential fuzz against the corpus | `python3 tests/conformance/diff_fuzz.py -n 2000` | no |
-| Rust bindings | `cargo test` in `bindings/rust/` | no |
+| Build and test the core, as `build-test` does | `cmake -S cpp/core -B cpp/core/build -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo && cmake --build cpp/core/build -j && ctest --test-dir cpp/core/build --output-on-failure` | no |
+| Conformance suite | `cmake --build cpp/core/build --target conformance_runner -j && python3 conformance/run-all.py` | no |
+| Differential fuzz against the corpus | `python3 conformance/diff_fuzz.py -n 2000` | no |
+| Rust bindings | `cargo test` in `rust/` | no |
 | Formatting | `clang-format-18 --dry-run --Werror` over the paths `core-ci.yml`'s format step lists — **version 18** (CI runs 18.1.3); another major version reformats untouched files | no |
-| Public-header docs gate | Doxygen with `core/Doxyfile` (`WARN_AS_ERROR=YES`) | no |
+| Public-header docs gate | Doxygen with `cpp/core/Doxyfile` (`WARN_AS_ERROR=YES`) | no |
 | Doc citations (`doc-citations`) | `python3 tools/check_doc_citations.py` — fails on a symbol citation that is gone or ambiguous, and on any line-number citation in a living doc | no |
-| Changelog fragment (`changelog-fragment`) | `python3 tools/check_changelog_fragment.py` — fails when a public header changed (`core/include/**`, `backends/*/include/**`, `integrations/esp-idf/libtracer/include/**`) with no `changelog.d/<issue>.<kind>.md` in that package; `python3 tools/changelog_assemble.py --check` prints the assembled sections and refuses a misnamed fragment | no |
-| Symbol-size ratchet (`symbol-ratchet`) | `cmake -S bench -B bench/build -DCMAKE_BUILD_TYPE=Release && cmake --build bench/build --target bench_libtracer bench_chain_delivery -j && python3 bench/symbol_ratchet.py --build bench/build --pins bench/symbol_ratchet.json` — toolchain-bound, so a local number is not CI's | no |
-| Perf gate (`perf`, path-filtered to `core/`, `bench/`, `docs/methodology.md`) | `gate-pr` in `.github/workflows/perf.yml`: a same-runner interleaved A/B against `main` via `bench/perf_gate.py`; a contributor does not reproduce it locally | no |
+| Changelog fragment (`changelog-fragment`) | `python3 tools/check_changelog_fragment.py` — fails when a public header changed (`cpp/core/include/**`, `cpp/backends/*/include/**`, `cpp/integrations/esp-idf/libtracer/include/**`) with no `changelog.d/<issue>.<kind>.md` in that package; `python3 tools/changelog_assemble.py --check` prints the assembled sections and refuses a misnamed fragment | no |
+| Symbol-size ratchet (`symbol-ratchet`) | `cmake -S cpp/bench -B cpp/bench/build -DCMAKE_BUILD_TYPE=Release && cmake --build cpp/bench/build --target bench_libtracer bench_chain_delivery -j && python3 cpp/bench/symbol_ratchet.py --build cpp/bench/build --pins cpp/bench/symbol_ratchet.json` — toolchain-bound, so a local number is not CI's | no |
+| Perf gate (`perf`, path-filtered to `cpp/core/`, `cpp/bench/`, `docs/methodology.md`) | `gate-pr` in `.github/workflows/perf.yml`: a same-runner interleaved A/B against `main` via `cpp/bench/perf_gate.py`; a contributor does not reproduce it locally | no |
 | QSBR model check (`genmc`, path-filtered to the reclaim headers, not required) | `GENMC=<path to genmc> tools/genmc_qsbr.sh` — GenMC v0.19.0, built as `.github/workflows/genmc.yml` does; a VIOLATION prints the trace | no |
 | Docs style lint (`docs`) | `python3 tools/check_docs_style.py --gate` — fails on a page/rule hit count above `tools/docs_style_baseline.json` (marked `NEW`); baselined hits pass. A PR that fixes hits runs `--update-baseline` and says so; on a pull request a rising count fails unless the PR body has a `Docs-Style-Baseline: <page> [<rule>]: <why>` line for that page and rule (`--ratchet`) | no |
-| Docs build (`docs`) | `sphinx-build -n -W --keep-going -b html -c docs . docs/_build/html` after `doxygen core/Doxyfile`; a Doxygen autolink inside backticks breaks `-n -W` — escape it with `%` | no |
+| Docs build (`docs`) | `sphinx-build -n -W --keep-going -b html -c docs . docs/_build/html` after `doxygen cpp/core/Doxyfile`; a Doxygen autolink inside backticks breaks `-n -W` — escape it with `%` | no |
 | Cortex-M0 footprint sentinel | the `sentinel` job in `.github/workflows/footprint-cortexm0.yml` (needs `arm-none-eabi`) | no |
 | ESP32-C6 hardware arms | `.github/workflows/hil-esp32c6.yml` | **yes** |
 
 **Writing a doc citation.** Cite code by **symbol**, not by line number:
-`` `core/src/graph.cpp:graph_t::write_impl` `` or `` `graph.hpp:graph_t::delivery_drops_t` ``.
+`` `cpp/core/src/graph.cpp:graph_t::write_impl` `` or `` `graph.hpp:graph_t::delivery_drops_t` ``.
 The gate finds the symbol by search, so an edit elsewhere in the file never touches the
 citation; it fails when the symbol is renamed or removed, or names more than one place. An
 overload takes the start of its parameter list (`` `graph.hpp:graph_t::unsubscribe(const
@@ -420,7 +420,7 @@ once (`` `fwd_router.cpp:if (frame.link_count() == 1)` ``). The gate refuses a l
 research notes keep theirs, unchecked, as the record of the tree they described.
 
 `build-test` runs a **matrix**, not one configuration — ACL policy variants
-(`acl_policy_t`, `lkv_slot_t`, bound by the `core/tests/presets/` fragments), a minimal module set, a
+(`acl_policy_t`, `lkv_slot_t`, bound by the `cpp/core/tests/presets/` fragments), a minimal module set, a
 reclaim-strict binding, and a bus-closed build. A change that passes the default
 and breaks a matrix cell is still broken; name the cell.
 
@@ -472,7 +472,7 @@ that breaks one of them is a finding; cite the rule.
   touches (`no-binaries`, `doc-citations`, docs, mermaid-lint, complexity,
   version-consistency, capability-matrix, internet-draft, changelog-fragment). A pull request push
   also runs `symbol-ratchet` (#2601), which builds only when the diff touches
-  `core/` or `bench/` outside Markdown. Each of these runs the same script in the
+  `cpp/core/` or `cpp/bench/` outside Markdown. Each of these runs the same script in the
   same mode as the landing: the docs build (Doxygen, then `sphinx-build -n -W
   --keep-going`; a PR build skips only the page-data steps that render another
   workflow's verdict), the CCN and public-std ratchets with their stale-pin rule,
@@ -497,10 +497,10 @@ that breaks one of them is a finding; cite the rule.
   is queued only when those legs are green.
 - **ctest runs 4 tests at a time on pushes and landings, serially nightly and on
   tags** (#2448). core-ci sets `CTEST_PARALLEL_LEVEL`; the sleep- and poll-based
-  suites are `RUN_SERIAL` in `core/tests/CMakeLists.txt`, so they still run alone. A
+  suites are `RUN_SERIAL` in `cpp/core/tests/CMakeLists.txt`, so they still run alone. A
   new test that waits on real time joins that list. Every test has a finite
   `TIMEOUT` (#2599): 120 s by default, x3 in a sanitizer build, set in
-  `core/CMakeLists.txt`, so a hung test fails by name instead of stalling the run.
+  `cpp/core/CMakeLists.txt`, so a hung test fails by name instead of stalling the run.
 - **Docs-only PRs skip the C++ workflows.** A PR of `docs/` and Markdown alone
   skips core-ci and the other C++ workflows. Required checks still report: a
   skipped job, or a verdict job over skipped jobs, reads as success. doc-citations,
@@ -522,8 +522,8 @@ that breaks one of them is a finding; cite the rule.
 
 1. `clang-format-18 -i` on every C/C++ file you touched.
 2. `python3 tools/check_doc_citations.py`; if a symbol you renamed or removed is cited, re-point the citation at what the sentence now describes.
-3. Build and `ctest` the core if you touched `core/`.
-4. The conformance suite if you touched the wire codec or `tests/conformance/`.
+3. Build and `ctest` the core if you touched `cpp/core/`.
+4. The conformance suite if you touched the wire codec or `conformance/`.
 5. `cargo test` / the TypeScript tests if you touched a binding.
 6. A changelog fragment (`changelog.d/<issue>.<kind>.md`) if you changed a public API; `tools/check_changelog_fragment.py` checks the header rule.
 7. An erratum or RFC if you touched `docs/spec/` or an annex (Step 0).

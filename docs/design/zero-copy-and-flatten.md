@@ -13,7 +13,8 @@ references are integration facts about the transport seam.
 
 On single-link traffic — one recv chunk becoming one ingress segment, which is what every
 unfragmented TCP, UDP and WS producer emits — **no payload flatten fires.** `rope_t::materialize`
-returns the sole link (`core/include/libtracer/rope.hpp:rope_t::materialize`), a refcount bump, so the branch
+returns the sole link (`cpp/core/include/libtracer/rope.hpp:rope_t::materialize`), a refcount bump,
+so the branch
 write, the field write, the per-node parse cache, span-only delivery and remote delivery
 all resolve to reference counting rather than `memcpy`. Every payload flatten in the codebase is a
 multi-link fallback.
@@ -23,15 +24,16 @@ byte source is the wrong shape:
 
 | Structural copy | Site | Why it cannot go |
 |---|---|---|
-| Ingress ownership | `rope_t::flatten` (`core/src/rope.cpp:rope_t::flatten_core`), frame ingress into the accepted segment (`core/src/transport_tcp.cpp:tcp_transport_t::on_conn`) | A transient recv buffer cannot be borrowed by a rope that outlives the receive call |
-| Mutation ownership | `own_wire` (`core/src/op_resolve_view.cpp:view_node::own_wire`) | A mutated multi-link value must own a contiguous, patchable, trailer-cleared segment |
-| WS client mask | the WebSocket dialer's send (`integrations/esp-idf/libtracer/esp_ws_client_link.cpp` on a chip, `ws_client_transport_t` on a host): the payload is gathered and masked in one pass | RFC 6455 §5.3 has a client mask every frame it sends, so the bytes on the wire are never the borrowed spans |
+| Ingress ownership | `rope_t::flatten` (`cpp/core/src/rope.cpp:rope_t::flatten_core`), frame ingress into the accepted segment (`cpp/core/src/transport_tcp.cpp:tcp_transport_t::on_conn`) | A transient recv buffer cannot be borrowed by a rope that outlives the receive call |
+| Mutation ownership | `own_wire` (`cpp/core/src/op_resolve_view.cpp:view_node::own_wire`) | A mutated multi-link value must own a contiguous, patchable, trailer-cleared segment |
+| WS client mask | the WebSocket dialer's send (`cpp/integrations/esp-idf/libtracer/esp_ws_client_link.cpp` on a chip, `ws_client_transport_t` on a host): the payload is gathered and masked in one pass | RFC 6455 §5.3 has a client mask every frame it sends, so the bytes on the wire are never the borrowed spans |
 
 A fourth copy is bounded rather than structural: reply-route synthesis (`tlv_sliced`,
-`core/src/fwd_reply.hpp:emit_cursor_t::tlv_sliced`) emits rewritten route wires — tens of bytes, never
-payload-scaled.
+`cpp/core/src/fwd_reply.hpp:emit_cursor_t::tlv_sliced`) emits rewritten route wires — tens of bytes,
+never payload-scaled.
 
-The branch-write decode arena (`core/src/graph.cpp:graph_t::write_branch`) is **structure storage, not a payload copy**:
+The branch-write decode arena (`cpp/core/src/graph.cpp:graph_t::write_branch`) is **structure
+storage, not a payload copy**:
 it backs the `arena_tlv_t` node array and the grammar walk stacks, whose existence is independent
 of where the field bytes come from. The rope cursor is a byte source, so it does not remove the
 arena; only a streaming decode does. Since #2879 the arena draws from the graph's table source,
@@ -48,26 +50,33 @@ model itself is described implementation-independently in
 where the mechanism lives:
 
 - **Composition shares segments.** `rope_t::subrope(off, len)`
-  (`core/include/libtracer/rope.hpp:rope_t::subrope`) trims the covering links with `view_t::subview` and
+  (`cpp/core/include/libtracer/rope.hpp:rope_t::subrope`) trims the covering links with
+  `view_t::subview` and
   refcounts exactly the segments its window touches. Segment handles clone by a relaxed increment
-  (`core/include/libtracer/segment.hpp:if (seg_) seg_->refcount.inc_relaxed()`); release is an `acq_rel` decrement that fires the
-  backend's `destroy` at zero (`core/include/libtracer/segment.hpp:segment_ptr_t::reset`). Fan-out to N subscribers is N increments.
+  (`cpp/core/include/libtracer/segment.hpp:if (seg_) seg_->refcount.inc_relaxed()`); release is an
+  `acq_rel` decrement that fires the
+  backend's `destroy` at zero (`cpp/core/include/libtracer/segment.hpp:segment_ptr_t::reset`).
+  Fan-out to N subscribers is N increments.
 - **Decode holds structure only.** `decode_into` emits `arena_tlv_t` nodes whose `wire` / `body`
   are `std::span` into the caller's input — "the arena holds structure only, never bytes"
-  (`core/include/libtracer/tlv_arena.hpp:only, never bytes`, node type at `core/include/libtracer/tlv_arena.hpp:arena_tlv_t`). Decode allocates node
+  (`cpp/core/include/libtracer/tlv_arena.hpp:only, never bytes`, node type at
+  `cpp/core/include/libtracer/tlv_arena.hpp:arena_tlv_t`). Decode allocates node
   bookkeeping, never payload, and is zero-copy over its input provided that input is contiguous.
   That contiguity constraint is what §3 and §4 turn on.
-- **Egress scatter-gathers.** `rope_t::to_iovec` (`core/include/libtracer/rope.hpp:to_iovec() const`) emits one
+- **Egress scatter-gathers.** `rope_t::to_iovec`
+  (`cpp/core/include/libtracer/rope.hpp:to_iovec() const`) emits one
   span per link into the original segments. The host WS server builds `[header, link0, link1, …]`
   and `sendmsg`s it with "no flatten, no re-copy (server frames are UNMASKED, RFC 6455 §5.1)"
-  (`core/src/transport_ws.cpp:ws_server_transport_t::send(std::span<const std::span<const std::byte>> iov)`); TCP prepends a u32-LE length via `prefixed_iov_t`
-  (`core/src/transport_tcp.cpp:prefixed_iov_t`). With `kMaxServerIov = 16` (`core/src/transport_ws.cpp:constexpr std::size_t kMaxServerIov = kMaxInlineIov`),
+  (`cpp/core/src/transport_ws.cpp:ws_server_transport_t::send(std::span<const std::span<const std::byte>> iov)`); TCP prepends a u32-LE length via `prefixed_iov_t`
+  (`cpp/core/src/transport_tcp.cpp:prefixed_iov_t`). With `kMaxServerIov = 16`
+  (`cpp/core/src/transport_ws.cpp:constexpr std::size_t kMaxServerIov = kMaxInlineIov`),
   the common reply (≤ ~6 spans) fits the stack `std::array<::iovec, kMaxServerIov + 1>`
-  (`core/src/transport_ws.cpp:ws_server_transport_t::send(std::span<const std::span<const std::byte>> iov)`) — zero heap, zero payload copy. The only host TX copy is the
+  (`cpp/core/src/transport_ws.cpp:ws_server_transport_t::send(std::span<const std::span<const std::byte>> iov)`) — zero heap, zero payload copy. The only host TX copy is the
   kernel skb copy every BSD socket pays.
 - **Flatten refuses a heterogeneous rope.** A DEVICE link is not CPU-addressable, so a host memcpy
   would fault; the one body `flatten` and `try_flatten` share checks `all_host()` up front and
-  refuses (`core/src/rope.cpp:rope_t::flatten_core`). Since #917 the refusal carries its cause: `try_flatten` returns
+  refuses (`cpp/core/src/rope.cpp:rope_t::flatten_core`). Since #917 the refusal carries its cause:
+  `try_flatten` returns
   `flatten_err_t::NOT_HOST` here and `NO_MEMORY` for an allocator refusal, and a zero-length rope
   is a *success* carrying an empty view. `flatten` itself is the lossy wrapper that collapses all
   three back into that empty view.
@@ -83,16 +92,16 @@ identifiers for the rest of this page.
 
 | # | Site | Single-link? | Multi-link? | Kind | Removed by the rope cursor? |
 |---|------|:--:|:--:|---------|---------|
-| ① | Ingress ownership — `flatten` (`core/src/rope.cpp:rope_t::flatten_core`), pull-path frame ingress into the accepted segment (`core/src/transport_tcp.cpp:tcp_transport_t::on_conn`) | yes (it *is* the recv) | yes | Structural | No — orthogonal; it is the ingress floor |
-| ② | Branch write — `value.try_materialize(*value_backend_)` (`core/src/graph.cpp:graph_t::write_branch`) | no — refcount bump | yes (one flatten to feed the span cursor) | Fallback | Multi-link leg: yes, via a rope-native branch decode |
-| ③ | Field write — the twin of ② (`core/src/graph.cpp:graph_t::write(vertex_handle_t vh,`) | no — refcount bump | yes | Fallback | Same as ② |
-| ④ | Branch-write decode arena, drawn from the table source since #2879 (`core/src/graph.cpp:graph_t::write_branch`) | yes — paid on every branch write | yes | Structure scratch, not a payload copy | **No** — see §3; the rope cursor is a byte source, not a structure store |
-| ⑤ | `own_wire` mutation ownership — `sub.flatten(backend())` (`core/src/op_resolve_view.cpp:view_node::own_wire`) | no — a single link is still COPIED, through the same backend (`core/src/op_resolve_view.cpp:view_node::own_wire`, #793) | yes — flattens the multi-link subrope | Structural for *mutated* values | No — this step *is* the ownership copy; it still owns |
-| ⑥ | Per-node parse contiguity — `ensure_cache` → `wire().materialize(backend())` (`core/src/op_resolve_view.cpp:wire().materialize(backend())`) | no — a single-link node adopts | only per **straddling** node | Fallback, span-node-shaped | Yes — rope-native node accessors remove it |
-| ⑦ | `deliver_rope` span fallback (`core/include/libtracer/receiver_slot.hpp:receiver_slot_t::deliver_rope`) | no | yes — only when no rope sink is installed; a refused materialize now DROPS the frame rather than handing the sink an empty span (#917) | Fallback — the cost of a span-only sink | Yes — installing the rope sink removes it; see §4.1 |
-| ⑧ | WS RX reassembly — RETIRED by #2483: each fragment is received into a segment and chained by the shared `ws_assembler_t` (`core/include/libtracer/ws_assembler.hpp`) | no — unfragmented delivers borrowed (scratch-backed, no per-frame alloc for fitting frames), or OWNING out of an injected bounded pool where an integrator named one (#1565, rank 2 below) | no copy on an owning link (the fragments are chained); a borrowed link, and a fragmented credential, copy the completed message once | — | Closed |
-| ⑨ | WS client mask — the dialer gathers the payload and masks it in the same pass (`integrations/esp-idf/libtracer/esp_ws_client_link.cpp`); the server side writes its frames gathered, with no copy | one pass per frame | yes | Structural: RFC 6455 §5.3 client masking | **No** — TX-side; the cursor is irrelevant |
-| ⑫ | Reply-route synthesis — `tlv_sliced` (`core/src/fwd_reply.hpp:emit_cursor_t::tlv_sliced`, called at `core/src/fwd_reply.cpp:assemble_reply`) | yes | yes | Bounded frame synthesis: the route wires are rewritten | No — these are emitted bytes, not a copy of payload |
+| ① | Ingress ownership — `flatten` (`cpp/core/src/rope.cpp:rope_t::flatten_core`), pull-path frame ingress into the accepted segment (`cpp/core/src/transport_tcp.cpp:tcp_transport_t::on_conn`) | yes (it *is* the recv) | yes | Structural | No — orthogonal; it is the ingress floor |
+| ② | Branch write — `value.try_materialize(*value_backend_)` (`cpp/core/src/graph.cpp:graph_t::write_branch`) | no — refcount bump | yes (one flatten to feed the span cursor) | Fallback | Multi-link leg: yes, via a rope-native branch decode |
+| ③ | Field write — the twin of ② (`cpp/core/src/graph.cpp:graph_t::write(vertex_handle_t vh,`) | no — refcount bump | yes | Fallback | Same as ② |
+| ④ | Branch-write decode arena, drawn from the table source since #2879 (`cpp/core/src/graph.cpp:graph_t::write_branch`) | yes — paid on every branch write | yes | Structure scratch, not a payload copy | **No** — see §3; the rope cursor is a byte source, not a structure store |
+| ⑤ | `own_wire` mutation ownership — `sub.flatten(backend())` (`cpp/core/src/op_resolve_view.cpp:view_node::own_wire`) | no — a single link is still COPIED, through the same backend (`cpp/core/src/op_resolve_view.cpp:view_node::own_wire`, #793) | yes — flattens the multi-link subrope | Structural for *mutated* values | No — this step *is* the ownership copy; it still owns |
+| ⑥ | Per-node parse contiguity — `ensure_cache` → `wire().materialize(backend())` (`cpp/core/src/op_resolve_view.cpp:wire().materialize(backend())`) | no — a single-link node adopts | only per **straddling** node | Fallback, span-node-shaped | Yes — rope-native node accessors remove it |
+| ⑦ | `deliver_rope` span fallback (`cpp/core/include/libtracer/receiver_slot.hpp:receiver_slot_t::deliver_rope`) | no | yes — only when no rope sink is installed; a refused materialize now DROPS the frame rather than handing the sink an empty span (#917) | Fallback — the cost of a span-only sink | Yes — installing the rope sink removes it; see §4.1 |
+| ⑧ | WS RX reassembly — RETIRED by #2483: each fragment is received into a segment and chained by the shared `ws_assembler_t` (`cpp/core/include/libtracer/ws_assembler.hpp`) | no — unfragmented delivers borrowed (scratch-backed, no per-frame alloc for fitting frames), or OWNING out of an injected bounded pool where an integrator named one (#1565, rank 2 below) | no copy on an owning link (the fragments are chained); a borrowed link, and a fragmented credential, copy the completed message once | — | Closed |
+| ⑨ | WS client mask — the dialer gathers the payload and masks it in the same pass (`cpp/integrations/esp-idf/libtracer/esp_ws_client_link.cpp`); the server side writes its frames gathered, with no copy | one pass per frame | yes | Structural: RFC 6455 §5.3 client masking | **No** — TX-side; the cursor is irrelevant |
+| ⑫ | Reply-route synthesis — `tlv_sliced` (`cpp/core/src/fwd_reply.hpp:emit_cursor_t::tlv_sliced`, called at `cpp/core/src/fwd_reply.cpp:assemble_reply`) | yes | yes | Bounded frame synthesis: the route wires are rewritten | No — these are emitted bytes, not a copy of payload |
 
 On the single-link path the only copies that fire are ① (the recv floor), ④ (the structure arena),
 ⑨ (the WS client's masked write, on a node that dials) and ⑫ (bounded route synthesis). ①, ⑨ and ⑫ are structural
@@ -107,7 +116,7 @@ migration is therefore insurance against fragmented-transport load, not a single
 ### 3.1 Two costs at one site
 
 ```
-// graph_t::write_branch, core/src/graph.cpp
+// graph_t::write_branch, cpp/core/src/graph.cpp
 const std::expected<view_t, tr::view::flatten_err_t> head =    // A: the flatten
     value.try_materialize(*value_backend_);
 head.error() == NO_MEMORY ? BACKPRESSURE : TYPE_MISMATCH       //    (paraphrased)
@@ -115,8 +124,10 @@ mem::block_source_t& src = *tables_;                           // B: the arena
 wire::decode_into(head->bytes(), src);
 ```
 
-**Cost A, the flatten (`core/src/graph.cpp:graph_t::write_branch`)** is zero-copy for a single-link rope — `try_materialize` returns
-`links()[0]`, a refcount bump (`core/include/libtracer/rope.hpp:rope_t::materialize`) — and memcpys only a
+**Cost A, the flatten (`cpp/core/src/graph.cpp:graph_t::write_branch`)** is zero-copy for a
+single-link rope — `try_materialize` returns
+`links()[0]`, a refcount bump (`cpp/core/include/libtracer/rope.hpp:rope_t::materialize`) — and
+memcpys only a
 multi-link rope, drawing from the injected `value_backend_`. An exhausted pool is refused by name:
 `graph.cpp:graph_t::write_branch` reads `flatten_err_t::NO_MEMORY` and surfaces `BACKPRESSURE` rather than letting
 the decoder read an empty head back as a malformed value, and a DEVICE-link value — which no retry
@@ -132,21 +143,25 @@ structure-only scratch, drawn on every branch write regardless of link count. Un
 table source and is given back when the write returns.
 
 `sizeof(arena_tlv_t)` is **48 bytes on an LP64 host** (compiled against
-`core/include/libtracer/tlv_arena.hpp:arena_tlv_t`; the two `std::span` members dominate at 16 bytes
+`cpp/core/include/libtracer/tlv_arena.hpp:arena_tlv_t`; the two `std::span` members dominate at 16
+bytes
 each), so a tree's draw grows with its node count. On a 32-bit target both spans halve and the node
 is correspondingly smaller; that figure has not been compiled here and is not asserted.
 
 ### 3.2 Why the rope cursor does not remove the arena
 
-`rope_cursor_t` (`core/include/libtracer/rope_decode.hpp:rope_cursor_t`) is a **byte source**. It lets the
+`rope_cursor_t` (`cpp/core/include/libtracer/rope_decode.hpp:rope_cursor_t`) is a **byte source**.
+It lets the
 grammar read fields off a scatter-gather rope by stitching straddling headers a byte at a time and
 feeding the CRC link by link, satisfying the same `Cursor` concept as `span_cursor_t`. But
 `decode_into` does not only read bytes — it stores structure: a random-accessible `arena_tlv_t`
-array that `parse_branch_node` (`core/src/graph.cpp:parse_branch_node`) walks via `end` / `first_child`. That
+array that `parse_branch_node` (`cpp/core/src/graph.cpp:parse_branch_node`) walks via `end` /
+`first_child`. That
 node array is byte-source-independent. Swapping `span_cursor_t` for `rope_cursor_t` changes where field
 bytes come from, not the fact that a node array and walk stacks must exist.
 
-`core/include/libtracer/rope_decode.hpp:SINK NOTE` states the same constraint from the decoder's side:
+`cpp/core/include/libtracer/rope_decode.hpp:SINK NOTE` states the same constraint from the decoder's
+side:
 
 > SINK NOTE: this validates STRUCTURE + CRC over a rope; it does not yet materialize a rope frame
 > into a tlv_t / arena node, because both sink node types hold a borrowed contiguous std::span that
@@ -175,7 +190,7 @@ drawn only while a branch write runs. What dropped is the scarce stack high-wate
 receive task: `write_branch`'s own frame went from 4,800 B to 640 B (host GCC, `-Os`).
 
 The other stack buffer on that task is frame ingress's stack scratch
-(`core/include/libtracer/frame_ingress.hpp:frame_ingress_t::read`, ADR-0087 §1): 1,152 B
+(`cpp/core/include/libtracer/frame_ingress.hpp:frame_ingress_t::read`, ADR-0087 §1): 1,152 B
 (`kIngressReadAheadBytes`) on the stream servers' poll thread and in the WS client's receive
 loop, and 256 B on the TCP dial loop, which reads no further than each prefix and uses it only to
 read past a body the source refused. Every byte it takes is moved into its frame's exact segment
@@ -192,8 +207,10 @@ the write path, which is why #2879 (decode arena from the table source) moved it
 
 ### 3.4 Arena exhaustion
 
-The arena does not draw from a throwing upstream. `core/src/graph.cpp:graph_t::write_branch` draws from the
-graph's injected table source (`core/include/libtracer/graph.hpp:graph_t::table_source`), whose default is the
+The arena does not draw from a throwing upstream. `cpp/core/src/graph.cpp:graph_t::write_branch`
+draws from the
+graph's injected table source (`cpp/core/include/libtracer/graph.hpp:graph_t::table_source`), whose
+default is the
 host slab pool over the platform heap, and **exhaustion is a value**. `decode_into` reports a
 refused draw as `TLV_NESTING_TOO_DEEP` ("exceeds this receiver's decode resources", RFC-0006). A
 refused draw for the decode, the root key, the plan or the sites answers `BACKPRESSURE` and is
@@ -215,33 +232,38 @@ exhaustion is representable. The general failable-allocation contract is
 
 `rope_cursor_t` drives three live consumers with no flatten:
 
-- `check_frame` and `validate_rope` (`core/src/rope_decode.cpp:check_frame`, `core/src/rope_decode.cpp:validate_rope`) validate structure and
-  CRC straight over a rope.
+- `check_frame` and `validate_rope` (`cpp/core/src/rope_decode.cpp:check_frame`,
+  `cpp/core/src/rope_decode.cpp:validate_rope`) validate structure and CRC straight over a rope.
 - The lazy `tlv_view_t` tier walks children one header at a time off a refcounted subrope.
 - The FWD request terminus: `resolve_terminus_rope`
-  (`core/include/libtracer/fwd_router.hpp:fwd_router_t::resolve_terminus_rope`) adopts a fragmented request as
+  (`cpp/core/include/libtracer/fwd_router.hpp:fwd_router_t::resolve_terminus_rope`) adopts a
+  fragmented request as
   `tlv_view_t::over(rope)` and resolves it through `op_resolver_t::resolve(tlv_view_t)`.
 
 The forward hop scatter-gathers a multi-link frame over the rope cursor with no flatten; the egress
 gathers each region's per-link sub-spans into a `block_array_t` drawn from the injected `rx_`, and
-exhaustion drops the frame rather than throwing (`core/include/libtracer/fwd_router.hpp:The forward hop, read entirely by OFFSET`,
-[#596]).
+exhaustion drops the frame rather than throwing
+(`cpp/core/include/libtracer/fwd_router.hpp:The forward hop, read entirely by OFFSET`, [#596]).
 
 Two limits on that tier are load-bearing. First, **a single-link rope never reaches
 `resolve_terminus_rope`** — `on_frame_rope_impl` short-circuits it deliberately into the
-single-link view path (`core/src/fwd_router.cpp:fwd_router_t::on_frame_rope_impl`, the check at `core/src/fwd_router.cpp:if (frame.link_count() == 1)`). Second, the tier earns its place only on large, lightly
+single-link view path (`cpp/core/src/fwd_router.cpp:fwd_router_t::on_frame_rope_impl`, the check at
+`cpp/core/src/fwd_router.cpp:if (frame.link_count() == 1)`). Second, the tier earns its place only
+on large, lightly
 fragmented frames: at 64 KB across 2 links it is ~12% ahead of flatten-then-arena, and behind it
-everywhere smaller (`core/include/libtracer/fwd_router.hpp:fwd_router_t::on_frame_impl`, recorded as an erratum to
-[ADR-0053, lazy rope-backed decode view](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0053-lazy-rope-backed-decode-view-partial-path-routing.md)).
+everywhere smaller (`cpp/core/include/libtracer/fwd_router.hpp:fwd_router_t::on_frame_impl`,
+recorded as an erratum to [ADR-0053, lazy rope-backed decode view](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0053-lazy-rope-backed-decode-view-partial-path-routing.md)).
 That figure carries no host, sample count or spread in the source that records it, so it is a
 direction, not a budget.
 
 Row ⑦ has changed shape rather than disappearing. The span fallback in
-`receiver_slot_t::deliver_rope` (`core/include/libtracer/receiver_slot.hpp:receiver_slot_t::deliver_rope`) still exists for a
+`receiver_slot_t::deliver_rope`
+(`cpp/core/include/libtracer/receiver_slot.hpp:receiver_slot_t::deliver_rope`) still exists for a
 slot with no rope sink installed, but the router does not flatten on the reply path: a REPLY that
 reaches its originator is handed to the sink rope-native
-(`core/src/fwd_router.cpp:fwd_router_t::on_frame_rope_impl`). The contract at
-`core/include/libtracer/fwd_router.hpp:fwd_router_t::on_reply` states it — the router performs no decode and no
+(`cpp/core/src/fwd_router.cpp:fwd_router_t::on_frame_rope_impl`). The contract at
+`cpp/core/include/libtracer/fwd_router.hpp:fwd_router_t::on_reply` states it — the router performs
+no decode and no
 flatten, a rope-delivered reply reaches the sink zero-copy, a sink that wants contiguous bytes
 holds `const view_t m = reply.materialize()`, and only a multi-link reply pays one flatten, on
 demand. The escape hatch is the consumer's, not the router's.
@@ -253,12 +275,13 @@ demand. The escape hatch is the consumer's, not the router's.
 2. **Streaming branch decode** (§3.2 move 2) — removes ④'s node array (its draw from the table
    source; the stack array went with #2879).
 3. **Rope-native node accessors for the walk** — `ensure_cache`
-   (`core/src/op_resolve_view.cpp:wire().materialize(backend())`) flattens each *accessed* node whose own subrope
+   (`cpp/core/src/op_resolve_view.cpp:wire().materialize(backend())`) flattens each *accessed* node
+   whose own subrope
    straddles a link. Converting `wire()` / `body()` from `std::span` to rope-native readers (fields
    via `load_le` / `for_each_span`) plus a scatter-gather reply head removes ⑥.
 
-None of these reaches ⑤. `own_wire` (`core/src/op_resolve_view.cpp:view_node::own_wire`) is structural: a *mutated*
-multi-link value must own a contiguous, patchable, trailer-cleared segment
+None of these reaches ⑤. `own_wire` (`cpp/core/src/op_resolve_view.cpp:view_node::own_wire`) is
+structural: a *mutated* multi-link value must own a contiguous, patchable, trailer-cleared segment
 ([ADR-0041, terminus arena decode span contract](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0041-terminus-arena-decode-span-contract.md)
 §2), so it flattens once. The zero-copy `pin_wire` subrope applies only to the opt-in verbatim
 referenced STORE, not to ops that patch bytes.
@@ -297,9 +320,9 @@ asynchronously, awaited. A borrowed view of that buffer would dangle. Ingress mu
 bytes in an owned segment.
 
 **Why the pull path pays nothing extra.** The TCP `serve` loop runs frame ingress with no
-read-ahead (`core/src/transport_tcp.cpp:tcp_transport_t::on_conn`): the prefix is read alone, then
-the body straight into a segment drawn at its exact length from the injected backend
-(`core/include/libtracer/frame_ingress.hpp:frame_ingress_t::read`), and the next frame's prefix
+read-ahead (`cpp/core/src/transport_tcp.cpp:tcp_transport_t::on_conn`): the prefix is read alone,
+then the body straight into a segment drawn at its exact length from the injected backend
+(`cpp/core/include/libtracer/frame_ingress.hpp:frame_ingress_t::read`), and the next frame's prefix
 rides that same read. The pooled receive target *is* the owned segment — one kernel copy and zero
 user-space copies. The stream servers and the WS client run the same module with a read-ahead
 scratch between frames, so a lone small frame costs one read and is copied once, while a body
@@ -309,13 +332,13 @@ dropped, not when one is delivered.
 
 **WS reassembly (⑧) chains rather than copies.** Each fragment is received straight into a
 segment and chained by the shared assembler
-(`core/include/libtracer/ws_assembler.hpp:ws_assembler_t::on_piece`), the CAN model, on core's WS
-links and the ESP-IDF client alike: an owning link copies nothing.
+(`cpp/core/include/libtracer/ws_assembler.hpp:ws_assembler_t::on_piece`), the CAN model, on core's
+WS links and the ESP-IDF client alike: an owning link copies nothing.
 
 **The DEVICE-link constraint never conflicts with pool-recv.** Receive targets are always host
 memory, so a host pool slot is a legal recv-and-adopt target; only a CPU-side *flatten* of a DEVICE
-link would fault, and `flatten` refuses that up front (`core/src/rope.cpp:rope_t::flatten_core`) — as
-`flatten_err_t::NOT_HOST`, a verdict no retry clears, kept distinct from the allocator's.
+link would fault, and `flatten` refuses that up front (`cpp/core/src/rope.cpp:rope_t::flatten_core`)
+— as `flatten_err_t::NOT_HOST`, a verdict no retry clears, kept distinct from the allocator's.
 
 **Removing even the ownership copy** requires `LWIP_NETCONN` plus a pbuf-wrapping `mem_backend`
 (`destroy = pbuf_free`, the pbuf *is* the rope link). That collapses ①, but it is non-portable — no
@@ -324,16 +347,16 @@ pbuf on a Linux host. For a BSD-socket API, ① stays.
 **Every pool-recv change shares one precondition, and it is built.** A segment
 self-routes reclaim on whichever subscriber thread drops the last reference, concurrent with a
 writer's `alloc`, so the receive backend must be thread-safe. `synchronized_pool_t<Sync>`
-(`core/include/libtracer/mem_pool.hpp:synchronized_pool_t`) is that backend, with the critical section as a
-compile-time policy
+(`cpp/core/include/libtracer/mem_pool.hpp:synchronized_pool_t`) is that backend, with the critical
+section as a compile-time policy
 ([ADR-0060, LKV copy store and injected value backend](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0060-lkv-copy-store-injected-value-backend.md)
 §2, selected per target as a module-set trait
 ([ADR-0047, build-time closed module sets](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0047-build-time-closed-module-sets-compile-time-seams.md)
 §2): a host keeps `synchronized_pool_t<>` over its mutex guard, and a single-core priority-preemptive target — where
 a lower-priority slot-holder cannot run while a higher-priority task spins — takes the
 interrupt-disable `tr::esp::critical_pool_t` from the ESP-IDF component
-(`integrations/esp-idf/libtracer/include/libtracer_esp/critical_pool.hpp`; it needs FreeRTOS
-headers, so it is not in `core/`). It is opt-in construction: no seam defaults to a pool.
+(`cpp/integrations/esp-idf/libtracer/include/libtracer_esp/critical_pool.hpp`; it needs FreeRTOS
+headers, so it is not in `cpp/core/`). It is opt-in construction: no seam defaults to a pool.
 
 ---
 
@@ -362,7 +385,8 @@ the gate.
   dialer gathers the payload and masks it in one pass into the frame it writes. The server side
   has no counterpart: its frames are unmasked and written gathered from the value's links. The
   rope cursor is irrelevant to it: the sink is a send path, not a decoder.
-- **⑫ reply-route synthesis** — `tlv_sliced` (`core/src/fwd_reply.hpp:emit_cursor_t::tlv_sliced`) emits rewritten
+- **⑫ reply-route synthesis** — `tlv_sliced`
+  (`cpp/core/src/fwd_reply.hpp:emit_cursor_t::tlv_sliced`) emits rewritten
   route wires. Bounded at tens of bytes, never payload-scaled.
 
 [#477]: https://github.com/avatarsd-llc/libtracer/issues/477

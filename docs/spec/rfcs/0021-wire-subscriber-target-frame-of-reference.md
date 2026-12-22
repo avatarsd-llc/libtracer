@@ -91,7 +91,7 @@ precedent RFC-0020 and this RFC's own 2026-08-01 ruling). The normative content,
 - **Permitting would have broken every existing sender.** §5's compatibility claim was already
   recorded **FALSE** (below): the TypeScript client's `subscribe` sends
   `SUBSCRIBER{PATH <its own reply endpoint>}` on **every** subscription, and most of
-  `core/tests/acl_test.cpp` spells the `PATH` the same way — all in the CONSUMER's frame. Under a
+  `cpp/core/tests/acl_test.cpp` spells the `PATH` the same way — all in the CONSUMER's frame. Under a
   full §B those become either a wrong-frame local binding or a `0x0021` refusal. RESTRICT is the
   only arm under which those senders stay correct **as written**, and it is the arm the shipped
   implementation (#491) already takes — so this amendment costs zero code.
@@ -137,7 +137,7 @@ A `PATH` child that fails §B.3 answers `tr::path::invalid` (`0x0021`), the code
 ## 5. Compatibility
 
 - **No new TLV, no new type code, no encoding change.** The `PATH` child already exists in the encoder and is pinned by the `tlv-types/subscriber-path` conformance vector — which is a **structural** vector ("structurally faithful", category `tlv-types`) and asserts nothing about the wire door's semantics, so it does not constrain this change.
-- **It is a behaviour change** for any sender that sends a `PATH` today and relies on it being ignored. **Correction (#491, factual):** this RFC's claim that *"nothing in this tree relies on the old reading"* is wrong. The TypeScript client's `subscribe` sends `SUBSCRIBER{PATH <its own reply endpoint>}` on every subscription, and most of `core/tests/acl_test.cpp` spells the `PATH` the same way — the CONSUMER's frame, per reading (a). Under a full §B.3 those all answer `0x0021`. That is why the implementation binds outcome B.1 alone. **Settled by amendment 1 (2026-08-15):** the remaining arms are no longer available to a later ruling — B.2 is rejected and the non-mount `PATH` keeps the sender's-frame meaning those senders already rely on, so this correction stops being a caveat and becomes one of the ruling's three grounds.
+- **It is a behaviour change** for any sender that sends a `PATH` today and relies on it being ignored. **Correction (#491, factual):** this RFC's claim that *"nothing in this tree relies on the old reading"* is wrong. The TypeScript client's `subscribe` sends `SUBSCRIBER{PATH <its own reply endpoint>}` on every subscription, and most of `cpp/core/tests/acl_test.cpp` spells the `PATH` the same way — the CONSUMER's frame, per reading (a). Under a full §B.3 those all answer `0x0021`. That is why the implementation binds outcome B.1 alone. **Settled by amendment 1 (2026-08-15):** the remaining arms are no longer available to a later ruling — B.2 is rejected and the non-mount `PATH` keeps the sender's-frame meaning those senders already rely on, so this correction stops being a caveat and becomes one of the ruling's three grounds.
 - §D keeps every consumer-subscribes-for-itself flow byte-identical.
 
 ## 6. Alternatives considered
@@ -150,7 +150,7 @@ A `PATH` child that fails §B.3 answers `tr::path::invalid` (`0x0021`), the code
 
 1. ~~§3's fork: reading (a) or (b)?~~ **Ruled 2026-08-01: (b), the producer's frame.** The decisive argument is §3's own: a `FWD`'s `dst` is resolved from the receiver's root and a subscription's delivery *is* a write, so under (a) the `SUBSCRIBER` `PATH` would be the only address on the wire spelled in the *sender's* frame. An inconsistency that arbitrary is far likelier to be an accident of implementation than a design. §5's one real caveat — that (b) is a behaviour change for a sender relying on the field being ignored — is void while the wire is `DRAFT` and pinning is instructed.
 2. ~~§E: is `SUBSCRIBE` sufficient authority?~~ **Ruled 2026-08-01: yes** — see §4.E.
-3. ~~Should outcome B.2 (a local target through the wire door) be permitted at all, or is the wire door restricted to mount-routed targets?~~ **Ruled 2026-08-15: RESTRICT** — the wire door is mount-routed-only, §4.B.2 is rejected, and a `PATH` matching no mount keeps the arrival-session (sender's-frame) meaning permanently. See **amendment 1** in §4.B. Three grounds: (a) the wire door is peer-triggered, and B.2 would let a remote peer provoke edge allocations on **arbitrary local vertices** — the ADR-0079/ADR-0080-fenced class — whereas mount-routed-only bounds the reachable set to links the producer registered; (b) **no capability is lost**, because the in-process door still reaches purely-local vertices and only the *remote spelling* is excluded; (c) §5's compat claim was already recorded FALSE, so permitting would break **every** existing sender (the TS client, `core/tests/acl_test.cpp`), while RESTRICT is what the shipped implementation (#491) already does and costs no code. The senders are therefore **not** corrected: the sender's-frame `PATH` keeps a defined meaning.
+3. ~~Should outcome B.2 (a local target through the wire door) be permitted at all, or is the wire door restricted to mount-routed targets?~~ **Ruled 2026-08-15: RESTRICT** — the wire door is mount-routed-only, §4.B.2 is rejected, and a `PATH` matching no mount keeps the arrival-session (sender's-frame) meaning permanently. See **amendment 1** in §4.B. Three grounds: (a) the wire door is peer-triggered, and B.2 would let a remote peer provoke edge allocations on **arbitrary local vertices** — the ADR-0079/ADR-0080-fenced class — whereas mount-routed-only bounds the reachable set to links the producer registered; (b) **no capability is lost**, because the in-process door still reaches purely-local vertices and only the *remote spelling* is excluded; (c) §5's compat claim was already recorded FALSE, so permitting would break **every** existing sender (the TS client, `cpp/core/tests/acl_test.cpp`), while RESTRICT is what the shipped implementation (#491) already does and costs no code. The senders are therefore **not** corrected: the sender's-frame `PATH` keeps a defined meaning.
 4. Does the delivery-compaction opt-in (RFC-0004 §E.1) interact with a mount-routed target? The route handle is per `(link, route)`, and both are now the mount's — expected to work unchanged, but it wants a vector.
 
 ## Erratum (2026-10-08) — `target_path` is optional on the routed append ([#2016](https://github.com/avatarsd-llc/libtracer/issues/2016))
@@ -180,7 +180,7 @@ along the return route. Reference/05's note on the string form vs the PATH-TLV f
 pointing at an open question for the routed door. The conformance vector `subscriber/no-target`,
 which §G.4 proposed, is banked: the empty `SUBSCRIBER{}` (`04 40 00 00`), admitted on the
 routed append and refused by the local field door, bound by
-`core/tests/op_resolve_test.cpp` `test_routed_append_needs_no_target`.
+`cpp/core/tests/op_resolve_test.cpp` `test_routed_append_needs_no_target`.
 
 **Instrument: erratum, not amendment** ([GOVERNANCE.md](../../../.github/GOVERNANCE.md)). **No
 wire surface moves**: no codepoint, error code or frame shape changes, and a receiver that

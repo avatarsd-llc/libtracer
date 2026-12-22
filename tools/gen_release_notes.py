@@ -8,7 +8,7 @@ verbatim release section of **every package changelog in the tree** — core, th
 Rust binding, the TypeScript packages and the ESP-IDF component — each under its
 own heading. One tag publishes all of them in lockstep (`release.yml`), so one
 release body has to speak for all of them: before the 2026-08-01 ruling only
-``core/CHANGELOG.md`` was read, which is why a TS-only BREAKING entry (#676) was
+``cpp/core/CHANGELOG.md`` was read, which is why a TS-only BREAKING entry (#676) was
 invisible to the npm consumers it was written for.
 
 Per package the tool takes the ``## [X.Y.Z]`` section if the file already carries
@@ -24,7 +24,7 @@ the CHANGELOG sections — this script must NEVER fail a release.
 Usage::
 
   tools/gen_release_notes.py --version X.Y.Z \\
-      [--changelog core/CHANGELOG.md --changelog bindings/rust/CHANGELOG.md ...] \\
+      [--changelog cpp/core/CHANGELOG.md --changelog rust/CHANGELOG.md ...] \\
       [--commits-file commits.txt] > body.md
 
 ``--changelog`` is repeatable and also accepts several paths at once; it defaults to
@@ -58,21 +58,21 @@ MODEL = os.environ.get("RELEASE_NOTES_MODEL", "claude-haiku-4-5-20251001")
 # Every publishable package's changelog. Keep in step with `release.yml`'s publish
 # jobs: a package that ships under the tag must speak in the release body.
 DEFAULT_CHANGELOGS = [
-    "core/CHANGELOG.md",
-    "bindings/ros2/CHANGELOG.md",
-    "bindings/rust/CHANGELOG.md",
-    "bindings/typescript/CHANGELOG.md",
-    "integrations/esp-idf/libtracer/CHANGELOG.md",
+    "cpp/core/CHANGELOG.md",
+    "cpp/integrations/ros2/CHANGELOG.md",
+    "rust/CHANGELOG.md",
+    "typescript/CHANGELOG.md",
+    "cpp/integrations/esp-idf/libtracer/CHANGELOG.md",
 ]
 
 # Display name per package directory. A path not listed here falls back to its
 # directory, so adding a package changelog needs no edit here to work.
 PACKAGE_LABELS = {
-    "core": "core — C++ reference implementation",
-    "bindings/ros2": "bindings/ros2 — the `rmw_tracer` stub (source-only, not published to any registry)",
-    "bindings/rust": "bindings/rust — the `libtracer` crate",
-    "bindings/typescript": "bindings/typescript — the `@avatarsd-llc/libtracer-*` npm packages",
-    "integrations/esp-idf/libtracer": "integrations/esp-idf — the ESP component",
+    "cpp/core": "cpp/core — C++ reference implementation",
+    "cpp/integrations/ros2": "cpp/integrations/ros2 — the `rmw_tracer` stub (source-only, not published to any registry)",
+    "rust": "rust — the `libtracer` crate",
+    "typescript": "typescript — the `@avatarsd-llc/libtracer-*` npm packages",
+    "cpp/integrations/esp-idf/libtracer": "cpp/integrations/esp-idf — the ESP component",
 }
 
 
@@ -96,7 +96,7 @@ def _section(text, version):
 def extract_changelog(changelog_path, version):
     """Return the release section for `version`, falling back to `Unreleased`.
 
-    The fallback is deliberate: only `core/CHANGELOG.md` is consolidated and renamed
+    The fallback is deliberate: only `cpp/core/CHANGELOG.md` is consolidated and renamed
     in the last pre-tag commit, so at tag time a binding's entries legitimately still
     live under `## [Unreleased]`. Without the fallback those packages contribute an
     empty section and their users learn nothing from the release.

@@ -34,7 +34,7 @@ notification).
 
 ## Source
 
-```{literalinclude} /core/examples/graph_retire.cpp
+```{literalinclude} /cpp/core/examples/graph_retire.cpp
 :language: cpp
 :linenos:
 ```

@@ -3,12 +3,12 @@
 # SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
 """Gate the `_t` rule on every type a public header declares (#1723).
 
-WHY THIS EXISTS. `core/STYLE.md` §Type and value naming makes `snake_case_t` the
+WHY THIS EXISTS. `cpp/core/STYLE.md` §Type and value naming makes `snake_case_t` the
 spelling of every class, struct, union, enum and alias, and an agent learns the
 convention from the code it reads. Ten public types had drifted off it before #1723
 renamed them; this gate keeps the next one from landing.
 
-WHAT IT READS. The public header trees (`core/include`, `backends/*/include`, the
+WHAT IT READS. The public header trees (`cpp/core/include`, `cpp/backends/*/include`, the
 ESP-IDF component's `include`). A declaration is a line that opens with `class`,
 `struct`, `union` or `enum` (after an optional `template <...>` or attribute), or a
 `using NAME =` alias. It is a line scan, not a parse: a declaration split across lines
@@ -25,7 +25,7 @@ import re
 import sys
 from pathlib import Path
 
-ROOTS = ("core/include", "backends", "integrations/esp-idf/libtracer/include")
+ROOTS = ("cpp/core/include", "cpp/backends", "cpp/integrations/esp-idf/libtracer/include")
 """@brief Public header trees, relative to the repository root."""
 
 DECL_RE = re.compile(
@@ -81,7 +81,7 @@ def headers(root: Path):
     """@brief The public headers under the gated trees."""
     for r in ROOTS:
         base = root / r
-        if r == "backends":
+        if r == "cpp/backends":
             yield from sorted(base.glob("*/include/**/*.hpp"))
         elif base.is_dir():
             yield from sorted(base.rglob("*.hpp"))
@@ -97,7 +97,7 @@ def main() -> int:
     for b in bad:
         print(b)
     if bad:
-        print("\nPublic types are `snake_case_t` (core/STYLE.md §Type and value naming).")
+        print("\nPublic types are `snake_case_t` (cpp/core/STYLE.md §Type and value naming).")
         return 1
     print("type names: every public type follows the _t rule")
     return 0

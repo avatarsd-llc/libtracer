@@ -502,7 +502,7 @@ added.
 
 **Normative.** A Noise link adds these u64 nouns to its `:stats.link.<child>` block (reference/05
 §The seam census record). Readers already MUST ignore unknown names, so the addition breaks no reader.
-Every noun counts a failure or a loss symptom and is bumped off the success path only (core/STYLE.md
+Every noun counts a failure or a loss symptom and is bumped off the success path only (cpp/core/STYLE.md
 §Introspection, counting doctrine rule 1). Successes are not counted.
 
 | noun | counts |
@@ -525,7 +525,7 @@ PSK or a prober, a rising `noise_handshake_replayed` is a replayed first message
 that lost its counter), a rising `noise_pending_superseded` is an initiator that restarts too soon,
 a rising `noise_pending_expired` is one that vanishes mid-handshake, a rising `noise_replayed` is
 duplication or replay, and a rising `noise_retransmits` is loss. The two pending causes are separate
-counters because an operator sizes against them differently (core/STYLE.md §Introspection, counting
+counters because an operator sizes against them differently (cpp/core/STYLE.md §Introspection, counting
 doctrine rule 4).
 
 ## 12. Security considerations (informative)
@@ -950,7 +950,7 @@ The credential in the handshake payload and the verifier policy are also #1993's
 **Conformance vectors** (the `noise/` category, RFC-0033 §12.2). A conforming WebSocket-carrier
 Noise link MUST reproduce the following. The Noise bytes of every case are Appendix A's, so a
 third-party Noise library gates them as it does Appendix A. Each case is a directory
-`tests/conformance/vectors/v1/noise/<case>/` holding `ws.json` and its `description.md`.
+`conformance/vectors/v1/noise/<case>/` holding `ws.json` and its `description.md`.
 
 | Case | Inputs | Expected |
 | --- | --- | --- |

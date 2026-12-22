@@ -27,7 +27,7 @@ the codec usable as a transparent byte router over live memory.
 
 ## Source
 
-```{literalinclude} /core/examples/wire_trailer.cpp
+```{literalinclude} /cpp/core/examples/wire_trailer.cpp
 :language: cpp
 :linenos:
 ```

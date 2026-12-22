@@ -31,15 +31,15 @@ import check_doc_citations as cdc  # noqa: E402
 # `config.hpp.in` is a FIXTURE name: what it pins is the `.hpp.in` SUFFIX support, in
 # particular that the longest-first alternation never truncates it onto a `.hpp` file.
 FILEMAP = {
-    "graph.cpp": ["core/src/graph.cpp"],
-    "graph.hpp": ["core/include/libtracer/graph.hpp"],
-    "config.hpp.in": ["core/include/libtracer/config.hpp.in"],
+    "graph.cpp": ["cpp/core/src/graph.cpp"],
+    "graph.hpp": ["cpp/core/include/libtracer/graph.hpp"],
+    "config.hpp.in": ["cpp/core/include/libtracer/config.hpp.in"],
     "app_main.cpp": ["examples/a/app_main.cpp", "examples/b/app_main.cpp"],
-    "transport_ws.hpp": ["core/include/libtracer/transport_ws.hpp"],
+    "transport_ws.hpp": ["cpp/core/include/libtracer/transport_ws.hpp"],
 }
 
-GRAPH = "core/src/graph.cpp"
-GRAPH_HPP = "core/include/libtracer/graph.hpp"
+GRAPH = "cpp/core/src/graph.cpp"
+GRAPH_HPP = "cpp/core/include/libtracer/graph.hpp"
 
 
 def refused(text):
@@ -58,21 +58,21 @@ class LineCitationRefusalTest(unittest.TestCase):
             self.assertIn("by symbol", message)
 
     def test_a_full_path_is_refused(self):
-        self.assert_refuses("`core/src/graph.cpp:946`", f"{GRAPH}:946")
+        self.assert_refuses("`cpp/core/src/graph.cpp:946`", f"{GRAPH}:946")
 
     def test_the_basename_shorthand_is_refused_under_its_full_path(self):
         self.assert_refuses("see `graph.hpp:1053` for the map", f"{GRAPH_HPP}:1053")
 
     def test_a_range_and_a_comma_list_are_refused(self):
         self.assert_refuses("`graph.cpp:12-20` and `transport_ws.hpp:181,339`",
-                            f"{GRAPH}:12-20", "core/include/libtracer/transport_ws.hpp:181,339")
+                            f"{GRAPH}:12-20", "cpp/core/include/libtracer/transport_ws.hpp:181,339")
 
     def test_the_unbackticked_form_inside_a_code_excerpt_is_refused(self):
-        self.assert_refuses("core/src/graph.cpp:1021   std::array<std::byte, 4096> stack;",
+        self.assert_refuses("cpp/core/src/graph.cpp:1021   std::array<std::byte, 4096> stack;",
                             f"{GRAPH}:1021")
 
     def test_the_template_is_refused_as_itself_not_truncated(self):
-        self.assert_refuses("`config.hpp.in:237`", "core/include/libtracer/config.hpp.in:237")
+        self.assert_refuses("`config.hpp.in:237`", "cpp/core/include/libtracer/config.hpp.in:237")
 
     def test_a_bare_continuation_is_refused_under_the_file_it_continues(self):
         self.assert_refuses("`graph.cpp:946` then `:304`", f"{GRAPH}:946", f"{GRAPH}:304")
@@ -137,11 +137,11 @@ class HistoricalGenreTest(unittest.TestCase):
             self.assertTrue(cdc.is_historical(rel), rel)
 
     def test_a_changelog_of_released_entries_is_historical(self):
-        for rel in ("CHANGELOG.md", "core/CHANGELOG.md", "core/CHANGELOG-0.3-0.6.md",
-                    "core/CHANGELOG-0.16-0.23.md",
-                    "integrations/esp-idf/libtracer/CHANGELOG.md"):
+        for rel in ("CHANGELOG.md", "cpp/core/CHANGELOG.md", "cpp/core/CHANGELOG-0.3-0.6.md",
+                    "cpp/core/CHANGELOG-0.16-0.23.md",
+                    "cpp/integrations/esp-idf/libtracer/CHANGELOG.md"):
             self.assertTrue(cdc.is_historical(rel), rel)
-        self.assertFalse(cdc.is_historical("core/changelog.d/2152.added.md"))
+        self.assertFalse(cdc.is_historical("cpp/core/changelog.d/2152.added.md"))
 
     def test_the_living_doc_surfaces_are_not(self):
         for rel in ("CONTEXT.md", "docs/modules/transport.md", "docs/reference/00-overview.md",
@@ -177,22 +177,22 @@ class NonSourceDirTest(unittest.TestCase):
 
     def test_a_pio_libdeps_copy_does_not_make_a_basename_ambiguous(self):
         m = self._tree_with(
-            "core/src/graph.cpp",
-            "tests/packaging/pio_esp32_can/.pio/libdeps/esp32c6/libtracer/core/src/graph.cpp",
+            "cpp/core/src/graph.cpp",
+            "cpp/tests/packaging/pio_esp32_can/.pio/libdeps/esp32c6/libtracer/cpp/core/src/graph.cpp",
         )
-        self.assertEqual(m["graph.cpp"], ["core/src/graph.cpp"])
+        self.assertEqual(m["graph.cpp"], ["cpp/core/src/graph.cpp"])
 
     def test_a_build_agent_copy_does_not_make_a_basename_ambiguous(self):
         m = self._tree_with(
-            "core/include/libtracer/config.hpp",
+            "cpp/core/include/libtracer/config.hpp",
             "build-agent/generated/include/libtracer/config.hpp",
         )
-        self.assertEqual(m["config.hpp"], ["core/include/libtracer/config.hpp"])
+        self.assertEqual(m["config.hpp"], ["cpp/core/include/libtracer/config.hpp"])
 
     def test_a_bench_agent_copy_does_not_make_a_basename_ambiguous(self):
         """The `bench-` half of NON_SOURCE_DIR_PREFIXES (#1050).
 
-        Sibling of the `build-agent` case above. A `cmake -S bench -B bench-agent` renders
+        Sibling of the `build-agent` case above. A `cmake -S cpp/bench -B bench-agent` renders
         the same generated `config.hpp` one level deeper than a core build does, so the
         nesting differs from the `build-` case and is worth its own case rather than a
         parametrisation. Without this, reverting `NON_SOURCE_DIR_PREFIXES` to
@@ -200,10 +200,10 @@ class NonSourceDirTest(unittest.TestCase):
         mechanized guard, and a real `bench-*` tree never exists in CI.
         """
         m = self._tree_with(
-            "core/include/libtracer/config.hpp",
+            "cpp/core/include/libtracer/config.hpp",
             "bench-agent/core/generated/include/libtracer/config.hpp",
         )
-        self.assertEqual(m["config.hpp"], ["core/include/libtracer/config.hpp"])
+        self.assertEqual(m["config.hpp"], ["cpp/core/include/libtracer/config.hpp"])
 
     def test_a_genuine_second_copy_IS_still_ambiguous(self):
         """The exclusions must not be so broad that real ambiguity stops being reported."""

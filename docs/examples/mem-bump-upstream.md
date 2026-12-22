@@ -35,7 +35,7 @@ ceiling, depending on one word at the construction site.
 
 ## Source
 
-```{literalinclude} /core/examples/mem_bump_upstream.cpp
+```{literalinclude} /cpp/core/examples/mem_bump_upstream.cpp
 :language: cpp
 :linenos:
 ```

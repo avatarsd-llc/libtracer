@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
 #
 # Publish the libtracer npm packages (ADR-0033, #98). The TypeScript workspace
-# (bindings/typescript) ships three publishable, independently-versioned packages:
+# (typescript) ships three publishable, independently-versioned packages:
 # the cross-validated core (@avatarsd-llc/libtracer), the WebSocket transport
 # (@avatarsd-llc/libtracer-ws), and the experimental client SDK
 # (@avatarsd-llc/libtracer-client, #56). All are ESM, scoped, and publish with
@@ -38,7 +38,7 @@ jobs:
     timeout-minutes: 15
     defaults:
       run:
-        working-directory: bindings/typescript
+        working-directory: typescript
     steps:
       - uses: actions/checkout@v4
 
@@ -47,7 +47,7 @@ jobs:
           node-version: "20"
           registry-url: "https://registry.npmjs.org"
           cache: npm
-          cache-dependency-path: bindings/typescript/package-lock.json
+          cache-dependency-path: typescript/package-lock.json
 
       - name: Install (clean, from the committed lockfile)
         # Registry round-trip. 8 = the install-step floor.

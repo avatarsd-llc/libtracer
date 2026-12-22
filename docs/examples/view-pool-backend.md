@@ -28,7 +28,7 @@ deterministic MCU choice: a node's memory ceiling is a `std::array` a reader can
 
 ## Source
 
-```{literalinclude} /core/examples/view_pool_backend.cpp
+```{literalinclude} /cpp/core/examples/view_pool_backend.cpp
 :language: cpp
 :linenos:
 ```

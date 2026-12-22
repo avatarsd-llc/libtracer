@@ -55,7 +55,7 @@ L0 has **two** seams. Most modules here are *backends* that own real bytes and v
 | `mem_uart_rx_dma` | mem-backend | A double-buffered DMA UART RX ring (half-complete and complete IRQs) | v1 |
 | `mem_iceoryx2` | mem-backend | An iceoryx2 publish-side block | future |
 | `mem_rdma` | mem-backend | An RDMA-registered memory region with ibv tags | future |
-| `mem_cuda` | mem-backend | CUDA device memory — a device address space the codec must not dereference; it backs a VALUE payload inside a heterogeneous host+device rope ([ADR-0024 — mem_cuda and the heterogeneous rope](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0024-mem-cuda-gpu-backend-heterogeneous-rope.md)). Lives in the `backends/cuda/` tier, **not** in core, and registers its byte-move through `tr::mem::register_device_backend` | v1, opt-in |
+| `mem_cuda` | mem-backend | CUDA device memory — a device address space the codec must not dereference; it backs a VALUE payload inside a heterogeneous host+device rope ([ADR-0024 — mem_cuda and the heterogeneous rope](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0024-mem-cuda-gpu-backend-heterogeneous-rope.md)). Lives in the `cpp/backends/cuda/` tier, **not** in core, and registers its byte-move through `tr::mem::register_device_backend` | v1, opt-in |
 | `mem_asio_streambuf` | mem-backend | A `boost::asio::streambuf` (consume-on-read semantics) | not in v1 — see [§hard integrations](#hard-integrations) |
 
 `can_reassembly` is **not** an L0 module. It is listed under transports below, for the reason given there.
@@ -137,8 +137,9 @@ These are required down to profile P0, the in-process build. "Required" does not
 
 **Discovery is scoped, not built — and the pieces that are COMMITTED are committed
 elsewhere** ([#1528](https://github.com/avatarsd-llc/libtracer/issues/1528)). Neither row above
-has a reference module in `core/`, `backends/` or `bindings/`, and the *scope* claim is what
-"v1" ever meant on them — the same idiom `transport_unix` / `transport_uart` carry above. What
+has a reference module in `cpp/core/`, `cpp/backends/`, `rust/` or `typescript/`, and the
+*scope* claim is what "v1" ever meant on them — the same idiom `transport_unix` /
+`transport_uart` carry above. What
 IS settled, and is normative or near-normative where it lives:
 
 - **The service name is `_libtracer._tcp`**, and it carries the protocol version:

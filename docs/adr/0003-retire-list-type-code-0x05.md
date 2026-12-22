@@ -13,4 +13,4 @@ There is **no generic structured-container type**. Type code `0x05` (formerly `L
 ## Consequences
 
 - The type byte becomes a proper L3 concern; structured-ness is signalled solely by `opt.PL`.
-- The retirement sweep is incomplete and must finish: remove surviving "LIST" references in `core/`, the legacy glossary, and the **reference itself** (`03-addressing.md`, `06-user-data-packing.md`, and the dead `01:273` cross-ref).
+- The retirement sweep is incomplete and must finish: remove surviving "LIST" references in `cpp/core/`, the legacy glossary, and the **reference itself** (`03-addressing.md`, `06-user-data-packing.md`, and the dead `01:273` cross-ref).

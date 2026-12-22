@@ -40,7 +40,7 @@ node gets for free, and a source of one's own, which is how a deployment states 
 
 ## Source
 
-```{literalinclude} /core/examples/mem_block_source.cpp
+```{literalinclude} /cpp/core/examples/mem_block_source.cpp
 :language: cpp
 :linenos:
 ```

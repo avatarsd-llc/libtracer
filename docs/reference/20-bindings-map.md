@@ -5,7 +5,7 @@
 
 libtracer ships in more than one language and on more than one platform. This page is the canonical answer to *what exists*, *what each thing is for*, *which of them are independent implementations of the protocol and which are wrappers around one implementation*, *how they are held to the same wire format*, and *how a reader picks one*. Other pages and READMEs should link here rather than restate any of it — that is the rule the article set was minted under ([#1382](https://github.com/avatarsd-llc/libtracer/issues/1382)).
 
-The enumeration below is taken from the [`bindings/`](https://github.com/avatarsd-llc/libtracer/tree/main/bindings/) and [`integrations/`](https://github.com/avatarsd-llc/libtracer/tree/main/integrations/) trees as they stand, not from a plan. Per-artifact maturity that is derived from CI evidence lives in the [capability matrix](../capability-matrix.md), which a CI check regenerates and compares; this page carries the *structure* the matrix reports against. Implementations maintained outside this repository are registered in [`docs/implementations.md`](../implementations.md) — that registry is currently empty.
+The enumeration below is taken from the [`cpp/`](https://github.com/avatarsd-llc/libtracer/tree/main/cpp/), [`rust/`](https://github.com/avatarsd-llc/libtracer/tree/main/rust/) and [`typescript/`](https://github.com/avatarsd-llc/libtracer/tree/main/typescript/) trees as they stand, not from a plan. Per-artifact maturity that is derived from CI evidence lives in the [capability matrix](../capability-matrix.md), which a CI check regenerates and compares; this page carries the *structure* the matrix reports against. Implementations maintained outside this repository are registered in [`docs/implementations.md`](../implementations.md) — that registry is currently empty.
 
 ---
 
@@ -21,7 +21,7 @@ Three kinds of artifact live under those two trees, and the difference is which 
 
 Native cores are the deliberate choice of [ADR-0028](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0028-native-cores-kept-consistent-by-conformance-vectors.md): rather than one C core reached through FFI everywhere, each language gets an idiomatic implementation and the *contract* — a shared vector set, not a shared binary — is what keeps them from drifting. That ADR explicitly supersedes the earlier two-crate `libtracer-sys` FFI plan for Rust.
 
-**The directory a thing lives in does not tell you which kind it is.** `bindings/` holds two native cores *and* one adapter ([`bindings/ros2`](https://github.com/avatarsd-llc/libtracer/tree/main/bindings/ros2/), the `rmw_tracer` RMW implementation, which compiles against the C++ core). `integrations/` holds no native core at all. Read the kind column below, not the path.
+**The top-level folder names the implementation, not the kind.** Each native core has its own top-level folder: `cpp/`, `rust/` and `typescript/`. `cpp/integrations/` holds the ports *and* one adapter ([`cpp/integrations/ros2`](https://github.com/avatarsd-llc/libtracer/tree/main/cpp/integrations/ros2/), the `rmw_tracer` RMW implementation, which compiles against the C++ core), and no native core at all. Read the kind column below, not the path.
 
 ---
 
@@ -31,20 +31,20 @@ Native cores are the deliberate choice of [ADR-0028](https://github.com/avatarsd
 
 | Core | Tree | Layers implemented | Layers absent |
 | --- | --- | --- | --- |
-| **C++** (reference, golden) | [`core/`](https://github.com/avatarsd-llc/libtracer/tree/main/core/) | L0–L4 plus the transport plane | — |
-| **Rust** | [`bindings/rust/`](https://github.com/avatarsd-llc/libtracer/tree/main/bindings/rust/) | L2/L3 codec + the typed TLV tier | L0/L1 substrate, L4 graph runtime, transports, client |
-| **TypeScript** | [`bindings/typescript/packages/core/`](https://github.com/avatarsd-llc/libtracer/tree/main/bindings/typescript/packages/core/) | L2/L3 codec | L0/L1 substrate, L4 graph runtime; transports and the remote-operation client are separate packages |
+| **C++** (reference, golden) | [`cpp/core/`](https://github.com/avatarsd-llc/libtracer/tree/main/cpp/core/) | L0–L4 plus the transport plane | — |
+| **Rust** | [`rust/`](https://github.com/avatarsd-llc/libtracer/tree/main/rust/) | L2/L3 codec + the typed TLV tier | L0/L1 substrate, L4 graph runtime, transports, client |
+| **TypeScript** | [`typescript/packages/core/`](https://github.com/avatarsd-llc/libtracer/tree/main/typescript/packages/core/) | L2/L3 codec | L0/L1 substrate, L4 graph runtime; transports and the remote-operation client are separate packages |
 
 ### Ports and adapters
 
 | Artifact | Tree | Kind | Delivers |
 | --- | --- | --- | --- |
-| **ESP-IDF component** | [`integrations/esp-idf/`](https://github.com/avatarsd-llc/libtracer/tree/main/integrations/esp-idf/) | port | the full C++ node on ESP32 silicon, plus four platform-native translation units |
-| **PlatformIO library** | [`integrations/platformio/`](https://github.com/avatarsd-llc/libtracer/tree/main/integrations/platformio/) | port | the default C++ source set to any PlatformIO board, plus an ESP32 TWAI build hook |
-| **ESPHome component** | [`integrations/esphome/`](https://github.com/avatarsd-llc/libtracer/tree/main/integrations/esphome/) | port (stub) | nothing yet — one empty Python module |
-| **`rmw_tracer`** | [`bindings/ros2/`](https://github.com/avatarsd-llc/libtracer/tree/main/bindings/ros2/) | adapter | ROS 2 nodes over the C++ graph, when it is finished |
+| **ESP-IDF component** | [`cpp/integrations/esp-idf/`](https://github.com/avatarsd-llc/libtracer/tree/main/cpp/integrations/esp-idf/) | port | the full C++ node on ESP32 silicon, plus four platform-native translation units |
+| **PlatformIO library** | [`cpp/integrations/platformio/`](https://github.com/avatarsd-llc/libtracer/tree/main/cpp/integrations/platformio/) | port | the default C++ source set to any PlatformIO board, plus an ESP32 TWAI build hook |
+| **ESPHome component** | [`cpp/integrations/esphome/`](https://github.com/avatarsd-llc/libtracer/tree/main/cpp/integrations/esphome/) | port (stub) | nothing yet — one empty Python module |
+| **`rmw_tracer`** | [`cpp/integrations/ros2/`](https://github.com/avatarsd-llc/libtracer/tree/main/cpp/integrations/ros2/) | adapter | ROS 2 nodes over the C++ graph, when it is finished |
 
-There are no in-tree *bridges* — the `integrations/bridges/<protocol>/` slot that [CONTRIBUTING.md](https://github.com/avatarsd-llc/libtracer/blob/main/.github/CONTRIBUTING.md) reserves for foreign-protocol translators (Modbus, Z-Wave, vendor RPC) is empty.
+There are no in-tree *bridges* — the `cpp/integrations/bridges/<protocol>/` slot that [CONTRIBUTING.md](https://github.com/avatarsd-llc/libtracer/blob/main/.github/CONTRIBUTING.md) reserves for foreign-protocol translators (Modbus, Z-Wave, vendor RPC) is empty.
 
 ---
 
@@ -52,7 +52,7 @@ There are no in-tree *bridges* — the `integrations/bridges/<protocol>/` slot t
 
 ### C++ — the reference, and the only complete node
 
-[`core/`](https://github.com/avatarsd-llc/libtracer/tree/main/core/) is the only implementation that is a *node* rather than a *codec*. It carries the memory substrate (L0), the refcounted view layer (L1), the frame and TLV codec (L2/L3), the graph runtime (L4) and the transport plane — the split is spelled out in [core/STYLE.md](https://github.com/avatarsd-llc/libtracer/blob/main/core/STYLE.md)'s namespace table and catalogued in [10-module-catalog.md](10-module-catalog.md).
+[`cpp/core/`](https://github.com/avatarsd-llc/libtracer/tree/main/cpp/core/) is the only implementation that is a *node* rather than a *codec*. It carries the memory substrate (L0), the refcounted view layer (L1), the frame and TLV codec (L2/L3), the graph runtime (L4) and the transport plane — the split is spelled out in [cpp/core/STYLE.md](https://github.com/avatarsd-llc/libtracer/blob/main/cpp/core/STYLE.md)'s namespace table and catalogued in [10-module-catalog.md](10-module-catalog.md).
 
 It is **golden**: when the wire changes, the C++ core blesses the new or updated vectors and every other core must then match them ([ADR-0028](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0028-native-cores-kept-consistent-by-conformance-vectors.md)). That is an asymmetry with teeth — a disagreement between two cores is resolved in the C++ core's favour by construction, so the other cores are validated *against* it rather than merely alongside it.
 
@@ -60,7 +60,7 @@ It also spans the whole target spectrum. It is the only core with a **NARROW** f
 
 ### Rust — the codec and the typed tier, `no_std`
 
-[`bindings/rust/`](https://github.com/avatarsd-llc/libtracer/tree/main/bindings/rust/) is a from-scratch `#![no_std]` implementation that needs only `alloc` and declares no external dependencies. It is not a shim over C++ ([#57](https://github.com/avatarsd-llc/libtracer/issues/57)).
+[`rust/`](https://github.com/avatarsd-llc/libtracer/tree/main/rust/) is a from-scratch `#![no_std]` implementation that needs only `alloc` and declares no external dependencies. It is not a shim over C++ ([#57](https://github.com/avatarsd-llc/libtracer/issues/57)).
 
 What it contains, module by module, is more than the phrase "wire codec" suggests: the raw `decode`/`encode` and the CRC primitives sit in the crate root, and on top of them sit six typed modules — a PATH string↔TLV converter with RFC-0018 packed-segment records, a `:field` selector codec, the `FWD` remote-operation envelope ([RFC-0004](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0004-remote-operation-addressing.md)), typed accessors and builders for the structured containers (POINT, SETTINGS, ACL, SUBSCRIBER, SPEC), a TLV builder set, and the error/status registry.
 
@@ -74,7 +74,7 @@ What it contains, module by module, is more than the phrase "wire codec" suggest
 
 ### TypeScript — a codec package, plus a client and two transports beside it
 
-[`bindings/typescript/`](https://github.com/avatarsd-llc/libtracer/tree/main/bindings/typescript/) is an npm workspace, not a single package; the layout is decided by [ADR-0033](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0033-npm-subpackage-monorepo.md). Four packages publish:
+[`typescript/`](https://github.com/avatarsd-llc/libtracer/tree/main/typescript/) is an npm workspace, not a single package; the layout is decided by [ADR-0033](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0033-npm-subpackage-monorepo.md). Four packages publish:
 
 | Package | Directory | What it is |
 | --- | --- | --- |
@@ -105,11 +105,11 @@ The practical consequence for a reader: **treat a version number written into pr
 
 Four mechanisms, in increasing width of what they cover.
 
-**1. The shared vectors are the contract.** Every vector under [`tests/conformance/vectors/v1/`](https://github.com/avatarsd-llc/libtracer/tree/main/tests/conformance/vectors/) is a directory holding `input.bin`, `expected.json` and `description.md`; a negative case carries `reject.bin` instead and names the decode error every core must answer. Passing them is the operational definition of compatibility. The category set is whatever the directory holds — at the time of writing, fourteen categories covering framing, CRC, the type-code registry, paths and packed path segments, path labels, path references, `:field`, `FWD`, ACL, SETTINGS, SUBSCRIBER policy, STREAM history, creation SPECs and errors.
+**1. The shared vectors are the contract.** Every vector under [`conformance/vectors/v1/`](https://github.com/avatarsd-llc/libtracer/tree/main/conformance/vectors/) is a directory holding `input.bin`, `expected.json` and `description.md`; a negative case carries `reject.bin` instead and names the decode error every core must answer. Passing them is the operational definition of compatibility. The category set is whatever the directory holds — at the time of writing, fourteen categories covering framing, CRC, the type-code registry, paths and packed path segments, path labels, path references, `:field`, `FWD`, ACL, SETTINGS, SUBSCRIBER policy, STREAM history, creation SPECs and errors.
 
-**2. A polyglot driver gates every core on all of them.** [`tests/conformance/run-all.py`](https://github.com/avatarsd-llc/libtracer/tree/main/tests/conformance/) reads a harness registry, runs each core's TAP-emitting harness over the vector set, prints an implementation × vector matrix, and exits non-zero if any enabled core fails a vector, is *missing* a vector that exists on disk, or two cores disagree. The registry is one file, and the differential fuzzer reads the same one, so the two drivers cannot drift on how a core is invoked.
+**2. A polyglot driver gates every core on all of them.** [`conformance/run-all.py`](https://github.com/avatarsd-llc/libtracer/tree/main/conformance/) reads a harness registry, runs each core's TAP-emitting harness over the vector set, prints an implementation × vector matrix, and exits non-zero if any enabled core fails a vector, is *missing* a vector that exists on disk, or two cores disagree. The registry is one file, and the differential fuzzer reads the same one, so the two drivers cannot drift on how a core is invoked.
 
-**3. A differential fuzzer covers the shapes the curated vectors miss.** [`tests/conformance/diff_fuzz.py`](https://github.com/avatarsd-llc/libtracer/tree/main/tests/conformance/) generates random *valid* frames from an explicit seed and asserts byte equality across all three cores' decode-then-encode round trips. The generator computes its own CRCs, so it is a fourth independent codec: agreement proves the cores match the canonical form, not merely each other.
+**3. A differential fuzzer covers the shapes the curated vectors miss.** [`conformance/diff_fuzz.py`](https://github.com/avatarsd-llc/libtracer/tree/main/conformance/) generates random *valid* frames from an explicit seed and asserts byte equality across all three cores' decode-then-encode round trips. The generator computes its own CRCs, so it is a fourth independent codec: agreement proves the cores match the canonical form, not merely each other.
 
 **4. Live interop covers what a vector cannot.** Byte agreement on a decoded frame says nothing about whether a real TypeScript client can talk to a real C++ server. Three standalone workflows close that: `ws-interop` runs the TS WebSocket transport against a C++ `ws_server_transport_t` over a real socket (a genuine RFC 6455 handshake, a masked client frame in, an unmasked server frame back) and differential-fuzzes the two WebSocket frame decoders against each other; `wt-interop` drives a browser WebTransport client against a C++ server; `mesh-testbed` stands up a four-node mesh and drives it from the TS client SDK to assert multi-hop routing.
 
@@ -125,7 +125,7 @@ What the green amounts to today, as the driver prints it: **92 vectors × 3 core
 
 ### ESP-IDF — the only port that is not thin
 
-[`integrations/README.md`](https://github.com/avatarsd-llc/libtracer/blob/main/integrations/README.md) opens by calling the integrations thin — "they configure build files, register the library with the host's package format, and provide a minimal example." **That is accurate for PlatformIO and ESPHome, and not accurate for ESP-IDF**, which is worth stating plainly rather than leaving the reader to discover it. The ESP-IDF component carries three platform-native translation units of its own (an IDF-native WebSocket client link over `tcp_transport`, a TWAI CAN link, and a critical-section pool), seven public headers, a Kconfig, a `poll.h` compatibility shim, example projects and a host-test suite of seven test translation units run against faked IDF headers.
+[`cpp/integrations/README.md`](https://github.com/avatarsd-llc/libtracer/blob/main/cpp/integrations/README.md) opens by calling the integrations thin — "they configure build files, register the library with the host's package format, and provide a minimal example." **That is accurate for PlatformIO and ESPHome, and not accurate for ESP-IDF**, which is worth stating plainly rather than leaving the reader to discover it. The ESP-IDF component carries three platform-native translation units of its own (an IDF-native WebSocket client link over `tcp_transport`, a TWAI CAN link, and a critical-section pool), seven public headers, a Kconfig, a `poll.h` compatibility shim, example projects and a host-test suite of seven test translation units run against faked IDF headers.
 
 The reason it is not thin is the platform: the WebSocket dialer rides IDF's `tcp_transport` and the CAN link rides the TWAI driver, and code over those can only live in the platform's tree. The WebSocket server is core's own `ws_server_transport_t` on lwIP's sockets ([#2152](https://github.com/avatarsd-llc/libtracer/issues/2152), WebSocket server on lwIP), whose socket write passes `sendmsg` only the flags lwIP takes ([#3127](https://github.com/avatarsd-llc/libtracer/issues/3127), lwIP socket write). Translation-unit selection carries the difference; there are no feature macros in shared sources.
 
@@ -159,7 +159,7 @@ Start from what you are building, not from what language you like.
 | writing Rust that parses or builds frames — a test tool, a proxy, a bus sniffer, an MCU firmware that emits telemetry | the **Rust crate** | native, `no_std`, no C++ toolchain in the build. Accept that it is not a node. |
 | writing Rust that needs to *be* a node | nothing here yet | there is no Rust graph runtime and no Rust transport. Either drive the C++ core yourself or wait. |
 | putting ROS 2 on a libtracer graph | not yet | `rmw_tracer` is one translation unit of ~198 entry points |
-| writing a fourth implementation | the [spec](../spec/v1.md) and the vectors | the reference suite is written to be sufficient without reading `core/`; register the result in [`docs/implementations.md`](../implementations.md) |
+| writing a fourth implementation | the [spec](../spec/v1.md) and the vectors | the reference suite is written to be sufficient without reading `cpp/core/`; register the result in [`docs/implementations.md`](../implementations.md) |
 
 On the target spectrum: the **C++** core is the only one that spans NARROW through WIDE. **Rust** is admissible at the NARROW end and unproven there. **TypeScript** is WIDE-only. Nothing outside the C++ core has a MID or WIDE *node* story at all, because a node needs L4.
 
@@ -167,7 +167,7 @@ On the target spectrum: the **C++** core is the only one that spans NARROW throu
 
 ## Pitfalls
 
-- **Reading `bindings/` as "the native cores".** It holds two cores and one adapter. `bindings/ros2` compiles against the C++ core and implements no wire format of its own; the capability matrix files it with the ports for exactly that reason.
+- **Reading `cpp/integrations/` as "ports only".** It holds the ports and one adapter. `cpp/integrations/ros2` compiles against the C++ core and implements no wire format of its own; the capability matrix files it with the ports for exactly that reason.
 - **Reading "cross-validated" as covering more than the codec.** All-green means three cores agree byte-for-byte on the frames the vectors and the fuzzer describe. It does not mean three cores implement the same amount of libtracer — two of them implement no graph at all.
 - **Reading a published package as a finished surface.** Publication and maturity are independent axes here: the crate and all four npm packages publish on a release tag, and three of the four npm packages are marked experimental. "On npm" answers *can I install it*, not *will the API hold*.
 - **Assuming a port inherits every transport.** It does not. A PlatformIO `espressif32` build has no WebSocket; an ESP-IDF chip build registers no `ws` kind in the built-in catalog, so a creation SPEC naming `kind=ws` written to a `ws` module's `conn` endpoint with no staged link answers `SCHEMA_NOT_FOUND` — its WebSocket links are handed in by the application rather than constructed by a factory.

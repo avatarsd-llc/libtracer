@@ -27,7 +27,7 @@ not creation SPECs (the write-spec / read-members asymmetry,
 
 ## Source
 
-```{literalinclude} /core/examples/graph_children.cpp
+```{literalinclude} /cpp/core/examples/graph_children.cpp
 :language: cpp
 :linenos:
 ```
