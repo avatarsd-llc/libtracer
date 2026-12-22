@@ -101,12 +101,28 @@ void self_heal_link_t::sock_ref_t::reset() noexcept {
     // The engine's destructor waits for the list's hold to be the last (see drop_corpses).
     if (was == (sock_t::kHoldWaiting | 2U)) park_wake(s->refs);
     if (was != 1) return;
+    // The last hold: no send or receive counts on the socket any more, so what it shed after
+    // its retirement joins the engine's tally before it goes. The engine is alive here: the
+    // last hold is the corpse list's, which its sweep or its destructor drops.
+    s->self->fold(*s);
     mem::drop_in(*s->src, s);  // destroys the socket first: joins its receive thread
+}
+
+void self_heal_link_t::fold(sock_t& s) noexcept {
+    const transport_drop_stats_t now = s.link->drop_stats();
+    engine_drops_.count_dropped_rx(now.dropped_rx - s.folded.dropped_rx);
+    engine_drops_.count_malformed_rx(now.malformed_rx - s.folded.malformed_rx);
+    engine_drops_.count_dropped_tx(now.dropped_tx - s.folded.dropped_tx);
+    s.folded = now;
 }
 
 void self_heal_link_t::park_locked(sock_ref_t dead) noexcept {
     sock_t* const s = dead.detach();
     if (s == nullptr) return;
+    // The socket's drops stay the link's (#2788, #2816): its tally joins the engine's as it
+    // leaves `inner_`, under `m_`, so a re-dial does not reset them. What it still sheds is
+    // added when its last hold goes (`sock_ref_t::reset`).
+    fold(*s);
     s->next_corpse = corpses_;
     corpses_ = s;
 }
@@ -166,14 +182,13 @@ bool self_heal_link_t::link_up() const noexcept {
 }
 
 transport_drop_stats_t self_heal_link_t::drop_stats() const noexcept {
-    sock_ref_t s;
-    {
-        const std::lock_guard l(m_);
-        s = inner_;
-    }
-    transport_drop_stats_t stats = s ? s->link->drop_stats() : transport_drop_stats_t{};
+    // Both read under `m_`, which a retirement's fold holds too, so a socket's counts are never
+    // in both or in neither. A link's drop_stats takes no lock.
+    const std::lock_guard l(m_);
+    transport_drop_stats_t stats = inner_ ? inner_->link->drop_stats() : transport_drop_stats_t{};
     const transport_drop_stats_t engine = engine_drops_.snapshot();
     stats.dropped_rx += engine.dropped_rx;
+    stats.malformed_rx += engine.malformed_rx;
     stats.dropped_tx += engine.dropped_tx;
     return stats;
 }

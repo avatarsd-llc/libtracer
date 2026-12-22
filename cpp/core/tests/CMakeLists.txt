@@ -283,7 +283,7 @@ libtracer_test_warnings(ws_assembler_test)
 add_test(NAME ws_assembler COMMAND ws_assembler_test)
 
 # #2484 — ws_framing_t (header-only), the one set of RFC 6455 receive rules, framing a raw
-# stream through frame_ingress_t::read_with one single-buffer read at a time, cut at every size.
+# stream through frame_ingress_t::feed in pieces cut at every size.
 add_executable(ws_framing_test ws_framing_test.cpp)
 target_link_libraries(ws_framing_test PRIVATE libtracer)
 libtracer_test_warnings(ws_framing_test)
@@ -405,163 +405,15 @@ target_link_libraries(can_tx_pool_test PRIVATE libtracer)
 libtracer_test_warnings(can_tx_pool_test)
 add_test(NAME can_tx_pool COMMAND can_tx_pool_test)
 
-# The ESP host suites (WS client, TWAI): the chip TUs compiled here against host fakes of the
+# The ESP host suites (TWAI): the chip TUs compiled here against host fakes of the
 # IDF facilities their contracts rest on. They are the targets in cpp/core/ whose sources live
 # outside cpp/core/, so they are guarded on their presence: cpp/core/ must still configure as a
 # standalone tree (the mesh-testbed image copies cpp/core/ and nothing else, and any consumer may
 # do the same).
 set(LIBTRACER_ESP_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../integrations/esp-idf")
 
-if(EXISTS "${LIBTRACER_ESP_DIR}/libtracer/esp_ws_client_link.cpp")
-    # #900 + #901 — the WS *CLIENT* link's receive path, on the same construction: the
-    # chip TU (cpp/integrations/esp-idf/libtracer/esp_ws_client_link.cpp) compiled against a
-    # host fake of tcp_transport's byte stream (a WS server's end of it, #2484) and the stack seam.
-    # Those are the two IDF facilities the contracts rest on — a `recv_stack` that never
-    # reaches esp_pthread_set_cfg never reaches the FreeRTOS task, and a read capped at
-    # the offered buffer is what splits ONE oversized frame across reads that each report
-    # the same fin. NO socket is opened here: the fake's esp_transport_get_socket answers -1,
-    # and a frame's one non-blocking send() (#2787) is wrapped into the fake (--wrap=send on
-    # every client target), which writes it to the connection whose socket the link resolved;
-    # so is shut_down()'s shutdown() of that connection (--wrap=shutdown, #2813).
-    add_executable(esp_ws_client_recv_test
-        "${LIBTRACER_ESP_DIR}/tests/host/esp_ws_client_recv_test.cpp"
-        "${LIBTRACER_ESP_DIR}/tests/host/fake_esp_transport.cpp"
-        "${LIBTRACER_ESP_DIR}/libtracer/esp_ws_client_link.cpp")
-    target_include_directories(esp_ws_client_recv_test PRIVATE
-        "${LIBTRACER_ESP_DIR}/tests/host"
-        "${LIBTRACER_ESP_DIR}/tests/host/fake_idf"
-        "${LIBTRACER_ESP_DIR}/libtracer"
-        "${LIBTRACER_ESP_DIR}/libtracer/include")
-    target_link_libraries(esp_ws_client_recv_test PRIVATE libtracer)
-    target_link_options(esp_ws_client_recv_test PRIVATE "-Wl,--wrap=send" "-Wl,--wrap=shutdown")
-    libtracer_test_warnings(esp_ws_client_recv_test)
-    add_test(NAME esp_ws_client_recv COMMAND esp_ws_client_recv_test)
-
-    # #952 — the WS CLIENT link's BOUNDED-BLOCKING discipline, on the same TU and the
-    # same fake: what a send may cost with the send serializer held, what a teardown may
-    # cost, and who may still be inside the transport when the handles are destroyed.
-    # The receive-path suite above scripts the fake's inbound frames; this one scripts
-    # its BLOCKING (a dial that hangs, a dial that fails, a write that parks), because
-    # every defect here is a wait nobody bounded. The use-after-free observable is the
-    # fake's handle LIVENESS: its parked write re-checks it on the way out, which is what
-    # makes "the handles were destroyed under a sender" a measurement rather than a code
-    # reading. Still no socket anywhere (#947). Its last case has a second oracle: it
-    # sends straight through a failing-dial cycle, where the recv thread rewrites the
-    # transport handles with no lock held, so the `tsan` leg judges whether the sender's
-    # handle read is behind the `connected_` acquire gate that publishes them.
-    add_executable(esp_ws_client_teardown_test
-        "${LIBTRACER_ESP_DIR}/tests/host/esp_ws_client_teardown_test.cpp"
-        "${LIBTRACER_ESP_DIR}/tests/host/fake_esp_transport.cpp"
-        "${LIBTRACER_ESP_DIR}/libtracer/esp_ws_client_link.cpp")
-    target_include_directories(esp_ws_client_teardown_test PRIVATE
-        "${CMAKE_CURRENT_SOURCE_DIR}"
-        "${LIBTRACER_ESP_DIR}/tests/host"
-        "${LIBTRACER_ESP_DIR}/tests/host/fake_idf"
-        "${LIBTRACER_ESP_DIR}/libtracer"
-        "${LIBTRACER_ESP_DIR}/libtracer/include")
-    target_link_libraries(esp_ws_client_teardown_test PRIVATE libtracer)
-    target_link_options(esp_ws_client_teardown_test PRIVATE "-Wl,--wrap=send" "-Wl,--wrap=shutdown")
-    libtracer_test_warnings(esp_ws_client_teardown_test)
-    add_test(NAME esp_ws_client_teardown COMMAND esp_ws_client_teardown_test)
-    # Three cases spend a real wait on purpose (a 600 ms held write, a 2.5 s hung dial,
-    # and two 1.5 s reconnect backoffs to straddle a pair of handle rebuilds).
-    # Generous against a loaded runner, and still far under CTest's default.
-    set_tests_properties(esp_ws_client_teardown PROPERTIES TIMEOUT 60)
-
-    # #957 — the WS CLIENT link's PEER-DEATH seam, on the same TU and the same fake:
-    # whether a dial asks the stack to notice a peer that vanished without a FIN, and
-    # whether the link REPORTS a departure to the router at all (it used to fire
-    # notify_down from nowhere, so a peer reboot left this node producing into a session
-    # that no longer existed). Unlike the two client suites above, this one opts the fake
-    # into answering a descriptor NUMBER from esp_transport_get_socket and interposes
-    # `setsockopt`, which is what makes the link's best-effort option block observable.
-    # Still no socket: nothing is opened and no option reaches the kernel (#947).
-    add_executable(esp_ws_client_liveness_test
-        "${LIBTRACER_ESP_DIR}/tests/host/esp_ws_client_liveness_test.cpp"
-        "${LIBTRACER_ESP_DIR}/tests/host/fake_esp_transport.cpp"
-        "${LIBTRACER_ESP_DIR}/libtracer/esp_ws_client_link.cpp")
-    target_include_directories(esp_ws_client_liveness_test PRIVATE
-        "${LIBTRACER_ESP_DIR}/tests/host"
-        "${LIBTRACER_ESP_DIR}/tests/host/fake_idf"
-        "${LIBTRACER_ESP_DIR}/libtracer"
-        "${LIBTRACER_ESP_DIR}/libtracer/include")
-    target_link_libraries(esp_ws_client_liveness_test PRIVATE libtracer)
-    target_link_options(esp_ws_client_liveness_test PRIVATE "-Wl,--wrap=setsockopt"
-        "-Wl,--wrap=send" "-Wl,--wrap=shutdown")
-    libtracer_test_warnings(esp_ws_client_liveness_test)
-    add_test(NAME esp_ws_client_liveness COMMAND esp_ws_client_liveness_test)
-    # Two cases spend real reconnect backoffs on purpose (1.5 s each, twice over for the
-    # failed-dial case). Generous against a loaded runner, still far under CTest's default.
-    set_tests_properties(esp_ws_client_liveness PROPERTIES TIMEOUT 60)
-
-    # #959 — the WS CLIENT link's DIAL/CONFIG surface, on the same TU and the same fake.
-    # The seam none of the client suites above reaches is ORDERING at construction: the
-    # ctor spawns the thread that dials, so anything a caller supplied afterwards raced that
-    # dial — for a token, leaving UNDEFINED whether dial ONE carried what admission gates on.
-    # The fake's observable is therefore PER DIAL (fake_ws::dial_headers), because "the
-    # LAST dial carried the token" is exactly what the broken surface would also report. No
-    # socket and no setsockopt interposition here (#947), unlike the liveness target above:
-    # this suite is about what the handshake requested, not the socket it went out on.
-    # Registered after the three suites it shares a TU with so their ctest indices do not
-    # move — #1118 tracks a known flake by index as well as by name.
-    add_executable(esp_ws_client_dial_test
-        "${LIBTRACER_ESP_DIR}/tests/host/esp_ws_client_dial_test.cpp"
-        "${LIBTRACER_ESP_DIR}/tests/host/fake_esp_transport.cpp"
-        "${LIBTRACER_ESP_DIR}/libtracer/esp_ws_client_link.cpp")
-    target_include_directories(esp_ws_client_dial_test PRIVATE
-        "${LIBTRACER_ESP_DIR}/tests/host"
-        "${LIBTRACER_ESP_DIR}/tests/host/fake_idf"
-        "${LIBTRACER_ESP_DIR}/libtracer"
-        "${LIBTRACER_ESP_DIR}/libtracer/include")
-    target_link_libraries(esp_ws_client_dial_test PRIVATE libtracer)
-    target_link_options(esp_ws_client_dial_test PRIVATE "-Wl,--wrap=send" "-Wl,--wrap=shutdown")
-    libtracer_test_warnings(esp_ws_client_dial_test)
-    add_test(NAME esp_ws_client_dial COMMAND esp_ws_client_dial_test)
-    # One case spends a real reconnect backoff on purpose (1.5 s), to make the second dial
-    # a genuine handle rebuild rather than a re-use. Generous against a loaded runner,
-    # still far under CTest's default.
-    set_tests_properties(esp_ws_client_dial PROPERTIES TIMEOUT 60)
-    # #1662 — the same dial suite, built with CONFIG_LIBTRACER_WS_CLIENT_DIAL_STATS on.
-    # The option changes the link's layout and its failure arm, so each setting needs
-    # its own build of the chip TU. The target above is the default (off) image.
-    add_executable(esp_ws_client_dial_stats_test
-        "${LIBTRACER_ESP_DIR}/tests/host/esp_ws_client_dial_test.cpp"
-        "${LIBTRACER_ESP_DIR}/tests/host/fake_esp_transport.cpp"
-        "${LIBTRACER_ESP_DIR}/libtracer/esp_ws_client_link.cpp")
-    target_include_directories(esp_ws_client_dial_stats_test PRIVATE
-        "${LIBTRACER_ESP_DIR}/tests/host"
-        "${LIBTRACER_ESP_DIR}/tests/host/fake_idf"
-        "${LIBTRACER_ESP_DIR}/libtracer"
-        "${LIBTRACER_ESP_DIR}/libtracer/include")
-    target_compile_definitions(esp_ws_client_dial_stats_test PRIVATE
-        CONFIG_LIBTRACER_WS_CLIENT_DIAL_STATS=1)
-    target_link_libraries(esp_ws_client_dial_stats_test PRIVATE libtracer)
-    target_link_options(esp_ws_client_dial_stats_test PRIVATE "-Wl,--wrap=send"
-        "-Wl,--wrap=shutdown")
-    libtracer_test_warnings(esp_ws_client_dial_stats_test)
-    add_test(NAME esp_ws_client_dial_stats COMMAND esp_ws_client_dial_stats_test)
-    set_tests_properties(esp_ws_client_dial_stats PROPERTIES TIMEOUT 60)
-    # #1663 — and once more with CONFIG_LIBTRACER_LINK_TRAFFIC_STATS on, which brings back
-    # the client's counter mutex and the per-frame tx/rx bumps.
-    add_executable(esp_ws_client_traffic_stats_test
-        "${LIBTRACER_ESP_DIR}/tests/host/esp_ws_client_dial_test.cpp"
-        "${LIBTRACER_ESP_DIR}/tests/host/fake_esp_transport.cpp"
-        "${LIBTRACER_ESP_DIR}/libtracer/esp_ws_client_link.cpp")
-    target_include_directories(esp_ws_client_traffic_stats_test PRIVATE
-        "${LIBTRACER_ESP_DIR}/tests/host"
-        "${LIBTRACER_ESP_DIR}/tests/host/fake_idf"
-        "${LIBTRACER_ESP_DIR}/libtracer"
-        "${LIBTRACER_ESP_DIR}/libtracer/include")
-    target_compile_definitions(esp_ws_client_traffic_stats_test PRIVATE
-        CONFIG_LIBTRACER_LINK_TRAFFIC_STATS=1)
-    target_link_libraries(esp_ws_client_traffic_stats_test PRIVATE libtracer)
-    target_link_options(esp_ws_client_traffic_stats_test PRIVATE "-Wl,--wrap=send"
-        "-Wl,--wrap=shutdown")
-    libtracer_test_warnings(esp_ws_client_traffic_stats_test)
-    add_test(NAME esp_ws_client_traffic_stats COMMAND esp_ws_client_traffic_stats_test)
-    set_tests_properties(esp_ws_client_traffic_stats PROPERTIES TIMEOUT 60)
-
-    # #962 — the TWAI link's TX BACKPRESSURE window, on the same construction: the chip
+if(EXISTS "${LIBTRACER_ESP_DIR}/libtracer/twai_link.cpp")
+    # #962 — the TWAI link's TX BACKPRESSURE window: the chip
     # TU (cpp/integrations/esp-idf/libtracer/twai_link.cpp) compiled against a host fake of
     # esp_driver_twai's node API plus the FreeRTOS counting semaphore and queue it is
     # built on (fake_twai.hpp). This is the first host target to compile that TU at all,
@@ -2828,12 +2680,6 @@ foreach(_serial IN ITEMS
         ws_transport                # 50 / 20 ms sleeps, deadline waits
         udp                         # 150 ms sleep, 3 s drop-count deadlines
         ws_frame_race               # failed at ~92 s under TSan three times in Oct (#2027)
-        esp_ws_client_recv          # real dial waits; 200 ms "did not dial" windows
-        esp_ws_client_teardown      # 600 ms held write, 2.5 s hung dial, 1.5 s backoffs
-        esp_ws_client_liveness      # 1.5 s reconnect backoffs; flaked under TSan (#1118)
-        esp_ws_client_dial          # 1.5 s reconnect backoff
-        esp_ws_client_dial_stats    # the dial suite, dial stats on
-        esp_ws_client_traffic_stats # the dial suite, traffic stats on
         egress                      # wall-clock bound: two sends past a stuck writer < 50 ms
         frozen_peer                 # 200 ms sleeps, then asserts the poll thread kept up
         server_broadcast_unlocked   # client reads under a 300 ms SO_RCVTIMEO

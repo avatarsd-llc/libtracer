@@ -268,8 +268,8 @@ class self_heal_link_t final : public transport_t {
     [[nodiscard]] bool link_up() const noexcept override;
 
     /** @brief The CURRENT socket's counters plus the engine's own drops: its fail-fast sends
-     *         (`dropped_tx`) and the frames its slot could not hand up (`dropped_rx`, #2504).
-     *         A healed link's previous socket takes its counts with it. */
+     *         (`dropped_tx`), the frames its slot could not hand up (`dropped_rx`, #2504), and
+     *         the counts of every socket it retired, so they survive a re-dial (#2788). */
     [[nodiscard]] transport_drop_stats_t drop_stats() const noexcept override;
 
     /**
@@ -331,6 +331,9 @@ class self_heal_link_t final : public transport_t {
          *         adopts it too, so an adoption that the report raced still sees it. */
         std::atomic<bool> went_down{false};
         sock_t* next_corpse = nullptr; /**< @brief The corpse list's link. */
+        /** @brief The share of this socket's drop counts already in the engine's tally
+         *         (#2788): taken when it is retired, topped up when its last hold goes. */
+        transport_drop_stats_t folded{};
     };
 
     /**
@@ -441,6 +444,11 @@ class self_heal_link_t final : public transport_t {
     /** @brief Park @p dead on the corpse list (it adopts the hold); caller holds `m_`. */
     void park_locked(sock_ref_t dead) noexcept;
 
+    /** @brief Add what @p s has dropped since its last fold to the engine's tally (#2788): at
+     *         its retirement, under `m_`, and once more when its last hold goes, when nothing
+     *         can count on it any more. */
+    void fold(sock_t& s) noexcept;
+
     /** @brief Shut every corpse from @p head down and drop the list's hold on each one that
      *         no send still holds (every one when @p all); call with `m_` RELEASED.
      *  @return The corpses kept, for `keep_corpses`. */
@@ -496,10 +504,11 @@ class self_heal_link_t final : public transport_t {
      *        DIAL is cold — the rv32 libatomic call it costs is paid once per reconnect.
      */
     std::atomic<std::uint64_t> gen_ctr_{0};
-    /** @brief The engine's own drops (#2482): its fail-fast sends, and the frames its slot
-     *         could not hand up — a span-only sink whose materialize was refused, or no sink
-     *         (#2504). Added to the current socket's counters by @ref drop_stats. */
-    drop_tally_t<drop_classes_t{.malformed_rx = false}> engine_drops_;
+    /** @brief The engine's own drops (#2482): its fail-fast sends, the frames its slot could
+     *         not hand up — a span-only sink whose materialize was refused, or no sink (#2504)
+     *         — and the shed counts of every socket it retired, so a re-dial keeps them
+     *         (#2788). Added to the current socket's counters by @ref drop_stats. */
+    drop_tally_t<> engine_drops_;
 };
 
 }  // namespace tr::net

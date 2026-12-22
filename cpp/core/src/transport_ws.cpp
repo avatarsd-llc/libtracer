@@ -206,9 +206,10 @@ struct ws_server_transport_t::session_t : slot_server_t::session_base_t {
     }
     mem::bytes_t hs_buf; /**< @brief HTTP Upgrade request accumulation. */
     /** @brief Frame ingress (ADR-0087 §1): no stream buffer, the body lands in its segment.
-     *         No read-ahead, so one read completes at most @ref kFramesPerRead frames, and a
-     *         pass stops reading once the session's egress holds a frame (#3154). */
-    frame_ingress_t<ws::kMaxClientFrameHeader, 0> ingress;
+     *         A read stops at each header, so one read completes at most @ref kFramesPerRead
+     *         frames, and a pass stops reading once the session's egress holds a frame
+     *         (#3154). */
+    frame_ingress_t<ws::kMaxClientFrameHeader> ingress;
     ws_rx_frame_t frame;         /**< @brief The header of the frame being received. */
     ws_assembler_t assembler;    /**< @brief RFC 6455 fragment reassembly. */
     peer_endpoint_t endpoint;    /**< @brief The directed facade `peer_link` returns. */
@@ -766,7 +767,8 @@ struct ws_client_transport_t::rx_t {
         handshake_t hs; /**< @brief Live while the link's phase is not `kOpen`. */
         open_t op;      /**< @brief Live once it is. */
     };
-    frame_ingress_t<ws::kMaxClientFrameHeader> ingress; /**< @brief Frame ingress. */
+    /** @brief Frame ingress. */
+    frame_ingress_t<ws::kMaxClientFrameHeader> ingress;
 };
 
 ws_client_transport_t::ws_client_transport_t(std::string_view host, std::uint16_t port,
@@ -797,7 +799,7 @@ ws_client_transport_t::ws_client_transport_t(std::string_view host, std::uint16_
     if (::getrandom(&seed, sizeof(seed), GRND_NONBLOCK) != static_cast<ssize_t>(sizeof(seed)))
         seed = 0;
     seed ^= reinterpret_cast<std::uintptr_t>(this);
-    mask_state_.store(seed, std::memory_order_relaxed);
+    mask_state_.store(static_cast<std::uint32_t>(seed ^ (seed >> 32)), std::memory_order_relaxed);
 
     rx_state_ =
         mem::make_poly<rx_t>(config.memory.state_or_default(), config.memory.state_or_default());
@@ -879,13 +881,11 @@ ws_client_transport_t::~ws_client_transport_t() {
 void ws_client_transport_t::shut_down() { shut_down_stream(); }
 
 std::uint32_t ws_client_transport_t::next_mask_key() {
-    // SplitMix64 step → a varied (non-crypto) 32-bit masking key per frame.
-    std::uint64_t z = mask_state_.fetch_add(0x9E3779B97F4A7C15ull, std::memory_order_relaxed) +
-                      0x9E3779B97F4A7C15ull;
-    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
-    z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
-    z ^= z >> 31;
-    return static_cast<std::uint32_t>(z);
+    // A Weyl step through a 32-bit integer hash → a varied (non-crypto) masking key per frame.
+    std::uint32_t z = mask_state_.fetch_add(0x9E3779B9u, std::memory_order_relaxed) + 0x9E3779B9u;
+    z = (z ^ (z >> 16)) * 0x7FEB352Du;
+    z = (z ^ (z >> 15)) * 0x846CA68Bu;
+    return z ^ (z >> 16);
 }
 
 void ws_client_transport_t::send(std::span<const std::byte> frame) {
