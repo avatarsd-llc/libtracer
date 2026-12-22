@@ -38,7 +38,7 @@ Locally, that is already fixed. Since [#830](https://github.com/avatarsd-llc/lib
 subscriber edge carries a **bound vertex slot** — `(index, generation)` — and delivery dereferences
 it instead of walking a key: `graph_t::dispatch_edge_target` tries the bound spelling first and
 falls through to `find_ptr` only when the deref refuses
-(`core/src/graph.cpp:1307`, `core/src/graph.cpp:1316-1323`). The measurement that ruled that in is
+(`cpp/core/src/graph.cpp:1307`, `cpp/core/src/graph.cpp:1316-1323`). The measurement that ruled that in is
 §3.2's: canonical terminus resolution costs **+21.3 ns per address segment** and the deref is
 **flat at 11 ns at every depth**.
 
@@ -89,7 +89,7 @@ Stated first, because this document sits between two shipped mechanisms that bot
 [RFC-0004](0004-remote-operation-addressing.md) §E.1 is **delivery compaction**: a per-**link**
 `u16` label that aliases an *established delivery route end to end*, swapped at every hop, advertised
 in-band, self-healed by `HANDLE_NACK` → re-advertise. It ships
-(`core/include/libtracer/route_handle.hpp`; `0x11`–`0x13`) and **it stays exactly as it is**.
+(`cpp/core/include/libtracer/route_handle.hpp`; `0x11`–`0x13`) and **it stays exactly as it is**.
 
 | | **§E.1 route handle** (stays) | **path label** (this RFC) |
 | --- | --- | --- |
@@ -145,7 +145,7 @@ Three costs, all of them re-paid on every frame of a flow that never changes:
 1. **The forwarder's mount descent.** Each hop strips its whole mount run and forwards the residual
    — `resolve_mount_at` folds a digest chain over the leading segments and compares candidate mount
    slots, per hop, per frame (RFC-0024 §3.1). Measured against registry size, **receiver demux costs
-   140–184 ns across fan 1–64** (`bench/bench_forward_demux.cpp`, the ADR-0061 baseline
+   140–184 ns across fan 1–64** (`cpp/bench/bench_forward_demux.cpp`, the ADR-0061 baseline
    instrument): it is not dominated by the scan, which is the point — a large part of it is the
    constant per-hop work of re-deriving a split that did not move.
 2. **The terminus residual walk.** `find_ptr` is linear in address depth at **+5.75 ns/segment**,
@@ -185,11 +185,11 @@ re-derived from the question.*
 The mechanism it transposes is in the tree today and is worth reading before the design below.
 `dispatch_edge_target` tries the bound spelling and treats a refusal as "this answer is no longer
 trustworthy", **not** as "no target" — it falls through to the canonical walk
-(`core/src/graph.cpp:1307-1323`), and it counts the fallthrough
-(`target_canonical_resolves_`, `core/src/graph.cpp:986`, `:1321`). The mint happens **once**, at
+(`cpp/core/src/graph.cpp:1307-1323`), and it counts the fallthrough
+(`target_canonical_resolves_`, `cpp/core/src/graph.cpp:986`, `:1321`). The mint happens **once**, at
 subscribe admission, after every door has decided the target key, and **failure to mint is not an
 error**: an unbound edge simply keeps the canonical spelling
-(`core/src/graph.cpp:2097-2109`). Every one of those properties reappears below as a normative
+(`cpp/core/src/graph.cpp:2097-2109`). Every one of those properties reappears below as a normative
 requirement, because each of them is what makes "drop, never mis-route" survive the extension.
 
 ### 3.3 What a label costs, in bytes
@@ -234,7 +234,7 @@ RFC ties the bound path and beats nothing it does not already beat**. The byte c
 That abstention is **retired**: §12.4's bench gate has run on the completed mint + deref pair and is
 **DISCHARGED** (see §12.4). The instrument now exists, so this RFC states what it measured — and
 what the measurement took away from it, which is the per-hop claim's generality. The evidence is
-`bench/bench_path_label.cpp` and `bench/bench_reply_leg.cpp` under the A/B protocol §12.4 fixes,
+`cpp/bench/bench_path_label.cpp` and `cpp/bench/bench_reply_leg.cpp` under the A/B protocol §12.4 fixes,
 recorded on [#1325](https://github.com/avatarsd-llc/libtracer/issues/1325) (car-5 rulings, car-7
 verdict) and [#1364](https://github.com/avatarsd-llc/libtracer/pull/1364).
 
@@ -299,7 +299,7 @@ The ruled sentence, in full:
 Three consequences for reading this document:
 
 1. **"Path element" is the model-layer term** — the canonical word for what an address is composed
-   of, and already the code's (`tr::wire::path_element_t`, `path_element_at`, `core/include/libtracer/path_element.hpp`).
+   of, and already the code's (`tr::wire::path_element_t`, `path_element_at`, `cpp/core/include/libtracer/path_element.hpp`).
    §5's title ("a per-element tag") and §5.1–§5.2's "element" were always this word; §3.3's "label
    element" and the §1 summary's "per-ELEMENT tag" are the same word, and they are now the
    *canonical* one rather than an incidental one.
@@ -443,7 +443,7 @@ has saturated" is no longer a tension with anything — it is the whole mechanis
 - **A raw pointer.** RFC-0024 §4.5's argument, unchanged and equally binding: no bounds check exists
   for a peer-supplied address, and the reference core does not even expose a raw-pointer accessor to
   a *local* caller — a vertex handle "exposes no `operator*` or raw-pointer accessor"
-  (`core/include/libtracer/graph.hpp:62`).
+  (`cpp/core/include/libtracer/graph.hpp:62`).
 - **A `u64` label (32-bit index + 32-bit generation).** Rejected on the cost model: the index would
   gain headroom above a ceiling §8's per-peer mint budget already sits far below, and the
   generation's extra 16 bits buy time against a sequence §4.3 shows is not reachable — while
@@ -460,7 +460,7 @@ has saturated" is no longer a tension with anything — it is the whole mechanis
 ### 5.1 The new arm
 
 **Normative.** The path-element encoding gains a second arm. Today a `PATH` (`0x06`) body is a
-sequence of `NAME` (`0x02`) children (`core/include/libtracer/tlv.hpp:34`, `:37`). Under this RFC an
+sequence of `NAME` (`0x02`) children (`cpp/core/include/libtracer/tlv.hpp:34`, `:37`). Under this RFC an
 element is **either** a name **or** a label, and **an element self-describes by its type code** —
 never by its position and never by a mode bit on the enclosing `PATH`.
 
@@ -509,7 +509,7 @@ PATH_LABEL (0x16, PL=0, LL=0) {
 ```
 
 - `0x16` is the next unused type code: `0x01`–`0x15` are assigned, `0x05` is a retired gap that is
-  not reused, and `0x15` is `PATH_REF_REVERSE` (`core/include/libtracer/tlv.hpp:61`, `:73`).
+  not reused, and `0x15` is `PATH_REF_REVERSE` (`cpp/core/include/libtracer/tlv.hpp:61`, `:73`).
 - `opt.PL` MUST be 0 — the body is a fixed-width scalar, not concatenated child TLVs. `opt.LL` MUST
   be 0 — a 4-byte body is three orders inside u16. Both are RFC-0024 §4.2's rules, for the identical
   reason.
@@ -616,7 +616,7 @@ reading so no implementer has to infer it.
 - **Latency — this is the whole point of the RFC.** The cost being removed is `resolve_mount_at`
   folding a digest chain over the *leading segments* and comparing candidate mount slots, per hop,
   per frame — measured at **140–184 ns of receiver demux across fan 1–64** (§3.2,
-  `bench/bench_forward_demux.cpp`). A per-segment label would replace each name with a label but
+  `cpp/bench/bench_forward_demux.cpp`). A per-segment label would replace each name with a label but
   still leave a **multi-element walk and a per-element table lookup** where a single deref belongs,
   turning an O(1) local resolution back into O(segments). The measured prize (§3.2's +21.3 ns per
   address segment, replaced by a deref **flat at 11 ns at every depth**) is a *per-segment* term:
@@ -719,7 +719,7 @@ the analogue of RFC-0024's `adopt_binding`, which must prepend the origin's own 
 Car 4 implements the forwarder and leaves the origin unwired; the vectors and the binding test
 pin the hop's emission, not the round trip. **Ruled 2026-08-24 and implemented: see amendment 8
 below** — the prepend is literal segments, the origin stands up no mint table, and
-`core/tests/path_label_origin_test.cpp` binds the round trip.
+`cpp/core/tests/path_label_origin_test.cpp` binds the round trip.
 
 #### Erratum 4 (2026-08-21) — only the reply's `src` is ever labelled; the forward leg's `src` — and therefore the reply's `dst` — is not
 
@@ -741,9 +741,9 @@ into its `src` — and a forward leg mints nothing:
 - **Minting rides the reply and only the reply**, because a request leg has not yet passed the
   terminus's gates and minting there would break §8.1's post-auth rule. The shipped forwarder reads
   the op byte for exactly this and refuses on anything that is not a `REPLY`
-  (`fwd_router_t::label_src_prefix`, `core/src/fwd_router.cpp`); its contract says the span it
+  (`fwd_router_t::label_src_prefix`, `cpp/core/src/fwd_router.cpp`); its contract says the span it
   returns is empty on *"every request leg, every bus child, every node with no injected table, and
-  every refusal"* (`core/include/libtracer/fwd_router.hpp`).
+  every refusal"* (`cpp/core/include/libtracer/fwd_router.hpp`).
 - **A forward hop grows `src` canonically**, by the inbound link's full mount run, exactly as it did
   before labels existed (`fwd_router_t::route_fwd_forward`; the same statement in
   `docs/reference/05-protocol-tlvs.md` §`0x14`: *"`src` itself is never touched by this and stays
@@ -831,7 +831,7 @@ anywhere, on any node class.
 
 **Reference implementation:** `fwd_router_t::adopt_path_label`, `fwd_router_t::label_dispatch` and
 `fwd_router_t::fall_back_on_label_refusal`, bound end-to-end by
-`core/tests/path_label_origin_test.cpp` — which is also where `fwd/fwd-label-stale`'s *"the bytes
+`cpp/core/tests/path_label_origin_test.cpp` — which is also where `fwd/fwd-label-stale`'s *"the bytes
 an origin sends"* stops being hand-built and becomes what the origin emits. The re-armed §12.4
 clause 3 measurement is recorded in §12.4 below.
 
@@ -848,7 +848,7 @@ trigger comes from a fact already in hand, never from a prediction.
 
 It also mirrors the local precedent exactly. #830 mints the edge's binding **once**, at subscribe
 admission, *"after every door has finished deciding what `s.target_key` is"*, and treats a failed
-mint as a non-event (`core/src/graph.cpp:2097-2109`). Same trigger, same non-event, one seam
+mint as a non-event (`cpp/core/src/graph.cpp:2097-2109`). Same trigger, same non-event, one seam
 outward.
 
 ### 6.3 A mint is never load-bearing
@@ -902,10 +902,10 @@ The shipped forwarder bumps on the hard events only: `release_child_label` is re
 `fwd_router_t::remove_child` (the child registration is erased and its ctx tombstoned) and from the
 tenancy-replacement path when a name is re-added over a departed tenancy — while a transport's
 own down-notifier runs `link_down`, which evicts the link's graph edges and drops §E.1's per-link
-label state and **does not touch the path-label table** (`core/src/fwd_router.cpp`). A link that
+label state and **does not touch the path-label table** (`cpp/core/src/fwd_router.cpp`). A link that
 loses its socket and self-heals keeps its path labels, which is the same property that lets
 `self_heal_link_t` be a stable routing identity whose *"subscriber edges survive a transient loss"*
-(`core/include/libtracer/self_heal_link.hpp`).
+(`cpp/core/include/libtracer/self_heal_link.hpp`).
 
 **The correction.** The departure that bumps a slot is the departure of **the vertex or tenancy the
 label stands for**: vertex retirement, connection-vertex removal, and the hard removal or
@@ -972,7 +972,7 @@ a gate would be a capability, and a label is an address.
 **Normative.** An operation arriving on a labelled path MUST evaluate `acl_allows` at the
 dereferenced vertex, for that operation's own right, exactly as the string form does. **A generation
 match authorizes nothing** — it says the vertex is the same one, never that the caller may still act
-on it (`core/include/libtracer/graph.hpp:491` states this contract for the local case in terms this
+on it (`cpp/core/include/libtracer/graph.hpp:491` states this contract for the local case in terms this
 RFC does not improve on).
 
 A label holds no authorization state of any kind, so a revoked right takes effect on the very next
@@ -1001,7 +1001,7 @@ operation over an already-minted label. There is no snapshot to go stale.
 
 **This mirrors the CAN control-map ruling** — a ceiling plus refuse-new, never eviction — and it is
 the same degrade RFC-0004 §E.1's label allocator already takes at exhaustion: return nothing, record
-nothing, send the full route, *"the full-route form that always works"* (`core/src/route_handle.cpp:259-267`). A
+nothing, send the full route, *"the full-route form that always works"* (`cpp/core/src/route_handle.cpp:259-267`). A
 mechanism whose exhaustion policy is "do what we did before this mechanism existed" cannot make a
 node worse.
 
@@ -1066,7 +1066,7 @@ per-peer ceiling — a bounded self-denial that degrades to the string path (§6
 egress and the forwarding plane, and nothing else.**
 
 The in-process fast path already meets its target. A local delivery dereferences a bound slot
-(#830, `core/src/graph.cpp:1307-1323`) and costs **62–77 ns/delivery amortized**. There is no
+(#830, `cpp/core/src/graph.cpp:1307-1323`) and costs **62–77 ns/delivery amortized**. There is no
 string re-handling left on that path to remove, `graph_t`'s read/write/await surface is unchanged by
 this RFC, and no local API grows a label parameter. A label never appears in a host-API call, never
 in a `path_t` the application constructs, and never in a local resolution — the `path_t` binding slot
@@ -1178,14 +1178,14 @@ This is the **load-bearing** one, and it is **resolved**: **saturate-and-retire,
 
 and §9.3 restates it as a conformance obligation: *"A host MUST NOT wrap a generation."* The rule is
 #603's ruling transposed, and #603 is on the record as a **misroute, not a drop**
-(`core/src/route_handle.cpp:175-177`).
+(`cpp/core/src/route_handle.cpp:175-177`).
 
 ~~**RFC-0027's 16-bit generation wraps.**~~ **The draft's 16-bit generation wrapped.** §4.3 stated
 the sequence exactly and quantified it as negligible. The draft's own analysis is what settles the
 question: *"different field, same class" is how a doc set acquires two answers to one question* —
 RFC-0024 §9.3's subject is a `PATH_REF` element's generation, a different field on a different type
 code, **but the failure class is identical** (#603's misroute, on the record as a misroute and not a
-drop, `core/src/route_handle.cpp:175-177`). A doc set that answers "MUST NOT wrap" for one
+drop, `cpp/core/src/route_handle.cpp:175-177`). A doc set that answers "MUST NOT wrap" for one
 `(slot, generation)` field and "wraps, but negligibly" for the next is a doc set an implementer gets
 wrong once.
 
@@ -1419,11 +1419,11 @@ glossary move is unblocked.** The accepted RFC adds to §Graph, addressing & API
 
 ### 12.3 Code, after acceptance
 
-`core/include/libtracer/tlv.hpp` (the type code), the label table behind the injected net-plane
+`cpp/core/include/libtracer/tlv.hpp` (the type code), the label table behind the injected net-plane
 store, the element codec, the forwarder's label branch beside `resolve_mount_at`, the reply-leg
-rewrite, and the `path_t` label cache (opaque at L1/L2, §9). Bindings (`bindings/rust`,
-`bindings/typescript`) and the Wireshark dissector (`tools/wireshark/libtracer.lua`) follow.
-Public-header changes go in `core/CHANGELOG.md`.
+rewrite, and the `path_t` label cache (opaque at L1/L2, §9). Bindings (`rust`,
+`typescript`) and the Wireshark dissector (`tools/wireshark/libtracer.lua`) follow.
+Public-header changes go in `cpp/core/CHANGELOG.md`.
 
 ### 12.4 The bench gate — normative for acceptance of the implementation
 
@@ -1523,7 +1523,7 @@ an image that never calls them, since nothing on the relay path references them.
 - **`fwd/fwd-label-terminus-reply`** (#1357) — §6.1 **point 3**: a terminus's reply whose whole
   `src` is the label standing for the residual it resolved, byte-exact against what the node
   emits. The residual half of the bullet above, and the base of the accumulation point 4
-  describes; bound by `core/tests/path_label_terminus_test.cpp` for the same reason.
+  describes; bound by `cpp/core/tests/path_label_terminus_test.cpp` for the same reason.
 - **`fwd/fwd-label-terminus-deref`** (#1363) — §7.2 at a terminus: the label of the bullet above
   **presented back**, dereferenced to the local vertex it aliases. The whole `dst` is one 7-byte
   element and there is no name beside it — 33 bytes where the string spelling costs 38 — and the
@@ -1610,7 +1610,7 @@ Labelled per the standing rule — a quantitative claim names its instrument or 
   one pinned logical CPU), one link class, and the per-hop slope is read at widths 1, 8 and 64 only.
   Nothing here prices a different core class or a real deployment's mix.
 - **The receiver-demux band (140–184 ns across fan 1–64) is measured** by
-  `bench/bench_forward_demux.cpp`, on one host, one link class. Its GENERALITY is unmeasured, and it
+  `cpp/bench/bench_forward_demux.cpp`, on one host, one link class. Its GENERALITY is unmeasured, and it
   prices *today's* hop, not the labelled one.
 - **The subscribe-path figures (43 ns at 4 links, 57 ns at 65) are measured** by #1294's four-arm
   ablation, post-#1290. They price the cost this RFC's substrate removes, not a saving this RFC

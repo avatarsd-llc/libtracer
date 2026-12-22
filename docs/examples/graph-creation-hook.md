@@ -12,7 +12,7 @@ application decides, or refuses.
 
 - **Refusal is the default everywhere.** The first write fails with `NOT_FOUND` and leaves no
   intermediate level behind. A remote `FWD{WRITE}` gets the same answer; that arm is pinned in
-  `core/tests/op_resolve_test.cpp`.
+  `cpp/core/tests/op_resolve_test.cpp`.
 - **The hook is compiled out by default.** `config_t::kCreationHooks` is `false` on every
   profile, so a lean build has no hook slot: `set_creation_hook` answers `SCHEMA_NOT_FOUND`
   and every miss stays refused. The example checks that and stops there in such a build. Set
@@ -31,7 +31,7 @@ application decides, or refuses.
 
 ## Source
 
-```{literalinclude} /core/examples/graph_creation_hook.cpp
+```{literalinclude} /cpp/core/examples/graph_creation_hook.cpp
 :language: cpp
 :linenos:
 ```

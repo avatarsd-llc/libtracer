@@ -36,45 +36,45 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, labeled]
     paths:
-      - "core/src/transport_quic.cpp"
-      - "core/include/libtracer/transport_quic.hpp"
-      - "core/src/transport_webtransport.cpp"
-      - "core/include/libtracer/transport_webtransport.hpp"
-      - "core/src/wt_h3.hpp"
-      - "core/src/msquic_endpoint.hpp"  # the shared msquic-mechanical base of both transports
-      - "core/include/libtracer/frame.hpp"  # quic/webtransport TUs decode through it
-      - "core/include/libtracer/grammar.hpp"  # the one wire grammar frame decoding walks
-      - "core/include/libtracer/length_prefix_framer.hpp"  # quic/webtransport RX reassembler
-      - "core/include/libtracer/config_reader.hpp"  # the quic factory parses its TLS keys through it
-      - "core/include/libtracer/config.hpp"  # kAllowInsecureTls gates the SPEC `insecure` key
-      - "core/tests/insecure-tls/**"  # the dev preset the second (honoured-arm) run binds
-      - "core/include/libtracer/transport.hpp"  # the receiver seam both transports implement
-      - "core/include/libtracer/receiver_slot.hpp"  # the delivery-tier slot transport.hpp embeds
-      - "core/src/transport_vertex.cpp"
-      - "core/include/libtracer/transport_vertex.hpp"
-      - "core/include/libtracer/mem_heap.hpp"  # tr::detail::try_* — the nothrow growth both TUs refuse through
-      - "core/tests/quic_test.cpp"
-      - "core/tests/webtransport_test.cpp"
-      - "core/tests/wt_interop_server.cpp"
-      - "core/tests/tsan-msquic.supp"
+      - "cpp/core/src/transport_quic.cpp"
+      - "cpp/core/include/libtracer/transport_quic.hpp"
+      - "cpp/core/src/transport_webtransport.cpp"
+      - "cpp/core/include/libtracer/transport_webtransport.hpp"
+      - "cpp/core/src/wt_h3.hpp"
+      - "cpp/core/src/msquic_endpoint.hpp"  # the shared msquic-mechanical base of both transports
+      - "cpp/core/include/libtracer/frame.hpp"  # quic/webtransport TUs decode through it
+      - "cpp/core/include/libtracer/grammar.hpp"  # the one wire grammar frame decoding walks
+      - "cpp/core/include/libtracer/length_prefix_framer.hpp"  # quic/webtransport RX reassembler
+      - "cpp/core/include/libtracer/config_reader.hpp"  # the quic factory parses its TLS keys through it
+      - "cpp/core/include/libtracer/config.hpp"  # kAllowInsecureTls gates the SPEC `insecure` key
+      - "cpp/core/tests/insecure-tls/**"  # the dev preset the second (honoured-arm) run binds
+      - "cpp/core/include/libtracer/transport.hpp"  # the receiver seam both transports implement
+      - "cpp/core/include/libtracer/receiver_slot.hpp"  # the delivery-tier slot transport.hpp embeds
+      - "cpp/core/src/transport_vertex.cpp"
+      - "cpp/core/include/libtracer/transport_vertex.hpp"
+      - "cpp/core/include/libtracer/mem_heap.hpp"  # tr::detail::try_* — the nothrow growth both TUs refuse through
+      - "cpp/core/tests/quic_test.cpp"
+      - "cpp/core/tests/webtransport_test.cpp"
+      - "cpp/core/tests/wt_interop_server.cpp"
+      - "cpp/core/tests/tsan-msquic.supp"
       - "!**/*.md" # Markdown is never an input here (core-ci.yml, DOCS-ONLY PULL REQUESTS)
       # #934 — the tight-heap gate and its out-of-process peer. Without these four entries a
       # PR that only touches the gate (or the driver, or the shared raw client they both take
       # their peer from) never runs this job at all, so the one test that proves a pre-auth
       # allocation refuses instead of aborting would go unexecuted on the PR that changed it.
-      - "core/tests/webtransport_alloc_gate_test.cpp"
-      - "core/tests/wt_peer_driver.cpp"
-      - "core/tests/raw_wt_client.hpp"
+      - "cpp/core/tests/webtransport_alloc_gate_test.cpp"
+      - "cpp/core/tests/wt_peer_driver.cpp"
+      - "cpp/core/tests/raw_wt_client.hpp"
       # #874 — the shared test runner. quic_test.cpp and webtransport_test.cpp take their
       # runner, their frame collector AND their TSan happens-before shims from test_support.hpp,
       # so a change confined to it can break both of these TUs without touching either. This
       # allowlist is the ONLY thing that decides whether they get compiled on a PR.
-      - "core/tests/test_support.hpp"
+      - "cpp/core/tests/test_support.hpp"
       # test_values.hpp is listed defensively, NOT because either quic TU includes it today —
       # neither does. It is the sibling header a future migration of these TUs would reach for.
-      - "core/tests/test_values.hpp"
-      - "core/CMakeLists.txt"
-      - "core/tests/CMakeLists.txt"
+      - "cpp/core/tests/test_values.hpp"
+      - "cpp/core/CMakeLists.txt"
+      - "cpp/core/tests/CMakeLists.txt"
       - "tools/gen-dev-cert.sh"
       - ".github/workflows/quic.yml"
   workflow_dispatch:
@@ -201,12 +201,12 @@ jobs:
         # default (release), sanitizers single_writer (asan) and tsan single_writer (tsan).
         # wt_interop_server is built, not run, so a change that breaks it still fails
         # here; wt-interop.yml runs it. Keep the -R list in step with the add_test() calls
-        # under `if(LIBTRACER_WITH_QUIC)` in core/tests/CMakeLists.txt.
+        # under `if(LIBTRACER_WITH_QUIC)` in cpp/core/tests/CMakeLists.txt.
         run: |
-          cmake -S core -B core/build-quic-${{ matrix.name }} -DBUILD_TESTING=ON \
+          cmake -S cpp/core -B cpp/core/build-quic-${{ matrix.name }} -DBUILD_TESTING=ON \
             -DLIBTRACER_WITH_QUIC=ON -DCMAKE_PREFIX_PATH="$GITHUB_WORKSPACE/msquic-install" \
             ${{ matrix.cmake_flags }}
-          cmake --build core/build-quic-${{ matrix.name }} --parallel "$BUILD_JOBS" \
+          cmake --build cpp/core/build-quic-${{ matrix.name }} --parallel "$BUILD_JOBS" \
             --target quic_test webtransport_test webtransport_alloc_gate_test \
             wt_peer_driver wt_interop_server
           # ASLR can make ASan/TSan abort in this runner; pin it off (harmless
@@ -215,9 +215,9 @@ jobs:
           # Exactly the three, so a renamed or dropped test fails here instead of quietly
           # leaving the -R list matching fewer.
           tests='^(quic|webtransport|webtransport_alloc_gate)$'
-          n=$(ctest --test-dir core/build-quic-${{ matrix.name }} -R "$tests" -N | sed -n 's/^Total Tests: //p')
+          n=$(ctest --test-dir cpp/core/build-quic-${{ matrix.name }} -R "$tests" -N | sed -n 's/^Total Tests: //p')
           [ "$n" = 3 ] || { echo "::error::expected the module's 3 tests to match, found ${n:-none}; update the -R list"; exit 1; }
-          setarch "$(uname -m)" -R ctest --test-dir core/build-quic-${{ matrix.name }} \
+          setarch "$(uname -m)" -R ctest --test-dir cpp/core/build-quic-${{ matrix.name }} \
             -R "$tests" --output-on-failure
 
       - name: QUIC + WebTransport tests under kAllowInsecureTls (release only)
@@ -226,14 +226,14 @@ jobs:
         # two tests runs too. Only the two test targets (and what they link) are built.
         if: matrix.name == 'release'
         run: |
-          cmake -S core -B core/build-quic-insecure-tls -DBUILD_TESTING=ON \
+          cmake -S cpp/core -B cpp/core/build-quic-insecure-tls -DBUILD_TESTING=ON \
             -DLIBTRACER_WITH_QUIC=ON -DCMAKE_PREFIX_PATH="$GITHUB_WORKSPACE/msquic-install" \
             -DCMAKE_BUILD_TYPE=RelWithDebInfo \
-            -DCMAKE_CXX_FLAGS="-I$PWD/core/tests/insecure-tls"
-          cmake --build core/build-quic-insecure-tls --parallel "$BUILD_JOBS" \
+            -DCMAKE_CXX_FLAGS="-I$PWD/cpp/core/tests/insecure-tls"
+          cmake --build cpp/core/build-quic-insecure-tls --parallel "$BUILD_JOBS" \
             --target quic_test webtransport_test
           export LD_LIBRARY_PATH="$GITHUB_WORKSPACE/msquic-install/lib:${LD_LIBRARY_PATH:-}"
-          setarch "$(uname -m)" -R ctest --test-dir core/build-quic-insecure-tls \
+          setarch "$(uname -m)" -R ctest --test-dir cpp/core/build-quic-insecure-tls \
             -R '^(quic|webtransport)$' --output-on-failure
       - name: Compiler cache statistics (this job)
         # Hit rate of THIS job only (the stats log is per job). Absent on the hosted route.

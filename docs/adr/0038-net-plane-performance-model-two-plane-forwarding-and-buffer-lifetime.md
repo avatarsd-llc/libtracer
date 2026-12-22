@@ -90,7 +90,7 @@ L0↔L1 contract"* (`tr::mem` ↔ `tr::view`). It never reaches L4 or L5.
 
 **The rule is real; only the citation is wrong.** Its actual sources are:
 
-- **`core/include/libtracer/vertex.hpp`**, which says in its own words *"an opaque view, so L4
+- **`cpp/core/include/libtracer/vertex.hpp`**, which says in its own words *"an opaque view, so L4
   never depends on `tr::net`"* — the sentence §3b.1 quotes. The quote is accurate.
 - **§3b.1 itself**, which is where the L4↔L5 application of ADR-0016's principle is first stated
   and reasoned. ADR-0038 is the authority for this rule, not a document citing one.
@@ -121,9 +121,9 @@ which took the citation from this document, and in `child_registry.hpp`'s header
 §Consequences repeats it, retracting ADR-0037's invariant #3 in favour of "`dst`-monotonicity +
 a stateless segment cap on FWD".
 
-**No such cap exists.** `grep -rn 'MAX_HOPS\|hop_count\|kMaxHops' core/` matches no source file —
-only CHANGELOG history from the retired `ROUTER` machinery, an unrelated `byteorder.hpp` comment,
-and `core/README.md`, which states the opposite of this ADR as settled: *"loop-free by
+**No such cap exists.** `grep -rn 'MAX_HOPS\|hop_count\|kMaxHops' cpp/core/` matches no source file
+— only CHANGELOG history from the retired `ROUTER` machinery, an unrelated `byteorder.hpp` comment,
+and `cpp/core/README.md`, which states the opposite of this ADR as settled: *"loop-free by
 construction, no dedup, no `hop_count`"*. It was specified here and never implemented.
 
 **And it must not be implemented**, which is why this is a retraction rather than a defect report.

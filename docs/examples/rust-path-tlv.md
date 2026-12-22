@@ -14,12 +14,12 @@ body is the RFC-0018 packed form: a length byte, then the segment's bytes, repea
 
 ## Source
 
-```{literalinclude} /bindings/rust/examples/path_tlv.rs
+```{literalinclude} /rust/examples/path_tlv.rs
 :language: rust
 :linenos:
 ```
 
-Run it from `bindings/rust/`:
+Run it from `rust/`:
 
 ```console
 $ cargo run --example path_tlv

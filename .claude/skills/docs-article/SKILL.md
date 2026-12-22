@@ -132,7 +132,7 @@ recorded here.
   implementation, such as transport framing, cite the v1 §1 carve-out plus any annex that
   applies (reference 23 for Noise), and say in words that the rest is not normative.
 - `**Exercised by:**` names each conformance vector by its own name
-  (`` `batch-time-roundtrip` ``) or its directory under `tests/conformance/vectors/v1/`, never
+  (`` `batch-time-roundtrip` ``) or its directory under `conformance/vectors/v1/`, never
   a bare category such as `framing`, and each test by its file stem; each one must exist. This
   is rule `exercised-by`.
 

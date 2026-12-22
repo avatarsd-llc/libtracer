@@ -1,7 +1,7 @@
 # The configuration space
 
 > **Scope:** the build configuration of the C++23 reference implementation under
-> [`core/`](https://github.com/avatarsd-llc/libtracer/tree/main/core/) — which knobs exist, what each costs on a given target, and
+> [`cpp/core/`](https://github.com/avatarsd-llc/libtracer/tree/main/cpp/core/) — which knobs exist, what each costs on a given target, and
 > which constants are not knobs. **Not the standard:** the [spec](../../spec/v1.md) constrains
 > bytes on the wire, not build systems, and a second implementer needs none of this. Every
 > number here is a measurement with its target and flags named. Standard-level companions:
@@ -31,8 +31,8 @@ A knob is a constant or an alias, so a wrong value is a compile error in the bui
 rather than a silent behavioural fork between translation units.
 
 The sizes and policies are members of **one named type**, `default_config_t`
-(`core/include/libtracer/config.hpp:default_config_t`), bound once by `using config_t = default_config_t;`
-(`core/include/libtracer/config.hpp:config_t`). An application declares its own by inheriting and overriding what differs (`core/include/libtracer/config.hpp:struct my_node_config_t : default_config_t {`):
+(`cpp/core/include/libtracer/config.hpp:default_config_t`), bound once by `using config_t = default_config_t;`
+(`cpp/core/include/libtracer/config.hpp:config_t`). An application declares its own by inheriting and overriding what differs (`cpp/core/include/libtracer/config.hpp:struct my_node_config_t : default_config_t {`):
 
 ```cpp
 struct my_node_config_t : tr::graph::default_config_t {
@@ -43,7 +43,7 @@ using config_t = my_node_config_t;
 
 Inheriting means a knob added later does not break the preset — it inherits the new default
 rather than failing to compile. The rest of the library names the derived spellings re-exported
-below the traits type (`core/include/libtracer/config.hpp:config_t`), each of which is exactly its traits member, so introducing
+below the traits type (`cpp/core/include/libtracer/config.hpp:config_t`), each of which is exactly its traits member, so introducing
 `config_t` moved no call site.
 
 It is **bound once, not threaded as a template parameter**, and
@@ -107,7 +107,7 @@ full node.
 | `LIBTRACER_WITH_QUIC` | `libtracer_quic` (needs msquic) | none | off by default |
 
 `LIBTRACER_WITH_CUDA` is **gone** (#1381): the GPU backend is a tier module with its own CMake
-project, `backends/cuda/`, so "do I want it" is answered by whether you configure that directory
+project, `cpp/backends/cuda/`, so "do I want it" is answered by whether you configure that directory
 and link `libtracer_cuda` — not by a core option, and not by a compile definition that used to
 reach every consumer TU of a CUDA-enabled build. It plugs into core through
 `tr::mem::register_device_backend`, the memory layer's mirror of `register_transport_type`.
@@ -128,7 +128,7 @@ on lwIP), and dials with the IDF-native `esp_ws_client_link_t`, so no `ws_dial` 
 registered there and a `kind=ws` dial SPEC answers `SCHEMA_NOT_FOUND`; the `linux` target and
 every non-IDF build get core's portable pair. This is still selection-by-which-TU-compiles,
 the same rule as `socketcan_link.cpp` versus its stub. See
-[the ESP-IDF integration README](https://github.com/avatarsd-llc/libtracer/blob/main/integrations/esp-idf/README.md).
+[the ESP-IDF integration README](https://github.com/avatarsd-llc/libtracer/blob/main/cpp/integrations/esp-idf/README.md).
 
 ### The one module that is not a TU list — `kBusLinks`
 
@@ -157,7 +157,7 @@ router never installed.
 
 The RFC-0014 §4 S5 link-liveness engine is the third shape, and the one this space did not have
 before [#1470](https://github.com/avatarsd-llc/libtracer/issues/1470): it *does* have a TU of its
-own (`core/src/self_heal_link.cpp`), so it is dropped by a build switch like every other module —
+own (`cpp/core/src/self_heal_link.cpp`), so it is dropped by a build switch like every other module —
 and it *also* needs a configuration member, because the one place it is minted sits inside
 `transport_vertex.cpp`, a TU every net-plane node compiles. Without the member, dropping the TU
 is a link error rather than a trim.
@@ -173,7 +173,7 @@ reporter's C6 measurement: **4,336 B** of reachable `self_heal_link_t` symbols, 
 `.dram0.bss`. Both halves default OFF since v0.17.0
 ([#1670](https://github.com/avatarsd-llc/libtracer/issues/1670), re-ruling #1548's default): an
 opt-in turns the switch on AND binds `kSelfHealLinks = true`, which the core test build and
-`bench/` do and the Kconfig symbol does in one step.
+`cpp/bench/` do and the Kconfig symbol does in one step.
 
 Closing it is a **refusal, never a silent downgrade**, on the same principle as the bus tier:
 `register_transport_type` does not catalogue a `self_heal_dial` kind on such a build (so a `SPEC`
@@ -192,7 +192,7 @@ The minimum-feature module set — `frame`, `tlv_arena`, `backend_set`, `mem_poo
 `--specs=nano.specs` (`tools/cortexm0_footprint.py:REQUIRED_MODULES = (` for the module list, `tools/cortexm0_footprint.py:cxx_flags = [` for the
 compile flags, `tools/cortexm0_footprint.py:"--specs=nano.specs"` for the link spec). One committed sentinel
 measures against it: `tools/cortexm0_footprint.py`, driven by `.github/workflows/footprint-cortexm0.yml`
-over the `core/tests/footprint/sentinel_node.cpp` fixture. A second tool, `tools/esp_size_gate.py`,
+over the `cpp/core/tests/footprint/sentinel_node.cpp` fixture. A second tool, `tools/esp_size_gate.py`,
 *reports* the component's flash and static-RAM contribution to the esp32c3/c6 **full-node** image
 (all socket transports plus CAN — far more than the required modules) without setting a ceiling on
 either: that image is one deployment's composition, not a budget the library owes, and a ceiling
@@ -218,59 +218,59 @@ below names the member; a knob the fragment does not state keeps the default bes
 
 The **ESP-IDF column is that component's fragment**: it derives its knobs from its Kconfig
 values and chip facts and writes them into a generated `libtracer/config_override.hpp`, listed
-ahead of `core/include` on the component's include path. Everything the column calls *inherited*
+ahead of `cpp/core/include` on the component's include path. Everything the column calls *inherited*
 is a knob the fragment does not state at all (#1244).
 
 | knob | kind | default | ESP-IDF |
 | --- | --- | --- | --- |
-| `kVertexLockStripes` (`config.hpp:default_config_t::kVertexLockStripes`) | count | 16 | menuconfig `CONFIG_LIBTRACER_VERTEX_LOCK_STRIPES` (`integrations/esp-idf/libtracer/CMakeLists.txt:set(LIBTRACER_VERTEX_LOCK_STRIPES ${CONFIG_LIBTRACER_VERTEX_LOCK_STRIPES})`) |
-| `kCacheLineBytes` (`config.hpp:default_config_t::kCacheLineBytes`) | padding width | 64 | derived from `CONFIG_FREERTOS_UNICORE`, not exposed (`integrations/esp-idf/libtracer/CMakeLists.txt:if(CONFIG_FREERTOS_UNICORE)`) |
+| `kVertexLockStripes` (`config.hpp:default_config_t::kVertexLockStripes`) | count | 16 | menuconfig `CONFIG_LIBTRACER_VERTEX_LOCK_STRIPES` (`cpp/integrations/esp-idf/libtracer/CMakeLists.txt:set(LIBTRACER_VERTEX_LOCK_STRIPES ${CONFIG_LIBTRACER_VERTEX_LOCK_STRIPES})`) |
+| `kCacheLineBytes` (`config.hpp:default_config_t::kCacheLineBytes`) | padding width | 64 | derived from `CONFIG_FREERTOS_UNICORE`, not exposed (`cpp/integrations/esp-idf/libtracer/CMakeLists.txt:if(CONFIG_FREERTOS_UNICORE)`) |
 | `kCrc32cSlices` (`config.hpp:default_config_t::kCrc32cSlices`) | table count | 8 — the portable CRC-32C fold's tables: slice-by-8 (8 KiB) or 1, the single 1 KiB Sarwate table a NARROW node binds (the Cortex-M0 sentinel does). Indicative host figure, one run: 1.1 / 2.3 / 2.2 GB/s at 64 B / 1 KiB / 16 KiB for 8, 0.33 / 0.40 / 0.44 GB/s for 1. A hardware-CRC CPU reads neither (#2116) | inherited — 8 |
 | `kHazardReaderSlots` (`config.hpp:default_config_t::kHazardReaderSlots`) | count | 64 | inherited — unused on a chip, which binds the single-writer slot and never builds the domain |
-| `kEdgePinSlots` (`config.hpp:default_config_t::kEdgePinSlots`) | count | 32 | set to 8 (`integrations/esp-idf/libtracer/CMakeLists.txt:set(LIBTRACER_EDGE_PIN_SLOTS 8)`) |
-| `kParkStripes` (`config.hpp:default_config_t::kParkStripes`) | count | 8 — stripes in the park table `park_wait` / `park_wake` sleep on, each one mutex and one condition variable in `.bss`, about 100 B a stripe on esp32c6 (#2507) | menuconfig `CONFIG_LIBTRACER_PARK_STRIPES`, 4 on a single-core chip and 8 otherwise (`integrations/esp-idf/libtracer/CMakeLists.txt:set(LIBTRACER_PARK_STRIPES ${CONFIG_LIBTRACER_PARK_STRIPES})`) |
+| `kEdgePinSlots` (`config.hpp:default_config_t::kEdgePinSlots`) | count | 32 | set to 8 (`cpp/integrations/esp-idf/libtracer/CMakeLists.txt:set(LIBTRACER_EDGE_PIN_SLOTS 8)`) |
+| `kParkStripes` (`config.hpp:default_config_t::kParkStripes`) | count | 8 — stripes in the park table `park_wait` / `park_wake` sleep on, each one mutex and one condition variable in `.bss`, about 100 B a stripe on esp32c6 (#2507) | menuconfig `CONFIG_LIBTRACER_PARK_STRIPES`, 4 on a single-core chip and 8 otherwise (`cpp/integrations/esp-idf/libtracer/CMakeLists.txt:set(LIBTRACER_PARK_STRIPES ${CONFIG_LIBTRACER_PARK_STRIPES})`) |
 | `kGuardStripes` (`config.hpp:default_config_t::kGuardStripes`) | count | 64 — locks in the host guard's stripe table, `kGuardStripes × kCacheLineBytes` of `.bss` (#1716); read only where `guard_t` keeps its default | inherited — read only on `linux`; a chip binds its own `guard_t` |
-| `kInlineFanout` (`config.hpp:default_config_t::kInlineFanout`) | count | 8 — subscribers a publish snapshots on its own stack before it falls back to a wider frame; tuning, not a limit (#1708) | 2 on a chip, 8 on `linux` (`integrations/esp-idf/libtracer/CMakeLists.txt:set(LIBTRACER_INLINE_FANOUT 2)`) |
+| `kInlineFanout` (`config.hpp:default_config_t::kInlineFanout`) | count | 8 — subscribers a publish snapshots on its own stack before it falls back to a wider frame; tuning, not a limit (#1708) | 2 on a chip, 8 on `linux` (`cpp/integrations/esp-idf/libtracer/CMakeLists.txt:set(LIBTRACER_INLINE_FANOUT 2)`) |
 | `kDeferredReleaseSlots` (`config.hpp:default_config_t::kDeferredReleaseSlots`) | count | 16 — retirements the QSBR domain holds while it waits for a grace period (ADR-0080) | inherited — 16 |
 | `kQsbrParticipants` (`config.hpp:default_config_t::kQsbrParticipants`) | count | `kEdgePinSlots` — threads that may take part in the QSBR grace period at once (#1376) | inherited — follows `kEdgePinSlots`, so 8 |
 | `kDeviceBackendSlots` (`config.hpp:default_config_t::kDeviceBackendSlots`) | count | 2 — `DEVICE`-space memory backends that may register a transfer hook (#1381) | inherited — 2 |
 | `kMaxAwaitsPerLink` (`config.hpp:default_config_t::kMaxAwaitsPerLink`) | count | 8 — deferred remote AWAITs one link may hold; one more is answered `BACKPRESSURE` (ADR-0084, #2902) | inherited — 8 |
-| `kParkEntries` (`config.hpp:default_config_t::kParkEntries`) | count | 1,024 — slots the graph's retire park may hold between two `graph_t::collect()` calls | menuconfig `CONFIG_LIBTRACER_PARK_ENTRIES`, default 64 (`integrations/esp-idf/libtracer/CMakeLists.txt:set(LIBTRACER_PARK_ENTRIES ${CONFIG_LIBTRACER_PARK_ENTRIES})`) |
-| `kReadBudget` (`config.hpp:default_config_t::kReadBudget`) | count | 0 — off and compiled away; otherwise the READs one session may send in a run while another session reads, after which a READ is answered `BACKPRESSURE` (#2774) | menuconfig `CONFIG_LIBTRACER_READ_BUDGET`, default 0 (`integrations/esp-idf/libtracer/CMakeLists.txt:set(LIBTRACER_READ_BUDGET ${CONFIG_LIBTRACER_READ_BUDGET})`) |
+| `kParkEntries` (`config.hpp:default_config_t::kParkEntries`) | count | 1,024 — slots the graph's retire park may hold between two `graph_t::collect()` calls | menuconfig `CONFIG_LIBTRACER_PARK_ENTRIES`, default 64 (`cpp/integrations/esp-idf/libtracer/CMakeLists.txt:set(LIBTRACER_PARK_ENTRIES ${CONFIG_LIBTRACER_PARK_ENTRIES})`) |
+| `kReadBudget` (`config.hpp:default_config_t::kReadBudget`) | count | 0 — off and compiled away; otherwise the READs one session may send in a run while another session reads, after which a READ is answered `BACKPRESSURE` (#2774) | menuconfig `CONFIG_LIBTRACER_READ_BUDGET`, default 0 (`cpp/integrations/esp-idf/libtracer/CMakeLists.txt:set(LIBTRACER_READ_BUDGET ${CONFIG_LIBTRACER_READ_BUDGET})`) |
 | `kCanLearnedBindings` (`config.hpp:default_config_t::kCanLearnedBindings`) | count | 32,760 (8 × 4,095) — learned `id ↔ path` bindings one CAN link holds (#2203) | inherited |
 | `kMaxVertexBytes64` / `kMaxVertexBytes32` (`config.hpp:default_config_t::kMaxVertexBytes64` / `config.hpp:default_config_t::kMaxVertexBytes32`) | RAM ratchet | 64 / 40 | the preset — deliberately not overridable |
 | `kSizeClasses` (`config.hpp:default_config_t::kSizeClasses`) | size-class table | 81 rows: 16–128 B by 16, then eight per doubling to 64 KiB, then 64 KiB plus a 48 B segment header — the host slab pool's classes (#1777, #1990), and the static arena's where there is no slab pool (#1783) | inherited — the static arena's classes |
-| `kSlabPool` (`config.hpp:default_config_t::kSlabPool`) | allocator choice | `true` — the host default root is a slab pool with value, table and net sub-pools (#1777); `false` makes it a static arena of `kArenaBytes`, with no heap (#1783) | `false`, the static arena (`integrations/esp-idf/libtracer/CMakeLists.txt:static constexpr bool kSlabPool = false`) |
-| `kArenaBytes` (`config.hpp:default_config_t::kArenaBytes`) | size | 32,768 — the static arena behind the MCU default root, read only where `kSlabPool` is `false` (#1783); its free-list heads cover only the size classes no larger than it, and 0 compiles no arena at all and makes the platform heap the default root (`tr::mem::kHeapRoot`, #2090) | menuconfig `CONFIG_LIBTRACER_ARENA_BYTES` (0 via `CONFIG_LIBTRACER_DEFAULT_ROOT_HEAP`), 32,768 on a chip and 262,144 on `linux` (`integrations/esp-idf/libtracer/CMakeLists.txt:set(LIBTRACER_ARENA_BYTES ${CONFIG_LIBTRACER_ARENA_BYTES})`) |
-| `kRxMaxSegment` (`config.hpp:default_config_t::kRxMaxSegment`) | size | 16 MiB — the receive-source capacity of a heap-rooted build (`tr::mem::kHeapRoot`): the largest receive segment its default rx backend draws, which `heap_backend_t::max_segment_size()` answers there. A frame above it is a resource refusal, nothing is drawn and the peer is not told: a TCP link reads it past and counts `dropped_rx`, a UDP link refuses the datagram whole and counts `malformed_rx`, a WebSocket link's cap is the smaller of its `max_frame` and this value, so the frame is `malformed_rx` and the connection fails. Not a protocol limit; read nowhere else | menuconfig `CONFIG_LIBTRACER_RX_MAX_SEGMENT`, 32,768 (floor 2,048, above UDP's 1,472-byte default cap), read only with `CONFIG_LIBTRACER_DEFAULT_ROOT_HEAP` (`integrations/esp-idf/libtracer/CMakeLists.txt:set(LIBTRACER_RX_MAX_SEGMENT ${CONFIG_LIBTRACER_RX_MAX_SEGMENT})`) |
+| `kSlabPool` (`config.hpp:default_config_t::kSlabPool`) | allocator choice | `true` — the host default root is a slab pool with value, table and net sub-pools (#1777); `false` makes it a static arena of `kArenaBytes`, with no heap (#1783) | `false`, the static arena (`cpp/integrations/esp-idf/libtracer/CMakeLists.txt:static constexpr bool kSlabPool = false`) |
+| `kArenaBytes` (`config.hpp:default_config_t::kArenaBytes`) | size | 32,768 — the static arena behind the MCU default root, read only where `kSlabPool` is `false` (#1783); its free-list heads cover only the size classes no larger than it, and 0 compiles no arena at all and makes the platform heap the default root (`tr::mem::kHeapRoot`, #2090) | menuconfig `CONFIG_LIBTRACER_ARENA_BYTES` (0 via `CONFIG_LIBTRACER_DEFAULT_ROOT_HEAP`), 32,768 on a chip and 262,144 on `linux` (`cpp/integrations/esp-idf/libtracer/CMakeLists.txt:set(LIBTRACER_ARENA_BYTES ${CONFIG_LIBTRACER_ARENA_BYTES})`) |
+| `kRxMaxSegment` (`config.hpp:default_config_t::kRxMaxSegment`) | size | 16 MiB — the receive-source capacity of a heap-rooted build (`tr::mem::kHeapRoot`): the largest receive segment its default rx backend draws, which `heap_backend_t::max_segment_size()` answers there. A frame above it is a resource refusal, nothing is drawn and the peer is not told: a TCP link reads it past and counts `dropped_rx`, a UDP link refuses the datagram whole and counts `malformed_rx`, a WebSocket link's cap is the smaller of its `max_frame` and this value, so the frame is `malformed_rx` and the connection fails. Not a protocol limit; read nowhere else | menuconfig `CONFIG_LIBTRACER_RX_MAX_SEGMENT`, 32,768 (floor 2,048, above UDP's 1,472-byte default cap), read only with `CONFIG_LIBTRACER_DEFAULT_ROOT_HEAP` (`cpp/integrations/esp-idf/libtracer/CMakeLists.txt:set(LIBTRACER_RX_MAX_SEGMENT ${CONFIG_LIBTRACER_RX_MAX_SEGMENT})`) |
 | `kSlabBytes` (`config.hpp:default_config_t::kSlabBytes`) | size | 65,536 — the base slab | inherited — unused on a chip |
 | `kSlabClassCap` (`config.hpp:default_config_t::kSlabClassCap`) | count | 2 — fully free slabs a class keeps | inherited — unused on a chip |
-| `kThreadStackArenaBytes` (`config.hpp:default_config_t::kThreadStackArenaBytes`) | size | 0 — none; otherwise the static thread-stack region behind `tr::mem::stack_source()` on a build whose `kSlabPool` is `false` (#2288) | derived: menuconfig `CONFIG_LIBTRACER_THREAD_STACKS` (4 on a chip, 0 on `linux` or with the heap root) × (the pthread default stack + 640 B) (`integrations/esp-idf/libtracer/CMakeLists.txt:math(EXPR LIBTRACER_THREAD_STACK_ARENA_BYTES`) |
+| `kThreadStackArenaBytes` (`config.hpp:default_config_t::kThreadStackArenaBytes`) | size | 0 — none; otherwise the static thread-stack region behind `tr::mem::stack_source()` on a build whose `kSlabPool` is `false` (#2288) | derived: menuconfig `CONFIG_LIBTRACER_THREAD_STACKS` (4 on a chip, 0 on `linux` or with the heap root) × (the pthread default stack + 640 B) (`cpp/integrations/esp-idf/libtracer/CMakeLists.txt:math(EXPR LIBTRACER_THREAD_STACK_ARENA_BYTES`) |
 | `kUdpStackScratchBytes` (`config.hpp:default_config_t::kUdpStackScratchBytes`) | size | 0 — never; otherwise the largest `max_frame` a borrowing UDP link receives on its thread's stack (#2142) | inherited — 0 |
 | `kMaxTlvBytes` (`config.hpp:default_config_t::kMaxTlvBytes`) | size | 16 MiB — the largest TLV `length` a header may declare; above it is `tr::frame::invalid` on every header. A NARROW build may lower it, never below `0xFFFF` | inherited — 16 MiB |
 | `kPathChainBytes` (`config.hpp:default_config_t::kPathChainBytes`) | size | 40 — a path object's chain cache, in bytes of packed chain body (RFC-0030 §5.4) | inherited — 40 |
-| `kWsPendingMaxMessage` (`config.hpp:default_config_t::kWsPendingMaxMessage`) | size | 4,096 — most a WebSocket server session not yet admitted may assemble as one message | menuconfig `CONFIG_LIBTRACER_WS_SERVER_PENDING_MAX_MESSAGE`, default 4,096 (`integrations/esp-idf/libtracer/CMakeLists.txt:set(LIBTRACER_WS_PENDING_MAX_MESSAGE ${CONFIG_LIBTRACER_WS_SERVER_PENDING_MAX_MESSAGE})`) |
+| `kWsPendingMaxMessage` (`config.hpp:default_config_t::kWsPendingMaxMessage`) | size | 4,096 — most a WebSocket server session not yet admitted may assemble as one message | menuconfig `CONFIG_LIBTRACER_WS_SERVER_PENDING_MAX_MESSAGE`, default 4,096 (`cpp/integrations/esp-idf/libtracer/CMakeLists.txt:set(LIBTRACER_WS_PENDING_MAX_MESSAGE ${CONFIG_LIBTRACER_WS_SERVER_PENDING_MAX_MESSAGE})`) |
 | `kCanMaxMessageBytes` (`config.hpp:default_config_t::kCanMaxMessageBytes`) | size | 65,536 — the longest message one CAN link reassembles (#2258) | inherited |
 | `kCanRxInflightBytes` (`config.hpp:default_config_t::kCanRxInflightBytes`) | size | 2 × (65,536 + 1,024) — reassembly bytes one CAN link holds across its open groups (#2258) | inherited |
-| `kWsAuthWindow` (`config.hpp:default_config_t::kWsAuthWindow`) | deadline | 10,000 — how long a WebSocket server session may stay pending, in the units of the `now` the application passes to `sweep`; the server reads no clock | menuconfig `CONFIG_LIBTRACER_WS_SERVER_AUTH_WINDOW_MS`, default 10,000 ms (`integrations/esp-idf/libtracer/CMakeLists.txt:set(LIBTRACER_WS_AUTH_WINDOW_MS ${CONFIG_LIBTRACER_WS_SERVER_AUTH_WINDOW_MS})`) |
+| `kWsAuthWindow` (`config.hpp:default_config_t::kWsAuthWindow`) | deadline | 10,000 — how long a WebSocket server session may stay pending, in the units of the `now` the application passes to `sweep`; the server reads no clock | menuconfig `CONFIG_LIBTRACER_WS_SERVER_AUTH_WINDOW_MS`, default 10,000 ms (`cpp/integrations/esp-idf/libtracer/CMakeLists.txt:set(LIBTRACER_WS_AUTH_WINDOW_MS ${CONFIG_LIBTRACER_WS_SERVER_AUTH_WINDOW_MS})`) |
 | `acl_policy_t` (`config.hpp:default_config_t::acl_policy_t`) | policy type | `allow_only_policy_t` | inherited — the full policy is not selectable |
-| `lkv_slot_t` (`config.hpp:default_config_t::lkv_slot_t`) | policy type | `single_writer_slot_t` | `single_writer_slot_t` on every chip, with `guard_t = tr::esp::critical_guard_t`; inherited on `linux` (`integrations/esp-idf/libtracer/CMakeLists.txt:if(LIBTRACER_SPIN_WAIT_SAFE)`) |
+| `lkv_slot_t` (`config.hpp:default_config_t::lkv_slot_t`) | policy type | `single_writer_slot_t` | `single_writer_slot_t` on every chip, with `guard_t = tr::esp::critical_guard_t`; inherited on `linux` (`cpp/integrations/esp-idf/libtracer/CMakeLists.txt:if(LIBTRACER_SPIN_WAIT_SAFE)`) |
 | `reclaim_policy_t` (`config.hpp:default_config_t::reclaim_policy_t`) | policy type | `reclaim_qsbr_t` on every target, a single-core RTOS included; `reclaim_strict_t` is the opt-out for NARROW bare metal with no preemption and no second core, and is independent of `lkv_slot_t` | inherited — every chip build runs FreeRTOS, which preempts, so it keeps QSBR |
 | `guard_t` (`config.hpp:default_config_t::guard_t`) | policy type | `mutex_guard_t`, striped by `kGuardStripes` — the target's one critical-section type, around the LKV slot's swap and as the default `Sync` of `synchronized_pool_t` | `tr::esp::critical_guard_t` on every chip; inherited on `linux` |
 | `sync_t` (`config.hpp:default_config_t::sync_t`) | policy type | `std_sync_t` — the blocking mutex, shared mutex and condition variable (#2454) | `tr::esp::static_sync_t` on every chip; inherited on `linux` |
 | `fault_sink_t` (`config.hpp:default_config_t::fault_sink_t`) | policy type | `stderr_fault_sink_t` — where a setup-time sizing fault is reported before core aborts (#1885) | inherited |
 | `frame_observer_t` (`config.hpp:default_config_t::frame_observer_t`) | policy type | `no_frame_observer_t` — told the arrival link's name of each inbound frame before routing (#2580) | bound only when the project sets both `LIBTRACER_FRAME_OBSERVER_HEADER` and `LIBTRACER_FRAME_OBSERVER_TYPE` |
 | `kDefaultShareHint` (`config.hpp:default_config_t::kDefaultShareHint`) | policy value | `DEFAULT` — the copy-or-share hint of a vertex that declares none (RFC-0022 Amendment 3, #2226) | menuconfig `CONFIG_LIBTRACER_DEFAULT_SHARE_HINT`, default `DEFAULT` |
-| `kSingleCore` (`config.hpp:default_config_t::kSingleCore`) | target fact | `false` — fails safe; true makes the QSBR bracket's fences compiler barriers (ADR-0080 Amendment 1 §2, #2126) | derived from `CONFIG_FREERTOS_UNICORE` on a chip, `false` on `linux` (`integrations/esp-idf/libtracer/CMakeLists.txt:set(LIBTRACER_SINGLE_CORE true)`) |
-| `kSpinWaitSafe` (`config.hpp:inline constexpr bool kSpinWaitSafe`) | target fact | `true` | derived from `IDF_TARGET` — `false` on every chip, `true` on `linux` (`integrations/esp-idf/libtracer/CMakeLists.txt:set(LIBTRACER_SPIN_WAIT_SAFE true)`) |
+| `kSingleCore` (`config.hpp:default_config_t::kSingleCore`) | target fact | `false` — fails safe; true makes the QSBR bracket's fences compiler barriers (ADR-0080 Amendment 1 §2, #2126) | derived from `CONFIG_FREERTOS_UNICORE` on a chip, `false` on `linux` (`cpp/integrations/esp-idf/libtracer/CMakeLists.txt:set(LIBTRACER_SINGLE_CORE true)`) |
+| `kSpinWaitSafe` (`config.hpp:inline constexpr bool kSpinWaitSafe`) | target fact | `true` | derived from `IDF_TARGET` — `false` on every chip, `true` on `linux` (`cpp/integrations/esp-idf/libtracer/CMakeLists.txt:set(LIBTRACER_SPIN_WAIT_SAFE true)`) |
 | `kCxxExceptions` (`config.hpp:default_config_t::kCxxExceptions`) | target fact | `true` — the runtime reports an exhausted heap by a throw the nothrow `operator new` catches; picks how `heap_source_t` draws | derived from `CONFIG_COMPILER_CXX_EXCEPTIONS` |
 | `kQsbrAsymmetricFence` (`config.hpp:default_config_t::kQsbrAsymmetricFence`) | target fact | `false` — when true, a frame bracket enters with a plain store and the reclaim side issues `membarrier(2)` | inherited — `false` |
 | `kListedWaitSources` (`config.hpp:default_config_t::kListedWaitSources`) | target fact | `false` — when true, each wait source carries its own link in the lwIP wait adapter's list (#2147, receiver pays) | `true` on a chip that builds a socket transport (the `poll` adapter), `false` on `linux` |
 | `kBusLinks` (`config.hpp:default_config_t::kBusLinks`) | module presence | `false` — opt-in since v0.17.0 (#1670) | menuconfig `CONFIG_LIBTRACER_BUS_LINKS`, default `n`; CAN is offered only with it |
-| `kSelfHealLinks` (`config.hpp:default_config_t::kSelfHealLinks`) | module presence | `false` — opt-in since v0.17.0 (#1670) | menuconfig `CONFIG_LIBTRACER_SELF_HEAL_LINKS`, default `n` (`integrations/esp-idf/libtracer/CMakeLists.txt:set(LIBTRACER_SELF_HEAL_LINKS true)`) |
-| `kInstrumentCounters` (`config.hpp:default_config_t::kInstrumentCounters`) | instrumentation | `false` — compiled out | menuconfig `CONFIG_LIBTRACER_INSTRUMENT_COUNTERS`, default `n`; set only by the `delivery_bench` example (#3185). On the host, the core test build and `bench/`'s `LIBTRACER_INSTRUMENT_COUNTERS` bind it (#1664) |
-| `kFaultInjection` (`config.hpp:default_config_t::kFaultInjection`) | instrumentation | `false` — compiled out | inherited — only the core test build binds it, through `core/tests/instrumented/` (#1719) |
-| `kAllowInsecureTls` (`config.hpp:default_config_t::kAllowInsecureTls`) | capability | `false` — a SPEC `insecure` key is refused | inherited — only the `quic` workflow's second run binds it, through `core/tests/insecure-tls/` |
+| `kSelfHealLinks` (`config.hpp:default_config_t::kSelfHealLinks`) | module presence | `false` — opt-in since v0.17.0 (#1670) | menuconfig `CONFIG_LIBTRACER_SELF_HEAL_LINKS`, default `n` (`cpp/integrations/esp-idf/libtracer/CMakeLists.txt:set(LIBTRACER_SELF_HEAL_LINKS true)`) |
+| `kInstrumentCounters` (`config.hpp:default_config_t::kInstrumentCounters`) | instrumentation | `false` — compiled out | menuconfig `CONFIG_LIBTRACER_INSTRUMENT_COUNTERS`, default `n`; set only by the `delivery_bench` example (#3185). On the host, the core test build and `cpp/bench/`'s `LIBTRACER_INSTRUMENT_COUNTERS` bind it (#1664) |
+| `kFaultInjection` (`config.hpp:default_config_t::kFaultInjection`) | instrumentation | `false` — compiled out | inherited — only the core test build binds it, through `cpp/core/tests/instrumented/` (#1719) |
+| `kAllowInsecureTls` (`config.hpp:default_config_t::kAllowInsecureTls`) | capability | `false` — a SPEC `insecure` key is refused | inherited — only the `quic` workflow's second run binds it, through `cpp/core/tests/insecure-tls/` |
 | `kCreationHooks` (`config.hpp:default_config_t::kCreationHooks`) | capability | `false` — a vertex can carry a creation hook that decides whether a write to a missing child creates it (RFC-0030 §7.2) | menuconfig `CONFIG_LIBTRACER_CREATION_HOOKS`, default `n` |
 | `kSessionAdmission` (`config.hpp:default_config_t::kSessionAdmission`) | capability | `false` — the graph carries the session-admission seam, an embedder's per-session subscribe check (#1841) | menuconfig `CONFIG_LIBTRACER_SESSION_ADMISSION`, default `n` |
 
@@ -303,7 +303,7 @@ guard prevents (the arm64 leg (#1140) was dropped 2026-10-29).
 `graph_t` carries the two counters that only tests and benches read (`ancestor_walks()`,
 `target_canonical_resolves()`), each a relaxed 64-bit `fetch_add` — a libatomic call on rv32 —
 on a node-wide line. The shipped default compiles them out; the core test build opts in through
-the checked-in preset fragment `core/tests/instrumented/`, which yields to any fragment a CI leg
+the checked-in preset fragment `cpp/core/tests/instrumented/`, which yields to any fragment a CI leg
 supplies (#1664). `kFaultInjection` is its twin for the test-only fault-injection hooks
 (`probe_fail_hook_t::hook` and three transport seams): closed out, the default allocation path carries
 no hook branch and no hook variable reaches the archive (#1719).
@@ -340,7 +340,7 @@ heap. The component defaults a single-core chip to 4 stripes (432 B). The park t
 Where the mutex is a one-word handle (a host, or a target whose `sync_t` keeps its primitive
 elsewhere), most of the struct is false-sharing padding, which is what `kCacheLineBytes`
 governs. Measured on rv32 (`-Os -fno-exceptions -fno-rtti`, GCC 15.2, compiling the real
-`core/src/graph.cpp`), 16 stripes:
+`cpp/core/src/graph.cpp`), 16 stripes:
 
 | `kCacheLineBytes` | stripe table `.bss` | TU `.bss` + `.sbss` |
 | ---: | ---: | ---: |
@@ -351,7 +351,7 @@ governs. Measured on rv32 (`-Os -fno-exceptions -fno-rtti`, GCC 15.2, compiling 
 is no second core for two stripes on one line to contend over.
 
 The same knob governs the hazard domain's cells and retire lists, where at 64 slots it is worth
-a further 6.5 KB. Measured on rv32 at N = 64, same instrument (`-Os`, real `core/src/graph.cpp`,
+a further 6.5 KB. Measured on rv32 at N = 64, same instrument (`-Os`, real `cpp/core/src/graph.cpp`,
 GCC 15.2):
 
 | `kCacheLineBytes` | hazard registry `.bss` | TU `.bss` + `.sbss` |
@@ -374,7 +374,7 @@ an integrator should be asked.
 `lkv_slot_t` is the one knob whose value is a **name the integrator supplies**, so it is the one
 knob with a contract attached. The declaration instructs that the named type must satisfy the
 policy contract in `lkv_slot.hpp` (`config.hpp:default_config_t::lkv_slot_t`, and the instruction itself at `config.hpp:named type must satisfy the contract in`) —
-a header that is absent from `core/Doxyfile`'s `INPUT` list, so the generated API site does not
+a header that is absent from `cpp/core/Doxyfile`'s `INPUT` list, so the generated API site does not
 serve the page that instruction points at. The contract, stated here, is three operations over
 `value_ptr_t = std::shared_ptr<const view::rope_t>` and one declaration:
 
@@ -386,7 +386,7 @@ serve the page that instruction points at. The contract, stated here, is three o
 | spin | `static constexpr bool may_spin` | Mandatory. `true` if any operation can spin-wait on another thread. `vertex.hpp` refuses a policy without it, and refuses `true` where `kSpinWaitSafe` is `false` (#1618). |
 
 Owning is not negotiable. The composed branch read `graph_t::read_subtree_folded`
-(`core/include/libtracer/graph.hpp:graph_t::read_subtree_folded`) stashes one LKV per node into a vector that outlives
+(`cpp/core/include/libtracer/graph.hpp:graph_t::read_subtree_folded`) stashes one LKV per node into a vector that outlives
 the map lock and spans three passes, so **N values are held simultaneously**. A reclamation
 scheme that can protect only one value per reader at a time — hazard pointers, as classically
 stated — therefore cannot hand back a pinned pointer; it must promote the pin to a counted
@@ -425,7 +425,7 @@ Four differences that surprise people, each a property of the target rather than
   `atomic::wait` back-end `.bss` beyond the registry itself.
 - **`sizeof(vertex_t)` is gated in the header, not in a test.** The ceilings are `config_t`
   members and the assertions sit in `vertex.hpp` beside the type they constrain
-  (`core/include/libtracer/vertex.hpp:static_assert(sizeof(void*) != 8`, `core/include/libtracer/vertex.hpp:static_assert(sizeof(void*) != 4`), so every build on every target checks its
+  (`cpp/core/include/libtracer/vertex.hpp:static_assert(sizeof(void*) != 8`, `cpp/core/include/libtracer/vertex.hpp:static_assert(sizeof(void*) != 4`), so every build on every target checks its
   own binding, for free. A test-resident gate covers only the configurations CI actually
   builds: one, in practice, and never the 32-bit arm, because no CI leg cross-compiles that
   test while the ESP-IDF legs compile `vertex_t` itself on every change. That distinction has

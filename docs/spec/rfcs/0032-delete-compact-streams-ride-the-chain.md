@@ -87,7 +87,7 @@ build:
   advertise, compact-forward, compact-deliver and NACK arms each resolve a link from a label rather
   than from the walk.
 - **Its own state budget.** The reference core's handle store (`tr::net::route_handle_t`,
-  `core/include/libtracer/route_handle.hpp` and `core/src/route_handle.cpp`, about 1,540 lines
+  `cpp/core/include/libtracer/route_handle.hpp` and `cpp/core/src/route_handle.cpp`, about 1,540 lines
   together) keeps per-link ingress and egress tables. They draw from an injected source, count
   exhaustion and refusals, and publish three `:stats` nouns about themselves.
 
@@ -337,7 +337,7 @@ consumers stop setting `delivery_compact` before the first new node joins the pa
 
 ## 8. Cost: what the chain costs against `COMPACT`
 
-> **Source.** Every measured figure here is from #1949's bench, `bench/bench_chain_vs_compact.cpp`,
+> **Source.** Every measured figure here is from #1949's bench, `cpp/bench/bench_chain_vs_compact.cpp`,
 > as reported on [PR #2037](https://github.com/avatarsd-llc/libtracer/pull/2037) (merged as
 > `92a315d0`). It reports; it does not veto (ruling 4).
 >
@@ -581,9 +581,9 @@ Every row is breaking. No compatibility shim is owed.
 | B6 | Reference implementation, C++ | `tr::net::route_handle_t` (`route_handle.hpp`); `fwd_router_t::advertise`, `send_compact`, `on_compact_delivery`, `on_stale_label`, `handles()`, `compact_delivery_fn_t`, `stale_label_fn_t`; `router_planes_t::label_src` (the source the handle store draws from); `type_t::ADVERTISE`, `COMPACT`, `HANDLE_NACK`; the subscriber slot's `delivery_compact` field | removed. `fwd_router_t::clear_link` loses its label-table half; whether the member stays is #1951's call. |
 | B7 | Reference implementation, TypeScript client | `CompactFlowError`, raised on an inbound `0x11` or `0x12` | removed; the client meets those codes as unknown codes |
 
-**The Breaking note.** #1951 lands it in `core/CHANGELOG.md` under **Breaking**, with matching
-entries in `bindings/typescript/CHANGELOG.md` (B7) and, if any Rust surface moves,
-`bindings/rust/CHANGELOG.md`:
+**The Breaking note.** #1951 lands it in `cpp/core/CHANGELOG.md` under **Breaking**, with matching
+entries in `typescript/CHANGELOG.md` (B7) and, if any Rust surface moves,
+`rust/CHANGELOG.md`:
 
 > **`COMPACT` and the per-link handle tables are deleted (RFC-0032, [#1950](https://github.com/avatarsd-llc/libtracer/issues/1950), [#1951](https://github.com/avatarsd-llc/libtracer/issues/1951)).**
 > Every stream delivery is now a `FWD{WRITE}` over the subscription's chain, with an empty `src`,
@@ -760,7 +760,7 @@ one outer frame of each retired code.
 other long-lived link state (each child's receive context, the bus token caches, the NAME-to-link
 demux table) draws from it too, so #1951 keeps it, and an embedder that injected it keeps
 injecting it. Only `max_label_bindings_per_link` goes. A conformance vector is one frame
-([HARNESS.md](../../../tests/conformance/HARNESS.md)), so §12.2's frames are banked as three
+([HARNESS.md](../../../conformance/HARNESS.md)), so §12.2's frames are banked as three
 vectors: `tlv-types/retired-route-handle-advertise`, `-compact` and `-handle-nack`. Each core's
 suite asserts the unknown-code decode, the skip by declared length and the frame that follows.
 

@@ -118,8 +118,8 @@ a tie reads the child's length, and its name bytes only past the prefix.
 - `read_children` and `note_subscriber_added/removed` become O(children)/O(subtree) instead of
   O(all vertices).
 - `vertex_t::key()` is gone (replaced by `name()`, the single NAME record) — a public-header API
-  change noted in `core/CHANGELOG.md`; no caller outside `graph.cpp` used it (vertices are opaque
-  behind `vertex_handle_t`, ADR-0056).
+  change noted in `cpp/core/CHANGELOG.md`; no caller outside `graph.cpp` used it (vertices are
+  opaque behind `vertex_handle_t`, ADR-0056).
 - Retire/erase remains future work (above).
 
 ## Perf notes
@@ -134,10 +134,10 @@ a tie reads the child's length, and its name bytes only past the prefix.
   tree-marking.** The `pending_count_` guard above is graph-wide: one outstanding `assign`
   anywhere put a key render, a heap block and the graph-wide sweep lock on every observed eager
   write, to retire a mark that write's vertex almost never had. A spare `vertex_t` flag bit
-  (`PENDING_MARK`, +0 B) now gates `core/src/graph.cpp:graph_t::clear_pending` per vertex. It
-  is raised under the sweep lock in `core/src/graph.cpp:graph_t::mark_pending` and dropped
+  (`PENDING_MARK`, +0 B) now gates `cpp/core/src/graph.cpp:graph_t::clear_pending` per vertex. It
+  is raised under the sweep lock in `cpp/core/src/graph.cpp:graph_t::mark_pending` and dropped
   only under that lock once the key is gone: when an eager write retires the mark, and when a
-  covering sweep in `core/src/graph.cpp:graph_t::propagate_impl` re-checks its drained keys.
+  covering sweep in `cpp/core/src/graph.cpp:graph_t::propagate_impl` re-checks its drained keys.
   That re-check is a second sweep-lock section per sweep, taken after the keys are resolved,
   because resolving a key takes the map lock, which must not nest under the sweep lock. So a
   key in the sweep set always has its hint up, and an eager write never skips a mark it should

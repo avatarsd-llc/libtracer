@@ -38,7 +38,7 @@ no vertex is ever created for a peer).
 
 ## Source
 
-```{literalinclude} /core/examples/net_can_bus_peers.cpp
+```{literalinclude} /cpp/core/examples/net_can_bus_peers.cpp
 :language: cpp
 :linenos:
 ```

@@ -89,7 +89,7 @@ no new type codes, no new error identities.
    identity record and the subject token must agree on bytes. This RFC pins that
    alignment at SHOULD strength (§C.6).
 4. **The surface precedent already exists.** `read :schema` is a **synthesized**
-   protocol read (`core/src/graph.cpp` `read_schema`: the runtime emits a POINT
+   protocol read (`cpp/core/src/graph.cpp` `read_schema`: the runtime emits a POINT
    from state it holds natively — zero stored per-vertex bytes), and
    [docs/reference/02-graph-model.md](../../reference/02-graph-model.md) §Schema
    and field discipline already carries read-only protocol rows (`:schema`,
@@ -286,15 +286,15 @@ buys a post-quantum or second-kind future without a surface break. The bare
   `SCHEMA_NOT_FOUND`; _Avoid_: "core dedups paths by identity", "the identity
   read authenticates the node", "identity is a vertex property"); §Access
   control gains the subject-alignment sentence.
-- `core/` reference implementation + `core/CHANGELOG.md` (follows this RFC, not
+- `cpp/core/` reference implementation + `cpp/core/CHANGELOG.md` (follows this RFC, not
   normative): the `identity` branch in field resolution beside the existing
-  `read_schema` dispatch (`core/src/graph.cpp`), the pre-ACL-check exemption,
+  `read_schema` dispatch (`cpp/core/src/graph.cpp`), the pre-ACL-check exemption,
   the local keypair-install host API; ties into the #406 caller-identity work.
-- `tests/conformance/vectors/v1/identity/` — new vector category (below).
+- `conformance/vectors/v1/identity/` — new vector category (below).
 
 ### Conformance vectors this RFC adds
 
-New category `tests/conformance/vectors/v1/identity/` (additive — no existing
+New category `conformance/vectors/v1/identity/` (additive — no existing
 vector changes):
 
 1. **`identity/record-roundtrip`** — the canonical 60-byte ed25519 record of §B:
@@ -330,7 +330,7 @@ vector changes):
   protocol minting only — applications were never able to mint bare field
   names); the identity-kind registry with `0x01` = ed25519 (additions
   RFC-gated).
-- **New conformance vectors:** the seven `tests/conformance/vectors/v1/identity/`
+- **New conformance vectors:** the seven `conformance/vectors/v1/identity/`
   cases above; no existing vector's bytes change.
 - **Migration:** none required. Deployments adopt by installing a keypair
   through the host API when the ed25519 identity module lands; the origin

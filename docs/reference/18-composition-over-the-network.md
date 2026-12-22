@@ -152,7 +152,7 @@ remote case *the same case*.
 | Delivery **terminates at the target** | no re-fan from the target's own `:subscribers[]`, local or remote | [RFC-0007](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0007-delivery-terminates-at-target.md), [ADR-0051](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0051-delivery-terminates-at-target-no-dispatch-limits.md) |
 | Every subscription is a **subtree** subscription | bubbling is a property of the producer's local dispatch, which is where it runs | [RFC-0005](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0005-subtree-subscriptions.md) §A |
 | Authorization is evaluated **at the target**, per operation | a `FWD` is gated twice — the forward right on each transport vertex it crosses, the operation's own right at the final hop; no new ACL machinery | RFC-0004 §F |
-| A composed branch read answers a remote reader too | the terminus applies the *ordinary local operation*: `op_resolve_walk.hpp` calls `graph.read`, which takes the branch/leaf fork in `core/src/graph.cpp` | [RFC-0016](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0016-composed-branch-read.md) |
+| A composed branch read answers a remote reader too | the terminus applies the *ordinary local operation*: `op_resolve_walk.hpp` calls `graph.read`, which takes the branch/leaf fork in `cpp/core/src/graph.cpp` | [RFC-0016](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0016-composed-branch-read.md) |
 | Payload bytes are invariant from publication to every subscriber | a forwarder adds addressing, not bytes | [02](02-graph-model.md) §payload invariance, [12](12-deployment-profiles.md) rung 2 |
 | A retired path answers `tr::path::not_found` | the same answer as never-existed, from any distance | [RFC-0009](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0009-vertex-removal-and-subscriber-eviction.md) §C |
 | Roles stay invisible; `:schema` is the authority | a remote reader introspects exactly as a local one does | [11 — Vertex roles](11-vertex-roles-and-aggregation.md) |
@@ -195,7 +195,7 @@ own root**, by the same strip-K mount descent a `FWD` `dst` receives
 That is what lets a third party wire two *other* nodes together and depart: because the edge
 stores the **mount**, it is not keyed to the writer's session, so the writer's departure does
 not evict it (§4.C). The end-to-end recipe is gated by
-`core/tests/orchestrate_depart_test.cpp` — three real in-process nodes, a real socket
+`cpp/core/tests/orchestrate_depart_test.cpp` — three real in-process nodes, a real socket
 teardown, and the assertion that delivery continues after the orchestrator leaves.
 
 What a peer may **not** spell over the wire is a purely *local* target on the producer.
@@ -213,7 +213,7 @@ degraded
 RFC-0021 §4.F). Directed delivery to a *bus peer* target is likewise rejected today, pending
 [#741](https://github.com/avatarsd-llc/libtracer/issues/741): a peer has no directed registry
 entry to store, and binding it would produce a subscription that silently broadcasts
-(`core/include/libtracer/fwd_router.hpp`, `subscribe_toward`).
+(`cpp/core/include/libtracer/fwd_router.hpp`, `subscribe_toward`).
 
 ### 4. There is no cross-node atomicity, and no cross-node order
 
@@ -307,7 +307,7 @@ deployment:
   ([13](13-network-formation.md) §self-healing without a coordinator).
 - **A lost reply is silence.** Because there is no correlation-id and no per-hop request state
   (RFC-0004 §D), a one-shot whose reply is lost to a partition produces no answer rather than an
-  error, and `core/include/libtracer/fwd_router.hpp` exposes no reply-deadline surface — ending
+  error, and `cpp/core/include/libtracer/fwd_router.hpp` exposes no reply-deadline surface — ending
   the wait is the caller's concern. That holds for a remote `await` too, whether or not it reaches
   its terminus: the deadline is the requester's (RFC-0004 Amendment 3). The terminus parks a
   waiter and answers on the next change, and enforces no `await_timeout`.
@@ -355,7 +355,7 @@ four instruments, and withholds history.
   `delivery_policy` in the `SUBSCRIBER`'s `SETTINGS` child), which delivers the producer's
   latched last value at admission
   ([RFC-0022](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0022-delivery-policy-is-per-subscription-vertex-keeps-storage.md) §3.A;
-  `core/include/libtracer/subscriber.hpp`). It is the **only** one of the three policy fields
+  `cpp/core/include/libtracer/subscriber.hpp`). It is the **only** one of the three policy fields
   consumed today — `priority` is stored and read back verbatim, awaiting the transport work that
   would honour it, and `reliability` is stored and read back verbatim awaiting **nothing**: the
   pressure arm is the receiving vertex's own declaration
@@ -421,7 +421,7 @@ behaviour that already shipped. The open question the RFC itself flags is §Disc
 UI **cannot** retire a remote connection — it can only ask the device to, through a
 device-provided surface — and whether the transport plane should expose such a surface is
 unruled. The gate on the reference implementation's retirement behaviour is
-`core/tests/retire_test.cpp`.
+`cpp/core/tests/retire_test.cpp`.
 ```
 
 ## Acknowledged one-shot operations and safe retry
@@ -483,8 +483,8 @@ operation twice leaves the same state as applying it once. Design each operation
 | Operation | Why repeating it is safe |
 | --- | --- |
 | **Link create** | It names the link it creates. A repeated create answers `PATH_IN_USE` and creates no second link ([ADR-0073](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0073-naming-authority-the-application-mints-one-predicate-gates.md)). Read `PATH_IN_USE` after a retry as "already done". |
-| **Link clear** (a `NAME` written to the creator endpoint) | It names the link to remove. A name already gone is a no-op success ([RFC-0014](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0014-creator-endpoint-connection-lifecycle-and-link-liveness.md) §2; `core/src/transport_vertex.cpp:transport_vertex_t::endpoint_remove_locked`), so a retry answers `RESULT`, unlike a repeated create's `PATH_IN_USE`. Do not wait for an error to mean "already done". Other removals, such as retiring an application vertex, carry no such rule: check each one before retrying it. |
-| **A `:children` write** on an application vertex | Creating a child is a `SPEC` that names it, so a repeat answers `PATH_IN_USE`, as a link create does, and never makes a second child (`core/src/graph_fields.cpp:graph_t::create_child`). |
+| **Link clear** (a `NAME` written to the creator endpoint) | It names the link to remove. A name already gone is a no-op success ([RFC-0014](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0014-creator-endpoint-connection-lifecycle-and-link-liveness.md) §2; `cpp/core/src/transport_vertex.cpp:transport_vertex_t::endpoint_remove_locked`), so a retry answers `RESULT`, unlike a repeated create's `PATH_IN_USE`. Do not wait for an error to mean "already done". Other removals, such as retiring an application vertex, carry no such rule: check each one before retrying it. |
+| **A `:children` write** on an application vertex | Creating a child is a `SPEC` that names it, so a repeat answers `PATH_IN_USE`, as a link create does, and never makes a second child (`cpp/core/src/graph_fields.cpp:graph_t::create_child`). |
 | **A settings write** | Each settings write sets one field, or one `settings.app.*` leaf, to a whole value, so a repeat stores the same value ([03 §Atomicity of multi-field writes](03-addressing.md#atomicity-of-multi-field-writes)). Knobs that must land together go in one `settings.app.*` leaf. |
 | **An OTA or upload chunk** | Address each chunk by its **offset** (in the path or the payload). A repeat overwrites the same bytes with the same bytes. Do not append. |
 | **A command verb** | A verb that acts ("open the valve", "start the run") is not idempotent by shape. Put the application's own **sequence number** in the payload, and have the handler drop one it has already applied. That state is the application's, in its handler; the library keeps none. |

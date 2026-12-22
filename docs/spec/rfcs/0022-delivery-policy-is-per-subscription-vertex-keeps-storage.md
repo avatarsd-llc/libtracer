@@ -33,15 +33,15 @@ Every knob accepts a `:settings.<knob>` write and appears in the settings read. 
 
 | knob | consumed at | verdict |
 | --- | --- | --- |
-| `durability` | `core/include/libtracer/vertex.hpp` — the transient-local latch | **live**, delivery-side |
-| `history_keep_last` | `core/include/libtracer/vertex.hpp` — ring trim, re-read on **every** append | **live**, storage-side |
-| `store_ref_min_bytes` | `core/src/op_resolve_walk.hpp` — the zero-copy store-by-subview threshold | **live**, storage-side |
-| `reliability` | stored and emitted in `core/src/graph.cpp` — nothing else | **inert** |
-| `priority` | stored and emitted in `core/src/graph.cpp` — nothing else | **inert** |
+| `durability` | `cpp/core/include/libtracer/vertex.hpp` — the transient-local latch | **live**, delivery-side |
+| `history_keep_last` | `cpp/core/include/libtracer/vertex.hpp` — ring trim, re-read on **every** append | **live**, storage-side |
+| `store_ref_min_bytes` | `cpp/core/src/op_resolve_walk.hpp` — the zero-copy store-by-subview threshold | **live**, storage-side |
+| `reliability` | stored and emitted in `cpp/core/src/graph.cpp` — nothing else | **inert** |
+| `priority` | stored and emitted in `cpp/core/src/graph.cpp` — nothing else | **inert** |
 | `deadline_ns` | knob map, store, emit — nothing else | **inert** |
 | `queue_max_bytes` | knob map, store, emit — nothing else | **inert** |
 
-`grep -rn 'deadline_ns\|queue_max_bytes' core/src core/include` yields only the `qos_knob_t` name mapping, the assignment, and the `emit_value`. No comparison, no arithmetic, no branch.
+`grep -rn 'deadline_ns\|queue_max_bytes' cpp/core/src cpp/core/include` yields only the `qos_knob_t` name mapping, the assignment, and the `emit_value`. No comparison, no arithmetic, no branch.
 
 **Why they were never implemented is the design finding.** A single per-vertex `reliability` or `priority` has no coherent meaning when one vertex fans out to a CAN peer and a WebSocket peer at once — they describe a *relationship*, and a vertex is not one. DDS places exactly these on the reader/writer pair for the same reason.
 

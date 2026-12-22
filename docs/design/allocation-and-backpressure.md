@@ -46,7 +46,7 @@ exhaustive:
 
 | Site | Code | Who provokes it |
 | --- | --- | --- |
-| `try_reserve` on `-fno-exceptions` (#923, #850) | `core/include/libtracer/mem_heap.hpp:try_grow` — `try_grow` catches the container's own allocation failure where it can; where it cannot (`-fno-exceptions`, where `reserve` `abort()`s with nothing to catch) it falls back to probe-then-commit | on the MCU profile only, anything concurrent — a FreeRTOS context switch between the probe's free and the `reserve` is enough. The hosted profile no longer has the window; the exception-free one closes it by migrating the site to the ADR-0065 failable seam, not by a better `try_reserve` |
+| `try_reserve` on `-fno-exceptions` (#923, #850) | `cpp/core/include/libtracer/mem_heap.hpp:try_grow` — `try_grow` catches the container's own allocation failure where it can; where it cannot (`-fno-exceptions`, where `reserve` `abort()`s with nothing to catch) it falls back to probe-then-commit | on the MCU profile only, anything concurrent — a FreeRTOS context switch between the probe's free and the `reserve` is enough. The hosted profile no longer has the window; the exception-free one closes it by migrating the site to the ADR-0065 failable seam, not by a better `try_reserve` |
 
 The nothrow seams and the status legs described below are real and are what makes each *covered*
 site answer by value. They do not make the row above go away, and #848 (the WS/TCP/UDP/CAN
@@ -58,8 +58,8 @@ egress gather) does not close it either.
 `mem_backend_t*` and two `block_source_t*`. Since [#873](https://github.com/avatarsd-llc/libtracer/issues/873)
 phase 1 it takes **one** `tr::mem::block_source_t*`, defaulted so an unconfigured host gets the
 platform heap and byte-identical behaviour. Since RFC-0028 slice 10 that is the ONE reference
-constructor (`core/include/libtracer/graph.hpp:graph_t::graph_t(mem::block_source_t& src`; the parameter's whole contract is
-documented on it), which also takes the graph-wide `graph_hooks_t`.
+constructor (`cpp/core/include/libtracer/graph.hpp:graph_t::graph_t(mem::block_source_t& src`; the
+parameter's whole contract is documented on it), which also takes the graph-wide `graph_hooks_t`.
 
 The four *channels* are still four — the contracts genuinely differ, and that is why the graph
 builds adapters rather than pretending one vocabulary serves all of them — but a deployer now
@@ -105,7 +105,8 @@ returned. The full ledger is
 [reference 09 §"The channel ledger, at #873's close"](../reference/09-memory-substrate.md).
 
 `fwd_router_t` carries the same failable seam separately as its `router_planes_t::rx` plane
-(`core/include/libtracer/fwd_router.hpp:router_planes_t::rx`), because the terminus arena decode belongs to the
+(`cpp/core/include/libtracer/fwd_router.hpp:router_planes_t::rx`), because the terminus arena decode
+belongs to the
 router's receive thread rather than to the graph. It carries a **fourth** injection beside it, and
 for a different contract: `flat` (`fwd_router.hpp:router_planes_t::flat`, documented on the member), the `mem_backend_t` **every rope flatten on
 the forward and terminus paths** draws its owned `segment` from — the byte-buffer seam, with cache
@@ -114,7 +115,8 @@ hooks and a refcount, which the block source is not. The split is `graph_t`'s `c
 thread-safe** (ADR-0060 §2): all of those sites but one run on a transport child's receive thread
 and the remaining one on the writer thread, and the `segment` it hands out self-routes its reclaim
 on whichever thread drops the last reference. A bare `pool_t` is not thread-safe and must not be injected here;
-`synchronized_pool_t<Sync>` (`core/include/libtracer/mem_pool.hpp:synchronized_pool_t`) is the in-tree
+`synchronized_pool_t<Sync>` (`cpp/core/include/libtracer/mem_pool.hpp:synchronized_pool_t`) is the
+in-tree
 composition, and its critical section is a compile-time policy: `synchronized_pool_t<>` over the host guard for the multi-core
 spinlock, `tr::esp::critical_pool_t` for the single-core interrupt-disable variant.
 
@@ -145,11 +147,12 @@ the reply head that was the last such source is detailed in
 The resolver's flattens and ownership copies are inside the bound on **both** tiers. The router
 hands `flat` to its `op_resolver_t`, which threads it through whichever node reader runs — the rope
 tier's `view_node::ensure_cache` and its multi-link, non-host `view_node::own_wire` fallback
-(`core/src/op_resolve_view.cpp`). The ownership COPY of a written value below its vertex's
+(`cpp/core/src/op_resolve_view.cpp`). The ownership COPY of a written value below its vertex's
 copy-or-share threshold is, since [RFC-0028](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0028-lean-value-path.md)
 slice 5, not a `flat` draw at all: it lands inline in the value's own block, drawn from the
 graph's `block_source_t` (`graph_t::control_source()`, the source every published value is drawn
-from), on both tiers — so the span tier asks `flat` for nothing. `core/tests/terminus_flatten_backend_test.cpp`
+from), on both tiers — so the span tier asks `flat` for nothing.
+`cpp/core/tests/terminus_flatten_backend_test.cpp`
 pins every half — the same request costs strictly fewer global allocations with the seam on a
 slab, the stored value's bytes are asserted to lie *inside* the injected slab, and a refusal is
 answered rather than read short.
@@ -172,18 +175,19 @@ reason each is out is different — so they are named here rather than left to b
 
 | Site | Code | Verdict |
 | --- | --- | --- |
-| `own_wire`'s SINGLE-link ownership copy (rope tier) | `core/src/op_resolve_view.cpp:view_node::own_wire` | **Closed by #793**, then **moved by RFC-0028 slice 5** into the value's own inline block on the graph's source (the `own_wire` path is now only the fallback for a non-host link). Same ADR-0041 §2 obligation and peer-drivability as the multi-link flatten beside it. |
-| `own_wire`'s ownership copy (SPAN tier) | `core/src/op_resolve_walk.hpp:view_t own_wire(mem::mem_backend_t& flat)` | **Closed by #801**, then **moved by RFC-0028 slice 5** like the rope tier's: the copy is the value's own inline block on the graph's source, so this tier no longer allocates from `flat` at all. Which tier runs is decided by the delivering transport, so both tiers drawing from one seam keeps a stored value's provenance independent of the link it arrived over — the MCU terminus's ordinary case (a synchronous CAN/UART child delivers a contiguous span). |
-| The terminus **arena** | `core/src/fwd_router.cpp:const auto arena = wire::decode_into(frame, rx_for(inbound_ctx))` — `wire::decode_into(frame, rx_for(inbound_ctx))` | **Already bounded, by a different seam.** It draws from the router's injected `rx` (`block_source_t`), which is the seam [ADR-0065](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0065-failable-allocation-gets-its-own-seam-block-source.md) created *specifically* so exhaustion returns `nullptr` instead of throwing. Routing it through `flat` would move it from a nothrow seam to a segment seam and buy nothing: a node injecting `rx` already bounds it. "Not covered by `flat`" was never the same claim as "not covered". |
-| The reply **head segment** (and its RFC-0024 mint) | `core/src/fwd_reply.cpp:segment_ptr_t seg = view::segment_alloc(egress, head_len + head_ts)` — `view::segment_alloc(egress, head_len + head_ts)` inside `assemble_reply` | **Closed by #795, by its OWN injection.** Not folded into `flat` — see below. |
-| The composed-root folded READ's per-node **POINT headers** | `core/src/graph.cpp:graph_t::read_subtree_folded` — `append_folded_node(out, hdr_backend, n.body_len, n.named, n.lkv.get())` in `read_subtree_folded`'s pass-3 emit, over the shared seam draw at `core/src/graph.cpp:view::segment_ptr_t hseg = view::segment_alloc(` | **Closed by #831, on the EXISTING value seam.** No new injection: these are *payload* framing (each header's length field wraps that node's stored TLV and the name record below it), so they belong to `value_backend_`'s byte class, not to `egress`, which is sized against route bytes. The count is peer-influenced — a peer picks the composed root and thus how many nodes fold — and the segments escape in the reply rope, which is exactly the cross-thread self-routed reclaim [ADR-0060](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0060-lkv-copy-store-injected-value-backend.md) §2 already requires of this backend. Refusal degrades by value (`BACKPRESSURE`), unchanged. |
-| The `":children"` folded READ's per-member + outer **POINT headers** | `core/src/graph.cpp:graph_t::read_children_folded` — `append_folded_node(members, hdr_backend, body, &c, nullptr)` and `append_folded_node(out, hdr_backend, members_len, nullptr, nullptr)` in `read_children_folded` | **Closed by #831, same seam, same commit.** The *same defect class* on the other folded read, and the one the wire actually reaches first: a `":children"` field READ routes to `read_children_folded` (`core/src/graph_fields.cpp:field_surface_t::read_children`), not to `read_subtree_folded`. Both folded reads — and, since #1796, the FOLD sweep — now frame through **one** file-local member emitter, `append_folded_node` (`core/src/graph.cpp:view::segment_ptr_t hseg = view::segment_alloc(`), so the `ll` auto-widen boundary and the seam they draw from cannot drift apart again. It framed one header per registered child via `view::over_bytes` (plus the outer listing header) — each a global-heap `segment` escaping in the reply rope — at a count a peer likewise chooses, by picking whose listing to read. Named here explicitly so the composed-root fix is not read as closing a set of one. Since [RFC-0018](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0018-packed-path-segments.md) packed the key record, the member's `NAME` framing is emitted rather than borrowed and rides the SAME owned segment as the `POINT` header. Since #2665 the child's segment TEXT is copied into that segment too, rather than borrowed as a second segment whose control block came from the process value pool: a named member is ONE draw from `value_backend_` and one link. |
+| `own_wire`'s SINGLE-link ownership copy (rope tier) | `cpp/core/src/op_resolve_view.cpp:view_node::own_wire` | **Closed by #793**, then **moved by RFC-0028 slice 5** into the value's own inline block on the graph's source (the `own_wire` path is now only the fallback for a non-host link). Same ADR-0041 §2 obligation and peer-drivability as the multi-link flatten beside it. |
+| `own_wire`'s ownership copy (SPAN tier) | `cpp/core/src/op_resolve_walk.hpp:view_t own_wire(mem::mem_backend_t& flat)` | **Closed by #801**, then **moved by RFC-0028 slice 5** like the rope tier's: the copy is the value's own inline block on the graph's source, so this tier no longer allocates from `flat` at all. Which tier runs is decided by the delivering transport, so both tiers drawing from one seam keeps a stored value's provenance independent of the link it arrived over — the MCU terminus's ordinary case (a synchronous CAN/UART child delivers a contiguous span). |
+| The terminus **arena** | `cpp/core/src/fwd_router.cpp:const auto arena = wire::decode_into(frame, rx_for(inbound_ctx))` — `wire::decode_into(frame, rx_for(inbound_ctx))` | **Already bounded, by a different seam.** It draws from the router's injected `rx` (`block_source_t`), which is the seam [ADR-0065](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0065-failable-allocation-gets-its-own-seam-block-source.md) created *specifically* so exhaustion returns `nullptr` instead of throwing. Routing it through `flat` would move it from a nothrow seam to a segment seam and buy nothing: a node injecting `rx` already bounds it. "Not covered by `flat`" was never the same claim as "not covered". |
+| The reply **head segment** (and its RFC-0024 mint) | `cpp/core/src/fwd_reply.cpp:segment_ptr_t seg = view::segment_alloc(egress, head_len + head_ts)` — `view::segment_alloc(egress, head_len + head_ts)` inside `assemble_reply` | **Closed by #795, by its OWN injection.** Not folded into `flat` — see below. |
+| The composed-root folded READ's per-node **POINT headers** | `cpp/core/src/graph.cpp:graph_t::read_subtree_folded` — `append_folded_node(out, hdr_backend, n.body_len, n.named, n.lkv.get())` in `read_subtree_folded`'s pass-3 emit, over the shared seam draw at `cpp/core/src/graph.cpp:view::segment_ptr_t hseg = view::segment_alloc(` | **Closed by #831, on the EXISTING value seam.** No new injection: these are *payload* framing (each header's length field wraps that node's stored TLV and the name record below it), so they belong to `value_backend_`'s byte class, not to `egress`, which is sized against route bytes. The count is peer-influenced — a peer picks the composed root and thus how many nodes fold — and the segments escape in the reply rope, which is exactly the cross-thread self-routed reclaim [ADR-0060](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0060-lkv-copy-store-injected-value-backend.md) §2 already requires of this backend. Refusal degrades by value (`BACKPRESSURE`), unchanged. |
+| The `":children"` folded READ's per-member + outer **POINT headers** | `cpp/core/src/graph.cpp:graph_t::read_children_folded` — `append_folded_node(members, hdr_backend, body, &c, nullptr)` and `append_folded_node(out, hdr_backend, members_len, nullptr, nullptr)` in `read_children_folded` | **Closed by #831, same seam, same commit.** The *same defect class* on the other folded read, and the one the wire actually reaches first: a `":children"` field READ routes to `read_children_folded` (`cpp/core/src/graph_fields.cpp:field_surface_t::read_children`), not to `read_subtree_folded`. Both folded reads — and, since #1796, the FOLD sweep — now frame through **one** file-local member emitter, `append_folded_node` (`cpp/core/src/graph.cpp:view::segment_ptr_t hseg = view::segment_alloc(`), so the `ll` auto-widen boundary and the seam they draw from cannot drift apart again. It framed one header per registered child via `view::over_bytes` (plus the outer listing header) — each a global-heap `segment` escaping in the reply rope — at a count a peer likewise chooses, by picking whose listing to read. Named here explicitly so the composed-root fix is not read as closing a set of one. Since [RFC-0018](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0018-packed-path-segments.md) packed the key record, the member's `NAME` framing is emitted rather than borrowed and rides the SAME owned segment as the `POINT` header. Since #2665 the child's segment TEXT is copied into that segment too, rather than borrowed as a second segment whose control block came from the process value pool: a named member is ONE draw from `value_backend_` and one link. |
 
 The reply head is reachable from the bounded-node resolve path — every terminus reply allocates
 it, on **both** tiers (`assemble_reply` lives in a shared TU, so the arena/MCU terminus runs
 it too), and on a mint a second fixed 12-byte `PATH_REF` segment beside it. Its *failure* half was
 always closed: a null segment returns an empty rope, which `or_backpressure`
-(`core/src/op_resolve_walk.hpp:or_backpressure`) turns into an addressed `kind=ERROR BACKPRESSURE` rather than
+(`cpp/core/src/op_resolve_walk.hpp:or_backpressure`) turns into an addressed
+`kind=ERROR BACKPRESSURE` rather than
 a silent drop. The *bound* is closed by a **dedicated** `egress` injection on `fwd_router_t` and
 `op_resolver_t`, threaded to both `assemble_reply` allocation sites — and, since #887, to
 `fwd_router.cpp`'s bus-NAME-hop rejection reply, which now builds its head through the same
@@ -194,7 +198,8 @@ An **acknowledgement** does not reach `egress` at all when it fits
 subscribe that succeeded is a head and nothing else, and both termini send it before their frame
 returns, so they lend the resolver 256 B of their own stack (`op_resolver_t::resolve`'s
 `reply_store`). The head, and a mint or echo segment beside it, are placed there through
-`core/src/fwd_reply.hpp:reply_store_t`, and an acked remote write allocates no reply head. A head that
+`cpp/core/src/fwd_reply.hpp:reply_store_t`, and an acked remote write allocates no reply head. A
+head that
 does not fit (a long return route) draws from `egress` exactly as above, so the store is a fast
 path and the bound is unchanged. Every other reply — a READ's, an error's — still draws its head
 from `egress`. A request this node originated is not lent the store, because its reply goes to
@@ -219,8 +224,8 @@ too, leaving no terminus byte source on the global heap.**
 
 `block_source_t` is a bytes-in / `void*`-out interface whose allocating method is
 `[[nodiscard]] void* try_alloc(std::size_t bytes, std::size_t align) noexcept`
-(`core/include/libtracer/mem_source.hpp:bump_source_t::try_alloc`). The `noexcept` is the whole point: the override
-cannot throw, so the caller has exactly one branch to write.
+(`cpp/core/include/libtracer/mem_source.hpp:bump_source_t::try_alloc`). The `noexcept` is the whole
+point: the override cannot throw, so the caller has exactly one branch to write.
 
 Four implementations ship:
 
@@ -246,7 +251,8 @@ calling thread's stack (#2879; before it, a 4 KiB stack array fronted that sourc
 mem::block_source_t& src = *tables_;
 ```
 
-(`core/src/graph.cpp:graph_t::write_branch`.) Three properties follow, and each closes a different failure mode:
+(`cpp/core/src/graph.cpp:graph_t::write_branch`.) Three properties follow, and each closes a
+different failure mode:
 
 - **A bounded node that injected its table source gets its own store here too.** The arena draws
   from that injection rather than from the global heap, so the node's memory bound covers **this
@@ -267,8 +273,9 @@ The arena is *structure* storage — a node array and the walk's open-node stack
 independent of the payload's byte count. No node-counting pre-pass exists, and none is needed: the
 seam alone carries the failure. The three draws that make the RX decode path peer-provokable — the
 node array's growth, the sink's open-node stack, and the walk stack's spill past its inline slots —
-are enumerated in the changelog (`core/CHANGELOG-0.7-0.15.md:The wire RX decode path can no longer abort`), which is the citation for that leg being
-closed.
+are enumerated in the changelog
+(`cpp/core/CHANGELOG-0.7-0.15.md:The wire RX decode path can no longer abort`), which is the
+citation for that leg being closed.
 
 TLV nesting has no depth constant. Depth is bounded by the receiver's decode resources, and
 exhaustion rejects with `TLV_NESTING_TOO_DEEP` — the status
@@ -279,22 +286,22 @@ defines for "exceeds this receiver's decode resources".
 
 | Allocation | Site | Failure answer |
 | --- | --- | --- |
-| Branch-write flatten into the value backend | `core/src/graph.cpp:graph_t::write_branch` | the refusal's cause (#917): `flatten_err_t::NO_MEMORY` → `BACKPRESSURE`, `NOT_HOST` → `TYPE_MISMATCH` |
-| Field-write flatten into the value backend | `core/src/graph.cpp:graph_t::apply_delivery_mode` | same two-verdict split as the branch-write row above |
-| Branch-write root key render (`try_build_key`) | `core/src/graph.cpp:graph_t::write_branch` | `false` → `BACKPRESSURE`, counted once (#2879) |
-| Branch-write parse-key copy (`detail::try_assign`) | `core/src/graph.cpp:graph_t::write_branch` | `false` → `BACKPRESSURE`, counted once (#2879) |
-| Branch-write decode arena | `core/src/graph.cpp:graph_t::write_branch` | a refused draw (`TLV_NESTING_TOO_DEEP`) → `BACKPRESSURE`, counted once as an `out_of_memory` drop (#2879); a value refused for its shape → `TYPE_MISMATCH` |
-| Per-delivery frame build | *deleted* (#885) — the delivery leg gathers off a stack head (`core/src/fwd_router.cpp:fwd_router_t::deliver_remote`) instead of building a frame | n/a: there is nothing left to refuse |
-| Bus-name rejection reply flatten (cold) | flatten `core/src/fwd_router.cpp:fwd_router_t::on_frame_rope_impl`, answered by the `wire::tlv_node_t::over` opening `reject_bus_name_hop` | the frame is **dropped** by value — no reply |
-| Terminus per-node span materialize (rope tier) | flatten `core/src/op_resolve_view.cpp:view_node::ensure_cache`, answered at `core/src/op_resolve_walk.hpp:if (!req.src.spans_intact()) return` / `core/src/op_resolve_walk.hpp:if (!req.dst.spans_intact()) return reply_error(status_t::BACKPRESSURE)` | a refusal on the reply's own route bytes ⇒ `BACKPRESSURE` by value ⇒ counted in `assemble_dropped` and answered `STATUS{BACKPRESSURE}` by the router's stack emitter, which reads the route from the request's own bytes (#2256); anywhere else before dispatch ⇒ an **addressed** `kind=ERROR STATUS{BACKPRESSURE}` reply |
-| Terminus ownership flatten (rope tier, ADR-0053 ⑤, MULTI-link) | flatten `core/src/op_resolve_view.cpp:view_node::own_wire`, answered by the empty-value guards in `resolve_node` (`core/src/op_resolve_walk.hpp:if (value.rope.total_length() ==`) | the write is **not stored** — the vertex keeps its previous value — and the reply is `BACKPRESSURE` |
-| Terminus ownership **copy** (rope tier, ADR-0041 §2, SINGLE-link) | copy `core/src/op_resolve_view.cpp:view_node::own_wire`, answered by the same guards | the write is **not stored** — the vertex keeps its previous value — and the reply is `BACKPRESSURE` |
+| Branch-write flatten into the value backend | `cpp/core/src/graph.cpp:graph_t::write_branch` | the refusal's cause (#917): `flatten_err_t::NO_MEMORY` → `BACKPRESSURE`, `NOT_HOST` → `TYPE_MISMATCH` |
+| Field-write flatten into the value backend | `cpp/core/src/graph.cpp:graph_t::apply_delivery_mode` | same two-verdict split as the branch-write row above |
+| Branch-write root key render (`try_build_key`) | `cpp/core/src/graph.cpp:graph_t::write_branch` | `false` → `BACKPRESSURE`, counted once (#2879) |
+| Branch-write parse-key copy (`detail::try_assign`) | `cpp/core/src/graph.cpp:graph_t::write_branch` | `false` → `BACKPRESSURE`, counted once (#2879) |
+| Branch-write decode arena | `cpp/core/src/graph.cpp:graph_t::write_branch` | a refused draw (`TLV_NESTING_TOO_DEEP`) → `BACKPRESSURE`, counted once as an `out_of_memory` drop (#2879); a value refused for its shape → `TYPE_MISMATCH` |
+| Per-delivery frame build | *deleted* (#885) — the delivery leg gathers off a stack head (`cpp/core/src/fwd_router.cpp:fwd_router_t::deliver_remote`) instead of building a frame | n/a: there is nothing left to refuse |
+| Bus-name rejection reply flatten (cold) | flatten `cpp/core/src/fwd_router.cpp:fwd_router_t::on_frame_rope_impl`, answered by the `wire::tlv_node_t::over` opening `reject_bus_name_hop` | the frame is **dropped** by value — no reply |
+| Terminus per-node span materialize (rope tier) | flatten `cpp/core/src/op_resolve_view.cpp:view_node::ensure_cache`, answered at `cpp/core/src/op_resolve_walk.hpp:if (!req.src.spans_intact()) return` / `cpp/core/src/op_resolve_walk.hpp:if (!req.dst.spans_intact()) return reply_error(status_t::BACKPRESSURE)` | a refusal on the reply's own route bytes ⇒ `BACKPRESSURE` by value ⇒ counted in `assemble_dropped` and answered `STATUS{BACKPRESSURE}` by the router's stack emitter, which reads the route from the request's own bytes (#2256); anywhere else before dispatch ⇒ an **addressed** `kind=ERROR STATUS{BACKPRESSURE}` reply |
+| Terminus ownership flatten (rope tier, ADR-0053 ⑤, MULTI-link) | flatten `cpp/core/src/op_resolve_view.cpp:view_node::own_wire`, answered by the empty-value guards in `resolve_node` (`cpp/core/src/op_resolve_walk.hpp:if (value.rope.total_length() ==`) | the write is **not stored** — the vertex keeps its previous value — and the reply is `BACKPRESSURE` |
+| Terminus ownership **copy** (rope tier, ADR-0041 §2, SINGLE-link) | copy `cpp/core/src/op_resolve_view.cpp:view_node::own_wire`, answered by the same guards | the write is **not stored** — the vertex keeps its previous value — and the reply is `BACKPRESSURE` |
 | Terminus ownership **copy** (both tiers, ADR-0041 §2; one inline `value_t` block since RFC-0028 slice 5) | drawn from the graph's source by `value_t::make_inline`, answered by the same guards | the write is **not stored** — the vertex keeps its previous value — and the reply is `BACKPRESSURE`. Note this row's refusal does **not** set the walk's `spans_intact()` flag, and must not: an arena span is borrowed from the frame, so a refused copy shortens nothing and the empty view is the whole channel |
-| Terminus reply **head** + mint (egress seam, both tiers) | alloc `core/src/fwd_reply.cpp:segment_ptr_t seg = view::segment_alloc(egress, head_len + head_ts)`, answered at `core/src/op_resolve_walk.hpp:or_backpressure` | a refused RESULT head yields an empty rope; `or_backpressure` answers an **addressed** `kind=ERROR STATUS{BACKPRESSURE}` when the smaller error head can still be built, else `BACKPRESSURE` by value, counted in `assemble_dropped` and answered from the stack (#2256) — never an abort, never a `kind=RESULT` on bytes it could not allocate. A refused mint is not an error: the plain reply is rebuilt without it |
+| Terminus reply **head** + mint (egress seam, both tiers) | alloc `cpp/core/src/fwd_reply.cpp:segment_ptr_t seg = view::segment_alloc(egress, head_len + head_ts)`, answered at `cpp/core/src/op_resolve_walk.hpp:or_backpressure` | a refused RESULT head yields an empty rope; `or_backpressure` answers an **addressed** `kind=ERROR STATUS{BACKPRESSURE}` when the smaller error head can still be built, else `BACKPRESSURE` by value, counted in `assemble_dropped` and answered from the stack (#2256) — never an abort, never a `kind=RESULT` on bytes it could not allocate. A refused mint is not an error: the plain reply is rebuilt without it |
 
 The four terminus rows are the resolver's, reached through the same `flat` the router injects
-(#766, #793, #801), and all four are exercised by `core/tests/terminus_flatten_backend_test.cpp` —
-including two sweeps that move the refusal point across every draw one request makes and require
+(#766, #793, #801), and all four are exercised by `cpp/core/tests/terminus_flatten_backend_test.cpp`
+— including two sweeps that move the refusal point across every draw one request makes and require
 each outcome to be a drop or an addressed `BACKPRESSURE`, never a `kind=RESULT` built on a short
 span and never a vertex left holding a third value.
 
@@ -309,16 +316,17 @@ fragmentation happens to fall, and the common case — a whole payload TLV landi
 segment — took the uncovered one. Measured the way #766 was: with `flat` armed on a slab, a
 two-link `FWD{WRITE}` whose payload TLV is contiguous consulted the seam **zero** times before
 #793 and once after, and the arm's global-heap `new` count falls 16 → 15 accordingly. `over_bytes`
-gained a `mem_backend_t&` overload for it (`core/include/libtracer/mem_heap.hpp`); the pre-existing
+gained a `mem_backend_t&` overload for it (`cpp/core/include/libtracer/mem_heap.hpp`); the
+pre-existing
 one-argument form is untouched, which is how every other call site stays byte-identical.
 
 The router-ingress row draws from the router's injected `flat` backend and is exercised by
-`core/tests/fwd_flatten_backend_test.cpp`, which injects a backend that refuses on command. The
+`cpp/core/tests/fwd_flatten_backend_test.cpp`, which injects a backend that refuses on command. The
 retired `ADVERTISE` and `COMPACT` ingress flattens went with those codes (#1951): an old peer's
 frame is now an unknown type, answered before anything is flattened.
 
 **The bus-name row is answered by a decode, not by a guard.** Its refusal early-out
-(`core/src/fwd_router.cpp:fwd_router_t::on_frame_rope_impl`, since #917 a `!flat` test on the
+(`cpp/core/src/fwd_router.cpp:fwd_router_t::on_frame_rope_impl`, since #917 a `!flat` test on the
 named refusal rather than an `empty()` guess) is redundant with the `wire::tlv_node_t::over` that
 follows it. It is kept so the *reason* the operation failed is the OOM rather than the codec's
 leniency. What the test pins at that site is the **seam**: with the site back on the default heap
@@ -336,9 +344,10 @@ The remote-delivery leg answers differently on purpose. A stored write that reac
 succeeded; the fan-out to one subscriber is a separate obligation, and a subscriber missing
 one value under heap exhaustion is valid delivery behaviour where failing the write is not. Every
 per-delivery allocation on that writer-thread leg is nothrow, and a failed flatten or frame build
-drops that one delivery (`core/src/fwd_router.cpp:fwd_router_t::deliver_remote`). Dropping *invisibly* is the part that
-needs an answer, which is why `graph_t::delivery_drops()` exists
-(`core/include/libtracer/graph.hpp:graph_t::delivery_drops`): four relaxed monotonic counters — `no_target`, `denied`,
+drops that one delivery (`cpp/core/src/fwd_router.cpp:fwd_router_t::deliver_remote`). Dropping
+*invisibly* is the part that needs an answer, which is why `graph_t::delivery_drops()` exists
+(`cpp/core/include/libtracer/graph.hpp:graph_t::delivery_drops`): four relaxed monotonic counters —
+`no_target`, `denied`,
 `out_of_memory`, `fan_out_truncated` (`graph.hpp:graph_t::delivery_drops_t`) — incremented only on a drop, so the
 delivering path is byte-identical while nothing drops. `denied` is counted at the WRITE gate
 itself, on every plane; the net plane's own drops happen before the graph is involved and are
@@ -346,7 +355,8 @@ counted by the router (`router_stats_t`). Its one public door into these four,
 `count_external_drop` (#1068), served only the COMPACT terminus and was deleted with it (#1951). Nothing in the library reads them; a
 deployment chooses whether to alarm. What they count is shed **deliveries**: the sharpest OOM shed
 is an `assign` whose pending mark cannot be allocated, which abandons the vertex's whole
-subscriber set and still returns success (`core/src/graph.cpp:graph_t::mark_pending`), so it moves the counter by
+subscriber set and still returns success (`cpp/core/src/graph.cpp:graph_t::mark_pending`), so it
+moves the counter by
 the fan-out width rather than by one (#896). The sharpest used to be a HANDLER write whose notify
 clone failed; #1505 deleted the clone — the handler's value is delivered without one — so that
 shed cannot occur at all, and the leg that counted it is gone rather than narrowed.
@@ -358,7 +368,8 @@ drop is the transport's.
 ## Legs that throw, and their nothrow twins
 
 `rope_t::to_iovec` builds the scatter-gather span table by value, and its `reserve` throws on OOM —
-an `abort()` under `-fno-exceptions` (`core/include/libtracer/rope.hpp:to_iovec() const`). The terminus reply
+an `abort()` under `-fno-exceptions` (`cpp/core/include/libtracer/rope.hpp:to_iovec() const`). The
+terminus reply
 egress builds that table on every send, so on a fragmented heap it was a reachable abort. The
 nothrow twin is `rope_t::try_to_iovec(std::vector<std::span<const std::byte>>& out) noexcept`
 (`rope.hpp:rope_t::try_to_iovec`): it clears `out`, sizes it to `link_count()` through `tr::detail::try_reserve`,
@@ -366,8 +377,10 @@ and returns `false` without touching `out` further when the table cannot be grow
 the reply (`rope.hpp:rope_t::try_to_iovec`).
 
 Be exact about what that helper buys, because the twin is named for its *signature*, not for an
-absolute guarantee. `tr::detail::try_reserve` (`core/include/libtracer/mem_heap.hpp:try_reserve`) routes
-the ordinary **throwing** `std::vector::reserve` through `try_grow` (`core/include/libtracer/mem_heap.hpp:try_grow`), which
+absolute guarantee. `tr::detail::try_reserve`
+(`cpp/core/include/libtracer/mem_heap.hpp:try_reserve`) routes
+the ordinary **throwing** `std::vector::reserve` through `try_grow`
+(`cpp/core/include/libtracer/mem_heap.hpp:try_grow`), which
 converts its failure into a `false` the caller answers with BACKPRESSURE — the whole of the
 improvement over `to_iovec`. The allocation whose failure is reported is the one the vector
 actually performs, so there is no probe-then-commit window to lose on a hosted build
@@ -430,7 +443,8 @@ report what to size the class span against.
 An 8 KiB `bump_source_t` wired as a router's `rx`, **decoding a 53-byte FWD**, decoded **6 frames
 and rejected the next 194**
 ([ADR-0067 §1](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0067-bounded-recycling-source-and-per-owner-topology.md);
-corroborated at `core/include/libtracer/mem_source.hpp:decoded 6 frames and rejected the next 194` and
+corroborated at
+`cpp/core/include/libtracer/mem_source.hpp:decoded 6 frames and rejected the next 194` and
 [`../reference/09-memory-substrate.md:280`](../reference/09-memory-substrate.md)).
 
 The frame size is load-bearing and a frames-served count without it is not a measurement: what the

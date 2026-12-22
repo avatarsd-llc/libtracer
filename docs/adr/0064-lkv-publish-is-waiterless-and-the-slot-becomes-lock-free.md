@@ -68,7 +68,7 @@ A spurious slow path is harmless and already contemplated by the stripe design: 
 
 The single-threaded gain is ~7%. **The real prize is multi-writer contention**, which no bench in this repo currently measures — a stripe is shared by 16 vertices by default, so today every publish on any of them serialises against every other.
 
-> **Measured (2026-07-29, [#635](https://github.com/avatarsd-llc/libtracer/issues/635)); `bench/bench_lkv_slot.cpp` is now that bench.** The closing sentence was right about the mechanism and wrong about which lock: §1 took the mutex off `store()`, but `fan_out` still reaches it through `snapshot_edges` on **every** write, so vertices sharing a stripe do still serialise against each other. §1's waiterless publish did not finish the job it is described here as starting.
+> **Measured (2026-07-29, [#635](https://github.com/avatarsd-llc/libtracer/issues/635)); `cpp/bench/bench_lkv_slot.cpp` is now that bench.** The closing sentence was right about the mechanism and wrong about which lock: §1 took the mutex off `store()`, but `fan_out` still reaches it through `snapshot_edges` on **every** write, so vertices sharing a stripe do still serialise against each other. §1's waiterless publish did not finish the job it is described here as starting.
 
 ### §2 — The LKV slot itself becomes lock-free (proposed, not implemented)
 
@@ -142,7 +142,7 @@ None of these is obviously right, and the honest expected win is **~15 ns on a ~
 
 - ~~**The multi-writer win is unmeasured.** No bench in this repo exercises concurrent publishers on one stripe, so the contention benefit is argued, not shown. A bench that does would also make §2's case measurable, and is the natural prerequisite to attempting it.~~
 
-  **Measured 2026-07-29 ([#635](https://github.com/avatarsd-llc/libtracer/issues/635)); `bench/bench_lkv_slot.cpp` is that bench.** It answers the question in three parts, and the parts do not agree with each other — which is the useful result.
+  **Measured 2026-07-29 ([#635](https://github.com/avatarsd-llc/libtracer/issues/635)); `cpp/bench/bench_lkv_slot.cpp` is that bench.** It answers the question in three parts, and the parts do not agree with each other — which is the useful result.
 
   **1. Concurrent writers to ONE vertex — §2's case, confirmed.** `graph_t::write` from T threads at a single vertex, fan-1: **11.79 M/s at T=1 → 2.58 M/s at T=24**, i.e. adding 23 cores makes the system 4.6× *slower* in aggregate. Deleting the `snapshot_edges` lock does **not** recover it (×0.98), so what remains is the slot itself: the `atomic<shared_ptr>` lock bit plus `write_seq_` on one cacheline. This is the term §2 proposes to remove.
 

@@ -37,7 +37,7 @@ example.
 
 ## Source
 
-```{literalinclude} /core/examples/acl_everyone_reserved.cpp
+```{literalinclude} /cpp/core/examples/acl_everyone_reserved.cpp
 :language: cpp
 :linenos:
 ```

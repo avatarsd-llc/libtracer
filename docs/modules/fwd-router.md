@@ -30,8 +30,8 @@ back. That makes a route **loop-free by construction** and needs **no per-hop de
 is no flooding, and no `(origin, ts)` suppression table. Two parallel links to the same peer are
 therefore *two different explicit addresses* — deliberate redundancy chosen by the addresser, not
 auto-multipath discovered by the router. `0x0D ROUTER` is a reserved, decodable wire code
-(`type_t::ROUTER`, `core/include/libtracer/tlv.hpp:type_t::ROUTER`) with no implemented mechanism behind it;
-source routing needs none.
+(`type_t::ROUTER`, `cpp/core/include/libtracer/tlv.hpp:type_t::ROUTER`) with no implemented
+mechanism behind it; source routing needs none.
 
 Four dispositions. Three are decided by resolving the **first `dst` segment** against the registry; the fourth is decided by the `dst`'s own type code, because a bound address has no segment to resolve:
 
@@ -188,10 +188,21 @@ class child_registry_t {                 // the one NAME -> link demux table (AD
 }  // namespace tr::net
 ```
 
-Signature source: `core/include/libtracer/fwd_router.hpp:fwd_router_t::fwd_router_t(graph::graph_t& graph` (constructor; its planes are the `router_planes_t` aggregate at `core/include/libtracer/fwd_router.hpp:router_planes_t`), `core/include/libtracer/fwd_router.hpp:fwd_router_t::add_child`
-(`add_child`), `core/include/libtracer/fwd_router.hpp:fwd_router_t::subscribe_toward` (`subscribe_toward`), `core/include/libtracer/fwd_router.hpp:fwd_router_t::reply_fn_t` (the reply sink's function-pointer type);
-`core/include/libtracer/child_registry.hpp:child_registry_t::add` (`add`), `core/include/libtracer/child_registry.hpp:resolve_peer(egress_t eg, std::string_view peer)` (`resolve_peer`), `core/include/libtracer/child_registry.hpp:child_registry_t::erase`
-(`erase`), `core/include/libtracer/child_registry.hpp:child_registry_t::entry_by_name` (`entry_by_name`), `core/include/libtracer/child_registry.hpp:child_registry_t::by_name` (`by_name`), `core/include/libtracer/child_registry.hpp:child_registry_t::size`/`core/include/libtracer/child_registry.hpp:child_registry_t::live_size` (`size`/`live_size`).
+Signature source:
+`cpp/core/include/libtracer/fwd_router.hpp:fwd_router_t::fwd_router_t(graph::graph_t& graph`
+(constructor; its planes are the `router_planes_t` aggregate at
+`cpp/core/include/libtracer/fwd_router.hpp:router_planes_t`),
+`cpp/core/include/libtracer/fwd_router.hpp:fwd_router_t::add_child`
+(`add_child`), `cpp/core/include/libtracer/fwd_router.hpp:fwd_router_t::subscribe_toward`
+(`subscribe_toward`), `cpp/core/include/libtracer/fwd_router.hpp:fwd_router_t::reply_fn_t` (the
+reply sink's function-pointer type);
+`cpp/core/include/libtracer/child_registry.hpp:child_registry_t::add` (`add`),
+`cpp/core/include/libtracer/child_registry.hpp:resolve_peer(egress_t eg, std::string_view peer)`
+(`resolve_peer`), `cpp/core/include/libtracer/child_registry.hpp:child_registry_t::erase`
+(`erase`), `cpp/core/include/libtracer/child_registry.hpp:child_registry_t::entry_by_name`
+(`entry_by_name`), `cpp/core/include/libtracer/child_registry.hpp:child_registry_t::by_name`
+(`by_name`),
+`cpp/core/include/libtracer/child_registry.hpp:child_registry_t::size`/`cpp/core/include/libtracer/child_registry.hpp:child_registry_t::live_size` (`size`/`live_size`).
 
 ## Routing one inbound frame
 
@@ -263,9 +274,9 @@ const path_t probe("/probe");                         // must outlive the armed 
 
 `AWAIT` is not originated through this entry point.
 
-Signature source: `core/include/libtracer/fwd_router.hpp:fwd_router_t::originate`
-(`originate`), `core/include/libtracer/fwd_router.hpp:fwd_router_t::origin_t` (`origin_t`),
-`core/include/libtracer/fwd_router.hpp:fwd_router_t::cancel` (`cancel`).
+Signature source: `cpp/core/include/libtracer/fwd_router.hpp:fwd_router_t::originate`
+(`originate`), `cpp/core/include/libtracer/fwd_router.hpp:fwd_router_t::origin_t` (`origin_t`),
+`cpp/core/include/libtracer/fwd_router.hpp:fwd_router_t::cancel` (`cancel`).
 
 ## Consequences
 
@@ -274,14 +285,16 @@ Signature source: `core/include/libtracer/fwd_router.hpp:fwd_router_t::originate
   address size grows with hop count. A steady flow amortises it over the edge's PAIR chain
   (RFC-0024 §7.1), and a forwarding hop still holds no per-flow state.
 - **A reply is delivered as a rope, never flattened by the router**
-  (`core/include/libtracer/fwd_router.hpp:fwd_router_t::reply_fn_t`). A sink that wants contiguous bytes holds
+  (`cpp/core/include/libtracer/fwd_router.hpp:fwd_router_t::reply_fn_t`). A sink that wants
+  contiguous bytes holds
   `const view_t m = reply.materialize()` and reads `m.bytes()`; a **single-link reply — the common
   case — is returned zero-copy, no allocation and no copy**, and only a multi-link reply pays one
   flatten, on demand. The escape hatch sits at the consumer, so the router never pays for a
   consumer that did not need contiguity. `m` must stay alive while its span is read.
 - **The default delivery leg copies nothing.** A full-route `FWD{WRITE}` fan-out scatter-gathers a
   fresh stack head, the stored return-route bytes, an empty `src`, and one span per link of the
-  stored value (`core/src/fwd_router.cpp:fwd_router_t::deliver_remote`). No delivery leg flattens.
+  stored value (`cpp/core/src/fwd_router.cpp:fwd_router_t::deliver_remote`). No delivery leg
+  flattens.
 - **All rope flattens on the forward AND terminus paths draw from the injected seam.** On the
   router's own side `flat` covers the cold bus-name rejection flatten. The router passes the
   same pointer to its `op_resolver_t` (#766), which threads it through the rope-tier node reader,
@@ -325,11 +338,16 @@ vertex.
 `/net/<module>/conn` — `write /net/<module>/conn <- SPEC{name, config}` — instantiates a
 connection at `/net/<module>/<name>`, and a `NAME{<name>}` to the same endpoint removes it. The
 SPEC's config carries the universal keys `kind`, `addr`, `port`, `max_frame`,
-`backoff` and `connect_timeout` (`core/src/transport_vertex.cpp:parse_config` documents the config shape;
-`kind` is read at `core/src/transport_vertex.cpp:cfg.name("kind")` and the RFC-0014 §4 self-heal pair at `core/src/transport_vertex.cpp:if (const auto v = cfg.u32("backoff")) s.backoff_ms = *v`). There is **no `type` pair
+`backoff` and `connect_timeout` (`cpp/core/src/transport_vertex.cpp:parse_config` documents the
+config shape;
+`kind` is read at `cpp/core/src/transport_vertex.cpp:cfg.name("kind")` and the RFC-0014 §4 self-heal
+pair at
+`cpp/core/src/transport_vertex.cpp:if (const auto v = cfg.u32("backoff")) s.backoff_ms = *v`). There
+is **no `type` pair
 and no `role` key**: the module segment in the path fixes both the transport and the role, and
 `kind` — when spelled at all — only cross-checks the module's own declaration. Extra transport kinds join the runtime catalog through
-`register_transport_type` (`core/src/transport_vertex.cpp:transport_vertex_t::register_transport_type(std::string_view kind, transport_factory_t factory,`) — that is how the QUIC module
+`register_transport_type`
+(`cpp/core/src/transport_vertex.cpp:transport_vertex_t::register_transport_type(std::string_view kind, transport_factory_t factory,`) — that is how the QUIC module
 extends a node without this file ever learning about it.
 
 The net plane registers no `client` or `listener` child type, so a
@@ -347,19 +365,24 @@ write, on `WRITE` — **not** `DELETE` — per
 **Mount and routing are the same path.** A created connection lives at `/net/<module>/<name>` and
 routes by exactly that path: the routing key *is* the mount path, so the registry's precomputed
 NAME run is exactly the prefix a hop prepends to `src` and the forward path assembles nothing per
-hop (`core/src/transport_vertex.cpp:transport_vertex_t::make_connection_locked`, `core/src/transport_vertex.cpp:Compose the mount key`;
+hop (`cpp/core/src/transport_vertex.cpp:transport_vertex_t::make_connection_locked`,
+`cpp/core/src/transport_vertex.cpp:Compose the mount key`;
 [ADR-0061 — per-transport mount routing, strip-K L5 demux](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0061-per-transport-mount-routing-strip-k-l5-demux.md)).
 The `/net/<module>` structural vertex is created lazily on first use, with `graph_.find` itself as the
-dedupe rather than a second source of truth (`core/src/transport_vertex.cpp:transport_vertex_t::make_connection_locked`). Because a
+dedupe rather than a second source of truth
+(`cpp/core/src/transport_vertex.cpp:transport_vertex_t::make_connection_locked`). Because a
 connection is addressed under `/net/<module>/`, a first-level local vertex cannot shadow one.
 
 **Module naming is declared-only, by the application**
 ([ADR-0073](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0073-naming-authority-the-application-mints-one-predicate-gates.md)
 §4). There is no derived default and no library-side auto-registration: linking a built-in
 transport registers no module name, and an undeclared `(kind, role)` pair fails creation with
-`SCHEMA_NOT_FOUND` (`core/src/transport_vertex.cpp:transport_vertex_t::module_for`). The application declares each module
-under a name it chooses through `register_module` (`core/src/transport_vertex.cpp:transport_vertex_t::register_module`,
-`core/include/libtracer/transport_vertex.hpp:transport_vertex_t::register_module`), a minting boundary gated by the shared
+`SCHEMA_NOT_FOUND` (`cpp/core/src/transport_vertex.cpp:transport_vertex_t::module_for`). The
+application declares each module
+under a name it chooses through `register_module`
+(`cpp/core/src/transport_vertex.cpp:transport_vertex_t::register_module`,
+`cpp/core/include/libtracer/transport_vertex.hpp:transport_vertex_t::register_module`), a minting
+boundary gated by the shared
 segment-validity predicate — a reserved-character name answers `INVALID_PATH`. The built-in
 transports export *suggested*-name constants (`kWsClientSuggestedModule`, …) an application may
 adopt; `/net` itself is likewise only the recommended root convention (a constructor default).
@@ -367,23 +390,28 @@ adopt; `/net` itself is likewise only the recommended root convention (a constru
 **Creation is all-or-nothing.** A connection is built in three steps — register the identity
 vertex, insert the `conns_` entry, wire the link into the router's `child_registry_t` — and only
 the last can be refused: `add_child` answers `false` when the registry cannot grow, and it is the
-only place that can say so (`core/include/libtracer/fwd_router.hpp:fwd_router_t::add_child`,
-`core/include/libtracer/child_registry.hpp:child_registry_t::add`). A refusal unwinds the first two in reverse —
+only place that can say so (`cpp/core/include/libtracer/fwd_router.hpp:fwd_router_t::add_child`,
+`cpp/core/include/libtracer/child_registry.hpp:child_registry_t::add`). A refusal unwinds the first
+two in reverse —
 retire the vertex, then erase the entry, which destroys the config-constructed socket — publishes
-no liveness, and answers `BACKPRESSURE` (`core/src/transport_vertex.cpp:transport_vertex_t::make_connection_locked`). Discarding that
+no liveness, and answers `BACKPRESSURE`
+(`cpp/core/src/transport_vertex.cpp:transport_vertex_t::make_connection_locked`). Discarding that
 `bool` left a connection reporting `UP` that no `dst` resolved, no inbound frame reached, and
 `remove_child` did not know about — a ghost a peer could mint by creating connections until the
 registry slab exhausted. A `provide_link` staging is consumed only once the wiring has succeeded
-(`core/src/transport_vertex.cpp:(void)pending_links_.erase(staged_key)`), so a retry after the pressure clears still finds its link.
+(`cpp/core/src/transport_vertex.cpp:(void)pending_links_.erase(staged_key)`), so a retry after the
+pressure clears still finds its link.
 
 **Liveness is the connection vertex's value.** `link_state_t` is six states —
 `DORMANT`, `DIALING`, `RECONNECTING`, `UP`, `LISTENING`, `BIND_FAILED`
-(`core/include/libtracer/transport_factory.hpp:link_state_t`). `DIAL` links use the first four; `LISTEN`
+(`cpp/core/include/libtracer/transport_factory.hpp:link_state_t`). `DIAL` links use the first four;
+`LISTEN`
 links report listen-socket reachability with the last two, never a per-accepted-peer state. The
 value is a 1-byte `VALUE` on the vertex, so it is `await`-able and subscribable: `subscribe
 /net/<module>/<name>` streams every transition. The liveness *engine* that would drive these
 automatically is not implemented — the value is set by the caller, and a config-constructed socket
-reports `UP` or `LISTENING` at creation (`core/src/transport_vertex.cpp:transport_vertex_t::make_connection_locked`).
+reports `UP` or `LISTENING` at creation
+(`cpp/core/src/transport_vertex.cpp:transport_vertex_t::make_connection_locked`).
 
 **The accepted direction, and what is not realised.** RFC-0014 replaced the single global
 `/net:children[]` catalog with the **per-module creator endpoint** at `/net/<module>/conn`, whose own
@@ -407,7 +435,8 @@ originate the **wires** ([#491]).
 
 ### Connection settings are transport-private
 
-`conn_settings_t` (`core/include/libtracer/transport_factory.hpp:conn_settings_t`) and `conn_role_t` (`core/include/libtracer/link_kind.hpp:enum class conn_role_t`) are
+`conn_settings_t` (`cpp/core/include/libtracer/transport_factory.hpp:conn_settings_t`) and
+`conn_role_t` (`cpp/core/include/libtracer/link_kind.hpp:enum class conn_role_t`) are
 a **device-private `:settings` facet** of a connection vertex
 ([ADR-0021 — the colon-field plane is the vertex ioctl](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0021-colon-field-plane-is-the-vertex-ioctl.md)
 draws the standard / device-private line). They live on the `tr::net` leaf record and are **never**

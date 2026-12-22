@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
 #
 # Model-checks the shipped QSBR header with GenMC (#2120): tools/genmc_qsbr.sh runs
-# core/tests/genmc/qsbr_mc.cpp, which drives qsbr.hpp's own code (not a transcription) in a
+# cpp/core/tests/genmc/qsbr_mc.cpp, which drives qsbr.hpp's own code (not a transcription) in a
 # domain it owns, under every execution RC11 and IMM allow for the FENCED flavour and every
 # SC interleaving for the COMPILER flavour. It catches what TSan cannot (GCC TSan ignores
 # fences) and x86 cannot show (TSO): a relaxed announce is a use-after-free on a weak
@@ -14,7 +14,7 @@
 # This filter is exactly the checker's inputs: the reclaim headers and the config they read.
 #
 # GenMC is built from a pinned tag against the distribution's LLVM 19, with one fix to how it
-# names a location in a trace (core/tests/genmc/genmc-nameinfo.patch), and cached by tag, LLVM
+# names a location in a trace (cpp/core/tests/genmc/genmc-nameinfo.patch), and cached by tag, LLVM
 # major and patch, so a warm run is the apt install plus the checks. The checker shells out to
 # clang-19 at run time, which is why the apt step runs on a cache hit too.
 #
@@ -38,11 +38,11 @@ on:
   pull_request:
     # Duplicated rather than a YAML anchor: GitHub Actions does not expand aliases.
     paths:
-      - "core/include/libtracer/qsbr.hpp"
-      - "core/include/libtracer/edge_pin.hpp"
-      - "core/include/libtracer/reclaim.hpp"
-      - "core/include/libtracer/config.hpp"
-      - "core/tests/genmc/**"
+      - "cpp/core/include/libtracer/qsbr.hpp"
+      - "cpp/core/include/libtracer/edge_pin.hpp"
+      - "cpp/core/include/libtracer/reclaim.hpp"
+      - "cpp/core/include/libtracer/config.hpp"
+      - "cpp/core/tests/genmc/**"
       - "tools/genmc_qsbr.sh"
       - ".github/workflows/genmc.yml"
   workflow_dispatch:
@@ -101,7 +101,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/genmc
-          key: genmc-${{ env.GENMC_TAG }}-llvm${{ env.LLVM_MAJOR }}-ubuntu-24.04-${{ hashFiles('core/tests/genmc/genmc-nameinfo.patch') }}
+          key: genmc-${{ env.GENMC_TAG }}-llvm${{ env.LLVM_MAJOR }}-ubuntu-24.04-${{ hashFiles('cpp/core/tests/genmc/genmc-nameinfo.patch') }}
       # Built in place and run from the build tree: the binary records its runtime-include
       # directory as an absolute path, and the cache restores it at the same one.
       - name: Build GenMC ${{ env.GENMC_TAG }}
@@ -110,7 +110,7 @@ jobs:
         run: |
           git clone --quiet --depth 1 --branch "$GENMC_TAG" \
             https://github.com/MPI-SWS/genmc.git ~/genmc
-          git -C ~/genmc apply "$GITHUB_WORKSPACE/core/tests/genmc/genmc-nameinfo.patch"
+          git -C ~/genmc apply "$GITHUB_WORKSPACE/cpp/core/tests/genmc/genmc-nameinfo.patch"
           cmake -S ~/genmc -B ~/genmc/build -G Ninja -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_CXX_COMPILER=g++-14 -DCMAKE_C_COMPILER=gcc-14 \
             -DCMAKE_PREFIX_PATH="/usr/lib/llvm-${LLVM_MAJOR}/lib/cmake"

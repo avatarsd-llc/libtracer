@@ -32,7 +32,7 @@ prefix still implies an ancestor.
 
 ## Source
 
-```{literalinclude} /core/examples/wire_path_escape.cpp
+```{literalinclude} /cpp/core/examples/wire_path_escape.cpp
 :language: cpp
 :linenos:
 ```

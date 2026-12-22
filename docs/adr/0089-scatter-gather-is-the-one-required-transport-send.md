@@ -10,18 +10,18 @@ Every `file:line` below is read at `origin/main` `3f0def32f62fd80319bd3ceb8354de
 
 `transport_t` has three send entry points, added in this order:
 
-1. `send(std::span<const std::byte>)`, the **span send**, is the one pure virtual (`core/include/libtracer/transport.hpp:689`).
+1. `send(std::span<const std::byte>)`, the **span send**, is the one pure virtual (`cpp/core/include/libtracer/transport.hpp:689`).
 2. `send(std::span<const std::span<const std::byte>>)`, the **scatter-gather send**, is virtual with a default body (`transport.hpp:731-764`). The default gathers every span into a `mem::block_array_t` drawn from the link's egress store and then calls the span send.
 3. `send(head, value, lane)`, the **retained send** (RFC-0028 §6.9), is virtual with a default body (`transport.hpp:801-818`). The default builds an iov table on the stack (overflow from the egress store, `iov_table.hpp:48`) and lowers to the scatter-gather send. It copies no payload.
 
-The router already speaks scatter-gather on every hot path: forwards and replies call `send(iov)` (`core/src/fwd_router.cpp:2121`, `:2155`, `:2306`, `:2385`, `:2803`) and remote deliveries call the retained send (`fwd_router.cpp:2561`). Only two cold reply arms call the span send (`fwd_router.cpp:675`, `:696`).
+The router already speaks scatter-gather on every hot path: forwards and replies call `send(iov)` (`cpp/core/src/fwd_router.cpp:2121`, `:2155`, `:2306`, `:2385`, `:2803`) and remote deliveries call the retained send (`fwd_router.cpp:2561`). Only two cold reply arms call the span send (`fwd_router.cpp:675`, `:696`).
 
-The links have followed. There are 17 production link classes. Eleven of them already treat the span send as a one-span wrapper over their own scatter-gather send: TCP's client, server and per-peer endpoint (`core/src/transport_tcp.cpp:266-271`, `:428-431`, `:476-479`), the WS server (`core/src/transport_ws.cpp:271-279`, `:336-341`), the WS client (`transport_ws.cpp:546-549`), Noise (`core/include/libtracer/transport_noise.hpp:330-333`), self-heal (`core/src/self_heal_link.cpp:194-197`), the ESP httpd link and its per-peer handle (`integrations/esp-idf/libtracer/httpd_ws_link.cpp:4387-4390`, `:4468-4471`) and the ESP WS client (`integrations/esp-idf/libtracer/esp_ws_client_link.cpp:934-938`). UDP keeps a separate `sendto` body (`core/src/transport_udp.cpp:125-140`) beside its `sendmsg` one (`:146-195`). QUIC and WebTransport keep two `send_frame` overloads (`core/src/msquic_endpoint.hpp:562`, `:590`).
+The links have followed. There are 17 production link classes. Eleven of them already treat the span send as a one-span wrapper over their own scatter-gather send: TCP's client, server and per-peer endpoint (`cpp/core/src/transport_tcp.cpp:266-271`, `:428-431`, `:476-479`), the WS server (`cpp/core/src/transport_ws.cpp:271-279`, `:336-341`), the WS client (`transport_ws.cpp:546-549`), Noise (`cpp/core/include/libtracer/transport_noise.hpp:330-333`), self-heal (`cpp/core/src/self_heal_link.cpp:194-197`), the ESP httpd link and its per-peer handle (`cpp/integrations/esp-idf/libtracer/httpd_ws_link.cpp:4387-4390`, `:4468-4471`) and the ESP WS client (`cpp/integrations/esp-idf/libtracer/esp_ws_client_link.cpp:934-938`). UDP keeps a separate `sendto` body (`cpp/core/src/transport_udp.cpp:125-140`) beside its `sendmsg` one (`:146-195`). QUIC and WebTransport keep two `send_frame` overloads (`cpp/core/src/msquic_endpoint.hpp:562`, `:590`).
 
 The remaining three classes, CAN's two and loopback, override only the span send, and they pay for the old order:
 
-- **CAN** (`can_transport_t` and its directed `peer_endpoint_t`) overrides only the span send (`core/include/libtracer/transport_can.hpp:499`, `:695`). A routed frame therefore takes the base gather (copy 1, from the egress store, `transport.hpp:748-762`). `send_impl` then copies it again through `view::over_bytes` (`core/src/transport_can.cpp:424`) to get an owned `view_t` that `can_frame_at` (`core/include/libtracer/can_framing.hpp:120-128`) can subview. That second copy draws from the process value pool (`mem_heap.hpp:584-590` → `heap_alloc`, `core/src/mem_heap.cpp:482-484`), not from the link's injected egress store. So a deployer who bounds the CAN link's egress store, as [ADR-0079](0079-allocation-store-composition-defaults-to-per-plane-mid.md) §Decision 4 tells them to, does not bound this draw. Each slice is then copied into its CAN frame record (`transport_can.cpp:497`), which is the wire fill and cannot be avoided.
-- **Loopback** (`loopback_endpoint_t`, `core/include/libtracer/loopback.hpp:56`) overrides only the span send. A routed frame takes the base gather (copy 1) and is copied again into a block drawn from the peer's receive source (`core/src/loopback.cpp:23-38`, copy at `:33`). #2266 (loopback: three copies and a thread hop per frame) already names this.
+- **CAN** (`can_transport_t` and its directed `peer_endpoint_t`) overrides only the span send (`cpp/core/include/libtracer/transport_can.hpp:499`, `:695`). A routed frame therefore takes the base gather (copy 1, from the egress store, `transport.hpp:748-762`). `send_impl` then copies it again through `view::over_bytes` (`cpp/core/src/transport_can.cpp:424`) to get an owned `view_t` that `can_frame_at` (`cpp/core/include/libtracer/can_framing.hpp:120-128`) can subview. That second copy draws from the process value pool (`mem_heap.hpp:584-590` → `heap_alloc`, `cpp/core/src/mem_heap.cpp:482-484`), not from the link's injected egress store. So a deployer who bounds the CAN link's egress store, as [ADR-0079](0079-allocation-store-composition-defaults-to-per-plane-mid.md) §Decision 4 tells them to, does not bound this draw. Each slice is then copied into its CAN frame record (`transport_can.cpp:497`), which is the wire fill and cannot be avoided.
+- **Loopback** (`loopback_endpoint_t`, `cpp/core/include/libtracer/loopback.hpp:56`) overrides only the span send. A routed frame takes the base gather (copy 1) and is copied again into a block drawn from the peer's receive source (`cpp/core/src/loopback.cpp:23-38`, copy at `:33`). #2266 (loopback: three copies and a thread hop per frame) already names this.
 
 The #2429 survey proposed making scatter-gather the one virtual (row T1). Verification corrected it: CAN goes from two copies to one if it keeps `can_frame_at`, and the base gather draws from the injected egress store, so it is not a library-internal buffer in the strict sense. The maintainer ruled T1 a separate design ticket (#2432 Implementation Decisions), because the contract change touches about 89 files. This note counts **92** at the base commit (§Migration).
 
@@ -85,12 +85,12 @@ A **copy** here is a whole-payload `memcpy` in user space between the caller's s
 
 | Transport | Entry form | Before | After | Where (before) |
 | --- | --- | --- | --- | --- |
-| UDP | span | 0 (`sendto`) | 0 (`sendmsg`, one entry) | `core/src/transport_udp.cpp:125-140` |
+| UDP | span | 0 (`sendto`) | 0 (`sendmsg`, one entry) | `cpp/core/src/transport_udp.cpp:125-140` |
 | UDP | iov / retained | 0 (`sendmsg`) | 0 | `transport_udp.cpp:146-195`; retained via `transport.hpp:801-818` |
-| TCP | span / iov, idle | 0 | 0 | `core/src/transport_tcp.cpp:266-310` (`write_gather`, `core/src/posix_endpoint.cpp:336-339`) |
+| TCP | span / iov, idle | 0 | 0 | `cpp/core/src/transport_tcp.cpp:266-310` (`write_gather`, `cpp/core/src/posix_endpoint.cpp:336-339`) |
 | TCP | span / iov, queued | 1 (whole frame into the shared egress frame) | 1 | `posix_endpoint.cpp:375-393`, copy at `:386` |
 | TCP | retained, queued | 0 payload (head copied, value kept) | 0 | `transport_tcp.cpp:277-289`; `posix_endpoint.cpp:375-393` |
-| WebSocket server | span / iov, idle | 0 (unmasked, header + spans in one `writev`) | 0 | `core/src/transport_ws.cpp:271-334` |
+| WebSocket server | span / iov, idle | 0 (unmasked, header + spans in one `writev`) | 0 | `cpp/core/src/transport_ws.cpp:271-334` |
 | WebSocket server | span / iov, queued | 1 | 1 | as TCP, `posix_endpoint.cpp:386` |
 | WebSocket server | retained, queued | 0 payload | 0 | `transport_ws.cpp:285-304` |
 | WebSocket client | all | 1 (mask-and-gather, RFC 6455 §5.1 requires it) | 1 | `transport_ws.cpp:568-596`, copy at `:585` |
@@ -99,11 +99,11 @@ A **copy** here is a whole-payload `memcpy` in user space between the caller's s
 | ESP WS client | all | 1 (masked) | 1 | `esp_ws_client_link.cpp:934-960` |
 | Noise | one span | 1 (sealed out of place into the datagram buffer) | 1 | `transport_noise.hpp:353-357` |
 | Noise | iov | 1 (gathered into the buffer, then sealed in place) | 1 | `transport_noise.hpp:343-360` |
-| QUIC / WebTransport | all | 1 (into the msquic send context, which must outlive the call) | 1 | `core/src/msquic_endpoint.hpp:590-608`, copy at `:605` |
-| Self-heal | all | 0 of its own (forwards to the inner link) | 0 | `core/src/self_heal_link.cpp:194-217` |
-| **CAN** | iov / retained (every routed frame) | **2** (base gather from the egress store; `over_bytes` from the value pool) + wire fill | **0** + wire fill | `transport.hpp:748-762`; `core/src/transport_can.cpp:424`; fill `:497` |
+| QUIC / WebTransport | all | 1 (into the msquic send context, which must outlive the call) | 1 | `cpp/core/src/msquic_endpoint.hpp:590-608`, copy at `:605` |
+| Self-heal | all | 0 of its own (forwards to the inner link) | 0 | `cpp/core/src/self_heal_link.cpp:194-217` |
+| **CAN** | iov / retained (every routed frame) | **2** (base gather from the egress store; `over_bytes` from the value pool) + wire fill | **0** + wire fill | `transport.hpp:748-762`; `cpp/core/src/transport_can.cpp:424`; fill `:497` |
 | **CAN** | span | **1** (`over_bytes`) + wire fill | **0** + wire fill | `transport_can.cpp:420-430` |
-| **In-process (loopback)** | iov / retained | **2** (base gather; copy into the peer's receive block) | **1** | `transport.hpp:748-762`; `core/src/loopback.cpp:33` |
+| **In-process (loopback)** | iov / retained | **2** (base gather; copy into the peer's receive block) | **1** | `transport.hpp:748-762`; `cpp/core/src/loopback.cpp:33` |
 | **In-process (loopback)** | span | 1 | 1 | `loopback.cpp:23-38` |
 
 Allocations follow the copies. CAN goes from 2 payload-sized allocations per routed send to 0. Loopback goes from 2 to 1. Every other row is unchanged, because those links already gather natively. Noise and QUIC/WT keep their one copy for reasons this note does not touch: encryption output, and msquic buffer lifetime (#2259 owns the second).
@@ -116,14 +116,14 @@ At the base commit, **92 files** declare a `send(std::span<const std::byte>)` ov
 
 | Area | Files | Override span only (must gain a gather override) | Override span + iov (delete span, rename iov) | Also override retained |
 | --- | --- | --- | --- | --- |
-| Core production headers (`core/include/libtracer/`) | 9 | 2 (`transport_can.hpp`, `loopback.hpp`) | 7 | 3 (`transport_tcp.hpp`, `transport_ws.hpp`, `self_heal_link.hpp`) |
+| Core production headers (`cpp/core/include/libtracer/`) | 9 | 2 (`transport_can.hpp`, `loopback.hpp`) | 7 | 3 (`transport_tcp.hpp`, `transport_ws.hpp`, `self_heal_link.hpp`) |
 | ESP-IDF integration | 3 | 0 | 3 | 3 |
-| Core tests (`core/tests/`) | 56 | 32 | 24 | 1 |
-| Benches (`bench/`) | 16 | 4 | 12 | 0 |
-| Examples (`core/examples/`) | 8 | 2 | 6 | 0 |
+| Core tests (`cpp/core/tests/`) | 56 | 32 | 24 | 1 |
+| Benches (`cpp/bench/`) | 16 | 4 | 12 | 0 |
+| Examples (`cpp/core/examples/`) | 8 | 2 | 6 | 0 |
 | **Total** | **92** | **40** | **52** | **7** |
 
-The out-of-line definitions add 9 more source files: `core/src/{loopback,self_heal_link,transport_can,transport_quic,transport_tcp,transport_udp,transport_webtransport,transport_ws}.cpp` and `integrations/esp-idf/libtracer/esp_ws_client_link.cpp` (`httpd_ws_link.cpp` is already in the 92). Add `transport.hpp` itself, and the flip touches **102 source files**. Four doc pages name the send forms: `docs/modules/transport.md`, `docs/modules/interface-map.md`, `docs/modules/fwd-router.md` and `docs/reference/14-can-transport.md` §Egress (non-normative). There are two changelog fragments, core and esp-idf. No binding is affected: `bindings/` has no C++ `transport_t` subclass.
+The out-of-line definitions add 9 more source files: `cpp/core/src/{loopback,self_heal_link,transport_can,transport_quic,transport_tcp,transport_udp,transport_webtransport,transport_ws}.cpp` and `cpp/integrations/esp-idf/libtracer/esp_ws_client_link.cpp` (`httpd_ws_link.cpp` is already in the 92). Add `transport.hpp` itself, and the flip touches **102 source files**. Four doc pages name the send forms: `docs/modules/transport.md`, `docs/modules/interface-map.md`, `docs/modules/fwd-router.md` and `docs/reference/14-can-transport.md` §Egress (non-normative). There are two changelog fragments, core and esp-idf. No binding is affected: `bindings/` has no C++ `transport_t` subclass.
 
 ### The order
 
@@ -158,8 +158,8 @@ The profile rungs are those of [reference/12](../reference/12-deployment-profile
 
 ## Perf expectations and the rows that prove them
 
-- **Non-CAN links: no change.** The byte paths are identical. The span send costs one extra non-virtual inline call into the same body it reaches today. Proof: the existing perf gates at 64 B and 1 KiB / 4 KiB / 16 KiB, NARROW/MID/WIDE, stay inside the A/A band. The relevant rows are `bench/bench_forward_rope.cpp`, `bench/bench_transports.cpp` (UDP/TCP/WS), `bench/bench_noise_link.cpp`, `bench/bench_transport_iov.cpp` (the scatter-gather width at which a link starts allocating: unchanged at 17 spans) and `bench/bench_forward_heap.cpp`'s `allocs=0` gate.
-- **CAN: allocations and copies per routed send fall to zero.** On a fake `can_link_t`, expected per send: `allocs_per_op` 2.00 → 0.00, `bytes_per_op` ≈ 2N + 2 headers → 0, `payload_copies` 2 → 0, at 64 B / 1 KiB / 4 KiB / 16 KiB. CPU time per send falls by two allocate/free pairs and 2N bytes of `memcpy`. On a real bus the send is bus-time-dominated, so latency gains are visible on `vcan` and the fake link, not on the wire. **New rows needed:** a `can-tx` stage in `bench/bench_lean_value_path.cpp` (columns `allocs_per_op bytes_per_op payload_copies ns_per_op`, the existing format) and a CAN egress arm in `bench/bench_wire_heap.cpp`, which today has no CAN arm. Both land in migration step 1 with the before numbers, and step 1's PR shows the after numbers.
+- **Non-CAN links: no change.** The byte paths are identical. The span send costs one extra non-virtual inline call into the same body it reaches today. Proof: the existing perf gates at 64 B and 1 KiB / 4 KiB / 16 KiB, NARROW/MID/WIDE, stay inside the A/A band. The relevant rows are `cpp/bench/bench_forward_rope.cpp`, `cpp/bench/bench_transports.cpp` (UDP/TCP/WS), `cpp/bench/bench_noise_link.cpp`, `cpp/bench/bench_transport_iov.cpp` (the scatter-gather width at which a link starts allocating: unchanged at 17 spans) and `cpp/bench/bench_forward_heap.cpp`'s `allocs=0` gate.
+- **CAN: allocations and copies per routed send fall to zero.** On a fake `can_link_t`, expected per send: `allocs_per_op` 2.00 → 0.00, `bytes_per_op` ≈ 2N + 2 headers → 0, `payload_copies` 2 → 0, at 64 B / 1 KiB / 4 KiB / 16 KiB. CPU time per send falls by two allocate/free pairs and 2N bytes of `memcpy`. On a real bus the send is bus-time-dominated, so latency gains are visible on `vcan` and the fake link, not on the wire. **New rows needed:** a `can-tx` stage in `cpp/bench/bench_lean_value_path.cpp` (columns `allocs_per_op bytes_per_op payload_copies ns_per_op`, the existing format) and a CAN egress arm in `cpp/bench/bench_wire_heap.cpp`, which today has no CAN arm. Both land in migration step 1 with the before numbers, and step 1's PR shows the after numbers.
 - **Loopback: one copy and one allocation fewer per routed send.** Same `bench_lean_value_path` row shape, if #2266 has not already pinned it.
 - **Flash:** `tools/esp_size_gate.py` on the ESP32-C6 build is measured before and after step 3, and `tools/rv32_footprint.py` on demand.
 
@@ -169,7 +169,7 @@ The change reaches no normative page. [v1.md §3](../spec/v1.md) incorporates re
 
 ## Considered options
 
-- **A. Keep the name `send` for the pure virtual (`virtual send(iov) = 0`, non-virtual `send(span)` in the base).** It is the smallest diff for the 52 files that override both forms, which just delete the span override. Rejected as the recommendation: C++ name hiding means any derived class that declares a `send` override hides the base's non-virtual span form for callers that hold the concrete type, so every such class needs `using transport_t::send;`. `core/examples/net_transport_seam.cpp:75` already carries one. That is about 70 classes each carrying a line whose absence fails only at a caller's compile. Q1.
+- **A. Keep the name `send` for the pure virtual (`virtual send(iov) = 0`, non-virtual `send(span)` in the base).** It is the smallest diff for the 52 files that override both forms, which just delete the span override. Rejected as the recommendation: C++ name hiding means any derived class that declares a `send` override hides the base's non-virtual span form for callers that hold the concrete type, so every such class needs `using transport_t::send;`. `cpp/core/examples/net_transport_seam.cpp:75` already carries one. That is about 70 classes each carrying a line whose absence fails only at a caller's compile. Q1.
 - **B. Distinct override names, `send_gather` and `send_retained`, with every caller-facing `send` non-virtual (recommended, §1).** No hiding, and every call site stays as it is: the router, the tests, the embedders' callers. The override set becomes greppable. Cost: the 52 + 9 overriding declarations are renamed, which step 3 touches anyway. Two private helpers already use nearby names and are merged or renamed in step 3: `ws_server_transport_t::send_retained(session_base_t*, ...)` (`transport_ws.cpp:289`), and the WS server's and TCP's calls to the base retained default on another object (`transport_ws.cpp:297-300`, `transport_tcp.cpp:449-452`). Those calls need the default lowering reachable as a protected static, or the overflow arm written in place.
 - **C. One virtual for all three forms**, over a frame descriptor `{iov, const value_t* kept_tail, lane}`, close to TCP's and WS's private `send_record` (`transport_tcp.cpp:291`). It is truly one method. Rejected for now: every fake would take two parameters it ignores, and a link that does not queue would need a branch it does not have today. Q2.
 - **D. CAN keeps `can_frame_at`, gathering once from the egress store into an owned view.** This is the survey's corrected 2 → 1. Rejected: it keeps a payload-sized allocation per send for no benefit, because the slices are written in-call and need no ownership. Q3.

@@ -34,7 +34,7 @@
 # read "pinned host = blocking tier" off this file until a step below invokes the gate.
 #
 # CONDITIONS (#1676): every TIMED bench invocation below runs through
-# `bench/bench_conditions.py run`, which pins it to BENCH_CPU, samples the CPU's foreign
+# `cpp/bench/bench_conditions.py run`, which pins it to BENCH_CPU, samples the CPU's foreign
 # time and the host's CPU pressure around it, re-runs it while it is contended (up to 3
 # attempts), and appends what it saw to BENCH_CONDITIONS_RECORD. One `summary` step turns
 # that record into the verdict: its line is stamped next to the host descriptor on every
@@ -72,7 +72,7 @@
 #
 # STORE SWEEP (#1428): the ADR-0079 per-configuration sweep banks its DETERMINISTIC
 # columns here — the `hwm` store `used()` occupancy per (arm, T), which additionally
-# carries a pinned ratchet that FAILS on growth (bench/store_sweep_pins.json), and the
+# carries a pinned ratchet that FAILS on growth (cpp/bench/store_sweep_pins.json), and the
 # T=1 latency cell of each (arm, leg), which is banked and watched by the rolling
 # `store_guard.py drift` leg below rather than pinned.
 #
@@ -85,7 +85,7 @@
 #     both decline the gate on that ground. Its own A/A null in the banked #941 run read
 #     58.9%; a gate with a 58.9% null is a flaky red, and a flaky red teaches everyone to
 #     ignore the gate.
-#   * the process-heap ESCAPE high-water. bench/ram_census_pins.json records a high-water
+#   * the process-heap ESCAPE high-water. cpp/bench/ram_census_pins.json records a high-water
 #     moving 66% across runs, which is why ram_census.py already excludes high-water
 #     columns from its pinned rows.
 #
@@ -99,7 +99,7 @@
 # store, same commit axis as the latency trend); the PER-CONNECTION figure additionally
 # carries a WARN-FIRST drift ratchet against measured pins, while the WHOLE-NODE census
 # is TREND-ONLY — do not read its published series as gated. The criterion for flipping
-# the ratchet to `--mode fail` lives in bench/ram_census_pins.json, next to the pins it
+# the ratchet to `--mode fail` lives in cpp/bench/ram_census_pins.json, next to the pins it
 # governs, rather than in this comment.
 name: perf-local
 
@@ -108,12 +108,12 @@ on:
     branches: [main]
     paths:
       # Anchored for the reason perf.yml's header gives (#1479): the CMake this workflow
-      # builds is all under core/ and bench/, both enrolled whole, so `**/CMakeLists.txt`
+      # builds is all under cpp/core/ and cpp/bench/, both enrolled whole, so `**/CMakeLists.txt`
       # bought no coverage and did buy vacuous runs on ESP/bindings CMake edits — which
       # here cost the ONE pinned bench machine a measurement window on an unchanged
       # binary. Keep this list and the density leg's git-log pathspec identical.
-      - 'core/**'
-      - 'bench/**'
+      - 'cpp/core/**'
+      - 'cpp/bench/**'
       - '.github/workflows/perf-local.yml'
     # A release tag measures its commit (paths are not evaluated for tag pushes). The
     # density job skips it when that commit already has a point, which is the usual
@@ -132,7 +132,7 @@ on:
         default: false
       commit:
         description: >-
-          Backfill: measure core/ at this past main commit with the bench/ tree of the
+          Backfill: measure cpp/core/ at this past main commit with the cpp/bench/ tree of the
           dispatched ref, and bank the point under that commit. Empty measures the ref.
         type: string
         default: ''
@@ -185,13 +185,13 @@ jobs:
           # The same paths: filter above, as a commit list — first-parent, so one
           # merge is one candidate rather than every commit it carries.
           git log --first-parent HEAD --format=%H -- \
-            core bench \
+            cpp/core cpp/bench \
             .github/workflows/perf-local.yml > "$RUNNER_TEMP/bench_shas.txt"
           # depth=1: the store is ~28 MB and only its tip is ever read.
           git fetch --no-tags --depth=1 origin gh-pages
           # data.js plus its data-archive-*.js, side by side (#2229).
-          python3 bench/store_load.py mirror --ref FETCH_HEAD --dir dev/bench-local --out "$RUNNER_TEMP"
-          python3 bench/store_guard.py density \
+          python3 cpp/bench/store_load.py mirror --ref FETCH_HEAD --dir dev/bench-local --out "$RUNNER_TEMP"
+          python3 cpp/bench/store_guard.py density \
             --data "$RUNNER_TEMP/data.js" \
             --shas-file "$RUNNER_TEMP/bench_shas.txt" \
             --max-gap 8
@@ -212,7 +212,7 @@ jobs:
       # will bank or red that tip itself, so the nightly leaves it alone and says so.
       #
       # A schedule measures the TIP, not HEAD, when HEAD is a later commit the paths
-      # filter skipped (docs, CI): their core/ and bench/ trees are the tip's by
+      # filter skipped (docs, CI): their cpp/core/ and cpp/bench/ trees are the tip's by
       # definition, and a point banked under a sha that is not a density candidate would
       # never close the gap, so the next night would measure it again.
       - name: Decide whether this run measures
@@ -300,7 +300,7 @@ jobs:
       # alone every MULTI family clamped T to 1 and its T=2/4 rows were never banked.
       BENCH_CPU_MULTI: "2-5"
       # Where `bench_conditions.py run` records each timed invocation's conditions (#1676).
-      BENCH_CONDITIONS_RECORD: bench/conditions.jsonl
+      BENCH_CONDITIONS_RECORD: cpp/bench/conditions.jsonl
     steps:
       - name: Check the runner workspace has room
         # FIRST, before checkout: a full runner disk fails here, named, instead of as an
@@ -314,7 +314,7 @@ jobs:
       # its own step sequence — runner service restart, `docker kill`, an OOM — never gets
       # to. The symptom is `actions/checkout` below dying in its clean step, which reads as
       # a bench breakage and is not: it took this leg red on 2026-08-23 over 129 root-owned
-      # paths under `core/build-minimal`, and cost a manual repair. So the leg repairs its
+      # paths under `cpp/core/build-minimal`, and cost a manual repair. So the leg repairs its
       # own workspace instead of waiting for a human, without sudo (#2348): the runner user
       # can start containers, and a throwaway one, root inside, chowns the tree back to it.
       #
@@ -339,7 +339,7 @@ jobs:
         run: |
           cg="/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)"
           own="$(cat "$cg/cgroup.procs" "$cg"/*/cgroup.procs 2>/dev/null || true)"
-          rest="$(python3 bench/bench_conditions.py off-cpus --cpu "$BENCH_CPU_MULTI")"
+          rest="$(python3 cpp/bench/bench_conditions.py off-cpus --cpu "$BENCH_CPU_MULTI")"
           # Record each process's affinity first: the restore step at the end puts it back.
           : >"$RUNNER_TEMP/runner-affinity.txt"
           for pid in $(pgrep -u "$(id -u)" -f 'Runner\.(Listener|Worker)'); do
@@ -353,7 +353,7 @@ jobs:
       # CPU. Red rather than a silent contended point: this is a workflow defect, not a busy
       # host, and every point it costs would be flagged anyway.
       - name: Check the bench CPU is free of the runner's processes
-        run: python3 bench/bench_conditions.py runner-check --cpu "$BENCH_CPU_MULTI"
+        run: python3 cpp/bench/bench_conditions.py runner-check --cpu "$BENCH_CPU_MULTI"
 
       - name: Capture host characteristics (stamped onto every recorded point)
         id: host
@@ -362,15 +362,15 @@ jobs:
           gov=$(cat /sys/devices/system/cpu/cpu${BENCH_CPU}/cpufreq/scaling_governor 2>/dev/null || echo "not-exposed")
           desc="$(hostname) · pinned cpu${BENCH_CPU} (multi-threaded: cpus ${BENCH_CPU_MULTI}) · ${model} · $(nproc) cpus · governor ${gov} · $(uname -r)"
           echo "desc=${desc}" >> "$GITHUB_OUTPUT"
-          { echo "${desc}"; echo; lscpu; } > bench/host.txt
+          { echo "${desc}"; echo; lscpu; } > cpp/bench/host.txt
           { echo "### bench-local host"; echo '```'; echo "${desc}"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
       # BACKFILL (`workflow_dispatch` with `commit`). The bench tree, the tooling and this
       # workflow stay at the dispatched ref, so the point is taken with today's instrument;
-      # only core/, the code under test, is swapped for the past commit's. That is the
+      # only cpp/core/, the code under test, is swapped for the past commit's. That is the
       # comparison a trend line needs (one instrument across the axis), and it keeps every
       # step below on the tooling it was written for. The stamp says so on every point.
-      - name: Backfill — take core/ from the past commit
+      - name: Backfill — take cpp/core/ from the past commit
         if: needs.density.outputs.commit != ''
         env:
           COMMIT: ${{ needs.density.outputs.commit }}
@@ -386,8 +386,8 @@ jobs:
       # benches themselves run serially, pinned to one CPU, after the quiescence guard.
       - name: Build the benchmark set (Release)
         run: |
-          cmake -S bench -B bench/build -DCMAKE_BUILD_TYPE=Release
-          cmake --build bench/build --target bench_libtracer bench_forward_heap \
+          cmake -S cpp/bench -B cpp/bench/build -DCMAKE_BUILD_TYPE=Release
+          cmake --build cpp/bench/build --target bench_libtracer bench_forward_heap \
             bench_forward_demux bench_chain_delivery \
             bench_conn_ram bench_ram_census_tcp bench_store_sweep bench_peer_counts -j "$(nproc)"
 
@@ -402,7 +402,7 @@ jobs:
       # and the per-CPU verdicts below measure directly.
       - name: Wait for the host to go quiet (flag the sample if it does not)
         id: guard
-        run: python3 bench/host_guard.py wait --timeout 300
+        run: python3 cpp/bench/host_guard.py wait --timeout 300
 
       # The A/A null pair, leg one. Same binary either side of the measured run, so the
       # text layout is held constant and the only thing left that can move the number is
@@ -414,23 +414,23 @@ jobs:
         env:
           LIBTRACER_BENCH_SECONDS: "1"
         run: |
-          python3 bench/bench_conditions.py run --out bench/aa_pre.txt \
-            -- ./bench/build/bench_forward_demux || true
+          python3 cpp/bench/bench_conditions.py run --out cpp/bench/aa_pre.txt \
+            -- ./cpp/bench/build/bench_forward_demux || true
 
       # Deterministic (allocation counts, not time) — a free consistency check per
       # point, and its transcript feeds the memory series (mirrors perf.yml).
       - name: Zero-heap forward gate (ADR-0038 §16KB-RAM)
         run: |
           set -o pipefail
-          ZEROHEAP_MAX=0 taskset -c "$BENCH_CPU" ./bench/build/bench_forward_heap \
-            | tee bench/bench_forward_heap_raw.txt
+          ZEROHEAP_MAX=0 taskset -c "$BENCH_CPU" ./cpp/bench/build/bench_forward_heap \
+            | tee cpp/bench/bench_forward_heap_raw.txt
 
       - name: Run the bench transcripts, pinned
         env:
           LIBTRACER_BENCH_SECONDS: "1"
         run: |
           # `bench_conditions.py run` pins to BENCH_CPU and records the conditions (#1676).
-          measure="python3 bench/bench_conditions.py run"
+          measure="python3 cpp/bench/bench_conditions.py run"
           # Each family prints its own `RSS family=` delta into this transcript (#1808); the
           # whole-run `/usr/bin/time -v` max RSS it replaces measured the harness peak.
           # Two invocations, one transcript (#1906): the single-threaded families on the one
@@ -438,15 +438,15 @@ jobs:
           # from the affinity mask and are judged on foreign time only (`--multi`), since
           # their own threads raise their own cgroup's pressure. Single first, so the
           # transcript's first CLOCK line (the one stamped) is the pinned CPU's.
-          $measure --out bench/bench_libtracer_st.txt -- ./bench/build/bench_libtracer --family-set single
-          $measure --multi --cpu "$BENCH_CPU_MULTI" --out bench/bench_libtracer_mt.txt \
-            -- ./bench/build/bench_libtracer --family-set multi
-          cat bench/bench_libtracer_st.txt bench/bench_libtracer_mt.txt >bench/bench_libtracer_raw.txt
-          $measure --out bench/bench_forward_demux_raw.txt -- ./bench/build/bench_forward_demux || true
-          $measure --out bench/bench_chain_delivery_raw.txt -- ./bench/build/bench_chain_delivery || true
+          $measure --out cpp/bench/bench_libtracer_st.txt -- ./cpp/bench/build/bench_libtracer --family-set single
+          $measure --multi --cpu "$BENCH_CPU_MULTI" --out cpp/bench/bench_libtracer_mt.txt \
+            -- ./cpp/bench/build/bench_libtracer --family-set multi
+          cat cpp/bench/bench_libtracer_st.txt cpp/bench/bench_libtracer_mt.txt >cpp/bench/bench_libtracer_raw.txt
+          $measure --out cpp/bench/bench_forward_demux_raw.txt -- ./cpp/bench/build/bench_forward_demux || true
+          $measure --out cpp/bench/bench_chain_delivery_raw.txt -- ./cpp/bench/build/bench_chain_delivery || true
           # An empty transcript is a silent non-recording — say so (mirrors perf.yml,
           # where `|| true` once swallowed a missing binary into a green job).
-          for f in bench/bench_forward_demux_raw.txt bench/bench_chain_delivery_raw.txt; do
+          for f in cpp/bench/bench_forward_demux_raw.txt cpp/bench/bench_chain_delivery_raw.txt; do
             [ -s "$f" ] || echo "::warning::$f is empty — its series will not be recorded"
           done
 
@@ -464,9 +464,9 @@ jobs:
         env:
           STORE_SWEEP_SCOPE: deterministic
         run: |
-          python3 bench/bench_conditions.py run --tee --out bench/bench_store_sweep_raw.txt \
-            -- bash bench/run_store_sweep.sh bench/build 13 "$BENCH_CPU"
-          [ -s bench/bench_store_sweep_raw.txt ] || \
+          python3 cpp/bench/bench_conditions.py run --tee --out cpp/bench/bench_store_sweep_raw.txt \
+            -- bash cpp/bench/run_store_sweep.sh cpp/bench/build 13 "$BENCH_CPU"
+          [ -s cpp/bench/bench_store_sweep_raw.txt ] || \
             echo "::warning::no store-sweep transcript — its series will not be recorded"
 
       # Zenoh control series, pinned to the same CPU: a pinned control that moves is
@@ -479,15 +479,15 @@ jobs:
       - name: Run the Zenoh comparison bench (control series, optional)
         if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         run: |
-          if bash bench/fetch_zenoh.sh; then
-            cmake -S bench -B bench/build -DCMAKE_BUILD_TYPE=Release
+          if bash cpp/bench/fetch_zenoh.sh; then
+            cmake -S cpp/bench -B cpp/bench/build -DCMAKE_BUILD_TYPE=Release
             # Compile-only on the un-quota'd bench runner; keeps `nproc` (#1637, see above).
-            if cmake --build bench/build --target bench_zenoh -j "$(nproc)"; then
-              python3 bench/bench_conditions.py run --out bench/bench_zenoh_raw.txt \
-                -- ./bench/build/bench_zenoh || true
+            if cmake --build cpp/bench/build --target bench_zenoh -j "$(nproc)"; then
+              python3 cpp/bench/bench_conditions.py run --out cpp/bench/bench_zenoh_raw.txt \
+                -- ./cpp/bench/build/bench_zenoh || true
             fi
           fi
-          [ -s bench/bench_zenoh_raw.txt ] || \
+          [ -s cpp/bench/bench_zenoh_raw.txt ] || \
             echo "::warning::no Zenoh transcript — the control series will not be recorded this commit"
 
       # The A/A null pair, leg two. Disagreement with leg one means the machine moved
@@ -497,8 +497,8 @@ jobs:
         env:
           LIBTRACER_BENCH_SECONDS: "1"
         run: |
-          python3 bench/bench_conditions.py run --out bench/aa_post.txt \
-            -- ./bench/build/bench_forward_demux || true
+          python3 cpp/bench/bench_conditions.py run --out cpp/bench/aa_post.txt \
+            -- ./cpp/bench/build/bench_forward_demux || true
 
       - name: A/A bracket verdict
         id: bracket
@@ -506,8 +506,8 @@ jobs:
         # stamp step flags exactly those points, so the charts hide them per row while the
         # whole-run `note` below still decides for every gating consumer.
         run: |
-          python3 bench/host_guard.py bracket --pre bench/aa_pre.txt --post bench/aa_post.txt \
-            --rows-out bench/aa_rows.json
+          python3 cpp/bench/host_guard.py bracket --pre cpp/bench/aa_pre.txt --post cpp/bench/aa_post.txt \
+            --rows-out cpp/bench/aa_rows.json
 
       # The measurement-conditions verdict (#1676), over EVERY timed invocation above —
       # decided once, here, by the one module that samples them. `line` goes next to the
@@ -516,7 +516,7 @@ jobs:
       # keeps the point out of the density count and the rolling-drift baseline below.
       - name: Measurement-conditions verdict (bench CPU foreign time + CPU pressure)
         id: conditions
-        run: python3 bench/bench_conditions.py summary --record "$BENCH_CONDITIONS_RECORD"
+        run: python3 cpp/bench/bench_conditions.py summary --record "$BENCH_CONDITIONS_RECORD"
 
       # --- RAM census (#1228) ----------------------------------------------------
       # Steady-state RAM decides whether a node fits the 16 KB target, and it was the
@@ -536,9 +536,9 @@ jobs:
       - name: Per-connection RAM census (bench_conn_ram)
         run: |
           set -o pipefail
-          taskset -c "$BENCH_CPU" ./bench/build/bench_conn_ram --no-can --reps=5 \
-            | tee bench/bench_conn_ram_raw.txt
-          [ -s bench/bench_conn_ram_raw.txt ] || \
+          taskset -c "$BENCH_CPU" ./cpp/bench/build/bench_conn_ram --no-can --reps=5 \
+            | tee cpp/bench/bench_conn_ram_raw.txt
+          [ -s cpp/bench/bench_conn_ram_raw.txt ] || \
             echo "::warning::no per-connection census transcript — its series will not be recorded"
 
       # The counted-metrics ledger's WIDE rows (#2137): copies, syscalls and switches per
@@ -548,16 +548,16 @@ jobs:
       # every PR; this run only banks the point, one per merge, for the ledger's history.
       - name: Counted-metrics ledger rows (bench_peer_counts)
         run: |
-          taskset -c "$BENCH_CPU_MULTI" ./bench/build/bench_peer_counts --reps=3 \
-            >bench/bench_peer_counts_raw.txt || \
+          taskset -c "$BENCH_CPU_MULTI" ./cpp/bench/build/bench_peer_counts --reps=3 \
+            >cpp/bench/bench_peer_counts_raw.txt || \
             echo "::warning::bench_peer_counts did not complete every row; its points are partial"
-          cat bench/bench_peer_counts_raw.txt
+          cat cpp/bench/bench_peer_counts_raw.txt
 
       # The whole-node census forks its own remote peer PROCESS (before any graph,
       # socket or thread exists — forking a threaded process under a counting
       # allocator can deadlock in the child) and reaps it itself, so peer lifetime is
       # the binary's job, not a manual step. TREND-ONLY — no pins, no ratchet (see
-      # bench/ram_census_pins.json `activation.whole_node_census`).
+      # cpp/bench/ram_census_pins.json `activation.whole_node_census`).
       #
       # A non-zero exit (a peer that did not come up, or any arm that failed) is an
       # INSTRUMENT failure, and it turns the job red, on the same rule as the
@@ -570,13 +570,13 @@ jobs:
       - name: Whole-node RAM census (bench_ram_census_tcp, forks its own peer)
         id: node_census
         run: |
-          if taskset -c "$BENCH_CPU" ./bench/build/bench_ram_census_tcp --reps=6 \
-               >bench/bench_ram_census_tcp_raw.txt 2>bench/bench_ram_census_tcp_err.txt; then
-            cat bench/bench_ram_census_tcp_raw.txt
+          if taskset -c "$BENCH_CPU" ./cpp/bench/build/bench_ram_census_tcp --reps=6 \
+               >cpp/bench/bench_ram_census_tcp_raw.txt 2>cpp/bench/bench_ram_census_tcp_err.txt; then
+            cat cpp/bench/bench_ram_census_tcp_raw.txt
             echo "failed=false" >>"$GITHUB_OUTPUT"
           else
-            cat bench/bench_ram_census_tcp_raw.txt bench/bench_ram_census_tcp_err.txt || true
-            : >bench/bench_ram_census_tcp_raw.txt
+            cat cpp/bench/bench_ram_census_tcp_raw.txt cpp/bench/bench_ram_census_tcp_err.txt || true
+            : >cpp/bench/bench_ram_census_tcp_raw.txt
             echo "failed=true" >>"$GITHUB_OUTPUT"
             echo "::error::whole-node RAM census FAILED (peer process or an arm failed) — its series is not recorded this commit, and the job fails after the other series are banked"
           fi
@@ -589,9 +589,9 @@ jobs:
       # not a budget verdict.
       - name: Per-connection RAM drift ratchet (warn-first)
         run: |
-          python3 bench/ram_census.py gate \
-            --conn-raw bench/bench_conn_ram_raw.txt \
-            --pins bench/ram_census_pins.json \
+          python3 cpp/bench/ram_census.py gate \
+            --conn-raw cpp/bench/bench_conn_ram_raw.txt \
+            --pins cpp/bench/ram_census_pins.json \
             --mode warn
 
       # A live negative control on every run: the warn path is invisible by
@@ -606,12 +606,12 @@ jobs:
           doctored="${RUNNER_TEMP:-.}/doctored_pins.json"
           python3 - "$doctored" <<'PY'
           import json, pathlib, sys
-          p = json.loads(pathlib.Path("bench/ram_census_pins.json").read_text())
+          p = json.loads(pathlib.Path("cpp/bench/ram_census_pins.json").read_text())
           for pin in p["pins"]:
               pin["value"] = pin["value"] - 4096  # induce +4 KB of "growth"
           pathlib.Path(sys.argv[1]).write_text(json.dumps(p))
           PY
-          out=$(python3 bench/ram_census.py gate --conn-raw bench/bench_conn_ram_raw.txt \
+          out=$(python3 cpp/bench/ram_census.py gate --conn-raw cpp/bench/bench_conn_ram_raw.txt \
                   --pins "$doctored" --mode warn)
           echo "$out"
           case "$out" in
@@ -637,9 +637,9 @@ jobs:
       # mode: a failure to measure is not a budget verdict.
       - name: ADR-0079 store-occupancy ratchet (fails on growth)
         run: |
-          python3 bench/store_sweep_gate.py gate \
-            --sweep-raw bench/bench_store_sweep_raw.txt \
-            --pins bench/store_sweep_pins.json \
+          python3 cpp/bench/store_sweep_gate.py gate \
+            --sweep-raw cpp/bench/bench_store_sweep_raw.txt \
+            --pins cpp/bench/store_sweep_pins.json \
             --mode fail
 
       # The same live negative control the RAM ratchet carries: a comparator is
@@ -651,7 +651,7 @@ jobs:
           doctored="${RUNNER_TEMP:-.}/doctored_store_pins.json"
           python3 - "$doctored" <<'PY'
           import json, pathlib, sys
-          p = json.loads(pathlib.Path("bench/store_sweep_pins.json").read_text())
+          p = json.loads(pathlib.Path("cpp/bench/store_sweep_pins.json").read_text())
           for pin in p["pins"]:
               if pin["metric"] == "used_total":
                   key = "ceiling" if "ceiling" in pin else "value"
@@ -659,8 +659,8 @@ jobs:
           pathlib.Path(sys.argv[1]).write_text(json.dumps(p))
           PY
           rc=0
-          out=$(python3 bench/store_sweep_gate.py gate \
-                  --sweep-raw bench/bench_store_sweep_raw.txt \
+          out=$(python3 cpp/bench/store_sweep_gate.py gate \
+                  --sweep-raw cpp/bench/bench_store_sweep_raw.txt \
                   --pins "$doctored" --mode fail) || rc=$?
           echo "$out"
           case "$rc:$out" in
@@ -672,39 +672,39 @@ jobs:
       - name: Emit history metrics + stamp the host onto every point
         run: |
           args=""
-          for f in bench/bench_libtracer_raw.txt bench/bench_forward_demux_raw.txt \
-                   bench/bench_chain_delivery_raw.txt bench/bench_zenoh_raw.txt; do
+          for f in cpp/bench/bench_libtracer_raw.txt cpp/bench/bench_forward_demux_raw.txt \
+                   cpp/bench/bench_chain_delivery_raw.txt cpp/bench/bench_zenoh_raw.txt; do
             [ -s "$f" ] && args="$args --raw $f"
           done
-          python3 bench/perf_emit_benchmark.py $args \
-            --zeroheap-raw bench/bench_forward_heap_raw.txt \
-            --out-smaller bench/benchmark_output.json \
-            --out-bigger bench/benchmark_throughput.json
+          python3 cpp/bench/perf_emit_benchmark.py $args \
+            --zeroheap-raw cpp/bench/bench_forward_heap_raw.txt \
+            --out-smaller cpp/bench/benchmark_output.json \
+            --out-bigger cpp/bench/benchmark_throughput.json
           # The RAM censuses MERGE into the smaller-is-better file the emitter just
           # wrote, rather than opening a second store: same commit axis as the latency
           # trend, same host/compiler stamp below, same publish step. Bytes are
           # smaller-is-better, so no second suite is needed. Rows whose median is 0 are
           # skipped — a ratio against zero is undefined and would render a flat line
           # that can never alert; the gate asserts those exactly instead.
-          python3 bench/ram_census.py emit \
-            --conn-raw bench/bench_conn_ram_raw.txt \
-            --node-raw bench/bench_ram_census_tcp_raw.txt \
-            --merge bench/benchmark_output.json
+          python3 cpp/bench/ram_census.py emit \
+            --conn-raw cpp/bench/bench_conn_ram_raw.txt \
+            --node-raw cpp/bench/bench_ram_census_tcp_raw.txt \
+            --merge cpp/bench/benchmark_output.json
           # The counted-metrics ledger's measured rows (#2137), same file and stamp: this
           # is the history the perf page's ledger section reads.
-          python3 bench/counted_ledger.py emit \
-            --raw bench/bench_peer_counts_raw.txt \
-            --conn-raw bench/bench_conn_ram_raw.txt \
-            --merge bench/benchmark_output.json
+          python3 cpp/bench/counted_ledger.py emit \
+            --raw cpp/bench/bench_peer_counts_raw.txt \
+            --conn-raw cpp/bench/bench_conn_ram_raw.txt \
+            --merge cpp/bench/benchmark_output.json
           # The ADR-0079 sweep's two DETERMINISTIC columns, into the same file for the
           # same reasons: one commit axis, one host/compiler stamp (below), one publish
           # step — and, because they land in the banked store, `store_guard.py drift`
           # covers them without a second comparator. The T-sweep and the escape
           # high-water are not here and never will be; the tool announces both as
           # dropped so the exclusion is visible in the log rather than inferred.
-          python3 bench/store_sweep_gate.py emit \
-            --sweep-raw bench/bench_store_sweep_raw.txt \
-            --merge bench/benchmark_output.json
+          python3 cpp/bench/store_sweep_gate.py emit \
+            --sweep-raw cpp/bench/bench_store_sweep_raw.txt \
+            --merge cpp/bench/benchmark_output.json
           # benchmark-action renders each point's `extra` in the chart tooltip — this
           # is where "which host produced this number" lives, per bench, per point.
           # It now also carries the COMPILER (a toolchain bump and a code change used
@@ -712,13 +712,13 @@ jobs:
           # and the A/A verdict, so a suspect point declares itself in the store, and the
           # CLOCK FLOOR the transcript recorded (#1804): clock resolution and per-sample
           # timer cost, so a reader can judge how fine a row could be on this host.
-          python3 bench/host_guard.py stamp \
-            --json bench/benchmark_output.json \
-            --json bench/benchmark_throughput.json \
+          python3 cpp/bench/host_guard.py stamp \
+            --json cpp/bench/benchmark_output.json \
+            --json cpp/bench/benchmark_throughput.json \
             --desc "$HOST_DESC · $COND_LINE" --compiler \
-            --clock-from bench/bench_libtracer_raw.txt \
+            --clock-from cpp/bench/bench_libtracer_raw.txt \
             --note "$AA_NOTE" --note "$COND_NOTE" --note "$BUSY_NOTE" \
-            --note "${BACKFILL_NOTE:-}" --row-flags bench/aa_rows.json
+            --note "${BACKFILL_NOTE:-}" --row-flags cpp/bench/aa_rows.json
         env:
           HOST_DESC: ${{ steps.host.outputs.desc }}
           BUSY_NOTE: ${{ steps.guard.outputs.note }}
@@ -732,20 +732,20 @@ jobs:
         with:
           name: bench-local-${{ needs.density.outputs.commit || github.sha }}
           path: |
-            bench/host.txt
-            bench/bench_libtracer_raw.txt
-            bench/bench_forward_heap_raw.txt
-            bench/bench_forward_demux_raw.txt
-            bench/bench_chain_delivery_raw.txt
-            bench/bench_zenoh_raw.txt
-            bench/bench_conn_ram_raw.txt
-            bench/bench_ram_census_tcp_raw.txt
-            bench/bench_peer_counts_raw.txt
-            bench/bench_store_sweep_raw.txt
-            bench/aa_pre.txt
-            bench/aa_post.txt
-            bench/aa_rows.json
-            bench/conditions.jsonl
+            cpp/bench/host.txt
+            cpp/bench/bench_libtracer_raw.txt
+            cpp/bench/bench_forward_heap_raw.txt
+            cpp/bench/bench_forward_demux_raw.txt
+            cpp/bench/bench_chain_delivery_raw.txt
+            cpp/bench/bench_zenoh_raw.txt
+            cpp/bench/bench_conn_ram_raw.txt
+            cpp/bench/bench_ram_census_tcp_raw.txt
+            cpp/bench/bench_peer_counts_raw.txt
+            cpp/bench/bench_store_sweep_raw.txt
+            cpp/bench/aa_pre.txt
+            cpp/bench/aa_post.txt
+            cpp/bench/aa_rows.json
+            cpp/bench/conditions.jsonl
           retention-days: 90
 
       # STORE SIZE (#2229). GitHub rejects a file over 100 MB, and `data.js` grows by
@@ -754,7 +754,7 @@ jobs:
       # newest 40 points per series and
       # move the older entries into immutable `data-archive-NNN.js` files beside it,
       # nothing deleted; the readers load archives + data.js through
-      # bench/store_load.py. Pruning waits for 50 points (hysteresis: one gh-pages commit per
+      # cpp/bench/store_load.py. Pruning waits for 50 points (hysteresis: one gh-pages commit per
       # ~10 points). The guard then fails here, with a named message, if the store nears
       # the limit anyway, instead of a GH001 rejection from the push after the bench.
       - name: Bound the history store (prune to an archive) + size guard
@@ -762,7 +762,7 @@ jobs:
         # prune is idempotent), never rebases a shallow fetch (#2939); the guard checks what
         # is on gh-pages after the step, pushed or not. The tool always removes its worktree.
         run: >-
-          python3 bench/store_prune.py sync --dir dev/bench-local --keep 40 --trigger 50
+          python3 cpp/bench/store_prune.py sync --dir dev/bench-local --keep 40 --trigger 50
           --worktree ../ghp-prune --message "bench-local: archive older points, keep the live store small (#2229)"
 
       # BANKING is unconditional (2026-10-07). A sample a guard distrusts is banked
@@ -776,7 +776,7 @@ jobs:
         with:
           name: libtracer bench-local latency (ns, smaller is better, fixed pinned host)
           tool: customSmallerIsBetter
-          output-file-path: bench/benchmark_output.json
+          output-file-path: cpp/bench/benchmark_output.json
           github-token: ${{ secrets.GITHUB_TOKEN }}
           auto-push: true
           gh-pages-branch: gh-pages
@@ -795,7 +795,7 @@ jobs:
         with:
           name: libtracer bench-local throughput (deliveries/s, bigger is better, fixed pinned host)
           tool: customBiggerIsBetter
-          output-file-path: bench/benchmark_throughput.json
+          output-file-path: cpp/bench/benchmark_throughput.json
           github-token: ${{ secrets.GITHUB_TOKEN }}
           auto-push: true
           gh-pages-branch: gh-pages
@@ -827,12 +827,12 @@ jobs:
         id: drift
         run: |
           git fetch --no-tags --depth=1 origin gh-pages
-          python3 bench/store_load.py mirror --ref FETCH_HEAD --dir dev/bench-local --out "$RUNNER_TEMP"
-          python3 bench/store_guard.py drift --data "$RUNNER_TEMP/data.js" --mode warn
+          python3 cpp/bench/store_load.py mirror --ref FETCH_HEAD --dir dev/bench-local --out "$RUNNER_TEMP"
+          python3 cpp/bench/store_guard.py drift --data "$RUNNER_TEMP/data.js" --mode warn
           # The read side of the compiler stamp: written per point since #1301's
           # item 3, and until here nothing read it back, so a toolchain bump and a
           # code change still looked identical to anyone browsing the chart.
-          python3 bench/store_guard.py toolchain --data "$RUNNER_TEMP/data.js"
+          python3 cpp/bench/store_guard.py toolchain --data "$RUNNER_TEMP/data.js"
 
       # The same live negative control the RAM ratchet carries, for the same reason:
       # a warn-only comparator is invisible when it is right AND when it is broken.
@@ -843,7 +843,7 @@ jobs:
           doctored="${RUNNER_TEMP:-.}/doctored_data.js"
           python3 - "$RUNNER_TEMP/data.js" "$doctored" <<'PY'
           import json, pathlib, sys
-          sys.path.insert(0, "bench")
+          sys.path.insert(0, "cpp/bench")
           import store_guard as sg
           import store_load
           doc = store_load.load_path(sys.argv[1])
@@ -861,7 +861,7 @@ jobs:
           pathlib.Path(sys.argv[2]).write_text(
               "window.BENCHMARK_DATA = " + json.dumps(doc) + ";\n")
           PY
-          out=$(python3 bench/store_guard.py drift --data "$doctored" --mode warn)
+          out=$(python3 cpp/bench/store_guard.py drift --data "$doctored" --mode warn)
           echo "$out"
           case "$out" in
             *"::warning::bench-local rolling drift"*) echo "drift warn path is live" ;;
@@ -876,14 +876,14 @@ jobs:
       # like the drift leg: it reports and never fails the bench.
       - name: Sustained steps over the recent window (soft)
         continue-on-error: true
-        run: python3 bench/step_detect.py --data "$RUNNER_TEMP/data.js" --recent 5 --markdown
+        run: python3 cpp/bench/step_detect.py --data "$RUNNER_TEMP/data.js" --recent 5 --markdown
 
       - name: Publish host.txt next to the store
         run: |
           git fetch --no-tags --depth=1 origin gh-pages
           git worktree add ../ghp FETCH_HEAD
           mkdir -p ../ghp/dev/bench-local
-          cp bench/host.txt ../ghp/dev/bench-local/host.txt
+          cp cpp/bench/host.txt ../ghp/dev/bench-local/host.txt
           cd ../ghp
           if ! git diff --quiet -- dev/bench-local/host.txt 2>/dev/null || [ -n "$(git status --porcelain dev/bench-local/host.txt)" ]; then
             git config user.name "github-actions[bot]"

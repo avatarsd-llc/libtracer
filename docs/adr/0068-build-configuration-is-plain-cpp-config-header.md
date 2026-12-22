@@ -46,11 +46,11 @@ using acl_policy_t = allow_only_policy_t;
 }
 ```
 
-- The **checked-in** `core/include/libtracer/config.hpp` carries the defaults, so raw `-Icore/include` consumers (the Cortex-M0 footprint gate, vendored source drops) build with stock settings and no build-system participation.
+- The **checked-in** `cpp/core/include/libtracer/config.hpp` carries the defaults, so raw `-Icore/include` consumers (the Cortex-M0 footprint gate, vendored source drops) build with stock settings and no build-system participation.
 - A CMake build **always** generates the same header from `config.hpp.in` into the build tree and prepends that directory to the PUBLIC include path, so the generated file **shadows** the in-tree default. Non-default knobs exist only there. — *superseded, see [§Erratum 1](#erratum-1--the-defaults-are-c-literals-the-template-and-its-drift-gate-are-gone-1142).*
 - **Drift gate:** at configure time, the default-valued render of `config.hpp.in` is byte-compared against the checked-in default; a mismatch is a `FATAL_ERROR`. The template is the single source of truth; the checked-in copy cannot silently rot (the derive-don't-hand-maintain rule). — *superseded, see [§Erratum 1](#erratum-1--the-defaults-are-c-literals-the-template-and-its-drift-gate-are-gone-1142).*
 - The install step ships the *generated* header, so an installed non-default package is self-consistent.
-- ESP-IDF: the component generates the same header from its Kconfig values (`CONFIG_LIBTRACER_VERTEX_LOCK_STRIPES`), listed before `core/include` in the component's PUBLIC `INCLUDE_DIRS` — every dependent TU sees one file, which **dissolves** the ODR hazard the PUBLIC compile definition existed to manage.
+- ESP-IDF: the component generates the same header from its Kconfig values (`CONFIG_LIBTRACER_VERTEX_LOCK_STRIPES`), listed before `cpp/core/include` in the component's PUBLIC `INCLUDE_DIRS` — every dependent TU sees one file, which **dissolves** the ODR hazard the PUBLIC compile definition existed to manage.
 
 CMake option names (`LIBTRACER_ACL_FULL`, Kconfig knobs) are unchanged — CI matrices and embedder scripts keep working; only the delivery vehicle changes from `-D` to a generated line of C++.
 
@@ -100,14 +100,14 @@ Where §1 of ADR-0047 grants a seam compile-time dispatch and the policy is **st
 
 ### The defect
 
-§1 put the *defaults* in the build system: `config.hpp.in` held `@LIBTRACER_VERTEX_LOCK_STRIPES@` and `core/CMakeLists.txt` held `16`. That forced a second copy — the checked-in `config.hpp` non-participating consumers need — and the drift gate exists **only** to guard the two copies against each other. Worse, the gate needed the default values a *third* time (a hand-maintained duplicate of the cache defaults twenty lines above it, plus a twelve-line save/restore dance to render with them). Nothing enforced that the two CMake lists agreed: change one and the gate compares against the wrong baseline, reporting drift on a clean tree or agreeing for the wrong reason. Seventy-eight lines of CMake existed to move six C++ constants into a C++ header.
+§1 put the *defaults* in the build system: `config.hpp.in` held `@LIBTRACER_VERTEX_LOCK_STRIPES@` and `cpp/core/CMakeLists.txt` held `16`. That forced a second copy — the checked-in `config.hpp` non-participating consumers need — and the drift gate exists **only** to guard the two copies against each other. Worse, the gate needed the default values a *third* time (a hand-maintained duplicate of the cache defaults twenty lines above it, plus a twelve-line save/restore dance to render with them). Nothing enforced that the two CMake lists agreed: change one and the gate compares against the wrong baseline, reporting drift on a clean tree or agreeing for the wrong reason. Seventy-eight lines of CMake existed to move six C++ constants into a C++ header.
 
 The rejected option *"a checked-in default with no drift gate"* was rejected on real evidence of rot. That reasoning holds for a **duplicate**; it does not apply once there is only one copy, because there is then nothing to drift from.
 
 ### The shape
 
-- `core/include/libtracer/config.hpp` is **ordinary hand-written C++** and the only place a default is spelled. For core's own build: no `configure_file`, no drift gate, no cache variables.
-- **Landed in two steps, deliberately.** This erratum's core half is #1142; the ESP-IDF half is #1244, which converted the component to a fragment and **deleted `config.hpp.in`**. `core/include/libtracer/config.hpp` is now the tree's only spelling of a default, and no build renders anything.
+- `cpp/core/include/libtracer/config.hpp` is **ordinary hand-written C++** and the only place a default is spelled. For core's own build: no `configure_file`, no drift gate, no cache variables.
+- **Landed in two steps, deliberately.** This erratum's core half is #1142; the ESP-IDF half is #1244, which converted the component to a fragment and **deleted `config.hpp.in`**. `cpp/core/include/libtracer/config.hpp` is now the tree's only spelling of a default, and no build renders anything.
 - A target with non-default knobs supplies **`libtracer/config_override.hpp`** earlier on the include path. `config.hpp` includes it if present (`__has_include`) *after* `default_config_t`, and uses whatever `config_t` it binds.
 - The fragment **inherits** `default_config_t` and states only what differs. This is what makes the drift gate unnecessary rather than merely absent: a knob added to `config.hpp` later reaches every override with its new default, because no override restates the ones it does not change. That property is compile-checked by the `#1158` spin-forbidden fragment, which flips one knob and inherits the rest, and by the ESP-shaped fragment that sets four.
 - `__has_include` is a **discovery** question — "did the integrator supply a file?" — not the configuration-by-macro this ADR retired. No knob is spelled as a preprocessor symbol; nothing is per-TU (the fragment sits on the include path for the whole build); the value reaching the code is ordinary typed C++.
@@ -117,6 +117,6 @@ The rejected option *"a checked-in default with no drift gate"* was rejected on 
 - `kSpinWaitSafe` became a `default_config_t` member (its `tr::mem` spelling now derives from `config_t`). A knob that lives *outside* the one named type cannot be set by a fragment — which is precisely why it had been stranded in the build system. This restores ADR-0070's rule that the configuration is one named type.
 - The ESP-IDF component writes a four-knob fragment from its Kconfig values and chip facts instead of rendering the whole header, so it no longer carries a full copy of core's defaults (#1244). The Kconfig option names are unchanged, and no configured value changed with the conversion.
 - The `#1158` spin-pool guard's forbidden arm is a three-line fragment rather than a second rendering of the template.
-- **Transition (one release):** `-DLIBTRACER_ACL_FULL` and `-DLIBTRACER_LKV_SLOT` — the only two the CI matrix passes — keep working; `core/CMakeLists.txt` writes the fragment on their behalf and says so at configure time. The other five cache variables are deleted outright. A **new** knob does not get a CMake variable.
+- **Transition (one release):** `-DLIBTRACER_ACL_FULL` and `-DLIBTRACER_LKV_SLOT` — the only two the CI matrix passes — keep working; `cpp/core/CMakeLists.txt` writes the fragment on their behalf and says so at configure time. The other five cache variables are deleted outright. A **new** knob does not get a CMake variable.
 - The install step ships the checked-in `config.hpp` plus this build's fragment when one exists, so an installed non-default package stays self-consistent.
 - The ADR's own §1 promise that "CMake option names are unchanged" is narrowed accordingly: it holds for the two above and for the Kconfig knobs; the five deleted cache variables were consumed by nothing outside this repo.

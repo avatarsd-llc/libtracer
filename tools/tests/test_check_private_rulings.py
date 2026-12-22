@@ -14,7 +14,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 import check_private_rulings as cpr  # noqa: E402
 
 
-def flagged(text, rel="core/include/libtracer/x.hpp"):
+def flagged(text, rel="cpp/core/include/libtracer/x.hpp"):
     """The line numbers @p text is flagged on, as if it were the file @p rel."""
     return [no for no, _ in cpr.hits_in(rel, text)]
 

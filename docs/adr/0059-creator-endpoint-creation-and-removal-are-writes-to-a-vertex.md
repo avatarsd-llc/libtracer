@@ -145,7 +145,7 @@ distinct act); and creation remains ACL-gated.
     > export`, `cat direction` — no client library, human-inspectable, scriptable. libtracer has no
     shell and no `echo`; every access goes through a TLV codec regardless. It would pay sysfs's costs
     to buy an advantage it structurally cannot have.
-  - **It breaks the 16 KB story.** `core/tests/vertex_size_test.cpp` `static_assert`s
+  - **It breaks the 16 KB story.** `cpp/core/tests/vertex_size_test.cpp` `static_assert`s
     `sizeof(vertex_t)` against a hard ceiling; a vertex carries name, settings, subscribers, ACL. A
     file-per-setting design multiplies vertex count on exactly the target class the facet plane
     exists to serve.

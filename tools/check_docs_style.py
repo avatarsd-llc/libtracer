@@ -367,7 +367,7 @@ def real_context() -> tuple[Context, list[str]]:
     names = set(files)
     for f in files:
         parts = f.split("/")
-        if f.startswith("tests/conformance/vectors/"):  # a vector, by its directory or its name
+        if f.startswith("conformance/vectors/"):  # a vector, by its directory or its name
             names.update((posixpath.dirname(f), parts[-2]))
         if "tests" in parts:  # a test, by its file stem
             names.add(pathlib.PurePosixPath(f).stem)

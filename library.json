@@ -21,20 +21,20 @@
   "headers": "libtracer/tracer.hpp",
   "export": {
     "include": [
-      "core/include/**",
-      "core/src/**",
-      "integrations/platformio/**",
-      "integrations/esp-idf/libtracer/twai_link.cpp",
-      "integrations/esp-idf/libtracer/include/**",
-      "integrations/esp-idf/libtracer/compat/include/**",
+      "cpp/core/include/**",
+      "cpp/core/src/**",
+      "cpp/integrations/platformio/**",
+      "cpp/integrations/esp-idf/libtracer/twai_link.cpp",
+      "cpp/integrations/esp-idf/libtracer/include/**",
+      "cpp/integrations/esp-idf/libtracer/compat/include/**",
       "library.json",
       "LICENSE",
       "README.md"
     ]
   },
   "build": {
-    "includeDir": "core/include",
-    "srcDir": "core/src",
-    "extraScript": "integrations/platformio/pio_esp32_can.py"
+    "includeDir": "cpp/core/include",
+    "srcDir": "cpp/core/src",
+    "extraScript": "cpp/integrations/platformio/pio_esp32_can.py"
   }
 }

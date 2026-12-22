@@ -272,7 +272,13 @@ The amendment above ratified the lazy reader as serving
 
 `fwd_router_t::on_frame_rope_impl` short-circuits a single-link rope onto the span path (`fwd_router.cpp:908-909`, commented "the pre-ADR-0053 view path, unchanged"), so the lazy reader serves **only** multi-link ropes — precisely the case the amendment said it must not be limited to. Nothing had measured which was correct: `bench_forward_demux` times the *forward* hop, which never resolves, and `bench_forward_heap` counts allocations without timing them.
 
-`bench/bench_terminus_tier.cpp` closes that gap — the same frame through both public `op_resolver_t::resolve` overloads (the pairing `op_resolve_view_test` already uses as a correctness oracle), plus a `flat+arena` arm. Host p50 ns, arena decoding from the router's injected block source as production does (`fwd_router.cpp:1259`) — at the time of this measurement that seam was still a monotonic `std::pmr` buffer; #588 / [ADR-0065](0065-failable-allocation-gets-its-own-seam-block-source.md) later moved `wire::decode_into` onto `tr::mem::block_source_t` and [ADR-0067](0067-bounded-recycling-source-and-per-owner-topology.md) made it per-router-child, neither of which affects the numbers below:
+`cpp/bench/bench_terminus_tier.cpp` closes that gap — the same frame through both public
+`op_resolver_t::resolve` overloads (the pairing `op_resolve_view_test` already uses as a correctness
+oracle), plus a `flat+arena` arm. Host p50 ns, arena decoding from the router's injected block
+source as production does (`fwd_router.cpp:1259`) — at the time of this measurement that seam was
+still a monotonic `std::pmr` buffer; #588 / [ADR-0065](0065-failable-allocation-gets-its-own-seam-block-source.md) later moved `wire::decode_into` onto
+`tr::mem::block_source_t` and [ADR-0067](0067-bounded-recycling-source-and-per-owner-topology.md) made it per-router-child, neither of which affects the
+numbers below:
 
 | frame | arena L=1 | view L=1 | flat+arena L=2 | view L=2 | flat+arena L=8 | view L=8 |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -323,7 +329,8 @@ The entry count is `~6 + link_count()`, chosen by the **peer's** frame, on the *
 The **reply** egress was already a different story: it uses `rope_t::try_to_iovec`, which nothrow-reserves a plain `std::vector` and drops the reply on failure. That asymmetry — reply guarded, forward not — was the finding.
 
 > **Erratum (2026-08-03): "nothrow-reserves" over-states the guard.** `try_reserve`
-> (`core/include/libtracer/mem_heap.hpp:116-121`) probes with `::operator new(bytes, std::nothrow)`,
+> (`cpp/core/include/libtracer/mem_heap.hpp:116-121`) probes with
+> `::operator new(bytes, std::nothrow)`,
 > **frees the probe**, and then runs the *throwing* `std::vector::reserve` — inside a function
 > declared `noexcept`. If another thread takes the just-freed block, the reserve throws in a
 > `noexcept` frame and the process terminates: the exact abort class this erratum exists to close,
@@ -335,7 +342,10 @@ The **reply** egress was already a different story: it uses `rope_t::try_to_iove
 
 §7's *reasoning* stands unchanged (no stack cap, no synthetic limit — the bound is a real injected resource per [RFC-0006](../spec/rfcs/0006-resource-bounded-nesting-depth.md)). Only the container changed, and with it the failure mode: from `abort()` to backpressure.
 
-`core/tests/fwd_rope_forward_test.cpp` pins it — the same maximally fragmented rope is forwarded through three seams: a `null_source()` (emits **nothing**, and the test asserts *nothing*, not *something short*), a bounded `bump_source_t` with room, and the default heap source; the latter two are byte-identical to the contiguous oracle. Reverting the fix fails the first two checks.
+`cpp/core/tests/fwd_rope_forward_test.cpp` pins it — the same maximally fragmented rope is forwarded
+through three seams: a `null_source()` (emits **nothing**, and the test asserts *nothing*, not
+*something short*), a bounded `bump_source_t` with room, and the default heap source; the latter two
+are byte-identical to the contiguous oracle. Reverting the fix fails the first two checks.
 
 ## Amendment (2026-10-14): §5 is realized by one frame-ingress module ([ADR-0087](0087-the-peer-path-is-one-frame-ingress-one-shared-egress-frame-one-wait-module-per-node.md))
 

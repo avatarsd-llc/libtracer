@@ -34,24 +34,27 @@ because many substrates — MMIO, hardware FIFOs — cannot allocate at all.
 | `mem_pool` | a caller slab | returns the slot to a free list | bounded / MCU / deterministic |
 
 A fourth, `mem_cuda`, is **not part of core at all**: it is a tier module under
-[`backends/cuda/`](https://github.com/avatarsd-llc/libtracer/blob/main/backends/cuda/README.md),
-its own CMake project that consumes core (`backends/cuda/CMakeLists.txt:add_library(libtracer_cuda STATIC src/mem_cuda.cpp)`). It needs the CUDA
+[`cpp/backends/cuda/`](https://github.com/avatarsd-llc/libtracer/blob/main/cpp/backends/cuda/README.md),
+its own CMake project that consumes core
+(`cpp/backends/cuda/CMakeLists.txt:add_library(libtracer_cuda STATIC src/mem_cuda.cpp)`). It needs
+the CUDA
 toolkit and a GPU, so it is never built in CI. Core carries no vendor name and no `#ifdef` for
 it — a `DEVICE`-space backend plugs in by **registering a transfer hook** ([below](#the-device-backend-seam)).
 
 `mem_pool` is the bounded "custom allocator": it carves a **caller-owned** slab
 into fixed slots with the free list threaded *through the slab* (no auxiliary
 heap), and returns `nullptr` when full — the BACKPRESSURE signal. `pool_t` is not
-synchronized; `synchronized_pool_t<Sync>` (`core/include/libtracer/mem_pool.hpp:synchronized_pool_t`)
+synchronized; `synchronized_pool_t<Sync>`
+(`cpp/core/include/libtracer/mem_pool.hpp:synchronized_pool_t`)
 composes over it and guards the free list with a **compile-time guard**, which is
 what any shared seam needs — a segment self-routes its reclaim on whatever thread drops the
 last reference, concurrent with a writer's `alloc`. The guard is the
 SAME `tr::guard` trait the last-known-value slot uses, and `synchronized_pool_t<>` binds
 the build's one `tr::graph::guard_t`: the host `tr::mutex_guard_t` (a bounded spin, then a
 nap) or, on ESP-IDF, the interrupt-masked `tr::esp::critical_guard_t`
-(`integrations/esp-idf/libtracer/include/libtracer_esp/critical_guard.hpp`; the pool spelling
+(`cpp/integrations/esp-idf/libtracer/include/libtracer_esp/critical_guard.hpp`; the pool spelling
 is `tr::esp::critical_pool_t` — it needs FreeRTOS headers, so it ships with the ESP-IDF
-component rather than in `core/`). The pool is opt-in; no seam defaults to it.
+component rather than in `cpp/core/`). The pool is opt-in; no seam defaults to it.
 
 Each concrete backend also carries four compile-time traits the module set reads
 without a virtual call — `needs_cache_ops`, `is_isr_safe`, `is_nonblocking`, `owns_bytes`
@@ -65,7 +68,8 @@ sanctioned L0↔L1 boundary type, and the only `tr::view` symbol the L0 interfac
 permitted to name
 ([ADR-0016 — substrate, zero-copy, layer namespaces](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0016-substrate-zero-copy-layer-namespaces-no-templates-through-seam.md) §2).
 `alloc` returns a **raw** `segment_t*` with a refcount of 1; the caller adopts it
-with `tr::view::segment_ptr_t::adopt` (`core/include/libtracer/segment.hpp:segment_ptr_t::adopt`).
+with `tr::view::segment_ptr_t::adopt`
+(`cpp/core/include/libtracer/segment.hpp:segment_ptr_t::adopt`).
 The handle-producing conveniences `heap_alloc` / `borrow` / `borrow_const`
 therefore live in `tr::view`, not here.
 
@@ -109,7 +113,7 @@ This page documents only the API.
 ```
 
 The seam's census block — the one introspection vocabulary every bounded resource
-in the tree answers with (`core/STYLE.md` §Introspection).
+in the tree answers with (`cpp/core/STYLE.md` §Introspection).
 
 ```{doxygenstruct} tr::mem::source_stats_t
 :members:
@@ -417,7 +421,7 @@ for what a shared free list costs under contention.
 ### Device memory — the registration seam
 
 Core keeps the *interface*; the vendor backend lives in the
-[`backends/`](https://github.com/avatarsd-llc/libtracer/blob/main/backends/cuda/README.md) tier.
+[`cpp/backends/`](https://github.com/avatarsd-llc/libtracer/blob/main/cpp/backends/cuda/README.md) tier.
 A `DEVICE`-space backend registers the pair `{backend, transfer hook}` and `tr::mem::transfer`
 routes that backend's segments to it — the L0 mirror of
 `tr::net::transport_vertex_t::register_transport_type`
@@ -488,7 +492,8 @@ classDiagram
   `segment_ptr_t::adopt` owns it. The `tr::view` helpers (`heap_alloc`, `borrow`,
   `borrow_const`) exist so that the common paths cannot get this wrong.
 - **Borrowed bytes must outlive every segment over them.** `borrowed_backend_t::destroy`
-  returns the control block to its block source and nothing else (`core/include/libtracer/mem_borrowed.hpp:borrowed_backend_t::destroy`),
+  returns the control block to its block source and nothing else
+  (`cpp/core/include/libtracer/mem_borrowed.hpp:borrowed_backend_t::destroy`),
   so a borrow over a stack buffer or a scratch frame becomes a dangling read the moment
   that storage goes away. Durable storage of a value wants an owning backend.
 - **A borrow on an injected-source graph names that graph's source.** The single-argument

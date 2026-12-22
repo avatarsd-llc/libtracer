@@ -32,7 +32,7 @@ CTX = cds.Context(
     annexes=frozenset({"docs/reference/01-data-format.md", "docs/reference/05-protocol-tlvs.md"}),
     published=lambda rel: rel.startswith("docs/reference/") or rel.startswith("docs/concepts/"),
     exists=lambda name: name in {
-        "tests/conformance/vectors/v1/value/batch-time-base",  # a vector, by path
+        "conformance/vectors/v1/value/batch-time-base",  # a vector, by path
         "batch-time-base",                                     # the same vector, by name
         "batch_compose_test",                                  # a test, by stem
     },

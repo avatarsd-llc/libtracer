@@ -247,10 +247,10 @@ For a **deployer sizing a node** — someone who has the protocol and now has to
 
 ## Out-of-scope for this reference suite
 
-- The API/ABI of any specific implementation (header signatures, struct layouts beyond the packed wire header). See the implementation's own headers — for the reference C++23 core, those land in [../../core/](https://github.com/avatarsd-llc/libtracer/tree/main/core/).
+- The API/ABI of any specific implementation (header signatures, struct layouts beyond the packed wire header). See the implementation's own headers — for the reference C++23 core, those land in [../../cpp/core/](https://github.com/avatarsd-llc/libtracer/tree/main/cpp/core/).
 - The module ABI (the shape of a transport or backend seam, and the version tag a loader would check). See [10-module-catalog.md](10-module-catalog.md) §module ABI.
 - The configuration file format (TOML for forwarding/discovery). The catalog deliberately declines to fix it — see [10-module-catalog.md](10-module-catalog.md) §boundaries of the catalog.
-- Build options and CMake toggles (defined with the `core/` rebuild).
+- Build options and CMake toggles (defined with the `cpp/core/` rebuild).
 - Cluster consensus, CRDTs, distributed transactions — explicit non-goals. See [04-communication-flows.md](04-communication-flows.md) §coherency.
 
 ## History

@@ -15,7 +15,7 @@ SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
 | **Author(s)** | AvatarSD (maintainer), with AI drafting |
 | **Created** | 2026-09-28 |
 | **Comment window** | waived by default while solo-maintained ([GOVERNANCE.md](../../../.github/GOVERNANCE.md) §"Errata, amendments, and the comment window"); invoke explicitly if outside input is wanted. |
-| **Instrument** | **Implementation RFC.** No wire surface moves (§8.1): every frame that is valid today is valid after every slice, byte for byte. The public C++ API of `core/` (implementation-defined per [ADR-0013](../../adr/0013-v1-scope-boundaries.md)) changes in the ways §8.2 lists; each old name is **deleted outright in the same bump** — no shims, deprecation aliases or transition releases (§11 ruling 4 as amended). |
+| **Instrument** | **Implementation RFC.** No wire surface moves (§8.1): every frame that is valid today is valid after every slice, byte for byte. The public C++ API of `cpp/core/` (implementation-defined per [ADR-0013](../../adr/0013-v1-scope-boundaries.md)) changes in the ways §8.2 lists; each old name is **deleted outright in the same bump** — no shims, deprecation aliases or transition releases (§11 ruling 4 as amended). |
 | **Tracking issue** | [#1624](https://github.com/avatarsd-llc/libtracer/issues/1624) (value-path design). Absorbs [#1618](https://github.com/avatarsd-llc/libtracer/issues/1618), [#1619](https://github.com/avatarsd-llc/libtracer/issues/1619), [#1620](https://github.com/avatarsd-llc/libtracer/issues/1620), [#1621](https://github.com/avatarsd-llc/libtracer/issues/1621), [#1622](https://github.com/avatarsd-llc/libtracer/issues/1622), [#1623](https://github.com/avatarsd-llc/libtracer/issues/1623), [#1625](https://github.com/avatarsd-llc/libtracer/issues/1625), [#1626](https://github.com/avatarsd-llc/libtracer/issues/1626) — each is closed by a named slice in §6, except #1623, which slice 6 answers only in its retention half: its persistence ask is tooling ([#58](https://github.com/avatarsd-llc/libtracer/issues/58), CONTEXT.md §network formation) and the `enabled` bit with its `bound` read-back is [#1533](https://github.com/avatarsd-llc/libtracer/issues/1533)'s own car. |
 | **Target spec version** | none. `docs/spec/v1.md` is untouched; this RFC is about what the reference implementation allocates, copies and locks, not about what it puts on the wire. |
 | **Scope** | **v-NEXT.** Gates no release. Slices 1 (§6.1) and 2 (§6.2) landed ahead of acceptance as ordinary fixes per §11 ruling 5 ([PR #1628](https://github.com/avatarsd-llc/libtracer/pull/1628), [PR #1629](https://github.com/avatarsd-llc/libtracer/pull/1629)). |
@@ -81,8 +81,8 @@ across the columns:
 - **The target leg breaks the promise.** `dispatch_edge_target` clones the rope's links
   (`try_clone_rope`, a refcount per link) and then calls `store_value` on the target, which
   calls `vertex_t::store` → `try_make_lkv` → a *fresh* `make_shared` per target
-  (as of `3fc129f2`, before slice 4 deleted the pair: `core/src/graph.cpp` `dispatch_edge_target`
-  and `vertex_t::store` / `try_make_lkv` in `core/include/libtracer/vertex.hpp`). K targets
+  (as of `3fc129f2`, before slice 4 deleted the pair: `cpp/core/src/graph.cpp` `dispatch_edge_target`
+  and `vertex_t::store` / `try_make_lkv` in `cpp/core/include/libtracer/vertex.hpp`). K targets
   ⇒ K + 1 blocks holding K + 1 copies of the same 80 B rope header around one shared payload.
 - **A locally produced value costs two blocks and one copy before the write even starts**:
   `heap_alloc` allocates the 40 B `segment_t` header and the payload block separately, then
@@ -92,12 +92,12 @@ across the columns:
   arm that avoids it saves two blocks and the copy. RFC-0022 Amendment 2 measured that the
   benefit tracks the payload's **absolute size** (indistinguishable at ≤ 1 KB, 1.2–2× faster
   at ≥ 4 KB on the host), yet the knob that selects it is a **ratio**
-  (`payload * k >= segment`, `core/src/op_resolve_walk.hpp:512-527`) whose per-vertex override
+  (`payload * k >= segment`, `cpp/core/src/op_resolve_walk.hpp:512-527`) whose per-vertex override
   exists, by its own comment, "ONLY so RFC-0022 §6's arms rotate inside ONE process" (#774).
 - **Egress copies the frame once per link** that does not override scatter-gather (the base
   `send(iov)` default, `transport.hpp:492-525`), and the ESP-IDF server link — which does
   override it — still gathers **once per peer** into a queued tx slot
-  (`integrations/esp-idf/libtracer/httpd_ws_link.cpp:3736-3760`, the memcpy loop at `:3050`),
+  (`cpp/integrations/esp-idf/libtracer/httpd_ws_link.cpp:3736-3760`, the memcpy loop at `:3050`),
   so a 4 KB value fanned to 8 browser sessions is copied 8 times on the way out.
 
 ### 2.2 The nine findings this RFC answers
@@ -181,7 +181,7 @@ six pmr-typed control-plane containers on `graph_t` draw through it today and go
 `link_long_names_` (`std::pmr::vector<link_long_name_t>`), the per-slot candidate list
 `link_slot_t::vs` (`std::pmr::vector<vertex_t*>`), the long-name spelling
 `link_long_name_t::text` (`std::pmr::string`), and the `link_candidates` return type
-(`std::pmr::vector<vertex_t*>`) — `core/include/libtracer/graph.hpp:2629`, `:3123`, `:3177`,
+(`std::pmr::vector<vertex_t*>`) — `cpp/core/include/libtracer/graph.hpp:2629`, `:3123`, `:3177`,
 `:3200-3205`. Each becomes a `mem::block_array_t<T>` drawn from the injected `block_source_t`
 directly (the nothrow, sized-release array `iov_table.hpp` already uses for its overflow block):
 a refused growth is a `nullptr` the caller reports by value, never a `std::bad_alloc`, and
@@ -753,7 +753,7 @@ change):
 - **Gate figures.** `producer-own` drops from 2 allocations to 1. Each allocation is 8 B
   larger (16 B: 56 → 64 B), because the header is padded to the block's alignment so the
   payload behind it keeps `max_align_t`. `graph_t` goes from **91 to 82** public members
-  (doxygen `memberdef`s; 80 → 72 distinct names), and core/CHANGELOG.md records the count.
+  (doxygen `memberdef`s; 80 → 72 distinct names), and cpp/core/CHANGELOG.md records the count.
 - **§5.6 `reader_guard` is a lock object, not the drafted spelling.**
   `std::is_trivially_destructible_v<G> || requires { G{}; }` admits any type and checks
   nothing the slot or the pool relies on. The landed concept requires noexcept `lock()` /
@@ -845,7 +845,7 @@ filter on the target leg (unchanged code, run on a shared block), and the rv32 s
 ### 7.3 Reproducing
 
 ```bash
-cmake -S bench -B build/bench -DCMAKE_BUILD_TYPE=Release && cmake --build build/bench --target bench_lean_value_path
+cmake -S cpp/bench -B build/bench -DCMAKE_BUILD_TYPE=Release && cmake --build build/bench --target bench_lean_value_path
 ./build/bench/bench_lean_value_path
 ```
 

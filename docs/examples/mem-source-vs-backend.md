@@ -34,7 +34,7 @@ the bytes will have** ([reference 09](../reference/09-memory-substrate.md) §the
 
 ## Source
 
-```{literalinclude} /core/examples/mem_source_vs_backend.cpp
+```{literalinclude} /cpp/core/examples/mem_source_vs_backend.cpp
 :language: cpp
 :linenos:
 ```

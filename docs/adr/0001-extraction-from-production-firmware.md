@@ -34,7 +34,7 @@ libtracer today is **specification-rich and implementation-poor**. The six-layer
 (L0 memory → L1 views/ownership → L2 frame → L3 TLV → L4 graph endpoint → L5 application),
 the graph/TLV same-substrate model, static path handles, and the zero-copy view/segment
 substrate are all described in depth under `docs/reference/` and `docs/spec/v1.md`. The code
-in `core/include/libtracer/` is ~528 LOC of header stubs that (a) do not compile, and (b)
+in `cpp/core/include/libtracer/` is ~528 LOC of header stubs that (a) do not compile, and (b)
 encode a **v0.0 wire shape that contradicts the v0.1 spec** on ~14 points (8-byte in-header
 CRC vs trailer CRC-32C, retired `LIST` type, wrong `opt` bitfield, exceptions despite the
 no-exceptions commitment). 47 modules are catalogued in
@@ -99,9 +99,9 @@ Sequenced ship-first, each phase with a checkpoint:
 
 - **Phase 0 — Workspace.** Side-by-side full-history clones of both repos under a local
   extraction workspace.
-- **Phase 1 — Reconcile code to spec.** Make `core/` match `docs/spec/v1.md` (trailer CRC-32C,
+- **Phase 1 — Reconcile code to spec.** Make `cpp/core/` match `docs/spec/v1.md` (trailer CRC-32C,
   correct `opt` bits, retire `LIST`, no-RTTI/no-exceptions), compile, pass a single-TLV host
-  round-trip. *Checkpoint: `core/` builds + round-trips.*
+  round-trip. *Checkpoint: `cpp/core/` builds + round-trips.*
 - **Phase 2 — Host_test adapter spike.** libtracer TLV as an alternative encoding for `io_layer`
   values, behind the origin firmware's existing transport seam; **byte-exact** round-trip via the
   origin firmware's host-test contract-lock (golden-vector) pattern. *Checkpoint: golden-vector
@@ -112,7 +112,7 @@ Sequenced ship-first, each phase with a checkpoint:
   the bespoke scheme on footprint **and** latency, or the static-graph thesis is reworked
   before going wider.*
 - **Phase 4 — Extract canonical core.** The proven `io_layer`+bridge code becomes the reference
-  implementation; **freeze wire format v1 from it**; backfill `tests/conformance/` from captured
+  implementation; **freeze wire format v1 from it**; backfill `conformance/` from captured
   live CAN traffic.
 - **Phase 5 — Second transport + adopter.** Bring the cloud WS link onto libtracer, then the
   high-bandwidth/video path via the L1 view model.
@@ -136,7 +136,8 @@ Sequenced ship-first, each phase with a checkpoint:
   existing `components/platform/transport` seam and is gated on the real-CAN benchmark; nothing
   ships until it matches the current scheme.
 - Zero-copy L1 (gap #3) is genuinely new engineering, not extraction — the riskiest piece.
-- `core/` must first be reconciled to its own v0.1 spec (Phase 1) before extraction can target it.
+- `cpp/core/` must first be reconciled to its own v0.1 spec (Phase 1) before extraction can target
+  it.
 
 **Relationship to existing docs**
 - Complements the "reality check" in the original design plans (removed; see git history).

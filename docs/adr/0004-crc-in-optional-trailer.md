@@ -14,4 +14,4 @@ Frame integrity is a **trailer** field, present iff `opt.CR=1`, **appended at eg
 ## Consequences
 
 - Payload bytes are invariant across rest / transit / re-emit — the property bridging and recording depend on.
-- The `core/` code's in-header `uint16_t` XOR-16 is non-conformant on algorithm, width, **and** placement.
+- The `cpp/core/` code's in-header `uint16_t` XOR-16 is non-conformant on algorithm, width, **and** placement.

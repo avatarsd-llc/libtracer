@@ -42,9 +42,9 @@ rather than requiring a comparison, a cursor, or per-subscriber state.
 **An array of values costs an array of vertices.** A node exposing 32 related values today
 registers 32 vertices to make them individually addressable and individually notifiable.
 `vertex_t` is gated at ~~112 B on 64-bit and **80 B on 32-bit**
-(`core/tests/vertex_size_test.cpp`)~~ **96 B on 64-bit and 72 B on 32-bit
+(`cpp/core/tests/vertex_size_test.cpp`)~~ **96 B on 64-bit and 72 B on 32-bit
 (`config_t::kMaxVertexBytes64` / `kMaxVertexBytes32`, asserted in
-`core/include/libtracer/vertex.hpp`)** *(Erratum 1, 2026-08-24: both figures and the citation
+`cpp/core/include/libtracer/vertex.hpp`)** *(Erratum 1, 2026-08-24: both figures and the citation
 were stale — the ratchets moved to `config_t` and are now pinned to the measurement; #1487's
 census re-took them field by field on both ABIs. The motivation is unaffected in kind: a
 32-vertex array still costs 32 vertex bodies.)*,
@@ -66,7 +66,7 @@ make that element its own vertex — the same cost as above, now paid on the not
 too. And the node cannot narrow it on its own: comparing the old and new value to discover
 what changed is prohibited (the runtime does not filter delivery by comparing values —
 [RFC-0008](0008-vertex-operations-assign-propagate.md), and see `subscriber_t::active`'s
-contract in `core/include/libtracer/vertex.hpp`). The information has to come from the
+contract in `cpp/core/include/libtracer/vertex.hpp`). The information has to come from the
 **writer**, and `[n]` is exactly the writer stating it.
 
 ## Proposed change
@@ -171,7 +171,7 @@ same rule.
 
 > **Implementation prerequisite (normative for the reference implementation).** The arrays this
 > rule bounds MUST actually draw from the injected resource. They do not yet: `subs_` is a plain
-> `std::vector<subscriber_t>` on the global allocator (`core/include/libtracer/vertex.hpp`), so a
+> `std::vector<subscriber_t>` on the global allocator (`cpp/core/include/libtracer/vertex.hpp`), so a
 > bounded node today injects a pool and appends past it regardless. This is the same hole
 > [#597](https://github.com/avatarsd-llc/libtracer/issues/597) tracks on the block-source seam,
 > and it is a **predecessor** of this RFC's storage half, not an adjacent cleanup.
@@ -234,7 +234,7 @@ already has the concept: `reliability` is bits 0–1 of the subscription's deliv
 - **A decoder that does not implement this fails safe, verifiably.** The reference decoder's
   level loop already begins each level with
   `if (cur->type() != type_t::NAME) return std::unexpected(status_t::INVALID_PATH);`
-  (`core/src/op_resolve_walk.hpp:331`), so a pre-RFC node handed a value-plane selector answers
+  (`cpp/core/src/op_resolve_walk.hpp:331`), so a pre-RFC node handed a value-plane selector answers
   **`INVALID_PATH`** — it cannot mistake it for a whole-value write, and it cannot silently
   ignore the index. That is the correct answer for a node that does not offer element
   addressing, and it needs no new code to produce it.

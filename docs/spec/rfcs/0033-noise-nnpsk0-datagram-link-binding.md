@@ -588,7 +588,7 @@ added.
 
 **Normative.** A Noise link adds these u64 nouns to its `:stats.link.<child>` block (reference/05
 §The seam census record). Readers already MUST ignore unknown names, so the addition breaks no reader.
-Every noun counts a failure or a loss symptom and is bumped off the success path only (core/STYLE.md
+Every noun counts a failure or a loss symptom and is bumped off the success path only (cpp/core/STYLE.md
 §Introspection, counting doctrine rule 1). Successes are not counted.
 
 | noun | counts |
@@ -611,7 +611,7 @@ PSK or a prober, a rising `noise_handshake_replayed` is a replayed first message
 that lost its counter), a rising `noise_pending_superseded` is an initiator that restarts too soon,
 a rising `noise_pending_expired` is one that vanishes mid-handshake, a rising `noise_replayed` is
 duplication or replay, and a rising `noise_retransmits` is loss. The two pending causes are separate
-counters because an operator sizes against them differently (core/STYLE.md §Introspection, counting
+counters because an operator sizes against them differently (cpp/core/STYLE.md §Introspection, counting
 doctrine rule 4).
 
 ## 6. Security considerations
@@ -1133,7 +1133,7 @@ unchanged. No wire byte a conforming implementation sends changes, so this is an
 **Which change made them diverge.** The empty-answer rule entered §5.4 step 7 with the
 2026-10-10 rulings (b591ae62). Appendix A's transport messages predate it and were not
 regenerated. [reference/23](../../reference/23-noise-link-binding.md) Appendix A and the
-conformance case `tests/conformance/vectors/v1/noise/nnpsk0-appendix-a` carry the same fix.
+conformance case `conformance/vectors/v1/noise/nnpsk0-appendix-a` carry the same fix.
 
 ---
 

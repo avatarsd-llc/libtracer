@@ -53,7 +53,7 @@
       "properties": {
         "target": {"type": "string", "description": "Chip target, e.g. esp32c6."},
         "toolchain": {"type": "string", "description": "The compiler's --version first line."},
-        "image": {"type": "string", "description": "The example under integrations/esp-idf/examples/."},
+        "image": {"type": "string", "description": "The example under cpp/integrations/esp-idf/examples/."},
         "sdkconfig_defaults": {"type": "string", "description": "Repository path of the image's sdkconfig.defaults at the tagged commit."},
         "kconfig": {"type": "object", "additionalProperties": {"type": "string"}, "description": "Its CONFIG_* settings: the Kconfig the figure was measured under."}
       }

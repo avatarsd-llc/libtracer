@@ -114,18 +114,18 @@ jobs:
         run: python3 tools/changelog_assemble.py --check --fail-on-pending
       - name: Build the C++ conformance harness
         run: |
-          cmake -S core -B core/build -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo
-          cmake --build core/build --target conformance_runner --parallel "$BUILD_JOBS"
+          cmake -S cpp/core -B cpp/core/build -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          cmake --build cpp/core/build --target conformance_runner --parallel "$BUILD_JOBS"
       - name: 3-core conformance cross-match + differential fuzzer (C++ + TS + Rust)
         env:
-          LIBTRACER_CXX_HARNESS: ${{ github.workspace }}/core/build/tests/conformance_runner
+          LIBTRACER_CXX_HARNESS: ${{ github.workspace }}/cpp/core/build/tests/conformance_runner
         run: |
-          python3 tests/conformance/run-all.py
-          python3 tests/conformance/diff_fuzz.py -n 2000
+          python3 conformance/run-all.py
+          python3 conformance/diff_fuzz.py -n 2000
       - name: Rust binding tests
-        run: cargo test --manifest-path bindings/rust/Cargo.toml
+        run: cargo test --manifest-path rust/Cargo.toml
       - name: TypeScript package tests
-        working-directory: bindings/typescript
+        working-directory: typescript
         # Its `npm ci` is INLINE rather than in the step name, so it is easy to miss when
         # grepping for install steps. 8 = the registry install-step floor.
         timeout-minutes: 8
@@ -167,7 +167,7 @@ jobs:
           # its own `DEFAULT_CHANGELOGS`, which `tools/tests/test_release_tools.py` holds
           # in strict set equality with every tracked `CHANGELOG.md` and which
           # `version-consistency.yml` probes per package. A `--changelog` override here
-          # silently escapes both: it is how `bindings/ros2` — added to the defaults, the
+          # silently escapes both: it is how `cpp/integrations/ros2` — added to the defaults, the
           # tests and the probe by the v0.13.0 cut — was still missing from the v0.13.0
           # and v0.14.0 release bodies while every gate stayed green.
           python3 tools/gen_release_notes.py \
@@ -189,7 +189,7 @@ jobs:
     timeout-minutes: 20
     defaults:
       run:
-        working-directory: bindings/typescript
+        working-directory: typescript
     steps:
       - uses: actions/checkout@v4
         with:
@@ -199,7 +199,7 @@ jobs:
           node-version: "24"
           registry-url: "https://registry.npmjs.org"
           cache: npm
-          cache-dependency-path: bindings/typescript/package-lock.json
+          cache-dependency-path: typescript/package-lock.json
       # Trusted Publishing needs npm >= 11.5.1; Node 24's bundled npm may be older.
       - name: npm with Trusted Publishing support
         timeout-minutes: 8
@@ -242,7 +242,7 @@ jobs:
       # --allow-dirty: the stamp step above rewrites Cargo.toml in the checkout.
       - name: Publish libtracer to crates.io
         if: ${{ env.CARGO_REGISTRY_TOKEN != '' }}
-        run: cargo publish --manifest-path bindings/rust/Cargo.toml --allow-dirty
+        run: cargo publish --manifest-path rust/Cargo.toml --allow-dirty
 
   platformio:
     needs: [verify, preflight]
@@ -296,8 +296,8 @@ jobs:
       - name: Skip note (no IDF_COMPONENT_API_TOKEN)
         if: ${{ env.IDF_COMPONENT_API_TOKEN == '' }}
         run: echo "::warning::IDF_COMPONENT_API_TOKEN not set — skipping ESP Component Registry publish"
-      # Vendor core/ INTO the component so the published archive is self-contained
-      # (the component's CMakeLists reaches up to core/ in-repo; a registry consumer
+      # Vendor cpp/core/ INTO the component so the published archive is self-contained
+      # (the component's CMakeLists reaches up to cpp/core/ in-repo; a registry consumer
       # only gets the component). The CMakeLists prefers this local copy when present.
       - name: Stamp idf_component.yml version from the tag
         if: ${{ env.IDF_COMPONENT_API_TOKEN != '' }}
@@ -305,13 +305,13 @@ jobs:
       - name: Vendor core into the component (self-contained archive)
         if: ${{ env.IDF_COMPONENT_API_TOKEN != '' }}
         run: |
-          mkdir -p integrations/esp-idf/libtracer/core
-          # core/cmake carries the shared source list the component's CMakeLists
+          mkdir -p cpp/integrations/esp-idf/libtracer/core
+          # cpp/core/cmake carries the shared source list the component's CMakeLists
           # includes (#1702), and its presence is how that CMakeLists detects this copy.
-          cp -r core/include core/src core/cmake integrations/esp-idf/libtracer/core/
+          cp -r cpp/core/include cpp/core/src cpp/core/cmake cpp/integrations/esp-idf/libtracer/core/
       - name: Upload to the ESP Component Registry
         if: ${{ env.IDF_COMPONENT_API_TOKEN != '' }}
-        working-directory: integrations/esp-idf/libtracer
+        working-directory: cpp/integrations/esp-idf/libtracer
         # Same inline-`pip install` shape as the PlatformIO publish above; 10 covers the
         # client install and the registry upload together.
         timeout-minutes: 10

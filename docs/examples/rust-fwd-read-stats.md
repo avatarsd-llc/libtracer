@@ -17,12 +17,12 @@ answers.
 
 ## Source
 
-```{literalinclude} /bindings/rust/examples/fwd_read_stats.rs
+```{literalinclude} /rust/examples/fwd_read_stats.rs
 :language: rust
 :linenos:
 ```
 
-Run it from `bindings/rust/`:
+Run it from `rust/`:
 
 ```console
 $ cargo run --example fwd_read_stats

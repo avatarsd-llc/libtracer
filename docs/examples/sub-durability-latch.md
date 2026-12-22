@@ -28,7 +28,7 @@ two subscribers on one producer that already holds a value, and differs them by 
 
 ## Source
 
-```{literalinclude} /core/examples/sub_durability_latch.cpp
+```{literalinclude} /cpp/core/examples/sub_durability_latch.cpp
 :language: cpp
 :linenos:
 ```

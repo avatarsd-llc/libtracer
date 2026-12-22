@@ -7,7 +7,7 @@ Every ✅ in docs/capability-matrix.md must be backed by an artifact that CI run
 a shared conformance-vector category, a C++ ctest, a Rust `cargo test`, a TS
 `npm test`, a live-interop job, or an ESP build. This tool is the single source of
 that page: it validates that each cited artifact EXISTS (and, for the module row,
-auto-derives status by scanning core/src + core/tests), then renders the page.
+auto-derives status by scanning cpp/core/src + cpp/core/tests), then renders the page.
 
   tools/gen_capability_matrix.py            # regenerate docs/capability-matrix.md
   tools/gen_capability_matrix.py --check    # fail if evidence is missing OR the
@@ -25,10 +25,10 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 PAGE = ROOT / "docs" / "capability-matrix.md"
 
 # --- evidence kinds: (relative path that must exist, the CI workflow that runs it)
-VEC = "tests/conformance/vectors/v1"          # conformance.yml (cpp+ts+rust)
-CTEST = "core/tests"                            # core-ci.yml
-TSPKG = "bindings/typescript/packages"          # ts.yml / ws-interop.yml
-RUST = "bindings/rust/tests"                     # conformance.yml (cargo test)
+VEC = "conformance/vectors/v1"          # conformance.yml (cpp+ts+rust)
+CTEST = "cpp/core/tests"                            # core-ci.yml
+TSPKG = "typescript/packages"          # ts.yml / ws-interop.yml
+RUST = "rust/tests"                     # conformance.yml (cargo test)
 
 # Native cores × capability. Each cell: (badge, note, [evidence paths]). An empty
 # evidence list is only allowed for an explicit ❌/— (nothing to prove).
@@ -59,7 +59,7 @@ CORES = [
         # All FOUR workspace packages are on npm at 0.7.0 (verified against the
         # registry 2026-08-04): @avatarsd-llc/libtracer, -client, -ws, -webtransport.
         # The note used to read "core + client + ws", which undercounted by one and
-        # contradicted bindings/README.md.
+        # contradicted the bindings map.
         "Published":       ("npm", "core + client + ws + wt", [f"{TSPKG}/core/package.json", f"{TSPKG}/client/package.json", f"{TSPKG}/transport-ws/package.json", f"{TSPKG}/transport-webtransport/package.json"]),
     }),
     ("Rust", "native · no_std", {
@@ -73,7 +73,7 @@ CORES = [
         # crates.io/crates/libtracer: 5 versions, max_stable 0.7.0, not yanked
         # (verified against the registry 2026-08-04). "⚠️ pre-release" was false —
         # and ⚠️ is legended "unpublished / stub", which the crate is not.
-        "Published":       ("crates.io", "0.7.0", ["bindings/rust/Cargo.toml"]),
+        "Published":       ("crates.io", "0.7.0", ["rust/Cargo.toml"]),
     }),
 ]
 CAP_COLS = ["Wire codec", "Typed TLVs", "FWD / FIELD", "Client / node", "Transports", "Graph runtime", "Cross-validated", "Published"]
@@ -81,7 +81,7 @@ CAP_COLS = ["Wire codec", "Typed TLVs", "FWD / FIELD", "Client / node", "Transpo
 # Platform integrations (deliver the C++ core). (badge, note, [evidence]).
 INTEGRATIONS = [
     ("ESP-IDF", "port", "full C++ node — graph + FWD + udp/tcp/ws/can + TWAI",
-     ("✅", "esp32c6 + c3 + linux", ["integrations/esp-idf/libtracer/idf_component.yml", "integrations/esp-idf/libtracer/CMakeLists.txt"]),
+     ("✅", "esp32c6 + c3 + linux", ["cpp/integrations/esp-idf/libtracer/idf_component.yml", "cpp/integrations/esp-idf/libtracer/CMakeLists.txt"]),
      ("✅", "managed component", [])),
     ("PlatformIO", "port / packaging", "ships + compiles the core (default portable set)",
      ("⚠️", "pack-verified", ["library.json"]), ("⚠️", "ships core; no pio consumer-build CI", [])),
@@ -91,8 +91,8 @@ INTEGRATIONS = [
      ("⚠️", "18-line stub", []), ("⚠️", "early stub", [])),
 ]
 
-# Module catalog rows to auto-derive from the source tree. name -> the core/src TU
-# stem and the core/tests stem; status is DETECTED, not asserted, so a catalog
+# Module catalog rows to auto-derive from the source tree. name -> the cpp/core/src TU
+# stem and the cpp/core/tests stem; status is DETECTED, not asserted, so a catalog
 # entry with no TU is honestly "planned" (the earlier overclaim guard).
 MODULES = [
     ("transport_tcp", "transport_tcp", "tcp_test"),
@@ -129,9 +129,9 @@ def check_evidence():
 
 def module_status(src_stem, test_stem):
     """Detect a module's real status from the tree (not asserted)."""
-    has_src = (ROOT / "core" / "src" / f"{src_stem}.cpp").exists() or \
-              (ROOT / "core" / "include" / "libtracer" / f"{src_stem}.hpp").exists()
-    has_test = (ROOT / "core" / "tests" / f"{test_stem}.cpp").exists()
+    has_src = (ROOT / "cpp" / "core" / "src" / f"{src_stem}.cpp").exists() or \
+              (ROOT / "cpp" / "core" / "include" / "libtracer" / f"{src_stem}.hpp").exists()
+    has_test = (ROOT / "cpp" / "core" / "tests" / f"{test_stem}.cpp").exists()
     if has_src and has_test:
         return ("✅", "implemented · tested")
     if has_src:
@@ -156,7 +156,7 @@ def render():
     L.append("conformance-vector category, a C++ `ctest`, a Rust `cargo test`, a TS `npm test`,")
     L.append("a live-interop job, or an ESP build); the module row below is auto-derived by")
     L.append("scanning the source tree, so a catalog entry with no source at all — neither a")
-    L.append("`core/src` translation unit nor a `core/include` header — shows as *planned*, not")
+    L.append("`cpp/core/src` translation unit nor a `cpp/core/include` header — shows as *planned*, not")
     L.append("*done*. A header-only module counts as implemented, with an empty")
     L.append("translation-unit cell. A CI check fails if this page drifts from that evidence.")
     L.append("")
@@ -191,11 +191,11 @@ def render():
     L.append("      </tbody></table></div>")
     # modules table (auto-derived)
     L.append('  <h3 style="margin:1rem 0 .5rem">C++ modules (auto-derived from the source tree)</h3>')
-    L.append('  <p style="font-size:.85rem;color:var(--color-foreground-secondary);margin:.25rem 0 .5rem">Status detected from <code>core/src</code> + <code>core/tests</code> — a module the catalog lists but has no source at all (no TU and no header) shows as <b>planned</b>; a header-only module counts as implemented, with an empty translation-unit cell.</p>')
+    L.append('  <p style="font-size:.85rem;color:var(--color-foreground-secondary);margin:.25rem 0 .5rem">Status detected from <code>cpp/core/src</code> + <code>cpp/core/tests</code> — a module the catalog lists but has no source at all (no TU and no header) shows as <b>planned</b>; a header-only module counts as implemented, with an empty translation-unit cell.</p>')
     L.append('  <div class="capm-wrap"><table class="capm-table"><thead><tr><th>Module</th><th>Translation unit</th><th>Status</th></tr></thead><tbody>')
     for name, src, test in MODULES:
         b, n = module_status(src, test)
-        tu = f"core/src/{src}.cpp" if (ROOT / "core" / "src" / f"{src}.cpp").exists() else "—"
+        tu = f"cpp/core/src/{src}.cpp" if (ROOT / "cpp" / "core" / "src" / f"{src}.cpp").exists() else "—"
         L.append("        <tr>" + f'<td class="capm-name">{name}</td>' +
                  f'<td class="capm-name" style="font-weight:400"><code>{tu}</code></td>' + cell(b, n) + "</tr>")
     L.append("      </tbody></table></div>")

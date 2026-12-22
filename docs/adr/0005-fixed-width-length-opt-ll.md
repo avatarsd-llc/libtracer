@@ -14,4 +14,4 @@ The TLV `length` field is **fixed-width little-endian**, selected per-TLV by `op
 ## Consequences
 
 - Branchless parse at offset 2 (read 2 or 4 bytes off one bit); minimum-feature implementations can preallocate worst-case buffers.
-- The `core/` code's hardcoded `uint32_t`-only length and 8-byte header (offsets at +8 where the reference reads payload at +4) are non-conformant.
+- The `cpp/core/` code's hardcoded `uint32_t`-only length and 8-byte header (offsets at +8 where the reference reads payload at +4) are non-conformant.

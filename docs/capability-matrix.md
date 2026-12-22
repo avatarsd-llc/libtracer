@@ -6,7 +6,7 @@ not hand-authored. Every ✅ is backed by an artifact CI runs (a shared
 conformance-vector category, a C++ `ctest`, a Rust `cargo test`, a TS `npm test`,
 a live-interop job, or an ESP build); the module row below is auto-derived by
 scanning the source tree, so a catalog entry with no source at all — neither a
-`core/src` translation unit nor a `core/include` header — shows as *planned*, not
+`cpp/core/src` translation unit nor a `cpp/core/include` header — shows as *planned*, not
 *done*. A header-only module counts as implemented, with an empty
 translation-unit cell. A CI check fails if this page drifts from that evidence.
 
@@ -57,18 +57,18 @@ from-scratch native reimplementations kept in lock-step by the same vectors
         <tr><td class="capm-name">ROS 2 (rmw_tracer)</td><td>binding</td><td class="capm-name" style="font-weight:400">drop-in RMW over the C++ graph</td><td data-s="warn"><span class="capm-badge">⚠️</span><span class="capm-note">18-line stub</span></td><td data-s="warn"><span class="capm-badge">⚠️</span><span class="capm-note">early stub</span></td></tr>
       </tbody></table></div>
   <h3 style="margin:1rem 0 .5rem">C++ modules (auto-derived from the source tree)</h3>
-  <p style="font-size:.85rem;color:var(--color-foreground-secondary);margin:.25rem 0 .5rem">Status detected from <code>core/src</code> + <code>core/tests</code> — a module the catalog lists but has no source at all (no TU and no header) shows as <b>planned</b>; a header-only module counts as implemented, with an empty translation-unit cell.</p>
+  <p style="font-size:.85rem;color:var(--color-foreground-secondary);margin:.25rem 0 .5rem">Status detected from <code>cpp/core/src</code> + <code>cpp/core/tests</code> — a module the catalog lists but has no source at all (no TU and no header) shows as <b>planned</b>; a header-only module counts as implemented, with an empty translation-unit cell.</p>
   <div class="capm-wrap"><table class="capm-table"><thead><tr><th>Module</th><th>Translation unit</th><th>Status</th></tr></thead><tbody>
-        <tr><td class="capm-name">transport_tcp</td><td class="capm-name" style="font-weight:400"><code>core/src/transport_tcp.cpp</code></td><td data-s="ok"><span class="capm-badge">✅</span><span class="capm-note">implemented · tested</span></td></tr>
-        <tr><td class="capm-name">transport_udp</td><td class="capm-name" style="font-weight:400"><code>core/src/transport_udp.cpp</code></td><td data-s="ok"><span class="capm-badge">✅</span><span class="capm-note">implemented · tested</span></td></tr>
-        <tr><td class="capm-name">transport_ws</td><td class="capm-name" style="font-weight:400"><code>core/src/transport_ws.cpp</code></td><td data-s="ok"><span class="capm-badge">✅</span><span class="capm-note">implemented · tested</span></td></tr>
-        <tr><td class="capm-name">transport_can</td><td class="capm-name" style="font-weight:400"><code>core/src/transport_can.cpp</code></td><td data-s="ok"><span class="capm-badge">✅</span><span class="capm-note">implemented · tested</span></td></tr>
-        <tr><td class="capm-name">transport_quic</td><td class="capm-name" style="font-weight:400"><code>core/src/transport_quic.cpp</code></td><td data-s="ok"><span class="capm-badge">✅</span><span class="capm-note">implemented · tested</span></td></tr>
-        <tr><td class="capm-name">transport_webtransport</td><td class="capm-name" style="font-weight:400"><code>core/src/transport_webtransport.cpp</code></td><td data-s="ok"><span class="capm-badge">✅</span><span class="capm-note">implemented · tested</span></td></tr>
+        <tr><td class="capm-name">transport_tcp</td><td class="capm-name" style="font-weight:400"><code>cpp/core/src/transport_tcp.cpp</code></td><td data-s="ok"><span class="capm-badge">✅</span><span class="capm-note">implemented · tested</span></td></tr>
+        <tr><td class="capm-name">transport_udp</td><td class="capm-name" style="font-weight:400"><code>cpp/core/src/transport_udp.cpp</code></td><td data-s="ok"><span class="capm-badge">✅</span><span class="capm-note">implemented · tested</span></td></tr>
+        <tr><td class="capm-name">transport_ws</td><td class="capm-name" style="font-weight:400"><code>cpp/core/src/transport_ws.cpp</code></td><td data-s="ok"><span class="capm-badge">✅</span><span class="capm-note">implemented · tested</span></td></tr>
+        <tr><td class="capm-name">transport_can</td><td class="capm-name" style="font-weight:400"><code>cpp/core/src/transport_can.cpp</code></td><td data-s="ok"><span class="capm-badge">✅</span><span class="capm-note">implemented · tested</span></td></tr>
+        <tr><td class="capm-name">transport_quic</td><td class="capm-name" style="font-weight:400"><code>cpp/core/src/transport_quic.cpp</code></td><td data-s="ok"><span class="capm-badge">✅</span><span class="capm-note">implemented · tested</span></td></tr>
+        <tr><td class="capm-name">transport_webtransport</td><td class="capm-name" style="font-weight:400"><code>cpp/core/src/transport_webtransport.cpp</code></td><td data-s="ok"><span class="capm-badge">✅</span><span class="capm-note">implemented · tested</span></td></tr>
         <tr><td class="capm-name">transport_unix</td><td class="capm-name" style="font-weight:400"><code>—</code></td><td data-s="na"><span class="capm-badge">—</span><span class="capm-note">planned (catalog)</span></td></tr>
         <tr><td class="capm-name">transport_uart</td><td class="capm-name" style="font-weight:400"><code>—</code></td><td data-s="na"><span class="capm-badge">—</span><span class="capm-note">planned (catalog)</span></td></tr>
-        <tr><td class="capm-name">fwd_router</td><td class="capm-name" style="font-weight:400"><code>core/src/fwd_router.cpp</code></td><td data-s="ok"><span class="capm-badge">✅</span><span class="capm-note">implemented · tested</span></td></tr>
-        <tr><td class="capm-name">graph_runtime</td><td class="capm-name" style="font-weight:400"><code>core/src/graph.cpp</code></td><td data-s="ok"><span class="capm-badge">✅</span><span class="capm-note">implemented · tested</span></td></tr>
+        <tr><td class="capm-name">fwd_router</td><td class="capm-name" style="font-weight:400"><code>cpp/core/src/fwd_router.cpp</code></td><td data-s="ok"><span class="capm-badge">✅</span><span class="capm-note">implemented · tested</span></td></tr>
+        <tr><td class="capm-name">graph_runtime</td><td class="capm-name" style="font-weight:400"><code>cpp/core/src/graph.cpp</code></td><td data-s="ok"><span class="capm-badge">✅</span><span class="capm-note">implemented · tested</span></td></tr>
         <tr><td class="capm-name">security_acl</td><td class="capm-name" style="font-weight:400"><code>—</code></td><td data-s="ok"><span class="capm-badge">✅</span><span class="capm-note">implemented · tested</span></td></tr>
       </tbody></table></div>
   <div class="capm-legend">

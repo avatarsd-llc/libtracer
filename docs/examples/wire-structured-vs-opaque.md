@@ -27,7 +27,7 @@ region's.
 
 ## Source
 
-```{literalinclude} /core/examples/wire_structured_vs_opaque.cpp
+```{literalinclude} /cpp/core/examples/wire_structured_vs_opaque.cpp
 :language: cpp
 :linenos:
 ```

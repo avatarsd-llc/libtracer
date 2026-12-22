@@ -16,8 +16,8 @@ shared vectors **identically** (a DISAGREE fails CI). Two needs push it further:
 1. **Performance is a first-class property**, not a footnote — the whole thesis (µs latency,
    zero-copy, [ADR-0031](0031-direct-browser-to-robot-binding-and-webtransport.md)) is a
    *speed* claim. A correctness gate that ignores latency/throughput lets a 10× regression
-   ship green. The `bench/` harness already measures speed+latency across a parameter sweep;
-   it should gate continuously, not be a manual snapshot (`bench/RESULTS.md`).
+   ship green. The `cpp/bench/` harness already measures speed+latency across a parameter sweep;
+   it should gate continuously, not be a manual snapshot (`cpp/bench/RESULTS.md`).
 2. **The interesting behavior is multi-dimensional and on real wire shapes.** A single
    number hides where a core is fast or slow. The honest artifact is a **response surface**
    over many axes, measured on **vector data** (structured TLVs — SETTINGS, SUBSCRIBER,
@@ -45,11 +45,11 @@ results auto-published.**
 > **Erratum (2026-08-03) — the `n-routers` axis is WITHDRAWN; both halves of it are dead.**
 > [ADR-0040](0040-net-plane-is-explicit-source-routed-only.md) retired `bridge_t` and the whole
 > ROUTER-flood mechanism (`bridge.hpp`/`bridge.cpp`/`router.hpp`/`router.cpp` are gone from
-> `core/`), and [ADR-0038](0038-net-plane-performance-model-two-plane-forwarding-and-buffer-lifetime.md)'s
+> `cpp/core/`), and [ADR-0038](0038-net-plane-performance-model-two-plane-forwarding-and-buffer-lifetime.md)'s
 > 2026-07-30 erratum retracted `MAX_HOPS`, which never existed in code and must not be built.
 > Nothing in this axis can be implemented as written. The cross-node dimension it was reaching
 > for is the **bare-FWD forwarding-hop count**, which is bounded by `dst`-monotonicity, not by a
-> cap, and whose in-tree instrument is `bench/bench_hop_chain.cpp`. A replacement axis must be
+> cap, and whose in-tree instrument is `cpp/bench/bench_hop_chain.cpp`. A replacement axis must be
 > specified against that instrument, not resurrected from this bullet.
 
 **On vector data:** the workload is the conformance vectors (real structured TLVs), so the
@@ -85,8 +85,8 @@ the existing docs site.
   (incl. a TS perf bench for the lang axis) + Pages publishing land incrementally.
   *Status (#96): the **core-impl-lang** axis now covers all three cores — a codec
   decode→encode roundtrip perf bench over the shared vectors exists for C++
-  (`bench/bench_libtracer.cpp`), TypeScript (`bindings/typescript/packages/core/bench/perf.mjs`,
-  `system="ts-core"`), and Rust (`bindings/rust/examples/perf.rs`, `system="rust-core"`),
+  (`cpp/bench/bench_libtracer.cpp`), TypeScript (`typescript/packages/core/bench/perf.mjs`,
+  `system="ts-core"`), and Rust (`rust/examples/perf.rs`, `system="rust-core"`),
   all emitting the same 12-field `RESULT` contract.*
 - Adding a core (Rust) or a dimension (n-routers, n-layer-folded) is "add a harness/axis,"
   not a redesign — same shape as ADR-0028's "add a core."
@@ -97,5 +97,5 @@ the existing docs site.
 
 - [ADR-0028](0028-native-cores-kept-consistent-by-conformance-vectors.md) — the cross-core conformance gate this extends to perf + ranges.
 - [ADR-0031](0031-direct-browser-to-robot-binding-and-webtransport.md) — the µs-latency thesis that makes perf a gate.
-- tests/conformance/ (run-all.py, coverage_audit.py, harnesses.json), bench/ (the sweep + perf_gate.py).
+- conformance/ (run-all.py, coverage_audit.py, harnesses.json), cpp/bench/ (the sweep + perf_gate.py).
 - Tracking issues: ranged cross-core perf matrix; auto-publish results to Pages; push conformance coverage to 100% (#60); npm subpackages monorepo.

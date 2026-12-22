@@ -37,11 +37,11 @@ runtime does not re-encode it and adds no envelope. For a subscriber on vertex `
 
 | Event | What the subscriber of `V` receives |
 | --- | --- |
-| A plain write to `V` | `V`'s new value, whole. A write replaces the value (last writer wins). If the owner installed an admission filter, subscribers see the value it admitted. See `core/src/graph.cpp:is the only value any subscriber can observe`. |
+| A plain write to `V` | `V`'s new value, whole. A write replaces the value (last writer wins). If the owner installed an admission filter, subscribers see the value it admitted. See `cpp/core/src/graph.cpp:is the only value any subscriber can observe`. |
 | A write to a descendant `W` | `W`'s written TLV. This is not `V`'s value and not a composed view of `V`'s subtree. A local callback can learn the concrete path out of band. A remote delivery carries no path tag; provenance travels in the data ([03 §subscriber identity](03-addressing.md#subscriber-identity-across-a-subtree)). |
 | A branch write (a `POINT` tree) at `V` | The written `POINT` as-is, which covers only the nodes the writer included. Each landing vertex's own subscribers get the slice covering that vertex. Admission is all-or-nothing, but application is per leaf: there is **no branch transaction** ([05 §`0x07`](05-protocol-tlvs.md) §branch write). |
 | *k* assigns, then one `propagate` (a stored-value vertex) | **One** delivery of the current stored value. The intermediate values are not delivered: coalescing is the default contract ([02 §assign, propagate](02-graph-model.md#assign-propagate-and-the-coalescing-sweep)). |
-| `propagate` on a `STREAM` vertex | Every ring entry appended since the last flush, in order, each as its own delivery, each one whole written value (`core/src/graph.cpp:graph_t::deliver_current`). |
+| `propagate` on a `STREAM` vertex | Every ring entry appended since the last flush, in order, each as its own delivery, each one whole written value (`cpp/core/src/graph.cpp:graph_t::deliver_current`). |
 | `propagate(v, FOLD)` | One branch-write frame for the swept selection. Under the default `IF_NEWER` mode, only vertices assigned since the last sweep are in it, so an ancestor subscriber sees a partial tree. A covered leaf sees the same bytes it would see without folding. The fold refuses a selected value that is not a single trailer-less `VALUE`, and it refuses a selected `STREAM` ([02 §wire mapping](02-graph-model.md#wire-mapping)). |
 | An application-composed batch | One value the application composed and swapped in, such as a `0x80` BATCH record. It is delivered whole like any value, and the graph never interprets it ([RFC-0025](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0025-stream-class-values.md) §4.1.3). |
 | A subscribe that sets `durability_request` | One immediate delivery of the last-known value (the latch), then the ordinary stream ([05 §`0x04`](05-protocol-tlvs.md) §producer fan-out). |
@@ -66,7 +66,7 @@ runtime does not re-encode it and adds no envelope. For a subscriber on vertex `
 
 The field namespace is closed. It is `:subscribers`, `:acl`, `:children`, `:settings`, `:schema`,
 `:identity` and `:stats`, and any other name answers `tr::schema::not_found`
-(`core/src/graph_fields.cpp:graph_t::field_write`). No field has a subscription surface or an
+(`cpp/core/src/graph_fields.cpp:graph_t::field_write`). No field has a subscription surface or an
 await surface:
 
 - **Subscribing to a field cannot be spelled.** A subscribe is a `SUBSCRIBER` written to a
@@ -75,19 +75,21 @@ await surface:
   longer chain such as `:schema.subscribers[]`. Below `settings`, only a declared `app.<name>`
   field is writable.
 - **Awaiting a field is refused.** A remote `FWD{AWAIT}` that carries any `:` selector answers
-  `tr::schema::not_found` (`core/src/op_resolve_walk.hpp:A FIELD selector has no await surface`).
+  `tr::schema::not_found`
+  (`cpp/core/src/op_resolve_walk.hpp:A FIELD selector has no await surface`).
 - **A field write is silent.** A field write, local or remote, does not wake `await` and does
   not propagate
   ([RFC-0010](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0010-owner-app-fields-and-schema.md) §C;
-  `core/src/graph_fields.cpp:field write itself deliberately neither wakes`).
+  `cpp/core/src/graph_fields.cpp:field write itself deliberately neither wakes`).
 
 > **Known defect: do not rely on this.** The rule is refusal: an await or subscribe that names
 > a `:` field is refused, whatever the selector
 > ([02 §owner-declared application fields](02-graph-model.md#owner-declared-application-fields-settingsapp),
 > "This is enforced"). The C++ host path overloads do not yet follow it. `graph_t::subscribe`
 > and `graph_t::await` resolve only the vertex part of a `path_t`
-> (`core/src/graph.cpp:graph_t::subscribe(const path_t& src, subscriber_fn_t fn`,
-> `core/src/graph.cpp:graph_t::await(const path_t& path`). Given a path such as `/x:schema`, they
+> (`cpp/core/src/graph.cpp:graph_t::subscribe(const path_t& src, subscriber_fn_t fn`,
+> `cpp/core/src/graph.cpp:graph_t::await(const path_t& path`). Given a path such as `/x:schema`,
+> they
 > act on the whole vertex `/x` and do not refuse. This is tracked in
 > [#2113](https://github.com/avatarsd-llc/libtracer/issues/2113). Once it is fixed, they will
 > answer `tr::schema::not_found`, as the remote path does. Never pass a field tail to these calls.
@@ -130,7 +132,8 @@ the graph treats them as opaque bytes:
   concurrent reader sees the whole old value or the whole new one
   ([03 §atomicity of multi-field writes](03-addressing.md#atomicity-of-multi-field-writes)).
 - **Do not use `POINT` (`0x07`) as a record type.** A structured `POINT` written to a value vertex
-  (any role but `HANDLER`, from host memory) is a *branch write* (`core/src/graph.cpp:is_branch_point`). It must be rooted at the target vertex,
+  (any role but `HANDLER`, from host memory) is a *branch write*
+  (`cpp/core/src/graph.cpp:is_branch_point`). It must be rooted at the target vertex,
   and its nodes may hold only a leading `NAME`, at most one `VALUE` and nested `POINT`s, so a record
   of `NAME`/`VALUE` pairs under `POINT` is refused with `tr::schema::type_mismatch`. Carry a record
   as a `VALUE` with `opt.PL=1`, or under a user-range type code. A vertex that should ride a
@@ -147,7 +150,7 @@ nobody else**:
   write.
 - **After the store**, the owner's apply seam `on_app_field_write` fires with the field's key and
   the stored TLV. It fires for the owner's own writes and for remote writes alike
-  (`core/src/graph_fields.cpp:if (*seam) (*seam)(key.view(), admitted);`).
+  (`cpp/core/src/graph_fields.cpp:if (*seam) (*seam)(key.view(), admitted);`).
 - **Subscribers get nothing, and `await` does not wake.** Notification to consumers is at
   vertex granularity and is the owner's act. Once the change is applied, the owner announces it
   with an ordinary data write at the vertex. Subscribers receive one delivery and re-read the

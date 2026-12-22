@@ -230,7 +230,7 @@ No new ACL machinery; `FWD` is subject to the same subject-token model as a loca
 
 ### H. Conformance vectors (proposed)
 
-Add to `tests/conformance/vectors/v1/`, so the 3-core machine (C++/TS/Rust) validates `FWD`/`FIELD` like every other TLV:
+Add to `conformance/vectors/v1/`, so the 3-core machine (C++/TS/Rust) validates `FWD`/`FIELD` like every other TLV:
 
 - `fwd-read` — `FWD{ op=READ, dst=/sensor/temp, src=/reply-ep }` (seeded `src`).
 - `fwd-write-value` — `FWD{ op=WRITE, dst=/sensor/temp, src=…, VALUE u32 }`.
@@ -310,7 +310,7 @@ places took four passes to retire, because each pass swept the documents it expe
 > `FWD` is **loop-free by construction** (the forward `dst` is explicit; a `dst` revisiting a node
 > is malformed → `ERROR=INVALID_PATH`). It carries **no** `origin`/`hop_count`/dedup …
 
-**What the behaviour is.** `fwd_router_t` (`core/src/fwd_router.cpp`) has **no visited-set, no hop
+**What the behaviour is.** `fwd_router_t` (`cpp/core/src/fwd_router.cpp`) has **no visited-set, no hop
 counter, and no `INVALID_PATH` emission of any kind**. Every hop does exactly one thing to `dst`:
 resolve its first segment, strip it, re-emit. Loop-freedom is the monotonic shrink, not a check.
 
@@ -330,7 +330,7 @@ moving; it is being described accurately for the first time.
 
 **Scope.** The *other* `INVALID_PATH` clauses in this RFC are real, different, and untouched —
 §C's rejection of `[*]` outside a subscriber-path context (`:131`) and its `fwd-wildcard-reject`
-vector (`:205`) are implemented, in `core/src/op_resolve_walk.hpp`.
+vector (`:205`) are implemented, in `cpp/core/src/op_resolve_walk.hpp`.
 
 ---
 
@@ -457,7 +457,7 @@ write is the answer where it does not.
 
 ### Conformance vectors
 
-Six, added to the S-set (`core/tests/empty_src_unacked_test.cpp`), each asserted as **zero
+Six, added to the S-set (`cpp/core/tests/empty_src_unacked_test.cpp`), each asserted as **zero
 frames emitted** rather than as "no reply parsed" — a frame sent to a zero-length route decodes
 as a well-formed `FWD{REPLY}`, so counting sends is the only assertion that catches it. Each is
 paired with a positive control carrying a one-segment `src`, which must still draw exactly one
@@ -548,10 +548,10 @@ calls". Together they made a bare `ERROR` a permitted (MAY) payload of a `kind=E
 
 **What the behaviour is.** §B says a `kind=ERROR` reply's payload is a `STATUS` carrying one
 `ERROR`, and every core does exactly that. The one C++ emitter (`assemble_error_reply`,
-`core/src/fwd_reply.cpp`) always writes the `STATUS` wrapper. Every reader looks for the `ERROR`
+`cpp/core/src/fwd_reply.cpp`) always writes the `STATUS` wrapper. Every reader looks for the `ERROR`
 inside a `STATUS` and finds nothing in a bare one: C++ `reply_error_identity` and the refused-route
-peek (`core/src/fwd_router.cpp`), Rust `reply_error_tlv` (`bindings/rust/src/fwd.rs`) and
-TypeScript `replyErrorTlv` (`bindings/typescript/packages/client/src/fwd.ts`). A peer that took
+peek (`cpp/core/src/fwd_router.cpp`), Rust `reply_error_tlv` (`rust/src/fwd.rs`) and
+TypeScript `replyErrorTlv` (`typescript/packages/client/src/fwd.ts`). A peer that took
 the MAY was never understood: its error read as "no error identity".
 
 **Which change made them diverge.** The reference/05 bullet predates this RFC (it is in the
@@ -609,7 +609,7 @@ a forwarder: it now receives the `RESULT` it was owed.
 point-to-point mount exactly egresses over that link with `dst` re-headed as the empty `PATH`
 (the rule reference/05 already states for the hop that consumes a chain's final element). A
 request naming a mount exactly still addresses the connection vertex. A bus link's own NAME is
-still no next hop (RFC-0020). Pinned by `core/tests/fwd_reply_home_test.cpp` at 1 and 3 hops,
+still no next hop (RFC-0020). Pinned by `cpp/core/tests/fwd_reply_home_test.cpp` at 1 and 3 hops,
 for a PAIR-spelled and a NAME-spelled request.
 
 **Scope: the surface implemented today, until RFC-0030 §8.5 lands.**

@@ -100,9 +100,9 @@ DENY, so there it reduces to "a leased grant gives nothing".
   `now_ns()` and its `system_clock::now()` are deleted from `graph.cpp`.
 - `detail_acl::ace_applies` implements §3.2: at `kAceNowUnknown` a lease reads as lapsed, except
   that a leased DENY still applies.
-- The public API break is recorded in `core/CHANGELOG.md`.
+- The public API break is recorded in `cpp/core/CHANGELOG.md`.
 
-Pinned by `core/tests/acl_clock_read_test.cpp`. A fake application clock drives a lease through
+Pinned by `cpp/core/tests/acl_clock_read_test.cpp`. A fake application clock drives a lease through
 the real hook. The test also covers the no-`now` rule on the graph and on the full policy, and
 it counts zero `system_clock::now()` calls across every gate.
 

@@ -26,7 +26,7 @@ This is the first thing to read before any other page in this domain.
 
 ## Source
 
-```{literalinclude} /core/examples/wire_tlv_header.cpp
+```{literalinclude} /cpp/core/examples/wire_tlv_header.cpp
 :language: cpp
 :linenos:
 ```

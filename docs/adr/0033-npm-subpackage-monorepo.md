@@ -31,7 +31,7 @@ Two things make this design-led rather than mechanical, which is why #98 is
 `ready-for-human`:
 
 - **A transport must not be a dependency of the core.** A browser bundle that
-  only decodes frames should never pull a WebSocket server stack. The core/
+  only decodes frames should never pull a WebSocket server stack. The cpp/core/
   transport split is a real package boundary ([ADR-0027](0027-transport-and-connections-are-vertices.md):
   transports are swappable vertices behind a seam).
 - **"Per L1–L5 module combination" is a combinatorial trap.** Six layers × the
@@ -48,11 +48,11 @@ to the maintainer and to follow-up issues.
 
 ## Decision
 
-### 1. Monorepo via **npm workspaces**, rooted at `bindings/typescript/`
+### 1. Monorepo via **npm workspaces**, rooted at `typescript/`
 
-`bindings/typescript/` becomes a private workspace root (`"workspaces":
+`typescript/` becomes a private workspace root (`"workspaces":
 ["packages/*"]`, `"private": true`) with one lockfile. Packages live under
-`bindings/typescript/packages/*`. The existing core moves to
+`typescript/packages/*`. The existing core moves to
 `packages/core/` and still publishes as `@avatarsd-llc/libtracer` — same name,
 same public API.
 
@@ -61,7 +61,7 @@ same public API.
   toolchain stays zero-new-dependency. pnpm's stricter linking and disk savings
   are real but unneeded at two packages, and adding a package manager is a CI +
   contributor cost. Revisit if the workspace grows large.
-- **Rooted in `bindings/typescript/`, not a new top-level dir.** Keeps every
+- **Rooted in `typescript/`, not a new top-level dir.** Keeps every
   language binding under `bindings/` (repo layout invariant) and keeps the npm
   packages adjacent to the conformance harness they are gated by.
 
@@ -88,7 +88,7 @@ published until the implementation lands.
 > **Erratum (2026-08-03) — §3's scaffold note is historical, not a live constraint.**
 > `@avatarsd-llc/libtracer-ws` is implemented, carries no `private` key, declares
 > `publishConfig.access: public`, and is versioned with the workspace
-> (`bindings/typescript/packages/transport-ws/package.json:3` — 0.7.0 at the time of writing).
+> (`typescript/packages/transport-ws/package.json:3` — 0.7.0 at the time of writing).
 > The transport package set is also larger than this ADR contemplates: a fourth package,
 > `@avatarsd-llc/libtracer-webtransport` ([ADR-0043](0043-quic-webtransport-optional-module-msquic.md)
 > Phase B), ships beside it, and `@avatarsd-llc/libtracer-client`
@@ -170,12 +170,12 @@ cheap and reversible — rather than the API being designed around profiles now.
 - **Foundation shipped, green:** the workspace exists, the core publishes with a
   tree-shakeable `exports` map (`.` + `./wire`), and `packages/transport-ws` is a
   named scaffold. The conformance harness moved with the core
-  (`bindings/typescript/packages/core/conformance/harness.mjs`);
-  `tests/conformance/harnesses.json` is updated and `run-all.py` still
+  (`typescript/packages/core/conformance/harness.mjs`);
+  `conformance/harnesses.json` is updated and `run-all.py` still
   cross-matches cpp + ts + rust.
 - **No public API change to the core** — same name, same exports; `./wire` is
   additive. `sideEffects: false` and the `exports` map are the only
-  consumer-visible additions (recorded in `bindings/typescript/CHANGELOG.md`).
+  consumer-visible additions (recorded in `typescript/CHANGELOG.md`).
 - **Adding a transport is "add a package," adding a layer is "add a subpath"** —
   neither is a redesign, mirroring ADR-0028's "add a core" shape.
 - **Reversible:** if subpaths ever prove insufficient (e.g. a layer grows a heavy
@@ -205,4 +205,4 @@ cheap and reversible — rather than the API being designed around profiles now.
 - [ADR-0027](0027-transport-and-connections-are-vertices.md) — transports are swappable vertices: the real core/transport package boundary.
 - [ADR-0029](0029-websocket-first-transport-quic-deferred-per-link.md) / [ADR-0031](0031-direct-browser-to-robot-binding-and-webtransport.md) — the transports that become per-transport packages.
 - [reference 12](../reference/12-deployment-profiles.md) — deployment profiles (the "compositions"); expressed as subpath recipes, not pre-minted packages.
-- `bindings/typescript/` (workspace), `tests/conformance/harnesses.json` (updated ts harness path), issue [#98](https://github.com/avatarsd-llc/libtracer/issues/98).
+- `typescript/` (workspace), `conformance/harnesses.json` (updated ts harness path), issue [#98](https://github.com/avatarsd-llc/libtracer/issues/98).

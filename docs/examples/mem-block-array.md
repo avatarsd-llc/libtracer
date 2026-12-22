@@ -40,7 +40,7 @@ differences that carry the whole point.
 
 ## Source
 
-```{literalinclude} /core/examples/mem_block_array.cpp
+```{literalinclude} /cpp/core/examples/mem_block_array.cpp
 :language: cpp
 :linenos:
 ```

@@ -5,7 +5,7 @@
 
 The documentation cites source code — CONTEXT.md (the canonical glossary), the reference
 and interop pages, the READMEs. Every such citation is a SYMBOL citation (#1705, #1706):
-`` `core/src/graph.cpp:graph_t::write_impl` `` names the code by what it IS, and
+`` `cpp/core/src/graph.cpp:graph_t::write_impl` `` names the code by what it IS, and
 @ref symbol_citations checks it by SEARCH. It fails, naming the citing page, when the
 symbol is GONE from the cited file or names MORE THAN ONE place in it. An edit above the
 cited code never touches the citation; a rename or a removal turns the gate red.
@@ -68,7 +68,7 @@ NON_SOURCE_DIRS = (
 #
 # `bench-` is here for the identical reason (#1050): the bench tree is configured separately
 # from the core one and so cannot reuse an occupied `build-*` name, which makes `bench-agent`
-# the second sanctioned prefix in `.gitignore`. A `cmake -S bench -B bench-agent` renders the
+# the second sanctioned prefix in `.gitignore`. A `cmake -S cpp/bench -B bench-agent` renders the
 # same `generated/.../config.hpp` one level deeper and turned this gate red. This tuple and
 # the `.gitignore` prefix list describe the same set and have to be changed together.
 NON_SOURCE_DIR_PREFIXES = ("build-", "bench-")
@@ -130,8 +130,8 @@ def tree_index() -> dict:
     """Map every basename in the tree to its repo-relative paths (build output excluded).
 
     It answers one question for a NON-source spelling — "does this token name a REAL
-    FILE?" — which is what separates a citation from a host:port pair. `tests/testbed/README.md` writes
-    `127.0.0.1:47301` and `bindings/.../README.md` writes `wss://robot.local:9000`; both
+    FILE?" — which is what separates a citation from a host:port pair. `cpp/tests/testbed/README.md` writes
+    `127.0.0.1:47301` and `typescript/.../README.md` writes `wss://robot.local:9000`; both
     parse as `path.ext:digits` and neither is a citation. Nothing in the tree is named
     `127.0.0.1` or `robot.local`, and that is the whole discriminator.
 

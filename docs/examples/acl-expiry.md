@@ -37,7 +37,7 @@ the real `graph_t` door, where the hook hands in the application's `now`.
 
 ## Source
 
-```{literalinclude} /core/examples/acl_expiry.cpp
+```{literalinclude} /cpp/core/examples/acl_expiry.cpp
 :language: cpp
 :linenos:
 ```

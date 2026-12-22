@@ -46,8 +46,8 @@ ogp_description_length = 200
 ogp_enable_meta_description = True
 ogp_custom_meta_tags = ['<meta name="twitter:card" content="summary" />']
 
-# Doxygen → Breathe: generate the C++ API XML from the documented core/ headers
-# (core/Doxyfile) so `{doxygenclass}` directives can pull the reference impl's
+# Doxygen → Breathe: generate the C++ API XML from the documented cpp/core/ headers
+# (cpp/core/Doxyfile) so `{doxygenclass}` directives can pull the reference impl's
 # own declarations into the module docs. The repo root is the Doxygen working
 # dir (its INPUT paths are repo-root-relative); the XML lands in docs/_doxygen/xml.
 _repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -55,12 +55,12 @@ if shutil.which("doxygen"):
     # check=False: a strict (WARN_AS_ERROR) Doxygen failure is the API-doc CI
     # gate (docs.yml), not a reason to abort the whole site build — the XML is
     # still emitted for Breathe either way.
-    subprocess.run(["doxygen", "core/Doxyfile"], cwd=_repo_root, check=False)
+    subprocess.run(["doxygen", "cpp/core/Doxyfile"], cwd=_repo_root, check=False)
 else:
     print("conf.py: doxygen not found — skipping C++ API source refs (Breathe)")
 
 # The Evidence pages (docs/performance.md, docs/test-report.md) are GENERATED —
-# bench/gen_results_page.py and bench/gen_test_report.py write them from the live
+# cpp/bench/gen_results_page.py and cpp/bench/gen_test_report.py write them from the live
 # harnesses before sphinx-build runs in CI, and .gitignore keeps them out of the
 # tree. A fresh clone therefore has no such files, and the root toctree entries
 # that point at them would be dead on every local or non-CI build. Drop a minimal
@@ -108,7 +108,7 @@ include_patterns = [
     "docs/implementations.md",
     "docs/interoperability.md",
     "docs/interop/**",
-    # docs/methodology.md is NOT listed: bench/gen_results_page.py splices its
+    # docs/methodology.md is NOT listed: cpp/bench/gen_results_page.py splices its
     # prose into docs/performance.md, so listing it here would publish every
     # paragraph twice under two different URLs. The splice is heading-keyed — the
     # generator looks methodology.md's section headings up by name — so renaming a
@@ -225,7 +225,7 @@ html_js_files = ["version-switcher.js"]
 
 # --- Doxygen references no Sphinx directive can ever define -----------------------
 # Doxygen emits a <derivedcompoundref> for EVERY subclass of a documented base,
-# including subclasses whose namespace EXCLUDE_SYMBOLS drops (core/Doxyfile removes
+# including subclasses whose namespace EXCLUDE_SYMBOLS drops (cpp/core/Doxyfile removes
 # `*::detail`). Breathe renders that list as "Subclassed by …" with a reference each,
 # so a base like tr::mem::mem_backend_t points at labels that, by policy, no directive
 # can ever define. That is not a broken cross-reference — it is the exclusion policy

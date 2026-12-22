@@ -1,12 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
 #
-# Cyclomatic-complexity ratchet on core/ and the agent-doc length cap (#1790), plus the
+# Cyclomatic-complexity ratchet on cpp/core/ and the agent-doc length cap (#1790), plus the
 # public-std ratchet (#1781): `tools/check_public_std.py` counts every owning std type in
-# the installed headers (core/include/libtracer), comments and strings excluded, against
+# the installed headers (cpp/core/include/libtracer), comments and strings excluded, against
 # tools/public_std_baseline.json. A count may only go down, toward zero (ADR-0083 Decision 11).
 #
-# `tools/check_ccn.py` measures every function in core/include and core/src with a
+# `tools/check_ccn.py` measures every function in cpp/core/include and cpp/core/src with a
 # pinned lizard: an unpinned function above CCN 15 fails, a pinned one may only go
 # down (tools/ccn_pins.json), and CLAUDE.md / CONTEXT.md must stay at 100 lines or
 # fewer. The job summary carries the CCN distribution and, report only, each file's
@@ -36,8 +36,8 @@ on:
   pull_request:
     # Duplicated rather than a YAML anchor: GitHub Actions does not expand aliases.
     paths:
-      - "core/include/**"
-      - "core/src/**"
+      - "cpp/core/include/**"
+      - "cpp/core/src/**"
       - "CLAUDE.md"
       - "CONTEXT.md"
       - "tools/check_ccn.py"

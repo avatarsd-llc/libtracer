@@ -26,7 +26,7 @@ CI-published figures live on the [performance page](../performance.md).
 
 ## Source
 
-```{literalinclude} /core/examples/rope_scatter.cpp
+```{literalinclude} /cpp/core/examples/rope_scatter.cpp
 :language: cpp
 :linenos:
 ```

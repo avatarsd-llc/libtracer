@@ -29,7 +29,7 @@ the previous flush, not a coalesced last-writer-wins flush
 
 ## Source
 
-```{literalinclude} /core/examples/graph_stream.cpp
+```{literalinclude} /cpp/core/examples/graph_stream.cpp
 :language: cpp
 :linenos:
 ```

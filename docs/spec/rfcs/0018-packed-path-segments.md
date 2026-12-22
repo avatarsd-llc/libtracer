@@ -68,7 +68,7 @@ reps × 8192 iterations, four consecutive runs):
 
 A **3.25× deeper address in a 2.1× larger frame costs the same hop.** The cause is in the code and
 is not subtle: `peek_fwd_dst_segs` stops at `kMountPeekMax = 4`
-(`core/include/libtracer/fwd_frame_view.hpp:95`, loop guard at `:277` and `:207`), and
+(`cpp/core/include/libtracer/fwd_frame_view.hpp:95`, loop guard at `:277` and `:207`), and
 `rebuild_fwd_forward` forwards the residual `dst` as **one untouched span**
 (`fwd_frame_view.hpp:850-851`, emitted once by `gather` at `:689`). Segments 5..13 are never
 parsed at any hop.
@@ -88,8 +88,8 @@ Reproduced today on `main` (in tree, three runs × three reps): `chain-path` p50
 
 The two arms do not differ only in how the destination is named. `chain-path` injects
 `FWD{op=WRITE}`, and a `WRITE` terminus **always** assembles a `RESULT` reply
-(`core/src/op_resolve_walk.hpp:808-813`) which then routes four hops home. `chain-label` injects
-`COMPACT`, and the `COMPACT` terminus **never** replies (`core/src/fwd_router.cpp:1098-1132`).
+(`cpp/core/src/op_resolve_walk.hpp:808-813`) which then routes four hops home. `chain-label` injects
+`COMPACT`, and the `COMPACT` terminus **never** replies (`cpp/core/src/fwd_router.cpp:1098-1132`).
 Instrumented (`scratchpad/probe_chain.cpp`, reverse counters added to `wire_link_t`):
 
 | arm | forward | **reverse** |
@@ -112,13 +112,13 @@ with four transit hops at the independently measured 85–87 ns. The residual ~5
 bound** on the addressing term, not a measurement of it: it still mixes frame type, the terminus
 arena decode `COMPACT` skips, and reply assembly. Honest per-hop, that is **≤143 ns**, not 236.
 
-`chain_t::wire_bytes()` (`bench/bench_hop_chain.cpp:214-218`) sums the `down` array only, so the
+`chain_t::wire_bytes()` (`cpp/bench/bench_hop_chain.cpp:214-218`) sums the `down` array only, so the
 published "588 B across 4 hops" also excludes 459 B of reply.
 
 ### 2.3 The `146 B → 18 B` row prices a different frame
 
 18 B is `COMPACT{VALUE label, VALUE u32}` = 4 + 6 + 8 (`build_compact`,
-`bench/bench_hop_chain.cpp:146-150`) — a frame with **no FWD envelope, no op, no `dst`, no `src`**.
+`cpp/bench/bench_hop_chain.cpp:146-150`) — a frame with **no FWD envelope, no op, no `dst`, no `src`**.
 A `FOLD` keeps all four. A fully folded FWD is `4 + 5 + (4+6) + 13 + 8` = **40 B**, and the
 draft's own motivating *partial* fold (one hop's three segments) is **126 B**. The 8.2× wire row
 belongs to RFC-0004 §E.1's `COMPACT`, which ships today; it was never available to `FOLD`.
@@ -177,9 +177,9 @@ That rejection is correct *given today's encoding*. A packed record has **no per
 byte**, so there is exactly one spelling per address and the premise dissolves. Concretely, these
 collapse:
 
-- `is_canonical_name` (`core/src/tlv_arena.cpp:20-22`) tests exactly `h.opt == opt_t{}`;
-- the `canonical_path` flag (`core/src/tlv_arena.cpp:101`, contract at `tlv_arena.hpp:56-63`);
-- `path_lookup_key`'s re-emit fallback (`core/src/op_resolve_walk.hpp:660-669`), whose fast path
+- `is_canonical_name` (`cpp/core/src/tlv_arena.cpp:20-22`) tests exactly `h.opt == opt_t{}`;
+- the `canonical_path` flag (`cpp/core/src/tlv_arena.cpp:101`, contract at `tlv_arena.hpp:56-63`);
+- `path_lookup_key`'s re-emit fallback (`cpp/core/src/op_resolve_walk.hpp:660-669`), whose fast path
   already returns `path.body()` when canonical — under this RFC that becomes **unconditional**,
   and the span-alias into the graph's vertex-map key is guaranteed rather than tested.
 
@@ -190,9 +190,9 @@ enforcement note at `docs/reference/05-protocol-tlvs.md:279-299` and the conform
 `path/path-value-children-illegal` exist because of it.
 
 **A second, still-unfixed locus of that same bug is closed by this RFC.** `wire::path_key`
-(`core/src/frame.cpp:193-215`) emits **every** child's payload through `wire::emit_name`
+(`cpp/core/src/frame.cpp:193-215`) emits **every** child's payload through `wire::emit_name`
 with no type check — the #436 fix landed only in the arena tier. Its wire-facing caller
-`resolve_route_vertex` (`core/src/fwd_router.cpp:1196-1198`) resolves an ADVERTISE route, so a peer
+`resolve_route_vertex` (`cpp/core/src/fwd_router.cpp:1196-1198`) resolves an ADVERTISE route, so a peer
 sending `PATH{VALUE "sensor"}` binds a label to `/sensor` today while the arena tier correctly
 answers `INVALID_PATH`. With a packed body there are no child TLVs to mistype, and the divergence
 is structurally impossible. (If this RFC is rejected, that locus still needs fixing on its own —
@@ -221,7 +221,7 @@ types are invalid in PATH context"* — is replaced by the body grammar above. T
 **On the `u8` length bound.** The 64-byte per-segment limit is pre-existing
 (`docs/reference/03-addressing.md:29`, restated normatively at `docs/spec/v1.md:95`), so `u8` is
 derived from the spec rather than invented. **But this RFC hardens it**: today the limit is a
-one-line `inline constexpr kMaxSegmentBytes = 64` at `core/include/libtracer/path.hpp:31` and the
+one-line `inline constexpr kMaxSegmentBytes = 64` at `cpp/core/include/libtracer/path.hpp:31` and the
 TLV length field is `u16`, so a per-target build could raise it; after this change the encoding
 caps it at 255 forever. That is a real, irreversible narrowing and it is stated here rather than
 buried. **A LEB128/varint length is explicitly not the escape hatch** —
@@ -238,7 +238,7 @@ rise, the correct instrument is §8's reserved escape, not a variable-width leng
 - **Zero-copy strip-K.** `rebuild_fwd_forward` advances `p += 1 + len` exactly as well as it
   advances by `seg_h->total`, and still emits the residual `dst` as one span with a fresh 4-byte
   `PATH` header (`fwd_frame_view.hpp:850-851`, `gather` at `:689`). No length table is rewritten.
-- **`key_view_t`'s byte-prefix-implies-ancestor invariant** (`core/include/libtracer/key_view.hpp:12-17`).
+- **`key_view_t`'s byte-prefix-implies-ancestor invariant** (`cpp/core/include/libtracer/key_view.hpp:12-17`).
   Records are self-delimiting and parsed left-to-right, so a shared byte prefix parses identically
   in both keys and every prefix boundary is a record boundary. `/a` = `01 'a'` is a prefix of
   `/a/b` = `01 'a' 01 'b'`; `/ab` = `02 'a' 'b'` correctly is not. **Falsifier:** the existing
@@ -314,7 +314,7 @@ Counted, not estimated.
 **Conformance vectors — 12 of 41** carry a `PATH` (measured by walking every `input.bin` /
 `reject.bin` as TLV): all nine under `fwd/`, both under `path/`, and `tlv-types/subscriber-path`.
 All twelve need new bytes. `path/path-value-children-illegal` is **retired** rather than
-rewritten. Per `tests/conformance/README.md:50` and ADR-0028 the C++ reference blesses the new
+rewritten. Per `conformance/README.md:50` and ADR-0028 the C++ reference blesses the new
 bytes; adding a vector needs no manifest edit (`run-all.py` discovers by `rglob`), but *changing*
 existing bytes is a spec change — which is what this RFC is.
 
@@ -324,7 +324,7 @@ was made on 2026-08-02: the bytes were already correct under strip-K mount routi
 name and prose were stale, so the vector is now `fwd/fwd-routed-mount-residual` with its bytes
 untouched. Nothing blocks this rewrite.
 
-**C++ core.** 5 files under `core/src` + `core/include` reference `type_t::PATH`; 40 `emit_name`
+**C++ core.** 5 files under `cpp/core/src` + `cpp/core/include` reference `type_t::PATH`; 40 `emit_name`
 call sites. The named loci: `fwd_frame_view.hpp` (both `peek_fwd_dst_segs` overloads,
 `peek_fwd_first_dst_seg`, the `rebuild_fwd_forward` strip walk, `encode_mount_tlv`),
 `fwd_router.cpp` (`resolve_mount_segs`, `resolve_mount_at`, `on_advertise`, `resolve_route_vertex`),
@@ -360,7 +360,7 @@ Against `project_dual_target_esp32_and_hpc`, that is a real gap.
 
 **Rope cursor: UNMEASURED.** A `[u8 len]` record can straddle a link boundary exactly as a TLV
 header can. The packed walk reads single bytes so it should stitch at least as cleanly, but
-`rope_cursor` was not exercised. `core/tests/fwd_rope_forward_test.cpp` is the gate.
+`rope_cursor` was not exercised. `cpp/core/tests/fwd_rope_forward_test.cpp` is the gate.
 
 ## 7. Normative interaction: `v1` §3.1.1 and §3.1.2
 
@@ -482,7 +482,7 @@ Stated as runnable experiments, not as sentiment.
    not run; it is still not run.
 4. **`key_view` invariant.** If the existing ancestor/descendant tests do not pass unmodified
    against packed keys, the RFC is void as written.
-5. **Rope cursor.** If `core/tests/fwd_rope_forward_test.cpp` cannot be made to pass with a packed
+5. **Rope cursor.** If `cpp/core/tests/fwd_rope_forward_test.cpp` cannot be made to pass with a packed
    body across a straddled link boundary, the RFC is void.
 6. **MCU.** If an rv32 `-Os` size census shows the packed walker *plus* the surviving `NAME`
    decoder costs more flash than today, the RFC needs re-scoping for the constrained target even
@@ -541,9 +541,9 @@ this RFC lands, and it should not be bundled into a wire revision.
 
 | Figure | Instrument | Status |
 | --- | --- | --- |
-| 87 ns hop; 38 ns resolve; 19 ns rebuild | `bench/bench_forward_demux` axis 3 | in tree, run today |
-| 1315–1396 / 384–428 ns, 588 B / 72 B, cold spread | `bench/bench_hop_chain` | in tree, run today (11×) |
-| 151–155 / 107–110 ns, 79 B / 18 B | `bench/bench_originate` | in tree, run today |
+| 87 ns hop; 38 ns resolve; 19 ns rebuild | `cpp/bench/bench_forward_demux` axis 3 | in tree, run today |
+| 1315–1396 / 384–428 ns, 588 B / 72 B, cold spread | `cpp/bench/bench_hop_chain` | in tree, run today (11×) |
+| 151–155 / 107–110 ns, 79 B / 18 B | `cpp/bench/bench_originate` | in tree, run today |
 | depth flatness (85 ns at 4 and at 13 segments) | `scratchpad/depth.cpp` | **out of tree — must land as a bench axis** |
 | 459 B / 5 reverse frames; `chain-path-noreply` 965–986 ns | `scratchpad/probe_chain.cpp` | **out of tree — must land as a bench arm** |
 | packed walk 19–21 ns; 104 B frame | `scratchpad/packed.cpp` | **out of tree — this is falsifier 1** |

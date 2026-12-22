@@ -35,7 +35,7 @@ has to make rather than a detail it can ignore.
 
 ## Source
 
-```{literalinclude} /core/examples/mem_size_classes.cpp
+```{literalinclude} /cpp/core/examples/mem_size_classes.cpp
 :language: cpp
 :linenos:
 ```

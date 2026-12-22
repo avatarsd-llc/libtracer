@@ -34,7 +34,7 @@ to be **computed from the client's own nonce**, not a constant a stub could echo
 
 ## Source
 
-```{literalinclude} /core/examples/net_ws_upgrade.cpp
+```{literalinclude} /cpp/core/examples/net_ws_upgrade.cpp
 :language: cpp
 :linenos:
 ```

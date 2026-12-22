@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
-"""Cyclomatic-complexity ratchet for ``core/``, plus the agent-doc length cap (#1790).
+"""Cyclomatic-complexity ratchet for ``cpp/core/``, plus the agent-doc length cap (#1790).
 
-Every function in ``core/include`` and ``core/src`` is measured with ``lizard`` at the
+Every function in ``cpp/core/include`` and ``cpp/core/src`` is measured with ``lizard`` at the
 pinned version below (CCN counting changes between lizard releases, so a different
 version is refused rather than compared).
 
@@ -53,7 +53,7 @@ CEILING = 15
 FILE_EXCESS_FLOOR = 10
 AGENT_DOC_MAX_LINES = 100
 AGENT_DOCS = ("CLAUDE.md", "CONTEXT.md")
-SCAN_ROOTS = ("core/include", "core/src")
+SCAN_ROOTS = ("cpp/core/include", "cpp/core/src")
 SUFFIXES = (".h", ".hpp", ".c", ".cc", ".cpp")
 # Generated, vendored and third-party code. None lives under SCAN_ROOTS today; the
 # patterns keep it out if some ever does.
@@ -177,7 +177,7 @@ def report(functions, base_functions=None) -> str:
     """@brief The Markdown job summary: distribution, then per-file excess vs base."""
     v = sorted(c for _, _, c, _ in functions)
     lines = [
-        "## Cyclomatic complexity (core/)",
+        "## Cyclomatic complexity (cpp/core/)",
         "",
         "| functions | median | mean | p90 | p99 | max | above 15 | above 30 |",
         "|---|---|---|---|---|---|---|---|",

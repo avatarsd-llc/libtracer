@@ -109,7 +109,7 @@ bit; outside that, two subscriptions to one target deliver twice, as they would 
 
 No type code, field namespace or error is added. A node without the selector type never serves
 these fields. No conformance vector changes; the reference implementation's host tests pin the
-shapes (`core/tests/subscription_selector_test.cpp`).
+shapes (`cpp/core/tests/subscription_selector_test.cpp`).
 
 ## 4. Out of scope, and why
 

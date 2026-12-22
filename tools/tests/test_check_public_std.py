@@ -52,28 +52,28 @@ class ScanTest(unittest.TestCase):
         self.assertEqual([(n, t) for n, t, _ in hits], [(4, "deque")])
 
 
-PINS = {"core/include/libtracer/a.hpp": {"owner": "#1", "counts": {"vector": 2}}}
+PINS = {"cpp/core/include/libtracer/a.hpp": {"owner": "#1", "counts": {"vector": 2}}}
 
 
 class RatchetTest(unittest.TestCase):
     def test_at_pin_passes(self):
-        self.assertEqual(gate.check({"core/include/libtracer/a.hpp": {"vector": 2}}, PINS), [])
+        self.assertEqual(gate.check({"cpp/core/include/libtracer/a.hpp": {"vector": 2}}, PINS), [])
 
     def test_rise_fails(self):
-        errors = gate.check({"core/include/libtracer/a.hpp": {"vector": 3}}, PINS)
+        errors = gate.check({"cpp/core/include/libtracer/a.hpp": {"vector": 3}}, PINS)
         self.assertTrue(any("rose" in e for e in errors))
 
     def test_new_type_or_header_fails(self):
-        errors = gate.check({"core/include/libtracer/a.hpp": {"vector": 2, "string": 1},
-                             "core/include/libtracer/b.hpp": {"map": 1}}, PINS)
+        errors = gate.check({"cpp/core/include/libtracer/a.hpp": {"vector": 2, "string": 1},
+                             "cpp/core/include/libtracer/b.hpp": {"map": 1}}, PINS)
         self.assertEqual(sum("is new" in e for e in errors), 2)
 
     def test_drop_is_stale_until_repinned(self):
-        measured = {"core/include/libtracer/a.hpp": {"vector": 1}}
+        measured = {"cpp/core/include/libtracer/a.hpp": {"vector": 1}}
         self.assertTrue(any("dropped" in e for e in gate.check(measured, PINS)))
         lowered = gate.repin(measured, PINS)
-        self.assertEqual(lowered["core/include/libtracer/a.hpp"]["counts"], {"vector": 1})
-        self.assertEqual(lowered["core/include/libtracer/a.hpp"]["owner"], "#1")
+        self.assertEqual(lowered["cpp/core/include/libtracer/a.hpp"]["counts"], {"vector": 1})
+        self.assertEqual(lowered["cpp/core/include/libtracer/a.hpp"]["owner"], "#1")
         self.assertEqual(gate.check(measured, lowered), [])
 
     def test_drop_to_zero_removes_the_pin(self):
@@ -81,8 +81,8 @@ class RatchetTest(unittest.TestCase):
         self.assertEqual(gate.repin({}, PINS), {})
 
     def test_repin_never_adds_or_raises(self):
-        measured = {"core/include/libtracer/a.hpp": {"vector": 5},
-                    "core/include/libtracer/b.hpp": {"map": 1}}
+        measured = {"cpp/core/include/libtracer/a.hpp": {"vector": 5},
+                    "cpp/core/include/libtracer/b.hpp": {"map": 1}}
         self.assertEqual(gate.repin(measured, PINS), PINS)
 
 

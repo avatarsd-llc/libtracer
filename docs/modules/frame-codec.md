@@ -29,7 +29,7 @@ programmatically built tree therefore cannot serialize a length truncated to
 `size & 0xFFFF`; bodies at or under `0xFFFF` are unchanged and `opt.ll` is never
 cleared. Decode failure is one of `FRAME_TRUNCATED`, `FRAME_INVALID`, `FRAME_CRC_FAIL`
 or `TLV_NESTING_TOO_DEEP` — the RFC-0002 registry codes, not a reader-only error
-vocabulary (`core/include/libtracer/frame.hpp:Decode failures reuse`).
+vocabulary (`cpp/core/include/libtracer/frame.hpp:Decode failures reuse`).
 
 ```{mermaid}
 flowchart TD
@@ -50,14 +50,14 @@ flowchart TD
 The `opt` byte is the protocol's compactness lever: six 1-bit flags select
 structure, trailer contents, and field widths, so the common frame is just **4
 bytes** of header. Bits 7 and 0 are reserved and zero ([v1 §3](../spec/v1.md#3-wire-format)); a set reserved bit makes
-the frame invalid (`opt_t::kReservedMask`, `core/include/libtracer/tlv.hpp`).
+the frame invalid (`opt_t::kReservedMask`, `cpp/core/include/libtracer/tlv.hpp`).
 
 ### Trailer CRCs
 
 Trailer CRCs are **CRC-32C** (Castagnoli, reflected poly `0x82F63B78`, the default)
 or **CRC-16-CCITT (FALSE)** (poly `0x1021`, init `0xFFFF`, no final xor) when
 `opt.CW=1`. Both tables are `constexpr` and built at compile time — `crc32c_table`
-and `crc16_table`, `core/include/libtracer/crc.hpp:crc32c_table`, `core/include/libtracer/crc.hpp:crc16_table` — so a constant-evaluated
+and `crc16_table`, `cpp/core/include/libtracer/crc.hpp:crc32c_table`, `cpp/core/include/libtracer/crc.hpp:crc16_table` — so a constant-evaluated
 CRC needs no runtime table build.
 
 Compile-time tables are not the whole runtime story. CRC-32C dispatches once, on
@@ -99,7 +99,7 @@ hardcodes one is not implementing the rule (RFC-0006, [resource-bounded nesting
 depth][rfc-0006]).
 
 Both decoders share one structural descent, `grammar::walk`
-(`core/include/libtracer/grammar.hpp`, ADR-0048, [one wire grammar][adr-0048]).
+(`cpp/core/include/libtracer/grammar.hpp`, ADR-0048, [one wire grammar][adr-0048]).
 Recursion is forbidden there: a malicious deep frame must not overflow a small MCU
 call stack, so the walk keeps one open-node record per open level in a
 `walk_stack_t`. That stack starts in a caller-supplied inline span and, once those
@@ -114,11 +114,11 @@ them:
 
 | reader | inline slots | spill source | the depth bound is |
 | --- | --- | --- | --- |
-| `tlv_node_t::over` → in-place node | 8 (`core/src/frame.cpp:span_cursor_t>, 8> slots`) | the caller's `mem::block_source_t`, the heap by default (`frame.cpp:stack(slots, &spill)`) | the spill source only — nothing else is drawn |
-| `decode_into` → `tlv_arena_t` | 8 (`core/src/tlv_arena.cpp:span_cursor_t>, 8> slots`) | the caller's `mem::block_source_t` (`tlv_arena.cpp:stack(slots, &src)`) | whatever resource the caller injected |
+| `tlv_node_t::over` → in-place node | 8 (`cpp/core/src/frame.cpp:span_cursor_t>, 8> slots`) | the caller's `mem::block_source_t`, the heap by default (`frame.cpp:stack(slots, &spill)`) | the spill source only — nothing else is drawn |
+| `decode_into` → `tlv_arena_t` | 8 (`cpp/core/src/tlv_arena.cpp:span_cursor_t>, 8> slots`) | the caller's `mem::block_source_t` (`tlv_arena.cpp:stack(slots, &src)`) | whatever resource the caller injected |
 
 The 8 is the typical FWD nesting (three to four levels) with headroom, not a
-ceiling: the arena test decodes a frame nested 100 deep (`core/tests/tlv_arena_test.cpp:encode(nested(100))`).
+ceiling: the arena test decodes a frame nested 100 deep (`cpp/core/tests/tlv_arena_test.cpp:encode(nested(100))`).
 A receiver that wants a hard bound gets one by injecting a small source: a
 stack-buffer `mem::bump_source_t` makes that buffer the whole decode budget
 (`mem_source.hpp`), and exhaustion is then a returned `err_t` rather than an
@@ -270,9 +270,9 @@ Every core reader takes a node: `config_reader_t`, `parse_acl`, `is_batch` / `re
 `path_key`, and the child and transport factories' config argument.
 Router ingress uses the walker too: the inbound observer receives a
 `tlv_node_t`, and a refused bus-NAME hop reads its routes in place. The owning tree survives
-only as host-only test support (`core/tests/tlv_tree.hpp`), which the conformance runner uses
+only as host-only test support (`cpp/core/tests/tlv_tree.hpp`), which the conformance runner uses
 to check that every vector re-encodes byte for byte
-(`core/tests/conformance_runner.cpp:same_tree`).
+(`cpp/core/tests/conformance_runner.cpp:same_tree`).
 
 ## The terminus arena decoder
 
@@ -302,13 +302,13 @@ general codec — it materializes, it outlives its input by copying, and it is w
 `encode` round-trips; the arena form is a resolve-scoped view over an inbound
 frame, chosen where a decode must not touch the heap. Both are `tr::wire`, both
 share `grammar::walk`, and an equivalence test decodes every conformance vector
-through each and requires them to agree (`core/tests/tlv_arena_test.cpp`).
+through each and requires them to agree (`cpp/core/tests/tlv_arena_test.cpp`).
 
 Every draw `decode_into` makes is nothrow and guarded, because it runs on the wire
 RX path behind no ACL and a peer chooses both the nesting depth and the node count.
 Exhaustion answers `TLV_NESTING_TOO_DEEP`, never `std::bad_alloc` — which on a
 `-fno-exceptions` node is a link-wrapped `abort()`
-(`core/include/libtracer/tlv_arena.hpp:decode_into(std::span<const std::byte> input,`).
+(`cpp/core/include/libtracer/tlv_arena.hpp:decode_into(std::span<const std::byte> input,`).
 
 ## Consequences
 
@@ -350,7 +350,7 @@ Exhaustion answers `TLV_NESTING_TOO_DEEP`, never `std::bad_alloc` — which on a
 ## API reference
 
 Headers: `frame.hpp`, `tlv.hpp`, `tlv_emit.hpp`, `tlv_arena.hpp`, `batch.hpp`,
-`path_ref.hpp`, `crc.hpp` — all under `core/include/libtracer/`.
+`path_ref.hpp`, `crc.hpp` — all under `cpp/core/include/libtracer/`.
 
 `tr::wire::opt_t` — the option bits carried in every header — is documented once, on
 [wire format bits](wire-format-bits.md), alongside the bit layout it names.
@@ -549,7 +549,7 @@ path is an automatic reject here, so `span_cursor_t::poisoned()` is a
 `static constexpr false` that folds the shared grammar's check away entirely.
 
 What the shipped shape costs, measured: **zero** on the pinned symbols
-(`bench/symbol_ratchet.json`, including `route_fwd_forward<rope_cursor_t>`), **zero**
+(`cpp/bench/symbol_ratchet.json`, including `route_fwd_forward<rope_cursor_t>`), **zero**
 on the Cortex-M0 P0 flash footprint — a span-only MCU never instantiates the rope
 cursor at all — and x1.00 on the interleaved delivery-path A/B. Targets that link a
 rope-delivering transport pay +50 B in `parse_header<rope_cursor_t>` (+3.0%) on rv32.

@@ -1,7 +1,7 @@
 # Resolve-once reply-leg memo
 
 **Rejected.** A per-delivery memo that caches the `deliver_remote` `by_name` link
-resolution (`core/src/fwd_router.cpp` — the `registry_.by_name(sub.link)` scan opening
+resolution (`cpp/core/src/fwd_router.cpp` — the `registry_.by_name(sub.link)` scan opening
 the remote delivery leg) so the reply path resolves a link once instead of per delivery.
 
 ## Why it keeps coming up

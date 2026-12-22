@@ -299,7 +299,7 @@ and a stream's flush delivers each ring entry appended since the previous flush.
   per-write fan-out.
 - Reference-implementation changes (`graph_t` API: `assign`/`propagate`, the pending-mark
   selection sets, the redefined `delivery_mode_t`, removal of `ON_CHANGE` /
-  `min_interval_ns` / `keepalive_ns`) are recorded in `core/CHANGELOG.md` and are
+  `min_interval_ns` / `keepalive_ns`) are recorded in `cpp/core/CHANGELOG.md` and are
   **not** normative; they follow this RFC.
 
 ## Compatibility
@@ -375,7 +375,7 @@ instrument — the two clauses are the two halves of one fact.
 `role_t` has exactly one **non-retaining** role. A `STORED_VALUE` and a `STREAM` vertex publish
 a last-known-value on every store; a `HANDLER` vertex hands the value to its `on_write` seam and
 **keeps nothing**, and serves a read by **composing** a value from its `on_read` seam
-(`core/src/graph.cpp`, `graph_t::store_value`'s "handler consumed it — nothing stored"
+(`cpp/core/src/graph.cpp`, `graph_t::store_value`'s "handler consumed it — nothing stored"
 sentinel). §A's two primitives were written against the retaining case and left the
 non-retaining one to fall out. It fell out twice, in opposite directions: `await` **read the
 storage that is never there**, and `assign`/`propagate` **wrote to it and swept the silence**.
@@ -466,8 +466,8 @@ is not even pressure; it is a **contract mismatch** between the verb and the ver
 | 4 | `assign` at a `HANDLER` | `SCHEMA_NOT_FOUND`; `on_write` not entered, nothing marked, the covering sweep delivers nothing |
 | 5 | `propagate` at a `HANDLER` (both emission modes) | `SCHEMA_NOT_FOUND`; nothing delivered |
 
-Vectors 1–5 live in `core/tests/nonretaining_contract_test.cpp`, each paired with a positive
-control; the wire face of clause 1 is `core/tests/op_resolve_test.cpp`
+Vectors 1–5 live in `cpp/core/tests/nonretaining_contract_test.cpp`, each paired with a positive
+control; the wire face of clause 1 is `cpp/core/tests/op_resolve_test.cpp`
 (`test_await_at_a_handler_replies_with_the_composed_value`), controlled against the `FWD{READ}`
 of the same vertex.
 
@@ -637,7 +637,7 @@ verb can carry the published value in its place.
 | 5 | peer branch write over a suppressing handler | `on_write` runs; the slice is not delivered at the handler |
 | 6 | `:schema` of a suppressing handler | protocol part holds `NAME "deliver_written" VALUE u8 0`; absent on a default handler; no write door |
 
-Vectors 1–6 live in `core/tests/op_resolve_test.cpp`
+Vectors 1–6 live in `cpp/core/tests/op_resolve_test.cpp`
 (`test_handler_deliver_written_false`, `test_handler_deliver_written_fwd_terminus`).
 
 ### Files this amendment edits
@@ -649,7 +649,7 @@ Vectors 1–6 live in `core/tests/op_resolve_test.cpp`
   protocol part now enumerates one conditional entry.
 - Reference implementation: `handlers_t::deliver_written` and `value_handlers_t`,
   `graph_t::handler_write_deliver`, the branch path's `graph_t::fan_out_slice`, and
-  `graph_t::schema_protocol_part`; recorded in `core/CHANGELOG.md`.
+  `graph_t::schema_protocol_part`; recorded in `cpp/core/CHANGELOG.md`.
 
 ## Erratum (2026-11-08) — no per-vertex write sequence exists; the record of an `assign` is the pending mark and the `await` wake ([#2655](https://github.com/avatarsd-llc/libtracer/issues/2655))
 

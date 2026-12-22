@@ -124,15 +124,15 @@ stays on the full-route `FWD` form, where the rejection above answers.
 
 ## 5. Reference implementation and conformance
 
-- `core/src/fwd_router.cpp` — `resolve_mount_segs` marks the bus-NAME-plus-residual descent
+- `cpp/core/src/fwd_router.cpp` — `resolve_mount_segs` marks the bus-NAME-plus-residual descent
   `rejected` instead of falling through to the bus child's link; both forward arms (span and
   rope) answer via `reject_bus_name_hop` (assembled-error grammar identical to the terminus
   resolver's); `on_advertise` binds nothing for a rejected route.
-- `core/tests/mount_routing_test.cpp` — drives the production wiring: rejection (no fan-out,
+- `cpp/core/tests/mount_routing_test.cpp` — drives the production wiring: rejection (no fan-out,
   no peer delivery, one directed 0x0021 ERROR reply), peer-originated rejection routed back to
   the sender only, and the two positive controls (peer-directed hop still forwards;
   exact-mount addressing still terminates and answers).
-- `tests/conformance/vectors/v1/fwd/fwd-bus-name-reject` — codec-layer vector pinning the
+- `conformance/vectors/v1/fwd/fwd-bus-name-reject` — codec-layer vector pinning the
   rejected shape (round-trip-safe bytes; the routing-layer MUST is carried in its note, the
   `fwd-wildcard-reject` precedent).
 

@@ -12,7 +12,7 @@ construction** — no per-request state on any hop (RFC-0004, ADR-0040;
 ```{tip}
 **Going to a real socket is a one-line swap.** Replace `channel.a()` / `channel.b()` with
 two `tr::net::udp_transport_t` instances and the routers/graphs above are unchanged — that
-exact swap is [`core/tests/udp_test.cpp`](https://github.com/avatarsd-llc/libtracer/blob/main/core/tests/udp_test.cpp)'s
+exact swap is [`cpp/core/tests/udp_test.cpp`](https://github.com/avatarsd-llc/libtracer/blob/main/cpp/core/tests/udp_test.cpp)'s
 two-node test.
 ```
 
@@ -43,7 +43,7 @@ not a spec number. The canonical network latency/throughput figures live on the
 
 ## Source
 
-```{literalinclude} /core/examples/two_node_fwd.cpp
+```{literalinclude} /cpp/core/examples/two_node_fwd.cpp
 :language: cpp
 :linenos:
 ```

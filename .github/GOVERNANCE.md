@@ -25,12 +25,12 @@ If the project moves to a foundation or independent steering body in the future,
 There are three distinct decision domains, each with different rules:
 
 1. **Protocol (the spec)** — wire format, framing, identifiers, conformance rules. Lives in `docs/spec/` **and in every reference page that [`docs/spec/v1.md` §3](../docs/spec/v1.md) incorporates as a normative annex**. That list is the single source of which pages are normative (restated at [`docs/spec/index.md`](../docs/spec/index.md) §What is normative); a page's directory does not decide it. Changes here affect every implementation and every deployed device. **High bar.**
-2. **Reference implementation** — code in `core/`, `bindings/`, `integrations/`. Changes here affect users of the reference impl but cannot break compatibility with implementations that follow the spec. **Normal bar.**
+2. **Reference implementation** — code in `cpp/`, `rust/`, `typescript/`. Changes here affect users of the reference impl but cannot break compatibility with implementations that follow the spec. **Normal bar.**
 3. **Tooling, docs, examples** — everything else. **Low bar — PRs welcome.**
 
 ## Roles
 
-- **Maintainers** — have commit access. Currently a single maintainer (BDFL model): **@avatarsd** (founder — spec, core, bindings, integrations), stewarded by **avatarsd LLC** (trademark and copyright holder; code Apache 2.0, spec CC BY 4.0). Sub-maintainer areas (`bindings/rust/`, `bindings/typescript/`, `integrations/platformio/`, `integrations/esphome/`) are open — volunteer via an issue tagged `maintainer-volunteer`; sub-maintainers own their area without a vote on protocol-level decisions outside it. The project will move to a steering committee once there are at least three active independent contributors.
+- **Maintainers** — have commit access. Currently a single maintainer (BDFL model): **@avatarsd** (founder — spec, core, bindings, integrations), stewarded by **avatarsd LLC** (trademark and copyright holder; code Apache 2.0, spec CC BY 4.0). Sub-maintainer areas (`rust/`, `typescript/`, `cpp/integrations/platformio/`, `cpp/integrations/esphome/`) are open — volunteer via an issue tagged `maintainer-volunteer`; sub-maintainers own their area without a vote on protocol-level decisions outside it. The project will move to a steering committee once there are at least three active independent contributors.
 - **Contributors** — anyone who opens a PR or RFC.
 - **Implementers** — maintainers of third-party implementations registered in [docs/implementations.md](../docs/implementations.md). They have a standing seat in protocol-change discussions because spec changes affect them directly.
 
@@ -61,7 +61,7 @@ Not every change to a normative document is a proposal. Two instruments exist, a
 
 Normal PR flow. A maintainer reviews and merges. No RFC needed unless the change implies a spec change.
 
-Bindings (`bindings/rust/`, `bindings/typescript/`) and integrations (`integrations/*`) may have their own sub-maintainers listed in their respective READMEs.
+Bindings (`rust/`, `typescript/`) and integrations (`cpp/integrations/*`) may have their own sub-maintainers listed in their respective READMEs.
 
 ## Conflicts of interest
 

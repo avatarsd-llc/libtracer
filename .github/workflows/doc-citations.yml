@@ -4,16 +4,16 @@
 # The doc-citation gate, on every change that can rename or remove cited code.
 #
 # `tools/check_doc_citations.py` checks each SYMBOL citation in the docs
-# (`` `core/src/graph.cpp:graph_t::write_impl` ``) by searching the cited file: it fails
+# (`` `cpp/core/src/graph.cpp:graph_t::write_impl` ``) by searching the cited file: it fails
 # when the symbol is gone or names more than one place, and it refuses any line-number
 # citation outright (#1705, #1706 — the anchor table and the re-pin tool are gone). It ran
 # in ONE place — `docs.yml` — whose path filter is a documentation filter: `docs/**`,
-# `*.md`, `core/include/**`, `tools/**`. `core/src/**` is not in it, and neither is
-# `integrations/**`, so the commits most able to rename cited code were the commits that
+# `*.md`, `cpp/core/include/**`, `tools/**`. `cpp/core/src/**` is not in it, and neither is
+# `cpp/integrations/**`, so the commits most able to rename cited code were the commits that
 # ran no check at all (#803). This job closes that: its filter is the UNION of every tree a
 # citation can name plus every tree a citation can live in.
 #
-# `backends/**` joined that union with the GPU backend's move out of core (#1381).
+# `cpp/backends/**` joined that union with the GPU backend's move out of core (#1381).
 #
 # It is deliberately its own workflow rather than a step inside core-ci: the check needs
 # no build, no toolchain and ~0.3 s, and hanging it off a 3-way build matrix would make a
@@ -23,7 +23,7 @@
 # hand-maintained doc pointer that rots silently — over a different artifact: the
 # connection-config key tables in `docs/modules/connection-config.md`, derived from the
 # `tr::wire::config_reader_t` accessor calls that actually read those keys. It needs the
-# same two trees (`docs/**`, `core/**`), the same zero build, and the same ~0.1 s, so a
+# same two trees (`docs/**`, `cpp/core/**`), the same zero build, and the same ~0.1 s, so a
 # second workflow would only duplicate this one's checkout.
 #
 # RUNNER ROUTING (self-hosted `ci-local`). This job's filter is the widest in the repo,
@@ -53,12 +53,8 @@ on:
     paths:
       - "docs/**"
       - "**/*.md"
-      - "core/**"
-      - "backends/**"
-      - "bench/**"
-      - "tests/**"
-      - "integrations/**"
-      - "examples/**"
+      - "cpp/**"
+      - "conformance/**"
       - "tools/check_doc_citations.py"
       - "tools/tests/test_check_doc_citations.py"
       # A citation may name a tooling script (#1052). `tools/**` is deliberately NOT the
@@ -80,22 +76,18 @@ on:
       - "tools/tests/test_check_private_rulings.py"
       - ".github/workflows/doc-citations.yml"
       # Non-source files a doc may cite outside the trees above (#1095). Listed exactly
-      # rather than as `.github/workflows/**` and `bindings/**`, for the same reason
+      # rather than as `.github/workflows/**` and `typescript/**`, for the same reason
       # `tools/**` is not the entry: most of those trees are never cited.
       - ".github/workflows/core-ci.yml"
       - ".github/workflows/footprint-cortexm0.yml"
-      - "bindings/typescript/packages/client/test/mesh-testbed.test.mjs"
+      - "typescript/packages/client/test/mesh-testbed.test.mjs"
   pull_request:
     # Duplicated rather than a YAML anchor: GitHub Actions does not expand aliases.
     paths:
       - "docs/**"
       - "**/*.md"
-      - "core/**"
-      - "backends/**"
-      - "bench/**"
-      - "tests/**"
-      - "integrations/**"
-      - "examples/**"
+      - "cpp/**"
+      - "conformance/**"
       - "tools/check_doc_citations.py"
       - "tools/tests/test_check_doc_citations.py"
       - "tools/cortexm0_footprint.py"
@@ -113,7 +105,7 @@ on:
       - ".github/workflows/doc-citations.yml"
       - ".github/workflows/core-ci.yml"
       - ".github/workflows/footprint-cortexm0.yml"
-      - "bindings/typescript/packages/client/test/mesh-testbed.test.mjs"
+      - "typescript/packages/client/test/mesh-testbed.test.mjs"
   workflow_dispatch:
 
 permissions:
@@ -182,11 +174,11 @@ jobs:
         run: python3 tools/gen_record_index.py --check
       # The header-to-module-page map (#1728), generated from each public header's
       # `@file` `@brief`. It fails when a header has no row, so a new header cannot
-      # land undocumented. `core/**` and `backends/**` already fire this job.
+      # land undocumented. `cpp/core/**` and `cpp/backends/**` already fire this job.
       - name: Every public header has a row in the file map
         run: python3 tools/gen_file_map.py --check
-      # The `_t` rule on public type names (#1723). `core/**`, `backends/**` and
-      # `integrations/**` already fire this job, and the check needs no build.
+      # The `_t` rule on public type names (#1723). `cpp/core/**`, `cpp/backends/**` and
+      # `cpp/integrations/**` already fire this job, and the check needs no build.
       - name: Type-name check unit tests
         run: python3 -m unittest discover -s tools/tests -p "test_check_type_names.py" -v
       - name: Every public type follows the _t rule
@@ -202,8 +194,8 @@ jobs:
         run: python3 tools/check_ci_image_tag.py
       # One source for built-in transport registration (#2439): the CMake and PlatformIO
       # generators agree on every kind set and no build spells the calls itself. Here, and
-      # not only in the esp-idf and pio jobs, because those run only on landing; `core/**`
-      # and `integrations/**` already fire this job. cmake is in the CI image.
+      # not only in the esp-idf and pio jobs, because those run only on landing; `cpp/core/**`
+      # and `cpp/integrations/**` already fire this job. cmake is in the CI image.
       - name: Every build generates its transport registration from the one template
         run: python3 tools/check_builtin_transports.py
       - name: Clean this job's workspace off the host runner

@@ -475,5 +475,5 @@ u8 = ELEMENT}` after `dst` and carries a `SUBSCRIBER` as the payload.
 - [Tracer protocol v1](spec/v1.md), with its §3 annexes: [data format](reference/01-data-format.md),
   [protocol TLVs](reference/05-protocol-tlvs.md), [addressing §path syntax](reference/03-addressing.md#path-syntax),
   and [the Noise link binding](reference/23-noise-link-binding.md).
-- The [conformance vectors](https://github.com/avatarsd-llc/libtracer/tree/main/tests/conformance/).
+- The [conformance vectors](https://github.com/avatarsd-llc/libtracer/tree/main/conformance/).
 - The [glossary](../CONTEXT.md), incorporated by v1 §2 for terminology.

@@ -14,7 +14,7 @@ The elements come from [Protocol v1](../spec/v1.md) and the four annexes its §3
 [23-noise-link-binding.md](../reference/23-noise-link-binding.md), which applies only to a link
 that uses the Noise binding and was incorporated after this audit was taken, so its elements are
 not audited here. Each of the first three was cross-checked
-against the C++ codec and resolver and against `tests/conformance/vectors/v1/`. The audit was
+against the C++ codec and resolver and against `conformance/vectors/v1/`. The audit was
 taken at main `4a7496aa`.
 
 ## How to read the tables
@@ -48,7 +48,7 @@ The 24 verdicts that need a new instrument fold into 12 proposed follow-ups (F1�
 
 | Element | Codepoint | Status | Shipped use | Stage | Verdict | F |
 | --- | --- | --- | --- | --- | --- | --- |
-| `type` | byte 0, u8 | assigned | every frame; `core/include/libtracer/tlv.hpp:type_t` | — | **keep**: the dispatch byte. | |
+| `type` | byte 0, u8 | assigned | every frame; `cpp/core/include/libtracer/tlv.hpp:type_t` | — | **keep**: the dispatch byte. | |
 | `opt` | byte 1, u8 | assigned | every frame | — | **keep** | |
 | `length` | u16 LE (`LL=0`) / u32 LE (`LL=1`) | assigned | every frame; `tlv-types/value-ll-u32` | — | **keep**: fixed width, no LEB128. | |
 | `opt` bit 7 R | `0x80` | reserved, reject | `framing/reserved-bit7-reject` | — | **keep**: frozen for v1; the reject stops silent drift. | |
@@ -68,7 +68,7 @@ The 24 verdicts that need a new instrument fold into 12 proposed follow-ups (F1�
 | VALUE | `0x01` | assigned | everywhere; `tlv-types/value-bool-true` | — | **keep** | |
 | NAME | `0x02` | assigned | SETTINGS keys, `:schema` labels, FIELD levels | — | **keep** | |
 | DESCRIPTION | `0x03` | assigned | ERROR and STATUS human detail; the Rust `error_registry` reads and emits it; `errors/error-registered-detail`, `fwd/fwd-reply-error-after-description` | — | **keep**: the one human-text carrier. | |
-| SUBSCRIBER | `0x04` | assigned | `core/src/graph_fields.cpp:parse_subscriber_tlv`; `tlv-types/subscriber-path` | — | **keep** | |
+| SUBSCRIBER | `0x04` | assigned | `cpp/core/src/graph_fields.cpp:parse_subscriber_tlv`; `tlv-types/subscriber-path` | — | **keep** | |
 | reserved | `0x05` | reserved, never assigned | none (by design) | — | **keep** as reserved: it marks the retired generic container. | |
 | PATH | `0x06` | assigned | every `dst`/`src`; `path/path-sensor-temp` | 1 (#1939 walks it) | **keep** | |
 | POINT | `0x07` | assigned | composed branch read, `:schema`, `:subscribers[]` read | — | **keep** | |
@@ -88,7 +88,7 @@ The 24 verdicts that need a new instrument fold into 12 proposed follow-ups (F1�
 | PATH_REF_REVERSE | `0x15` | assigned | `op_resolve_walk.hpp` reads it; `fwd/fwd-reverse-mint` | RFC-0029 S5 re-spells the body | **keep** | |
 | unassigned | `0x16`–`0x1F` | unassigned | none | — | **keep** | |
 | long-term registry | `0x20`–`0x7F` | reserved | none | — | **keep** | |
-| BATCH | `0x80` | assigned in the user range | `core/include/libtracer/batch.hpp`; `stream/batch-composed-standalone` | — | **keep** | |
+| BATCH | `0x80` | assigned in the user range | `cpp/core/include/libtracer/batch.hpp`; `stream/batch-composed-standalone` | — | **keep** | |
 | user range | `0x81`–`0xFF` | no protocol opinion | none | — | **keep** | |
 
 ## 3. `PATH` body records (05 §`0x06`, 03 §path syntax)
@@ -101,7 +101,7 @@ The 24 verdicts that need a new instrument fold into 12 proposed follow-ups (F1�
 | path label | escape `kind=0x16`, `len=4` | retired by RFC-0029 §5.3; deleted by S3 (#2244), now malformed | none; `path/path-escape-in-key-context` carries one as a malformed address | RFC-0029 S3 | **deleted** | covered |
 | `0x15` bare 8-byte array body | RFC-0024 form | retired by RFC-0029 §7.1 | `path-ref/reverse-len-not-multiple-of-8` | RFC-0029 S5 | **delete**: the body becomes a `PATH` body. | covered |
 | empty `PATH` | length 0 | assigned | root `/`, the unacknowledged `src`, the re-headed `dst` | — | **keep** | |
-| segment length cap | 64 B | assigned | `core/src/path.cpp` | — | **keep** | |
+| segment length cap | 64 B | assigned | `cpp/core/src/path.cpp` | — | **keep** | |
 | total path cap | 1024 B of encoded body | assigned | `path/path-deep-204` | — | **keep** | |
 | segment count cap | 255 | assigned | `path/path-deep-255-packed` | — | **keep** | |
 | reserved characters | `/ : . [ ] * ?` | assigned | `path/path-reserved-brackets` | — | **keep** | |
@@ -142,7 +142,7 @@ The 24 verdicts that need a new instrument fold into 12 proposed follow-ups (F1�
 | POINT child POINTs | POINT | optional | branch read and write | — | **keep** | |
 | `:schema` owner part | NAME `"app"`, `"access"` | assigned | `tlv-types/point-schema-app` | — | **keep** | |
 | `:schema` intent document | NAME `"doc"` + VALUE (UTF-8), at the `POINT` level | assigned by [RFC-0010 Amendment 5](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0010-owner-app-fields-and-schema.md#amendment-5-2026-10-12--schema-carries-a-makers-intent-document-2105) ([#2105](https://github.com/avatarsd-llc/libtracer/issues/2105)) | none yet: the core follow-up adds `schema/owner-intent-document` | — | **keep**: an ordinary NAME/VALUE pair; not a `DESCRIPTION` | |
-| ERROR registered identity | first child VALUE u16 | assigned | `core/src/fwd_reply.cpp:error_code`; `errors/error-registered-code` | — | **keep** | |
+| ERROR registered identity | first child VALUE u16 | assigned | `cpp/core/src/fwd_reply.cpp:error_code`; `errors/error-registered-code` | — | **keep** | |
 | ERROR string identity | first child NAME | assigned | `errors/error-string-form` | — | **keep**: third-party codes without an RFC. | |
 | ERROR detail children | DESCRIPTION / VALUE | optional | `errors/error-registered-detail` | — | **keep** | |
 | bare ERROR as reply payload | ERROR without STATUS | removed by the RFC-0004 erratum 2026-10-08 (was MAY, 05 §Where it appears) | none: the core always wraps, and its reader skips a bare ERROR; `fwd/reply-error-bare-ignored` | — | **merge** into `STATUS{ERROR}`: two spellings of one answer. | F6: done, #1983 (one error-reply spelling), PR #2017 |
@@ -183,7 +183,7 @@ rows here.
 | ACE `flags` GROUP | `0x8` | assigned | none: refused at write | — | **delete** | F8 |
 | ACE `subject` | key | assigned | `acl/acl-aces` | — | **keep** | |
 | subject `EVERYONE@` | string | the one special subject | `security_acl.hpp` | — | **keep** | |
-| ACE `access_mask` | key, u32 (RFC-0026) | assigned | `core/include/libtracer/acl_ace.hpp:acl_right_t` | — | **keep** | |
+| ACE `access_mask` | key, u32 (RFC-0026) | assigned | `cpp/core/include/libtracer/acl_ace.hpp:acl_right_t` | — | **keep** | |
 | right READ | `0x01` | assigned | reads, `await` | — | **keep** | |
 | right WRITE | `0x02` | assigned | writes, delivery gate, connection removal | — | **keep** | |
 | right SUBSCRIBE | `0x04` | assigned | the `:subscribers[]` append | — | **retired** by RFC-0036 (two rights) | |
@@ -236,7 +236,7 @@ rows here.
 
 | Element | Codepoint | Status | Shipped use | Stage | Verdict | F |
 | --- | --- | --- | --- | --- | --- | --- |
-| `op` | first child, VALUE u8 | assigned | `core/include/libtracer/op_resolve.hpp:fwd_op_t` | — | **keep** | |
+| `op` | first child, VALUE u8 | assigned | `cpp/core/include/libtracer/op_resolve.hpp:fwd_op_t` | — | **keep** | |
 | op READ | `0` | assigned | `fwd/fwd-read` | 4 (a read below a door reaches the remote) | **keep** | |
 | op WRITE | `1` | assigned | `fwd/fwd-write-value` | 4 (the reply becomes a write) | **keep** | |
 | op AWAIT | `2` | assigned | `fwd/fwd-await-timeout` | 4 (#1946) | **delete** | covered |
@@ -261,7 +261,7 @@ rows here.
 | SPEC `config` | NAME key + SETTINGS | optional | `conn/create-via-spec` | — | **keep** | |
 | creator endpoint `conn` | reserved name | assigned | `conn/remove-reserved-rejected` | — | **keep** | |
 | removal write | `NAME{<name>}` | assigned | `conn/remove-via-name` | — | **keep** | |
-| connection-vertex value | VALUE u8: DORMANT 0 … BIND_FAILED 5 | RFC-0014 §4 (outside the annexes) | `core/include/libtracer/transport_factory.hpp:link_state_t`; `conn/liveness-enum` | — | **keep**: #1965 should bring it into the normative text. | |
+| connection-vertex value | VALUE u8: DORMANT 0 … BIND_FAILED 5 | RFC-0014 §4 (outside the annexes) | `cpp/core/include/libtracer/transport_factory.hpp:link_state_t`; `conn/liveness-enum` | — | **keep**: #1965 should bring it into the normative text. | |
 
 ## 12. Route-handle frames (05 §route-handle, RFC-0004 §E.1)
 

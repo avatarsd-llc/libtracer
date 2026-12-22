@@ -26,7 +26,7 @@ shows the observer never fires.
 
 ## Source
 
-```{literalinclude} /core/examples/sub_terminal_delivery.cpp
+```{literalinclude} /cpp/core/examples/sub_terminal_delivery.cpp
 :language: cpp
 :linenos:
 ```
