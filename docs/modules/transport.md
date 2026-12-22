@@ -341,12 +341,7 @@ flowchart LR
   DIAL links always defer to it
   ([#1045](https://github.com/avatarsd-llc/libtracer/issues/1045),
   [#2247](https://github.com/avatarsd-llc/libtracer/issues/2247)): the owner installs its
-  receivers, then calls `start_receiving()`. The ESP-IDF-native WS
-  client always defers too, in its own shape: its recv thread does the dialling, so the
-  **first dial** waits behind the `start_receiving()` latch (ADR-0081's defer-the-dial arm,
-  [#1102](https://github.com/avatarsd-llc/libtracer/issues/1102),
-  [#2249](https://github.com/avatarsd-llc/libtracer/issues/2249)) — one-shot, since
-  reconnects happen only on an already-armed link. `webtransport`'s DIAL side always defers
+  receivers, then calls `start_receiving()`. `webtransport`'s DIAL side always defers
   as well ([#1101](https://github.com/avatarsd-llc/libtracer/issues/1101),
   [#2249](https://github.com/avatarsd-llc/libtracer/issues/2249)) — it owns no receive
   thread to withhold, so per

@@ -26,7 +26,7 @@ byte source is the wrong shape:
 |---|---|---|
 | Ingress ownership | `rope_t::flatten` (`cpp/core/src/rope.cpp:rope_t::flatten_core`), frame ingress into the accepted segment (`cpp/core/src/transport_tcp.cpp:tcp_transport_t::on_conn`) | A transient recv buffer cannot be borrowed by a rope that outlives the receive call |
 | Mutation ownership | `own_wire` (`cpp/core/src/op_resolve_view.cpp:view_node::own_wire`) | A mutated multi-link value must own a contiguous, patchable, trailer-cleared segment |
-| WS client mask | the WebSocket dialer's send (`cpp/integrations/esp-idf/libtracer/esp_ws_client_link.cpp` on a chip, `ws_client_transport_t` on a host): the payload is gathered and masked in one pass | RFC 6455 §5.3 has a client mask every frame it sends, so the bytes on the wire are never the borrowed spans |
+| WS client mask | the WebSocket dialer's send (`ws_client_transport_t`, on every target): the payload is gathered and masked in one pass | RFC 6455 §5.3 has a client mask every frame it sends, so the bytes on the wire are never the borrowed spans |
 
 A fourth copy is bounded rather than structural: reply-route synthesis (`tlv_sliced`,
 `cpp/core/src/fwd_reply.hpp:emit_cursor_t::tlv_sliced`) emits rewritten route wires — tens of bytes,
@@ -100,7 +100,7 @@ identifiers for the rest of this page.
 | ⑥ | Per-node parse contiguity — `ensure_cache` → `wire().materialize(backend())` (`cpp/core/src/op_resolve_view.cpp:wire().materialize(backend())`) | no — a single-link node adopts | only per **straddling** node | Fallback, span-node-shaped | Yes — rope-native node accessors remove it |
 | ⑦ | `deliver_rope` span fallback (`cpp/core/include/libtracer/receiver_slot.hpp:receiver_slot_t::deliver_rope`) | no | yes — only when no rope sink is installed; a refused materialize now DROPS the frame rather than handing the sink an empty span (#917) | Fallback — the cost of a span-only sink | Yes — installing the rope sink removes it; see §4.1 |
 | ⑧ | WS RX reassembly — RETIRED by #2483: each fragment is received into a segment and chained by the shared `ws_assembler_t` (`cpp/core/include/libtracer/ws_assembler.hpp`) | no — unfragmented delivers borrowed (scratch-backed, no per-frame alloc for fitting frames), or OWNING out of an injected bounded pool where an integrator named one (#1565, rank 2 below) | no copy on an owning link (the fragments are chained); a borrowed link, and a fragmented credential, copy the completed message once | — | Closed |
-| ⑨ | WS client mask — the dialer gathers the payload and masks it in the same pass (`cpp/integrations/esp-idf/libtracer/esp_ws_client_link.cpp`); the server side writes its frames gathered, with no copy | one pass per frame | yes | Structural: RFC 6455 §5.3 client masking | **No** — TX-side; the cursor is irrelevant |
+| ⑨ | WS client mask — the dialer gathers the payload and masks it in the same pass (`ws_client_transport_t::send_masked`); the server side writes its frames gathered, with no copy | one pass per frame | yes | Structural: RFC 6455 §5.3 client masking | **No** — TX-side; the cursor is irrelevant |
 | ⑫ | Reply-route synthesis — `tlv_sliced` (`cpp/core/src/fwd_reply.hpp:emit_cursor_t::tlv_sliced`, called at `cpp/core/src/fwd_reply.cpp:assemble_reply`) | yes | yes | Bounded frame synthesis: the route wires are rewritten | No — these are emitted bytes, not a copy of payload |
 
 On the single-link path the only copies that fire are ① (the recv floor), ④ (the structure arena),
@@ -190,13 +190,11 @@ drawn only while a branch write runs. What dropped is the scarce stack high-wate
 receive task: `write_branch`'s own frame went from 4,800 B to 640 B (host GCC, `-Os`).
 
 The other stack buffer on that task is frame ingress's stack scratch
-(`cpp/core/include/libtracer/frame_ingress.hpp:frame_ingress_t::read`, ADR-0087 §1): 1,152 B
-(`kIngressReadAheadBytes`) on the stream servers' poll thread and in the WS client's receive
-loop, and 256 B on the TCP dial loop, which reads no further than each prefix and uses it only to
-read past a body the source refused. Every byte it takes is moved into its frame's exact segment
-before the read returns, so it holds nothing between reads. It is not a decode arena and carries
-no structure, but it occupies the same frames. The WS client's receive path is measured and
-pinned per delivery arm by `tools/esp_stack_gate.py` (#2871), branch writes included (#2879).
+(`cpp/core/include/libtracer/frame_ingress.hpp:frame_ingress_t::read`, ADR-0087 §1): 256 B on every
+stream link, which reads no further than each header and uses it only to read past a body the
+source refused (#2816). It holds nothing between reads. It is not a decode arena and carries no
+structure, but it occupies the same frames. The WS client's receive path is measured and pinned
+by `tools/esp_stack_gate.py` (#2871), branch writes included (#2879).
 
 That receive task is the binding constraint on a single-core, RAM-constrained node. On a chip the
 WebSocket server owns no task: given the node's wait module (`ws_server_config_t::wait`) it reads,
@@ -314,26 +312,23 @@ There is no latency-versus-RAM trade-off for the decode walk. The one genuine co
 The ingress ownership copy (①) is structural as a copy, but it is not always an *extra* copy.
 
 **Why it must own.** `vertex_t::store` refcounts rather than copies, so durability rests on stored
-segments being long-lived. The receive buffer is transient: a stream server's read-ahead
-scratch is reused by the next read, while the rope outlives it — pinned in a last-known-value slot, fanned out
+segments being long-lived. A receive buffer is transient: it is reused by the next read, while the rope outlives it — pinned in a last-known-value slot, fanned out
 asynchronously, awaited. A borrowed view of that buffer would dangle. Ingress must therefore land
 bytes in an owned segment.
 
-**Why the pull path pays nothing extra.** The TCP `serve` loop runs frame ingress with no
-read-ahead (`cpp/core/src/transport_tcp.cpp:tcp_transport_t::on_conn`): the prefix is read alone,
-then the body straight into a segment drawn at its exact length from the injected backend
+**Why the pull path pays nothing extra.** Every stream link runs frame ingress the same way
+(`cpp/core/src/transport_tcp.cpp:tcp_transport_t::on_conn`): the header is read alone, then
+the body straight into a segment drawn at its exact length from the injected backend
 (`cpp/core/include/libtracer/frame_ingress.hpp:frame_ingress_t::read`), and the next frame's prefix
 rides that same read. The pooled receive target *is* the owned segment — one kernel copy and zero
-user-space copies. The stream servers and the WS client run the same module with a read-ahead
-scratch between frames, so a lone small frame costs one read and is copied once, while a body
-larger than the scratch still lands in its segment. The only stack scratch on the dial path is
-frame ingress's 256-byte throwaway for a body the source refused, which runs when a frame is
-dropped, not when one is delivered.
+user-space copies; a lone small frame costs two reads. The only stack scratch is frame ingress's
+256-byte throwaway for a body the source refused, which runs when a frame is dropped, not when one
+is delivered.
 
 **WS reassembly (⑧) chains rather than copies.** Each fragment is received straight into a
 segment and chained by the shared assembler
-(`cpp/core/include/libtracer/ws_assembler.hpp:ws_assembler_t::on_piece`), the CAN model, on core's
-WS links and the ESP-IDF client alike: an owning link copies nothing.
+(`cpp/core/include/libtracer/ws_assembler.hpp:ws_assembler_t::on_piece`), the CAN model, on core's WS
+links: an owning link copies nothing.
 
 **The DEVICE-link constraint never conflicts with pool-recv.** Receive targets are always host
 memory, so a host pool slot is a legal recv-and-adopt target; only a CPU-side *flatten* of a DEVICE

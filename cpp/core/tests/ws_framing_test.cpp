@@ -1,8 +1,8 @@
 /**
  * @file
- * @brief #2484 — `ws_framing_t` over `frame_ingress_t::read_with`: core's RFC 6455 receive
- *        rules framing a raw server stream that arrives one single-buffer read at a time,
- *        the way the ESP-IDF client link reads `esp_transport_read`.
+ * @brief #2484 — `ws_framing_t` over `frame_ingress_t::feed`: core's RFC 6455 receive
+ *        rules framing a raw server stream that arrives in pieces of every size, the way the
+ *        client feeds the bytes its handshake read past the `101`.
  *
  * SPDX-License-Identifier: Apache-2.0
  * SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
@@ -87,23 +87,17 @@ void put(std::vector<std::byte>& out, op_t op, bool fin, const std::vector<std::
 }
 
 /**
- * @brief Frame @p wire through read_with, at most @p step bytes per read.
+ * @brief Frame @p wire through feed, at most @p step bytes per piece.
  * @return Whether the stream stayed open to its end.
  */
 bool frame_all(end_t& end, const std::vector<std::byte>& wire, std::size_t step) {
     const tr::net::ws_framing_t<end_t> framing{end};
-    tr::net::frame_ingress_t<tr::net::ws::kMaxClientFrameHeader, 0> ingress;
-    std::size_t at = 0;
-    while (at < wire.size()) {
-        const bool open = ingress.read_with(
-            [&](std::span<std::byte> into) {
-                const std::size_t n = std::min({into.size(), step, wire.size() - at});
-                std::copy_n(wire.begin() + static_cast<std::ptrdiff_t>(at), n, into.begin());
-                at += n;
-                return static_cast<int>(n);
-            },
-            tr::mem::heap_backend(), framing);
-        if (!open) return false;
+    tr::net::frame_ingress_t<tr::net::ws::kMaxClientFrameHeader> ingress;
+    for (std::size_t at = 0; at < wire.size(); at += step) {
+        const std::size_t n = std::min(step, wire.size() - at);
+        if (ingress.feed(std::span<const std::byte>(wire.data() + at, n), tr::mem::heap_backend(),
+                         framing) < 0)
+            return false;
     }
     return !ingress.mid_frame();
 }
@@ -111,7 +105,7 @@ bool frame_all(end_t& end, const std::vector<std::byte>& wire, std::size_t step)
 }  // namespace
 
 int main() {
-    std::printf("ws_framing_t over frame_ingress_t::read_with (#2484):\n");
+    std::printf("ws_framing_t over frame_ingress_t::feed (#2484):\n");
     const std::vector<std::byte> whole = pattern(300, 1);
     const std::vector<std::byte> a = pattern(10, 0x40);
     const std::vector<std::byte> b = pattern(7, 0x80);

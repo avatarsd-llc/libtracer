@@ -124,7 +124,7 @@ The `std::optional` return exists to separate two outcomes that a bare `view_t` 
 
 The RFC 6455 fragment assembler needs no such copy: frame ingress receives each
 fragment straight into its own segment, drawn from the transport's injected backend, and the
-assembler, one module shared by core's WS links and the ESP-IDF client link, chains those owning links (`ws_assembler_t::on_piece`,
+assembler, one module shared by core's WS links, chains those owning links (`ws_assembler_t::on_piece`,
 `cpp/core/include/libtracer/ws_assembler.hpp:ws_assembler_t::on_piece`), so the chaining is pointer-linking and the
 receive is the only copy.
 

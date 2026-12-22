@@ -22,14 +22,11 @@
  *
  * What the module owns is the state between reads: the header bytes read so far (at most
  * `MaxHeader`, the framing's largest header) and the body's segment while it fills. Nothing
- * else is kept. Between frames a read offers the header slot and then a stack scratch of
- * `ReadAhead` bytes: every frame whole in what arrived is copied into its exact segment, a
- * partial header stays in the slot, and a partial body has its exact segment drawn and its
- * bytes copied in, all before the call returns, so the scratch holds nothing between reads
- * and a lone small frame costs one read. A body in progress is read straight into its
- * segment, with the header slot taking what follows in the same `recvmsg`, so frames that
- * arrive back to back cost one read each; past that header, at most `MaxHeader - 2` bytes of
- * the next body are copied.
+ * else is kept. Between frames a read offers the header slot alone, so a body is never
+ * copied: a lone frame costs two reads (its header, then its body and the next header
+ * together). A body in progress is read straight into its segment, with the header slot taking
+ * what follows in the same `recvmsg`, so frames that arrive back to back cost one read each;
+ * past that header, at most `MaxHeader - 2` bytes of the next body are copied.
  *
  * Native-window hold (ADR-0081 §2) is kept: ingress says "not yet" by not reading, so unread
  * bytes wait in the kernel's window.
@@ -52,22 +49,6 @@
 #include "libtracer/mem_heap.hpp"
 
 namespace tr::net {
-
-/**
- * @brief The stack scratch a read between frames offers after the header slot, for every
- *        stream link (#2140, #2141): a lone message carrying a 1 KiB value lands whole in one
- *        read.
- *
- * A scratch on the receiving thread's stack, not a buffer: every byte it receives is moved
- * into its frame's exact segment (or the header slot) before the read returns, so it holds
- * nothing between reads and no peer or link keeps RAM for it. Sized from the counted ledger:
- * the 1 KiB row is a 1,065 B WebSocket frame on the wire (8 B header, 33 B FWD envelope to
- * `/sensor/temp`); 128 B over 1 KiB covers that header and an envelope whose paths run to
- * about 80 B. Paced small frames, the common telemetry case, then cost one read each, paid
- * for with a copy of at most about 1 KiB; a larger body is still received straight into its
- * segment.
- */
-inline constexpr std::size_t kIngressReadAheadBytes = 1024 + 128;
 
 /** @brief What a link's framing made of the header bytes @ref frame_ingress_t has read. */
 struct ingress_header_t {
@@ -115,13 +96,8 @@ enum class read_end_t : std::int8_t {
  * Used by the stream's one receive context only.
  *
  * @tparam MaxHeader The framing's largest header, in bytes.
- * @tparam ReadAhead The stack scratch a read between frames offers after the header slot, in
- *                   bytes (it also takes a refused body's bytes, which are shed). 0 reads
- *                   no further than each header between frames, so a body is never copied:
- *                   a lone frame then costs two reads (header, then body and the next
- *                   header together).
  */
-template <std::size_t MaxHeader, std::size_t ReadAhead = kIngressReadAheadBytes>
+template <std::size_t MaxHeader>
 class frame_ingress_t {
    public:
     /**
@@ -129,8 +105,7 @@ class frame_ingress_t {
      *        frame it completes.
      *
      * Reads again only while a read filled everything it offered and completed no frame, so
-     * a lone frame up to about `ReadAhead` bytes costs one read, a larger one two, and one
-     * busy peer cannot hold the caller past its next frame.
+     * one busy peer cannot hold the caller past its next frame.
      *
      * @param fd      The stream's socket.
      * @param rx      The receiving link's own source, which every body is drawn from.
@@ -148,22 +123,21 @@ class frame_ingress_t {
         for (bool more = true; more;) {
             // A body in progress takes its remaining bytes (or, refused by the source, this
             // scratch as throwaway space) and the header slot whatever follows. Between
-            // frames the header slot comes first and the scratch takes up to `ReadAhead`
-            // bytes more, which this call moves into their frames before it returns.
+            // frames the header slot is read alone.
             std::array<std::byte, kScratchBytes> scratch;
             const bool between = !in_body_;
             const std::size_t room = body_len_ - body_have_;
             const ::iovec hdr{hdr_.data() + hdr_have_, MaxHeader - hdr_have_};
-            const ::iovec ahead{scratch.data(), ReadAhead};
             // A refused body is read past through the scratch, and the header slot is offered
             // only once that read can reach the body's end: before it, what follows the
             // scratch is still the body.
             const ::iovec into = blk_.seg ? ::iovec{blk_.frame(body_len_).data() + body_have_, room}
                                           : ::iovec{scratch.data(), std::min(room, scratch.size())};
             const ::iovec next{hdr.iov_base, std::size_t{into.iov_len == room} * hdr.iov_len};
-            std::array<::iovec, 2> iov = between ? std::array{hdr, ahead} : std::array{into, next};
+            std::array<::iovec, 2> iov =
+                between ? std::array{hdr, ::iovec{}} : std::array{into, next};
             // Only the entries that hold room are offered: lwIP's recvmsg refuses an empty
-            // one (EINVAL), and with no read-ahead, or a refused body, one is empty.
+            // one (EINVAL), and between frames, or for a refused body, one is empty.
             ::msghdr msg{};
             msg.msg_iov = iov.data() + std::size_t{iov[0].iov_len == 0};
             msg.msg_iovlen = std::size_t{iov[0].iov_len != 0} + std::size_t{iov[1].iov_len != 0};
@@ -176,50 +150,11 @@ class frame_ingress_t {
             body_have_ += static_cast<std::uint32_t>(between ? 0 : first);
             hdr_have_ += static_cast<std::uint8_t>(between ? first : second);
             const int done = advance(rx, framing);
-            const int fed =
-                !between || done < 0
-                    ? 0
-                    : feed(std::span<const std::byte>(scratch.data(), second), rx, framing);
-            if (done < 0 || fed < 0) return read_end_t::CLOSED;
+            if (done < 0) return read_end_t::CLOSED;
             full = got == iov[0].iov_len + iov[1].iov_len;
-            more = full && done + fed == 0;
+            more = full && done == 0;
         }
         return full ? read_end_t::MORE : read_end_t::DRAINED;
-    }
-
-    /**
-     * @brief One read through @p read, a link's own single-buffer read call, straight into
-     *        where the bytes belong, and hand up every frame it completes.
-     *
-     * For a link whose stream API takes one buffer per read rather than `recvmsg` (the
-     * ESP-IDF client's `esp_transport_read`, #2484). Between frames it offers the header slot
-     * alone, so at most `MaxHeader - 2` bytes of a body are copied (out of the slot into the
-     * body's segment); a body in progress is read straight into its segment, and a refused
-     * one into the header slot, which a body in progress leaves free, as throwaway space. It
-     * keeps no scratch, so it adds nothing to the caller's stack: a lone frame costs two
-     * reads (header, then body), a frame of at most `MaxHeader - 2` bytes one.
-     *
-     * @param read    Called once with the span to fill. Returns the bytes it read, 0 when
-     *                none arrived this time (a timeout), or a negative value when the stream
-     *                is gone.
-     * @param rx      The receiving link's own source, which every body is drawn from.
-     * @param framing The link's framing (see the file comment).
-     * @return False when the stream must close: the read failed or the framing said so.
-     */
-    template <class Read, class Framing>
-    [[nodiscard]] bool read_with(Read&& read, mem::mem_backend_t& rx, Framing& framing) {
-        const std::size_t room = body_len_ - body_have_;
-        const std::span<std::byte> into =
-            !in_body_  ? std::span<std::byte>(hdr_.data() + hdr_have_, MaxHeader - hdr_have_)
-            : blk_.seg ? blk_.frame(body_len_).subspan(body_have_, room)
-                       : std::span<std::byte>(hdr_.data(), std::min(room, MaxHeader));
-        const int n = read(into);
-        if (n <= 0) return n == 0;
-        if (in_body_)
-            body_have_ += static_cast<std::uint32_t>(n);
-        else
-            hdr_have_ += static_cast<std::uint8_t>(n);
-        return advance(rx, framing) >= 0;
     }
 
     /**
@@ -308,10 +243,9 @@ class frame_ingress_t {
 
     static_assert(MaxHeader < 256, "the header count is one byte");
 
-    /** @brief The stack scratch: the read-ahead, and at least 256 B of throwaway space for a
-     *         refused body, so a link that reads no further than each header (`ReadAhead`
-     *         0) still sheds one in a bounded number of reads. */
-    static constexpr std::size_t kScratchBytes = ReadAhead > 256 ? ReadAhead : 256;
+    /** @brief The stack scratch: throwaway space for a refused body, so one is shed in a
+     *         bounded number of reads. */
+    static constexpr std::size_t kScratchBytes = 256;
 
     std::array<std::byte, MaxHeader> hdr_; /**< @brief Header bytes read and not yet judged. */
     std::uint8_t hdr_have_ = 0;            /**< @brief How many of `hdr_` are filled. */

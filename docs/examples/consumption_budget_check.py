@@ -11,7 +11,7 @@ This script fails your CI when a library upgrade would no longer fit them.
 
 budgets.json maps a manifest section to {figure id: your budget, in the figure's unit}:
 
-    {"stack": {"esp_ws_client_link_t::recv_loop, owning delivery": 8192},
+    {"stack": {"ws_client_transport_t::on_conn, owning delivery": 8192},
      "flash": {"full_node: libtracer component": 200000}}
 
 A budgeted figure the manifest does not carry fails too, so a renamed figure cannot pass
