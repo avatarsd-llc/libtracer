@@ -15,8 +15,8 @@
  * fallback) and on a node wait module that another thread drives, where the link owns no thread
  * and its callbacks share the module's. The same table runs over CAN in `transport_can_test`
  * (an in-memory bus whose link delivers on a receive thread of its own, as the SocketCAN and TWAI
- * links do), over QUIC and WebTransport in `quic_test` and `webtransport_test`, and over the
- * ESP-IDF WebSocket client in `esp_ws_client_teardown_test`.
+ * links do), and over QUIC and WebTransport in `quic_test` and `webtransport_test`. The
+ * WebSocket client rows are the one dialer every target runs, a chip's included.
  *
  * Built under TSan in the sanitizer legs: rows 2 and 3 race the owner's `shut_down` against the
  * link's own callback, and row 3 sends on the link from that callback across it.

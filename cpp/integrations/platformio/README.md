@@ -74,20 +74,11 @@ on a real bus is a separate, still-open sign-off — the job energises no pin.
 
 ## WebSocket on `espressif32`
 
-**A PlatformIO `espressif32` build serves WebSocket with core's `ws_server_transport_t`**
-(#2152, own WebSocket server on lwIP), registered as the built-in `ws_listen` kind. Given the
-node's wait module it owns no task, and lwIP's socket write takes no flag it refuses (#3127,
-lwIP socket write).
-
-- The built-in `ws_dial` kind is **left out** there by the build hook, as the ESP-IDF
-  component leaves it out on a chip; the hook generates `register_builtin_transports` with
-  udp, tcp and ws_listen. TU selection, no feature macros.
-- The IDF-native `esp_ws_client_link_t` dialer is **not packaged for PlatformIO**; dialing
-  WebSocket from an ESP32 uses the [ESP-IDF component](../esp-idf/) packaging (#984,
-  PlatformIO WebSocket plane).
-
-Every other transport this package compiles (udp, tcp, can) is unaffected, on every platform;
-non-`espressif32` platforms keep the portable WS pair.
+**A PlatformIO `espressif32` build serves and dials WebSocket with core's pair**,
+`ws_server_transport_t` and `ws_client_transport_t` (#2152 own WebSocket server on lwIP, #2816
+one WebSocket dialer), registered as the built-in `ws_listen` and `ws_dial` kinds, as on every
+other platform. Given the node's wait module neither owns a task, and lwIP's socket write takes
+no flag it refuses (#3127, lwIP socket write).
 
 ## Files
 

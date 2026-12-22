@@ -91,7 +91,7 @@ stack your receive task gives the library, and how much flash your image gives i
 
 ```json
 {
-  "stack": {"esp_ws_client_link_t::recv_loop, owning delivery": 8192},
+  "stack": {"ws_client_transport_t::on_conn, owning delivery": 8192},
   "flash": {"full_node: libtracer component": 200000}
 }
 ```

@@ -259,7 +259,7 @@ struct accept_key_t {
  * the status code (#2515). The `Connection` list is read from its first header line only:
  * a list a server splits over two `Connection` lines is refused.
  *
- * The one client-side check, shared by core's dial-out client and the ESP-IDF client link.
+ * The one client-side check, core's dial-out client's.
  *
  * @param header The response's header block alone, up to and including its CRLFCRLF: frame
  *               bytes a server pipelined behind it must not be searched.

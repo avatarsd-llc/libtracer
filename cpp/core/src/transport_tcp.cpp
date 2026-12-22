@@ -380,7 +380,7 @@ struct tcp_server_transport_t::session_t : slot_server_t::session_base_t {
     /** @brief Frame ingress (ADR-0087 §1, #2141) with no read-ahead: each prefix is read
      *         alone, and each body straight into its segment with the next prefix, so one read
      *         completes at most kFramesPerRead records (#3210). */
-    frame_ingress_t<kPrefixBytes, 0> ingress;
+    frame_ingress_t<kPrefixBytes> ingress;
     peer_endpoint_t endpoint; /**< @brief The directed facade `peer_link` returns. */
 };
 

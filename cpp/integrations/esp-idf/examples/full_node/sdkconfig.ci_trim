@@ -4,16 +4,18 @@
 # CI-only overlay for the #393 per-transport-trim gate. Drops the TCP + WS
 # transports (the full_node self-proof only ever creates a `kind=udp`
 # connection, so UDP + CAN stay on) to exercise:
-#   * the per-transport Kconfig gating (LIBTRACER_TRANSPORT_{TCP,WS}=n),
+#   * the per-transport Kconfig gating (LIBTRACER_TRANSPORT_TCP=n, LIBTRACER_WS_CLIENT=n,
+#     LIBTRACER_WS_SERVER=n),
 #   * the CMake-generated register_builtin_transports dispatcher (udp-only), and
 #   * a clean on-target link with transport_tcp + its factory glue and the
-#     whole chip WS plane (core's transport_ws server with its ws_listen glue,
-#     and the esp_ws_client_link dialer) shed from libtracer.a.
+#     whole chip WS plane (core's transport_ws with its ws_dial and ws_listen
+#     glue) shed from libtracer.a.
 # NOT a default overlay — only the `full-node-trimmed` CI job passes it via
 # SDKCONFIG_DEFAULTS. A stock build (sdkconfig.defaults alone) keeps all four
 # transports on and is byte-identical to before #393.
 CONFIG_LIBTRACER_TRANSPORT_TCP=n
-CONFIG_LIBTRACER_TRANSPORT_WS=n
+CONFIG_LIBTRACER_WS_CLIENT=n
+CONFIG_LIBTRACER_WS_SERVER=n
 # The per-session READ budget (#2865) set non-zero, so one chip build compiles the
 # budget in. This job is not size-gated, so the stock size rows stay on the default 0.
 CONFIG_LIBTRACER_READ_BUDGET=3

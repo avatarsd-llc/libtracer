@@ -94,9 +94,17 @@ struct fake_sock_t final : tr::net::transport_t {
     fake_sock_t(const fake_sock_t&) = delete;
     fake_sock_t& operator=(const fake_sock_t&) = delete;
 
-    /** @brief Record the frame; the wire itself is not under test. */
-    void send(std::span<const std::byte>) override { sent.fetch_add(1); }
-    void send(std::span<const std::span<const std::byte>>) override { sent.fetch_add(1); }
+    /** @brief Record the frame, then run @ref on_send; the wire itself is not under test. */
+    void send(std::span<const std::byte>) override {
+        sent.fetch_add(1);
+        if (on_send) on_send();
+    }
+    void send(std::span<const std::span<const std::byte>>) override {
+        sent.fetch_add(1);
+        if (on_send) on_send();
+    }
+    /** @brief Run inside a send, while the engine's send holds this socket. */
+    std::function<void()> on_send;
 
     /** @brief The connection closes; its peer would see it here. Idempotent. */
     void shut_down() override {
@@ -124,6 +132,11 @@ struct fake_sock_t final : tr::net::transport_t {
     [[nodiscard]] bool start_receiving() override {
         started.store(true);
         return true;
+    }
+    /** @brief This socket's shed counts, as a stream link's tally would report them. */
+    tr::net::transport_drop_stats_t drops{};
+    [[nodiscard]] tr::net::transport_drop_stats_t drop_stats() const noexcept override {
+        return drops;
     }
 };
 
@@ -562,6 +575,82 @@ void test_standing_binding_selfheals() {
           "the last release re-dormants the link");
     (void)net.sweep(0, 0);  // the application's call destroys the parked sockets (#2304)
     check(g_socks_alive.load() == 0, "the closed socket was destroyed (no socket at rest)");
+}
+
+/**
+ * @brief A retired socket's drops stay the link's (#2788, #2816): the counts a socket shed
+ *        before it went down are still in the link's `drop_stats` once the heal has a new
+ *        socket up, and the new socket's add to them.
+ */
+void test_drops_survive_a_redial() {
+    std::printf("S5: a retired socket's shed counts survive the re-dial:\n");
+    dial_script_t script;  // outlives `net`: the engine's factory copy holds its address
+    graph_t node;
+    fwd_router_t router(node);
+    transport_vertex_t net(node, router);
+    declare_fake_engine_module(net, script);
+    const script_guard_t guard{script};
+    (void)node.write(path_t("/net/fake-client/conn"), fake_spec("a", /*backoff_ms=*/1));
+    check(net.acquire_link("net/fake-client/a").has_value(), "acquire_link takes the hold");
+    check(script.await_attempts(1), "the acquire kicked a dial");
+    script.script(true);
+    check(await_state(node, "/net/fake-client/a", link_state_t::UP), "the link comes UP");
+    tr::net::transport_t* const link = tr::testing::link_of(net, "net/fake-client/a");
+    script.built[0]->drops = {.dropped_rx = 2, .malformed_rx = 1, .dropped_tx = 3};
+    check(link->drop_stats().dropped_tx == 3, "the live socket's drops are the link's");
+
+    script.built[0]->die();
+    check(script.await_attempts(2), "the loss re-dialled");
+    script.script(true);
+    check(await_state(node, "/net/fake-client/a", link_state_t::UP), "the heal is UP again");
+    check(script.built.size() == 2, "on a fresh socket");
+    script.built[1]->drops = {.dropped_rx = 1, .malformed_rx = 0, .dropped_tx = 4};
+    const tr::net::transport_drop_stats_t after = link->drop_stats();
+    check(after.dropped_tx == 7 && after.dropped_rx == 3 && after.malformed_rx == 1,
+          "the retired socket's three counts are kept, the new socket's added");
+
+    check(net.release_link("net/fake-client/a").has_value(), "release_link drops the hold");
+    check(await_state(node, "/net/fake-client/a", link_state_t::DORMANT), "dormant again");
+    check(link->drop_stats().dropped_tx == 7, "a release keeps them too");
+    (void)net.sweep(0, 0);
+}
+
+/**
+ * @brief A drop a send sheds on a socket after its retirement is the link's too (#2788,
+ *        #2816): the send holds the old socket while it goes down, sheds on it after the
+ *        engine took its counts, and the engine adds that when the socket's last hold goes.
+ */
+void test_a_drop_after_retirement_survives() {
+    std::printf("S5: a drop shed on a retired socket by a send still holding it survives:\n");
+    dial_script_t script;  // outlives `net`: the engine's factory copy holds its address
+    graph_t node;
+    fwd_router_t router(node);
+    transport_vertex_t net(node, router);
+    declare_fake_engine_module(net, script);
+    const script_guard_t guard{script};
+    (void)node.write(path_t("/net/fake-client/conn"), fake_spec("a", /*backoff_ms=*/1));
+    check(net.acquire_link("net/fake-client/a").has_value(), "acquire_link takes the hold");
+    check(script.await_attempts(1), "the acquire kicked a dial");
+    script.script(true);
+    check(await_state(node, "/net/fake-client/a", link_state_t::UP), "the link comes UP");
+    tr::net::transport_t* const link = tr::testing::link_of(net, "net/fake-client/a");
+    fake_sock_t* const old = script.built[0];
+    old->drops = {.dropped_rx = 0, .malformed_rx = 0, .dropped_tx = 2};
+    // Inside the send: the socket goes down (the engine retires it and takes its 2), then this
+    // send sheds 5 more on it while it still holds the socket.
+    old->on_send = [old] {
+        old->on_send = nullptr;
+        old->die();
+        old->drops.dropped_tx += 5;
+    };
+    const std::byte frame[1] = {std::byte{0x00}};
+    link->send(frame);
+    check(link->drop_stats().dropped_tx == 2, "the retired socket's count at its retirement");
+    (void)net.sweep(0, 0);  // the reap drops the last hold on the retired socket
+    check(link->drop_stats().dropped_tx == 7,
+          "the drops it shed after its retirement joined the link's when its last hold went");
+    check(net.release_link("net/fake-client/a").has_value(), "release_link drops the hold");
+    (void)net.sweep(0, 0);
 }
 
 /** @brief An up from the live socket is not a loss (#2147): no heal, no retry, no state
@@ -1812,6 +1901,8 @@ int main() {
     test_op_autowakes_and_dials();
     test_lone_oneshot_failure_redormants();
     test_loss_at_refcount_zero_redormants();
+    test_drops_survive_a_redial();
+    test_a_drop_after_retirement_survives();
     test_standing_binding_selfheals();
     test_up_from_live_socket_heals_nothing();
     test_release_during_heal_stops_retry();

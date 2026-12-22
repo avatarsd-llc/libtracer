@@ -48,11 +48,10 @@
  * mirrors transport_udp's lifecycle (its sockets on the wait module, woken by shutdown).
  * The framing itself is never reimplemented here — it all goes through tr::net::ws.
  *
- * SCOPE — the server runs on every target, ESP-IDF's lwIP sockets included (#2152): given
- * the node's wait module it owns no task, and on lwIP the wait is a select() woken by lwIP's
- * own socket events, so every session is read, answered and written on the application's
- * task. Its egress never passes lwIP's `sendmsg` a flag it refuses (#948). The dial-out
- * client is the host's: on an ESP-IDF chip target the IDF-native esp_ws_client_link_t dials.
+ * SCOPE — both roles run on every target, ESP-IDF's lwIP sockets included (#2152, #2816):
+ * given the node's wait module a link owns no task, and on lwIP the wait is a select() woken
+ * by lwIP's own socket events, so every connection is read, answered and written on the
+ * application's task. Their egress never passes lwIP's `sendmsg` a flag it refuses (#948).
  */
 #pragma once
 
@@ -870,10 +869,9 @@ class ws_client_transport_t final : public transport_t, private stream_endpoint_
 
     // conn_fd_, drops_ and the egress (and their teardown discipline) live in
     // stream_endpoint_t.
-    // 64-bit on purpose (#1697): the splitmix64 state behind the per-frame masking key. This
-    // portable client is never compiled for a chip target (the ESP-IDF build uses its native
-    // WS link), so its rv32 libatomic call is never linked there.
-    std::atomic<std::uint64_t> mask_state_{0};
+    // The state behind the per-frame masking key: 32 bits, the width a chip target's atomics
+    // take without a library call (#2816).
+    std::atomic<std::uint32_t> mask_state_{0};
     // The RX seam + ingress bound + counters, identical to the server's (and to tcp's).
     mem::mem_backend_t* backend_;
     std::size_t max_frame_ = ws_server_transport_t::kMaxFrame;

@@ -3,22 +3,23 @@
 # SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
 """Static stack gate for the esp32c6 WebSocket client's receive path (#2871).
 
-The application sizes a receive task's stack once, on NARROW targets, and the outgoing
-WebSocket client delivers every message in-call on that task: the router, the terminus, the
+The application sizes a task's stack once, on NARROW targets, and the outgoing WebSocket
+client delivers every message in-call on the task that drives it (the node's wait module, or
+the client's own thread without one): the router, the terminus, the
 graph write, its fan-out and the replies they send all run on it. Growth on that path that
 nothing gates turns a library upgrade into a stack overflow on the device with no build-time
 signal; from v0.21.0 to 51ef6574e it grew by about 1 KiB before anyone noticed (#2871).
 
 This reads the GCC `-fcallgraph-info=su` files (`*.ci`: each function's frame, its
 static/dynamic qualifier and its call edges) that esp-idf.yml's transport-footprint job writes
-for its image, which links the client link and attaches it to a router. From
-`esp_ws_client_link_t::recv_loop` it takes the worst static path, frame by frame, for each
-delivery arm:
+for its image, which links the client and attaches it to a router. From the client's wait
+callback, `ws_client_transport_t::on_conn`, it takes the worst static path, frame by frame, on
+the client's one delivery arm:
 
-* **borrowed** (no `memory.rx`): the span receiver thunk, `on_frame_impl`, the arena terminus;
-* **owning** (`memory.rx` set): the rope receiver thunk and `on_frame_rope_impl`.
+* **owning** (the client always delivers ropes): the rope receiver thunk and
+  `on_frame_rope_impl`.
 
-Each of those two rows is compared with its pin in STACK_PINS, the way tools/esp_size_gate.py
+The row is compared with its pin in STACK_PINS, the way tools/esp_size_gate.py
 compares the per-transport flash rows: on esp32c6, built by PINNED_TOOLCHAIN (shared with that
 gate, since both read the same pinned-digest image). A row over its pin fails; a row under it
 passes and says to re-pin down. Raising a pin needs a maintainer ruling. Every in-call path
@@ -73,6 +74,8 @@ from esp_size_gate import PINNED_TARGET, PINNED_TOOLCHAIN  # noqa: E402  (one to
 # with PINNED_TOOLCHAIN in the image esp-idf.yml pins by digest (#2830). A raise needs a
 # maintainer ruling; a cut re-pins down.
 STACK_PINS = {
+    # The borrowed row's notes, kept for the write and reply path the owning row still measures
+    # (that row is gone: the core WebSocket client always delivers ropes, #2816):
     # #2871: 6,048 B at 9964668f0, cut by 832 B. The arena tier no longer copies selector names
     # into a 512 B buffer, the reply table carries 4 stack entries, not 16, and the framing's
     # body/data/hand_up frames merge into the ingress's. (On the receive and terminus path
@@ -106,7 +109,7 @@ STACK_PINS = {
     # atomic<bool> loads (a closing pending session's messages are checked against its
     # condemned flag) bring GCC back to std::atomic<bool>::load out of line. No source change
     # in send_record. Measured in the pinned IDF image (transport_footprint, esp32c6).
-    "borrowed": 6080,
+    # The owning row:
     # #2871: 6,864 B at 9964668f0, cut by 352 B by the same reply table and framing merges; the
     # multi-link terminus (rope tier) keeps its name copy. (Receive and terminus path alone:
     # 5,776 B at v0.21.0, 6,048 B at 9964668f0, 5,792 B here.)
@@ -126,10 +129,15 @@ STACK_PINS = {
     # (transport_footprint, esp32c6). Trim: #3170.
     # #2152 with #2857: +16 B in send_record, as the borrowed row.
     # #3199: -16 B in send_record (320 -> 304 B), as the borrowed row.
-    "owning": 7456,
+    # #2816: +192 B. The root is the core WS client's wait callback, ws_client_transport_t::on_conn
+    # (48 B), replacing the IDF client's receive task, recv_loop (224 B); frame ingress's read()
+    # (384 B, its 256 B throwaway scratch for a refused body) replaces the IDF client's
+    # single-buffer read, and advance is 240 B (256 B before). The path from deliver_rope down
+    # is unchanged. Measured in the pinned IDF image (transport_footprint, esp32c6).
+    "owning": 7648,
 }
 
-ROOT = r"^tr::net::esp_ws_client_link_t::recv_loop\(\)$"
+ROOT = r"^tr::net::ws_client_transport_t::on_conn\("
 # Thunks the router installs per link (fwd_router_t::attach_link): one of the two per arm.
 SPAN_THUNK = r"(attach_link|add_child)\(.*lambda\(void\*, std::span"
 ROPE_THUNK = r"(attach_link|add_child)\(.*lambda\(void\*, tr::view::rope_t"
@@ -143,7 +151,7 @@ ROPE_THUNK = r"(attach_link|add_child)\(.*lambda\(void\*, tr::view::rope_t"
 INDIRECT_EDGES = (
     # The receive side's sink call (`receiver_slot_t`), into the router's receiver thunks.
     ("receiver thunk",
-     r"^([^(]* )?tr::net::(esp_ws_client_link_t::|receiver_slot|frame_ingress|ws_framing)",
+     r"^([^(]* )?tr::net::(ws_client_transport_t::|receiver_slot|frame_ingress|ws_framing)",
      r"\b(span|rope)_fn\(", f"{SPAN_THUNK}|{ROPE_THUNK}"),
     # The graph's write hooks the router installs. A remote edge's delivery is made only by
     # `dispatch_edge_remote` (kept out of line), into the router's remote-delivery lambda.
@@ -160,7 +168,7 @@ INDIRECT_EDGES = (
     ("router sends", r"^([^(]* )?tr::net::fwd_router_t::"
      r"|^fwd_router\.cpp:([^(]* )?tr::net::\(anonymous namespace\)::",
      r"(\.|->)send(_to|_on)?\(",
-     r"^tr::net::(esp_ws_client_link_t|ws_server_transport_t|can_transport_t)::send(_on)?\("),
+     r"^tr::net::(ws_client_transport_t|ws_server_transport_t|can_transport_t)::send(_on)?\("),
     # The CAN transport's frames into its raw link, the TWAI link this image links.
     ("CAN raw link", r"^tr::net::can_transport_t::", r"->write_raw\(",
      r"^tr::net::twai_link_t::write_raw\("),
@@ -175,8 +183,6 @@ PLATFORM_CUTS = (r"__assert_func|esp_log|^abort$|heap_caps|malloc|calloc|realloc
 # silently (#2877).
 EDGE_CALLERS = {
     "receiver thunk": (
-        "int tr::net::frame_ingress_t<14u, 0u>::advance<tr::net::ws_framing_t<"
-        "tr::net::esp_ws_client_link_t::framing_end_t> const>",
         "tr::net::receiver_slot_t<>::deliver_rope",
         "tr::net::receiver_slot_t<tr::net::peer_handle_t>::deliver_rope",
     ),
@@ -193,16 +199,12 @@ EDGE_CALLERS = {
     ),
     "CAN raw link": ("tr::net::can_transport_t::emit_windows",),
 }
-# Each arm leaves out the other arm's receiver and thunk.
+# The arm leaves out the borrowed receiver and its thunk, which the client never calls.
 ARM_CUTS = {
-    "borrowed": rf"deliver_rope|receiver_slot_t<>::deliver\(|{ROPE_THUNK}",
     "owning": rf"deliver_borrowed|{SPAN_THUNK}",
 }
 # Frames the walk must reach on each arm, or the row fails.
 ANCHORS = {
-    "borrowed": (SPAN_THUNK, r"^tr::net::fwd_router_t::on_frame_impl\(",
-                 r"^tr::net::fwd_router_t::resolve_terminus\(",
-                 r"^tr::graph::op_resolver_t::resolve\("),
     "owning": (ROPE_THUNK, r"^tr::net::fwd_router_t::on_frame_rope_impl\(",
                r"^tr::net::fwd_router_t::resolve_terminus",
                r"^tr::graph::op_resolver_t::resolve\("),
