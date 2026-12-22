@@ -8,11 +8,11 @@ libtracer will have **C++, TypeScript, and (later) Rust** cores. Two ways to do 
 
 ## Decision
 
-**Each language ships its own native core. The language-agnostic conformance vectors under `tests/conformance/vectors/v1/` are the single source of truth, the C++ reference is *golden*, and every implementation is CI-gated against the same vectors — so drift is impossible to merge.**
+**Each language ships its own native core. The language-agnostic conformance vectors under `conformance/vectors/v1/` are the single source of truth, the C++ reference is *golden*, and every implementation is CI-gated against the same vectors — so drift is impossible to merge.**
 
 - **No FFI binds the cores.** TypeScript is a **pure-TS** codec (no WASM-of-C); Rust is a **native** core (no `libtracer-sys` FFI). This **supersedes issue #6**, which specified the Rust binding as `libtracer-sys` (FFI) + a safe wrapper.
-- **The vectors are the contract.** Each vector is `input.bin` + `expected.json` + `description.md`. Every core provides a small **conformance harness** — a CLI `<harness> <vectors-dir>` that decodes `input.bin`, round-trips (`encode(decode(input)) == input`), and emits **TAP** (one `ok`/`not ok` per vector). The contract is `tests/conformance/HARNESS.md`.
-- **A polyglot driver gates CI.** `tests/conformance/run-all.py` runs every registered harness over the shared vectors, prints an *impl × vector* matrix, and **exits non-zero on any divergence** (a fail, a missing vector, or two cores disagreeing). The reference README already declared "a TypeScript / Rust core is admissible if it conforms" — this turns that into an enforced gate.
+- **The vectors are the contract.** Each vector is `input.bin` + `expected.json` + `description.md`. Every core provides a small **conformance harness** — a CLI `<harness> <vectors-dir>` that decodes `input.bin`, round-trips (`encode(decode(input)) == input`), and emits **TAP** (one `ok`/`not ok` per vector). The contract is `conformance/HARNESS.md`.
+- **A polyglot driver gates CI.** `conformance/run-all.py` runs every registered harness over the shared vectors, prints an *impl × vector* matrix, and **exits non-zero on any divergence** (a fail, a missing vector, or two cores disagreeing). The reference README already declared "a TypeScript / Rust core is admissible if it conforms" — this turns that into an enforced gate.
 - **The C++ reference is golden.** When the wire changes, the C++ reference blesses new/updated vectors; every other core must then match them.
 
 ## Considered options

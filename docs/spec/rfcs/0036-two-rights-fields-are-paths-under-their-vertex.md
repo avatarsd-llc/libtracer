@@ -87,9 +87,9 @@ protocol is the wrong place to hold it.
 
 ADR-0020's 2026-08-10 erratum withdrew `OWNER@` and recorded that "real owner semantics remain
 open, and are an amendment". The core has had an owner since #905 all the same: the **empty
-local caller**, which `graph_t::acl_allows` (`core/src/graph.cpp:graph_t::acl_allows`) admits
+local caller**, which `graph_t::acl_allows` (`cpp/core/src/graph.cpp:graph_t::acl_allows`) admits
 before any resolver runs, and which no remote operation can spell. `write_ctx_t::is_local_owner`
-(`core/include/libtracer/vertex.hpp:write_ctx_t`) is how a door asks for it, and that header
+(`cpp/core/include/libtracer/vertex.hpp:write_ctx_t`) is how a door asks for it, and that header
 explains why there is no `OWNER@` sentinel. This RFC makes that owner the normative one.
 
 ### 2.4 RFC-0035 needs a rule for other parties' subscriptions
@@ -210,7 +210,7 @@ The owner, the empty caller context (§3.3), passes every row, as it passes ever
 **The subject an entry is admitted under.** An entry stores the subject of the write that admitted
 it: the append's writer, or the replace's writer for a replaced entry. This is the context the core
 already stores per edge (`subscriber_remote_t::caller`,
-`core/include/libtracer/subscriber.hpp:subscriber_remote_t`), so the rule costs no new state. That
+`cpp/core/include/libtracer/subscriber.hpp:subscriber_remote_t`), so the rule costs no new state. That
 subject is what the entry stands on afterwards. Each delivery into a local target needs WRITE on the
 target under it (ADR-0026's second gate), and READ on `v` that ends later is applied by clearing the
 entries admitted under that subject
@@ -274,27 +274,27 @@ inheritable ACEs on `/net` and `/net/<module>`, as it does today.
 
 Found with `git grep` on `origin/main` (`f3001401`) for `acl_right_t::SUBSCRIBE`, `CREATE`,
 `DELETE`, `READ_ACL`, `WRITE_ACL` and `WRITE_OWNER`, and for the ALLOW-only profile
-(`allow_only_policy_t`, `kAcceptsDeny`). Outside `core/src` the hits are tests and examples
-(`core/tests/acl_test.cpp`, `mount_hop_acl_test.cpp`, `payload_right_table_test.cpp`,
-`read_back_backend_test.cpp`, `security_acl_test.cpp`, `core/examples/acl_right_bits.cpp`), the
+(`allow_only_policy_t`, `kAcceptsDeny`). Outside `cpp/core/src` the hits are tests and examples
+(`cpp/core/tests/acl_test.cpp`, `mount_hop_acl_test.cpp`, `payload_right_table_test.cpp`,
+`read_back_backend_test.cpp`, `security_acl_test.cpp`, `cpp/core/examples/acl_right_bits.cpp`), the
 CHANGELOG, and one ESP-IDF README sentence. Four more places change with row 7 or row 5 without
 naming a retired right:
-- `core/tests/subtree_test.cpp`: its WRITE-without-CREATE case expects creation to be denied, and
+- `cpp/core/tests/subtree_test.cpp`: its WRITE-without-CREATE case expects creation to be denied, and
   that expectation inverts.
-- `core/tests/graph_seam_refusal_test.cpp`: it uses `payload_right_t`.
-- `core/tests/CMakeLists.txt`: it lists `payload_right_table_test`.
+- `cpp/core/tests/graph_seam_refusal_test.cpp`: it uses `payload_right_t`.
+- `cpp/core/tests/CMakeLists.txt`: it lists `payload_right_table_test`.
 - `tools/no_heap_baseline.json`: it lists the deleted functions' symbols.
 
 | # | Site | Today | After |
 | ---- | ---- | ---- | ---- |
-| 1 | `graph_t::admit_subscriber` (`core/src/graph.cpp`), the single admission step every subscribe door reaches (ADR-0049) | SUBSCRIBE on the producer | READ on the producer |
-| 2 | `field_surface_t::write_subscribers`, the `[N]` arm (`core/src/graph_fields.cpp`) | WRITE on `v`, before the payload is looked at | the owner passes; otherwise the caller must hold slot `N` **and** have READ on `v`. For a replace, row 1's READ is the same test, so it runs once |
+| 1 | `graph_t::admit_subscriber` (`cpp/core/src/graph.cpp`), the single admission step every subscribe door reaches (ADR-0049) | SUBSCRIBE on the producer | READ on the producer |
+| 2 | `field_surface_t::write_subscribers`, the `[N]` arm (`cpp/core/src/graph_fields.cpp`) | WRITE on `v`, before the payload is looked at | the owner passes; otherwise the caller must hold slot `N` **and** have READ on `v`. For a replace, row 1's READ is the same test, so it runs once |
 | 3 | `field_surface_t::read_acl` | READ_ACL for a whole read, READ for other shapes | READ for every shape. The ternary goes |
 | 4 | `field_surface_t::write_acl` | WRITE_ACL | `write_ctx_t::is_local_owner()`. No ACE walk and no resolver call |
 | 5 | `field_surface_t::write_children` | CREATE on `v` | WRITE on `v` |
 | 6 | `graph_t::find_or_create_ptr`, a missing level under a creation hook (RFC-0030 §7.2) | CREATE on the hooked parent | WRITE on the hooked parent |
-| 7 | `graph_t::write_impl`, `graph_t::declared_write_right` and the creator endpoint's `kRights` table (`core/src/transport_vertex.cpp`) | a vertex may map the written TLV's type to a right: `SPEC` to CREATE, `NAME` to WRITE (RFC-0014 Amendment 2) | WRITE for every value write. `payload_right_t`, the `rights` parameters, `declared_write_right` and `leading_type` are deleted. The node keeps its `:schema` catalog (RFC-0014 Amendment 3), which rides the same declaration |
-| 8 | `detail_acl::parse_acl_into` (`core/include/libtracer/security_acl.hpp`) | stores any u32 mask | refuses a mask with a bit outside `0x03` (§3.1). One more term in the condition that already refuses DENY and unknown flags |
+| 7 | `graph_t::write_impl`, `graph_t::declared_write_right` and the creator endpoint's `kRights` table (`cpp/core/src/transport_vertex.cpp`) | a vertex may map the written TLV's type to a right: `SPEC` to CREATE, `NAME` to WRITE (RFC-0014 Amendment 2) | WRITE for every value write. `payload_right_t`, the `rights` parameters, `declared_write_right` and `leading_type` are deleted. The node keeps its `:schema` catalog (RFC-0014 Amendment 3), which rides the same declaration |
+| 8 | `detail_acl::parse_acl_into` (`cpp/core/include/libtracer/security_acl.hpp`) | stores any u32 mask | refuses a mask with a bit outside `0x03` (§3.1). One more term in the condition that already refuses DENY and unknown flags |
 | — | DELETE, WRITE_OWNER | declared, gate nothing | the enumerators are removed |
 | — | the mount-hop gate, `fwd_router_t::fwd_op_right` | READ or WRITE by the frame's op | unchanged. A subscribe through a mount is a `FWD{WRITE}` and still needs WRITE at each connection vertex it crosses, as the 0.18.1 layout says |
 | — | `field_surface_t::write_settings` | the owner, or WRITE | unchanged. It already has the shape this RFC gives every field |
@@ -352,7 +352,7 @@ upgrade note in §7.
   Create-only and remove-only are no longer separately grantable through the ACL. A deployment
   that needs create-only refuses `NAME` from non-owners in the endpoint's admission filter, which
   sees the payload type and the writer's subject (§12 Q4).
-- **Vectors** (`tests/conformance/vectors/v1/acl/`):
+- **Vectors** (`conformance/vectors/v1/acl/`):
   - `acl/acl-aces` is **unchanged**. Its masks are `0x03` and `0x01`.
   - `acl/ace-duplicate-key` is **repaired in place**. The second `access_mask` value changes from
     `u16=0xFFFF` to `u16=0x0003` (READ|WRITE). The vector stays 84 bytes, and only its last two
@@ -364,13 +364,13 @@ upgrade note in §7.
     `u32=0x00000004` (the old SUBSCRIBE), and every reader must reject it. It is 65 bytes:
     `0A403D000A40390002000400747970650100010000020007007375626A65637401000600706565722D6102000B006163636573735F6D61736B0100040004000000`.
     The codec round-trips it. The refusal belongs to the reader and is bound per core
-    (`tests/conformance/HARNESS.md`), as for `ace-duplicate-key`.
+    (`conformance/HARNESS.md`), as for `ace-duplicate-key`.
   - `conn/remove-via-name` keeps its bytes. Its description stops saying "not `DELETE` (`0x10`)",
     because there is no DELETE right left to contrast with.
 - **C++ API.** `acl_right_t` keeps `READ` and `WRITE` only. `payload_right_t` and every `rights`
-  parameter of the registration calls are removed. This goes in `core/CHANGELOG.md`.
+  parameter of the registration calls are removed. This goes in `cpp/core/CHANGELOG.md`.
 - **Rust binding.** `structured::acl`'s reader refuses a mask outside `0x03`, and the `Ace` doc
-  comment lists two rights. This goes in `bindings/rust/CHANGELOG.md`.
+  comment lists two rights. This goes in `rust/CHANGELOG.md`.
 
 ## 7. Upgrading
 
@@ -531,9 +531,9 @@ text above already states each ruling, and this section records the question and
    that maps every link to one token. Rule 1: an owner-wired edge refuses a READ-only remote clear,
    replace and toggle. Rule 3: an edge whose stored context no longer resolves is owner-only. The
    same token is the same holder. This is a behavioural clause with no new bytes, so the conformance
-   instrument is a bound host test (`tests/conformance/HARNESS.md`) rather than a codec vector.
+   instrument is a bound host test (`conformance/HARNESS.md`) rather than a codec vector.
 2. **Vectors and Rust.** Repair `acl/ace-duplicate-key` and add `acl/ace-retired-bit`, both bound by
-   `core/tests/acl_test.cpp` and `bindings/rust/tests/conformance_vectors.rs`. Change the Rust
+   `cpp/core/tests/acl_test.cpp` and `rust/tests/conformance_vectors.rs`. Change the Rust
    reader and its CHANGELOG.
 3. **Docs.** Reference/05 §`0x0A` (the registry, the enforcement paragraph and the upgrade note),
    reference/02 (write-creates and the `[N]` table), reference/13 (formation, and the admin-vertex

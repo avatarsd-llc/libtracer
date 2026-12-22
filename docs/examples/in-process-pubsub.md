@@ -25,7 +25,7 @@ surface), then discovering the vertex shape via the `:schema` control read.
 
 ## Source
 
-```{literalinclude} /core/examples/in_process_pubsub.cpp
+```{literalinclude} /cpp/core/examples/in_process_pubsub.cpp
 :language: cpp
 :linenos:
 ```

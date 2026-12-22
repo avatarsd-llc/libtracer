@@ -1,6 +1,6 @@
 # C++ API reference
 
-The per-layer API reference for the **reference C++ implementation** (`core/`).
+The per-layer API reference for the **reference C++ implementation** (`cpp/core/`).
 Each page pairs a usage narrative — what the module is for, how it is used, and
 what goes wrong — with the declarations rendered from the headers themselves.
 For the cross-cutting view see the **[interface map](interface-map.md)**; for the page
@@ -10,7 +10,7 @@ wire, the **[bit-level walkthrough](wire-format-bits.md)**.
 Pages are ordered by dependency, which is also the layer order: the cross-cutting
 taxonomy and configuration first, then L0 up to the transport plane. Which namespace
 holds each layer, and which way dependencies may point, is stated once in
-[`core/STYLE.md` §Namespaces](https://github.com/avatarsd-llc/libtracer/blob/main/core/STYLE.md#namespaces--mirror-the-layer-model).
+[`cpp/core/STYLE.md` §Namespaces](https://github.com/avatarsd-llc/libtracer/blob/main/cpp/core/STYLE.md#namespaces--mirror-the-layer-model).
 
 This reference describes the C++ implementation. What an implementation in any
 language must do is [the specification](../spec/index.md); the
@@ -83,8 +83,8 @@ Each module has its own page in the sidebar, grouped by layer:
 
 The diagram draws dispatch as a box because it is a distinct *function*: fan-out to an
 edge set and the colon-field write plane. It is not a module of its own. Both
-live in the graph module — `graph_t::fan_out` (`core/src/graph.cpp:graph_t::fan_out`) and
-`graph_t::field_write` (`core/src/graph_fields.cpp:graph_t::field_write`, the colon-field unit) — so [graph](graph.md) is the page
+live in the graph module — `graph_t::fan_out` (`cpp/core/src/graph.cpp:graph_t::fan_out`) and
+`graph_t::field_write` (`cpp/core/src/graph_fields.cpp:graph_t::field_write`, the colon-field unit) — so [graph](graph.md) is the page
 that documents them, and there is no `dispatcher` source file to look for.
 
 At the standard level the split is real: `dispatcher` is one of the **required modules**
@@ -107,9 +107,9 @@ Read a module page for the contract and an example for the shape of the call.
 Each page carries two descriptions of the same interface, and only one of them is
 authoritative. The hand-written `## Interface` sketch is a reading aid: it names the
 calls in the order a reader meets them and can lag the header. The `## API reference`
-block below it is generated — `docs/conf.py` runs `doxygen core/Doxyfile` at build time
+block below it is generated — `docs/conf.py` runs `doxygen cpp/core/Doxyfile` at build time
 and Breathe renders the resulting XML in place — so it is the declaration as the compiler
-sees it and cannot drift from `core/`. When the two disagree, the generated block is right.
+sees it and cannot drift from `cpp/core/`. When the two disagree, the generated block is right.
 
 ```{toctree}
 :caption: Cross-cutting

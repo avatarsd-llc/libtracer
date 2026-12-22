@@ -18,7 +18,7 @@ The user-facing surface becomes ordinary graph writes — subscribe an input end
 **Staged** to keep the tested data path live throughout:
 
 1. **Stage 1 — shell over the live path.** Transports/connections appear as `/` vertices (`:settings`, `await` up/down, `:children[]`-created per [ADR-0017](0017-in-band-vertex-creation-controller-orchestration.md)) while `bridge_t` still carries the bytes. Proves the vertex model with **zero regression risk** to the TSan-clean path. (Prerequisite: the `:children[]` SPEC creation sub-issue [#82](https://github.com/avatarsd-llc/libtracer/issues/82).)
-2. **Stage 2 — the flip.** Relocate egress into `forward` and ingress into `receive`; retire `bridge_t`'s public surface. Public API change → `core/CHANGELOG.md` note.
+2. **Stage 2 — the flip.** Relocate egress into `forward` and ingress into `receive`; retire `bridge_t`'s public surface. Public API change → `cpp/core/CHANGELOG.md` note.
 
 ## Considered options
 

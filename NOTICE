@@ -14,8 +14,8 @@ The libtracer protocol specification (under docs/spec/) is licensed
 separately under the Creative Commons Attribution 4.0 International
 License (CC BY 4.0). See docs/spec/LICENSE.
 
-Example code (under examples/) is dedicated to the public domain under
-Creative Commons Zero v1.0 Universal (CC0 1.0). See examples/LICENSE.
+Example code (under cpp/core/examples/) is dedicated to the public domain under
+Creative Commons Zero v1.0 Universal (CC0 1.0). See cpp/core/examples/LICENSE.
 
 "libtracer" is a trademark of avatarsd LLC. See TRADEMARKS.md for the
 trademark policy. The trademark is not granted under the Apache License.

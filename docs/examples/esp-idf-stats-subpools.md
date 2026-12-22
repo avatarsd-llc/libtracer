@@ -24,7 +24,7 @@ sub-pool's census as one `SETTINGS` block of `NAME` / u64 pairs.
 
 ## Source
 
-```{literalinclude} /integrations/esp-idf/examples/concepts/stats_subpools/main/app_main.cpp
+```{literalinclude} /cpp/integrations/esp-idf/examples/concepts/stats_subpools/main/app_main.cpp
 :language: cpp
 :linenos:
 ```
@@ -32,7 +32,7 @@ sub-pool's census as one `SETTINGS` block of `NAME` / u64 pairs.
 ## Build and run
 
 ```console
-$ cd integrations/esp-idf/examples/concepts/stats_subpools
+$ cd cpp/integrations/esp-idf/examples/concepts/stats_subpools
 $ idf.py set-target esp32c6 build
 $ idf.py flash monitor        # board-only
 ```

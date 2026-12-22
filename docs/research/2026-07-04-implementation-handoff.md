@@ -14,7 +14,7 @@ Nine PRs, landed in one autonomous solo-maintainer session (branch → PR → CI
 
 | PR | Wave | What it did | Validation |
 | --- | --- | --- | --- |
-| #199 | 0b | **Cortex-M0 ≤16 KB footprint sentinel** — `tools/cortexm0_footprint.py` + `core/tests/footprint/sentinel_node.cpp` + `.github/workflows/footprint-cortexm0.yml`. **Warn-mode**: the P0 node measures ~16.9 KiB, ~0.9 KiB over 16 KiB (`std::pmr` soft-float via the arena decoder ~2.7 KiB + CRC tables ~1.5 KiB). The referee for the ADR-0047 compile-time doctrine. | built + measured w/ arm-none-eabi 14.3 |
+| #199 | 0b | **Cortex-M0 ≤16 KB footprint sentinel** — `tools/cortexm0_footprint.py` + `cpp/core/tests/footprint/sentinel_node.cpp` + `.github/workflows/footprint-cortexm0.yml`. **Warn-mode**: the P0 node measures ~16.9 KiB, ~0.9 KiB over 16 KiB (`std::pmr` soft-float via the arena decoder ~2.7 KiB + CRC tables ~1.5 KiB). The referee for the ADR-0047 compile-time doctrine. | built + measured w/ arm-none-eabi 14.3 |
 | #200 | 0c | **Docs-drift batch** — bindings/README vs ADR-0028 (native cores, not wrappers); ROS 2 GPU overclaim → roadmap; stale conformance-harness core counts (2→3, de-numbered "12"); `scripts/`→`tools/` straggler in a `.c`. | — |
 | #201 | 0e | **Many-core contention benches** — `bench_fanout_clone_storm` (segment-refcount cacheline contention: aggregate saturates ~30–56 M ops/s, no core scaling), `bench_await_wakeup_storm` (await/cv fan-in: write cost 0.47→26 µs at 1→128 waiters). Diagnostic, NOT in the perf gate. | TSan-clean |
 | #202 | 1 | **`tr::wire::key_view_t`** (`key_view.hpp`) — extracted the canonical-key NAME navigation open-coded ~7× in `graph.cpp` (last-segment, parent, ancestor/child, level-split). Behavior-preserving. | 27 tests + ASan + Doxygen + a dedicated `key_view_test` |
@@ -39,16 +39,16 @@ Nine PRs, landed in one autonomous solo-maintainer session (branch → PR → CI
   `::operator delete (` — 14 adds a space, 18 rejects it). Hand-fix from the CI
   log, or `pip install clang-format` (ships 18+). Do not trust local 14 on
   `operator new/delete`.
-- **Validation gauntlet for any `core/` change** (run locally before pushing,
+- **Validation gauntlet for any `cpp/core/` change** (run locally before pushing,
   wait for CI green before an `--admin` merge):
-  `cmake --build core/build` + `ctest` (27) · ASan+UBSan (`-fsanitize=address,undefined`)
+  `cmake --build cpp/core/build` + `ctest` (27) · ASan+UBSan (`-fsanitize=address,undefined`)
   · TSan on the threaded refcount tests (`substrate|graph|fwd_fanout|subtree`)
   · conformance vectors · `python3 tools/cortexm0_footprint.py` (arm-none-eabi at
   `~/.local/share/stm32cube/bundles/gnu-tools-for-stm32/14.3.1+st.2/bin`).
 - **Any target that lists core `src/*.cpp` explicitly must include new core
-  files.** Not just `core/CMakeLists.txt` — also
-  `integrations/esp-idf/libtracer/CMakeLists.txt` (`LIBTRACER_SRCS`) and
-  `core/tests/CMakeLists.txt` (`substrate_test_no_atomic`) and
+  files.** Not just `cpp/core/CMakeLists.txt` — also
+  `cpp/integrations/esp-idf/libtracer/CMakeLists.txt` (`LIBTRACER_SRCS`) and
+  `cpp/core/tests/CMakeLists.txt` (`substrate_test_no_atomic`) and
   `tools/cortexm0_footprint.py` (`REQUIRED_MODULES`). CI (esp-idf, the no-atomic
   test, the footprint job) will catch a miss, but it is a wasted round-trip.
 - **One focused unit per PR.** Do not fragment a coherent ADR into out-of-order
@@ -63,7 +63,7 @@ work it referees; rope-aware decode (W2) precedes rope delivery (W3); `key_view`
 ### 3.1 L0 module-set remainder (ADR-0047 §2) — continues #207
 
 #207 landed the mechanism: `segment_t.btag` (inherited from the backend like
-`space`), `mem::destroy_dispatch` (`core/src/backend_set.cpp`) — a tag `switch`
+`space`), `mem::destroy_dispatch` (`cpp/core/src/backend_set.cpp`) — a tag `switch`
 to a devirtualized (`final`-class, qualified) direct call per linked backend, with
 the virtual `destroy` as the `default:` fallback (so it is byte-identical to the
 old `backend->destroy` for every backend). `heap_backend_t` is now public in

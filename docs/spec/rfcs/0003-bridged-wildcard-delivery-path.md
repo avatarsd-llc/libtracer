@@ -65,7 +65,7 @@ A concrete (non-wildcard) subscription needs no delivery-path child — the subs
 A bridge that sheds and re-attaches `ROUTER` ([07-host-embedding.md](../../reference/07-host-embedding.md) §cycle handling) MUST preserve the `NAME "to"` delivery-path child end-to-end (alongside `origin_peer_id`), so the concrete path survives multi-hop delivery.
 
 ### E. Conformance
-New vectors under `tests/conformance/vectors/v1/wildcard-delivery/`: (1) a `ROUTER`-wrapped delivery to a wildcard subscriber carrying the matched concrete `PATH`; (2) round-trip preservation of the `NAME "to"` child across a shed/re-attach; (3) a non-wildcard subscription delivery with **no** `NAME "to"` child. `docs/spec/v1.md` §4 references this category once §3 incorporates `reference/05`.
+New vectors under `conformance/vectors/v1/wildcard-delivery/`: (1) a `ROUTER`-wrapped delivery to a wildcard subscriber carrying the matched concrete `PATH`; (2) round-trip preservation of the `NAME "to"` child across a shed/re-attach; (3) a non-wildcard subscription delivery with **no** `NAME "to"` child. `docs/spec/v1.md` §4 references this category once §3 incorporates `reference/05`.
 
 ## Compatibility
 

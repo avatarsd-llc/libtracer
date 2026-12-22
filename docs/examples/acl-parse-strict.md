@@ -43,7 +43,7 @@ does.
 
 ## Source
 
-```{literalinclude} /core/examples/acl_parse_strict.cpp
+```{literalinclude} /cpp/core/examples/acl_parse_strict.cpp
 :language: cpp
 :linenos:
 ```

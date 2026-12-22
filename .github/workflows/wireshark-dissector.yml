@@ -5,7 +5,7 @@
 #
 # The dissector is a debugging tool, not a conforming core — but it decodes the
 # same wire bytes, so it is held to the same corpus: it must decode every frame
-# under tests/conformance/vectors/v1/ to agree with each vector's expected.json,
+# under conformance/vectors/v1/ to agree with each vector's expected.json,
 # verify the trailer CRCs, and flag the reserved-bit reject vectors as INVALID.
 # The harness drives the ACTUAL Lua file (via its --decode-json CLI), so there is
 # no separate reimplementation to drift.
@@ -25,7 +25,7 @@ on:
   pull_request:
     paths:
       - 'tools/wireshark/**'
-      - 'tests/conformance/vectors/**'
+      - 'conformance/vectors/**'
       - '.github/workflows/wireshark-dissector.yml'
 
 jobs:

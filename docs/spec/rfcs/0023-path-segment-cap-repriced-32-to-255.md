@@ -31,9 +31,9 @@ SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
 > for, and on acceptance RFC-0019's status becomes **superseded** (by this RFC). Its verified
 > groundwork is inherited, not re-litigated: the unit-pin erratum (already landed —
 > `docs/reference/03-addressing.md:30-34`, `docs/reference/05-protocol-tlvs.md:275-279`), the
-> audit that `kMaxSegments` sizes nothing in `core/` (its §6.2, re-verified below), the
+> audit that `kMaxSegments` sizes nothing in `cpp/core/` (its §6.2, re-verified below), the
 > conformance-corpus census (its §6.1), and the bindings audit (its §6.5, re-verified in §5.6 — RFC-0019's TypeScript
-> finding still holds: the literal 32 is at `bindings/typescript/packages/client/src/tlv.ts:125`).
+> finding still holds: the literal 32 is at `typescript/packages/client/src/tlv.ts:125`).
 
 ---
 
@@ -42,7 +42,7 @@ SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
 Replace the normative "segment limit 32" with **"segment limit 255"** everywhere it is stated —
 `docs/spec/v1.md:58` and `:95`, `docs/reference/03-addressing.md:35`,
 `docs/reference/05-protocol-tlvs.md:280` and `:358` — and reprice
-`kMaxSegments` (`core/include/libtracer/path.hpp:35`) and the bindings' mirrors to match.
+`kMaxSegments` (`cpp/core/include/libtracer/path.hpp:35`) and the bindings' mirrors to match.
 
 The value is not asserted; it falls out of three prices computed in §4 from the spec's own
 encoding and the RAM record:
@@ -55,7 +55,7 @@ encoding and the RAM record:
    dimension in an implementation, a dissector, or a tool stays one byte, matching RFC-0018's
    per-segment `u8` length field (all per-segment quantities single-byte).
 3. **The RAM price of 255 on an rv32-class bounded node is ≤ 1 KB, optional, and byte-symmetric**
-   (§4.4): nothing in `core/` is dimensioned by segment count, so the only buffer the cap sizes
+   (§4.4): nothing in `cpp/core/` is dimensioned by segment count, so the only buffer the cap sizes
    is a receiver's *optional* per-segment index table — ~4 B × 255 ≈ 1020 B, the same order as
    the 1024-byte path payload it indexes.
 
@@ -115,12 +115,12 @@ records the addressing bounds as the named, ratified exception (§9).
 
 ## 3. What this RFC does **not** do
 
-- **Not touched:** `kMaxPathBytes = 1024` (`core/include/libtracer/path.hpp:33`) — the byte cap
+- **Not touched:** `kMaxPathBytes = 1024` (`cpp/core/include/libtracer/path.hpp:33`) — the byte cap
   stays, in the unit the 2026-07-31 erratum pinned (the PATH TLV's `length` field). It remains
   the dominant bound for realistically named paths (§4.2).
 - **Not touched:** `kMaxSegmentBytes = 64` (`path.hpp:31`) — RFC-0018's `u8` field width.
 - **Not touched:** `kMaxFieldDepth = 8` (`path.hpp:37`) — a different axis.
-- **Not touched:** `kMountPeekMax` (`core/include/libtracer/fwd_frame_view.hpp:95`) — the mount
+- **Not touched:** `kMountPeekMax` (`cpp/core/include/libtracer/fwd_frame_view.hpp:95`) — the mount
   *width* lift is [#523](https://github.com/avatarsd-llc/libtracer/issues/523)'s own train, second
   per the 2026-07-30 sequencing ruling. §4.5 verifies this RFC does not move its buffers.
 - **Not decided here:** RFC-0018's body-grammar change. §4.2 prices both encodings; the packed
@@ -199,23 +199,23 @@ Three readings matter:
 
 ### 4.4 The rv32 buffer price — what 255 actually costs a bounded node
 
-Verified against `core/` at `549ec0d`, inheriting and re-running RFC-0019 §6.2's audit:
+Verified against `cpp/core/` at `549ec0d`, inheriting and re-running RFC-0019 §6.2's audit:
 
-- **Nothing in `core/` is dimensioned by `kMaxSegments`.** The one cap-sized scratch is
-  `core/src/fwd_router.cpp:63` — `kMaxSegmentBytes × kMountPeekMax` = 256 B of stack — keyed to
+- **Nothing in `cpp/core/` is dimensioned by `kMaxSegments`.** The one cap-sized scratch is
+  `cpp/core/src/fwd_router.cpp:63` — `kMaxSegmentBytes × kMountPeekMax` = 256 B of stack — keyed to
   segment *bytes* and mount *width*, both untouched here.
 - **Worst-case path storage is byte-governed and does not move**: a `path_t` payload is ≤ 1024 B
-  at cap 32 and ≤ 1024 B at cap 255 (`core/src/path.cpp:99`), and the parse-time reserve guard
+  at cap 32 and ≤ 1024 B at cap 255 (`cpp/core/src/path.cpp:99`), and the parse-time reserve guard
   (`path.cpp:86`) stays keyed to `kMaxPathBytes`. The rv32 RAM census figure for stored paths is
   unchanged **by construction**.
 - **The C stack no longer sees depth.** RFC-0019 §6.2 found four wire-reachable recursive subtree
   walks (up to 208 B/level — 32 → 255 would have been +46 KB of worst-case stack). All four are
   now O(1)-memory iterative ascents via `vertex_t::for_each_descendant`
-  (`core/include/libtracer/vertex.hpp:1362`; sites `core/src/graph.cpp:398`, `:518`, `:614`,
+  (`cpp/core/include/libtracer/vertex.hpp:1362`; sites `cpp/core/src/graph.cpp:398`, `:518`, `:614`,
   `:767`; [#690](https://github.com/avatarsd-llc/libtracer/issues/690), fixed by #692) — no
   auxiliary storage, nothing to fail. The prerequisite RFC-0019 flagged is already satisfied.
 - **Decode state is resource-keyed, not count-keyed**: terminus decode draws per-open-level nodes
-  from the injected block source (RFC-0006; `core/include/libtracer/grammar.hpp:209-218`,
+  from the injected block source (RFC-0006; `cpp/core/include/libtracer/grammar.hpp:209-218`,
   [ADR-0065](../../adr/0065-failable-allocation-gets-its-own-seam-block-source.md)), and a bounded
   node runs it over an [ADR-0067](../../adr/0067-bounded-recycling-source-and-per-owner-topology.md)
   `pool_source_t` slab. A deeper path costs more *draws from an injected budget*, never a bigger
@@ -235,7 +235,7 @@ What the cap then actually sizes is the **optional receiver-side per-segment ind
 one path pays at most one path-budget again, whether drawn from a slab or laid out statically. On
 the RAM record that is affordable and honest: ADR-0067's census traced a Cortex-M0 sentinel's
 `.bss` to the C runtime, not this library ("libtracer's own static RAM is approximately zero"),
-and this RFC keeps it so — `core/` holds no such table, so the reference implementation's static
+and this RFC keeps it so — `cpp/core/` holds no such table, so the reference implementation's static
 delta is **zero by construction**. 512 would double the optional table for a value that also
 needs u16 counters and is encoding-pinned; 255 is where the u8 line and the ~1 path-budget line
 coincide.
@@ -249,7 +249,7 @@ turns out not to price anything, which is itself a result:
   (≤ 1024 B body + ≤ 6 B header each) — segment count does not appear in the frame's worst case,
   before or after this RFC.
 - The forward hop's stack heads are structural, not depth-keyed: `kFwdHead1Cap = 64`
-  (`core/include/libtracer/fwd_frame_view.hpp:617`) is FWD header + op + shrunk-dst header;
+  (`cpp/core/include/libtracer/fwd_frame_view.hpp:617`) is FWD header + op + shrunk-dst header;
   `kFwdSrcHdrCap = 6` (`fwd_frame_view.hpp:628`) is deliberately a *header-only* bound after the
   synthetic-limit incident recorded in its own comment; and `kFwdMaxIov = 9`
   (`fwd_frame_view.hpp:660`) is counted from the emit sequence with the mount as **one span** —
@@ -315,30 +315,30 @@ enforce; resolver enforces child-type; count/length bound where constructed or a
 > - **Depth is capped by the route, and the route by its bytes.** A `FWD` frame's `dst` names
 >   every hop and is consumed monotonically, so a delivery travels exactly as far as its explicit
 >   source route — segment count ≤ **255** ([RFC-0023](0023-path-segment-cap-repriced-32-to-255.md);
->   `kMaxSegments`, `core/include/libtracer/path.hpp:35`), and for realistically named mounts the
+>   `kMaxSegments`, `cpp/core/include/libtracer/path.hpp:35`), and for realistically named mounts the
 >   1024-byte PATH budget binds first (≈ 30–50 hops at 3-segment mount runs).
 
 ### 5.6 Code (reference implementation, after acceptance)
 
-- `core/include/libtracer/path.hpp:35` — `kMaxSegments = 255`, comment gains the RFC pointer and
-  the min(255, byte-derived) note. The check at `core/src/path.cpp:97` and everything around it is
+- `cpp/core/include/libtracer/path.hpp:35` — `kMaxSegments = 255`, comment gains the RFC pointer and
+  the min(255, byte-derived) note. The check at `cpp/core/src/path.cpp:97` and everything around it is
   untouched; `segments_` already counts in a `std::size_t`.
-- **Rust** — `MAX_SEGMENTS = 255` (`bindings/rust/src/tlv_builders.rs:25`; checks at
+- **Rust** — `MAX_SEGMENTS = 255` (`rust/src/tlv_builders.rs:25`; checks at
   `tlv_builders.rs:256`, `src/path.rs:53`). The **decode-side** check at `src/path.rs:89` (an
   already-parsed `&Tlv`, reached from `fwd_dst_path` / `fwd_src_path` /
   `subscriber_target_path`) is misplaced per `reference/05:284-298` ("the codec does not enforce,
   and is not expected to") and was RFC-0019 §10(b)'s live-regression finding: an accumulated `src`
   return route is legal at any byte-reachable depth. Reprice it to 255 **and** file its relocation
   to the resolver tier as a named follow-up; the 33-segment `TooManySegments` case at
-  `bindings/rust/tests/conformance_vectors.rs:257` inverts into a must-accept, and a 256-segment
+  `rust/tests/conformance_vectors.rs:257` inverts into a must-accept, and a 256-segment
   must-reject takes its place. `MAX_SEGMENTS` stays exported (`src/lib.rs:56`) — value change is
-  a semver-visible constant change, noted in `bindings/rust/CHANGELOG.md`.
+  a semver-visible constant change, noted in `rust/CHANGELOG.md`.
 - **TypeScript** — the client validates the per-segment 64-byte rule
-  (`bindings/typescript/packages/client/src/tlv.ts:25,102`) and carries the literal 32-segment
+  (`typescript/packages/client/src/tlv.ts:25,102`) and carries the literal 32-segment
   check RFC-0019 §6.5 reported, still in place at `tlv.ts:125`; it has **no 1024-byte check at
   all**. This train reprices the existing 32 → 255 and adds the missing 1024-byte encode-time
-  check, and lands in `bindings/typescript/*/CHANGELOG.md`.
-- `core/CHANGELOG.md` notes the constant change (public header).
+  check, and lands in `typescript/*/CHANGELOG.md`.
+- `cpp/core/CHANGELOG.md` notes the constant change (public header).
 
 ### 5.7 Conformance vectors
 
@@ -434,7 +434,7 @@ Labelled per the standing rule (a quantitative claim names its instrument or is 
 
 ## 11. What would falsify this RFC
 
-1. **A count-keyed resource surfaces.** If any array, reserve, or table in `core/`, a binding, or
+1. **A count-keyed resource surfaces.** If any array, reserve, or table in `cpp/core/`, a binding, or
    the dissector turns out dimensioned by `kMaxSegments`, §4.4's "zero by construction" fails and
    the price must be re-run. *Check:* `grep -rn kMaxSegments MAX_SEGMENTS`, ASan at depth 204.
 2. **RFC-0018 is rejected.** Then 255 is permanently byte-shadowed (204 binds forever) and the

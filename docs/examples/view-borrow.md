@@ -28,7 +28,7 @@ segment. Both hand back a `view_t`; only one keeps the pointer.
 
 ## Source
 
-```{literalinclude} /core/examples/view_borrow.cpp
+```{literalinclude} /cpp/core/examples/view_borrow.cpp
 :language: cpp
 :linenos:
 ```

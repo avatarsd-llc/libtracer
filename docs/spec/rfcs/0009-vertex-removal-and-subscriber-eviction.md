@@ -87,16 +87,16 @@ an edge that can only ever *add* is not a control plane.
 
 The mesh testbed ([#408](https://github.com/avatarsd-llc/libtracer/issues/408))
 turned the abstract gap into three executable observations, each now a documented
-xfail in `tests/testbed/README.md`:
+xfail in `cpp/tests/testbed/README.md`:
 
 - **Link state never falls.** `set_link_state(name, true)` is called exactly once,
-  at creation (`core/src/transport_vertex.cpp`). Kill a node and its peers'
+  at creation (`cpp/core/src/transport_vertex.cpp`). Kill a node and its peers'
   `/net/<conn>` still reads **up**, forever.
-- **There is no reconnect anywhere** — `core/include/libtracer/transport_tcp.hpp`
+- **There is no reconnect anywhere** — `cpp/core/include/libtracer/transport_tcp.hpp`
   states it outright: *"Reconnect is out of scope."*
 - **There is no child removal, so a failed link cannot even be recreated under its
   own name.** `make_connection` rejects a duplicate NAME with `PATH_IN_USE`
-  (`core/src/transport_vertex.cpp`), and nothing can release it. Recovery requires
+  (`cpp/core/src/transport_vertex.cpp`), and nothing can release it. Recovery requires
   inventing a **new name** — which means a node's addresses drift with its failure
   history. That is the sharpest argument here: **without removal, stable-identity
   reconnection is impossible**, and identity ([#406](https://github.com/avatarsd-llc/libtracer/issues/406))
@@ -288,7 +288,7 @@ and only its resolvability changes.
 
 **This shape already ships.** `vertex_t::clear_edge` retires a *subscriber slot*
 exactly this way — `subs_[idx].active = false`, in place, allocation and index
-untouched (`core/include/libtracer/vertex.hpp`). §B generalizes a pattern the
+untouched (`cpp/core/include/libtracer/vertex.hpp`). §B generalizes a pattern the
 codebase already trusts on its hot path; it does not invent one.
 
 **Memory is not reclaimed, and that is the honest trade.** A device that retires
@@ -402,7 +402,7 @@ on." The grill rejected that on evidence:
   **It is not in use.** The transport plane emits a **`VALUE`**
   (`transport_vertex.cpp` `link_state_value`); `TRANSPORT_DOWN` appears only in
   `error.hpp`'s enum and switches and **is never emitted**; and the sole
-  `type_t::STATUS` emit in `core/` (`op_resolve_walk.hpp`) is the FWD error-**reply**
+  `type_t::STATUS` emit in `cpp/core/` (`op_resolve_walk.hpp`) is the FWD error-**reply**
   wrapper, not a delivery. The pattern the draft generalised from does not exist —
   `reference/02:411` is itself a phantom, and building a new normative surface on
   it would have made a second one. (The middle clause — *"is never emitted"* — stopped
@@ -432,7 +432,7 @@ at all is out of scope (§Discussion 5).
 ### D. Subscriber eviction — settle what already ships
 
 **Eviction is not missing.** An indexed write to `:subscribers[N]` already clears
-the slot (`core/src/graph.cpp` → `vertex_t::clear_edge`), gated on `WRITE`, with
+the slot (`cpp/core/src/graph.cpp` → `vertex_t::clear_edge`), gated on `WRITE`, with
 RFC-0005 listener bookkeeping maintained. `reference/05` already documents the
 surface. This RFC settles the two things that are genuinely unsettled.
 
@@ -549,11 +549,11 @@ and dereferenceable (§B.1). Operations through them behave per §C.
 | `docs/reference/05-protocol-tlvs.md` | STATUS §Where-it-appears: the eviction sentinel per §D.1; `DELETE` bit reserved-unused per §A.2 |
 | `docs/reference/07-host-embedding.md` | connection teardown per §E.2 |
 | `docs/spec/rfcs/0005-subtree-subscriptions.md` | §E: mark the deferred child-removal point resolved here |
-| `core/include/libtracer/graph.hpp`, `core/src/graph.cpp` | `retire()`; `find` excludes retired; `:children[]` excludes retired; §D.1 sentinel fix |
-| `core/include/libtracer/vertex.hpp` | the retired flag (beside `subs_[].active`) |
-| `core/include/libtracer/transport_vertex.hpp`, `core/src/transport_vertex.cpp` | §E.2 teardown |
-| `tests/conformance/vectors/v1/` | new vectors (below) |
-| `core/CHANGELOG.md` | the public-API additions |
+| `cpp/core/include/libtracer/graph.hpp`, `cpp/core/src/graph.cpp` | `retire()`; `find` excludes retired; `:children[]` excludes retired; §D.1 sentinel fix |
+| `cpp/core/include/libtracer/vertex.hpp` | the retired flag (beside `subs_[].active`) |
+| `cpp/core/include/libtracer/transport_vertex.hpp`, `cpp/core/src/transport_vertex.cpp` | §E.2 teardown |
+| `conformance/vectors/v1/` | new vectors (below) |
+| `cpp/core/CHANGELOG.md` | the public-API additions |
 
 ## Compatibility
 
@@ -759,7 +759,7 @@ the same correction; this erratum settles the two copies that live here.
 the transport plane already did that. It still does not: link state is delivered as a **`VALUE`**
 (`transport_vertex.cpp`'s `link_state_value`), exactly as this RFC found. #929 changed a
 **reply** — the FWD terminus's `kind=ERROR` answer to an operation, which is the *other* thing the
-same §C.4 bullet already distinguishes (*"the sole `type_t::STATUS` emit in `core/`
+same §C.4 bullet already distinguishes (*"the sole `type_t::STATUS` emit in `cpp/core/`
 (`op_resolve_walk.hpp`) is the FWD error-**reply** wrapper, not a delivery"*). Read the two
 sentences as *"never delivered in place of a VALUE"* and they remain accurate — that is the
 load-bearing half, and it is the half the rejection rests on.

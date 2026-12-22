@@ -9,7 +9,7 @@ body under the default binding and **skips** under `reclaim_strict_t`, printing
 `skipped: this build forbids unsubscribing from inside a delivery` and passing. The policy is
 a build-time type rather than a CMake option ([ADR-0068](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0068-build-configuration-is-plain-cpp-config-header.md)),
 so the target is always built and always linked — it follows the binding with `if constexpr`,
-exactly as `core/tests/reclaim_test.cpp` does for its own re-entrant cases. Every other
+exactly as `cpp/core/tests/reclaim_test.cpp` does for its own re-entrant cases. Every other
 example on this site applies to both policies.
 :::
 
@@ -54,7 +54,7 @@ Amendment 1).
 
 ## Source
 
-```{literalinclude} /core/examples/sub_unsubscribe_from_dispatch.cpp
+```{literalinclude} /cpp/core/examples/sub_unsubscribe_from_dispatch.cpp
 :language: cpp
 :linenos:
 ```

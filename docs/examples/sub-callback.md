@@ -33,7 +33,7 @@ delivery contract that follows from it. `subscribe(src, callable)` returns a
 
 ## Source
 
-```{literalinclude} /core/examples/sub_callback.cpp
+```{literalinclude} /cpp/core/examples/sub_callback.cpp
 :language: cpp
 :linenos:
 ```

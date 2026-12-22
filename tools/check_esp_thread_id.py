@@ -39,7 +39,7 @@ semaphores and none of them consults the pthread registry. Only ``pthread_self``
 
 Usage::
 
-    tools/check_esp_thread_id.py --build-dir integrations/esp-idf/examples/full_node/build
+    tools/check_esp_thread_id.py --build-dir cpp/integrations/esp-idf/examples/full_node/build
     tools/check_esp_thread_id.py --build-dir build --nm riscv32-esp-elf-nm
 
 Intended for a CHIP-target image. Do not run it against the ``linux`` target: there

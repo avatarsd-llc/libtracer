@@ -227,7 +227,7 @@ tr::graph::result_t<void> publish(tr::graph::graph_t& g, tr::graph::vertex_handl
 // publish(g, imu, encode_imu(sample, imu_record_t));
 ```
 
-`core/tests/structured_record_test.cpp` compiles this example and checks it: the record writes, reads back byte-identical, reaches a subscriber as one delivery, and the same children under `POINT` are refused.
+`cpp/core/tests/structured_record_test.cpp` compiles this example and checks it: the record writes, reads back byte-identical, reaches a subscriber as one delivery, and the same children under `POINT` are refused.
 
 A subscriber walks the children iteratively (per [01-data-format.md](01-data-format.md) §iterative parsing) and extracts fields by NAME match. This is **self-describing on the wire**: if the IMU record gains a `mag` field, subscribers built against the older layout ignore it and subscribers built against the newer one read it.
 

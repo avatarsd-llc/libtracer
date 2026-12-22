@@ -22,7 +22,7 @@ separate `libtracer_quic` module, msquic-backed).
 A transport accepts a complete frame's bytes — a `FWD` frame — and emits them; inbound frames
 arrive on the installed sink, which may fire on an internal transport thread. Framing
 below the TLV is the transport's own business: a datagram kind needs none, a stream
-kind adds a `u32-LE length ++ frame` record (`core/include/libtracer/transport_tcp.hpp`),
+kind adds a `u32-LE length ++ frame` record (`cpp/core/include/libtracer/transport_tcp.hpp`),
 a CAN kind fragments and reassembles.
 
 The reference catalog describes the same shape — a small callback-based seam, one
@@ -52,7 +52,7 @@ A transport that can hand up *owning* frames implements the rope-receiver seam
 view delivery](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0042-refcounted-receiver-seam-view-delivery.md),
 generalized to ropes by [ADR-0053 — lazy rope-backed decode, view partial-path
 routing](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0053-lazy-rope-backed-decode-view-partial-path-routing.md)):
-it overrides `delivers_ropes()` (`core/include/libtracer/transport.hpp:transport_t::delivers_ropes`) and
+it overrides `delivers_ropes()` (`cpp/core/include/libtracer/transport.hpp:transport_t::delivers_ropes`) and
 delivers each inbound frame as a `rope_t` of refcounted links over segments drawn
 from a host-injected `mem_backend_t`. A contiguous frame is the single-link case; a
 scattered one — a CAN reassembly group, a fragmented WebSocket message — crosses the
@@ -61,7 +61,7 @@ the borrowed span dies when the callback returns, so a receiver that must outliv
 the callback needs this tier.
 
 There is deliberately no adapter that wraps a borrowed span into a rope; such a rope's
-refcounts would lie about lifetime. `fwd_router_t::add_child` (`core/src/fwd_router.cpp:fwd_router_t::add_child`)
+refcounts would lie about lifetime. `fwd_router_t::add_child` (`cpp/core/src/fwd_router.cpp:fwd_router_t::add_child`)
 therefore branches on the link's declared capability and installs exactly one sink —
 the rope form for an owning link, the span form otherwise (`fwd_router.cpp:link.set_rope_receiver(`, `fwd_router.cpp:link.set_receiver(`, and
 `fwd_router.cpp:bus->set_peer_rope_receiver(`, `fwd_router.cpp:bus->set_peer_receiver(` for the peer-named bus equivalent).
@@ -80,7 +80,7 @@ A scattered frame crosses the owning seam as the rope it already is; trailing tr
 A point-to-point link carries one peer, so the child NAME the router registers it
 under fully addresses the far side. A **bus** link reaches many peers over one wire
 and exposes them through the optional `bus_link_t` facet
-(`core/include/libtracer/transport.hpp:bus_link_t`, [ADR-0044 — stateless transport peer
+(`cpp/core/include/libtracer/transport.hpp:bus_link_t`, [ADR-0044 — stateless transport peer
 enumeration](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0044-stateless-transport-peer-enumeration-separate-paths-client-side-identity.md)):
 `enumerate_peers` synthesizes the currently-audible names from the wire's own live
 traffic, `peer_link` resolves one name to a directed sending endpoint, and
@@ -141,7 +141,7 @@ The library invents no path text. The one name it mints itself is the creatorles
 ## Closing the bus module out at build time
 
 The peer-named tier is a **module**, and a node whose links are all point-to-point does not
-have to carry it. `tr::graph::default_config_t::kBusLinks` (`core/include/libtracer/config.hpp:default_config_t::kBusLinks`)
+have to carry it. `tr::graph::default_config_t::kBusLinks` (`cpp/core/include/libtracer/config.hpp:default_config_t::kBusLinks`)
 is the knob, and its default is **`false`** — the lean choice
 ([#1670](https://github.com/avatarsd-llc/libtracer/issues/1670)). A node that needs the tier —
 a `peer_named` listener, CAN, the ESP-IDF WS server — opts in with an
@@ -160,7 +160,7 @@ using config_t = bus_node_config_t;
 ```
 
 The routing plane reaches the facet through exactly one door, `tr::net::bus_of`
-(`core/include/libtracer/transport.hpp:bus_of`), and every consumer asks there: the registry's
+(`cpp/core/include/libtracer/transport.hpp:bus_of`), and every consumer asks there: the registry's
 mount-shape stamp and its two peer-resolution paths, `fwd_router_t::add_child`'s peer wiring,
 and the connection vertex's synthesized peer listing. `transport_t::bus()` itself is
 untouched — still a virtual, still `nullptr` by default — so a transport may still *be* a
@@ -194,7 +194,7 @@ would keep delivering peer-named into a sink the router never installed.
 ## QUIC and WebTransport
 
 Both live in the separate `libtracer_quic` target, configured by
-`LIBTRACER_WITH_QUIC` (`core/CMakeLists.txt:option(LIBTRACER_WITH_QUIC "Configure the`, default `OFF` because msquic must
+`LIBTRACER_WITH_QUIC` (`cpp/core/CMakeLists.txt:option(LIBTRACER_WITH_QUIC "Configure the`, default `OFF` because msquic must
 be installed). Core itself contains no `#ifdef` and no msquic reference: the module
 extends the transport catalog through `register_transport_type`, registering
 `quic_transport_factory()` under kind `quic` and `webtransport_transport_factory()`
@@ -206,7 +206,7 @@ under kind `webtransport`.
   msquic](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0043-quic-webtransport-optional-module-msquic.md)
   Phase A).
 - `webtransport_transport_t` — WebTransport over HTTP/3, the browser-reachable form
-  of QUIC: a module-private minimal H3/QPACK handshake layer (`core/src/wt_h3.hpp`,
+  of QUIC: a module-private minimal H3/QPACK handshake layer (`cpp/core/src/wt_h3.hpp`,
   never installed) in front of one WebTransport bidirectional stream carrying the
   same framing (ADR-0043 Phase B). The browser side is the TypeScript
   `transport-webtransport` package ([ADR-0031 — direct browser-to-robot binding and
@@ -915,4 +915,4 @@ The transport set closes at **link time**: it is the sources a target compiles a
 
 See: [can](can.md), [fwd-router](fwd-router.md), [interface map](interface-map.md),
 [reference §communication flows](../reference/04-communication-flows.md),
-[bench suite](https://github.com/avatarsd-llc/libtracer/blob/main/bench/README.md).
+[bench suite](https://github.com/avatarsd-llc/libtracer/blob/main/cpp/bench/README.md).

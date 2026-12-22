@@ -68,7 +68,7 @@ inside the vertex `SETTINGS` namespace.
 
 1. **The measured gap (F2 slice 1 of the originating production firmware — an
    ESP32-C6 smart-agriculture node; pin `94fc98d`, 2026-07-09).**
-   `core/src/graph.cpp` `field_write` is a closed set: `subscribers[]` /
+   `cpp/core/src/graph.cpp` `field_write` is a closed set: `subscribers[]` /
    `acl` / `children[]` plus exactly seven `settings.*` QoS knobs
    (`reliability`, `durability`, `priority`, `history_keep_last`,
    `queue_max_bytes`, `deadline_ns`, `store_ref_min_bytes`); every other field
@@ -454,14 +454,14 @@ The memory model, stated normatively so the MCU cost is explicit:
   *announce write* (the notification convention, promoted from consumer lore
   to spec vocabulary); §Field promotion gains the "app field vs promoted
   vertex" boundary sentence.
-- `core/` reference implementation + `core/CHANGELOG.md` (the descriptor-table
+- `cpp/core/` reference implementation + `cpp/core/CHANGELOG.md` (the descriptor-table
   verbs on `vertex_t`, the `field_write` tail lookup, `read_schema` owner-part
   append, container reads for `:settings` / `:settings.app`) — follow this
   RFC, not normative.
 
 ## Conformance-vector sketches (what would prove it)
 
-New vectors under `tests/conformance/vectors/v1/` (additive), plus host-API
+New vectors under `conformance/vectors/v1/` (additive), plus host-API
 tests where the surface is local:
 
 1. **`app-field-declare-read-write`** — owner declares
@@ -612,7 +612,7 @@ Genuinely contentious points, flagged for the maintainer:
    | `:liveness.missed_deadlines` | none |
    | `:description` | none |
 
-   Nothing anywhere serves a `:liveness` field; the only `liveness` in `core/`
+   Nothing anywhere serves a `:liveness` field; the only `liveness` in `cpp/core/`
    is transport-internal (the QUIC idle timeout, the ADR-0044 CAN peer TTL) and
    is unrelated to this surface. The whole `:liveness.*` family is a **design
    that was never built**, not a partial one — there is no heartbeat plane to
@@ -712,9 +712,9 @@ ruling in [#435](https://github.com/avatarsd-llc/libtracer/issues/435) (grilled
 **Record.** The governing principle is to be recorded as an ADR whose number settles
 after the [#894](https://github.com/avatarsd-llc/libtracer/issues/894)/[#897](https://github.com/avatarsd-llc/libtracer/issues/897)
 reclamation ADR is written; until then this erratum and its conformance vector are the
-record. Conformance: `tests/conformance/vectors/v1/acl/denied-caller-undeclared-app-field`
+record. Conformance: `conformance/vectors/v1/acl/denied-caller-undeclared-app-field`
 (the denied-caller reply, byte-exact), bound behaviourally by
-`core/tests/acl_test.cpp` — `test_denied_caller_disclosure_parity` (both doors, both
+`cpp/core/tests/acl_test.cpp` — `test_denied_caller_disclosure_parity` (both doors, both
 namespaces, plus the existent-surface controls). Text corrected alongside:
 [reference/05](../../reference/05-protocol-tlvs.md) §`0x0B` (the caller qualifier) and
 [reference/02](../../reference/02-graph-model.md) §Owner-declared application fields
@@ -808,11 +808,11 @@ SETTINGS (PL=1) {
 Normative rules:
 
 - **One call, one block.** The counters MUST be sampled in the single call that answers the
-  read. Snapshot coherence (`core/STYLE.md` §Introspection — monotonic since construction,
+  read. Snapshot coherence (`cpp/core/STYLE.md` §Introspection — monotonic since construction,
   sampled unsynchronized, read as the DIFFERENCE between two snapshots) is unachievable
   across six separate field reads, which is why per-counter fields are **a named door and
   not this surface**.
-- **The vocabulary is `core/STYLE.md` §Introspection's** — `capacity` / `in_use` / `peak` /
+- **The vocabulary is `cpp/core/STYLE.md` §Introspection's** — `capacity` / `in_use` / `peak` /
   `refused` / `dropped` / `largest_refused`, used-polarity always. A seam names only the
   nouns it has.
 - **Fixed-width `u64` little-endian** values, per the [reference/05](../../reference/05-protocol-tlvs.md)
@@ -884,7 +884,7 @@ existence was never secret.
   with no write surface, exactly as `:identity`'s write already answers.
 - **Never awaitable, and this mints nothing.** Counters are updated off the failure path and
   **are not writes, so they wake no `await`**; making them real writes would put a publish on
-  the hot path, which the `core/STYLE.md` §Introspection counting doctrine forbids. Nothing
+  the hot path, which the `cpp/core/STYLE.md` §Introspection counting doctrine forbids. Nothing
   could ever fire a wait on this surface. No new status and no new guard are needed: **every
   field-tailed AWAIT already answers `ERROR{tr::schema::not_found}` unconditionally** — the
   [#585](https://github.com/avatarsd-llc/libtracer/issues/585) rule this RFC states in §C
@@ -915,13 +915,13 @@ seam", never as an error.
 
 ### Conformance
 
-`tests/conformance/vectors/v1/settings/stats-seam-block` — the graph-door block, byte-exact,
+`conformance/vectors/v1/settings/stats-seam-block` — the graph-door block, byte-exact,
 with the other three answers named against the byte-identical vectors already held
 (`acl/denied-caller-undeclared-app-field` for the denied caller;
 `settings/removed-knob` for an unrecognised spelling and for the AWAIT refusal). Bound
-behaviourally by `core/tests/stats_field_test.cpp` (shape, node scoping, the gate inversion
+behaviourally by `cpp/core/tests/stats_field_test.cpp` (shape, node scoping, the gate inversion
 with `:identity` as its control, every unrecognised spelling at both an admitted and a denied
-caller, the read-only half) and by `core/tests/op_resolve_test.cpp` —
+caller, the read-only half) and by `cpp/core/tests/op_resolve_test.cpp` —
 `test_await_field_selector_is_enotty`, which now drives a `:stats` selector beside its
 field-less control.
 
@@ -993,7 +993,7 @@ tail and nothing about the path grammar moves. A bare `:stats.router`, `:stats.l
 **Two nouns that are NOT here, and why.** A link's `rx_capacity` / `tx_capacity` ceilings are
 **per-kind and in per-kind units** — bytes of buffer on the ESP WebSocket client link, TX-pool
 slots on a CAN link — so `transport_t` has no unit-safe ceiling to publish at the interface,
-and a single `capacity` noun carrying two units would be worse than none (`core/STYLE.md`
+and a single `capacity` noun carrying two units would be worse than none (`cpp/core/STYLE.md`
 §Introspection reads `capacity` against `in_use` in the resource's own unit). They stay
 per-kind accessors (`esp_ws_client_link_t::rx_capacity()` / `tx_capacity()`), and §D.3's "a
 seam may grow a noun" is what admits them later without another amendment, once there is a
@@ -1070,10 +1070,10 @@ as "not published here".
 
 ### Conformance
 
-`tests/conformance/vectors/v1/settings/stats-seam-net-router` — the router seam's block,
+`conformance/vectors/v1/settings/stats-seam-net-router` — the router seam's block,
 byte-exact, with the unpublished-seam and denied-caller answers named against the
 byte-identical vectors already held. Bound behaviourally by
-`core/tests/stats_net_seam_test.cpp`: live sampling, the per-link identity of
+`cpp/core/tests/stats_net_seam_test.cpp`: live sampling, the per-link identity of
 `:stats.link.<child>`, the unregistered and removed sub-keys, the **no-router positive
 control**, node scoping across the new classes, caller-independence of an unserved net NAME
 with a served one as its control, and the read-only half.

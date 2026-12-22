@@ -103,8 +103,8 @@ A browser tab is an ordinary peer, not a client tier
    UI joins as an ephemeral peer with delegated admin, creates and binds, then departs;
    the devices keep talking. Read it for what the UI must *not* do: it must not proxy
    the data.
-3. **[TypeScript binding](https://github.com/avatarsd-llc/libtracer/tree/main/bindings/typescript)**
-   (see [`bindings/README.md`](https://github.com/avatarsd-llc/libtracer/blob/main/bindings/README.md))
+3. **[TypeScript binding](https://github.com/avatarsd-llc/libtracer/tree/main/typescript)**
+   (see [the bindings map](reference/20-bindings-map.md))
    — a native TypeScript codec plus a client SDK and WebSocket / WebTransport
    transports. All four npm packages are published; the client SDK describes itself as
    experimental, which is a surface-stability caveat
@@ -140,7 +140,7 @@ A second implementation, in any language, that interoperates byte-for-byte.
    type-code registry and each payload layout),
    **[03 — addressing](reference/03-addressing.md)** §path syntax; then, only if your
    implementation offers a Noise link, **[23 — Noise link binding](reference/23-noise-link-binding.md)**.
-4. **[Conformance vectors](https://github.com/avatarsd-llc/libtracer/tree/main/tests/conformance/)**
+4. **[Conformance vectors](https://github.com/avatarsd-llc/libtracer/tree/main/conformance/)**
    — the language-agnostic test vectors every core is gated against; the C++ core is
    golden
    ([ADR-0028](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0028-native-cores-kept-consistent-by-conformance-vectors.md)).
@@ -182,8 +182,8 @@ out, and the measured footprint. The route after it:
 3. **[ESP32 node profile](interop/esp32-production-node.md)** — running libtracer as a
    primary communication stack inside an MCU's RAM, flash and task budget, and the
    sites where the bounded-reactor discipline is not yet complete.
-4. **[ESP-IDF component](https://github.com/avatarsd-llc/libtracer/tree/main/integrations/esp-idf)**
-   and **[PlatformIO](https://github.com/avatarsd-llc/libtracer/tree/main/integrations/platformio)**
+4. **[ESP-IDF component](https://github.com/avatarsd-llc/libtracer/tree/main/cpp/integrations/esp-idf)**
+   and **[PlatformIO](https://github.com/avatarsd-llc/libtracer/tree/main/cpp/integrations/platformio)**
    — consume a packaged integration rather than building the core directly
    ([Getting started §2](getting-started.md)).
 5. **[The configuration space](design/config/00-configuration-space.md)** — the size

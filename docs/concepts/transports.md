@@ -116,7 +116,7 @@ drops them there. Their rows are pinned instead in `FOOTPRINT_PINS`, on the foot
 `tools/cortexm0_footprint.py`: the flash a row's code adds to the Cortex-M0 required-modules
 node. Only the portable half of CAN builds there. A transport vertex needs an RTOS binding for
 `config_t::sync_t`, and the socket transports also need BSD sockets, which a bare-metal
-toolchain lacks. The WIDE figures are the `bench_conn_ram` pins in `bench/ram_census_pins.json`.
+toolchain lacks. The WIDE figures are the `bench_conn_ram` pins in `cpp/bench/ram_census_pins.json`.
 
 ## What the library does not do
 

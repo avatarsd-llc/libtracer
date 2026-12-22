@@ -67,7 +67,7 @@ An implementation is "libtracer vN compatible" if and only if it:
 
 1. Honors every MUST clause in `vN.md` and in the documents `vN.md` incorporates.
 2. Passes every test vector under
-   [`tests/conformance/`](https://github.com/avatarsd-llc/libtracer/tree/main/tests/conformance/)
+   [`conformance/`](https://github.com/avatarsd-llc/libtracer/tree/main/conformance/)
    tagged for vN.
 
 That is the entire compatibility contract. There is no certification authority.

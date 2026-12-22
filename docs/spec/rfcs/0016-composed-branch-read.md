@@ -37,7 +37,7 @@ is allowed** — the composed reply is not a transaction.
 Shipped in the reference implementation by
 [PR #451](https://github.com/avatarsd-llc/libtracer/pull/451): the branch/leaf fork in
 `graph_t::read` and the composer `graph_t::read_subtree_folded`
-(`core/src/graph.cpp`), gated by `core/tests/subtree_read_test.cpp`. Every byte claim
+(`cpp/core/src/graph.cpp`), gated by `cpp/core/tests/subtree_read_test.cpp`. Every byte claim
 below is code-pinned by those functions.
 
 ## Motivation
@@ -79,7 +79,7 @@ child_node(c)    = POINT{ NAME(c), [stored TLV of c]?, child_node(grandchild)* }
   root's identity, and its own stored TLV (if any) leads the root body.
 - Headers are emitted exactly as `wire::emit_tlv` would: `opt.LL` auto-widens the
   length field from u16 to u32 at the 0xFFFF boundary, per level
-  (`graph_t::read_subtree_folded`, `core/src/graph.cpp`).
+  (`graph_t::read_subtree_folded`, `cpp/core/src/graph.cpp`).
 
 Canonical bytes — the read-back of RFC-0005 §B's example (`/s` value-less, leaves
 `/s/t` = `'a'`, `/s/u` = `'b'`):
@@ -97,8 +97,8 @@ Canonical bytes — the read-back of RFC-0005 §B's example (`/s` value-less, le
 ### B. Semantics rules
 
 All of the following are shipped behavior, pinned by `graph_t::read` /
-`graph_t::read_subtree_folded` (`core/src/graph.cpp`) and gated by
-`core/tests/subtree_read_test.cpp`:
+`graph_t::read_subtree_folded` (`cpp/core/src/graph.cpp`) and gated by
+`cpp/core/tests/subtree_read_test.cpp`:
 
 - **The fork is on registered children.** A vertex with ≥ 1 registered child serves the
   composed branch read; a leaf serves its stored value **byte-identically to before**;
@@ -146,7 +146,7 @@ All of the following are shipped behavior, pinned by `graph_t::read` /
 ### C. The ambiguity pin — POINT-in-RESULT is unambiguously a composed read
 
 On a **non-HANDLER** vertex, a stored TLV can never be a `POINT`: `is_branch_point`
-(`core/src/graph.cpp`) decomposes **every** `POINT` (`0x07`, `opt.PL = 1`) written to a
+(`cpp/core/src/graph.cpp`) decomposes **every** `POINT` (`0x07`, `opt.PL = 1`) written to a
 stored-value vertex per RFC-0005 §B — the tree lands as per-descendant slices and the
 `POINT` framing itself is never stored. A `POINT` in a read RESULT is therefore
 **unambiguously the composed branch read**; a consumer needs no flag to distinguish
@@ -175,7 +175,7 @@ With a subject resolver installed, `acl_allows` — and therefore the resolver
 callback — runs **O(nodes) times per composed read under the shared map lock**
 (`map_mutex_`). A resolver MUST NOT re-enter graph mutation APIs from that callback
 (self-deadlock); see the contract note on `graph_t::read_subtree_folded`
-(`core/include/libtracer/graph.hpp`).
+(`cpp/core/include/libtracer/graph.hpp`).
 
 ### E. Non-goals
 
@@ -201,7 +201,7 @@ callback — runs **O(nodes) times per composed read under the shared map lock**
   read; the dead pre-RFC-0005 `read('/x:[]')` spelling removed (this PR).
 - `docs/reference/02-graph-model.md`, `docs/reference/05-protocol-tlvs.md` — the read
   surface described descriptively, citing this RFC (this PR).
-- `core/` reference implementation + `core/CHANGELOG.md` — landed ahead of this
+- `cpp/core/` reference implementation + `cpp/core/CHANGELOG.md` — landed ahead of this
   document via [PR #451](https://github.com/avatarsd-llc/libtracer/pull/451).
 
 ## Compatibility
@@ -212,7 +212,7 @@ callback — runs **O(nodes) times per composed read under the shared map lock**
   previously a branch vertex with no own stored value read `NOT_FOUND`, and one with a
   stored value served it bare; both are v1-draft refinements ratified before any
   release froze the old behavior (no released v1 yet).
-- **No conformance-vector change.** The `tests/conformance/` harness is pinned to
+- **No conformance-vector change.** The `conformance/` harness is pinned to
   wire-codec round-trips (`encode(decode(input)) == input`); a graph-level
   READ-semantics vector has no seat there. The canonical composed bytes ship in §A of
   this document instead.
@@ -256,7 +256,7 @@ document records the ratified semantics and rationale. Sustained objections: non
 Two things are wrong with that parenthesis, and they pull in opposite directions.
 
 **`kMaxSegments` does not bound graph depth.** It is enforced in exactly one place —
-`path_t::parse` (`core/src/path.cpp:110`), the LOCAL string→bytes builder. `graph_t::ensure_vertex`
+`path_t::parse` (`cpp/core/src/path.cpp:110`), the LOCAL string→bytes builder. `graph_t::ensure_vertex`
 takes raw key bytes and counts no segments, and `wire::path_key` / `path_lookup_key` count none
 either. A peer can therefore write-create a vertex at arbitrary depth today, and the walk this
 clause describes can already meet one. The word "structurally" claimed an invariant that is not
@@ -274,7 +274,7 @@ implementation changes; only the justification is corrected, and the corrected o
 survives `kMaxSegments` being lifted.
 
 Corrected at the two inheriting code sites that carried the same sentence:
-`core/include/libtracer/graph.hpp` (`parse_branch_node`'s contract) and `core/src/graph.cpp`
+`cpp/core/include/libtracer/graph.hpp` (`parse_branch_node`'s contract) and `cpp/core/src/graph.cpp`
 (pass 1 of the composed read).
 
 **No normative requirement changes**, and the wire surface is untouched — hence an erratum per
@@ -323,11 +323,11 @@ bullets):
   decoder MUST accept the zero-child-record shape.
 
 Corrected alongside at the code sites that carry the same contract:
-`core/include/libtracer/vertex.hpp` (`has_registered_child`'s "either side" weakening
+`cpp/core/include/libtracer/vertex.hpp` (`has_registered_child`'s "either side" weakening
 gains the matching sentence) and the tests —
-`core/tests/read_fork_test.cpp` now **classifies** every free-running read of the racing
+`cpp/core/tests/read_fork_test.cpp` now **classifies** every free-running read of the racing
 harness (the root-only compose is counted and accepted; any other unexpected shape
-fails), and `core/tests/subtree_read_test.cpp` pins the deterministic ACL-prune case: a
+fails), and `cpp/core/tests/subtree_read_test.cpp` pins the deterministic ACL-prune case: a
 caller allowed on the branch and denied on every child receives a composed reply with
 zero child records.
 
@@ -372,7 +372,7 @@ changes — the resulting reply is an ordinary composed `POINT`, indistinguishab
 same branch without that child, and the zero-child-record boundary of the 2026-08-13 erratum already
 covers the degenerate end. Window waived (solo-maintained).
 
-**Pinned by** `core/tests/subtree_read_test.cpp` —
+**Pinned by** `cpp/core/tests/subtree_read_test.cpp` —
 `test_hidden_child_absent_from_composed_read`: the composed tree before the hide (both children),
 after it (only the enumerable child), `:children[]` agreeing, and the hidden vertex still resolving
 and still answering `:schema`.

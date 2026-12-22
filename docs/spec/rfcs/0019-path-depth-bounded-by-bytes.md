@@ -65,7 +65,7 @@ RFC-0006's answer does not transfer, and why the honest replacement is not a *di
 > - **Depth is capped by the route.** A `FWD` frame's `dst` names every hop and is consumed
 >   monotonically, so a delivery travels exactly as far as its explicit source route — segment
 >   count ≤ the PATH segment cap of 32 ([03 — Addressing](../../reference/03-addressing.md);
->   `kMaxSegments`, `core/include/libtracer/path.hpp:35`).
+>   `kMaxSegments`, `cpp/core/include/libtracer/path.hpp:35`).
 
 Per ADR-0061's erratum, `src`/`dst` grow by the **full** mount run per hop — `net` / `<module>` /
 `<name>`. Arithmetic over the encoding rule at `docs/reference/05-protocol-tlvs.md:348` (each
@@ -81,7 +81,7 @@ A **3.2×–5.1× diameter uplift on the same 1024 bytes**, with no new mechanis
 new code. This is arithmetic over the shipped encoding, not a routed measurement (§11).
 
 **Sequencing.** The 2026-07-30 ruling is "do the 32 amendment first, then uncap width". The code
-agrees, in writing: `core/include/libtracer/fwd_frame_view.hpp:647-650` warns that lifting
+agrees, in writing: `cpp/core/include/libtracer/fwd_frame_view.hpp:647-650` warns that lifting
 `kMountPeekMax` and re-deriving `kFwdMaxIov = 6 + 2 * depth` "would cross 17 at depth 6 and put a
 heap allocation on every deep-mount forward hop, silently" (against `kMaxInlineIov = 16`;
 instrument named in-tree: `bench_transport_iov`). Uncapping *width* first has a known allocation
@@ -91,15 +91,15 @@ cliff. Uncapping the 32 has none — this RFC does not touch `kMountPeekMax`.
 
 Verified from source, not assumed. Nothing on the wire path counts segments:
 
-- `core/src/frame.cpp:193-215` (`wire::path_key`) sums child lengths only to reserve, then emits.
+- `cpp/core/src/frame.cpp:193-215` (`wire::path_key`) sums child lengths only to reserve, then emits.
   No cap test.
-- `core/src/op_resolve_walk.hpp:660-669` (`path_lookup_key`) rejects a non-`NAME` child and counts
+- `cpp/core/src/op_resolve_walk.hpp:660-669` (`path_lookup_key`) rejects a non-`NAME` child and counts
   nothing.
-- `core/src/graph.cpp:503-528` (`ensure_vertex_ptr`) calls `key_view_t::split_levels`, which checks
-  only `NAME` framing and exactness (`core/include/libtracer/key_view.hpp:122-136`), then
+- `cpp/core/src/graph.cpp:503-528` (`ensure_vertex_ptr`) calls `key_view_t::split_levels`, which checks
+  only `NAME` framing and exactness (`cpp/core/include/libtracer/key_view.hpp:122-136`), then
   `mkdir -p`s every missing level with no count or byte check.
 
-`kMaxSegments` is enforced in **exactly one place** — `core/src/path.cpp:110`, inside
+`kMaxSegments` is enforced in **exactly one place** — `cpp/core/src/path.cpp:110`, inside
 `path_t::parse`, the local string→bytes builder. A peer can already write-create a vertex at
 arbitrary depth. The amendment therefore changes what a conforming **encoder** may emit and what
 the **local string API** accepts, and changes nothing about a node's exposure to a hostile peer.
@@ -113,7 +113,7 @@ amendment:
 > one that survives `kMaxSegments` being lifted.
 
 PR #685 corrected the three code comments that claimed "graph depth is `kMaxSegments`-bounded
-structurally" (`core/include/libtracer/graph.hpp:862-868`, `core/src/graph.cpp:1970`).
+structurally" (`cpp/core/include/libtracer/graph.hpp:862-868`, `cpp/core/src/graph.cpp:1970`).
 
 ### 2.4 Doctrine
 
@@ -137,9 +137,9 @@ failure mode ADR-0038's erratum already had to undo.
 - **Not touched:** `kMaxSegmentBytes = 64` — RFC-0018 is settling it and turns it into a genuine
   `u8` wire field width. This RFC must not, and does not, answer RFC-0018 §12 open question 2
   ("does the segment-length bound belong in `config.hpp`?") in the affirmative; §9.2 explains why.
-- **Not touched:** `kMaxFieldDepth = 8` (`core/include/libtracer/path.hpp:37`) — a different axis.
+- **Not touched:** `kMaxFieldDepth = 8` (`cpp/core/include/libtracer/path.hpp:37`) — a different axis.
 - **Not touched:** `kMountPeekMax` — that is the width uncapping, deliberately second (§2.2).
-- **Not touched:** `tests/conformance/coverage_audit.py:66-67`, which still raises
+- **Not touched:** `conformance/coverage_audit.py:66-67`, which still raises
   `ParseError("nesting > 32")` — a live residue of the *nesting* cap RFC-0006 removed, a different
   axis. Named here so a future reader does not read the two `32`s as the same number.
 - **Not touched:** the wire-tier admission check. `docs/reference/05-protocol-tlvs.md:292-293` says
@@ -193,9 +193,9 @@ failure mode ADR-0038's erratum already had to undo.
 | --- | --- | --- |
 | `docs/reference/03-addressing.md:30` | the string form | 512 |
 | `docs/reference/05-protocol-tlvs.md:275` | "sum of NAME bytes + segment separators" (excludes TLV headers) | 512 |
-| `core/src/path.cpp:112` | `p.payload_.size()` — the encoded `PATH` payload, **including** each 4-byte `NAME` header | **204** |
+| `cpp/core/src/path.cpp:112` | `p.payload_.size()` — the encoded `PATH` payload, **including** each 4-byte `NAME` header | **204** |
 
-Rust agrees with the code (`bindings/rust/src/tlv_builders.rs:262-266`,
+Rust agrees with the code (`rust/src/tlv_builders.rs:262-266`,
 `payload_bytes += 4 + child.payload.len()`). Worked divergence *inside* today's cap: 32 segments of
 29 bytes is 960 B doc-legal and 1056 B code-rejected.
 
@@ -248,9 +248,9 @@ RFC's error-surface delta is **zero** — contrast RFC-0006, which had to amend 
 
 One comparison, no restructuring.
 
-- Delete `core/include/libtracer/path.hpp:35` (`kMaxSegments`) and update the `parse` doc comment at
+- Delete `cpp/core/include/libtracer/path.hpp:35` (`kMaxSegments`) and update the `parse` doc comment at
   `:105`.
-- Delete `core/src/path.cpp:110`:
+- Delete `cpp/core/src/path.cpp:110`:
   `if (++p.segments_ > kMaxSegments) return std::unexpected(status_t::INVALID_PATH);`
   — **retain `++p.segments_` as a bare increment**: `segments_` (`path.hpp:126`) backs the public
   `segment_count()` accessor (`path.hpp:121`), so `sizeof(path_t)` is unchanged.
@@ -259,15 +259,15 @@ One comparison, no restructuring.
 - The reserve guard at `path.cpp:99` (`want <= kMaxPathBytes`) is **untouched** — this RFC keeps
   `kMaxPathBytes`, so the ~1 KiB reserve ceiling on a 16 KB node is preserved exactly. (A design that
   dissolved the byte cap would have had to re-derive it; see §9.1.)
-- Comment-only sites needing the corrected wording: `core/include/libtracer/graph.hpp:862-868`,
-  `core/src/graph.cpp:1970`, `docs/modules/path.md:15` and `:69-72`.
+- Comment-only sites needing the corrected wording: `cpp/core/include/libtracer/graph.hpp:862-868`,
+  `cpp/core/src/graph.cpp:1970`, `docs/modules/path.md:15` and `:69-72`.
 
 ## 5. The arithmetic — measured, and the maintainer's redundancy hypothesis is refuted
 
 The structural observation ("the segment cap may be redundant with the byte cap") is
 **arithmetically correct and conclusionally wrong**. Computed over the shipped encoding rule
 (`docs/reference/05-protocol-tlvs.md:348`, each `NAME` costs `4 + len`; `emit_name` →
-`emit_tlv(…, type_t::NAME, opt_t{}, name)`, `core/include/libtracer/tlv_emit.hpp:59-61`):
+`emit_tlv(…, type_t::NAME, opt_t{}, name)`, `cpp/core/include/libtracer/tlv_emit.hpp:59-61`):
 
 | segment length S | encoded cost/segment | max segments in 1024 B | bytes for exactly 32 segments |
 | --- | --- | --- | --- |
@@ -295,7 +295,7 @@ Two consequences that must be said plainly rather than smuggled in:
 
 ### 6.1 Conformance vectors: **zero existing vectors change**
 
-Independent TLV walk of every `input.bin` / `reject.bin` under `tests/conformance/vectors/v1/`:
+Independent TLV walk of every `input.bin` / `reject.bin` under `conformance/vectors/v1/`:
 **41 vector directories, 12 carrying ≥1 `PATH`** — reproducing RFC-0018 §6's independently-derived
 "12 of 41" exactly, which cross-validates the instrument. The **deepest `PATH` in the entire corpus
 is 5 segments** (`fwd/fwd-routed-multihop` — renamed `fwd/fwd-routed-mount-residual` by #419,
@@ -325,19 +325,19 @@ decodable case, which is the only shape the harness supports.
 
 ### 6.2 Code: one enforcement site
 
-`kMaxSegments` is enforced at exactly one site (`core/src/path.cpp:110`) and **sizes nothing**. No
-array, reserve, or bitset in `core/` is dimensioned by it. The one cap-sized allocation in the tree
-is `core/src/fwd_router.cpp:62`, `std::array<std::byte, graph::kMaxSegmentBytes * tr::net::kMountPeekMax>`
+`kMaxSegments` is enforced at exactly one site (`cpp/core/src/path.cpp:110`) and **sizes nothing**. No
+array, reserve, or bitset in `cpp/core/` is dimensioned by it. The one cap-sized allocation in the tree
+is `cpp/core/src/fwd_router.cpp:62`, `std::array<std::byte, graph::kMaxSegmentBytes * tr::net::kMountPeekMax>`
 = 64 × 4 = 256 B of stack — keyed to the *byte* cap and the mount peek width, neither touched here,
 and double-guarded (`fwd_router.cpp:67`, `:81`). `kFwdHead1Cap = 64`
-(`core/include/libtracer/fwd_frame_view.hpp:616-617`) is derived from header widths, not from
+(`cpp/core/include/libtracer/fwd_frame_view.hpp:616-617`) is derived from header widths, not from
 `kMaxSegmentBytes` — a coincidence of value, so no forward-hop buffer needs re-deriving.
 
 **This section previously concluded "lifting the segment cap cannot overflow anything." That was
 wrong, and the audit behind it was too narrow: it enumerated arrays, reserves and bitsets, and
 never audited the C stack.**
 
-Four subtree walks in `core/src/graph.cpp` are **genuine self-recursion**, one frame per graph
+Four subtree walks in `cpp/core/src/graph.cpp` are **genuine self-recursion**, one frame per graph
 level, and recursion depth *is* segment count:
 
 | walk | recurses at | frame (x86-64, `-O2 -fstack-usage`) |
@@ -358,15 +358,15 @@ removes is the last *local-only* speed bump. It is nonetheless a hard **prerequi
 [#690](https://github.com/avatarsd-llc/libtracer/issues/690), and this RFC MUST NOT land before it.
 
 The fix shape is in the same file: the iterative heap-backed stack machine at
-`core/src/graph.cpp:1984-1994` (`std::vector<work_t>` + `detail::try_push_back` →
+`cpp/core/src/graph.cpp:1984-1994` (`std::vector<work_t>` + `detail::try_push_back` →
 `status_t::BACKPRESSURE`). Two of the four return `void`, so an error channel changes their
 signatures — that is the open design question in #690, not something this RFC decides.
 
-Note that `vertex_t` carries an immutable `parent_` link (`core/include/libtracer/vertex.hpp:2886`,
+Note that `vertex_t` carries an immutable `parent_` link (`cpp/core/include/libtracer/vertex.hpp:2886`,
 accessor `:1186`), so an O(1)-memory parent-link traversal is also available and would need no error
 channel at all. #690 should weigh both.
 
-No C++ test asserts any of the four caps: `core/tests/path_test.cpp` is 82 lines with zero cap
+No C++ test asserts any of the four caps: `cpp/core/tests/path_test.cpp` is 82 lines with zero cap
 assertions. Deleting the check breaks no C++ test — itself a finding.
 
 ### 6.3 Documents: 5 normative clauses in 3 files, plus counted ripple
@@ -377,15 +377,15 @@ assertions. Deleting the check breaks no C++ test — itself a finding.
 **Descriptive ripple (not normative — `reference/13` is absent from v1.md §3's incorporation list,
 which contains only `reference/01`, `reference/05`, and `reference/03` §path syntax):**
 `docs/reference/13-network-formation.md:285-288` (§8), `docs/reference/01-data-format.md:259`
-(§6.4), `docs/modules/path.md:15`, `:70-73`, `tests/conformance/README.md:14`,
+(§6.4), `docs/modules/path.md:15`, `:70-73`, `conformance/README.md:14`,
 `docs/design/config/00-configuration-space.md:257-268` (§9.2).
 
 **RFCs to reconcile:** `docs/spec/rfcs/0018-packed-path-segments.md:207` (§7.2 — a direct
 contradiction). RFC-0016's erratum at `:230-255` needs no edit: it was written to survive this
 change.
 
-**Changelogs** (per CLAUDE.md): `core/CHANGELOG.md`, `bindings/rust/CHANGELOG.md`,
-`bindings/typescript/CHANGELOG.md`.
+**Changelogs** (per CLAUDE.md): `cpp/core/CHANGELOG.md`, `rust/CHANGELOG.md`,
+`typescript/CHANGELOG.md`.
 
 ### 6.4 `reference/01:259` gets simpler
 
@@ -406,7 +406,7 @@ had to narrow.
   it in `tests/conformance_vectors.rs:257` (a 33-segment `TooManySegments` case that this RFC
   **inverts into a must-accept**); and **re-exports `MAX_SEGMENTS` as public API**
   (`src/lib.rs:56`). Removing it breaks downstream compiles — deprecate rather than hard-delete
-  within the release, and note it in `bindings/rust/CHANGELOG.md`.
+  within the release, and note it in `rust/CHANGELOG.md`.
 - **TypeScript** enforces the 32 as a bare literal (`packages/client/src/tlv.ts:125`) and has **no
   1024-byte total-path check at all** — an exhaustive grep of `packages/client/src` for `1024`
   returns nothing. Delete the 32 without adding the byte check and the TS core loses *every* size
@@ -434,16 +434,16 @@ Two further reasons not to lean on it:
   receiver parses every protocol frame at any budget." Every `FWD` carries a deployment-shaped
   address, so demoting segment count to a *capability* would be a strictly larger claim. **This RFC
   does not demote it to a capability** — it converts it to a byte count identical on every peer.
-- RFC-0006's promised conformance machinery was **never built**. `tests/conformance/HARNESS.md`
+- RFC-0006's promised conformance machinery was **never built**. `conformance/HARNESS.md`
   contains no declared decode-arena budget and no nesting vector exists; the resource-keying lives
-  only in `core/tests/frame_test.cpp:94-118`. Citing "resource-keyed vectors" as a working precedent
+  only in `cpp/core/tests/frame_test.cpp:94-118`. Citing "resource-keyed vectors" as a working precedent
   would be citing a three-week-old paper promise.
 
 The transferable half of RFC-0006 is narrow and this RFC uses only that: *state the bound in terms of
 a real resource, and leave the error registry's identity alone.*
 
 RFC-0007 / ADR-0051 is closer in **shape** (a cap deleted with nothing replacing it) but its cap was
-never normative — ADR-0015:26 calls `kMaxDispatchDepth` "an *implementation* decision about `core/`,
+never normative — ADR-0015:26 calls `kMaxDispatchDepth` "an *implementation* decision about `cpp/core/`,
 not a wire/protocol commitment … the exact value is implementation-defined."
 
 ### 7.2 RFC-0018 — direct contradiction, surfaced not glossed
@@ -487,7 +487,7 @@ Its sibling bullet at `:289` (loop-freedom) stands on `dst`-monotonicity alone a
 
 **Historical note worth recording:** a third `32` already died silently. ADR-0014's `MAX_HOPS`
 dissolved with the `ROUTER` mechanism — `v1.md:53` now calls `0x0D` "a reserved codepoint with no
-mechanism" and `hop_count` is absent from `core/`. `kMaxSegments` inherited the network-diameter role
+mechanism" and `hop_count` is absent from `cpp/core/`. `kMaxSegments` inherited the network-diameter role
 **by accident**, from a constant designed as a string-parser guard.
 
 ## 9. Alternatives considered
@@ -496,7 +496,7 @@ mechanism" and `hop_count` is absent from `core/`. `kMaxSegments` inherited the 
 
 The literal RFC-0006 shape cannot be written for an **encode-time** MUST: an encoder has no
 observation of a receiver's memory, and `max_frame` is a *local, receive-side* cap
-(`core/include/libtracer/transport_vertex.hpp:128`, "Only tightens, never raises") that is never
+(`cpp/core/include/libtracer/transport_vertex.hpp:128`, "Only tightens, never raises") that is never
 advertised on the wire. There is no negotiated byte budget to point an encoder at. Making it work
 would require:
 
@@ -527,8 +527,8 @@ This pre-answers RFC-0018 §12 open question 2 with **no**, and this RFC does no
 
 **Contradiction surfaced, not fixed here** (house rule): six lines later the same document says
 "Field depth is the worked example: resource-keyed rather than configurable" — but
-`core/include/libtracer/path.hpp:37` is a bare `inline constexpr kMaxFieldDepth = 8` with literal
-comparisons at `core/src/path.cpp:129` and `core/src/op_resolve_walk.hpp:380`. It almost certainly
+`cpp/core/include/libtracer/path.hpp:37` is a bare `inline constexpr kMaxFieldDepth = 8` with literal
+comparisons at `cpp/core/src/path.cpp:129` and `cpp/core/src/op_resolve_walk.hpp:380`. It almost certainly
 means TLV *nesting* depth (RFC-0006). Separate erratum; flagged because §9.2 leans on the first
 bullet.
 
@@ -583,7 +583,7 @@ Dropping a conjunct can only **enlarge** the accepted set **on the segment axis*
 *post-pin* unit, which assumes the very change §4.3 makes; proving compatibility over it is
 circular. Stated honestly over the units in force **today**, `docs/reference/03-addressing.md:30`
 and `docs/reference/05-protocol-tlvs.md:275` measure the 1024 in a byte set that **excludes** TLV
-headers, while `core/src/path.cpp:112` includes each 4-byte `NAME` header. Pinning the unit to the
+headers, while `cpp/core/src/path.cpp:112` includes each 4-byte `NAME` header. Pinning the unit to the
 `PATH` TLV `length` field therefore tightens the surviving cap by roughly **2.5×** against a
 literal reading of the reference text. Concretely: **a 32-segment path of 29-byte segments is
 conforming under `03-addressing.md:30` today and is non-conforming after this RFC.** No shipped
@@ -591,13 +591,13 @@ implementation emits it (C++ and Rust both already count the encoded unit), so n
 breaks — but it is a real normative narrowing and belongs in this section, not buried in §4.3.
 
 **(b) A decoder DOES enforce the 32, and it must be fixed in the same train.** This section used to
-read "no decoder changes at all", generalising a `core/src/*.cpp`-only audit to every
-implementation. `bindings/rust/src/path.rs:89-91` rejects `tlv.children.len() > MAX_SEGMENTS` on an
+read "no decoder changes at all", generalising a `cpp/core/src/*.cpp`-only audit to every
+implementation. `rust/src/path.rs:89-91` rejects `tlv.children.len() > MAX_SEGMENTS` on an
 **already-decoded** `&Tlv`, and all three of its callers are receive-side:
 
-- `bindings/rust/src/fwd.rs:279` — `fwd_dst_path`, a FWD route straight off the wire
-- `bindings/rust/src/fwd.rs:289` — `fwd_src_path`, the **accumulated return route**
-- `bindings/rust/src/structured.rs:141` — `subscriber_target_path`, a peer's subscribe target
+- `rust/src/fwd.rs:279` — `fwd_dst_path`, a FWD route straight off the wire
+- `rust/src/fwd.rs:289` — `fwd_src_path`, the **accumulated return route**
+- `rust/src/structured.rs:141` — `subscriber_target_path`, a peer's subscribe target
 
 `fwd_src_path` is the sharpest: `src` grows by the full mount run at **every** hop, so a Rust node
 on a long route would fail to read the return path even where `dst` is short. Left in place, this
@@ -666,7 +666,7 @@ Concrete, checkable conditions. If any holds, the design is wrong and should be 
 reshaped.
 
 1. **A per-level resource is found on the address path.** The whole argument rests on `kMaxSegments`
-   bounding no allocation. If any array, reserve, bitset or stack frame in `core/`, the bindings, or
+   bounding no allocation. If any array, reserve, bitset or stack frame in `cpp/core/`, the bindings, or
    the dissector turns out to be dimensioned by segment count, then deleting the cap is a
    memory-safety change and needs a resource bound, not a deletion. *Check:* `grep -rn kMaxSegments`
    plus an ASan run of `path_test` / `fwd_multihop` at depth 204.
@@ -679,7 +679,7 @@ reshaped.
 4. **The monotone-widening claim fails somewhere.** If any conforming behaviour depends on a `PATH`
    being *rejected* for segment count — a vector, a test, a deployed check — then the change is not
    purely permissive. *Check:* the corpus census in §6.1 says no vector does; a cross-core run of
-   `tests/conformance/run-all.py` before and after must stay green with only additions.
+   `conformance/run-all.py` before and after must stay green with only additions.
 5. **The maintainer rules that an encode-time MUST cannot be deleted without a named replacement.**
    §7.1 establishes there is no in-repo precedent for the deletion. If that gap is judged
    disqualifying, this design fails and the fallback is §9.3's floor-plus-capability — which costs a

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
 #
-# Unit-test gate for the TypeScript workspace (bindings/typescript): the
+# Unit-test gate for the TypeScript workspace (typescript): the
 # cross-validated core (@avatarsd-llc/libtracer) plus the transport-ws package
 # (@avatarsd-llc/libtracer-ws). `npm test` runs the per-package suites — the core
 # conformance TAP and the transport-ws RFC 6455 vector / round-trip tests — which
@@ -34,7 +34,7 @@ on:
     - cron: "0 0 * * *"
   pull_request:
     paths:
-      - "bindings/typescript/**"
+      - "typescript/**"
       - ".github/workflows/ts.yml"
   workflow_dispatch:
 
@@ -74,27 +74,27 @@ jobs:
         with:
           node-version: "20"
           cache: npm
-          cache-dependency-path: bindings/typescript/package-lock.json
+          cache-dependency-path: typescript/package-lock.json
 
       - name: Install (clean, from the committed lockfile)
         # Registry round-trip, measured well under a minute. 8 = the install-step floor.
         timeout-minutes: 8
-        working-directory: bindings/typescript
+        working-directory: typescript
         run: npm ci
 
       - name: Build the workspace (tsc)
-        working-directory: bindings/typescript
+        working-directory: typescript
         run: npm run build
 
       - name: Run the package test suites (core conformance TAP + transport-ws)
-        working-directory: bindings/typescript
+        working-directory: typescript
         run: npm test
 
       # The five one-concept binding examples (docs/examples/ts-*.md, #1785). Each asserts
       # what it prints, so a mismatch fails here; the list is explicit in package.json's
       # `examples` script and its count is recorded in docs/examples/index.md.
       - name: Run the binding examples (one concept each)
-        working-directory: bindings/typescript
+        working-directory: typescript
         run: npm run examples
 
       # Published-package smoke: pack the core tarball exactly as `npm publish`
@@ -107,7 +107,7 @@ jobs:
         # The install is INLINE here (`npm install` on a packed tarball), so it is easy to
         # miss when grepping for install steps. Same 8-minute registry floor.
         timeout-minutes: 8
-        working-directory: bindings/typescript
+        working-directory: typescript
         run: |
           set -euo pipefail
           tmp="$(mktemp -d)"
@@ -124,7 +124,7 @@ jobs:
       # analogue of the C++ Doxygen WARN_AS_ERROR gate and the Rust
       # deny(missing_docs). The rendered ./docs-api output is gitignored.
       - name: Docs coverage gate (TypeDoc)
-        working-directory: bindings/typescript
+        working-directory: typescript
         run: npm run docs
       - name: Clean this job's workspace off the host runner
         # LAST, on every outcome (#2343): deletes this job's checkout, build trees, sibling

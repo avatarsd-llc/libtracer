@@ -38,7 +38,7 @@ The project's target spectrum is 16 KB MCUs to 128 GB many-core hosts; a single 
 
 ## Conformance-suite impact
 
-The deep-nesting reject vector becomes **resource-keyed**: the harness contract ([tests/conformance/HARNESS.md](../../../tests/conformance/HARNESS.md)) gains a declared decode-arena budget under which the vector's expected `ERR:TLV_NESTING_TOO_DEEP` outcome is well-defined; a harness running with a larger budget parses the same vector successfully — both outcomes conform, keyed to the declared budget. The differential fuzzers gain unbounded-depth generation (agreement is required between cores *given the same declared budget*).
+The deep-nesting reject vector becomes **resource-keyed**: the harness contract ([conformance/HARNESS.md](../../../conformance/HARNESS.md)) gains a declared decode-arena budget under which the vector's expected `ERR:TLV_NESTING_TOO_DEEP` outcome is well-defined; a harness running with a larger budget parses the same vector successfully — both outcomes conform, keyed to the declared budget. The differential fuzzers gain unbounded-depth generation (agreement is required between cores *given the same declared budget*).
 
 ## Compatibility
 

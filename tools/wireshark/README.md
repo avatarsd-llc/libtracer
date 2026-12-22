@@ -14,7 +14,7 @@ frames.
 
 > **Wire format is DRAFT** ([docs/spec/v1.md](../../docs/spec/v1.md) line 3). This
 > dissector tracks the reference docs and is regression-tested against
-> [`tests/conformance/vectors/v1/`](../../tests/conformance/vectors). If a vector's
+> [`conformance/vectors/v1/`](../../conformance/vectors). If a vector's
 > bytes change, update the dissector in the same PR.
 
 ## Install

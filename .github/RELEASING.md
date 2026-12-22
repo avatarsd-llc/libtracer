@@ -38,7 +38,7 @@ committed manifests say (a mismatch is a workflow **warning**, not an error).
 hand-edited version, and everything else derives from it or is checked against
 it, so the number cannot drift inside the tree:
 
-- **`core/CMakeLists.txt`** reads `VERSION` for its `project(VERSION …)` — except
+- **`cpp/core/CMakeLists.txt`** reads `VERSION` for its `project(VERSION …)` — except
   when building at a release **git tag `vMAJOR.MINOR.PATCH`**, which wins, so a
   tagged checkout reports its exact tagged version.
 - **Every publishable manifest is stamped** from `VERSION` by
@@ -49,10 +49,10 @@ it, so the number cannot drift inside the tree:
   | Manifest | Ecosystem |
   | --- | --- |
   | [`library.json`](../library.json) | PlatformIO |
-  | [`integrations/esp-idf/libtracer/idf_component.yml`](../integrations/esp-idf/libtracer/idf_component.yml) | ESP Component Registry |
-  | `bindings/typescript/packages/*/package.json` (×4) | npm (`@avatarsd-llc/*`) |
-  | [`bindings/typescript/package-lock.json`](../bindings/typescript/package-lock.json) | npm (mirrors the four above) |
-  | [`bindings/rust/Cargo.toml`](../bindings/rust/Cargo.toml) | crates.io |
+  | [`cpp/integrations/esp-idf/libtracer/idf_component.yml`](../cpp/integrations/esp-idf/libtracer/idf_component.yml) | ESP Component Registry |
+  | `typescript/packages/*/package.json` (×4) | npm (`@avatarsd-llc/*`) |
+  | [`typescript/package-lock.json`](../typescript/package-lock.json) | npm (mirrors the four above) |
+  | [`rust/Cargo.toml`](../rust/Cargo.toml) | crates.io |
 
   The stamper also rewrites the TS packages' internal `@avatarsd-llc/*` dependency
   **ranges** (leaving `*`/`workspace:` dev links alone). npm copies each workspace
@@ -69,14 +69,14 @@ it, so the number cannot drift inside the tree:
 
 To reconcile the tree to a version: run `python3 tools/sync-version.py X.Y.Z`
 (stamps `VERSION`, every manifest **and** the npm lockfile), refresh the Rust
-lockfile (`cd bindings/rust && cargo update -p libtracer`), and commit them
+lockfile (`cd rust && cargo update -p libtracer`), and commit them
 together.
 
 **Consumers of the raw tagged tree** (a git pin rather than a registry) see the
 committed manifests, not the tag-time stamped ones — so reconciling them before
 tagging is still **recommended**; tag-time stamping makes it non-blocking for the
 CI-published registries, not unnecessary. CMake `FetchContent` is already covered
-— `core/CMakeLists.txt` prefers the git tag over `VERSION`.
+— `cpp/core/CMakeLists.txt` prefers the git tag over `VERSION`.
 
 ## Pre-release gates
 
@@ -90,25 +90,25 @@ CI-published registries, not unnecessary. CMake `FetchContent` is already covere
 3. **CHANGELOG — all four of them.** Every package changelog's `[Unreleased]`
    section is complete (every public-API change has a note, per
    [CONTRIBUTING](CONTRIBUTING.md); mid-cycle a note is a `changelog.d/` fragment, folded
-   in at step 1): [`core/CHANGELOG.md`](../core/CHANGELOG.md),
-   [`bindings/rust/CHANGELOG.md`](../bindings/rust/CHANGELOG.md),
-   [`bindings/typescript/CHANGELOG.md`](../bindings/typescript/CHANGELOG.md) and
-   [`integrations/esp-idf/libtracer/CHANGELOG.md`](../integrations/esp-idf/libtracer/CHANGELOG.md).
+   in at step 1): [`cpp/core/CHANGELOG.md`](../cpp/core/CHANGELOG.md),
+   [`rust/CHANGELOG.md`](../rust/CHANGELOG.md),
+   [`typescript/CHANGELOG.md`](../typescript/CHANGELOG.md) and
+   [`cpp/integrations/esp-idf/libtracer/CHANGELOG.md`](../cpp/integrations/esp-idf/libtracer/CHANGELOG.md).
    One tag publishes all four in lockstep, and since #607 the release body
    concatenates all four — a package whose entries are missing is a package whose
    users learn nothing from the release. (The failure this fixes was real: #676's
    TypeScript **BREAKING** entries were invisible to npm consumers because only
-   `core/CHANGELOG.md` was read.) If any entry is marked **BREAKING**, check
+   `cpp/core/CHANGELOG.md` was read.) If any entry is marked **BREAKING**, check
    before cutting that the release is the one the maintainer intends to carry it:
    consumers pin a range, so a break lands on them at the next bump. State every
    break in the release summary, not only in the CHANGELOG body.
    (Since `v0.13.0` there is a **fifth**:
-   [`bindings/ros2/CHANGELOG.md`](../bindings/ros2/CHANGELOG.md). `rmw_tracer`
+   [`cpp/integrations/ros2/CHANGELOG.md`](../cpp/integrations/ros2/CHANGELOG.md). `rmw_tracer`
    splits the two axes — it is **excluded from the version bump**
    (`sync-version.py` does not stamp it and its `package.xml` stays `0.0.0`,
    because it publishes to no registry) but **included in the release notes**
    (`gen_release_notes.py`'s `DEFAULT_CHANGELOGS`, so it contributes its own
-   `#### bindings/ros2` section). Those are independent: publishing nowhere is a
+   `#### cpp/integrations/ros2` section). Those are independent: publishing nowhere is a
    reason not to mint a version, not a reason to leave its users uninformed —
    and `tools/tests/test_release_tools.py` asserts strict set equality between
    `DEFAULT_CHANGELOGS` and every tracked `CHANGELOG.md`, so a new package
@@ -136,8 +136,8 @@ entries, the release is a minor bump, never a patch. Re-publishing one registry 
    python3 tools/changelog_assemble.py --check   # preview; exit 1 on a bad fragment
    python3 tools/changelog_assemble.py --write
    python3 tools/consolidate_changelog.py \
-     core/CHANGELOG.md bindings/ros2/CHANGELOG.md bindings/rust/CHANGELOG.md \
-     bindings/typescript/CHANGELOG.md integrations/esp-idf/libtracer/CHANGELOG.md \
+     cpp/core/CHANGELOG.md cpp/integrations/ros2/CHANGELOG.md rust/CHANGELOG.md \
+     typescript/CHANGELOG.md cpp/integrations/esp-idf/libtracer/CHANGELOG.md \
      --release X.Y.Z --write
    ```
    The assembler appends each fragment, in issue order, to the first `### <Heading>`
@@ -152,7 +152,7 @@ entries, the release is a minor bump, never a patch. Re-publishing one registry 
    judge it. Recommended in the same PR (it keeps the committed manifests honest
    for anyone consuming the tagged tree by git pin — see "Source of truth"
    above): `python3 tools/sync-version.py X.Y.Z` (which now
-   carries `bindings/typescript/package-lock.json` with it) and refresh the Rust
+   carries `typescript/package-lock.json` with it) and refresh the Rust
    lockfile (`cargo update -p libtracer`). Merge it (signed, per DCO).
 2. **Tag + push — this triggers the whole release.** On the merge commit:
    ```sh
@@ -172,7 +172,7 @@ entries, the release is a minor bump, never a patch. Re-publishing one registry 
      list — the same `DEFAULT_CHANGELOGS` the tool's tests and
      [`version-consistency.yml`](workflows/version-consistency.yml) gate. `release.yml`
      deliberately passes **no** `--changelog`: an override there is the one spelling of
-     the list that nothing reads back, and it is exactly how `bindings/ros2` — added to
+     the list that nothing reads back, and it is exactly how `cpp/integrations/ros2` — added to
      the defaults, the tests and the probe by the v0.13.0 cut — was still missing from
      the v0.13.0 and v0.14.0 release bodies with every gate green). A package whose
      section is still called `[Unreleased]` at tag time
@@ -192,7 +192,7 @@ entries, the release is a minor bump, never a patch. Re-publishing one registry 
    does not prove all five artifacts shipped. Check the GitHub Release, and check
    that npm (×4) / crates.io / PlatformIO / ESP actually serve `X.Y.Z`. Two
    gotchas: the npm package names (`@avatarsd-llc/libtracer{,-ws,-webtransport,-client}`)
-   are **not** the `bindings/typescript/packages/` directory names, and the ESP
+   are **not** the `typescript/packages/` directory names, and the ESP
    Component Registry index can lag the upload by several minutes — poll it before
    concluding the job skipped. `find_package(libtracer X.Y REQUIRED)` is already
    proven by the `install-consume` CI job.

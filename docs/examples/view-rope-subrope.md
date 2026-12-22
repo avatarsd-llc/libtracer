@@ -28,7 +28,7 @@ and releases the rest.
 
 ## Source
 
-```{literalinclude} /core/examples/view_rope_subrope.cpp
+```{literalinclude} /cpp/core/examples/view_rope_subrope.cpp
 :language: cpp
 :linenos:
 ```

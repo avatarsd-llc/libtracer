@@ -3,7 +3,7 @@
 #
 # The Cortex-M0 required-modules footprint sentinel (ADR-0047 §5). Cross-compiles
 # the minimum-feature (P0) libtracer node — the substrate + wire codec + path
-# modules a bare-metal MCU links, exercised by core/tests/footprint/sentinel_node.cpp
+# modules a bare-metal MCU links, exercised by cpp/core/tests/footprint/sentinel_node.cpp
 # — for arm-none-eabi Cortex-M0 with the MCU profile, and gates the flash
 # footprint at 16 KiB. This is the standing referee for the compile-time /
 # template doctrine: templating techniques are admissible exactly as far as this
@@ -53,7 +53,7 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, labeled]
     paths:
-      - "core/**"
+      - "cpp/core/**"
       - "tools/cortexm0_footprint.py"
       - "tools/check_no_heap.py"
       - ".github/workflows/footprint-cortexm0.yml"

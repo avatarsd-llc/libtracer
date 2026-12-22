@@ -29,7 +29,7 @@ A multi-agent consistency audit of the protocol-v1 draft (57 confirmed inconsist
 `docs/spec/v1.md` is ~90% stubbed; the byte-precise wire format lives only in `docs/reference/`, which is labelled "descriptive." So conformance (§4) currently has no normative anchor. Meanwhile the same load-bearing surfaces are defined 2–4 incompatible ways across spec / reference / glossary / code:
 
 - the `opt` byte, CRC (algorithm + width + **placement**), length encoding, header size, `LIST`, and version identity each disagree across layers;
-- the normative gate (`tests/conformance/vectors/v1/`, the RFC directory) pointed at artifacts that did not exist;
+- the normative gate (`conformance/vectors/v1/`, the RFC directory) pointed at artifacts that did not exist;
 - and the reference is **not internally clean**: `VERSION_MISMATCH (0x06)` references a deleted `opt.VR` bit; `ERROR (0x08)` packs a raw byte before its `PL=1` children (breaking the universal "`PL=1` ⇒ concatenated child TLVs" rule); `0x05`/`LIST` is retired in `01`/`05` but still used in `03`/`06`; `io_dir_t` is defined three incompatible ways.
 
 Per `GOVERNANCE.md` and `CLAUDE.md` precedence (spec > reference > (the now-removed plans/glossary); code least authoritative), the reference wins and the rest are reconciled to it — except the few genuine forks decided in the interview that produced the ADRs.
@@ -64,11 +64,11 @@ The conformance-mandated API is **`read` / `write` / `await`** plus a **field-wr
 
 ### E. Conformance (§4)
 
-Conformance vectors live under `tests/conformance/vectors/v1/<category>/<case>/{input.bin, expected.json, description.md}` (categories `framing`, `path`, `tlv-types`, `errors`, `crc`, `address-shift`, `router-dedup`). Seed vectors for the worked frames are added (empty STATUS=OK, VALUE bool, PATH `/sensor/temp`, VALUE+CRC-32C). `docs/spec/v1.md` §4 references this path; the `path_canonical/` (reference 02) and `encode/decode/roundtrip/` (old README) conventions are superseded.
+Conformance vectors live under `conformance/vectors/v1/<category>/<case>/{input.bin, expected.json, description.md}` (categories `framing`, `path`, `tlv-types`, `errors`, `crc`, `address-shift`, `router-dedup`). Seed vectors for the worked frames are added (empty STATUS=OK, VALUE bool, PATH `/sensor/temp`, VALUE+CRC-32C). `docs/spec/v1.md` §4 references this path; the `path_canonical/` (reference 02) and `encode/decode/roundtrip/` (old README) conventions are superseded.
 
 ### F. Non-normative housekeeping (already landed alongside this RFC)
 
-FYI — these are Low/Normal-bar changes made directly, not part of the spec change: demote `99-glossary.md` to a `CONTEXT.md` redirect + repoint `CLAUDE.md`; delete the v0.0 `core/` headers (rebuild fresh, ADR-0001) + fix `CMakeLists`/`library.json`; create this `rfcs/` template; seed the vector directory; fix the `avatarsd` → `avatarsd-llc` and `../../libtracer/` → `../../core/` path drift.
+FYI — these are Low/Normal-bar changes made directly, not part of the spec change: demote `99-glossary.md` to a `CONTEXT.md` redirect + repoint `CLAUDE.md`; delete the v0.0 `cpp/core/` headers (rebuild fresh, ADR-0001) + fix `CMakeLists`/`library.json`; create this `rfcs/` template; seed the vector directory; fix the `avatarsd` → `avatarsd-llc` and `../../libtracer/` → `../../core/` path drift.
 
 ## Compatibility
 

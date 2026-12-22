@@ -13,7 +13,7 @@
 # `WebTransport` API over HTTP/3, so there is no in-process Node client to drive.
 # That is why the harness carries a puppeteer dependency this job installs, and
 # why it lives in its own workflow rather than joining ws-interop.yml — that file
-# is path-filtered on all of `core/**`, and an msquic build has no business
+# is path-filtered on all of `cpp/core/**`, and an msquic build has no business
 # running on every core change.
 #
 # The msquic cache key is deliberately IDENTICAL to quic.yml's, so whichever
@@ -38,15 +38,15 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, labeled]
     paths:
-      - "core/src/transport_webtransport.cpp"
-      - "core/include/libtracer/transport_webtransport.hpp"
-      - "core/src/wt_h3.hpp"
-      - "core/src/msquic_endpoint.hpp"
-      - "core/include/libtracer/length_prefix_framer.hpp"
-      - "core/tests/wt_interop_server.cpp"
-      - "core/CMakeLists.txt"
-      - "core/tests/CMakeLists.txt"
-      - "bindings/typescript/packages/transport-webtransport/**"
+      - "cpp/core/src/transport_webtransport.cpp"
+      - "cpp/core/include/libtracer/transport_webtransport.hpp"
+      - "cpp/core/src/wt_h3.hpp"
+      - "cpp/core/src/msquic_endpoint.hpp"
+      - "cpp/core/include/libtracer/length_prefix_framer.hpp"
+      - "cpp/core/tests/wt_interop_server.cpp"
+      - "cpp/core/CMakeLists.txt"
+      - "cpp/core/tests/CMakeLists.txt"
+      - "typescript/packages/transport-webtransport/**"
       - ".github/workflows/wt-interop.yml"
       - "!**/*.md" # Markdown is never an input here (core-ci.yml, DOCS-ONLY PULL REQUESTS)
   workflow_dispatch:
@@ -156,19 +156,19 @@ jobs:
 
       - name: Build the C++ wt_interop_server helper binary
         run: |
-          cmake -S core -B core/build-wt -DBUILD_TESTING=ON \
+          cmake -S cpp/core -B cpp/core/build-wt -DBUILD_TESTING=ON \
             -DLIBTRACER_WITH_QUIC=ON -DCMAKE_PREFIX_PATH="$HOME/msquic-install" \
             -DCMAKE_BUILD_TYPE=RelWithDebInfo
-          cmake --build core/build-wt --target wt_interop_server --parallel "$BUILD_JOBS"
+          cmake --build cpp/core/build-wt --target wt_interop_server --parallel "$BUILD_JOBS"
 
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
           cache: npm
-          cache-dependency-path: bindings/typescript/package-lock.json
+          cache-dependency-path: typescript/package-lock.json
 
       - name: Install + build the TypeScript workspace
-        working-directory: bindings/typescript
+        working-directory: typescript
         # `npm ci` is a registry round-trip; measured 0.02-0.13 min. 8 = the install-step
         # floor, so a hung registry names itself instead of stalling the job.
         timeout-minutes: 8
@@ -184,7 +184,7 @@ jobs:
       # was already resolved by `npm ci` above, and publish-npm.yml ships from the
       # same committed lockfile.
       - name: Install puppeteer for the browser harness
-        working-directory: bindings/typescript
+        working-directory: typescript
         # Measured max 0.22 min warm; ~200 MB of Chromium cold, hence 10 rather than 8.
         timeout-minutes: 10
         run: npm i --no-save puppeteer
@@ -201,9 +201,9 @@ jobs:
       # exit status is therefore not enough; TAP is parsed and the case is
       # asserted to have genuinely PASSED.
       - name: Run the browser <-> C++ WebTransport interop test
-        working-directory: bindings/typescript/packages/transport-webtransport
+        working-directory: typescript/packages/transport-webtransport
         env:
-          LIBTRACER_WT_INTEROP_SERVER: ${{ github.workspace }}/core/build-wt/tests/wt_interop_server
+          LIBTRACER_WT_INTEROP_SERVER: ${{ github.workspace }}/cpp/core/build-wt/tests/wt_interop_server
         run: |
           set -o pipefail
           # msquic ships as a shared lib; the spawned server needs it on the path.

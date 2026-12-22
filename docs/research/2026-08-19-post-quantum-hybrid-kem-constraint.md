@@ -100,7 +100,7 @@ tag doing exactly the job #1387 wants it to do.
 
 **(b) `:identity` is pre-auth readable, so a PQ kind is an amplification question.** The
 record resolves **above** the READ gate — deliberately, because TOFU pinning is impossible
-otherwise (`core/src/graph.cpp:3574-3577`; CONTEXT.md §Node identity). Today an
+otherwise (`cpp/core/src/graph.cpp:3574-3577`; CONTEXT.md §Node identity). Today an
 unauthenticated peer can pull 60 bytes. With an ML-DSA-65 key that same unauthenticated read
 returns **1,980 bytes** (60 − 32 + 1952), a **33x** amplification of a pre-auth,
 pre-rate-limit surface. That is not an objection to a PQ kind; it is a question the RFC that
@@ -156,7 +156,7 @@ gated anywhere in this repo.**
 
 The budget that actually bites is therefore the one a deployment writes down. The reference
 one in this tree is the ESP-IDF `full_node` example
-(`integrations/esp-idf/examples/full_node/main/app_main.cpp:247-249`): a **24 KiB** static
+(`cpp/integrations/esp-idf/examples/full_node/main/app_main.cpp:247-249`): a **24 KiB** static
 slab, partitioned once at bring-up into a **12 KiB** RX region of **1,536 B** datagram slots
 (eight at most, fewer once per-slot bookkeeping is taken), 2 KiB of label tables, and ~10 KiB
 of pmr containers.
@@ -171,7 +171,7 @@ Priced against that:
   with ~320 B of headroom. ML-KEM-512 would leave ~700 B. Neither needs reassembly on WS/TCP;
   both would on a smaller MTU.
 - **Egress is where it spills.** `httpd_ws_link_t::kDefaultTxInlineBytes` is **1,600 B**
-  (`integrations/esp-idf/libtracer/include/libtracer_esp/httpd_ws_link.hpp:240`) — the inline
+  (`cpp/integrations/esp-idf/libtracer/include/libtracer_esp/httpd_ws_link.hpp:240`) — the inline
   capacity of one TX work slot, and the dominant half of the link's per-link RAM. A 1,120 B
   responder share fits inline. An **ML-DSA-65 signature (3,309 B)** or a **1,980 B PQ identity
   record** does not: it keeps the pooled shell and takes a nothrow heap payload. Fine

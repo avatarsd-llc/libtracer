@@ -9,17 +9,17 @@ everywhere and no registry ever sees a version collision:
 
   Core packaging (static manifests that cannot read git):
     - library.json                                     (PlatformIO)
-    - integrations/esp-idf/libtracer/idf_component.yml (ESP Component Registry)
+    - cpp/integrations/esp-idf/libtracer/idf_component.yml (ESP Component Registry)
   TypeScript packages (version + internal @avatarsd-llc/* dep ranges):
-    - bindings/typescript/packages/{core,client,transport-ws,transport-webtransport}
-    - bindings/typescript/package-lock.json (npm mirrors each workspace manifest
+    - typescript/packages/{core,client,transport-ws,transport-webtransport}
+    - typescript/package-lock.json (npm mirrors each workspace manifest
       into a `packages/<dir>` entry, so it drifts in lockstep or not at all)
   Rust crate:
-    - bindings/rust/Cargo.toml
+    - rust/Cargo.toml
 
-``core/CMakeLists.txt`` reads ``VERSION`` directly (a release git tag wins over it),
+``cpp/core/CMakeLists.txt`` reads ``VERSION`` directly (a release git tag wins over it),
 so it is not stamped here. The private TS monorepo root and the ROS 2 stub
-(``bindings/ros2``, unreleased) are intentionally left alone.
+(``cpp/integrations/ros2``, unreleased) are intentionally left alone.
 
 Usage::
 
@@ -52,11 +52,11 @@ SEMVER = re.compile(r"^\d+\.\d+\.\d+([-+.][0-9A-Za-z.-]+)?$")
 # --- static core manifests: replace the named-group `ver` span ----------------
 CORE_MANIFESTS = [
     (ROOT / "library.json", re.compile(r'"version"\s*:\s*"(?P<ver>[^"]*)"'), "library.json (PlatformIO)"),
-    (ROOT / "integrations/esp-idf/libtracer/idf_component.yml", re.compile(r'(?m)^version:\s*"(?P<ver>[^"]*)"'), "esp-idf idf_component.yml"),
+    (ROOT / "cpp/integrations/esp-idf/libtracer/idf_component.yml", re.compile(r'(?m)^version:\s*"(?P<ver>[^"]*)"'), "esp-idf idf_component.yml"),
 ]
 
 # --- TypeScript packages (non-private): version + internal dep ranges ----------
-TS_ROOT = ROOT / "bindings/typescript"
+TS_ROOT = ROOT / "typescript"
 TS_PACKAGES = [
     TS_ROOT / "packages/core/package.json",
     TS_ROOT / "packages/client/package.json",
@@ -70,7 +70,7 @@ PKG_VERSION = re.compile(r'"version"\s*:\s*"(?P<ver>[^"]*)"')
 # An internal @avatarsd-llc/* dependency line: key is the scoped name, value a range.
 INTERNAL_DEP = re.compile(r'(?P<key>"@avatarsd-llc/[a-z0-9-]+")(?P<sep>\s*:\s*")(?P<val>[^"]*)(?P<end>")')
 
-RUST_CARGO = ROOT / "bindings/rust/Cargo.toml"
+RUST_CARGO = ROOT / "rust/Cargo.toml"
 CARGO_VERSION = re.compile(r'(?m)^version\s*=\s*"(?P<ver>[^"]*)"')
 
 
@@ -165,7 +165,7 @@ def run(check, explicit=None):
 
     # 0. an explicit version stamps (or checks) the VERSION file itself, so a
     #    tag-driven release leaves the packaged tree internally consistent
-    #    (core/CMakeLists.txt and any tooling that reads VERSION see X.Y.Z too).
+    #    (cpp/core/CMakeLists.txt and any tooling that reads VERSION see X.Y.Z too).
     if explicit is not None:
         cur = VERSION_FILE.read_text(encoding="utf-8").strip() if VERSION_FILE.exists() else "<missing>"
         if cur != version:

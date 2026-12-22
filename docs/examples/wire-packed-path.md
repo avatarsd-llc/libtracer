@@ -32,7 +32,7 @@ once into exactly these bytes. Here they are built by hand and compared.
 
 ## Source
 
-```{literalinclude} /core/examples/wire_packed_path.cpp
+```{literalinclude} /cpp/core/examples/wire_packed_path.cpp
 :language: cpp
 :linenos:
 ```

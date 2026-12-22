@@ -46,7 +46,7 @@ A minimal node has ~16KB of RAM. That is too tight for heap reliance on the hot 
 ## Staged (carried by [#83](https://github.com/avatarsd-llc/libtracer/issues/83), sub-issue of [#59](https://github.com/avatarsd-llc/libtracer/issues/59))
 
 1. **Stage 1 — shell over the live path.** Transports/connections appear as `/` vertices (`:settings`, `await`, `:children[]`-created) while `bridge_t`/`fwd_router_t` still carry the bytes. Proves the vertex/compositor model with zero regression to the TSan-clean path. Prerequisite: the `:children[]` SPEC creation sub-issue [#82](https://github.com/avatarsd-llc/libtracer/issues/82).
-2. **Stage 2 — the flip, gated on the 16KB-zero-heap bench.** Split `fwd_router_t` into transport-vertex demux / connection-vertex forward+receive+labels / root resolver; relocate the forward offset-scan and the terminus resolver; absorb the ingress guard per-connection; delete `bridge_t::export_vertex` + ROUTER egress and `fwd_router_t::children_`; land the five lean invariants. Public API change → `core/CHANGELOG.md` note. Retire `bridge_t` and `fwd_router_t` as user-facing classes.
+2. **Stage 2 — the flip, gated on the 16KB-zero-heap bench.** Split `fwd_router_t` into transport-vertex demux / connection-vertex forward+receive+labels / root resolver; relocate the forward offset-scan and the terminus resolver; absorb the ingress guard per-connection; delete `bridge_t::export_vertex` + ROUTER egress and `fwd_router_t::children_`; land the five lean invariants. Public API change → `cpp/core/CHANGELOG.md` note. Retire `bridge_t` and `fwd_router_t` as user-facing classes.
 
 ## Considered options
 
@@ -59,6 +59,6 @@ A minimal node has ~16KB of RAM. That is too tight for heap reliance on the hot 
 
 - **Both** `bridge_t` and `fwd_router_t` dissolve (not just `bridge_t`). `fwd_router_t`'s 420-line monolith splits into three small, individually-TSan-clean units (transport-vertex demux / connection-vertex forward+receive+labels / root resolver).
 - The node hot path is **heap-free by construction**; pool exhaustion is **backpressure (drop / await), not OOM**. 16KB-RAM minimal nodes are feasible as forwarders and sensors.
-- Public API removal: `export_vertex`/`set_mount` (from ADR-0036) **and** `fwd_router_t`'s `add_child`/`advertise`/`send_compact` surface — replaced by `:children[]` writes and ordinary `FWD{WRITE}`. `core/CHANGELOG.md` note. The `tr::net` namespace stays; the two classes go.
+- Public API removal: `export_vertex`/`set_mount` (from ADR-0036) **and** `fwd_router_t`'s `add_child`/`advertise`/`send_compact` surface — replaced by `:children[]` writes and ordinary `FWD{WRITE}`. `cpp/core/CHANGELOG.md` note. The `tr::net` namespace stays; the two classes go.
 - The lwIP async-refcount receive-seam is a deferred M5+ task; UDP-over-lwIP zero-copy depends on it; WS-over-lwIP stays one-copy. The 16KB node is unaffected (synchronous substrate).
 - This reopens [#86](https://github.com/avatarsd-llc/libtracer/issues/86) (reference-vs-code divergence) honestly: `wire::decode`-into-`vector` and `fwd_router`-into-`vector` violate invariants #5 and #2 — they are part of the divergence to fix as Stage-2 prereqs, not just the dissolve.

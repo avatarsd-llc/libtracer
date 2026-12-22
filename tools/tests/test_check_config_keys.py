@@ -129,7 +129,7 @@ class ParsePage(unittest.TestCase):
     def test_reads_key_and_value_cells(self):
         page = "\n".join(
             [
-                "<!-- config-keys:begin core/src/x.cpp -->",
+                "<!-- config-keys:begin cpp/core/src/x.cpp -->",
                 "| key | value | default |",
                 "| --- | --- | --- |",
                 "| `ca` | `NAME` utf-8 | empty |",
@@ -140,21 +140,21 @@ class ParsePage(unittest.TestCase):
         blocks, errors = cck.parse_page(page)
         self.assertEqual(errors, [])
         self.assertEqual(
-            blocks[("core/src/x.cpp",)],
+            blocks[("cpp/core/src/x.cpp",)],
             {"ca": "`NAME` utf-8", "insecure": "`VALUE` u8 (flag)"},
         )
 
     def test_a_block_names_the_kind_file_then_the_shared_files(self):
         page = "\n".join(
             [
-                "<!-- config-keys:begin core/src/x.cpp core/src/shared.hpp -->",
+                "<!-- config-keys:begin cpp/core/src/x.cpp cpp/core/src/shared.hpp -->",
                 "| `tls` | `NAME` utf-8 | DIAL | | |",
                 "<!-- config-keys:end -->",
             ]
         )
         blocks, errors = cck.parse_page(page)
         self.assertEqual(errors, [])
-        self.assertEqual(blocks, {("core/src/x.cpp", "core/src/shared.hpp"): {"tls": "`NAME` utf-8"}})
+        self.assertEqual(blocks, {("cpp/core/src/x.cpp", "cpp/core/src/shared.hpp"): {"tls": "`NAME` utf-8"}})
 
     def test_rows_outside_a_block_are_not_declarations(self):
         page = "| `stray` | `NAME` utf-8 |\n"
@@ -163,22 +163,22 @@ class ParsePage(unittest.TestCase):
         self.assertEqual(errors, [])
 
     def test_a_block_with_no_rows_declares_the_empty_set(self):
-        page = "<!-- config-keys:begin core/src/u.cpp -->\nprose only\n<!-- config-keys:end -->"
+        page = "<!-- config-keys:begin cpp/core/src/u.cpp -->\nprose only\n<!-- config-keys:end -->"
         blocks, errors = cck.parse_page(page)
         self.assertEqual(errors, [])
-        self.assertEqual(blocks, {("core/src/u.cpp",): {}})
+        self.assertEqual(blocks, {("cpp/core/src/u.cpp",): {}})
 
     def test_unterminated_block_is_an_error(self):
-        page = "<!-- config-keys:begin core/src/x.cpp -->\n| `ca` | `NAME` utf-8 |\n"
+        page = "<!-- config-keys:begin cpp/core/src/x.cpp -->\n| `ca` | `NAME` utf-8 |\n"
         _, errors = cck.parse_page(page)
         self.assertTrue(any("unterminated" in e for e in errors), errors)
 
     def test_duplicate_block_for_one_file_is_an_error(self):
         page = "\n".join(
             [
-                "<!-- config-keys:begin core/src/x.cpp -->",
+                "<!-- config-keys:begin cpp/core/src/x.cpp -->",
                 "<!-- config-keys:end -->",
-                "<!-- config-keys:begin core/src/x.cpp -->",
+                "<!-- config-keys:begin cpp/core/src/x.cpp -->",
                 "<!-- config-keys:end -->",
             ]
         )
@@ -263,7 +263,7 @@ class GateOnAFakeTree(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         root = pathlib.Path(self._tmp.name)
-        src = root / "core" / "src"
+        src = root / "cpp" / "core" / "src"
         src.mkdir(parents=True)
         (src / "shared.hpp").write_text(self.SHARED)
         (src / "quic.cpp").write_text(self.QUIC)
@@ -284,82 +284,82 @@ class GateOnAFakeTree(unittest.TestCase):
         lines = [f"<!-- config-keys:begin {quic_files} -->"]
         lines += [f"| `{k}` | {spell[k]} |" for k in quic_rows]
         lines += ["<!-- config-keys:end -->",
-                  "<!-- config-keys:begin core/src/wt.cpp core/src/shared.hpp -->"]
+                  "<!-- config-keys:begin cpp/core/src/wt.cpp cpp/core/src/shared.hpp -->"]
         lines += [f"| `{k}` | {spell[k]} |" for k in wt_rows]
         lines += ["<!-- config-keys:end -->"]
         return "\n".join(lines)
 
     def test_the_honest_page_passes(self):
-        page = self.page("core/src/quic.cpp core/src/shared.hpp", ("tls", "insecure"))
+        page = self.page("cpp/core/src/quic.cpp cpp/core/src/shared.hpp", ("tls", "insecure"))
         self.assertEqual(cck.check(page), [])
 
     def test_a_key_only_the_other_kind_calls_into_fails(self):
         # Case 1 of #2569: `path` is read in the shared file, but only by a helper `wt`
         # calls. Under a per-file union `quic` documenting it would pass.
-        page = self.page("core/src/quic.cpp core/src/shared.hpp", ("tls", "insecure", "path"))
+        page = self.page("cpp/core/src/quic.cpp cpp/core/src/shared.hpp", ("tls", "insecure", "path"))
         failures = cck.check(page)
         self.assertEqual(
             failures,
-            ["core/src/quic.cpp + core/src/shared.hpp: page documents key `path` that the file does not read"],
+            ["cpp/core/src/quic.cpp + cpp/core/src/shared.hpp: page documents key `path` that the file does not read"],
         )
 
     def test_another_kinds_source_as_shared_is_refused(self):
         # Case 2 of #2569: listing `wt.cpp` as shared would union its `path` into `quic`.
-        page = self.page("core/src/quic.cpp core/src/wt.cpp", ("insecure", "path"))
+        page = self.page("cpp/core/src/quic.cpp cpp/core/src/wt.cpp", ("insecure", "path"))
         failures = cck.check(page)
-        self.assertTrue(any("names core/src/wt.cpp as shared" in f for f in failures), failures)
+        self.assertTrue(any("names cpp/core/src/wt.cpp as shared" in f for f in failures), failures)
         self.assertTrue(any("documents key `path`" in f for f in failures), failures)
 
     def test_a_shared_function_no_kind_calls_fails(self):
         # The per-file union used to fail an unreached helper's key as undocumented; per
         # function it must still fail, not drop out of view.
-        (cck.ROOT / "core" / "src" / "shared.hpp").write_text(
+        (cck.ROOT / "cpp" / "core" / "src" / "shared.hpp").write_text(
             self.SHARED + 'inline int orphan(const config_reader_t& c) { return c.u16("port") ? 1 : 0; }\n'
         )
-        page = self.page("core/src/quic.cpp core/src/shared.hpp", ("tls", "insecure"))
+        page = self.page("cpp/core/src/quic.cpp cpp/core/src/shared.hpp", ("tls", "insecure"))
         self.assertEqual(
             cck.check(page),
-            ["core/src/shared.hpp: orphan() reads keys (port) but no block naming this file "
+            ["cpp/core/src/shared.hpp: orphan() reads keys (port) but no block naming this file "
              "has an own file that calls it"],
         )
 
     def test_a_member_call_credits_the_helper(self):
-        (cck.ROOT / "core" / "src" / "quic.cpp").write_text(self.QUIC + "(void)ep.wt_path(cfg);\n")
-        page = self.page("core/src/quic.cpp core/src/shared.hpp", ("tls", "insecure", "path"))
+        (cck.ROOT / "cpp" / "core" / "src" / "quic.cpp").write_text(self.QUIC + "(void)ep.wt_path(cfg);\n")
+        page = self.page("cpp/core/src/quic.cpp cpp/core/src/shared.hpp", ("tls", "insecure", "path"))
         self.assertEqual(cck.check(page), [])
 
     def test_a_call_in_a_log_string_does_not_credit_the_helper(self):
-        (cck.ROOT / "core" / "src" / "quic.cpp").write_text(self.QUIC + 'log("wt_path(cfg)");\n')
-        page = self.page("core/src/quic.cpp core/src/shared.hpp", ("tls", "insecure", "path"))
+        (cck.ROOT / "cpp" / "core" / "src" / "quic.cpp").write_text(self.QUIC + 'log("wt_path(cfg)");\n')
+        page = self.page("cpp/core/src/quic.cpp cpp/core/src/shared.hpp", ("tls", "insecure", "path"))
         self.assertIn(
-            "core/src/quic.cpp + core/src/shared.hpp: page documents key `path` that the file does not read",
+            "cpp/core/src/quic.cpp + cpp/core/src/shared.hpp: page documents key `path` that the file does not read",
             cck.check(page),
         )
 
     def test_a_transport_source_with_no_block_is_refused_as_shared(self):
         # A `.cpp` no block owns, named only as shared, is refused AND still reported as
         # undocumented: a shared entry is not a block for the file.
-        (cck.ROOT / "core" / "src" / "can.cpp").write_text(
+        (cck.ROOT / "cpp" / "core" / "src" / "can.cpp").write_text(
             'const config_reader_t reader(raw);\n(void)reader.name("ifname");\n'
         )
-        page = self.page("core/src/quic.cpp core/src/shared.hpp core/src/can.cpp", ("tls", "insecure"))
+        page = self.page("cpp/core/src/quic.cpp cpp/core/src/shared.hpp cpp/core/src/can.cpp", ("tls", "insecure"))
         failures = cck.check(page)
-        self.assertTrue(any("names core/src/can.cpp as shared" in f for f in failures), failures)
-        self.assertTrue(any(f.startswith("core/src/can.cpp reads connection-config keys") for f in failures), failures)
+        self.assertTrue(any("names cpp/core/src/can.cpp as shared" in f for f in failures), failures)
+        self.assertTrue(any(f.startswith("cpp/core/src/can.cpp reads connection-config keys") for f in failures), failures)
 
     def test_a_dead_key_still_fails(self):
-        page = self.page("core/src/quic.cpp core/src/shared.hpp", ("tls", "insecure", "ca"))
+        page = self.page("cpp/core/src/quic.cpp cpp/core/src/shared.hpp", ("tls", "insecure", "ca"))
         failures = cck.check(page)
         self.assertEqual(
             failures,
-            ["core/src/quic.cpp + core/src/shared.hpp: page documents key `ca` that the file does not read"],
+            ["cpp/core/src/quic.cpp + cpp/core/src/shared.hpp: page documents key `ca` that the file does not read"],
         )
 
     def test_a_shared_key_no_function_owns_fails(self):
-        (cck.ROOT / "core" / "src" / "shared.hpp").write_text(
+        (cck.ROOT / "cpp" / "core" / "src" / "shared.hpp").write_text(
             self.SHARED + 'inline void own(const wire::tlv_t* t) { const config_reader_t c(t); (void)c.name("ca"); }\n'
         )
-        page = self.page("core/src/quic.cpp core/src/shared.hpp", ("tls", "insecure"))
+        page = self.page("cpp/core/src/quic.cpp cpp/core/src/shared.hpp", ("tls", "insecure"))
         failures = cck.check(page)
         self.assertTrue(any("shared.hpp: reads key `ca` outside a function" in f for f in failures), failures)
 
@@ -377,7 +377,7 @@ class LivePage(unittest.TestCase):
         # kind's set is the union over the files its page block names.
         blocks, errors = cck.parse_page(cck.PAGE.read_text(encoding="utf-8"))
         self.assertEqual(errors, [])
-        files = next(k for k in blocks if k[0] == "core/src/transport_quic.cpp")
+        files = next(k for k in blocks if k[0] == "cpp/core/src/transport_quic.cpp")
         quic = {}
         for rel in files:
             quic.update(cck.derive_keys((cck.ROOT / rel).read_text()))
@@ -388,7 +388,7 @@ class LivePage(unittest.TestCase):
         # The union over a block's files must not hide a row neither file reads.
         page = "\n".join(
             [
-                "<!-- config-keys:begin core/src/transport_quic.cpp core/src/msquic_endpoint.hpp -->",
+                "<!-- config-keys:begin cpp/core/src/transport_quic.cpp cpp/core/src/msquic_endpoint.hpp -->",
                 "| `tls` | `NAME` utf-8 | | | |",
                 "| `insecure` | `VALUE` u8 (flag) | | | |",
                 "| `ca` | `NAME` utf-8 | | | |",

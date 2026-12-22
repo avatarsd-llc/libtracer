@@ -6,7 +6,7 @@
 # The ESP-IDF TWAI can_link_t (twai_link.cpp) is CI-built by esp-idf.yml, but
 # through the ESP-IDF *managed component* path. The PlatformIO path is a different
 # mechanism end to end — library.json's `build.extraScript` and `export.include`,
-# plus integrations/platformio/pio_esp32_can.py's CPPPATH and env.BuildSources —
+# plus cpp/integrations/platformio/pio_esp32_can.py's CPPPATH and env.BuildSources —
 # and nothing built it. This job does: it packs the package exactly as `pio pkg
 # publish` would and `pio run`s a `framework = espidf` consumer that names
 # `tr::net::twai_link_t`, a CLASSIC `transport_can` over it, and
@@ -36,7 +36,7 @@ name: pio-esp32-can
 # The two path lists are duplicated rather than shared through a YAML anchor: `on:`
 # is parsed before any anchor a job could define, and this file needs no other
 # sharing, so the duplication costs one edit and avoids depending on how the parser
-# treats anchors here. `core/include/**` + `core/src/**` are in both: the hook's
+# treats anchors here. `cpp/core/include/**` + `cpp/core/src/**` are in both: the hook's
 # source filter compiles the whole core, so a shared-header change can break this build
 # without touching a single platformio/ file (the trap quic.yml's allowlist fell into).
 on:
@@ -58,17 +58,17 @@ on:
     types: [opened, synchronize, reopened, labeled]
     paths:
       - "library.json"
-      - "integrations/platformio/**"
-      - "integrations/esp-idf/libtracer/twai_link.cpp"
-      - "integrations/esp-idf/libtracer/esp_thread.hpp"
-      - "integrations/esp-idf/libtracer/include/**"
-      - "integrations/esp-idf/libtracer/compat/**"
-      - "core/include/**"
-      - "core/src/**"
-      - "tests/packaging/pio_esp32_can/**"
+      - "cpp/integrations/platformio/**"
+      - "cpp/integrations/esp-idf/libtracer/twai_link.cpp"
+      - "cpp/integrations/esp-idf/libtracer/esp_thread.hpp"
+      - "cpp/integrations/esp-idf/libtracer/include/**"
+      - "cpp/integrations/esp-idf/libtracer/compat/**"
+      - "cpp/core/include/**"
+      - "cpp/core/src/**"
+      - "cpp/tests/packaging/pio_esp32_can/**"
       - "tools/check_source_list.py"
       - "tools/check_builtin_transports.py"
-      - "core/cmake/libtracer_sources.cmake"
+      - "cpp/core/cmake/libtracer_sources.cmake"
       - ".github/workflows/pio-esp32-can.yml"
       - "!**/*.md" # Markdown is never an input here (core-ci.yml, DOCS-ONLY PULL REQUESTS)
   workflow_dispatch:
@@ -107,7 +107,7 @@ jobs:
         with:
           python-version: "3.12"
 
-      # The source filter this job builds with is a deny-list over core/src; hold it to
+      # The source filter this job builds with is a deny-list over cpp/core/src; hold it to
       # core's one source list first (#1702), so a drifted list fails in seconds and
       # names the file, before a multi-minute toolchain download.
       - name: PlatformIO deny-lists match the core source list
@@ -134,15 +134,15 @@ jobs:
       # below compiles the file set `export.include` really ships — not the
       # working tree. Reads the working tree, so the change under test is built.
       - name: Pack the PlatformIO package (export.include as published)
-        run: pio pkg pack -o tests/packaging/pio_esp32_can/libtracer-pkg.tar.gz
+        run: pio pkg pack -o cpp/tests/packaging/pio_esp32_can/libtracer-pkg.tar.gz
 
       - name: Build the espressif32 TWAI consumer (compile + link)
-        working-directory: tests/packaging/pio_esp32_can
+        working-directory: cpp/tests/packaging/pio_esp32_can
         run: pio run
 
       - name: Show build artifacts
         if: always()
-        working-directory: tests/packaging/pio_esp32_can
+        working-directory: cpp/tests/packaging/pio_esp32_can
         run: ls -la .pio/build/esp32c6/firmware.elf .pio/build/esp32c6/firmware.bin || true
       - name: Clean this job's workspace off the host runner
         # LAST, on every outcome (#2343): deletes this job's checkout, build trees, sibling

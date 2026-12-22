@@ -1,7 +1,7 @@
 # The counted-metrics ledger (#2137): the gate the peer-path work (#2136) is judged by.
 #
 # Copies, syscalls and task switches per relayed frame, RAM per peer and idle wakeups per
-# second, pinned per target in bench/ledger/*.json. Every figure is a COUNT, so it does not
+# second, pinned per target in cpp/bench/ledger/*.json. Every figure is a COUNT, so it does not
 # move with runner load and needs no A/A pair: it can render a verdict on a hosted runner,
 # on every PR. A raise fails; a fall fails too, with the re-pin instruction, as the symbol
 # ratchet does, so a pin never sits above the truth.
@@ -127,21 +127,21 @@ jobs:
           fi
           echo "base=$BASE" >> "$GITHUB_OUTPUT"
           if git diff --name-only "$BASE" HEAD | grep -v '\.md$' | grep -qE '^(core|bench)/|^\.github/workflows/counted-ledger\.yml$'; then
-            echo "run=true" >> "$GITHUB_OUTPUT"; echo "core/ or bench/ changed; measuring"
+            echo "run=true" >> "$GITHUB_OUTPUT"; echo "cpp/core/ or cpp/bench/ changed; measuring"
           else
-            echo "run=false" >> "$GITHUB_OUTPUT"; echo "nothing under core/ or bench/ changed; no count can move"
+            echo "run=false" >> "$GITHUB_OUTPUT"; echo "nothing under cpp/core/ or cpp/bench/ changed; no count can move"
           fi
       - name: Ledger decision-rule tests
         if: steps.scope.outputs.run == 'true'
-        run: python3 bench/test_counted_ledger.py
+        run: python3 cpp/bench/test_counted_ledger.py
       - name: Pin-file ratchet against the base
         if: steps.scope.outputs.run == 'true' && steps.scope.outputs.base != ''
-        run: python3 bench/counted_ledger.py diff --base "${{ steps.scope.outputs.base }}"
+        run: python3 cpp/bench/counted_ledger.py diff --base "${{ steps.scope.outputs.base }}"
       - name: Build the counting instruments (Release)
         if: steps.scope.outputs.run == 'true'
         run: |
-          cmake -S bench -B bench/build -DCMAKE_BUILD_TYPE=Release
-          cmake --build bench/build --target bench_peer_counts bench_conn_ram --parallel "$BUILD_JOBS"
+          cmake -S cpp/bench -B cpp/bench/build -DCMAKE_BUILD_TYPE=Release
+          cmake --build cpp/bench/build --target bench_peer_counts bench_conn_ram --parallel "$BUILD_JOBS"
       # Printed whole, pass or fail: the transcript is the record, and a gate whose numbers
       # show only when it fails cannot be re-pinned from its own log.
       - name: Measure (bench_peer_counts, bench_conn_ram)
@@ -150,13 +150,13 @@ jobs:
           # pipefail: a bench that fails to measure (a refused subscribe in any repetition, a
           # pushed frame never delivered) exits non-zero, and `tee` must not swallow that.
           set -o pipefail
-          ./bench/build/bench_peer_counts --reps=3 | tee bench/bench_peer_counts_raw.txt
-          ./bench/build/bench_conn_ram --no-can --reps=5 | tee bench/bench_conn_ram_raw.txt
+          ./cpp/bench/build/bench_peer_counts --reps=3 | tee cpp/bench/bench_peer_counts_raw.txt
+          ./cpp/bench/build/bench_conn_ram --no-can --reps=5 | tee cpp/bench/bench_conn_ram_raw.txt
       - name: Counted-metrics gate
         if: steps.scope.outputs.run == 'true'
         run: |
-          python3 bench/counted_ledger.py gate --mode fail \
-            --raw bench/bench_peer_counts_raw.txt --conn-raw bench/bench_conn_ram_raw.txt
+          python3 cpp/bench/counted_ledger.py gate --mode fail \
+            --raw cpp/bench/bench_peer_counts_raw.txt --conn-raw cpp/bench/bench_conn_ram_raw.txt
       - name: Compiler cache statistics (this job)
         # Hit rate of THIS job only: the stats log is per-job, the cache's own counters
         # are shared by every runner. Absent on the hosted route (no `/ccache`).

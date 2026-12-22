@@ -21,12 +21,12 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import check_ccn as gate  # noqa: E402
 
-PINS = {"tr::big": {"file": "core/src/a.cpp", "ccn": [40]}}
+PINS = {"tr::big": {"file": "cpp/core/src/a.cpp", "ccn": [40]}}
 
 
 def _fns(big: int, extra: int = 3) -> list:
     """@brief A measured tree: the pinned function at `big`, another at `extra`."""
-    return [("core/src/a.cpp", "tr::big", big, 1), ("core/src/b.cpp", "tr::small", extra, 1)]
+    return [("cpp/core/src/a.cpp", "tr::big", big, 1), ("cpp/core/src/b.cpp", "tr::small", extra, 1)]
 
 
 class CcnRatchetTest(unittest.TestCase):
@@ -63,7 +63,7 @@ class CcnRatchetTest(unittest.TestCase):
         self.assertEqual(pins, PINS)
 
     def test_new_overload_over_ceiling_fails(self):
-        fns = _fns(40) + [("core/src/c.cpp", "tr::big", 20, 9)]
+        fns = _fns(40) + [("cpp/core/src/c.cpp", "tr::big", 20, 9)]
         failures, _ = gate.check(fns, PINS)
         self.assertEqual(failures, [f"tr::big: CCN 20, ceiling is {gate.CEILING}"])
 
@@ -78,7 +78,7 @@ class CcnRatchetTest(unittest.TestCase):
     def test_report_has_distribution(self):
         text = gate.report(_fns(40), _fns(41))
         self.assertIn("| 2 | 3 | 21.5 | 40 | 40 | 40 | 1 | 1 |", text)
-        self.assertIn("| `core/src/a.cpp` | 31 | 30 | -1 |", text)
+        self.assertIn("| `cpp/core/src/a.cpp` | 31 | 30 | -1 |", text)
 
 
 class AgentDocCapTest(unittest.TestCase):

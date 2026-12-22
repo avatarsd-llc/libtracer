@@ -28,7 +28,7 @@
 
   Status: the libtracer wire format is DRAFT (docs/spec/v1.md line 3). Keep this
   dissector in lockstep with the reference docs; the conformance vectors under
-  tests/conformance/vectors/v1/ are its regression corpus.
+  conformance/vectors/v1/ are its regression corpus.
 ============================================================================]]--
 
 local M = {}
@@ -176,7 +176,7 @@ M.FWD_OPCODE_MASK = 0x3F
 M.FWD_OP_FLAG_MINT_REQUEST = 0x80
 M.FWD_KIND = { [0] = "RESULT", [1] = "ERROR" }
 -- FIELD index_mode, the optional trailing u8 VALUE of a selector level
--- (RFC-0004 §C; core/src/op_resolve_walk.hpp:315 `index_mode_t`). Any other
+-- (RFC-0004 §C; cpp/core/src/op_resolve_walk.hpp:315 `index_mode_t`). Any other
 -- byte is malformed and is rejected with INVALID_PATH by the reference
 -- resolver (op_resolve_walk.hpp:372-377), so the dissector flags it too.
 M.INDEX_MODE = { [0] = "SCALAR", [1] = "ELEMENT", [2] = "WILDCARD" }
@@ -225,7 +225,7 @@ local function u32le(b, off)
   return b0 + b1 * 256 + b2 * 65536 + b3 * 16777216
 end
 -- Tolerant little-endian load of `min(len, width)` bytes: the Lua twin of
--- tr::detail::load_le (core/include/libtracer/byteorder.hpp:27), where a VALUE
+-- tr::detail::load_le (cpp/core/include/libtracer/byteorder.hpp:27), where a VALUE
 -- narrower than the target integer zero-extends instead of being rejected.
 -- Missing bytes (truncated capture) also read as zero.
 local function uxle(b, off, len, width)
@@ -490,7 +490,7 @@ function M._semantics(b, node)
 
   elseif t == 0x10 then -- FIELD: one or more levels, each NAME + 0..3 VALUEs
     -- Mirrors the reference resolver's `selector_to_field`
-    -- (core/src/op_resolve_walk.hpp) level for level: a NAME, then
+    -- (cpp/core/src/op_resolve_walk.hpp) level for level: a NAME, then
     -- 0 VALUEs => SCALAR, 1 VALUE => index_mode only ("[]" / "[*]"),
     -- 2 VALUEs => [index u32, index_mode u8] ("[N]"),
     -- 3 VALUEs => [index u32, generation u32, index_mode u8] ("[N] (generation G)"),

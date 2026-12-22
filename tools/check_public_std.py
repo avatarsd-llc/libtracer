@@ -6,7 +6,7 @@
 ADR-0083 Decision 11: no owning std type crosses core's public API. Inputs are views and
 outputs go into caller buffers or core containers (``tr::mem::bytes_t``,
 ``tr::mem::block_array_t``, ``tr::mem::string_t``). Every header under
-``core/include/libtracer`` is installed, so this scans all of their code: signatures,
+``cpp/core/include/libtracer`` is installed, so this scans all of their code: signatures,
 public and private members, and inline bodies. A header's inline body is compiled into
 the embedder's translation unit, so an owning std type there reaches the embedder's heap
 exactly as a signature would.
@@ -40,7 +40,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 BASELINE = ROOT / "tools" / "public_std_baseline.json"
-SCAN_ROOT = "core/include/libtracer"
+SCAN_ROOT = "cpp/core/include/libtracer"
 
 # The owning std types. A view (`string_view`, `span`), a non-owning callable reference,
 # `array`, `optional`, `expected` and `pmr::memory_resource` own no heap block of their own,

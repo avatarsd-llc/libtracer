@@ -33,7 +33,7 @@ wire, it is not in the TLV, and nothing above the transport ever sees it.
 
 ## Source
 
-```{literalinclude} /core/examples/net_tcp_stream_framing.cpp
+```{literalinclude} /cpp/core/examples/net_tcp_stream_framing.cpp
 :language: cpp
 :linenos:
 ```

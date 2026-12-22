@@ -4,7 +4,7 @@
 """Consolidate a Keep-a-Changelog ``Unreleased`` section, mechanically.
 
 A long-lived ``[Unreleased]`` accumulates one ``### Category`` heading per landing
-PR, so the section ends up with the categories interleaved — `core/CHANGELOG.md`
+PR, so the section ends up with the categories interleaved — `cpp/core/CHANGELOG.md`
 carries eighteen of them against three distinct names. Consolidating that by hand at
 tag time is the error-prone half of `.github/RELEASING.md`; this does it.
 
@@ -29,10 +29,10 @@ to assert a *released* section is already consolidated.
 
 Usage::
 
-  tools/consolidate_changelog.py core/CHANGELOG.md            # print the result
-  tools/consolidate_changelog.py core/CHANGELOG.md --write    # edit in place
-  tools/consolidate_changelog.py core/CHANGELOG.md --check    # exit 1 on drift
-  tools/consolidate_changelog.py core/CHANGELOG.md --release 0.7.0 --write
+  tools/consolidate_changelog.py cpp/core/CHANGELOG.md            # print the result
+  tools/consolidate_changelog.py cpp/core/CHANGELOG.md --write    # edit in place
+  tools/consolidate_changelog.py cpp/core/CHANGELOG.md --check    # exit 1 on drift
+  tools/consolidate_changelog.py cpp/core/CHANGELOG.md --release 0.7.0 --write
 """
 import argparse
 import datetime

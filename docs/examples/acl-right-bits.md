@@ -35,7 +35,7 @@ than for nothing.
 
 ## Source
 
-```{literalinclude} /core/examples/acl_right_bits.cpp
+```{literalinclude} /cpp/core/examples/acl_right_bits.cpp
 :language: cpp
 :linenos:
 ```

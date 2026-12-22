@@ -8,9 +8,9 @@ change carries a CHANGELOG note, and the note is a fragment file
 (`tools/changelog_assemble.py`). A public API change is, by path, a change to a
 public header:
 
-  core/include/**                               -> core/changelog.d/
-  backends/*/include/**                         -> core/changelog.d/
-  integrations/esp-idf/libtracer/include/**     -> integrations/esp-idf/libtracer/changelog.d/
+  cpp/core/include/**                               -> cpp/core/changelog.d/
+  cpp/backends/*/include/**                         -> cpp/core/changelog.d/
+  cpp/integrations/esp-idf/libtracer/include/**     -> cpp/integrations/esp-idf/libtracer/changelog.d/
 
 A header added, modified, deleted or renamed counts. The rule is met when the same
 diff adds or edits a fragment in the mapped directory. The bindings have no header
@@ -31,9 +31,9 @@ import changelog_assemble as ca
 
 # (public-header pattern, fragment directory it requires a fragment in)
 RULES = [
-    (re.compile(r"^core/include/"), "core/changelog.d"),
-    (re.compile(r"^backends/[^/]+/include/"), "core/changelog.d"),
-    (re.compile(r"^integrations/esp-idf/libtracer/include/"), "integrations/esp-idf/libtracer/changelog.d"),
+    (re.compile(r"^cpp/core/include/"), "cpp/core/changelog.d"),
+    (re.compile(r"^cpp/backends/[^/]+/include/"), "cpp/core/changelog.d"),
+    (re.compile(r"^cpp/integrations/esp-idf/libtracer/include/"), "cpp/integrations/esp-idf/libtracer/changelog.d"),
 ]
 
 

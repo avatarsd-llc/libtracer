@@ -52,7 +52,7 @@ from a real pass. Verified: in a `kBusLinks = false` build `ctest -R example_` r
 
 ## Source
 
-```{literalinclude} /core/examples/net_multi_peer_listener.cpp
+```{literalinclude} /cpp/core/examples/net_multi_peer_listener.cpp
 :language: cpp
 :linenos:
 ```

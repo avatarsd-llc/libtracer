@@ -15,12 +15,12 @@ back with `decode_fwd`.
 
 ## Source
 
-```{literalinclude} /bindings/rust/examples/fwd_write.rs
+```{literalinclude} /rust/examples/fwd_write.rs
 :language: rust
 :linenos:
 ```
 
-Run it from `bindings/rust/`:
+Run it from `rust/`:
 
 ```console
 $ cargo run --example fwd_write

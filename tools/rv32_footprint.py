@@ -52,7 +52,7 @@ import tempfile
 REQUIRED_MODULES = (
     "frame", "tlv_arena", "backend_set", "mem_pool", "mem_source", "mem_heap", "rope", "path"
 )
-FIXTURE = "core/tests/footprint/sentinel_node.cpp"
+FIXTURE = "cpp/core/tests/footprint/sentinel_node.cpp"
 
 # ESP32-C6 (rv32imac) is the reference core of ADR-0001's originating firmware;
 # `--march rv32imc_zicsr_zifencei` selects the ESP32-C3 variant.
@@ -158,9 +158,9 @@ def _census(cxx: str, size_tool: str, march: str, mabi: str, root: pathlib.Path)
         "-fdata-sections",
         "-Wall",
         "-Wextra",
-        # The single-threaded node configuration (#1722) — ahead of core/include.
-        f"-I{root / 'core' / 'tests' / 'footprint' / 'config'}",
-        f"-I{root / 'core' / 'include'}",
+        # The single-threaded node configuration (#1722) — ahead of cpp/core/include.
+        f"-I{root / 'cpp' / 'core' / 'tests' / 'footprint' / 'config'}",
+        f"-I{root / 'cpp' / 'core' / 'include'}",
     ]
     link_flags = [
         "-Os",
@@ -176,7 +176,7 @@ def _census(cxx: str, size_tool: str, march: str, mabi: str, root: pathlib.Path)
         workdir = pathlib.Path(tmp)
         objects: list[str] = []
         per_object: dict[str, dict[str, int]] = {}
-        units = [root / "core" / "src" / f"{m}.cpp" for m in REQUIRED_MODULES]
+        units = [root / "cpp" / "core" / "src" / f"{m}.cpp" for m in REQUIRED_MODULES]
         units.append(root / FIXTURE)
         for src in units:
             if not src.is_file():
@@ -258,7 +258,7 @@ def main() -> int:
         "",
         "Profile: `-std=c++23 -Os -fno-exceptions -fno-rtti -DNDEBUG "
         "-DLIBTRACER_BACKEND_SET_POOL_ONLY` + the single-threaded node fragment "
-        "(`core/tests/footprint/config`, `guard_t = tr::no_guard_t`) + `--gc-sections`, stripped.",
+        "(`cpp/core/tests/footprint/config`, `guard_t = tr::no_guard_t`) + `--gc-sections`, stripped.",
         f"Required modules: {modules} + the `sentinel_node` fixture.",
         f"Toolchain: `{toolchain}` — compare numbers ONLY within one toolchain.",
         "",

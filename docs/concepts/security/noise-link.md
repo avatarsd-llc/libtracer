@@ -84,7 +84,7 @@ frame is dropped and counted.
 ### Latency
 
 `bench_noise_link` measures request and reply, streaming and setup against the plain UDP link at
-64 B to 64 KiB, and `bench_noise_crypto` the cost of each crypto backend; `bench/run_noise.sh`
+64 B to 64 KiB, and `bench_noise_crypto` the cost of each crypto backend; `cpp/bench/run_noise.sh`
 runs both. This page quotes no figure.
 
 ### Flash and RAM per target

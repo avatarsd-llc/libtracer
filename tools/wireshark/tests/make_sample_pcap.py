@@ -15,7 +15,7 @@ import struct
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[3]
-VEC = REPO / "tests" / "conformance" / "vectors" / "v1"
+VEC = REPO / "conformance" / "vectors" / "v1"
 OUT = REPO / "tools" / "wireshark" / "sample.pcap"
 DST_PORT = 47301
 

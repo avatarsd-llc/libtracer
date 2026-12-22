@@ -32,8 +32,8 @@ We use DCO rather than a CLA to keep the contribution barrier low. The maintaine
 3. Sign commits (`-s`).
 4. CI must be green.
 5. For C/C++ changes, run `clang-format` (config in `.clang-format`).
-6. Public API changes require a changelog **fragment**: add a file, never edit `CHANGELOG.md`. It goes in `changelog.d/` beside the package's `CHANGELOG.md` (`core/changelog.d/`, `integrations/esp-idf/libtracer/changelog.d/`, `bindings/<name>/changelog.d/`) and is named `<issue>.<kind>.md`, where `<kind>` is the slug of the `### ` heading the entry belongs under: `added`, `changed`, `deprecated`, `removed`, `fixed`, `security`, or one the CHANGELOG already uses (`changed-breaking` for `### Changed (breaking)`, `removed-breaking`, `performance`, ...). The file holds the bullet text exactly as it would appear in the CHANGELOG, starting with `- `; one file may hold several bullets. Two PRs that each add a fragment never conflict. The release folds the fragments in with `tools/changelog_assemble.py` ([RELEASING.md](RELEASING.md)); `tools/changelog_assemble.py --check` prints the assembled sections and refuses a misnamed fragment. The `changelog-fragment` job fails a PR that changes a public header (`core/include/**`, `backends/*/include/**`, `integrations/esp-idf/libtracer/include/**`) with no fragment in that package's `changelog.d/`; reproduce it with `tools/check_changelog_fragment.py` (defaults to `origin/main...HEAD`). A binding has no header tree, so its fragment is a review obligation.
-7. **Never commit build output.** The `no-binaries` job fails any PR whose diff adds binary content — compiled artifacts, object files, static libraries, stray build trees. The one exception is a conformance vector (`tests/conformance/vectors/vN/<group>/<case>/input.bin`). Reproduce the check locally with `tools/check_no_binaries.py` (defaults to `origin/main...HEAD`); if it fires, delete the build directory and amend rather than adding an ignore rule.
+6. Public API changes require a changelog **fragment**: add a file, never edit `CHANGELOG.md`. It goes in `changelog.d/` beside the package's `CHANGELOG.md` (`cpp/core/changelog.d/`, `cpp/integrations/esp-idf/libtracer/changelog.d/`, `rust/changelog.d/`, `typescript/changelog.d/`) and is named `<issue>.<kind>.md`, where `<kind>` is the slug of the `### ` heading the entry belongs under: `added`, `changed`, `deprecated`, `removed`, `fixed`, `security`, or one the CHANGELOG already uses (`changed-breaking` for `### Changed (breaking)`, `removed-breaking`, `performance`, ...). The file holds the bullet text exactly as it would appear in the CHANGELOG, starting with `- `; one file may hold several bullets. Two PRs that each add a fragment never conflict. The release folds the fragments in with `tools/changelog_assemble.py` ([RELEASING.md](RELEASING.md)); `tools/changelog_assemble.py --check` prints the assembled sections and refuses a misnamed fragment. The `changelog-fragment` job fails a PR that changes a public header (`cpp/core/include/**`, `cpp/backends/*/include/**`, `cpp/integrations/esp-idf/libtracer/include/**`) with no fragment in that package's `changelog.d/`; reproduce it with `tools/check_changelog_fragment.py` (defaults to `origin/main...HEAD`). A binding has no header tree, so its fragment is a review obligation.
+7. **Never commit build output.** The `no-binaries` job fails any PR whose diff adds binary content — compiled artifacts, object files, static libraries, stray build trees. The one exception is a conformance vector (`conformance/vectors/vN/<group>/<case>/input.bin`). Reproduce the check locally with `tools/check_no_binaries.py` (defaults to `origin/main...HEAD`); if it fires, delete the build directory and amend rather than adding an ignore rule.
 
 Cutting a release (version bump, tag, registry publishes) follows [RELEASING.md](RELEASING.md).
 
@@ -87,10 +87,10 @@ diff.
 
 ## New integrations
 
-A new integration (a new platform, transport, or framework wrapper) goes under `integrations/<name>/`. Include:
+A new integration (a new platform, transport, or framework wrapper) goes under `cpp/integrations/<name>/`. Include:
 
 - A `README.md` explaining what it integrates with and how to use it.
-- A minimal example under `examples/<name>/`.
+- A minimal example under `cpp/integrations/<name>/examples/`.
 - A test that runs in CI, even if it's just a build check.
 
 Integrations may be maintained by sub-maintainers separate from the core team. List them in the integration's `README.md`.
@@ -99,7 +99,7 @@ Integrations may be maintained by sub-maintainers separate from the core team. L
 
 Bridges are first-class citizens — translating Modbus, Z-Wave, proprietary vendor X, etc. into libtracer is exactly what this project exists to enable. A bridge can be:
 
-- **In-tree** — under `integrations/bridges/<protocol>/`. Use this if the bridge has no external dependencies that complicate the core build.
+- **In-tree** — under `cpp/integrations/bridges/<protocol>/`. Use this if the bridge has no external dependencies that complicate the core build.
 - **Out-of-tree** — your own repo, registered in [docs/implementations.md](../docs/implementations.md). Use this if the bridge depends on a proprietary SDK or has its own release cadence.
 
 Either way, add a row to the registry so users can find it.

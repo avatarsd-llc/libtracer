@@ -15,10 +15,10 @@
 # still needs the bench, and a green ratchet is not a performance verdict.
 #
 # Why its own workflow, with NO `paths:` filter. It used to live in perf.yml, whose
-# trigger is path-filtered, so a PR that touched no core/bench file never got a
+# trigger is path-filtered, so a PR that touched no cpp/core or cpp/bench file never got a
 # `symbol-ratchet` result at all. A required check that never reports blocks the PR
 # forever (the #1614 trap). So this workflow triggers on every PR and push to main, and
-# the job decides for itself: when nothing under core/ or bench/ changed it reports
+# the job decides for itself: when nothing under cpp/core/ or cpp/bench/ changed it reports
 # success without building (no pinned symbol can have moved), otherwise it builds and
 # gates exactly as before.
 name: symbol-ratchet
@@ -37,7 +37,7 @@ on:
   # EVERY PULL REQUEST PUSH, NOT ONLY A LANDING (#2601). The job was gated to `batch/*`
   # heads, so a pinned symbol that grew reached the train first and cost a full
   # re-landing (#2562). It is one cheap job: the scope step below is its path filter
-  # (core/ and bench/, Markdown excluded; nothing else can move a pinned size), and when it
+  # (cpp/core/ and cpp/bench/, Markdown excluded; nothing else can move a pinned size), and when it
   # builds, the two bench targets come from the shared compiler cache (17-52 s per job on
   # the ci-local runners across the 2026-11-06/07 landings). A push runs the same steps,
   # script and pins as the landing.
@@ -109,8 +109,8 @@ jobs:
         # The container runs as root over a workspace the host runner user owns, so git
         # refuses it as dubious ownership; checkout trusts it only for its own calls (#2348).
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
-      # The only inputs to the pinned symbols are the core/ sources and the bench/ targets
-      # that instantiate them; the pins file itself lives under bench/. A PR outside both
+      # The only inputs to the pinned symbols are the cpp/core/ sources and the cpp/bench/ targets
+      # that instantiate them; the pins file itself lives under cpp/bench/. A PR outside both
       # trees cannot move a pinned size, so the gate passes it without a build.
       - name: Did anything the pinned symbols are built from change?
         id: scope
@@ -122,28 +122,28 @@ jobs:
             echo "run=true" >> "$GITHUB_OUTPUT"; echo "no usable base; gating"; exit 0
           fi
           if git diff --name-only "$BASE" HEAD | grep -v '\.md$' | grep -qE '^(core|bench)/|^\.github/workflows/symbol-ratchet\.yml$'; then
-            echo "run=true" >> "$GITHUB_OUTPUT"; echo "core/ or bench/ changed; gating"
+            echo "run=true" >> "$GITHUB_OUTPUT"; echo "cpp/core/ or cpp/bench/ changed; gating"
           else
-            echo "run=false" >> "$GITHUB_OUTPUT"; echo "nothing under core/ or bench/ changed; no pinned symbol can move"
+            echo "run=false" >> "$GITHUB_OUTPUT"; echo "nothing under cpp/core/ or cpp/bench/ changed; no pinned symbol can move"
           fi
       # The gate's own verdict rules (#1849: exact pin, declared band, above/below band),
       # tested before anything is built. They need no build and measure nothing.
       - name: Symbol-ratchet decision-rule tests
         if: steps.scope.outputs.run == 'true'
-        run: python3 bench/test_symbol_ratchet.py
+        run: python3 cpp/bench/test_symbol_ratchet.py
       - name: Build the bench targets carrying the pinned symbols (Release = -O3 -DNDEBUG)
         if: steps.scope.outputs.run == 'true'
         run: |
-          cmake -S bench -B bench/build -DCMAKE_BUILD_TYPE=Release
-          cmake --build bench/build --target bench_libtracer bench_chain_delivery --parallel "$BUILD_JOBS"
+          cmake -S cpp/bench -B cpp/bench/build -DCMAKE_BUILD_TYPE=Release
+          cmake --build cpp/bench/build --target bench_libtracer bench_chain_delivery --parallel "$BUILD_JOBS"
       # Printed on every run, pass or fail: the measured sizes are the record, and a gate
       # whose numbers are only visible when it fails cannot be re-pinned from its own log.
       - name: Measured symbol sizes (the record, whatever the verdict)
         if: steps.scope.outputs.run == 'true'
-        run: python3 bench/symbol_ratchet.py --build bench/build --pins bench/symbol_ratchet.json --emit
+        run: python3 cpp/bench/symbol_ratchet.py --build cpp/bench/build --pins cpp/bench/symbol_ratchet.json --emit
       - name: Symbol-size ratchet
         if: steps.scope.outputs.run == 'true'
-        run: python3 bench/symbol_ratchet.py --build bench/build --pins bench/symbol_ratchet.json
+        run: python3 cpp/bench/symbol_ratchet.py --build cpp/bench/build --pins cpp/bench/symbol_ratchet.json
       - name: Compiler cache statistics (this job)
         # Hit rate of THIS job only: the stats log is per-job, the cache's own counters
         # are shared by every runner. Absent on the hosted route (no `/ccache`).

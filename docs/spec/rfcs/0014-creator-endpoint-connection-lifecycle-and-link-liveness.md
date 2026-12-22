@@ -374,7 +374,7 @@ apart except by when the next connection arrives.
 > **Conformance-vector note.** The S7 vectors pin **only these three MUSTs**. A vector that a
 > conformant eagerly-closing implementation would fail is, by construction, not a conformance
 > vector — keep-up is a reference-implementation property and is pinned in the reference
-> implementation's own test suite (`core/tests/link_liveness_test.cpp`), not on the conformance
+> implementation's own test suite (`cpp/core/tests/link_liveness_test.cpp`), not on the conformance
 > surface. §Discussion's `refcount-0→dormant` vector is to be read as the MUST-2/MUST-3
 > re-dormant, never as an assertion about *when* an op-woken socket closes.
 
@@ -435,7 +435,7 @@ A peer can thus hold create-but-not-remove (`CREATE` without `WRITE` on the endp
 
 #### 5.1 Amendment 2 (2026-08-24, ruled) — the demanded right is a payload-type table the VERTEX declares; the gate does not learn a transport
 
-> **Forward note (RFC-0036).** This amendment is retired by [RFC-0036](0036-two-rights-fields-are-paths-under-their-vertex.md) §4 and §12 Q4. `CREATE` is no longer a right, the payload-right table and its registration argument are deleted, and the creator endpoint gates both payloads on `WRITE`; an application that wants create-but-not-remove refuses removals in the endpoint's admission filter. The text below is kept as the record of what shipped from 0.13 to 0.20. The gate is now pinned by `core/tests/creator_endpoint_test.cpp`.
+> **Forward note (RFC-0036).** This amendment is retired by [RFC-0036](0036-two-rights-fields-are-paths-under-their-vertex.md) §4 and §12 Q4. `CREATE` is no longer a right, the payload-right table and its registration argument are deleted, and the creator endpoint gates both payloads on `WRITE`; an application that wants create-but-not-remove refuses removals in the endpoint's admission filter. The text below is kept as the record of what shipped from 0.13 to 0.20. The gate is now pinned by `cpp/core/tests/creator_endpoint_test.cpp`.
 
 **What §5 left unsaid.** §5 says which right each control payload gates on. It does not say **where
 that mapping lives** — and the reference implementation has exactly ONE value-write gate
@@ -485,11 +485,11 @@ implementation previously accepted a `SPEC` under `WRITE` alone; that is §5 arr
 codepoint.
 
 **How it is pinned.** Under the clause-kind rule (§Discussion) the gate-order clause is pinned by
-code plus tests: `core/tests/payload_right_table_test.cpp` covers a `CREATE`-only peer creating via
+code plus tests: `cpp/core/tests/payload_right_table_test.cpp` covers a `CREATE`-only peer creating via
 `SPEC` and being refused `NAME`, a `WRITE`-only peer removing via `NAME` and being refused `SPEC`,
 the fallback for an undeclared type, and the single `denied` counter. There is no codec vector
 because there are no new bytes to bank — the conformance instrument for a clause with no
-wire-observable bytes is the bound host test (`tests/conformance/HARNESS.md`).
+wire-observable bytes is the bound host test (`conformance/HARNESS.md`).
 
 #### 5.2 Amendment 6 (2026-12-16, ruled) — READ on a connection vertex is the right to receive over it; WRITE stays the right to forward a write through it
 
@@ -665,11 +665,11 @@ did not bind now bind. Their instruments, in full:
 | the liveness-enum encoding (§4) | `conn/liveness-enum`, plus the transitions in `link_liveness_test.cpp` |
 | the §4.1 three MUSTs | `conn/refcount-0-dormant` — **host-test-only, no vector directory**, because none of the three has a wire surface of its own. The §4.1 MAY is deliberately **not** pinned. |
 | the `conn:schema` catalog reply bytes (§2.1) | Amendment 3 plus `graph_t::read_schema` and its host test |
-| the `CREATE`/`WRITE` gate order (§5) | Amendment 2 plus `core/tests/payload_right_table_test.cpp` |
+| the `CREATE`/`WRITE` gate order (§5) | Amendment 2 plus `cpp/core/tests/payload_right_table_test.cpp` |
 
 Three of those clauses have **no wire-observable bytes** and so carry **no codec vector** — the gate
 order, the three MUSTs, and the `conn:schema` shape (an existing banked record). Per
-`tests/conformance/HARNESS.md` the conformance instrument for such a clause is the bound host test
+`conformance/HARNESS.md` the conformance instrument for such a clause is the bound host test
 alone, and that is not a weaker pin: a vector for a clause whose subject is the *absence* of a dial
 would claim carriage of bytes the clause is not about.
 
@@ -716,10 +716,10 @@ because a spec that removes a door owes the reader the fact that the encoder for
   `CREATE`/`WRITE` gate order, the error identities in §2/§Compatibility) were **proposed pending**.
   Two of them were pinned first: the `conn:schema` reply bytes by Amendment 3 (§2.1) plus
   `graph_t::read_schema` and its host test, and the `CREATE`/`WRITE` gate order by Amendment 2 (§5.1)
-  plus `core/tests/payload_right_table_test.cpp`. Neither pin has a codec vector, and neither needs
+  plus `cpp/core/tests/payload_right_table_test.cpp`. Neither pin has a codec vector, and neither needs
   one: the schema reply is an existing banked shape and the gate order has no wire-observable bytes
   of its own — for such a clause the conformance instrument is the bound host test
-  (`tests/conformance/HARNESS.md`). **The rest were discharged at S7: no byte clause in this RFC is
+  (`conformance/HARNESS.md`). **The rest were discharged at S7: no byte clause in this RFC is
   `proposed pending` any more — see Amendment 4's instrument table.**
 - **Amends ADR-0059** on three points (per-transport rather than one global endpoint; `SPEC`/`NAME`
   collapsed onto one control; the gating **resolved** as `CREATE`-for-SPEC / `WRITE`-for-NAME) and
@@ -825,7 +825,7 @@ the reference implementation takes exactly that arm — `self_heal_link_t` state
 contract (*"an op-woken socket with no standing binding stays up until loss rather than being torn
 down per-op"*), and its machine leaves `UP` for `DORMANT` only on **socket loss at refcount 0** or
 on the **last standing release**
-(`core/include/libtracer/self_heal_link.hpp`, landed in
+(`cpp/core/include/libtracer/self_heal_link.hpp`, landed in
 [PR #1455](https://github.com/avatarsd-llc/libtracer/pull/1455)). So a link at refcount 0 may be
 `up`, and the row as written contradicts the amendment that sits four paragraphs below it.
 
@@ -857,8 +857,8 @@ not be: [RFC-0002](0002-protocol-error-model.md) §A draws `<concept>` from a **
 appear, and §D's registry has no such row. The registered identity for this refusal is
 **`tr::access::denied` (`0x0050`)**, whose reserved status byte is `0x02 PERMISSION_DENIED` — which
 is exactly what the reference implementation answers: `status_t::PERMISSION_DENIED` maps to
-`wire::err_t::ACCESS_DENIED` in `core/src/fwd_reply.cpp`, and `ACCESS_DENIED = 0x0050` is spelled
-`tr::access::denied` at its declaration (`core/include/libtracer/error.hpp`). The RFC named the
+`wire::err_t::ACCESS_DENIED` in `cpp/core/src/fwd_reply.cpp`, and `ACCESS_DENIED = 0x0050` is spelled
+`tr::access::denied` at its declaration (`cpp/core/include/libtracer/error.hpp`). The RFC named the
 *status byte's* spelling under a concept word the registry does not have; the bytes on the wire
 were never in doubt.
 
@@ -888,7 +888,7 @@ transient states `dialing`/`healing`"*.
 **What the behaviour is.** There is no `healing` state and there never was one in this RFC. §4's own
 liveness enum — the normative state list, four lines below the first occurrence — enumerates
 `dormant`, `dialing`, `reconnecting`, `up`, `listening`, `bind-failed`, and the shipped engine's
-machine is exactly that set (`link_state_t`, `core/include/libtracer/transport_vertex.hpp`;
+machine is exactly that set (`link_state_t`, `cpp/core/include/libtracer/transport_vertex.hpp`;
 `self_heal_link_t`'s `DORMANT → DIALING → UP / RECONNECTING` transitions, landed in
 [PR #1455](https://github.com/avatarsd-llc/libtracer/pull/1455)). The state the sentence means is
 **`reconnecting`** — *retrying toward `up` between backoff waits* — which is precisely "refcount > 0
@@ -923,20 +923,20 @@ this RFC describes are not in the reference implementation:
    `:schema` record, with an empty `SETTINGS` for a module that declares no catalog — and that is
    what every creator endpoint answers, conformingly. But no module declares a catalog, and nothing
    validates a `SPEC`'s kind-private keys against one at creation: the endpoint is registered with
-   no catalog of its own (`core/src/transport_vertex.cpp`, the `register_vertex_key` call that mints
+   no catalog of its own (`cpp/core/src/transport_vertex.cpp`, the `register_vertex_key` call that mints
    `conn`), and the self-heal creation path says so in place — *"what is still open here is the
    module-side declaration and the validation it would license, never the reply shape"*. A creator
    still learns a kind's keys out of band.
 2. **The routing-plane callers of §4's refcount.** §4 counts a standing subscription or `await`
    routed through a link as a hold on it. The seam is shipped — `transport_vertex_t::acquire_link`
-   / `release_link` (`core/include/libtracer/transport_vertex.hpp`), made re-entrant-safe by S6's
+   / `release_link` (`cpp/core/include/libtracer/transport_vertex.hpp`), made re-entrant-safe by S6's
    two-phase control plane — but no library code calls it: its only callers are host tests. A
    subscription routed through a dormant link does not, by itself, bring the link up and keep it
    self-healing; an embedder that wants that drives the seam directly, as the header says.
 
 The `CREATE`/`WRITE` split of §5 **is** shipped (Amendment 2; the endpoint declares `SPEC`⇒`CREATE`,
 `NAME`⇒`WRITE` beside the same `register_vertex_key` call, pinned by
-`core/tests/payload_right_table_test.cpp`) and is not a residual.
+`cpp/core/tests/payload_right_table_test.cpp`) and is not a residual.
 
 **The correction.** The blockquote reads "every byte clause is normative, and all of it is SHIPPED
 except two residuals", and names both. Neither residual is a byte clause: the catalog reply shape is

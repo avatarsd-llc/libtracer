@@ -17,7 +17,7 @@ ADR-0054 (parse-once `path_t`) explicitly left this open. Three facts shape the 
 
 ## Consequences
 
-Both footguns die at zero runtime cost; the `*` disappears from the ~77 register sites. Breaking C++ API change (implementation-defined per ADR-0013; wire protocol untouched) → `core/CHANGELOG.md` note; targets 0.4.0. ~a dozen `graph_t` signatures + internals + ~70 caller-facing sites (tests/examples/docs), mostly compiler-guided.
+Both footguns die at zero runtime cost; the `*` disappears from the ~77 register sites. Breaking C++ API change (implementation-defined per ADR-0013; wire protocol untouched) → `cpp/core/CHANGELOG.md` note; targets 0.4.0. ~a dozen `graph_t` signatures + internals + ~70 caller-facing sites (tests/examples/docs), mostly compiler-guided.
 
 ## Alternatives rejected
 

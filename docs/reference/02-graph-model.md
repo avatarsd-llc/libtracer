@@ -234,7 +234,7 @@ The same iterative pattern applies to both: recurse on `PL=1`, with nesting dept
 
 > Any sequence of mix / split / concat operations on a view tree, followed by a `serialize_to_wire()` walk, MUST produce the same bytes as if the corresponding mutations had been applied to a fresh buffer.
 
-This invariant is testable: construct a view tree by parsing wire bytes, mutate it, serialize, and compare to the wire-bytes equivalent constructed from scratch. The reference implementation exercises it in `core/tests/substrate_test.cpp`.
+This invariant is testable: construct a view tree by parsing wire bytes, mutate it, serialize, and compare to the wire-bytes equivalent constructed from scratch. The reference implementation exercises it in `cpp/core/tests/substrate_test.cpp`.
 
 A second-language implementation that fails this invariant is **not conforming**, regardless of whether its wire output is otherwise valid.
 
@@ -248,7 +248,7 @@ This is the structural rule that lets [03-addressing.md](03-addressing.md) §sta
 - A write whose path argument is a build-time `.rodata` PATH TLV byte literal hashes / compares against that same key — no string is involved at any point.
 - A write whose path argument is the equivalent string `"sensor/temp"` is canonicalized into the same PATH TLV bytes once (by the slow-path string entry, if the implementation provides one) and then dispatched against the same key.
 
-**Implication.** Two paths that name the same vertex canonicalize to byte-identical PATH TLV payload bytes. The canonicalization rules in [03-addressing.md](03-addressing.md) §path canonicalization are the spec for this; conformance vectors under `tests/conformance/vectors/v1/path/` pin the encoded bytes.
+**Implication.** Two paths that name the same vertex canonicalize to byte-identical PATH TLV payload bytes. The canonicalization rules in [03-addressing.md](03-addressing.md) §path canonicalization are the spec for this; conformance vectors under `conformance/vectors/v1/path/` pin the encoded bytes.
 
 ```mermaid
 flowchart LR
@@ -650,7 +650,7 @@ not argued: at the ESP32-C6 RX geometry (1 KiB slots, 24 slots) every pinning ar
 RFC-0022 §3.D ratio — `K` ∈ {2, 4, 8, 16, ∞} — drove a 29-slot pool to a free-slot floor of **0**
 with ~10⁶ dropped datagrams the moment the live vertex count crossed the slot count, while the
 never-pin arm held a floor of 28 and zero drops across the same sweep
-([`bench/README.md` §"RFC-0022 §6 — receive-pool occupancy"](https://github.com/avatarsd-llc/libtracer/blob/main/bench/README.md)).
+([`cpp/bench/README.md` §"RFC-0022 §6 — receive-pool occupancy"](https://github.com/avatarsd-llc/libtracer/blob/main/cpp/bench/README.md)).
 
 What the default does, by the block source the build composes (RFC-0022 Amendment 3, a
 compile-time trait, `tr::mem::share_fits`; #2143 resolved the heap root):

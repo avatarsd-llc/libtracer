@@ -58,7 +58,7 @@ Two more refuse a block whose shape would let a dead key through:
 
 Scope, stated because an unreached completeness claim is itself a defect: this
 gate covers CONNECTION config only. Since #985 hoisted the walk to `tr::wire`,
-`graph_t::create_child` and the SUBSCRIBER QoS walk (`core/src/graph_fields.cpp`) read
+`graph_t::create_child` and the SUBSCRIBER QoS walk (`cpp/core/src/graph_fields.cpp`) read
 their grammar through the SAME `config_reader_t` type — but a creation-SPEC
 envelope and a per-subscription QoS block are not connection config, so that file
 is excluded below rather than documented on this page. The ACL walk still carries
@@ -74,18 +74,18 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 PAGE = ROOT / "docs" / "modules" / "connection-config.md"
 
-# Where a connection config can be read. `core/src` holds every transport factory
+# Where a connection config can be read. `cpp/core/src` holds every transport factory
 # and the universal-key parse; the header tree is scanned too so a reader that
 # moves into a header does not silently leave the gate's field of view.
-SOURCE_DIRS = (ROOT / "core" / "src", ROOT / "core" / "include")
+SOURCE_DIRS = (ROOT / "cpp" / "core" / "src", ROOT / "cpp" / "core" / "include")
 SOURCE_SUFFIXES = (".cpp", ".hpp")
 
 # The reader's own header declares the accessors; it reads no keys of its own.
 # `graph_fields.cpp` constructs readers too (#985, #1711), but over the creation-SPEC envelope and
 # the SUBSCRIBER QoS SETTINGS — not connection config, hence not this page's subject.
 EXCLUDED = {
-    ROOT / "core" / "include" / "libtracer" / "config_reader.hpp",
-    ROOT / "core" / "src" / "graph_fields.cpp",
+    ROOT / "cpp" / "core" / "include" / "libtracer" / "config_reader.hpp",
+    ROOT / "cpp" / "core" / "src" / "graph_fields.cpp",
 }
 
 # `const config_reader_t cfg(raw_config);` -> the variable every accessor hangs off.
@@ -116,7 +116,7 @@ VALUE_SPELLING = {
     "flag": "`VALUE` u8 (flag)",
 }
 
-# `<!-- config-keys:begin core/src/transport_quic.cpp core/src/msquic_endpoint.hpp -->`
+# `<!-- config-keys:begin cpp/core/src/transport_quic.cpp cpp/core/src/msquic_endpoint.hpp -->`
 # … `<!-- config-keys:end -->`: the kind's own file first, then the shared files it reads
 # through.
 BLOCK_BEGIN = re.compile(r"<!--\s*config-keys:begin\s+(\S+(?:\s+[^\s-]\S*)*)\s*-->")

@@ -32,7 +32,7 @@ be wired at all.
 
 ## Source
 
-```{literalinclude} /core/examples/mem_bump_source.cpp
+```{literalinclude} /cpp/core/examples/mem_bump_source.cpp
 :language: cpp
 :linenos:
 ```

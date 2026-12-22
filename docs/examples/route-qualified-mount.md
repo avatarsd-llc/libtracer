@@ -25,7 +25,7 @@ erratum).
   also matches takes the frame, and strips its own width. That is what keeps two modules'
   same-named connections distinct.
 - **`net/<module>/<name>` is a convention, not a parse.** The registry stores the name and
-  matches it as route segments; nothing in `core/` splits it into fields.
+  matches it as route segments; nothing in `cpp/core/` splits it into fields.
 - **"Each hop strips one route segment" is the wrong sentence** and `CONTEXT.md` §Path-as-route
   lists it as vocabulary to avoid. [The source-route page](route-dst-is-source-route.md) shows
   the one-wide case because it reads more clearly; this page is the general rule.
@@ -34,7 +34,7 @@ erratum).
 
 ## Source
 
-```{literalinclude} /core/examples/route_qualified_mount.cpp
+```{literalinclude} /cpp/core/examples/route_qualified_mount.cpp
 :language: cpp
 :linenos:
 ```

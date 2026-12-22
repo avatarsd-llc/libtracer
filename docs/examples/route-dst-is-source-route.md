@@ -43,7 +43,7 @@ never of the rule.
 
 ## Source
 
-```{literalinclude} /core/examples/route_dst_is_source_route.cpp
+```{literalinclude} /cpp/core/examples/route_dst_is_source_route.cpp
 :language: cpp
 :linenos:
 ```

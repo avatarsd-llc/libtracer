@@ -2,9 +2,9 @@
 
 <!-- status: accepted -->
 
-Status: **accepted; implemented** (slices #644, #645, #647 — see §6 for what the implementation measured and the three things §1–§5 got wrong). This is the follow-on ADR that [ADR-0064](0064-lkv-publish-is-waiterless-and-the-slot-becomes-lock-free.md) §2 required before any lock-free slot could land: it makes the reclamation choice §2 explicitly declined to make, on the measurements of [#635](https://github.com/avatarsd-llc/libtracer/issues/635) (`bench/bench_lkv_slot.cpp`). The binding mechanism is [ADR-0068](0068-build-configuration-is-plain-cpp-config-header.md) §2 (`basic_graph_t<slot_t>` + a `config.hpp` alias), decided there; this ADR owes only the reclamation argument and the per-target split. Closes the decision half of [#604](https://github.com/avatarsd-llc/libtracer/issues/604).
+Status: **accepted; implemented** (slices #644, #645, #647 — see §6 for what the implementation measured and the three things §1–§5 got wrong). This is the follow-on ADR that [ADR-0064](0064-lkv-publish-is-waiterless-and-the-slot-becomes-lock-free.md) §2 required before any lock-free slot could land: it makes the reclamation choice §2 explicitly declined to make, on the measurements of [#635](https://github.com/avatarsd-llc/libtracer/issues/635) (`cpp/bench/bench_lkv_slot.cpp`). The binding mechanism is [ADR-0068](0068-build-configuration-is-plain-cpp-config-header.md) §2 (`basic_graph_t<slot_t>` + a `config.hpp` alias), decided there; this ADR owes only the reclamation argument and the per-target split. Closes the decision half of [#604](https://github.com/avatarsd-llc/libtracer/issues/604).
 
-**Erratum, 2026-07-29 (#642).** As first written, §1 quoted the host slot's read at **8.6 ns** and sized the host win from it. That figure came from a bench arm whose reader does not keep the object, which is not a contract `read_stored()` can offer; §1's numbers and the paragraph below on the owning read are the correction. The **decisions** in §1–§4 are unchanged — the measurement moved the magnitude, not the ruling, and it strengthened the per-target split. The template parameter is also spelled `slot_t` throughout, per [STYLE.md](../../core/STYLE.md)'s "types and aliases are `snake_case` + `_t`, not PascalCase" (precedent: `can_tx_pool.hpp`'s `template <typename slot_t>`).
+**Erratum, 2026-07-29 (#642).** As first written, §1 quoted the host slot's read at **8.6 ns** and sized the host win from it. That figure came from a bench arm whose reader does not keep the object, which is not a contract `read_stored()` can offer; §1's numbers and the paragraph below on the owning read are the correction. The **decisions** in §1–§4 are unchanged — the measurement moved the magnitude, not the ruling, and it strengthened the per-target split. The template parameter is also spelled `slot_t` throughout, per [STYLE.md](../../cpp/core/STYLE.md)'s "types and aliases are `snake_case` + `_t`, not PascalCase" (precedent: `can_tx_pool.hpp`'s `template <typename slot_t>`).
 
 ## Context
 
@@ -138,14 +138,14 @@ So there are **two** independent limits, and the first one was invisible because
 > forward; the fact it pointed at was not re-read. There is no member
 > `graph_t::has_registered_child` in the tree; the surviving
 > predicate is `vertex_t::has_registered_child()`
-> (`core/include/libtracer/vertex.hpp:1378`), an acquire load of a flag on the vertex, consulted
-> at `core/src/graph.cpp:838` under **no** lock. `vertex.hpp:1361` records the move in the
+> (`cpp/core/include/libtracer/vertex.hpp:1378`), an acquire load of a flag on the vertex, consulted
+> at `cpp/core/src/graph.cpp:838` under **no** lock. `vertex.hpp:1361` records the move in the
 > source itself.
 >
-> Beware the near-miss that invites a third bad re-pin: `core/src/graph.cpp:727` today is
+> Beware the near-miss that invites a third bad re-pin: `cpp/core/src/graph.cpp:727` today is
 > `graph_t::has_first_level_child`, which *does* take `map_mutex_` shared at `:728` and is *not*
 > the function this bullet names — it is the #373 first-level shadow guard, a public `graph_t`
-> member (`core/include/libtracer/graph.hpp:1137`) with **no in-tree caller**, whose retirement
+> member (`cpp/core/include/libtracer/graph.hpp:1137`) with **no in-tree caller**, whose retirement
 > [ADR-0061](0061-per-transport-mount-routing-strip-k-l5-demux.md) still lists as open. Pointing
 > this bullet at it would assert a call `graph_t::read` does not make.
 

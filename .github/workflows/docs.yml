@@ -99,29 +99,29 @@ jobs:
       DOCS_PATHS: |
         CONTEXT-AVOID.md
         CONTEXT.md
-        bench/**
-        bindings/rust/examples/fwd_read_stats.rs
-        bindings/rust/examples/fwd_subscribe.rs
-        bindings/rust/examples/fwd_write.rs
-        bindings/rust/examples/path_tlv.rs
-        bindings/rust/examples/value_crc.rs
-        bindings/typescript/examples/remote-error.mjs
-        bindings/typescript/examples/subscribe.mjs
-        bindings/typescript/examples/value-crc.mjs
-        bindings/typescript/examples/write-read.mjs
-        bindings/typescript/examples/ws-dial.mjs
-        core/**
+        cpp/bench/**
+        rust/examples/fwd_read_stats.rs
+        rust/examples/fwd_subscribe.rs
+        rust/examples/fwd_write.rs
+        rust/examples/path_tlv.rs
+        rust/examples/value_crc.rs
+        typescript/examples/remote-error.mjs
+        typescript/examples/subscribe.mjs
+        typescript/examples/value-crc.mjs
+        typescript/examples/write-read.mjs
+        typescript/examples/ws-dial.mjs
+        cpp/core/**
         docs/**
         index.md
-        integrations/esp-idf/examples/concepts/arena_sizing/main/app_main.cpp
-        integrations/esp-idf/examples/concepts/minimal/main/app_main.cpp
-        integrations/esp-idf/examples/concepts/noise_link/main/app_main.cpp
-        integrations/esp-idf/examples/concepts/one_link/main/app_main.cpp
-        integrations/esp-idf/examples/concepts/single_threaded/main/app_main.cpp
-        integrations/esp-idf/examples/concepts/stats_subpools/main/app_main.cpp
-        integrations/esp-idf/libtracer/**
-        integrations/esp-idf/tests/host/**
-        tests/conformance/**
+        cpp/integrations/esp-idf/examples/concepts/arena_sizing/main/app_main.cpp
+        cpp/integrations/esp-idf/examples/concepts/minimal/main/app_main.cpp
+        cpp/integrations/esp-idf/examples/concepts/noise_link/main/app_main.cpp
+        cpp/integrations/esp-idf/examples/concepts/one_link/main/app_main.cpp
+        cpp/integrations/esp-idf/examples/concepts/single_threaded/main/app_main.cpp
+        cpp/integrations/esp-idf/examples/concepts/stats_subpools/main/app_main.cpp
+        cpp/integrations/esp-idf/libtracer/**
+        cpp/integrations/esp-idf/tests/host/**
+        conformance/**
         tools/**
         .github/workflows/docs.yml
     outputs:
@@ -325,14 +325,14 @@ jobs:
       - name: The changes job's DOCS_PATHS covers everything this build reads
         run: python3 tools/gen_ci_paths.py --check
       - name: API docs gate (Doxygen, strict — undocumented public symbol fails)
-        run: doxygen core/Doxyfile
+        run: doxygen cpp/core/Doxyfile
       # Doc-citation gate: every symbol citation in the docs must still name exactly one
       # place in its file, and no living doc may cite by line number (#1705, #1706).
       # Hand-maintained pointers rot silently — a stale citation still reads
       # authoritative and sends the reader somewhere else, so nothing fails without this.
       #
       # The AUTHORITATIVE run is `doc-citations.yml`, whose path filter covers every tree
-      # a citation can name — `core/src/**` and `integrations/**` are absent from THIS
+      # a citation can name — `cpp/core/src/**` and `cpp/integrations/**` are absent from THIS
       # workflow's filter, so for most citations this step never fires (#803). It is
       # kept because it costs ~0.3 s inside a job that already runs for minutes, and it
       # fails the docs build itself rather than only a sibling check.
@@ -397,15 +397,15 @@ jobs:
       - name: Build harnesses for the results page
         run: |
           if [ -z "$LIBTRACER_DOCS_PREVIEW" ]; then
-            cmake -S core -B core/build -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Release
-            cmake --build core/build --parallel "$BUILD_JOBS"   # all test targets, for the live test report
-            bash bench/fetch_zenoh.sh || echo "zenoh fetch failed — comparison will be omitted"
+            cmake -S cpp/core -B cpp/core/build -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Release
+            cmake --build cpp/core/build --parallel "$BUILD_JOBS"   # all test targets, for the live test report
+            bash cpp/bench/fetch_zenoh.sh || echo "zenoh fetch failed — comparison will be omitted"
           fi
-          cmake -S bench -B bench/build -DCMAKE_BUILD_TYPE=Release
-          cmake --build bench/build --target bench_libtracer bench_codec bench_forward_heap bench_transports bench_forward_demux bench_chain_delivery --parallel "$BUILD_JOBS"
+          cmake -S cpp/bench -B cpp/bench/build -DCMAKE_BUILD_TYPE=Release
+          cmake --build cpp/bench/build --target bench_libtracer bench_codec bench_forward_heap bench_transports bench_forward_demux bench_chain_delivery --parallel "$BUILD_JOBS"
           # zenoh is optional: build it separately so a missing/failed vendor never breaks
           # the docs deploy (the comparison degrades to a note; libtracer numbers stand).
-          cmake --build bench/build --target bench_zenoh bench_zenoh_net bench_zenoh_compose --parallel "$BUILD_JOBS" || echo "bench_zenoh unavailable — comparison omitted"
+          cmake --build cpp/bench/build --target bench_zenoh bench_zenoh_net bench_zenoh_compose --parallel "$BUILD_JOBS" || echo "bench_zenoh unavailable — comparison omitted"
       # Run the libtracer-vs-Zenoh sweep ONCE here; the docs page reads this file
       # (LIBTRACER_COMPARE_TSV). It is the job's longest step: 11-22 minutes for three
       # rounds before the endpoint rows' budget was scaled (bench_common.hpp's
@@ -426,11 +426,11 @@ jobs:
           # the other gets one shot would be a thumb on the scale, not a measurement.
           : >"$raw"
           for r in 1 2 3; do
-            { ./bench/build/bench_libtracer grid; ./bench/build/bench_zenoh grid; } >>"$raw" 2>/dev/null || true
+            { ./cpp/bench/build/bench_libtracer grid; ./cpp/bench/build/bench_zenoh grid; } >>"$raw" 2>/dev/null || true
           done
-          python3 bench/best_of_rounds.py <"$raw" >"$out" || cp "$raw" "$out"
+          python3 cpp/bench/best_of_rounds.py <"$raw" >"$out" || cp "$raw" "$out"
           # The composition-throughput rows are still NOT collected here. The harness that
-          # earns them now exists (bench/run_compose.sh — two processes on both sides, the
+          # earns them now exists (cpp/bench/run_compose.sh — two processes on both sides, the
           # receiver counts the values, and the publisher is audited for wire use), but
           # publishing that comparison is a reviewed step, so this job does not draw it.
           # The version that was withdrawn declared a Zenoh publisher with no subscriber and
@@ -442,41 +442,41 @@ jobs:
           # the SAME topology for both engines. Best-effort; never fails the build (a chart
           # is simply omitted if a transport doesn't come up), but a publisher whose link went
           # down is named in the log, with its per-size LINK lines, and warned (#2899).
-          bash bench/run_net.sh >>"$out" || echo "::warning::bench/run_net.sh: a publisher failed (link down or never up); see its LINK lines above"
+          bash cpp/bench/run_net.sh >>"$out" || echo "::warning::bench/run_net.sh: a publisher failed (link down or never up); see its LINK lines above"
       # The trend charts' source rules (#1769): the page opens on bench-local, the hosted
       # store is the portability envelope, and the zenoh ratio is same-pass only. Tested
       # here because this job is the one that renders the charts; it needs no build.
-      # Any change to bench/render_*.py, bench/gen_results_page.py or
-      # docs/_static/perf_history.* reaches this step through DOCS_PATHS (bench/**,
+      # Any change to cpp/bench/render_*.py, cpp/bench/gen_results_page.py or
+      # docs/_static/perf_history.* reaches this step through DOCS_PATHS (cpp/bench/**,
       # docs/**) (#1853). The band tests execute docs/_static/perf_history.js under node
       # and SKIP without it, so node is asserted first: a missing node fails here
       # instead of passing with those tests skipped. `-v` names every test and skip.
       - name: Trend-chart renderer and page-script tests
         run: |
           node --version
-          python3 bench/test_render_history.py -v
+          python3 cpp/bench/test_render_history.py -v
       # The sustained-step detector's decision rule (#1770): the page's "Recent steps"
       # table and the step markers on the trend charts are both drawn from it.
       - name: Sustained-step detector tests
-        run: python3 bench/test_step_detect.py
+        run: python3 cpp/bench/test_step_detect.py
       - name: PR preview mode tests
-        run: python3 bench/test_docs_preview.py
+        run: python3 cpp/bench/test_docs_preview.py
       # Before the performance page: ctest runs once, here, and that page's test rollup
       # reads the JUnit file it leaves.
       - name: Generate live test report (ctest across every suite)
         env:
           # Off preview, no ctest results fails the build instead of publishing a note.
           LIBTRACER_DOCS_STRICT: "1"
-        run: python3 bench/gen_test_report.py
+        run: python3 cpp/bench/gen_test_report.py
       - name: Generate live performance + conformance page
         env:
-          LIBTRACER_CXX_HARNESS: ${{ github.workspace }}/core/build/tests/conformance_runner
+          LIBTRACER_CXX_HARNESS: ${{ github.workspace }}/cpp/core/build/tests/conformance_runner
           LIBTRACER_COMPARE_TSV: ${{ runner.temp }}/compare.tsv
           # A missing bench binary must FAIL the published build, not degrade into a
           # placeholder sitting under prose that asserts measured figures (that is exactly
           # what happened to the forward-demux section). Local previews still degrade.
           LIBTRACER_DOCS_STRICT: "1"
-        run: python3 bench/gen_results_page.py
+        run: python3 cpp/bench/gen_results_page.py
       # #2892: the latest release's consumption manifest (attached by consumption-manifest.yml), published
       # at the site root beside its schema and rendered as docs/consumption-figures.md. Until
       # a release carries one, the page says it starts with the next release; a missing asset
@@ -593,7 +593,7 @@ jobs:
       # the artifact serves the interactive chart at <site>/dev/bench/ (linked and
       # embedded from the Performance page). Best-effort: a missing branch (fresh fork)
       # must never break a docs deploy. Freshness: the mirror updates on each docs
-      # deploy; perf.yml and docs.yml share the core/** + bench/** push triggers, so
+      # deploy; perf.yml and docs.yml share the cpp/core/** + cpp/bench/** push triggers, so
       # the served chart tracks main closely (at most one docs deploy behind).
       - name: Mirror the perf-history chart (gh-pages branch -> /dev/bench/)
         if: github.ref == 'refs/heads/main'

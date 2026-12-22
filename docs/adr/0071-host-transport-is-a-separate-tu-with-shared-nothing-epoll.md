@@ -8,7 +8,7 @@ Status: **accepted; slice 1 implemented ([#2147](https://github.com/avatarsd-llc
 
 libtracer serves a single-core ESP32-C6 and a many-core host from one codebase. The TCP transport currently serves both from one file, and the way it does so is a deliberate MCU-shaped choice that no ADR records.
 
-**The shipped server is one thread.** `tcp_server_transport_t::run` (`core/src/transport_tcp.cpp:521`) multiplexes the listen socket and every live peer in a single `poll()` pass, and says so:
+**The shipped server is one thread.** `tcp_server_transport_t::run` (`cpp/core/src/transport_tcp.cpp:521`) multiplexes the listen socket and every live peer in a single `poll()` pass, and says so:
 
 > `// ONE poll pass multiplexes the listen socket and every live peer — no`
 > `// per-peer thread (the MCU-shaped choice, #362)`
@@ -19,7 +19,7 @@ Three properties follow, and they are separable:
 2. **`poll()`, not `epoll`** — the kernel rescans the whole descriptor set on every call, so cost grows with peer count even when peers are idle.
 3. **The `pollfd` array is rebuilt under `peers_m_` on every pass** (`:528-540`) — O(peers) of userspace work plus a mutex acquisition per iteration, again independent of how many peers are active.
 
-**The MCU cannot adopt the fix.** ESP-IDF's lwIP provides `select` and `poll` only; there is no `epoll_create`/`epoll_ctl` anywhere in the component, and `sockets.h` defines `lwip_poll` as `poll`. `epoll` is a Linux-host capability that cannot be pushed down. The portable file is therefore **correct for its platform**, not a compromise — and the ESP build compiles that same file (`integrations/esp-idf/libtracer/CMakeLists.txt:85-86`), resolving `<sys/socket.h>` into lwIP, which is an unconditional `PRIV_REQUIRES` for exactly that reason.
+**The MCU cannot adopt the fix.** ESP-IDF's lwIP provides `select` and `poll` only; there is no `epoll_create`/`epoll_ctl` anywhere in the component, and `sockets.h` defines `lwip_poll` as `poll`. `epoll` is a Linux-host capability that cannot be pushed down. The portable file is therefore **correct for its platform**, not a compromise — and the ESP build compiles that same file (`cpp/integrations/esp-idf/libtracer/CMakeLists.txt:85-86`), resolving `<sys/socket.h>` into lwIP, which is an unconditional `PRIV_REQUIRES` for exactly that reason.
 
 **A platform-swap mechanism already exists and already ships.** `httpd_ws_link.cpp` replaces the portable raw-socket WS server on chip targets, described in the same file (`:141-151`) as
 
@@ -47,7 +47,7 @@ Shared-nothing is the substance of the decision, not an implementation detail: b
 
 ~~**No measurement shows the single poll thread is the host's limit.** `bench_tcp_fanin`'s 16→32 peer ratio measured **1.08× with overlapping ranges**, so that instrument cannot establish its own conclusion. The decision was taken as design debt — a structural single-core cap that should not be discovered later — and not as a response to an observed bottleneck. **Do not cite this ADR as evidence of a measured win.** A peer-scaling bench that can resolve the question is prerequisite to claiming one.~~
 
-**Erratum: the prerequisite bench now exists, and it measured the threshold.** `bench/bench_tcp_peer_scaling.cpp` holds the offered load at one sender paced below saturation and sweeps connected-but-silent peers, so descriptor scanning is priced with the work held constant. Median of 5 per point:
+**Erratum: the prerequisite bench now exists, and it measured the threshold.** `cpp/bench/bench_tcp_peer_scaling.cpp` holds the offered load at one sender paced below saturation and sweeps connected-but-silent peers, so descriptor scanning is priced with the work held constant. Median of 5 per point:
 
 | idle peers | delivered, against 100 000 f/s offered | sender p50 |
 | ---: | ---: | ---: |

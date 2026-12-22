@@ -30,7 +30,7 @@ is app-owned and a SPEC can only name one of the app's profiles — and a SPEC-c
 
 This is the reference home for the connection-creation config keys. Before it
 existed, a key was discoverable only from the factory's own Doxygen block or from
-`core/CHANGELOG.md` — including the two `quic` keys that decide whether a dialer
+`cpp/core/CHANGELOG.md` — including the two `quic` keys that decide whether a dialer
 authenticates its peer at all.
 
 It is not the creation *protocol*: the SPEC shape, the ACL gate on the write, the
@@ -141,10 +141,10 @@ call site, each free to drift.
 
 ## Universal keys — parsed into `conn_settings_t`
 
-Read once, centrally, for every kind (`core/src/transport_vertex.cpp`). A kind's
+Read once, centrally, for every kind (`cpp/core/src/transport_vertex.cpp`). A kind's
 factory receives the parsed record alongside the raw config TLV.
 
-<!-- config-keys:begin core/src/transport_vertex.cpp -->
+<!-- config-keys:begin cpp/core/src/transport_vertex.cpp -->
 
 | key | value | applies to | default | meaning |
 | --- | --- | --- | --- | --- |
@@ -187,7 +187,7 @@ a field on `conn_settings_t`, and no kind can read another kind's key.
 
 ### `tcp` — the LISTEN-side bus facet
 
-<!-- config-keys:begin core/src/builtin_transport_tcp.cpp -->
+<!-- config-keys:begin cpp/core/src/builtin_transport_tcp.cpp -->
 
 | key | value | applies to | default | meaning |
 | --- | --- | --- | --- | --- |
@@ -203,7 +203,7 @@ check (#2198), not by a send timeout.
 
 ### `ws` — the same keys, verbatim
 
-<!-- config-keys:begin core/src/builtin_transport_ws_dial.cpp -->
+<!-- config-keys:begin cpp/core/src/builtin_transport_ws_dial.cpp -->
 
 | key | value | applies to | default | meaning |
 | --- | --- | --- | --- | --- |
@@ -215,7 +215,7 @@ check (#2198), not by a send timeout.
 
 ### `udp` — no kind-private keys
 
-<!-- config-keys:begin core/src/builtin_transport_udp.cpp -->
+<!-- config-keys:begin cpp/core/src/builtin_transport_udp.cpp -->
 
 The `udp` factory constructs no config reader at all: `addr`/`port`/`max_frame` from
 the universal set, plus the role its module fixes, are the whole of its
@@ -237,7 +237,7 @@ still matters — it is consumed by the connection vertex itself, to select this
 and to cross-check the module the SPEC was written to. A bus has no dial/listen
 asymmetry, so `can` is ONE module for both roles.)
 
-<!-- config-keys:begin core/src/transport_can.cpp -->
+<!-- config-keys:begin cpp/core/src/transport_can.cpp -->
 
 | key | value | applies to | default | meaning |
 | --- | --- | --- | --- | --- |
@@ -270,7 +270,7 @@ factory keeps the span, not a copy, so the table and the strings it views must
 outlive the factory and every transport it builds; a `constexpr` table of string
 literals costs no RAM at all. The SPEC can at most *name* one of those profiles:
 
-<!-- config-keys:begin core/src/transport_quic.cpp core/src/msquic_endpoint.hpp -->
+<!-- config-keys:begin cpp/core/src/transport_quic.cpp cpp/core/src/msquic_endpoint.hpp -->
 
 | key | value | applies to | default | meaning |
 | --- | --- | --- | --- | --- |
@@ -283,7 +283,7 @@ literals costs no RAM at all. The SPEC can at most *name* one of those profiles:
 has no use for — it is the only kind here with an HTTP layer, so it is the only
 one with a resource to name and the only one with an H3 handshake to bound:
 
-<!-- config-keys:begin core/src/transport_webtransport.cpp core/src/msquic_endpoint.hpp -->
+<!-- config-keys:begin cpp/core/src/transport_webtransport.cpp cpp/core/src/msquic_endpoint.hpp -->
 
 | key | value | applies to | default | meaning |
 | --- | --- | --- | --- | --- |
@@ -328,7 +328,7 @@ with a profile whose `ca_file` certifies it or (on a build with `kAllowInsecureT
 behaviour, not a restatement of one: before [#918] the DIAL branch hard-coded no-verify
 and returned *before* the kind-private parse ran at all, so every SPEC-created dialer
 skipped validation and no config key existed that could change it.
-`core/tests/quic_test.cpp` and `core/tests/webtransport_test.cpp` drive all five legs —
+`cpp/core/tests/quic_test.cpp` and `cpp/core/tests/webtransport_test.cpp` drive all five legs —
 no key, `insecure = 1`, a profile whose anchor is the peer's own cert, `insecure = 0`,
 and a profile with an unrelated bundle that is genuinely consulted and still refuses.
 
@@ -358,7 +358,7 @@ creation with `PERMISSION_DENIED`, on either role, and counted
 It is never downgraded to a verifying dial and never honoured. `ca` is the way to
 reach a self-signed peer on such a build. A development build that needs the key binds
 `static constexpr bool kAllowInsecureTls = true;` in its `config_override.hpp`; the
-checked-in preset `core/tests/insecure-tls/` does exactly that, and the `quic` CI
+checked-in preset `cpp/core/tests/insecure-tls/` does exactly that, and the `quic` CI
 workflow runs the QUIC and WebTransport tests under it as well as under the default.
 Only the SPEC is gated: an application that constructs a transport itself with
 `quic_dial_tls_t{.insecure_no_verify = true}` has made that choice in its own code.
@@ -435,7 +435,7 @@ what keeps the sweep honest — a new kind cannot be added with its keys documen
 nowhere, and `udp`'s "no kind-private keys" is a derived fact rather than a claim.
 
 The scope of that gate is connection config, and the scope is deliberate: the
-creation-SPEC envelope and the SUBSCRIBER QoS parse in `core/src/graph_fields.cpp` read
+creation-SPEC envelope and the SUBSCRIBER QoS parse in `cpp/core/src/graph_fields.cpp` read
 their grammar through the same shared `config_reader_t` since
 [#985](https://github.com/avatarsd-llc/libtracer/issues/985), so that file is
 explicitly excluded from the sweep — its keys are not connection config — and the

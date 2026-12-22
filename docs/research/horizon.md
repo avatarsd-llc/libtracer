@@ -36,7 +36,7 @@ a paragraph. Six mechanisms in the tree implement that bet.
 ### A.1 — The compatibility test is a directory of bytes, not an opinion
 
 `docs/spec/v1.md` §4 defines conformance in two clauses: honour every MUST, and pass
-every vector under `tests/conformance/vectors/v1/`. It then closes the door in one
+every vector under `conformance/vectors/v1/`. It then closes the door in one
 sentence — *"There is no other compatibility test."* The same section pins the layout
 (`vectors/v1/<category>/<case>/`), the round-trip obligation
 (`encode(decode(x)) == x`, byte-exact), and the governance edge that matters most:
@@ -46,7 +46,7 @@ What is actually there, counted in the tree today:
 
 | | count |
 | --- | ---: |
-| categories under `tests/conformance/vectors/v1/` | 14 (`acl`, `crc`, `errors`, `field`, `framing`, `fwd`, `path`, `path-label`, `path-ref`, `settings`, `spec`, `stream`, `subscriber`, `tlv-types`) |
+| categories under `conformance/vectors/v1/` | 14 (`acl`, `crc`, `errors`, `field`, `framing`, `fwd`, `path`, `path-label`, `path-ref`, `settings`, `spec`, `stream`, `subscriber`, `tlv-types`) |
 | case directories (each with an `expected.json`) | 92 |
 | positive cases (`input.bin`, must round-trip) | 85 |
 | negative cases (`reject.bin`, must be refused) | 7 |
@@ -55,13 +55,13 @@ The negative cases are the load-bearing ones. A vector suite that only proves wh
 implementation *accepts* certifies a permissive decoder as conformant; the `reject.bin`
 cases are what make the boundary of the format testable rather than describable.
 
-Around the vectors sit `tests/conformance/run-all.py` (the cross-core driver),
-`tests/conformance/diff_fuzz.py` and `tests/conformance/ws_diff_fuzz.py` (differential
+Around the vectors sit `conformance/run-all.py` (the cross-core driver),
+`conformance/diff_fuzz.py` and `conformance/ws_diff_fuzz.py` (differential
 fuzzers that generate frames the vectors never thought of and require all cores to
-agree), `tests/conformance/coverage_audit.py`, and two documents that tell an outside
-implementer how to plug in — `tests/conformance/README.md` and
-`tests/conformance/HARNESS.md`. The harness list itself is data, not code:
-`tests/conformance/harnesses.json` declares three enabled harnesses (`cpp`, `ts`,
+agree), `conformance/coverage_audit.py`, and two documents that tell an outside
+implementer how to plug in — `conformance/README.md` and
+`conformance/HARNESS.md`. The harness list itself is data, not code:
+`conformance/harnesses.json` declares three enabled harnesses (`cpp`, `ts`,
 `rust`) with their invocation lines. Adding a fourth implementation is a JSON entry
 plus a binary that speaks TAP — which is exactly the shape gap B.1 needs.
 
@@ -78,17 +78,17 @@ shared vectors.
 
 The three cores exist:
 
-- **C++** — `core/`, the golden reference. Its wire grammar is consolidated in
-  `core/include/libtracer/grammar.hpp` per
+- **C++** — `cpp/core/`, the golden reference. Its wire grammar is consolidated in
+  `cpp/core/include/libtracer/grammar.hpp` per
   `docs/adr/0048-one-wire-grammar-chunk-cursor-rope-aware-decode.md`.
-- **Rust** — `bindings/rust/`. `bindings/rust/Cargo.toml` is sixteen lines long and has
-  **no `[dependencies]` section at all**; `bindings/rust/src/lib.rs` opens `#![no_std]`
+- **Rust** — `rust/`. `rust/Cargo.toml` is sixteen lines long and has
+  **no `[dependencies]` section at all**; `rust/src/lib.rs` opens `#![no_std]`
   (it needs `alloc` only for the owned TLV tree). It carries both
-  `bindings/rust/examples/conformance.rs` (the vector harness) and
-  `bindings/rust/tests/conformance_vectors.rs` (in-crate structural tests).
-- **TypeScript** — `bindings/typescript/packages/`, split into `core`, `client`,
+  `rust/examples/conformance.rs` (the vector harness) and
+  `rust/tests/conformance_vectors.rs` (in-crate structural tests).
+- **TypeScript** — `typescript/packages/`, split into `core`, `client`,
   `transport-ws` and `transport-webtransport`, with the vector harness at
-  `bindings/typescript/packages/core/conformance/harness.mjs`.
+  `typescript/packages/core/conformance/harness.mjs`.
 
 `docs/adr/0032-continuous-cross-core-perf-conformance-matrix.md` makes the cross-core
 comparison continuous rather than occasional. The property this buys is unusual and
@@ -134,7 +134,7 @@ same corpus.
 
 ### A.5 — Size and shape are ratcheted, and the ratchets state their own limits
 
-`bench/symbol_ratchet.py` + `bench/symbol_ratchet.json` pin the sizes of the hot dispatch
+`cpp/bench/symbol_ratchet.py` + `cpp/bench/symbol_ratchet.json` pin the sizes of the hot dispatch
 symbols. The design is careful in a way worth copying: it is **toolchain-bound** (it
 refuses to compare across compilers rather than report a difference it cannot attribute),
 it is a **ratchet, not a ceiling** (a shrink fails too, with a re-pin instruction, so a
@@ -143,14 +143,14 @@ shape, not time* — "read a failure as *something moved, go price it*, never as
 slower*."
 
 `tools/cortexm0_footprint.py` cross-compiles a fixed minimum-feature node
-(`core/tests/footprint/sentinel_node.cpp`) for `arm-none-eabi` Cortex-M0 at `-Os` and
+(`cpp/core/tests/footprint/sentinel_node.cpp`) for `arm-none-eabi` Cortex-M0 at `-Os` and
 sizes it, via `.github/workflows/footprint-cortexm0.yml`.
 
 ### A.6 — Heterogeneous memory is in the model, not bolted on
 
-`core/include/libtracer/backend.hpp` carries `io_dir_t` (`CPU_TO_DEVICE` /
+`cpp/core/include/libtracer/backend.hpp` carries `io_dir_t` (`CPU_TO_DEVICE` /
 `DEVICE_TO_CPU`), the `before_io` / `after_io` cache hooks, and a `transfer()` seam;
-`core/include/libtracer/mem_cuda.hpp` is a real backend behind it.
+`cpp/core/include/libtracer/mem_cuda.hpp` is a real backend behind it.
 `docs/adr/0024-mem-cuda-gpu-backend-heterogeneous-rope.md` rules that framing stays
 host-side while a TLV becomes a **heterogeneous host+device rope** — a single logical
 value whose segments live in different memory spaces —, and
@@ -216,15 +216,15 @@ and WASM reachable". The direction that does not exist is the other one: **libtr
 itself as a WASM artifact.**
 
 The Rust core is closer to it than anything else in the tree, and says so: the header
-comment in `bindings/rust/src/lib.rs` states it compiles `#![no_std]` "so it can target
+comment in `rust/src/lib.rs` states it compiles `#![no_std]` "so it can target
 WASM and bare-metal MCUs". That claim is currently untested by CI.
 
 **Smallest credible first step.** Build the Rust codec for `wasm32-wasip1` and run
-`bindings/rust/examples/conformance.rs` over the *existing* vectors under `wasmtime`, as
+`rust/examples/conformance.rs` over the *existing* vectors under `wasmtime`, as
 a **fourth execution environment** rather than a fourth core. No new code, no API design,
 no published artifact: a toolchain target, a runner, and one more row on the ADR-0032
 matrix. Because the harness list is data
-(`tests/conformance/harnesses.json`), this is close to a JSON entry plus a CI job.
+(`conformance/harnesses.json`), this is close to a JSON entry plus a CI job.
 
 **Where it attaches.** Issue [#1386](https://github.com/avatarsd-llc/libtracer/issues/1386)
 (`ready-for-human` — the scope decisions in it are genuine rulings, not paperwork:
@@ -263,7 +263,7 @@ and do not touch the C++ core via wasi-sdk until the Rust route has proven the C
 sets the direction: authentication is ordinary graph reads and writes over the existing
 pluggable-subject seam — the resolver the ADR calls `subject_resolver_t`, which the header
 now spells `subject_lookup_fn_t` (the token written into caller storage), in
-`core/include/libtracer/graph.hpp`; **core takes zero crypto**; identity is
+`cpp/core/include/libtracer/graph.hpp`; **core takes zero crypto**; identity is
 per-hop raw ed25519 with trust-on-first-use; link confidentiality comes from TLS 1.3 on
 QUIC/WebTransport or, for plaintext MCU links, a Noise-pattern channel in the catalog's
 `security_noise` slot. X.509 and end-to-end multi-hop identity are rejected outright.
@@ -329,7 +329,7 @@ on record.
 *The knob was deleted, not deferred.* RFC-0022
 (`docs/spec/rfcs/0022-delivery-policy-is-per-subscription-vertex-keeps-storage.md`) §2
 found `deadline_ns` **inert** — a name in a knob map, an assignment, and an `emit_value`,
-with "no comparison, no arithmetic, no branch" anywhere in `core/src` or `core/include`.
+with "no comparison, no arithmetic, no branch" anywhere in `cpp/core/src` or `cpp/core/include`.
 A client could write it, read it back, see it in `:schema`, and nothing would ever honour
 it. §E removed it, arguing that moving a dead field is worse than deleting it.
 
@@ -337,13 +337,13 @@ it. §E removed it, arguing that moving a dead field is worse than deleting it.
 the **subscription**: bits 0–1 `reliability`, 2–4 `priority`, bit 5
 `durability_request`, bits 6–15 reserved-MUST-be-zero. §A states the rule directly — "no
 magnitudes are packed", because a bit-width on a magnitude is a synthetic limit this
-project forbids. `core/include/libtracer/subscriber.hpp` repeats it at the point of
+project forbids. `cpp/core/include/libtracer/subscriber.hpp` repeats it at the point of
 definition: "A deadline or a queue bound added later is a magnitude and belongs in the
 subscription's cold half as a full-width field, never in these bits." The same header is
 candid that `reliability` and `priority` are today **stored and read back, awaiting the
 transport work that honours them**.
 
-*The ROS hole is documented as a hole.* `bindings/ros2/README.md` §QoS maps `deadline`,
+*The ROS hole is documented as a hole.* `cpp/integrations/ros2/README.md` §QoS maps `deadline`,
 `liveliness` and `lifespan` to "**no mapping at all**", and says so in the R3 phase row
 too. That is the honest state, but it is a hole a robotics integrator will walk into.
 
@@ -368,7 +368,7 @@ Deciding whether stored-but-uninterpreted `priority` gains an interpretation bel
 the same RFC, since a deadline without priority arbitration is half a scheduler.
 
 **Where it attaches.** RFC-0022 (it owns the delivery-policy surface and deleted the old
-knob) and `docs/adr/0023-ros2-binding-via-rmw-tracer.md` plus `bindings/ros2/README.md`
+knob) and `docs/adr/0023-ros2-binding-via-rmw-tracer.md` plus `cpp/integrations/ros2/README.md`
 (they own the unmapped QoS rows). ADR-0019 is the boundary the RFC must **not** cross
 without its own decision.
 
@@ -405,7 +405,7 @@ shared time base to solve a per-subscription problem would be the expensive mist
 **What is missing.** The format is described three times in the tree, and none of the
 three is a machine-readable grammar:
 
-1. **An implementation grammar.** `core/include/libtracer/grammar.hpp` is, per
+1. **An implementation grammar.** `cpp/core/include/libtracer/grammar.hpp` is, per
    `docs/adr/0048-one-wire-grammar-chunk-cursor-rope-aware-decode.md`, "the one
    wire-grammar core" — type-`0x00` reject, reserved-bit reject, `LL` length width,
    trailer sizing, the two-span CRC, parsed and validated in one place behind a
@@ -471,7 +471,7 @@ retire the Lua dissector's model on the strength of it.
 | --- | --- | --- | --- |
 | **B.1 WASM** | a toolchain target + one CI job; no API design | similar — grows only if a wasm path became the recommended browser route (an ADR-0028 reversal) | [#1386](https://github.com/avatarsd-llc/libtracer/issues/1386), ADR-0032 |
 | **B.2 Post-quantum auth** | a paragraph + a reserved `kind` value | a **wire break** plus fleet-wide re-pairing, in a project whose wire is immutable once released | [#1387](https://github.com/avatarsd-llc/libtracer/issues/1387), ADR-0045, RFC-0011 |
-| **B.3 Time-aware delivery** | one RFC; a cold-half field and a ROS mapping | a retrofit into shipped subscriptions — and the deeper half (shared time base) is an ADR-0019 reversal at any date | RFC-0022, ADR-0023, `bindings/ros2/README.md` |
+| **B.3 Time-aware delivery** | one RFC; a cold-half field and a ROS mapping | a retrofit into shipped subscriptions — and the deeper half (shared time base) is an ADR-0019 reversal at any date | RFC-0022, ADR-0023, `cpp/integrations/ros2/README.md` |
 | **B.4 Formal wire grammar** | one descriptive grammar + a vector-corpus check | scales with the format, not the calendar — the least urgent | ADR-0048, reference 01/05, the vectors |
 
 Ranked by the now-versus-later asymmetry alone, the order to act is **B.2, B.1, B.3,

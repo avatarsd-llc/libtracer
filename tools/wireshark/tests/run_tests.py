@@ -3,7 +3,7 @@
 
 The dissector's byte-walking logic lives in tools/wireshark/libtracer.lua and is
 exercised through its ``--decode-json`` CLI mode — the SAME code Wireshark runs,
-no reimplementation. Each vector under tests/conformance/vectors/v1/ carries an
+no reimplementation. Each vector under conformance/vectors/v1/ carries an
 ``input.bin`` (raw frame) and an ``expected.json`` (the reference decode); this
 harness feeds every frame through the Lua decoder and asserts agreement.
 
@@ -27,7 +27,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[3]
 LUA_FILE = REPO / "tools" / "wireshark" / "libtracer.lua"
-DEFAULT_VECTORS = REPO / "tests" / "conformance" / "vectors" / "v1"
+DEFAULT_VECTORS = REPO / "conformance" / "vectors" / "v1"
 
 
 # --------------------------------------------------------------------------- #
@@ -38,7 +38,7 @@ DEFAULT_VECTORS = REPO / "tests" / "conformance" / "vectors" / "v1"
 # rather than added to expected.json, where it would constrain the C++/Rust/TS
 # harnesses to a display decision none of them makes.
 #
-# Each key names a case under tests/conformance/vectors/v1/; the frame asserted
+# Each key names a case under conformance/vectors/v1/; the frame asserted
 # is that case's own input.bin. `pairs` pins the two u32 fields as NUMBERS as
 # well as the string, so a swapped index and generation cannot hide inside a
 # spelling that still looks plausible.

@@ -1,0 +1,240 @@
+{
+  "_comment": "Counted-metrics ledger, family 'ram_per_peer' (#2137). The WIDE rows cpp/bench/ram_census_pins.json already pins (bench_conn_ram, #2134) are NOT pinned here: they read their value from that file and are gated in the mode its activation block declares, with its band. The WIDE rows that file does not pin (remote subscriptions, the buffer a peer keeps after a 16 KiB frame, #2171) are measured rows, read from the bench_conn_ram transcript and pinned here. MID rows are static counts.",
+  "family": "ram_per_peer",
+  "title": "RAM per peer",
+  "unit": "bytes",
+  "per_payload": false,
+  "instrument": "bench_conn_ram",
+  "band_abs": 0,
+  "band_pct": 0,
+  "_goal": "From #2136 user stories 1, 2, 4, 27 and 28.",
+  "rows": [
+    {
+      "id": "tcp-server per peer",
+      "target": "WIDE",
+      "source": "ram_census",
+      "arm": "tcp-server",
+      "metric": "per_conn",
+      "goal": 170,
+      "moved_by": "#3208 (a TCP server peer within the NARROW 256 B budget: the slot table keeps one pointer per session, its shape once per server, -32 B, and the session keeps no name, its handle spelled out on demand, -24 B: per_conn 296 -> 248 B); before it #2272 (lock-free server broadcast, #2263: the session's 8 B next link puts it one block class up, 290 -> 306 B; re-pinned by #2512)",
+      "waiver": "#2144 maintainer ruling (one ring per (peer, vertex), review blocker 4): the 24 B egress slot is the at-rest cost of the shared-frame egress; rings are drawn only while frames wait. Since #2176 removed the WS session's stream buffer, the same slot shows on the ws-server row too (+32 B, one block class). The +16 B of #2272 is the price of a broadcast that holds no lock across its writes (#2263, recorded in cpp/core/CHANGELOG.md): each session carries the 8 B link of the chain the walk follows.",
+      "note": "Goal: today's value less the per-peer transport_t stand-in (120 B on x86), deleted by the #2136 peer record."
+    },
+    {
+      "id": "ws-server per peer",
+      "target": "WIDE",
+      "source": "ram_census",
+      "arm": "ws-server",
+      "metric": "per_conn",
+      "goal": 282,
+      "moved_by": "#3208 (the slot table keeps one pointer per session, its shape once per server, -32 B, and the session keeps no name, 24 B, which moves it down one block class, 368 -> 344 B charged at 384 -> 352 B, -32 B: per_conn 424 -> 360 B); before it #2152 (own WebSocket server on lwIP: each WS session carries its 24 B of traffic counters, per_conn 392 -> 424 B, one block class up); before it #2280 (WS fragment budget: the fragment assembler keeps its links in a chain drawn from the rx source, not an idle rope_t, -48 B: 434 -> 402 B per peer; #2272's 8 B next link fits inside the class; re-pinned by #2512)",
+      "waiver": "#2152 maintainer ruling (the WebSocket server on lwIP serves ESP-IDF itself): +32 B per ws-server peer. Each WS session carries its own traffic counters (24 B), which moves the session up one block class, 392 -> 424 B. The session's pending flag sits in session_base_t's padding, shared by every kind, and costs 0 B. At this ruling tcp-server held 296 B per peer (#3208 cuts it to 248 B). Earlier: #2144 maintainer ruling (one ring per (peer, vertex), review blocker 4): the 24 B egress slot is the at-rest cost of the shared-frame egress, here rounded up one block class.",
+      "note": "Goal: today's value less the per-peer transport_t stand-in (120 B on x86), deleted by the #2136 peer record."
+    },
+    {
+      "id": "stream egress slot",
+      "target": "WIDE",
+      "source": "static",
+      "value": 24,
+      "goal": 24,
+      "moved_by": "#2144 (one shared-frame egress, one ring per (peer, vertex))",
+      "basis": "sizeof(tr::net::egress_peer_t) on x86-64, pinned by its static_assert (16 B on a 32-bit target): the lane round, the frame on the wire and its offset, the role and the writability flag. A ring is drawn per (peer, vertex) only while frames wait, so an idle peer holds this slot and nothing else."
+    },
+    {
+      "id": "tcp-server link base",
+      "target": "WIDE",
+      "source": "ram_census",
+      "arm": "tcp-server",
+      "metric": "link_base",
+      "goal": null,
+      "moved_by": "#2147 (the epoll wait source records the descriptor its attach registered: sizeof tcp_server_transport_t 488 -> 496 B, one 16 B glibc chunk class up, link base 488 -> 504 B); before it #2899 (the egress stall verdict is deleted: egress_t loses its strike cap and padding, link base 504 -> 488 B); before it #2326 (per-peer lane lock, #2310: egress_t loses its 40 B std::mutex, link base 600 -> 568 B; on ws-server after #2272's 8 B first_ head had moved it 600 -> 616 B; #2351's 8 B tail-padding loss taken back by #2512)",
+      "waiver": "#2147: +16 B per server link object in this row. The link's wait source keeps the descriptor its attach registered (wait_source_t 24 -> 32 B, which posix_endpoint_t holds), so disarm and want_write use the descriptor attach registered; sizeof grows 8 B and crosses a 16 B glibc chunk class. Each server session also inherits wait_source_t, so every connected peer of a socket server is 8 B larger: session_base_t 104 -> 112 B, the tcp-server session 248 -> 256 B and the ws-server session 336 -> 344 B on x86-64 (each 8 B more again with the READ budget on). Where a peer's draw is counted to the byte it rises 8 B: link_base_ram's connected WS peer reads 656 -> 664 B on x86_64. The census per_conn and after_td rows stay flat (tcp-server 296 B, ws-server 392 B, read at the change's head), since this instrument reads allocation sizes and each session's allocation keeps its size class. Earlier: #2198 maintainer ruling 2026-10-16 (frozen peers are closed by an app-driven check, implemented per transport vertex): +16 B per server link object, not per peer. It is two 8 B members of stream_endpoint_t, which every stream link inherits: frozen_closed_ (std::atomic<std::size_t>, the count of peers the check closed, read by frozen_closed()) and live_since_ (std::uint64_t, the app-supplied `now` at which the check last saw this endpoint make progress; only the dialer's one-peer record reads it, a server judges each session by its own 8 B live_since). tx_moved_ sits in an existing padding hole and costs 0 B.",
+      "note": "Per link, not per peer: what an idle server link holds before any peer. #2136 sets no number; it holds."
+    },
+    {
+      "id": "ws-server link base",
+      "target": "WIDE",
+      "source": "ram_census",
+      "arm": "ws-server",
+      "metric": "link_base",
+      "goal": null,
+      "moved_by": "#3199 (the WebSocket server's request window and busy limit: two u32 close counters, request_expired and busy_refused, sizeof ws_server_transport_t 616 -> 624 B, one 16 B glibc chunk class up, link base 616 -> 632 B); before it #2152 (the admission seam's refusal_close_reason, a std::string_view held once per server, link base 600 -> 616 B); before it #2152 (own WebSocket server on lwIP: the link gains its HTTP, admission and in-band auth seams and seven u32 link counters, link base 520 -> 600 B); before it #3070 (each stream link carries its link epoch: stream_endpoint_t gains link_epoch_t epoch_, 4 B, plus 4 B of alignment padding on x86-64, sizeof ws_server_transport_t 504 -> 512 B, one 16 B glibc chunk class up, link base 504 -> 520 B); before it #2252 (no stream write waits: stream_endpoint_t loses its 4 B send-bound window and its padding, link base 520 -> 504 B); before it #2326 (per-peer lane lock, #2310: egress_t loses its 40 B std::mutex, link base 600 -> 568 B; on ws-server after #2272's 8 B first_ head had moved it 600 -> 616 B; #2351's 8 B tail-padding loss taken back by #2512)",
+      "waiver": "#3199: two per-server close counters (request_expired, busy_refused), +8 B per server, 0 B per peer; reads +16 B under glibc chunk rounding. Earlier: #2152 maintainer ruling (the busy refusal carries a reason a browser reads): +16 B per ws-server link object, not per peer: ws_admission_seam_t::refusal_close_reason, a std::string_view (16 B on x86-64, 8 B on a 32-bit target). Earlier: #2152 maintainer ruling (the WebSocket server on lwIP serves ESP-IDF itself): per ws-server link object, not per peer. The link gains its HTTP, admission and in-band authentication seams (56 B) and seven u32 link counters (28 B: the close counts and the server's own counts); link base reads 520 -> 600 B in glibc chunk classes. The traffic counters are per session (see the per-peer row). tcp-server holds 504 B. Earlier: Maintainer waiver 2026-12-05 (#3070): +16 B per ws-server link object, not per peer. Each stream link carries its link epoch (link_epoch_t epoch_, 4 B in stream_endpoint_t, the word a departure moves and a send compares against), plus 4 B of alignment padding before the 8-byte stalled_tx_ on x86-64; sizeof grows 8 B and crosses a 16 B glibc chunk class. On a 32-bit target the field is 4 B with no padding. Earlier: #2198 maintainer ruling 2026-10-16 (frozen peers are closed by an app-driven check, implemented per transport vertex): +16 B per server link object, not per peer. It is two 8 B members of stream_endpoint_t, which every stream link inherits: frozen_closed_ (std::atomic<std::size_t>, the count of peers the check closed, read by frozen_closed()) and live_since_ (std::uint64_t, the app-supplied `now` at which the check last saw this endpoint make progress; only the dialer's one-peer record reads it, a server judges each session by its own 8 B live_since). tx_moved_ sits in an existing padding hole and costs 0 B.",
+      "note": "Per link, not per peer: what an idle server link holds before any peer. #2136 sets no number; it holds."
+    },
+    {
+      "id": "udp link at rest",
+      "target": "WIDE",
+      "source": "ram_census",
+      "arm": "udp-span",
+      "metric": "link_base",
+      "goal": 232,
+      "moved_by": "#2147 (the epoll wait source records the descriptor its attach registered: sizeof udp_transport_t 232 -> 240 B, one 16 B glibc chunk class up, 232 -> 248 B); before it #2096 (Noise link over UDP: the link keeps the in-flight datagram's source, 8 B, sizeof 216 -> 224 B, one block class: 216 -> 232 B; re-pinned by #2512)",
+      "waiver": "#2147: +16 B per link. The link's wait source keeps the descriptor its attach registered (wait_source_t 24 -> 32 B), so disarm and want_write use the descriptor attach registered; sizeof grows 8 B and crosses a 16 B glibc chunk class. The row now reads 16 B over its 232 B goal. Each server session also inherits wait_source_t, so every connected peer of a socket server is 8 B larger: session_base_t 104 -> 112 B, the tcp-server session 248 -> 256 B and the ws-server session 336 -> 344 B on x86-64 (each 8 B more again with the READ budget on). Where a peer's draw is counted to the byte it rises 8 B: link_base_ram's connected WS peer reads 656 -> 664 B on x86_64. The census per_conn and after_td rows stay flat (tcp-server 296 B, ws-server 392 B, read at the change's head), since this instrument reads allocation sizes and each session's allocation keeps its size class. Earlier: #2096 (RFC-0033 §5.4): the Noise link answers a first message at that datagram's source and moves its session only on an authenticated message, so the UDP link must expose the source of the datagram being delivered. The goal (232 B) held then.",
+      "note": "Goal: no receive segment at rest (#2142 met it, 1,768 -> 216 B); 248 B is what the pool arm reads."
+    },
+    {
+      "id": "tcp remote subscription",
+      "target": "WIDE",
+      "source": "measured",
+      "arm": "tcp-remote-sub",
+      "metric": "per_sub",
+      "value": 318,
+      "goal": null,
+      "moved_by": "#2875 (the SUBSCRIBER TLV, return route and reverse chain are one segment of the router's link plane, now counted: 238 -> 318 B; the bytes were held before as two uncounted segments of about 144 B, now one counted segment of 80 B; previously #2737 (the slot table is gone, its view rides the published array's tail; the caller rides the cold half's block: 542 -> 238 B; previously #2673 (the vertex's own-subs count moves into the edge block: edge_block_t 48 -> 56 B, charged at slab class 64, drawn on a vertex's first subscription; previously #1941 (a remote edge stores its link as a pair, not a name: the name's own block is gone))))",
+      "waiver": "Waived: the rise is bytes main already held outside the census; real memory per subscription falls, 144 -> 80 B and one block fewer.",
+      "note": "Live bytes one more remote subscription holds (a peer's `:subscribers[]` append to a vertex with no subscriber yet, after the link's first subscription), charged at the slab class each block takes. #2737 (x86-64): edge block 32 B (slab 32), one-entry published array 16 + 56 + 24 = 96 B, cold half 88 B + caller (slab 96 for a caller of 8 B or less), plus about 14 B amortized link-index growth. #2875: the SUBSCRIBER TLV, the return route and any reverse chain are one counted segment of the router's link plane, 48 B of header (the source's address and the segment) plus about 20-32 B of TLVs, slab 80; before #2875 they were two segments of the uncounted default backend, about 48 B plus their bytes each (slab 64 + 80)."
+    },
+    {
+      "id": "ws remote subscription",
+      "target": "WIDE",
+      "source": "measured",
+      "arm": "ws-remote-sub",
+      "metric": "per_sub",
+      "value": 318,
+      "goal": null,
+      "moved_by": "#2875 (the SUBSCRIBER TLV, return route and reverse chain are one segment of the router's link plane, now counted: 238 -> 318 B; the bytes were held before as two uncounted segments of about 144 B, now one counted segment of 80 B; previously #2737 (the slot table is gone, its view rides the published array's tail; the caller rides the cold half's block: 542 -> 238 B; previously #2673 (the vertex's own-subs count moves into the edge block: edge_block_t 48 -> 56 B, charged at slab class 64, drawn on a vertex's first subscription; previously #1941 (a remote edge stores its link as a pair, not a name: the name's own block is gone))))",
+      "waiver": "Waived: the rise is bytes main already held outside the census; real memory per subscription falls, 144 -> 80 B and one block fewer.",
+      "note": "Live bytes one more remote subscription holds (a peer's `:subscribers[]` append to a vertex with no subscriber yet, after the link's first subscription), charged at the slab class each block takes. #2737 (x86-64): edge block 32 B (slab 32), one-entry published array 16 + 56 + 24 = 96 B, cold half 88 B + caller (slab 96 for a caller of 8 B or less), plus about 14 B amortized link-index growth. #2875: the SUBSCRIBER TLV, the return route and any reverse chain are one counted segment of the router's link plane, 48 B of header (the source's address and the segment) plus about 20-32 B of TLVs, slab 80; before #2875 they were two segments of the uncounted default backend, about 48 B plus their bytes each (slab 64 + 80)."
+    },
+    {
+      "id": "udp remote subscription",
+      "target": "WIDE",
+      "source": "measured",
+      "arm": "udp-remote-sub",
+      "metric": "per_sub",
+      "value": 318,
+      "goal": null,
+      "moved_by": "#2875 (the SUBSCRIBER TLV, return route and reverse chain are one segment of the router's link plane, now counted: 238 -> 318 B; the bytes were held before as two uncounted segments of about 144 B, now one counted segment of 80 B; previously #2737 (the slot table is gone, its view rides the published array's tail; the caller rides the cold half's block: 542 -> 238 B; previously #2673 (the vertex's own-subs count moves into the edge block: edge_block_t 48 -> 56 B, charged at slab class 64, drawn on a vertex's first subscription; previously #1941 (a remote edge stores its link as a pair, not a name: the name's own block is gone))))",
+      "waiver": "Waived: the rise is bytes main already held outside the census; real memory per subscription falls, 144 -> 80 B and one block fewer.",
+      "note": "Live bytes one more remote subscription holds (a peer's `:subscribers[]` append to a vertex with no subscriber yet, after the link's first subscription), charged at the slab class each block takes. #2737 (x86-64): edge block 32 B (slab 32), one-entry published array 16 + 56 + 24 = 96 B, cold half 88 B + caller (slab 96 for a caller of 8 B or less), plus about 14 B amortized link-index growth. #2875: the SUBSCRIBER TLV, the return route and any reverse chain are one counted segment of the router's link plane, 48 B of header (the source's address and the segment) plus about 20-32 B of TLVs, slab 80; before #2875 they were two segments of the uncounted default backend, about 48 B plus their bytes each (slab 64 + 80)."
+    },
+    {
+      "id": "tcp remote subscription, blocks",
+      "target": "WIDE",
+      "source": "measured",
+      "arm": "tcp-remote-sub",
+      "metric": "sub_blocks",
+      "unit": "blocks",
+      "value": 4,
+      "goal": 2,
+      "moved_by": "#2875 (the retained block is now counted: 3 -> 4 blocks; it replaces two uncounted segments; previously #2737 (the slot table and the caller's own block are gone: 5 -> 3 blocks; previously #1941 (a remote edge stores its link as a pair, not a name: the name's own block is gone)))",
+      "note": "Blocks one more remote subscription holds. Goal from #2136 user story 28: 2 blocks.",
+      "waiver": "Waived: one counted block replaces two uncounted segments; previously waived on #2876 (subscription RAM cut): the 2-block aim is waived at 3 blocks because the bytes meet the target (542 -> 238 B). The one block that would reach 2, a one-entry array riding the edge block's own room, saves at most 16 B at one subscriber and costs +96 B (x86-64) / +48 B (rv32) at two or more, so it was dropped."
+    },
+    {
+      "id": "ws remote subscription, blocks",
+      "target": "WIDE",
+      "source": "measured",
+      "arm": "ws-remote-sub",
+      "metric": "sub_blocks",
+      "unit": "blocks",
+      "value": 4,
+      "goal": 2,
+      "moved_by": "#2875 (the retained block is now counted: 3 -> 4 blocks; it replaces two uncounted segments; previously #2737 (the slot table and the caller's own block are gone: 5 -> 3 blocks; previously #1941 (a remote edge stores its link as a pair, not a name: the name's own block is gone)))",
+      "note": "Blocks one more remote subscription holds. Goal from #2136 user story 28: 2 blocks.",
+      "waiver": "Waived: one counted block replaces two uncounted segments; previously waived on #2876 (subscription RAM cut): the 2-block aim is waived at 3 blocks because the bytes meet the target (542 -> 238 B). The one block that would reach 2, a one-entry array riding the edge block's own room, saves at most 16 B at one subscriber and costs +96 B (x86-64) / +48 B (rv32) at two or more, so it was dropped."
+    },
+    {
+      "id": "udp remote subscription, blocks",
+      "target": "WIDE",
+      "source": "measured",
+      "arm": "udp-remote-sub",
+      "metric": "sub_blocks",
+      "unit": "blocks",
+      "value": 4,
+      "goal": 2,
+      "moved_by": "#2875 (the retained block is now counted: 3 -> 4 blocks; it replaces two uncounted segments; previously #2737 (the slot table and the caller's own block are gone: 5 -> 3 blocks; previously #1941 (a remote edge stores its link as a pair, not a name: the name's own block is gone)))",
+      "note": "Blocks one more remote subscription holds. Goal from #2136 user story 28: 2 blocks.",
+      "waiver": "Waived: one counted block replaces two uncounted segments; previously waived on #2876 (subscription RAM cut): the 2-block aim is waived at 3 blocks because the bytes meet the target (542 -> 238 B). The one block that would reach 2, a one-entry array riding the edge block's own room, saves at most 16 B at one subscriber and costs +96 B (x86-64) / +48 B (rv32) at two or more, so it was dropped."
+    },
+    {
+      "id": "ws-server peer after a 16 KiB frame",
+      "target": "WIDE",
+      "source": "measured",
+      "arm": "ws-server",
+      "metric": "retained@16384",
+      "value": 0,
+      "goal": 0,
+      "moved_by": "#2176 (WS exact-size ingress)",
+      "note": "Bytes a peer still holds once one 16 KiB frame has passed, above its idle per-peer cost. Goal from #2136 user story 2: it drops back to the idle base."
+    },
+    {
+      "id": "tcp-server peer after a 16 KiB frame",
+      "target": "WIDE",
+      "source": "measured",
+      "arm": "tcp-server",
+      "metric": "retained@16384",
+      "value": 0,
+      "goal": 0,
+      "moved_by": "#2171 (first pin)",
+      "note": "Bytes a peer still holds once one 16 KiB frame has passed, above its idle per-peer cost. Goal from #2136 user story 2: it drops back to the idle base."
+    },
+    {
+      "id": "httpd-ws session",
+      "target": "MID",
+      "source": "static",
+      "value": 376,
+      "goal": 85,
+      "moved_by": "#2548 (re-measured; the 288 B seed was never read from an image)",
+      "basis": "sizeof(httpd_ws_link_t::session_t) on riscv32, read as DW_AT_byte_size of session_t in httpd_ws_link.cpp.obj of the esp32c6 full_node build (espressif/idf:release-v6.0) at 408c6e4e2: subject[128] + endpoint_str[52] + name[25] (205 B of strings), link_counters_t (24 B), ws_assembler_t (20 B, #2483), the TX frame + wait queue (48 B, #2195), live_since (8 B, #2198). The TX queue peak (#2464) adds 0 B: link_counters_t::tx_queue_peak fills that block's padding before connected_at_us (24 B, 48 B with traffic stats, either way), and the slot's one-byte tx_peak the padding after tx_spare_used. Goal from #2136 user story 27. Retired by #2152 (own WebSocket server on lwIP): the httpd link is deleted, so nothing measures this row; it stays pinned at its final value.",
+      "waiver": "Bookkeeping waiver granted by the maintainer (2026-11-06): none of this growth had been waived when it shipped. The same method at the seed commit f6007ae39 (#2137) reads 336 B, so the 288 B seed was 48 B short from the start. Since the seed, +40 B: +20 B #2196/#2197 (#2195: tx_frame_t gains the 4 B lane word, tx_wire gives way to tx_head/tx_tail/tx_spare/tx_spare_used); +12 B #2207 (#2198: live_since 8 B plus 4 B of alignment; tx_moved and tx_frozen sit in padding); +4 B #2233 (kSlotNameChars 22 -> 24, name 23 -> 25 B, plus alignment); +4 B #2502 (#2483: ws_assembler_t 20 B replaces the 16 B asm_buf)."
+    },
+    {
+      "id": "ws-server session",
+      "target": "MID",
+      "source": "static",
+      "value": 312,
+      "goal": 85,
+      "moved_by": "#2152 (core's WebSocket server serves ESP-IDF)",
+      "basis": "sizeof(ws_server_transport_t::session_t) on riscv32, read as DW_AT_byte_size of session_t in transport_ws.cpp.obj of the esp32c6 full_node build (espressif/idf:release-v6.0): session_base_t (120 B, including its egress slot, wait registration, liveness record and 24 B of traffic counters), frame ingress and framing state, the fragment assembler and the handshake buffer, which holds the bound subject once the session is served. Goal from #2136 user story 27."
+    },
+    {
+      "id": "client link task stack",
+      "target": "MID",
+      "source": "static",
+      "value": 12288,
+      "goal": 0,
+      "moved_by": "#2137 (seeded from the peer-cost study)",
+      "basis": "One recv task per esp_ws_client / posix client link at the pthread default stack (CONFIG_PTHREAD_TASK_STACK_SIZE_DEFAULT in full_node). Goal from #2136 user story 1."
+    },
+    {
+      "id": "self-healing connection stacks",
+      "target": "MID",
+      "source": "static",
+      "value": 24576,
+      "goal": 0,
+      "moved_by": "#2137 (seeded from the peer-cost study)",
+      "basis": "Worker task + the socket's recv task, 12288 B each. Goal: the wait module (#2136) leaves no per-connection task."
+    },
+    {
+      "id": "removed link held until collect: thread-per-link fallback",
+      "target": "MID",
+      "source": "static",
+      "value": 13096,
+      "goal": 0,
+      "moved_by": "#2147 (the wait module no longer stores its driver's identity: -4 B)",
+      "basis": "What a removed link keeps from its removal until the application's next collect(), which joins its thread and frees it (#2813: shut_down never waits): its thread's stack and its record, the bytes it held while live, held for longer and not added. Peak RAM is the same as before #2813: a node that removes and re-creates links calls collect() after each removal (graph_t::collect docs), so a held link and its replacement do not overlap. MID, the class that runs these threads; a NARROW node runs no thread-owning link (no OS, the app's loop polls the wait module, ADR-0087). Sizes: riscv32 DW_AT_byte_size from the esp32c6 full_node and transport_footprint builds (espressif/idf:release-v6.0, riscv32-esp-elf-g++ 15.2.0) at bde961e6d, plus the thread block's static_thread_t ctl_t (208 B), at full_node's CONFIG_PTHREAD_TASK_STACK_SIZE_DEFAULT (12,288 B), the stack the 'client link task stack' row uses. tcp_server_transport_t 480 B (the largest socket link record; tcp_transport_t 280 B, udp_transport_t 208 B) + posix_endpoint_t::fallback_t 120 B (the private wait_module_t 112 B, its static_thread_t and source; 124 B and 116 B at bde961e6d, less the 4 B driver id since removed, a layout count not re-read from DWARF) + ctl_t 208 B + the 12,288 B stack. At the IDF default 3,072 B stack: 3,880 B. Goal: on the node's wait module a link holds no stack."
+    },
+    {
+      "id": "removed link held until collect: CAN/TWAI",
+      "target": "MID",
+      "source": "static",
+      "value": 13700,
+      "goal": 0,
+      "moved_by": "#2813 (first pin: shut_down never waits; the destructor at collect() is the one join)",
+      "basis": "What a removed link keeps from its removal until the application's next collect(), which joins its thread and frees it (#2813: shut_down never waits): its thread's stack and its record, the bytes it held while live, held for longer and not added. Peak RAM is the same as before #2813: a node that removes and re-creates links calls collect() after each removal (graph_t::collect docs), so a held link and its replacement do not overlap. MID, the class that runs these threads; a NARROW node runs no thread-owning link (no OS, the app's loop polls the wait module, ADR-0087). Sizes: riscv32 DW_AT_byte_size from the esp32c6 full_node and transport_footprint builds (espressif/idf:release-v6.0, riscv32-esp-elf-g++ 15.2.0) at bde961e6d, plus the thread block's static_thread_t ctl_t (208 B), at full_node's CONFIG_PTHREAD_TASK_STACK_SIZE_DEFAULT (12,288 B), the stack the 'client link task stack' row uses. can_transport_t 776 B + twai_link_t 428 B + ctl_t 208 B + the 12,288 B dispatch stack (twai_link_config_t::stack_size 0). Unchanged by #2813: CAN already joined at destruction (#2786). At the IDF default 3,072 B stack: 4,484 B."
+    },
+    {
+      "id": "removed link held until collect: ESP WS client",
+      "target": "MID",
+      "source": "static",
+      "value": 13104,
+      "goal": 0,
+      "moved_by": "#2813 (first pin: shut_down never waits; the destructor at collect() is the one join)",
+      "basis": "What a removed link keeps from its removal until the application's next collect(), which joins its thread and frees it (#2813: shut_down never waits): its thread's stack and its record, the bytes it held while live, held for longer and not added. Peak RAM is the same as before #2813: a node that removes and re-creates links calls collect() after each removal (graph_t::collect docs), so a held link and its replacement do not overlap. MID, the class that runs these threads; a NARROW node runs no thread-owning link (no OS, the app's loop polls the wait module, ADR-0087). Sizes: riscv32 DW_AT_byte_size from the esp32c6 full_node and transport_footprint builds (espressif/idf:release-v6.0, riscv32-esp-elf-g++ 15.2.0) at bde961e6d, plus the thread block's static_thread_t ctl_t (208 B), at full_node's CONFIG_PTHREAD_TASK_STACK_SIZE_DEFAULT (12,288 B), the stack the 'client link task stack' row uses. esp_ws_client_link_t 440 B + its dial_t slot 168 B + ctl_t 208 B + the 12,288 B receive stack (recv_stack 0). At the IDF default 3,072 B stack: 3,888 B. Not the connection: shut_down shuts it down and the receive task releases it before collect()."
+    }
+  ],
+  "toolchain": "c++ 13.3.0",
+  "_toolchain": "Byte counts follow sizeof, so a run on another toolchain is reported in warn mode and never turns CI red."
+}

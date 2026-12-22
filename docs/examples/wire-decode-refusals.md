@@ -34,7 +34,7 @@ Three are permanent accusations about the bytes: `FRAME_TRUNCATED` (the frame st
 
 ## Source
 
-```{literalinclude} /core/examples/wire_decode_refusals.cpp
+```{literalinclude} /cpp/core/examples/wire_decode_refusals.cpp
 :language: cpp
 :linenos:
 ```

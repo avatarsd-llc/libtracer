@@ -62,7 +62,7 @@ leaving it open. Verify that a stored ACE's subject is one your resolver can act
 > **Design/implementation gap.**
 > [ADR-0045](docs/adr/0045-in-graph-authentication-per-hop-ed25519-tofu-noise.md) §2 specifies
 > that the default ACL ships *closed except the auth subtree*. **That is the ratified target, not
-> the current behaviour** — there is no `anonymous` subject and no `/device/auth/*` in `core/`
+> the current behaviour** — there is no `anonymous` subject and no `/device/auth/*` in `cpp/core/`
 > today. Do not deploy on the assumption that a fresh graph is closed. It is open.
 
 ### There is no authentication mechanism in core yet
@@ -70,7 +70,7 @@ leaving it open. Verify that a stored ACE's subject is one your resolver can act
 ADR-0045 ratifies *how* authentication will work — as ordinary graph reads and writes against
 app-defined vertices (`read /device/auth/challenge` → nonce; `write /device/auth/login` → the
 connection's subject rebinds through the existing resolver seam), with no wire verb, no protocol
-phase, and crypto kept app-side. **None of that is implemented in `core/`.** The vertices are
+phase, and crypto kept app-side. **None of that is implemented in `cpp/core/`.** The vertices are
 app-defined by design, so an integrator can build the flow today; the core provides the seam and
 nothing else.
 

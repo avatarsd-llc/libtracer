@@ -33,7 +33,7 @@ riding the address composition
 
 ## Source
 
-```{literalinclude} /core/examples/acl_inherit.cpp
+```{literalinclude} /cpp/core/examples/acl_inherit.cpp
 :language: cpp
 :linenos:
 ```

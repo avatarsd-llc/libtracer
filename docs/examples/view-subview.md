@@ -24,7 +24,7 @@ path suffix, a value handed to a subscriber. The pointers are the proof — a su
 
 ## Source
 
-```{literalinclude} /core/examples/view_subview.cpp
+```{literalinclude} /cpp/core/examples/view_subview.cpp
 :language: cpp
 :linenos:
 ```

@@ -3,11 +3,11 @@
 # SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
 """Hold every build's ``register_builtin_transports`` to the one template (#2439).
 
-``core/src/builtin_transports.cpp.in`` is the only source of the built-in transport
+``cpp/core/src/builtin_transports.cpp.in`` is the only source of the built-in transport
 dispatcher. Two generators turn it into a build's copy: the CMake function
-``libtracer_generate_builtin_transports`` (``core/cmake/libtracer_sources.cmake``), which
+``libtracer_generate_builtin_transports`` (``cpp/core/cmake/libtracer_sources.cmake``), which
 core and the ESP-IDF component call at configure time, and
-``integrations/platformio/libtracer_builtin_transports.py``, which the PlatformIO build
+``cpp/integrations/platformio/libtracer_builtin_transports.py``, which the PlatformIO build
 script calls. The ESP-IDF component once kept a third, hand-built copy of the calls and it
 drifted: its calls dropped the egress store argument for a year.
 
@@ -35,18 +35,18 @@ import tempfile
 sys.dont_write_bytecode = True  # the generator import must leave no __pycache__ in the tree
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-TEMPLATE = ROOT / "core" / "src" / "builtin_transports.cpp.in"
-SOURCE_LIST = ROOT / "core" / "cmake" / "libtracer_sources.cmake"
-PY_GENERATOR = ROOT / "integrations" / "platformio" / "libtracer_builtin_transports.py"
+TEMPLATE = ROOT / "cpp" / "core" / "src" / "builtin_transports.cpp.in"
+SOURCE_LIST = ROOT / "cpp" / "core" / "cmake" / "libtracer_sources.cmake"
+PY_GENERATOR = ROOT / "cpp" / "integrations" / "platformio" / "libtracer_builtin_transports.py"
 # Each build file and the generator call it must make.
 CONSUMERS = {
-    ROOT / "core" / "CMakeLists.txt": "libtracer_generate_builtin_transports(",
-    ROOT / "integrations" / "esp-idf" / "libtracer" / "CMakeLists.txt":
+    ROOT / "cpp" / "core" / "CMakeLists.txt": "libtracer_generate_builtin_transports(",
+    ROOT / "cpp" / "integrations" / "esp-idf" / "libtracer" / "CMakeLists.txt":
         "libtracer_generate_builtin_transports(",
-    ROOT / "integrations" / "platformio" / "pio_esp32_can.py": "_gen.render(",
+    ROOT / "cpp" / "integrations" / "platformio" / "pio_esp32_can.py": "_gen.render(",
 }
 # The trees a dispatcher definition could hide in.
-SCANNED_TREES = ("core", "integrations", "backends", "tests", "examples", "bench")
+SCANNED_TREES = ("cpp",)
 _CALL_RE = re.compile(r"\bregister_[a-z0-9_]+_transport\s*\(")
 _DEFINITION_RE = re.compile(r"^void register_builtin_transports\([^;{]*\)\s*\{", re.M)
 
@@ -111,10 +111,10 @@ def check_kinds(errors: list[str]) -> list[str]:
     """The template marks exactly the glue TUs on disk."""
     kinds = _load_python_generator().known_kinds(TEMPLATE.read_text("utf-8"))
     glue = sorted(p.stem.removeprefix("builtin_transport_")
-                  for p in (ROOT / "core" / "src").glob("builtin_transport_*.cpp"))
+                  for p in (ROOT / "cpp" / "core" / "src").glob("builtin_transport_*.cpp"))
     if sorted(kinds) != glue:
         errors.append(f"{_rel(TEMPLATE)} marks kinds {sorted(kinds)}, but the glue TUs "
-                      f"core/src/builtin_transport_<kind>.cpp are {glue}")
+                      f"cpp/core/src/builtin_transport_<kind>.cpp are {glue}")
     if len(kinds) != len(set(kinds)):
         errors.append(f"{_rel(TEMPLATE)} marks a kind twice: {kinds}")
     return kinds

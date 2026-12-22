@@ -23,7 +23,7 @@ produce on the tagged commit:
     `footprint-cortexm0`), `rv32` is tools/rv32_footprint.py's (esp-idf.yml's
     `rv32-footprint`). It gives the node's flash and static RAM.
   * The per-object RAM: the `ram_per_peer` family of the counted ledger
-    (bench/ledger/ram_per_peer.json, resolved through bench/ram_census_pins.json). Those pins
+    (cpp/bench/ledger/ram_per_peer.json, resolved through cpp/bench/ram_census_pins.json). Those pins
     are what counted-ledger.yml gates, in fail mode, on the tagged commit, so in the tagged
     checkout they are the measured figures.
   * Each figure carries its build configuration: target, toolchain, and the image's
@@ -44,14 +44,14 @@ import sys
 from typing import Any
 
 REPO = pathlib.Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(REPO / "bench"))
+sys.path.insert(0, str(REPO / "cpp" / "bench"))
 
 SCHEMA_VERSION = 1
 SCHEMA_URL = "https://avatarsd-llc.github.io/libtracer/consumption-manifest.schema.json"
 FRAMING = ("Measured consumption for this release. Each figure reports what the library "
            "consumed in the build named beside it; compare it with your application's own "
            "budget.")
-EXAMPLES = REPO / "integrations" / "esp-idf" / "examples"
+EXAMPLES = REPO / "cpp" / "integrations" / "esp-idf" / "examples"
 HOST = "x86-64 host (Linux)"
 #: The required-modules nodes: (label, target, flash key, RAM key, what flash counts).
 NODES = {
@@ -59,8 +59,8 @@ NODES = {
     "rv32": ("RV32 node", "esp32c6 (RV32 core)", "flash", "ram",
              "text+rodata+unwind+init_array+data"),
 }
-NODE_POLICY = ("the required-modules node (core/tests/footprint), -Os, -fno-exceptions, "
-               "-fno-rtti, --gc-sections, config fragment core/tests/footprint/config")
+NODE_POLICY = ("the required-modules node (cpp/core/tests/footprint), -Os, -fno-exceptions, "
+               "-fno-rtti, --gc-sections, config fragment cpp/core/tests/footprint/config")
 
 
 def kconfig(image: str) -> dict[str, str]:
@@ -77,7 +77,7 @@ def kconfig(image: str) -> dict[str, str]:
 def image_config(image: str, target: str, toolchain: str) -> dict[str, Any]:
     """The build configuration of a figure measured on one ESP-IDF example image."""
     return {"target": target, "toolchain": toolchain, "image": image,
-            "sdkconfig_defaults": f"integrations/esp-idf/examples/{image}/sdkconfig.defaults",
+            "sdkconfig_defaults": f"cpp/integrations/esp-idf/examples/{image}/sdkconfig.defaults",
             "kconfig": kconfig(image)}
 
 
@@ -114,7 +114,7 @@ def stack_figures(image: str, gate: dict[str, Any]) -> list[dict]:
 
 def object_ram_figures() -> list[dict]:
     """Per-object RAM from the counted ledger's `ram_per_peer` family, as the tag gates it."""
-    import counted_ledger  # bench/: the ledger's own resolution of the census-backed rows
+    import counted_ledger  # cpp/bench/: the ledger's own resolution of the census-backed rows
 
     family = next(f for f in counted_ledger.load_ledger() if f["family"] == "ram_per_peer")
     out = []
@@ -125,7 +125,7 @@ def object_ram_figures() -> list[dict]:
                    "policy": "static count read from the code (see basis)"}
         else:
             cfg = {"target": target, "toolchain": family.get("toolchain"),
-                   "policy": "bench/ Release build, default compile-time policies; "
+                   "policy": "cpp/bench/ Release build, default compile-time policies; "
                              f"instrument {row.get('instrument', family['instrument'])}"}
         fig = {"id": row["id"], "value": row["value"], "unit": row.get("unit", family["unit"]),
                "method": "static" if row["source"] == "static" else "measured", "config": cfg}

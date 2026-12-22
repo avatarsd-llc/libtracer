@@ -29,7 +29,7 @@ whose O(1) free-list operations run inside a critical section.
 
 ## Source
 
-```{literalinclude} /core/examples/view_sync_pool.cpp
+```{literalinclude} /cpp/core/examples/view_sync_pool.cpp
 :language: cpp
 :linenos:
 ```

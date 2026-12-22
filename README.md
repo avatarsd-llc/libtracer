@@ -31,23 +31,23 @@ This repo is not just a library — it **defines a protocol the community can im
 
 ## Implementations — what's real today
 
-libtracer is a **spec first**, then implementations. The C++ core is the golden reference; the Rust and TypeScript cores are *from‑scratch native reimplementations* kept byte‑identical to it by the same [shared conformance vectors](tests/conformance/) ([ADR‑0028](docs/adr/0028-native-cores-kept-consistent-by-conformance-vectors.md)). Every claim below is backed by a CI‑run test — see the **[capability matrix](https://libtracer.avatarsd.com/docs/capability-matrix.html)** (generated from that evidence, so it can't drift).
+libtracer is a **spec first**, then implementations. The C++ core is the golden reference; the Rust and TypeScript cores are *from‑scratch native reimplementations* kept byte‑identical to it by the same [shared conformance vectors](conformance/) ([ADR‑0028](docs/adr/0028-native-cores-kept-consistent-by-conformance-vectors.md)). Every claim below is backed by a CI‑run test — see the **[capability matrix](https://libtracer.avatarsd.com/docs/capability-matrix.html)** (generated from that evidence, so it can't drift).
 
 | Implementation | Scope | Status |
 | --- | --- | --- |
-| **C++ core** ([`core/`](core/)) | the **full** protocol — codec, graph runtime, FWD routing, transports (tcp/udp/ws/quic/webtransport/can) | reference; extensive test suite |
-| **Rust** ([`bindings/rust/`](bindings/rust/)) | native `#![no_std]` **wire codec + typed tier** (builders, PATH, ERROR registry, FWD/FIELD) — no transports/runtime yet | byte‑verified; pre‑release |
-| **TypeScript** ([`bindings/typescript/`](bindings/typescript/)) | native browser/**edge** — codec + client (read/write/await/subscribe) + WebSocket/WebTransport | byte‑verified; client/transports experimental |
-| **ESP‑IDF** ([`integrations/esp-idf/`](integrations/esp-idf/)) | packages the full C++ node as a managed component (CI‑built esp32c6/c3 + linux) | working |
-| **PlatformIO** ([`integrations/platformio/`](integrations/platformio/)) | packages + compiles the portable core (codec/graph/tcp/udp/ws/can; on `espressif32` **no ws** — the POSIX pair is excluded per #947/#984, see the [integration README](integrations/platformio/README.md)) | working; esp32 CAN via a best‑effort build hook (board‑unverified) |
-| **ESPHome** ([`integrations/esphome/`](integrations/esphome/)) | platform packaging | placeholder stub |
-| **ROS 2** (`rmw_tracer`, [`bindings/ros2/`](bindings/ros2/)) | drop‑in RMW over the C++ graph | **early stub** |
+| **C++ core** ([`cpp/core/`](cpp/core/)) | the **full** protocol — codec, graph runtime, FWD routing, transports (tcp/udp/ws/quic/webtransport/can) | reference; extensive test suite |
+| **Rust** ([`rust/`](rust/)) | native `#![no_std]` **wire codec + typed tier** (builders, PATH, ERROR registry, FWD/FIELD) — no transports/runtime yet | byte‑verified; pre‑release |
+| **TypeScript** ([`typescript/`](typescript/)) | native browser/**edge** — codec + client (read/write/await/subscribe) + WebSocket/WebTransport | byte‑verified; client/transports experimental |
+| **ESP‑IDF** ([`cpp/integrations/esp-idf/`](cpp/integrations/esp-idf/)) | packages the full C++ node as a managed component (CI‑built esp32c6/c3 + linux) | working |
+| **PlatformIO** ([`cpp/integrations/platformio/`](cpp/integrations/platformio/)) | packages + compiles the portable core (codec/graph/tcp/udp/ws/can; on `espressif32` **no ws** — the POSIX pair is excluded per #947/#984, see the [integration README](cpp/integrations/platformio/README.md)) | working; esp32 CAN via a best‑effort build hook (board‑unverified) |
+| **ESPHome** ([`cpp/integrations/esphome/`](cpp/integrations/esphome/)) | platform packaging | placeholder stub |
+| **ROS 2** (`rmw_tracer`, [`cpp/integrations/ros2/`](cpp/integrations/ros2/)) | drop‑in RMW over the C++ graph | **early stub** |
 
 ## Quick start
 
 **C++ (the reference):**
 ```bash
-cmake -S core -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build
+cmake -S cpp/core -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build
 ```
 Then `find_package(libtracer)` + `target_link_libraries(app PRIVATE libtracer::libtracer)`. See the **[getting‑started guide](https://libtracer.avatarsd.com/docs/getting-started.html)**.
 
@@ -86,14 +86,17 @@ A deliberate separation lets vendors build proprietary products on top without f
 
 ```text
 libtracer/
-├── core/                Reference C/C++ implementation (Apache 2.0) — src, include, tests
-│   └── examples/        Runnable, CI-built example programs (CC0)
-├── backends/            Vendor L0 memory backends — cuda/ (GPU); each its own CMake project
-├── bindings/            Native cores — rust/ (crates.io), typescript/ (npm @avatarsd-llc/*)
-├── integrations/        Platform packaging — esp-idf/ (working) · platformio/ · esphome/
-├── bench/               libtracer↔Zenoh benchmark harness (feeds the live perf page)
+├── cpp/                 C++ reference implementation (Apache 2.0)
+│   ├── core/            The library — src, include, tests
+│   │   └── examples/    Runnable, CI-built example programs (CC0)
+│   ├── backends/        Vendor L0 memory backends — cuda/ (GPU); each its own CMake project
+│   ├── integrations/    Platform packaging — esp-idf/ (working) · platformio/ · esphome/ · ros2/
+│   ├── bench/           libtracer↔Zenoh benchmark harness (feeds the live perf page)
+│   └── tests/           Packaging fixture and mesh testbed
+├── rust/                Native Rust implementation (crates.io `libtracer`)
+├── typescript/          Native TypeScript implementation (npm `@avatarsd-llc/*`)
+├── conformance/         Cross-implementation vectors + run-all.py driver
 ├── docs/                Spec (normative) · reference (descriptive) · ADRs (rationale)
-├── tests/conformance/   Cross-implementation vectors + run-all.py driver
 └── CONTEXT.md           Canonical glossary
 ```
 
@@ -105,8 +108,8 @@ Every change lands via a pull request; commits are DCO‑signed (`git commit -s`
 
 | Scope | License |
 | --- | --- |
-| Reference implementation (`core/`, `bindings/`, `integrations/`) | **Apache 2.0** ([LICENSE](LICENSE)) |
+| Reference implementation (`cpp/`, `rust/`, `typescript/`) | **Apache 2.0** ([LICENSE](LICENSE)) |
 | Protocol specification (`docs/spec/`) | **CC BY 4.0** |
-| Example code (`core/examples/`) | **CC0 1.0** ([examples/LICENSE](examples/LICENSE)) |
+| Example code (`cpp/core/examples/`) | **CC0 1.0** ([cpp/core/examples/LICENSE](cpp/core/examples/LICENSE)) |
 
 Copyright **avatarsd LLC** for company‑authored work; outside contributions remain their authors', licensed per the scope above. The **"libtracer" name** is a trademark of avatarsd LLC ([TRADEMARKS.md](.github/TRADEMARKS.md)).

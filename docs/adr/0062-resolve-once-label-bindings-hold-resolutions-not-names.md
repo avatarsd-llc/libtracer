@@ -2,7 +2,7 @@
 
 <!-- status: superseded; superseded-by: RFC-0032 -->
 
-Status: **accepted; implemented** in increment 2 — the cached registry slot, read directly on the warm forward hop (`core/src/fwd_router.cpp:1549`), and the allocation-free `resolved_binding_t` steady-state lookup (`core/include/libtracer/route_handle.hpp:281`); see the §Erratum below for what this ADR's original invalidation argument got wrong and the A/B it was closed on. **Refines [RFC-0004](../spec/rfcs/0004-remote-operation-addressing.md) §E.1 / [ADR-0035](0035-implementing-rfc-0004-remote-operation-addressing.md)** — it changes what a `handle_binding_t` *holds*, not the label plane, so the wire bytes are byte-identical and **no RFC applies**. Upholds [RFC-0009](../spec/rfcs/0009-vertex-removal-and-subscriber-eviction.md) §B.6 (re-virginize: a revived vertex inherits nothing) and [ADR-0056](0056-vertex-handle-infallible-register.md) (a handle is opaque and pointer-sized). Depends on [#494](https://github.com/avatarsd-llc/libtracer/issues/494) having made `link_down` the single funnel for link teardown. Grounded by a `/grill-with-docs` session against the code. **Superseded by [RFC-0032](../spec/rfcs/0032-delete-compact-streams-ride-the-chain.md)** (accepted 2026-10-09): the label bindings it refines are deleted.
+Status: **accepted; implemented** in increment 2 — the cached registry slot, read directly on the warm forward hop (`cpp/core/src/fwd_router.cpp:1549`), and the allocation-free `resolved_binding_t` steady-state lookup (`cpp/core/include/libtracer/route_handle.hpp:281`); see the §Erratum below for what this ADR's original invalidation argument got wrong and the A/B it was closed on. **Refines [RFC-0004](../spec/rfcs/0004-remote-operation-addressing.md) §E.1 / [ADR-0035](0035-implementing-rfc-0004-remote-operation-addressing.md)** — it changes what a `handle_binding_t` *holds*, not the label plane, so the wire bytes are byte-identical and **no RFC applies**. Upholds [RFC-0009](../spec/rfcs/0009-vertex-removal-and-subscriber-eviction.md) §B.6 (re-virginize: a revived vertex inherits nothing) and [ADR-0056](0056-vertex-handle-infallible-register.md) (a handle is opaque and pointer-sized). Depends on [#494](https://github.com/avatarsd-llc/libtracer/issues/494) having made `link_down` the single funnel for link teardown. Grounded by a `/grill-with-docs` session against the code. **Superseded by [RFC-0032](../spec/rfcs/0032-delete-compact-streams-ride-the-chain.md)** (accepted 2026-10-09): the label bindings it refines are deleted.
 
 ## Context
 
@@ -101,7 +101,7 @@ That option was unavailable when this erratum was written: slot addresses were n
 
 **Implemented** in increment 2 alongside a second finding this erratum did not anticipate: `route_handle_t::lookup_ingress` returned the binding **by value**, copying a `std::string` and a `std::vector` out of the label table on *every* frame — before anything checked whether the flow was already resolved. The steady-state lookup now returns `resolved_binding_t`, ~24 trivially copyable bytes with no route payload; the owning lookup is taken only on the cold re-resolve.
 
-**Measured** (`bench/bench_compact_delivery.cpp`, host p50, branch vs `main` built in a separate worktree):
+**Measured** (`cpp/bench/bench_compact_delivery.cpp`, host p50, branch vs `main` built in a separate worktree):
 
 | | main | increment 2 |
 | --- | ---: | ---: |

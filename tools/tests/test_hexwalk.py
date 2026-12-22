@@ -22,7 +22,7 @@ sys.path.insert(0, os.path.join(REPO, "docs", "_ext"))
 
 import hexwalk  # noqa: E402
 
-VECTORS = pathlib.Path(REPO) / "tests" / "conformance" / "vectors" / "v1"
+VECTORS = pathlib.Path(REPO) / "conformance" / "vectors" / "v1"
 
 
 class DecodeTest(unittest.TestCase):

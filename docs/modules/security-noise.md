@@ -214,7 +214,7 @@ harness measures the time of each step on each backend.
 
 ## Conformance
 
-`conformance_runner` replays every `tests/conformance/vectors/v1/noise/<case>/transcript.json`
+`conformance_runner` replays every `conformance/vectors/v1/noise/<case>/transcript.json`
 on the build's backend and compares each recorded value: the symmetric state after every
 token, both handshake messages, the handshake hash, the transport keys and the transport
 datagrams. The first case is RFC-0033 Appendix A. Two third-party Noise implementations

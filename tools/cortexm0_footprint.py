@@ -5,9 +5,9 @@
 
 Cross-compiles the minimum-feature (P0) libtracer node — the "required modules"
 a bare-metal MCU links, exercised by the fixed fixture
-`core/tests/footprint/sentinel_node.cpp` — for arm-none-eabi Cortex-M0 with the
+`cpp/core/tests/footprint/sentinel_node.cpp` — for arm-none-eabi Cortex-M0 with the
 MCU profile (`-std=c++23 -Os -fno-exceptions -fno-rtti`, the single-threaded node
-fragment `core/tests/footprint/config` binding `guard_t = tr::no_guard_t`,
+fragment `cpp/core/tests/footprint/config` binding `guard_t = tr::no_guard_t`,
 `-ffunction-sections -fdata-sections` + `--gc-sections`), links and sizes it,
 and gates the flash footprint (text + rodata + data-initializers) at a hard
 ceiling. RAM occupancy (data + bss) is reported but not gated — the gate is the
@@ -82,7 +82,7 @@ import tempfile
 REQUIRED_MODULES = (
     "frame", "tlv_arena", "backend_set", "mem_pool", "mem_source", "mem_heap", "rope", "path"
 )
-FIXTURE = "core/tests/footprint/sentinel_node.cpp"
+FIXTURE = "cpp/core/tests/footprint/sentinel_node.cpp"
 DEFAULT_BUDGET = 16 * 1024  # 16 KiB — the ADR-0016 §3 / ADR-0047 §5 Cortex-M0 bound.
 
 # Per-transport rows (#2401). Each row that builds links its fixture (and any core units it
@@ -97,7 +97,7 @@ _NO_SOCKETS = ("not built: needs BSD sockets (newlib has none) and the graph run
                "net plane, which needs an RTOS binding for config_t::sync_t")
 TRANSPORT_ROWS = (
     # (row, fixture, extra core units, pinned flash delta, or the reason it is not built)
-    ("CAN framing + reassembly", "core/tests/footprint/row_can_framing.cpp", (), 1912, None),
+    ("CAN framing + reassembly", "cpp/core/tests/footprint/row_can_framing.cpp", (), 1912, None),
     ("CAN transport vertex", None, (), None,
      "not built: can_transport_t is a net-plane vertex (needs an RTOS sync_t binding) and runs "
      "its receive loop on a pthread"),
@@ -174,7 +174,7 @@ def _compile_and_link(
     A row's fixture defines `lt_footprint_row`, which the link keeps as a gc root.
     Raises RuntimeError with the compiler diagnostic on any failure.
     """
-    include = root / "core" / "include"
+    include = root / "cpp" / "core" / "include"
     cxx_flags = [
         "-std=c++23",
         "-Os",
@@ -189,8 +189,8 @@ def _compile_and_link(
         "-fdata-sections",
         "-Wall",
         "-Wextra",
-        # The single-threaded node configuration (#1722) — ahead of core/include.
-        f"-I{root / 'core' / 'tests' / 'footprint' / 'config'}",
+        # The single-threaded node configuration (#1722) — ahead of cpp/core/include.
+        f"-I{root / 'cpp' / 'core' / 'tests' / 'footprint' / 'config'}",
         f"-I{include}",
     ]
     link_flags = [
@@ -204,7 +204,7 @@ def _compile_and_link(
     ]
 
     objects: list[str] = []
-    units = [root / "core" / "src" / f"{m}.cpp" for m in REQUIRED_MODULES]
+    units = [root / "cpp" / "core" / "src" / f"{m}.cpp" for m in REQUIRED_MODULES]
     units.append(root / FIXTURE)
     units += [root / u for u in extra]
     for src in units:
@@ -364,7 +364,7 @@ def main() -> int:
         f"## libtracer Cortex-M0 footprint — required modules ({args.mcpu})",
         "",
         f"Profile: `arm-none-eabi-g++ -std=c++23 -Os -fno-exceptions -fno-rtti` + the "
-        f"single-threaded node fragment (`core/tests/footprint/config`) + `--gc-sections`, "
+        f"single-threaded node fragment (`cpp/core/tests/footprint/config`) + `--gc-sections`, "
         f"stripped.",
         f"Required modules: {modules} + the `sentinel_node` fixture.",
         f"Toolchain: `{toolchain}` — compare flash numbers ONLY within one toolchain.",

@@ -35,7 +35,7 @@ drives either end in either direction, which is the whole claim in one signature
 
 ## Source
 
-```{literalinclude} /core/examples/net_dial_and_listen.cpp
+```{literalinclude} /cpp/core/examples/net_dial_and_listen.cpp
 :language: cpp
 :linenos:
 ```

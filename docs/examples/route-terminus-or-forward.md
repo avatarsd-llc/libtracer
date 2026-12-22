@@ -34,7 +34,7 @@ share one namespace on purpose (`CONTEXT.md` §Path-as-route).
 
 ## Source
 
-```{literalinclude} /core/examples/route_terminus_or_forward.cpp
+```{literalinclude} /cpp/core/examples/route_terminus_or_forward.cpp
 :language: cpp
 :linenos:
 ```

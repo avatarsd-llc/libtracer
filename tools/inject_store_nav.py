@@ -16,7 +16,7 @@ step, so the branch stays byte-identical and the served pages gain the nav.
 Fail-soft by contract. The stock page is upstream's and may change shape at any release;
 a docs deploy must never fail because an anchor moved. A file that is missing, already
 carries the banner, or has no recognizable `<body>` is left exactly as it is and reported
-as a GitHub Actions warning. Stdlib only, same doctrine as the rest of bench/tools.
+as a GitHub Actions warning. Stdlib only, same doctrine as the rest of cpp/bench/ and tools/.
 
 Usage: python3 tools/inject_store_nav.py <site-root>
 """

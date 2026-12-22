@@ -4,7 +4,7 @@
 """Fail a change that adds compiled or otherwise binary content to the tree.
 
 Why this exists (#1359). PR #1356 committed 34 compiled ELF binaries — a whole
-`bench/buildA/` tree, ~49 MB — and **every CI job passed.** A human caught it at the
+`cpp/bench/buildA/` tree, ~49 MB — and **every CI job passed.** A human caught it at the
 merge gate. `.gitignore` was widened afterwards, but an ignore rule is a convenience
 that stops accidental staging; it is not a gate. A build tree the ignore rules do not
 anticipate (`out/`, `cmake-build-debug/`, `obj/`, a stray `a.out`) would still sail
@@ -19,7 +19,7 @@ classified by CONTENT, never by extension:
      class). Rejected unconditionally, allowlist or not: an `input.bin` that is really
      a stripped ELF is the exact evasion an allowlist-first order would wave through.
   2. **The one accepted binary class** — a conformance vector under
-     `tests/conformance/vectors/vN/<group>/<case>/{input,reject}.bin`, up to
+     `conformance/vectors/vN/<group>/<case>/{input,reject}.bin`, up to
      `VECTOR_MAX_BYTES`. Matched by PATH SHAPE, not by the `.bin` extension: a `.bin`
      anywhere else, or one nested at the wrong depth, is not a vector.
   3. **Binary content.** Three independent verdicts, any of which convicts: git's own
@@ -31,7 +31,7 @@ classified by CONTENT, never by extension:
      zero byte, which the decode catches.
   4. **Build-output naming** (`.o`, `.a`, `.so`, `.exe`, `a.out`, a stray `.bin`, …).
      A supplement to the content tests, not a replacement: content is what catches the
-     #1356 shape (`bench/buildA/bench_path_label` — no extension at all), and the name
+     #1356 shape (`cpp/bench/buildA/bench_path_label` — no extension at all), and the name
      is what catches the converse, a short artifact whose bytes happen to hold no NUL
      and so read as text to both git and the NUL scan.
   5. **Size ceiling** (`MAX_TEXT_BYTES`). A text file that large is a dump, a vendored
@@ -59,7 +59,7 @@ import sys
 # `description.md`. Anchored and depth-exact so that neither a `.bin` dropped
 # elsewhere nor one buried deeper inside the vector tree inherits the exemption.
 VECTOR_PATTERN = re.compile(
-    r"^tests/conformance/vectors/v[0-9]+/[^/]+/[^/]+/(?:input|reject)\.bin$"
+    r"^conformance/vectors/v[0-9]+/[^/]+/[^/]+/(?:input|reject)\.bin$"
 )
 
 # Vectors are frames, and a frame is small — the largest in the tree is ~2 KB. The
@@ -91,7 +91,7 @@ NUL_SCAN_BYTES = 8000
 
 # Names that only a build ever produces. This is a SUPPLEMENT to the content tests
 # above, never a substitute for them — the content tests are what catch a build tree
-# with no extension at all (`bench/buildA/bench_path_label`, the #1356 shape), and
+# with no extension at all (`cpp/bench/buildA/bench_path_label`, the #1356 shape), and
 # this catches the converse: a short artifact whose bytes happen to contain no NUL
 # and so reads as text to both git and the NUL scan. An empty `.o` is still a `.o`.
 ARTIFACT_NAME = re.compile(
@@ -158,14 +158,14 @@ def classify(path, blob, git_says_binary):
     if ARTIFACT_NAME.search(path):
         return (
             "named like build output — only a conformance vector "
-            "(tests/conformance/vectors/vN/<group>/<case>/{input,reject}.bin) may "
+            "(conformance/vectors/vN/<group>/<case>/{input,reject}.bin) may "
             "carry this kind of name"
         )
 
     if git_says_binary:
         return (
             "binary content — git reports no textual diff for it, and only "
-            "conformance vectors (tests/conformance/vectors/vN/<group>/<case>/"
+            "conformance vectors (conformance/vectors/vN/<group>/<case>/"
             "{input,reject}.bin) may be binary"
         )
 

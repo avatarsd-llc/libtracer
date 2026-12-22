@@ -23,7 +23,7 @@ The nine claims below are load-bearing across every section. A design that contr
 
 ## Purpose
 
-This directory describes **the libtracer protocol as a standard**, independent of any implementation. The C++23 reference implementation under [`core/`](https://github.com/avatarsd-llc/libtracer/tree/main/core/) is one conforming implementation; a TypeScript core, a Rust core, or a hardware FPGA implementation are all admissible if they conform to what is written here.
+This directory describes **the libtracer protocol as a standard**, independent of any implementation. The C++23 reference implementation under [`cpp/core/`](https://github.com/avatarsd-llc/libtracer/tree/main/cpp/core/) is one conforming implementation; a TypeScript core, a Rust core, or a hardware FPGA implementation are all admissible if they conform to what is written here.
 
 Design rationale — *why* the protocol looks the way it does — lives in [`docs/adr/`](https://github.com/avatarsd-llc/libtracer/tree/main/docs/adr/) and in git history. The sections here describe *what it is*, and are canonical for that question.
 

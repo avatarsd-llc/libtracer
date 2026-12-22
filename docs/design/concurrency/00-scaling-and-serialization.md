@@ -36,7 +36,7 @@ from a per-vertex bit and takes no lock (§2.1,
 ## 2. The serializer inventory
 
 Every synchronization point in the graph runtime, what it protects, and where it sits. Line
-numbers are `core/src/graph.cpp` and `core/include/libtracer/vertex.hpp`.
+numbers are `cpp/core/src/graph.cpp` and `cpp/core/include/libtracer/vertex.hpp`.
 
 ### 2.1 `map_mutex_` — one `std::shared_mutex` per graph
 
@@ -46,7 +46,7 @@ a reallocation) and the `registered_` placeholder flag
 ([ADR-0057 — graph composite vertex tree](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0057-graph-composite-vertex-tree.md)).
 
 The list below is every acquisition in `graph.cpp` — **26 sites in 25 functions**, which is what
-`grep -n map_mutex_ core/src/graph.cpp` returns once its comment hits are
+`grep -n map_mutex_ cpp/core/src/graph.cpp` returns once its comment hits are
 discounted. `collect` is the one function that takes it twice: shared to find what to collect,
 then unique to collect it.
 
@@ -79,7 +79,8 @@ and the retire generation straddling a concurrent `retire`, which is how an elem
 stamped with the successor tenant's number.
 
 The leaf/branch fork reads a per-vertex bit (`vertex_t::has_registered_child`,
-`core/include/libtracer/vertex.hpp:vertex_t::has_registered_child`), called from `core/src/graph.cpp:if (v->has_registered_child())`, and takes no
+`cpp/core/include/libtracer/vertex.hpp:vertex_t::has_registered_child`), called from
+`cpp/core/src/graph.cpp:if (v->has_registered_child())`, and takes no
 lock. The symbol exists on the vertex rather than on the graph, so a reader grepping for it finds
 a flag test rather than a lock acquisition.
 
@@ -121,7 +122,8 @@ what the `stripe1` bench topology exists to measure.
 
 ### 2.3 The LKV slot — per vertex, policy-selected
 
-`lkv_slot_t` is a compile-time policy (`core/include/libtracer/config.hpp:default_config_t::lkv_slot_t`,
+`lkv_slot_t` is a compile-time policy
+(`cpp/core/include/libtracer/config.hpp:default_config_t::lkv_slot_t`,
 [ADR-0069 — LKV slot is a compile-time policy](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0069-lkv-slot-is-a-compile-time-policy-hazard-reclamation.md)).
 Two bindings ship:
 
@@ -296,7 +298,7 @@ Removing it is not a local edit: the shared hold is what excludes concurrent ver
 during the walk. A count of 11–12 ThreadSanitizer-reported races with the lock removed circulates
 without a named build, shape set or test list, and is **not verified here**. The check that
 settles it: the CI ThreadSanitizer configuration — `-fsanitize=thread -g -O1`,
-`CMAKE_BUILD_TYPE=Debug`, both `lkv_slot_t` bindings, `ctest` over `core/`
+`CMAKE_BUILD_TYPE=Debug`, both `lkv_slot_t` bindings, `ctest` over `cpp/core/`
 (`.github/workflows/core-ci.yml:name: tsan (slot=${{ matrix.lkv_slot }})`) — rebuilt with `find_ptr`'s `shared_lock` removed,
 recording each reported race site rather than a count.
 
@@ -370,10 +372,10 @@ Four rules follow, and they apply to any measurement on this page:
 
 To decide which regime a workload is in, on your own machine:
 
-1. `cmake -S bench -B bench/build -DCMAKE_BUILD_TYPE=Release && cmake --build bench/build -j`
-2. `bench/build/bench_contention` — calibrate the host. Note `local`'s T24/T1: that is your real
+1. `cmake -S cpp/bench -B cpp/bench/build -DCMAKE_BUILD_TYPE=Release && cmake --build cpp/bench/build -j`
+2. `cpp/bench/build/bench_contention` — calibrate the host. Note `local`'s T24/T1: that is your real
    scaling ceiling, and it is **not** your logical core count.
-3. `bench/build/bench_lkv_slot graph` — the real shapes. Compare `hot1` (one vertex) against
+3. `cpp/bench/build/bench_lkv_slot graph` — the real shapes. Compare `hot1` (one vertex) against
    `stripe1` and `spread` (distinct) at the same T.
 4. Run each **at least three times, alternating** between the builds you are comparing, and take
    medians. Never rebuild between rounds. Report the spread.

@@ -46,7 +46,7 @@ nobody registered and gets `SCHEMA_NOT_FOUND`.
 
 ## Source
 
-```{literalinclude} /core/examples/net_kind_catalog.cpp
+```{literalinclude} /cpp/core/examples/net_kind_catalog.cpp
 :language: cpp
 :linenos:
 ```
