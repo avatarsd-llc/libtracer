@@ -5,10 +5,9 @@
  * SPDX-License-Identifier: Apache-2.0
  * SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
  *
- * Every build that has WebSocket compiles this TU; the LISTEN half is its own TU,
- * builtin_transport_ws_listen.cpp, which a build compiles only where the core WS server is the
- * one it serves (the host; a chip target serves WebSocket through its own server link until
- * #2152). The generated register_builtin_transports() calls register_ws_listen_transport
+ * Every build that has WebSocket compiles this TU, a chip target's included; the LISTEN half
+ * is its own TU, builtin_transport_ws_listen.cpp, which a build compiles only where it serves
+ * WebSocket. The generated register_builtin_transports() calls register_ws_listen_transport
  * first, when that TU is listed, and then this, so a build without the listen TU carries no
  * reference to ws_server_transport_t and answers a `ws` LISTEN with SCHEMA_NOT_FOUND, the
  * answer any kind it does not serve gets. See builtin_transports.hpp.

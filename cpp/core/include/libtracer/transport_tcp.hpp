@@ -365,7 +365,7 @@ class tcp_transport_t final : public transport_t, private stream_endpoint_t {
 
     /** @brief The connection's frame ingress: the header being read and the body's segment
      *         while it fills, across readiness turns (ADR-0087 §1). */
-    frame_ingress_t<length_prefix_framer_t::kPrefixBytes, 0> ingress_;
+    frame_ingress_t<length_prefix_framer_t::kPrefixBytes> ingress_;
     // RX segment source for frame reassembly (ADR-0042 §2) + drop counters.
     mem::mem_backend_t* backend_;
     std::size_t max_frame_ = kMaxFrame;  // per-connection receive cap (:settings; 0 => kMaxFrame)

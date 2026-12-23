@@ -470,9 +470,7 @@ struct link_memory_t {
     /**
      * @brief The RX memory seam (ADR-0042 §2): each inbound frame is read into a segment drawn
      *        from it. Exhaustion is backpressure — the frame is dropped and counted, never an
-     *        OOM. Default: the process net sub-pool (#1777). A kind whose zero-copy delivery is
-     *        opt-in (the ESP-IDF `esp_ws_client_link_t`) defaults it to null, meaning "borrowed
-     *        delivery".
+     *        OOM. Default: the process net sub-pool (#1777).
      */
     mem::mem_backend_t* rx = &mem::net_backend();
     /**

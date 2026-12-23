@@ -381,11 +381,11 @@ jobs:
 
   # Full-node gate (#183): build the full_node example — the FULL component
   # (net plane: fwd_router / transport_vertex / udp / tcp / transport_can + the
-  # TWAI can_link_t + core's WS server (transport_ws, #2152 WS server on lwIP) and the
-  # esp_ws_client_link_t dialer) — for every target `idf_component.yml` claims (#1159). A clean
-  # `idf.py build` proves the whole net plane compiles and links against lwIP BSD sockets,
-  # tcp_transport and esp_driver_twai; the runtime proof is the linux-
-  # target run below (full-node-host), and bus-/radio-level validation is the
+  # TWAI can_link_t + core's WS server, transport_ws on lwIP, #2152) — for every target
+  # `idf_component.yml` claims (#1159). It dials no WebSocket, so it leaves the client out
+  # (#2816); the esp-build examples compile it. A clean `idf.py build` proves the whole net
+  # plane compiles and links against lwIP BSD sockets and esp_driver_twai; the runtime proof is
+  # the linux-target run below (full-node-host), and bus-/radio-level validation is the
   # on-silicon checklist on #183.
   full-node:
     if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/'))
@@ -568,7 +568,7 @@ jobs:
   # Transport footprint (#2678): full_node links no CAN and no WebSocket connection, so
   # its per-transport rows for both read "not linked". This job builds the footprint-only
   # transport_footprint example, which links each one (the TWAI-backed CAN transport, the
-  # core WebSocket server and the esp_ws_client_link_t dialer), and pins those two rows
+  # core WebSocket server and client), and pins those two rows
   # on esp32c6 through the same gate (tools/esp_size_gate.py --image transport_footprint).
   # It adds rows only: full_node's rows, pins and component total are its own job's.
   # A landing (batch/*) and the nightly build it, as the `if:` below says; a PR push does not.
@@ -703,15 +703,15 @@ jobs:
   # WS trimmed off (the self-proof only creates a `kind=udp` connection, so UDP + CAN
   # stay on) — exercising the CMake-generated register_builtin_transports dispatcher
   # (udp-only) and dropping transport_tcp + its factory glue and the WS plane (core's
-  # transport_ws server and its `ws_listen` glue, the esp_ws_client_link dialer) from
+  # transport_ws server and client and their `ws_listen` and `ws_dial` glue) from
   # libtracer.a. A clean build proves a role-composed node links with a partial
   # transport set; the object-file assertions prove the trim REALLY happened (a broken
   # gate would still build — just fatter — so build-success alone is not proof).
   #
-  # NB what the WS half asserts: the chip WS TUs are core's transport_ws and
-  # builtin_transport_ws_listen (compiled with CONFIG_LIBTRACER_WS_SERVER, which depends on
-  # LIBTRACER_TRANSPORT_WS) and esp_ws_client_link, so those are what LIBTRACER_TRANSPORT_WS=n
-  # has to shed, and those are what is checked.
+  # NB what the WS half asserts: the chip WS TUs are core's transport_ws with
+  # builtin_transport_ws_dial (CONFIG_LIBTRACER_WS_CLIENT) and builtin_transport_ws_listen
+  # (CONFIG_LIBTRACER_WS_SERVER), so those are what both options off have to shed, and those
+  # are what is checked.
   full-node-trimmed:
     # Chained after transport-footprint (#2975): the heavy IDF builds run one at a time. `!cancelled()`
     # runs it whatever transport-footprint's verdict, but never without a clean srcs-drift.
@@ -782,9 +782,9 @@ jobs:
         working-directory: cpp/integrations/esp-idf/examples/full_node
         run: |
           fail=0
-          # transport_tcp + glue is the TCP half; transport_ws + its listen glue (the WS
-          # server, #2152) and esp_ws_client_link (the dialer) are the chip WS plane.
-          for dropped in transport_tcp builtin_transport_tcp transport_ws builtin_transport_ws_listen esp_ws_client_link; do
+          # transport_tcp + glue is the TCP half; transport_ws + its dial and listen glue
+          # (#2152, #2816) are the chip WS plane.
+          for dropped in transport_tcp builtin_transport_tcp transport_ws builtin_transport_ws_dial builtin_transport_ws_listen; do
             if find build/ -name "${dropped}.cpp.obj" | grep -q .; then
               echo "ERROR: ${dropped}.cpp.obj was compiled — the transport trim did not shed it"
               fail=1

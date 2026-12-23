@@ -55,9 +55,8 @@ PIO_DENY = {
     "DENY_WITHOUT_BUS_LINKS": {"TRANSPORT_CAN", "SOCKETCAN_STUB"},
     # The self-heal-links opt-in (#1670) is off.
     "DENY_WITHOUT_SELF_HEAL_LINKS": {"SELF_HEAL_LINKS"},
-    # espressif32: core's WS server serves, the built-in ws dialer is left out (#2152, own
-    # WebSocket server on lwIP), and lwIP's socket write replaces the C library's (#3127).
-    "DENY_ESPRESSIF32": {"BUILTIN_WS_DIAL", "SOCKET_SEND_POSIX"},
+    # espressif32: lwIP's socket write replaces the C library's (#3127).
+    "DENY_ESPRESSIF32": {"SOCKET_SEND_POSIX"},
     # Every other platform: the C library's sockets, so not lwIP's socket write (#3127).
     "DENY_NOT_ESPRESSIF32": {"SOCKET_SEND_LWIP"},
 }

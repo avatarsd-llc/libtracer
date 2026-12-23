@@ -3,7 +3,7 @@
 #
 # One UDP link: the UDP transport stays in, the other two are left out.
 CONFIG_LIBTRACER_TRANSPORT_TCP=n
-CONFIG_LIBTRACER_TRANSPORT_WS=n
+CONFIG_LIBTRACER_WS_CLIENT=n
 
 # lwIP core locking, the component's recommended sdkconfig (README "Recommended sdkconfig",
 # #2131): a socket call takes the lwIP core mutex in the calling task instead of a round trip

@@ -4,8 +4,9 @@
 menu "libtracer"
 
     # Per-transport module selection (#393) — mirrors the core CMake options
-    # LIBTRACER_TRANSPORT_{UDP,TCP,WS,CAN}. All default y, so a stock node compiles
-    # the full transport set (byte-identical to before this knob existed). Turn one
+    # LIBTRACER_TRANSPORT_{UDP,TCP,CAN}; WebSocket is two options here, its client and its
+    # server. UDP, TCP, CAN and the WebSocket client default y; the WebSocket server
+    # defaults n. Turn one
     # OFF to shed that transport's translation units from libtracer.a for a node that
     # never creates a connection of that kind — the RAM-audit "compose the C6 for its
     # role" lever (shed unused transports), with NO in-source feature macros: which
@@ -28,19 +29,21 @@ menu "libtracer"
             + transport_tcp.cpp + its factory glue). ON by default. Turn OFF on a node
             that never creates a `kind=tcp` connection.
 
-    config LIBTRACER_TRANSPORT_WS
-        bool "Build the WebSocket transport"
+    config LIBTRACER_WS_CLIENT
+        bool "Build the WebSocket client"
         default y
         help
-            Compile the WebSocket plane: the IDF-native CLIENT link
-            (esp_ws_client_link_t) on chip targets, the portable pair on the
-            `linux` target. ON by default. Turn OFF on a node that neither serves
-            nor dials a WebSocket link. The SERVER is its own option on a chip
-            target, LIBTRACER_WS_SERVER, below.
+            Compile core's WebSocket client (ws_client_transport_t) on lwIP's
+            sockets (#2816), registered as the built-in `ws_dial` kind. Given the
+            node's wait module through its config it owns no task. ON by default.
+            Turn OFF on a node that never dials a WebSocket link; the server is its
+            own option, LIBTRACER_WS_SERVER, below.
+
+            A ws DIAL no longer re-dials by itself; enable
+            CONFIG_LIBTRACER_SELF_HEAL_LINKS for automatic re-dial.
 
     config LIBTRACER_WS_SERVER
         bool "Build the WebSocket SERVER (core's ws_server_transport_t on lwIP)"
-        depends on LIBTRACER_TRANSPORT_WS
         default n
         help
             Compile core's WebSocket server on lwIP's sockets (#2152), registered as
@@ -53,7 +56,8 @@ menu "libtracer"
             It has no TLS: link security comes from Noise inside WebSocket (#2296).
 
             OFF by default (the lean default): a node that only dials, or does not
-            speak WebSocket, carries no server.
+            speak WebSocket, carries no server. Independent of LIBTRACER_WS_CLIENT:
+            a node that only serves turns that one off.
 
     config LIBTRACER_WS_SERVER_PENDING_MAX_MESSAGE
         int "WebSocket server: largest message a session not yet admitted may send (bytes)"
@@ -96,88 +100,6 @@ menu "libtracer"
             the same ws_server_transport_t::sweep. Counted in request_expired.
             0 judges such connections by the call's frozen-peer deadline.
             Binds tr::graph::config_t::kWsRequestWindow.
-
-    # WebSocket CLIENT timing (#1160). These three are the esp_ws_client_link_t recv
-    # loop's cadence and its re-dial policy: POLICY, not derivations, and with no
-    # per-link RAM behind them — so they are per-IMAGE Kconfig rather than constructor
-    # arguments (which is what the RAM-bearing sizes got instead). Every default is the
-    # historical literal, so a stock build compiles the values this link always had.
-    #
-    # The link's OTHER two bounds — the dial timeout and the write timeout — are
-    # deliberately NOT here. They are derived from CONFIG_ESP_TASK_WDT_TIMEOUT_S, and
-    # that derivation is what keeps one stalled peer inside a single watchdog window; a
-    # knob over them would let a node be configured into a watchdog panic. Move the
-    # watchdog instead. All five are readable at runtime via
-    # esp_ws_client_link_t::timing().
-
-    config LIBTRACER_WS_CLIENT_READ_TIMEOUT_MS
-        int "WS client: read timeout after a positive poll (ms)"
-        depends on LIBTRACER_TRANSPORT_WS
-        range 1 60000
-        default 100
-        help
-            How long esp_ws_client_link_t's recv thread waits for bytes that
-            esp_transport_poll_read has already reported as readable. Short by
-            design — the data is buffered in the stack, so this bounds a stall,
-            it does not pace anything. Raise it only on a target whose lwIP
-            hands the poll and the data to the recv thread far apart.
-
-    config LIBTRACER_WS_CLIENT_POLL_MS
-        int "WS client: recv-loop poll turn (ms)"
-        depends on LIBTRACER_TRANSPORT_WS
-        range 1 10000
-        default 200
-        help
-            One turn of the client recv loop: how long it parks in
-            esp_transport_poll_read before re-checking the stop flag. This is the
-            teardown-latency knob — a destructor cannot join the recv thread
-            faster than one turn — traded against how often an idle link wakes
-            the CPU. Lower it for a node that tears links down on a UI action;
-            raise it on a battery node where an idle WS client is pure overhead.
-
-    config LIBTRACER_WS_CLIENT_RECONNECT_BACKOFF_MS
-        int "WS client: backoff before re-dialing (ms)"
-        depends on LIBTRACER_TRANSPORT_WS
-        range 1 600000
-        default 1500
-        help
-            The wait after a failed connection, or one that delivered nothing,
-            before the recv thread dials again. It is measured on the
-            application's clock: the link reads none, and the wait ends when the
-            `now` passed to the link's sweep has moved this far past the first
-            sweep that found it, so a node that drives the link passes `now` in
-            milliseconds. A link whose sweep is never called re-dials on its next
-            send instead. A teardown never pays it. Raise it for a fleet that must
-            not hammer a peer that is down;
-            lower it on a bench node chasing a peer reboot. It is also what a
-            refused admission costs before the next dial, so a node whose peer
-            gates admission pays this per rejected attempt.
-
-    config LIBTRACER_WS_CLIENT_DIAL_STATS
-        bool "WS client: count and log failed dials"
-        depends on LIBTRACER_TRANSPORT_WS
-        default n
-        help
-            Adds dial_attempts and dial_failures to esp_ws_client_link_t::stats_t
-            and logs one WARN per failed dial, limited to one a minute (#1606).
-            OFF by default: the link then carries no dial counters and a failed
-            dial logs nothing. This is a per-image choice, not a per-link one
-            (#1662). Turn it on for a node whose operator has to tell "hammering
-            an unreachable peer" apart from "never tried".
-
-    config LIBTRACER_LINK_TRAFFIC_STATS
-        bool "WS links: count frames and bytes per connection"
-        depends on LIBTRACER_TRANSPORT_WS
-        default n
-        help
-            Adds the TRAFFIC half of link_counters_t (rx_frames, rx_bytes,
-            tx_frames, tx_bytes, last_rx_us) to esp_ws_client_link_t::stats().
-            Each delivered or written message then takes the client's counter
-            mutex and, on receive, reads the timer.
-            OFF by default: the fields are absent, no success path takes a lock
-            or reads the clock for them, and the client link carries no counter
-            mutex. The drop counters and connected_at_us are always kept. This
-            is a per-image choice, not a per-link one (#1663).
 
     config LIBTRACER_BUS_LINKS
         bool "Carry the bus tier (peer-named links, per-peer addressing)"

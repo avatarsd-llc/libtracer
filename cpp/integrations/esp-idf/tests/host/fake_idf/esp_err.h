@@ -6,10 +6,8 @@
  * SPDX-License-Identifier: Apache-2.0
  * SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
  *
- * Split out of the fake `esp_transport.h` so a suite that compiles a chip TU with
- * no TCP transport in it (the TWAI link) does not have to drag the WebSocket
- * fake along for one typedef. Only the codes the fakes and the TUs under test
- * actually name are listed; IDF's real header is a long table.
+ * Only the codes the TWAI fakes and the TWAI link name are listed; IDF's real header is a
+ * long table.
  *
  * The C spellings here (SCREAMING_SNAKE macros, no `_t` types of our own) are
  * IDF's, not this repo's — same latitude the sibling fake_idf headers take.

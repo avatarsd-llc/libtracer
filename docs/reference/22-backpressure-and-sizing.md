@@ -576,10 +576,10 @@ not reach DOWN into the net plane to sample them. The wiring points the other wa
 `{fn, ctx}` seams it already installs there. A node with no router publishes none of these — every
 `router` / `labels` / `link` spelling answers `SCHEMA_NOT_FOUND`, and so does a `link` sub-key
 naming an unregistered or removed child. Two nouns stay in-process on purpose: a link's
-`rx_capacity` / `tx_capacity` are per-kind and in per-kind units (buffer bytes on a WebSocket link,
-TX-pool slots on CAN), so they remain the concrete accessors
-(`esp_ws_client_link_t::rx_capacity()`) rather than a `transport_t` seam that would compare two
-different units under one name.
+`rx_capacity` / `tx_capacity` are per-kind and in per-kind units (a frame cap in bytes on a
+WebSocket link, TX-pool slots on CAN), so they remain the concrete accessors
+(`ws_client_transport_t::effective_max_frame()`) rather than a `transport_t` seam that would
+compare two different units under one name.
 
 Three properties hold by construction:
 

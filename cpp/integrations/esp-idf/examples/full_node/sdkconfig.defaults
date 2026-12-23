@@ -41,6 +41,9 @@ CONFIG_PTHREAD_TASK_STACK_SIZE_DEFAULT=12288
 #   * the link-liveness engine (self_heal_link.cpp + kSelfHealLinks = true).
 CONFIG_LIBTRACER_WS_SERVER=y
 CONFIG_LIBTRACER_BUS_LINKS=y
+# It serves WebSocket and dials none, so the WebSocket client stays out (#2816); the
+# transport_footprint example links it.
+CONFIG_LIBTRACER_WS_CLIENT=n
 CONFIG_LIBTRACER_SELF_HEAL_LINKS=y
 
 # lwIP core locking, the component's recommended sdkconfig (README "Recommended sdkconfig",

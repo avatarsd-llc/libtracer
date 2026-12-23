@@ -155,7 +155,7 @@ class ManifestTest(unittest.TestCase):
     def test_example_budget_check(self):
         manifest = self.dir / "m.json"
         manifest.write_text(json.dumps(self.build()))
-        stack_id = "esp_ws_client_link_t::recv_loop, owning delivery"
+        stack_id = "ws_client_transport_t::on_conn, owning delivery"
         for budget, want in (({"stack": {stack_id: 8192}}, 0), ({"stack": {stack_id: 4096}}, 1),
                              ({"flash": {"no such figure": 1}}, 1)):
             budgets = self.dir / "b.json"
