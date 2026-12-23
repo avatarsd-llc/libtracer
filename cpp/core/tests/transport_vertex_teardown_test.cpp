@@ -37,14 +37,14 @@
 #include <vector>
 
 #include "fwd_frame_builder.hpp"
-#include "libtracer/conn_spec.hpp"
+#include "libtracer/common/conn_spec.hpp"
+#include "libtracer/common/transport_vertex.hpp"
 #include "libtracer/core/fwd_router.hpp"
 #include "libtracer/core/graph.hpp"
 #include "libtracer/core/mem_poly_ptr.hpp"
 #include "libtracer/core/mem_source.hpp"
 #include "libtracer/core/path.hpp"
 #include "libtracer/core/qsbr.hpp"
-#include "libtracer/transport_vertex.hpp"
 #include "peer_link_by_name.hpp"
 #include "test_support.hpp"
 

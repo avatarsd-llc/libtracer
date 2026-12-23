@@ -20,6 +20,11 @@
  *     script, which has no CMake.
  * Self-registration was rejected: a static initialiser in an archive member nothing
  * references does not survive static linking.
+ *
+ * The connection vertex's FULL (default) ctor is defined here too, beside the catalog it
+ * registers, and not in transport_vertex.cpp: the vertex is in links/common, which builds
+ * against core alone, while this dispatcher names every built-in link the build compiled.
+ * A node that constructs the vertex with @ref tr::net::slim_net_t never reaches this TU.
  */
 #include "libtracer/builtin_transports.hpp"
 
@@ -36,6 +41,19 @@ void register_builtin_transports(transport_vertex_t& vertex, mem::mem_backend_t*
     (void)ws;
     register_ws_listen_transport(ws);  // builtin: ws_listen
     register_ws_dial_transport(vertex, rx_backend, egress_src, ws);  // builtin: ws_dial
+}
+
+// The slim wiring PLUS the built-in transport-factory catalog entries (config `kind`
+// selectors) this build compiled in. Delegating to the slim ctor keeps the catalog wiring in
+// one place; the call below is the ONLY reference to register_builtin_transports, so it (and
+// the builtins) stay linked exactly when this ctor is reachable.
+transport_vertex_t::transport_vertex_t(graph::graph_t& graph, fwd_router_t& router,
+                                       std::string_view net_root, mem::mem_backend_t* rx_backend,
+                                       mem::block_source_t* egress_src,
+                                       const link_memory_t* link_memory, wait_module_t* wait)
+    : transport_vertex_t(graph, router, net_root, rx_backend, slim_net, egress_src, link_memory,
+                         wait) {
+    register_builtin_transports(*this, rx_backend_, egress_src_);
 }
 
 }  // namespace tr::net

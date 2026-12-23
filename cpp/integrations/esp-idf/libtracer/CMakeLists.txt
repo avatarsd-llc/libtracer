@@ -50,12 +50,13 @@ set(LIBTRACER_SRCS
     # multi-member transfer dispatches through (#1381): an ESP node registers nothing, so
     # the table stays empty, but the multi-member fold is what this component builds.
     # The core module (#3251) with the loopback link and the static thread beside it, then
-    # core's FWD routing plane and the connection vertex (ADR-0038/0040). The order keeps
-    # the archive's member order, and so the image layout, the same as one library had.
+    # core's FWD routing plane and links/common's connection vertex (#3252, ADR-0038/0040).
+    # The order keeps the archive's member order, and so the image layout, the same as one
+    # library had.
     ${LIBTRACER_SOURCES_CORE}
     ${LIBTRACER_SOURCES_LINKS_BASE}
     ${LIBTRACER_SOURCES_CORE_NET_PLANE}
-    ${LIBTRACER_SOURCES_NET_PLANE_LINK}
+    ${LIBTRACER_SOURCES_LINKS_COMMON}
 )
 
 # The RFC-0014 S5 link-liveness engine (#1470) — its own TU, so its own Kconfig bool, and the
@@ -545,6 +546,7 @@ idf_component_register(
     INCLUDE_DIRS
         "${CMAKE_CURRENT_BINARY_DIR}/generated/include"
         "${LIBTRACER_ROOT}/core/include"
+        "${LIBTRACER_ROOT}/links/common/include"
         "include"
     PRIV_INCLUDE_DIRS ${LIBTRACER_PRIV_INCLUDE_DIRS}
     REQUIRES ${LIBTRACER_REQUIRES}

@@ -31,7 +31,7 @@
 #include <vector>
 
 #include "graph_sinks.hpp"
-#include "libtracer/conn_spec.hpp"
+#include "libtracer/common/conn_spec.hpp"
 #include "libtracer/core/batch.hpp"
 #include "libtracer/core/frame.hpp"
 #include "libtracer/core/path_element.hpp"

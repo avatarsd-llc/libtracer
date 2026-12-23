@@ -155,7 +155,7 @@ router never installed.
 
 The RFC-0014 §4 S5 link-liveness engine is the third shape, and the one this space did not have
 before [#1470](https://github.com/avatarsd-llc/libtracer/issues/1470): it *does* have a TU of its
-own (`cpp/core/src/self_heal_link.cpp`), so it is dropped by a build switch like every other module —
+own (`cpp/links/common/src/self_heal_link.cpp`), so it is dropped by a build switch like every other module —
 and it *also* needs a configuration member, because the one place it is minted sits inside
 `transport_vertex.cpp`, a TU every net-plane node compiles. Without the member, dropping the TU
 is a link error rather than a trim.

@@ -27,12 +27,12 @@
 
 #include <utility>
 
+#include "libtracer/common/transport_vertex.hpp"
 #include "libtracer/core/config.hpp"
 #include "libtracer/core/graph.hpp"
 #include "libtracer/core/mem_heap.hpp"
 #include "libtracer/core/mem_source.hpp"
 #include "libtracer/core/transport.hpp"
-#include "libtracer/transport_vertex.hpp"
 
 namespace tr::net {
 

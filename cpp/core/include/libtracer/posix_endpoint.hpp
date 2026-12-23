@@ -37,6 +37,8 @@
 #include <type_traits>
 #include <utility>
 
+#include "libtracer/common/egress.hpp"
+#include "libtracer/common/frame_ingress.hpp"
 #include "libtracer/core/function_ref.hpp"
 #include "libtracer/core/inline_fn.hpp"
 #include "libtracer/core/iov_table.hpp"
@@ -45,8 +47,6 @@
 #include "libtracer/core/sync.hpp"
 #include "libtracer/core/transport.hpp"
 #include "libtracer/core/wait.hpp"
-#include "libtracer/egress.hpp"
-#include "libtracer/frame_ingress.hpp"
 
 /** @brief The POSIX scatter-gather descriptor (`<sys/uio.h>`), forward-declared
  *         so this header need not pull the system socket headers in. */

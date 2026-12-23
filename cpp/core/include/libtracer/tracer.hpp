@@ -15,7 +15,8 @@
  */
 #pragma once
 
-#include "libtracer/conn_spec.hpp"
+#include "libtracer/common/conn_spec.hpp"
+#include "libtracer/common/transport_vertex.hpp"
 #include "libtracer/core/backend.hpp"
 #include "libtracer/core/child_registry.hpp"
 #include "libtracer/core/crc.hpp"
@@ -39,4 +40,3 @@
 #include "libtracer/loopback.hpp"
 #include "libtracer/transport_tcp.hpp"
 #include "libtracer/transport_udp.hpp"
-#include "libtracer/transport_vertex.hpp"

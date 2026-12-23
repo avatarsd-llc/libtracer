@@ -3,15 +3,15 @@
 # SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
 """Hold every build of core to the ONE core source list (#1702).
 
-``cpp/core/cmake/libtracer_sources.cmake`` is the only place a ``cpp/core/src/*.cpp`` is
-named. ``cpp/core/CMakeLists.txt`` and the ESP-IDF component
+``cpp/core/cmake/libtracer_sources.cmake`` is the only place a ``cpp/core/src/*.cpp`` or a
+``cpp/links/common/src/*.cpp`` (#3252) is named. ``cpp/core/CMakeLists.txt`` and the ESP-IDF component
 (``cpp/integrations/esp-idf/libtracer/CMakeLists.txt``) ``include()`` it and select
-its groups; PlatformIO cannot include CMake, so it compiles ``cpp/core/src`` by filter
+its groups; PlatformIO cannot include CMake, so it compiles both source folders by filter
 (``+<*>`` minus the ``DENY_*`` lists in ``cpp/integrations/platformio/pio_esp32_can.py``).
 
 This check fails when:
 
-* a ``cpp/core/src/*.cpp`` on disk is in no group, a group names a file that is gone,
+* a source on disk in either folder is in no group, a group names a file that is gone,
   or a file is in two groups;
 * either CMake consumer names a core source itself instead of using a group, or
   leaves a group unmentioned (every group is a decision each consumer makes; the
@@ -31,6 +31,11 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 CORE_SRC = ROOT / "cpp" / "core" / "src"
+# Each source folder the list names, by the CMake variable its entries are spelled with.
+SOURCE_DIRS = {
+    "_libtracer_src": CORE_SRC,
+    "_libtracer_links_common_src": ROOT / "cpp" / "links" / "common" / "src",
+}
 SOURCE_LIST = ROOT / "cpp" / "core" / "cmake" / "libtracer_sources.cmake"
 CORE_CMAKE = ROOT / "cpp" / "core" / "CMakeLists.txt"
 ESP_CMAKE = ROOT / "cpp" / "integrations" / "esp-idf" / "libtracer" / "CMakeLists.txt"
@@ -62,7 +67,7 @@ PIO_DENY = {
 }
 
 _SET_RE = re.compile(r"\bset\(\s*LIBTRACER_SOURCES_(\w+)\s+(.*?)\)", re.S)
-_ENTRY_RE = re.compile(r'^"\$\{_libtracer_src\}/([A-Za-z0-9_]+\.cpp)"$')
+_ENTRY_RE = re.compile(r'^"\$\{(' + "|".join(SOURCE_DIRS) + r')\}/([A-Za-z0-9_]+\.cpp)"$')
 _DIRECT_RE = re.compile(r"\bsrc/([A-Za-z0-9_]+\.cpp)\b")
 _GROUP_REF_RE = re.compile(r"\$\{LIBTRACER_SOURCES_(\w+)\}")
 _DENY_ITEM_RE = re.compile(r"^-<([^>]+\.cpp)>$")
@@ -78,7 +83,8 @@ def _rel(path: pathlib.Path) -> str:
 
 
 def parse_groups(errors: list[str]) -> dict[str, list[str]]:
-    """Return {group: [file, ...]} from the shared source list."""
+    """Return {group: [file, ...]} from the shared source list; each file is its path under
+    the repo root, so the two source folders never collide."""
     text = _strip_cmake_comments(SOURCE_LIST.read_text("utf-8"))
     groups: dict[str, list[str]] = {}
     for name, body in _SET_RE.findall(text):
@@ -87,9 +93,10 @@ def parse_groups(errors: list[str]) -> dict[str, list[str]]:
             match = _ENTRY_RE.match(token)
             if not match:
                 errors.append(f"{_rel(SOURCE_LIST)}: LIBTRACER_SOURCES_{name}: entry {token!r} "
-                              'is not of the form "${_libtracer_src}/<file>.cpp"')
+                              'is not of the form "${_libtracer_src}/<file>.cpp" (or '
+                              '"${_libtracer_links_common_src}/<file>.cpp")')
                 continue
-            files.append(match.group(1))
+            files.append(_rel(SOURCE_DIRS[match.group(1)] / match.group(2)))
         if name in groups:
             errors.append(f"{_rel(SOURCE_LIST)}: LIBTRACER_SOURCES_{name} is set twice")
         groups[name] = files
@@ -99,7 +106,7 @@ def parse_groups(errors: list[str]) -> dict[str, list[str]]:
 
 
 def check_groups(groups: dict[str, list[str]], errors: list[str]) -> None:
-    """The groups partition cpp/core/src/*.cpp exactly."""
+    """The groups partition the sources of every folder in SOURCE_DIRS exactly."""
     owner: dict[str, str] = {}
     for group, files in groups.items():
         for name in files:
@@ -107,12 +114,12 @@ def check_groups(groups: dict[str, list[str]], errors: list[str]) -> None:
                 errors.append(f"{name} is in both LIBTRACER_SOURCES_{owner[name]} and "
                               f"LIBTRACER_SOURCES_{group}")
             owner.setdefault(name, group)
-    on_disk = {p.name for p in CORE_SRC.glob("*.cpp")}
+    on_disk = {_rel(p) for d in SOURCE_DIRS.values() for p in d.glob("*.cpp")}
     for name in sorted(on_disk - owner.keys()):
-        errors.append(f"cpp/core/src/{name} is in no group of {_rel(SOURCE_LIST)}: add it to "
+        errors.append(f"{name} is in no group of {_rel(SOURCE_LIST)}: add it to "
                       "the group of the module it belongs to")
     for name in sorted(owner.keys() - on_disk):
-        errors.append(f"{_rel(SOURCE_LIST)} names cpp/core/src/{name}, which does not exist")
+        errors.append(f"{_rel(SOURCE_LIST)} names {name}, which does not exist")
 
 
 def check_cmake_consumer(path: pathlib.Path, groups: dict[str, list[str]],
@@ -170,7 +177,7 @@ def check_platformio(groups: dict[str, list[str]], errors: list[str]) -> None:
         if unknown:
             errors.append(f"PIO_DENY[{name}] names undefined group(s): {', '.join(unknown)}")
             continue
-        want = {f for g in want_groups for f in groups[g]}
+        want = {pathlib.PurePosixPath(f).name for g in want_groups for f in groups[g]}
         have = found[name]
         if len(have) != len(set(have)):
             errors.append(f"{_rel(PIO_SCRIPT)}: {name} lists a file twice")

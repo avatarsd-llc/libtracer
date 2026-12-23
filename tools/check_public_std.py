@@ -6,7 +6,8 @@
 ADR-0083 Decision 11: no owning std type crosses core's public API. Inputs are views and
 outputs go into caller buffers or core containers (``tr::mem::bytes_t``,
 ``tr::mem::block_array_t``, ``tr::mem::string_t``). Every header under
-``cpp/core/include/libtracer`` is installed, so this scans all of their code: signatures,
+``cpp/core/include/libtracer`` and ``cpp/links/common/include/libtracer`` is installed, so this
+scans all of their code: signatures,
 public and private members, and inline bodies. A header's inline body is compiled into
 the embedder's translation unit, so an owning std type there reaches the embedder's heap
 exactly as a signature would.
@@ -32,6 +33,10 @@ history, or for the host-side spelling a caller may keep) is never counted.
   ``include:<name>``. The pins left today are the std sync policy and the reclamation
   fences, owned by #3253 (the seam contract) and #3258 (the inline policy). A core source
   group that is missing or names no source fails the gate, so it never scans nothing.
+* LINKS/COMMON ISOLATION (#3252). The links/common module is held the same way, with core as
+  the one libtracer module it may include besides itself: its headers, the sources of its
+  groups and every private header they reach. Its pins are the socket and thread headers
+  the platform seams take over, owned by #3253 and #3258.
 
 Usage::
 
@@ -46,22 +51,49 @@ import json
 import re
 import sys
 from pathlib import Path
+from typing import NamedTuple
 
 ROOT = Path(__file__).resolve().parent.parent
 BASELINE = ROOT / "tools" / "public_std_baseline.json"
-SCAN_ROOT = "cpp/core/include/libtracer"
-CORE_HEADERS = "cpp/core/include/libtracer/core"
-CORE_SOURCE_LIST = "cpp/core/cmake/libtracer_sources.cmake"
-CORE_SOURCE_GROUPS = ("CORE", "CORE_NET_PLANE")
+SCAN_ROOTS = ("cpp/core/include/libtracer", "cpp/links/common/include/libtracer")
+SOURCE_LIST = "cpp/core/cmake/libtracer_sources.cmake"
 
-# What core never includes (#3251): platform and thread headers, and any libtracer header
-# outside the core module. Checked on the raw `#include` line, so a comment never counts.
-FORBIDDEN_INCLUDE = re.compile(
+
+class module_t(NamedTuple):
+    """@brief One isolated module: its public headers, its source folder and groups, and the
+    libtracer header folders (its own and its dependencies') it may include."""
+
+    name: str
+    headers: str
+    src: str
+    groups: tuple[str, ...]
+    allowed: tuple[str, ...]
+
+
+MODULES = (
+    module_t("core", "cpp/core/include/libtracer/core", "cpp/core/src",
+             ("CORE", "CORE_NET_PLANE"), ("core",)),
+    module_t("links/common", "cpp/links/common/include/libtracer/common", "cpp/links/common/src",
+             ("LINKS_COMMON", "SELF_HEAL_LINKS"), ("core", "common")),
+)
+
+# What a module never includes (#3251, #3252): platform and thread headers, and any libtracer
+# header outside the modules it may include. Checked on the raw `#include` line, so a comment
+# never counts.
+PLATFORM_OR_THREAD = (
     r"^(?:sys/|linux/|netinet/|arpa/|net/|lwip/|freertos/|FreeRTOS|esp_|driver/|hal/|soc/)"
     r"|^(?:unistd|pthread|poll|fcntl|signal|sched|termios|netdb)\.h$"
     r"|^(?:thread|mutex|shared_mutex|condition_variable|semaphore|future|latch|barrier"
-    r"|stop_token)$"
-    r"|^libtracer/(?!core/)(?!config_override\.hpp$)")
+    r"|stop_token)$")
+
+
+def forbidden(module: module_t) -> re.Pattern[str]:
+    """@brief The includes @p module may not make."""
+    own = "".join(f"(?!{m}/)" for m in module.allowed)
+    return re.compile(PLATFORM_OR_THREAD + r"|^libtracer/" + own + r"(?!config_override\.hpp$)")
+
+
+FORBIDDEN_INCLUDE = forbidden(MODULES[0])
 INCLUDE_LINE = re.compile(r'^\s*#\s*include\s*[<"]([^>"]+)[>"]', re.M)
 
 # The owning std types. A view (`string_view`, `span`), a non-owning callable reference,
@@ -129,7 +161,7 @@ def scan_text(text: str) -> list[tuple[int, str, str]]:
 def scan_tree(root: Path = ROOT) -> dict[str, list[tuple[int, str, str]]]:
     """@brief Every installed header's hits, keyed by its repo-relative path."""
     found = {}
-    for path in sorted((root / SCAN_ROOT).rglob("*")):
+    for path in sorted(p for r in SCAN_ROOTS for p in (root / r).rglob("*")):
         if path.suffix not in (".h", ".hpp") or not path.is_file():
             continue
         hits = scan_text(path.read_text(encoding="utf-8"))
@@ -139,26 +171,26 @@ def scan_tree(root: Path = ROOT) -> dict[str, list[tuple[int, str, str]]]:
 
 
 class SourceListError(Exception):
-    """@brief The core source list lacks a group the guard reads, so it would scan nothing."""
+    """@brief The source list lacks a group the guard reads, so it would scan nothing."""
 
 
-def core_files(root: Path = ROOT) -> list[Path]:
-    """@brief The core module's files: its headers, its sources and every private header
-    they reach, transitively.
+def module_files(module: module_t, root: Path = ROOT) -> list[Path]:
+    """@brief @p module's files: its headers, its sources and every private header they
+    reach, transitively.
 
-    Raises SourceListError when a core group is missing from the source list or names no
+    Raises SourceListError when one of its groups is missing from the source list or names no
     source: a guard that silently scans nothing would pass every change.
     """
-    files = sorted(p for p in (root / CORE_HEADERS).rglob("*") if p.suffix in (".h", ".hpp"))
-    text = (root / CORE_SOURCE_LIST).read_text(encoding="utf-8")
-    src = root / "cpp" / "core" / "src"
+    files = sorted(p for p in (root / module.headers).rglob("*") if p.suffix in (".h", ".hpp"))
+    text = (root / SOURCE_LIST).read_text(encoding="utf-8")
+    src = root / module.src
     queue: list[Path] = []
-    for group in CORE_SOURCE_GROUPS:
+    for group in module.groups:
         m = re.search(r"set\(LIBTRACER_SOURCES_" + group + r"\s(.*?)\)", text, re.S)
         names = re.findall(r"/([\w.]+\.cpp)\"", m.group(1)) if m else []
         if not names:
-            raise SourceListError(f"{CORE_SOURCE_LIST}: LIBTRACER_SOURCES_{group} is missing "
-                                  "or names no .cpp, so the core guard would scan nothing")
+            raise SourceListError(f"{SOURCE_LIST}: LIBTRACER_SOURCES_{group} is missing or "
+                                  f"names no .cpp, so the {module.name} guard would scan nothing")
         queue += [src / n for n in names]
     seen = set(files)
     while queue:
@@ -173,23 +205,26 @@ def core_files(root: Path = ROOT) -> list[Path]:
     return files
 
 
-def scan_includes(text: str) -> list[tuple[int, str, str]]:
-    """@brief Every forbidden include in @p text as (line, key, line text)."""
+def scan_includes(text: str, rule: re.Pattern[str] = FORBIDDEN_INCLUDE) -> list[tuple[int, str, str]]:
+    """@brief Every include in @p text that @p rule forbids, as (line, key, line text)."""
     hits = []
     for lineno, line in enumerate(text.split("\n"), 1):
         m = INCLUDE_LINE.match(line)
-        if m and FORBIDDEN_INCLUDE.search(m.group(1)):
+        if m and rule.search(m.group(1)):
             hits.append((lineno, "include:" + m.group(1), line.strip()))
     return hits
 
 
-def scan_core(root: Path = ROOT) -> dict[str, list[tuple[int, str, str]]]:
-    """@brief Every core file's forbidden includes, keyed by its repo-relative path."""
+def scan_modules(root: Path = ROOT,
+                 modules: tuple[module_t, ...] = MODULES) -> dict[str, list[tuple[int, str, str]]]:
+    """@brief Every forbidden include of each of @p modules' files, keyed by repo-relative path."""
     found = {}
-    for path in core_files(root):
-        hits = scan_includes(path.read_text(encoding="utf-8"))
-        if hits:
-            found[path.relative_to(root).as_posix()] = hits
+    for module in modules:
+        rule = forbidden(module)
+        for path in module_files(module, root):
+            hits = scan_includes(path.read_text(encoding="utf-8"), rule)
+            if hits:
+                found[path.relative_to(root).as_posix()] = hits
     return found
 
 
@@ -250,7 +285,7 @@ def main(argv: list[str] | None = None) -> int:
 
     found = scan_tree()
     try:
-        core_found = scan_core()
+        core_found = scan_modules()
     except SourceListError as e:
         print(f"FAIL {e}")
         return 1
@@ -273,7 +308,7 @@ def main(argv: list[str] | None = None) -> int:
     for e in errors:
         print(f"FAIL {e}")
     print(f"public-std: {owning} owning std type(s) in installed headers, {includes} "
-          f"forbidden include(s) in core; {len(errors)} failure(s)")
+          f"forbidden include(s) in core and links/common; {len(errors)} failure(s)")
     return 1 if errors else 0
 
 

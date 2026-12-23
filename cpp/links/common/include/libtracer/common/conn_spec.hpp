@@ -23,11 +23,11 @@
 #include <string_view>
 #include <vector>
 
+#include "libtracer/common/transport_vertex.hpp"
 #include "libtracer/core/mem_heap.hpp"
 #include "libtracer/core/tlv.hpp"
 #include "libtracer/core/tlv_emit.hpp"
 #include "libtracer/core/view.hpp"
-#include "libtracer/transport_vertex.hpp"
 
 /**
  * @file

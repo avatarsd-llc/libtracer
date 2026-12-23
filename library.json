@@ -23,6 +23,8 @@
     "include": [
       "cpp/core/include/**",
       "cpp/core/src/**",
+      "cpp/links/common/include/**",
+      "cpp/links/common/src/**",
       "cpp/integrations/platformio/**",
       "cpp/integrations/esp-idf/libtracer/twai_link.cpp",
       "cpp/integrations/esp-idf/libtracer/include/**",

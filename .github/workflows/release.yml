@@ -302,13 +302,18 @@ jobs:
       - name: Stamp idf_component.yml version from the tag
         if: ${{ env.IDF_COMPONENT_API_TOKEN != '' }}
         run: python3 tools/sync-version.py "${{ needs.verify.outputs.version }}"
-      - name: Vendor core into the component (self-contained archive)
+      - name: Vendor core and links/common into the component (self-contained archive)
         if: ${{ env.IDF_COMPONENT_API_TOKEN != '' }}
         run: |
           mkdir -p cpp/integrations/esp-idf/libtracer/core
           # cpp/core/cmake carries the shared source list the component's CMakeLists
           # includes (#1702), and its presence is how that CMakeLists detects this copy.
           cp -r cpp/core/include cpp/core/src cpp/core/cmake cpp/integrations/esp-idf/libtracer/core/
+          # links/common (#3252) sits beside core as `links/common`, where the source list's
+          # `../../links/common/src` resolves from the copied core/cmake.
+          mkdir -p cpp/integrations/esp-idf/libtracer/links/common
+          cp -r cpp/links/common/include cpp/links/common/src \
+            cpp/integrations/esp-idf/libtracer/links/common/
       - name: Upload to the ESP Component Registry
         if: ${{ env.IDF_COMPONENT_API_TOKEN != '' }}
         working-directory: cpp/integrations/esp-idf/libtracer

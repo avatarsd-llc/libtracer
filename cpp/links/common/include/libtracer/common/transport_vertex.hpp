@@ -39,6 +39,7 @@
 #include <span>
 #include <string_view>
 
+#include "libtracer/common/transport_factory.hpp"
 #include "libtracer/core/graph.hpp"
 #include "libtracer/core/key_view.hpp"
 #include "libtracer/core/link_kind.hpp"
@@ -49,7 +50,6 @@
 #include "libtracer/core/sync.hpp"
 #include "libtracer/core/transport.hpp"
 #include "libtracer/thread_id.hpp"
-#include "libtracer/transport_factory.hpp"
 
 namespace tr::net {
 
@@ -328,6 +328,10 @@ class transport_vertex_t {
      *                   such link keeps a thread of its own. Read through @ref wait_module.
      *                   Must outlive
      *                   this vertex and the `graph_t::collect()` that frees a removed link.
+     *
+     * This ctor is defined beside the built-in catalog it registers, in the dispatcher each
+     * build generates from `builtin_transports.cpp.in`, so it links with `libtracer`, the
+     * library around links/common. The @ref slim_net_t ctor links with links/common alone.
      */
     transport_vertex_t(graph::graph_t& graph, fwd_router_t& router,
                        std::string_view net_root = "/net",

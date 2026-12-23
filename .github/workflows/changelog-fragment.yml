@@ -25,6 +25,7 @@ on:
   pull_request:
     paths:
       - "cpp/core/include/**"
+      - "cpp/links/common/include/**"
       - "cpp/backends/*/include/**"
       - "cpp/integrations/esp-idf/libtracer/include/**"
       - "**/changelog.d/**"

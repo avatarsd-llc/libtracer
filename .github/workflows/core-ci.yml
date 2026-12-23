@@ -317,11 +317,12 @@ jobs:
       # DERIVED by tools/gen_ci_paths.py -- do not hand-edit: this list is what
       # core-ci's jobs read and build. `gen_ci_paths.py --apply` rewrites it.
       CORE_CI_PATHS: |
+        conformance/vectors/v1/**
         cpp/bench/**
         cpp/core/**
         cpp/integrations/esp-idf/libtracer/**
         cpp/integrations/esp-idf/tests/host/**
-        conformance/vectors/v1/**
+        cpp/links/common/**
         cpp/tests/packaging/**
         tools/refuse_membarrier.c
         .github/workflows/core-ci.yml
@@ -828,6 +829,13 @@ jobs:
           cmake -S cpp/core -B cpp/core/build-core-alone -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo
           cmake --build cpp/core/build-core-alone --target libtracer_core_tests --parallel "$BUILD_JOBS"
           ctest --test-dir cpp/core/build-core-alone -L core --output-on-failure
+      - name: The links/common module builds and passes with core alone (#3252)
+        # Builds `libtracer_links_common` and the tests that link only it (and so core), then
+        # runs exactly those (ctest label `links_common`). A links/common change that starts to
+        # need a link module or the library around it fails to link here.
+        run: |
+          cmake --build cpp/core/build-core-alone --target libtracer_links_common_tests --parallel "$BUILD_JOBS"
+          ctest --test-dir cpp/core/build-core-alone -L links_common --output-on-failure
       - name: Compiler cache statistics (this job)
         # Hit rate of THIS job only: the stats log is per-job, the cache's own counters
         # are shared by every runner. Absent on the hosted route (no `/ccache`).
@@ -2034,19 +2042,20 @@ jobs:
       # `fire_fault_hook` instantiated for it) fails the check.
       - name: The fault-injection hooks are absent from the default archive
         run: |
-          hooks=$(grep -rhE -A2 '^struct [a-z_]+_hook_t \{$' cpp/core/include/libtracer \
+          hooks=$(grep -rhE -A2 '^struct [a-z_]+_hook_t \{$' cpp/core/include/libtracer cpp/links/common/include/libtracer \
                   | awk '/^struct /{tag=$2} /^ +static inline .*\(\*hook\)\(/{print tag}' | sort -u)
           if [ -z "$hooks" ]; then
             echo "ERROR: no hook declaration matched; the pattern no longer fits the headers" >&2
             exit 1
           fi
           echo "checking: $(echo $hooks)"
-          if nm -C cpp/core/build-install/libtracer_core.a cpp/core/build-install/libtracer.a \
+          if nm -C cpp/core/build-install/libtracer_core.a cpp/core/build-install/libtracer_links_common.a \
+               cpp/core/build-install/libtracer.a \
                | grep -wF "$hooks"; then
             echo "ERROR: a fault-injection hook is still in the default archives" >&2
             exit 1
           fi
-          echo "ok: no fault-injection hook in libtracer_core.a or libtracer.a"
+          echo "ok: no fault-injection hook in libtracer_core.a, libtracer_links_common.a or libtracer.a"
       - name: Consume via find_package(libtracer)
         run: |
           cmake -S cpp/tests/packaging -B "${RUNNER_TEMP}/consumer" \
@@ -2054,6 +2063,7 @@ jobs:
           cmake --build "${RUNNER_TEMP}/consumer" --parallel "$BUILD_JOBS"
           "${RUNNER_TEMP}/consumer/app"
           "${RUNNER_TEMP}/consumer/core_app"
+          "${RUNNER_TEMP}/consumer/links_common_app"
       - name: Compiler cache statistics (this job)
         # Hit rate of THIS job only: the stats log is per-job, the cache's own counters
         # are shared by every runner. Absent on the hosted route (no `/ccache`).
@@ -2360,7 +2370,7 @@ jobs:
         # clang-format comes from the CI image; the step measures well under a minute.
         timeout-minutes: 8
         run: |
-          mapfile -t files < <(find cpp/core/include cpp/core/src cpp/core/tests cpp/core/examples \
+          mapfile -t files < <(find cpp/core/include cpp/core/src cpp/core/tests cpp/core/examples cpp/links \
             backends cpp/tests/packaging -name '*.hpp' -o -name '*.cpp')
           clang-format --dry-run --Werror "${files[@]}"
       - name: Clean this job's workspace off the host runner

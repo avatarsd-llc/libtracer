@@ -78,7 +78,7 @@
 #include <vector>
 
 #include "libtracer/builtin_transports.hpp"
-#include "libtracer/conn_spec.hpp"
+#include "libtracer/common/conn_spec.hpp"
 #include "libtracer/core/wait.hpp"
 #include "libtracer/tracer.hpp"
 #include "libtracer/transport_tcp.hpp"

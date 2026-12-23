@@ -54,7 +54,8 @@
 
 #include "fwd_frame_builder.hpp"
 #include "graph_sinks.hpp"
-#include "libtracer/conn_spec.hpp"
+#include "libtracer/common/conn_spec.hpp"
+#include "libtracer/common/transport_vertex.hpp"
 #include "libtracer/core/fwd_router.hpp"
 #include "libtracer/core/graph.hpp"
 #include "libtracer/core/path.hpp"
@@ -63,7 +64,6 @@
 #include "libtracer/core/transport.hpp"
 #include "libtracer/loopback.hpp"
 #include "libtracer/transport_tcp.hpp"
-#include "libtracer/transport_vertex.hpp"
 #include "test_support.hpp"
 #include "test_values.hpp"
 #include "tlv_tree.hpp"  // host-only owning tree (#1829)
