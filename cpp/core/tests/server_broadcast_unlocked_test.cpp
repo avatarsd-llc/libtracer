@@ -46,6 +46,10 @@
 #include "libtracer/transport_tcp.hpp"
 #include "test_support.hpp"
 
+#if defined(LIBTRACER_BROADCAST_WS)
+#include "libtracer/transport_ws.hpp"
+#endif
+
 using tr::testing::check;
 using namespace std::chrono_literals;
 using clock_t_ = std::chrono::steady_clock;
@@ -190,7 +194,8 @@ std::vector<std::byte> frame(std::uint8_t mark, std::size_t n = 64) {
 }
 
 /** @brief The server's open peer names. */
-std::set<std::string> names(tr::net::tcp_server_transport_t& server) {
+template <class Server>
+std::set<std::string> names(Server& server) {
     std::set<std::string> out;
     server.bus()->enumerate_peers([&](std::string_view p) { out.emplace(p); });
     return out;
@@ -299,10 +304,15 @@ void test_peer_leaves_mid_broadcast() {
     check(n.record() == y, "and to the newcomer");
 }
 
-/** @brief Arm 3: broadcasts race peer churn (the ThreadSanitizer case). */
-void test_broadcasts_race_churn() {
-    std::printf("broadcasts racing peer arrivals and departures:\n");
-    tr::net::tcp_server_transport_t server(0, {.peer_named = true});
+/**
+ * @brief Arm 3: broadcasts race peer churn (the ThreadSanitizer case). Every peer that
+ *        leaves is torn down, also one that leaves while another thread's write keeps its
+ *        session's egress busy and a sender leaves a frame in its lane (#3270). @p join is
+ *        what a peer does once connected (the WebSocket opening handshake, or nothing) and
+ *        @p read_some what a peer that reads a little reads.
+ */
+template <class Server, class Join, class Read>
+void broadcasts_race_churn(Server& server, Join join, Read read_some) {
     const std::uint16_t port = server.local_port();
     std::atomic<bool> stop{false};
     std::vector<std::thread> senders;
@@ -314,14 +324,53 @@ void test_broadcasts_race_churn() {
     std::size_t admitted = 0;
     for (int i = 0; i < 200; ++i) {
         client_t c(port, /*rcv_ms=*/20);
-        admitted += c.fd >= 0 ? 1 : 0;
-        if (i % 4 == 0) (void)c.record();  // some read a little, most leave at once
+        admitted += c.fd >= 0 && join(c) ? 1 : 0;
+        if (i % 4 == 0) read_some(c);  // some read a little, most leave at once
     }
     stop.store(true);
     for (std::thread& s : senders) s.join();
     check(admitted == 200, "every churned peer connected");
     check(wait_for([&] { return names(server).empty(); }), "and every one was torn down");
 }
+
+void test_broadcasts_race_churn() {
+    std::printf("broadcasts racing peer arrivals and departures:\n");
+    tr::net::tcp_server_transport_t server(0, {.peer_named = true});
+    broadcasts_race_churn(
+        server, [](const client_t&) { return true; }, [](const client_t& c) { (void)c.record(); });
+}
+
+#if defined(LIBTRACER_BROADCAST_WS)
+/** @brief Arm 3 on the WebSocket server, whose reads pause on a busy egress the same way. */
+void test_ws_broadcasts_race_churn() {
+    std::printf("WebSocket broadcasts racing peer arrivals and departures:\n");
+    tr::net::ws_server_transport_t server(0, {.peer_named = true});
+    constexpr std::string_view kUpgrade =
+        "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+        "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n";
+    broadcasts_race_churn(
+        server,
+        [&](const client_t& c) {
+            // The reply may take a while on a loaded host: wait for it longer than for a read.
+            const timeval wait{.tv_sec = 5, .tv_usec = 0};
+            const timeval brief{.tv_sec = 0, .tv_usec = 20'000};
+            ::setsockopt(c.fd, SOL_SOCKET, SO_RCVTIMEO, &wait, sizeof(wait));
+            bool up = ::send(c.fd, kUpgrade.data(), kUpgrade.size(), MSG_NOSIGNAL) ==
+                      static_cast<ssize_t>(kUpgrade.size());
+            std::string resp;
+            char ch = 0;
+            while (up && resp.find("\r\n\r\n") == std::string::npos && ::recv(c.fd, &ch, 1, 0) == 1)
+                resp += ch;
+            up = up && resp.find(" 101 ") != std::string::npos;
+            ::setsockopt(c.fd, SOL_SOCKET, SO_RCVTIMEO, &brief, sizeof(brief));
+            return up;
+        },
+        [](const client_t& c) {
+            std::array<std::byte, 64> buf{};
+            (void)c.read_n(buf.data(), buf.size());
+        });
+}
+#endif
 
 }  // namespace
 
@@ -335,5 +384,8 @@ int main() {
     test_parked_write_holds_nobody();
     test_peer_leaves_mid_broadcast();
     test_broadcasts_race_churn();
+#if defined(LIBTRACER_BROADCAST_WS)
+    test_ws_broadcasts_race_churn();
+#endif
     return tr::testing::summary("server_broadcast_unlocked_test");
 }
