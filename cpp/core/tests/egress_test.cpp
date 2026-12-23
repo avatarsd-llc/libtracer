@@ -879,6 +879,49 @@ void test_with_role_leaves_a_push_to_the_flush() {
     check(src.live.load() == 0, "nothing leaked");
 }
 
+/**
+ * @brief The interleaving of #3270, on the waiter's rule that a busy egress keeps write
+ *        interest: with_role asks for writability, the waiter's turn (its flush cannot claim
+ *        the held role, and nothing waits yet) looks at the peer and keeps the request because
+ *        the role is held, and only then a sender pushes, finds the role held and leaves its
+ *        frame to the holder. The request stands when the role goes, so the next flush writes
+ *        the frame. A rule that looked only at waiting frames withdrew the request here, and the
+ *        frame waited with no writer and no request.
+ */
+void test_a_held_role_keeps_the_write_request() {
+    std::printf("a waiter keeps the write request while another thread holds the role:\n");
+    counting_source_t src;
+    egress_t eg(src);
+    egress_peer_t p;
+    eg.open(p);
+    fake_sock_t sock;
+    const delivery_lane_t a = lane_of(&vertex_a, 4);
+    bool wanted = false;  // the waiter's write interest
+    bool nothing_waited = false;
+    egress_result_t pushed;
+    const bool ran = eg.with_role(
+        p, [](bool) {},
+        [&] {
+            wanted = true;
+            // The waiter's turn: its flush cannot claim the held role, and it decides as the
+            // stream endpoint does (disarm_flushed): keep the request while the egress is busy.
+            nothing_waited = !p.wants_write() && flush(eg, p, sock).shed == 0 && sock.got.empty();
+            wanted = p.busy();
+            // Then another thread's send finds the role held: it pushes and leaves.
+            std::thread sender([&] { pushed = send(eg, p, sock, src, 7, a); });
+            sender.join();
+        });
+    check(ran && nothing_waited, "with_role ran; the waiter's flush found nothing to write");
+    check(wanted, "the waiter kept the request: the role was held");
+    check(pushed.shed == 0 && sock.got.empty(), "the sender's frame waits in its lane");
+    check(p.busy(), "and the egress stays busy with it once the role is free");
+    (void)flush(eg, p, sock);
+    check(marks(sock.got) == std::vector<std::uint8_t>{7}, "the next flush writes the frame");
+    check(!p.busy(), "after which the egress is idle");
+    eg.close(p);
+    check(src.live.load() == 0, "nothing leaked");
+}
+
 int main() {
     std::printf("== #2144: the shared-frame egress module ==\n");
     test_slot_size();
@@ -896,5 +939,6 @@ int main() {
     test_concurrent_handoff();
     test_with_role_on_a_dead_peer();
     test_with_role_leaves_a_push_to_the_flush();
+    test_a_held_role_keeps_the_write_request();
     return tr::testing::summary("egress_test");
 }
