@@ -37,9 +37,9 @@
 #include <string_view>
 #include <vector>
 
-#include "libtracer/byteorder.hpp"
-#include "libtracer/security_acl.hpp"
-#include "libtracer/tlv_emit.hpp"
+#include "libtracer/core/byteorder.hpp"
+#include "libtracer/core/security_acl.hpp"
+#include "libtracer/core/tlv_emit.hpp"
 
 namespace {
 

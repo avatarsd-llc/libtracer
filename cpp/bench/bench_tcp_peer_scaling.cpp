@@ -111,7 +111,7 @@
 #include <vector>
 
 #include "bench_common.hpp"
-#include "libtracer/mem_heap.hpp"
+#include "libtracer/core/mem_heap.hpp"
 #include "libtracer/transport_tcp.hpp"
 
 namespace {

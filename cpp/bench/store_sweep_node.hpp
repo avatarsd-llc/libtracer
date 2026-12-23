@@ -78,14 +78,14 @@
 #include <string_view>
 #include <vector>
 
-#include "libtracer/mem_borrowed.hpp"
-#include "libtracer/mem_source.hpp"
-#include "libtracer/mem_source_pmr.hpp"
-#include "libtracer/mem_source_sync.hpp"
-#include "libtracer/rope.hpp"
-#include "libtracer/tlv_emit.hpp"
+#include "libtracer/core/mem_borrowed.hpp"
+#include "libtracer/core/mem_source.hpp"
+#include "libtracer/core/mem_source_pmr.hpp"
+#include "libtracer/core/mem_source_sync.hpp"
+#include "libtracer/core/rope.hpp"
+#include "libtracer/core/tlv_emit.hpp"
+#include "libtracer/core/transport.hpp"
 #include "libtracer/tracer.hpp"
-#include "libtracer/transport.hpp"
 
 /** @brief The ADR-0079 per-configuration store sweep: its node, its arms and its budget. */
 namespace bench_store {

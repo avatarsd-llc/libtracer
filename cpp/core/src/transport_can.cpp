@@ -13,14 +13,14 @@
 #include <optional>
 #include <utility>
 
-#include "libtracer/byteorder.hpp"
-#include "libtracer/config.hpp"
-#include "libtracer/config_reader.hpp"
-#include "libtracer/frame.hpp"
-#include "libtracer/mem_heap.hpp"
-#include "libtracer/rope.hpp"
-#include "libtracer/segment.hpp"
-#include "libtracer/view.hpp"
+#include "libtracer/core/byteorder.hpp"
+#include "libtracer/core/config.hpp"
+#include "libtracer/core/config_reader.hpp"
+#include "libtracer/core/frame.hpp"
+#include "libtracer/core/mem_heap.hpp"
+#include "libtracer/core/rope.hpp"
+#include "libtracer/core/segment.hpp"
+#include "libtracer/core/view.hpp"
 
 namespace tr::net {
 

@@ -114,8 +114,8 @@
 #include <vector>
 
 #include "bench_common.hpp"
-#include "libtracer/packed_path.hpp"
-#include "libtracer/rope.hpp"
+#include "libtracer/core/packed_path.hpp"
+#include "libtracer/core/rope.hpp"
 #include "libtracer/tracer.hpp"
 
 using namespace bench;

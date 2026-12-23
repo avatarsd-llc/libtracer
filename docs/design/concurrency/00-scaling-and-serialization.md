@@ -36,7 +36,7 @@ from a per-vertex bit and takes no lock (§2.1,
 ## 2. The serializer inventory
 
 Every synchronization point in the graph runtime, what it protects, and where it sits. Line
-numbers are `cpp/core/src/graph.cpp` and `cpp/core/include/libtracer/vertex.hpp`.
+numbers are `cpp/core/src/graph.cpp` and `cpp/core/include/libtracer/core/vertex.hpp`.
 
 ### 2.1 `map_mutex_` — one `std::shared_mutex` per graph
 
@@ -79,7 +79,7 @@ and the retire generation straddling a concurrent `retire`, which is how an elem
 stamped with the successor tenant's number.
 
 The leaf/branch fork reads a per-vertex bit (`vertex_t::has_registered_child`,
-`cpp/core/include/libtracer/vertex.hpp:vertex_t::has_registered_child`), called from
+`cpp/core/include/libtracer/core/vertex.hpp:vertex_t::has_registered_child`), called from
 `cpp/core/src/graph.cpp:if (v->has_registered_child())`, and takes no
 lock. The symbol exists on the vertex rather than on the graph, so a reader grepping for it finds
 a flag test rather than a lock acquisition.
@@ -123,7 +123,7 @@ what the `stripe1` bench topology exists to measure.
 ### 2.3 The LKV slot — per vertex, policy-selected
 
 `lkv_slot_t` is a compile-time policy
-(`cpp/core/include/libtracer/config.hpp:default_config_t::lkv_slot_t`,
+(`cpp/core/include/libtracer/core/config.hpp:default_config_t::lkv_slot_t`,
 [ADR-0069 — LKV slot is a compile-time policy](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0069-lkv-slot-is-a-compile-time-policy-hazard-reclamation.md)).
 Two bindings ship:
 

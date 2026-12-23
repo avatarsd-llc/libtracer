@@ -38,8 +38,8 @@
 #include "freertos/queue.h"
 #include "freertos/semphr.h"
 #include "libtracer/can_tx_pool.hpp"
+#include "libtracer/core/sync.hpp"
 #include "libtracer/static_thread.hpp"
-#include "libtracer/sync.hpp"
 #include "libtracer/transport_can.hpp"
 
 namespace tr::net {

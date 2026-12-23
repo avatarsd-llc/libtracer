@@ -223,7 +223,7 @@ retired by Amendment 2.
 > RFC-0005 (§Motivation-3 and §E, *"rate caps, flush intervals, dirty tracking and timers
 > are explicitly not libtracer concerns"*, ruled 2026-07-03) **STANDS, now unqualified** —
 > the §8.9 crack Amendment 3 opened narrowly is closed again. Explicit flush stays the
-> host-side `graph_t::propagate` (`cpp/core/include/libtracer/graph.hpp`), which already exists.
+> host-side `graph_t::propagate` (`cpp/core/include/libtracer/core/graph.hpp`), which already exists.
 
 #### 4.1.2 Amendment 3 (2026-08-21, ruled) — `batch` is the wire encoding of RFC-0008's assign/propagate flush
 
@@ -341,7 +341,7 @@ granularity to push."* A `batch_window_ns` is a magnitude the producer's own cad
 it does not authorise the graph plane to own a timer.
 
 Flush therefore stays **explicit**, and its host-side surface already exists: **`graph_t::propagate`**
-(`cpp/core/include/libtracer/graph.hpp`). A **remote** flush request, if one is ever wanted, is a
+(`cpp/core/include/libtracer/core/graph.hpp`). A **remote** flush request, if one is ever wanted, is a
 **`:`-field write** to the vertex's control surface — the same mechanism RFC-0008 §C defers the
 `delivery_mode` configuration to. **The wire op set is untouched**: `READ` / `WRITE` / `AWAIT` /
 `REPLY` (the `FWD` `op` byte, `docs/reference/05-protocol-tlvs.md` §the fast-track range) gains
@@ -719,7 +719,7 @@ width. A non-uniform stream adds the same `4 + 4n`-byte offset child to both col
 - **Claim 5.** The graph still never interprets a batch; `width` is a fact for the consumer, in
   the descriptor, beside `dt_ns`.
 - **Composition.** A packed batch is still a value the application composes and swaps in
-  (§4.1.3); the reference helpers in `cpp/core/include/libtracer/batch.hpp` encode one into a
+  (§4.1.3); the reference helpers in `cpp/core/include/libtracer/core/batch.hpp` encode one into a
   caller's buffer and read one as a view over the received bytes, with no allocation.
 
 ### 4.2 Wire shape — the batch convention (zero new grammar)
@@ -963,7 +963,7 @@ One code means one receiver-side gap-handling path — a consumer of an ordered 
 handles "something is missing here" identically whether the loss happened in
 slicing reassembly or at a producer's ring. The per-context classification
 (severity/disposition) is documented at the registry entry
-(`cpp/core/include/libtracer/error.hpp`), never re-derived per call site. The
+(`cpp/core/include/libtracer/core/error.hpp`), never re-derived per call site. The
 [CONTEXT.md](../../../CONTEXT.md) glossary entry is widened **in this RFC's PR**
 (the entry text rides this change, not a follow-up).
 
@@ -1334,7 +1334,7 @@ fan-out pressure.
   value the owner composes.
 - `docs/reference/22-backpressure-and-sizing.md` §3.5 — the high-rate-acquisition archetype and
   its Recipe C, **compose → swap → push** (Amendment 4 §4.1.3 clause 4).
-- `cpp/core/include/libtracer/batch.hpp` — the reference composition helper (Amendment 4
+- `cpp/core/include/libtracer/core/batch.hpp` — the reference composition helper (Amendment 4
   §4.1.3 clause 4): one layout, both carriages, sample bytes referenced rather than copied.
   **Amendment 5 (§4.1.4) adds the packed-block encode and decode beside it**, and the
   annex's §User range BATCH paragraph gains the packed shape (edited in this PR).
@@ -1351,7 +1351,7 @@ fan-out pressure.
 - `CONTEXT.md` — the widened `tr::flow::address_shift_gap` glossary entry
   (**edited in this PR**, §4.5) plus entries for *delivery class* / *batch
   convention* / *stream descriptor* when the reference pages land.
-- `cpp/core/include/libtracer/error.hpp` — per-context classification note on
+- `cpp/core/include/libtracer/core/error.hpp` — per-context classification note on
   `FLOW_ADDRESS_SHIFT_GAP` (phase 3).
 - Conformance vectors — §7.
 
@@ -1732,10 +1732,10 @@ to the receiver — and (b) grows neither `edge_view_t` nor the dispatch inline 
 carrier for such a proposal already exists and is now inert: bits 0–1. Exploration is tracked as a
 standalone issue; **no commitment is implied, and nothing in this document reserves the behaviour**.
 
-**Text corrected alongside:** `cpp/core/include/libtracer/vertex.hpp` (`ring_state_t::reliable`'s doc
+**Text corrected alongside:** `cpp/core/include/libtracer/core/vertex.hpp` (`ring_state_t::reliable`'s doc
 block, which acknowledged §4.4 as selecting from the subscription's bits),
 `cpp/core/src/graph.cpp` (`dispatch_edge_local`'s receiver-seam comment),
-`cpp/core/include/libtracer/subscriber.hpp` (the *"awaiting the work that honours them"* promise, for
+`cpp/core/include/libtracer/core/subscriber.hpp` (the *"awaiting the work that honours them"* promise, for
 `reliability` only — `priority` and `delivery_class` keep their wording),
 [reference/02](../../reference/02-graph-model.md),
 [reference/05](../../reference/05-protocol-tlvs.md),

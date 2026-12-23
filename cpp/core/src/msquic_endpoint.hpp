@@ -70,16 +70,16 @@
 #include <type_traits>
 #include <utility>
 
-#include "libtracer/byteorder.hpp"
-#include "libtracer/config_reader.hpp"
+#include "libtracer/core/byteorder.hpp"
+#include "libtracer/core/config_reader.hpp"
+#include "libtracer/core/mem_heap.hpp"
+#include "libtracer/core/mem_string.hpp"
+#include "libtracer/core/receiver_slot.hpp"
+#include "libtracer/core/status.hpp"
+#include "libtracer/core/transport.hpp"
+#include "libtracer/core/wait.hpp"
 #include "libtracer/length_prefix_framer.hpp"
-#include "libtracer/mem_heap.hpp"
-#include "libtracer/mem_string.hpp"
-#include "libtracer/receiver_slot.hpp"
-#include "libtracer/status.hpp"
 #include "libtracer/tls_profile.hpp"
-#include "libtracer/transport.hpp"
-#include "libtracer/wait.hpp"
 
 #if defined(__SANITIZE_THREAD__)
 #define LIBTRACER_TSAN 1

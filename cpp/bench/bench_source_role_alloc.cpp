@@ -99,7 +99,7 @@ void operator delete[](void* p, const std::nothrow_t&) noexcept { counted_free(p
 // --- harness ---------------------------------------------------------------------------------
 
 #include "bench_source_role.hpp"
-#include "libtracer/rope.hpp"
+#include "libtracer/core/rope.hpp"
 #include "libtracer/tracer.hpp"
 
 namespace {

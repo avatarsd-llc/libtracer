@@ -31,11 +31,11 @@
 #include <vector>
 
 #include "graph_sinks.hpp"
-#include "libtracer/batch.hpp"
 #include "libtracer/conn_spec.hpp"
-#include "libtracer/frame.hpp"
-#include "libtracer/path_element.hpp"
-#include "libtracer/security_acl.hpp"
+#include "libtracer/core/batch.hpp"
+#include "libtracer/core/frame.hpp"
+#include "libtracer/core/path_element.hpp"
+#include "libtracer/core/security_acl.hpp"
 #include "libtracer/tracer.hpp"
 #include "test_support.hpp"
 #include "test_values.hpp"

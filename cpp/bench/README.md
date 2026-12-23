@@ -179,7 +179,7 @@ timed loop — an earlier revision of this section did, and it was wrong on both
 it claims is that no allocation left in either loop is one the *harness* added:
 
 * libtracer's arm gathers into a stack `::iovec` array up to `kMaxInlineIov = 16`
-  (`cpp/core/include/libtracer/iov_table.hpp`) and takes **one nothrow heap block per
+  (`cpp/core/include/libtracer/core/iov_table.hpp`) and takes **one nothrow heap block per
   datagram** above it. Counted with a replaced global `operator new` over 1 000 sends per
   width: K = 1, 8, 16 → **0 per send**; K = 17, 64, 256 → **exactly 1 per send**. Of the
   four default widths (`1 8 64 256`) that is `64` and `256` paying it. The spill is inside

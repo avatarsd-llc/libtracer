@@ -50,7 +50,7 @@ Releases 0.24.0 and later are in [CHANGELOG.md](CHANGELOG.md), and 0.7.0 to 0.15
   `ws::upgrade_accepted` (the client's `101` + `Sec-WebSocket-Accept` check), and
   `frame_ingress_t::read_with`, which drives the ingress from a single-buffer read such as
   `esp_transport_read`. The ESP-IDF WebSocket client link is the first user outside core.
-- **`tr::park_wait` / `tr::park_wake`, `libtracer/park.hpp` (#2507).** `std::atomic::wait` and
+- **`tr::park_wait` / `tr::park_wake`, `libtracer/core/park.hpp` (#2507).** `std::atomic::wait` and
   `notify_all` over an 8-stripe table of mutex + condition-variable pairs. libstdc++ builds
   `std::atomic::wait` on a shared 2,048 B waiter table on every target; on esp32c6 that table
   was the whole of v0.22.0's +2 KB `.bss`. `egress_t` (its lane lock and `close`) and the
@@ -1273,7 +1273,7 @@ Releases 0.24.0 and later are in [CHANGELOG.md](CHANGELOG.md), and 0.7.0 to 0.15
   defines `reader_guard_t` (the host mutex guard in place of the target's). The
   `reclaim_local_t` refusal (0.20.0) stays too.
 
-  **Migration:** include `libtracer/guard.hpp` / `libtracer/guard_mutex.hpp` and name
+  **Migration:** include `libtracer/core/guard.hpp` / `libtracer/core/guard_mutex.hpp` and name
   `tr::guard`, `tr::guard_scope_t`, `tr::mutex_guard_t` and `tr::no_guard_t`; name
   `tr::graph::guard_t` for the build's guard; include `libtracer/can_framing.hpp` and name
   `tr::net::can::can_*`. A fragment member is `guard_t`, not `reader_guard_t`.
@@ -1684,7 +1684,7 @@ Then check three things:
 
 - **`subscription_selector_t`: a vertex that switches among named options of subscription refs
   ([#2024](https://github.com/avatarsd-llc/libtracer/issues/2024)).** A header-only adapter
-  beside the core (`libtracer/subscription_selector.hpp`): a build that does not include it
+  beside the core (`libtracer/core/subscription_selector.hpp`): a build that does not include it
   carries none of it. The owner lists existing subscriptions under named options with `add`,
   drops one with `remove`, and switches with `select`, or with a write of `NAME <option>` to the
   instance's `:settings.app.active` field (an empty `STATUS` selects none);
@@ -2443,11 +2443,11 @@ upgrade.
   sets (`pending_`, `unconditional_`) move onto it, so a marking `assign` no longer moves the
   whole set under the sweep lock.
 
-- **`libtracer/path_pair.hpp` — the RFC-0029 PAIR element codec.** `path_pair_t` (the
+- **`libtracer/core/path_pair.hpp` — the RFC-0029 PAIR element codec.** `path_pair_t` (the
   `(index, generation)` pair), `kPathPairRecordBytes` (11), `path_pair_record_valid`,
   `path_pair_store` / `emit_path_pair` (writer), `path_pair_load` / `path_pair_at` (reader).
   Constexpr and allocation-free; the emitter appends to a caller's core byte array (`mem::bytes_t`).
-- **`libtracer/pair.hpp` — one shared PAIR type
+- **`libtracer/core/pair.hpp` — one shared PAIR type
   ([#1700](https://github.com/avatarsd-llc/libtracer/issues/1700)).** `tr::wire::pair_t` (the
   owner-issued `(u32 index, u32 generation)`), `kPairBytes` (8) and its little-endian
   `pair_load_le` / `pair_store_le`. `graph::vertex_slot_t`, `wire::path_ref_element_t` and
@@ -2764,7 +2764,7 @@ upgrade.
     `max_frame`; give it its own receive backend or a `max_frame`, or size the arena for it. An
     application that wants the old heap default injects it: `graph_t g(tr::mem::heap_source());`.
   - New: `tr::mem::arena_t`, `arena_pool_t`, `arena_root_t`, `mcu_root_t` and `mcu_root()`
-    (`libtracer/mem_arena.hpp`), and `default_config_t::kArenaBytes` /
+    (`libtracer/core/mem_arena.hpp`), and `default_config_t::kArenaBytes` /
     `tr::mem::kArenaBytes`.
 - **`tr::mem::source_allocator_t` and `libtracer/mem_source_alloc.hpp` are removed
   ([#1783](https://github.com/avatarsd-llc/libtracer/issues/1783)).** The std-`Allocator`
@@ -2772,7 +2772,7 @@ upgrade.
   containers replaced its sites (#1776, #1778). Migration: hold the elements in a
   `tr::mem::block_array_t` over the same source (failable growth, by value), or, in host-only
   code that keeps a std container, `std::pmr` over `tr::mem::source_resource_t`
-  (`libtracer/mem_source_pmr.hpp`), which stays as host interop.
+  (`libtracer/core/mem_source_pmr.hpp`), which stays as host interop.
 - **A write to a missing vertex is refused by default, and a parent opts in with a creation
   hook ([#1945](https://github.com/avatarsd-llc/libtracer/issues/1945), RFC-0030 §7).** A data
   write whose target, or an intermediate level, does not exist answers `NOT_FOUND` and creates
@@ -3098,12 +3098,12 @@ checked.
   not only trivially copyable ones; a trivially copyable element compiles to the same code as
   before. It gains `emplace_back`, `emplace_at`, `erase_at`, `clear`, `capacity`, iterators and
   (for an element that is not trivially copyable) a move `push_back`; `push_slot` is now offered only for trivially copyable elements, which were
-  the only ones it accepted. The new `libtracer/mem_string.hpp` adds `tr::mem::string_t`, the
-  name/string store: an owning, NUL-terminated string. The new `libtracer/mem_sorted_map.hpp`
+  the only ones it accepted. The new `libtracer/core/mem_string.hpp` adds `tr::mem::string_t`, the
+  name/string store: an owning, NUL-terminated string. The new `libtracer/core/mem_sorted_map.hpp`
   adds `tr::mem::sorted_map_t`, a sorted-vector map with heterogeneous lookup. Every growing call
   on the three reports a refusal by value (`false` or a null pointer), and leaves the container,
   and any argument passed by rvalue, unchanged when it does. The new
-  `libtracer/function_ref.hpp` adds `tr::function_ref_t`, a two-word non-owning reference to a
+  `libtracer/core/function_ref.hpp` adds `tr::function_ref_t`, a two-word non-owning reference to a
   callable for synchronous callback parameters. Hooks stay `tr::graph::hook_t` (RFC-0028 D10).
   All four are header-only, build with `-fno-exceptions`, and reference no `malloc`, `new` or
   `free`.
@@ -3121,7 +3121,7 @@ checked.
   and `transport_vertex_t` passes each connection's declared pair. A frame then carries one
   pointer and does no lookup, and `edge_view_t` does not grow. `graph_t::write` (both handle
   overloads) and `graph::inbound_ref_t` gain a defaulted `link` / `link_kind` argument that
-  carries it. `tr::net::conn_role_t` moves to the new `libtracer/link_kind.hpp`;
+  carries it. `tr::net::conn_role_t` moves to the new `libtracer/core/link_kind.hpp`;
   `transport_vertex.hpp` includes it, so existing spellings compile unchanged.
 
 - **`default_config_t::kRxDrainFrames` and `default_config_t::kRxDrainBytes` (with the derived
@@ -3216,7 +3216,7 @@ checked.
   `fwd_router_t` now has a user-declared destructor that cancels pending AWAITs.
 
 - **`vertex_handle_t`, `vertex_slot_t`, `kGenerationSaturated`, `saturating_next_generation` and
-  `bound_generation_matches` move to the new leaf header `libtracer/vertex_handle.hpp`
+  `bound_generation_matches` move to the new leaf header `libtracer/core/vertex_handle.hpp`
   ([#1707](https://github.com/avatarsd-llc/libtracer/issues/1707)).** The leaf includes no graph
   or vertex header. `graph.hpp` and `vertex.hpp` include it, so existing code compiles unchanged.
   `route_handle.hpp` includes the leaf instead of `graph.hpp`, which cuts its standalone parse
@@ -3232,7 +3232,7 @@ checked.
   `transport_vertex.hpp`, so they no longer bring in `graph.hpp`, `vertex.hpp` or
   `transport_vertex.hpp`. **Migration:** code that used `transport_vertex_t`, `graph_t` or
   another graph name while including only one of those four headers must include
-  `libtracer/transport_vertex.hpp` (or `libtracer/graph.hpp`) itself.
+  `libtracer/transport_vertex.hpp` (or `libtracer/core/graph.hpp`) itself.
 - **CAN framing moves from the view layer to the net plane: `libtracer/view_can.hpp` →
   `libtracer/can_framing.hpp`, `tr::view::` → `tr::net::can::`
   ([#1725](https://github.com/avatarsd-llc/libtracer/issues/1725)).** Splitting a payload into
@@ -3312,7 +3312,7 @@ checked.
   build is unchanged: same type, same 4 KB table, same code. New: `tr::is_mutex_guard_v<G>`,
   the derived `tr::graph::kGuardStripes`. **Migration:** `tr::mutex_guard_t` is now an alias, so
   a forward declaration `struct tr::mutex_guard_t;` no longer compiles; include
-  `libtracer/guard_mutex.hpp` instead.
+  `libtracer/core/guard_mutex.hpp` instead.
 
 - **The write sequence is 32-bit on every target: `vertex_t::current_seq()` returns
   `tr::graph::write_seq_t` and `wait_for_change` takes one
@@ -3326,7 +3326,7 @@ checked.
   `__atomic_fetch_add_8`, which masks interrupts on ESP-IDF; on a core without one (rv32imc
   such as the ESP32-C3, Cortex-M0/M0+) it is a load and a store inside one section of
   `config_t::guard_t`, the build's critical-section guard, with no call.
-  `tr::rmw_counter_t<T, G>` (in `libtracer/guard.hpp`, see the guard move below) is that choice, made at
+  `tr::rmw_counter_t<T, G>` (in `libtracer/core/guard.hpp`, see the guard move below) is that choice, made at
   compile time from `std::atomic<T>::is_always_lock_free`. `sizeof(vertex_t)` drops 72 → **64 B**
   (`config_t::kMaxVertexBytes32` lowered to match). On 64-bit hosts it stays 88 B: the tail
   padding absorbs the 4 bytes. **Migration:** spell a sequence snapshot `write_seq_t` (or
@@ -3344,7 +3344,7 @@ checked.
   (first frame on a label) still draws its copy from `flat`. Exhaustion is still one counted
   `delivery_drops().out_of_memory` drop.
 - **The per-link departure index moves out of `graph_t` into its own header,
-  `libtracer/link_index.hpp` ([#1710](https://github.com/avatarsd-llc/libtracer/issues/1710)).**
+  `libtracer/core/link_index.hpp` ([#1710](https://github.com/avatarsd-llc/libtracer/issues/1710)).**
   `tr::graph::link_index_t` is an implementation type that `graph.hpp` includes because
   `graph_t` holds it by value; applications keep using `graph_t`'s link doors
   (`intern_link`, `intern_link_hinted`, `release_link`, `link_edge_candidates`,
@@ -3401,7 +3401,7 @@ checked.
 
 - **The host default is a size-classed slab pool, with sub-pools for values, tables and net
   ([#1777](https://github.com/avatarsd-llc/libtracer/issues/1777), ADR-0083 Decision 6,
-  RFC-0010 Amendment 3).** The new header `libtracer/mem_slab_pool.hpp` (`tr::mem`) holds
+  RFC-0010 Amendment 3).** The new header `libtracer/core/mem_slab_pool.hpp` (`tr::mem`) holds
   `slab_pool_t<Sync, N, kCounters>`, a pool that asks its root only for whole slabs (a power of
   two, aligned to its size), carves blocks of the size class a request falls in, and serves a
   request past the last class, or aligned past 64 B, its own block from the root, at its own size and outside the census. Each
@@ -3455,7 +3455,7 @@ checked.
 
 - **One placement module owns segment layout, against a `config_t` size-class table
   ([#1775](https://github.com/avatarsd-llc/libtracer/issues/1775), ADR-0083 Decision 5).** The
-  new header `libtracer/placement.hpp` (`tr::mem`, reached through `segment.hpp` as before) is
+  new header `libtracer/core/placement.hpp` (`tr::mem`, reached through `segment.hpp` as before) is
   the one owner of the segment header's size, the padding rule, a pool slot's stride, the
   one-block-or-split choice, the inline value's layout and the receive-loan reserve. The heap,
   source and pool backends, `value_t::make_inline` and `view::alloc_rx` ask it, so the three
@@ -3568,7 +3568,7 @@ checked.
 
 - **`can_link_t::rx_fn_t` is a heap-free `tr::inline_fn_t`, not a `std::function`
   ([#1671](https://github.com/avatarsd-llc/libtracer/issues/1671)).** It was the last
-  `std::function` on a per-frame receive path. The new freestanding `libtracer/inline_fn.hpp`
+  `std::function` on a per-frame receive path. The new freestanding `libtracer/core/inline_fn.hpp`
   adds `tr::inline_fn_t<R(Args...), Capacity>`, an owning stored callable whose storage is fixed
   at compile time (ADR-0083 §9, rulings Q10 and Q18); `rx_fn_t` holds two pointers inline. A
   callable that is larger, more strictly aligned, or not trivially copyable and destructible
@@ -3635,10 +3635,10 @@ checked.
 - **The guard vocabulary moves from `tr::graph` to the layer-neutral `tr` namespace
   ([#1703](https://github.com/avatarsd-llc/libtracer/issues/1703)).** The memory layer bound a
   graph-layer concept for its own pool lock; the vocabulary now has two layer-neutral leaves.
-  The freestanding `libtracer/guard.hpp` (no `<thread>`, no `<chrono>`) holds the `tr::guard`
+  The freestanding `libtracer/core/guard.hpp` (no `<thread>`, no `<chrono>`) holds the `tr::guard`
   concept (was `tr::graph::reader_guard`), a new `tr::lockable` concept (`lock()` / `unlock()`,
   both `noexcept`), `tr::no_guard_t`, `tr::guard_scope_t` and `tr::rmw_counter_t`. The hosted
-  `libtracer/guard_mutex.hpp` holds `tr::mutex_guard_t`. `tr::mem::pool_source_t<Sync>` now
+  `libtracer/core/guard_mutex.hpp` holds `tr::mutex_guard_t`. `tr::mem::pool_source_t<Sync>` now
   requires a `tr::lockable` and defaults to `tr::no_guard_t`. `tr::mem::sync_mutex_t` stays a
   `std::mutex` policy and models `tr::lockable`. `libtracer/rmw_counter.hpp` is removed; it was
   unreleased. **Alias window (kept for one release):**
@@ -3649,7 +3649,7 @@ checked.
   these keeps compiling. Two things do break: an out-of-tree forward declaration such as
   `namespace tr::graph { struct no_guard_t; }` conflicts with the alias, and a `pool_source_t`
   policy whose `lock()` / `unlock()` are not `noexcept` no longer satisfies the constraint.
-  **Migration:** include `libtracer/guard.hpp` (and `libtracer/guard_mutex.hpp` for the host
+  **Migration:** include `libtracer/core/guard.hpp` (and `libtracer/core/guard_mutex.hpp` for the host
   guard) and spell `tr::guard`, `tr::guard_scope_t`, `tr::mutex_guard_t`, `tr::no_guard_t` and
   `tr::graph::guard_t`; drop a forward declaration of the guard types, or move it to
   `namespace tr`; mark a custom pool policy's `lock()` / `unlock()` `noexcept`.

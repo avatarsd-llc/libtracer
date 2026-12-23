@@ -39,16 +39,16 @@
 #include <span>
 #include <string_view>
 
-#include "libtracer/graph.hpp"
-#include "libtracer/key_view.hpp"
-#include "libtracer/link_kind.hpp"
-#include "libtracer/mem_heap.hpp"
-#include "libtracer/mem_sorted_map.hpp"
-#include "libtracer/mem_source.hpp"
-#include "libtracer/mem_string.hpp"
-#include "libtracer/sync.hpp"
+#include "libtracer/core/graph.hpp"
+#include "libtracer/core/key_view.hpp"
+#include "libtracer/core/link_kind.hpp"
+#include "libtracer/core/mem_heap.hpp"
+#include "libtracer/core/mem_sorted_map.hpp"
+#include "libtracer/core/mem_source.hpp"
+#include "libtracer/core/mem_string.hpp"
+#include "libtracer/core/sync.hpp"
+#include "libtracer/core/transport.hpp"
 #include "libtracer/thread_id.hpp"
-#include "libtracer/transport.hpp"
 #include "libtracer/transport_factory.hpp"
 
 namespace tr::net {

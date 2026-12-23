@@ -57,7 +57,7 @@
 #include <thread>
 #include <vector>
 
-#include "libtracer/fwd_frame_view.hpp"
+#include "libtracer/core/fwd_frame_view.hpp"
 #include "libtracer/transport_tcp.hpp"
 #include "libtracer/transport_udp.hpp"
 

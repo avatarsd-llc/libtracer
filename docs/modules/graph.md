@@ -51,7 +51,7 @@ subscribing *is* writing a `SUBSCRIBER` TLV into `:subscribers[]`. On each write
 dispatcher clones the value to every subscriber's target vertex and in-process callback.
 A delivery **terminates at its target** — store and notify, never a re-dispatch to the
 target's own `:subscribers[]` — so a dispatch-level cycle cannot form and there is no
-depth cap to tune (`cpp/core/include/libtracer/graph.hpp:There is no in-process`;
+depth cap to tune (`cpp/core/include/libtracer/core/graph.hpp:There is no in-process`;
 [ADR-0051 — delivery terminates at target, no dispatch limits](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0051-delivery-terminates-at-target-no-dispatch-limits.md),
 [RFC-0007 — delivery terminates at target](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0007-delivery-terminates-at-target.md)).
 Propagation past a target is exclusively the target's own logic — a controller
@@ -227,7 +227,7 @@ temporary lambda does not compile.
 
 ```{admonition} `ctx` lives until the reclamation policy's grace point — and the library tells you when
 :class: important
-`unsubscribe` **deactivates** the slot (`cpp/core/include/libtracer/graph.hpp:graph_t::unsubscribe(const subscription_t& sub)`); a
+`unsubscribe` **deactivates** the slot (`cpp/core/include/libtracer/core/graph.hpp:graph_t::unsubscribe(const subscription_t& sub)`); a
 delivery already in flight snapshotted the edge and completes, and the `{fn, ctx}` pair is
 the one leg of that snapshot the library owns no copy of. So "when may I free `ctx`?" is answered by this build's **reclamation policy**
 ([ADR-0080](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0080-reclamation-policy-is-a-build-time-closed-per-target-seam.md),
@@ -246,7 +246,7 @@ pair is gone. On a single-threaded node that is before the enclosing `write()` r
 hook must therefore be short, thread-safe, non-blocking and `noexcept`. The
 one-argument overload retires the edge identically and simply carries no signal — which is
 sufficient whenever you unsubscribe from outside a callback, since that call is already
-quiescent on return (`cpp/core/include/libtracer/graph.hpp:@param ctx Caller-owned` states the bound on `ctx`).
+quiescent on return (`cpp/core/include/libtracer/core/graph.hpp:@param ctx Caller-owned` states the bound on `ctx`).
 ```
 
 ```{admonition} No strings on the hot path
@@ -296,9 +296,12 @@ for (...) g.write(v, p.field(), setpoint_tlv);           // hot loop — zero st
 ## What a read hands back
 
 `read` and `await` return `result_t<value_ref_t>`, not `result_t<rope_t>`
-(`cpp/core/include/libtracer/graph.hpp:graph_t::read(vertex_handle_t v, std::string_view`, `cpp/core/include/libtracer/graph.hpp:graph_t::await(vertex_handle_t v,` by handle, `cpp/core/include/libtracer/graph.hpp:graph_t::read(const path_t& path)`, `cpp/core/include/libtracer/graph.hpp:graph_t::await(const path_t& path,` by path;
-`value_ref_t` at `cpp/core/include/libtracer/value.hpp:value_ref_t`). A `value_ref_t` is an **owning
-reference** to the value the vertex published: the LKV slot holds one intrusive `value_t*`
+(`cpp/core/include/libtracer/core/graph.hpp:graph_t::read(vertex_handle_t v, std::string_view`,
+`cpp/core/include/libtracer/core/graph.hpp:graph_t::await(vertex_handle_t v,` by handle,
+`cpp/core/include/libtracer/core/graph.hpp:graph_t::read(const path_t& path)`,
+`cpp/core/include/libtracer/core/graph.hpp:graph_t::await(const path_t& path,` by path;
+`value_ref_t` at `cpp/core/include/libtracer/core/value.hpp:value_ref_t`). A `value_ref_t` is an
+**owning reference** to the value the vertex published: the LKV slot holds one intrusive `value_t*`
 — a refcount, the link count and the link chain in a single block drawn from the vertex's
 `block_source_t` — so handing that reference back costs one refcount increment instead of
 one `segment_ptr_t` clone per link.
@@ -417,7 +420,7 @@ remote-delivery sink, which is a `tr::net` concern. See
 
 ## Status codes
 
-`status_t` (`cpp/core/include/libtracer/status.hpp:status_t`) is the error side of every
+`status_t` (`cpp/core/include/libtracer/core/status.hpp:status_t`) is the error side of every
 `result_t`. When the operation arrived over the wire, the FWD resolver maps it to the
 registered `tr::` error code the `kind=ERROR` reply carries (`error_code(status_t)`,
 `cpp/core/src/fwd_reply.cpp:error_code` — a private TU under `src/`, not part of the
@@ -594,7 +597,7 @@ followed by the owner's own announce write.
 
 ## Switching subscriptions: the subscription selector
 
-`libtracer/subscription_selector.hpp` is a header-only adapter beside the graph (#2024): a
+`libtracer/core/subscription_selector.hpp` is a header-only adapter beside the graph (#2024): a
 build that does not include it carries none of it. A `subscription_selector_t<kRefs, kOptions>`
 is one vertex whose owner lists existing subscriptions under named options and makes one option
 active. A switch suspends what only the old option lists and then resumes what only the new

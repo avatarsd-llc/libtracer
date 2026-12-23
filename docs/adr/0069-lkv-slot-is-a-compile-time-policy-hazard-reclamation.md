@@ -33,7 +33,9 @@ Two further facts bound the design, both from the same session (recorded in ADR-
 
 ### §1 — Two slot policies, selected per target through ADR-0068's mechanism
 
-The slot becomes a policy parameter: `basic_graph_t<slot_t>` (and the vertex storage it owns), with the public spelling unchanged — `using graph_t = basic_graph_t<lkv_slot_t>;` where `lkv_slot_t` is an alias bound in `libtracer/config.hpp`:
+The slot becomes a policy parameter: `basic_graph_t<slot_t>` (and the vertex storage it owns), with
+the public spelling unchanged — `using graph_t = basic_graph_t<lkv_slot_t>;` where `lkv_slot_t` is
+an alias bound in `libtracer/core/config.hpp`:
 
 - **`sp_atomic_slot_t`** — today's `std::atomic<std::shared_ptr<const rope_t>>`, verbatim. Reclamation is the refcount; registry RAM is zero. **The checked-in default**, so a raw `-I` consumer (the Cortex-M0 footprint gate) and the stock ESP-IDF component build byte-identical to today.
 - **`hazard_slot_t`** — a plain `std::atomic<const rope_t*>` published with `acq_rel`, read via the classic publish-and-revalidate hazard protocol, with per-writer retire lists and a batched scan (batch amortizes the O(threads) scan; the bench used 64 and that shape is what was measured). Because the read hands back an owning handle, the pin is **promoted** to a counted reference before it is released — the rope carries the count, and the hazard pin exists to make that promotion safe against a concurrent free, which is exactly the window libstdc++'s `atomic<shared_ptr>` guards with a lock bit instead. Retirement is latched, so a pin that resurrects an already-retired rope re-uses its retire-list entry rather than adding a second one. **Bound by the host CMake preset.**
@@ -138,14 +140,16 @@ So there are **two** independent limits, and the first one was invisible because
 > forward; the fact it pointed at was not re-read. There is no member
 > `graph_t::has_registered_child` in the tree; the surviving
 > predicate is `vertex_t::has_registered_child()`
-> (`cpp/core/include/libtracer/vertex.hpp:1378`), an acquire load of a flag on the vertex, consulted
+> (`cpp/core/include/libtracer/core/vertex.hpp:1378`), an acquire load of a flag on the vertex,
+> consulted
 > at `cpp/core/src/graph.cpp:838` under **no** lock. `vertex.hpp:1361` records the move in the
 > source itself.
 >
 > Beware the near-miss that invites a third bad re-pin: `cpp/core/src/graph.cpp:727` today is
 > `graph_t::has_first_level_child`, which *does* take `map_mutex_` shared at `:728` and is *not*
 > the function this bullet names — it is the #373 first-level shadow guard, a public `graph_t`
-> member (`cpp/core/include/libtracer/graph.hpp:1137`) with **no in-tree caller**, whose retirement
+> member (`cpp/core/include/libtracer/core/graph.hpp:1137`) with **no in-tree caller**, whose
+> retirement
 > [ADR-0061](0061-per-transport-mount-routing-strip-k-l5-demux.md) still lists as open. Pointing
 > this bullet at it would assert a call `graph_t::read` does not make.
 

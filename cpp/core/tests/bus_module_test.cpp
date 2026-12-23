@@ -62,10 +62,10 @@
 #include <type_traits>
 #include <vector>
 
-#include "libtracer/child_registry.hpp"
 #include "libtracer/conn_spec.hpp"
-#include "libtracer/fwd_router.hpp"
-#include "libtracer/mem_heap.hpp"
+#include "libtracer/core/child_registry.hpp"
+#include "libtracer/core/fwd_router.hpp"
+#include "libtracer/core/mem_heap.hpp"
 #include "libtracer/tracer.hpp"
 #include "libtracer/transport_tcp.hpp"
 #include "libtracer/transport_vertex.hpp"

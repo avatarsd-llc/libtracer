@@ -32,11 +32,11 @@
 #include <deque>
 #include <vector>
 
-#include "libtracer/frame.hpp"
-#include "libtracer/mem_borrowed.hpp"
-#include "libtracer/rope_decode.hpp"
-#include "libtracer/tlv_view.hpp"
-#include "libtracer/view.hpp"
+#include "libtracer/core/frame.hpp"
+#include "libtracer/core/mem_borrowed.hpp"
+#include "libtracer/core/rope_decode.hpp"
+#include "libtracer/core/tlv_view.hpp"
+#include "libtracer/core/view.hpp"
 #include "tlv_tree.hpp"  // host-only owning tree (#1829)
 
 namespace {

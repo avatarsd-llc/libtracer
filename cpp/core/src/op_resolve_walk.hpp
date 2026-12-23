@@ -34,16 +34,16 @@
 #include <vector>
 
 #include "fwd_reply.hpp"
-#include "libtracer/byteorder.hpp"
-#include "libtracer/config.hpp"
-#include "libtracer/error.hpp"
-#include "libtracer/mem_heap.hpp"
-#include "libtracer/op_resolve.hpp"
-#include "libtracer/packed_path.hpp"
-#include "libtracer/pair.hpp"
-#include "libtracer/path_pair.hpp"
-#include "libtracer/pin_instrument.hpp"
-#include "libtracer/tlv_emit.hpp"
+#include "libtracer/core/byteorder.hpp"
+#include "libtracer/core/config.hpp"
+#include "libtracer/core/error.hpp"
+#include "libtracer/core/mem_heap.hpp"
+#include "libtracer/core/op_resolve.hpp"
+#include "libtracer/core/packed_path.hpp"
+#include "libtracer/core/pair.hpp"
+#include "libtracer/core/path_pair.hpp"
+#include "libtracer/core/pin_instrument.hpp"
+#include "libtracer/core/tlv_emit.hpp"
 
 /**
  * @file

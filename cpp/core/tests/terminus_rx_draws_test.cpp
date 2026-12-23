@@ -27,9 +27,9 @@
 #include <vector>
 
 #include "fwd_frame_builder.hpp"
-#include "libtracer/fwd_frame_view.hpp"
-#include "libtracer/mem_source.hpp"
-#include "libtracer/tlv_emit.hpp"
+#include "libtracer/core/fwd_frame_view.hpp"
+#include "libtracer/core/mem_source.hpp"
+#include "libtracer/core/tlv_emit.hpp"
 #include "libtracer/tracer.hpp"
 #include "test_support.hpp"
 #include "test_values.hpp"

@@ -329,7 +329,7 @@ The entry count is `~6 + link_count()`, chosen by the **peer's** frame, on the *
 The **reply** egress was already a different story: it uses `rope_t::try_to_iovec`, which nothrow-reserves a plain `std::vector` and drops the reply on failure. That asymmetry — reply guarded, forward not — was the finding.
 
 > **Erratum (2026-08-03): "nothrow-reserves" over-states the guard.** `try_reserve`
-> (`cpp/core/include/libtracer/mem_heap.hpp:116-121`) probes with
+> (`cpp/core/include/libtracer/core/mem_heap.hpp:116-121`) probes with
 > `::operator new(bytes, std::nothrow)`,
 > **frees the probe**, and then runs the *throwing* `std::vector::reserve` — inside a function
 > declared `noexcept`. If another thread takes the just-freed block, the reserve throws in a

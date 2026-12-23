@@ -60,9 +60,9 @@
 #include <utility>
 #include <vector>
 
-#include "libtracer/mem_heap.hpp"
-#include "libtracer/mem_source.hpp"
-#include "libtracer/mem_source_backend.hpp"
+#include "libtracer/core/mem_heap.hpp"
+#include "libtracer/core/mem_source.hpp"
+#include "libtracer/core/mem_source_backend.hpp"
 #include "libtracer/transport_ws.hpp"
 #include "test_support.hpp"
 

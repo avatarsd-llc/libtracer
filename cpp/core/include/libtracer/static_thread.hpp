@@ -47,7 +47,7 @@
 #include <pthread.h>
 #endif
 
-#include "libtracer/mem_source.hpp"
+#include "libtracer/core/mem_source.hpp"
 
 namespace tr {
 

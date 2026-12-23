@@ -15,10 +15,10 @@
  */
 #pragma once
 
-#include "libtracer/frame.hpp"
-#include "libtracer/mem_source.hpp"
-#include "libtracer/status.hpp"
-#include "libtracer/subscriber.hpp"
+#include "libtracer/core/frame.hpp"
+#include "libtracer/core/mem_source.hpp"
+#include "libtracer/core/status.hpp"
+#include "libtracer/core/subscriber.hpp"
 
 namespace tr::graph {
 

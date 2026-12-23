@@ -17,7 +17,7 @@
  * from abort()ing under -fno-exceptions on a fragmented heap.
  */
 
-#include "libtracer/rope.hpp"
+#include "libtracer/core/rope.hpp"
 
 #include <array>
 #include <cstddef>
@@ -29,10 +29,10 @@
 #include <utility>
 #include <vector>
 
-#include "libtracer/mem_borrowed.hpp"
-#include "libtracer/mem_heap.hpp"
-#include "libtracer/receiver_slot.hpp"
-#include "libtracer/view.hpp"
+#include "libtracer/core/mem_borrowed.hpp"
+#include "libtracer/core/mem_heap.hpp"
+#include "libtracer/core/receiver_slot.hpp"
+#include "libtracer/core/view.hpp"
 #include "test_support.hpp"
 
 namespace {

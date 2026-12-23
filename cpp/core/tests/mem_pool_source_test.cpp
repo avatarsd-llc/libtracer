@@ -25,8 +25,8 @@
 #include <type_traits>
 #include <vector>
 
-#include "libtracer/mem_source.hpp"
-#include "libtracer/mem_source_sync.hpp"
+#include "libtracer/core/mem_source.hpp"
+#include "libtracer/core/mem_source_sync.hpp"
 #include "test_support.hpp"
 
 namespace {

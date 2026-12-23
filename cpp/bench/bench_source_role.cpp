@@ -47,7 +47,7 @@
 #include <cstdio>
 
 #include "bench_common.hpp"
-#include "libtracer/rope.hpp"
+#include "libtracer/core/rope.hpp"
 #include "libtracer/tracer.hpp"
 
 using namespace bench;

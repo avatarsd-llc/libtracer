@@ -43,11 +43,11 @@
 #include <span>
 #include <vector>
 
-#include "libtracer/batch.hpp"
-#include "libtracer/mem_borrowed.hpp"
-#include "libtracer/mem_heap.hpp"
-#include "libtracer/rope.hpp"
-#include "libtracer/tlv_emit.hpp"
+#include "libtracer/core/batch.hpp"
+#include "libtracer/core/mem_borrowed.hpp"
+#include "libtracer/core/mem_heap.hpp"
+#include "libtracer/core/rope.hpp"
+#include "libtracer/core/tlv_emit.hpp"
 #include "test_support.hpp"
 #include "test_values.hpp"
 

@@ -45,12 +45,12 @@
 #include <utility>
 
 #include "libtracer/can_framing.hpp"
-#include "libtracer/config.hpp"
-#include "libtracer/mem_heap.hpp"
-#include "libtracer/mem_sorted_map.hpp"
-#include "libtracer/mem_source.hpp"
-#include "libtracer/rope.hpp"
-#include "libtracer/view.hpp"
+#include "libtracer/core/config.hpp"
+#include "libtracer/core/mem_heap.hpp"
+#include "libtracer/core/mem_sorted_map.hpp"
+#include "libtracer/core/mem_source.hpp"
+#include "libtracer/core/rope.hpp"
+#include "libtracer/core/view.hpp"
 
 /**
  * @file

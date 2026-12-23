@@ -40,7 +40,7 @@
 #include <string>
 #include <vector>
 
-#include "libtracer/mem_source.hpp"
+#include "libtracer/core/mem_source.hpp"
 #include "libtracer/tracer.hpp"
 #include "test_history.hpp"
 #include "test_support.hpp"

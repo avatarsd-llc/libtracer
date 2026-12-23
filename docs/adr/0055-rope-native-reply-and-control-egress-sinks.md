@@ -69,7 +69,8 @@ ADR-0052 escape hatch itself.
    > 2026-07-08 amendment and [ADR-0068](0068-build-configuration-is-plain-cpp-config-header.md) §3
    > moved the router's per-frame callbacks to function-pointer + `void* ctx`, so the shipped
    > signature is `void on_reply(reply_fn_t fn, void* ctx = nullptr) noexcept`
-   > (`cpp/core/include/libtracer/fwd_router.hpp:418`, with the rationale at `:379`). What **this**
+   > (`cpp/core/include/libtracer/core/fwd_router.hpp:418`, with the rationale at `:379`). What
+   > **this**
    > decision fixed — that the payload crossing the sink is a `const view::rope_t&`, and the router
    > neither decodes nor flattens a reply — is unchanged and is what `reply_fn_t` carries.
 

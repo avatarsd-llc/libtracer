@@ -46,7 +46,7 @@ The Decision section reads:
 > **Special subjects** `OWNER@` and `EVERYONE@` avoid enumerating principals.
 
 **Only `EVERYONE@` was ever built.** `detail_acl::ace_applies`
-(`cpp/core/include/libtracer/security_acl.hpp`) branches on exactly one string; every other
+(`cpp/core/include/libtracer/core/security_acl.hpp`) branches on exactly one string; every other
 subject — `OWNER@` included — is compared byte-equal against the resolver's token, and a
 repo-wide grep finds `OWNER@` only in prose, never in a branch. So the name was published as a
 special subject in this ADR, in [reference 05](../reference/05-protocol-tlvs.md) §`0x0A` and in

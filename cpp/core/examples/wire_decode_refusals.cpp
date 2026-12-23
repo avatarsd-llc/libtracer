@@ -9,7 +9,7 @@
  *
  * `tlv_node_t::over` answers `std::expected<tlv_node_t, err_t>`, and the error side is the RFC-0002
  * registry
- * (`libtracer/error.hpp`) rather than a decode-private vocabulary. The three a reader hits
+ * (`libtracer/core/error.hpp`) rather than a decode-private vocabulary. The three a reader hits
  * first are permanent accusations against the bytes: `FRAME_TRUNCATED` (the frame stops
  * mid-TLV), `FRAME_INVALID` (well-formed prefix, trailing bytes after it — or a reserved
  * `opt` bit set) and `FRAME_CRC_FAIL` (see `wire_trailer`).

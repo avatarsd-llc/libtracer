@@ -35,7 +35,7 @@
 #include <vector>
 
 #include "../src/wt_h3.hpp"
-#include "libtracer/byteorder.hpp"
+#include "libtracer/core/byteorder.hpp"
 #include "test_support.hpp"
 
 /** @brief The raw WebTransport peer: byte builders plus the msquic H3 client itself. */

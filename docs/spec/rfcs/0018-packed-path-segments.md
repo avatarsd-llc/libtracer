@@ -68,7 +68,7 @@ reps × 8192 iterations, four consecutive runs):
 
 A **3.25× deeper address in a 2.1× larger frame costs the same hop.** The cause is in the code and
 is not subtle: `peek_fwd_dst_segs` stops at `kMountPeekMax = 4`
-(`cpp/core/include/libtracer/fwd_frame_view.hpp:95`, loop guard at `:277` and `:207`), and
+(`cpp/core/include/libtracer/core/fwd_frame_view.hpp:95`, loop guard at `:277` and `:207`), and
 `rebuild_fwd_forward` forwards the residual `dst` as **one untouched span**
 (`fwd_frame_view.hpp:850-851`, emitted once by `gather` at `:689`). Segments 5..13 are never
 parsed at any hop.
@@ -221,7 +221,7 @@ types are invalid in PATH context"* — is replaced by the body grammar above. T
 **On the `u8` length bound.** The 64-byte per-segment limit is pre-existing
 (`docs/reference/03-addressing.md:29`, restated normatively at `docs/spec/v1.md:95`), so `u8` is
 derived from the spec rather than invented. **But this RFC hardens it**: today the limit is a
-one-line `inline constexpr kMaxSegmentBytes = 64` at `cpp/core/include/libtracer/path.hpp:31` and the
+one-line `inline constexpr kMaxSegmentBytes = 64` at `cpp/core/include/libtracer/core/path.hpp:31` and the
 TLV length field is `u16`, so a per-target build could raise it; after this change the encoding
 caps it at 255 forever. That is a real, irreversible narrowing and it is stated here rather than
 buried. **A LEB128/varint length is explicitly not the escape hatch** —
@@ -238,7 +238,7 @@ rise, the correct instrument is §8's reserved escape, not a variable-width leng
 - **Zero-copy strip-K.** `rebuild_fwd_forward` advances `p += 1 + len` exactly as well as it
   advances by `seg_h->total`, and still emits the residual `dst` as one span with a fresh 4-byte
   `PATH` header (`fwd_frame_view.hpp:850-851`, `gather` at `:689`). No length table is rewritten.
-- **`key_view_t`'s byte-prefix-implies-ancestor invariant** (`cpp/core/include/libtracer/key_view.hpp:12-17`).
+- **`key_view_t`'s byte-prefix-implies-ancestor invariant** (`cpp/core/include/libtracer/core/key_view.hpp:12-17`).
   Records are self-delimiting and parsed left-to-right, so a shared byte prefix parses identically
   in both keys and every prefix boundary is a record boundary. `/a` = `01 'a'` is a prefix of
   `/a/b` = `01 'a' 01 'b'`; `/ab` = `02 'a' 'b'` correctly is not. **Falsifier:** the existing

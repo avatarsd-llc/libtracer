@@ -12,7 +12,7 @@
  * ctest entries, which compile `inline_fn_reject.cpp` and expect the diagnostic.
  */
 
-#include "libtracer/inline_fn.hpp"
+#include "libtracer/core/inline_fn.hpp"
 
 #include <cstdio>
 #include <type_traits>

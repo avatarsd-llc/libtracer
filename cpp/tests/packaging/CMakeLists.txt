@@ -20,3 +20,8 @@ find_package(libtracer ${_libtracer_find_version} REQUIRED)
 
 add_executable(app main.cpp)
 target_link_libraries(app PRIVATE libtracer::libtracer)
+
+# The same program against the core module alone (#3251): main.cpp needs only core, so it
+# links `libtracer::core` and nothing else. This is what proves the exported name.
+add_executable(core_app main.cpp)
+target_link_libraries(core_app PRIVATE libtracer::core)

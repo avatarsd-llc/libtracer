@@ -12,7 +12,7 @@
 #include <cstddef>
 #include <vector>
 
-#include "libtracer/graph.hpp"
+#include "libtracer/core/graph.hpp"
 
 namespace tr::testing {
 

@@ -6,7 +6,7 @@ Status: **accepted** (maintainer-ratified 2026-08-12, grilling session for [#111
 
 ## Context
 
-Every transport link is wired by `transport_vertex_t::make_connection`, which installs the receiver sink via `fwd_router_t::add_child` **after** the link object exists. Anything the link decodes in that span reaches an empty `receiver_slot_t` and is dropped **silently** — `deliver` returns without moving `dropped_rx()` or `malformed_rx()` when no sink is installed (`cpp/core/include/libtracer/receiver_slot.hpp`).
+Every transport link is wired by `transport_vertex_t::make_connection`, which installs the receiver sink via `fwd_router_t::add_child` **after** the link object exists. Anything the link decodes in that span reaches an empty `receiver_slot_t` and is dropped **silently** — `deliver` returns without moving `dropped_rx()` or `malformed_rx()` when no sink is installed (`cpp/core/include/libtracer/core/receiver_slot.hpp`).
 
 The DIAL half of this window was closed for the core `ws` client ([#1025](https://github.com/avatarsd-llc/libtracer/issues/1025)) and `tcp` ([#1045](https://github.com/avatarsd-llc/libtracer/issues/1045)) with a two-phase bring-up: the constructor connects, the owner installs the sinks, then `start_receiving()` arms the receive thread. That mechanism does not generalize, for three distinct reasons the sibling issues document:
 

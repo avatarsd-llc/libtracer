@@ -32,12 +32,12 @@
 #include <span>
 #include <vector>
 
-#include "libtracer/byteorder.hpp"
-#include "libtracer/mem_source.hpp"
+#include "libtracer/core/byteorder.hpp"
+#include "libtracer/core/mem_source.hpp"
+#include "libtracer/core/value.hpp"
 #include "libtracer/posix_endpoint.hpp"
 #include "libtracer/transport_tcp.hpp"
 #include "libtracer/transport_udp.hpp"
-#include "libtracer/value.hpp"
 #include "socket_send.hpp"
 #include "test_support.hpp"
 

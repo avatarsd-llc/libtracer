@@ -21,10 +21,10 @@
 #include <span>
 #include <string_view>
 
-#include "libtracer/config.hpp"
-#include "libtracer/mem_heap.hpp"
+#include "libtracer/core/config.hpp"
+#include "libtracer/core/mem_heap.hpp"
+#include "libtracer/core/transport.hpp"
 #include "libtracer/posix_endpoint.hpp"
-#include "libtracer/transport.hpp"
 
 /** @brief 1 in a sanitized build (ASan, TSan or MSan), whose stack frames are larger; 0 otherwise.
  *         Sizes `udp_transport_t::kRecvStackHeadroom` (#2142). */

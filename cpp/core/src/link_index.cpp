@@ -10,7 +10,7 @@
  * tree under the graph's map lock, which this unit never takes.
  */
 
-#include "libtracer/link_index.hpp"
+#include "libtracer/core/link_index.hpp"
 
 #include <algorithm>
 #include <cstring>

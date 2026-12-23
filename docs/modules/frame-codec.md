@@ -29,7 +29,7 @@ programmatically built tree therefore cannot serialize a length truncated to
 `size & 0xFFFF`; bodies at or under `0xFFFF` are unchanged and `opt.ll` is never
 cleared. Decode failure is one of `FRAME_TRUNCATED`, `FRAME_INVALID`, `FRAME_CRC_FAIL`
 or `TLV_NESTING_TOO_DEEP` — the RFC-0002 registry codes, not a reader-only error
-vocabulary (`cpp/core/include/libtracer/frame.hpp:Decode failures reuse`).
+vocabulary (`cpp/core/include/libtracer/core/frame.hpp:Decode failures reuse`).
 
 ```{mermaid}
 flowchart TD
@@ -50,14 +50,14 @@ flowchart TD
 The `opt` byte is the protocol's compactness lever: six 1-bit flags select
 structure, trailer contents, and field widths, so the common frame is just **4
 bytes** of header. Bits 7 and 0 are reserved and zero ([v1 §3](../spec/v1.md#3-wire-format)); a set reserved bit makes
-the frame invalid (`opt_t::kReservedMask`, `cpp/core/include/libtracer/tlv.hpp`).
+the frame invalid (`opt_t::kReservedMask`, `cpp/core/include/libtracer/core/tlv.hpp`).
 
 ### Trailer CRCs
 
 Trailer CRCs are **CRC-32C** (Castagnoli, reflected poly `0x82F63B78`, the default)
 or **CRC-16-CCITT (FALSE)** (poly `0x1021`, init `0xFFFF`, no final xor) when
 `opt.CW=1`. Both tables are `constexpr` and built at compile time — `crc32c_table`
-and `crc16_table`, `cpp/core/include/libtracer/crc.hpp:crc32c_table`, `cpp/core/include/libtracer/crc.hpp:crc16_table` — so a constant-evaluated
+and `crc16_table`, `cpp/core/include/libtracer/core/crc.hpp:crc32c_table`, `cpp/core/include/libtracer/core/crc.hpp:crc16_table` — so a constant-evaluated
 CRC needs no runtime table build.
 
 Compile-time tables are not the whole runtime story. CRC-32C dispatches once, on
@@ -99,7 +99,7 @@ hardcodes one is not implementing the rule (RFC-0006, [resource-bounded nesting
 depth][rfc-0006]).
 
 Both decoders share one structural descent, `grammar::walk`
-(`cpp/core/include/libtracer/grammar.hpp`, ADR-0048, [one wire grammar][adr-0048]).
+(`cpp/core/include/libtracer/core/grammar.hpp`, ADR-0048, [one wire grammar][adr-0048]).
 Recursion is forbidden there: a malicious deep frame must not overflow a small MCU
 call stack, so the walk keeps one open-node record per open level in a
 `walk_stack_t`. That stack starts in a caller-supplied inline span and, once those
@@ -308,7 +308,7 @@ Every draw `decode_into` makes is nothrow and guarded, because it runs on the wi
 RX path behind no ACL and a peer chooses both the nesting depth and the node count.
 Exhaustion answers `TLV_NESTING_TOO_DEEP`, never `std::bad_alloc` — which on a
 `-fno-exceptions` node is a link-wrapped `abort()`
-(`cpp/core/include/libtracer/tlv_arena.hpp:decode_into(std::span<const std::byte> input,`).
+(`cpp/core/include/libtracer/core/tlv_arena.hpp:decode_into(std::span<const std::byte> input,`).
 
 ## Consequences
 

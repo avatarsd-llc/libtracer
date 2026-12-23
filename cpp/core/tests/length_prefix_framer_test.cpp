@@ -18,9 +18,9 @@
 #include <string_view>
 #include <vector>
 
-#include "libtracer/byteorder.hpp"
-#include "libtracer/mem_heap.hpp"
-#include "libtracer/view.hpp"
+#include "libtracer/core/byteorder.hpp"
+#include "libtracer/core/mem_heap.hpp"
+#include "libtracer/core/view.hpp"
 #include "test_support.hpp"
 
 namespace {

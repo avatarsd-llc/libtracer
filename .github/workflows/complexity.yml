@@ -5,6 +5,9 @@
 # public-std ratchet (#1781): `tools/check_public_std.py` counts every owning std type in
 # the installed headers (cpp/core/include/libtracer), comments and strings excluded, against
 # tools/public_std_baseline.json. A count may only go down, toward zero (ADR-0083 Decision 11).
+# The same ratchet keeps the core module (#3251) free of platform, thread and link includes:
+# its headers (cpp/core/include/libtracer/core), the sources of its source groups
+# (cpp/core/cmake/libtracer_sources.cmake) and their private headers.
 #
 # `tools/check_ccn.py` measures every function in cpp/core/include and cpp/core/src with a
 # pinned lizard: an unpinned function above CCN 15 fails, a pinned one may only go
@@ -38,6 +41,7 @@ on:
     paths:
       - "cpp/core/include/**"
       - "cpp/core/src/**"
+      - "cpp/core/cmake/libtracer_sources.cmake"
       - "CLAUDE.md"
       - "CONTEXT.md"
       - "tools/check_ccn.py"

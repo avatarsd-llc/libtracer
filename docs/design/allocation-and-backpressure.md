@@ -46,7 +46,7 @@ exhaustive:
 
 | Site | Code | Who provokes it |
 | --- | --- | --- |
-| `try_reserve` on `-fno-exceptions` (#923, #850) | `cpp/core/include/libtracer/mem_heap.hpp:try_grow` — `try_grow` catches the container's own allocation failure where it can; where it cannot (`-fno-exceptions`, where `reserve` `abort()`s with nothing to catch) it falls back to probe-then-commit | on the MCU profile only, anything concurrent — a FreeRTOS context switch between the probe's free and the `reserve` is enough. The hosted profile no longer has the window; the exception-free one closes it by migrating the site to the ADR-0065 failable seam, not by a better `try_reserve` |
+| `try_reserve` on `-fno-exceptions` (#923, #850) | `cpp/core/include/libtracer/core/mem_heap.hpp:try_grow` — `try_grow` catches the container's own allocation failure where it can; where it cannot (`-fno-exceptions`, where `reserve` `abort()`s with nothing to catch) it falls back to probe-then-commit | on the MCU profile only, anything concurrent — a FreeRTOS context switch between the probe's free and the `reserve` is enough. The hosted profile no longer has the window; the exception-free one closes it by migrating the site to the ADR-0065 failable seam, not by a better `try_reserve` |
 
 The nothrow seams and the status legs described below are real and are what makes each *covered*
 site answer by value. They do not make the row above go away, and #848 (the WS/TCP/UDP/CAN
@@ -58,7 +58,7 @@ egress gather) does not close it either.
 `mem_backend_t*` and two `block_source_t*`. Since [#873](https://github.com/avatarsd-llc/libtracer/issues/873)
 phase 1 it takes **one** `tr::mem::block_source_t*`, defaulted so an unconfigured host gets the
 platform heap and byte-identical behaviour. Since RFC-0028 slice 10 that is the ONE reference
-constructor (`cpp/core/include/libtracer/graph.hpp:graph_t::graph_t(mem::block_source_t& src`; the
+constructor (`cpp/core/include/libtracer/core/graph.hpp:graph_t::graph_t(mem::block_source_t& src`; the
 parameter's whole contract is documented on it), which also takes the graph-wide `graph_hooks_t`.
 
 The four *channels* are still four — the contracts genuinely differ, and that is why the graph
@@ -105,7 +105,7 @@ returned. The full ledger is
 [reference 09 §"The channel ledger, at #873's close"](../reference/09-memory-substrate.md).
 
 `fwd_router_t` carries the same failable seam separately as its `router_planes_t::rx` plane
-(`cpp/core/include/libtracer/fwd_router.hpp:router_planes_t::rx`), because the terminus arena decode
+(`cpp/core/include/libtracer/core/fwd_router.hpp:router_planes_t::rx`), because the terminus arena decode
 belongs to the
 router's receive thread rather than to the graph. It carries a **fourth** injection beside it, and
 for a different contract: `flat` (`fwd_router.hpp:router_planes_t::flat`, documented on the member), the `mem_backend_t` **every rope flatten on
@@ -115,7 +115,7 @@ hooks and a refcount, which the block source is not. The split is `graph_t`'s `c
 thread-safe** (ADR-0060 §2): all of those sites but one run on a transport child's receive thread
 and the remaining one on the writer thread, and the `segment` it hands out self-routes its reclaim
 on whichever thread drops the last reference. A bare `pool_t` is not thread-safe and must not be injected here;
-`synchronized_pool_t<Sync>` (`cpp/core/include/libtracer/mem_pool.hpp:synchronized_pool_t`) is the
+`synchronized_pool_t<Sync>` (`cpp/core/include/libtracer/core/mem_pool.hpp:synchronized_pool_t`) is the
 in-tree
 composition, and its critical section is a compile-time policy: `synchronized_pool_t<>` over the host guard for the multi-core
 spinlock, `tr::esp::critical_pool_t` for the single-core interrupt-disable variant.
@@ -224,7 +224,7 @@ too, leaving no terminus byte source on the global heap.**
 
 `block_source_t` is a bytes-in / `void*`-out interface whose allocating method is
 `[[nodiscard]] void* try_alloc(std::size_t bytes, std::size_t align) noexcept`
-(`cpp/core/include/libtracer/mem_source.hpp:bump_source_t::try_alloc`). The `noexcept` is the whole
+(`cpp/core/include/libtracer/core/mem_source.hpp:bump_source_t::try_alloc`). The `noexcept` is the whole
 point: the override cannot throw, so the caller has exactly one branch to write.
 
 Four implementations ship:
@@ -316,7 +316,7 @@ fragmentation happens to fall, and the common case — a whole payload TLV landi
 segment — took the uncovered one. Measured the way #766 was: with `flat` armed on a slab, a
 two-link `FWD{WRITE}` whose payload TLV is contiguous consulted the seam **zero** times before
 #793 and once after, and the arm's global-heap `new` count falls 16 → 15 accordingly. `over_bytes`
-gained a `mem_backend_t&` overload for it (`cpp/core/include/libtracer/mem_heap.hpp`); the
+gained a `mem_backend_t&` overload for it (`cpp/core/include/libtracer/core/mem_heap.hpp`); the
 pre-existing
 one-argument form is untouched, which is how every other call site stays byte-identical.
 
@@ -346,7 +346,7 @@ one value under heap exhaustion is valid delivery behaviour where failing the wr
 per-delivery allocation on that writer-thread leg is nothrow, and a failed flatten or frame build
 drops that one delivery (`cpp/core/src/fwd_router.cpp:fwd_router_t::deliver_remote`). Dropping
 *invisibly* is the part that needs an answer, which is why `graph_t::delivery_drops()` exists
-(`cpp/core/include/libtracer/graph.hpp:graph_t::delivery_drops`): four relaxed monotonic counters —
+(`cpp/core/include/libtracer/core/graph.hpp:graph_t::delivery_drops`): four relaxed monotonic counters —
 `no_target`, `denied`,
 `out_of_memory`, `fan_out_truncated` (`graph.hpp:graph_t::delivery_drops_t`) — incremented only on a drop, so the
 delivering path is byte-identical while nothing drops. `denied` is counted at the WRITE gate
@@ -368,7 +368,7 @@ drop is the transport's.
 ## Legs that throw, and their nothrow twins
 
 `rope_t::to_iovec` builds the scatter-gather span table by value, and its `reserve` throws on OOM —
-an `abort()` under `-fno-exceptions` (`cpp/core/include/libtracer/rope.hpp:to_iovec() const`). The
+an `abort()` under `-fno-exceptions` (`cpp/core/include/libtracer/core/rope.hpp:to_iovec() const`). The
 terminus reply
 egress builds that table on every send, so on a fragmented heap it was a reachable abort. The
 nothrow twin is `rope_t::try_to_iovec(std::vector<std::span<const std::byte>>& out) noexcept`
@@ -378,9 +378,9 @@ the reply (`rope.hpp:rope_t::try_to_iovec`).
 
 Be exact about what that helper buys, because the twin is named for its *signature*, not for an
 absolute guarantee. `tr::detail::try_reserve`
-(`cpp/core/include/libtracer/mem_heap.hpp:try_reserve`) routes
+(`cpp/core/include/libtracer/core/mem_heap.hpp:try_reserve`) routes
 the ordinary **throwing** `std::vector::reserve` through `try_grow`
-(`cpp/core/include/libtracer/mem_heap.hpp:try_grow`), which
+(`cpp/core/include/libtracer/core/mem_heap.hpp:try_grow`), which
 converts its failure into a `false` the caller answers with BACKPRESSURE — the whole of the
 improvement over `to_iovec`. The allocation whose failure is reported is the one the vector
 actually performs, so there is no probe-then-commit window to lose on a hosted build
@@ -444,7 +444,7 @@ An 8 KiB `bump_source_t` wired as a router's `rx`, **decoding a 53-byte FWD**, d
 and rejected the next 194**
 ([ADR-0067 §1](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0067-bounded-recycling-source-and-per-owner-topology.md);
 corroborated at
-`cpp/core/include/libtracer/mem_source.hpp:decoded 6 frames and rejected the next 194` and
+`cpp/core/include/libtracer/core/mem_source.hpp:decoded 6 frames and rejected the next 194` and
 [`../reference/09-memory-substrate.md:280`](../reference/09-memory-substrate.md)).
 
 The frame size is load-bearing and a frames-served count without it is not a measurement: what the

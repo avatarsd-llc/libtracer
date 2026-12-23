@@ -36,7 +36,7 @@ This is what separates libtracer from middleware that decodes wire bytes into in
 ## The view struct
 
 The view is deliberately POD-simple — one owning handle plus two sizes (reference
-implementation: `tr::view::view_t`, [cpp/core/include/libtracer/view.hpp](https://github.com/avatarsd-llc/libtracer/blob/main/cpp/core/include/libtracer/view.hpp)):
+implementation: `tr::view::view_t`, [cpp/core/include/libtracer/core/view.hpp](https://github.com/avatarsd-llc/libtracer/blob/main/cpp/core/include/libtracer/core/view.hpp)):
 
 ```cpp
 namespace tr::view {
@@ -60,7 +60,7 @@ implementation holds the first two links in inline storage and spills the whole
 chain on the third append into a block from a `tr::mem::block_source_t`: the one
 the rope was built with, or the table pool by default, never the process heap
 directly
-([cpp/core/include/libtracer/rope.hpp](https://github.com/avatarsd-llc/libtracer/blob/main/cpp/core/include/libtracer/rope.hpp)).
+([cpp/core/include/libtracer/core/rope.hpp](https://github.com/avatarsd-llc/libtracer/blob/main/cpp/core/include/libtracer/core/rope.hpp)).
 
 Invariants:
 
@@ -122,7 +122,7 @@ When a segment's refcount drops to zero, the owning handle invokes `backend->des
 
 ## View and rope operations
 
-The clone/release pair of a manual-refcount design is expressed as ordinary C++ value semantics; everything else is a small set of member operations ([cpp/core/include/libtracer/rope.hpp](https://github.com/avatarsd-llc/libtracer/blob/main/cpp/core/include/libtracer/rope.hpp)):
+The clone/release pair of a manual-refcount design is expressed as ordinary C++ value semantics; everything else is a small set of member operations ([cpp/core/include/libtracer/core/rope.hpp](https://github.com/avatarsd-llc/libtracer/blob/main/cpp/core/include/libtracer/core/rope.hpp)):
 
 ### Clone — copy the view
 
@@ -240,7 +240,7 @@ Given a view whose bytes hold an L2 TLV, the cast **validates** it in place. Bec
 std::expected<tr::wire::tlv_node_t, tr::wire::err_t> tlv = tr::wire::tlv_node_t::over(v);
 ```
 
-The cast is a `tlv_node_t::over` overload over the view — `over(v)` is exactly `over(v.bytes())` (`tlv_node_t::over`, [cpp/core/include/libtracer/frame.hpp](https://github.com/avatarsd-llc/libtracer/blob/main/cpp/core/include/libtracer/frame.hpp)): it **validates** the framing (minimum size, reserved-bit and type-`0x00` rejects, the `LL` length width, trailer sizing, CRC verification, and the receiver's decode-resource bound on nesting depth) and, on success, returns a node: the input span plus the root's header facts, with nothing built. The node, and every child its `children()` walk yields, **borrow** `v`'s bytes, so the view — and thus its refcounted segment (§refcount semantics) — must outlive the returned node. On malformed input it yields the `err_t` the grammar rejected with (`FRAME_TRUNCATED` / `FRAME_INVALID` / `FRAME_CRC_FAIL` / `TLV_NESTING_TOO_DEEP`).
+The cast is a `tlv_node_t::over` overload over the view — `over(v)` is exactly `over(v.bytes())` (`tlv_node_t::over`, [cpp/core/include/libtracer/core/frame.hpp](https://github.com/avatarsd-llc/libtracer/blob/main/cpp/core/include/libtracer/core/frame.hpp)): it **validates** the framing (minimum size, reserved-bit and type-`0x00` rejects, the `LL` length width, trailer sizing, CRC verification, and the receiver's decode-resource bound on nesting depth) and, on success, returns a node: the input span plus the root's header facts, with nothing built. The node, and every child its `children()` walk yields, **borrow** `v`'s bytes, so the view — and thus its refcounted segment (§refcount semantics) — must outlive the returned node. On malformed input it yields the `err_t` the grammar rejected with (`FRAME_TRUNCATED` / `FRAME_INVALID` / `FRAME_CRC_FAIL` / `TLV_NESTING_TOO_DEEP`).
 
 Nesting depth has no constant: `TLV_NESTING_TOO_DEEP` means "exceeds *this* receiver's decode resources", and a receiver's open-node budget is the bound (RFC-0006). An implementation that hardcodes a depth number will reject frames a conforming peer may legitimately send.
 
@@ -248,7 +248,7 @@ There is **no non-validating cast**. The receive path always validates, so a laz
 
 ### Rope-aware decode
 
-A flat (single-link) view decodes by reading its bytes directly. A multi-link rope does not have to be flattened first: the same header/trailer grammar reads through a link-walking cursor instead of a contiguous span (`rope_cursor_t`, [cpp/core/include/libtracer/rope_decode.hpp](https://github.com/avatarsd-llc/libtracer/blob/main/cpp/core/include/libtracer/rope_decode.hpp); [ADR-0048 — one wire grammar, chunk cursor, rope-aware decode](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0048-one-wire-grammar-chunk-cursor-rope-aware-decode.md) §1). A header or trailer that straddles a link boundary is stitched a byte at a time into a small bounded stack scratch — headers and trailers are small and bounded — and a payload the CRC must cover is fed to the CRC link by link. Payload spans stay zero-copy: a payload inside one link is a subview, a payload across links is a sub-rope.
+A flat (single-link) view decodes by reading its bytes directly. A multi-link rope does not have to be flattened first: the same header/trailer grammar reads through a link-walking cursor instead of a contiguous span (`rope_cursor_t`, [cpp/core/include/libtracer/core/rope_decode.hpp](https://github.com/avatarsd-llc/libtracer/blob/main/cpp/core/include/libtracer/core/rope_decode.hpp); [ADR-0048 — one wire grammar, chunk cursor, rope-aware decode](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0048-one-wire-grammar-chunk-cursor-rope-aware-decode.md) §1). A header or trailer that straddles a link boundary is stitched a byte at a time into a small bounded stack scratch — headers and trailers are small and bounded — and a payload the CRC must cover is fed to the CRC link by link. Payload spans stay zero-copy: a payload inside one link is a subview, a payload across links is a sub-rope.
 
 Two rope entry points exist, matching the two validation timings:
 
@@ -677,9 +677,9 @@ Two libtracer subscribers cloning a `view_pbuf` over the same `pbuf*` create two
 
 A scatter-gather-capable transport walks the rope at egress (zero-copy). A flat-buffer-only transport must materialize the spans into one contiguous buffer first (one copy).
 
-**Rule**: there is **no capability flag** — the choice is made by virtual dispatch, at the transport, and the caller never branches on it. The scatter-gather legs hand the rope's spans to the overload `transport_t::send(std::span<const std::span<const std::byte>>)`. A transport with native scatter-gather **overrides** it and writes the spans as one `sendmsg`/`writev` (`transport_udp`, `transport_tcp`, `transport_ws`, `transport_quic`, `transport_webtransport`); a flat-buffer-only transport — `transport_can`, and any embedder's — inherits the base-class default, which gathers the spans into one temporary and re-enters the contiguous `send`, paying exactly one copy ([`cpp/core/include/libtracer/transport.hpp:transport_t::send(std::span<const std::span<const std::byte>> iov)`](https://github.com/avatarsd-llc/libtracer/blob/main/cpp/core/include/libtracer/transport.hpp)). That default draws its temporary from the failable `block_source_t` seam and **drops** the frame on an exhausted heap rather than aborting a no-exceptions build (#477/#848) — the forward hot path reaches it.
+**Rule**: there is **no capability flag** — the choice is made by virtual dispatch, at the transport, and the caller never branches on it. The scatter-gather legs hand the rope's spans to the overload `transport_t::send(std::span<const std::span<const std::byte>>)`. A transport with native scatter-gather **overrides** it and writes the spans as one `sendmsg`/`writev` (`transport_udp`, `transport_tcp`, `transport_ws`, `transport_quic`, `transport_webtransport`); a flat-buffer-only transport — `transport_can`, and any embedder's — inherits the base-class default, which gathers the spans into one temporary and re-enters the contiguous `send`, paying exactly one copy ([`cpp/core/include/libtracer/core/transport.hpp:transport_t::send(std::span<const std::span<const std::byte>> iov)`](https://github.com/avatarsd-llc/libtracer/blob/main/cpp/core/include/libtracer/core/transport.hpp)). That default draws its temporary from the failable `block_source_t` seam and **drops** the frame on an exhausted heap rather than aborting a no-exceptions build (#477/#848) — the forward hot path reaches it.
 
-`rope_t::flatten()` is the caller-side spelling of the same copy; `rope_t::materialize` (`cpp/core/include/libtracer/rope.hpp`) hands back a single-link rope's link untouched and falls back to `flatten` only when the rope has more than one link. No delivery leg calls either: every delivery hands its spans to the scatter-gather overload. The *direct* flatten callers are all ingress/ownership-side (`cpp/core/src/tlv_view.cpp`, `cpp/core/src/op_resolve_view.cpp`).
+`rope_t::flatten()` is the caller-side spelling of the same copy; `rope_t::materialize` (`cpp/core/include/libtracer/core/rope.hpp`) hands back a single-link rope's link untouched and falls back to `flatten` only when the rope has more than one link. No delivery leg calls either: every delivery hands its spans to the scatter-gather overload. The *direct* flatten callers are all ingress/ownership-side (`cpp/core/src/tlv_view.cpp`, `cpp/core/src/op_resolve_view.cpp`).
 
 ### DMA cache-coherency races
 

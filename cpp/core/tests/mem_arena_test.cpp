@@ -17,7 +17,7 @@
  *     serves table blocks itself.
  */
 
-#include "libtracer/mem_arena.hpp"
+#include "libtracer/core/mem_arena.hpp"
 
 #include <array>
 #include <cstddef>
@@ -25,7 +25,7 @@
 #include <cstdio>
 #include <span>
 
-#include "libtracer/guard.hpp"
+#include "libtracer/core/guard.hpp"
 #include "test_support.hpp"
 
 namespace {

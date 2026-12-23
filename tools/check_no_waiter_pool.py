@@ -8,7 +8,7 @@ every target over one static table, ``std::__detail::__waiter_pool_base::_S_for(
 2,048 B of ``.bss`` on esp32c6. v0.22.0 grew a downstream esp32c6 image by exactly that when
 the ESP-IDF WS client's teardown drain and the shared egress module started waiting with
 ``std::atomic::wait``. libtracer parks through ``tr::park_wait`` / ``tr::park_wake``
-(``cpp/core/include/libtracer/park.hpp``) instead, and this check keeps the table from coming back.
+(``cpp/core/include/libtracer/core/park.hpp``) instead, and this check keeps the table from coming back.
 
 GCC 16 reworked those internals: the table is ``__waitable_state``, reached through
 ``__wait_impl`` / ``__notify_impl``. The check matches the names of both eras, so a toolchain

@@ -29,8 +29,8 @@
 #include <span>
 #include <type_traits>
 
-#include "libtracer/guard.hpp"
-#include "libtracer/mem_arena.hpp"
+#include "libtracer/core/guard.hpp"
+#include "libtracer/core/mem_arena.hpp"
 #include "libtracer/tracer.hpp"
 #include "sdkconfig.h"
 

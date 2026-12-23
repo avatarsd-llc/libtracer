@@ -135,15 +135,27 @@ option(LIBTRACER_SELF_HEAL_LINKS
 # SELECTS groups from it; it never names a cpp/core/src source itself.
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/libtracer_sources.cmake)
 
-# The required core (always compiled): L2/L3 wire codec + L0/L1 substrate + path + L4
-# graph runtime, plus the in-process loopback transport (dev/test, no dependencies; a
-# tracer.hpp umbrella member).
-add_library(libtracer STATIC ${LIBTRACER_SOURCES_REQUIRED})
+# The core module (#3251): L2/L3 wire codec + L0/L1 substrate + path + L4 graph runtime,
+# and with LIBTRACER_NET_PLANE the FWD routing plane (op_resolve, fwd_router). Its public
+# headers are <libtracer/core/...>; it holds no I/O and no platform code, which
+# tools/check_public_std.py gates. It links nothing but the std threads its sync policy
+# uses today.
+add_library(libtracer_core STATIC ${LIBTRACER_SOURCES_CORE})
+if(LIBTRACER_NET_PLANE)
+    target_sources(libtracer_core PRIVATE ${LIBTRACER_SOURCES_CORE_NET_PLANE})
+endif()
+add_library(libtracer::core ALIAS libtracer_core)
+
+# The library around core: the in-process loopback link and the static thread (always),
+# then the connection vertex, the links and their platform adapters as the options below
+# select them. It links core PUBLIC, so `libtracer::libtracer` is still the whole node.
+add_library(libtracer STATIC ${LIBTRACER_SOURCES_LINKS_BASE})
+target_link_libraries(libtracer PUBLIC libtracer_core)
 
 # The net/routing plane (LIBTRACER_NET_PLANE). The graph runtime above works without it
 # for a pure in-process node.
 if(LIBTRACER_NET_PLANE)
-    target_sources(libtracer PRIVATE ${LIBTRACER_SOURCES_NET_PLANE})
+    target_sources(libtracer PRIVATE ${LIBTRACER_SOURCES_NET_PLANE_LINK})
     # The S5 liveness engine (#1470) — see the option's own comment above.
     if(LIBTRACER_SELF_HEAL_LINKS)
         target_sources(libtracer PRIVATE ${LIBTRACER_SOURCES_SELF_HEAL_LINKS})
@@ -213,18 +225,20 @@ endif()
 # the installed package — one target spelling regardless of how libtracer was pulled in.
 add_library(libtracer::libtracer ALIAS libtracer)
 find_package(Threads REQUIRED)
-target_link_libraries(libtracer PUBLIC Threads::Threads)
-target_include_directories(libtracer PUBLIC
+target_link_libraries(libtracer_core PUBLIC Threads::Threads)
+target_include_directories(libtracer_core PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
     $<INSTALL_INTERFACE:include>
 )
-target_compile_features(libtracer PUBLIC cxx_std_23)
+target_compile_features(libtracer_core PUBLIC cxx_std_23)
 # The CMake target is `libtracer`, but the artifact ships as `libtracer.a` (not the
 # double-prefixed `liblibtracer.a`) so a non-CMake downstream links it with the
 # conventional `-ltracer`. CMake consumers use the imported `libtracer::libtracer`
 # target and are unaffected by the file name. (The ESP-IDF component archive stays
 # `liblibtracer.a` — that name is fixed by the IDF component build, a separate tree.)
 set_target_properties(libtracer PROPERTIES OUTPUT_NAME tracer)
+# Installed as `libtracer::core`, the same name the build tree's alias gives it.
+set_target_properties(libtracer_core PROPERTIES OUTPUT_NAME tracer_core EXPORT_NAME core)
 # -Werror=switch (MSVC C4062) is a HARD error, not a taste warning: the library carries
 # hand-written maps out of closed enums — status_t -> wire::err_t at the L4->wire cast point
 # (op_resolve_walk.hpp), status_t -> its wire name (status.hpp) — and those switches are the
@@ -233,14 +247,16 @@ set_target_properties(libtracer PROPERTIES OUTPUT_NAME tracer)
 # red build here rather than a mislabelled error code on the wire at a peer (#876). Promoted
 # per switch, not blanket -Werror: a warning that has no wire consequence still must not fail
 # a build on a toolchain nobody has tried yet.
-if(MSVC)
-    target_compile_options(libtracer PRIVATE /W4 /we4062)
-else()
-    target_compile_options(libtracer PRIVATE -Wall -Wextra -Werror=switch)
-endif()
+foreach(_libtracer_target libtracer_core libtracer)
+    if(MSVC)
+        target_compile_options(${_libtracer_target} PRIVATE /W4 /we4062)
+    else()
+        target_compile_options(${_libtracer_target} PRIVATE -Wall -Wextra -Werror=switch)
+    endif()
+endforeach()
 
-# ---- libtracer/config.hpp — per-target build configuration as plain C++ (ADR-0068) ----
-# The defaults are C++ literals in include/libtracer/config.hpp and the build system does not
+# ---- libtracer/core/config.hpp — per-target build configuration as plain C++ (ADR-0068) ----
+# The defaults are C++ literals in include/libtracer/core/config.hpp and the build system does not
 # spell them at all. A target with non-default knobs supplies a `libtracer/config_override.hpp`
 # fragment earlier on the include path; config.hpp picks it up and uses the `config_t` it binds.
 # One file per build ⇒ every TU agrees ⇒ no per-TU -D ODR hazard, which is the property the
@@ -380,7 +396,7 @@ if(LIBTRACER_INSTALL)
     include(GNUInstallDirs)
     include(CMakePackageConfigHelpers)
 
-    install(TARGETS libtracer
+    install(TARGETS libtracer_core libtracer
         EXPORT libtracerTargets
         ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
         LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
@@ -454,7 +470,7 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR
     # link modules (kBusLinks, kSelfHealLinks) whose TUs the options above compile. Listed FIRST, so it
     # also sits ahead of a fragment the build supplies — and yields to that one by
     # `#include_next` (see the fragment), never shadowing the configuration a CI leg tests.
-    target_include_directories(libtracer BEFORE PUBLIC
+    target_include_directories(libtracer_core BEFORE PUBLIC
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/tests/instrumented>)
     add_subdirectory(tests)
 endif()

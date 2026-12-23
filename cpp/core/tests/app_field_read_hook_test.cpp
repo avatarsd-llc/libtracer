@@ -38,8 +38,8 @@
 #include <vector>
 
 #include "fwd_frame_builder.hpp"
+#include "libtracer/core/tlv_emit.hpp"
 #include "libtracer/loopback.hpp"
-#include "libtracer/tlv_emit.hpp"
 #include "libtracer/tracer.hpp"
 #include "test_support.hpp"
 #include "test_values.hpp"

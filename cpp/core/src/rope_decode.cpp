@@ -3,7 +3,7 @@
  * SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
  */
 
-#include "libtracer/rope_decode.hpp"
+#include "libtracer/core/rope_decode.hpp"
 
 #include <array>
 #include <memory_resource>

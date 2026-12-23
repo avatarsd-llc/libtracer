@@ -18,7 +18,7 @@
 
 #include "driver/gpio.h"
 #include "freertos/task.h"
-#include "libtracer/wait.hpp"
+#include "libtracer/core/wait.hpp"
 
 namespace tr::net {
 

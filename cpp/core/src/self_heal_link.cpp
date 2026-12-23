@@ -16,10 +16,10 @@
 #include <optional>
 #include <utility>
 
-#include "libtracer/frame.hpp"
-#include "libtracer/park.hpp"
-#include "libtracer/sync.hpp"
-#include "libtracer/wait.hpp"
+#include "libtracer/core/frame.hpp"
+#include "libtracer/core/park.hpp"
+#include "libtracer/core/sync.hpp"
+#include "libtracer/core/wait.hpp"
 
 namespace tr::net {
 

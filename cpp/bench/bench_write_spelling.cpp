@@ -48,10 +48,10 @@
 
 #include "bench_common.hpp"
 #include "instr_count.hpp"
-#include "libtracer/frame.hpp"
-#include "libtracer/path_pair.hpp"
-#include "libtracer/security_acl.hpp"
-#include "libtracer/tlv_emit.hpp"
+#include "libtracer/core/frame.hpp"
+#include "libtracer/core/path_pair.hpp"
+#include "libtracer/core/security_acl.hpp"
+#include "libtracer/core/tlv_emit.hpp"
 #include "libtracer/tracer.hpp"
 
 namespace {

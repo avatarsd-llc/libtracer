@@ -54,7 +54,7 @@
       "ccn": [
         18
       ],
-      "file": "cpp/core/include/libtracer/vertex.hpp"
+      "file": "cpp/core/include/libtracer/core/vertex.hpp"
     },
     "tr::net::can_transport_factory": {
       "ccn": [
@@ -84,7 +84,7 @@
       "ccn": [
         18
       ],
-      "file": "cpp/core/include/libtracer/fwd_frame_view.hpp"
+      "file": "cpp/core/include/libtracer/core/fwd_frame_view.hpp"
     },
     "tr::net::transport_vertex_t::make_connection_locked": {
       "ccn": [
@@ -108,25 +108,25 @@
       "ccn": [
         16
       ],
-      "file": "cpp/core/include/libtracer/error.hpp"
+      "file": "cpp/core/include/libtracer/core/error.hpp"
     },
     "tr::wire::err_path": {
       "ccn": [
         16
       ],
-      "file": "cpp/core/include/libtracer/error.hpp"
+      "file": "cpp/core/include/libtracer/core/error.hpp"
     },
     "tr::wire::err_severity": {
       "ccn": [
         16
       ],
-      "file": "cpp/core/include/libtracer/error.hpp"
+      "file": "cpp/core/include/libtracer/core/error.hpp"
     },
     "tr::wire::grammar::parse_header": {
       "ccn": [
         20
       ],
-      "file": "cpp/core/include/libtracer/grammar.hpp"
+      "file": "cpp/core/include/libtracer/core/grammar.hpp"
     }
   },
   "lizard": "1.24.0"

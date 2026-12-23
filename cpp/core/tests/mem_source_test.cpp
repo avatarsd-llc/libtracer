@@ -15,7 +15,7 @@
  * dynamic initialization.
  */
 
-#include "libtracer/mem_source.hpp"
+#include "libtracer/core/mem_source.hpp"
 
 #include <cstdint>
 #include <cstdio>
@@ -25,7 +25,7 @@
 #include <span>
 #include <type_traits>
 
-#include "libtracer/graph.hpp"
+#include "libtracer/core/graph.hpp"
 #include "test_support.hpp"
 
 // ASan/TSan intercept `operator new` and treat a request past their allocator cap

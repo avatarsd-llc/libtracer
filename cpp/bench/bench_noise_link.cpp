@@ -41,11 +41,11 @@
 #include <vector>
 
 #include "bench_common.hpp"
-#include "libtracer/batch.hpp"
-#include "libtracer/frame.hpp"
-#include "libtracer/mem_borrowed.hpp"
-#include "libtracer/rope.hpp"
-#include "libtracer/tlv_emit.hpp"
+#include "libtracer/core/batch.hpp"
+#include "libtracer/core/frame.hpp"
+#include "libtracer/core/mem_borrowed.hpp"
+#include "libtracer/core/rope.hpp"
+#include "libtracer/core/tlv_emit.hpp"
 #include "libtracer/transport_udp.hpp"
 #include "link_harness.hpp"
 

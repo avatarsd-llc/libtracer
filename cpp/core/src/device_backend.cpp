@@ -19,9 +19,9 @@
 #include <cstddef>
 #include <span>
 
-#include "libtracer/backend.hpp"
-#include "libtracer/config.hpp"
-#include "libtracer/segment.hpp"
+#include "libtracer/core/backend.hpp"
+#include "libtracer/core/config.hpp"
+#include "libtracer/core/segment.hpp"
 
 namespace tr::mem {
 

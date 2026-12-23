@@ -35,7 +35,7 @@
 #include <mutex>
 #include <thread>
 
-#include "libtracer/lkv_slot.hpp"
+#include "libtracer/core/lkv_slot.hpp"
 #include "test_support.hpp"
 
 namespace {

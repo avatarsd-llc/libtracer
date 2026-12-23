@@ -51,8 +51,8 @@
 
 #include "libtracer/builtin_transports.hpp"
 #include "libtracer/conn_spec.hpp"
-#include "libtracer/mem_slab_pool.hpp"
-#include "libtracer/mem_source_backend.hpp"
+#include "libtracer/core/mem_slab_pool.hpp"
+#include "libtracer/core/mem_source_backend.hpp"
 #include "libtracer/tracer.hpp"
 #include "libtracer/transport_ws.hpp"
 #include "transport_vertex_test_access.hpp"

@@ -3,7 +3,7 @@
 //
 // The path object (RFC-0030 §5) and the host-API doors that take one.
 
-#include "libtracer/path_object.hpp"
+#include "libtracer/core/path_object.hpp"
 
 #include <algorithm>
 #include <cstring>
@@ -13,10 +13,10 @@
 #include <string_view>
 #include <utility>
 
-#include "libtracer/graph.hpp"
-#include "libtracer/guard.hpp"
-#include "libtracer/packed_path.hpp"
-#include "libtracer/path.hpp"
+#include "libtracer/core/graph.hpp"
+#include "libtracer/core/guard.hpp"
+#include "libtracer/core/packed_path.hpp"
+#include "libtracer/core/path.hpp"
 
 namespace tr::graph {
 

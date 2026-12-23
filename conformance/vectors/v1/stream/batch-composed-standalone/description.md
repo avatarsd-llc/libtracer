@@ -22,7 +22,7 @@ one value and swapped in through the ordinary atomic LKV publish, after which th
 the app's decision, on the app's side of the API.
 
 **Composition is a rope append, not a serialization.** The reference helper
-(`tr::wire::compose_batch`, `cpp/core/include/libtracer/batch.hpp`) allocates exactly **one** small
+(`tr::wire::compose_batch`, `cpp/core/include/libtracer/core/batch.hpp`) allocates exactly **one** small
 owned segment — the 30 head bytes above the first sample frame: the record header, the `TIME`
 base child and the packed offset child — and ropes the app's existing sample segments on behind
 it as refcounted links. The 18 bytes of sample payload are never read, moved or duplicated. That

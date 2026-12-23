@@ -3,7 +3,7 @@
  * SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
  */
 
-#include "libtracer/tlv_view.hpp"
+#include "libtracer/core/tlv_view.hpp"
 
 #include <algorithm>
 #include <cstddef>

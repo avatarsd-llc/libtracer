@@ -55,8 +55,8 @@
 #include <string_view>
 #include <vector>
 
-#include "libtracer/mem_source.hpp"
-#include "libtracer/mem_source_backend.hpp"
+#include "libtracer/core/mem_source.hpp"
+#include "libtracer/core/mem_source_backend.hpp"
 #include "libtracer/tracer.hpp"
 #include "test_support.hpp"
 

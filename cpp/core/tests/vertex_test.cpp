@@ -19,7 +19,7 @@
  * `vertex_handle_t`, plus `qos_policy_test.cpp` §5.1/§5.2 for the per-subscriber latch ablation.
  */
 
-#include "libtracer/vertex.hpp"
+#include "libtracer/core/vertex.hpp"
 
 #include <array>
 #include <atomic>
@@ -34,7 +34,7 @@
 #include <thread>
 #include <vector>
 
-#include "libtracer/view.hpp"
+#include "libtracer/core/view.hpp"
 #include "test_await.hpp"
 #include "test_support.hpp"
 

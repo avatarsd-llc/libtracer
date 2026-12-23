@@ -13,7 +13,7 @@
 #include <atomic>
 #include <utility>
 
-#include "libtracer/value.hpp"
+#include "libtracer/core/value.hpp"
 
 namespace tr::graph {
 

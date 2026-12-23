@@ -24,8 +24,8 @@
 #include <string_view>
 #include <vector>
 
-#include "libtracer/packed_path.hpp"
-#include "libtracer/tlv_emit.hpp"
+#include "libtracer/core/packed_path.hpp"
+#include "libtracer/core/tlv_emit.hpp"
 
 namespace tr::net {
 

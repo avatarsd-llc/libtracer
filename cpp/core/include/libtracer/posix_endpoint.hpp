@@ -37,16 +37,16 @@
 #include <type_traits>
 #include <utility>
 
+#include "libtracer/core/function_ref.hpp"
+#include "libtracer/core/inline_fn.hpp"
+#include "libtracer/core/iov_table.hpp"
+#include "libtracer/core/mem_heap.hpp"
+#include "libtracer/core/mem_poly_ptr.hpp"
+#include "libtracer/core/sync.hpp"
+#include "libtracer/core/transport.hpp"
+#include "libtracer/core/wait.hpp"
 #include "libtracer/egress.hpp"
 #include "libtracer/frame_ingress.hpp"
-#include "libtracer/function_ref.hpp"
-#include "libtracer/inline_fn.hpp"
-#include "libtracer/iov_table.hpp"
-#include "libtracer/mem_heap.hpp"
-#include "libtracer/mem_poly_ptr.hpp"
-#include "libtracer/sync.hpp"
-#include "libtracer/transport.hpp"
-#include "libtracer/wait.hpp"
 
 /** @brief The POSIX scatter-gather descriptor (`<sys/uio.h>`), forward-declared
  *         so this header need not pull the system socket headers in. */

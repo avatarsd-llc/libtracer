@@ -51,9 +51,9 @@ This RFC adds a **second, optional normative path form** and changes nothing abo
   **derived** in §4.4, in the discipline [RFC-0023](0023-path-segment-cap-repriced-32-to-255.md)
   set: *from the wire's own widths and the RAM record, not chosen.*
 - Validation is **existing machinery**: a bounds check into the pinned, pointer-stable,
-  insert-only vertex map (`cpp/core/include/libtracer/graph.hpp:60`) plus a compare against the
-  validate-on-use stamps that already exist (`cpp/core/include/libtracer/graph.hpp:371`,
-  `cpp/core/include/libtracer/child_registry.hpp:266-268`). A failed validation **never mis-routes**:
+  insert-only vertex map (`cpp/core/include/libtracer/core/graph.hpp:60`) plus a compare against the
+  validate-on-use stamps that already exist (`cpp/core/include/libtracer/core/graph.hpp:371`,
+  `cpp/core/include/libtracer/core/child_registry.hpp:266-268`). A failed validation **never mis-routes**:
   drop, NACK with the failing hop index, and the origin re-resolves canonically and re-mints.
 - Binding is minted **in-band, in the reply of an ordinary canonical op**, with **zero added
   request bytes** (§7.5). No handshake, no registry, no per-hop table.
@@ -325,9 +325,9 @@ The index addresses the pinned, insert-only vertex map. Its width is bounded by 
 vertices can physically exist**, so the derivation is a RAM floor:
 
 - The smallest vertex costs `sizeof(vertex_t)`, gated at **80 B on rv32**
-  (`cpp/core/include/libtracer/config.hpp:188`) and **120 B on a 64-bit host**
-  (`cpp/core/include/libtracer/config.hpp:176`), enforced at compile time
-  (`cpp/core/include/libtracer/vertex.hpp:2944`, `:2947`).
+  (`cpp/core/include/libtracer/core/config.hpp:188`) and **120 B on a 64-bit host**
+  (`cpp/core/include/libtracer/core/config.hpp:176`), enforced at compile time
+  (`cpp/core/include/libtracer/core/vertex.hpp:2944`, `:2947`).
   [ADR-0070](../../adr/0070-configuration-is-a-named-traits-type.md):41 records that rv32 sits at
   *exactly* 80 with zero headroom — so 80 is a floor, not a budget.
 - Add the index slot itself: one pointer, 4 B on rv32, 8 B on a host (§6.4).
@@ -354,8 +354,8 @@ The generation is the **anti-mis-route guard** — the only thing standing betwe
 and a delivery into whatever now occupies that slot. Its width is not a space decision.
 
 1. **It is the width of the stamp that already exists.** `graph_t::retire_generation` returns
-   `std::uint32_t` (`cpp/core/include/libtracer/graph.hpp:371`); `child_registry_t::mount_generation`
-   likewise (`cpp/core/include/libtracer/child_registry.hpp:285`). A narrower wire field would be a
+   `std::uint32_t` (`cpp/core/include/libtracer/core/graph.hpp:371`); `child_registry_t::mount_generation`
+   likewise (`cpp/core/include/libtracer/core/child_registry.hpp:285`). A narrower wire field would be a
    **truncating** conversion of a live counter — aliasing every 2^width retires by construction,
    with no code anywhere doing anything wrong.
 2. **Wrap arithmetic.** A `u16` generation wraps after **65 536** retires. A dynamic controller
@@ -397,7 +397,7 @@ Little-endian, both fields. This is not a choice: `docs/reference/01-data-format
   forge primitive handed to whoever can put bytes on a link. An index is checkable against a
   cardinality the receiver knows. The reference implementation already refuses this shape
   internally, for the weaker in-process case: `vertex_handle_t` "exposes no `operator*` or
-  raw-pointer accessor" (`cpp/core/include/libtracer/graph.hpp:58-59`); putting on the wire what is
+  raw-pointer accessor" (`cpp/core/include/libtracer/core/graph.hpp:58-59`); putting on the wire what is
   not exposed to a local caller is not arguable. It is also 8 B on a host where 4 suffices.
 - **A globally unique vertex id (UUID / node-key + local id).** Rejected as a *different design*:
   it would need a mint authority, a resolution table at every hop, and a global namespace — three
@@ -411,11 +411,11 @@ Little-endian, both fields. This is not a choice: `docs/reference/01-data-format
 On receipt of a `PATH_REF`-addressed op, a host reads element 0 and:
 
 1. **Bounds-check** `index` against its vertex-map cardinality. The map is *pinned,
-   pointer-stable, insert-only* — `cpp/core/include/libtracer/graph.hpp:60`, and ADR-0057's
+   pointer-stable, insert-only* — `cpp/core/include/libtracer/core/graph.hpp:60`, and ADR-0057's
    never-freed rule (`graph.hpp:113`) — so an in-range index always names a live allocation and
    the deref itself cannot fault. Out of range ⇒ **reject** (§5.3).
 2. **Compare the generation** against `graph_t::retire_generation(vh)`
-   (`cpp/core/include/libtracer/graph.hpp:371`). Mismatch ⇒ **reject**. That doc comment already
+   (`cpp/core/include/libtracer/core/graph.hpp:371`). Mismatch ⇒ **reject**. That doc comment already
    states the contract this RFC leans on verbatim: a holder "records this alongside it and
    re-reads it before use: a mismatch means the path was retired (and possibly re-created for a
    DIFFERENT owner) since the resolution, so the cached answer must be discarded rather than
@@ -431,7 +431,7 @@ valid again by waiting.
 
 ### 5.2 The three stamps, and which one the wire carries
 
-`cpp/core/include/libtracer/child_registry.hpp:266-268` states the set: the mount-shape generation is
+`cpp/core/include/libtracer/core/child_registry.hpp:266-268` states the set: the mount-shape generation is
 "the third validate-on-use stamp, beside `graph_t::retire_generation` (a revived vertex) and the
 slot tombstone (a departed link)". All three remain in force under this RFC; the division is:
 
@@ -555,7 +555,7 @@ two silent misroutes shipped because no test used the production wiring.
 This RFC adds **no wire registry and no per-hop route table**. It does require one node-local
 structure that does not exist today, and the RFC would be dishonest not to name it:
 `graph.hpp:60`'s "vertex map" is *described* as a map but *stored* as the ADR-0057 composite
-vertex tree (`cpp/core/include/libtracer/graph.hpp:1402-1413`) — a tree of non-moving `unique_ptr`
+vertex tree (`cpp/core/include/libtracer/core/graph.hpp:1402-1413`) — a tree of non-moving `unique_ptr`
 allocations with no dense index. A **dense, append-only `vector<vertex_t*>`**, one slot appended
 per registration, is therefore required to give an index meaning.
 
@@ -637,7 +637,7 @@ Four spellings exist. Each contradicts something already incorporated:
 - **(a) `src` becomes a `PATH_REF` on the request.** Refused by the incorporated hop rules
   themselves: `v1.md` §3 states that a forwarding host "shrinks the `dst` by exactly that element
   while **`src` accumulates canonically**". The reference core enforces it and records why —
-  `cpp/core/include/libtracer/fwd_frame_view.hpp:1150-1153`: this hop grows `src` by its inbound mount,
+  `cpp/core/include/libtracer/core/fwd_frame_view.hpp:1150-1153`: this hop grows `src` by its inbound mount,
   and "a mount NAME prepended into a fixed-stride record array is not a longer route, it is a
   corrupt one." It also destroys the property §5.3 and §9.3 rest on. The origin's fallback works
   because the origin still holds the canonical original; the *holder of a return route* holds no
@@ -778,7 +778,7 @@ so the waiver's revert trigger has not fired). The normative content, in full:
   mint gate and the §6.2 re-check apply unchanged. The origin's frame is still bit-identical —
   the `fwd/fwd-mint-request` vector's bytes stand, again. Only the discriminant moves.
 - **What it costs: nothing.** A hop reading the tail already compares each child's type byte
-  (`peek_trailing_mint`, `cpp/core/include/libtracer/fwd_frame_view.hpp`), so a different constant is
+  (`peek_trailing_mint`, `cpp/core/include/libtracer/core/fwd_frame_view.hpp`), so a different constant is
   the **same instruction** — no cursor read, no body peek, no wire byte. `0x15` was taken
   adjacent to `0x14` deliberately: the codec's per-TLV shape gate ("is this an element array")
   stays ONE masked compare rather than a two-code disjunction, on a path every TLV of every
@@ -888,18 +888,18 @@ until 2026-08-14, and that is still exactly true of the origin's frame; the reve
 flag in the **existing `op` byte**, not a new child and not a TLV option bit.
 
 - It cannot be a TLV `opt` bit: all six defined bits are assigned (`opt_t`,
-  `cpp/core/include/libtracer/tlv.hpp:59-65`) and bits 7 and 0 are reserved-MUST-be-zero, with a set
+  `cpp/core/include/libtracer/core/tlv.hpp:59-65`) and bits 7 and 0 are reserved-MUST-be-zero, with a set
   reserved bit making the frame `tr::frame::invalid`
-  (`cpp/core/include/libtracer/tlv.hpp:66-72`). There is no free option bit and this RFC does not take
+  (`cpp/core/include/libtracer/core/tlv.hpp:66-72`). There is no free option bit and this RFC does not take
   a reserved one.
 - `FWD`'s first child is `VALUE op`, a `u8` carrying `READ=0, WRITE=1, AWAIT=2, REPLY=3`
-  (RFC-0004 §B; `cpp/core/include/libtracer/op_resolve.hpp:42-43`) — **two bits of four in use, six
+  (RFC-0004 §B; `cpp/core/include/libtracer/core/op_resolve.hpp:42-43`) — **two bits of four in use, six
   free.** The flag takes **bit 7**, and this RFC adds the masking rule that makes that safe:
   **the opcode is `op & 0x3F`; bits 7–6 are flags.**
 - **Cost: 0 bytes.** The alternative — a dedicated presence child — costs a 4-byte TLV header
   (plus a body byte if it carries anything) to express one bit, so it is not in the format.
 - **Compatibility is not free, and is stated rather than hidden.** Today `peek_fwd_op` casts the
-  raw byte straight to `fwd_op_t` (`cpp/core/include/libtracer/fwd_frame_view.hpp:628-633`), so a
+  raw byte straight to `fwd_op_t` (`cpp/core/include/libtracer/core/fwd_frame_view.hpp:628-633`), so a
   pre-amendment peer sees an unknown opcode and rejects — a clean error, not a mis-execution, but
   an error. §9.3 makes the masking rule normative for every forwarder; until it is deployed, a
   bind request to an unknown peer costs one failed op.
@@ -1073,7 +1073,7 @@ mirror of the reply's mint rebuild, and the producer-side validation
 
 ### 9.5 Code, after acceptance
 
-`cpp/core/include/libtracer/tlv.hpp` (`type_t::PATH_REF = 0x14`), the dense index vector (§6.4), the
+`cpp/core/include/libtracer/core/tlv.hpp` (`type_t::PATH_REF = 0x14`), the dense index vector (§6.4), the
 element codec, the `path_t` binding slot (§7.4), the forwarder's bound-form branch beside
 `resolve_mount_at`, and the NACK. Bindings (`rust`, `typescript`) and the
 Wireshark dissector (`tools/wireshark/libtracer.lua`) follow. Public-header changes go in
@@ -1105,7 +1105,7 @@ Wireshark dissector (`tools/wireshark/libtracer.lua`) follow. Public-header chan
 - **[RFC-0019](0019-path-depth-bounded-by-bytes.md) / [RFC-0023](0023-path-segment-cap-repriced-32-to-255.md)
   byte bounds** — `PATH_REF` is bounded by **hop count**, not segment count, and derives its own
   bound in §4.3 (normative ≤ 255 elements / 2040 B; reachable ≤ 69 today, ≤ 171 packed).
-  `kMaxSegments` and `kMaxPathBytes` (`cpp/core/include/libtracer/path.hpp:35`, `:33`) are untouched
+  `kMaxSegments` and `kMaxPathBytes` (`cpp/core/include/libtracer/core/path.hpp:35`, `:33`) are untouched
   and continue to govern the canonical form alone.
 
 ## 11. `CONTEXT.md`
@@ -1133,7 +1133,7 @@ Element shapes are in §4.5. Design-level rejections:
 - **A per-hop route cache keyed on canonical bytes.** Rejected: it is the ADR-0062 reverse-index
   shape twice refused — "it moves work onto the control plane's lock to serve the minority flow,
   and it is a SECOND invalidation mechanism beside one that works"
-  (`cpp/core/include/libtracer/child_registry.hpp:281-283`).
+  (`cpp/core/include/libtracer/core/child_registry.hpp:281-283`).
 - **A negotiated capability for bound-path support.** Rejected for minimalism: v1 has no
   capability negotiation and deliberately so (`CONTEXT.md` §Capability negotiation, ADR-0013). The
   fallback in §9.3 is a closed-form local decision needing no negotiation — try bound, take the

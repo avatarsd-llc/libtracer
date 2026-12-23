@@ -3,7 +3,7 @@
  * SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
  */
 
-#include "libtracer/frame.hpp"
+#include "libtracer/core/frame.hpp"
 
 #include <algorithm>
 #include <array>
@@ -11,12 +11,12 @@
 #include <utility>
 #include <vector>
 
-#include "libtracer/byteorder.hpp"
-#include "libtracer/crc.hpp"
-#include "libtracer/grammar.hpp"
-#include "libtracer/packed_path.hpp"
-#include "libtracer/path_ref.hpp"
-#include "libtracer/tlv_emit.hpp"
+#include "libtracer/core/byteorder.hpp"
+#include "libtracer/core/crc.hpp"
+#include "libtracer/core/grammar.hpp"
+#include "libtracer/core/packed_path.hpp"
+#include "libtracer/core/path_ref.hpp"
+#include "libtracer/core/tlv_emit.hpp"
 
 namespace tr::wire {
 namespace {

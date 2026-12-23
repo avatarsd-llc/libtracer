@@ -17,7 +17,7 @@
 #include <atomic>
 #include <cstddef>
 
-#include "libtracer/mem_source.hpp"
+#include "libtracer/core/mem_source.hpp"
 
 /** @brief A heap-backed source that refuses while @ref refusing is set. */
 class gated_source_t final : public tr::mem::block_source_t {

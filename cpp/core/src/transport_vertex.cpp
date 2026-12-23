@@ -17,17 +17,17 @@
 #include <utility>
 
 #include "libtracer/builtin_transports.hpp"
-#include "libtracer/byteorder.hpp"
-#include "libtracer/config_reader.hpp"
-#include "libtracer/fwd_router.hpp"
-#include "libtracer/key_view.hpp"
-#include "libtracer/mem_heap.hpp"
-#include "libtracer/packed_path.hpp"
-#include "libtracer/park.hpp"
-#include "libtracer/path.hpp"
+#include "libtracer/core/byteorder.hpp"
+#include "libtracer/core/config_reader.hpp"
+#include "libtracer/core/fwd_router.hpp"
+#include "libtracer/core/key_view.hpp"
+#include "libtracer/core/mem_heap.hpp"
+#include "libtracer/core/packed_path.hpp"
+#include "libtracer/core/park.hpp"
+#include "libtracer/core/path.hpp"
+#include "libtracer/core/tlv_emit.hpp"
+#include "libtracer/core/wait.hpp"
 #include "libtracer/self_heal_link.hpp"
-#include "libtracer/tlv_emit.hpp"
-#include "libtracer/wait.hpp"
 
 namespace tr::net {
 

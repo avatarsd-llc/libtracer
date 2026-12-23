@@ -488,7 +488,7 @@ menu "libtracer"
             multi-core default stays 16.
 
             The value is delivered as the ordinary constexpr
-            tr::graph::kVertexLockStripes in a generated <libtracer/config.hpp>
+            tr::graph::kVertexLockStripes in a generated <libtracer/core/config.hpp>
             (ADR-0068) that shadows the checked-in default for every translation
             unit of the build — one shared header, so the stripe table's size can
             never diverge across TUs. (On ESP-IDF the table itself is a guarded

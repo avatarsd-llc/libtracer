@@ -52,7 +52,7 @@
 #include <thread>
 #include <vector>
 
-#include "libtracer/mem_heap.hpp"
+#include "libtracer/core/mem_heap.hpp"
 #include "libtracer/transport_ws.hpp"
 #include "libtracer/ws.hpp"
 

@@ -44,7 +44,7 @@
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
-#include "libtracer/mem_pool.hpp"
+#include "libtracer/core/mem_pool.hpp"
 #include "libtracer_esp/critical_guard.hpp"
 
 namespace tr::esp {

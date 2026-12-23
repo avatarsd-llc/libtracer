@@ -10,7 +10,7 @@
  * short-span zero-extension tolerance, width truncation, constexpr-ness).
  */
 
-#include "libtracer/byteorder.hpp"
+#include "libtracer/core/byteorder.hpp"
 
 #include <array>
 #include <cstdint>
@@ -19,7 +19,7 @@
 #include <span>
 #include <vector>
 
-#include "libtracer/mem_source.hpp"
+#include "libtracer/core/mem_source.hpp"
 #include "test_support.hpp"
 
 namespace {

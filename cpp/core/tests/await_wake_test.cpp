@@ -30,8 +30,8 @@
 #include <vector>
 
 #include "graph_sinks.hpp"
-#include "libtracer/guard.hpp"
-#include "libtracer/guard_mutex.hpp"
+#include "libtracer/core/guard.hpp"
+#include "libtracer/core/guard_mutex.hpp"
 #include "libtracer/tracer.hpp"
 #include "test_await.hpp"
 #include "test_support.hpp"

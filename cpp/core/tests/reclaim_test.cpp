@@ -48,7 +48,7 @@
  * they exercise and cannot detect them.
  */
 
-#include "libtracer/reclaim.hpp"
+#include "libtracer/core/reclaim.hpp"
 
 #include <atomic>
 #include <cstdint>
@@ -57,7 +57,7 @@
 #include <thread>
 #include <vector>
 
-#include "libtracer/tlv_emit.hpp"
+#include "libtracer/core/tlv_emit.hpp"
 #include "libtracer/tracer.hpp"
 #include "test_support.hpp"
 

@@ -820,6 +820,14 @@ jobs:
             -DLIBTRACER_TRANSPORT_WS=OFF -DLIBTRACER_TRANSPORT_CAN=OFF
           cmake --build cpp/core/build-minimal --parallel "$BUILD_JOBS"
           ctest --test-dir cpp/core/build-minimal --output-on-failure
+      - name: The core module builds and passes alone (#3251)
+        # Builds `libtracer_core` and the tests that link only it, never the library around
+        # it, then runs exactly those (ctest label `core`). A core change that starts to need
+        # a link or platform module fails to link here.
+        run: |
+          cmake -S cpp/core -B cpp/core/build-core-alone -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          cmake --build cpp/core/build-core-alone --target libtracer_core_tests --parallel "$BUILD_JOBS"
+          ctest --test-dir cpp/core/build-core-alone -L core --output-on-failure
       - name: Compiler cache statistics (this job)
         # Hit rate of THIS job only: the stats log is per-job, the cache's own counters
         # are shared by every runner. Absent on the hosted route (no `/ccache`).
@@ -2033,17 +2041,19 @@ jobs:
             exit 1
           fi
           echo "checking: $(echo $hooks)"
-          if nm -C cpp/core/build-install/libtracer.a | grep -wF "$hooks"; then
-            echo "ERROR: a fault-injection hook is still in the default libtracer.a" >&2
+          if nm -C cpp/core/build-install/libtracer_core.a cpp/core/build-install/libtracer.a \
+               | grep -wF "$hooks"; then
+            echo "ERROR: a fault-injection hook is still in the default archives" >&2
             exit 1
           fi
-          echo "ok: no fault-injection hook in the default libtracer.a"
+          echo "ok: no fault-injection hook in libtracer_core.a or libtracer.a"
       - name: Consume via find_package(libtracer)
         run: |
           cmake -S cpp/tests/packaging -B "${RUNNER_TEMP}/consumer" \
             -DCMAKE_PREFIX_PATH="${RUNNER_TEMP}/prefix"
           cmake --build "${RUNNER_TEMP}/consumer" --parallel "$BUILD_JOBS"
           "${RUNNER_TEMP}/consumer/app"
+          "${RUNNER_TEMP}/consumer/core_app"
       - name: Compiler cache statistics (this job)
         # Hit rate of THIS job only: the stats log is per-job, the cache's own counters
         # are shared by every runner. Absent on the hosted route (no `/ccache`).

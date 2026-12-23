@@ -25,9 +25,9 @@
 #include <string>
 #include <vector>
 
-#include "libtracer/config.hpp"
+#include "libtracer/core/config.hpp"
+#include "libtracer/core/vertex.hpp"
 #include "libtracer/tracer.hpp"
-#include "libtracer/vertex.hpp"
 #include "test_support.hpp"
 #include "test_values.hpp"
 

@@ -175,7 +175,7 @@ With a subject resolver installed, `acl_allows` — and therefore the resolver
 callback — runs **O(nodes) times per composed read under the shared map lock**
 (`map_mutex_`). A resolver MUST NOT re-enter graph mutation APIs from that callback
 (self-deadlock); see the contract note on `graph_t::read_subtree_folded`
-(`cpp/core/include/libtracer/graph.hpp`).
+(`cpp/core/include/libtracer/core/graph.hpp`).
 
 ### E. Non-goals
 
@@ -274,7 +274,7 @@ implementation changes; only the justification is corrected, and the corrected o
 survives `kMaxSegments` being lifted.
 
 Corrected at the two inheriting code sites that carried the same sentence:
-`cpp/core/include/libtracer/graph.hpp` (`parse_branch_node`'s contract) and `cpp/core/src/graph.cpp`
+`cpp/core/include/libtracer/core/graph.hpp` (`parse_branch_node`'s contract) and `cpp/core/src/graph.cpp`
 (pass 1 of the composed read).
 
 **No normative requirement changes**, and the wire surface is untouched — hence an erratum per
@@ -323,7 +323,7 @@ bullets):
   decoder MUST accept the zero-child-record shape.
 
 Corrected alongside at the code sites that carry the same contract:
-`cpp/core/include/libtracer/vertex.hpp` (`has_registered_child`'s "either side" weakening
+`cpp/core/include/libtracer/core/vertex.hpp` (`has_registered_child`'s "either side" weakening
 gains the matching sentence) and the tests —
 `cpp/core/tests/read_fork_test.cpp` now **classifies** every free-running read of the racing
 harness (the root-only compose is counted and accepted; any other unexpected shape

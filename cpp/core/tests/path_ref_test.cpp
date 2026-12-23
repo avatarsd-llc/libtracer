@@ -22,7 +22,7 @@
  * the frames are spelled by the test-only `emit_retired_path_ref`.
  */
 
-#include "libtracer/path_ref.hpp"
+#include "libtracer/core/path_ref.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -32,10 +32,10 @@
 #include <string_view>
 #include <vector>
 
-#include "libtracer/frame.hpp"
-#include "libtracer/grammar.hpp"
-#include "libtracer/tlv.hpp"
-#include "libtracer/tlv_emit.hpp"
+#include "libtracer/core/frame.hpp"
+#include "libtracer/core/grammar.hpp"
+#include "libtracer/core/tlv.hpp"
+#include "libtracer/core/tlv_emit.hpp"
 #include "pair_body.hpp"
 #include "test_support.hpp"
 #include "tlv_tree.hpp"  // host-only owning tree (#1829)

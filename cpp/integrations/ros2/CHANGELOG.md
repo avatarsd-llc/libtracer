@@ -144,7 +144,7 @@ points are the staged work described in the [README](README.md) and ADR-0023.
 ### Documentation
 
 - **The QoS mapping's `delivery_policy` carrier is now cited from
-  `cpp/core/include/libtracer/subscriber.hpp`, not `vertex.hpp`**
+  `cpp/core/include/libtracer/core/subscriber.hpp`, not `vertex.hpp`**
   ([#868](https://github.com/avatarsd-llc/libtracer/issues/868)). Core split
   `vertex.hpp` along its section seams and gave the ACE records their own
   header, so the subscription's packed 16-bit `delivery_policy` — the carrier

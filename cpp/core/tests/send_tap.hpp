@@ -25,8 +25,8 @@
 #include <utility>
 #include <vector>
 
-#include "libtracer/rope.hpp"
-#include "libtracer/transport.hpp"
+#include "libtracer/core/rope.hpp"
+#include "libtracer/core/transport.hpp"
 
 namespace tr::testing {
 

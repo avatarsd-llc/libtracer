@@ -3,7 +3,7 @@
  * SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
  */
 
-#include "libtracer/rope.hpp"
+#include "libtracer/core/rope.hpp"
 
 #include <cstring>
 

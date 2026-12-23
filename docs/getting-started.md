@@ -144,24 +144,26 @@ a runtime string uses the fallible `path_t::parse`. The infallible-register rule
 [ADR-0056](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0056-vertex-handle-infallible-register.md);
 a path whose collision is a genuine runtime outcome uses `try_register_vertex` instead.
 
-`tr::view::over_bytes` (`cpp/core/include/libtracer/mem_heap.hpp:over_bytes(std::span<const std::byte> bytes)`) is the one audited
-place that turns a byte span into an owned `view_t`. A hand-rolled
+`tr::view::over_bytes`
+(`cpp/core/include/libtracer/core/mem_heap.hpp:over_bytes(std::span<const std::byte> bytes)`) is the
+one audited place that turns a byte span into an owned `view_t`. A hand-rolled
 `heap_alloc` + `memcpy` + `view_t::over` triplet is the pattern it replaces, and it
 loses the allocation-failure signal that `std::optional` carries.
 
 **`read` returns a reference, not a copy.** `graph_t::read` and `graph_t::await` return
-`result_t<value_ref_t>` (`cpp/core/include/libtracer/graph.hpp:graph_t::read(vertex_handle_t v, std::string_view caller`, `cpp/core/include/libtracer/graph.hpp:graph_t::await(vertex_handle_t v, std::uint64_t now`), so `(*got)` is a
+`result_t<value_ref_t>`
+(`cpp/core/include/libtracer/core/graph.hpp:graph_t::read(vertex_handle_t v, std::string_view caller`, `cpp/core/include/libtracer/core/graph.hpp:graph_t::await(vertex_handle_t v, std::uint64_t now`), so `(*got)` is a
 `value_ref_t` and `(*got)->…` reaches the referenced `value_t`. The rule: *a read of a
 published value returns a reference to it; a read that composes a new value returns a
 reference to a fresh block* — so `read_children_folded`, its siblings and a handler's
 `on_read` answer the same `value_ref_t` (RFC-0028 D11: one read type).
 Under an injected `std::pmr::memory_resource` an outstanding `value_ref_t` **pins** the
-value it names (`cpp/core/include/libtracer/value.hpp:value_ref_t`), so a long-lived reference
+value it names (`cpp/core/include/libtracer/core/value.hpp:value_ref_t`), so a long-lived reference
 holds the graph's memory; take the bytes and drop it.
 
 ```{note}
 `rope_t::only()` has a precondition — `link_count() == 1`, debug-asserted
-(`cpp/core/include/libtracer/rope.hpp:rope_t::only`). It is the consumer's explicit "this value
+(`cpp/core/include/libtracer/core/rope.hpp:rope_t::only`). It is the consumer's explicit "this value
 is one segment", correct for a scalar written as above. A consumer that cannot promise
 contiguity calls `materialize()` instead, which returns the single link when there is
 one and pays a single flatten copy otherwise.
@@ -194,8 +196,10 @@ auto r = g.await(temp, now, deadline);
 The callback form is sugar over the primitive
 `subscribe(const path_t&, subscriber_fn_t fn, void* ctx)` with
 `subscriber_fn_t = void (*)(void*, const rope_t&)`
-(`cpp/core/include/libtracer/subscriber.hpp:subscriber_fn_t`). The sugar takes the callable as `F&`
-(`cpp/core/include/libtracer/graph.hpp:graph_t::subscribe(const path_t& src, F&`), so a temporary lambda written inline at
+(`cpp/core/include/libtracer/core/subscriber.hpp:subscriber_fn_t`). The sugar takes the callable as
+`F&`
+(`cpp/core/include/libtracer/core/graph.hpp:graph_t::subscribe(const path_t& src, F&`), so a
+temporary lambda written inline at
 the call site does not compile — and would dangle if it did. **Lifetime obligation:**
 the bound callable is the `ctx`, and `ctx` must outlive every possible delivery;
 `unsubscribe` only deactivates the edge slot, and a delivery already in flight

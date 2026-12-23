@@ -48,10 +48,10 @@
 #include <span>
 #include <string_view>
 
-#include "libtracer/mem_borrowed.hpp"
-#include "libtracer/rope.hpp"
-#include "libtracer/rope_decode.hpp"
-#include "libtracer/view.hpp"
+#include "libtracer/core/mem_borrowed.hpp"
+#include "libtracer/core/rope.hpp"
+#include "libtracer/core/rope_decode.hpp"
+#include "libtracer/core/view.hpp"
 #include "test_support.hpp"
 
 namespace {

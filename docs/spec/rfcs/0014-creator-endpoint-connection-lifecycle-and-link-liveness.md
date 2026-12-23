@@ -858,7 +858,7 @@ appear, and §D's registry has no such row. The registered identity for this ref
 **`tr::access::denied` (`0x0050`)**, whose reserved status byte is `0x02 PERMISSION_DENIED` — which
 is exactly what the reference implementation answers: `status_t::PERMISSION_DENIED` maps to
 `wire::err_t::ACCESS_DENIED` in `cpp/core/src/fwd_reply.cpp`, and `ACCESS_DENIED = 0x0050` is spelled
-`tr::access::denied` at its declaration (`cpp/core/include/libtracer/error.hpp`). The RFC named the
+`tr::access::denied` at its declaration (`cpp/core/include/libtracer/core/error.hpp`). The RFC named the
 *status byte's* spelling under a concept word the registry does not have; the bytes on the wire
 were never in doubt.
 

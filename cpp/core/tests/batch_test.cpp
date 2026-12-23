@@ -29,7 +29,7 @@
  * core is golden).
  */
 
-#include "libtracer/batch.hpp"
+#include "libtracer/core/batch.hpp"
 
 #include <algorithm>
 #include <array>
@@ -43,12 +43,12 @@
 #include <string_view>
 #include <vector>
 
-#include "libtracer/frame.hpp"
-#include "libtracer/mem_borrowed.hpp"
-#include "libtracer/mem_heap.hpp"
-#include "libtracer/rope.hpp"
-#include "libtracer/subscriber.hpp"
-#include "libtracer/tlv_emit.hpp"
+#include "libtracer/core/frame.hpp"
+#include "libtracer/core/mem_borrowed.hpp"
+#include "libtracer/core/mem_heap.hpp"
+#include "libtracer/core/rope.hpp"
+#include "libtracer/core/subscriber.hpp"
+#include "libtracer/core/tlv_emit.hpp"
 #include "test_support.hpp"
 #include "test_vectors.hpp"
 #include "tlv_tree.hpp"  // host-only owning tree (#1829)

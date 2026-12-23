@@ -82,8 +82,8 @@
 #include <vector>
 
 #include "bench_common.hpp"
-#include "libtracer/lkv_slot.hpp"
-#include "libtracer/rope.hpp"
+#include "libtracer/core/lkv_slot.hpp"
+#include "libtracer/core/rope.hpp"
 
 namespace {
 

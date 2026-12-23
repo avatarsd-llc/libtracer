@@ -20,7 +20,7 @@
 #include <string_view>
 #include <vector>
 
-#include "libtracer/frame.hpp"
+#include "libtracer/core/frame.hpp"
 #include "libtracer/tracer.hpp"
 #include "test_support.hpp"
 #include "test_vectors.hpp"

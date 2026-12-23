@@ -48,7 +48,7 @@ The 24 verdicts that need a new instrument fold into 12 proposed follow-ups (F1�
 
 | Element | Codepoint | Status | Shipped use | Stage | Verdict | F |
 | --- | --- | --- | --- | --- | --- | --- |
-| `type` | byte 0, u8 | assigned | every frame; `cpp/core/include/libtracer/tlv.hpp:type_t` | — | **keep**: the dispatch byte. | |
+| `type` | byte 0, u8 | assigned | every frame; `cpp/core/include/libtracer/core/tlv.hpp:type_t` | — | **keep**: the dispatch byte. | |
 | `opt` | byte 1, u8 | assigned | every frame | — | **keep** | |
 | `length` | u16 LE (`LL=0`) / u32 LE (`LL=1`) | assigned | every frame; `tlv-types/value-ll-u32` | — | **keep**: fixed width, no LEB128. | |
 | `opt` bit 7 R | `0x80` | reserved, reject | `framing/reserved-bit7-reject` | — | **keep**: frozen for v1; the reject stops silent drift. | |
@@ -88,7 +88,7 @@ The 24 verdicts that need a new instrument fold into 12 proposed follow-ups (F1�
 | PATH_REF_REVERSE | `0x15` | assigned | `op_resolve_walk.hpp` reads it; `fwd/fwd-reverse-mint` | RFC-0029 S5 re-spells the body | **keep** | |
 | unassigned | `0x16`–`0x1F` | unassigned | none | — | **keep** | |
 | long-term registry | `0x20`–`0x7F` | reserved | none | — | **keep** | |
-| BATCH | `0x80` | assigned in the user range | `cpp/core/include/libtracer/batch.hpp`; `stream/batch-composed-standalone` | — | **keep** | |
+| BATCH | `0x80` | assigned in the user range | `cpp/core/include/libtracer/core/batch.hpp`; `stream/batch-composed-standalone` | — | **keep** | |
 | user range | `0x81`–`0xFF` | no protocol opinion | none | — | **keep** | |
 
 ## 3. `PATH` body records (05 §`0x06`, 03 §path syntax)
@@ -183,7 +183,7 @@ rows here.
 | ACE `flags` GROUP | `0x8` | assigned | none: refused at write | — | **delete** | F8 |
 | ACE `subject` | key | assigned | `acl/acl-aces` | — | **keep** | |
 | subject `EVERYONE@` | string | the one special subject | `security_acl.hpp` | — | **keep** | |
-| ACE `access_mask` | key, u32 (RFC-0026) | assigned | `cpp/core/include/libtracer/acl_ace.hpp:acl_right_t` | — | **keep** | |
+| ACE `access_mask` | key, u32 (RFC-0026) | assigned | `cpp/core/include/libtracer/core/acl_ace.hpp:acl_right_t` | — | **keep** | |
 | right READ | `0x01` | assigned | reads, `await` | — | **keep** | |
 | right WRITE | `0x02` | assigned | writes, delivery gate, connection removal | — | **keep** | |
 | right SUBSCRIBE | `0x04` | assigned | the `:subscribers[]` append | — | **retired** by RFC-0036 (two rights) | |
@@ -236,7 +236,7 @@ rows here.
 
 | Element | Codepoint | Status | Shipped use | Stage | Verdict | F |
 | --- | --- | --- | --- | --- | --- | --- |
-| `op` | first child, VALUE u8 | assigned | `cpp/core/include/libtracer/op_resolve.hpp:fwd_op_t` | — | **keep** | |
+| `op` | first child, VALUE u8 | assigned | `cpp/core/include/libtracer/core/op_resolve.hpp:fwd_op_t` | — | **keep** | |
 | op READ | `0` | assigned | `fwd/fwd-read` | 4 (a read below a door reaches the remote) | **keep** | |
 | op WRITE | `1` | assigned | `fwd/fwd-write-value` | 4 (the reply becomes a write) | **keep** | |
 | op AWAIT | `2` | assigned | `fwd/fwd-await-timeout` | 4 (#1946) | **delete** | covered |

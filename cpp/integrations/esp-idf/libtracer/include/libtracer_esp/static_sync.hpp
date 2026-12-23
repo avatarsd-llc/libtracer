@@ -23,7 +23,7 @@
  *   pays as the condvar's does.
  *
  * It includes only FreeRTOS and the standard library, never a libtracer header: the override
- * fragment is included FROM `libtracer/config.hpp`, so anything this header pulled in from
+ * fragment is included FROM `libtracer/core/config.hpp`, so anything this header pulled in from
  * libtracer would be a cycle.
  *
  * None of these is ISR-callable, as no pthread object was.

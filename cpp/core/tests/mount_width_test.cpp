@@ -48,8 +48,8 @@
 #include <vector>
 
 #include "fwd_frame_builder.hpp"
-#include "libtracer/mem_heap.hpp"
-#include "libtracer/tlv_emit.hpp"
+#include "libtracer/core/mem_heap.hpp"
+#include "libtracer/core/tlv_emit.hpp"
 #include "libtracer/tracer.hpp"
 #include "route_frame_builder.hpp"  // host-only frame builders (#1779)
 #include "test_support.hpp"

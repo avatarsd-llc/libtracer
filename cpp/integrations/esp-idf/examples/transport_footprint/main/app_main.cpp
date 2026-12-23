@@ -12,13 +12,13 @@
  * never flashed, and it does not have to bring any link up.
  */
 
-#include "libtracer/fwd_router.hpp"
-#include "libtracer/mem_heap.hpp"
-#include "libtracer/mem_poly_ptr.hpp"
+#include "libtracer/core/fwd_router.hpp"
+#include "libtracer/core/mem_heap.hpp"
+#include "libtracer/core/mem_poly_ptr.hpp"
+#include "libtracer/core/wait.hpp"
 #include "libtracer/tracer.hpp"
 #include "libtracer/transport_can.hpp"
 #include "libtracer/transport_ws.hpp"
-#include "libtracer/wait.hpp"
 #include "libtracer_esp/twai_link.hpp"
 
 extern "C" void app_main(void) {

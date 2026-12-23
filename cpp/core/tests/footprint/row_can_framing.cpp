@@ -24,8 +24,8 @@
 
 #include "libtracer/can_framing.hpp"
 #include "libtracer/can_reassembly.hpp"
-#include "libtracer/mem_pool.hpp"
-#include "libtracer/view.hpp"
+#include "libtracer/core/mem_pool.hpp"
+#include "libtracer/core/view.hpp"
 
 namespace {
 

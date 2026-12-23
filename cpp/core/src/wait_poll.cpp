@@ -35,7 +35,7 @@
 #include <mutex>
 #include <thread>
 
-#include "libtracer/wait.hpp"
+#include "libtracer/core/wait.hpp"
 
 namespace tr::net {
 

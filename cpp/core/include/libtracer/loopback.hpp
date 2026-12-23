@@ -32,11 +32,11 @@
 #include <mutex>
 #include <span>
 
-#include "libtracer/mem_heap.hpp"
-#include "libtracer/mem_source.hpp"
+#include "libtracer/core/mem_heap.hpp"
+#include "libtracer/core/mem_source.hpp"
+#include "libtracer/core/sync.hpp"
+#include "libtracer/core/transport.hpp"
 #include "libtracer/static_thread.hpp"
-#include "libtracer/sync.hpp"
-#include "libtracer/transport.hpp"
 
 namespace tr::net {
 

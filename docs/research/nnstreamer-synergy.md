@@ -98,7 +98,7 @@ Every piece a minimal backend needs is in the tree today:
 
 - **A transport seam with the right two verbs.** `tr::net::transport_t` is
   `send(std::span<const std::byte>)` plus `set_receiver` / `set_rope_receiver`
-  (`cpp/core/include/libtracer/transport.hpp`), with the scatter-gather overload
+  (`cpp/core/include/libtracer/core/transport.hpp`), with the scatter-gather overload
   `send(std::span<const std::span<const std::byte>>)` beside it — a plugin that gathers a
   tensor's slices need not flatten them.
 - **Runtime kind registration.** `transport_vertex_t::register_transport_type(std::string kind, transport_factory_t)`
@@ -187,8 +187,9 @@ Those remain real, and they are the plugin's design problem rather than an eleme
   either: **who owns retry** when GStreamer says PLAYING and the libtracer link is down is an
   open question, not a settled mapping.
 - **Backpressure vs STREAM rings.** A libtracer vertex's `role_t::STREAM`
-  (`cpp/core/include/libtracer/vertex.hpp:206`) is a bounded history ring whose depth is declared
-  **owner-side** by `graph_t::set_history_depth` (`cpp/core/include/libtracer/graph.hpp:1165`,
+  (`cpp/core/include/libtracer/core/vertex.hpp:206`) is a bounded history ring whose depth is
+  declared
+  **owner-side** by `graph_t::set_history_depth` (`cpp/core/include/libtracer/core/graph.hpp:1165`,
   RFC-0022 §3.C). GStreamer's queueing is per-pipeline and negotiated. The honest reading is
   that a bounded ring is a *drop* policy and a GStreamer `queue` is a *block* policy, so the
   mapping is lossy by construction and the plugin has to pick which end absorbs the mismatch.
@@ -238,19 +239,19 @@ those merits. It should not be justified by nnstreamer.
 Mostly yes, with one structural wrinkle.
 
 **What maps cleanly — the cache hooks.** `mem_backend_t::before_io` / `after_io`
-(`cpp/core/include/libtracer/backend.hpp:145,153`) take an `io_dir_t` of `DEVICE_TO_CPU` or
+(`cpp/core/include/libtracer/core/backend.hpp:145,153`) take an `io_dir_t` of `DEVICE_TO_CPU` or
 `CPU_TO_DEVICE`; the method carries *timing*, the enum carries *direction*, and the backend
 maps the pair to clean/invalidate (`CONTEXT.md` §`io_dir_t`). The kernel's dmabuf uapi is the
 same shape: `DMA_BUF_IOCTL_SYNC` with `DMA_BUF_SYNC_START` before a CPU access and
 `DMA_BUF_SYNC_END` after, each flagged read/write (`linux/dma-buf.h`). That is a **1:1 fit** —
 `before_io` issues `SYNC_START`, `after_io` issues `SYNC_END`, and the direction flag comes
 straight off `io_dir_t`. Refcounting also maps: `segment_t`'s intrusive refcount already
-governs when `destroy` runs (`cpp/core/include/libtracer/segment.hpp`), and `destroy` is the
+governs when `destroy` runs (`cpp/core/include/libtracer/core/segment.hpp`), and `destroy` is the
 natural place to `munmap` + `close(fd)`.
 
 **What does not map — where the fd lives.** `segment_t::bytes` is a
-`std::span<std::byte>` (`cpp/core/include/libtracer/segment.hpp:81`) and there is no spare field.
-Unlike `mem_cuda`, whose device handle *is* pointer-shaped and so rides in the span, a dmabuf
+`std::span<std::byte>` (`cpp/core/include/libtracer/core/segment.hpp:81`) and there is no spare
+field. Unlike `mem_cuda`, whose device handle *is* pointer-shaped and so rides in the span, a dmabuf
 fd is an `int` with no home in the segment. The workable answer is that the segment carries the
 **mmap'd address** and the backend keeps the fd in its own side table keyed by that segment —
 which means a dmabuf segment is `mem_space_t::HOST` (it is CPU-addressable once mapped), not
@@ -258,7 +259,7 @@ which means a dmabuf segment is `mem_space_t::HOST` (it is CPU-addressable once 
 honest about dereferenceability at the cost of making "this is device memory" invisible above
 L0.
 
-**What blocks it today.** `backend_tag` (`cpp/core/include/libtracer/backend.hpp:81`) is a
+**What blocks it today.** `backend_tag` (`cpp/core/include/libtracer/core/backend.hpp:81`) is a
 build-time-closed enum **inside core**, and `cpp/core/src/backend_set.cpp` routes device transfers
 through a `switch` with `case backend_tag::CUDA:` under `#ifdef LIBTRACER_WITH_CUDA`. Adding a
 `DMABUF` tag today means editing core — exactly the coupling

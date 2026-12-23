@@ -42,7 +42,7 @@ SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
 Replace the normative "segment limit 32" with **"segment limit 255"** everywhere it is stated —
 `docs/spec/v1.md:58` and `:95`, `docs/reference/03-addressing.md:35`,
 `docs/reference/05-protocol-tlvs.md:280` and `:358` — and reprice
-`kMaxSegments` (`cpp/core/include/libtracer/path.hpp:35`) and the bindings' mirrors to match.
+`kMaxSegments` (`cpp/core/include/libtracer/core/path.hpp:35`) and the bindings' mirrors to match.
 
 The value is not asserted; it falls out of three prices computed in §4 from the spec's own
 encoding and the RAM record:
@@ -115,12 +115,12 @@ records the addressing bounds as the named, ratified exception (§9).
 
 ## 3. What this RFC does **not** do
 
-- **Not touched:** `kMaxPathBytes = 1024` (`cpp/core/include/libtracer/path.hpp:33`) — the byte cap
+- **Not touched:** `kMaxPathBytes = 1024` (`cpp/core/include/libtracer/core/path.hpp:33`) — the byte cap
   stays, in the unit the 2026-07-31 erratum pinned (the PATH TLV's `length` field). It remains
   the dominant bound for realistically named paths (§4.2).
 - **Not touched:** `kMaxSegmentBytes = 64` (`path.hpp:31`) — RFC-0018's `u8` field width.
 - **Not touched:** `kMaxFieldDepth = 8` (`path.hpp:37`) — a different axis.
-- **Not touched:** `kMountPeekMax` (`cpp/core/include/libtracer/fwd_frame_view.hpp:95`) — the mount
+- **Not touched:** `kMountPeekMax` (`cpp/core/include/libtracer/core/fwd_frame_view.hpp:95`) — the mount
   *width* lift is [#523](https://github.com/avatarsd-llc/libtracer/issues/523)'s own train, second
   per the 2026-07-30 sequencing ruling. §4.5 verifies this RFC does not move its buffers.
 - **Not decided here:** RFC-0018's body-grammar change. §4.2 prices both encodings; the packed
@@ -211,11 +211,11 @@ Verified against `cpp/core/` at `549ec0d`, inheriting and re-running RFC-0019 §
 - **The C stack no longer sees depth.** RFC-0019 §6.2 found four wire-reachable recursive subtree
   walks (up to 208 B/level — 32 → 255 would have been +46 KB of worst-case stack). All four are
   now O(1)-memory iterative ascents via `vertex_t::for_each_descendant`
-  (`cpp/core/include/libtracer/vertex.hpp:1362`; sites `cpp/core/src/graph.cpp:398`, `:518`, `:614`,
+  (`cpp/core/include/libtracer/core/vertex.hpp:1362`; sites `cpp/core/src/graph.cpp:398`, `:518`, `:614`,
   `:767`; [#690](https://github.com/avatarsd-llc/libtracer/issues/690), fixed by #692) — no
   auxiliary storage, nothing to fail. The prerequisite RFC-0019 flagged is already satisfied.
 - **Decode state is resource-keyed, not count-keyed**: terminus decode draws per-open-level nodes
-  from the injected block source (RFC-0006; `cpp/core/include/libtracer/grammar.hpp:209-218`,
+  from the injected block source (RFC-0006; `cpp/core/include/libtracer/core/grammar.hpp:209-218`,
   [ADR-0065](../../adr/0065-failable-allocation-gets-its-own-seam-block-source.md)), and a bounded
   node runs it over an [ADR-0067](../../adr/0067-bounded-recycling-source-and-per-owner-topology.md)
   `pool_source_t` slab. A deeper path costs more *draws from an injected budget*, never a bigger
@@ -249,7 +249,7 @@ turns out not to price anything, which is itself a result:
   (≤ 1024 B body + ≤ 6 B header each) — segment count does not appear in the frame's worst case,
   before or after this RFC.
 - The forward hop's stack heads are structural, not depth-keyed: `kFwdHead1Cap = 64`
-  (`cpp/core/include/libtracer/fwd_frame_view.hpp:617`) is FWD header + op + shrunk-dst header;
+  (`cpp/core/include/libtracer/core/fwd_frame_view.hpp:617`) is FWD header + op + shrunk-dst header;
   `kFwdSrcHdrCap = 6` (`fwd_frame_view.hpp:628`) is deliberately a *header-only* bound after the
   synthetic-limit incident recorded in its own comment; and `kFwdMaxIov = 9`
   (`fwd_frame_view.hpp:660`) is counted from the emit sequence with the mount as **one span** —
@@ -315,12 +315,12 @@ enforce; resolver enforces child-type; count/length bound where constructed or a
 > - **Depth is capped by the route, and the route by its bytes.** A `FWD` frame's `dst` names
 >   every hop and is consumed monotonically, so a delivery travels exactly as far as its explicit
 >   source route — segment count ≤ **255** ([RFC-0023](0023-path-segment-cap-repriced-32-to-255.md);
->   `kMaxSegments`, `cpp/core/include/libtracer/path.hpp:35`), and for realistically named mounts the
+>   `kMaxSegments`, `cpp/core/include/libtracer/core/path.hpp:35`), and for realistically named mounts the
 >   1024-byte PATH budget binds first (≈ 30–50 hops at 3-segment mount runs).
 
 ### 5.6 Code (reference implementation, after acceptance)
 
-- `cpp/core/include/libtracer/path.hpp:35` — `kMaxSegments = 255`, comment gains the RFC pointer and
+- `cpp/core/include/libtracer/core/path.hpp:35` — `kMaxSegments = 255`, comment gains the RFC pointer and
   the min(255, byte-derived) note. The check at `cpp/core/src/path.cpp:97` and everything around it is
   untouched; `segments_` already counts in a `std::size_t`.
 - **Rust** — `MAX_SEGMENTS = 255` (`rust/src/tlv_builders.rs:25`; checks at

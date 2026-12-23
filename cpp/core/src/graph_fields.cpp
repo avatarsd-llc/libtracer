@@ -28,14 +28,14 @@
 #include <utility>
 #include <vector>
 
-#include "libtracer/config_reader.hpp"
-#include "libtracer/graph.hpp"
-#include "libtracer/key_view.hpp"
-#include "libtracer/mem_heap.hpp"
-#include "libtracer/security_acl.hpp"
-#include "libtracer/tlv.hpp"
-#include "libtracer/tlv_emit.hpp"
-#include "libtracer/view.hpp"
+#include "libtracer/core/config_reader.hpp"
+#include "libtracer/core/graph.hpp"
+#include "libtracer/core/key_view.hpp"
+#include "libtracer/core/mem_heap.hpp"
+#include "libtracer/core/security_acl.hpp"
+#include "libtracer/core/tlv.hpp"
+#include "libtracer/core/tlv_emit.hpp"
+#include "libtracer/core/view.hpp"
 
 namespace tr::graph {
 

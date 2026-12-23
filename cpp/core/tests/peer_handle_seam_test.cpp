@@ -38,9 +38,9 @@
 #include <string_view>
 #include <vector>
 
-#include "libtracer/mem_heap.hpp"
-#include "libtracer/pair.hpp"
-#include "libtracer/transport.hpp"
+#include "libtracer/core/mem_heap.hpp"
+#include "libtracer/core/pair.hpp"
+#include "libtracer/core/transport.hpp"
 #include "libtracer/transport_tcp.hpp"
 #include "test_support.hpp"
 

@@ -34,7 +34,7 @@
 #include <mutex>
 #include <vector>
 
-#include "libtracer/byteorder.hpp"
+#include "libtracer/core/byteorder.hpp"
 #include "libtracer/transport_tcp.hpp"
 #include "test_support.hpp"
 
