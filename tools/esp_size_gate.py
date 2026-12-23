@@ -209,7 +209,10 @@ TRANSPORT_ROWS = (
     # 11,718 -> 11,736 B (+18, #3207): a connection closed at accept because no slot was free
     # is counted in peers_refused, and the slot_server_t members after the new counter sit 4 B
     # further on, which a few loads encode longer. Static RAM unchanged.
-    ("socket endpoint (shared by UDP and TCP)", ("posix_endpoint", "socket_send_lwip"), 11736,
+    # 11,736 -> 11,746 B (+10, #3270): the flush's disarm keeps write interest while the egress
+    # is busy (writer role held, frame held or waiting in a lane), so it reads the egress's busy
+    # state where it read the held frame alone. Static RAM unchanged.
+    ("socket endpoint (shared by UDP and TCP)", ("posix_endpoint", "socket_send_lwip"), 11746,
      None),
     ("CAN (transport_can + TWAI link)", ("transport_can", "twai_link", "socketcan_link_stub"),
      None, "compiled, not linked: full_node creates no CAN connection, so --gc-sections drops it"),

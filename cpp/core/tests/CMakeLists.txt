@@ -1745,6 +1745,10 @@ if(LIBTRACER_TRANSPORT_TCP)
     target_link_libraries(server_broadcast_unlocked_test PRIVATE libtracer)
     target_link_options(server_broadcast_unlocked_test PRIVATE "-Wl,--wrap=sendmsg"
         "-Wl,--wrap=send")
+    # #3270 — the churn arm on the WebSocket server too, where the WS transport is built.
+    if(LIBTRACER_TRANSPORT_WS)
+        target_compile_definitions(server_broadcast_unlocked_test PRIVATE LIBTRACER_BROADCAST_WS=1)
+    endif()
     libtracer_test_warnings(server_broadcast_unlocked_test)
     add_test(NAME server_broadcast_unlocked COMMAND server_broadcast_unlocked_test)
     set_tests_properties(server_broadcast_unlocked PROPERTIES TIMEOUT 60)
