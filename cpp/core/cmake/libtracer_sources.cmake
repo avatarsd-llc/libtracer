@@ -1,15 +1,17 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
 #
-# THE core source list (#1702) — the one place a `cpp/core/src/*.cpp` is named.
+# THE core source list (#1702) — the one place a `cpp/core/src/*.cpp` or a
+# `cpp/links/common/src/*.cpp` is named.
 #
 # Every build that compiles core takes its sources from the groups below:
 #   * cpp/core/CMakeLists.txt (the CMake build, host + every preset);
 #   * cpp/integrations/esp-idf/libtracer/CMakeLists.txt (the ESP-IDF component), which
 #     `include()`s this file from the repo, or from the copy the release job vendors
 #     into the component next to cpp/core/src;
-#   * PlatformIO compiles `cpp/core/src` by FILTER (`+<*>` minus a deny-list in
-#     cpp/integrations/platformio/pio_esp32_can.py), so it cannot include a CMake file.
+#   * PlatformIO compiles `cpp/core/src` and `cpp/links/common/src` by FILTER (`+<*>` minus
+#     deny-lists in cpp/integrations/platformio/pio_esp32_can.py), so it cannot include a
+#     CMake file.
 #     tools/check_source_list.py holds that deny-list to these groups instead.
 #
 # So adding or removing a core source is ONE edit here; neither CMake consumer keeps a
@@ -22,9 +24,12 @@
 # with the consumer. Paths are absolute, so `include()` from anywhere yields the same list.
 #
 # tools/check_source_list.py parses this file: keep each group a plain
-# `set(LIBTRACER_SOURCES_<GROUP> "${_libtracer_src}/<file>.cpp" ...)`.
+# `set(LIBTRACER_SOURCES_<GROUP> "${_libtracer_src}/<file>.cpp" ...)`, with
+# `${_libtracer_links_common_src}` in place of `${_libtracer_src}` for a links/common source.
 
 get_filename_component(_libtracer_src "${CMAKE_CURRENT_LIST_DIR}/../src" ABSOLUTE)
+get_filename_component(_libtracer_links_common_src "${CMAKE_CURRENT_LIST_DIR}/../../links/common/src"
+                       ABSOLUTE)
 
 # The core module (#3251), always compiled into `libtracer_core`: the L2/L3 wire codec
 # (frame + tlv_arena), the L0/L1 substrate (backends + view/rope), path and the L4 graph
@@ -65,14 +70,16 @@ set(LIBTRACER_SOURCES_LINKS_BASE
     "${_libtracer_src}/static_thread.cpp"
 )
 
-# The connection vertex every net-plane link sits behind: transport_vertex.
-set(LIBTRACER_SOURCES_NET_PLANE_LINK
-    "${_libtracer_src}/transport_vertex.cpp"
+# The links/common module (#3252), compiled into `libtracer_links_common` with the net plane:
+# the connection vertex every net-plane link sits behind. Its egress, ingress and framer
+# headers need no source. It builds against core alone.
+set(LIBTRACER_SOURCES_LINKS_COMMON
+    "${_libtracer_links_common_src}/transport_vertex.cpp"
 )
 
-# The RFC-0014 S5 link-liveness engine (self_heal_link_t), a net-plane link module.
+# The RFC-0014 S5 link-liveness engine (self_heal_link_t), in links/common beside the vertex.
 set(LIBTRACER_SOURCES_SELF_HEAL_LINKS
-    "${_libtracer_src}/self_heal_link.cpp"
+    "${_libtracer_links_common_src}/self_heal_link.cpp"
 )
 
 # The register_builtin_transports dispatcher has ONE source, this template (#2439). Every
@@ -192,3 +199,4 @@ set(LIBTRACER_SOURCES_QUIC
 )
 
 unset(_libtracer_src)
+unset(_libtracer_links_common_src)

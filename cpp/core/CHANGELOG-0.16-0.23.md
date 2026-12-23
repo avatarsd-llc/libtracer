@@ -1051,7 +1051,7 @@ Releases 0.24.0 and later are in [CHANGELOG.md](CHANGELOG.md), and 0.7.0 to 0.15
 - **`net::tx_handoff_t` and `libtracer/tx_handoff.hpp` (#2277).** Its last user, the ESP-IDF
   WebSocket client, now runs on `net::egress_t` like every stream link. The `egress-queued` and
   `egress-queued-copy` rows of `bench_lean_value_path` go with it.
-  *Migration:* a link that must serialize its writes adapts `net::egress_t` (`libtracer/egress.hpp`):
+  *Migration:* a link that must serialize its writes adapts `net::egress_t` (`libtracer/common/egress.hpp`):
   open the peer once, hand each send its `delivery_lane_t`, and write through the `direct` and
   `write` steps; a frame that meets a write in flight waits in its lane's ring instead of a slot.
 
@@ -1632,7 +1632,7 @@ Then check three things:
   entry cannot be reserved is refused `BACKPRESSURE`, with nothing created.
 - **The WebSocket server receives each frame into a segment of its exact length
   ([#2140](https://github.com/avatarsd-llc/libtracer/issues/2140)).** A new header-only
-  `frame_ingress_t` (`libtracer/frame_ingress.hpp`) reads between frames into a 14-byte header
+  `frame_ingress_t` (`libtracer/common/frame_ingress.hpp`) reads between frames into a 14-byte header
   slot and a stack scratch of `kIngressReadAheadBytes` (1,152 B): every frame
   whole in it is copied into a segment drawn at its exact length from the link's `memory.rx`,
   and the rest moves into the slot or a freshly drawn segment before the read returns, so a
@@ -1643,7 +1643,7 @@ Then check three things:
   link before anything is drawn. `ws::decode_header`, `ws::header_t` and
   `ws::kMaxClientFrameHeader` expose the header rules the decoder applies.
 
-- **`libtracer/egress.hpp`: the one egress module for stream links
+- **`libtracer/common/egress.hpp`: the one egress module for stream links
   ([#2144](https://github.com/avatarsd-llc/libtracer/issues/2144)).** `egress_frame_t` (a
   refcounted frame: copied head bytes plus a kept value), `egress_peer_t` (24 B per peer on a
   64-bit host), `egress_t` (`send`, `flush`, `close`, `open`), `egress_step_t`,
@@ -3222,7 +3222,7 @@ checked.
   `route_handle.hpp` includes the leaf instead of `graph.hpp`, which cuts its standalone parse
   time from about 1.15 s to about 0.21 s.
 - **`conn_role_t`, `link_state_t`, `conn_settings_t` and `transport_kind_traits_t` move to the
-  new leaf header `libtracer/transport_factory.hpp`, which also adds the namespace-scope
+  new leaf header `libtracer/common/transport_factory.hpp`, which also adds the namespace-scope
   `tr::net::transport_factory_t`
   ([#1720](https://github.com/avatarsd-llc/libtracer/issues/1720)).** The leaf includes no
   graph or vertex header. `transport_vertex.hpp` includes it, and
@@ -3232,7 +3232,7 @@ checked.
   `transport_vertex.hpp`, so they no longer bring in `graph.hpp`, `vertex.hpp` or
   `transport_vertex.hpp`. **Migration:** code that used `transport_vertex_t`, `graph_t` or
   another graph name while including only one of those four headers must include
-  `libtracer/transport_vertex.hpp` (or `libtracer/core/graph.hpp`) itself.
+  `libtracer/common/transport_vertex.hpp` (or `libtracer/core/graph.hpp`) itself.
 - **CAN framing moves from the view layer to the net plane: `libtracer/view_can.hpp` →
   `libtracer/can_framing.hpp`, `tr::view::` → `tr::net::can::`
   ([#1725](https://github.com/avatarsd-llc/libtracer/issues/1725)).** Splitting a payload into
@@ -4331,7 +4331,7 @@ checked.
 
 - **`tr::graph::default_config_t::kSelfHealLinks` and `kSelfHealWorkerStackBytes` — the
   RFC-0014 S5 link-liveness engine becomes an excludable module with a sizable worker**
-  ([#1470](https://github.com/avatarsd-llc/libtracer/issues/1470)). `cpp/core/src/self_heal_link.cpp`
+  ([#1470](https://github.com/avatarsd-llc/libtracer/issues/1470)). `cpp/links/common/src/self_heal_link.cpp`
   linked into every image unconditionally: measured by the reporter on an ESP32-C6 (riscv32,
   `-Os -fno-exceptions -fno-rtti`), `nm` on the linked ELF finds **4,336 B** of reachable
   `self_heal_link_t` symbols and **0 B** of `.dram0.bss`. Bound `false`, the mint site in

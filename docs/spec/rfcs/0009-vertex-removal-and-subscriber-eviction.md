@@ -90,13 +90,13 @@ turned the abstract gap into three executable observations, each now a documente
 xfail in `cpp/tests/testbed/README.md`:
 
 - **Link state never falls.** `set_link_state(name, true)` is called exactly once,
-  at creation (`cpp/core/src/transport_vertex.cpp`). Kill a node and its peers'
+  at creation (`cpp/links/common/src/transport_vertex.cpp`). Kill a node and its peers'
   `/net/<conn>` still reads **up**, forever.
 - **There is no reconnect anywhere** — `cpp/core/include/libtracer/transport_tcp.hpp`
   states it outright: *"Reconnect is out of scope."*
 - **There is no child removal, so a failed link cannot even be recreated under its
   own name.** `make_connection` rejects a duplicate NAME with `PATH_IN_USE`
-  (`cpp/core/src/transport_vertex.cpp`), and nothing can release it. Recovery requires
+  (`cpp/links/common/src/transport_vertex.cpp`), and nothing can release it. Recovery requires
   inventing a **new name** — which means a node's addresses drift with its failure
   history. That is the sharpest argument here: **without removal, stable-identity
   reconnection is impossible**, and identity ([#406](https://github.com/avatarsd-llc/libtracer/issues/406))
@@ -551,7 +551,7 @@ and dereferenceable (§B.1). Operations through them behave per §C.
 | `docs/spec/rfcs/0005-subtree-subscriptions.md` | §E: mark the deferred child-removal point resolved here |
 | `cpp/core/include/libtracer/core/graph.hpp`, `cpp/core/src/graph.cpp` | `retire()`; `find` excludes retired; `:children[]` excludes retired; §D.1 sentinel fix |
 | `cpp/core/include/libtracer/core/vertex.hpp` | the retired flag (beside `subs_[].active`) |
-| `cpp/core/include/libtracer/transport_vertex.hpp`, `cpp/core/src/transport_vertex.cpp` | §E.2 teardown |
+| `cpp/links/common/include/libtracer/common/transport_vertex.hpp`, `cpp/links/common/src/transport_vertex.cpp` | §E.2 teardown |
 | `conformance/vectors/v1/` | new vectors (below) |
 | `cpp/core/CHANGELOG.md` | the public-API additions |
 

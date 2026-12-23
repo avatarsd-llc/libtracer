@@ -338,16 +338,16 @@ vertex.
 `/net/<module>/conn` — `write /net/<module>/conn <- SPEC{name, config}` — instantiates a
 connection at `/net/<module>/<name>`, and a `NAME{<name>}` to the same endpoint removes it. The
 SPEC's config carries the universal keys `kind`, `addr`, `port`, `max_frame`,
-`backoff` and `connect_timeout` (`cpp/core/src/transport_vertex.cpp:parse_config` documents the
+`backoff` and `connect_timeout` (`cpp/links/common/src/transport_vertex.cpp:parse_config` documents the
 config shape;
-`kind` is read at `cpp/core/src/transport_vertex.cpp:cfg.name("kind")` and the RFC-0014 §4 self-heal
+`kind` is read at `cpp/links/common/src/transport_vertex.cpp:cfg.name("kind")` and the RFC-0014 §4 self-heal
 pair at
-`cpp/core/src/transport_vertex.cpp:if (const auto v = cfg.u32("backoff")) s.backoff_ms = *v`). There
+`cpp/links/common/src/transport_vertex.cpp:if (const auto v = cfg.u32("backoff")) s.backoff_ms = *v`). There
 is **no `type` pair
 and no `role` key**: the module segment in the path fixes both the transport and the role, and
 `kind` — when spelled at all — only cross-checks the module's own declaration. Extra transport kinds join the runtime catalog through
 `register_transport_type`
-(`cpp/core/src/transport_vertex.cpp:transport_vertex_t::register_transport_type(std::string_view kind, transport_factory_t factory,`) — that is how the QUIC module
+(`cpp/links/common/src/transport_vertex.cpp:transport_vertex_t::register_transport_type(std::string_view kind, transport_factory_t factory,`) — that is how the QUIC module
 extends a node without this file ever learning about it.
 
 The net plane registers no `client` or `listener` child type, so a
@@ -365,23 +365,23 @@ write, on `WRITE` — **not** `DELETE` — per
 **Mount and routing are the same path.** A created connection lives at `/net/<module>/<name>` and
 routes by exactly that path: the routing key *is* the mount path, so the registry's precomputed
 NAME run is exactly the prefix a hop prepends to `src` and the forward path assembles nothing per
-hop (`cpp/core/src/transport_vertex.cpp:transport_vertex_t::make_connection_locked`,
-`cpp/core/src/transport_vertex.cpp:Compose the mount key`;
+hop (`cpp/links/common/src/transport_vertex.cpp:transport_vertex_t::make_connection_locked`,
+`cpp/links/common/src/transport_vertex.cpp:Compose the mount key`;
 [ADR-0061 — per-transport mount routing, strip-K L5 demux](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0061-per-transport-mount-routing-strip-k-l5-demux.md)).
 The `/net/<module>` structural vertex is created lazily on first use, with `graph_.find` itself as the
 dedupe rather than a second source of truth
-(`cpp/core/src/transport_vertex.cpp:transport_vertex_t::make_connection_locked`). Because a
+(`cpp/links/common/src/transport_vertex.cpp:transport_vertex_t::make_connection_locked`). Because a
 connection is addressed under `/net/<module>/`, a first-level local vertex cannot shadow one.
 
 **Module naming is declared-only, by the application**
 ([ADR-0073](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0073-naming-authority-the-application-mints-one-predicate-gates.md)
 §4). There is no derived default and no library-side auto-registration: linking a built-in
 transport registers no module name, and an undeclared `(kind, role)` pair fails creation with
-`SCHEMA_NOT_FOUND` (`cpp/core/src/transport_vertex.cpp:transport_vertex_t::module_for`). The
+`SCHEMA_NOT_FOUND` (`cpp/links/common/src/transport_vertex.cpp:transport_vertex_t::module_for`). The
 application declares each module
 under a name it chooses through `register_module`
-(`cpp/core/src/transport_vertex.cpp:transport_vertex_t::register_module`,
-`cpp/core/include/libtracer/transport_vertex.hpp:transport_vertex_t::register_module`), a minting
+(`cpp/links/common/src/transport_vertex.cpp:transport_vertex_t::register_module`,
+`cpp/links/common/include/libtracer/common/transport_vertex.hpp:transport_vertex_t::register_module`), a minting
 boundary gated by the shared
 segment-validity predicate — a reserved-character name answers `INVALID_PATH`. The built-in
 transports export *suggested*-name constants (`kWsClientSuggestedModule`, …) an application may
@@ -395,23 +395,23 @@ only place that can say so (`cpp/core/include/libtracer/core/fwd_router.hpp:fwd_
 two in reverse —
 retire the vertex, then erase the entry, which destroys the config-constructed socket — publishes
 no liveness, and answers `BACKPRESSURE`
-(`cpp/core/src/transport_vertex.cpp:transport_vertex_t::make_connection_locked`). Discarding that
+(`cpp/links/common/src/transport_vertex.cpp:transport_vertex_t::make_connection_locked`). Discarding that
 `bool` left a connection reporting `UP` that no `dst` resolved, no inbound frame reached, and
 `remove_child` did not know about — a ghost a peer could mint by creating connections until the
 registry slab exhausted. A `provide_link` staging is consumed only once the wiring has succeeded
-(`cpp/core/src/transport_vertex.cpp:(void)pending_links_.erase(staged_key)`), so a retry after the
+(`cpp/links/common/src/transport_vertex.cpp:(void)pending_links_.erase(staged_key)`), so a retry after the
 pressure clears still finds its link.
 
 **Liveness is the connection vertex's value.** `link_state_t` is six states —
 `DORMANT`, `DIALING`, `RECONNECTING`, `UP`, `LISTENING`, `BIND_FAILED`
-(`cpp/core/include/libtracer/transport_factory.hpp:link_state_t`). `DIAL` links use the first four;
+(`cpp/links/common/include/libtracer/common/transport_factory.hpp:link_state_t`). `DIAL` links use the first four;
 `LISTEN`
 links report listen-socket reachability with the last two, never a per-accepted-peer state. The
 value is a 1-byte `VALUE` on the vertex, so it is `await`-able and subscribable: `subscribe
 /net/<module>/<name>` streams every transition. The liveness *engine* that would drive these
 automatically is not implemented — the value is set by the caller, and a config-constructed socket
 reports `UP` or `LISTENING` at creation
-(`cpp/core/src/transport_vertex.cpp:transport_vertex_t::make_connection_locked`).
+(`cpp/links/common/src/transport_vertex.cpp:transport_vertex_t::make_connection_locked`).
 
 **The accepted direction, and what is not realised.** RFC-0014 replaced the single global
 `/net:children[]` catalog with the **per-module creator endpoint** at `/net/<module>/conn`, whose own
@@ -435,7 +435,7 @@ originate the **wires** ([#491]).
 
 ### Connection settings are transport-private
 
-`conn_settings_t` (`cpp/core/include/libtracer/transport_factory.hpp:conn_settings_t`) and
+`conn_settings_t` (`cpp/links/common/include/libtracer/common/transport_factory.hpp:conn_settings_t`) and
 `conn_role_t` (`cpp/core/include/libtracer/core/link_kind.hpp:enum class conn_role_t`) are
 a **device-private `:settings` facet** of a connection vertex
 ([ADR-0021 — the colon-field plane is the vertex ioctl](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0021-colon-field-plane-is-the-vertex-ioctl.md)

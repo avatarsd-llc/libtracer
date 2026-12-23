@@ -661,7 +661,8 @@ void test_same_leaf_name_under_two_modules() {
  * endpoint's path names the module outright — so the surviving ambiguity is the one
  * `declaration_for_locked` refuses: ONE module declared for two kinds, and a SPEC that names
  * neither. Declaration order carries no intent either, so a clear error still beats a silent
- * wrong bind (`cpp/core/src/transport_vertex.cpp`, the `hits > 1` arm, which cites this ruling).
+ * wrong bind (`cpp/links/common/src/transport_vertex.cpp`, the `hits > 1` arm, which cites this
+ * ruling).
  *
  * The refusal must also be total: the staging is not consumed, so naming the kind afterwards
  * still reaches it, and the module's other kind still constructs.

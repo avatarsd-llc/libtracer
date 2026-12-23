@@ -72,6 +72,7 @@
 #include <utility>
 #include <vector>
 
+#include "libtracer/common/transport_vertex.hpp"
 #include "libtracer/core/byteorder.hpp"
 #include "libtracer/core/fwd_router.hpp"
 #include "libtracer/core/mem_heap.hpp"
@@ -82,7 +83,6 @@
 #include "libtracer/core/wait.hpp"
 #include "libtracer/http_responder.hpp"
 #include "libtracer/tracer.hpp"
-#include "libtracer/transport_vertex.hpp"
 #include "libtracer/transport_ws.hpp"
 #include "link_tally.hpp"
 #include "platform.hpp"

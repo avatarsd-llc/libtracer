@@ -905,7 +905,7 @@ own down-notifier runs `link_down`, which evicts the link's graph edges and drop
 label state and **does not touch the path-label table** (`cpp/core/src/fwd_router.cpp`). A link that
 loses its socket and self-heals keeps its path labels, which is the same property that lets
 `self_heal_link_t` be a stable routing identity whose *"subscriber edges survive a transient loss"*
-(`cpp/core/include/libtracer/self_heal_link.hpp`).
+(`cpp/links/common/include/libtracer/common/self_heal_link.hpp`).
 
 **The correction.** The departure that bumps a slot is the departure of **the vertex or tenancy the
 label stands for**: vertex retirement, connection-vertex removal, and the hard removal or

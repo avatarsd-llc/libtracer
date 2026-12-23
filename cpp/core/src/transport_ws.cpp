@@ -24,11 +24,11 @@
 #include <string_view>
 #include <utility>
 
+#include "libtracer/common/frame_ingress.hpp"
 #include "libtracer/core/config.hpp"
 #include "libtracer/core/iov_table.hpp"
 #include "libtracer/core/mem_heap.hpp"
 #include "libtracer/core/rope.hpp"
-#include "libtracer/frame_ingress.hpp"
 #include "libtracer/ws.hpp"
 #include "libtracer/ws_assembler.hpp"
 #include "libtracer/ws_framing.hpp"

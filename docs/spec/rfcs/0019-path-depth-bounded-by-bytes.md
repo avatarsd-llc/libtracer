@@ -496,7 +496,7 @@ mechanism" and `hop_count` is absent from `cpp/core/`. `kMaxSegments` inherited 
 
 The literal RFC-0006 shape cannot be written for an **encode-time** MUST: an encoder has no
 observation of a receiver's memory, and `max_frame` is a *local, receive-side* cap
-(`cpp/core/include/libtracer/transport_vertex.hpp:128`, "Only tightens, never raises") that is never
+(`cpp/links/common/include/libtracer/common/transport_vertex.hpp:128`, "Only tightens, never raises") that is never
 advertised on the wire. There is no negotiated byte budget to point an encoder at. Making it work
 would require:
 

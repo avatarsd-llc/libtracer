@@ -33,10 +33,10 @@
 #include <utility>
 
 #include "libtracer/builtin_transports.hpp"
+#include "libtracer/common/transport_vertex.hpp"
 #include "libtracer/core/mem_heap.hpp"
 #include "libtracer/core/mem_poly_ptr.hpp"
 #include "libtracer/transport_can.hpp"
-#include "libtracer/transport_vertex.hpp"
 #include "libtracer_esp/twai_link.hpp"
 
 namespace {

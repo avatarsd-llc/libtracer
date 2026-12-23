@@ -18,7 +18,7 @@
 # trigger is path-filtered, so a PR that touched no cpp/core or cpp/bench file never got a
 # `symbol-ratchet` result at all. A required check that never reports blocks the PR
 # forever (the #1614 trap). So this workflow triggers on every PR and push to main, and
-# the job decides for itself: when nothing under cpp/core/ or cpp/bench/ changed it reports
+# the job decides for itself: when nothing under cpp/ changed it reports
 # success without building (no pinned symbol can have moved), otherwise it builds and
 # gates exactly as before.
 name: symbol-ratchet
@@ -37,7 +37,7 @@ on:
   # EVERY PULL REQUEST PUSH, NOT ONLY A LANDING (#2601). The job was gated to `batch/*`
   # heads, so a pinned symbol that grew reached the train first and cost a full
   # re-landing (#2562). It is one cheap job: the scope step below is its path filter
-  # (cpp/core/ and cpp/bench/, Markdown excluded; nothing else can move a pinned size), and when it
+  # (cpp/, Markdown excluded; nothing outside it can move a pinned size), and when it
   # builds, the two bench targets come from the shared compiler cache (17-52 s per job on
   # the ci-local runners across the 2026-11-06/07 landings). A push runs the same steps,
   # script and pins as the landing.
@@ -109,9 +109,11 @@ jobs:
         # The container runs as root over a workspace the host runner user owns, so git
         # refuses it as dubious ownership; checkout trusts it only for its own calls (#2348).
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
-      # The only inputs to the pinned symbols are the cpp/core/ sources and the cpp/bench/ targets
-      # that instantiate them; the pins file itself lives under cpp/bench/. A PR outside both
-      # trees cannot move a pinned size, so the gate passes it without a build.
+      # The inputs to the pinned symbols are the library's sources under cpp/ (core, links/common
+      # and the modules after them) and the cpp/bench/ targets that instantiate them; the pins file
+      # itself lives under cpp/bench/. The scope is all of cpp/, not a list of module folders, so a
+      # module that moves or is added stays covered. A PR outside cpp/ cannot move a pinned size,
+      # so the gate passes it without a build.
       - name: Did anything the pinned symbols are built from change?
         id: scope
         env:
@@ -121,10 +123,10 @@ jobs:
              || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
             echo "run=true" >> "$GITHUB_OUTPUT"; echo "no usable base; gating"; exit 0
           fi
-          if git diff --name-only "$BASE" HEAD | grep -v '\.md$' | grep -qE '^(core|bench)/|^\.github/workflows/symbol-ratchet\.yml$'; then
-            echo "run=true" >> "$GITHUB_OUTPUT"; echo "cpp/core/ or cpp/bench/ changed; gating"
+          if git diff --name-only "$BASE" HEAD | grep -v '\.md$' | grep -qE '^cpp/|^\.github/workflows/symbol-ratchet\.yml$'; then
+            echo "run=true" >> "$GITHUB_OUTPUT"; echo "something under cpp/ changed; gating"
           else
-            echo "run=false" >> "$GITHUB_OUTPUT"; echo "nothing under cpp/core/ or cpp/bench/ changed; no pinned symbol can move"
+            echo "run=false" >> "$GITHUB_OUTPUT"; echo "nothing under cpp/ changed; no pinned symbol can move"
           fi
       # The gate's own verdict rules (#1849: exact pin, declared band, above/below band),
       # tested before anything is built. They need no build and measure nothing.

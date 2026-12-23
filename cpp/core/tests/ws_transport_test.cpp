@@ -49,10 +49,10 @@
 #include <utility>
 #include <vector>
 
+#include "libtracer/common/egress.hpp"
 #include "libtracer/core/mem_source.hpp"
 #include "libtracer/core/path.hpp"
 #include "libtracer/core/rope.hpp"
-#include "libtracer/egress.hpp"
 #include "libtracer/transport_ws.hpp"
 #include "libtracer/ws.hpp"
 #include "link_edge_log.hpp"

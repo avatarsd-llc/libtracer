@@ -102,14 +102,14 @@ Every piece a minimal backend needs is in the tree today:
   `send(std::span<const std::span<const std::byte>>)` beside it — a plugin that gathers a
   tensor's slices need not flatten them.
 - **Runtime kind registration.** `transport_vertex_t::register_transport_type(std::string kind, transport_factory_t)`
-  (`cpp/core/include/libtracer/transport_vertex.hpp:311`) is the documented out-of-tree hook; an
-  unregistered kind fails creation with `SCHEMA_NOT_FOUND`.
+  (`cpp/links/common/include/libtracer/common/transport_vertex.hpp:311`) is the documented
+  out-of-tree hook; an unregistered kind fails creation with `SCHEMA_NOT_FOUND`.
 - **In-band wiring as data.** A connection is created by writing a SPEC built with
-  `tr::net::conn_spec_t` (`cpp/core/include/libtracer/conn_spec.hpp`) to the module's creator
-  endpoint `/net/<module>/conn` — the module (declared with `register_module`) fixes the
-  transport and the role positionally; its `kind` NAME names the factory, and `text` / `u32`
-  / `flag` are the kind-private escape hatch. So "which libtracer link does this nnstreamer
-  node ride" is configuration, not a recompile.
+  `tr::net::conn_spec_t` (`cpp/links/common/include/libtracer/common/conn_spec.hpp`) to the module's
+  creator endpoint `/net/<module>/conn` — the module (declared with `register_module`) fixes the
+  transport and the role positionally; its `kind` NAME names the factory, and `text` / `u32` /
+  `flag` are the kind-private escape hatch. So "which libtracer link does this nnstreamer node ride"
+  is configuration, not a recompile.
 - **Built-in kinds to ride on day one.** `transport_tcp.hpp`, `transport_quic.hpp`,
   `transport_can.hpp`, `builtin_transports.hpp`.
 

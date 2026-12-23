@@ -56,7 +56,9 @@ on:
     paths:
       - "cpp/integrations/esp-idf/**"
       - "cpp/core/src/**"
+      - "cpp/links/common/src/**"
       - "cpp/core/include/**"
+      - "cpp/links/common/include/**"
       - "tools/check_source_list.py"
       - "tools/check_builtin_transports.py"
       - "cpp/core/cmake/**"

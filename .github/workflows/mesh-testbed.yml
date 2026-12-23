@@ -57,6 +57,7 @@ on:
     types: [opened, synchronize, reopened, labeled]
     paths:
       - "cpp/core/**"
+      - "cpp/links/common/**"
       - "typescript/**"
       - "cpp/tests/testbed/**"
       - ".github/workflows/mesh-testbed.yml"

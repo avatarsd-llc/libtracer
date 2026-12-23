@@ -56,11 +56,11 @@
 #include <utility>
 #include <vector>
 
-#include "libtracer/conn_spec.hpp"
+#include "libtracer/common/conn_spec.hpp"
+#include "libtracer/common/transport_vertex.hpp"
 #include "libtracer/core/fwd_router.hpp"
 #include "libtracer/tracer.hpp"
 #include "libtracer/transport_tcp.hpp"
-#include "libtracer/transport_vertex.hpp"
 
 namespace {
 

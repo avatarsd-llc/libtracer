@@ -115,6 +115,10 @@ WORKFLOWS_REL = ".github/workflows"
 # core-ci's legs otherwise differ only by a config_override.hpp preset on the include path
 # (cpp/core/tests/presets/, #1722), which adds no sources, so they cannot change the derived set.
 CORE_PROJECT = "cpp/core"
+# Module folders outside cpp/core that the core project's configure adds whole (#3252): their
+# CMakeLists, sources, headers and tests are all its inputs, so each is a root like cpp/core,
+# not a list of the files one configure happens to name.
+CORE_MODULE_DIRS = ("cpp/links/common",)
 CONFIGURE_ARGS = ["-DBUILD_TESTING=ON"]
 
 # Every generated note line carries MARKER, which is how `--apply` recognises its own
@@ -394,6 +398,8 @@ def derive_all() -> dict[str, list[str]]:
         text = (ROOT / rel).read_text("utf-8")
         roots = source_roots(text)
         files = set(refs) if CORE_PROJECT in roots else set()
+        if CORE_PROJECT in roots:
+            roots |= set(CORE_MODULE_DIRS)
         if name == "core-ci.yml":
             files |= {pathlib.Path(p) for p in CORE_DECLARED}
         if name == "docs.yml":

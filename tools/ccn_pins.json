@@ -90,7 +90,7 @@
       "ccn": [
         24
       ],
-      "file": "cpp/core/src/transport_vertex.cpp"
+      "file": "cpp/links/common/src/transport_vertex.cpp"
     },
     "tr::net::webtransport_transport_t::impl_t::classify_bidi": {
       "ccn": [

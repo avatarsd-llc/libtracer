@@ -190,7 +190,7 @@ drawn only while a branch write runs. What dropped is the scarce stack high-wate
 receive task: `write_branch`'s own frame went from 4,800 B to 640 B (host GCC, `-Os`).
 
 The other stack buffer on that task is frame ingress's stack scratch
-(`cpp/core/include/libtracer/frame_ingress.hpp:frame_ingress_t::read`, ADR-0087 §1): 256 B on every
+(`cpp/links/common/include/libtracer/common/frame_ingress.hpp:frame_ingress_t::read`, ADR-0087 §1): 256 B on every
 stream link, which reads no further than each header and uses it only to read past a body the
 source refused (#2816). It holds nothing between reads. It is not a decode arena and carries no
 structure, but it occupies the same frames. The WS client's receive path is measured and pinned
@@ -319,7 +319,7 @@ bytes in an owned segment.
 **Why the pull path pays nothing extra.** Every stream link runs frame ingress the same way
 (`cpp/core/src/transport_tcp.cpp:tcp_transport_t::on_conn`): the header is read alone, then
 the body straight into a segment drawn at its exact length from the injected backend
-(`cpp/core/include/libtracer/frame_ingress.hpp:frame_ingress_t::read`), and the next frame's prefix
+(`cpp/links/common/include/libtracer/common/frame_ingress.hpp:frame_ingress_t::read`), and the next frame's prefix
 rides that same read. The pooled receive target *is* the owned segment — one kernel copy and zero
 user-space copies; a lone small frame costs two reads. The only stack scratch is frame ingress's
 256-byte throwaway for a body the source refused, which runs when a frame is dropped, not when one

@@ -14,9 +14,9 @@
 #include <utility>
 
 #include "libtracer/builtin_transports.hpp"
+#include "libtracer/common/transport_vertex.hpp"
 #include "libtracer/core/config_reader.hpp"
 #include "libtracer/transport_tcp.hpp"
-#include "libtracer/transport_vertex.hpp"
 
 namespace tr::net {
 
