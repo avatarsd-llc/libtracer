@@ -33,8 +33,8 @@
 #include <thread>
 #include <vector>
 
+#include "libtracer/common/egress.hpp"
 #include "libtracer/core/mem_heap.hpp"
-#include "libtracer/egress.hpp"
 #include "libtracer/transport_tcp.hpp"
 #include "libtracer/transport_ws.hpp"
 #include "test_support.hpp"

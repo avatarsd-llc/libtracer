@@ -42,7 +42,7 @@ on:
       - "cpp/core/include/libtracer/transport_webtransport.hpp"
       - "cpp/core/src/wt_h3.hpp"
       - "cpp/core/src/msquic_endpoint.hpp"
-      - "cpp/core/include/libtracer/length_prefix_framer.hpp"
+      - "cpp/links/common/include/libtracer/common/length_prefix_framer.hpp"
       - "cpp/core/tests/wt_interop_server.cpp"
       - "cpp/core/CMakeLists.txt"
       - "cpp/core/tests/CMakeLists.txt"

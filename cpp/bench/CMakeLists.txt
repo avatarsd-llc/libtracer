@@ -450,7 +450,9 @@ target_compile_options(bench_conn_ram PRIVATE -Wall -Wextra)
 # Checked here, at configure time, so the bench cannot build on a tree that breaks it.
 file(GLOB_RECURSE _ws_includers_candidates
      "${CMAKE_CURRENT_SOURCE_DIR}/../core/src/*.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/../core/src/*.hpp"
-     "${CMAKE_CURRENT_SOURCE_DIR}/../core/include/*.hpp")
+     "${CMAKE_CURRENT_SOURCE_DIR}/../core/include/*.hpp"
+     "${CMAKE_CURRENT_SOURCE_DIR}/../links/common/src/*.cpp"
+     "${CMAKE_CURRENT_SOURCE_DIR}/../links/common/include/*.hpp")
 foreach(_f IN LISTS _ws_includers_candidates)
     get_filename_component(_name "${_f}" NAME)
     if(_name STREQUAL "transport_ws.cpp" OR _name STREQUAL "ws.hpp" OR _name STREQUAL "ws_assembler.hpp"

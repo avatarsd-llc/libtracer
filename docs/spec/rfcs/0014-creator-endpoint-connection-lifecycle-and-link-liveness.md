@@ -825,7 +825,7 @@ the reference implementation takes exactly that arm — `self_heal_link_t` state
 contract (*"an op-woken socket with no standing binding stays up until loss rather than being torn
 down per-op"*), and its machine leaves `UP` for `DORMANT` only on **socket loss at refcount 0** or
 on the **last standing release**
-(`cpp/core/include/libtracer/self_heal_link.hpp`, landed in
+(`cpp/links/common/include/libtracer/common/self_heal_link.hpp`, landed in
 [PR #1455](https://github.com/avatarsd-llc/libtracer/pull/1455)). So a link at refcount 0 may be
 `up`, and the row as written contradicts the amendment that sits four paragraphs below it.
 
@@ -888,7 +888,7 @@ transient states `dialing`/`healing`"*.
 **What the behaviour is.** There is no `healing` state and there never was one in this RFC. §4's own
 liveness enum — the normative state list, four lines below the first occurrence — enumerates
 `dormant`, `dialing`, `reconnecting`, `up`, `listening`, `bind-failed`, and the shipped engine's
-machine is exactly that set (`link_state_t`, `cpp/core/include/libtracer/transport_vertex.hpp`;
+machine is exactly that set (`link_state_t`, `cpp/links/common/include/libtracer/common/transport_vertex.hpp`;
 `self_heal_link_t`'s `DORMANT → DIALING → UP / RECONNECTING` transitions, landed in
 [PR #1455](https://github.com/avatarsd-llc/libtracer/pull/1455)). The state the sentence means is
 **`reconnecting`** — *retrying toward `up` between backoff waits* — which is precisely "refcount > 0
@@ -923,13 +923,13 @@ this RFC describes are not in the reference implementation:
    `:schema` record, with an empty `SETTINGS` for a module that declares no catalog — and that is
    what every creator endpoint answers, conformingly. But no module declares a catalog, and nothing
    validates a `SPEC`'s kind-private keys against one at creation: the endpoint is registered with
-   no catalog of its own (`cpp/core/src/transport_vertex.cpp`, the `register_vertex_key` call that mints
+   no catalog of its own (`cpp/links/common/src/transport_vertex.cpp`, the `register_vertex_key` call that mints
    `conn`), and the self-heal creation path says so in place — *"what is still open here is the
    module-side declaration and the validation it would license, never the reply shape"*. A creator
    still learns a kind's keys out of band.
 2. **The routing-plane callers of §4's refcount.** §4 counts a standing subscription or `await`
    routed through a link as a hold on it. The seam is shipped — `transport_vertex_t::acquire_link`
-   / `release_link` (`cpp/core/include/libtracer/transport_vertex.hpp`), made re-entrant-safe by S6's
+   / `release_link` (`cpp/links/common/include/libtracer/common/transport_vertex.hpp`), made re-entrant-safe by S6's
    two-phase control plane — but no library code calls it: its only callers are host tests. A
    subscription routed through a dormant link does not, by itself, bring the link up and keep it
    self-healing; an embedder that wants that drives the seam directly, as the header says.

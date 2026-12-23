@@ -38,7 +38,7 @@
 #include <thread>
 #include <vector>
 
-#include "libtracer/conn_spec.hpp"
+#include "libtracer/common/conn_spec.hpp"
 #include "libtracer/tracer.hpp"
 #include "libtracer/transport_tcp.hpp"
 #include "test_support.hpp"

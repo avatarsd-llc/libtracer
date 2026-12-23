@@ -110,8 +110,8 @@ _bus_links = _libtracer_opt_in("custom_libtracer_bus_links")
 _self_heal_links = _libtracer_opt_in("custom_libtracer_self_heal_links")
 if not _bus_links:
     env.Append(SRC_FILTER=_deny(DENY_WITHOUT_BUS_LINKS))  # noqa: F821
-if not _self_heal_links:
-    env.Append(SRC_FILTER=_deny(DENY_WITHOUT_SELF_HEAL_LINKS))  # noqa: F821
+# self_heal_link.cpp is a links/common source (#3252), compiled with that module's sources
+# in the LINKS/COMMON block below, so its deny-list filters that build, not this one.
 
 _cfg_dir = env.subst(os.path.join("$BUILD_DIR", "libtracer_config"))  # noqa: F821
 _cfg_path = os.path.join(_cfg_dir, "libtracer", "config_override.hpp")
@@ -225,6 +225,21 @@ if not _shared.get("LIBTRACER_PIO_DISPATCHER_ADDED"):
         os.path.join("$BUILD_DIR", "libtracer_pio_glue"),
         _disp_dir,
         src_filter=["-<*>", "+<builtin_transports.cpp>"],
+    )
+
+# LINKS/COMMON (#3252). The links/common module sits beside core, in cpp/links/common: its
+# headers go on the include path of the library and of the consumer (they are public, as
+# core's includeDir is), and its sources compile here, the self-heal engine only on its
+# opt-in. ONCE per `pio run`, for the reason the dispatcher above is guarded.
+_links_common = os.path.join(_pkg, "cpp", "links", "common")
+env.PrependUnique(CPPPATH=[os.path.join(_links_common, "include")])  # noqa: F821
+DefaultEnvironment().PrependUnique(CPPPATH=[os.path.join(_links_common, "include")])  # noqa: F821
+if not _shared.get("LIBTRACER_PIO_LINKS_COMMON_ADDED"):
+    _shared["LIBTRACER_PIO_LINKS_COMMON_ADDED"] = True
+    env.BuildSources(  # noqa: F821
+        os.path.join("$BUILD_DIR", "libtracer_links_common"),
+        os.path.join(_links_common, "src"),
+        src_filter=["+<*>"] + ([] if _self_heal_links else _deny(DENY_WITHOUT_SELF_HEAL_LINKS)),
     )
 
 # Only the Espressif 32 platform ships the TWAI + FreeRTOS headers twai_link needs.

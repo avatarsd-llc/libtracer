@@ -389,11 +389,11 @@ write-only, non-propagating creator endpoint.
 `dormant` takes `0` so a resting link is the falsy default. **The byte encoding becomes
 normative on the merge of RFC-0014's conformance vectors** — the RFC defers it, so these
 values are the reference encoding until then (`link_state_t`,
-`cpp/core/include/libtracer/transport_factory.hpp:link_state_t`). A `LISTEN` vertex's liveness
+`cpp/links/common/include/libtracer/common/transport_factory.hpp:link_state_t`). A `LISTEN` vertex's liveness
 reports **listen-socket reachability**, not per-accepted-peer connectivity; accepted-peer
 count and identity are exposed through the connection vertex's **synthesized
 `:children[]`**, built per read from the transport's own live-peer table
-(`cpp/core/src/transport_vertex.cpp:handlers.on_children = {`) — never through `:settings`, whose
+(`cpp/links/common/src/transport_vertex.cpp:handlers.on_children = {`) — never through `:settings`, whose
 core namespace
 is empty. Once up, a link is bidirectional regardless of who dialed — `role` says only *who initiates*. The liveness
 engine that drives these transitions automatically is not implemented; the value is set
@@ -509,7 +509,7 @@ automatic**:
   `config` and are parsed into the transport-private `tr::net::conn_settings_t`, whose
   only accessor hands out a **const** view
   (`transport_vertex_t::settings_of`,
-  `cpp/core/include/libtracer/transport_vertex.hpp:transport_vertex_t::settings_of`).
+  `cpp/links/common/include/libtracer/common/transport_vertex.hpp:transport_vertex_t::settings_of`).
   The vertex `:settings` core namespace holds nothing to write — the core has no
   `settings_t` (RFC-0022 §3.B), so every flat knob name under it answers `SCHEMA_NOT_FOUND`
   caller-independently (`cpp/core/src/graph_fields.cpp:field_surface_t::write_settings`), leaving

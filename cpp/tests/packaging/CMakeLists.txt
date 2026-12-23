@@ -25,3 +25,8 @@ target_link_libraries(app PRIVATE libtracer::libtracer)
 # links `libtracer::core` and nothing else. This is what proves the exported name.
 add_executable(core_app main.cpp)
 target_link_libraries(core_app PRIVATE libtracer::core)
+
+# The links/common module alone (#3252): the connection vertex links `libtracer::links_common`,
+# which brings core with it, and nothing of the library around them.
+add_executable(links_common_app links_common_main.cpp)
+target_link_libraries(links_common_app PRIVATE libtracer::links_common)

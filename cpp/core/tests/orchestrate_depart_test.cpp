@@ -53,11 +53,11 @@
 #include <vector>
 
 #include "graph_sinks.hpp"
+#include "libtracer/common/transport_vertex.hpp"
 #include "libtracer/core/byteorder.hpp"
 #include "libtracer/core/fwd_router.hpp"
 #include "libtracer/core/tlv_emit.hpp"
 #include "libtracer/tracer.hpp"
-#include "libtracer/transport_vertex.hpp"
 #include "libtracer/transport_ws.hpp"
 #include "tlv_tree.hpp"  // host-only owning tree (#1829)
 #include "transport_vertex_test_access.hpp"

@@ -131,13 +131,6 @@ libtracer_test_warnings(mem_pool_source_test)
 add_test(NAME mem_pool_source COMMAND mem_pool_source_test)
 set_tests_properties(mem_pool_source PROPERTIES LABELS core)
 
-# u32-length-prefix stream reassembler (length_prefix_framer.hpp) — the extracted
-# transport_quic/webtransport RX state machine, tested without a live connection.
-add_executable(length_prefix_framer_test length_prefix_framer_test.cpp)
-target_link_libraries(length_prefix_framer_test PRIVATE libtracer)
-libtracer_test_warnings(length_prefix_framer_test)
-add_test(NAME length_prefix_framer COMMAND length_prefix_framer_test)
-
 if(LIBTRACER_NET_PLANE)
     # FWD offset-dispatch frame view (fwd_frame_view.hpp) — the extracted fwd_router
     # forward-plane cluster, tested directly over hand-built frames (span + rope
@@ -1123,7 +1116,7 @@ add_library(libtracer_narrow_fanout STATIC ${LIBTRACER_SOURCES_CORE} ${LIBTRACER
 target_include_directories(libtracer_narrow_fanout BEFORE PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/narrow_fanout)
 target_include_directories(libtracer_narrow_fanout PUBLIC
-    ${CMAKE_CURRENT_SOURCE_DIR}/../include)
+    ${CMAKE_CURRENT_SOURCE_DIR}/../include ${CMAKE_CURRENT_SOURCE_DIR}/../../links/common/include)
 target_link_libraries(libtracer_narrow_fanout PUBLIC Threads::Threads)
 target_compile_features(libtracer_narrow_fanout PUBLIC cxx_std_23)
 
@@ -1318,11 +1311,11 @@ if(LIBTRACER_NET_PLANE)
     # The default build's half (an undeclared vertex follows the trait) is op_resolve_test's.
     foreach(_root IN ITEMS 0 1 2)
         add_library(libtracer_copy_default_${_root} STATIC
-            ${LIBTRACER_SOURCES_CORE} ${LIBTRACER_SOURCES_LINKS_BASE} ${LIBTRACER_SOURCES_CORE_NET_PLANE} ${LIBTRACER_SOURCES_NET_PLANE_LINK})
+            ${LIBTRACER_SOURCES_CORE} ${LIBTRACER_SOURCES_LINKS_BASE} ${LIBTRACER_SOURCES_CORE_NET_PLANE} ${LIBTRACER_SOURCES_LINKS_COMMON})
         target_include_directories(libtracer_copy_default_${_root} BEFORE PUBLIC
             ${CMAKE_CURRENT_SOURCE_DIR}/copy_default)
         target_include_directories(libtracer_copy_default_${_root} PUBLIC
-            ${CMAKE_CURRENT_SOURCE_DIR}/../include)
+            ${CMAKE_CURRENT_SOURCE_DIR}/../include ${CMAKE_CURRENT_SOURCE_DIR}/../../links/common/include)
         target_compile_definitions(libtracer_copy_default_${_root} PUBLIC
             LT_COPY_DEFAULT_ROOT=${_root})
         target_link_libraries(libtracer_copy_default_${_root} PUBLIC Threads::Threads)
@@ -1658,7 +1651,8 @@ using config_t = listed_wait_config_t;
         ${LIBTRACER_SOURCES_SOCKET_SEND_POSIX})
     target_include_directories(libtracer_listed_wait BEFORE PUBLIC
         ${CMAKE_CURRENT_BINARY_DIR}/listed-wait)
-    target_include_directories(libtracer_listed_wait PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/../include)
+    target_include_directories(libtracer_listed_wait PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/../include
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../links/common/include)
     target_link_libraries(libtracer_listed_wait PUBLIC Threads::Threads)
     target_compile_features(libtracer_listed_wait PUBLIC cxx_std_23)
     add_executable(wait_module_poll_test wait_module_test.cpp)
@@ -1967,24 +1961,6 @@ libtracer_test_warnings(park_test)
 add_test(NAME park COMMAND park_test)
 set_tests_properties(park PROPERTIES LABELS core)
 set_tests_properties(park PROPERTIES TIMEOUT 120)
-
-if(LIBTRACER_NET_PLANE)
-    # #2144 — the shared-frame egress module (ADR-0087 §2): SAMPLE latest-wins, STREAM order
-    # and its two pressure arms, part writes, counted stalls, close, a stalled peer delaying no other
-    # (over the #2139 fake link), and the writer-role handoff under contention (the TSan leg).
-    add_executable(egress_test egress_test.cpp)
-    target_link_libraries(egress_test PRIVATE libtracer)
-    libtracer_test_warnings(egress_test)
-    add_test(NAME egress COMMAND egress_test)
-    set_tests_properties(egress PROPERTIES TIMEOUT 120)
-    # #2310 — a peer's lane lock never livelocks a higher-priority sender against a
-    # preempted lower-priority holder on one CPU (#1618). SKIPS (77) without SCHED_FIFO.
-    add_executable(egress_inversion_test egress_inversion_test.cpp)
-    target_link_libraries(egress_inversion_test PRIVATE libtracer Threads::Threads)
-    libtracer_test_warnings(egress_inversion_test)
-    add_test(NAME egress_inversion COMMAND egress_inversion_test)
-    set_tests_properties(egress_inversion PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
-endif()
 
 if(LIBTRACER_TRANSPORT_TCP AND LIBTRACER_TRANSPORT_WS)
     # #2145 / #2310 — a dialer send takes no mutex: none to an idle peer, and none when the
@@ -2416,6 +2392,7 @@ using config_t = bus_closed_config_t;
     add_test(NAME bus_can_guard COMMAND ${CMAKE_COMMAND}
              -DLT_CXX=${CMAKE_CXX_COMPILER}
              -DLT_CORE_INCLUDE=${CMAKE_CURRENT_SOURCE_DIR}/../include
+             -DLT_LINKS_COMMON_INCLUDE=${CMAKE_CURRENT_SOURCE_DIR}/../../links/common/include
              -DLT_BUS_OPEN_INCLUDE=${CMAKE_CURRENT_SOURCE_DIR}/instrumented
              -DLT_BUS_CLOSED_INCLUDE=${CMAKE_CURRENT_BINARY_DIR}/bus-closed
              -DLT_PROBE=${CMAKE_CURRENT_SOURCE_DIR}/../src/transport_can.cpp
@@ -2428,6 +2405,7 @@ endif()
 add_test(NAME transport_include_guard COMMAND ${CMAKE_COMMAND}
          -DLT_CXX=${CMAKE_CXX_COMPILER}
          -DLT_CORE_INCLUDE=${CMAKE_CURRENT_SOURCE_DIR}/../include
+         -DLT_LINKS_COMMON_INCLUDE=${CMAKE_CURRENT_SOURCE_DIR}/../../links/common/include
          -DLT_WORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/transport-include-guard
          -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/transport_include_guard.cmake)
 
@@ -2644,7 +2622,7 @@ set_tests_properties(config_binding PROPERTIES LABELS core)
 add_test(NAME reclaim_local_refused
          COMMAND ${CMAKE_CXX_COMPILER} -std=c++23 -fsyntax-only
                  -I${CMAKE_CURRENT_SOURCE_DIR}/fixtures/reclaim-local-refused
-                 -I${PROJECT_SOURCE_DIR}/include
+                 -I${PROJECT_SOURCE_DIR}/include -I${PROJECT_SOURCE_DIR}/../links/common/include
                  ${CMAKE_CURRENT_SOURCE_DIR}/reclaim_local_refused.cpp)
 set_tests_properties(reclaim_local_refused PROPERTIES
                      PASS_REGULAR_EXPRESSION "reclaim_local_t is withdrawn \\(#2127")

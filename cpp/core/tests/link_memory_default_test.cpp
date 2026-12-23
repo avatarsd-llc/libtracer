@@ -50,7 +50,7 @@
 #include <utility>
 
 #include "libtracer/builtin_transports.hpp"
-#include "libtracer/conn_spec.hpp"
+#include "libtracer/common/conn_spec.hpp"
 #include "libtracer/core/mem_slab_pool.hpp"
 #include "libtracer/core/mem_source_backend.hpp"
 #include "libtracer/tracer.hpp"

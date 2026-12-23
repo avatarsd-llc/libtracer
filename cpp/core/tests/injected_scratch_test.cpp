@@ -49,13 +49,13 @@
 #include <string>
 #include <string_view>
 
-#include "libtracer/conn_spec.hpp"
+#include "libtracer/common/conn_spec.hpp"
+#include "libtracer/common/transport_vertex.hpp"
 #include "libtracer/core/fwd_router.hpp"
 #include "libtracer/core/mem_borrowed.hpp"
 #include "libtracer/core/mem_heap.hpp"
 #include "libtracer/core/mem_source_backend.hpp"
 #include "libtracer/tracer.hpp"
-#include "libtracer/transport_vertex.hpp"
 #include "peer_link_by_name.hpp"
 #include "test_support.hpp"
 

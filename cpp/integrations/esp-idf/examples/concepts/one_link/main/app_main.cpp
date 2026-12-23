@@ -25,11 +25,11 @@
 #include <cstdio>
 #include <cstdlib>
 
-#include "libtracer/conn_spec.hpp"
+#include "libtracer/common/conn_spec.hpp"
+#include "libtracer/common/transport_vertex.hpp"
 #include "libtracer/core/fwd_router.hpp"
 #include "libtracer/tracer.hpp"
 #include "libtracer/transport_udp.hpp"
-#include "libtracer/transport_vertex.hpp"
 #include "sdkconfig.h"
 #if !CONFIG_IDF_TARGET_LINUX
 #include "esp_netif.h"

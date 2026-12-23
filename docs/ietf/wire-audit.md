@@ -261,7 +261,7 @@ rows here.
 | SPEC `config` | NAME key + SETTINGS | optional | `conn/create-via-spec` | — | **keep** | |
 | creator endpoint `conn` | reserved name | assigned | `conn/remove-reserved-rejected` | — | **keep** | |
 | removal write | `NAME{<name>}` | assigned | `conn/remove-via-name` | — | **keep** | |
-| connection-vertex value | VALUE u8: DORMANT 0 … BIND_FAILED 5 | RFC-0014 §4 (outside the annexes) | `cpp/core/include/libtracer/transport_factory.hpp:link_state_t`; `conn/liveness-enum` | — | **keep**: #1965 should bring it into the normative text. | |
+| connection-vertex value | VALUE u8: DORMANT 0 … BIND_FAILED 5 | RFC-0014 §4 (outside the annexes) | `cpp/links/common/include/libtracer/common/transport_factory.hpp:link_state_t`; `conn/liveness-enum` | — | **keep**: #1965 should bring it into the normative text. | |
 
 ## 12. Route-handle frames (05 §route-handle, RFC-0004 §E.1)
 

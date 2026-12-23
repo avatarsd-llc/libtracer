@@ -60,8 +60,8 @@
 #include <thread>
 #include <vector>
 
-#include "libtracer/conn_spec.hpp"
-#include "libtracer/self_heal_link.hpp"
+#include "libtracer/common/conn_spec.hpp"
+#include "libtracer/common/self_heal_link.hpp"
 #include "libtracer/tracer.hpp"
 #include "test_support.hpp"
 #include "transport_vertex_test_access.hpp"

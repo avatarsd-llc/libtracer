@@ -34,9 +34,9 @@
 #include <vector>
 
 #include "fwd_frame_builder.hpp"
+#include "libtracer/common/transport_vertex.hpp"
 #include "libtracer/core/tlv_emit.hpp"
 #include "libtracer/tracer.hpp"
-#include "libtracer/transport_vertex.hpp"
 #include "pair_body.hpp"
 #include "test_support.hpp"
 #include "tlv_tree.hpp"
