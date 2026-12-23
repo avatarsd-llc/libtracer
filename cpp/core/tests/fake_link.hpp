@@ -45,13 +45,13 @@
 #include <utility>
 #include <vector>
 
-#include "libtracer/byteorder.hpp"
+#include "libtracer/core/byteorder.hpp"
+#include "libtracer/core/mem_source.hpp"
+#include "libtracer/core/rope.hpp"
+#include "libtracer/core/transport.hpp"
+#include "libtracer/core/value.hpp"
 #include "libtracer/egress.hpp"
 #include "libtracer/length_prefix_framer.hpp"
-#include "libtracer/mem_source.hpp"
-#include "libtracer/rope.hpp"
-#include "libtracer/transport.hpp"
-#include "libtracer/value.hpp"
 #include "link_seam_suite.hpp"
 
 namespace tr::testing::link_seam {

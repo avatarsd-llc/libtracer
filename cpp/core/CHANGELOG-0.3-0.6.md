@@ -719,7 +719,7 @@ Releases 0.7.0 to 0.15.1 are in [CHANGELOG-0.7-0.15.md](CHANGELOG-0.7-0.15.md), 
   base (`receiver_slot_t`).** `transport_t::set_receiver` / `set_rope_receiver` and
   `bus_link_t::set_peer_receiver` / `set_peer_rope_receiver` are now NON-virtual base
   functions storing plain `{function pointer, void* context}` pairs in a shared
-  `tr::net::receiver_slot_t` (new header `libtracer/receiver_slot.hpp`) — the one home
+  `tr::net::receiver_slot_t` (new header `libtracer/core/receiver_slot.hpp`) — the one home
   of the owning-rope-vs-borrowed-span tier select every adapter used to re-implement.
   The `std::function` aliases `transport_t::receiver_t` / `rope_receiver_t` /
   `bus_link_t::peer_receiver_t` / `peer_rope_receiver_t` are **removed**; new fn-ptr
@@ -794,7 +794,7 @@ Releases 0.7.0 to 0.15.1 are in [CHANGELOG-0.7-0.15.md](CHANGELOG-0.7-0.15.md), 
 ### Performance
 
 - **Hardware-dispatched CRC-32C (byte-exact).** `tr::crc::crc32c` / `crc32c_state::feed`
-  (`include/libtracer/crc.hpp`) now route their runtime path through a CPU-dispatched
+  (`include/libtracer/core/crc.hpp`) now route their runtime path through a CPU-dispatched
   CRC-32C: the SSE4.2 `_mm_crc32_u8/u64` instruction on x86 (selected once via
   `__builtin_cpu_supports("sse4.2")`), the ARMv8 `__crc32cb/__crc32cd` instruction on
   aarch64 (`__ARM_FEATURE_CRC32`), and a portable **slice-by-8** table fallback for CPUs
@@ -805,7 +805,7 @@ Releases 0.7.0 to 0.15.1 are in [CHANGELOG-0.7-0.15.md](CHANGELOG-0.7-0.15.md), 
   **byte-identical** CRCs — the frozen conformance vectors and the CRC-16-CCITT path are
   unchanged. Header-only (no new translation unit).
 - **Zero-allocation, transparent vertex-key lookup.** `path_key_hash_t` and the new
-  `path_key_eq_t` (`include/libtracer/path.hpp`) are now heterogeneous (`is_transparent`),
+  `path_key_eq_t` (`include/libtracer/core/path.hpp`) are now heterogeneous (`is_transparent`),
   so `graph_t::find_ptr` keys the vertex map straight off a `std::span<const std::byte>`
   with **no** owned `path_key_t` copy and **no** FNV re-hash of a fresh vector on every
   internal by-key lookup (fan-out, ancestor bubble-up, ACL walk, FWD resolve). The by-span
@@ -1546,7 +1546,7 @@ Releases 0.7.0 to 0.15.1 are in [CHANGELOG-0.7-0.15.md](CHANGELOG-0.7-0.15.md), 
 
 - **`kind=ERROR` replies emit the RFC-0002 structured ERROR and a new `error.hpp`
   registry header ships** ([RFC-0002](../../docs/spec/rfcs/0002-protocol-error-model.md),
-  ADR-0009/0010). New header-only `include/libtracer/error.hpp` (`tr::wire`): `err_t`
+  ADR-0009/0010). New header-only `include/libtracer/core/error.hpp` (`tr::wire`): `err_t`
   (the frozen u16 registered codes of the `tr::<concept>::<error>` namespace),
   `err_severity_t` / `err_disposition_t`, and constexpr `err_path` / `err_severity` /
   `err_disposition` lookups. `op_resolve.cpp` now emits
@@ -1965,13 +1965,13 @@ Releases 0.7.0 to 0.15.1 are in [CHANGELOG-0.7-0.15.md](CHANGELOG-0.7-0.15.md), 
   stays outside it. Numeric filtering (deadband) remains an application filter
   vertex, not a field.
 
-- **Internal — `<libtracer/byteorder.hpp>`:** one `constexpr` little-endian
+- **Internal — `<libtracer/core/byteorder.hpp>`:** one `constexpr` little-endian
   (de)serialization primitive (`detail::load_le` / `store_le` / `append_le`). The
   frame codec, router, graph, and path canonicalizer now funnel through it instead
   of each hand-rolling shift/mask loops — byte order lives in exactly one tested
   place. No wire change (conformance vectors unchanged; output byte-identical).
 
-- **Internal — `<libtracer/tlv_emit.hpp>`:** one raw-bytes TLV header emitter
+- **Internal — `<libtracer/core/tlv_emit.hpp>`:** one raw-bytes TLV header emitter
   (`wire::emit_tlv` / `emit_name`, built on `byteorder`). The ROUTER wrap, PATH
   canonicalizer, and `:schema` POINT builder now share it — with named `Type`/`Opt`
   constants instead of magic bytes — instead of each hand-rolling the
@@ -1999,7 +1999,7 @@ Releases 0.7.0 to 0.15.1 are in [CHANGELOG-0.7-0.15.md](CHANGELOG-0.7-0.15.md), 
 
 - **M4 — first transport + bridge.** Two nodes talk over a "wire" (P2 bridge
   conformance); no sockets yet — an in-process loopback transport.
-  - `<libtracer/transport.hpp>` — the `Transport` seam (`send` + `set_receiver`)
+  - `<libtracer/core/transport.hpp>` — the `Transport` seam (`send` + `set_receiver`)
     and `PeerId` (the 16-byte ROUTER `origin_peer_id`).
   - `<libtracer/loopback.hpp>` — `LoopbackChannel`/`LoopbackEndpoint`, a dev/test
     transport over an in-memory channel with per-endpoint receive threads.
@@ -2031,14 +2031,14 @@ Releases 0.7.0 to 0.15.1 are in [CHANGELOG-0.7-0.15.md](CHANGELOG-0.7-0.15.md), 
 
 - **M3a — L4 in-process graph runtime (core).** The data API per ADR-0006:
   `read` / `write` / `await`, keyed on canonical PATH-TLV payload bytes.
-  - `<libtracer/status.hpp>` — `graph::Status` (the documented protocol error
+  - `<libtracer/core/status.hpp>` — `graph::Status` (the documented protocol error
     codes) and `graph::Result<T> = std::expected<T, Status>`.
-  - `<libtracer/path.hpp>` — `graph::Path::parse` (canonical PATH payload bytes +
+  - `<libtracer/core/path.hpp>` — `graph::Path::parse` (canonical PATH payload bytes +
     `:field.sub[N]` tail, validated/canonicalized per `docs/reference/03`) and the
     `PathKey`/`PathKeyHash` vertex-map key.
-  - `<libtracer/vertex.hpp>` — `graph::Vertex` with `Role` {stored-value, stream,
+  - `<libtracer/core/vertex.hpp>` — `graph::Vertex` with `Role` {stored-value, stream,
     handler}, `Settings` (core QoS), and the `Handlers` (`on_read`/`on_write`) seam.
-  - `<libtracer/graph.hpp>` — `graph::Graph`: `register_vertex`, `read`/`write`/
+  - `<libtracer/core/graph.hpp>` — `graph::Graph`: `register_vertex`, `read`/`write`/
     `await` (lock-free LKV read/write via an atomic `shared_ptr` swap; per-vertex
     condvar for blocking `await`), and `history` for streams. Validated race-free
     under TSan, leak/UB-free under ASan+UBSan (`tests/graph_test.cpp`). Subscriber
@@ -2046,35 +2046,35 @@ Releases 0.7.0 to 0.15.1 are in [CHANGELOG-0.7-0.15.md](CHANGELOG-0.7-0.15.md), 
 
 - **M2 — L0/L1 memory substrate.** The layer that owns the lifetime of the bytes
   M1's borrowed `Tlv` points at; makes the zero-copy claim safe, not just fast.
-  - `<libtracer/backend.hpp>` — `MemBackend`, the small user-implementable
+  - `<libtracer/core/backend.hpp>` — `MemBackend`, the small user-implementable
     allocation seam (subclass it to bind any allocator / arena), and `IoDir`.
     Each backend declares its own concurrency/coherency contract (ADR-0012).
-  - `<libtracer/segment.hpp>` — `Segment` (refcounted bytes + backend) and the
+  - `<libtracer/core/segment.hpp>` — `Segment` (refcounted bytes + backend) and the
     intrusive `SegmentPtr` handle. Uses the canonical intrusive_ptr orderings
     required by `docs/reference/02-graph-model.md` (increment `relaxed`,
     decrement `acq_rel`). Build with `-DLIBTRACER_NO_ATOMIC` for single-threaded
     / Cortex-M0 targets (plain integer refcount; no cross-thread sharing).
-  - `<libtracer/mem_heap.hpp>` — `mem::heap_backend()`, `mem::heap_alloc()`: the
+  - `<libtracer/core/mem_heap.hpp>` — `mem::heap_backend()`, `mem::heap_alloc()`: the
     owning host allocator backend.
-  - `<libtracer/mem_borrowed.hpp>` — `mem::borrow()`, `mem::borrow_const()`: wrap
+  - `<libtracer/core/mem_borrowed.hpp>` — `mem::borrow()`, `mem::borrow_const()`: wrap
     caller-owned bytes with a no-op-on-bytes destroy. The transparent
     byte-router / live-raw MVP (ADR-0012).
-  - `<libtracer/mem_pool.hpp>` — `mem::Pool`: a bounded fixed-slab backend over a
+  - `<libtracer/core/mem_pool.hpp>` — `mem::Pool`: a bounded fixed-slab backend over a
     caller-owned buffer; `alloc` returns `nullptr` on exhaustion (BACKPRESSURE).
     The free list is threaded through the slab — no auxiliary allocation.
-  - `<libtracer/view.hpp>` — `View` (zero-copy `(segment, offset, length)`
+  - `<libtracer/core/view.hpp>` — `View` (zero-copy `(segment, offset, length)`
     window; copy = clone) and `view_as_tlv()` (the L1→L2 cast: a TLV is a cast
     from a view).
-  - `<libtracer/rope.hpp>` — `Rope` (a chain of views spanning segments):
+  - `<libtracer/core/rope.hpp>` — `Rope` (a chain of views spanning segments):
     `concat`, `walk`, `to_iovec` (scatter-gather egress), `flatten` (one-copy
     materialize).
 
 - **M1 — protocol-v1 wire codec.** The L2/L3 borrowed (zero-copy) codec.
-  - `<libtracer/tlv.hpp>` — `Type` (the `0x01`–`0x0D` registry) and the `Opt`
+  - `<libtracer/core/tlv.hpp>` — `Type` (the `0x01`–`0x0D` registry) and the `Opt`
     options bitfield (decode/encode, reserved-bit rejection).
-  - `<libtracer/crc.hpp>` — `crc::crc32c()` (Castagnoli, default) and
+  - `<libtracer/core/crc.hpp>` — `crc::crc32c()` (Castagnoli, default) and
     `crc::crc16_ccitt()`; header-only, `constexpr` tables.
-  - `<libtracer/frame.hpp>` — the `Tlv` model (`Tlv`, `Trailer`, `Timestamp`,
+  - `<libtracer/core/frame.hpp>` — the `Tlv` model (`Tlv`, `Trailer`, `Timestamp`,
     `Crc`), `decode()` (→ `std::expected<Tlv, Error>`, iterative, depth-capped,
     CRC-verified), `encode()`, and `equal()`.
   - `<libtracer/tracer.hpp>` — umbrella header including the whole public API.

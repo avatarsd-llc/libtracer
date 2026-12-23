@@ -70,7 +70,7 @@ A `peer_named` session is visible in two places that do not know about each othe
   spelling `<door>/<peer>/…` reaches through the router's mount descent and
   `child_registry_t::resolve_peer` (ADR-0061);
 - **the anchor** (`graph_t::register_session_anchor`, `cpp/core/src/graph.cpp`), which hangs off the
-  private root `graph_t::anchor_root` (`cpp/core/include/libtracer/graph.hpp`) and is keyed by the
+  private root `graph_t::anchor_root` (`cpp/core/include/libtracer/core/graph.hpp`) and is keyed by the
   unspellable record `:<mount>/<peer>` (`fwd_router_t::session_anchor_id`, `cpp/core/src/fwd_router.cpp`).
 
 The graph's design note for the anchor says so on purpose: an anchor "exists to be REFERENCED and
@@ -369,7 +369,7 @@ one. Per session, against today:
 
 | Item, per anchored session | Today (under the private root) | This RFC (under its door) |
 | --- | --- | --- |
-| `vertex_t` | 64 B rv32 / 88 B host (`kMaxVertexBytes32`, `kMaxVertexBytes64`, `cpp/core/include/libtracer/config.hpp`) | same |
+| `vertex_t` | 64 B rv32 / 88 B host (`kMaxVertexBytes32`, `kMaxVertexBytes64`, `cpp/core/include/libtracer/core/config.hpp`) | same |
 | Key record | `3 + len(mount) + len(peer)` B (`:<mount>/<peer>` plus the length byte) | `1 + len(peer)` B |
 | Vertex-index slot | 4 B rv32 / 8 B host | same |
 | Parent's child-list entry | one pointer in the private root's list | one pointer in the door's list |
@@ -483,7 +483,7 @@ mount" becomes "a census bus".
 Under `CLAUDE.md`'s precedence rule, each of these is named rather than overridden silently:
 
 - **The design note on `graph_t::register_session_anchor` and `graph_t::anchor_root`**
-  (`cpp/core/include/libtracer/graph.hpp`): "an anchor is not part of the addressable tree,
+  (`cpp/core/include/libtracer/core/graph.hpp`): "an anchor is not part of the addressable tree,
   deliberately … invisible to all of them". This RFC reverses it. The note's two reasons are answered
   here: `enumerate_peers` stops being the second source of a bus door's members (§14 Q5), and RFC-0020
   §3's premise is narrowed in §5.2.

@@ -45,9 +45,9 @@
 #include <utility>
 #include <vector>
 
-#include "libtracer/byteorder.hpp"
-#include "libtracer/fwd_router.hpp"
-#include "libtracer/tlv_emit.hpp"
+#include "libtracer/core/byteorder.hpp"
+#include "libtracer/core/fwd_router.hpp"
+#include "libtracer/core/tlv_emit.hpp"
 #include "libtracer/tracer.hpp"
 #include "libtracer/transport_noise.hpp"
 #include "libtracer/transport_udp.hpp"

@@ -299,7 +299,7 @@ The ruled sentence, in full:
 Three consequences for reading this document:
 
 1. **"Path element" is the model-layer term** — the canonical word for what an address is composed
-   of, and already the code's (`tr::wire::path_element_t`, `path_element_at`, `cpp/core/include/libtracer/path_element.hpp`).
+   of, and already the code's (`tr::wire::path_element_t`, `path_element_at`, `cpp/core/include/libtracer/core/path_element.hpp`).
    §5's title ("a per-element tag") and §5.1–§5.2's "element" were always this word; §3.3's "label
    element" and the §1 summary's "per-ELEMENT tag" are the same word, and they are now the
    *canonical* one rather than an incidental one.
@@ -443,7 +443,7 @@ has saturated" is no longer a tension with anything — it is the whole mechanis
 - **A raw pointer.** RFC-0024 §4.5's argument, unchanged and equally binding: no bounds check exists
   for a peer-supplied address, and the reference core does not even expose a raw-pointer accessor to
   a *local* caller — a vertex handle "exposes no `operator*` or raw-pointer accessor"
-  (`cpp/core/include/libtracer/graph.hpp:62`).
+  (`cpp/core/include/libtracer/core/graph.hpp:62`).
 - **A `u64` label (32-bit index + 32-bit generation).** Rejected on the cost model: the index would
   gain headroom above a ceiling §8's per-peer mint budget already sits far below, and the
   generation's extra 16 bits buy time against a sequence §4.3 shows is not reachable — while
@@ -460,7 +460,7 @@ has saturated" is no longer a tension with anything — it is the whole mechanis
 ### 5.1 The new arm
 
 **Normative.** The path-element encoding gains a second arm. Today a `PATH` (`0x06`) body is a
-sequence of `NAME` (`0x02`) children (`cpp/core/include/libtracer/tlv.hpp:34`, `:37`). Under this RFC an
+sequence of `NAME` (`0x02`) children (`cpp/core/include/libtracer/core/tlv.hpp:34`, `:37`). Under this RFC an
 element is **either** a name **or** a label, and **an element self-describes by its type code** —
 never by its position and never by a mode bit on the enclosing `PATH`.
 
@@ -509,7 +509,7 @@ PATH_LABEL (0x16, PL=0, LL=0) {
 ```
 
 - `0x16` is the next unused type code: `0x01`–`0x15` are assigned, `0x05` is a retired gap that is
-  not reused, and `0x15` is `PATH_REF_REVERSE` (`cpp/core/include/libtracer/tlv.hpp:61`, `:73`).
+  not reused, and `0x15` is `PATH_REF_REVERSE` (`cpp/core/include/libtracer/core/tlv.hpp:61`, `:73`).
 - `opt.PL` MUST be 0 — the body is a fixed-width scalar, not concatenated child TLVs. `opt.LL` MUST
   be 0 — a 4-byte body is three orders inside u16. Both are RFC-0024 §4.2's rules, for the identical
   reason.
@@ -743,7 +743,7 @@ into its `src` — and a forward leg mints nothing:
   the op byte for exactly this and refuses on anything that is not a `REPLY`
   (`fwd_router_t::label_src_prefix`, `cpp/core/src/fwd_router.cpp`); its contract says the span it
   returns is empty on *"every request leg, every bus child, every node with no injected table, and
-  every refusal"* (`cpp/core/include/libtracer/fwd_router.hpp`).
+  every refusal"* (`cpp/core/include/libtracer/core/fwd_router.hpp`).
 - **A forward hop grows `src` canonically**, by the inbound link's full mount run, exactly as it did
   before labels existed (`fwd_router_t::route_fwd_forward`; the same statement in
   `docs/reference/05-protocol-tlvs.md` §`0x14`: *"`src` itself is never touched by this and stays
@@ -972,7 +972,7 @@ a gate would be a capability, and a label is an address.
 **Normative.** An operation arriving on a labelled path MUST evaluate `acl_allows` at the
 dereferenced vertex, for that operation's own right, exactly as the string form does. **A generation
 match authorizes nothing** — it says the vertex is the same one, never that the caller may still act
-on it (`cpp/core/include/libtracer/graph.hpp:491` states this contract for the local case in terms this
+on it (`cpp/core/include/libtracer/core/graph.hpp:491` states this contract for the local case in terms this
 RFC does not improve on).
 
 A label holds no authorization state of any kind, so a revoked right takes effect on the very next
@@ -1419,7 +1419,7 @@ glossary move is unblocked.** The accepted RFC adds to §Graph, addressing & API
 
 ### 12.3 Code, after acceptance
 
-`cpp/core/include/libtracer/tlv.hpp` (the type code), the label table behind the injected net-plane
+`cpp/core/include/libtracer/core/tlv.hpp` (the type code), the label table behind the injected net-plane
 store, the element codec, the forwarder's label branch beside `resolve_mount_at`, the reply-leg
 rewrite, and the `path_t` label cache (opaque at L1/L2, §9). Bindings (`rust`,
 `typescript`) and the Wireshark dissector (`tools/wireshark/libtracer.lua`) follow.

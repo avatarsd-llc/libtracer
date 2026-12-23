@@ -30,10 +30,10 @@
 #include <string_view>
 #include <type_traits>
 
-#include "libtracer/config.hpp"
-#include "libtracer/lkv_slot.hpp"
-#include "libtracer/reclaim.hpp"
-#include "libtracer/security_acl.hpp"
+#include "libtracer/core/config.hpp"
+#include "libtracer/core/lkv_slot.hpp"
+#include "libtracer/core/reclaim.hpp"
+#include "libtracer/core/security_acl.hpp"
 #include "test_support.hpp"
 
 namespace {

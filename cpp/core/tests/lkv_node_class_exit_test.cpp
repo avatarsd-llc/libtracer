@@ -26,7 +26,7 @@
 #include <cstdio>
 #include <cstdlib>
 
-#include "libtracer/lkv_slot.hpp"
+#include "libtracer/core/lkv_slot.hpp"
 
 namespace {
 

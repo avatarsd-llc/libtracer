@@ -51,11 +51,11 @@
 #include <vector>
 
 #include "fwd_frame_builder.hpp"
-#include "libtracer/fwd_router.hpp"
-#include "libtracer/graph.hpp"
-#include "libtracer/path.hpp"
-#include "libtracer/path_ref.hpp"
-#include "libtracer/tlv_emit.hpp"
+#include "libtracer/core/fwd_router.hpp"
+#include "libtracer/core/graph.hpp"
+#include "libtracer/core/path.hpp"
+#include "libtracer/core/path_ref.hpp"
+#include "libtracer/core/tlv_emit.hpp"
 #include "libtracer/tracer.hpp"
 #include "libtracer/transport_vertex.hpp"
 #include "pair_body.hpp"

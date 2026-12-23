@@ -20,7 +20,7 @@
  * `size & 0xFFFF`. Bodies at or under 0xFFFF stay byte-identical — pinned.
  */
 
-#include "libtracer/frame.hpp"
+#include "libtracer/core/frame.hpp"
 
 #include <algorithm>
 #include <array>
@@ -32,8 +32,8 @@
 #include <string_view>
 #include <vector>
 
-#include "libtracer/grammar.hpp"
-#include "libtracer/tlv_emit.hpp"
+#include "libtracer/core/grammar.hpp"
+#include "libtracer/core/tlv_emit.hpp"
 #include "test_support.hpp"
 #include "tlv_tree.hpp"  // host-only owning tree (#1829)
 

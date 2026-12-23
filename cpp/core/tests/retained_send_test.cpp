@@ -33,7 +33,7 @@
 #include <utility>
 #include <vector>
 
-#include "libtracer/mem_source_backend.hpp"
+#include "libtracer/core/mem_source_backend.hpp"
 #include "libtracer/tracer.hpp"
 #include "test_support.hpp"
 

@@ -1,6 +1,6 @@
 /**
  * @file
- * @brief #2510 — `tr::park_wait` / `tr::park_wake` (`libtracer/park.hpp`, #2507) on their own,
+ * @brief #2510 — `tr::park_wait` / `tr::park_wake` (`libtracer/core/park.hpp`, #2507) on their own,
  *        not only through the egress and ESP-IDF WS client teardown paths that call them.
  *
  * SPDX-License-Identifier: Apache-2.0
@@ -20,7 +20,7 @@
  * suite; park itself takes none.
  */
 
-#include "libtracer/park.hpp"
+#include "libtracer/core/park.hpp"
 
 #include <atomic>
 #include <chrono>

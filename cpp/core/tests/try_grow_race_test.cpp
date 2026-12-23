@@ -50,7 +50,7 @@
 #include <thread>
 #include <vector>
 
-#include "libtracer/mem_heap.hpp"
+#include "libtracer/core/mem_heap.hpp"
 #include "test_support.hpp"
 
 namespace {

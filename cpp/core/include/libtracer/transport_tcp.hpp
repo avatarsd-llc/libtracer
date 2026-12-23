@@ -37,11 +37,11 @@
 #include <string_view>
 #include <vector>
 
+#include "libtracer/core/mem_heap.hpp"
+#include "libtracer/core/transport.hpp"
 #include "libtracer/frame_ingress.hpp"
 #include "libtracer/length_prefix_framer.hpp"
-#include "libtracer/mem_heap.hpp"
 #include "libtracer/posix_endpoint.hpp"
-#include "libtracer/transport.hpp"
 
 namespace tr::net {
 

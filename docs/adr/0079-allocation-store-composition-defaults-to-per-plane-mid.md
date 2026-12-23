@@ -63,7 +63,7 @@ The figures behind the ✗/✓ (measured = this repo's own benches; est = alloca
 ## Building each configuration
 
 Composition is chosen entirely by **which `block_source_t` instances the deployer constructs and
-wires** — into `graph_t`'s `ctl` seam (`cpp/core/include/libtracer/graph.hpp:355`, the third
+wires** — into `graph_t`'s `ctl` seam (`cpp/core/include/libtracer/core/graph.hpp:355`, the third
 argument of the constructor declared at `:353`) and into each transport factory. No core edit
 selects a configuration; it is deployment wiring, closed at build time. The
 `std::pmr::memory_resource* mr` ctor argument is demoted to the std-container adapter role on
@@ -107,15 +107,15 @@ why it lives here now.
 ### 1. The substrate already exists; the work is WIRING
 
 The remaining work is moving existing allocation sites onto an existing substrate, not building
-one. `block_source_t` (`cpp/core/include/libtracer/mem_source.hpp:69`) already has four production
+one. `block_source_t` (`cpp/core/include/libtracer/core/mem_source.hpp:69`) already has four production
 implementations — `heap_source_t` `:116`, `null_source_t` `:148`, `bump_source_t` `:184` and
 `pool_source_t<Sync>` `:316`, the bounded recycling arena already shipping on ESP per
 [ADR-0067](0067-bounded-recycling-source-and-per-owner-topology.md) — plus `block_array_t<T>` `:445` and
-`tlv_arena_t` (`cpp/core/include/libtracer/tlv_arena.hpp:75`). Three seams already take an injected
+`tlv_arena_t` (`cpp/core/include/libtracer/core/tlv_arena.hpp:75`). Three seams already take an injected
 source with a `heap_source()` default: `graph_t`'s `ctl`
-(`cpp/core/include/libtracer/graph.hpp:355`), `fwd_router_t`'s `rx`
-(`cpp/core/include/libtracer/fwd_router.hpp:179`) and `iov_table_t`
-(`cpp/core/include/libtracer/iov_table.hpp:90`). That is why this can be scheduled as families
+(`cpp/core/include/libtracer/core/graph.hpp:355`), `fwd_router_t`'s `rx`
+(`cpp/core/include/libtracer/core/fwd_router.hpp:179`) and `iov_table_t`
+(`cpp/core/include/libtracer/core/iov_table.hpp:90`). That is why this can be scheduled as families
 rather than as an epic.
 
 ### 2. Stage order
@@ -164,7 +164,7 @@ No `tr::net` site is deferred; the plane is taken whole.
 1. **The two hardcoded `heap_source()` defaults** — the base `transport_t::send(iov)` gather and
    `iov_table_t`'s overflow (tcp, udp, ws call sites). **LANDED** as
    [#1287](https://github.com/avatarsd-llc/libtracer/issues/1287) — `net::transport_t::egress_source()`
-   / `set_egress_source()` (`cpp/core/include/libtracer/transport.hpp:468`, `:488`).
+   / `set_egress_source()` (`cpp/core/include/libtracer/core/transport.hpp:468`, `:488`).
 2. **`fwd_router`'s nothrow delivery/gather `try_*` sites** — already failable; a mechanical move
    to `block_array_t`.
 3. **`route_handle` (#603 defect 1)** — carries the API change the code itself names: `link_tables_t`

@@ -31,7 +31,8 @@ decode-into-a-struct step: the wire bytes **are** the in-memory value.
 Ownership is an intrusive refcount on the segment, not on the view: cloning a
 `segment_ptr_t` increments **relaxed**, dropping one decrements **acq_rel** and fires
 the backend's `destroy` when the pre-decrement value was 1 (`tr::view::detail::ref_count_t`,
-`cpp/core/include/libtracer/segment.hpp:return count_.fetch_sub(1, std::memory_order_acq_rel)`; the clone and release sites are
+`cpp/core/include/libtracer/core/segment.hpp:return count_.fetch_sub(1, std::memory_order_acq_rel)`;
+the clone and release sites are
 `segment_ptr_t`'s copy constructor and `reset`, `segment.hpp:if (seg_) seg_->refcount.inc_relaxed()` and `segment.hpp:segment_ptr_t::reset`). Relaxed
 on the increment is sound because a clone is always made from a reference the caller
 already holds; the acq_rel decrement is what orders the last writer's stores before the
@@ -92,17 +93,19 @@ flowchart LR
 ```
 
 A rope holds its first two links in small-buffer storage (`kInline = 2`,
-`cpp/core/include/libtracer/rope.hpp:rope_t::kInline`); the third link spills the whole chain to the
-heap, which is the chain's only allocation (`rope_t::append`, `rope.hpp:rope_t::append`).
+`cpp/core/include/libtracer/core/rope.hpp:rope_t::kInline`); the third link spills the whole chain
+to the heap, which is the chain's only allocation (`rope_t::append`, `rope.hpp:rope_t::append`).
 
 ## Owning a copy of borrowed bytes
 
 Bytes handed up by a transport are borrowed: they live in a connection buffer that is
 reused as soon as the callback returns. Keeping them means owning a copy, and the
 canonical way to take one is `tr::view::over_bytes`
-(`cpp/core/include/libtracer/mem_heap.hpp:over_bytes(std::span<const std::byte> bytes)`) — one call in place of the
-`heap_alloc` + `memcpy` + `view_t::over` triplet. A second overload (`cpp/core/include/libtracer/mem_heap.hpp:over_bytes(std::span<const std::byte> bytes,`) takes the
-backend to draw from, which is what a peer-driven ownership copy uses so the copy lands in
+(`cpp/core/include/libtracer/core/mem_heap.hpp:over_bytes(std::span<const std::byte> bytes)`) — one
+call in place of the
+`heap_alloc` + `memcpy` + `view_t::over` triplet. A second overload
+(`cpp/core/include/libtracer/core/mem_heap.hpp:over_bytes(std::span<const std::byte> bytes,`) takes
+the backend to draw from, which is what a peer-driven ownership copy uses so the copy lands in
 the node's injected seam rather than the global heap.
 
 ```cpp
@@ -150,13 +153,15 @@ receive is the only copy.
 ## Pitfalls
 
 **`only()` is valid only on a single-link rope.** The precondition is `link_count() == 1`
-and it is *debug-asserted* (`rope_t::only`, `cpp/core/include/libtracer/rope.hpp:rope_t::only`).
+and it is *debug-asserted* (`rope_t::only`,
+`cpp/core/include/libtracer/core/rope.hpp:rope_t::only`).
 With `NDEBUG` the assert is compiled out and `only()` returns the first link, so a
 multi-link value is read as if the first buffer were the whole message — a silent
 truncation, not a diagnostic. This is invisible on a purely local graph, where every
 value is one segment, and appears the moment a real transport is attached: every
 transport whose `transport_t::delivers_ropes()` returns true
-(`cpp/core/include/libtracer/transport.hpp:transport_t::delivers_ropes`; TCP, UDP, WS, QUIC, WebTransport and CAN
+(`cpp/core/include/libtracer/core/transport.hpp:transport_t::delivers_ropes`; TCP, UDP, WS, QUIC,
+WebTransport and CAN
 all override it) can hand up a chain. A fragmented WebSocket message chains one link per fragment
 (`ws_assembler_t::on_piece`, `cpp/core/include/libtracer/ws_assembler.hpp:ws_assembler_t::on_piece`). A consumer that cannot
 promise contiguity calls `materialize()` (`rope.hpp:rope_t::materialize`) instead — zero copy when the

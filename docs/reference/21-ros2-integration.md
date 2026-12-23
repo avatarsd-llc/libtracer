@@ -156,7 +156,7 @@ target lives on the *consumer's* node
 overwrite for a stored value, **append for a stream** — so a consumer that declares its target
 STREAM gets its own bounded history ring, trimmed to a depth its own application declares through
 its own `vertex_policy_t::retention`: *"Role 2: the CONSUMER's bounded history ring"*
-(`cpp/core/include/libtracer/vertex.hpp:role_t::STREAM`). Each reader does get its own queue, sized
+(`cpp/core/include/libtracer/core/vertex.hpp:role_t::STREAM`). Each reader does get its own queue, sized
 by the reader
 — in BYTES, against the source that reader injects through `vertex_policy_t::ring_source`
 ([RFC-0025](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0025-stream-class-values.md) §4.6.1).
@@ -278,7 +278,7 @@ Three things the ruling fixes, all of them direction rather than shipped behavio
 `delivery_policy` being *built* is not the same as it being *honoured*: the reference
 implementation stores and reads back `reliability` and `priority` while the transport work
 that would act on them is outstanding
-([`cpp/core/include/libtracer/subscriber.hpp`](https://github.com/avatarsd-llc/libtracer/blob/main/cpp/core/include/libtracer/subscriber.hpp)
+([`cpp/core/include/libtracer/core/subscriber.hpp`](https://github.com/avatarsd-llc/libtracer/blob/main/cpp/core/include/libtracer/core/subscriber.hpp)
 says so at the point of definition; the gap is priced in
 [`docs/research/horizon.md`](https://github.com/avatarsd-llc/libtracer/blob/main/docs/research/horizon.md)
 §B.3).

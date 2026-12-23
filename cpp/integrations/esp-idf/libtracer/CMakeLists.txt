@@ -49,9 +49,13 @@ set(LIBTRACER_SRCS
     # It includes device_backend.cpp, the DEVICE-space backend registry backend_set.cpp's
     # multi-member transfer dispatches through (#1381): an ESP node registers nothing, so
     # the table stays empty, but the multi-member fold is what this component builds.
-    ${LIBTRACER_SOURCES_REQUIRED}
-    # net plane (ADR-0038/0040): FWD routing + transport/connection vertices
-    ${LIBTRACER_SOURCES_NET_PLANE}
+    # The core module (#3251) with the loopback link and the static thread beside it, then
+    # core's FWD routing plane and the connection vertex (ADR-0038/0040). The order keeps
+    # the archive's member order, and so the image layout, the same as one library had.
+    ${LIBTRACER_SOURCES_CORE}
+    ${LIBTRACER_SOURCES_LINKS_BASE}
+    ${LIBTRACER_SOURCES_CORE_NET_PLANE}
+    ${LIBTRACER_SOURCES_NET_PLANE_LINK}
 )
 
 # The RFC-0014 S5 link-liveness engine (#1470) — its own TU, so its own Kconfig bool, and the
@@ -214,7 +218,7 @@ endif()
 
 # libtracer/config_override.hpp — this component's per-target compile-time knobs, delivered
 # as plain C++ (ADR-0068 §Erratum 1). The DEFAULTS are not spelled here at all: they are C++
-# literals in the checked-in cpp/core/include/libtracer/config.hpp, which discovers this fragment
+# literals in the checked-in cpp/core/include/libtracer/core/config.hpp, which discovers this fragment
 # with __has_include and uses the `tr::graph::config_t` it binds. The fragment INHERITS
 # `tr::graph::default_config_t` and states only the knobs an ESP target changes, so a knob
 # added to config.hpp later reaches this build at its new default — which is why no drift gate
@@ -483,7 +487,7 @@ set(LIBTRACER_CONFIG_OVERRIDE_TEXT
  *
  * Written by cpp/integrations/esp-idf/libtracer/CMakeLists.txt from the component's Kconfig
  * values and the chip facts above it. Do not edit; do not add a knob here that is not also
- * a tr::graph::default_config_t member in cpp/core/include/libtracer/config.hpp.
+ * a tr::graph::default_config_t member in cpp/core/include/libtracer/core/config.hpp.
  */
 #pragma once
 

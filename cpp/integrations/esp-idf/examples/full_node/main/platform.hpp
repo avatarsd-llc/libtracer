@@ -15,7 +15,7 @@
 #include <cstddef>
 #include <span>
 
-#include "libtracer/backend.hpp"
+#include "libtracer/core/backend.hpp"
 
 /**
  * @brief Bring the platform up (chips: NVS + netif + Wi-Fi station from

@@ -27,8 +27,8 @@
 #include <string_view>
 #include <utility>
 
-#include "libtracer/mem_heap.hpp"
-#include "libtracer/mem_source.hpp"
+#include "libtracer/core/mem_heap.hpp"
+#include "libtracer/core/mem_source.hpp"
 #include "libtracer/ws_http.hpp"
 
 /**

@@ -62,11 +62,11 @@
 #include <span>
 #include <string_view>
 
+#include "libtracer/core/mem_heap.hpp"
+#include "libtracer/core/mem_source.hpp"
+#include "libtracer/core/transport.hpp"
 #include "libtracer/length_prefix_framer.hpp"
-#include "libtracer/mem_heap.hpp"
-#include "libtracer/mem_source.hpp"
 #include "libtracer/posix_endpoint.hpp"
-#include "libtracer/transport.hpp"
 
 namespace tr::net {
 

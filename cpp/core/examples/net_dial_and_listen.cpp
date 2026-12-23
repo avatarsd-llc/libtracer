@@ -48,7 +48,7 @@
 #include <thread>
 #include <vector>
 
-#include "libtracer/transport.hpp"
+#include "libtracer/core/transport.hpp"
 #include "libtracer/transport_tcp.hpp"
 
 namespace {

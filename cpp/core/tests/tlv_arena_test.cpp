@@ -20,7 +20,7 @@
  *       same err_t as decode().
  */
 
-#include "libtracer/tlv_arena.hpp"
+#include "libtracer/core/tlv_arena.hpp"
 
 #include <algorithm>
 #include <array>
@@ -35,9 +35,9 @@
 #include <string_view>
 #include <vector>
 
-#include "libtracer/frame.hpp"
-#include "libtracer/packed_path.hpp"
-#include "libtracer/tlv_emit.hpp"
+#include "libtracer/core/frame.hpp"
+#include "libtracer/core/packed_path.hpp"
+#include "libtracer/core/tlv_emit.hpp"
 #include "test_support.hpp"
 #include "test_vectors.hpp"
 #include "tlv_tree.hpp"  // host-only owning tree (#1829)

@@ -90,8 +90,8 @@ L0↔L1 contract"* (`tr::mem` ↔ `tr::view`). It never reaches L4 or L5.
 
 **The rule is real; only the citation is wrong.** Its actual sources are:
 
-- **`cpp/core/include/libtracer/vertex.hpp`**, which says in its own words *"an opaque view, so L4
-  never depends on `tr::net`"* — the sentence §3b.1 quotes. The quote is accurate.
+- **`cpp/core/include/libtracer/core/vertex.hpp`**, which says in its own words *"an opaque view, so
+  L4 never depends on `tr::net`"* — the sentence §3b.1 quotes. The quote is accurate.
 - **§3b.1 itself**, which is where the L4↔L5 application of ADR-0016's principle is first stated
   and reasoned. ADR-0038 is the authority for this rule, not a document citing one.
 

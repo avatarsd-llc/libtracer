@@ -32,8 +32,8 @@
 #include <utility>
 #include <vector>
 
+#include "libtracer/core/mem_source.hpp"
 #include "libtracer/loopback.hpp"
-#include "libtracer/mem_source.hpp"
 #include "libtracer/transport_tcp.hpp"
 #include "libtracer/transport_udp.hpp"
 #include "libtracer/transport_ws.hpp"

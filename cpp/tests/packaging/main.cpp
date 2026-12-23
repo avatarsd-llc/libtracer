@@ -10,7 +10,7 @@
  * `cxx_std_23` usage requirement — this fixture sets none itself.
  */
 #include <cstdio>
-#include <libtracer/path.hpp>
+#include <libtracer/core/path.hpp>
 
 int main() {
     const tr::graph::path_t p{"/sensor/temp"};  // compiled symbol: path.cpp

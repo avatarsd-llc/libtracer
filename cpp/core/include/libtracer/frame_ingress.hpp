@@ -45,8 +45,8 @@
 #include <cstring>
 #include <span>
 
-#include "libtracer/config.hpp"
-#include "libtracer/mem_heap.hpp"
+#include "libtracer/core/config.hpp"
+#include "libtracer/core/mem_heap.hpp"
 
 namespace tr::net {
 

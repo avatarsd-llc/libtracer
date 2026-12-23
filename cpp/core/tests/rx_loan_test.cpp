@@ -28,7 +28,7 @@
 #include <utility>
 #include <vector>
 
-#include "libtracer/fwd_frame_view.hpp"
+#include "libtracer/core/fwd_frame_view.hpp"
 #include "libtracer/tracer.hpp"
 #include "test_support.hpp"
 

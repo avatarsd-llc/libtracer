@@ -31,10 +31,10 @@ option(LIBTRACER_INSTRUMENT_COUNTERS
 # Either preset binds the two link-module opt-ins above (#1670); the instrumented one adds the
 # counters. Exactly one is on the include path, so every TU resolves the same fragment.
 if(LIBTRACER_INSTRUMENT_COUNTERS)
-    target_include_directories(libtracer BEFORE PUBLIC
+    target_include_directories(libtracer_core BEFORE PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/../core/tests/instrumented)
 else()
-    target_include_directories(libtracer BEFORE PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/preset)
+    target_include_directories(libtracer_core BEFORE PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/preset)
 endif()
 
 add_executable(bench_libtracer bench_libtracer.cpp inproc_staged.cpp)

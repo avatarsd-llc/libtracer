@@ -3,11 +3,11 @@
  * SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
  */
 
-#include "libtracer/mem_pool.hpp"
+#include "libtracer/core/mem_pool.hpp"
 
 #include <cstring>
 
-#include "libtracer/placement.hpp"
+#include "libtracer/core/placement.hpp"
 
 namespace tr::mem {
 

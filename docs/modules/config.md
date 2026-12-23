@@ -72,7 +72,7 @@ that could drift one toward the other.
 ## Declaring your own build configuration
 
 Inherit, override what differs, and bind the alias in a header your build puts
-ahead of `libtracer/config.hpp` on the include path:
+ahead of `libtracer/core/config.hpp` on the include path:
 
 ```cpp
 struct my_node_config_t : tr::graph::default_config_t {

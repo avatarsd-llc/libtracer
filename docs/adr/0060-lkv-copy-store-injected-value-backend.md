@@ -86,7 +86,7 @@ Decision 2 described the mechanism spectrum in prose and left `sync_pool_t` — 
 `std::atomic_flag` spinlock — as its only realization, which
 [ADR-0063](0063-connection-table-lock-free-reads-trait-serialized-writes.md) Erratum 1 correctly
 called out as "the trait does not exist to be reused". It exists now, for the **data-path pool**
-only: `mem::synchronized_pool_t<Sync>` (`cpp/core/include/libtracer/mem_pool.hpp:170`) takes the
+only: `mem::synchronized_pool_t<Sync>` (`cpp/core/include/libtracer/core/mem_pool.hpp:170`) takes the
 critical section as a template parameter constrained by `mem::pool_sync_policy`, with
 `mem::spin_sync_t` (the multi-core host) in `cpp/core/` and `tr::esp::portmux_sync_t` (the
 single-core interrupt-disable section) in the ESP-IDF component, where the FreeRTOS headers are.

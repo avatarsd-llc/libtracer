@@ -55,7 +55,7 @@
  * refusal of a spinning policy is `spin_slot_guard`.
  */
 
-#include "libtracer/lkv_slot.hpp"
+#include "libtracer/core/lkv_slot.hpp"
 
 #include <algorithm>
 #include <array>

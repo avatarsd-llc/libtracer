@@ -29,11 +29,11 @@
 
 #include "libtracer/builtin_transports.hpp"
 #include "libtracer/conn_spec.hpp"
+#include "libtracer/core/wait.hpp"
 #include "libtracer/tracer.hpp"
 #include "libtracer/transport_tcp.hpp"
 #include "libtracer/transport_udp.hpp"
 #include "libtracer/transport_ws.hpp"
-#include "libtracer/wait.hpp"
 #include "transport_vertex_test_access.hpp"
 
 namespace {

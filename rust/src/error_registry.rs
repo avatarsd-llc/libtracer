@@ -5,7 +5,7 @@
  * @brief Protocol ERROR registry + STATUS (Unit 3).
  *
  * The frozen RFC-0002 `tr::<concept>::<error>` registry — the 15-entry
- * code ⇄ path table mirrored from `cpp/core/include/libtracer/error.hpp` — plus
+ * code ⇄ path table mirrored from `cpp/core/include/libtracer/core/error.hpp` — plus
  * ERROR-TLV (`0x08`) parse/encode in both identity forms (registered u16 code /
  * string `tr::…` path) and STATUS-TLV (`0x09`) helpers.
  *

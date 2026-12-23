@@ -36,9 +36,9 @@
 #include <utility>
 #include <vector>
 
-#include "libtracer/graph.hpp"
-#include "libtracer/op_resolve.hpp"
-#include "libtracer/view.hpp"
+#include "libtracer/core/graph.hpp"
+#include "libtracer/core/op_resolve.hpp"
+#include "libtracer/core/view.hpp"
 
 namespace tr::testing {
 

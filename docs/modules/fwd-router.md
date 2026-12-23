@@ -30,7 +30,7 @@ back. That makes a route **loop-free by construction** and needs **no per-hop de
 is no flooding, and no `(origin, ts)` suppression table. Two parallel links to the same peer are
 therefore *two different explicit addresses* — deliberate redundancy chosen by the addresser, not
 auto-multipath discovered by the router. `0x0D ROUTER` is a reserved, decodable wire code
-(`type_t::ROUTER`, `cpp/core/include/libtracer/tlv.hpp:type_t::ROUTER`) with no implemented
+(`type_t::ROUTER`, `cpp/core/include/libtracer/core/tlv.hpp:type_t::ROUTER`) with no implemented
 mechanism behind it; source routing needs none.
 
 Four dispositions. Three are decided by resolving the **first `dst` segment** against the registry; the fourth is decided by the `dst`'s own type code, because a bound address has no segment to resolve:
@@ -189,20 +189,20 @@ class child_registry_t {                 // the one NAME -> link demux table (AD
 ```
 
 Signature source:
-`cpp/core/include/libtracer/fwd_router.hpp:fwd_router_t::fwd_router_t(graph::graph_t& graph`
+`cpp/core/include/libtracer/core/fwd_router.hpp:fwd_router_t::fwd_router_t(graph::graph_t& graph`
 (constructor; its planes are the `router_planes_t` aggregate at
-`cpp/core/include/libtracer/fwd_router.hpp:router_planes_t`),
-`cpp/core/include/libtracer/fwd_router.hpp:fwd_router_t::add_child`
-(`add_child`), `cpp/core/include/libtracer/fwd_router.hpp:fwd_router_t::subscribe_toward`
-(`subscribe_toward`), `cpp/core/include/libtracer/fwd_router.hpp:fwd_router_t::reply_fn_t` (the
+`cpp/core/include/libtracer/core/fwd_router.hpp:router_planes_t`),
+`cpp/core/include/libtracer/core/fwd_router.hpp:fwd_router_t::add_child`
+(`add_child`), `cpp/core/include/libtracer/core/fwd_router.hpp:fwd_router_t::subscribe_toward`
+(`subscribe_toward`), `cpp/core/include/libtracer/core/fwd_router.hpp:fwd_router_t::reply_fn_t` (the
 reply sink's function-pointer type);
-`cpp/core/include/libtracer/child_registry.hpp:child_registry_t::add` (`add`),
-`cpp/core/include/libtracer/child_registry.hpp:resolve_peer(egress_t eg, std::string_view peer)`
-(`resolve_peer`), `cpp/core/include/libtracer/child_registry.hpp:child_registry_t::erase`
-(`erase`), `cpp/core/include/libtracer/child_registry.hpp:child_registry_t::entry_by_name`
-(`entry_by_name`), `cpp/core/include/libtracer/child_registry.hpp:child_registry_t::by_name`
+`cpp/core/include/libtracer/core/child_registry.hpp:child_registry_t::add` (`add`),
+`cpp/core/include/libtracer/core/child_registry.hpp:resolve_peer(egress_t eg, std::string_view peer)`
+(`resolve_peer`), `cpp/core/include/libtracer/core/child_registry.hpp:child_registry_t::erase`
+(`erase`), `cpp/core/include/libtracer/core/child_registry.hpp:child_registry_t::entry_by_name`
+(`entry_by_name`), `cpp/core/include/libtracer/core/child_registry.hpp:child_registry_t::by_name`
 (`by_name`),
-`cpp/core/include/libtracer/child_registry.hpp:child_registry_t::size`/`cpp/core/include/libtracer/child_registry.hpp:child_registry_t::live_size` (`size`/`live_size`).
+`cpp/core/include/libtracer/core/child_registry.hpp:child_registry_t::size`/`cpp/core/include/libtracer/core/child_registry.hpp:child_registry_t::live_size` (`size`/`live_size`).
 
 ## Routing one inbound frame
 
@@ -274,9 +274,9 @@ const path_t probe("/probe");                         // must outlive the armed 
 
 `AWAIT` is not originated through this entry point.
 
-Signature source: `cpp/core/include/libtracer/fwd_router.hpp:fwd_router_t::originate`
-(`originate`), `cpp/core/include/libtracer/fwd_router.hpp:fwd_router_t::origin_t` (`origin_t`),
-`cpp/core/include/libtracer/fwd_router.hpp:fwd_router_t::cancel` (`cancel`).
+Signature source: `cpp/core/include/libtracer/core/fwd_router.hpp:fwd_router_t::originate`
+(`originate`), `cpp/core/include/libtracer/core/fwd_router.hpp:fwd_router_t::origin_t` (`origin_t`),
+`cpp/core/include/libtracer/core/fwd_router.hpp:fwd_router_t::cancel` (`cancel`).
 
 ## Consequences
 
@@ -285,7 +285,7 @@ Signature source: `cpp/core/include/libtracer/fwd_router.hpp:fwd_router_t::origi
   address size grows with hop count. A steady flow amortises it over the edge's PAIR chain
   (RFC-0024 §7.1), and a forwarding hop still holds no per-flow state.
 - **A reply is delivered as a rope, never flattened by the router**
-  (`cpp/core/include/libtracer/fwd_router.hpp:fwd_router_t::reply_fn_t`). A sink that wants
+  (`cpp/core/include/libtracer/core/fwd_router.hpp:fwd_router_t::reply_fn_t`). A sink that wants
   contiguous bytes holds
   `const view_t m = reply.materialize()` and reads `m.bytes()`; a **single-link reply — the common
   case — is returned zero-copy, no allocation and no copy**, and only a multi-link reply pays one
@@ -390,8 +390,8 @@ adopt; `/net` itself is likewise only the recommended root convention (a constru
 **Creation is all-or-nothing.** A connection is built in three steps — register the identity
 vertex, insert the `conns_` entry, wire the link into the router's `child_registry_t` — and only
 the last can be refused: `add_child` answers `false` when the registry cannot grow, and it is the
-only place that can say so (`cpp/core/include/libtracer/fwd_router.hpp:fwd_router_t::add_child`,
-`cpp/core/include/libtracer/child_registry.hpp:child_registry_t::add`). A refusal unwinds the first
+only place that can say so (`cpp/core/include/libtracer/core/fwd_router.hpp:fwd_router_t::add_child`,
+`cpp/core/include/libtracer/core/child_registry.hpp:child_registry_t::add`). A refusal unwinds the first
 two in reverse —
 retire the vertex, then erase the entry, which destroys the config-constructed socket — publishes
 no liveness, and answers `BACKPRESSURE`
@@ -436,7 +436,7 @@ originate the **wires** ([#491]).
 ### Connection settings are transport-private
 
 `conn_settings_t` (`cpp/core/include/libtracer/transport_factory.hpp:conn_settings_t`) and
-`conn_role_t` (`cpp/core/include/libtracer/link_kind.hpp:enum class conn_role_t`) are
+`conn_role_t` (`cpp/core/include/libtracer/core/link_kind.hpp:enum class conn_role_t`) are
 a **device-private `:settings` facet** of a connection vertex
 ([ADR-0021 — the colon-field plane is the vertex ioctl](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0021-colon-field-plane-is-the-vertex-ioctl.md)
 draws the standard / device-private line). They live on the `tr::net` leaf record and are **never**

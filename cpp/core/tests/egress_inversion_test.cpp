@@ -32,8 +32,8 @@
 #include <thread>
 #include <vector>
 
+#include "libtracer/core/mem_heap.hpp"
 #include "libtracer/egress.hpp"
-#include "libtracer/mem_heap.hpp"
 #include "libtracer/tracer.hpp"
 #include "test_support.hpp"
 

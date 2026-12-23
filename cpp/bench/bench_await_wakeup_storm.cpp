@@ -36,9 +36,9 @@
 #include <vector>
 
 #include "bench_common.hpp"
-#include "libtracer/mem_borrowed.hpp"
+#include "libtracer/core/mem_borrowed.hpp"
+#include "libtracer/core/view.hpp"
 #include "libtracer/tracer.hpp"
-#include "libtracer/view.hpp"
 
 using tr::graph::graph_t;
 using tr::graph::path_t;

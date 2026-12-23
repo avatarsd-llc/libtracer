@@ -21,11 +21,11 @@
 #include <string_view>
 #include <utility>
 
-#include "libtracer/inline_fn.hpp"
-#include "libtracer/link_kind.hpp"
-#include "libtracer/mem_poly_ptr.hpp"
-#include "libtracer/status.hpp"
-#include "libtracer/transport.hpp"
+#include "libtracer/core/inline_fn.hpp"
+#include "libtracer/core/link_kind.hpp"
+#include "libtracer/core/mem_poly_ptr.hpp"
+#include "libtracer/core/status.hpp"
+#include "libtracer/core/transport.hpp"
 
 namespace tr::wire {
 class tlv_node_t;  // fwd-decl: the factory takes a `const tlv_node_t*` raw config (no L2

@@ -17,7 +17,7 @@
 #include <cstdlib>
 #include <cstring>
 
-#include "libtracer/qsbr.hpp"
+#include "libtracer/core/qsbr.hpp"
 #include "test_support.hpp"
 
 namespace {

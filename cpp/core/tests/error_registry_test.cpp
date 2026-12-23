@@ -16,7 +16,7 @@
 #include <string>
 #include <string_view>
 
-#include "libtracer/error.hpp"
+#include "libtracer/core/error.hpp"
 #include "test_support.hpp"
 
 namespace {

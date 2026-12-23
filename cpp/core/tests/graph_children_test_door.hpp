@@ -17,7 +17,7 @@
 #include <atomic>
 #include <cstdint>
 
-#include "libtracer/graph.hpp"
+#include "libtracer/core/graph.hpp"
 
 namespace tr::graph {
 

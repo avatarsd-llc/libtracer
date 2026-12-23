@@ -77,7 +77,7 @@ half the application sees, and it is the half that needs normative text.
 `write("/net/ws/board/led", on)` on a node whose `/net/ws/board` is a connection vertex creates a
 local vertex `/net/ws/board/led`, stores `on` in it, and returns success. The board never receives
 the write, and a later local read returns a value the remote never had. Reaching the board takes
-`fwd_router_t::originate` (`cpp/core/include/libtracer/fwd_router.hpp`), a second entry point with its own
+`fwd_router_t::originate` (`cpp/core/include/libtracer/core/fwd_router.hpp`), a second entry point with its own
 record type (`fwd_router_t::origin_t`), its own reply sink and its own cancel.
 
 ### 2.3 The answer is a separate machine, matched by suffix
@@ -235,7 +235,7 @@ stays a compile-time option on the path object.
   packed chain body). A chain that does not fit is not cached, and the canonical form is used. No
   runtime member selects the capacity.
 - The path object and its chain cache are drawn from the graph's **injected allocation seam**
-  (`block_source_t`, `cpp/core/include/libtracer/mem_source.hpp`; ADR-0083). Exhaustion is reported by
+  (`block_source_t`, `cpp/core/include/libtracer/core/mem_source.hpp`; ADR-0083). Exhaustion is reported by
   value at creation (`tr::flow::backpressure`), and nothing is created.
 - The chain cache is stored **inline** in the path object, so learning never allocates. A learn
   rewrites the inline chain under a sequence counter. A reader that races a learn either retries or
@@ -276,7 +276,7 @@ connection vertex the only attachment point).
 ### 6.3 `originate` retires
 
 `fwd_router_t::originate`, `fwd_router_t::origin_t` and `fwd_router_t::cancel(origin_t&)`
-(`cpp/core/include/libtracer/fwd_router.hpp`, `cpp/core/src/fwd_originate.cpp`) are replaced by the host API
+(`cpp/core/include/libtracer/core/fwd_router.hpp`, `cpp/core/src/fwd_originate.cpp`) are replaced by the host API
 of §6.1 and the pending handle of §9. Their behaviour is kept where it was right: the request is
 built into one exactly-sized segment from the injected egress source, the router keeps no buffer,
 and the caller owns the record. The `~o<hex>` one-segment route they mint becomes the token of §9.1.
@@ -654,7 +654,7 @@ request whose idempotence the protocol, rather than the application, owns:
   an empty `src` it drops the frame. A node receiving `op = 3` drops it and counts it as malformed.
   The old `REPLY` asks for nothing, and an old requester's deadline ends its wait.
 - The **`kind`** child (`REPLY` only) and the **`await_timeout`** child (`AWAIT` only) are retired with
-  their opcodes. The `kDefaultAwaitTimeout` constant (`cpp/core/include/libtracer/op_resolve.hpp`)
+  their opcodes. The `kDefaultAwaitTimeout` constant (`cpp/core/include/libtracer/core/op_resolve.hpp`)
   retires with them.
 
 ### 10.2 Async is a pending handle
@@ -807,7 +807,7 @@ Under `CLAUDE.md`'s precedence rule, each of these is named rather than overridd
   **field**, but matching is the **requester's** concern, done by a path segment it minted. A transport
   stream tag is no longer needed.
 - **ADR-0084**: the receiver-side waiter, its rx-source block and its `on_await_defer` sink
-  (`op_resolver_t::on_await_defer`, `cpp/core/include/libtracer/op_resolve.hpp`) are superseded by
+  (`op_resolver_t::on_await_defer`, `cpp/core/include/libtracer/core/op_resolve.hpp`) are superseded by
   §10.4's edge. Its decision 1a (the requester owns the deadline) is carried. It was the step toward
   this RFC.
 - **ADR-0006**: `await` leaves the verb set on the wire. The "no connect/subscribe; radical

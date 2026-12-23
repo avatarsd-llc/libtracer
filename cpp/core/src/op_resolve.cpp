@@ -3,7 +3,7 @@
  * SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
  */
 
-#include "libtracer/op_resolve.hpp"
+#include "libtracer/core/op_resolve.hpp"
 
 #include <array>
 

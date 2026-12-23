@@ -3,15 +3,15 @@
  * SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
  */
 
-#include "libtracer/tlv_arena.hpp"
+#include "libtracer/core/tlv_arena.hpp"
 
 #include <array>
 #include <cstdint>
 #include <optional>
 #include <utility>
 
-#include "libtracer/byteorder.hpp"
-#include "libtracer/grammar.hpp"
+#include "libtracer/core/byteorder.hpp"
+#include "libtracer/core/grammar.hpp"
 
 namespace tr::wire {
 namespace {

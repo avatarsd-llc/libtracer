@@ -198,7 +198,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   records the in-flight handle (`inbound_peer()`) on a peer-named link too. With the budget off
   (the default), no byte and no behaviour changes.
 - **`CONFIG_LIBTRACER_READ_BUDGET`, a menuconfig knob for the per-session READ budget (#2865).**
-  An `int` from 0 to 254, default 0, generated into `libtracer/config.hpp` as `kReadBudget`
+  An `int` from 0 to 254, default 0, generated into `libtracer/core/config.hpp` as `kReadBudget`
   (#2774), so a build turns the budget on from menuconfig instead of carrying a hand-written
   config override. The default 0 keeps the budget compiled away: a default image is
   byte-identical to before.
@@ -2678,7 +2678,7 @@ core 0.10.0 reaches it.
 
 ### Changed
 
-- **`CONFIG_LIBTRACER_VERTEX_LOCK_STRIPES` now rides the generated `libtracer/config.hpp`**
+- **`CONFIG_LIBTRACER_VERTEX_LOCK_STRIPES` now rides the generated `libtracer/core/config.hpp`**
   ([ADR-0068](../../../../docs/adr/0068-build-configuration-is-plain-cpp-config-header.md))
   instead of a PUBLIC compile definition: the component `configure_file`s the header from the
   Kconfig value and lists it before `cpp/core/include`, so every dependent TU reads the same
@@ -2708,14 +2708,14 @@ core 0.10.0 reaches it.
 
 - **`CONFIG_LIBTRACER_VERTEX_LOCK_STRIPES` — Kconfig knob for the vertex
   lock-stripe count.** libtracer's one process-global mutable buffer is the
-  vertex lock-stripe table (`cpp/core/include/libtracer/vertex.hpp`, #361 §2): it
+  vertex lock-stripe table (`cpp/core/include/libtracer/core/vertex.hpp`, #361 §2): it
   costs N lazily-allocated FreeRTOS mutexes (~90 B of heap each) plus N
   condition variables once a `graph_t` exists, independent of how many vertices
   are registered. The core header already honored a
   `-DLIBTRACER_VERTEX_LOCK_STRIPES` override; this exposes it through
   menuconfig (default **16**, unchanged) and propagates it as a **PUBLIC**
   compile definition so every translation unit that includes
-  `<libtracer/vertex.hpp>` agrees on the `inline constinit` table size (a
+  `<libtracer/core/vertex.hpp>` agrees on the `inline constinit` table size (a
   mismatch would be an ODR violation). A single-core chip node can drop it
   (e.g. 4–8) to reclaim RAM; the lock-free LKV read/write hot path is
   unaffected — only control-plane lock contention (ring trim, edge/ACL

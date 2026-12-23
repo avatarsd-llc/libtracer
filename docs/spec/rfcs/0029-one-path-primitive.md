@@ -67,12 +67,12 @@ under different names at head:
 
 | type | where | what it is |
 | --- | --- | --- |
-| `vertex_slot_t` | `cpp/core/include/libtracer/graph.hpp` | the pair, node-local |
-| `path_ref_element_t` | `cpp/core/include/libtracer/path_ref.hpp` | the pair, on the wire (RFC-0024) |
+| `vertex_slot_t` | `cpp/core/include/libtracer/core/graph.hpp` | the pair, node-local |
+| `path_ref_element_t` | `cpp/core/include/libtracer/core/path_ref.hpp` | the pair, on the wire (RFC-0024) |
 | `path_label_target_t` | `cpp/core/include/libtracer/path_label_table.hpp` | `using` of the same struct — what a label *aliases* |
-| `target_binding_t` | `cpp/core/include/libtracer/subscriber.hpp` | the pair, cached per local subscriber edge (#830) |
-| `peer_handle_t` | `cpp/core/include/libtracer/peer_handle.hpp` | the pair, for a bus peer's slot |
-| `vertex_handle_t` | `cpp/core/include/libtracer/graph.hpp` | a pointer that converts to the pair in O(1) both ways (`graph_t::vertex_slot` / `deref_vertex_slot`) |
+| `target_binding_t` | `cpp/core/include/libtracer/core/subscriber.hpp` | the pair, cached per local subscriber edge (#830) |
+| `peer_handle_t` | `cpp/core/include/libtracer/core/peer_handle.hpp` | the pair, for a bus peer's slot |
+| `vertex_handle_t` | `cpp/core/include/libtracer/core/graph.hpp` | a pointer that converts to the pair in O(1) both ways (`graph_t::vertex_slot` / `deref_vertex_slot`) |
 
 Three of them cross the wire or a cache boundary; all six validate the same way (`bounds`,
 `generation`, `registered`), and the one that does not carry a generation (`vertex_handle_t`) is
@@ -93,7 +93,7 @@ Everything else that differs is accidental, and this RFC removes it (ruling 9):
 
 - **two name lookups for one tree** — `graph_t::find_ptr` (`cpp/core/src/graph.cpp`, the ADR-0057
   child walk) for a local target versus `child_registry_t::longest_prefix`
-  (`cpp/core/include/libtracer/child_registry.hpp`, the strip-K registry scan) for a target below a
+  (`cpp/core/include/libtracer/core/child_registry.hpp`, the strip-K registry scan) for a target below a
   mount, although a connection vertex is a graph vertex too (the ctx's `conn_slot`,
   resolved in `fwd_router_t::add_child`, `cpp/core/src/fwd_router.cpp`);
 - **two reply-leg carriers for one learned chain** — RFC-0024 appends a trailing `PATH_REF` to the
@@ -176,9 +176,9 @@ caller and the right, never of how the element was spelled** (§6.4).
 
 The PAIR's two fields are RFC-0024 §4.4's, unchanged and with its derivation standing: the index is
 a slot in the owner's dense, append-only, pointer-stable vertex index (RFC-0024 §6.4; the
-chunked, lock-free-to-read `graph_t::vertex_slots_`, `cpp/core/include/libtracer/graph.hpp`), bounds-checkable and unreachable on both targets
+chunked, lock-free-to-read `graph_t::vertex_slots_`, `cpp/core/include/libtracer/core/graph.hpp`), bounds-checkable and unreachable on both targets
 at `u32`; the generation is the vertex's retirement stamp, **saturating and never wrapping**
-(`kGenerationSaturated`, `cpp/core/include/libtracer/vertex.hpp`), refused at the ceiling on both the
+(`kGenerationSaturated`, `cpp/core/include/libtracer/core/vertex.hpp`), refused at the ceiling on both the
 issuing side (`graph_t::vertex_slot_at`, `cpp/core/src/graph.cpp`) and the honouring side
 (`graph_t::deref_vertex_slot`, `cpp/core/src/graph.cpp`).
 
@@ -197,7 +197,7 @@ seam.
 consumes exactly its own head element and forwards the tail (RFC-0004 §A/§B's monotonically
 shrinking `dst`, unchanged). A **local call is a chain of length one**: its only element names the
 target on the calling node, and the caller consumes it the same way a forwarder consumes a head
-element (`bound_dispatch`, `cpp/core/include/libtracer/fwd_router.hpp` — already documented as "the same
+element (`bound_dispatch`, `cpp/core/include/libtracer/core/fwd_router.hpp` — already documented as "the same
 act" as a forwarder's).
 
 **Mixed spellings are legal and expected** (RFC-0027 §5.2, carried verbatim). Any element may be a
@@ -220,7 +220,7 @@ bench; if it is kept, it is a **compile-time option** (the compile-time-by-defau
 a second runtime handle type.
 
 *What this costs, stated.* The pointer handle of ADR-0056 has "identical codegen" to `vertex_t*`
-(`vertex_handle_t`'s class doc, `cpp/core/include/libtracer/graph.hpp`), and RFC-0027 §3.2 measured `deref_vertex_slot` at a
+(`vertex_handle_t`'s class doc, `cpp/core/include/libtracer/core/graph.hpp`), and RFC-0027 §3.2 measured `deref_vertex_slot` at a
 flat **11 ns** (shared lock, bounds, compare). Ruling 2 spends that on every local hot-path call in
 exchange for one identity across the host API, the cache records and the wire, so that a handle
 cached anywhere validates itself and #830's per-edge `target_binding_t` becomes simply "the
@@ -401,7 +401,7 @@ subscribe request leg only**: deliveries spell the learned chain in `dst` exactl
 the steady-state delivery frame does not grow. The responder completes the list
 with element 0 — its own PAIR (or NAME run) for the egress toward the writer — and stores it beside
 the canonical return route (`subscriber_remote_t::reverse_route` / `return_route`,
-`cpp/core/include/libtracer/subscriber.hpp`), exactly as amendment 1 already specifies.
+`cpp/core/include/libtracer/core/subscriber.hpp`), exactly as amendment 1 already specifies.
 
 Each delivery then spells `dst` as the stored chain: element 0 is consumed locally (§6 step 3, the
 egress), elements 1.. ride the wire, `src` empty. When the producer's own element 0 is refused or
@@ -459,7 +459,7 @@ takes its shape from here rather than the other way round (§13.3).
 ### 8.1 The generation is the entire mechanism
 
 **Normative.** A PAIR stops validating when its vertex's generation moves. The generation moves on
-**retirement** (`vertex_t::revert_to_placeholder`, `cpp/core/include/libtracer/vertex.hpp`, bump-before-teardown
+**retirement** (`vertex_t::revert_to_placeholder`, `cpp/core/include/libtracer/core/vertex.hpp`, bump-before-teardown
 per ADR-0062) and on the **tenancy and session events of §8.2**. It saturates and never wraps; a
 saturated vertex is permanently unbindable and every mint for it falls back to the string
 (RFC-0024 §4.4 rule 3, RFC-0027 §4.3.1 — one rule now, over one field). There is **no other**
@@ -521,7 +521,7 @@ form; a pair issued against the previous tenancy MUST NOT resolve to it. Normati
    BEFORE the eviction. Retirement is what bumps the saturating generation"
    (`fwd_router_t::bus_peer_down`, `cpp/core/src/fwd_router.cpp`) — so the point-to-point arm adopts the bus arm's rule.
 3. The bump MUST NOT re-virginize the vertex. `revert_to_placeholder` empties `:acl`, `:settings`
-   and the app fields (`vertex_t::revert_to_placeholder`, `cpp/core/include/libtracer/vertex.hpp`), which is right for retirement
+   and the app fields (`vertex_t::revert_to_placeholder`, `cpp/core/include/libtracer/core/vertex.hpp`), which is right for retirement
    and wrong for a connection vertex whose owner keeps it. The reference implementation adds a
    **generation-only door** on `graph_t` (working name `restamp(vertex_handle_t)`): the same
    saturating CAS as `revert_to_placeholder`'s, under the map lock, and nothing else. A vertex the
@@ -604,11 +604,11 @@ Announce-census peers (CAN) create no vertex (ADR-0044 amendment) and stay NAMEs
 | --- | --- | --- |
 | `path_label_table_t` and its slot store, ceilings, census | `cpp/core/include/libtracer/path_label_table.hpp`, `cpp/core/src/path_label_table.cpp` | **24 B/slot** RAM (60 B rv32 default, 304 B peak at 8 mints); **+3 388 B flash** rv32 for the TU (RFC-0027 §12.4 clause 5, §14) |
 | `path_label_t` (16/16), `kPathLabelMaxGeneration`, the `len = 4` escape encoder/decoder | `cpp/core/include/libtracer/path_label.hpp` | in the TU figure above |
-| `route_label_forward`, `label_src_prefix`, `child_label_record`, `terminus_label_record`, `release_child_label`, `configure_path_labels` (**not** `on_stale_label` — see the note below the table) | `fwd_router_t` members in `cpp/core/include/libtracer/fwd_router.hpp` / `cpp/core/src/fwd_router.cpp`; the `child_rx_ctx_t` fields `path_label`, `path_label_for`, `terminus_label`, `label_peer`; and `fwd_router_t::next_label_peer_bits` | the origin car's **+2 276 B `.text`** in `fwd_router.cpp` (RFC-0027 §12.4), plus the forwarder car's share (unmeasured; the symbol ratchet prices it in S3) |
-| `adopt_path_label`, `label_dispatch`, `fall_back_on_label_refusal` | `cpp/core/include/libtracer/fwd_router.hpp` | in the origin-car figure |
-| `op` bit 7 (`kFwdOpFlagMintRequest`, `parsed_fwd_t::mint_request`), the trailing reply `PATH_REF` (`mint_fn`) and erratum 1's strip logic in `rebuild_fwd_forward` | `kFwdOpFlagMintRequest` in `cpp/core/include/libtracer/op_resolve.hpp`; `parsed_fwd_t` / `parse_fwd` in `cpp/core/src/op_resolve_walk.hpp`; `mint_fn` in `fwd_router_t::route_fwd_forward`, `cpp/core/src/fwd_router.cpp`; `rebuild_fwd_forward` in `cpp/core/include/libtracer/fwd_frame_view.hpp` | unmeasured; small |
+| `route_label_forward`, `label_src_prefix`, `child_label_record`, `terminus_label_record`, `release_child_label`, `configure_path_labels` (**not** `on_stale_label` — see the note below the table) | `fwd_router_t` members in `cpp/core/include/libtracer/core/fwd_router.hpp` / `cpp/core/src/fwd_router.cpp`; the `child_rx_ctx_t` fields `path_label`, `path_label_for`, `terminus_label`, `label_peer`; and `fwd_router_t::next_label_peer_bits` | the origin car's **+2 276 B `.text`** in `fwd_router.cpp` (RFC-0027 §12.4), plus the forwarder car's share (unmeasured; the symbol ratchet prices it in S3) |
+| `adopt_path_label`, `label_dispatch`, `fall_back_on_label_refusal` | `cpp/core/include/libtracer/core/fwd_router.hpp` | in the origin-car figure |
+| `op` bit 7 (`kFwdOpFlagMintRequest`, `parsed_fwd_t::mint_request`), the trailing reply `PATH_REF` (`mint_fn`) and erratum 1's strip logic in `rebuild_fwd_forward` | `kFwdOpFlagMintRequest` in `cpp/core/include/libtracer/core/op_resolve.hpp`; `parsed_fwd_t` / `parse_fwd` in `cpp/core/src/op_resolve_walk.hpp`; `mint_fn` in `fwd_router_t::route_fwd_forward`, `cpp/core/src/fwd_router.cpp`; `rebuild_fwd_forward` in `cpp/core/include/libtracer/core/fwd_frame_view.hpp` | unmeasured; small |
 | `0x14` `PATH_REF` as a `dst` type: `route_bound_forward`'s type dispatch, `dst_bound` | `fwd_router_t::route_bound_forward`, `cpp/core/src/fwd_router.cpp`; `parsed_fwd_t::dst_bound`, `cpp/core/src/op_resolve_walk.hpp` | unmeasured; the element parser is kept for `0x15` |
-| the pointer `vertex_handle_t` and `target_binding_t` as a separate cache record | `cpp/core/include/libtracer/graph.hpp`, `cpp/core/include/libtracer/subscriber.hpp` | none — a substitution (ruling 2), bench-gated |
+| the pointer `vertex_handle_t` and `target_binding_t` as a separate cache record | `cpp/core/include/libtracer/core/graph.hpp`, `cpp/core/include/libtracer/core/subscriber.hpp` | none — a substitution (ruling 2), bench-gated |
 
 **Not deleted: `fwd_router_t::on_stale_label`.** Despite its name it is not part of RFC-0027's
 label plane. It is the observer for a dropped stale or unknown **delivery-compaction** handle — a
@@ -618,7 +618,7 @@ label plane. It is the observer for a dropped stale or unknown **delivery-compac
 **Total flash on rv32, from the measured parts alone: about −5.6 KB** (3 388 + 2 276), and
 **zero table RAM**. The pair form adds no RAM: the vertex index it needs already exists. Bytes on
 the wire: +3 B per hop over the bare `PATH_REF` it replaces, +4 B over the label (§5.2).
-`path_t::cache_path_label` (`cpp/core/include/libtracer/path.hpp`) is **generalised** to the 8-byte
+`path_t::cache_path_label` (`cpp/core/include/libtracer/core/path.hpp`) is **generalised** to the 8-byte
 element rather than deleted — it is the origin-side cache §6.2 fills.
 
 > **Corrected 2026-10-22 by the S3 erratum ([#2244](https://github.com/avatarsd-llc/libtracer/issues/2244)) — see §Erratum (2026-10-22) at the end of
@@ -868,9 +868,9 @@ are recorded in this section as they arrive.
 - The citations did not resolve to the code they described, and not because the tree moved after
   acceptance: they were already wrong at the authoring commit. Several named the wrong file as well
   as the wrong line — the vertex index is the `graph_t::vertex_slots_` member in
-  `cpp/core/include/libtracer/graph.hpp`, not code in `graph.cpp`; the bit-7 flag constant lives in
-  `cpp/core/include/libtracer/op_resolve.hpp`; and `rebuild_fwd_forward`'s strip logic lives in
-  `cpp/core/include/libtracer/fwd_frame_view.hpp`. A "valid as of SHA" note cannot repair a citation
+  `cpp/core/include/libtracer/core/graph.hpp`, not code in `graph.cpp`; the bit-7 flag constant lives in
+  `cpp/core/include/libtracer/core/op_resolve.hpp`; and `rebuild_fwd_forward`'s strip logic lives in
+  `cpp/core/include/libtracer/core/fwd_frame_view.hpp`. A "valid as of SHA" note cannot repair a citation
   that was never valid, and `docs/spec/` is deliberately outside the citation gate
   (`tools/check_doc_citations.py`), so line numbers here rot unchecked.
 - `on_stale_label` is not an RFC-0027 member. It is the observer for a `COMPACT` frame whose

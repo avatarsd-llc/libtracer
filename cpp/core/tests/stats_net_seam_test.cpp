@@ -38,8 +38,8 @@
 
 #include "fwd_frame_builder.hpp"
 #include "graph_sinks.hpp"
-#include "libtracer/security_acl.hpp"
-#include "libtracer/tlv_emit.hpp"
+#include "libtracer/core/security_acl.hpp"
+#include "libtracer/core/tlv_emit.hpp"
 #include "libtracer/tracer.hpp"
 #include "test_support.hpp"
 #include "test_values.hpp"

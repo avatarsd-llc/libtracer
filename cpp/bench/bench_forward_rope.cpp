@@ -49,12 +49,12 @@
 #include <vector>
 
 #include "bench_common.hpp"
-#include "libtracer/graph.hpp"
-#include "libtracer/packed_path.hpp"
-#include "libtracer/rope.hpp"
-#include "libtracer/tlv_emit.hpp"
+#include "libtracer/core/graph.hpp"
+#include "libtracer/core/packed_path.hpp"
+#include "libtracer/core/rope.hpp"
+#include "libtracer/core/tlv_emit.hpp"
+#include "libtracer/core/transport.hpp"
 #include "libtracer/tracer.hpp"
-#include "libtracer/transport.hpp"
 
 namespace {
 

@@ -11,7 +11,7 @@
  *        allocation helpers over them.
  */
 
-#include "libtracer/mem_heap.hpp"
+#include "libtracer/core/mem_heap.hpp"
 
 #include <algorithm>
 #include <array>
@@ -22,9 +22,9 @@
 #include <span>
 #include <type_traits>
 
-#include "libtracer/mem_arena.hpp"
-#include "libtracer/mem_slab_pool.hpp"
-#include "libtracer/mem_source_backend.hpp"
+#include "libtracer/core/mem_arena.hpp"
+#include "libtracer/core/mem_slab_pool.hpp"
+#include "libtracer/core/mem_source_backend.hpp"
 
 namespace tr::mem {
 

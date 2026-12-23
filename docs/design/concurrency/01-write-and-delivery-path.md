@@ -56,7 +56,8 @@ stateful "the caller holds a guard" assert was refused because the graph cannot 
 What the graph does owe is that the overlap is **well-defined rather than UB**: every member a
 lock-free reader touches here is atomic — the LKV slot, `edges_`, `ext_` and its value seam, the
 subscriber counters, `flags_`, `retire_gen_`, `delivery_mode_` (#895) and, since #1477, `role_`
-(`cpp/core/include/libtracer/vertex.hpp:vertex_t::role_`). `write_impl` snapshots the role **once** per frame
+(`cpp/core/include/libtracer/core/vertex.hpp:vertex_t::role_`). `write_impl` snapshots the role
+**once** per frame
 rather than re-reading it at each fork, so a write that overlaps a retire acts on one coherent
 answer — the retiring occupant's role or the placeholder default — and never on a mix.
 
@@ -70,11 +71,12 @@ unreachable. Any future two-phase scheme un-masks the same window and owes itsel
 
 Delivery runs outside the vertex lock, because a callback or a re-dispatch may re-enter the
 graph. The edge list therefore has to be copied out first. `fan_out` (`graph.cpp:graph_t::fan_out`) does that
-in one call to `snapshot_edges` (`cpp/core/include/libtracer/vertex.hpp:vertex_t::snapshot_edges`), which takes **no
+in one call to `snapshot_edges`
+(`cpp/core/include/libtracer/core/vertex.hpp:vertex_t::snapshot_edges`), which takes **no
 lock at all** (#635): it copies the vertex's PUBLISHED, immutable-after-publish edge array
 (`subscriber.hpp:edge_pub_t`) into one of two buffers under a bounded per-participant **edge pin**
-(`cpp/core/include/libtracer/edge_pin.hpp:pin_t`), and releases the pin before the caller's first
-`dispatch_edge`. The stripe mutex used to be taken here, which serialized the publishes of
+(`cpp/core/include/libtracer/core/edge_pin.hpp:pin_t`), and releases the pin before the caller's
+first `dispatch_edge`. The stripe mutex used to be taken here, which serialized the publishes of
 every vertex that merely hashed to the same stripe — ×16.6 at twenty-four threads
 ([ADR-0075](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0075-a-vertexs-edges-are-published-and-read-under-an-edge-pin.md)). It
 still serializes writer-vs-writer on the control plane, where a mutation builds the new array
@@ -160,7 +162,7 @@ pre-#635 path for those threads and nobody else; correctness never depends on th
 
 ## 3. Dispatch tree
 
-Declared in `cpp/core/include/libtracer/graph.hpp`, all private:
+Declared in `cpp/core/include/libtracer/core/graph.hpp`, all private:
 
 | function | declaration | role |
 | --- | --- | --- |
@@ -246,7 +248,7 @@ Until slice 9 this leg drew the iov table itself, as a `mem::block_array_t` over
 injected `ctl` `block_source_t`, and a refused reservation dropped the delivery. That container
 replaced `std::vector` + `tr::detail::try_reserve` in
 [#981](https://github.com/avatarsd-llc/libtracer/issues/981), because that helper answers by value
-only where the growth **throws** (`cpp/core/include/libtracer/mem_heap.hpp:try_grow`): under
+only where the growth **throws** (`cpp/core/include/libtracer/core/mem_heap.hpp:try_grow`): under
 `-fno-exceptions` it can only probe the global heap, free the probe block and then run the throwing
 `reserve`, so a writer-thread context switch in that window makes the `reserve` `abort()` the node
 ([#850](https://github.com/avatarsd-llc/libtracer/issues/850), the residual

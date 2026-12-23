@@ -36,9 +36,9 @@
 #include <utility>
 #include <vector>
 
-#include "libtracer/mem_heap.hpp"
-#include "libtracer/mem_source_backend.hpp"
-#include "libtracer/view.hpp"
+#include "libtracer/core/mem_heap.hpp"
+#include "libtracer/core/mem_source_backend.hpp"
+#include "libtracer/core/view.hpp"
 
 namespace tr::testing {
 

@@ -20,11 +20,11 @@
 #include <string_view>
 #include <utility>
 
-#include "libtracer/byteorder.hpp"
-#include "libtracer/fwd_router.hpp"
-#include "libtracer/mem_heap.hpp"
-#include "libtracer/path.hpp"
-#include "libtracer/view.hpp"
+#include "libtracer/core/byteorder.hpp"
+#include "libtracer/core/fwd_router.hpp"
+#include "libtracer/core/mem_heap.hpp"
+#include "libtracer/core/path.hpp"
+#include "libtracer/core/view.hpp"
 
 namespace tr::net {
 

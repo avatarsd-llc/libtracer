@@ -24,9 +24,9 @@
 #include <type_traits>
 #include <vector>
 
-#include "libtracer/config.hpp"
-#include "libtracer/guard.hpp"
-#include "libtracer/guard_mutex.hpp"
+#include "libtracer/core/config.hpp"
+#include "libtracer/core/guard.hpp"
+#include "libtracer/core/guard_mutex.hpp"
 #include "test_support.hpp"
 
 namespace {

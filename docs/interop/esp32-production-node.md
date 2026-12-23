@@ -72,7 +72,7 @@ source's own census (bytes used, size classes used, blocks overflowed), so the s
 is a number to check against your own node rather than one to copy.
 
 Those all reach the ONE injection point of `graph_t`'s constructor
-(`cpp/core/include/libtracer/graph.hpp:graph_t::graph_t(mem::block_source_t&`): since
+(`cpp/core/include/libtracer/core/graph.hpp:graph_t::graph_t(mem::block_source_t&`): since
 [#873](https://github.com/avatarsd-llc/libtracer/issues/873) phase 1 the graph takes a single
 `tr::mem::block_source_t` and builds the pmr resource and the value backend over it internally,
 so a device recipe sizes one slab where it used to wire four arguments. Beside it are the
@@ -81,7 +81,7 @@ so a device recipe sizes one slab where it used to wire four arguments. Beside i
 failable `rx` source, the `flat` byte backend its rope flattens draw from, the
 `egress` byte backend the terminus reply head draws from, and the `retained`
 source a remote SUBSCRIBE's one life-of-the-subscription block draws from
-(`cpp/core/include/libtracer/fwd_router.hpp:router_planes_t`, the `router_planes_t` aggregate; `egress` is #795 / ADR-0074,
+(`cpp/core/include/libtracer/core/fwd_router.hpp:router_planes_t`, the `router_planes_t` aggregate; `egress` is #795 / ADR-0074,
 `retained` is #1610 and defaults to `link_src` when un-injected, #2875).
 Each is its own injection because each one's live set is governed by a different
 quantity — threads inside the router, replies in flight, flattens in flight, and
@@ -108,7 +108,7 @@ and count with no lock and no atomic, so two threads can be handed the same slot
 stored value aliases onto an outbound frame.
 
 The synchronised pool this target needs **is built**:
-`synchronized_pool_t<Sync>` (`cpp/core/include/libtracer/mem_pool.hpp:synchronized_pool_t`) keeps `pool_t`'s
+`synchronized_pool_t<Sync>` (`cpp/core/include/libtracer/core/mem_pool.hpp:synchronized_pool_t`) keeps `pool_t`'s
 bounded slab and makes the critical section a compile-time policy, chosen as an
 [ADR-0047 — build-time closed module sets](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0047-build-time-closed-module-sets-compile-time-seams.md)
 §2 module-set trait, because the target knows its concurrency model at build time
@@ -156,7 +156,7 @@ then refuses every frame. An 8 KiB bump source wired as a router's `rx`, decodin
 53-byte FWD, served **six frames and rejected the next 194**
 ([ADR-0067 — bounded recycling source](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0067-bounded-recycling-source-and-per-owner-topology.md)
 §1; the same figure is carried on the type at
-`cpp/core/include/libtracer/mem_source.hpp:bump_source_t`). A frames-served count without the
+`cpp/core/include/libtracer/core/mem_source.hpp:bump_source_t`). A frames-served count without the
 payload size is not a measurement — 194 rejected 53-byte frames is a different fact
 from 194 rejected 1 KiB frames.
 
@@ -164,7 +164,7 @@ Use `tr::mem::pool_source_t`, which recycles.
 :::
 
 `pool_source_t` takes the slab **and** a caller-owned span of `size_class_t` slots
-(`cpp/core/include/libtracer/mem_source.hpp:pool_source_t::pool_source_t(std::span<std::byte>`), so both bounds belong to the caller
+(`cpp/core/include/libtracer/core/mem_source.hpp:pool_source_t::pool_source_t(std::span<std::byte>`), so both bounds belong to the caller
 rather than to the library
 ([RFC-0006 — resource-bounded nesting depth](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0006-resource-bounded-nesting-depth.md)):
 
@@ -201,7 +201,7 @@ to `tr::no_guard_t`, which compiles to nothing.
 :::
 
 After a soak run, `classes_used()` says how many slots the node really needed and
-`overflowed()` must read zero (`cpp/core/include/libtracer/mem_source.hpp:pool_source_t::classes_used`, `cpp/core/include/libtracer/mem_source.hpp:pool_source_t::overflowed`) — a
+`overflowed()` must read zero (`cpp/core/include/libtracer/core/mem_source.hpp:pool_source_t::classes_used`, `cpp/core/include/libtracer/core/mem_source.hpp:pool_source_t::overflowed`) — a
 non-zero count means the class span is too small and blocks are being lost to the
 slab.
 
@@ -281,7 +281,7 @@ replaces, not by shaving the core.
   mutable buffer libtracer links: `N * sizeof(vertex_stripe_t)` bytes of `.bss`
   reserved at link time, plus the same for the condvar table. Sixteen stripes suit a
   multi-core host — that is the default (`kVertexLockStripes = 16`,
-  `cpp/core/include/libtracer/config.hpp:default_config_t::kVertexLockStripes`) — while a single-core chip reclaims RAM at
+  `cpp/core/include/libtracer/core/config.hpp:default_config_t::kVertexLockStripes`) — while a single-core chip reclaims RAM at
   **4**, the component's default on a single-core chip
   (`config.hpp:default_config_t::kVertexLockStripes`). Each stripe holds its FreeRTOS
   mutex inline (`tr::esp::static_mutex_t`, #2454), so the table draws no heap: on esp32c6
@@ -369,7 +369,7 @@ itself, described via `:schema` like any other data
 ```
 
 The backpressure counters come from `graph_t::delivery_drops()`
-(`cpp/core/include/libtracer/graph.hpp:graph_t::delivery_drops`), which snapshots four per-cause totals —
+(`cpp/core/include/libtracer/core/graph.hpp:graph_t::delivery_drops`), which snapshots four per-cause totals —
 `no_target`, `denied`, `out_of_memory`, `fan_out_truncated` (`graph.hpp:graph_t::delivery_drops`). Each
 counts shed **deliveries**, not events, so a fan-out shed whole under memory pressure moves
 them by its width. `denied` counts an `:acl` refusal on every plane — a local API write, a

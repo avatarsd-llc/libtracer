@@ -20,7 +20,7 @@
  * `segment_t*` and leaks nothing, and a release that returns exactly what was taken.
  */
 
-#include "libtracer/mem_source_backend.hpp"
+#include "libtracer/core/mem_source_backend.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -29,8 +29,8 @@
 #include <span>
 #include <vector>
 
-#include "libtracer/mem_source.hpp"
-#include "libtracer/segment.hpp"
+#include "libtracer/core/mem_source.hpp"
+#include "libtracer/core/segment.hpp"
 #include "test_support.hpp"
 
 namespace {

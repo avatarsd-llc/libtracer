@@ -41,8 +41,8 @@
 #include <vector>
 
 #include "fwd_frame_builder.hpp"
-#include "libtracer/mem_pool.hpp"
-#include "libtracer/tlv_emit.hpp"
+#include "libtracer/core/mem_pool.hpp"
+#include "libtracer/core/tlv_emit.hpp"
 #include "libtracer/tracer.hpp"
 #include "test_support.hpp"
 

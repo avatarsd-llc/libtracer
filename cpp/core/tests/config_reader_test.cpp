@@ -30,7 +30,7 @@
  *   - repeat-key last-wins, wrong-type-ignored and empty-VALUE-ignored are unchanged.
  */
 
-#include "libtracer/config_reader.hpp"
+#include "libtracer/core/config_reader.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -42,9 +42,9 @@
 #include <string_view>
 #include <vector>
 
-#include "libtracer/byteorder.hpp"
-#include "libtracer/frame.hpp"
-#include "libtracer/tlv_emit.hpp"
+#include "libtracer/core/byteorder.hpp"
+#include "libtracer/core/frame.hpp"
+#include "libtracer/core/tlv_emit.hpp"
 #include "test_support.hpp"
 #include "test_vectors.hpp"
 #include "tlv_tree.hpp"  // host-only owning tree (#1829)

@@ -37,7 +37,7 @@ Macros are invisible to the type system, unscoped, unspellable in `tr::` vocabul
 
 ### 1. One config header, generated as plain C++
 
-A single public header, `libtracer/config.hpp`, holds every per-target compile-time choice as ordinary C++ — `inline constexpr` constants and `using` alias bindings:
+A single public header, `libtracer/core/config.hpp`, holds every per-target compile-time choice as ordinary C++ — `inline constexpr` constants and `using` alias bindings:
 
 ```cpp
 namespace tr::graph {
@@ -46,7 +46,7 @@ using acl_policy_t = allow_only_policy_t;
 }
 ```
 
-- The **checked-in** `cpp/core/include/libtracer/config.hpp` carries the defaults, so raw `-Icore/include` consumers (the Cortex-M0 footprint gate, vendored source drops) build with stock settings and no build-system participation.
+- The **checked-in** `cpp/core/include/libtracer/core/config.hpp` carries the defaults, so raw `-Icore/include` consumers (the Cortex-M0 footprint gate, vendored source drops) build with stock settings and no build-system participation.
 - A CMake build **always** generates the same header from `config.hpp.in` into the build tree and prepends that directory to the PUBLIC include path, so the generated file **shadows** the in-tree default. Non-default knobs exist only there. — *superseded, see [§Erratum 1](#erratum-1--the-defaults-are-c-literals-the-template-and-its-drift-gate-are-gone-1142).*
 - **Drift gate:** at configure time, the default-valued render of `config.hpp.in` is byte-compared against the checked-in default; a mismatch is a `FATAL_ERROR`. The template is the single source of truth; the checked-in copy cannot silently rot (the derive-don't-hand-maintain rule). — *superseded, see [§Erratum 1](#erratum-1--the-defaults-are-c-literals-the-template-and-its-drift-gate-are-gone-1142).*
 - The install step ships the *generated* header, so an installed non-default package is self-consistent.
@@ -87,7 +87,7 @@ Where §1 of ADR-0047 grants a seam compile-time dispatch and the policy is **st
 
 ## Consequences
 
-- `libtracer/config.hpp` is the **only** place a per-target compile-time choice is spelled; a new knob lands there or it does not land. `#if`-based configuration in public headers is retired.
+- `libtracer/core/config.hpp` is the **only** place a per-target compile-time choice is spelled; a new knob lands there or it does not land. `#if`-based configuration in public headers is retired.
 - `LIBTRACER_ACL_FULL` and `LIBTRACER_VERTEX_LOCK_STRIPES` survive as **CMake/Kconfig option names** but no longer exist as preprocessor symbols; a bare `-DLIBTRACER_VERTEX_LOCK_STRIPES=8` compile flag no longer does anything — the knob is the CMake cache variable (or menuconfig) instead. Pre-production, so no deprecation shim.
 - The ESP-IDF component's stripe plumbing simplifies from a PUBLIC compile definition (plus ODR essay) to include-path shadowing.
 - `substrate_test_no_atomic`'s hand-listed source recompile becomes unnecessary **once** the refcount macro is rebound through this mechanism (follow-on, rides the slot ADR) — the alias changes the type via one shared header instead of a per-TU `-D`, so one library build per config, no ABI fork inside a build.
@@ -106,8 +106,8 @@ The rejected option *"a checked-in default with no drift gate"* was rejected on 
 
 ### The shape
 
-- `cpp/core/include/libtracer/config.hpp` is **ordinary hand-written C++** and the only place a default is spelled. For core's own build: no `configure_file`, no drift gate, no cache variables.
-- **Landed in two steps, deliberately.** This erratum's core half is #1142; the ESP-IDF half is #1244, which converted the component to a fragment and **deleted `config.hpp.in`**. `cpp/core/include/libtracer/config.hpp` is now the tree's only spelling of a default, and no build renders anything.
+- `cpp/core/include/libtracer/core/config.hpp` is **ordinary hand-written C++** and the only place a default is spelled. For core's own build: no `configure_file`, no drift gate, no cache variables.
+- **Landed in two steps, deliberately.** This erratum's core half is #1142; the ESP-IDF half is #1244, which converted the component to a fragment and **deleted `config.hpp.in`**. `cpp/core/include/libtracer/core/config.hpp` is now the tree's only spelling of a default, and no build renders anything.
 - A target with non-default knobs supplies **`libtracer/config_override.hpp`** earlier on the include path. `config.hpp` includes it if present (`__has_include`) *after* `default_config_t`, and uses whatever `config_t` it binds.
 - The fragment **inherits** `default_config_t` and states only what differs. This is what makes the drift gate unnecessary rather than merely absent: a knob added to `config.hpp` later reaches every override with its new default, because no override restates the ones it does not change. That property is compile-checked by the `#1158` spin-forbidden fragment, which flips one knob and inherits the rest, and by the ESP-shaped fragment that sets four.
 - `__has_include` is a **discovery** question — "did the integrator supply a file?" — not the configuration-by-macro this ADR retired. No knob is spelled as a preprocessor symbol; nothing is per-TU (the fragment sits on the include path for the whole build); the value reaching the code is ordinary typed C++.

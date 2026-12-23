@@ -77,11 +77,11 @@
 #include <type_traits>
 #include <utility>
 
-#include "libtracer/config.hpp"
-#include "libtracer/function_ref.hpp"
-#include "libtracer/mem_source.hpp"
-#include "libtracer/park.hpp"
-#include "libtracer/value.hpp"
+#include "libtracer/core/config.hpp"
+#include "libtracer/core/function_ref.hpp"
+#include "libtracer/core/mem_source.hpp"
+#include "libtracer/core/park.hpp"
+#include "libtracer/core/value.hpp"
 
 namespace tr::detail {
 

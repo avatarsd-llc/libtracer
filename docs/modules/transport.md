@@ -52,7 +52,8 @@ A transport that can hand up *owning* frames implements the rope-receiver seam
 view delivery](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0042-refcounted-receiver-seam-view-delivery.md),
 generalized to ropes by [ADR-0053 — lazy rope-backed decode, view partial-path
 routing](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0053-lazy-rope-backed-decode-view-partial-path-routing.md)):
-it overrides `delivers_ropes()` (`cpp/core/include/libtracer/transport.hpp:transport_t::delivers_ropes`) and
+it overrides `delivers_ropes()`
+(`cpp/core/include/libtracer/core/transport.hpp:transport_t::delivers_ropes`) and
 delivers each inbound frame as a `rope_t` of refcounted links over segments drawn
 from a host-injected `mem_backend_t`. A contiguous frame is the single-link case; a
 scattered one — a CAN reassembly group, a fragmented WebSocket message — crosses the
@@ -80,7 +81,7 @@ A scattered frame crosses the owning seam as the rope it already is; trailing tr
 A point-to-point link carries one peer, so the child NAME the router registers it
 under fully addresses the far side. A **bus** link reaches many peers over one wire
 and exposes them through the optional `bus_link_t` facet
-(`cpp/core/include/libtracer/transport.hpp:bus_link_t`, [ADR-0044 — stateless transport peer
+(`cpp/core/include/libtracer/core/transport.hpp:bus_link_t`, [ADR-0044 — stateless transport peer
 enumeration](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0044-stateless-transport-peer-enumeration-separate-paths-client-side-identity.md)):
 `enumerate_peers` synthesizes the currently-audible names from the wire's own live
 traffic, `peer_link` resolves one name to a directed sending endpoint, and
@@ -141,7 +142,8 @@ The library invents no path text. The one name it mints itself is the creatorles
 ## Closing the bus module out at build time
 
 The peer-named tier is a **module**, and a node whose links are all point-to-point does not
-have to carry it. `tr::graph::default_config_t::kBusLinks` (`cpp/core/include/libtracer/config.hpp:default_config_t::kBusLinks`)
+have to carry it. `tr::graph::default_config_t::kBusLinks`
+(`cpp/core/include/libtracer/core/config.hpp:default_config_t::kBusLinks`)
 is the knob, and its default is **`false`** — the lean choice
 ([#1670](https://github.com/avatarsd-llc/libtracer/issues/1670)). A node that needs the tier —
 a `peer_named` listener, CAN, the ESP-IDF WS server — opts in with an
@@ -160,7 +162,8 @@ using config_t = bus_node_config_t;
 ```
 
 The routing plane reaches the facet through exactly one door, `tr::net::bus_of`
-(`cpp/core/include/libtracer/transport.hpp:bus_of`), and every consumer asks there: the registry's
+(`cpp/core/include/libtracer/core/transport.hpp:bus_of`), and every consumer asks there: the
+registry's
 mount-shape stamp and its two peer-resolution paths, `fwd_router_t::add_child`'s peer wiring,
 and the connection vertex's synthesized peer listing. `transport_t::bus()` itself is
 untouched — still a virtual, still `nullptr` by default — so a transport may still *be* a

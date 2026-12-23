@@ -28,7 +28,7 @@
 #include <span>
 #include <vector>
 
-#include "libtracer/tlv_view.hpp"
+#include "libtracer/core/tlv_view.hpp"
 #include "libtracer/tracer.hpp"
 
 namespace {

@@ -14,9 +14,9 @@
 #include <span>
 #include <vector>
 
-#include "libtracer/path_pair.hpp"
-#include "libtracer/path_ref.hpp"
-#include "libtracer/tlv_emit.hpp"
+#include "libtracer/core/path_pair.hpp"
+#include "libtracer/core/path_ref.hpp"
+#include "libtracer/core/tlv_emit.hpp"
 
 namespace tr::testing {
 

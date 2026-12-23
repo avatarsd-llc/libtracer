@@ -36,8 +36,8 @@
 #include <vector>
 
 #include "bench_common.hpp"
-#include "libtracer/mem_heap.hpp"
-#include "libtracer/view.hpp"
+#include "libtracer/core/mem_heap.hpp"
+#include "libtracer/core/view.hpp"
 
 using tr::view::view_t;
 

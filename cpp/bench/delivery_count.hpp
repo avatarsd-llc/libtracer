@@ -44,7 +44,7 @@
 #include <string>
 #include <vector>
 
-#include "libtracer/mem_source.hpp"
+#include "libtracer/core/mem_source.hpp"
 #include "libtracer/tracer.hpp"
 
 namespace bench {

@@ -1,87 +1,188 @@
 {
-  "cpp/core/include/libtracer/app_fields.hpp": {
-    "owner": "#1781 step 2: the owning app_field_t / app_fields_decl_t form moves onto a core table",
-    "counts": {
-      "vector": 1
-    }
-  },
-  "cpp/core/include/libtracer/batch.hpp": {
-    "owner": "#1781 step 3 (contract): removed once callers use the core-array form added in step 1",
-    "counts": {
-      "vector": 3
-    }
-  },
-  "cpp/core/include/libtracer/byteorder.hpp": {
-    "owner": "#1781 step 3 (contract): removed once callers use the core-array form added in step 1",
-    "counts": {
-      "vector": 1
-    }
-  },
   "cpp/core/include/libtracer/conn_spec.hpp": {
     "owner": "#1781 step 2: the SPEC staging moves to bytes_t; step 3 removes the vector bytes()",
     "counts": {
       "vector": 4
     }
   },
-  "cpp/core/include/libtracer/frame.hpp": {
+  "cpp/core/include/libtracer/core/app_fields.hpp": {
+    "owner": "#1781 step 2: the owning app_field_t / app_fields_decl_t form moves onto a core table",
+    "counts": {
+      "vector": 1
+    }
+  },
+  "cpp/core/include/libtracer/core/batch.hpp": {
+    "owner": "#1781 step 3 (contract): removed once callers use the core-array form added in step 1",
+    "counts": {
+      "vector": 3
+    }
+  },
+  "cpp/core/include/libtracer/core/byteorder.hpp": {
+    "owner": "#1781 step 3 (contract): removed once callers use the core-array form added in step 1",
+    "counts": {
+      "vector": 1
+    }
+  },
+  "cpp/core/include/libtracer/core/frame.hpp": {
     "owner": "#1781 step 2: tlv_t children become a span; step 3 removes the vector encode and path_key",
     "counts": {
       "vector": 2
     }
   },
-  "cpp/core/include/libtracer/key_view.hpp": {
+  "cpp/core/include/libtracer/core/fwd_router.hpp": {
+    "owner": "#3253 (seam contract): the std sync policy moves behind the platform's sync seam; #3258 adds the inline policy",
+    "counts": {
+      "include:condition_variable": 1,
+      "include:mutex": 1
+    }
+  },
+  "cpp/core/include/libtracer/core/graph.hpp": {
+    "owner": "#3253 (seam contract): the std sync policy moves behind the platform's sync seam; #3258 adds the inline policy",
+    "counts": {
+      "include:mutex": 1,
+      "include:shared_mutex": 1
+    }
+  },
+  "cpp/core/include/libtracer/core/guard_mutex.hpp": {
+    "owner": "#3253 (seam contract): the std sync policy moves behind the platform's sync seam; #3258 adds the inline policy",
+    "counts": {
+      "include:thread": 1
+    }
+  },
+  "cpp/core/include/libtracer/core/key_view.hpp": {
     "owner": "#1781 step 3: split_levels removed; for_each_level is the allocation-free form",
     "counts": {
       "vector": 1
     }
   },
-  "cpp/core/include/libtracer/mem_heap.hpp": {
+  "cpp/core/include/libtracer/core/link_index.hpp": {
+    "owner": "#3253 (seam contract): the std sync policy moves behind the platform's sync seam; #3258 adds the inline policy",
+    "counts": {
+      "include:mutex": 1
+    }
+  },
+  "cpp/core/include/libtracer/core/lkv_slot.hpp": {
+    "owner": "#3253 (seam contract): the std sync policy moves behind the platform's sync seam; #3258 adds the inline policy",
+    "counts": {
+      "include:thread": 1
+    }
+  },
+  "cpp/core/include/libtracer/core/mem_heap.hpp": {
     "owner": "#1783: the std-container try_* adapters retire with the throwing adapters",
     "counts": {
       "string": 1,
       "vector": 3
     }
   },
-  "cpp/core/include/libtracer/packed_path.hpp": {
+  "cpp/core/include/libtracer/core/mem_source_sync.hpp": {
+    "owner": "#3253 (seam contract): the std sync policy moves behind the platform's sync seam; #3258 adds the inline policy",
+    "counts": {
+      "include:mutex": 1
+    }
+  },
+  "cpp/core/include/libtracer/core/packed_path.hpp": {
     "owner": "#1781 step 3 (contract): removed once callers use the core-array form added in step 1",
     "counts": {
       "vector": 3
     }
   },
-  "cpp/core/include/libtracer/path_element.hpp": {
+  "cpp/core/include/libtracer/core/park.hpp": {
+    "owner": "#3253 (seam contract): the std sync policy moves behind the platform's sync seam; #3258 adds the inline policy",
+    "counts": {
+      "include:condition_variable": 1,
+      "include:mutex": 1
+    }
+  },
+  "cpp/core/include/libtracer/core/path_element.hpp": {
     "owner": "#1781 step 3 (contract): removed once callers use the core-array form added in step 1",
     "counts": {
       "vector": 1
     }
   },
-  "cpp/core/include/libtracer/rope.hpp": {
+  "cpp/core/include/libtracer/core/qsbr.hpp": {
+    "owner": "#3253 (seam contract): the reclamation fence and the single-thread probe come from the platform",
+    "counts": {
+      "include:linux/membarrier.h": 1,
+      "include:sys/syscall.h": 1,
+      "include:unistd.h": 1
+    }
+  },
+  "cpp/core/include/libtracer/core/receiver_slot.hpp": {
+    "owner": "#3253 (seam contract): the std sync policy moves behind the platform's sync seam; #3258 adds the inline policy",
+    "counts": {
+      "include:mutex": 1
+    }
+  },
+  "cpp/core/include/libtracer/core/rope.hpp": {
     "owner": "#1781 step 2: the link spill moves onto the seam; step 3 removes the vector to_iovec",
     "counts": {
       "vector": 3
     }
   },
-  "cpp/core/include/libtracer/security_acl.hpp": {
+  "cpp/core/include/libtracer/core/security_acl.hpp": {
     "owner": "#1781 step 2: the ACE merge and parse/encode staging move onto core tables; step 3 removes the vector forms",
     "counts": {
       "vector": 2
     }
   },
-  "cpp/core/include/libtracer/tlv_emit.hpp": {
+  "cpp/core/include/libtracer/core/segment.hpp": {
+    "owner": "#3253 (seam contract): the reclamation fence and the single-thread probe come from the platform",
+    "counts": {
+      "include:sys/single_threaded.h": 1
+    }
+  },
+  "cpp/core/include/libtracer/core/sink_slot.hpp": {
+    "owner": "#3253 (seam contract): the std sync policy moves behind the platform's sync seam; #3258 adds the inline policy",
+    "counts": {
+      "include:thread": 1
+    }
+  },
+  "cpp/core/include/libtracer/core/sync.hpp": {
+    "owner": "#3253 (seam contract): the std sync policy moves behind the platform's sync seam; #3258 adds the inline policy",
+    "counts": {
+      "include:condition_variable": 1,
+      "include:mutex": 1,
+      "include:shared_mutex": 1
+    }
+  },
+  "cpp/core/include/libtracer/core/tlv_emit.hpp": {
     "owner": "#1781 step 3 (contract): removed once callers use the core-array form added in step 1",
     "counts": {
       "vector": 6
     }
   },
-  "cpp/core/include/libtracer/value.hpp": {
+  "cpp/core/include/libtracer/core/value.hpp": {
     "owner": "#1781 step 3: the vector to_iovec is removed",
     "counts": {
       "vector": 3
     }
   },
-  "cpp/core/include/libtracer/vertex.hpp": {
-    "owner": "#1781 step 2: ACE storage, app-field snapshot and edge_sources move onto core tables; #1885: the snapshot_edges overflow buffer",
+  "cpp/core/include/libtracer/core/vertex.hpp": {
+    "owner": "#1781 step 2: ACE storage, app-field snapshot and edge_sources move onto core tables; #1885: the snapshot_edges overflow buffer; includes: #3253 (seam contract): the std sync policy moves behind the platform's sync seam; #3258 adds the inline policy",
     "counts": {
+      "include:condition_variable": 1,
+      "include:mutex": 1,
       "vector": 4
+    }
+  },
+  "cpp/core/include/libtracer/core/vertex_stripe.hpp": {
+    "owner": "#3253 (seam contract): the std sync policy moves behind the platform's sync seam; #3258 adds the inline policy",
+    "counts": {
+      "include:condition_variable": 1,
+      "include:mutex": 1
+    }
+  },
+  "cpp/core/src/graph.cpp": {
+    "owner": "#3253 (seam contract): the std sync policy moves behind the platform's sync seam; #3258 adds the inline policy",
+    "counts": {
+      "include:mutex": 1
+    }
+  },
+  "cpp/core/src/graph_fields.cpp": {
+    "owner": "#3253 (seam contract): the std sync policy moves behind the platform's sync seam; #3258 adds the inline policy",
+    "counts": {
+      "include:mutex": 1,
+      "include:shared_mutex": 1
     }
   }
 }

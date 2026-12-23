@@ -10,7 +10,7 @@ Every `file:line` below is read at `origin/main` `3f0def32f62fd80319bd3ceb8354de
 
 `transport_t` has three send entry points, added in this order:
 
-1. `send(std::span<const std::byte>)`, the **span send**, is the one pure virtual (`cpp/core/include/libtracer/transport.hpp:689`).
+1. `send(std::span<const std::byte>)`, the **span send**, is the one pure virtual (`cpp/core/include/libtracer/core/transport.hpp:689`).
 2. `send(std::span<const std::span<const std::byte>>)`, the **scatter-gather send**, is virtual with a default body (`transport.hpp:731-764`). The default gathers every span into a `mem::block_array_t` drawn from the link's egress store and then calls the span send.
 3. `send(head, value, lane)`, the **retained send** (RFC-0028 §6.9), is virtual with a default body (`transport.hpp:801-818`). The default builds an iov table on the stack (overflow from the egress store, `iov_table.hpp:48`) and lowers to the scatter-gather send. It copies no payload.
 

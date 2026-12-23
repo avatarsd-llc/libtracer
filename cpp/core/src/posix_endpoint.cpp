@@ -23,8 +23,8 @@
 #include <initializer_list>
 #include <utility>
 
-#include "libtracer/iov_table.hpp"
-#include "libtracer/mem_source.hpp"
+#include "libtracer/core/iov_table.hpp"
+#include "libtracer/core/mem_source.hpp"
 #include "libtracer/static_thread.hpp"
 #include "socket_send.hpp"
 

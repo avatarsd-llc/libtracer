@@ -609,7 +609,7 @@ Releases 0.16.0 and later are in [CHANGELOG-0.16-0.23.md](CHANGELOG-0.16-0.23.md
   Nothing changes for a build that leaves `kBusLinks` at its default `true` — including every
   existing consumer, since the knob is new and inherited from `default_config_t`.
 
-- **`tr::graph::link_id_t` (`cpp/core/include/libtracer/link_id.hpp`) — a node-scoped interned
+- **`tr::graph::link_id_t` (`cpp/core/include/libtracer/core/link_id.hpp`) — a node-scoped interned
   LINK IDENTITY, and the doors that mint and retire it: `graph_t::intern_link(std::string_view)`
   and `graph_t::release_link(link_id_t)`**
   ([#1266](https://github.com/avatarsd-llc/libtracer/issues/1266),
@@ -720,7 +720,7 @@ Releases 0.16.0 and later are in [CHANGELOG-0.16-0.23.md](CHANGELOG-0.16-0.23.md
   gates), and a second ungated spelling of it would be a permanent duplicate on the public
   surface.
 - **`tr::mem::register_device_backend(const mem_backend_t&, device_transfer_fn_t)` and
-  `tr::mem::device_transfer_fn_t` (`<libtracer/backend.hpp>`) — the registration seam a
+  `tr::mem::device_transfer_fn_t` (`<libtracer/core/backend.hpp>`) — the registration seam a
   `DEVICE`-space backend plugs into** ([#1381](https://github.com/avatarsd-llc/libtracer/issues/1381)).
   The L0 mirror of `tr::net::transport_vertex_t::register_transport_type`: a backend outside core
   registers the pair `{itself, its device byte-move}` and `tr::mem::transfer` routes that backend's
@@ -794,7 +794,7 @@ Releases 0.16.0 and later are in [CHANGELOG-0.16-0.23.md](CHANGELOG-0.16-0.23.md
   other public surface moved.
 
 - **`tr::mem::source_resource_t` — the `std::pmr` adapter over the block seam**
-  (new header `libtracer/mem_source_pmr.hpp`;
+  (new header `libtracer/core/mem_source_pmr.hpp`;
   [#873](https://github.com/avatarsd-llc/libtracer/issues/873) family 5,
   [ADR-0079](../../docs/adr/0079-allocation-store-composition-defaults-to-per-plane-mid.md)).
   A `std::pmr::memory_resource` whose bytes come from an injected `tr::mem::block_source_t`:
@@ -827,9 +827,9 @@ Releases 0.16.0 and later are in [CHANGELOG-0.16-0.23.md](CHANGELOG-0.16-0.23.md
   `reclaim_local_t` bound, a thread that unsubscribes while a *sibling* thread is mid-delivery frees a
   context that sibling is still holding, because a per-thread dispatch depth cannot see another
   thread's snapshot. Bind it with `using reclaim_policy_t = reclaim_qsbr_t;` in
-  `libtracer/config_override.hpp`. New public names, all in `<libtracer/reclaim.hpp>` /
-  `<libtracer/config.hpp>` / `<libtracer/graph.hpp>`, plus the new header
-  `<libtracer/qsbr.hpp>` (the `tr::graph::detail_qsbr` domain).
+  `libtracer/config_override.hpp`. New public names, all in `<libtracer/core/reclaim.hpp>` /
+  `<libtracer/core/config.hpp>` / `<libtracer/core/graph.hpp>`, plus the new header
+  `<libtracer/core/qsbr.hpp>` (the `tr::graph::detail_qsbr` domain).
 
   **One contract widening, and it is the reason this is opt-in rather than the default.** Under this
   policy the `subscriber_release_fn_t` hook may run **on a thread other than the `unsubscribe()`
@@ -876,7 +876,7 @@ Releases 0.16.0 and later are in [CHANGELOG-0.16-0.23.md](CHANGELOG-0.16-0.23.md
   outside every lock, and the subscriber's `{fn, callback_ctx}` pair is the one leg of that snapshot
   the library owns no copy of — so a snapshot taken before the retirement still invoked the callback
   after `unsubscribe()` returned success. WHEN that pair may be freed is now a **build-time-closed,
-  per-target policy** (new `libtracer/reclaim.hpp`, bound by `default_config_t::reclaim_policy_t` on
+  per-target policy** (new `libtracer/core/reclaim.hpp`, bound by `default_config_t::reclaim_policy_t` on
   the ADR-0068 override-fragment seam, exactly like `acl_policy_t` and `lkv_slot_t`) rather than a
   runtime contract asking the caller to reason about in-flight state.
 
@@ -903,7 +903,7 @@ Releases 0.16.0 and later are in [CHANGELOG-0.16-0.23.md](CHANGELOG-0.16-0.23.md
   many-core answer; under the two policies here #897 is **absent** rather than fixed, because
   single-threaded there is no other thread's list to reach across.
 
-- **`<libtracer/peer_handle.hpp>` — `net::peer_handle_t`, `net::kSolePeerHandle` and
+- **`<libtracer/core/peer_handle.hpp>` — `net::peer_handle_t`, `net::kSolePeerHandle` and
   `net::kPeerNameChars` now live in a header of their own**
   ([#375](https://github.com/avatarsd-llc/libtracer/issues/375) Part 2). Pure relocation out of
   `transport.hpp`, which includes it and re-exports all three, so **no existing spelling
@@ -1827,7 +1827,7 @@ Releases 0.16.0 and later are in [CHANGELOG-0.16-0.23.md](CHANGELOG-0.16-0.23.md
   - **`wire::path_key(const tlv_t&)`** now returns the packed body and refuses a structured
     (`opt.PL = 1`) `PATH`, ragged framing, or an escape record, where it used to refuse a
     non-`NAME` child.
-  - **New header `libtracer/packed_path.hpp`** (`tr::wire`) owns the grammar in one place:
+  - **New header `libtracer/core/packed_path.hpp`** (`tr::wire`) owns the grammar in one place:
     `emit_path_segment`, `packed_record_span` (frame-path context — steps OVER the RFC-0018
     §5.4 `len == 0` escape), `packed_path_valid_key` (canonical/key context — REJECTS it), and
     the escape constants. Nothing mints an escape; `kind = 0x16` is reserved for RFC-0027's
@@ -2061,26 +2061,26 @@ Releases 0.16.0 and later are in [CHANGELOG-0.16-0.23.md](CHANGELOG-0.16-0.23.md
   `+0`. `store()` deliberately stays public — it is the storage-layer verb the bare-`vertex_t`
   unit tests drive with no `graph_t` in sight, and no public API hands out a graph-owned
   `vertex_t*` for it to be abused through.
-- **`<libtracer/vertex.hpp>` split into five headers — no type moved out of `tr::graph`, and
+- **`<libtracer/core/vertex.hpp>` split into five headers — no type moved out of `tr::graph`, and
   every one of them is still reachable through `vertex.hpp`**
   ([#868](https://github.com/avatarsd-llc/libtracer/issues/868)). The vertex hub had grown to
   3421 lines fusing five unrelated concerns, and `graph.hpp` pulls it, so every net-plane TU
   re-read all five whenever any one changed. The concerns now have homes:
-  **`<libtracer/app_fields.hpp>`** (the RFC-0010 field tables — `app_access_t`, `app_field_t`,
+  **`<libtracer/core/app_fields.hpp>`** (the RFC-0010 field tables — `app_access_t`, `app_field_t`,
   `app_field_slot_t` / `app_field_static_t`, `borrowed_fields_t`, `app_field_table_t`,
-  `app_field_group_t`), **`<libtracer/acl_ace.hpp>`** (the ACE records — `acl_right_t`,
-  `ace_type_t`, `kAceInherit`, `ace_t`), **`<libtracer/subscriber.hpp>`** (the subscription edges —
+  `app_field_group_t`), **`<libtracer/core/acl_ace.hpp>`** (the ACE records — `acl_right_t`,
+  `ace_type_t`, `kAceInherit`, `ace_t`), **`<libtracer/core/subscriber.hpp>`** (the subscription edges —
   `delivery_policy_t`, `subscriber_fn_t`, `subscriber_remote_t`, `target_key_t`,
   `target_binding_t`, `try_make_target_key`, `subscriber_t`, `edge_view_t`, `edge_latch_t`,
   `edge_snapshot_t`, `pub_remote_t`, `pub_edge_t`, `edge_pub_t`, `edge_block_t` and the
-  edge-pin retire helpers), and **`<libtracer/vertex_stripe.hpp>`** (`kStripeAlign`,
+  edge-pin retire helpers), and **`<libtracer/core/vertex_stripe.hpp>`** (`kStripeAlign`,
   `vertex_stripe_t`, `vertex_stripes`, `vertex_stripe_at` / `_index` / `_of` / `_cv`).
   `vertex.hpp` includes all four, so **no existing include breaks**: code that named any of
-  these through `<libtracer/vertex.hpp>`, `<libtracer/graph.hpp>` or `<libtracer/tracer.hpp>`
+  these through `<libtracer/core/vertex.hpp>`, `<libtracer/core/graph.hpp>` or `<libtracer/tracer.hpp>`
   compiles unchanged. Pure code motion — no declaration's text, signature or order within a
   translation unit changed, and the six pinned hot-symbol sizes are byte-identical.
-- **The ACE records leave `<libtracer/vertex.hpp>` for their own header, and
-  `<libtracer/security_acl.hpp>` no longer includes `<libtracer/vertex.hpp>`**
+- **The ACE records leave `<libtracer/core/vertex.hpp>` for their own header, and
+  `<libtracer/core/security_acl.hpp>` no longer includes `<libtracer/core/vertex.hpp>`**
   ([#868](https://github.com/avatarsd-llc/libtracer/issues/868)). `acl_right_t`, `ace_type_t`,
   `kAceInherit` and `ace_t` were declared in `vertex.hpp` while their evaluation
   (`allow_only_policy_t`, `full_acl_policy_t`, `effective_acl_t`) and their codec
@@ -2095,12 +2095,12 @@ Releases 0.16.0 and later are in [CHANGELOG-0.16-0.23.md](CHANGELOG-0.16-0.23.md
   to improve. The `acl_ace.hpp` seam keeps what the brief actually wanted — one home for the
   ACE data, no straddling — and leaves the codec downstream: `security_acl.hpp` is back at 15
   dependents and `vertex.hpp` grows by 15 preprocessed lines instead of 479. **Include-path
-  note, and it is a note, not a break:** a TU that included `<libtracer/security_acl.hpp>`
+  note, and it is a note, not a break:** a TU that included `<libtracer/core/security_acl.hpp>`
   alone for the ACE records still compiles, because that header includes `acl_ace.hpp`
-  (verified by compiling exactly such a TU); `<libtracer/acl_ace.hpp>` is simply the smaller
+  (verified by compiling exactly such a TU); `<libtracer/core/acl_ace.hpp>` is simply the smaller
   include to reach for. The one real change: a TU that included `security_acl.hpp` alone and
-  relied on it to drag in `vertex_t` / `graph_t` must now include `<libtracer/vertex.hpp>`
-  (or `<libtracer/graph.hpp>`) itself.
+  relied on it to drag in `vertex_t` / `graph_t` must now include `<libtracer/core/vertex.hpp>`
+  (or `<libtracer/core/graph.hpp>`) itself.
 - **BREAKING — a HANDLER's `on_write` takes a second argument: the writer's
   `graph::write_ctx_t`** ([#375](https://github.com/avatarsd-llc/libtracer/issues/375)).
   `handlers_t::on_write` (and its internal `value_handlers_t` mirror) go from
@@ -2489,7 +2489,7 @@ Releases 0.16.0 and later are in [CHANGELOG-0.16-0.23.md](CHANGELOG-0.16-0.23.md
   `lkv-store-pool/64/1/1` are now `perf_gate.py` POINTS (twelve, from ten) — they are the
   only gated legs downstream of `materialize`, which is why the loss shipped green.
 - **Build configuration is overridden by a `libtracer/config_override.hpp` fragment, not by
-  CMake cache variables (#1142, ADR-0068 §Erratum 1).** `libtracer/config.hpp` is now ordinary
+  CMake cache variables (#1142, ADR-0068 §Erratum 1).** `libtracer/core/config.hpp` is now ordinary
   hand-written C++ and the only place a default core's own build reads is spelled: core's
   `configure_file`, the configure-time drift gate that byte-compared the template's default
   render against the checked-in copy, and five cache variables
@@ -3148,7 +3148,7 @@ Releases 0.16.0 and later are in [CHANGELOG-0.16-0.23.md](CHANGELOG-0.16-0.23.md
 
 - **`mem::kSpinWaitSafe` — a build-configuration constant that makes the wrong pool a compile
   error instead of a hang (#1158, #963.3).** New `inline constexpr bool` in
-  `libtracer/config.hpp` (namespace `tr::mem`, so an L0 header can read it without naming an
+  `libtracer/core/config.hpp` (namespace `tr::mem`, so an L0 header can read it without naming an
   L4 type), defaulting to **`true`** — every existing build is unchanged and
   `mem::sync_pool_t` stays exactly as usable as before. CMake: `-DLIBTRACER_SPIN_WAIT_SAFE`,
   whose value is the C++ token, as with `LIBTRACER_LKV_SLOT`.
@@ -3207,7 +3207,7 @@ Releases 0.16.0 and later are in [CHANGELOG-0.16-0.23.md](CHANGELOG-0.16-0.23.md
   builder invents none: a SPEC names its module through `kind` + `role`, resolved by the
   application's `register_module` declaration before any staged link is consulted (#883).
 
-- **`tr::wire::emit_value_le<T>(out, value, width = sizeof(T))` (`libtracer/tlv_emit.hpp`) —
+- **`tr::wire::emit_value_le<T>(out, value, width = sizeof(T))` (`libtracer/core/tlv_emit.hpp`) —
   the public way to write an integer VALUE TLV (#902).** The decode half of the
   `(NAME key, VALUE u8/u16/u32)` config pair has been public since `config_reader_t`; the
   encode half was not, so a consumer sized its own buffer and called `detail::store_le` or
@@ -4196,7 +4196,7 @@ Releases 0.16.0 and later are in [CHANGELOG-0.16-0.23.md](CHANGELOG-0.16-0.23.md
   the `ctx` store calls the NEW sink with the PREVIOUS sink's context, which every sink
   then casts. The documented runtime clear ("passing nullptr clears a sink") is the path
   that invites it. The five pairs now live in **`tr::net::sink_slot_t`** (new public header
-  `libtracer/sink_slot.hpp`) — the observer-shaped sibling of `receiver_slot_t`, which owns
+  `libtracer/core/sink_slot.hpp`) — the observer-shaped sibling of `receiver_slot_t`, which owns
   the same publish-and-snapshot discipline for the transport delivery seam plus the tier
   select a plain observer has no use for. A slot is three words — a generation counter and
   the pair: it publishes through the counter and reads with plain atomic loads, so the frame
@@ -4814,7 +4814,7 @@ Releases 0.16.0 and later are in [CHANGELOG-0.16-0.23.md](CHANGELOG-0.16-0.23.md
   `listeners_above`, not here), and it is the relaxed load `vertex_t::own_subs_ordered`
   documents as unfit for a skip decision. Use `has_subscribers` for that.
 
-- **`tr::net::iov_table_t` (`libtracer/iov_table.hpp`) and the nothrow transport egress
+- **`tr::net::iov_table_t` (`libtracer/core/iov_table.hpp`) and the nothrow transport egress
   ([#848](https://github.com/avatarsd-llc/libtracer/issues/848)).** The scatter-gather entry
   table the three socket transports that build an `::iovec` table — WS, TCP, UDP — gather
   their egress through: the caller's stack array while the entries fit (`kMaxInlineIov`, 16),
@@ -4887,7 +4887,7 @@ Releases 0.16.0 and later are in [CHANGELOG-0.16-0.23.md](CHANGELOG-0.16-0.23.md
   under #477, below): install it before the peer that should trip it connects, and clear it
   before the test returns.
 
-- **`tr::graph::kEdgePinSlots` and the edge-pin domain (`libtracer/edge_pin.hpp`,
+- **`tr::graph::kEdgePinSlots` and the edge-pin domain (`libtracer/core/edge_pin.hpp`,
   [#635](https://github.com/avatarsd-llc/libtracer/issues/635),
   [ADR-0075](../../docs/adr/0075-a-vertexs-edges-are-published-and-read-under-an-edge-pin.md)).**
   A vertex now PUBLISHES its edges as an immutable array that `fan_out` copies out under a
@@ -4905,7 +4905,7 @@ Releases 0.16.0 and later are in [CHANGELOG-0.16-0.23.md](CHANGELOG-0.16-0.23.md
 
 - **`wire::type_t::PATH_REF` (`0x14`) and the bound-path element codec
   ([RFC-0024](../../docs/spec/rfcs/0024-bound-paths-node-scoped-vertex-ref-source-routing.md) §4).**
-  New header `cpp/core/include/libtracer/path_ref.hpp`: `path_ref_element_t`
+  New header `cpp/core/include/libtracer/core/path_ref.hpp`: `path_ref_element_t`
   (`{u32 index, u32 generation}`), the constants `kPathRefElementBytes` (8),
   `kMaxPathRefElements` (255) and `kMaxPathRefBodyBytes` (2040), plus
   `path_ref_element_count`, `path_ref_element_at`, `path_ref_store_element` and the structural
@@ -5201,7 +5201,7 @@ without it.
 
 - **`view::over_bytes(bytes, mem::mem_backend_t&)` and `view::segment_alloc(backend, size)` —
   an ownership copy can name the seam it draws from (#793).**
-  `cpp/core/include/libtracer/mem_heap.hpp`. Purely additive: the existing
+  `cpp/core/include/libtracer/core/mem_heap.hpp`. Purely additive: the existing
   `over_bytes(std::span<const std::byte>)` and `heap_alloc(std::size_t)` are unchanged in
   spelling, semantics and generated code, so every call site outside this change is untouched
   (verified by object-file `cmp` — see below). The new overload exists for the last rope-tier
@@ -5222,7 +5222,7 @@ without it.
 
 - **`mem::synchronized_pool_t<Sync>` — the pool's critical section is now a compile-time
   policy (#770, [ADR-0060](../../docs/adr/0060-lkv-copy-store-injected-value-backend.md) §2
-  erratum 2).** `cpp/core/include/libtracer/mem_pool.hpp`. New: the class template
+  erratum 2).** `cpp/core/include/libtracer/core/mem_pool.hpp`. New: the class template
   `synchronized_pool_t<Sync>`, the constraint `concept mem::pool_sync_policy` (a policy supplies
   `lock()`/`unlock()`, `is_isr_safe`, `name`) and the shipped host policy `mem::spin_sync_t`.
   The pool forwards its policy's `is_isr_safe` as its own ADR-0047 §2 module-set trait.
@@ -5318,7 +5318,7 @@ without it.
 
 
 - **`tr::graph::kCacheLineBytes` — false-sharing padding becomes a per-target knob.** New
-  constant in `libtracer/config.hpp` (CMake: `-DLIBTRACER_CACHE_LINE_BYTES`, default 64), and
+  constant in `libtracer/core/config.hpp` (CMake: `-DLIBTRACER_CACHE_LINE_BYTES`, default 64), and
   **0 means "this target has no second core to false-share with"**. It governs every shared
   table libtracer pads: the vertex lock stripes and the hazard domain's cells and retire
   lists. Measured on rv32 (`-Os -fno-exceptions -fno-rtti`, GCC 15.2, real `cpp/core/src/graph.cpp`),
@@ -5361,7 +5361,7 @@ without it.
   non-default cache value, and that `graph.cpp.o` is byte-for-byte the size it was before the
   alias was introduced — the indirection costs nothing.
 
-- **`libtracer/lkv_slot.hpp` — the LKV slot is a named policy** (#604,
+- **`libtracer/core/lkv_slot.hpp` — the LKV slot is a named policy** (#604,
   [ADR-0069](../../docs/adr/0069-lkv-slot-is-a-compile-time-policy-hazard-reclamation.md) §1). The
   new public header defines `tr::graph::sp_atomic_slot_t`, which is exactly the
   `std::atomic<std::shared_ptr<const rope_t>>` `vertex_t` has always held, behind the three
@@ -5507,7 +5507,7 @@ without it.
 
 
 - **A nothrow failable-block seam: `tr::mem::block_source_t` (#551, slice 1).** New header
-  `libtracer/mem_source.hpp` with `block_source_t` (`try_alloc` / `release`, both `noexcept`,
+  `libtracer/core/mem_source.hpp` with `block_source_t` (`try_alloc` / `release`, both `noexcept`,
   `nullptr` on exhaustion), the default `heap_source_t`, and `tr::mem::heap_source()`.
   `graph_t` gained a THIRD, **appended** constructor parameter
   (`mem::block_source_t* ctl = &mem::heap_source()`) and a `control_source()` accessor.
@@ -5680,7 +5680,7 @@ without it.
   route-bearing conformance vector carries the pre-S2a form any more.**
 
 - **`op_resolver_t`'s `flat` now bounds the SPAN (arena) tier too (#801).**
-  `cpp/core/include/libtracer/op_resolve.hpp`, `cpp/core/include/libtracer/fwd_router.hpp` — **no
+  `cpp/core/include/libtracer/core/op_resolve.hpp`, `cpp/core/include/libtracer/core/fwd_router.hpp` — **no
   signature changes**; what changed is which allocation the already-public `flat` parameter
   covers, which is why it is documented here. `arena_node::own_wire` — the ADR-0041 §2 ownership
   copy of a borrowed arena span, and the *only* site the span tier allocates at — drew from
@@ -5704,7 +5704,7 @@ without it.
   the new checks and takes the seam count to zero.
 
 - **`op_resolver_t` takes the flatten backend, so the TERMINUS rope flattens are bounded too
-  (#766).** `cpp/core/include/libtracer/op_resolve.hpp`.
+  (#766).** `cpp/core/include/libtracer/core/op_resolve.hpp`.
   `explicit op_resolver_t(graph_t&)` gains a second, defaulted parameter:
   **`explicit op_resolver_t(graph_t& graph, mem::mem_backend_t* flat = &mem::heap_backend())`**.
   Every existing call site compiles unchanged and the default is the global heap, so an
@@ -5737,7 +5737,7 @@ without it.
   `kind=RESULT` answer built on a short span.
 
 - **The owner-declared pin knob is renamed to what its value became (#774).**
-  `cpp/core/include/libtracer/graph.hpp`, `vertex.hpp`.
+  `cpp/core/include/libtracer/core/graph.hpp`, `vertex.hpp`.
   `graph_t::set_store_ref_min_bytes(vertex_handle_t, std::uint32_t)` /
   `graph_t::store_ref_min_bytes(vertex_handle_t)` become
   **`graph_t::set_pin_payload_ratio(vertex_handle_t, std::uint32_t k)`** /
@@ -5759,7 +5759,7 @@ without it.
   exists so §6-style measurement arms rotate inside one process.
 
 - **The mount WIDTH bound is lifted — one registry pass, any width (#523, #765).**
-  `cpp/core/include/libtracer/child_registry.hpp`, `fwd_frame_view.hpp`, `fwd_router.hpp`,
+  `cpp/core/include/libtracer/core/child_registry.hpp`, `fwd_frame_view.hpp`, `fwd_router.hpp`,
   `route_handle.hpp`. A mount key of **any** number of segments now registers and resolves; the
   1..3 bound is gone and `tr::net::kMountPeekMax` is **deleted**, not raised. The descent is
   INVERTED to a single pass: `child_registry_t::longest_prefix` walks the table ONCE, matching
@@ -5806,7 +5806,7 @@ without it.
   validate-on-use stamp, beside `graph_t::retire_generation` and the registry tombstone — no
   second invalidation mechanism, no new error code.
 
-- **`kMaxSegments` repriced 32 → 255 (RFC-0023, accepted; #767).** `cpp/core/include/libtracer/path.hpp`
+- **`kMaxSegments` repriced 32 → 255 (RFC-0023, accepted; #767).** `cpp/core/include/libtracer/core/path.hpp`
   — a **monotone widening** of `path_t::parse`: every path that parsed before still parses, and a
   33–255-segment address that used to answer `INVALID_PATH` is now legal. The 32 was inherited
   from the extraction (ADR-0001) as a string-parser guard and was never priced; 255 is chosen so
@@ -6083,7 +6083,7 @@ without it.
 
 - **BREAKING: build configuration is plain C++ — the config macros are gone**
   ([ADR-0068](../../docs/adr/0068-build-configuration-is-plain-cpp-config-header.md)). The new
-  public header `libtracer/config.hpp` carries every per-target compile-time knob as ordinary
+  public header `libtracer/core/config.hpp` carries every per-target compile-time knob as ordinary
   C++; a CMake build generates it from `config.hpp.in` (shadowing the checked-in default, with
   a configure-time drift gate keeping the two identical). Consequences:
   `LIBTRACER_VERTEX_LOCK_STRIPES` is now the constexpr `tr::graph::kVertexLockStripes`, set

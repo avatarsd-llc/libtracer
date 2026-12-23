@@ -45,7 +45,7 @@ it — a `DEVICE`-space backend plugs in by **registering a transfer hook** ([be
 into fixed slots with the free list threaded *through the slab* (no auxiliary
 heap), and returns `nullptr` when full — the BACKPRESSURE signal. `pool_t` is not
 synchronized; `synchronized_pool_t<Sync>`
-(`cpp/core/include/libtracer/mem_pool.hpp:synchronized_pool_t`)
+(`cpp/core/include/libtracer/core/mem_pool.hpp:synchronized_pool_t`)
 composes over it and guards the free list with a **compile-time guard**, which is
 what any shared seam needs — a segment self-routes its reclaim on whatever thread drops the
 last reference, concurrent with a writer's `alloc`. The guard is the
@@ -69,7 +69,7 @@ permitted to name
 ([ADR-0016 — substrate, zero-copy, layer namespaces](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0016-substrate-zero-copy-layer-namespaces-no-templates-through-seam.md) §2).
 `alloc` returns a **raw** `segment_t*` with a refcount of 1; the caller adopts it
 with `tr::view::segment_ptr_t::adopt`
-(`cpp/core/include/libtracer/segment.hpp:segment_ptr_t::adopt`).
+(`cpp/core/include/libtracer/core/segment.hpp:segment_ptr_t::adopt`).
 The handle-producing conveniences `heap_alloc` / `borrow` / `borrow_const`
 therefore live in `tr::view`, not here.
 
@@ -182,6 +182,17 @@ segment can outlive the router that drew it.
 
 ```{doxygenclass} tr::mem::block_array_t
 :members:
+```
+
+The owner of one object of a possibly derived class in a block from a `block_source_t`: it
+returns the block in the shape `make_poly` drew it, whatever the pointer has since been
+converted to, and destroys the object as the class `make_poly` built.
+
+```{doxygenclass} tr::mem::poly_ptr_t
+:members:
+```
+
+```{doxygenfunction} tr::mem::make_poly
 ```
 
 The core container set ([ADR-0083](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0083-one-allocation-seam.md) Decision 2,
@@ -382,9 +393,9 @@ declares `may_spin` is refused at the instantiation on a build that sets
 `kSpinWaitSafe = false`.
 
 The guard vocabulary lives in the layer-neutral `tr` namespace (#1703), because the memory
-layer and the graph layer both bind it: `libtracer/guard.hpp` is freestanding (the
+layer and the graph layer both bind it: `libtracer/core/guard.hpp` is freestanding (the
 `tr::lockable` and `tr::guard` concepts, `tr::no_guard_t`, `tr::guard_scope_t` and
-`tr::rmw_counter_t`), and `libtracer/guard_mutex.hpp` holds the hosted `tr::mutex_guard_t`.
+`tr::rmw_counter_t`), and `libtracer/core/guard_mutex.hpp` holds the hosted `tr::mutex_guard_t`.
 
 The `pool_source_t` seam takes any `tr::lockable`, defaulting to `tr::no_guard_t`, and has one
 deliberate non-answer: `sync_mutex_t` lives in a separate header because the L0 seam is
@@ -493,7 +504,7 @@ classDiagram
   `borrow_const`) exist so that the common paths cannot get this wrong.
 - **Borrowed bytes must outlive every segment over them.** `borrowed_backend_t::destroy`
   returns the control block to its block source and nothing else
-  (`cpp/core/include/libtracer/mem_borrowed.hpp:borrowed_backend_t::destroy`),
+  (`cpp/core/include/libtracer/core/mem_borrowed.hpp:borrowed_backend_t::destroy`),
   so a borrow over a stack buffer or a scratch frame becomes a dangling read the moment
   that storage goes away. Durable storage of a value wants an owning backend.
 - **A borrow on an injected-source graph names that graph's source.** The single-argument

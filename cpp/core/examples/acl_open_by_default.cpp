@@ -30,9 +30,9 @@
 #include <string_view>
 #include <vector>
 
-#include "libtracer/graph.hpp"
-#include "libtracer/mem_heap.hpp"
-#include "libtracer/security_acl.hpp"
+#include "libtracer/core/graph.hpp"
+#include "libtracer/core/mem_heap.hpp"
+#include "libtracer/core/security_acl.hpp"
 
 namespace {
 

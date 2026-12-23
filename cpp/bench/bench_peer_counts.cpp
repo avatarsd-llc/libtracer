@@ -92,9 +92,9 @@
 #include <thread>
 #include <vector>
 
-#include "libtracer/fwd_router.hpp"
-#include "libtracer/mem_poly_ptr.hpp"
-#include "libtracer/tlv_emit.hpp"
+#include "libtracer/core/fwd_router.hpp"
+#include "libtracer/core/mem_poly_ptr.hpp"
+#include "libtracer/core/tlv_emit.hpp"
 #include "libtracer/tracer.hpp"
 #include "libtracer/transport_tcp.hpp"
 #include "libtracer/transport_udp.hpp"

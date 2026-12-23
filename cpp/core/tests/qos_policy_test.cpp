@@ -54,8 +54,8 @@
 
 #include "fwd_frame_builder.hpp"
 #include "graph_sinks.hpp"
-#include "libtracer/config_reader.hpp"
-#include "libtracer/tlv_emit.hpp"
+#include "libtracer/core/config_reader.hpp"
+#include "libtracer/core/tlv_emit.hpp"
 #include "libtracer/tracer.hpp"
 #include "test_history.hpp"
 #include "test_support.hpp"

@@ -38,8 +38,8 @@
 #include <thread>
 #include <vector>
 
-#include "libtracer/mem_source.hpp"
-#include "libtracer/tlv_emit.hpp"
+#include "libtracer/core/mem_source.hpp"
+#include "libtracer/core/tlv_emit.hpp"
 #include "libtracer/transport_noise.hpp"
 #include "libtracer/transport_udp.hpp"
 #include "psa/crypto.h"

@@ -38,11 +38,11 @@
 #include <thread>
 #include <vector>
 
-#include "libtracer/config.hpp"
-#include "libtracer/fwd_router.hpp"
+#include "libtracer/core/config.hpp"
+#include "libtracer/core/fwd_router.hpp"
+#include "libtracer/core/wait.hpp"
 #include "libtracer/tracer.hpp"
 #include "libtracer/transport_ws.hpp"
-#include "libtracer/wait.hpp"
 #include "test_support.hpp"
 
 namespace {

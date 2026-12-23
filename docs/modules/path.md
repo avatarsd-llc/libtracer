@@ -77,7 +77,7 @@ flowchart LR
   rather than surfacing as a miss deep in dispatch.
 - **The limits are a receiver's buffer budget.** ≤64 B per segment, ≤1024 B total,
   ≤255 segments (RFC-0023; the byte cap binds first under the current encoding, at 204)
-  and ≤8 field steps (`cpp/core/include/libtracer/path.hpp:kMaxSegmentBytes`, `cpp/core/include/libtracer/path.hpp:kMaxPathBytes`, `cpp/core/include/libtracer/path.hpp:kMaxSegments`, `cpp/core/include/libtracer/path.hpp:kMaxFieldDepth`) let a
+  and ≤8 field steps (`cpp/core/include/libtracer/core/path.hpp:kMaxSegmentBytes`, `cpp/core/include/libtracer/core/path.hpp:kMaxPathBytes`, `cpp/core/include/libtracer/core/path.hpp:kMaxSegments`, `cpp/core/include/libtracer/core/path.hpp:kMaxFieldDepth`) let a
   component size fixed scratch instead of allocating per frame — the mount-prefix walk's
   stitch buffer is two segments' worth, `std::array<std::byte, kMaxSegmentBytes * 2>`
   (`cpp/core/src/fwd_router.cpp`).
@@ -88,7 +88,7 @@ flowchart LR
 
 ## API reference
 
-Generated from `cpp/core/include/libtracer/path.hpp` by Doxygen.
+Generated from `cpp/core/include/libtracer/core/path.hpp` by Doxygen.
 
 ```{doxygenclass} tr::graph::path_t
 :project: libtracer

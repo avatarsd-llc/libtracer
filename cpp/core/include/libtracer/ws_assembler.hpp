@@ -9,10 +9,10 @@
 #include <cstdint>
 #include <utility>
 
-#include "libtracer/mem_source.hpp"
-#include "libtracer/placement.hpp"
-#include "libtracer/rope.hpp"
-#include "libtracer/segment.hpp"
+#include "libtracer/core/mem_source.hpp"
+#include "libtracer/core/placement.hpp"
+#include "libtracer/core/rope.hpp"
+#include "libtracer/core/segment.hpp"
 #include "libtracer/ws.hpp"
 
 /**

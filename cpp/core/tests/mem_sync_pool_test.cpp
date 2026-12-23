@@ -26,8 +26,8 @@
 #include <thread>
 #include <vector>
 
-#include "libtracer/mem_pool.hpp"
-#include "libtracer/segment.hpp"
+#include "libtracer/core/mem_pool.hpp"
+#include "libtracer/core/segment.hpp"
 #include "test_support.hpp"
 
 namespace {

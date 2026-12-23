@@ -30,8 +30,8 @@
 #include <optional>
 #include <utility>
 
-#include "libtracer/op_resolve.hpp"
-#include "libtracer/tlv_view.hpp"
+#include "libtracer/core/op_resolve.hpp"
+#include "libtracer/core/tlv_view.hpp"
 #include "op_resolve_walk.hpp"
 
 namespace tr::graph {

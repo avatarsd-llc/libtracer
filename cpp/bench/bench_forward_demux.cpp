@@ -67,13 +67,13 @@
 #include "../core/tests/route_frame_builder.hpp"  // host-only frame builders (#1779)
 #include "bench_common.hpp"
 #include "bench_process.hpp"
-#include "libtracer/fwd_frame_view.hpp"
-#include "libtracer/graph.hpp"
-#include "libtracer/path_pair.hpp"
-#include "libtracer/security_acl.hpp"
-#include "libtracer/tlv_emit.hpp"
+#include "libtracer/core/fwd_frame_view.hpp"
+#include "libtracer/core/graph.hpp"
+#include "libtracer/core/path_pair.hpp"
+#include "libtracer/core/security_acl.hpp"
+#include "libtracer/core/tlv_emit.hpp"
+#include "libtracer/core/transport.hpp"
 #include "libtracer/tracer.hpp"
-#include "libtracer/transport.hpp"
 
 namespace {
 

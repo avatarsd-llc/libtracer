@@ -21,7 +21,7 @@
 #include "freertos/FreeRTOS.h"  // IWYU pragma: keep — ordering: FreeRTOS.h before task.h
 #include "freertos/semphr.h"
 #include "freertos/task.h"
-#include "libtracer/sync.hpp"
+#include "libtracer/core/sync.hpp"
 #include "sdkconfig.h"
 #endif
 

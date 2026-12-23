@@ -3,7 +3,7 @@
  * SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
  */
 
-#include "libtracer/fwd_router.hpp"
+#include "libtracer/core/fwd_router.hpp"
 
 #include <algorithm>
 #include <array>
@@ -16,20 +16,20 @@
 #include <utility>
 
 #include "fwd_reply.hpp"
-#include "libtracer/byteorder.hpp"
-#include "libtracer/error.hpp"
-#include "libtracer/fwd_frame_view.hpp"
-#include "libtracer/grammar.hpp"
-#include "libtracer/iov_table.hpp"
-#include "libtracer/key_view.hpp"
-#include "libtracer/mem_heap.hpp"
-#include "libtracer/mem_source.hpp"
-#include "libtracer/packed_path.hpp"
-#include "libtracer/path.hpp"
-#include "libtracer/rope_decode.hpp"
-#include "libtracer/tlv_emit.hpp"
-#include "libtracer/tlv_view.hpp"
-#include "libtracer/view.hpp"
+#include "libtracer/core/byteorder.hpp"
+#include "libtracer/core/error.hpp"
+#include "libtracer/core/fwd_frame_view.hpp"
+#include "libtracer/core/grammar.hpp"
+#include "libtracer/core/iov_table.hpp"
+#include "libtracer/core/key_view.hpp"
+#include "libtracer/core/mem_heap.hpp"
+#include "libtracer/core/mem_source.hpp"
+#include "libtracer/core/packed_path.hpp"
+#include "libtracer/core/path.hpp"
+#include "libtracer/core/rope_decode.hpp"
+#include "libtracer/core/tlv_emit.hpp"
+#include "libtracer/core/tlv_view.hpp"
+#include "libtracer/core/view.hpp"
 
 namespace tr::net {
 

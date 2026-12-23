@@ -41,8 +41,8 @@
 #include <vector>
 
 #include "bench_common.hpp"
-#include "libtracer/subscription_selector.hpp"
-#include "libtracer/tlv_emit.hpp"
+#include "libtracer/core/subscription_selector.hpp"
+#include "libtracer/core/tlv_emit.hpp"
 #include "libtracer/tracer.hpp"
 
 namespace {

@@ -38,12 +38,12 @@
 
 #include "fwd_frame_builder.hpp"
 #include "libtracer/conn_spec.hpp"
-#include "libtracer/fwd_router.hpp"
-#include "libtracer/graph.hpp"
-#include "libtracer/mem_poly_ptr.hpp"
-#include "libtracer/mem_source.hpp"
-#include "libtracer/path.hpp"
-#include "libtracer/qsbr.hpp"
+#include "libtracer/core/fwd_router.hpp"
+#include "libtracer/core/graph.hpp"
+#include "libtracer/core/mem_poly_ptr.hpp"
+#include "libtracer/core/mem_source.hpp"
+#include "libtracer/core/path.hpp"
+#include "libtracer/core/qsbr.hpp"
 #include "libtracer/transport_vertex.hpp"
 #include "peer_link_by_name.hpp"
 #include "test_support.hpp"
@@ -462,7 +462,7 @@ void destruction_joins_its_links() {
     check(py.shut.load() && py.closed.load(), "destroying the plane destroys the link it owned");
     // A frame on another thread during the destruction is a dispatch live elsewhere, which
     // reclaim_strict_t's precondition rules out (no preemption and no second core,
-    // libtracer/reclaim.hpp) and which it cannot see: that arm runs under the default policy.
+    // libtracer/core/reclaim.hpp) and which it cannot see: that arm runs under the default policy.
     if constexpr (tr::net::kBusLinks && tr::graph::reclaim_policy_t::kDefersToDispatchExit) {
         probe_t p;
         net = plane_owning_x(g, router, p);

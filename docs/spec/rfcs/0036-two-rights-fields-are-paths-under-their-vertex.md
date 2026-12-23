@@ -89,7 +89,7 @@ ADR-0020's 2026-08-10 erratum withdrew `OWNER@` and recorded that "real owner se
 open, and are an amendment". The core has had an owner since #905 all the same: the **empty
 local caller**, which `graph_t::acl_allows` (`cpp/core/src/graph.cpp:graph_t::acl_allows`) admits
 before any resolver runs, and which no remote operation can spell. `write_ctx_t::is_local_owner`
-(`cpp/core/include/libtracer/vertex.hpp:write_ctx_t`) is how a door asks for it, and that header
+(`cpp/core/include/libtracer/core/vertex.hpp:write_ctx_t`) is how a door asks for it, and that header
 explains why there is no `OWNER@` sentinel. This RFC makes that owner the normative one.
 
 ### 2.4 RFC-0035 needs a rule for other parties' subscriptions
@@ -210,7 +210,7 @@ The owner, the empty caller context (§3.3), passes every row, as it passes ever
 **The subject an entry is admitted under.** An entry stores the subject of the write that admitted
 it: the append's writer, or the replace's writer for a replaced entry. This is the context the core
 already stores per edge (`subscriber_remote_t::caller`,
-`cpp/core/include/libtracer/subscriber.hpp:subscriber_remote_t`), so the rule costs no new state. That
+`cpp/core/include/libtracer/core/subscriber.hpp:subscriber_remote_t`), so the rule costs no new state. That
 subject is what the entry stands on afterwards. Each delivery into a local target needs WRITE on the
 target under it (ADR-0026's second gate), and READ on `v` that ends later is applied by clearing the
 entries admitted under that subject
@@ -294,7 +294,7 @@ naming a retired right:
 | 5 | `field_surface_t::write_children` | CREATE on `v` | WRITE on `v` |
 | 6 | `graph_t::find_or_create_ptr`, a missing level under a creation hook (RFC-0030 §7.2) | CREATE on the hooked parent | WRITE on the hooked parent |
 | 7 | `graph_t::write_impl`, `graph_t::declared_write_right` and the creator endpoint's `kRights` table (`cpp/core/src/transport_vertex.cpp`) | a vertex may map the written TLV's type to a right: `SPEC` to CREATE, `NAME` to WRITE (RFC-0014 Amendment 2) | WRITE for every value write. `payload_right_t`, the `rights` parameters, `declared_write_right` and `leading_type` are deleted. The node keeps its `:schema` catalog (RFC-0014 Amendment 3), which rides the same declaration |
-| 8 | `detail_acl::parse_acl_into` (`cpp/core/include/libtracer/security_acl.hpp`) | stores any u32 mask | refuses a mask with a bit outside `0x03` (§3.1). One more term in the condition that already refuses DENY and unknown flags |
+| 8 | `detail_acl::parse_acl_into` (`cpp/core/include/libtracer/core/security_acl.hpp`) | stores any u32 mask | refuses a mask with a bit outside `0x03` (§3.1). One more term in the condition that already refuses DENY and unknown flags |
 | — | DELETE, WRITE_OWNER | declared, gate nothing | the enumerators are removed |
 | — | the mount-hop gate, `fwd_router_t::fwd_op_right` | READ or WRITE by the frame's op | unchanged. A subscribe through a mount is a `FWD{WRITE}` and still needs WRITE at each connection vertex it crosses, as the 0.18.1 layout says |
 | — | `field_surface_t::write_settings` | the owner, or WRITE | unchanged. It already has the shape this RFC gives every field |

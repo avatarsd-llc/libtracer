@@ -20,11 +20,11 @@
  *   - exhaustion is by value: a source that refuses the block turns the write into
  *     `BACKPRESSURE` and the prior value survives untouched.
  *
- * On `main` before slice 3 this file does not compile (`libtracer/value.hpp` did not exist), and
- * its shape checks would fail if it did (104 B per publish, 96 B per vertex).
+ * On `main` before slice 3 this file does not compile (`libtracer/core/value.hpp` did not exist),
+ * and its shape checks would fail if it did (104 B per publish, 96 B per vertex).
  */
 
-#include "libtracer/value.hpp"
+#include "libtracer/core/value.hpp"
 
 #include <array>
 #include <atomic>
@@ -39,8 +39,8 @@
 #include <type_traits>
 #include <vector>
 
-#include "libtracer/graph.hpp"
-#include "libtracer/tlv_emit.hpp"
+#include "libtracer/core/graph.hpp"
+#include "libtracer/core/tlv_emit.hpp"
 #include "test_support.hpp"
 #include "test_values.hpp"
 

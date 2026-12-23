@@ -15,7 +15,7 @@
  * spun until the task watchdog fired.
  *
  * It includes only FreeRTOS, never a libtracer header: the override fragment is included FROM
- * `libtracer/config.hpp`, so anything this header pulled in from libtracer would be a cycle.
+ * `libtracer/core/config.hpp`, so anything this header pulled in from libtracer would be a cycle.
  *
  * ISR USE. `portENTER_CRITICAL_SAFE` picks the task- or ISR-context primitive, so a read from an
  * ISR is safe. The sections are a pointer swap and a refcount increment; the displaced value is

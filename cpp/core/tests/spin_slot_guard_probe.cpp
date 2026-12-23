@@ -9,7 +9,7 @@
  * Which configuration it sees is decided by the include path `cmake/spin_slot_guard.cmake`
  * hands the compiler, one arm at a time.
  */
-#include "libtracer/vertex.hpp"
+#include "libtracer/core/vertex.hpp"
 
 /** @brief Keeps the bound slot odr-used so no toolchain can skip the assertions' subject. */
 int main() {

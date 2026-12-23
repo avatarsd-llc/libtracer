@@ -27,7 +27,7 @@
 #include <cstddef>
 #include <cstdio>
 
-#include "libtracer/config.hpp"
+#include "libtracer/core/config.hpp"
 #include "test_support.hpp"
 
 namespace {

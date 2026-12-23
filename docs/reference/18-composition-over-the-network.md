@@ -213,7 +213,7 @@ degraded
 RFC-0021 §4.F). Directed delivery to a *bus peer* target is likewise rejected today, pending
 [#741](https://github.com/avatarsd-llc/libtracer/issues/741): a peer has no directed registry
 entry to store, and binding it would produce a subscription that silently broadcasts
-(`cpp/core/include/libtracer/fwd_router.hpp`, `subscribe_toward`).
+(`cpp/core/include/libtracer/core/fwd_router.hpp`, `subscribe_toward`).
 
 ### 4. There is no cross-node atomicity, and no cross-node order
 
@@ -307,7 +307,8 @@ deployment:
   ([13](13-network-formation.md) §self-healing without a coordinator).
 - **A lost reply is silence.** Because there is no correlation-id and no per-hop request state
   (RFC-0004 §D), a one-shot whose reply is lost to a partition produces no answer rather than an
-  error, and `cpp/core/include/libtracer/fwd_router.hpp` exposes no reply-deadline surface — ending
+  error, and `cpp/core/include/libtracer/core/fwd_router.hpp` exposes no reply-deadline surface —
+  ending
   the wait is the caller's concern. That holds for a remote `await` too, whether or not it reaches
   its terminus: the deadline is the requester's (RFC-0004 Amendment 3). The terminus parks a
   waiter and answers on the next change, and enforces no `await_timeout`.
@@ -355,7 +356,8 @@ four instruments, and withholds history.
   `delivery_policy` in the `SUBSCRIBER`'s `SETTINGS` child), which delivers the producer's
   latched last value at admission
   ([RFC-0022](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0022-delivery-policy-is-per-subscription-vertex-keeps-storage.md) §3.A;
-  `cpp/core/include/libtracer/subscriber.hpp`). It is the **only** one of the three policy fields
+  `cpp/core/include/libtracer/core/subscriber.hpp`). It is the **only** one of the three policy
+  fields
   consumed today — `priority` is stored and read back verbatim, awaiting the transport work that
   would honour it, and `reliability` is stored and read back verbatim awaiting **nothing**: the
   pressure arm is the receiving vertex's own declaration

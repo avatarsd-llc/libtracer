@@ -23,7 +23,7 @@
 #include <cstdio>
 #include <vector>
 
-#include "libtracer/tlv_emit.hpp"
+#include "libtracer/core/tlv_emit.hpp"
 #include "libtracer/tracer.hpp"
 
 namespace {

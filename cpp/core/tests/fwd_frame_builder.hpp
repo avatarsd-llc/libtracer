@@ -48,10 +48,10 @@
 #include <string_view>
 #include <vector>
 
-#include "libtracer/op_resolve.hpp"
-#include "libtracer/packed_path.hpp"
-#include "libtracer/tlv.hpp"
-#include "libtracer/tlv_emit.hpp"
+#include "libtracer/core/op_resolve.hpp"
+#include "libtracer/core/packed_path.hpp"
+#include "libtracer/core/tlv.hpp"
+#include "libtracer/core/tlv_emit.hpp"
 
 namespace tr::testing {
 

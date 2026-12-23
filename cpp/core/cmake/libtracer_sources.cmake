@@ -26,10 +26,10 @@
 
 get_filename_component(_libtracer_src "${CMAKE_CURRENT_LIST_DIR}/../src" ABSOLUTE)
 
-# Required core, always compiled: the L2/L3 wire codec (frame + tlv_arena), the L0/L1
-# substrate (backends + view/rope), path, the L4 graph runtime, and the in-process
-# loopback transport (dev/test, no dependencies).
-set(LIBTRACER_SOURCES_REQUIRED
+# The core module (#3251), always compiled into `libtracer_core`: the L2/L3 wire codec
+# (frame + tlv_arena), the L0/L1 substrate (backends + view/rope), path and the L4 graph
+# runtime. No I/O, no platform code; a connection is a vertex behind the door seam.
+set(LIBTRACER_SOURCES_CORE
     "${_libtracer_src}/frame.cpp"
     "${_libtracer_src}/tlv_arena.cpp"
     "${_libtracer_src}/backend_set.cpp"
@@ -47,17 +47,26 @@ set(LIBTRACER_SOURCES_REQUIRED
     "${_libtracer_src}/graph_fields.cpp"
     "${_libtracer_src}/path_object.cpp"
     "${_libtracer_src}/link_index.cpp"
-    "${_libtracer_src}/loopback.cpp"
-    "${_libtracer_src}/static_thread.cpp"
 )
 
-# The FWD net/routing plane: op_resolve, fwd_router, transport_vertex.
-set(LIBTRACER_SOURCES_NET_PLANE
+# The core module's FWD routing plane: op_resolve and fwd_router (the router walk).
+set(LIBTRACER_SOURCES_CORE_NET_PLANE
     "${_libtracer_src}/fwd_reply.cpp"
     "${_libtracer_src}/op_resolve.cpp"
     "${_libtracer_src}/op_resolve_view.cpp"
     "${_libtracer_src}/fwd_router.cpp"
     "${_libtracer_src}/fwd_originate.cpp"
+)
+
+# Always compiled beside core, outside it: the in-process loopback link and the static
+# thread a host-side link runs on.
+set(LIBTRACER_SOURCES_LINKS_BASE
+    "${_libtracer_src}/loopback.cpp"
+    "${_libtracer_src}/static_thread.cpp"
+)
+
+# The connection vertex every net-plane link sits behind: transport_vertex.
+set(LIBTRACER_SOURCES_NET_PLANE_LINK
     "${_libtracer_src}/transport_vertex.cpp"
 )
 

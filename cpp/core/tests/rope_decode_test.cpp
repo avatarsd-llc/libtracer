@@ -14,16 +14,16 @@
  * corruption is rejected with the identical err_t no matter where the rope is cut.
  */
 
-#include "libtracer/rope_decode.hpp"
+#include "libtracer/core/rope_decode.hpp"
 
 #include <cstddef>
 #include <cstdio>
 #include <string_view>
 #include <vector>
 
-#include "libtracer/frame.hpp"
-#include "libtracer/mem_borrowed.hpp"
-#include "libtracer/view.hpp"
+#include "libtracer/core/frame.hpp"
+#include "libtracer/core/mem_borrowed.hpp"
+#include "libtracer/core/view.hpp"
 #include "test_support.hpp"
 #include "tlv_tree.hpp"  // host-only owning tree (#1829)
 

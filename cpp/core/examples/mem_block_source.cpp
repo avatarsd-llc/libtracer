@@ -28,7 +28,7 @@
 #include <cstring>
 #include <new>
 
-#include "libtracer/mem_source.hpp"
+#include "libtracer/core/mem_source.hpp"
 
 namespace {
 

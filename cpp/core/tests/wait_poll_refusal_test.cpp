@@ -37,8 +37,8 @@
 #include <thread>
 #include <vector>
 
+#include "libtracer/core/wait.hpp"
 #include "libtracer/transport_tcp.hpp"
-#include "libtracer/wait.hpp"
 #include "test_support.hpp"
 
 namespace {

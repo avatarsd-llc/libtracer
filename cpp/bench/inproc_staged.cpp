@@ -16,7 +16,7 @@
 
 #include "bench_common.hpp"
 #include "delivery_count.hpp"
-#include "libtracer/mem_heap.hpp"
+#include "libtracer/core/mem_heap.hpp"
 #include "libtracer/tracer.hpp"
 
 namespace bench {

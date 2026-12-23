@@ -31,8 +31,8 @@ A knob is a constant or an alias, so a wrong value is a compile error in the bui
 rather than a silent behavioural fork between translation units.
 
 The sizes and policies are members of **one named type**, `default_config_t`
-(`cpp/core/include/libtracer/config.hpp:default_config_t`), bound once by `using config_t = default_config_t;`
-(`cpp/core/include/libtracer/config.hpp:config_t`). An application declares its own by inheriting and overriding what differs (`cpp/core/include/libtracer/config.hpp:struct my_node_config_t : default_config_t {`):
+(`cpp/core/include/libtracer/core/config.hpp:default_config_t`), bound once by `using config_t = default_config_t;`
+(`cpp/core/include/libtracer/core/config.hpp:config_t`). An application declares its own by inheriting and overriding what differs (`cpp/core/include/libtracer/core/config.hpp:struct my_node_config_t : default_config_t {`):
 
 ```cpp
 struct my_node_config_t : tr::graph::default_config_t {
@@ -43,7 +43,7 @@ using config_t = my_node_config_t;
 
 Inheriting means a knob added later does not break the preset — it inherits the new default
 rather than failing to compile. The rest of the library names the derived spellings re-exported
-below the traits type (`cpp/core/include/libtracer/config.hpp:config_t`), each of which is exactly its traits member, so introducing
+below the traits type (`cpp/core/include/libtracer/core/config.hpp:config_t`), each of which is exactly its traits member, so introducing
 `config_t` moved no call site.
 
 It is **bound once, not threaded as a template parameter**, and
@@ -55,7 +55,7 @@ and an app-declared traits type cannot reach the library's out-of-line translati
 
 ## The delivery mechanism
 
-One header, `<libtracer/config.hpp>`, carries every size and policy. It is **ordinary
+One header, `<libtracer/core/config.hpp>`, carries every size and policy. It is **ordinary
 hand-written C++** and the only place a default is spelled — a consumer with no build-system
 participation at all (a raw `-Icore/include` compile, a vendored source drop, the Cortex-M0
 footprint gate) gets stock settings and builds.
@@ -385,7 +385,7 @@ serve the page that instruction points at. The contract, stated here, is three o
 | spin | `static constexpr bool may_spin` | Mandatory. `true` if any operation can spin-wait on another thread. `vertex.hpp` refuses a policy without it, and refuses `true` where `kSpinWaitSafe` is `false` (#1618). |
 
 Owning is not negotiable. The composed branch read `graph_t::read_subtree_folded`
-(`cpp/core/include/libtracer/graph.hpp:graph_t::read_subtree_folded`) stashes one LKV per node into a vector that outlives
+(`cpp/core/include/libtracer/core/graph.hpp:graph_t::read_subtree_folded`) stashes one LKV per node into a vector that outlives
 the map lock and spans three passes, so **N values are held simultaneously**. A reclamation
 scheme that can protect only one value per reader at a time — hazard pointers, as classically
 stated — therefore cannot hand back a pinned pointer; it must promote the pin to a counted
@@ -424,7 +424,7 @@ Four differences that surprise people, each a property of the target rather than
   `atomic::wait` back-end `.bss` beyond the registry itself.
 - **`sizeof(vertex_t)` is gated in the header, not in a test.** The ceilings are `config_t`
   members and the assertions sit in `vertex.hpp` beside the type they constrain
-  (`cpp/core/include/libtracer/vertex.hpp:static_assert(sizeof(void*) != 8`, `cpp/core/include/libtracer/vertex.hpp:static_assert(sizeof(void*) != 4`), so every build on every target checks its
+  (`cpp/core/include/libtracer/core/vertex.hpp:static_assert(sizeof(void*) != 8`, `cpp/core/include/libtracer/core/vertex.hpp:static_assert(sizeof(void*) != 4`), so every build on every target checks its
   own binding, for free. A test-resident gate covers only the configurations CI actually
   builds: one, in practice, and never the 32-bit arm, because no CI leg cross-compiles that
   test while the ESP-IDF legs compile `vertex_t` itself on every change. That distinction has

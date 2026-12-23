@@ -69,9 +69,9 @@
 #include <vector>
 
 #include "bench_common.hpp"
-#include "libtracer/frame.hpp"
-#include "libtracer/pin_instrument.hpp"
-#include "libtracer/tlv_emit.hpp"
+#include "libtracer/core/frame.hpp"
+#include "libtracer/core/pin_instrument.hpp"
+#include "libtracer/core/tlv_emit.hpp"
 #include "libtracer/tracer.hpp"
 
 namespace {

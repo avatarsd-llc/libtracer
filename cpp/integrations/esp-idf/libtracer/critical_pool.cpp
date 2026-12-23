@@ -16,7 +16,7 @@
 
 #include "libtracer_esp/critical_pool.hpp"
 
-#include "libtracer/config.hpp"
+#include "libtracer/core/config.hpp"
 #include "sdkconfig.h"
 
 // A chip build binds kSingleCore exactly when FreeRTOS runs on one core (#2126): true on a

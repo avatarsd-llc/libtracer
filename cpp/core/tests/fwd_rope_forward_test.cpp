@@ -33,10 +33,10 @@
 #include <vector>
 
 #include "fwd_frame_builder.hpp"
-#include "libtracer/byteorder.hpp"
-#include "libtracer/mem_source.hpp"
-#include "libtracer/path_pair.hpp"
-#include "libtracer/tlv_emit.hpp"
+#include "libtracer/core/byteorder.hpp"
+#include "libtracer/core/mem_source.hpp"
+#include "libtracer/core/path_pair.hpp"
+#include "libtracer/core/tlv_emit.hpp"
 #include "libtracer/tracer.hpp"
 #include "pair_body.hpp"
 #include "test_support.hpp"

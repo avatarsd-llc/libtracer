@@ -23,8 +23,8 @@
 #include <semaphore>
 #include <thread>
 
-#include "libtracer/edge_pin.hpp"
-#include "libtracer/qsbr.hpp"
+#include "libtracer/core/edge_pin.hpp"
+#include "libtracer/core/qsbr.hpp"
 #include "test_support.hpp"
 
 namespace {

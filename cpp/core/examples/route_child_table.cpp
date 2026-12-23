@@ -40,7 +40,7 @@
 #include <string>
 #include <vector>
 
-#include "libtracer/fwd_router.hpp"
+#include "libtracer/core/fwd_router.hpp"
 #include "libtracer/tracer.hpp"
 
 namespace {
