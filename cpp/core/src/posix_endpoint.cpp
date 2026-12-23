@@ -485,13 +485,14 @@ void stream_endpoint_t::flush_one(int fd) {
 }
 
 void stream_endpoint_t::disarm_flushed(wait_source_t& s, const egress_peer_t& peer) {
-    // Interest follows the held frame, armed here too: a session's first frame is flushed
-    // before any writability event, and one the socket cut short would otherwise wait for
-    // the next send (#2781). Then look again: a sender that held a frame after the first
-    // look armed it, and a disarm here may have landed after that arm.
-    const bool held = peer.wants_write();
-    waiter().want_write(s, held);
-    if (peer.wants_write()) waiter().want_write(s, true);
+    // Interest follows the egress while it is busy, armed here too: a session's first frame
+    // is flushed before any writability event, and one the socket cut short would otherwise
+    // wait for the next send (#2781). A writer role held on another thread counts, as does a
+    // frame in a lane: a sender that finds the role held leaves its frame to the holder, and a
+    // holder that writes nothing (`egress_t::with_role`) leaves it to this flush (#3270). Then
+    // look again: a holder whose claim and arm landed after the first look is seen here.
+    waiter().want_write(s, peer.busy());
+    if (peer.busy()) waiter().want_write(s, true);
 }
 
 bool stream_endpoint_t::start_dial(int fd, const ::sockaddr* to, ::socklen_t len) {
