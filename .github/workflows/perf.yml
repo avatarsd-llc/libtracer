@@ -222,17 +222,20 @@ jobs:
           git worktree remove --force ../main-baseline 2>/dev/null || true
           rm -rf ../main-baseline; git worktree prune
           git worktree add --detach ../main-baseline "$base"
+          # The baseline may predate the cpp/ move (#3250): find its bench tree in either layout.
+          bb=../main-baseline/cpp/bench; [ -d "$bb" ] || bb=../main-baseline/bench
+          echo "BASE_BENCH=$bb" >>"$GITHUB_ENV"
           # A baseline that predates bench_chain_delivery (#1951) gets the candidate's copy: it
           # builds against that baseline's library unchanged, so the stream-delivery pair is
           # A/B-gated from its first run instead of reading "absent from one arm".
-          if ! grep -q bench_chain_delivery ../main-baseline/bench/CMakeLists.txt; then
-            cp cpp/bench/bench_chain_delivery.cpp ../main-baseline/bench/
+          if ! grep -q bench_chain_delivery "$bb/CMakeLists.txt"; then
+            cp cpp/bench/bench_chain_delivery.cpp "$bb/"
             printf '\nadd_executable(bench_chain_delivery bench_chain_delivery.cpp)\ntarget_link_libraries(bench_chain_delivery PRIVATE libtracer)\n' \
-              >>../main-baseline/bench/CMakeLists.txt
+              >>"$bb/CMakeLists.txt"
           fi
-          cmake -S ../main-baseline/bench -B ../main-baseline/bench/build -DCMAKE_BUILD_TYPE=Release \
+          cmake -S "$bb" -B "$bb/build" -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_CXX_FLAGS="$BENCH_CXX_FLAGS"
-          cmake --build ../main-baseline/bench/build --target bench_libtracer bench_forward_heap \
+          cmake --build "$bb/build" --target bench_libtracer bench_forward_heap \
             bench_chain_delivery bench_forward_demux bench_store_sweep --parallel "$BUILD_JOBS"
       # The gate's OWN decision rules, unit-tested before anything is timed: #763 was a
       # defect in the gate, not in what it measures, so the rules are regression-tested
@@ -358,8 +361,8 @@ jobs:
           PERF_GATE_REQUIRE_INSTR: ${{ runner.environment == 'self-hosted' && '1' || '' }}
         run: |
           python3 cpp/bench/perf_gate.py --tier blocking \
-            --baseline-bench ../main-baseline/bench/build/bench_libtracer \
-            --baseline-bench-fwd ../main-baseline/bench/build/bench_forward_heap
+            --baseline-bench "$BASE_BENCH/build/bench_libtracer" \
+            --baseline-bench-fwd "$BASE_BENCH/build/bench_forward_heap"
       # Put the runner's processes back where the move above found them (#1890), whatever
       # the gate did. Runner.Listener outlives this job: left on CPU 2, every later job's
       # Runner.Worker inherited CPU 2, which is the one CPU perf-local measures on, and from
@@ -604,16 +607,19 @@ jobs:
             git worktree remove --force ../ratchet-baseline 2>/dev/null || true
             rm -rf ../ratchet-baseline; git worktree prune
             git worktree add --detach ../ratchet-baseline "$base"
+            # The baseline may predate the cpp/ move (#3250): find its bench tree in either layout.
+            rb=../ratchet-baseline/cpp/bench; [ -d "$rb" ] || rb=../ratchet-baseline/bench
+            echo "RATCHET_BENCH=$rb" >>"$GITHUB_ENV"
             # A baseline that predates bench_chain_delivery (#1951) gets this commit's copy, as
             # the gate's baseline build does.
-            if ! grep -q bench_chain_delivery ../ratchet-baseline/bench/CMakeLists.txt; then
-              cp cpp/bench/bench_chain_delivery.cpp ../ratchet-baseline/bench/
+            if ! grep -q bench_chain_delivery "$rb/CMakeLists.txt"; then
+              cp cpp/bench/bench_chain_delivery.cpp "$rb/"
               printf '\nadd_executable(bench_chain_delivery bench_chain_delivery.cpp)\ntarget_link_libraries(bench_chain_delivery PRIVATE libtracer)\n' \
-                >>../ratchet-baseline/bench/CMakeLists.txt
+                >>"$rb/CMakeLists.txt"
             fi
-            cmake -S ../ratchet-baseline/bench -B ../ratchet-baseline/bench/build -DCMAKE_BUILD_TYPE=Release \
+            cmake -S "$rb" -B "$rb/build" -DCMAKE_BUILD_TYPE=Release \
               -DCMAKE_CXX_FLAGS="$BENCH_CXX_FLAGS"
-            cmake --build ../ratchet-baseline/bench/build --target bench_libtracer \
+            cmake --build "$rb/build" --target bench_libtracer \
               bench_forward_heap bench_chain_delivery bench_forward_demux bench_store_sweep --parallel "$BUILD_JOBS"
           else
             echo "root commit — no baseline to ratchet against"
@@ -710,11 +716,11 @@ jobs:
       # against the same `main` baseline, blocking, before it could land.
       - name: No-pullback ratchet (HEAD vs last benched commit, this runner, interleaved) — ADVISORY tier
         run: |
-          if [ -x ../ratchet-baseline/bench/build/bench_libtracer ]; then
+          if [ -n "${RATCHET_BENCH:-}" ] && [ -x "$RATCHET_BENCH/build/bench_libtracer" ]; then
             echo "== gate HEAD against the last benched commit, interleaved on this runner =="
             python3 cpp/bench/perf_gate.py --tier advisory \
-              --baseline-bench ../ratchet-baseline/bench/build/bench_libtracer \
-              --baseline-bench-fwd ../ratchet-baseline/bench/build/bench_forward_heap
+              --baseline-bench "$RATCHET_BENCH/build/bench_libtracer" \
+              --baseline-bench-fwd "$RATCHET_BENCH/build/bench_forward_heap"
           else
             echo "== no baseline build — absolute floors only =="
             python3 cpp/bench/perf_gate.py --tier advisory --update-baseline
