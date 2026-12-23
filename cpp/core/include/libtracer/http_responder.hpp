@@ -73,9 +73,9 @@
 #include <span>
 #include <string_view>
 
+#include "libtracer/core/wait.hpp"
 #include "libtracer/frame_ingress.hpp"
 #include "libtracer/transport_ws.hpp"
-#include "libtracer/wait.hpp"
 #include "libtracer/ws_http.hpp"
 
 namespace tr::net {

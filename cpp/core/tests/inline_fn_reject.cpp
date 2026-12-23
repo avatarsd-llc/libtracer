@@ -13,7 +13,7 @@
 
 #include <memory>
 
-#include "libtracer/inline_fn.hpp"
+#include "libtracer/core/inline_fn.hpp"
 
 /** @brief Instantiate the constructor with the case selected by the macro. */
 void reject_case() {

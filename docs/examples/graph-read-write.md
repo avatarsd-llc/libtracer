@@ -18,7 +18,7 @@ write-creates).
   rope is not cloned link-by-link on the way out
   ([RFC-0022](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0022-delivery-policy-is-per-subscription-vertex-keeps-storage.md)
   is a different concern — the reference-vs-copy rule and its measurement live on
-  `vertex_t::value_ref_t` in `cpp/core/include/libtracer/vertex.hpp`). Holding one keeps that
+  `vertex_t::value_ref_t` in `cpp/core/include/libtracer/core/vertex.hpp`). Holding one keeps that
   value alive, which the example checks: the first read still reads `21.5C` after the second
   write replaced the store.
 - **The payload is opaque.** L4 never interprets a `VALUE`'s bytes — the example writes ASCII

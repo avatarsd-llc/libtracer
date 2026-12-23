@@ -37,8 +37,8 @@
 #include <memory_resource>
 #include <vector>
 
-#include "libtracer/mem_source.hpp"
-#include "libtracer/mem_source_pmr.hpp"
+#include "libtracer/core/mem_source.hpp"
+#include "libtracer/core/mem_source_pmr.hpp"
 
 namespace {
 

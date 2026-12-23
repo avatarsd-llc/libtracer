@@ -26,7 +26,7 @@
 #include <vector>
 
 #include "fwd_frame_builder.hpp"
-#include "libtracer/mem_source.hpp"
+#include "libtracer/core/mem_source.hpp"
 #include "libtracer/tracer.hpp"
 #include "test_support.hpp"
 #include "test_values.hpp"

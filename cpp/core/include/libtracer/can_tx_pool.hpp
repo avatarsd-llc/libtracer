@@ -24,8 +24,8 @@
 #include <cstddef>
 #include <new>
 
-#include "libtracer/mem_heap.hpp"
-#include "libtracer/mem_source.hpp"
+#include "libtracer/core/mem_heap.hpp"
+#include "libtracer/core/mem_source.hpp"
 
 /**
  * @file

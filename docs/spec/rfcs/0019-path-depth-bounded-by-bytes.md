@@ -65,7 +65,7 @@ RFC-0006's answer does not transfer, and why the honest replacement is not a *di
 > - **Depth is capped by the route.** A `FWD` frame's `dst` names every hop and is consumed
 >   monotonically, so a delivery travels exactly as far as its explicit source route — segment
 >   count ≤ the PATH segment cap of 32 ([03 — Addressing](../../reference/03-addressing.md);
->   `kMaxSegments`, `cpp/core/include/libtracer/path.hpp:35`).
+>   `kMaxSegments`, `cpp/core/include/libtracer/core/path.hpp:35`).
 
 Per ADR-0061's erratum, `src`/`dst` grow by the **full** mount run per hop — `net` / `<module>` /
 `<name>`. Arithmetic over the encoding rule at `docs/reference/05-protocol-tlvs.md:348` (each
@@ -81,7 +81,7 @@ A **3.2×–5.1× diameter uplift on the same 1024 bytes**, with no new mechanis
 new code. This is arithmetic over the shipped encoding, not a routed measurement (§11).
 
 **Sequencing.** The 2026-07-30 ruling is "do the 32 amendment first, then uncap width". The code
-agrees, in writing: `cpp/core/include/libtracer/fwd_frame_view.hpp:647-650` warns that lifting
+agrees, in writing: `cpp/core/include/libtracer/core/fwd_frame_view.hpp:647-650` warns that lifting
 `kMountPeekMax` and re-deriving `kFwdMaxIov = 6 + 2 * depth` "would cross 17 at depth 6 and put a
 heap allocation on every deep-mount forward hop, silently" (against `kMaxInlineIov = 16`;
 instrument named in-tree: `bench_transport_iov`). Uncapping *width* first has a known allocation
@@ -96,7 +96,7 @@ Verified from source, not assumed. Nothing on the wire path counts segments:
 - `cpp/core/src/op_resolve_walk.hpp:660-669` (`path_lookup_key`) rejects a non-`NAME` child and counts
   nothing.
 - `cpp/core/src/graph.cpp:503-528` (`ensure_vertex_ptr`) calls `key_view_t::split_levels`, which checks
-  only `NAME` framing and exactness (`cpp/core/include/libtracer/key_view.hpp:122-136`), then
+  only `NAME` framing and exactness (`cpp/core/include/libtracer/core/key_view.hpp:122-136`), then
   `mkdir -p`s every missing level with no count or byte check.
 
 `kMaxSegments` is enforced in **exactly one place** — `cpp/core/src/path.cpp:110`, inside
@@ -113,7 +113,7 @@ amendment:
 > one that survives `kMaxSegments` being lifted.
 
 PR #685 corrected the three code comments that claimed "graph depth is `kMaxSegments`-bounded
-structurally" (`cpp/core/include/libtracer/graph.hpp:862-868`, `cpp/core/src/graph.cpp:1970`).
+structurally" (`cpp/core/include/libtracer/core/graph.hpp:862-868`, `cpp/core/src/graph.cpp:1970`).
 
 ### 2.4 Doctrine
 
@@ -137,7 +137,7 @@ failure mode ADR-0038's erratum already had to undo.
 - **Not touched:** `kMaxSegmentBytes = 64` — RFC-0018 is settling it and turns it into a genuine
   `u8` wire field width. This RFC must not, and does not, answer RFC-0018 §12 open question 2
   ("does the segment-length bound belong in `config.hpp`?") in the affirmative; §9.2 explains why.
-- **Not touched:** `kMaxFieldDepth = 8` (`cpp/core/include/libtracer/path.hpp:37`) — a different axis.
+- **Not touched:** `kMaxFieldDepth = 8` (`cpp/core/include/libtracer/core/path.hpp:37`) — a different axis.
 - **Not touched:** `kMountPeekMax` — that is the width uncapping, deliberately second (§2.2).
 - **Not touched:** `conformance/coverage_audit.py:66-67`, which still raises
   `ParseError("nesting > 32")` — a live residue of the *nesting* cap RFC-0006 removed, a different
@@ -248,7 +248,7 @@ RFC's error-surface delta is **zero** — contrast RFC-0006, which had to amend 
 
 One comparison, no restructuring.
 
-- Delete `cpp/core/include/libtracer/path.hpp:35` (`kMaxSegments`) and update the `parse` doc comment at
+- Delete `cpp/core/include/libtracer/core/path.hpp:35` (`kMaxSegments`) and update the `parse` doc comment at
   `:105`.
 - Delete `cpp/core/src/path.cpp:110`:
   `if (++p.segments_ > kMaxSegments) return std::unexpected(status_t::INVALID_PATH);`
@@ -259,7 +259,7 @@ One comparison, no restructuring.
 - The reserve guard at `path.cpp:99` (`want <= kMaxPathBytes`) is **untouched** — this RFC keeps
   `kMaxPathBytes`, so the ~1 KiB reserve ceiling on a 16 KB node is preserved exactly. (A design that
   dissolved the byte cap would have had to re-derive it; see §9.1.)
-- Comment-only sites needing the corrected wording: `cpp/core/include/libtracer/graph.hpp:862-868`,
+- Comment-only sites needing the corrected wording: `cpp/core/include/libtracer/core/graph.hpp:862-868`,
   `cpp/core/src/graph.cpp:1970`, `docs/modules/path.md:15` and `:69-72`.
 
 ## 5. The arithmetic — measured, and the maintainer's redundancy hypothesis is refuted
@@ -267,7 +267,7 @@ One comparison, no restructuring.
 The structural observation ("the segment cap may be redundant with the byte cap") is
 **arithmetically correct and conclusionally wrong**. Computed over the shipped encoding rule
 (`docs/reference/05-protocol-tlvs.md:348`, each `NAME` costs `4 + len`; `emit_name` →
-`emit_tlv(…, type_t::NAME, opt_t{}, name)`, `cpp/core/include/libtracer/tlv_emit.hpp:59-61`):
+`emit_tlv(…, type_t::NAME, opt_t{}, name)`, `cpp/core/include/libtracer/core/tlv_emit.hpp:59-61`):
 
 | segment length S | encoded cost/segment | max segments in 1024 B | bytes for exactly 32 segments |
 | --- | --- | --- | --- |
@@ -330,7 +330,7 @@ array, reserve, or bitset in `cpp/core/` is dimensioned by it. The one cap-sized
 is `cpp/core/src/fwd_router.cpp:62`, `std::array<std::byte, graph::kMaxSegmentBytes * tr::net::kMountPeekMax>`
 = 64 × 4 = 256 B of stack — keyed to the *byte* cap and the mount peek width, neither touched here,
 and double-guarded (`fwd_router.cpp:67`, `:81`). `kFwdHead1Cap = 64`
-(`cpp/core/include/libtracer/fwd_frame_view.hpp:616-617`) is derived from header widths, not from
+(`cpp/core/include/libtracer/core/fwd_frame_view.hpp:616-617`) is derived from header widths, not from
 `kMaxSegmentBytes` — a coincidence of value, so no forward-hop buffer needs re-deriving.
 
 **This section previously concluded "lifting the segment cap cannot overflow anything." That was
@@ -362,7 +362,7 @@ The fix shape is in the same file: the iterative heap-backed stack machine at
 `status_t::BACKPRESSURE`). Two of the four return `void`, so an error channel changes their
 signatures — that is the open design question in #690, not something this RFC decides.
 
-Note that `vertex_t` carries an immutable `parent_` link (`cpp/core/include/libtracer/vertex.hpp:2886`,
+Note that `vertex_t` carries an immutable `parent_` link (`cpp/core/include/libtracer/core/vertex.hpp:2886`,
 accessor `:1186`), so an O(1)-memory parent-link traversal is also available and would need no error
 channel at all. #690 should weigh both.
 
@@ -527,7 +527,7 @@ This pre-answers RFC-0018 §12 open question 2 with **no**, and this RFC does no
 
 **Contradiction surfaced, not fixed here** (house rule): six lines later the same document says
 "Field depth is the worked example: resource-keyed rather than configurable" — but
-`cpp/core/include/libtracer/path.hpp:37` is a bare `inline constexpr kMaxFieldDepth = 8` with literal
+`cpp/core/include/libtracer/core/path.hpp:37` is a bare `inline constexpr kMaxFieldDepth = 8` with literal
 comparisons at `cpp/core/src/path.cpp:129` and `cpp/core/src/op_resolve_walk.hpp:380`. It almost certainly
 means TLV *nesting* depth (RFC-0006). Separate erratum; flagged because §9.2 leans on the first
 bullet.

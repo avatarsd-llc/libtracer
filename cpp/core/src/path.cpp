@@ -3,15 +3,15 @@
  * SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
  */
 
-#include "libtracer/path.hpp"
+#include "libtracer/core/path.hpp"
 
 #include <charconv>
 #include <new>
 
-#include "libtracer/mem_heap.hpp"
-#include "libtracer/packed_path.hpp"
-#include "libtracer/path_element.hpp"
-#include "libtracer/tlv_emit.hpp"
+#include "libtracer/core/mem_heap.hpp"
+#include "libtracer/core/packed_path.hpp"
+#include "libtracer/core/path_element.hpp"
+#include "libtracer/core/tlv_emit.hpp"
 
 namespace tr::graph {
 

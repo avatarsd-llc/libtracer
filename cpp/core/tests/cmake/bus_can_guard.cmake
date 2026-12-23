@@ -8,7 +8,7 @@
 # the CAN module is a contradiction — the transport would come up and none of its peers would be
 # addressable. What is under test is therefore a build REJECTION, which no compiled test binary
 # can observe, so this drives the compiler itself over the REAL translation unit (not a proxy
-# probe) under two renderings of libtracer/config.hpp. Both are bound EXPLICITLY by a fragment:
+# probe) under two renderings of libtracer/core/config.hpp. Both are bound EXPLICITLY by a fragment:
 # since #1670 the stock default is itself `kBusLinks = false`, and a guard whose arms lean on the
 # default would silently swap meaning the next time it moved.
 #

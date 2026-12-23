@@ -288,7 +288,7 @@ and only its resolvability changes.
 
 **This shape already ships.** `vertex_t::clear_edge` retires a *subscriber slot*
 exactly this way — `subs_[idx].active = false`, in place, allocation and index
-untouched (`cpp/core/include/libtracer/vertex.hpp`). §B generalizes a pattern the
+untouched (`cpp/core/include/libtracer/core/vertex.hpp`). §B generalizes a pattern the
 codebase already trusts on its hot path; it does not invent one.
 
 **Memory is not reclaimed, and that is the honest trade.** A device that retires
@@ -549,8 +549,8 @@ and dereferenceable (§B.1). Operations through them behave per §C.
 | `docs/reference/05-protocol-tlvs.md` | STATUS §Where-it-appears: the eviction sentinel per §D.1; `DELETE` bit reserved-unused per §A.2 |
 | `docs/reference/07-host-embedding.md` | connection teardown per §E.2 |
 | `docs/spec/rfcs/0005-subtree-subscriptions.md` | §E: mark the deferred child-removal point resolved here |
-| `cpp/core/include/libtracer/graph.hpp`, `cpp/core/src/graph.cpp` | `retire()`; `find` excludes retired; `:children[]` excludes retired; §D.1 sentinel fix |
-| `cpp/core/include/libtracer/vertex.hpp` | the retired flag (beside `subs_[].active`) |
+| `cpp/core/include/libtracer/core/graph.hpp`, `cpp/core/src/graph.cpp` | `retire()`; `find` excludes retired; `:children[]` excludes retired; §D.1 sentinel fix |
+| `cpp/core/include/libtracer/core/vertex.hpp` | the retired flag (beside `subs_[].active`) |
 | `cpp/core/include/libtracer/transport_vertex.hpp`, `cpp/core/src/transport_vertex.cpp` | §E.2 teardown |
 | `conformance/vectors/v1/` | new vectors (below) |
 | `cpp/core/CHANGELOG.md` | the public-API additions |

@@ -3,7 +3,7 @@
 <!-- status: accepted -->
 
 Status: **accepted; implemented** — decisions 1–4 all landed: the append-only chunked `children_`
-(`cpp/core/include/libtracer/child_registry.hpp:705`), permanently stable slot addresses (now
+(`cpp/core/include/libtracer/core/child_registry.hpp:705`), permanently stable slot addresses (now
 depended on by ADR-0062's forward cache), the two control-plane `std::mutex`es
 (`transport_vertex.hpp:395`, `fwd_router.hpp:872`, with the lock order documented at
 `transport_vertex.hpp:392`) and a race-free `child_t` shape bit (`child_registry.hpp:122` —

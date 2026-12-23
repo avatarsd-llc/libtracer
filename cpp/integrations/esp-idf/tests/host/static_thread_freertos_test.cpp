@@ -57,7 +57,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
-#include "libtracer/mem_source.hpp"
+#include "libtracer/core/mem_source.hpp"
 #include "libtracer/static_thread.hpp"
 
 #if !defined(LIBTRACER_STATIC_THREAD_FREERTOS)

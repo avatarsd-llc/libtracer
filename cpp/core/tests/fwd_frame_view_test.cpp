@@ -10,7 +10,7 @@
  * SPDX-License-Identifier: Apache-2.0
  * SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
  */
-#include "libtracer/fwd_frame_view.hpp"
+#include "libtracer/core/fwd_frame_view.hpp"
 
 #include <array>
 #include <cstddef>
@@ -26,14 +26,14 @@
 #include <vector>
 
 #include "fwd_frame_builder.hpp"
-#include "libtracer/byteorder.hpp"
-#include "libtracer/frame.hpp"
-#include "libtracer/mem_heap.hpp"
-#include "libtracer/packed_path.hpp"
-#include "libtracer/rope.hpp"
-#include "libtracer/rope_decode.hpp"
-#include "libtracer/tlv_emit.hpp"
-#include "libtracer/view.hpp"
+#include "libtracer/core/byteorder.hpp"
+#include "libtracer/core/frame.hpp"
+#include "libtracer/core/mem_heap.hpp"
+#include "libtracer/core/packed_path.hpp"
+#include "libtracer/core/rope.hpp"
+#include "libtracer/core/rope_decode.hpp"
+#include "libtracer/core/tlv_emit.hpp"
+#include "libtracer/core/view.hpp"
 #include "route_frame_builder.hpp"  // host-only frame builders (#1779)
 #include "test_support.hpp"
 #include "test_values.hpp"

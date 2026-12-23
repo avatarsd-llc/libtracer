@@ -29,9 +29,9 @@
 #include <cstdio>
 #include <span>
 
-#include "libtracer/mem_heap.hpp"
-#include "libtracer/mem_source.hpp"
-#include "libtracer/segment.hpp"
+#include "libtracer/core/mem_heap.hpp"
+#include "libtracer/core/mem_source.hpp"
+#include "libtracer/core/segment.hpp"
 
 namespace {
 

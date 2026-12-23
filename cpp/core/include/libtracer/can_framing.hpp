@@ -21,7 +21,7 @@
 #include <cstddef>
 #include <cstdint>
 
-#include "libtracer/view.hpp"
+#include "libtracer/core/view.hpp"
 
 /**
  * @file

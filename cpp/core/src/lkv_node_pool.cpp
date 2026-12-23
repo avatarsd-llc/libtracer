@@ -19,10 +19,10 @@
 #include <span>
 #include <type_traits>
 
-#include "libtracer/lkv_slot.hpp"
-#include "libtracer/mem_heap.hpp"
-#include "libtracer/mem_slab_pool.hpp"
-#include "libtracer/placement.hpp"
+#include "libtracer/core/lkv_slot.hpp"
+#include "libtracer/core/mem_heap.hpp"
+#include "libtracer/core/mem_slab_pool.hpp"
+#include "libtracer/core/placement.hpp"
 
 namespace tr::graph::detail_hp {
 

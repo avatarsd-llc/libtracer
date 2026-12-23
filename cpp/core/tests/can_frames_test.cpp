@@ -27,9 +27,9 @@
 #include "libtracer/can.hpp"
 #include "libtracer/can_framing.hpp"
 #include "libtracer/can_reassembly.hpp"
-#include "libtracer/mem_heap.hpp"
-#include "libtracer/rope.hpp"
-#include "libtracer/view.hpp"
+#include "libtracer/core/mem_heap.hpp"
+#include "libtracer/core/rope.hpp"
+#include "libtracer/core/view.hpp"
 #include "test_support.hpp"
 
 namespace {

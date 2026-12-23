@@ -24,6 +24,15 @@ history, or for the host-side spelling a caller may keep) is never counted.
   until that step reshapes them. Every other pin reaches zero; then the scan finds no owning
   std type in any installed header outside that excepted set.
 
+* CORE ISOLATION (#3251). The same ratchet holds the core module to no I/O and no platform
+  code: no platform header (``<sys/...>``, ``<linux/...>``, ``<unistd.h>``, sockets, lwIP,
+  FreeRTOS, ESP-IDF), no thread header (``<thread>``, ``<mutex>``, ...) and no libtracer
+  header outside ``libtracer/core/`` in any core header, core source or private header a
+  core source reaches, transitively. Such an include counts under the key
+  ``include:<name>``. The pins left today are the std sync policy and the reclamation
+  fences, owned by #3253 (the seam contract) and #3258 (the inline policy). A core source
+  group that is missing or names no source fails the gate, so it never scans nothing.
+
 Usage::
 
     python3 tools/check_public_std.py            # gate (exit 1 on a failure)
@@ -41,6 +50,19 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 BASELINE = ROOT / "tools" / "public_std_baseline.json"
 SCAN_ROOT = "cpp/core/include/libtracer"
+CORE_HEADERS = "cpp/core/include/libtracer/core"
+CORE_SOURCE_LIST = "cpp/core/cmake/libtracer_sources.cmake"
+CORE_SOURCE_GROUPS = ("CORE", "CORE_NET_PLANE")
+
+# What core never includes (#3251): platform and thread headers, and any libtracer header
+# outside the core module. Checked on the raw `#include` line, so a comment never counts.
+FORBIDDEN_INCLUDE = re.compile(
+    r"^(?:sys/|linux/|netinet/|arpa/|net/|lwip/|freertos/|FreeRTOS|esp_|driver/|hal/|soc/)"
+    r"|^(?:unistd|pthread|poll|fcntl|signal|sched|termios|netdb)\.h$"
+    r"|^(?:thread|mutex|shared_mutex|condition_variable|semaphore|future|latch|barrier"
+    r"|stop_token)$"
+    r"|^libtracer/(?!core/)(?!config_override\.hpp$)")
+INCLUDE_LINE = re.compile(r'^\s*#\s*include\s*[<"]([^>"]+)[>"]', re.M)
 
 # The owning std types. A view (`string_view`, `span`), a non-owning callable reference,
 # `array`, `optional`, `expected` and `pmr::memory_resource` own no heap block of their own,
@@ -116,6 +138,66 @@ def scan_tree(root: Path = ROOT) -> dict[str, list[tuple[int, str, str]]]:
     return found
 
 
+class SourceListError(Exception):
+    """@brief The core source list lacks a group the guard reads, so it would scan nothing."""
+
+
+def core_files(root: Path = ROOT) -> list[Path]:
+    """@brief The core module's files: its headers, its sources and every private header
+    they reach, transitively.
+
+    Raises SourceListError when a core group is missing from the source list or names no
+    source: a guard that silently scans nothing would pass every change.
+    """
+    files = sorted(p for p in (root / CORE_HEADERS).rglob("*") if p.suffix in (".h", ".hpp"))
+    text = (root / CORE_SOURCE_LIST).read_text(encoding="utf-8")
+    src = root / "cpp" / "core" / "src"
+    queue: list[Path] = []
+    for group in CORE_SOURCE_GROUPS:
+        m = re.search(r"set\(LIBTRACER_SOURCES_" + group + r"\s(.*?)\)", text, re.S)
+        names = re.findall(r"/([\w.]+\.cpp)\"", m.group(1)) if m else []
+        if not names:
+            raise SourceListError(f"{CORE_SOURCE_LIST}: LIBTRACER_SOURCES_{group} is missing "
+                                  "or names no .cpp, so the core guard would scan nothing")
+        queue += [src / n for n in names]
+    seen = set(files)
+    while queue:
+        path = queue.pop()
+        if path in seen:
+            continue
+        seen.add(path)
+        files.append(path)
+        for inc in INCLUDE_LINE.findall(path.read_text(encoding="utf-8")):
+            if (src / inc).is_file():
+                queue.append(src / inc)
+    return files
+
+
+def scan_includes(text: str) -> list[tuple[int, str, str]]:
+    """@brief Every forbidden include in @p text as (line, key, line text)."""
+    hits = []
+    for lineno, line in enumerate(text.split("\n"), 1):
+        m = INCLUDE_LINE.match(line)
+        if m and FORBIDDEN_INCLUDE.search(m.group(1)):
+            hits.append((lineno, "include:" + m.group(1), line.strip()))
+    return hits
+
+
+def scan_core(root: Path = ROOT) -> dict[str, list[tuple[int, str, str]]]:
+    """@brief Every core file's forbidden includes, keyed by its repo-relative path."""
+    found = {}
+    for path in core_files(root):
+        hits = scan_includes(path.read_text(encoding="utf-8"))
+        if hits:
+            found[path.relative_to(root).as_posix()] = hits
+    return found
+
+
+def label(key: str) -> str:
+    """@brief How a counted key reads in a message: `include:<x>` as is, a type as std::T."""
+    return key if key.startswith("include:") else f"std::{key}"
+
+
 def counts(found: dict[str, list[tuple[int, str, str]]]) -> dict[str, dict[str, int]]:
     """@brief The per-header, per-type counts the baseline pins."""
     out: dict[str, dict[str, int]] = {}
@@ -134,15 +216,15 @@ def check(measured: dict[str, dict[str, int]], pins: dict) -> list[str]:
         for t, n in sorted(per.items()):
             p = pinned.get(t)
             if p is None:
-                errors.append(f"{f}: std::{t} x{n} is new (not in the baseline)")
+                errors.append(f"{f}: {label(t)} x{n} is new (not in the baseline)")
             elif n > p:
-                errors.append(f"{f}: std::{t} rose {p} -> {n}")
+                errors.append(f"{f}: {label(t)} rose {p} -> {n}")
             elif n < p:
-                errors.append(f"{f}: std::{t} dropped {p} -> {n}; run --repin")
+                errors.append(f"{f}: {label(t)} dropped {p} -> {n}; run --repin")
     for f, entry in sorted(pins.items()):
         for t, p in sorted(entry.get("counts", {}).items()):
             if measured.get(f, {}).get(t, 0) == 0:
-                errors.append(f"{f}: std::{t} dropped {p} -> 0; run --repin")
+                errors.append(f"{f}: {label(t)} dropped {p} -> 0; run --repin")
     return errors
 
 
@@ -167,23 +249,31 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
 
     found = scan_tree()
+    try:
+        core_found = scan_core()
+    except SourceListError as e:
+        print(f"FAIL {e}")
+        return 1
+    for f, hits in core_found.items():
+        found.setdefault(f, []).extend(hits)
     measured = counts(found)
     pins = json.loads(BASELINE.read_text(encoding="utf-8")) if BASELINE.exists() else {}
 
     if args.list:
         for f, hits in found.items():
             for lineno, t, line in hits:
-                print(f"{f}:{lineno}: std::{t}: {line}")
+                print(f"{f}:{lineno}: {label(t)}: {line}")
     if args.repin:
         BASELINE.write_text(json.dumps(repin(measured, pins), indent=2) + "\n", encoding="utf-8")
         pins = json.loads(BASELINE.read_text(encoding="utf-8"))
 
-    total = sum(sum(per.values()) for per in measured.values())
+    owning = sum(n for per in measured.values() for t, n in per.items() if ":" not in t)
+    includes = sum(n for per in measured.values() for t, n in per.items() if ":" in t)
     errors = check(measured, pins)
     for e in errors:
         print(f"FAIL {e}")
-    print(f"public-std: {total} owning std type(s) in {len(measured)} installed header(s); "
-          f"{len(errors)} failure(s)")
+    print(f"public-std: {owning} owning std type(s) in installed headers, {includes} "
+          f"forbidden include(s) in core; {len(errors)} failure(s)")
     return 1 if errors else 0
 
 

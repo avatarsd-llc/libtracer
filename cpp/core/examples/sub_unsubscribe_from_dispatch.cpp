@@ -18,7 +18,7 @@
  *
  * `reclaim_strict_t` forbids this shape outright (and cannot detect it), so THIS EXAMPLE
  * APPLIES TO THE DEFAULT POLICY ONLY. Both policies live in
- * `libtracer/reclaim.hpp`, and the binding is a build-time type, so the example follows it
+ * `libtracer/core/reclaim.hpp`, and the binding is a build-time type, so the example follows it
  * with `if constexpr` and SKIPS its body where the policy forbids the shape (the same way
  * `cpp/core/tests/reclaim_test.cpp` drops its re-entrant cases). A policy the example does not
  * apply to must not break the build — every example compiles under every binding.

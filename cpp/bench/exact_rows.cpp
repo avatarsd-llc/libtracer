@@ -30,12 +30,12 @@
 
 #include "bench_common.hpp"
 #include "heap_probe.hpp"
-#include "libtracer/fwd_router.hpp"
-#include "libtracer/mem_slab_pool.hpp"
-#include "libtracer/mem_source.hpp"
-#include "libtracer/mem_source_backend.hpp"
+#include "libtracer/core/fwd_router.hpp"
+#include "libtracer/core/mem_slab_pool.hpp"
+#include "libtracer/core/mem_source.hpp"
+#include "libtracer/core/mem_source_backend.hpp"
+#include "libtracer/core/transport.hpp"
 #include "libtracer/tracer.hpp"
-#include "libtracer/transport.hpp"
 
 namespace {
 

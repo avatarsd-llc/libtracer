@@ -25,7 +25,7 @@
  *
  *     cli ──(net/downlink/cli)──▶ N ──(net/uplink/b)──▶ b      N holds /sensor/temp
  */
-#include "libtracer/path_pair.hpp"
+#include "libtracer/core/path_pair.hpp"
 
 #include <algorithm>
 #include <array>
@@ -40,14 +40,14 @@
 
 #include "fwd_frame_builder.hpp"
 #include "graph_sinks.hpp"
-#include "libtracer/fwd_router.hpp"
-#include "libtracer/graph.hpp"
-#include "libtracer/packed_path.hpp"
-#include "libtracer/path.hpp"
-#include "libtracer/path_element.hpp"
-#include "libtracer/path_ref.hpp"
-#include "libtracer/security_acl.hpp"
-#include "libtracer/tlv_emit.hpp"
+#include "libtracer/core/fwd_router.hpp"
+#include "libtracer/core/graph.hpp"
+#include "libtracer/core/packed_path.hpp"
+#include "libtracer/core/path.hpp"
+#include "libtracer/core/path_element.hpp"
+#include "libtracer/core/path_ref.hpp"
+#include "libtracer/core/security_acl.hpp"
+#include "libtracer/core/tlv_emit.hpp"
 #include "pair_body.hpp"
 #include "test_support.hpp"
 #include "test_vectors.hpp"

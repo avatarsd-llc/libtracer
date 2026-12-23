@@ -31,10 +31,10 @@
 #include <utility>
 
 #include "libtracer/builtin_transports.hpp"
-#include "libtracer/byteorder.hpp"
-#include "libtracer/config.hpp"
-#include "libtracer/config_reader.hpp"
-#include "libtracer/frame.hpp"
+#include "libtracer/core/byteorder.hpp"
+#include "libtracer/core/config.hpp"
+#include "libtracer/core/config_reader.hpp"
+#include "libtracer/core/frame.hpp"
 #include "msquic_endpoint.hpp"
 
 namespace tr::net {

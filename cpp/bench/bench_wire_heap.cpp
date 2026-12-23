@@ -56,14 +56,14 @@
 #include <thread>
 #include <vector>
 
-#include "libtracer/fwd_router.hpp"
-#include "libtracer/graph.hpp"
+#include "libtracer/core/fwd_router.hpp"
+#include "libtracer/core/graph.hpp"
+#include "libtracer/core/mem_heap.hpp"
+#include "libtracer/core/mem_pool.hpp"
+#include "libtracer/core/rope.hpp"
+#include "libtracer/core/tlv_emit.hpp"
+#include "libtracer/core/transport.hpp"
 #include "libtracer/loopback.hpp"
-#include "libtracer/mem_heap.hpp"
-#include "libtracer/mem_pool.hpp"
-#include "libtracer/rope.hpp"
-#include "libtracer/tlv_emit.hpp"
-#include "libtracer/transport.hpp"
 #include "libtracer/transport_can.hpp"
 #include "libtracer/transport_tcp.hpp"
 #include "libtracer/transport_udp.hpp"

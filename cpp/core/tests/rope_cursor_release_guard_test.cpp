@@ -37,11 +37,11 @@
 #include <span>
 #include <vector>
 
-#include "libtracer/grammar.hpp"
-#include "libtracer/mem_borrowed.hpp"
-#include "libtracer/rope.hpp"
-#include "libtracer/rope_decode.hpp"
-#include "libtracer/view.hpp"
+#include "libtracer/core/grammar.hpp"
+#include "libtracer/core/mem_borrowed.hpp"
+#include "libtracer/core/rope.hpp"
+#include "libtracer/core/rope_decode.hpp"
+#include "libtracer/core/view.hpp"
 #include "test_support.hpp"
 
 namespace {

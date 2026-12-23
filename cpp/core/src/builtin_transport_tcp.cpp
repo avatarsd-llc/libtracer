@@ -14,7 +14,7 @@
 #include <utility>
 
 #include "libtracer/builtin_transports.hpp"
-#include "libtracer/config_reader.hpp"
+#include "libtracer/core/config_reader.hpp"
 #include "libtracer/transport_tcp.hpp"
 #include "libtracer/transport_vertex.hpp"
 

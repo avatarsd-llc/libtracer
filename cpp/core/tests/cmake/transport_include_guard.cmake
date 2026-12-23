@@ -44,16 +44,16 @@ set(_lean_headers transport_factory transport_can transport_quic transport_webtr
 foreach(_h IN LISTS _lean_headers)
     lt_include_closure(${_h} _deps)
     foreach(_heavy graph vertex)
-        if(_deps MATCHES "libtracer/${_heavy}\\.hpp")
+        if(_deps MATCHES "libtracer/core/${_heavy}\\.hpp")
             message(FATAL_ERROR
-                    "libtracer/${_h}.hpp pulls in libtracer/${_heavy}.hpp (#1720). A transport "
+                    "libtracer/${_h}.hpp pulls in libtracer/core/${_heavy}.hpp (#1720). A transport "
                     "header names its factory through transport_factory.hpp, not the graph.")
         endif()
     endforeach()
 endforeach()
 
 lt_include_closure(transport_vertex _control)
-if(NOT _control MATCHES "libtracer/graph\\.hpp")
+if(NOT _control MATCHES "libtracer/core/graph\\.hpp")
     message(FATAL_ERROR
             "CONTROL arm: transport_vertex.hpp's dependency list does not name graph.hpp, so the "
             "listing is not reporting libtracer headers and the guard above proves nothing.")

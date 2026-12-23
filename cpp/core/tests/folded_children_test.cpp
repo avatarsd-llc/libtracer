@@ -23,8 +23,8 @@
 #include <vector>
 
 #include "graph_children_test_door.hpp"
-#include "libtracer/tlv_emit.hpp"
-#include "libtracer/tlv_view.hpp"
+#include "libtracer/core/tlv_emit.hpp"
+#include "libtracer/core/tlv_view.hpp"
 #include "libtracer/tracer.hpp"
 #include "test_support.hpp"
 

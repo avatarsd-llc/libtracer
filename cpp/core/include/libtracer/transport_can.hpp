@@ -41,12 +41,12 @@
 #include "libtracer/can.hpp"
 #include "libtracer/can_framing.hpp"
 #include "libtracer/can_reassembly.hpp"
-#include "libtracer/inline_fn.hpp"
-#include "libtracer/mem_poly_ptr.hpp"
-#include "libtracer/mem_sorted_map.hpp"
-#include "libtracer/mem_string.hpp"
-#include "libtracer/sync.hpp"
-#include "libtracer/transport.hpp"
+#include "libtracer/core/inline_fn.hpp"
+#include "libtracer/core/mem_poly_ptr.hpp"
+#include "libtracer/core/mem_sorted_map.hpp"
+#include "libtracer/core/mem_string.hpp"
+#include "libtracer/core/sync.hpp"
+#include "libtracer/core/transport.hpp"
 #include "libtracer/transport_factory.hpp"
 
 /**

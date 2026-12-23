@@ -34,9 +34,10 @@ endif()
 
 # Low-level primitive — little-endian (de)serialization (byteorder.hpp).
 add_executable(byteorder_test byteorder_test.cpp)
-target_link_libraries(byteorder_test PRIVATE libtracer)
+target_link_libraries(byteorder_test PRIVATE libtracer_core)
 libtracer_test_warnings(byteorder_test)
 add_test(NAME byteorder COMMAND byteorder_test)
+set_tests_properties(byteorder PROPERTIES LABELS core)
 
 # The view / caller-storage spellings of the public API (#1781): byte-identical to the std
 # spellings they replace, refused by value over a refusing source.
@@ -48,17 +49,19 @@ add_test(NAME public_api_views COMMAND public_api_views_test)
 # The RFC-0002 protocol error registry (error.hpp) — every code's path, severity and
 # disposition against the reference registry table, row by row.
 add_executable(error_registry_test error_registry_test.cpp)
-target_link_libraries(error_registry_test PRIVATE libtracer)
+target_link_libraries(error_registry_test PRIVATE libtracer_core)
 libtracer_test_warnings(error_registry_test)
 add_test(NAME error_registry COMMAND error_registry_test)
+set_tests_properties(error_registry PROPERTIES LABELS core)
 # The heap-free stored callable (inline_fn.hpp, #1671): its run-time contract, plus
 # two negative-compile entries. Each compiles inline_fn_reject.cpp with one case
 # macro and passes only on the matching static_assert text, so an oversized or
 # resource-owning callable is proven to fail to compile rather than fall back.
 add_executable(inline_fn_test inline_fn_test.cpp)
-target_link_libraries(inline_fn_test PRIVATE libtracer)
+target_link_libraries(inline_fn_test PRIVATE libtracer_core)
 libtracer_test_warnings(inline_fn_test)
 add_test(NAME inline_fn COMMAND inline_fn_test)
+set_tests_properties(inline_fn PROPERTIES LABELS core)
 foreach(_case OVERSIZE OWNING)
     add_test(NAME inline_fn_reject_${_case}
              COMMAND ${CMAKE_CXX_COMPILER} -std=c++23 -fsyntax-only
@@ -74,9 +77,10 @@ set_tests_properties(inline_fn_reject_OWNING PROPERTIES
 # structural "not a memory_resource" assertions the ruling rests on, and the
 # appended graph_t parameter's zero-diff promise.
 add_executable(mem_source_test mem_source_test.cpp)
-target_link_libraries(mem_source_test PRIVATE libtracer)
+target_link_libraries(mem_source_test PRIVATE libtracer_core)
 libtracer_test_warnings(mem_source_test)
 add_test(NAME mem_source COMMAND mem_source_test)
+set_tests_properties(mem_source PROPERTIES LABELS core)
 
 # The core container set (#1776, ADR-0083 Decisions 2 and 9): block_array_t, string_t,
 # sorted_map_t and function_ref_t, each grown against a source that refuses its Nth request.
@@ -122,9 +126,10 @@ add_test(NAME mem_source_pmr COMMAND mem_source_pmr_test)
 # The bounded RECYCLING source (pool_source_t, #597) — the long-lived-seam gap that
 # heap_source (unbounded) and bump_source (never recycles) between them left open.
 add_executable(mem_pool_source_test mem_pool_source_test.cpp)
-target_link_libraries(mem_pool_source_test PRIVATE libtracer)
+target_link_libraries(mem_pool_source_test PRIVATE libtracer_core)
 libtracer_test_warnings(mem_pool_source_test)
 add_test(NAME mem_pool_source COMMAND mem_pool_source_test)
+set_tests_properties(mem_pool_source PROPERTIES LABELS core)
 
 # u32-length-prefix stream reassembler (length_prefix_framer.hpp) — the extracted
 # transport_quic/webtransport RX state machine, tested without a live connection.
@@ -139,9 +144,10 @@ if(LIBTRACER_NET_PLANE)
     # cursors): dst-seg / op / control peeks, the shrunk-dst/grown-src head rebuild
     # proved byte-exact vs a reference re-encode, and malformed rejects.
     add_executable(fwd_frame_view_test fwd_frame_view_test.cpp)
-    target_link_libraries(fwd_frame_view_test PRIVATE libtracer)
+    target_link_libraries(fwd_frame_view_test PRIVATE libtracer_core)
     libtracer_test_warnings(fwd_frame_view_test)
     add_test(NAME fwd_frame_view COMMAND fwd_frame_view_test)
+    set_tests_properties(fwd_frame_view PROPERTIES LABELS core)
 endif()
 
 # The shared SPEC-config SETTINGS walk (config_reader.hpp) — the pair-consuming scan
@@ -149,16 +155,18 @@ endif()
 # vectors, the forward-compat tolerance that must SURVIVE the fix (the opposite ruling
 # from the ACL parse), and the representative per-kind configs pinned unchanged.
 add_executable(config_reader_test config_reader_test.cpp)
-target_link_libraries(config_reader_test PRIVATE libtracer)
+target_link_libraries(config_reader_test PRIVATE libtracer_core)
 libtracer_test_warnings(config_reader_test)
 add_test(NAME config_reader COMMAND config_reader_test)
+set_tests_properties(config_reader PROPERTIES LABELS core)
 # Pins the shared #995 walk-parity vector on the reader.
 
 # Canonical-key NAME navigation (key_view.hpp) — the locus the graph walks funnel through.
 add_executable(key_view_test key_view_test.cpp)
-target_link_libraries(key_view_test PRIVATE libtracer)
+target_link_libraries(key_view_test PRIVATE libtracer_core)
 libtracer_test_warnings(key_view_test)
 add_test(NAME key_view COMMAND key_view_test)
+set_tests_properties(key_view PROPERTIES LABELS core)
 
 # Path parsing / validation — reserved chars, limits, field tail (reference/03).
 # Reads the shared path/path-reserved-brackets vector (#996).
@@ -189,60 +197,68 @@ if(LIBTRACER_NET_PLANE)
 endif()
 
 add_executable(path_ref_test path_ref_test.cpp)
-target_link_libraries(path_ref_test PRIVATE libtracer)
+target_link_libraries(path_ref_test PRIVATE libtracer_core)
 libtracer_test_warnings(path_ref_test)
 add_test(NAME path_ref COMMAND path_ref_test)
+set_tests_properties(path_ref PROPERTIES LABELS core)
 
 if(LIBTRACER_NET_PLANE)
     # The shared PAIR header (#1700): sentinels that the vertex slot, the path-ref element and
     # the PAIR element are one type, and that the peer handle stays a distinct one over it.
     add_executable(pair_test pair_test.cpp)
-    target_link_libraries(pair_test PRIVATE libtracer)
+    target_link_libraries(pair_test PRIVATE libtracer_core)
     libtracer_test_warnings(pair_test)
     add_test(NAME pair COMMAND pair_test)
+    set_tests_properties(pair PROPERTIES LABELS core)
 
     # RFC-0029 slice S1 — the PAIR element and the per-hop arm that consumes it, bound against
     # the production `fwd_router_t` + `op_resolver_t` wiring (the harness routes nothing).
     add_executable(path_pair_test path_pair_test.cpp)
-    target_link_libraries(path_pair_test PRIVATE libtracer)
+    target_link_libraries(path_pair_test PRIVATE libtracer_core)
     libtracer_test_warnings(path_pair_test)
     add_test(NAME path_pair COMMAND path_pair_test)
+    set_tests_properties(path_pair PROPERTIES LABELS core)
 endif()
 
 # The wire grammar's total-encoded-size bound (grammar.hpp, #921) — pinned at
 # 32-bit-`size_t` width, because the truncation it closes is unreachable at the
 # host's 64-bit width and a host-only vector would be a vacuous guard.
 add_executable(grammar_bounds_test grammar_bounds_test.cpp)
-target_link_libraries(grammar_bounds_test PRIVATE libtracer)
+target_link_libraries(grammar_bounds_test PRIVATE libtracer_core)
 libtracer_test_warnings(grammar_bounds_test)
 add_test(NAME grammar_bounds COMMAND grammar_bounds_test)
+set_tests_properties(grammar_bounds PROPERTIES LABELS core)
 
 # Frame codec — nesting depth cap / iterative-parse contract (reference/01).
 add_executable(frame_test frame_test.cpp)
-target_link_libraries(frame_test PRIVATE libtracer)
+target_link_libraries(frame_test PRIVATE libtracer_core)
 libtracer_test_warnings(frame_test)
 add_test(NAME frame COMMAND frame_test)
+set_tests_properties(frame PROPERTIES LABELS core)
 
 # Both software CRC-32C folds (one table and slice-by-8) against the compile-time Sarwate CRC,
 # called directly so the hardware path never stands in for them (#2116).
 add_executable(crc_soft_test crc_soft_test.cpp)
-target_link_libraries(crc_soft_test PRIVATE libtracer)
+target_link_libraries(crc_soft_test PRIVATE libtracer_core)
 libtracer_test_warnings(crc_soft_test)
 add_test(NAME crc_soft COMMAND crc_soft_test)
+set_tests_properties(crc_soft PROPERTIES LABELS core)
 
 add_executable(rope_test rope_test.cpp)
-target_link_libraries(rope_test PRIVATE libtracer)
+target_link_libraries(rope_test PRIVATE libtracer_core)
 libtracer_test_warnings(rope_test)
 add_test(NAME rope COMMAND rope_test)
+set_tests_properties(rope PROPERTIES LABELS core)
 
 # rope_cursor_t bounds preconditions (#916) — the debug-assert parity with
 # view_t::subview. The asserts are debug-only, so this TU forces NDEBUG off and
 # observes each abort in a forked child; POSIX-only (fork/waitpid).
 if(UNIX)
     add_executable(rope_cursor_assert_test rope_cursor_assert_test.cpp)
-    target_link_libraries(rope_cursor_assert_test PRIVATE libtracer)
+    target_link_libraries(rope_cursor_assert_test PRIVATE libtracer_core)
     libtracer_test_warnings(rope_cursor_assert_test)
     add_test(NAME rope_cursor_assert COMMAND rope_cursor_assert_test)
+    set_tests_properties(rope_cursor_assert PROPERTIES LABELS core)
 endif()
 
 # The RELEASE half of the same contract (#986): the clamp-and-latch that survives
@@ -250,25 +266,29 @@ endif()
 # (before any include) so it holds under every CMAKE_BUILD_TYPE, and this target adds
 # it again so the intent is visible in the build graph rather than only in the source.
 add_executable(rope_cursor_release_guard_test rope_cursor_release_guard_test.cpp)
-target_link_libraries(rope_cursor_release_guard_test PRIVATE libtracer)
+target_link_libraries(rope_cursor_release_guard_test PRIVATE libtracer_core)
 target_compile_definitions(rope_cursor_release_guard_test PRIVATE NDEBUG)
 libtracer_test_warnings(rope_cursor_release_guard_test)
 add_test(NAME rope_cursor_release_guard COMMAND rope_cursor_release_guard_test)
+set_tests_properties(rope_cursor_release_guard PROPERTIES LABELS core)
 
 add_executable(rope_decode_test rope_decode_test.cpp)
-target_link_libraries(rope_decode_test PRIVATE libtracer)
+target_link_libraries(rope_decode_test PRIVATE libtracer_core)
 libtracer_test_warnings(rope_decode_test)
 add_test(NAME rope_decode COMMAND rope_decode_test)
+set_tests_properties(rope_decode PROPERTIES LABELS core)
 
 add_executable(tlv_view_test tlv_view_test.cpp)
-target_link_libraries(tlv_view_test PRIVATE libtracer)
+target_link_libraries(tlv_view_test PRIVATE libtracer_core)
 libtracer_test_warnings(tlv_view_test)
 add_test(NAME tlv_view COMMAND tlv_view_test)
+set_tests_properties(tlv_view PROPERTIES LABELS core)
 
 add_executable(rope_decode_fuzz_test rope_decode_fuzz_test.cpp)
-target_link_libraries(rope_decode_fuzz_test PRIVATE libtracer)
+target_link_libraries(rope_decode_fuzz_test PRIVATE libtracer_core)
 libtracer_test_warnings(rope_decode_fuzz_test)
 add_test(NAME rope_decode_fuzz COMMAND rope_decode_fuzz_test)
+set_tests_properties(rope_decode_fuzz PROPERTIES LABELS core)
 
 # #54 — transport_ws RFC 6455 protocol layer (handshake key + frame codec; header-only).
 add_executable(ws_test ws_test.cpp)
@@ -490,10 +510,11 @@ endif()
 
 # ADR-0050 — the pure ACL policy seam: both adapters + typed parse/build, no graph.
 add_executable(security_acl_test security_acl_test.cpp)
-target_link_libraries(security_acl_test PRIVATE libtracer)
+target_link_libraries(security_acl_test PRIVATE libtracer_core)
 libtracer_test_warnings(security_acl_test)
 # RFC-0026 (#993) — the typed-builder-vs-vector byte-compare needs the vector bytes.
 add_test(NAME security_acl COMMAND security_acl_test)
+set_tests_properties(security_acl PROPERTIES LABELS core)
 # Pins the shared acl/ace-duplicate-key #995 vector on parse_acl.
 
 # ADR-0050 — the effective-ACL merge semantics (effective_acl_t, pure, synthetic ACE
@@ -673,9 +694,10 @@ libtracer_test_warnings(thread_id_test)
 add_test(NAME thread_id COMMAND thread_id_test)
 
 add_executable(batch_compose_alloc_test batch_compose_alloc_test.cpp)
-target_link_libraries(batch_compose_alloc_test PRIVATE libtracer)
+target_link_libraries(batch_compose_alloc_test PRIVATE libtracer_core)
 libtracer_test_warnings(batch_compose_alloc_test)
 add_test(NAME batch_compose_alloc COMMAND batch_compose_alloc_test)
+set_tests_properties(batch_compose_alloc PROPERTIES LABELS core)
 
 add_executable(handler_write_alloc_test handler_write_alloc_test.cpp)
 target_link_libraries(handler_write_alloc_test PRIVATE libtracer)
@@ -748,22 +770,25 @@ if(LIBTRACER_NET_PLANE)
     libtracer_test_warnings(reclaim_refusal_test)
     add_test(NAME reclaim_refusal COMMAND reclaim_refusal_test)
     add_executable(qsbr_epoch_wrap_test qsbr_epoch_wrap_test.cpp)
-    target_link_libraries(qsbr_epoch_wrap_test PRIVATE libtracer)
+    target_link_libraries(qsbr_epoch_wrap_test PRIVATE libtracer_core)
     libtracer_test_warnings(qsbr_epoch_wrap_test)
     add_test(NAME qsbr_epoch_wrap COMMAND qsbr_epoch_wrap_test)
+    set_tests_properties(qsbr_epoch_wrap PROPERTIES LABELS core)
     # drain_ripe judges the pair it claimed: readers hold the published object across a
     # bracket while a writer retires and the shared table is drained and refilled concurrently.
     # A stress test (a few seconds), and a TSan target.
     add_executable(qsbr_drain_claim_test qsbr_drain_claim_test.cpp)
-    target_link_libraries(qsbr_drain_claim_test PRIVATE libtracer Threads::Threads)
+    target_link_libraries(qsbr_drain_claim_test PRIVATE libtracer_core Threads::Threads)
     libtracer_test_warnings(qsbr_drain_claim_test)
     add_test(NAME qsbr_drain_claim COMMAND qsbr_drain_claim_test)
+    set_tests_properties(qsbr_drain_claim PROPERTIES LABELS core)
     # #2123: a bracket and an edge pin opened from a thread_local destructor that runs after
     # the thread gave its cells back. No free gets through; a TSan and ASan target.
     add_executable(qsbr_exit_order_test qsbr_exit_order_test.cpp)
-    target_link_libraries(qsbr_exit_order_test PRIVATE libtracer Threads::Threads)
+    target_link_libraries(qsbr_exit_order_test PRIVATE libtracer_core Threads::Threads)
     libtracer_test_warnings(qsbr_exit_order_test)
     add_test(NAME qsbr_exit_order COMMAND qsbr_exit_order_test)
+    set_tests_properties(qsbr_exit_order PROPERTIES LABELS core)
 endif()
 
 # #82 — in-band :children[] SPEC vertex creation (ADR-0017). Reads the shared `spec/`
@@ -834,16 +859,18 @@ add_test(NAME propagate_fold COMMAND propagate_fold_test)
 # ADR-0041 — terminus arena decoder: decode<->decode_into equivalence over every
 # conformance vector + the span/canonical/zero-spill contract.
 add_executable(tlv_arena_test tlv_arena_test.cpp)
-target_link_libraries(tlv_arena_test PRIVATE libtracer)
+target_link_libraries(tlv_arena_test PRIVATE libtracer_core)
 libtracer_test_warnings(tlv_arena_test)
 add_test(NAME tlv_arena COMMAND tlv_arena_test)
+set_tests_properties(tlv_arena PROPERTIES LABELS core)
 
 # #1648 — the in-place TLV walker (tlv_node_t / tlv_children_t): its surface and the
 # zero-allocation property, measured by this binary's own global operator-new counter.
 add_executable(tlv_children_test tlv_children_test.cpp)
-target_link_libraries(tlv_children_test PRIVATE libtracer)
+target_link_libraries(tlv_children_test PRIVATE libtracer_core)
 libtracer_test_warnings(tlv_children_test)
 add_test(NAME tlv_children COMMAND tlv_children_test)
+set_tests_properties(tlv_children PROPERTIES LABELS core)
 
 if(LIBTRACER_NET_PLANE)
     # #739 — subscribe_toward: a local producer bound toward a mount-path target through
@@ -864,9 +891,10 @@ if(LIBTRACER_NET_PLANE)
     # A terminus op made inside a retire is refused, by PAIR and by NAME: the access check
     # tests the vertex's registration again after reading its ACEs (a TSan vehicle too).
     add_executable(terminus_retire_race_test terminus_retire_race_test.cpp)
-    target_link_libraries(terminus_retire_race_test PRIVATE libtracer)
+    target_link_libraries(terminus_retire_race_test PRIVATE libtracer_core)
     libtracer_test_warnings(terminus_retire_race_test)
     add_test(NAME terminus_retire_race COMMAND terminus_retire_race_test)
+    set_tests_properties(terminus_retire_race PROPERTIES LABELS core)
 endif()
 
 if(LIBTRACER_NET_PLANE)
@@ -960,16 +988,18 @@ add_test(NAME substrate COMMAND substrate_test)
 # The source-backed mem_backend_t wrapper's block contract (#873 phase 3): ONE block per
 # segment, sized reclaim, aligned payload, null-on-refusal.
 add_executable(mem_source_backend_test mem_source_backend_test.cpp)
-target_link_libraries(mem_source_backend_test PRIVATE libtracer)
+target_link_libraries(mem_source_backend_test PRIVATE libtracer_core)
 libtracer_test_warnings(mem_source_backend_test)
 add_test(NAME mem_source_backend COMMAND mem_source_backend_test)
+set_tests_properties(mem_source_backend PROPERTIES LABELS core)
 
 # The placement module's request sizes (#1768, #1775): a counting allocator and a counting
 # source pin the bytes each segment asks for, either side of every size-class boundary.
 add_executable(placement_request_size_test placement_request_size_test.cpp)
-target_link_libraries(placement_request_size_test PRIVATE libtracer)
+target_link_libraries(placement_request_size_test PRIVATE libtracer_core)
 libtracer_test_warnings(placement_request_size_test)
 add_test(NAME placement_request_size COMMAND placement_request_size_test)
+set_tests_properties(placement_request_size PROPERTIES LABELS core)
 
 # #1777: the size-classed slab pool and the host default root — classes, cap release, trim,
 # the refusal census, whole-slab-only platform requests, and concurrent writers (tsan lane).
@@ -981,16 +1011,18 @@ add_test(NAME slab_pool COMMAND slab_pool_test)
 # The MCU default root (#1783): the static arena and its size-classed sub-pools, over a local
 # region (a host build's default root is the slab pool, so the arena is tested directly).
 add_executable(mem_arena_test mem_arena_test.cpp)
-target_link_libraries(mem_arena_test PRIVATE libtracer)
+target_link_libraries(mem_arena_test PRIVATE libtracer_core)
 libtracer_test_warnings(mem_arena_test)
 add_test(NAME mem_arena COMMAND mem_arena_test)
+set_tests_properties(mem_arena PROPERTIES LABELS core)
 
 # vertex_t verb interface — a BARE vertex (no graph_t): store/LKV, STREAM ring trim +
 # drain cursor, await wake, edge snapshot under concurrent add, ACL verbs.
 add_executable(vertex_test vertex_test.cpp)
-target_link_libraries(vertex_test PRIVATE libtracer)
+target_link_libraries(vertex_test PRIVATE libtracer_core)
 libtracer_test_warnings(vertex_test)
 add_test(NAME vertex COMMAND vertex_test)
+set_tests_properties(vertex PROPERTIES LABELS core)
 
 # M3 — L4 graph-runtime harness (single-threaded checks + multithreaded stress).
 # The vertex RAM-diet regression gate (#361): compile-time sizeof(vertex_t) ceilings
@@ -1017,9 +1049,10 @@ add_test(NAME read_fork COMMAND read_fork_test)
 # ones: contract, ownership across a replace, reclamation, concurrent read/write,
 # the parked-set bound ADR-0069 §2 chose hazard for, and the exhausted registry.
 add_executable(lkv_slot_test lkv_slot_test.cpp)
-target_link_libraries(lkv_slot_test PRIVATE libtracer Threads::Threads)
+target_link_libraries(lkv_slot_test PRIVATE libtracer_core Threads::Threads)
 libtracer_test_warnings(lkv_slot_test)
 add_test(NAME lkv_slot COMMAND lkv_slot_test)
+set_tests_properties(lkv_slot PROPERTIES LABELS core)
 # #1782 — the hazard node class and its slab source survive static destruction: nodes returned
 # after the library's statics are torn down still release slabs through a live source. The test
 # compiles its OWN copy of the node-class TU at -O0, which shadows the archive member: an
@@ -1029,9 +1062,10 @@ add_test(NAME lkv_slot COMMAND lkv_slot_test)
 add_executable(lkv_node_class_exit_test lkv_node_class_exit_test.cpp
                                         ${CMAKE_CURRENT_SOURCE_DIR}/../src/lkv_node_pool.cpp)
 target_compile_options(lkv_node_class_exit_test PRIVATE -O0 -fno-lifetime-dse)
-target_link_libraries(lkv_node_class_exit_test PRIVATE libtracer)
+target_link_libraries(lkv_node_class_exit_test PRIVATE libtracer_core)
 libtracer_test_warnings(lkv_node_class_exit_test)
 add_test(NAME lkv_node_class_exit COMMAND lkv_node_class_exit_test)
+set_tests_properties(lkv_node_class_exit PROPERTIES LABELS core)
 set_property(TEST lkv_node_class_exit PROPERTY PASS_REGULAR_EXPRESSION
              "returned the held nodes after static destruction: ok")
 
@@ -1039,18 +1073,20 @@ set_property(TEST lkv_node_class_exit PROPERTY PASS_REGULAR_EXPRESSION
 # vertex's injected source; the slot is one word. Pins the block and vertex shapes, the
 # handle's reference discipline, one-draw-per-write, and refusal-as-BACKPRESSURE.
 add_executable(value_test value_test.cpp)
-target_link_libraries(value_test PRIVATE libtracer Threads::Threads)
+target_link_libraries(value_test PRIVATE libtracer_core Threads::Threads)
 libtracer_test_warnings(value_test)
 add_test(NAME value COMMAND value_test)
+set_tests_properties(value PROPERTIES LABELS core)
 
 # RFC-0028 slice 4 — target adopt: a subscription's target leg takes a reference on the
 # published block instead of minting its own, so K stored targets cost one block per publish.
 # Pins identity, the admission filter on the shared block, a STREAM target's ring, and the two
 # shapes that still clone (caller-owned storage, a HANDLER target).
 add_executable(target_adopt_test target_adopt_test.cpp)
-target_link_libraries(target_adopt_test PRIVATE libtracer)
+target_link_libraries(target_adopt_test PRIVATE libtracer_core)
 libtracer_test_warnings(target_adopt_test)
 add_test(NAME target_adopt COMMAND target_adopt_test)
+set_tests_properties(target_adopt PROPERTIES LABELS core)
 
 # RFC-0028 slice 6 — retention_t { NONE, LAST, N } per vertex and per app field (D4): a `wo`
 # field stores nothing (its write reaches the seam, `values` is never allocated); a NONE value
@@ -1083,7 +1119,7 @@ target_compile_definitions(inline_fanout_test PRIVATE EXPECT_INLINE_FANOUT=8)
 libtracer_test_warnings(inline_fanout_test)
 add_test(NAME inline_fanout COMMAND inline_fanout_test)
 
-add_library(libtracer_narrow_fanout STATIC ${LIBTRACER_SOURCES_REQUIRED})
+add_library(libtracer_narrow_fanout STATIC ${LIBTRACER_SOURCES_CORE} ${LIBTRACER_SOURCES_LINKS_BASE})
 target_include_directories(libtracer_narrow_fanout BEFORE PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/narrow_fanout)
 target_include_directories(libtracer_narrow_fanout PUBLIC
@@ -1153,9 +1189,10 @@ add_test(NAME graph_seam_refusal COMMAND graph_seam_refusal_test)
 # ADR-0060 §2 thread-safe pool value_backend: concurrent alloc + cross-thread reclaim
 # (the tsan job in core-ci.yml builds this with -fsanitize=thread and runs it).
 add_executable(mem_sync_pool_test mem_sync_pool_test.cpp)
-target_link_libraries(mem_sync_pool_test PRIVATE libtracer)
+target_link_libraries(mem_sync_pool_test PRIVATE libtracer_core)
 libtracer_test_warnings(mem_sync_pool_test)
 add_test(NAME mem_sync_pool COMMAND mem_sync_pool_test)
+set_tests_properties(mem_sync_pool PROPERTIES LABELS core)
 
 # #770 — the synchronisation POLICY seam of mem::synchronized_pool_t: the injected
 # critical section is taken on every alloc/destroy, no slot is handed to two live
@@ -1171,9 +1208,10 @@ add_test(NAME mem_sync_pool COMMAND mem_sync_pool_test)
 # The ablated build dies on the corruption (typically SIGSEGV in the mangled free list
 # before the counters even print); the unablated build reports OK.
 add_executable(mem_sync_policy_test mem_sync_policy_test.cpp)
-target_link_libraries(mem_sync_policy_test PRIVATE libtracer)
+target_link_libraries(mem_sync_policy_test PRIVATE libtracer_core)
 libtracer_test_warnings(mem_sync_policy_test)
 add_test(NAME mem_sync_policy COMMAND mem_sync_policy_test)
+set_tests_properties(mem_sync_policy PROPERTIES LABELS core)
 
 # RFC-0008 Amendment 2 (#1506) — the non-retaining-vertex contract: `await` serves the
 # role-dispatched read, and `assign` / `propagate` refuse by value at a vertex that retains
@@ -1194,9 +1232,10 @@ add_test(NAME declaration_churn COMMAND declaration_churn_test)
 # #2032 — the two-sided sequence latch the declaration nodes publish through, under a tight
 # publish/read hammer, with an unlatched control arm that proves the hammer can see a tear.
 add_executable(seq_latch_test seq_latch_test.cpp)
-target_link_libraries(seq_latch_test PRIVATE libtracer)
+target_link_libraries(seq_latch_test PRIVATE libtracer_core)
 libtracer_test_warnings(seq_latch_test)
 add_test(NAME seq_latch COMMAND seq_latch_test)
+set_tests_properties(seq_latch PROPERTIES LABELS core)
 
 add_executable(nonretaining_contract_test nonretaining_contract_test.cpp)
 target_link_libraries(nonretaining_contract_test PRIVATE libtracer)
@@ -1279,7 +1318,7 @@ if(LIBTRACER_NET_PLANE)
     # The default build's half (an undeclared vertex follows the trait) is op_resolve_test's.
     foreach(_root IN ITEMS 0 1 2)
         add_library(libtracer_copy_default_${_root} STATIC
-            ${LIBTRACER_SOURCES_REQUIRED} ${LIBTRACER_SOURCES_NET_PLANE})
+            ${LIBTRACER_SOURCES_CORE} ${LIBTRACER_SOURCES_LINKS_BASE} ${LIBTRACER_SOURCES_CORE_NET_PLANE} ${LIBTRACER_SOURCES_NET_PLANE_LINK})
         target_include_directories(libtracer_copy_default_${_root} BEFORE PUBLIC
             ${CMAKE_CURRENT_SOURCE_DIR}/copy_default)
         target_include_directories(libtracer_copy_default_${_root} PUBLIC
@@ -1383,9 +1422,10 @@ if(LIBTRACER_NET_PLANE)
     # Deliberately its own file: edge_eviction_test.cpp stays UNMODIFIED by the carry, and
     # that it does is half the evidence that the name doors did not move.
     add_executable(link_token_carry_test link_token_carry_test.cpp)
-    target_link_libraries(link_token_carry_test PRIVATE libtracer Threads::Threads)
+    target_link_libraries(link_token_carry_test PRIVATE libtracer_core Threads::Threads)
     libtracer_test_warnings(link_token_carry_test)
     add_test(NAME link_token_carry COMMAND link_token_carry_test)
+    set_tests_properties(link_token_carry PROPERTIES LABELS core)
 
     # The application's door that clears the subscription edges whose holder no longer has
     # READ (graph_t::expire_subscriptions): a leased grant that has passed, an :acl write that
@@ -1612,7 +1652,7 @@ using config_t = listed_wait_config_t;
 
 }  // namespace tr::graph
 ")
-    add_library(libtracer_listed_wait STATIC ${LIBTRACER_SOURCES_REQUIRED}
+    add_library(libtracer_listed_wait STATIC ${LIBTRACER_SOURCES_CORE} ${LIBTRACER_SOURCES_LINKS_BASE}
         ${LIBTRACER_SOURCES_POSIX_ENDPOINT} ${LIBTRACER_SOURCES_TRANSPORT_TCP}
         ${LIBTRACER_SOURCES_TRANSPORT_UDP} ${LIBTRACER_SOURCES_WAIT_POLL}
         ${LIBTRACER_SOURCES_SOCKET_SEND_POSIX})
@@ -1922,9 +1962,10 @@ endif()
 # park, a spurious or same-stripe wake re-sleeps, colliding words wake apart, and a wake after
 # the word is freed (the TSan leg of the teardown drain).
 add_executable(park_test park_test.cpp)
-target_link_libraries(park_test PRIVATE libtracer)
+target_link_libraries(park_test PRIVATE libtracer_core)
 libtracer_test_warnings(park_test)
 add_test(NAME park COMMAND park_test)
+set_tests_properties(park PROPERTIES LABELS core)
 set_tests_properties(park PROPERTIES TIMEOUT 120)
 
 if(LIBTRACER_NET_PLANE)
@@ -2045,9 +2086,10 @@ add_test(NAME pool_only_dispatch COMMAND pool_only_dispatch_test)
 # vector's own reserve), so it links the library like any other consumer but its
 # replacement operators bind process-wide. Threads: the race leg.
 add_executable(try_grow_race_test try_grow_race_test.cpp)
-target_link_libraries(try_grow_race_test PRIVATE libtracer Threads::Threads)
+target_link_libraries(try_grow_race_test PRIVATE libtracer_core Threads::Threads)
 libtracer_test_warnings(try_grow_race_test)
 add_test(NAME try_grow_race COMMAND try_grow_race_test)
+set_tests_properties(try_grow_race PROPERTIES LABELS core)
 
 # ADR-0043 Phase A — the libtracer_quic MODULE harness (a consumer that talks QUIC
 # links the module target; nothing quic-related exists in a default configure):
@@ -2122,9 +2164,10 @@ endif()
 # here reports its verdict THROUGH that header, so a runner that stopped counting would
 # turn the whole suite green at once and no other target could see it.
 add_executable(test_support_test test_support_test.cpp)
-target_link_libraries(test_support_test PRIVATE libtracer Threads::Threads)
+target_link_libraries(test_support_test PRIVATE libtracer_core Threads::Threads)
 libtracer_test_warnings(test_support_test)
 add_test(NAME test_support COMMAND test_support_test)
+set_tests_properties(test_support PROPERTIES LABELS core)
 
 # #1158 — the spin-pool guard. Not an executable: what is under test is that a build is
 # REJECTED, so the check (cmake/spin_pool_guard.cmake) drives the compiler over one probe TU
@@ -2181,15 +2224,17 @@ if(LIBTRACER_NET_PLANE AND LIBTRACER_TRANSPORT_TCP)
     # RFC-0029 S1: a PAIR-spelled hop or session delivery is authorized at the mount it
     # crosses, as the NAME spelling is — in-memory links, one call stack.
     add_executable(pair_hop_acl_test pair_hop_acl_test.cpp)
-    target_link_libraries(pair_hop_acl_test PRIVATE libtracer)
+    target_link_libraries(pair_hop_acl_test PRIVATE libtracer_core)
     libtracer_test_warnings(pair_hop_acl_test)
     add_test(NAME pair_hop_acl COMMAND pair_hop_acl_test)
+    set_tests_properties(pair_hop_acl PROPERTIES LABELS core)
     # #1939: the PAIR arm takes no graph lock — a hop forwards while a registration holds the
     # map lock, and stays correct (and race-free under TSan) while the vertex index grows.
     add_executable(pair_hop_lock_free_test pair_hop_lock_free_test.cpp)
-    target_link_libraries(pair_hop_lock_free_test PRIVATE libtracer Threads::Threads)
+    target_link_libraries(pair_hop_lock_free_test PRIVATE libtracer_core Threads::Threads)
     libtracer_test_warnings(pair_hop_lock_free_test)
     add_test(NAME pair_hop_lock_free COMMAND pair_hop_lock_free_test)
+    set_tests_properties(pair_hop_lock_free PROPERTIES LABELS core)
 endif()
 
 # The #830 ablation: target_canonical_resolves() proves WHICH of dispatch_edge_target's two
@@ -2422,21 +2467,23 @@ add_test(NAME delivery_class_honour COMMAND delivery_class_honour_test)
 # byte-exactly against the emitter. Not module-gated: the
 # record is an L2/L3 codec concern and links no net-plane TU.
 add_executable(batch_test batch_test.cpp)
-target_link_libraries(batch_test PRIVATE libtracer)
+target_link_libraries(batch_test PRIVATE libtracer_core)
 libtracer_test_warnings(batch_test)
 add_test(NAME batch COMMAND batch_test)
+set_tests_properties(batch PROPERTIES LABELS core)
 
 # #2393 — the obvious caller of `batch_view_t::sample_time_ns` (test the optional view, then
 # dereference it behind the same short-circuit) compiles cleanly under -Werror. The gate is
 # the build: optimization is forced on because -Wmaybe-uninitialized only runs with it, so a
 # Debug configuration still exercises the warning. Not module-gated, like batch_test.
 add_executable(batch_caller_warnings_test batch_caller_warnings_test.cpp)
-target_link_libraries(batch_caller_warnings_test PRIVATE libtracer)
+target_link_libraries(batch_caller_warnings_test PRIVATE libtracer_core)
 libtracer_test_warnings(batch_caller_warnings_test)
 if(NOT MSVC)
     target_compile_options(batch_caller_warnings_test PRIVATE -O2 -Werror)
 endif()
 add_test(NAME batch_caller_warnings COMMAND batch_caller_warnings_test)
+set_tests_properties(batch_caller_warnings PROPERTIES LABELS core)
 
 # #1583 — the #873 phase-3 READ-BACK encoders. `folded_read_backend_test` pins the `:children`
 # FOLD and `graph_value_backend_test` the write-path flatten; the other ten `view::over_bytes`
@@ -2502,9 +2549,10 @@ endif()
 # one CPU: two SCHED_FIFO threads pinned together, the RTOS hazard reproduced on the host. Needs
 # CAP_SYS_NICE and two CPUs; without them it exits 77 and ctest reports it SKIPPED, never passed.
 add_executable(lkv_slot_inversion_test lkv_slot_inversion_test.cpp)
-target_link_libraries(lkv_slot_inversion_test PRIVATE libtracer Threads::Threads)
+target_link_libraries(lkv_slot_inversion_test PRIVATE libtracer_core Threads::Threads)
 libtracer_test_warnings(lkv_slot_inversion_test)
 add_test(NAME lkv_slot_inversion COMMAND lkv_slot_inversion_test)
+set_tests_properties(lkv_slot_inversion PROPERTIES LABELS core)
 set_property(TEST lkv_slot_inversion PROPERTY SKIP_RETURN_CODE 77)
 
 # #1618 — the slot twin of the spin_pool_guard check. Every LKV slot policy declares
@@ -2557,9 +2605,10 @@ libtracer_configure_tripwire(lkv_slot_removed
 # #1716: the host guard sized from kCacheLineBytes and kGuardStripes — the default keeps the
 # 4 KB table, a smaller config shrinks it, and packed stripes still exclude under contention.
 add_executable(guard_sizing_test guard_sizing_test.cpp)
-target_link_libraries(guard_sizing_test PRIVATE libtracer)
+target_link_libraries(guard_sizing_test PRIVATE libtracer_core)
 libtracer_test_warnings(guard_sizing_test)
 add_test(NAME guard_sizing COMMAND guard_sizing_test)
+set_tests_properties(guard_sizing PROPERTIES LABELS core)
 
 # #830's ablation reads a counter a lean build compiles out (#1664): under a CI leg's own
 # fragment it exits 77, reported SKIPPED rather than passed.
@@ -2576,16 +2625,18 @@ add_test(NAME instrument_counters COMMAND instrument_counters_test)
 # #1670 — kBusLinks / kSelfHealLinks are lean by default; the test build opts in through its
 # preset, and this pins the default itself (it fails on any build whose default carries either).
 add_executable(lean_link_defaults_test lean_link_defaults_test.cpp)
-target_link_libraries(lean_link_defaults_test PRIVATE libtracer)
+target_link_libraries(lean_link_defaults_test PRIVATE libtracer_core)
 libtracer_test_warnings(lean_link_defaults_test)
 add_test(NAME lean_link_defaults COMMAND lean_link_defaults_test)
+set_tests_properties(lean_link_defaults PROPERTIES LABELS core)
 
 # #1810 — each core-ci leg states the LKV slot, reclamation policy and ACL policy its name
 # carries (LT_EXPECT_* in the environment); this fails a leg whose fragment bound anything else.
 add_executable(config_binding_test config_binding_test.cpp)
-target_link_libraries(config_binding_test PRIVATE libtracer)
+target_link_libraries(config_binding_test PRIVATE libtracer_core)
 libtracer_test_warnings(config_binding_test)
 add_test(NAME config_binding COMMAND config_binding_test)
+set_tests_properties(config_binding PROPERTIES LABELS core)
 
 # #2127 — `reclaim_local_t` is withdrawn: a fragment that still binds it must be refused, and
 # refused with the migration note rather than with whatever error a missing definition causes.
@@ -2610,9 +2661,10 @@ add_test(NAME stream_admit_one_lock COMMAND stream_admit_one_lock_test)
 # test build opts in through its preset, and this exercises whichever arm the build binds. It also
 # pins rmw_counter_t's preset behind its test door.
 add_executable(fault_injection_trait_test fault_injection_trait_test.cpp)
-target_link_libraries(fault_injection_trait_test PRIVATE libtracer)
+target_link_libraries(fault_injection_trait_test PRIVATE libtracer_core)
 libtracer_test_warnings(fault_injection_trait_test)
 add_test(NAME fault_injection_trait COMMAND fault_injection_trait_test)
+set_tests_properties(fault_injection_trait PROPERTIES LABELS core)
 
 # #1912 — a path-target edge's key lives on the graph's table source.
 add_executable(target_key_seam_test target_key_seam_test.cpp)
@@ -2732,6 +2784,20 @@ if(TARGET libtracer_noise)
         endif()
     endforeach()
 endif()
+
+# The core module's own tests (#3251): every test executable that links `libtracer_core` and
+# not the library around it. `cmake --build <dir> --target libtracer_core_tests` builds core and
+# these alone, and `ctest -L core` runs them, which is how CI proves core builds and passes
+# with no link or platform module present.
+get_property(_libtracer_dir_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
+set(_libtracer_core_tests "")
+foreach(_t IN LISTS _libtracer_dir_targets)
+    get_target_property(_libs ${_t} LINK_LIBRARIES)
+    if(_libs AND "libtracer_core" IN_LIST _libs AND NOT "libtracer" IN_LIST _libs)
+        list(APPEND _libtracer_core_tests ${_t})
+    endif()
+endforeach()
+add_custom_target(libtracer_core_tests DEPENDS ${_libtracer_core_tests})
 
 # #2599: every test above without its own TIMEOUT gets the default (cpp/core/CMakeLists.txt). Keep
 # this the last line, so a test added later picks it up.

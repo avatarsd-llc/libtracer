@@ -27,7 +27,7 @@
 #include <cstdio>
 #include <thread>
 
-#include "libtracer/wait.hpp"
+#include "libtracer/core/wait.hpp"
 #include "test_support.hpp"
 
 /** @brief The waits that came back interrupted by a signal. */

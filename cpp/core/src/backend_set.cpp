@@ -26,13 +26,13 @@
 #include <cstring>
 #include <span>
 
-#include "libtracer/backend.hpp"
-#include "libtracer/mem_pool.hpp"
-#include "libtracer/segment.hpp"
+#include "libtracer/core/backend.hpp"
+#include "libtracer/core/mem_pool.hpp"
+#include "libtracer/core/segment.hpp"
 
 #ifndef LIBTRACER_BACKEND_SET_POOL_ONLY
-#include "libtracer/mem_borrowed.hpp"
-#include "libtracer/mem_heap.hpp"
+#include "libtracer/core/mem_borrowed.hpp"
+#include "libtracer/core/mem_heap.hpp"
 #endif
 
 namespace tr::mem {

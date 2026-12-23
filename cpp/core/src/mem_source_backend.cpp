@@ -13,12 +13,12 @@
  * `tr::view::segment_ptr_t::reset` into `graph_t::dispatch_edge_remote` and grew that pinned
  * symbol by 32 B. Bisected against `cpp/bench/symbol_ratchet.json`.
  */
-#include "libtracer/mem_source_backend.hpp"
+#include "libtracer/core/mem_source_backend.hpp"
 
 #include <cstddef>
 #include <new>
 
-#include "libtracer/placement.hpp"
+#include "libtracer/core/placement.hpp"
 
 namespace tr::mem {
 

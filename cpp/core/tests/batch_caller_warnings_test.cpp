@@ -29,7 +29,7 @@
 #include <span>
 #include <vector>
 
-#include "libtracer/batch.hpp"
+#include "libtracer/core/batch.hpp"
 
 namespace {
 

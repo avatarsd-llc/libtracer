@@ -94,7 +94,7 @@
 #include <thread>
 #include <vector>
 
-#include "libtracer/mem_heap.hpp"
+#include "libtracer/core/mem_heap.hpp"
 #include "libtracer/transport_webtransport.hpp"
 #include "test_support.hpp"
 

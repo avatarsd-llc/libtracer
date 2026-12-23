@@ -32,9 +32,9 @@
 #include <vector>
 
 #include "fwd_frame_builder.hpp"
-#include "libtracer/byteorder.hpp"
-#include "libtracer/fwd_router.hpp"
-#include "libtracer/tlv_emit.hpp"
+#include "libtracer/core/byteorder.hpp"
+#include "libtracer/core/fwd_router.hpp"
+#include "libtracer/core/tlv_emit.hpp"
 #include "libtracer/tracer.hpp"
 #if defined(LIBTRACER_TEST_HAS_TCP)
 #include "libtracer/transport_tcp.hpp"

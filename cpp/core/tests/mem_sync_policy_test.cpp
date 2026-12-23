@@ -41,12 +41,12 @@
 #include <thread>
 #include <vector>
 
-#include "libtracer/guard.hpp"
-#include "libtracer/guard_mutex.hpp"
-#include "libtracer/mem_pool.hpp"
-#include "libtracer/mem_source.hpp"
-#include "libtracer/mem_source_sync.hpp"
-#include "libtracer/segment.hpp"
+#include "libtracer/core/guard.hpp"
+#include "libtracer/core/guard_mutex.hpp"
+#include "libtracer/core/mem_pool.hpp"
+#include "libtracer/core/mem_source.hpp"
+#include "libtracer/core/mem_source_sync.hpp"
+#include "libtracer/core/segment.hpp"
 #include "test_support.hpp"
 
 namespace {

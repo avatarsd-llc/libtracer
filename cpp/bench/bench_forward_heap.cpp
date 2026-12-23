@@ -91,15 +91,15 @@
 #include "exact_rows.hpp"
 #include "heap_probe.hpp"
 #include "instr_count.hpp"
-#include "libtracer/fwd_router.hpp"
-#include "libtracer/graph.hpp"
-#include "libtracer/mem_pool.hpp"
-#include "libtracer/mem_source.hpp"
-#include "libtracer/mem_source_backend.hpp"
-#include "libtracer/rope.hpp"
-#include "libtracer/tlv_emit.hpp"
+#include "libtracer/core/fwd_router.hpp"
+#include "libtracer/core/graph.hpp"
+#include "libtracer/core/mem_pool.hpp"
+#include "libtracer/core/mem_source.hpp"
+#include "libtracer/core/mem_source_backend.hpp"
+#include "libtracer/core/rope.hpp"
+#include "libtracer/core/tlv_emit.hpp"
+#include "libtracer/core/transport.hpp"
 #include "libtracer/tracer.hpp"
-#include "libtracer/transport.hpp"
 
 // --- the counting allocator override (all variants) --------------------------
 

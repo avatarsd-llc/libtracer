@@ -35,11 +35,11 @@
 #include <utility>
 #include <vector>
 
-#include "libtracer/op_resolve.hpp"
-#include "libtracer/packed_path.hpp"
-#include "libtracer/path_pair.hpp"
-#include "libtracer/path_ref.hpp"
-#include "libtracer/tlv_emit.hpp"
+#include "libtracer/core/op_resolve.hpp"
+#include "libtracer/core/packed_path.hpp"
+#include "libtracer/core/path_pair.hpp"
+#include "libtracer/core/path_ref.hpp"
+#include "libtracer/core/tlv_emit.hpp"
 #if defined(LIBTRACER_NOISE_CRYPTO_OPENSSL) || defined(LIBTRACER_NOISE_CRYPTO_SODIUM) || \
     defined(LIBTRACER_NOISE_CRYPTO_PSA)
 #include "libtracer/security_noise.hpp"

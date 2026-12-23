@@ -22,7 +22,7 @@
 #include <thread>
 #include <utility>
 
-#include "libtracer/graph.hpp"
+#include "libtracer/core/graph.hpp"
 
 namespace tr::testing {
 

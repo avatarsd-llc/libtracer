@@ -60,10 +60,10 @@
 #include <vector>
 
 #include "fwd_frame_builder.hpp"
-#include "libtracer/fwd_router.hpp"
-#include "libtracer/iov_table.hpp"
-#include "libtracer/mem_source.hpp"
-#include "libtracer/tlv_emit.hpp"
+#include "libtracer/core/fwd_router.hpp"
+#include "libtracer/core/iov_table.hpp"
+#include "libtracer/core/mem_source.hpp"
+#include "libtracer/core/tlv_emit.hpp"
 #include "libtracer/tracer.hpp"
 #include "test_support.hpp"
 #include "test_values.hpp"

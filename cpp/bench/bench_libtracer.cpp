@@ -40,12 +40,12 @@
 #include "bench_process.hpp"
 #include "delivery_count.hpp"
 #include "inproc_staged.hpp"
-#include "libtracer/mem_heap.hpp"
-#include "libtracer/mem_pool.hpp"
-#include "libtracer/mem_slab_pool.hpp"
-#include "libtracer/mem_source.hpp"
-#include "libtracer/rope.hpp"
-#include "libtracer/security_acl.hpp"
+#include "libtracer/core/mem_heap.hpp"
+#include "libtracer/core/mem_pool.hpp"
+#include "libtracer/core/mem_slab_pool.hpp"
+#include "libtracer/core/mem_source.hpp"
+#include "libtracer/core/rope.hpp"
+#include "libtracer/core/security_acl.hpp"
 #include "libtracer/tracer.hpp"
 
 using namespace bench;

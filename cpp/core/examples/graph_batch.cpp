@@ -51,7 +51,7 @@
 #include <utility>
 #include <vector>
 
-#include "libtracer/batch.hpp"
+#include "libtracer/core/batch.hpp"
 #include "libtracer/tracer.hpp"
 
 namespace {

@@ -10,7 +10,7 @@
  * SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
  */
 
-#include "libtracer/tlv_view.hpp"
+#include "libtracer/core/tlv_view.hpp"
 
 #include <algorithm>
 #include <cstddef>
@@ -20,10 +20,10 @@
 #include <string_view>
 #include <vector>
 
-#include "libtracer/frame.hpp"
-#include "libtracer/mem_borrowed.hpp"
-#include "libtracer/rope.hpp"
-#include "libtracer/view.hpp"
+#include "libtracer/core/frame.hpp"
+#include "libtracer/core/mem_borrowed.hpp"
+#include "libtracer/core/rope.hpp"
+#include "libtracer/core/view.hpp"
 #include "test_support.hpp"
 #include "tlv_tree.hpp"  // host-only owning tree (#1829)
 

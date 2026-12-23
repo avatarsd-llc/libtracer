@@ -37,7 +37,7 @@ namespace std {
 int rand() noexcept;
 }  // namespace std
 
-#include "libtracer/qsbr.hpp"
+#include "libtracer/core/qsbr.hpp"
 
 #ifndef BRACKETS
 #define BRACKETS 1

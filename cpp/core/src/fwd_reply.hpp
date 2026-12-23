@@ -32,13 +32,13 @@
 #include <span>
 #include <utility>
 
-#include "libtracer/byteorder.hpp"
-#include "libtracer/frame.hpp"
-#include "libtracer/mem_heap.hpp"
-#include "libtracer/op_resolve.hpp"
-#include "libtracer/rope.hpp"
-#include "libtracer/status.hpp"
-#include "libtracer/tlv.hpp"
+#include "libtracer/core/byteorder.hpp"
+#include "libtracer/core/frame.hpp"
+#include "libtracer/core/mem_heap.hpp"
+#include "libtracer/core/op_resolve.hpp"
+#include "libtracer/core/rope.hpp"
+#include "libtracer/core/status.hpp"
+#include "libtracer/core/tlv.hpp"
 
 /**
  * @file

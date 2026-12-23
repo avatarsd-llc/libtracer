@@ -79,7 +79,7 @@ shared vectors.
 The three cores exist:
 
 - **C++** — `cpp/core/`, the golden reference. Its wire grammar is consolidated in
-  `cpp/core/include/libtracer/grammar.hpp` per
+  `cpp/core/include/libtracer/core/grammar.hpp` per
   `docs/adr/0048-one-wire-grammar-chunk-cursor-rope-aware-decode.md`.
 - **Rust** — `rust/`. `rust/Cargo.toml` is sixteen lines long and has
   **no `[dependencies]` section at all**; `rust/src/lib.rs` opens `#![no_std]`
@@ -148,7 +148,7 @@ sizes it, via `.github/workflows/footprint-cortexm0.yml`.
 
 ### A.6 — Heterogeneous memory is in the model, not bolted on
 
-`cpp/core/include/libtracer/backend.hpp` carries `io_dir_t` (`CPU_TO_DEVICE` /
+`cpp/core/include/libtracer/core/backend.hpp` carries `io_dir_t` (`CPU_TO_DEVICE` /
 `DEVICE_TO_CPU`), the `before_io` / `after_io` cache hooks, and a `transfer()` seam;
 `cpp/core/include/libtracer/mem_cuda.hpp` is a real backend behind it.
 `docs/adr/0024-mem-cuda-gpu-backend-heterogeneous-rope.md` rules that framing stays
@@ -263,7 +263,7 @@ and do not touch the C++ core via wasi-sdk until the Rust route has proven the C
 sets the direction: authentication is ordinary graph reads and writes over the existing
 pluggable-subject seam — the resolver the ADR calls `subject_resolver_t`, which the header
 now spells `subject_lookup_fn_t` (the token written into caller storage), in
-`cpp/core/include/libtracer/graph.hpp`; **core takes zero crypto**; identity is
+`cpp/core/include/libtracer/core/graph.hpp`; **core takes zero crypto**; identity is
 per-hop raw ed25519 with trust-on-first-use; link confidentiality comes from TLS 1.3 on
 QUIC/WebTransport or, for plaintext MCU links, a Noise-pattern channel in the catalog's
 `security_noise` slot. X.509 and end-to-end multi-hop identity are rejected outright.
@@ -337,7 +337,7 @@ it. §E removed it, arguing that moving a dead field is worse than deleting it.
 the **subscription**: bits 0–1 `reliability`, 2–4 `priority`, bit 5
 `durability_request`, bits 6–15 reserved-MUST-be-zero. §A states the rule directly — "no
 magnitudes are packed", because a bit-width on a magnitude is a synthetic limit this
-project forbids. `cpp/core/include/libtracer/subscriber.hpp` repeats it at the point of
+project forbids. `cpp/core/include/libtracer/core/subscriber.hpp` repeats it at the point of
 definition: "A deadline or a queue bound added later is a magnitude and belongs in the
 subscription's cold half as a full-width field, never in these bits." The same header is
 candid that `reliability` and `priority` are today **stored and read back, awaiting the
@@ -405,7 +405,7 @@ shared time base to solve a per-subscription problem would be the expensive mist
 **What is missing.** The format is described three times in the tree, and none of the
 three is a machine-readable grammar:
 
-1. **An implementation grammar.** `cpp/core/include/libtracer/grammar.hpp` is, per
+1. **An implementation grammar.** `cpp/core/include/libtracer/core/grammar.hpp` is, per
    `docs/adr/0048-one-wire-grammar-chunk-cursor-rope-aware-decode.md`, "the one
    wire-grammar core" — type-`0x00` reject, reserved-bit reject, `LL` length width,
    trailer sizing, the two-span CRC, parsed and validated in one place behind a

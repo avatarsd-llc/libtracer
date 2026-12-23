@@ -48,7 +48,7 @@
 #include "../core/tests/pair_body.hpp"          // host-only PAIR element encoder
 #include "bench_common.hpp"
 #include "bench_process.hpp"
-#include "libtracer/tlv_emit.hpp"
+#include "libtracer/core/tlv_emit.hpp"
 #include "libtracer/tracer.hpp"
 #include "libtracer/transport_vertex.hpp"
 

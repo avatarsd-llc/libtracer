@@ -32,14 +32,14 @@ import check_doc_citations as cdc  # noqa: E402
 # particular that the longest-first alternation never truncates it onto a `.hpp` file.
 FILEMAP = {
     "graph.cpp": ["cpp/core/src/graph.cpp"],
-    "graph.hpp": ["cpp/core/include/libtracer/graph.hpp"],
-    "config.hpp.in": ["cpp/core/include/libtracer/config.hpp.in"],
+    "graph.hpp": ["cpp/core/include/libtracer/core/graph.hpp"],
+    "config.hpp.in": ["cpp/core/include/libtracer/core/config.hpp.in"],
     "app_main.cpp": ["examples/a/app_main.cpp", "examples/b/app_main.cpp"],
     "transport_ws.hpp": ["cpp/core/include/libtracer/transport_ws.hpp"],
 }
 
 GRAPH = "cpp/core/src/graph.cpp"
-GRAPH_HPP = "cpp/core/include/libtracer/graph.hpp"
+GRAPH_HPP = "cpp/core/include/libtracer/core/graph.hpp"
 
 
 def refused(text):
@@ -72,7 +72,7 @@ class LineCitationRefusalTest(unittest.TestCase):
                             f"{GRAPH}:1021")
 
     def test_the_template_is_refused_as_itself_not_truncated(self):
-        self.assert_refuses("`config.hpp.in:237`", "cpp/core/include/libtracer/config.hpp.in:237")
+        self.assert_refuses("`config.hpp.in:237`", "cpp/core/include/libtracer/core/config.hpp.in:237")
 
     def test_a_bare_continuation_is_refused_under_the_file_it_continues(self):
         self.assert_refuses("`graph.cpp:946` then `:304`", f"{GRAPH}:946", f"{GRAPH}:304")
@@ -184,10 +184,10 @@ class NonSourceDirTest(unittest.TestCase):
 
     def test_a_build_agent_copy_does_not_make_a_basename_ambiguous(self):
         m = self._tree_with(
-            "cpp/core/include/libtracer/config.hpp",
-            "build-agent/generated/include/libtracer/config.hpp",
+            "cpp/core/include/libtracer/core/config.hpp",
+            "build-agent/generated/include/libtracer/core/config.hpp",
         )
-        self.assertEqual(m["config.hpp"], ["cpp/core/include/libtracer/config.hpp"])
+        self.assertEqual(m["config.hpp"], ["cpp/core/include/libtracer/core/config.hpp"])
 
     def test_a_bench_agent_copy_does_not_make_a_basename_ambiguous(self):
         """The `bench-` half of NON_SOURCE_DIR_PREFIXES (#1050).
@@ -200,10 +200,10 @@ class NonSourceDirTest(unittest.TestCase):
         mechanized guard, and a real `bench-*` tree never exists in CI.
         """
         m = self._tree_with(
-            "cpp/core/include/libtracer/config.hpp",
-            "bench-agent/core/generated/include/libtracer/config.hpp",
+            "cpp/core/include/libtracer/core/config.hpp",
+            "bench-agent/core/generated/include/libtracer/core/config.hpp",
         )
-        self.assertEqual(m["config.hpp"], ["cpp/core/include/libtracer/config.hpp"])
+        self.assertEqual(m["config.hpp"], ["cpp/core/include/libtracer/core/config.hpp"])
 
     def test_a_genuine_second_copy_IS_still_ambiguous(self):
         """The exclusions must not be so broad that real ambiguity stops being reported."""

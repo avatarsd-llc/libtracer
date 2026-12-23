@@ -25,7 +25,7 @@
 #include <thread>
 #include <vector>
 
-#include "libtracer/qsbr.hpp"
+#include "libtracer/core/qsbr.hpp"
 #include "test_support.hpp"
 
 namespace {

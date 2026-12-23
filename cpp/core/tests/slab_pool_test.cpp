@@ -41,9 +41,9 @@
 #include <thread>
 #include <vector>
 
-#include "libtracer/mem_heap.hpp"
-#include "libtracer/mem_slab_pool.hpp"
-#include "libtracer/mem_source.hpp"
+#include "libtracer/core/mem_heap.hpp"
+#include "libtracer/core/mem_slab_pool.hpp"
+#include "libtracer/core/mem_source.hpp"
 #include "libtracer/tracer.hpp"
 #include "test_support.hpp"
 #include "test_values.hpp"

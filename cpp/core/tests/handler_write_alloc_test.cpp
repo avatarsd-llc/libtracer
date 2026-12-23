@@ -51,7 +51,7 @@
 #include <span>
 #include <vector>
 
-#include "libtracer/rope.hpp"
+#include "libtracer/core/rope.hpp"
 #include "libtracer/tracer.hpp"
 #include "test_support.hpp"
 

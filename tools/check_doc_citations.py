@@ -61,7 +61,7 @@ NON_SOURCE_DIRS = (
 )
 # ...and the same, for any `build-<something>` sibling. The exact name "build" is not the
 # only one that appears: this repo's agent workflow mandates `build-agent` (`.gitignore`
-# covers `build-*/`), and a generated `build-agent/generated/include/libtracer/config.hpp`
+# covers `build-*/`), and a generated `build-agent/generated/include/libtracer/core/config.hpp`
 # makes `config.hpp` an AMBIGUOUS basename, which the gate reports as stale citations that
 # do not exist. Green-vs-red then depended on whether someone had configured a build in the
 # tree, which is exactly the kind of environment-sensitivity a gate must not have.

@@ -30,7 +30,7 @@
  * a guard.
  */
 
-#include "libtracer/mem_source_pmr.hpp"
+#include "libtracer/core/mem_source_pmr.hpp"
 
 #include <array>
 #include <cstddef>
@@ -45,9 +45,9 @@
 
 #include "libtracer/can_framing.hpp"
 #include "libtracer/can_reassembly.hpp"
-#include "libtracer/mem_source.hpp"
-#include "libtracer/rope.hpp"
-#include "libtracer/view.hpp"
+#include "libtracer/core/mem_source.hpp"
+#include "libtracer/core/rope.hpp"
+#include "libtracer/core/view.hpp"
 #include "test_support.hpp"
 
 namespace {

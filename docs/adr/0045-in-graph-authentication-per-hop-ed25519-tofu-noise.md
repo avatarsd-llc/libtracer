@@ -6,7 +6,7 @@ Status: accepted (maintainer-ratified 2026-07-03, migration design grilling for 
 
 ## Context
 
-[ADR-0018](0018-access-control-authorization-pluggable-subject-token.md) pinned authorization (device-held `subject → rights`, enforced locally) and made the subject a **pluggable token**, explicitly deferring identity-provenance. The ACL core subset has since landed (`subject_resolver_t` / `subject_token_t` in `cpp/core/include/libtracer/graph.hpp`). The origin-firmware migration now forces the deferred half: the SPA logs into boards today via an HMAC challenge-response (the origin firmware's SEC-001), and that flow must survive the move to libtracer — without inventing a login *protocol*, and without dragging crypto into a core that runs on 16 KB-class devices.
+[ADR-0018](0018-access-control-authorization-pluggable-subject-token.md) pinned authorization (device-held `subject → rights`, enforced locally) and made the subject a **pluggable token**, explicitly deferring identity-provenance. The ACL core subset has since landed (`subject_resolver_t` / `subject_token_t` in `cpp/core/include/libtracer/core/graph.hpp`). The origin-firmware migration now forces the deferred half: the SPA logs into boards today via an HMAC challenge-response (the origin firmware's SEC-001), and that flow must survive the move to libtracer — without inventing a login *protocol*, and without dragging crypto into a core that runs on 16 KB-class devices.
 
 The question has three parts: *how* a connection authenticates (the mechanism's shape), *what* identity is (the credential model), and *where* confidentiality comes from (the link). Each got a ruling.
 

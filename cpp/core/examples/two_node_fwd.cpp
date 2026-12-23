@@ -34,9 +34,9 @@
 #include <string_view>
 #include <vector>
 
-#include "libtracer/fwd_router.hpp"
+#include "libtracer/core/fwd_router.hpp"
+#include "libtracer/core/tlv_emit.hpp"
 #include "libtracer/loopback.hpp"
-#include "libtracer/tlv_emit.hpp"
 #include "libtracer/tracer.hpp"
 
 namespace {

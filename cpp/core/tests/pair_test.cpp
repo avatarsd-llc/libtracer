@@ -11,17 +11,17 @@
  * ARE `tr::wire::pair_t`; the peer handle is the same eight bytes but stays a distinct type
  * that a vertex PAIR does not convert to.
  */
-#include "libtracer/pair.hpp"
+#include "libtracer/core/pair.hpp"
 
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <type_traits>
 
-#include "libtracer/path_pair.hpp"
-#include "libtracer/path_ref.hpp"
-#include "libtracer/peer_handle.hpp"
-#include "libtracer/vertex_handle.hpp"
+#include "libtracer/core/path_pair.hpp"
+#include "libtracer/core/path_ref.hpp"
+#include "libtracer/core/peer_handle.hpp"
+#include "libtracer/core/vertex_handle.hpp"
 #include "test_support.hpp"
 
 namespace {

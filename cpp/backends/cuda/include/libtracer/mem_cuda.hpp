@@ -24,8 +24,8 @@
 #include <cstddef>
 #include <span>
 
-#include "libtracer/backend.hpp"
-#include "libtracer/segment.hpp"
+#include "libtracer/core/backend.hpp"
+#include "libtracer/core/segment.hpp"
 
 /**
  * @file

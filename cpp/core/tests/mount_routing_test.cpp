@@ -30,9 +30,9 @@
 #include <vector>
 
 #include "fwd_frame_builder.hpp"
-#include "libtracer/fwd_frame_view.hpp"
-#include "libtracer/mem_source.hpp"
-#include "libtracer/tlv_emit.hpp"
+#include "libtracer/core/fwd_frame_view.hpp"
+#include "libtracer/core/mem_source.hpp"
+#include "libtracer/core/tlv_emit.hpp"
 #include "libtracer/tracer.hpp"
 #include "peer_link_by_name.hpp"
 #include "route_frame_builder.hpp"  // host-only frame builders (#1779)

@@ -28,7 +28,7 @@ named in its row above.
 | --- | --- | --- |
 | [`cpp/bench/bench_contention`](https://github.com/avatarsd-llc/libtracer/blob/main/cpp/bench/bench_contention.cpp) | the **machine** — what one shared cache line costs, libtracer absent | yes |
 | [`cpp/bench/bench_lkv_slot`](https://github.com/avatarsd-llc/libtracer/blob/main/cpp/bench/bench_lkv_slot.cpp) | model slot policies (`slot` mode) and the real `graph_t::read`/`write` shapes (`graph` mode) | yes |
-| the `has_registered_child` ablation | the ceiling a lock removal could reach | not committed; it short-circuits the fork check (`vertex_t::has_registered_child`, `cpp/core/include/libtracer/vertex.hpp:vertex_t::has_registered_child`, called from `cpp/core/src/graph.cpp:if (v->has_registered_child())`), which breaks the composed branch read |
+| the `has_registered_child` ablation | the ceiling a lock removal could reach | not committed; it short-circuits the fork check (`vertex_t::has_registered_child`, `cpp/core/include/libtracer/core/vertex.hpp:vertex_t::has_registered_child`, called from `cpp/core/src/graph.cpp:if (v->has_registered_child())`), which breaks the composed branch read |
 
 A `slot`-mode arm models a slot policy in isolation and is not the cost of any code path. The
 arms are named `model_*` in the source (`cpp/bench/bench_lkv_slot.cpp:model_sp_atomic_t`, `cpp/bench/bench_lkv_slot.cpp:model_hazard_t`, `cpp/bench/bench_lkv_slot.cpp:model_hazard_ref_t`) so that a model

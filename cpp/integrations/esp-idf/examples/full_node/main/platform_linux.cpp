@@ -15,7 +15,7 @@
  * chip TU picks the interrupt-disable one (ADR-0060 §2).
  */
 
-#include "libtracer/mem_pool.hpp"
+#include "libtracer/core/mem_pool.hpp"
 #include "platform.hpp"
 
 bool platform_bring_up() { return true; }

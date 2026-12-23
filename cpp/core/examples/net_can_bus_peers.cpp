@@ -57,7 +57,7 @@
 #include <vector>
 
 #include "libtracer/can_framing.hpp"
-#include "libtracer/peer_handle.hpp"
+#include "libtracer/core/peer_handle.hpp"
 #include "libtracer/transport_can.hpp"
 
 namespace {

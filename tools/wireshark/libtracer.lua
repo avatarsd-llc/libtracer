@@ -225,7 +225,7 @@ local function u32le(b, off)
   return b0 + b1 * 256 + b2 * 65536 + b3 * 16777216
 end
 -- Tolerant little-endian load of `min(len, width)` bytes: the Lua twin of
--- tr::detail::load_le (cpp/core/include/libtracer/byteorder.hpp:27), where a VALUE
+-- tr::detail::load_le (cpp/core/include/libtracer/core/byteorder.hpp:27), where a VALUE
 -- narrower than the target integer zero-extends instead of being rejected.
 -- Missing bytes (truncated capture) also read as zero.
 local function uxle(b, off, len, width)

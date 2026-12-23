@@ -23,7 +23,7 @@
 #include <utility>
 #include <vector>
 
-#include "libtracer/tlv_emit.hpp"
+#include "libtracer/core/tlv_emit.hpp"
 #include "libtracer/tracer.hpp"
 #include "test_support.hpp"
 #include "test_values.hpp"

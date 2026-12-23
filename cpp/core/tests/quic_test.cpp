@@ -45,11 +45,11 @@
 #include <vector>
 
 #include "fwd_frame_builder.hpp"
-#include "libtracer/byteorder.hpp"
-#include "libtracer/tlv_emit.hpp"
+#include "libtracer/core/byteorder.hpp"
+#include "libtracer/core/tlv_emit.hpp"
+#include "libtracer/core/wait.hpp"
 #include "libtracer/tracer.hpp"
 #include "libtracer/transport_quic.hpp"
-#include "libtracer/wait.hpp"
 #include "link_edge_log.hpp"
 #include "link_teardown_table.hpp"
 #include "test_support.hpp"

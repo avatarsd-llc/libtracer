@@ -31,7 +31,7 @@
 #include <vector>
 
 #include "graph_sinks.hpp"
-#include "libtracer/security_acl.hpp"
+#include "libtracer/core/security_acl.hpp"
 #include "libtracer/tracer.hpp"
 #include "test_support.hpp"
 #include "test_values.hpp"

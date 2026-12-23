@@ -39,7 +39,7 @@
 
 #include "bench_common.hpp"
 #include "bench_net.hpp"
-#include "libtracer/mem_poly_ptr.hpp"
+#include "libtracer/core/mem_poly_ptr.hpp"
 #include "libtracer/transport_tcp.hpp"
 #include "libtracer/transport_udp.hpp"
 #include "libtracer/transport_ws.hpp"

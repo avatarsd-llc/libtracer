@@ -32,7 +32,7 @@
 #include <vector>
 
 #include "bench_common.hpp"
-#include "libtracer/mem_borrowed.hpp"
+#include "libtracer/core/mem_borrowed.hpp"
 #include "libtracer/tracer.hpp"
 
 namespace {

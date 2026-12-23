@@ -27,8 +27,8 @@
 #include <vector>
 
 #include "fwd_frame_builder.hpp"
-#include "libtracer/fwd_router.hpp"
-#include "libtracer/tlv_emit.hpp"
+#include "libtracer/core/fwd_router.hpp"
+#include "libtracer/core/tlv_emit.hpp"
 #include "libtracer/tracer.hpp"
 #include "libtracer/transport_vertex.hpp"
 #include "test_support.hpp"

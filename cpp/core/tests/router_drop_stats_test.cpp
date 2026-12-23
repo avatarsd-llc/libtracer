@@ -41,8 +41,8 @@
 #include <vector>
 
 #include "fwd_frame_builder.hpp"
-#include "libtracer/byteorder.hpp"
-#include "libtracer/tlv_emit.hpp"
+#include "libtracer/core/byteorder.hpp"
+#include "libtracer/core/tlv_emit.hpp"
 #include "libtracer/tracer.hpp"
 #include "peer_link_by_name.hpp"
 #include "test_support.hpp"

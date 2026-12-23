@@ -35,7 +35,7 @@
  *      the producer counts only the resumed edge after it (#1622).
  */
 
-#include "libtracer/subscription_selector.hpp"
+#include "libtracer/core/subscription_selector.hpp"
 
 #include <algorithm>
 #include <array>
@@ -54,8 +54,8 @@
 #include <utility>
 #include <vector>
 
-#include "libtracer/frame.hpp"
-#include "libtracer/tlv_emit.hpp"
+#include "libtracer/core/frame.hpp"
+#include "libtracer/core/tlv_emit.hpp"
 #include "libtracer/tracer.hpp"
 #include "test_support.hpp"
 #include "test_values.hpp"

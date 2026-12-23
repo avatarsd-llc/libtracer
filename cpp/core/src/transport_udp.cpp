@@ -17,8 +17,8 @@
 #include <utility>
 #include <vector>
 
-#include "libtracer/config.hpp"
-#include "libtracer/iov_table.hpp"
+#include "libtracer/core/config.hpp"
+#include "libtracer/core/iov_table.hpp"
 #include "socket_send.hpp"
 
 namespace tr::net {

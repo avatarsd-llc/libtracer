@@ -13,13 +13,13 @@
  * register, a computation, a device command. The role is host state and appears on no wire:
  * a peer sees one address with `read`/`write`, exactly as for a stored value.
  *
- * Each seam is a `{fn, ctx}` hook (`libtracer/hook.hpp`): a captureless function and a
+ * Each seam is a `{fn, ctx}` hook (`libtracer/core/hook.hpp`): a captureless function and a
  * pointer to state the caller keeps alive for as long as the vertex is registered. `on_write`
  * receives the written value by reference — a handler that keeps it past the call takes
  * `tr::graph::value_ref_t::keep(value)`.
  *
  * The seam block is allocated on the PRESENCE of a handler, not on the role
- * (`cpp/core/include/libtracer/vertex.hpp`, `value_handlers_t`), so a `HANDLER` vertex
+ * (`cpp/core/include/libtracer/core/vertex.hpp`, `value_handlers_t`), so a `HANDLER` vertex
  * registered with an empty `handlers_t` allocates none.
  *
  * Runs under ctest as `example_graph_handler_vertex`; returns non-zero on any failed check.

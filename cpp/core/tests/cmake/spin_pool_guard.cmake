@@ -6,7 +6,7 @@
 # What is under test is a build REJECTION, which no compiled test binary can observe: by the
 # time a test runs, the translation unit it would have to reject has already compiled. So this
 # drives the compiler itself, twice, over one probe TU (spin_pool_guard_probe.cpp) and two
-# renderings of libtracer/config.hpp:
+# renderings of libtracer/core/config.hpp:
 #
 #   ALLOWED   (kSpinWaitSafe = true)  -> must compile. This is the "a correct build is
 #                                        unaffected" half; without it the check would pass

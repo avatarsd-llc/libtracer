@@ -3,11 +3,11 @@
  * SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
  */
 
-#include "libtracer/mem_source.hpp"
+#include "libtracer/core/mem_source.hpp"
 
 #include <cstdlib>
 
-#include "libtracer/init_fault.hpp"
+#include "libtracer/core/init_fault.hpp"
 
 /**
  * @file

@@ -62,12 +62,12 @@ flowchart LR
 
 | Stage | The bound | Where the capacity comes from | Refusal | Observed by |
 | --- | --- | --- | --- | --- |
-| **transport RX** | the link's own scratch and its max frame, a local receive-side cap that is set on this node and never advertised to the peer ([RFC-0019](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0019-path-depth-bounded-by-bytes.md) §9.1) — or, on a link put into OWNING delivery, the bounded source the integrator injected (#1565: the WebSocket server's `memory.rx`, `tcp_transport_t`'s `backend`) | per-connection `:settings`, the link's ctor | counted drop (`dropped_rx`) or a malformed reject (`malformed_rx`) — the peer is not told. An injected source that refuses is the same counted drop, never a heap fallback. On the WebSocket server a session not yet admitted assembles at most `kWsPendingMaxMessage` (4096) bytes per message, judged off the frame header; past it the session closes, counted in `stats().rx_dropped_oversize` | `transport_t::drop_stats()` (`cpp/core/include/libtracer/transport.hpp:transport_t::drop_stats`), one shape for every link kind (#932) |
-| **rx arena** | the injected failable source the terminus decode carves its node table from | `fwd_router_t`'s `rx` seam — reachable as `rx_source()` (`cpp/core/include/libtracer/fwd_router.hpp:fwd_router_t::rx_source`) | refused **by value**: `TLV_NESTING_TOO_DEEP`, spelled by RFC-0006 as "exceeds this receiver's decode resources" | `router_stats_t::arena_dropped` (`cpp/core/include/libtracer/fwd_router.hpp:router_stats_t`) |
-| **graph write** | the ACL gate, plus the value backend the store draws its durable bytes from | `graph_t`'s four injected seams (see the design companion) | `PERMISSION_DENIED` by value; an exhausted value store answers `BACKPRESSURE` | `graph_t::delivery_drops()` — `denied`, `out_of_memory` (`cpp/core/include/libtracer/graph.hpp:graph_t::delivery_drops_t`) |
-| **ring admission** | a **byte** budget: `try_alloc(retained_bytes)` against the receiving vertex's own source | `vertex_policy_t::ring_source` (`cpp/core/include/libtracer/graph.hpp:vertex_policy_t::ring_source`), per vertex, never a shared pool | **arm-dependent** — see §2 | `ring_reserved_bytes()` / `stream_gaps()` (`cpp/core/include/libtracer/graph.hpp:graph_t::ring_reserved_bytes`) |
+| **transport RX** | the link's own scratch and its max frame, a local receive-side cap that is set on this node and never advertised to the peer ([RFC-0019](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0019-path-depth-bounded-by-bytes.md) §9.1) — or, on a link put into OWNING delivery, the bounded source the integrator injected (#1565: the WebSocket server's `memory.rx`, `tcp_transport_t`'s `backend`) | per-connection `:settings`, the link's ctor | counted drop (`dropped_rx`) or a malformed reject (`malformed_rx`) — the peer is not told. An injected source that refuses is the same counted drop, never a heap fallback. On the WebSocket server a session not yet admitted assembles at most `kWsPendingMaxMessage` (4096) bytes per message, judged off the frame header; past it the session closes, counted in `stats().rx_dropped_oversize` | `transport_t::drop_stats()` (`cpp/core/include/libtracer/core/transport.hpp:transport_t::drop_stats`), one shape for every link kind (#932) |
+| **rx arena** | the injected failable source the terminus decode carves its node table from | `fwd_router_t`'s `rx` seam — reachable as `rx_source()` (`cpp/core/include/libtracer/core/fwd_router.hpp:fwd_router_t::rx_source`) | refused **by value**: `TLV_NESTING_TOO_DEEP`, spelled by RFC-0006 as "exceeds this receiver's decode resources" | `router_stats_t::arena_dropped` (`cpp/core/include/libtracer/core/fwd_router.hpp:router_stats_t`) |
+| **graph write** | the ACL gate, plus the value backend the store draws its durable bytes from | `graph_t`'s four injected seams (see the design companion) | `PERMISSION_DENIED` by value; an exhausted value store answers `BACKPRESSURE` | `graph_t::delivery_drops()` — `denied`, `out_of_memory` (`cpp/core/include/libtracer/core/graph.hpp:graph_t::delivery_drops_t`) |
+| **ring admission** | a **byte** budget: `try_alloc(retained_bytes)` against the receiving vertex's own source | `vertex_policy_t::ring_source` (`cpp/core/include/libtracer/core/graph.hpp:vertex_policy_t::ring_source`), per vertex, never a shared pool | **arm-dependent** — see §2 | `ring_reserved_bytes()` / `stream_gaps()` (`cpp/core/include/libtracer/core/graph.hpp:graph_t::ring_reserved_bytes`) |
 | **fan-out** | the subscriber snapshot's inline prefix, then a stack frame of `8 * kInlineFanout` views, then one block of the graph's table source | `kInlineFanout`, then the source `graph_t` was given — a wide fan-out sizes it (#1912) | counted shed of the tail past the inline prefix (`fan_out_truncated`) | `graph_t::delivery_drops()` |
-| **flat / egress seams** | the reply-flatten and egress span tables | `fwd_router_t`'s `flat` / `egress` seams — `flatten_backend()`, `egress_backend()` (`cpp/core/include/libtracer/fwd_router.hpp:fwd_router_t::flatten_backend`) | counted drop of the reply or the forward hop — **drop, never truncate** | `router_stats_t::flatten_dropped`, `reply_iov_dropped`, `forward_iov_dropped`, `delivery_iov_dropped` |
+| **flat / egress seams** | the reply-flatten and egress span tables | `fwd_router_t`'s `flat` / `egress` seams — `flatten_backend()`, `egress_backend()` (`cpp/core/include/libtracer/core/fwd_router.hpp:fwd_router_t::flatten_backend`) | counted drop of the reply or the forward hop — **drop, never truncate** | `router_stats_t::flatten_dropped`, `reply_iov_dropped`, `forward_iov_dropped`, `delivery_iov_dropped` |
 | **TX slot** | one frame on the wire per peer and, behind it, one ring per lane: a lane is a (peer, vertex) pair at the depth its vertex declared, where depth 1 is a SAMPLE whose newest frame wins and depth N a STREAM that leaves in order; frames from no vertex (a reply, a control frame) ride the control lane, depth `kEgressControlDepth` (11) (ADR-0087 §2) | a frame that has to wait is built once, in one block from the link's own egress source, and every peer it reaches holds a reference to it; a published value is kept by reference, never copied; a lane's ring is drawn when its first frame waits and returned when its last one leaves (`cpp/core/include/libtracer/egress.hpp:kEgressControlDepth`) | a full best-effort lane sheds its oldest waiting frame and a full reliable lane refuses the newest, both counted; the writer never waits, and a peer that stopped reading is closed by the application's liveness check (`sweep`), counted in `frozen_closed()` | `transport_t::drop_stats()`; the link's own richer `stats()` where it has one |
 
 Two reading rules for this table:
@@ -120,8 +120,9 @@ beats completeness: the newest frame of a camera or an IMU is worth more than th
 displaced.
 
 The canonical instance of the pair is the receiving STREAM vertex's ring, whose arm is declared
-at wiring time and read at admission (`cpp/core/include/libtracer/vertex.hpp:vertex_t::ring_admit`,
-`cpp/core/include/libtracer/vertex.hpp:vertex_t::ring_admit`):
+at wiring time and read at admission
+(`cpp/core/include/libtracer/core/vertex.hpp:vertex_t::ring_admit`,
+`cpp/core/include/libtracer/core/vertex.hpp:vertex_t::ring_admit`):
 
 | | reliable | best-effort (the default) |
 | --- | --- | --- |
@@ -147,7 +148,7 @@ Three properties of this pair that a deployment must design around:
 3. **Depth and bytes compose.** The declared depth intent retires *before* the byte bound charges,
    so a ring at its declared depth funds the new admission out of the entry it was going to drop
    anyway — and a source sized for exactly N entries does not spuriously shed on the N+1th
-   (`cpp/core/include/libtracer/vertex.hpp:vertex_t::ring_admit`).
+   (`cpp/core/include/libtracer/core/vertex.hpp:vertex_t::ring_admit`).
 
 ---
 
@@ -180,7 +181,8 @@ queue or shed — and what every other stage does instead.
 - Note the one cost a pooled RX backend adds: a **shared** value borrows its whole inbound
   segment — receive capacity — until it is displaced, not merely for the delivery window. Size
   against `live shared values × segment_bytes`; no per-value knob bounds the number of values
-  (`cpp/core/include/libtracer/graph.hpp:vertex_policy_t::share_hint`). A shared value on a long-held
+  (`cpp/core/include/libtracer/core/graph.hpp:vertex_policy_t::share_hint`). A shared value on a
+  long-held
   vertex (a config vertex, a rarely-updated setpoint) is exactly the shape that starves a small
   pool, which is why such a vertex declares `share_hint_t::COPY`; the static arena a NARROW build
   composes shares by default, because its receive blocks are drawn at the frame's exact length.
@@ -263,7 +265,8 @@ edge.
   egress. A forwarder that appears to be under memory pressure in the middle is a forwarder with
   a mis-sized edge, not a slow router.
 - **Naming the seams**: `link_source()`, `rx_source()`, `flatten_backend()` and
-  `egress_backend()` (`cpp/core/include/libtracer/fwd_router.hpp:fwd_router_t::link_source`) reach the four injected
+  `egress_backend()` (`cpp/core/include/libtracer/core/fwd_router.hpp:fwd_router_t::link_source`)
+  reach the four injected
   objects even when the host took the defaults — which is what makes the §5 loop runnable on a
   gateway at all.
 - **No label space to exhaust**: a forwarder holds no per-link label table
@@ -316,7 +319,7 @@ The #1491/#1494 topology: one producer streaming into one node as fast as the no
   has chosen its bottleneck by accident.
 - Run the two flows on **different vertices with different sources**. Per-injection-point, never
   a shared pool: one flow running its source dry must not affect another
-  (`cpp/core/include/libtracer/graph.hpp:vertex_policy_t::ring_source`).
+  (`cpp/core/include/libtracer/core/graph.hpp:vertex_policy_t::ring_source`).
 
 ### 3.5 High-rate acquisition — Recipe C: compose → swap → push
 
@@ -403,7 +406,7 @@ role and schema).
 | `await`'s return value | the wake rides the stripe's waiter list and condvar (retention-free), but the value handed back is served through the **same role dispatch** `read` runs (`cpp/core/src/graph.cpp:graph_t::await(vertex_handle_t vh, std::uint64_t now`) |
 | `assign` / `propagate` sweep | **the hard dependency** — RFC-0008 §C: `propagate` takes no value argument, "the last-known-value is the single source of truth" (`cpp/core/src/graph.cpp:graph_t::deliver_current`) |
 | Composed subtree reads | RFC-0016 serves **landed** LKVs only, one atomic load per node (`cpp/core/src/graph.cpp:n.lkv = w.v->read_stored();`); a non-retaining child contributes nothing |
-| Late-joiner replay | the durability latch snapshots the LKV at edge-add (RFC-0022 §3.A bit 5, `cpp/core/include/libtracer/vertex.hpp:vertex_t::add_edge`) |
+| Late-joiner replay | the durability latch snapshots the LKV at edge-add (RFC-0022 §3.A bit 5, `cpp/core/include/libtracer/core/vertex.hpp:vertex_t::add_edge`) |
 
 **Not on the list: the whole callback / delivery plane.** Fan-out never reads the slot. A
 storing role delivers the just-published pointer (`cpp/core/src/graph.cpp:graph_t::write_impl`); a HANDLER delivers
@@ -481,10 +484,11 @@ staging run with the C++ accessors in reach (see §6 for the remote arm and its 
    the traffic, not to survive it.
 2. **Run representative traffic.** Representative means the real payload-size *distribution*,
    not the mean — see step 4.
-3. **Read `peak` per seam.** `block_source_t::stats()` (`cpp/core/include/libtracer/mem_source.hpp:block_source_t::stats`)
+3. **Read `peak` per seam.** `block_source_t::stats()`
+   (`cpp/core/include/libtracer/core/mem_source.hpp:block_source_t::stats`)
    returns `source_stats_t{capacity, in_use, peak, refused, largest_refused}`
-   (`cpp/core/include/libtracer/mem_source.hpp:source_stats_t`), all used-polarity. Free is derived, never
-   reported as the primary.
+   (`cpp/core/include/libtracer/core/mem_source.hpp:source_stats_t`), all used-polarity. Free is
+   derived, never reported as the primary.
 4. **Set `capacity = peak + margin`, and take the margin from `largest_refused`, not from the
    mean.** The tail is what refuses. A seam that refused once, for a 9 KB request, against a
    steady-state `peak` of 3 KB needs headroom for the 9 KB — quoting a median request size is
@@ -492,7 +496,8 @@ staging run with the C++ accessors in reach (see §6 for the remote arm and its 
    tail is chosen by the peer, so this is the only figure that generalises.
 5. **Re-run with the bounds armed and assert `refused == 0` on every stage except the designated
    pressure point.** For a forwarder, `router_stats_t::arena_dropped`
-   (`cpp/core/include/libtracer/fwd_router.hpp:fwd_router_t::drop_stats`) is the one to assert zero against when sizing
+   (`cpp/core/include/libtracer/core/fwd_router.hpp:fwd_router_t::drop_stats`) is the one to assert
+   zero against when sizing
    `rx`. A non-zero `refused` anywhere else means the bottleneck is still being discovered rather
    than chosen.
 

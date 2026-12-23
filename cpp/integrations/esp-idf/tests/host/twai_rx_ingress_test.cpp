@@ -61,8 +61,8 @@
 #include <vector>
 
 #include "fake_twai.hpp"
-#include "libtracer/mem_heap.hpp"
-#include "libtracer/mem_poly_ptr.hpp"
+#include "libtracer/core/mem_heap.hpp"
+#include "libtracer/core/mem_poly_ptr.hpp"
 #include "libtracer_esp/twai_link.hpp"
 
 namespace {

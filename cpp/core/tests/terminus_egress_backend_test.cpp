@@ -44,11 +44,11 @@
 #include <vector>
 
 #include "fwd_frame_builder.hpp"
-#include "libtracer/byteorder.hpp"
-#include "libtracer/mem_heap.hpp"
-#include "libtracer/mem_pool.hpp"
-#include "libtracer/op_resolve.hpp"
-#include "libtracer/tlv_emit.hpp"
+#include "libtracer/core/byteorder.hpp"
+#include "libtracer/core/mem_heap.hpp"
+#include "libtracer/core/mem_pool.hpp"
+#include "libtracer/core/op_resolve.hpp"
+#include "libtracer/core/tlv_emit.hpp"
 #include "libtracer/tracer.hpp"
 #include "test_support.hpp"
 #include "test_values.hpp"

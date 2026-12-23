@@ -31,8 +31,8 @@
 #include <span>
 #include <vector>
 
-#include "libtracer/error.hpp"
-#include "libtracer/grammar.hpp"
+#include "libtracer/core/error.hpp"
+#include "libtracer/core/grammar.hpp"
 #include "test_support.hpp"
 
 namespace {

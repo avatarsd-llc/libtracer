@@ -46,7 +46,7 @@
 
 #include "fwd_frame_builder.hpp"
 #include "libtracer/can_framing.hpp"
-#include "libtracer/tlv_emit.hpp"
+#include "libtracer/core/tlv_emit.hpp"
 #include "libtracer/tracer.hpp"
 #include "libtracer/transport_can.hpp"
 #include "test_support.hpp"

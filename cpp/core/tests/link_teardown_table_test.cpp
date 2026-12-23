@@ -42,10 +42,10 @@
 #include <string_view>
 #include <thread>
 
+#include "libtracer/core/wait.hpp"
 #include "libtracer/transport_tcp.hpp"
 #include "libtracer/transport_udp.hpp"
 #include "libtracer/transport_ws.hpp"
-#include "libtracer/wait.hpp"
 #include "test_support.hpp"
 
 namespace {

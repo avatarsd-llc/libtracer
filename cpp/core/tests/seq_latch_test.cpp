@@ -21,7 +21,7 @@
  * schedules the threads, so a run that sees no tear prints a note and does not fail.
  */
 
-#include "libtracer/seq_latch.hpp"
+#include "libtracer/core/seq_latch.hpp"
 
 #include <atomic>
 #include <cstdint>

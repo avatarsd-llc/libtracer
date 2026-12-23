@@ -11,9 +11,9 @@
 #include <new>
 #include <utility>
 
-#include "libtracer/byteorder.hpp"
-#include "libtracer/error.hpp"
-#include "libtracer/tlv_emit.hpp"
+#include "libtracer/core/byteorder.hpp"
+#include "libtracer/core/error.hpp"
+#include "libtracer/core/tlv_emit.hpp"
 
 /**
  * @file

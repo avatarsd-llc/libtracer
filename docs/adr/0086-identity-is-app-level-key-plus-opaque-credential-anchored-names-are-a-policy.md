@@ -22,7 +22,7 @@ Before the v1.0 wire freeze, the question is how much of this the protocol must 
 
 **2. One optional, opaque credential rides beside the key.** The wire MAY carry one **credential**: an opaque byte string next to the key, in the `:identity` record and in the Noise handshake payload. It is optional; a node without one behaves exactly as today. The core never parses, verifies or interprets it; it only carries the bytes to the verifier policy.
 
-**3. A verifier policy maps key + credential to a subject token.** The mapping is a compile-time policy behind the existing subject seam ([ADR-0018](0018-access-control-authorization-pluggable-subject-token.md); today `subject_resolver_fn_t` in `cpp/core/include/libtracer/graph.hpp`). The default policy is a no-op: the subject is derived from the key alone, which is TOFU. Any cryptographic check lives in an integration module, never in core, so a build with the default policy links no verifier code.
+**3. A verifier policy maps key + credential to a subject token.** The mapping is a compile-time policy behind the existing subject seam ([ADR-0018](0018-access-control-authorization-pluggable-subject-token.md); today `subject_resolver_fn_t` in `cpp/core/include/libtracer/core/graph.hpp`). The default policy is a no-op: the subject is derived from the key alone, which is TOFU. Any cryptographic check lives in an integration module, never in core, so a build with the default policy links no verifier code.
 
 **4. Permissions stay in the receiver's ACL.** The credential says *who* (a name the anchor vouches for); the receiver's ACL says *what that subject may do*. A credential never carries rights. Delegation chains (an anchor vouching for an anchor) are out of scope.
 

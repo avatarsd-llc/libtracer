@@ -65,8 +65,8 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
-#include "libtracer/mem_pool.hpp"
-#include "libtracer/tlv_emit.hpp"
+#include "libtracer/core/mem_pool.hpp"
+#include "libtracer/core/tlv_emit.hpp"
 #include "libtracer/tracer.hpp"
 
 namespace {

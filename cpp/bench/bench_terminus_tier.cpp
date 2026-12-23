@@ -72,8 +72,8 @@
 #include <vector>
 
 #include "bench_common.hpp"
-#include "libtracer/op_resolve.hpp"
-#include "libtracer/tlv_emit.hpp"
+#include "libtracer/core/op_resolve.hpp"
+#include "libtracer/core/tlv_emit.hpp"
 #include "libtracer/tracer.hpp"
 
 namespace {

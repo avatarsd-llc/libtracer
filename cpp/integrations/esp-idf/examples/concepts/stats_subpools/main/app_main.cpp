@@ -23,7 +23,7 @@
 #include <span>
 #include <string_view>
 
-#include "libtracer/byteorder.hpp"
+#include "libtracer/core/byteorder.hpp"
 #include "libtracer/tracer.hpp"
 #include "sdkconfig.h"
 

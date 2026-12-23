@@ -33,8 +33,8 @@
 #include <type_traits>
 #include <utility>
 
-#include "libtracer/graph.hpp"
-#include "libtracer/value.hpp"
+#include "libtracer/core/graph.hpp"
+#include "libtracer/core/value.hpp"
 #include "test_history.hpp"
 #include "test_support.hpp"
 #include "test_values.hpp"

@@ -40,12 +40,12 @@
 #include <string_view>
 #include <vector>
 
-#include "libtracer/backend.hpp"
-#include "libtracer/guard.hpp"
-#include "libtracer/guard_mutex.hpp"
-#include "libtracer/mem_borrowed.hpp"
-#include "libtracer/mem_pool.hpp"
-#include "libtracer/segment.hpp"
+#include "libtracer/core/backend.hpp"
+#include "libtracer/core/guard.hpp"
+#include "libtracer/core/guard_mutex.hpp"
+#include "libtracer/core/mem_borrowed.hpp"
+#include "libtracer/core/mem_pool.hpp"
+#include "libtracer/core/segment.hpp"
 #include "test_support.hpp"
 
 namespace {

@@ -129,8 +129,9 @@ def check_evidence():
 
 def module_status(src_stem, test_stem):
     """Detect a module's real status from the tree (not asserted)."""
+    inc = ROOT / "cpp" / "core" / "include" / "libtracer"
     has_src = (ROOT / "cpp" / "core" / "src" / f"{src_stem}.cpp").exists() or \
-              (ROOT / "cpp" / "core" / "include" / "libtracer" / f"{src_stem}.hpp").exists()
+              (inc / f"{src_stem}.hpp").exists() or (inc / "core" / f"{src_stem}.hpp").exists()
     has_test = (ROOT / "cpp" / "core" / "tests" / f"{test_stem}.cpp").exists()
     if has_src and has_test:
         return ("✅", "implemented · tested")

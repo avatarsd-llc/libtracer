@@ -20,7 +20,7 @@
 #include <cstdio>
 #include <span>
 
-#include "libtracer/crc.hpp"
+#include "libtracer/core/crc.hpp"
 
 namespace {
 

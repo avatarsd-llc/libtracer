@@ -26,7 +26,7 @@
 #include <cstdlib>
 
 #include "libtracer/conn_spec.hpp"
-#include "libtracer/fwd_router.hpp"
+#include "libtracer/core/fwd_router.hpp"
 #include "libtracer/tracer.hpp"
 #include "libtracer/transport_udp.hpp"
 #include "libtracer/transport_vertex.hpp"

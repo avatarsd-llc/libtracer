@@ -28,9 +28,9 @@
 #include <cstdint>
 #include <cstdio>
 
-#include "libtracer/config.hpp"
-#include "libtracer/guard.hpp"
-#include "libtracer/mem_source.hpp"
+#include "libtracer/core/config.hpp"
+#include "libtracer/core/guard.hpp"
+#include "libtracer/core/mem_source.hpp"
 #include "test_support.hpp"
 
 namespace tr {

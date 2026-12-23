@@ -24,13 +24,13 @@
 #include <type_traits>
 #include <utility>
 
-#include "libtracer/backend.hpp"
-#include "libtracer/function_ref.hpp"
-#include "libtracer/mem_chunked_map.hpp"
-#include "libtracer/mem_poly_ptr.hpp"
-#include "libtracer/mem_sorted_map.hpp"
-#include "libtracer/mem_source.hpp"
-#include "libtracer/mem_string.hpp"
+#include "libtracer/core/backend.hpp"
+#include "libtracer/core/function_ref.hpp"
+#include "libtracer/core/mem_chunked_map.hpp"
+#include "libtracer/core/mem_poly_ptr.hpp"
+#include "libtracer/core/mem_sorted_map.hpp"
+#include "libtracer/core/mem_source.hpp"
+#include "libtracer/core/mem_string.hpp"
 #include "test_support.hpp"
 
 namespace {

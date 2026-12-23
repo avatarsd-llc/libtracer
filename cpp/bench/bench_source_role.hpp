@@ -19,7 +19,7 @@
 #include <span>
 #include <vector>
 
-#include "libtracer/rope.hpp"
+#include "libtracer/core/rope.hpp"
 #include "libtracer/tracer.hpp"
 
 namespace bench_role {

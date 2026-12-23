@@ -76,10 +76,10 @@
 #include "../core/tests/route_frame_builder.hpp"  // host-only frame builders (#1779)
 #include "bench_common.hpp"
 #include "bench_process.hpp"
-#include "libtracer/batch.hpp"
 #include "libtracer/can_framing.hpp"
-#include "libtracer/mem_heap.hpp"
-#include "libtracer/tlv_emit.hpp"
+#include "libtracer/core/batch.hpp"
+#include "libtracer/core/mem_heap.hpp"
+#include "libtracer/core/tlv_emit.hpp"
 #include "libtracer/tracer.hpp"
 #include "libtracer/transport_can.hpp"
 #include "libtracer/transport_vertex.hpp"

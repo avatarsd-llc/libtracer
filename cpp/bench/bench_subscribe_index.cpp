@@ -155,13 +155,13 @@
 #include <vector>
 
 #include "bench_common.hpp"
-#include "libtracer/graph.hpp"
-#include "libtracer/packed_path.hpp"
-#include "libtracer/path.hpp"
-#include "libtracer/peer_handle.hpp"
-#include "libtracer/tlv.hpp"
-#include "libtracer/tlv_emit.hpp"
-#include "libtracer/vertex.hpp"
+#include "libtracer/core/graph.hpp"
+#include "libtracer/core/packed_path.hpp"
+#include "libtracer/core/path.hpp"
+#include "libtracer/core/peer_handle.hpp"
+#include "libtracer/core/tlv.hpp"
+#include "libtracer/core/tlv_emit.hpp"
+#include "libtracer/core/vertex.hpp"
 
 namespace {
 

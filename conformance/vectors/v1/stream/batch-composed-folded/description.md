@@ -18,7 +18,7 @@ VALUE (PL=1) {                                    ; the branch-write node's ONE 
 becomes `0x01` (`VALUE`); the `TIME` base, the packed offset run and the sample frames are
 byte-for-byte the same. That is the carriage rule of §4.1.2 clause 6 as scoped by the 2026-08-23
 erratum, stated as a checkable pair rather than as prose. Both spellings come out of one layout
-implementation (`tr::wire::store_batch_head`, `cpp/core/include/libtracer/batch.hpp`), so they cannot
+implementation (`tr::wire::store_batch_head`, `cpp/core/include/libtracer/core/batch.hpp`), so they cannot
 drift.
 
 **Why the folded seat is a `VALUE` and not a `0x80`.** A flush folded into a

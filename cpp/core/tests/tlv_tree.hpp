@@ -23,7 +23,7 @@
 #include <expected>
 #include <span>
 
-#include "libtracer/frame.hpp"
+#include "libtracer/core/frame.hpp"
 
 namespace tr::wire {
 

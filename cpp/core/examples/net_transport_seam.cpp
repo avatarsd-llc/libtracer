@@ -40,8 +40,8 @@
 #include <span>
 #include <vector>
 
+#include "libtracer/core/transport.hpp"
 #include "libtracer/loopback.hpp"
-#include "libtracer/transport.hpp"
 
 namespace {
 

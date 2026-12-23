@@ -3,7 +3,7 @@
  * SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
  */
 
-#include "libtracer/graph.hpp"
+#include "libtracer/core/graph.hpp"
 
 #include <algorithm>
 #include <array>
@@ -23,19 +23,19 @@
 #include <utility>
 
 #include "graph_fields.hpp"
-#include "libtracer/byteorder.hpp"
-#include "libtracer/frame.hpp"
-#include "libtracer/init_fault.hpp"
-#include "libtracer/key_view.hpp"
-#include "libtracer/mem_heap.hpp"
-#include "libtracer/mem_slab_pool.hpp"
-#include "libtracer/packed_path.hpp"
-#include "libtracer/security_acl.hpp"
-#include "libtracer/tlv.hpp"
-#include "libtracer/tlv_arena.hpp"
-#include "libtracer/tlv_emit.hpp"
-#include "libtracer/view.hpp"
-#include "libtracer/wait.hpp"
+#include "libtracer/core/byteorder.hpp"
+#include "libtracer/core/frame.hpp"
+#include "libtracer/core/init_fault.hpp"
+#include "libtracer/core/key_view.hpp"
+#include "libtracer/core/mem_heap.hpp"
+#include "libtracer/core/mem_slab_pool.hpp"
+#include "libtracer/core/packed_path.hpp"
+#include "libtracer/core/security_acl.hpp"
+#include "libtracer/core/tlv.hpp"
+#include "libtracer/core/tlv_arena.hpp"
+#include "libtracer/core/tlv_emit.hpp"
+#include "libtracer/core/view.hpp"
+#include "libtracer/core/wait.hpp"
 
 namespace tr::graph {
 

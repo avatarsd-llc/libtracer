@@ -18,10 +18,10 @@
 #include <span>
 #include <utility>
 
-#include "libtracer/byteorder.hpp"
-#include "libtracer/config.hpp"
+#include "libtracer/core/byteorder.hpp"
+#include "libtracer/core/config.hpp"
+#include "libtracer/core/iov_table.hpp"
 #include "libtracer/frame_ingress.hpp"
-#include "libtracer/iov_table.hpp"
 #include "libtracer/length_prefix_framer.hpp"
 #include "socket_send.hpp"
 

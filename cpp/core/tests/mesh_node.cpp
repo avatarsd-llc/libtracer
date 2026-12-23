@@ -67,10 +67,10 @@
 #include <utility>
 #include <vector>
 
-#include "libtracer/byteorder.hpp"
-#include "libtracer/fwd_router.hpp"
-#include "libtracer/tlv.hpp"
-#include "libtracer/tlv_emit.hpp"
+#include "libtracer/core/byteorder.hpp"
+#include "libtracer/core/fwd_router.hpp"
+#include "libtracer/core/tlv.hpp"
+#include "libtracer/core/tlv_emit.hpp"
 #include "libtracer/tracer.hpp"
 #include "libtracer/transport_vertex.hpp"
 #include "libtracer/transport_ws.hpp"

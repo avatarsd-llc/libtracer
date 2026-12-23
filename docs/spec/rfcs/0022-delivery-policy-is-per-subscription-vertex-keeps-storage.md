@@ -33,8 +33,8 @@ Every knob accepts a `:settings.<knob>` write and appears in the settings read. 
 
 | knob | consumed at | verdict |
 | --- | --- | --- |
-| `durability` | `cpp/core/include/libtracer/vertex.hpp` — the transient-local latch | **live**, delivery-side |
-| `history_keep_last` | `cpp/core/include/libtracer/vertex.hpp` — ring trim, re-read on **every** append | **live**, storage-side |
+| `durability` | `cpp/core/include/libtracer/core/vertex.hpp` — the transient-local latch | **live**, delivery-side |
+| `history_keep_last` | `cpp/core/include/libtracer/core/vertex.hpp` — ring trim, re-read on **every** append | **live**, storage-side |
 | `store_ref_min_bytes` | `cpp/core/src/op_resolve_walk.hpp` — the zero-copy store-by-subview threshold | **live**, storage-side |
 | `reliability` | stored and emitted in `cpp/core/src/graph.cpp` — nothing else | **inert** |
 | `priority` | stored and emitted in `cpp/core/src/graph.cpp` — nothing else | **inert** |

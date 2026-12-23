@@ -25,28 +25,28 @@ descriptor, a pool slot, and a heap allocation all carry their own count.
 
 A segment is never copied or moved; it is always handled through
 `segment_ptr_t`, and it caches its backend's address space and module-set tag at
-construction (`segment_t`, `cpp/core/include/libtracer/segment.hpp`). When the last
+construction (`segment_t`, `cpp/core/include/libtracer/core/segment.hpp`). When the last
 handle drops, `segment_ptr_t::reset` calls `tr::mem::destroy_dispatch`, which
 switches on that tag to a direct call for a linked backend and falls back to the
 backend's virtual `destroy` for any other — the result is identical to
 `seg->backend->destroy(seg)` for every backend
-(`cpp/core/include/libtracer/backend.hpp:destroy_dispatch`;
+(`cpp/core/include/libtracer/core/backend.hpp:destroy_dispatch`;
 [ADR-0047 — build-time-closed module sets, compile-time seams](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0047-build-time-closed-module-sets-compile-time-seams.md) §2).
 There is no separate `release()` step.
 
 The atomic orderings are the canonical intrusive_ptr pattern, specified once in
 [reference/02](../reference/02-graph-model.md) §required atomic operations:
-increment `relaxed` (`cpp/core/include/libtracer/segment.hpp:count_.fetch_add(1, std::memory_order_relaxed)` — the caller already
+increment `relaxed` (`cpp/core/include/libtracer/core/segment.hpp:count_.fetch_add(1, std::memory_order_relaxed)` — the caller already
 holds a reference, so the data dependency travels through it), decrement
-`acq_rel` (`cpp/core/include/libtracer/segment.hpp:return count_.fetch_sub(1, std::memory_order_acq_rel)` — release the writes before another thread observes the count
-drop, acquire on observing the drop to zero), inspect `acquire` (`cpp/core/include/libtracer/segment.hpp:return count_.load(std::memory_order_acquire)`). The
+`acq_rel` (`cpp/core/include/libtracer/core/segment.hpp:return count_.fetch_sub(1, std::memory_order_acq_rel)` — release the writes before another thread observes the count
+drop, acquire on observing the drop to zero), inspect `acquire` (`cpp/core/include/libtracer/core/segment.hpp:return count_.load(std::memory_order_acquire)`). The
 decrement returns the value *before* it, so a return of `1` identifies the caller
 that dropped the last reference.
 
 On a core with no atomic read-modify-write — Cortex-M0/M0+ (no LDREX/STREX), rv32imc —
 the count takes its *guarded* binding instead: a load and a store inside one section of
-the build's guard, `config_t::guard_t` (`cpp/core/include/libtracer/segment.hpp:inline constexpr bool kNativeRefCount`,
-`cpp/core/include/libtracer/segment.hpp:class basic_ref_count_t`). The choice is made from the target, the same
+the build's guard, `config_t::guard_t` (`cpp/core/include/libtracer/core/segment.hpp:inline constexpr bool kNativeRefCount`,
+`cpp/core/include/libtracer/core/segment.hpp:class basic_ref_count_t`). The choice is made from the target, the same
 way `tr::rmw_counter_t` picks its binding; nothing is defined on the
 command line. A single-threaded node makes the guard free by binding `tr::no_guard_t` in
 its `libtracer/config_override.hpp`, which is what the footprint sentinels do

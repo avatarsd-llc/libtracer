@@ -16,8 +16,8 @@ and whose read reports the device's state.
   iff a handler was installed at registration, so a `HANDLER` vertex registered with an empty
   `handlers_t` allocates none, and a `STORED_VALUE` vertex given an `on_children` does
   ([reference 02](../reference/02-graph-model.md) §Vertex lifecycle;
-  `value_handlers_t` in `cpp/core/include/libtracer/vertex.hpp`).
-- **Each seam is a `{fn, ctx}` hook** (`cpp/core/include/libtracer/hook.hpp`, RFC-0028 D10): a
+  `value_handlers_t` in `cpp/core/include/libtracer/core/vertex.hpp`).
+- **Each seam is a `{fn, ctx}` hook** (`cpp/core/include/libtracer/core/hook.hpp`, RFC-0028 D10): a
   captureless function whose first argument is a `ctx` the owner keeps alive for as long as
   the vertex is registered. Nothing is captured and nothing is owned, so registering a seam
   allocates nothing beyond the seam block itself.

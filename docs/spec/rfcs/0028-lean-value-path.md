@@ -82,7 +82,7 @@ across the columns:
   (`try_clone_rope`, a refcount per link) and then calls `store_value` on the target, which
   calls `vertex_t::store` → `try_make_lkv` → a *fresh* `make_shared` per target
   (as of `3fc129f2`, before slice 4 deleted the pair: `cpp/core/src/graph.cpp` `dispatch_edge_target`
-  and `vertex_t::store` / `try_make_lkv` in `cpp/core/include/libtracer/vertex.hpp`). K targets
+  and `vertex_t::store` / `try_make_lkv` in `cpp/core/include/libtracer/core/vertex.hpp`). K targets
   ⇒ K + 1 blocks holding K + 1 copies of the same 80 B rope header around one shared payload.
 - **A locally produced value costs two blocks and one copy before the write even starts**:
   `heap_alloc` allocates the 40 B `segment_t` header and the payload block separately, then
@@ -181,7 +181,7 @@ six pmr-typed control-plane containers on `graph_t` draw through it today and go
 `link_long_names_` (`std::pmr::vector<link_long_name_t>`), the per-slot candidate list
 `link_slot_t::vs` (`std::pmr::vector<vertex_t*>`), the long-name spelling
 `link_long_name_t::text` (`std::pmr::string`), and the `link_candidates` return type
-(`std::pmr::vector<vertex_t*>`) — `cpp/core/include/libtracer/graph.hpp:2629`, `:3123`, `:3177`,
+(`std::pmr::vector<vertex_t*>`) — `cpp/core/include/libtracer/core/graph.hpp:2629`, `:3123`, `:3177`,
 `:3200-3205`. Each becomes a `mem::block_array_t<T>` drawn from the injected `block_source_t`
 directly (the nothrow, sized-release array `iov_table.hpp` already uses for its overflow block):
 a refused growth is a `nullptr` the caller reports by value, never a `std::bad_alloc`, and

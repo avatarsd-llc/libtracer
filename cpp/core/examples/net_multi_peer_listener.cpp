@@ -59,7 +59,7 @@
 #include <thread>
 #include <vector>
 
-#include "libtracer/config.hpp"
+#include "libtracer/core/config.hpp"
 #include "libtracer/transport_tcp.hpp"
 
 namespace {

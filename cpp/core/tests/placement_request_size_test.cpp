@@ -42,13 +42,13 @@
 #include <new>
 #include <span>
 
-#include "libtracer/config.hpp"
-#include "libtracer/mem_heap.hpp"
-#include "libtracer/mem_slab_pool.hpp"
-#include "libtracer/mem_source.hpp"
-#include "libtracer/mem_source_backend.hpp"
-#include "libtracer/placement.hpp"
-#include "libtracer/segment.hpp"
+#include "libtracer/core/config.hpp"
+#include "libtracer/core/mem_heap.hpp"
+#include "libtracer/core/mem_slab_pool.hpp"
+#include "libtracer/core/mem_source.hpp"
+#include "libtracer/core/mem_source_backend.hpp"
+#include "libtracer/core/placement.hpp"
+#include "libtracer/core/segment.hpp"
 #include "test_support.hpp"
 
 namespace {

@@ -52,7 +52,7 @@
 #include <span>
 #include <string_view>
 
-#include "libtracer/mem_source.hpp"
+#include "libtracer/core/mem_source.hpp"
 
 namespace tr::net::wt_h3 {
 
