@@ -70,6 +70,7 @@
 #include <type_traits>
 #include <utility>
 
+#include "libtracer/common/length_prefix_framer.hpp"
 #include "libtracer/core/byteorder.hpp"
 #include "libtracer/core/config_reader.hpp"
 #include "libtracer/core/mem_heap.hpp"
@@ -78,7 +79,6 @@
 #include "libtracer/core/status.hpp"
 #include "libtracer/core/transport.hpp"
 #include "libtracer/core/wait.hpp"
-#include "libtracer/length_prefix_framer.hpp"
 #include "libtracer/tls_profile.hpp"
 
 #if defined(__SANITIZE_THREAD__)

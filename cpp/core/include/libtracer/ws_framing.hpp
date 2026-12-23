@@ -11,8 +11,8 @@
 #include <span>
 #include <utility>
 
+#include "libtracer/common/frame_ingress.hpp"
 #include "libtracer/core/rope.hpp"
-#include "libtracer/frame_ingress.hpp"
 #include "libtracer/ws.hpp"
 #include "libtracer/ws_assembler.hpp"
 

@@ -32,8 +32,9 @@ flow (that is [13](13-network-formation.md)), not the per-hop routing story (tha
 specifics ([14](14-can-transport.md)), and not the key-by-key config vocabulary (that is the
 [connection-config module page](../modules/connection-config.md)). The reference
 implementation's seam is `tr::net::transport_vertex_t`
-(`cpp/core/include/libtracer/transport_vertex.hpp`, `cpp/core/src/transport_vertex.cpp`); the
-original ticket is [#83](https://github.com/avatarsd-llc/libtracer/issues/83).
+(`cpp/links/common/include/libtracer/common/transport_vertex.hpp`,
+`cpp/links/common/src/transport_vertex.cpp`); the original ticket is
+[#83](https://github.com/avatarsd-llc/libtracer/issues/83).
 
 ---
 
@@ -45,8 +46,8 @@ differences are load-bearing:
 | Position | What it is | Role | Value |
 | --- | --- | --- | --- |
 | `/net` | The net root the constructor registers, and the position every module hangs under; `:children[]` on it **enumerates** the modules. Conventionally `/net`; the name is the constructor's default, overridable per node, never a library rule. | `role_t::STORED_VALUE` | none (a structural position) |
-| `/net/<module>` | One **module** — a *(transport kind, role)* pair, declared by the application (`register_module`, `cpp/core/include/libtracer/transport_vertex.hpp:transport_vertex_t::register_module`). Minted eagerly when the module is declared (`cpp/core/src/transport_vertex.cpp:transport_vertex_t::mint_module_locked`) and lazily on first creation (`cpp/core/src/transport_vertex.cpp:structural vertex, created lazily on first use`). | `role_t::STORED_VALUE` | none (a structural position) |
-| `/net/<module>/conn` | The module's **creator endpoint**. A write is *executed*, never assigned: the payload's TLV type selects create (`SPEC`) from remove (`NAME`) — `cpp/core/src/transport_vertex.cpp:transport_vertex_t::endpoint_write`. | `role_t::HANDLER` | none — write-only and valueless |
+| `/net/<module>` | One **module** — a *(transport kind, role)* pair, declared by the application (`register_module`, `cpp/links/common/include/libtracer/common/transport_vertex.hpp:transport_vertex_t::register_module`). Minted eagerly when the module is declared (`cpp/links/common/src/transport_vertex.cpp:transport_vertex_t::mint_module_locked`) and lazily on first creation (`cpp/links/common/src/transport_vertex.cpp:structural vertex, created lazily on first use`). | `role_t::STORED_VALUE` | none (a structural position) |
+| `/net/<module>/conn` | The module's **creator endpoint**. A write is *executed*, never assigned: the payload's TLV type selects create (`SPEC`) from remove (`NAME`) — `cpp/links/common/src/transport_vertex.cpp:transport_vertex_t::endpoint_write`. | `role_t::HANDLER` | none — write-only and valueless |
 | `/net/<module>/<name>` | The **connection vertex**: one link's identity, its config, and (when config-constructed) the socket it owns. | `role_t::STORED_VALUE` | the 1-byte link-liveness state |
 
 Three things are deliberately **not** vertices:
@@ -96,22 +97,23 @@ handle, no URI, no destination field, and no second naming layer
 This is not merely a spelling convenience: it is why the mount path and the routing key are
 the *same string*. Creation composes `net/<module>/<name>` once and registers it both as the
 graph key and as the router's child name — "the routing key IS the mount path"
-(`cpp/core/src/transport_vertex.cpp:The routing key IS the mount path (ADR-0061)`,
-`cpp/core/src/transport_vertex.cpp:transport_vertex_t::make_connection_locked`, [ADR-0061](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0061-per-transport-mount-routing-strip-k-l5-demux.md)) —
-so a hop's `src` prefix needs no per-hop assembly, and a route through a link cannot name a
-vertex the graph does not have. A design that kept transports outside the tree would have to
-keep those two namespaces in agreement by hand.
+(`cpp/links/common/src/transport_vertex.cpp:The routing key IS the mount path (ADR-0061)`,
+`cpp/links/common/src/transport_vertex.cpp:transport_vertex_t::make_connection_locked`,
+[ADR-0061](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0061-per-transport-mount-routing-strip-k-l5-demux.md))
+— so a hop's `src` prefix needs no per-hop assembly, and a route through a link cannot name a vertex
+the graph does not have. A design that kept transports outside the tree would have to keep those two
+namespaces in agreement by hand.
 
 ### Uniform lifecycle
 
 Creation and removal are ordinary writes, gated by the ordinary write path, and they collapse
 onto one control distinguished by the written TLV's type
-(`cpp/core/src/transport_vertex.cpp:transport_vertex_t::endpoint_write`). Removal retires the
-identity vertex first (the one step that can be refused, and a refusal
-leaves the connection as it was), then un-routes,
-then destroys the socket — so a forward can never reach freed memory, and the path
-re-virginizes for a later connection of the same name
-([RFC-0009](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0009-vertex-removal-and-subscriber-eviction.md) §B.6).
+(`cpp/links/common/src/transport_vertex.cpp:transport_vertex_t::endpoint_write`). Removal retires
+the identity vertex first (the one step that can be refused, and a refusal leaves the connection as
+it was), then un-routes, then destroys the socket — so a forward can never reach freed memory, and
+the path re-virginizes for a later connection of the same name
+([RFC-0009](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0009-vertex-removal-and-subscriber-eviction.md)
+§B.6).
 
 The uniformity extends *inward*, not only outward. There is exactly **one** creation door —
 the
@@ -144,13 +146,13 @@ flowchart TD
 ### Uniform introspection
 
 **The connection vertex's value is its liveness state** — a 1-byte `link_state_t`
-(`cpp/core/include/libtracer/transport_factory.hpp:link_state_t`) emitted as an ordinary `VALUE` TLV
-(`cpp/core/src/transport_vertex.cpp:link_state_value`). Because it is a vertex value and not a
-side-channel
-callback, all three primitives already work on it: `read` it, `await` it, or **subscribe** to
-`/net/<module>/<name>` and receive every transition without polling (assign-then-deliver,
-[RFC-0008](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0008-vertex-operations-assign-propagate.md) §D).
-A monitoring peer needs no transport-specific verb and no per-transport statistics facet —
+(`cpp/links/common/include/libtracer/common/transport_factory.hpp:link_state_t`) emitted as an
+ordinary `VALUE` TLV (`cpp/links/common/src/transport_vertex.cpp:link_state_value`). Because it is a
+vertex value and not a side-channel callback, all three primitives already work on it: `read` it,
+`await` it, or **subscribe** to `/net/<module>/<name>` and receive every transition without polling
+(assign-then-deliver,
+[RFC-0008](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0008-vertex-operations-assign-propagate.md)
+§D). A monitoring peer needs no transport-specific verb and no per-transport statistics facet —
 which is why the absence of a per-connection `:stats` facet costs less than it looks.
 
 The same holds for enumeration: `/net:children[]` lists the modules, `/net/<module>:children[]`
@@ -183,27 +185,26 @@ reporting `listening` says its listen socket is bound — **not** that any peer 
 
 **The liveness engine runs for opted-in kinds.** The automatic dial / backoff / reconnect
 transitions RFC-0014 §4 describes are implemented by the S5 engine
-(`tr::net::self_heal_link_t`, `cpp/core/include/libtracer/self_heal_link.hpp`): a kind
-registered with `transport_kind_traits_t::self_heal_dial` gets DORMANT creation (no
-socket), demand dial (an op on a link that is not `up` is a counted drop that starts one
-attempt, and nothing waits for it: RFC-0014 Amendment 5), self-heal with `backoff` while a
-standing binding (`acquire_link`/`release_link`) holds the link, and close-to-dormant on
-the last release. The engine reads no clock: the retry spacing is `backoff` compared against
-the `now` the application passes to `transport_vertex_t::sweep`, and a link no `sweep` call
-reaches retries on its next op or `acquire_link` instead
-([#2304](https://github.com/avatarsd-llc/libtracer/issues/2304)). The BUILT-IN point-to-point kinds `udp`, `tcp` and `ws` are opted in
+(`tr::net::self_heal_link_t`, `cpp/links/common/include/libtracer/common/self_heal_link.hpp`): a
+kind registered with `transport_kind_traits_t::self_heal_dial` gets DORMANT creation (no socket),
+demand dial (an op on a link that is not `up` is a counted drop that starts one attempt, and nothing
+waits for it: RFC-0014 Amendment 5), self-heal with `backoff` while a standing binding
+(`acquire_link`/`release_link`) holds the link, and close-to-dormant on the last release. The engine
+reads no clock: the retry spacing is `backoff` compared against the `now` the application passes to
+`transport_vertex_t::sweep`, and a link no `sweep` call reaches retries on its next op or
+`acquire_link` instead ([#2304](https://github.com/avatarsd-llc/libtracer/issues/2304)). The
+BUILT-IN point-to-point kinds `udp`, `tcp` and `ws` are opted in
 ([#1548](https://github.com/avatarsd-llc/libtracer/issues/1548)) — on a build that carries the
 engine (`kSelfHealLinks = true`, opt-in,
 [#1670](https://github.com/avatarsd-llc/libtracer/issues/1670)) their DIAL connections are
-engine-managed, so creation does not fail when the peer is down. Everywhere
-else the value is still written by whoever knows: an eagerly-constructed socket (every LISTEN
-link, every bus kind, a stock `kSelfHealLinks = false` build) publishes `LISTENING`, `UP`, or
-`DIALING` for a dial whose connect is still in flight, at creation
-(`cpp/core/src/transport_vertex.cpp:else if (conn->owned)`,
-`cpp/core/src/transport_vertex.cpp:kBirth`).
-A dial then publishes `UP` when its connect completes and `DORMANT` when it fails or the
-connection is lost ([#2857](https://github.com/avatarsd-llc/libtracer/issues/2857)). A provided
-link reports through `set_link_state`.
+engine-managed, so creation does not fail when the peer is down. Everywhere else the value is still
+written by whoever knows: an eagerly-constructed socket (every LISTEN link, every bus kind, a stock
+`kSelfHealLinks = false` build) publishes `LISTENING`, `UP`, or `DIALING` for a dial whose connect
+is still in flight, at creation (`cpp/links/common/src/transport_vertex.cpp:else if (conn->owned)`,
+`cpp/links/common/src/transport_vertex.cpp:kBirth`). A dial then publishes `UP` when its connect
+completes and `DORMANT` when it fails or the connection is lost
+([#2857](https://github.com/avatarsd-llc/libtracer/issues/2857)). A provided link reports through
+`set_link_state`.
 
 **Every send returns before the engine is destroyed.** As with any C++ object, every call
 into a `self_heal_link_t`, a `send` made from another thread included, must have returned
@@ -264,10 +265,11 @@ tree, and one is not:
 
 - The registry's refusal is the whole creation's verdict: when `add_child` cannot grow, the
   creation rolls back — retire the vertex, drop the entry, destroy the socket — and answers
-  `BACKPRESSURE` (`cpp/core/src/transport_vertex.cpp:(void)pending_links_.erase(staged_key);`,
-  `cpp/core/src/transport_vertex.cpp:if (!router_.add_child(qv.data(), *link, nullptr,`). Without
-  that, a bounded node
-  could be driven to publish connections that no `dst` resolves and no removal can take down.
+  `BACKPRESSURE`
+  (`cpp/links/common/src/transport_vertex.cpp:(void)pending_links_.erase(staged_key);`,
+  `cpp/links/common/src/transport_vertex.cpp:if (!router_.add_child(qv.data(), *link, nullptr,`).
+  Without that, a bounded node could be driven to publish connections that no `dst` resolves and no
+  removal can take down.
 - `SPEC` naming an existing name answers `PATH_IN_USE`, and the reserved `conn` name is
   refused in both directions, so the endpoint cannot be made to destroy itself.
 - Create and remove are one right: both a `SPEC` and a `NAME` demand `WRITE`(0x02) on the
@@ -313,20 +315,21 @@ kind's config keys out of band, from the
 **Standing requirement.** `tr::net::conn_settings_t` carries only the keys **every** transport
 kind means the same thing by. A kind's private configuration never lands there — the kind's
 own factory parses it from the raw config `SETTINGS` TLV it receives alongside the parsed
-universal settings (`cpp/core/include/libtracer/transport_factory.hpp:conn_settings_t`, ADR-0043 §3,
+universal settings
+(`cpp/links/common/include/libtracer/common/transport_factory.hpp:conn_settings_t`, ADR-0043 §3,
 §5).
 
 The mechanism is the factory signature: a factory is
 `(const conn_settings_t&, const wire::tlv_node_t* raw_config, mem::block_source_t& src) -> result_t<transport_ptr_t>`
 (a `poly_ptr_t<transport_t>` drawn from `src`),
 registered at runtime through `transport_vertex_t::register_transport_type`
-(`cpp/core/src/transport_vertex.cpp:transport_vertex_t::register_transport_type(std::string_view kind, transport_factory_t factory,`). The central parse reads the universal keys and nothing
-else (`cpp/core/src/transport_vertex.cpp:parse_config`,
-`cpp/core/src/transport_vertex.cpp:if (const auto v = cfg.name("kind"))`); unknown pairs are
-ignored, so a newer peer
-may send keys this node has never heard of. `quic` reads its own `tls` / `insecure`, `ws`
-and `tcp` read `peer_named` / `max_peers`, `can` reads its bus identity — and none of them
-can see another's vocabulary ([connection-config](../modules/connection-config.md)).
+(`cpp/links/common/src/transport_vertex.cpp:transport_vertex_t::register_transport_type(std::string_view kind, transport_factory_t factory,`).
+The central parse reads the universal keys and nothing else
+(`cpp/links/common/src/transport_vertex.cpp:parse_config`,
+`cpp/links/common/src/transport_vertex.cpp:if (const auto v = cfg.name("kind"))`); unknown pairs are
+ignored, so a newer peer may send keys this node has never heard of. `quic` reads its own `tls` /
+`insecure`, `ws` and `tcp` read `peer_named` / `max_peers`, `can` reads its bus identity — and none
+of them can see another's vocabulary ([connection-config](../modules/connection-config.md)).
 
 A kind-private key never names a file. A creation SPEC can come from any writer, a remote
 one included, so the TLS kinds take their certificate, key and CA bundle from the
@@ -360,14 +363,14 @@ record.
   the tree read it; the key is accepted and ignored, with no field behind it (#1666, delete
   `keepalive_ms`) (`backoff_ms` / `connect_timeout_ms` escaped that condition when the
   S5 liveness engine landed —
-  `cpp/core/include/libtracer/transport_factory.hpp:conn_settings_t::backoff_ms`,
-  `cpp/core/include/libtracer/transport_factory.hpp:conn_settings_t::connect_timeout_ms`;
-  [13](13-network-formation.md)). One record carrying N kinds' private vocabulary would be
-  that condition by construction rather than by accident — and a mistyped or misplaced key is
-  silently ignored, so nothing would report it.
+  `cpp/links/common/include/libtracer/common/transport_factory.hpp:conn_settings_t::backoff_ms`,
+  `cpp/links/common/include/libtracer/common/transport_factory.hpp:conn_settings_t::connect_timeout_ms`;
+  [13](13-network-formation.md)). One record carrying N kinds' private vocabulary would be that
+  condition by construction rather than by accident — and a mistyped or misplaced key is silently
+  ignored, so nothing would report it.
 - **Layering.** L4 never learns what a `client` or a `listener` is: the graph owns the
   addressing, and this `tr::net` seam owns the catalog entry (the file header of
-  `cpp/core/include/libtracer/transport_vertex.hpp`). A kind-private field on the shared record
+  `cpp/links/common/include/libtracer/common/transport_vertex.hpp`). A kind-private field on the shared record
   drags one kind's vocabulary up into the layer that composes every path.
 
 ### What the rule is not
@@ -427,7 +430,7 @@ catalog envelope (S3, Amendment 3 — an empty `SETTINGS` for a module that decl
 the S3 module-side half: a module-declared `conn:schema` catalog, served in that envelope and
 validated against at creation ([#1815](https://github.com/avatarsd-llc/libtracer/issues/1815)).
 RFC-0014's byte-level clauses — the liveness encoding among them — are normative
-(Amendment 4), with the values in `cpp/core/include/libtracer/transport_factory.hpp:link_state_t`
+(Amendment 4), with the values in `cpp/links/common/include/libtracer/common/transport_factory.hpp:link_state_t`
 as the reference encoding.
 
 **Implemented**: the
@@ -471,7 +474,7 @@ no standing hold.
   the bytes — CAN's header elision and advertise map, WebSocket's session authentication —
   is [14](14-can-transport.md) and [16](16-websocket-session-auth.md).
 - **A staged link is not yet a vertex.** `provide_link`
-  (`cpp/core/src/transport_vertex.cpp:transport_vertex_t::provide_link`)
+  (`cpp/links/common/src/transport_vertex.cpp:transport_vertex_t::provide_link`)
   hands the plane a pre-built transport — the test/manual seam for loopback channels and
   kinds the catalog does not cover — but it registers nothing. The vertex appears when a
   `SPEC` for that `<module>/<name>` binds it, and removing that connection leaves the

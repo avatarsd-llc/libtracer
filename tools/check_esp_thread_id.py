@@ -76,18 +76,23 @@ STAMPING_TUS = ("transport_vertex.cpp", "self_heal_link.cpp")
 # every absence assertion below vacuously green.
 MIN_PLAUSIBLE_OBJECTS = 10
 
+# The libtracer source folders an object's mirrored path names: core's and links/common's.
+SOURCE_DIRS = ("core/src", "links/common/src")
+
 
 def find_libtracer_objects(build_dir: pathlib.Path) -> list[pathlib.Path]:
-    """Every object compiled from a ``core/src`` TU under @p build_dir.
+    """Every object compiled from a libtracer TU under @p build_dir: a ``core/src`` or a
+    ``links/common/src`` one (#3252, where the two stamping TUs live).
 
     ESP-IDF's CMake/Ninja mirrors the absolute source path under the component's
-    ``CMakeFiles/<target>.dir`` tree, so a libtracer object's path contains ``core/src``. Both
-    object spellings are matched (``.cpp.obj`` by ESP-IDF's CMake, ``.cpp.o`` by PlatformIO's
-    SCons).
+    ``CMakeFiles/<target>.dir`` tree, so a libtracer object's path contains its source folder.
+    Both object spellings are matched (``.cpp.obj`` by ESP-IDF's CMake, ``.cpp.o`` by
+    PlatformIO's SCons).
     """
     hits: list[pathlib.Path] = []
     for pattern in ("*.cpp.obj", "*.cpp.o"):
-        hits.extend(p for p in build_dir.rglob(pattern) if "core/src" in p.as_posix())
+        hits.extend(p for p in build_dir.rglob(pattern)
+                    if any(d in p.as_posix() for d in SOURCE_DIRS))
     return sorted(set(hits))
 
 

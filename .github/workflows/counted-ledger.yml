@@ -126,10 +126,10 @@ jobs:
             echo "no usable base; measuring"; exit 0
           fi
           echo "base=$BASE" >> "$GITHUB_OUTPUT"
-          if git diff --name-only "$BASE" HEAD | grep -v '\.md$' | grep -qE '^(core|bench)/|^\.github/workflows/counted-ledger\.yml$'; then
-            echo "run=true" >> "$GITHUB_OUTPUT"; echo "cpp/core/ or cpp/bench/ changed; measuring"
+          if git diff --name-only "$BASE" HEAD | grep -v '\.md$' | grep -qE '^cpp/|^\.github/workflows/counted-ledger\.yml$'; then
+            echo "run=true" >> "$GITHUB_OUTPUT"; echo "something under cpp/ changed; measuring"
           else
-            echo "run=false" >> "$GITHUB_OUTPUT"; echo "nothing under cpp/core/ or cpp/bench/ changed; no count can move"
+            echo "run=false" >> "$GITHUB_OUTPUT"; echo "nothing under cpp/ changed; no count can move"
           fi
       - name: Ledger decision-rule tests
         if: steps.scope.outputs.run == 'true'

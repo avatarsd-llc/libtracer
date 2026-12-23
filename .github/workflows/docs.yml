@@ -111,6 +111,7 @@ jobs:
         typescript/examples/write-read.mjs
         typescript/examples/ws-dial.mjs
         cpp/core/**
+        cpp/links/common/**
         docs/**
         index.md
         cpp/integrations/esp-idf/examples/concepts/arena_sizing/main/app_main.cpp

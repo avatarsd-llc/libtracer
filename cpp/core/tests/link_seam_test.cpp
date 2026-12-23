@@ -58,9 +58,9 @@
 #include <vector>
 
 #include "fake_link.hpp"
+#include "libtracer/common/self_heal_link.hpp"
+#include "libtracer/common/transport_factory.hpp"
 #include "libtracer/core/byteorder.hpp"
-#include "libtracer/self_heal_link.hpp"
-#include "libtracer/transport_factory.hpp"
 #include "libtracer/transport_tcp.hpp"
 #include "libtracer/transport_ws.hpp"
 #include "libtracer/ws.hpp"

@@ -91,6 +91,9 @@ class RatchetTest(unittest.TestCase):
         self.assertEqual(gate.repin(measured, PINS), PINS)
 
 
+CORE, LINKS_COMMON = gate.MODULES
+
+
 def _includes(text: str) -> list:
     return [k for _, k, _ in gate.scan_includes(text)]
 
@@ -111,7 +114,7 @@ class CoreIsolationTest(unittest.TestCase):
     def test_a_new_forbidden_include_in_core_fails_the_gate(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
-            hdr = root / gate.CORE_HEADERS / "graph.hpp"
+            hdr = root / CORE.headers / "graph.hpp"
             src = root / "cpp" / "core" / "src"
             hdr.parent.mkdir(parents=True)
             src.mkdir(parents=True)
@@ -121,13 +124,13 @@ class CoreIsolationTest(unittest.TestCase):
             (src / "graph_fields.hpp").write_text("#include <thread>\n", encoding="utf-8")
             (src / "loopback.cpp").write_text("#include <thread>\n", encoding="utf-8")
             (src / "fwd_router.cpp").write_text("", encoding="utf-8")
-            (root / gate.CORE_SOURCE_LIST).parent.mkdir(parents=True)
-            (root / gate.CORE_SOURCE_LIST).write_text(
+            (root / gate.SOURCE_LIST).parent.mkdir(parents=True)
+            (root / gate.SOURCE_LIST).write_text(
                 'set(LIBTRACER_SOURCES_CORE\n    "${_libtracer_src}/graph.cpp"\n)\n'
                 'set(LIBTRACER_SOURCES_CORE_NET_PLANE\n    "${_libtracer_src}/fwd_router.cpp"\n)\n'
                 'set(LIBTRACER_SOURCES_LINKS_BASE\n    "${_libtracer_src}/loopback.cpp"\n)\n',
                 encoding="utf-8")
-            measured = gate.counts(gate.scan_core(root))
+            measured = gate.counts(gate.scan_modules(root, (CORE,)))
             self.assertEqual(measured, {
                 "cpp/core/include/libtracer/core/graph.hpp": {"include:sys/socket.h": 1},
                 "cpp/core/src/graph.cpp": {"include:libtracer/transport_tcp.hpp": 1},
@@ -140,10 +143,10 @@ class CoreIsolationTest(unittest.TestCase):
 
     def _tree(self, d: str, source_list: str) -> Path:
         root = Path(d)
-        (root / gate.CORE_HEADERS).mkdir(parents=True)
+        (root / CORE.headers).mkdir(parents=True)
         (root / "cpp" / "core" / "src").mkdir(parents=True)
-        (root / gate.CORE_SOURCE_LIST).parent.mkdir(parents=True)
-        (root / gate.CORE_SOURCE_LIST).write_text(source_list, encoding="utf-8")
+        (root / gate.SOURCE_LIST).parent.mkdir(parents=True)
+        (root / gate.SOURCE_LIST).write_text(source_list, encoding="utf-8")
         return root
 
     def test_a_missing_or_empty_core_group_fails_by_name(self):
@@ -152,13 +155,13 @@ class CoreIsolationTest(unittest.TestCase):
             root = self._tree(d, net)
             (root / "cpp" / "core" / "src" / "fwd_router.cpp").write_text("", encoding="utf-8")
             with self.assertRaisesRegex(gate.SourceListError, r"LIBTRACER_SOURCES_CORE is missing"):
-                gate.core_files(root)
+                gate.module_files(CORE, root)
         with tempfile.TemporaryDirectory() as d:
             root = self._tree(d, 'set(LIBTRACER_SOURCES_CORE\n    "${_libtracer_src}/graph.cpp"\n)\n'
                                  "set(LIBTRACER_SOURCES_CORE_NET_PLANE\n)\n")
             (root / "cpp" / "core" / "src" / "graph.cpp").write_text("", encoding="utf-8")
             with self.assertRaisesRegex(gate.SourceListError, r"CORE_NET_PLANE is missing or names no"):
-                gate.core_files(root)
+                gate.module_files(CORE, root)
 
     def test_private_headers_are_walked_transitively(self):
         with tempfile.TemporaryDirectory() as d:
@@ -169,8 +172,53 @@ class CoreIsolationTest(unittest.TestCase):
             (src / "fwd.cpp").write_text("", encoding="utf-8")
             (src / "a.hpp").write_text('#include "b.hpp"\n', encoding="utf-8")
             (src / "b.hpp").write_text("#include <mutex>\n", encoding="utf-8")
-            self.assertEqual(gate.counts(gate.scan_core(root)),
+            self.assertEqual(gate.counts(gate.scan_modules(root, (CORE,))),
                              {"cpp/core/src/b.hpp": {"include:mutex": 1}})
+
+class LinksCommonIsolationTest(unittest.TestCase):
+    """links/common (#3252) may include core and itself, and no platform, thread or link header."""
+
+    def _tree(self, d: str, source_list: str) -> Path:
+        root = Path(d)
+        (root / LINKS_COMMON.headers).mkdir(parents=True)
+        (root / LINKS_COMMON.src).mkdir(parents=True)
+        (root / gate.SOURCE_LIST).parent.mkdir(parents=True)
+        (root / gate.SOURCE_LIST).write_text(source_list, encoding="utf-8")
+        return root
+
+    GROUPS = ('set(LIBTRACER_SOURCES_LINKS_COMMON\n    "${_libtracer_links_common_src}/tv.cpp"\n)\n'
+              'set(LIBTRACER_SOURCES_SELF_HEAL_LINKS\n    "${_libtracer_links_common_src}/sh.cpp"\n)\n')
+
+    def test_core_and_own_headers_pass_a_link_or_socket_header_fails(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = self._tree(d, self.GROUPS)
+            (root / LINKS_COMMON.headers / "egress.hpp").write_text(
+                '#include "libtracer/core/graph.hpp"\n#include "libtracer/common/conn_spec.hpp"\n'
+                "#include <sys/socket.h>\n", encoding="utf-8")
+            src = root / LINKS_COMMON.src
+            (src / "tv.cpp").write_text('#include "libtracer/transport_tcp.hpp"\n#include "p.hpp"\n',
+                                        encoding="utf-8")
+            (src / "p.hpp").write_text("#include <thread>\n", encoding="utf-8")
+            (src / "sh.cpp").write_text("", encoding="utf-8")
+            measured = gate.counts(gate.scan_modules(root, (LINKS_COMMON,)))
+            self.assertEqual(measured, {
+                "cpp/links/common/include/libtracer/common/egress.hpp": {"include:sys/socket.h": 1},
+                "cpp/links/common/src/tv.cpp": {"include:libtracer/transport_tcp.hpp": 1},
+                "cpp/links/common/src/p.hpp": {"include:thread": 1},
+            })
+            self.assertEqual(len(gate.check(measured, {})), 3)
+
+    def test_core_may_not_include_links_common(self):
+        self.assertEqual(_includes('#include "libtracer/common/transport_vertex.hpp"\n'),
+                         ["include:libtracer/common/transport_vertex.hpp"])
+
+    def test_a_missing_links_common_group_fails_by_name(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = self._tree(d, self.GROUPS.split("set(LIBTRACER_SOURCES_SELF_HEAL_LINKS")[0])
+            (root / LINKS_COMMON.src / "tv.cpp").write_text("", encoding="utf-8")
+            with self.assertRaisesRegex(gate.SourceListError, r"SELF_HEAL_LINKS is missing"):
+                gate.module_files(LINKS_COMMON, root)
+
 
 if __name__ == "__main__":
     unittest.main()

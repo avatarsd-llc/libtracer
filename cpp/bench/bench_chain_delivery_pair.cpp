@@ -77,12 +77,12 @@
 #include "bench_common.hpp"
 #include "bench_process.hpp"
 #include "libtracer/can_framing.hpp"
+#include "libtracer/common/transport_vertex.hpp"
 #include "libtracer/core/batch.hpp"
 #include "libtracer/core/mem_heap.hpp"
 #include "libtracer/core/tlv_emit.hpp"
 #include "libtracer/tracer.hpp"
 #include "libtracer/transport_can.hpp"
-#include "libtracer/transport_vertex.hpp"
 
 namespace {
 std::size_t g_allocs = 0;

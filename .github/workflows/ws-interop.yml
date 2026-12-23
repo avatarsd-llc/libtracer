@@ -34,6 +34,7 @@ on:
     types: [opened, synchronize, reopened, labeled]
     paths:
       - "cpp/core/**"
+      - "cpp/links/common/**"
       - "typescript/**"
       - ".github/workflows/ws-interop.yml"
       - "!**/*.md" # Markdown is never an input here (core-ci.yml, DOCS-ONLY PULL REQUESTS)
