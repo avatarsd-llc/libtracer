@@ -86,7 +86,7 @@ the rules above are the whole story.
 
 ## Writing one — `tr::net::conn_spec_t`
 
-The library ships the encoder as well as the reader (`libtracer/conn_spec.hpp`).
+The library ships the encoder as well as the reader (`libtracer/common/conn_spec.hpp`).
 `conn_spec_t` is a fluent builder over the shape above: each setter appends one
 `(NAME key, value)` pair and returns `*this`, and the terminal `bytes()` / `view()`
 wrap the pairs in the `config` SETTINGS and the whole thing in the `SPEC`.
@@ -141,10 +141,10 @@ call site, each free to drift.
 
 ## Universal keys — parsed into `conn_settings_t`
 
-Read once, centrally, for every kind (`cpp/core/src/transport_vertex.cpp`). A kind's
+Read once, centrally, for every kind (`cpp/links/common/src/transport_vertex.cpp`). A kind's
 factory receives the parsed record alongside the raw config TLV.
 
-<!-- config-keys:begin cpp/core/src/transport_vertex.cpp -->
+<!-- config-keys:begin cpp/links/common/src/transport_vertex.cpp -->
 
 | key | value | applies to | default | meaning |
 | --- | --- | --- | --- | --- |

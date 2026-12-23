@@ -14,9 +14,9 @@
 #include <cstdint>
 #include <string_view>
 
+#include "libtracer/common/transport_vertex.hpp"
 #include "libtracer/posix_endpoint.hpp"
 #include "libtracer/transport_udp.hpp"
-#include "libtracer/transport_vertex.hpp"
 
 namespace tr::net {
 

@@ -3185,7 +3185,7 @@ Releases 0.16.0 and later are in [CHANGELOG-0.16-0.23.md](CHANGELOG-0.16-0.23.md
   default and is unaffected. Cold path only: an implementation's own per-frame tier select
   reads its stored flag, never this virtual.
 
-- **`tr::net::conn_spec_t` + `tr::net::conn_spec(...)` (`libtracer/conn_spec.hpp`) — the
+- **`tr::net::conn_spec_t` + `tr::net::conn_spec(...)` (`libtracer/common/conn_spec.hpp`) — the
   connection-creation SPEC finally has a public ENCODER (#902).** `transport_vertex_t` has
   always shipped the decoder for the `/net:children[]` grammar
   `SPEC{NAME type, NAME name, SETTINGS config{role, port[, kind][, addr] …}}`, but nothing

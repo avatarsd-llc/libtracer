@@ -25,8 +25,8 @@
 #include <string_view>
 #include <vector>
 
+#include "libtracer/common/frame_ingress.hpp"
 #include "libtracer/core/mem_heap.hpp"
-#include "libtracer/frame_ingress.hpp"
 #include "libtracer/ws.hpp"
 
 namespace {

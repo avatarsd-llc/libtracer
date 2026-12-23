@@ -13,8 +13,8 @@
 #include <utility>
 
 #include "libtracer/builtin_transports.hpp"
+#include "libtracer/common/transport_vertex.hpp"
 #include "libtracer/transport_udp.hpp"
-#include "libtracer/transport_vertex.hpp"
 
 namespace tr::net {
 

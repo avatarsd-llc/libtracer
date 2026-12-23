@@ -112,7 +112,7 @@ faces**, and MUST agree.
 3. **The catalog already exists in-core; the read only exposes it.** The
    reference holds exactly this structure today: `graph_t::child_types_`
    (populated by `register_child_type` — the built-in `stored_value` in the
-   `graph_t` ctor, `client`/`listener` in `cpp/core/src/transport_vertex.cpp`), and
+   `graph_t` ctor, `client`/`listener` in `cpp/links/common/src/transport_vertex.cpp`), and
    modules extend it at runtime (the ADR-0043 quic module extends the transport
    catalog through `register_transport_type` — the open/closed seam the
    `transport_vertex.cpp` comments document). Nothing new is stored; bytes the

@@ -22,10 +22,10 @@
 #
 # -fsyntax-only: the assert fires in the front end, so codegen and linking would buy nothing.
 #
-# Required -D arguments: LT_CXX, LT_CORE_INCLUDE, LT_BUS_OPEN_INCLUDE, LT_BUS_CLOSED_INCLUDE,
+# Required -D arguments: LT_CXX, LT_CORE_INCLUDE, LT_LINKS_COMMON_INCLUDE, LT_BUS_OPEN_INCLUDE, LT_BUS_CLOSED_INCLUDE,
 # LT_PROBE.
 
-foreach(_arg LT_CXX LT_CORE_INCLUDE LT_BUS_OPEN_INCLUDE LT_BUS_CLOSED_INCLUDE LT_PROBE)
+foreach(_arg LT_CXX LT_CORE_INCLUDE LT_LINKS_COMMON_INCLUDE LT_BUS_OPEN_INCLUDE LT_BUS_CLOSED_INCLUDE LT_PROBE)
     if(NOT DEFINED ${_arg})
         message(FATAL_ERROR "bus_can_guard.cmake: -D${_arg}=... is required")
     endif()
@@ -33,7 +33,7 @@ endforeach()
 
 execute_process(
     COMMAND "${LT_CXX}" -std=c++23 -fsyntax-only "-I${LT_BUS_OPEN_INCLUDE}"
-            "-I${LT_CORE_INCLUDE}" "${LT_PROBE}"
+            "-I${LT_CORE_INCLUDE}" "-I${LT_LINKS_COMMON_INCLUDE}" "${LT_PROBE}"
     RESULT_VARIABLE _allowed_rc
     OUTPUT_VARIABLE _allowed_out
     ERROR_VARIABLE _allowed_err)
@@ -45,7 +45,7 @@ endif()
 
 execute_process(
     COMMAND "${LT_CXX}" -std=c++23 -fsyntax-only "-I${LT_BUS_CLOSED_INCLUDE}"
-            "-I${LT_CORE_INCLUDE}" "${LT_PROBE}"
+            "-I${LT_CORE_INCLUDE}" "-I${LT_LINKS_COMMON_INCLUDE}" "${LT_PROBE}"
     RESULT_VARIABLE _forbidden_rc
     OUTPUT_VARIABLE _forbidden_out
     ERROR_VARIABLE _forbidden_err)

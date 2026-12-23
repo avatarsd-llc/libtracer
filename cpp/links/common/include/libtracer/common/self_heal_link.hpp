@@ -25,11 +25,11 @@
 #include <optional>
 #include <span>
 
+#include "libtracer/common/transport_factory.hpp"
 #include "libtracer/core/config.hpp"
 #include "libtracer/core/sync.hpp"
 #include "libtracer/core/transport.hpp"
 #include "libtracer/thread_id.hpp"
-#include "libtracer/transport_factory.hpp"
 
 namespace tr::net {
 

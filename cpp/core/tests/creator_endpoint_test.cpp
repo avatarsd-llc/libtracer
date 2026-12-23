@@ -28,7 +28,7 @@
 #include <vector>
 
 #include "graph_sinks.hpp"
-#include "libtracer/conn_spec.hpp"
+#include "libtracer/common/conn_spec.hpp"
 #include "libtracer/core/security_acl.hpp"
 #include "libtracer/core/tlv_emit.hpp"
 #include "libtracer/tracer.hpp"

@@ -32,7 +32,7 @@
  *     each sender's in its own order, and nothing leaks (the TSan leg of the slot handoff).
  */
 
-#include "libtracer/egress.hpp"
+#include "libtracer/common/egress.hpp"
 
 #include <array>
 #include <atomic>
@@ -49,7 +49,6 @@
 #include <vector>
 
 #include "fake_link.hpp"
-#include "libtracer/tracer.hpp"
 #include "test_support.hpp"
 
 namespace {

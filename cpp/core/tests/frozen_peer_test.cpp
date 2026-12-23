@@ -45,7 +45,7 @@
 #include <thread>
 #include <vector>
 
-#include "libtracer/self_heal_link.hpp"
+#include "libtracer/common/self_heal_link.hpp"
 #include "libtracer/transport_tcp.hpp"
 #include "libtracer/transport_ws.hpp"
 #include "libtracer/ws.hpp"

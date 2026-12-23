@@ -87,9 +87,9 @@ INPUT                  = cpp/core/include/libtracer/core/config.hpp \
                          cpp/core/include/libtracer/core/child_registry.hpp \
                          cpp/core/include/libtracer/core/op_resolve.hpp \
                          cpp/core/include/libtracer/core/rope_decode.hpp \
-                         cpp/core/include/libtracer/length_prefix_framer.hpp \
+                         cpp/links/common/include/libtracer/common/length_prefix_framer.hpp \
                          cpp/core/include/libtracer/core/config_reader.hpp \
-                         cpp/core/include/libtracer/conn_spec.hpp \
+                         cpp/links/common/include/libtracer/common/conn_spec.hpp \
                          cpp/core/include/libtracer/transport_tcp.hpp \
                          cpp/core/include/libtracer/transport_udp.hpp \
                          cpp/core/include/libtracer/transport_can.hpp \
@@ -98,11 +98,11 @@ INPUT                  = cpp/core/include/libtracer/core/config.hpp \
                          cpp/core/include/libtracer/transport_quic.hpp \
                          cpp/core/include/libtracer/transport_webtransport.hpp \
                          cpp/core/include/libtracer/transport_ws.hpp \
-                         cpp/core/include/libtracer/transport_vertex.hpp \
-                         cpp/core/include/libtracer/transport_factory.hpp \
-                         cpp/core/include/libtracer/self_heal_link.hpp \
+                         cpp/links/common/include/libtracer/common/transport_vertex.hpp \
+                         cpp/links/common/include/libtracer/common/transport_factory.hpp \
+                         cpp/links/common/include/libtracer/common/self_heal_link.hpp \
                          cpp/core/include/libtracer/core/fwd_router.hpp \
-                         cpp/core/include/libtracer/egress.hpp \
+                         cpp/links/common/include/libtracer/common/egress.hpp \
                          cpp/core/include/libtracer/core/park.hpp \
                          cpp/core/include/libtracer/core/fwd_frame_view.hpp \
                          cpp/core/include/libtracer/core/grammar.hpp \
@@ -110,7 +110,7 @@ INPUT                  = cpp/core/include/libtracer/core/config.hpp \
                          cpp/core/include/libtracer/ws_http.hpp \
                          cpp/core/include/libtracer/ws_assembler.hpp \
                          cpp/core/include/libtracer/ws_framing.hpp \
-                         cpp/core/include/libtracer/frame_ingress.hpp \
+                         cpp/links/common/include/libtracer/common/frame_ingress.hpp \
                          cpp/core/include/libtracer/core/crc.hpp \
                          cpp/core/include/libtracer/loopback.hpp \
                          cpp/core/include/libtracer/builtin_transports.hpp \

@@ -9,7 +9,7 @@
  * SPDX-License-Identifier: Apache-2.0
  * SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
  */
-#include "libtracer/length_prefix_framer.hpp"
+#include "libtracer/common/length_prefix_framer.hpp"
 
 #include <cstddef>
 #include <cstdint>

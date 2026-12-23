@@ -44,14 +44,14 @@ on:
       - "cpp/core/src/msquic_endpoint.hpp"  # the shared msquic-mechanical base of both transports
       - "cpp/core/include/libtracer/core/frame.hpp"  # quic/webtransport TUs decode through it
       - "cpp/core/include/libtracer/core/grammar.hpp"  # the one wire grammar frame decoding walks
-      - "cpp/core/include/libtracer/length_prefix_framer.hpp"  # quic/webtransport RX reassembler
+      - "cpp/links/common/include/libtracer/common/length_prefix_framer.hpp"  # quic/webtransport RX reassembler
       - "cpp/core/include/libtracer/core/config_reader.hpp"  # the quic factory parses its TLS keys through it
       - "cpp/core/include/libtracer/core/config.hpp"  # kAllowInsecureTls gates the SPEC `insecure` key
       - "cpp/core/tests/insecure-tls/**"  # the dev preset the second (honoured-arm) run binds
       - "cpp/core/include/libtracer/core/transport.hpp"  # the receiver seam both transports implement
       - "cpp/core/include/libtracer/core/receiver_slot.hpp"  # the delivery-tier slot transport.hpp embeds
-      - "cpp/core/src/transport_vertex.cpp"
-      - "cpp/core/include/libtracer/transport_vertex.hpp"
+      - "cpp/links/common/src/transport_vertex.cpp"
+      - "cpp/links/common/include/libtracer/common/transport_vertex.hpp"
       - "cpp/core/include/libtracer/core/mem_heap.hpp"  # tr::detail::try_* — the nothrow growth both TUs refuse through
       - "cpp/core/tests/quic_test.cpp"
       - "cpp/core/tests/webtransport_test.cpp"

@@ -3,7 +3,7 @@
  * SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
  */
 
-#include "libtracer/transport_vertex.hpp"
+#include "libtracer/common/transport_vertex.hpp"
 
 #include <array>
 #include <atomic>
@@ -16,7 +16,7 @@
 #include <thread>
 #include <utility>
 
-#include "libtracer/builtin_transports.hpp"
+#include "libtracer/common/self_heal_link.hpp"
 #include "libtracer/core/byteorder.hpp"
 #include "libtracer/core/config_reader.hpp"
 #include "libtracer/core/fwd_router.hpp"
@@ -27,7 +27,6 @@
 #include "libtracer/core/path.hpp"
 #include "libtracer/core/tlv_emit.hpp"
 #include "libtracer/core/wait.hpp"
-#include "libtracer/self_heal_link.hpp"
 
 namespace tr::net {
 
@@ -476,7 +475,8 @@ bool transport_vertex_t::ops_held_by_this_thread() const noexcept {
 // but NO built-in factory registration. This TU-locus deliberately does NOT name
 // register_builtin_transports, so a consumer that only ever calls THIS ctor lets the
 // linker garbage-collect the udp/tcp/ws factories (and the transport TUs nothing else
-// references). The full ctor below delegates here and adds the builtins.
+// references). The full ctor, defined in the generated dispatcher
+// (builtin_transports.cpp.in), delegates here and adds the builtins.
 transport_vertex_t::transport_vertex_t(graph::graph_t& graph, fwd_router_t& router,
                                        std::string_view net_root, mem::mem_backend_t* rx_backend,
                                        slim_net_t, mem::block_source_t* egress_src,
@@ -630,27 +630,6 @@ void transport_vertex_t::link_hold_thunk(void* ctx, graph::link_pair_t link, boo
     std::array<char, kPeerNameChars> scratch{};
     const std::string_view name = self->router_.link_name_of(link, scratch);
     (void)(held ? self->acquire_link(name) : self->release_link(name));
-}
-
-// FULL (default) ctor: the slim wiring PLUS the built-in transport-factory catalog
-// entries (config `kind` selectors) this build compiled in — udp / tcp / ws, each
-// from its own TU gated by a per-module CMake option (register_builtin_transports is
-// the dispatcher every build generates from one template; see builtin_transports.hpp). Keeping the
-// concrete transport references out of this file lets a build DROP a transport without
-// a dangling reference — module selection is by compiled TU, no preprocessor macros.
-// Delegating to the slim ctor keeps the catalog wiring in one place; the extra call
-// here is the ONLY reference to register_builtin_transports, so it (and the builtins)
-// stay linked exactly when this ctor is reachable — @ref slim_net_t sheds them.
-transport_vertex_t::transport_vertex_t(graph::graph_t& graph, fwd_router_t& router,
-                                       std::string_view net_root, mem::mem_backend_t* rx_backend,
-                                       mem::block_source_t* egress_src,
-                                       const link_memory_t* link_memory, wait_module_t* wait)
-    : transport_vertex_t(graph, router, net_root, rx_backend, slim_net, egress_src, link_memory,
-                         wait) {
-    // The ADR-0079 net-plane egress store (#873 family 1) is now set by the delegated ctor —
-    // the nullptr guard lives there, so a SLIM node gets the same treatment this one does
-    // and `egress_source()` answers for both. All that is left here is the builtin catalog.
-    register_builtin_transports(*this, rx_backend_, egress_src_);
 }
 
 void transport_vertex_t::register_transport_type(std::string_view kind,

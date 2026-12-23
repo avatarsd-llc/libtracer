@@ -10,7 +10,7 @@
  * a timer: an event or the application's `now` releases each attempt.
  */
 
-#include "libtracer/self_heal_link.hpp"
+#include "libtracer/common/self_heal_link.hpp"
 
 #include <cassert>
 #include <optional>

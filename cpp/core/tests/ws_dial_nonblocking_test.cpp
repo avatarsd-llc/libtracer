@@ -39,7 +39,7 @@
 #include <vector>
 
 #include "libtracer/builtin_transports.hpp"
-#include "libtracer/self_heal_link.hpp"
+#include "libtracer/common/self_heal_link.hpp"
 #include "libtracer/transport_ws.hpp"
 #include "test_support.hpp"
 

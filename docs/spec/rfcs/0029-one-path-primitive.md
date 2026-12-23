@@ -486,7 +486,7 @@ drops), and the session anchor's retire for bus sessions (`fwd_router_t::bus_pee
 - The only thing that advances a vertex's generation is `revert_to_placeholder`, reached through
   `graph_t::retire` (`cpp/core/src/graph.cpp`). The RFC-0014 transport-vertex lifecycle *does*
   retire the connection vertex — after `remove_child`, in the same teardown transaction
-  (`transport_vertex_t::ctl_txn_t::discharge`, `cpp/core/src/transport_vertex.cpp`) — so a
+  (`transport_vertex_t::ctl_txn_t::discharge`, `cpp/links/common/src/transport_vertex.cpp`) — so a
   hard `NAME` write that destroys and recreates a connection gets a bump **from the embedder's
   transaction, not from the router**. A `remove_child`/`add_child` pair through the router's own
   door (tests, SDK hosts, an embedder that keeps its connection vertices and rewires transports

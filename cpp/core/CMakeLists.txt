@@ -146,20 +146,40 @@ if(LIBTRACER_NET_PLANE)
 endif()
 add_library(libtracer::core ALIAS libtracer_core)
 
-# The library around core: the in-process loopback link and the static thread (always),
-# then the connection vertex, the links and their platform adapters as the options below
-# select them. It links core PUBLIC, so `libtracer::libtracer` is still the whole node.
+# The links/common module (#3252): what every link shares, the connection vertex and the
+# self-heal engine (sources, with LIBTRACER_NET_PLANE) and the egress, ingress and framer
+# headers. Its public headers are <libtracer/common/...>, in cpp/links/common/include. It
+# builds against core alone, which tools/check_public_std.py gates. Without the net plane it
+# has no source, so it is a header-only (INTERFACE) target.
+set(_libtracer_links_common_dir "${CMAKE_CURRENT_SOURCE_DIR}/../links/common")
+if(LIBTRACER_NET_PLANE)
+    add_library(libtracer_links_common STATIC ${LIBTRACER_SOURCES_LINKS_COMMON})
+    # The S5 liveness engine (#1470) — see the option's own comment above.
+    if(LIBTRACER_SELF_HEAL_LINKS)
+        target_sources(libtracer_links_common PRIVATE ${LIBTRACER_SOURCES_SELF_HEAL_LINKS})
+    endif()
+    set(_libtracer_links_common_scope PUBLIC)
+else()
+    add_library(libtracer_links_common INTERFACE)
+    set(_libtracer_links_common_scope INTERFACE)
+endif()
+add_library(libtracer::links_common ALIAS libtracer_links_common)
+target_link_libraries(libtracer_links_common ${_libtracer_links_common_scope} libtracer_core)
+target_include_directories(libtracer_links_common ${_libtracer_links_common_scope}
+    $<BUILD_INTERFACE:${_libtracer_links_common_dir}/include>
+    $<INSTALL_INTERFACE:include>
+)
+
+# The library around core and links/common: the in-process loopback link and the static
+# thread (always), then the links and their platform adapters as the options below select
+# them. It links links/common (and so core) PUBLIC, so `libtracer::libtracer` is still the
+# whole node.
 add_library(libtracer STATIC ${LIBTRACER_SOURCES_LINKS_BASE})
-target_link_libraries(libtracer PUBLIC libtracer_core)
+target_link_libraries(libtracer PUBLIC libtracer_links_common)
 
 # The net/routing plane (LIBTRACER_NET_PLANE). The graph runtime above works without it
 # for a pure in-process node.
 if(LIBTRACER_NET_PLANE)
-    target_sources(libtracer PRIVATE ${LIBTRACER_SOURCES_NET_PLANE_LINK})
-    # The S5 liveness engine (#1470) — see the option's own comment above.
-    if(LIBTRACER_SELF_HEAL_LINKS)
-        target_sources(libtracer PRIVATE ${LIBTRACER_SOURCES_SELF_HEAL_LINKS})
-    endif()
     # The built-in transport-factory registrations transport_vertex_t wires up. One glue
     # TU per enabled builtin (udp/tcp, and ws as its dial and listen halves, #2816), plus
     # the dispatcher (register_builtin_transports)
@@ -239,6 +259,10 @@ target_compile_features(libtracer_core PUBLIC cxx_std_23)
 set_target_properties(libtracer PROPERTIES OUTPUT_NAME tracer)
 # Installed as `libtracer::core`, the same name the build tree's alias gives it.
 set_target_properties(libtracer_core PROPERTIES OUTPUT_NAME tracer_core EXPORT_NAME core)
+set_target_properties(libtracer_links_common PROPERTIES EXPORT_NAME links_common)
+if(LIBTRACER_NET_PLANE)
+    set_target_properties(libtracer_links_common PROPERTIES OUTPUT_NAME tracer_links_common)
+endif()
 # -Werror=switch (MSVC C4062) is a HARD error, not a taste warning: the library carries
 # hand-written maps out of closed enums — status_t -> wire::err_t at the L4->wire cast point
 # (op_resolve_walk.hpp), status_t -> its wire name (status.hpp) — and those switches are the
@@ -247,7 +271,11 @@ set_target_properties(libtracer_core PROPERTIES OUTPUT_NAME tracer_core EXPORT_N
 # red build here rather than a mislabelled error code on the wire at a peer (#876). Promoted
 # per switch, not blanket -Werror: a warning that has no wire consequence still must not fail
 # a build on a toolchain nobody has tried yet.
-foreach(_libtracer_target libtracer_core libtracer)
+set(_libtracer_compiled_targets libtracer_core libtracer)
+if(LIBTRACER_NET_PLANE)
+    list(APPEND _libtracer_compiled_targets libtracer_links_common)
+endif()
+foreach(_libtracer_target IN LISTS _libtracer_compiled_targets)
     if(MSVC)
         target_compile_options(${_libtracer_target} PRIVATE /W4 /we4062)
     else()
@@ -396,14 +424,14 @@ if(LIBTRACER_INSTALL)
     include(GNUInstallDirs)
     include(CMakePackageConfigHelpers)
 
-    install(TARGETS libtracer_core libtracer
+    install(TARGETS libtracer_core libtracer_links_common libtracer
         EXPORT libtracerTargets
         ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
         LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
         RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
         INCLUDES DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 
-    install(DIRECTORY include/libtracer
+    install(DIRECTORY include/libtracer ${_libtracer_links_common_dir}/include/libtracer
         DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
     # config.hpp itself is the checked-in default the directory copy above brought along. The
     # build no longer generates an override fragment (#1722), so an embedder that configures a
@@ -473,6 +501,8 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR
     target_include_directories(libtracer_core BEFORE PUBLIC
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/tests/instrumented>)
     add_subdirectory(tests)
+    # The links/common module's own tests (#3252), beside its sources.
+    add_subdirectory(${_libtracer_links_common_dir}/tests ${CMAKE_CURRENT_BINARY_DIR}/links_common_tests)
 endif()
 
 # M3: the in-process pub/sub example (the P0 node end to end). Built by default

@@ -253,12 +253,12 @@ So compose per deployment role, and load nothing else:
 
 Listeners are **config-created in-band**: a `SPEC{name, config}` write to the module's
 creator endpoint `/net/<module>/conn` creates a connection. The universal keys are
-`addr`, `kind`, `port`, `max_frame`, `backoff`, `connect_timeout` (`cpp/core/src/transport_vertex.cpp:parse_config`, read at `cpp/core/src/transport_vertex.cpp:if (const auto v = cfg.name("kind"))`);
+`addr`, `kind`, `port`, `max_frame`, `backoff`, `connect_timeout` (`cpp/links/common/src/transport_vertex.cpp:parse_config`, read at `cpp/links/common/src/transport_vertex.cpp:if (const auto v = cfg.name("kind"))`);
 there is no `type` pair and no `role` key, because the module segment in the path fixes
 both the transport and the role. The created connection mounts and routes at
 `/net/<module>/<name>`, the module **declared by the application** via `register_module`
-(`cpp/core/src/transport_vertex.cpp:transport_vertex_t::register_module`) — declared-only per ADR-0073 §4, so an undeclared `(kind, role)` pair fails
-creation with `SCHEMA_NOT_FOUND` (`cpp/core/src/transport_vertex.cpp:transport_vertex_t::module_for`). This is the surface
+(`cpp/links/common/src/transport_vertex.cpp:transport_vertex_t::register_module`) — declared-only per ADR-0073 §4, so an undeclared `(kind, role)` pair fails
+creation with `SCHEMA_NOT_FOUND` (`cpp/links/common/src/transport_vertex.cpp:transport_vertex_t::module_for`). This is the surface
 [RFC-0014 — creator endpoint, connection lifecycle and link liveness](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0014-creator-endpoint-connection-lifecycle-and-link-liveness.md)
 specifies, and it is the only one: the single global `/net:children[]` catalog it
 replaced was retired at S7, so a node built against this release writes
