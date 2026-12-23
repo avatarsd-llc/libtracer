@@ -58,7 +58,7 @@
       "value": 5,
       "goal": 0,
       "moved_by": "#2137 (seeded from the peer-cost study)",
-      "basis": "esp_transport_poll_read(ws_, kPollMs = 200) in the recv loop: 5 timeouts per second per link, only to re-check the stop flag."
+      "basis": "esp_transport_poll_read(ws_, kPollMs = 200) in the recv loop: 5 timeouts per second per link, only to re-check the stop flag. Retired by #2816 (one WebSocket dialer): the IDF client link is deleted, so nothing measures this row; it stays pinned at its final value."
     }
   ]
 }

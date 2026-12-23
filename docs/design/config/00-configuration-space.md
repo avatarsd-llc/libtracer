@@ -102,7 +102,7 @@ full node.
 | `LIBTRACER_NET_PLANE` | FWD routing plane (`op_resolve`, `fwd_router`, `transport_vertex`) | none — the component has no counterpart | inter-node forwarding; a pure in-process graph still works |
 | `LIBTRACER_TRANSPORT_TCP` | `tcp_transport_t` | `CONFIG_LIBTRACER_TRANSPORT_TCP` | — |
 | `LIBTRACER_TRANSPORT_UDP` | `udp_transport_t` | `CONFIG_LIBTRACER_TRANSPORT_UDP` | — |
-| `LIBTRACER_TRANSPORT_WS` | `transport_ws_*` | `CONFIG_LIBTRACER_TRANSPORT_WS` — selects a *different implementation* on chips (see below) | — |
+| `LIBTRACER_TRANSPORT_WS` | `transport_ws_*` | `CONFIG_LIBTRACER_WS_CLIENT` and `CONFIG_LIBTRACER_WS_SERVER`, one per half (see below) | — |
 | `LIBTRACER_TRANSPORT_CAN` | `transport_can` + its platform link | `CONFIG_LIBTRACER_TRANSPORT_CAN` | — |
 | `LIBTRACER_WITH_QUIC` | `libtracer_quic` (needs msquic) | none | off by default |
 
@@ -120,14 +120,12 @@ these combinations serve.
 The socket transports sharing one dependency (`posix_endpoint`) is handled by the build, not
 by the modules: it compiles when *any* of them is on.
 
-**One option, two implementations.** `LIBTRACER_TRANSPORT_WS` names the WebSocket *module*,
-not a fixed pair of types, and on ESP-IDF the target decides what it builds. A chip target
-serves WebSocket with core's `ws_server_transport_t` on lwIP's sockets, compiled with
-`LIBTRACER_WS_SERVER` and registered as the built-in `ws_listen` kind (#2152, WebSocket server
-on lwIP), and dials with the IDF-native `esp_ws_client_link_t`, so no `ws_dial` kind is
-registered there and a `kind=ws` dial SPEC answers `SCHEMA_NOT_FOUND`; the `linux` target and
-every non-IDF build get core's portable pair. This is still selection-by-which-TU-compiles,
-the same rule as `socketcan_link.cpp` versus its stub. See
+**One pair, one or two options.** `LIBTRACER_TRANSPORT_WS` names the WebSocket *module*: core's
+`ws_client_transport_t` and `ws_server_transport_t`, the built-in `ws_dial` and `ws_listen`
+kinds, on lwIP's sockets on a chip (#2816 one WebSocket dialer, #2152 WebSocket server on lwIP).
+The ESP-IDF component splits it into two options, `LIBTRACER_WS_CLIENT` (default on) and
+`LIBTRACER_WS_SERVER` (default off), so a node builds only the half it uses. This is still
+selection-by-which-TU-compiles, the same rule as `socketcan_link.cpp` versus its stub. See
 [the ESP-IDF integration README](https://github.com/avatarsd-llc/libtracer/blob/main/cpp/integrations/esp-idf/README.md).
 
 ### The one module that is not a TU list — `kBusLinks`
@@ -322,9 +320,10 @@ heap root always share; the slab pool shares when a copy would draw a block no s
 the value already sits in (above the last class row, where blocks are exact, no fewer bytes). An owner whose value is long-lived declares
 `vertex_policy_t::share_hint = COPY` (or `SHARE`), the one per-vertex say in it.
 
-The ESP-IDF component exposes exactly five options — `LIBTRACER_TRANSPORT_{UDP,TCP,WS,CAN}` and
-`LIBTRACER_VERTEX_LOCK_STRIPES` — so an integrator reaching for the full ACL policy, the hazard
-slot, or the net-plane switch through menuconfig will not find them. Those choices are made by
+The ESP-IDF component exposes exactly six options — `LIBTRACER_TRANSPORT_{UDP,TCP,CAN}`,
+`LIBTRACER_WS_{CLIENT,SERVER}` and `LIBTRACER_VERTEX_LOCK_STRIPES` — so an integrator
+reaching for the full ACL policy, the hazard slot, or the net-plane switch through menuconfig
+will not find them. Those choices are made by
 editing the component's render site or by building libtracer's sources from a CMake consumer.
 
 ### Where the bytes are

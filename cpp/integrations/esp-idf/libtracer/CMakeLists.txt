@@ -8,9 +8,8 @@
 # packages the FULL NODE (#183): the wire codec, the L0/L1 substrate, the L4
 # graph runtime, AND the net plane — fwd_router / op_resolve /
 # transport_vertex (child_registry is header-only) plus the socket transports
-# (udp / tcp over lwIP BSD sockets), loopback, and transport_can with the
-# ESP TWAI can_link_t (twai_link.cpp, this directory). WebSocket on a chip target
-# is IDF-native, NOT a socket transport — see the WS-plane block below.
+# (udp / tcp / ws over lwIP BSD sockets), loopback, and transport_can with the
+# ESP TWAI can_link_t (twai_link.cpp, this directory). See the WS-plane block below.
 #
 # Platform TU selection happens HERE, in the build system — never via in-source
 # #ifdefs (the no-feature-macro ruling):
@@ -19,8 +18,8 @@
 #     can_link_t, needs esp_driver_twai + FreeRTOS headers);
 #   * the `linux` (POSIX host) target compiles the REAL socketcan_link.cpp
 #     (glibc has <linux/can.h>) and no twai_link (no TWAI peripheral);
-#   * chip targets compile core's WS server (transport_ws.cpp, #2152) and the IDF-native
-#     WS dialer (esp_ws_client_link.cpp); the `linux` target compiles core's WS pair.
+#   * core's WS client and server (transport_ws.cpp) each compile when their option asks for
+#     them (#2816, #2152), on every target.
 #
 # Requires the GCC 13+ toolchain (C++23: std::expected, std::span) shipped with
 # ESP-IDF >= 5.3; CI builds with release-v6.0 (GCC 15).
@@ -67,11 +66,11 @@ if(CONFIG_LIBTRACER_SELF_HEAL_LINKS)
 endif()
 
 # --- Built-in transport modules (#393) — per-module gating, mirroring the core CMake
-# options LIBTRACER_TRANSPORT_{UDP,TCP,WS}. Each transport's glue factory + socket TU
-# compile ONLY when its Kconfig bool is on; all default y, so a stock node is
-# byte-identical to before. Turning one off sheds its TUs from libtracer.a and makes a
-# SPEC of that `kind` resolve to SCHEMA_NOT_FOUND — the RAM-audit "compose the C6 for
-# its role" lever, with NO in-source feature macros (selection is which TUs compile).
+# options LIBTRACER_TRANSPORT_{UDP,TCP}, plus WebSocket's client and server. Each transport's
+# glue factory + socket TU compile ONLY when its Kconfig bool is on. Turning one off sheds its
+# TUs from libtracer.a and makes a SPEC of that `kind` resolve to SCHEMA_NOT_FOUND — the
+# RAM-audit "compose the C6 for its role" lever, with NO in-source feature macros (selection
+# is which TUs compile).
 #
 # NB the two-pass model: CONFIG_* is UNDEFINED in IDF's early requirement-expansion
 # pass, so these guards read as OFF there. That is harmless — SRCS are consumed only in
@@ -79,20 +78,15 @@ endif()
 # PRIV_REQUIRES below therefore stay UNCONDITIONAL, for the same reason a Kconfig-gated
 # REQUIRES never propagates (it evaluates false in the early pass).
 
-# --- Which WS PLANE this target gets (#947, #2152) -------------------------------------------
-# The `linux` target keeps core's portable pair (ws_server_transport_t and ws_client_transport_t),
-# registered as the built-in `ws_listen` and `ws_dial` kinds. A chip target serves WebSocket with
-# the same core server, on lwIP's sockets and the node's wait module (#2152): it compiles when
-# CONFIG_LIBTRACER_WS_SERVER is on, as the built-in `ws_listen` kind, and owns no task. A chip's
-# dialer is esp_ws_client_link_t (below), so no `ws_dial` kind is registered there and a
-# `:children[]` SPEC carrying `kind=ws` and DIAL resolves to SCHEMA_NOT_FOUND, as any
-# un-registered kind does.
-if(IDF_TARGET STREQUAL "linux")
-    set(LIBTRACER_PORTABLE_WS TRUE)
-else()
-    set(LIBTRACER_PORTABLE_WS FALSE)
-endif()
-
+# --- Which WS PLANE this target gets (#2816, #2152) -------------------------------------------
+# A target dials WebSocket with core's client (ws_client_transport_t) when
+# CONFIG_LIBTRACER_WS_CLIENT is on, registered as the built-in `ws_dial` kind, on the stream
+# endpoint over its sockets: lwIP's on a chip, as TCP is built. It runs on the node's wait
+# module, or on its own thread where the node has none. It serves WebSocket with core's server
+# on the same sockets (#2152) when CONFIG_LIBTRACER_WS_SERVER is on, as the built-in
+# `ws_listen` kind. A chip target once had IDF-native WS links only (#947), because lwIP refused
+# `sendmsg` with MSG_NOSIGNAL (#948). That is fixed: a chip compiles the socket write that never
+# passes the flag (#3127), so the reason no longer holds and core's pair is the one WS plane.
 set(LIBTRACER_BUILTIN_KINDS "")
 if(CONFIG_LIBTRACER_TRANSPORT_UDP)
     list(APPEND LIBTRACER_SRCS ${LIBTRACER_SOURCES_BUILTIN_UDP} ${LIBTRACER_SOURCES_TRANSPORT_UDP})
@@ -102,23 +96,24 @@ if(CONFIG_LIBTRACER_TRANSPORT_TCP)
     list(APPEND LIBTRACER_SRCS ${LIBTRACER_SOURCES_BUILTIN_TCP} ${LIBTRACER_SOURCES_TRANSPORT_TCP})
     list(APPEND LIBTRACER_BUILTIN_KINDS tcp)
 endif()
-# The portable WS pair rides LIBTRACER_PORTABLE_WS on top of its module bool (see above):
-# ON only where POSIX sockets are the right answer, i.e. the `linux` target.
-if(CONFIG_LIBTRACER_TRANSPORT_WS AND LIBTRACER_PORTABLE_WS)
-    list(APPEND LIBTRACER_SRCS ${LIBTRACER_SOURCES_BUILTIN_WS_DIAL}
-         ${LIBTRACER_SOURCES_BUILTIN_WS_LISTEN} ${LIBTRACER_SOURCES_TRANSPORT_WS})
-    list(APPEND LIBTRACER_BUILTIN_KINDS ws_listen ws_dial)
-elseif(CONFIG_LIBTRACER_WS_SERVER)
-    list(APPEND LIBTRACER_SRCS ${LIBTRACER_SOURCES_BUILTIN_WS_LISTEN}
-         ${LIBTRACER_SOURCES_TRANSPORT_WS})
+# The WS plane (see above): each half with its option, the shared transport TU with either.
+if(CONFIG_LIBTRACER_WS_CLIENT)
+    list(APPEND LIBTRACER_SRCS ${LIBTRACER_SOURCES_BUILTIN_WS_DIAL})
+    list(APPEND LIBTRACER_BUILTIN_KINDS ws_dial)
+endif()
+if(CONFIG_LIBTRACER_WS_SERVER)
+    list(APPEND LIBTRACER_SRCS ${LIBTRACER_SOURCES_BUILTIN_WS_LISTEN})
     list(APPEND LIBTRACER_BUILTIN_KINDS ws_listen)
 endif()
+if(CONFIG_LIBTRACER_WS_CLIENT OR CONFIG_LIBTRACER_WS_SERVER)
+    list(APPEND LIBTRACER_SRCS ${LIBTRACER_SOURCES_TRANSPORT_WS})
+endif()
 
-# posix_endpoint_t — the wait/endpoint scaffold shared by every socket transport, the WS
-# server included; the esp_ws_client_link_t dialer never touches it.
+# posix_endpoint_t — the wait/endpoint scaffold shared by every socket transport, WebSocket
+# included.
 set(LIBTRACER_LISTED_WAIT_SOURCES false)
-if(CONFIG_LIBTRACER_TRANSPORT_UDP OR CONFIG_LIBTRACER_TRANSPORT_TCP OR CONFIG_LIBTRACER_WS_SERVER
-   OR (CONFIG_LIBTRACER_TRANSPORT_WS AND LIBTRACER_PORTABLE_WS))
+if(CONFIG_LIBTRACER_TRANSPORT_UDP OR CONFIG_LIBTRACER_TRANSPORT_TCP OR CONFIG_LIBTRACER_WS_CLIENT
+   OR CONFIG_LIBTRACER_WS_SERVER)
     list(APPEND LIBTRACER_SRCS ${LIBTRACER_SOURCES_POSIX_ENDPOINT})
     # The wait module's adapter (#2147) and the socket write (#3127): epoll and the C
     # library's sockets on the `linux` target, select(2) and lwIP's sockets on a chip. TU
@@ -147,8 +142,7 @@ endif()
 # register_builtin_transports dispatcher, generated from core's one template
 # (src/builtin_transports.cpp.in, #2439) by the function cpp/core/CMakeLists.txt uses, so it
 # calls ONLY the enabled register_*_transport and passes the same arguments a core build
-# does. A chip target never lists ws (LIBTRACER_PORTABLE_WS): a register_ws_dial_transport call
-# is exactly the reference that would drag the portable WS objects back into the image.
+# does.
 libtracer_generate_builtin_transports(
     "${CMAKE_CURRENT_BINARY_DIR}/generated/builtin_transports.cpp" ${LIBTRACER_BUILTIN_KINDS})
 list(APPEND LIBTRACER_SRCS "${CMAKE_CURRENT_BINARY_DIR}/generated/builtin_transports.cpp")
@@ -183,16 +177,9 @@ if(NOT IDF_TARGET STREQUAL "linux")
     # Nothing links against it by default — it is opt-in construction, so an application
     # that never names critical_pool_t leaves the symbols for --gc-sections to drop.
     list(APPEND LIBTRACER_SRCS "critical_pool.cpp")
-    # Chip targets: the tcp_transport-backed WS *client* link (esp_ws_client_link_t), framed by
-    # core's ws_framing_t (#2484) — the embedded-native replacement for core's raw-socket
-    # ws_client_transport_t. Uses tcp_transport (core IDF), so gated on
-    # CONFIG_LIBTRACER_TRANSPORT_WS alone. It is the ONLY ws dialer on a chip target (#947).
-    if(CONFIG_LIBTRACER_TRANSPORT_WS)
-        list(APPEND LIBTRACER_SRCS "esp_ws_client_link.cpp")
-    endif()
-    # esp_driver_gpio (twai_link.cpp names its pins via <driver/gpio.h>), esp_driver_twai
-    # (the TWAI peripheral) and tcp_transport (the WS dialer) MUST be UNCONDITIONAL
-    # requirements — NOT gated on the transport bools.
+    # esp_driver_gpio (twai_link.cpp names its pins via <driver/gpio.h>) and esp_driver_twai
+    # (the TWAI peripheral) MUST be UNCONDITIONAL requirements — NOT gated on the transport
+    # bools.
     # IDF resolves component requirements in an early-expansion pass where CONFIG_* symbols
     # are not yet defined, so a Kconfig-gated REQUIRES silently evaluates false there and
     # never propagates the component's include dir; the TU (correctly gated on the same
@@ -206,19 +193,18 @@ if(NOT IDF_TARGET STREQUAL "linux")
     # PUBLIC vs PRIVATE, and the split is decided by ONE test: does a header under
     # `include/libtracer_esp/` name that component's header? PRIV_REQUIRES does not
     # propagate include dirs, so a dependent that includes one of ours and does not
-    # independently require the base component dies with "esp_transport.h: No such file
-    # or directory" and no hint that libtracer is the cause (#963).
+    # independently require the base component dies with "esp_twai.h: No such file or
+    # directory" and no hint that libtracer is the cause (#963).
     #
-    # Two do, and they are REQUIRES:
-    #   tcp_transport     <- include/libtracer_esp/esp_ws_client_link.hpp:157
-    #   esp_driver_twai   <- include/libtracer_esp/twai_link.hpp:36-37
+    # One does, and it is REQUIRES:
+    #   esp_driver_twai   <- include/libtracer_esp/twai_link.hpp:35-36
     # Two do not, and stay private: lwip (the socket transports' <sys/socket.h> resolves
     # into it, from .cpp only) and esp_driver_gpio (twai_link.cpp names its pins).
     #
     # Unconditional for the reason above this line — a Kconfig-gated REQUIRES evaluates
     # false in the early expansion pass — and free when the TU is absent: nothing
     # references the symbols, so --gc-sections drops the link dep.
-    list(APPEND LIBTRACER_REQUIRES tcp_transport esp_driver_twai)
+    list(APPEND LIBTRACER_REQUIRES esp_driver_twai)
     list(APPEND LIBTRACER_PRIV_REQUIRES lwip esp_driver_gpio)
     # compat/include: POSIX headers IDF's libc spells differently (<poll.h> ->
     # <sys/poll.h>) — private, so core sources stay pure POSIX and dependents
@@ -565,8 +551,8 @@ idf_component_register(
 # headers expose only libstdc++ headers (<atomic>, <mutex>, <shared_mutex>,
 # <thread>) — never ESP-IDF's <pthread.h> — so the component does not propagate a
 # pthread dependency to its dependents. (Scoped to `cpp/core/` deliberately: the
-# `libtracer_esp/` headers DO expose IDF types, which is why three components moved
-# to REQUIRES above — #963. The pthread claim is unaffected by that.) The pthread symbols
+# `libtracer_esp/` headers DO expose IDF types, which is why esp_driver_twai is
+# a REQUIRES above — #963. The pthread claim is unaffected by that.) The pthread symbols
 # (pthread_create, etc.) are pulled in by libstdc++'s gthread threading, which
 # the *.cpp objects need at link time; that's exactly what PRIV_REQUIRES models.
 # (The old `REQUIRES pthread` over-declared it as a public dependency.)
@@ -577,8 +563,8 @@ target_compile_features(${COMPONENT_LIB} PUBLIC cxx_std_23)
 # The Noise link's crypto backend (#2072). Header-only, so the option adds no source: it
 # defines the backend for every includer and passes mbedtls on as a public requirement. A
 # requirement cannot depend on Kconfig in IDF's early expansion pass, so this is an OPTIONAL
-# one: it applies when mbedtls is in the build, which every chip build is (tcp_transport
-# requires it), and a linux-target app adds `REQUIRES mbedtls` itself.
+# one: it applies when mbedtls is in the build, and an app whose build has no other user of
+# mbedtls adds `REQUIRES mbedtls` itself.
 if(CONFIG_LIBTRACER_NOISE_CRYPTO_PSA)
     target_compile_definitions(${COMPONENT_LIB} PUBLIC LIBTRACER_NOISE_CRYPTO_PSA=1)
     idf_component_optional_requires(PUBLIC mbedtls)

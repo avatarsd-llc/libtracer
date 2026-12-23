@@ -104,8 +104,8 @@ def size_figures(image: str, gate: dict[str, Any]) -> tuple[list[dict], list[dic
 def stack_figures(image: str, gate: dict[str, Any]) -> list[dict]:
     """Worst-case static stack figures from one esp_stack_gate JSON."""
     cfg = image_config(image, gate["target"], gate["toolchain"])
-    return [{"id": f"esp_ws_client_link_t::recv_loop, {row['arm']} delivery",
-             "entry_point": "esp_ws_client_link_t::recv_loop", "arm": row["arm"],
+    return [{"id": f"ws_client_transport_t::on_conn, {row['arm']} delivery",
+             "entry_point": "ws_client_transport_t::on_conn", "arm": row["arm"],
              "value": row["stack_bytes"], "unit": "bytes",
              "measure": "worst static path from the entry point, gcc -fcallgraph-info=su; "
                         "application handlers and platform frames excluded",

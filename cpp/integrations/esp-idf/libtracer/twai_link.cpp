@@ -44,9 +44,7 @@ TickType_t tx_wait_ticks(std::uint32_t ms) {
  * `sdkconfig.h` (pulled in by FreeRTOS.h); the fallback is IDF's own Kconfig
  * default for that symbol, for a build with the task watchdog compiled out and
  * for the host test build, so the derivation has one provenance on every
- * target. `esp_ws_client_link.cpp` reads the same symbol for its own dial and
- * write bounds — the derivations differ, so this is the shared FACT, not a shared
- * formula.
+ * target.
  */
 #ifdef CONFIG_ESP_TASK_WDT_TIMEOUT_S
 constexpr std::uint32_t kTaskWdtSeconds = CONFIG_ESP_TASK_WDT_TIMEOUT_S;

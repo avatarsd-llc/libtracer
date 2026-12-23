@@ -10,9 +10,8 @@
 # hand it to a CLASSIC `transport_can`, and register `can_transport_factory()`.
 #
 # It also owns the package's SOURCE FILTER on EVERY platform (see the SRC_FILTER
-# block below): the portable baseline everywhere, minus the portable WS dialer on
-# espressif32, where core's WS server serves and the ESP-IDF component's native client
-# dials (#2152, own WebSocket server on lwIP). It also generates the package's
+# block below): the portable baseline everywhere, with lwIP's socket write on espressif32
+# (#3127). It also generates the package's
 # register_builtin_transports dispatcher from core's one template (#2439, see the
 # BUILTIN DISPATCHER block below). Beyond that, on a non-espressif32 platform the ESP
 # glue is a NO-OP: twai_link needs ESP-IDF TWAI + FreeRTOS headers, which only
@@ -65,8 +64,7 @@ DENY_WITHOUT_BUS_LINKS = [  # LIBTRACER_SOURCES_TRANSPORT_CAN + LIBTRACER_SOURCE
 DENY_WITHOUT_SELF_HEAL_LINKS = [  # LIBTRACER_SOURCES_SELF_HEAL_LINKS
     "self_heal_link.cpp",
 ]
-DENY_ESPRESSIF32 = [  # BUILTIN_WS_DIAL (see #2152 below) + SOCKET_SEND_POSIX (#3127)
-    "builtin_transport_ws_dial.cpp",
+DENY_ESPRESSIF32 = [  # SOCKET_SEND_POSIX (#3127)
     "socket_send_posix.cpp",
 ]
 DENY_NOT_ESPRESSIF32 = [  # SOCKET_SEND_LWIP: lwIP's socket write is a chip's (#3127)
@@ -195,8 +193,8 @@ _espressif32 = env.get("PIOPLATFORM", "") == "espressif32"  # noqa: F821
 # BUILTIN DISPATCHER (#2439). register_builtin_transports is generated from core's one
 # template, cpp/core/src/builtin_transports.cpp.in, by the same rule the CMake builds apply
 # (libtracer_builtin_transports.py; tools/check_builtin_transports.py holds the two
-# generators byte-identical). This package compiles every built-in transport's glue TU,
-# except the ws dialer on espressif32 (#2152, below), so the dispatcher lists the same kinds.
+# generators byte-identical). This package compiles every built-in transport's glue TU, so
+# the dispatcher lists every kind.
 _gen_spec = importlib.util.spec_from_file_location(
     "libtracer_builtin_transports",
     os.path.join(_pkg, "cpp", "integrations", "platformio", "libtracer_builtin_transports.py"))
@@ -205,8 +203,7 @@ _gen_spec.loader.exec_module(_gen)
 with open(os.path.join(_pkg, "cpp", "core", "src", "builtin_transports.cpp.in"),
           encoding="utf-8") as _f:
     _template = _f.read()
-_builtin_kinds = (["udp", "tcp", "ws_listen"] if _espressif32 else
-                  ["udp", "tcp", "ws_listen", "ws_dial"])
+_builtin_kinds = ["udp", "tcp", "ws_listen", "ws_dial"]
 _disp_dir = env.subst(os.path.join("$BUILD_DIR", "libtracer_generated"))  # noqa: F821
 _disp_path = os.path.join(_disp_dir, "builtin_transports.cpp")
 _disp_text = _gen.render(_template, _builtin_kinds)
@@ -232,11 +229,10 @@ if not _shared.get("LIBTRACER_PIO_DISPATCHER_ADDED"):
 
 # Only the Espressif 32 platform ships the TWAI + FreeRTOS headers twai_link needs.
 if _espressif32:
-    # #2152 (own WebSocket server on lwIP): core's WS server serves on lwIP, as the ESP-IDF
-    # component's chip build compiles it, and lwIP's socket write takes no flag it refuses
-    # (#3127, lwIP socket write). The built-in ws DIAL glue is left out, as the component
-    # leaves it out on a chip: a chip dials with the IDF-native client link. Selection by which
-    # TU compiles, the no-feature-macro doctrine, the same as the component's CMake.
+    # Core's WS server and client run on lwIP (#2152, #2816), as the ESP-IDF component's chip
+    # build compiles them, and lwIP's socket write takes no flag it refuses (#3127, lwIP socket
+    # write). Selection by which TU compiles, the no-feature-macro doctrine, the same as the
+    # component's CMake.
     env.Append(SRC_FILTER=_deny(DENY_ESPRESSIF32))  # noqa: F821
     # twai_link lives in the ESP-IDF component tree, not cpp/core/.
     _twai_dir = os.path.join(_pkg, "cpp", "integrations", "esp-idf", "libtracer")

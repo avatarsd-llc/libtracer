@@ -39,8 +39,8 @@ sys.path.insert(0, os.path.join(REPO, "tools"))
 
 import esp_stack_gate as gate  # noqa: E402
 
-RECV = "tr::net::esp_ws_client_link_t::recv_loop()"
-INGRESS = "int tr::net::frame_ingress_t<14u, 0u>::advance<X>(Y)"
+RECV = "tr::net::ws_client_transport_t::on_conn(void*, tr::net::wait_source_t&, unsigned char)"
+INGRESS = "int tr::net::frame_ingress_t<14u>::advance<X>(Y)"
 SPAN = "tr::net::fwd_router_t::attach_link(Z)::{lambda(void*, std::span<std::byte const>)#2}"
 ROPE = "tr::net::fwd_router_t::attach_link(Z)::{lambda(void*, tr::view::rope_t)#1}"
 IMPL = "tr::net::fwd_router_t::on_frame_impl(A)"
@@ -49,7 +49,7 @@ TERM = "tr::net::fwd_router_t::resolve_terminus(B)"
 RESOLVE = "tr::graph::op_resolver_t::resolve(C)"
 WRITE = "tr::graph::graph_t::write(D)"
 BRANCH = "tr::graph::graph_t::write_branch(E)"
-SEND = "tr::net::esp_ws_client_link_t::send(F)"
+SEND = "tr::net::ws_client_transport_t::send(F)"
 WAKE = "tr::graph::vertex_t::wake_waiters()"
 REMOTE_EDGE = "tr::graph::graph_t::dispatch_edge_remote(G)"
 AWAIT_THUNK = "tr::net::fwd_router_t::await_fired_thunk(void*, tr::graph::await_waiter_t&)"
@@ -154,11 +154,6 @@ FIXTURE_CALLERS = {
 
 
 class StackGateTest(unittest.TestCase):
-    def test_borrowed_arm_walks_the_span_thunk_to_the_leaf_write(self):
-        total, path = run([ci(FRAMES, EDGES)], "borrowed")
-        self.assertEqual([n for _, n in path], [RECV, INGRESS, SPAN, IMPL, TERM, RESOLVE, WRITE])
-        self.assertEqual(total, 200 + 250 + 64 + 600 + 560 + 880 + 128)
-
     def test_owning_arm_takes_the_rope_thunk(self):
         total, path = run([ci(FRAMES, EDGES)], "owning")
         self.assertIn(ROPE_IMPL, [n for _, n in path])
@@ -167,30 +162,30 @@ class StackGateTest(unittest.TestCase):
 
     def test_reply_send_counts_when_it_is_the_deeper_branch(self):
         frames = dict(FRAMES, **{SEND: 2000})
-        _total, path = run([ci(frames, EDGES)], "borrowed")
+        _total, path = run([ci(frames, EDGES)], "owning")
         self.assertEqual(path[-1][1], SEND)
 
     def test_other_indirect_calls_are_not_resolved(self):
         edges = EDGES + [(RESOLVE, site(ALLOC))]
         frames = dict(FRAMES, **{SEND: 2000})
-        _total, path = run([ci(frames, edges)], "borrowed")
+        _total, path = run([ci(frames, edges)], "owning")
         self.assertEqual([n for _, n in path][-2:], [TERM, SEND])
 
     def test_a_fired_await_walks_into_its_answer_and_the_link_send(self):
         frames = dict(FRAMES, **{SEND: 3000})
-        _total, path = run([ci(frames, EDGES + [(WRITE, WAKE)])], "borrowed")
+        _total, path = run([ci(frames, EDGES + [(WRITE, WAKE)])], "owning")
         self.assertEqual([n for _, n in path][-5:], [WRITE, WAKE, AWAIT_THUNK, ANSWER, SEND])
 
     def test_a_remote_edge_walks_into_the_router_lambda_and_its_delivery(self):
         frames = dict(FRAMES, **{SEND: 3000})
-        _total, path = run([ci(frames, EDGES + [(WRITE, REMOTE_EDGE)])], "borrowed")
+        _total, path = run([ci(frames, EDGES + [(WRITE, REMOTE_EDGE)])], "owning")
         self.assertEqual([n for _, n in path][-4:], [REMOTE_EDGE, REMOTE, DELIVER, SEND])
 
     def test_a_frame_that_calls_only_an_app_handler_resolves_no_hook(self):
         gated = "tr::graph::graph_t::read_handler_gated(M) const"
         frames = dict(FRAMES, **{SEND: 0, gated: 3000})
         edges = EDGES + [(WRITE, gated), (gated, site(HANDLER))]
-        _total, path = run([ci(frames, edges)], "borrowed")
+        _total, path = run([ci(frames, edges)], "owning")
         self.assertEqual(path[-1][1], gated)
 
     def test_a_file_local_send_caller_counts_only_in_the_router_tu(self):
@@ -206,7 +201,7 @@ class StackGateTest(unittest.TestCase):
             names[key] = f"{tu}:tr::net::(anonymous namespace)::help()"
             with self.subTest(tu=tu):
                 self.assertIn(key, loaded[0])
-                r = gate.worst_path(*loaded, names, "borrowed")
+                r = gate.worst_path(*loaded, names, "owning")
                 # Through the helper, the send sits below the deep resolver; elsewhere the
                 # worst path is the terminus's own send and never visits the helper.
                 self.assertEqual(names[key] in [n for _b, _q, n in r["path"]], sends)
@@ -221,7 +216,7 @@ class StackGateTest(unittest.TestCase):
                              True)):
             edges = EDGES + [(RESOLVE, alloc), (alloc, site(text))]
             with self.subTest(text=text):
-                _total, path = run([ci(frames, edges)], "borrowed")
+                _total, path = run([ci(frames, edges)], "owning")
                 self.assertEqual([n for _, n in path][-2:] == [alloc, SEND], sends)
 
     def test_a_call_site_from_another_build_dir_is_read_from_this_checkout(self):
@@ -253,14 +248,14 @@ class StackGateTest(unittest.TestCase):
         edges = [(s, missing) if s == ANSWER and d != AWAIT_THUNK and isinstance(d, tuple)
                  else (s, d) for s, d in EDGES]
         with self.assertRaises(KeyError):
-            run([ci(FRAMES, edges)], "borrowed")
+            run([ci(FRAMES, edges)], "owning")
         rc, out = gate_main([ci(FRAMES, edges)])
         self.assertEqual(rc, 1)
         self.assertIn("cannot read the source", out)
 
     def test_a_can_send_walks_into_its_raw_link(self):
         frames = dict(FRAMES, **{SEND: 0, CAN_SEND: 3000})
-        _total, path = run([ci(frames, EDGES)], "borrowed")
+        _total, path = run([ci(frames, EDGES)], "owning")
         self.assertEqual([n for _, n in path][-3:], [TERM, CAN_SEND, TWAI])
 
     def test_an_edge_that_resolves_nothing_fails_closed(self):
@@ -270,7 +265,7 @@ class StackGateTest(unittest.TestCase):
             frames = {k: v for k, v in FRAMES.items() if k not in gone}
             edges = [e for e in EDGES if not gone & set(e)]
             with self.subTest(gone=sorted(gone)), self.assertRaises(KeyError):
-                run([ci(frames, edges)], "borrowed")
+                run([ci(frames, edges)], "owning")
         frames = {k: v for k, v in FRAMES.items() if k != TWAI}
         rc, out = gate_main([ci(frames, [e for e in EDGES if TWAI not in e])])
         self.assertEqual(rc, 1)
@@ -285,37 +280,37 @@ class StackGateTest(unittest.TestCase):
 
     def test_inline_frames_merge_across_tus_at_their_largest(self):
         other = ci({TERM: 700}, [], tu="b.cpp")
-        total, _ = run([ci(FRAMES, EDGES), other], "borrowed")
-        self.assertEqual(total, 200 + 250 + 64 + 600 + 700 + 880 + 128)
+        total, _ = run([ci(FRAMES, EDGES), other], "owning")
+        self.assertEqual(total, 200 + 250 + 80 + 608 + 600 + 700 + 880 + 128)
 
     def test_branch_writes_are_on_the_pinned_rows(self):
         frames = dict(FRAMES, **{BRANCH: 640})
-        total, path = run([ci(frames, EDGES + [(WRITE, BRANCH)])], "borrowed")
+        total, path = run([ci(frames, EDGES + [(WRITE, BRANCH)])], "owning")
         self.assertEqual(path[-1][1], BRANCH)
-        self.assertEqual(total, 200 + 250 + 64 + 600 + 560 + 880 + 128 + 640)
+        self.assertEqual(total, 200 + 250 + 80 + 608 + 600 + 560 + 880 + 128 + 640)
 
     def test_platform_cut_matches_the_name_without_its_parameters(self):
         name = "tr::graph::graph_t::write2(heap_caps_t)"
         frames = dict(FRAMES, **{name: 9000})
-        _total, path = run([ci(frames, EDGES + [(WRITE, name)])], "borrowed")
+        _total, path = run([ci(frames, EDGES + [(WRITE, name)])], "owning")
         self.assertEqual(path[-1][1], name)
 
     def test_recursion_is_cut_and_named(self):
-        r = walk([ci(FRAMES, EDGES + [(WRITE, IMPL)])], "borrowed")
+        r = walk([ci(FRAMES, EDGES + [(WRITE, IMPL)])], "owning")
         self.assertIn((WRITE, IMPL), r["recursion"])
 
     def test_qualifier_is_kept_and_unbounded_dynamic_is_flagged(self):
-        r = walk([ci(FRAMES, EDGES, qual={RESOLVE: "dynamic"})], "borrowed")
+        r = walk([ci(FRAMES, EDGES, qual={RESOLVE: "dynamic"})], "owning")
         self.assertIn((880, "dynamic", RESOLVE), r["path"])
         self.assertEqual(r["unbounded"], [RESOLVE])
-        r = walk([ci(FRAMES, EDGES, qual={RESOLVE: "dynamic,bounded"})], "borrowed")
+        r = walk([ci(FRAMES, EDGES, qual={RESOLVE: "dynamic,bounded"})], "owning")
         self.assertEqual(r["unbounded"], [])
 
     def test_missing_anchor_is_named(self):
         frames = {k: v for k, v in FRAMES.items() if k != TERM}
         edges = [e for e in EDGES if TERM not in e] + [(IMPL, RESOLVE)]
-        r = walk([ci(frames, edges)], "borrowed")
-        self.assertEqual(r["missing"], [gate.ANCHORS["borrowed"][2]])
+        r = walk([ci(frames, edges)], "owning")
+        self.assertEqual(r["missing"], [gate.ANCHORS["owning"][2]])
 
     def test_main_passes_at_or_under_the_pins(self):
         rc, out = gate_main([ci(FRAMES, EDGES)])
@@ -353,7 +348,7 @@ class StackGateTest(unittest.TestCase):
     def test_missing_root_is_an_error(self):
         frames = {k: v for k, v in FRAMES.items() if k != RECV}
         with self.assertRaises(KeyError):
-            run([ci(frames, [e for e in EDGES if RECV not in e])], "borrowed")
+            run([ci(frames, [e for e in EDGES if RECV not in e])], "owning")
 
 
 if __name__ == "__main__":

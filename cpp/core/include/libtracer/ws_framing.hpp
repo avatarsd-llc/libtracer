@@ -38,12 +38,12 @@ struct ws_rx_frame_t {
  *        (`frame_ingress.hpp`): the header rules on the way in, then unmasking, fragment
  *        chaining and the opcode's answer on each whole body.
  *
- * Core's WS server and dial-out client and the ESP-IDF client link frame their streams with
- * it. What differs between them is reached through @p End, the end's own adapter: `cap()`
- * (the live receive cap), `malformed()` and `dropped()` (its counters), `pong(bytes)` (its
- * PONG, masked or not), `closing(bytes)` (its answer to a CLOSE) and
- * `hand_up(message)` (its delivery), plus the `frame` (@ref ws_rx_frame_t) and `assembler`
- * (@ref ws_assembler_t) state of the stream being read.
+ * Core's WS server and dial-out client frame their streams with it. What differs between them
+ * is reached through @p End, the end's own adapter: `cap()` (the live receive cap),
+ * `malformed()` and `dropped()` (its counters), `pong(bytes)` (its PONG, masked or not),
+ * `closing(bytes)` (its answer to a CLOSE) and `hand_up(message)` (its delivery), plus the
+ * `frame` (@ref ws_rx_frame_t) and `assembler` (@ref ws_assembler_t) state of the stream being
+ * read.
  *
  * @tparam End The receiving end's adapter (see above).
  */

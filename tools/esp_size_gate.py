@@ -127,7 +127,9 @@ TRANSPORT_ROWS = (
     # 8,270 -> 8,322 B (+52, #3210): the TCP server reads a session through the shared
     # read_pass loop (busy gate, two reads per pass), instantiated in this object. Static RAM
     # unchanged.
-    ("stream (TCP)", ("transport_tcp", "builtin_transport_tcp"), 8322, None),
+    # 8,322 -> 7,862 B (-460, #2816): frame ingress has no read-ahead, so the read's feed of the
+    # read-ahead scratch is gone from TCP's instantiations. Static RAM unchanged.
+    ("stream (TCP)", ("transport_tcp", "builtin_transport_tcp"), 7862, None),
     # 8,896 -> 9,080 B (#2147): the poll loops give way to turn functions, the write-interest
     # arm and disarm, and the thread-per-link fallback's block.
     # 9,080 -> 9,262 B: #2751 teardown fix; follow-up #2801 buys back
@@ -212,7 +214,7 @@ TRANSPORT_ROWS = (
     ("CAN (transport_can + TWAI link)", ("transport_can", "twai_link", "socketcan_link_stub"),
      None, "compiled, not linked: full_node creates no CAN connection, so --gc-sections drops it"),
     ("WebSocket (server + client link)",
-     ("transport_ws", "builtin_transport_ws_listen", "esp_ws_client_link", "http_responder"),
+     ("transport_ws", "builtin_transport_ws_listen", "builtin_transport_ws_dial", "http_responder"),
      None, "pinned on the transport_footprint image"),
     ("Noise link", (), None,
      "not built: header-only, and full_node leaves LIBTRACER_NOISE_CRYPTO_PSA off"),
@@ -355,7 +357,11 @@ FOOTPRINT_PINS = {
     # request_expired and busy_refused counters with the close choosing between
     # request_expired and auth_expired, and a closing pending session's messages counted in
     # dropped_rx instead of reaching the auth hook (about 100 B). Static RAM unchanged.
-    "WebSocket (server + client link)": 22555,
+    # 22,555 -> 20,905 B (-1,650, #2816): core's WebSocket client replaces the IDF client link
+    # (esp_ws_client_link 9,022 B out; the client half of transport_ws and its ws_dial glue in,
+    # with frame ingress's read-ahead deleted). The image also drops tcp_transport, esp-tls and
+    # mbedTLS. Static RAM unchanged (component 50,148 B).
+    "WebSocket (server + client link)": 20905,
 }
 
 
