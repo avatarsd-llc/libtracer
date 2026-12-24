@@ -61,3 +61,6 @@ CONFIG_LWIP_NETIF_LOOPBACK=y
 # factory app 1500K and keeps nvs (0x9000, 0x6000) and phy_init (0xf000) where the default
 # table has them, so a Wi-Fi config already stored in NVS survives a flash.
 CONFIG_PARTITION_TABLE_SINGLE_APP_LARGE=y
+
+# Capture-run branch only (c6/6-ws3225-rerun): the #3225 MSG_MORE shapes on the WebSocket server.
+CONFIG_FULL_NODE_MSG_MORE_RUN=y
