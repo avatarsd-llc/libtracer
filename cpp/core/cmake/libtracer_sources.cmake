@@ -61,6 +61,7 @@ set(LIBTRACER_SOURCES_CORE
     "${_libtracer_src}/tlv_view.cpp"
     "${_libtracer_src}/path.cpp"
     "${_libtracer_src}/graph.cpp"
+    "${_libtracer_src}/qsbr.cpp"
     "${_libtracer_src}/graph_fields.cpp"
     "${_libtracer_src}/path_object.cpp"
     "${_libtracer_src}/link_index.cpp"
