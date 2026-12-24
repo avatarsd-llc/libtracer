@@ -99,6 +99,7 @@
 #include <utility>
 
 #include "libtracer/common/transport_factory.hpp"
+#include "libtracer/core/config_reader.hpp"
 #include "libtracer/core/grammar.hpp"
 #include "libtracer/core/graph.hpp"
 #include "libtracer/core/link_kind.hpp"
@@ -1168,5 +1169,91 @@ class noise_link_t final : public transport_t {
      *         before anything it calls into goes. */
     std::optional<Carrier> carrier_;
 };
+
+/**
+ * @brief The transport factory of the Noise link over a datagram carrier (#2064): one
+ *        `noise_link_t<B, Host, Carrier>` per connection, built from a connection SPEC whose
+ *        kind-private keys only this factory reads (reference/19, the lean rule; reference/23
+ *        leaves their spellings to the kind).
+ *
+ * Register it under a kind name the application picks, and declare a module per role:
+ *
+ *     static const tr::net::udp_config_t carrier{.wait = net.wait_module()};
+ *     net.register_transport_type(
+ *         "noise", tr::net::noise_transport_factory<tr::net::udp_transport_t>(host, carrier));
+ *     (void)net.register_module("noise-server", "noise", tr::net::conn_role_t::LISTEN);
+ *
+ * | key | type | @ref tr::net::noise_config_t field |
+ * | --- | --- | --- |
+ * | `psk` | NAME, required | `psk_ref`: the key-store name the host resolves; never the key |
+ * | `retry`, `retry_cap`, `attempt` | u32 | the initiator's deadlines |
+ * | `pending_expiry` | u32 | the responder's pending session |
+ * | `rekey_after`, `reject_after`, `previous_expiry` | u32 | the session deadlines |
+ *
+ * The deadlines are in the units of the `now` the application passes to the node's
+ * `transport_vertex_t::sweep` (milliseconds on a node with self-heal links); an absent one is
+ * 0, never due. The universal `max_frame` is the largest Tracer frame, so the carrier admits
+ * `max_frame + 25` bytes (reference/23 §3); 0 leaves the carrier's own cap.
+ *
+ * DIAL needs `addr` and a nonzero `port`, LISTEN the `port` key, and both `psk`: a missing one
+ * answers `TYPE_MISMATCH`. A link that does not come up (a name the key store does not hold, an
+ * exhausted state store, a carrier that does not bind) answers `TRANSPORT_DOWN`, and a refused
+ * draw from the receiving vertex's store `BACKPRESSURE`. The link runs its own attempts on
+ * `now`, so a DIAL connection is built when its SPEC is written and is not engine-managed
+ * (register it without `self_heal_dial`). Re-runnable: each run builds a fresh link.
+ *
+ * @tparam Carrier The datagram carrier, built as `Carrier(bind_port, addr, peer_port, config)`
+ *                 with `config` a copy of @p carrier whose `max_frame` the SPEC sets: a
+ *                 `udp_transport_t` and its `udp_config_t`.
+ * @tparam B       The crypto backend; the build's by default.
+ * @tparam Host    The application's seams (@ref tr::net::noise::link_host). A
+ *                 @ref tr::net::noise::mark_store host keeps the PSK name for the link's life,
+ *                 longer than the raw config lives, so it is refused at compile time: build
+ *                 such a link directly.
+ * @tparam Config  The carrier's config type.
+ * @param host    Shared by every link built here; must outlive them. A link calls it under its
+ *                own lock, so a host shared by several links serialises itself.
+ * @param carrier The carrier config every link starts from: its `memory` is also the Noise
+ *                link's (the session block from `state`, a send block from `io`: the receiving
+ *                link pays), and its wait module, if any, carries every link built here. Must
+ *                outlive every link built here.
+ * @return The factory for `transport_vertex_t::register_transport_type`.
+ */
+template <class Carrier, noise::crypto_backend B = noise::default_crypto_t, noise::link_host Host,
+          class Config>
+    requires noise::datagram_carrier<Carrier>
+[[nodiscard]] transport_factory_t noise_transport_factory(Host& host, const Config& carrier) {
+    static_assert(!noise::mark_store<Host>,
+                  "a mark-store host keeps the PSK name for the link's life, beyond the raw "
+                  "config's; build such a link directly");
+    using link_t = noise_link_t<B, Host, Carrier>;
+    return [host = &host, base = &carrier](
+               const conn_settings_t& s, const wire::tlv_node_t* raw_config,
+               mem::block_source_t& src) -> graph::result_t<transport_ptr_t> {
+        const wire::config_reader_t reader(raw_config);
+        const std::optional<std::string_view> psk = reader.name("psk");
+        const bool dial = s.role == conn_role_t::DIAL;
+        if (!psk || (dial ? s.addr.empty() || s.port == 0 : !s.port_set))
+            return std::unexpected(graph::status_t::TYPE_MISMATCH);
+        Config config = *base;
+        if (s.max_frame != 0) config.max_frame = s.max_frame + noise::kTransportOverhead;
+        const noise_config_t nc{.psk_ref = *psk,
+                                .max_frame = s.max_frame,
+                                .retry = reader.u32("retry").value_or(0),
+                                .retry_cap = reader.u32("retry_cap").value_or(0),
+                                .attempt = reader.u32("attempt").value_or(0),
+                                .pending_expiry = reader.u32("pending_expiry").value_or(0),
+                                .rekey_after = reader.u32("rekey_after").value_or(0),
+                                .reject_after = reader.u32("reject_after").value_or(0),
+                                .previous_expiry = reader.u32("previous_expiry").value_or(0),
+                                .memory = base->memory};
+        mem::poly_ptr_t<link_t> link =
+            mem::make_poly<link_t>(src, s.role, *host, nc, dial ? std::uint16_t{0} : s.port, s.addr,
+                                   dial ? s.port : std::uint16_t{0}, config);
+        if (!link) return std::unexpected(graph::status_t::BACKPRESSURE);
+        if (!link->ok()) return std::unexpected(graph::status_t::TRANSPORT_DOWN);
+        return transport_ptr_t(std::move(link));
+    };
+}
 
 }  // namespace tr::net

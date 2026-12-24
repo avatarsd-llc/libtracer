@@ -19,7 +19,9 @@
  *   - the session state is one block from the link's own `memory.state`;
  *   - the `noise_*` nouns are readable as `:stats.link.<child>`;
  *   - the mark survives a responder reboot only through a mark store, and a replaced
- *     initiator is admitted after the mark is cleared or the PSK replaced (#2075).
+ *     initiator is admitted after the mark is cleared or the PSK replaced (#2075);
+ *   - a connection SPEC creates the link through the kind's factory, which alone parses its
+ *     kind-private keys (#2064).
  *
  * The allocation rows count every `malloc` family call in the process (glibc only, and not
  * under a sanitizer, which owns `malloc` itself); elsewhere they are skipped, not passed.
@@ -45,6 +47,8 @@
 #include <utility>
 #include <vector>
 
+#include "libtracer/common/conn_spec.hpp"
+#include "libtracer/common/transport_vertex.hpp"
 #include "libtracer/core/byteorder.hpp"
 #include "libtracer/core/fwd_router.hpp"
 #include "libtracer/core/tlv_emit.hpp"
@@ -54,6 +58,7 @@
 #include "test_support.hpp"
 #include "test_values.hpp"
 #include "tlv_tree.hpp"  // host-only owning tree (#1829)
+#include "transport_vertex_test_access.hpp"
 
 /** @name Process-wide allocation counter (glibc, no sanitizer) */
 /** @{ */
@@ -1220,6 +1225,111 @@ void wrong_key_over_udp() {
           "  the initiator received nothing at all");
 }
 
+/** @brief The `now` of the config-created cases, in milliseconds. */
+std::uint64_t now_ms() { return now_ns() / 1'000'000; }
+
+/** @brief One node of the config-created cases: graph, router, `/net`, its host. */
+struct spec_node_t {
+    test_host_t host;  // first, so it outlives the links `/net` holds
+    tr::net::udp_config_t carrier{};
+    graph_t g;
+    tr::net::fwd_router_t router{g};
+    tr::net::transport_vertex_t net{g, router};
+    spec_node_t() {
+        net.register_transport_type(
+            "noise", tr::net::noise_transport_factory<tr::net::udp_transport_t>(host, carrier));
+        (void)net.register_module("noise-server", "noise", conn_role_t::LISTEN);
+        (void)net.register_module("noise-client", "noise", conn_role_t::DIAL);
+    }
+    /** @brief The Noise link the factory built for @p name, or null. */
+    udp_link_t* link(std::string_view name) {
+        return dynamic_cast<udp_link_t*>(tr::testing::link_of(net, name));
+    }
+};
+
+/** @brief Sweep both nodes with `now` in milliseconds until @p pred holds or 3 s pass. */
+template <class Pred>
+bool drive_nodes(spec_node_t& a, spec_node_t& b, Pred pred) {
+    const auto start = std::chrono::steady_clock::now();
+    while (std::chrono::steady_clock::now() - start < std::chrono::seconds(3)) {
+        const std::uint64_t now = now_ms();
+        (void)a.net.sweep(now, 0);
+        (void)b.net.sweep(now, 0);
+        if (pred()) return true;
+        std::this_thread::sleep_for(std::chrono::microseconds(200));
+    }
+    return pred();
+}
+
+/**
+ * @brief Two nodes whose Noise links are created by connection SPECs: the factory parses `psk`
+ *        and the deadlines (#2064), refuses a SPEC without `psk`, and a READ and its reply
+ *        cross the session the SPECs built.
+ */
+void config_created_over_udp() {
+    std::printf("two nodes, Noise links created from connection SPECs:\n");
+    spec_node_t a;
+    spec_node_t b;
+    check(!b.g.write(path_t("/net/noise-server/conn"),
+                     tr::net::conn_spec_t("x").port(0).kind("noise").view())
+               .has_value(),
+          "  a SPEC without the kind-private psk key is refused");
+    check(!b.g.write(
+                  path_t("/net/noise-server/conn"),
+                  tr::net::conn_spec_t("y").port(0).kind("noise").text("psk", "no-such-key").view())
+               .has_value(),
+          "  a SPEC naming a key the store does not hold is refused");
+    check(b.g.write(path_t("/net/noise-server/conn"), tr::net::conn_spec_t("a")
+                                                          .port(0)
+                                                          .kind("noise")
+                                                          .text("psk", "link-psk")
+                                                          .u32("pending_expiry", 2000)
+                                                          .view())
+              .has_value(),
+          "  B: a LISTEN SPEC with psk builds the link");
+    udp_link_t* const lb = b.link("net/noise-server/a");
+    const std::uint16_t port = lb != nullptr ? lb->carrier().local_port() : 0;
+    check(port != 0, "  ... a Noise link over UDP, bound");
+    check(a.g.write(path_t("/net/noise-client/conn"), tr::net::conn_spec_t("b")
+                                                          .port(port)
+                                                          .kind("noise")
+                                                          .addr("127.0.0.1")
+                                                          .text("psk", "link-psk")
+                                                          .u32("retry", 20)
+                                                          .u32("retry_cap", 200)
+                                                          .u32("attempt", 2000)
+                                                          .view())
+              .has_value(),
+          "  A: a DIAL SPEC with psk and deadlines builds the link");
+    udp_link_t* const la = a.link("net/noise-client/b");
+    const auto s = a.net.settings_of("net/noise-client/b");
+    check(la != nullptr && s.has_value() && s->kind == "noise" && s->port == port,
+          "  ... and :settings carry only the universal keys");
+    if (la == nullptr || lb == nullptr) return;
+
+    const auto temp = b.g.register_vertex(path_t("/sensor/temp"), role_t::STORED_VALUE);
+    (void)b.g.write(temp, tr::testing::make_value(value_frame("21.5")));
+    got_t dropped;
+    tr::net::fwd_router_t::origin_t first{&on_got, &dropped};
+    (void)a.net.sweep(now_ms(), 0);
+    (void)b.net.sweep(now_ms(), 0);
+    check(a.router.originate(first, fwd_op_t::READ, path_t("/net/noise-client/b/sensor/temp"))
+              .has_value(),
+          "  a READ on the link without a session is originated");
+    check(la->drop_stats().dropped_tx == 1, "  ... fails at once, counted, and dials");
+    (void)a.router.cancel(first);
+    check(drive_nodes(a, b, [&] { return la->link_up(); }),
+          "  the handshake completes on the swept node's now");
+    got_t got;
+    tr::net::fwd_router_t::origin_t second{&on_got, &got};
+    check(a.router.originate(second, fwd_op_t::READ, path_t("/net/noise-client/b/sensor/temp"))
+              .has_value(),
+          "  the READ is sent on the session");
+    check(drive_nodes(a, b, [&] { return got.calls.load() == 1; }), "  the reply arrives");
+    check(la->state() == link_state_t::UP && lb->count(counter_t::HANDSHAKE_FAILED) == 0,
+          "  the link is UP and nothing was refused");
+}
+
 /** @brief A host that persists the responder's mark to @ref disk (#2075). */
 struct store_host_t : test_host_t {
     std::uint64_t* disk = nullptr; /**< @brief The persisted mark: outlives any one link. */
@@ -1450,5 +1560,6 @@ int main() {
     replaced_initiator_is_admitted();
     two_nodes_over_udp();
     wrong_key_over_udp();
+    config_created_over_udp();
     return tr::testing::summary("noise_link");
 }
