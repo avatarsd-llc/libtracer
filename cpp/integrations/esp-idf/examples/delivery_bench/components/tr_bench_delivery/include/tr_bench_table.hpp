@@ -68,4 +68,7 @@ void delivery_arms(table_t& out);
 /** @brief The remote-write arms of #3186, canonical path vs PAIR (bench_spelling_arms.cpp). */
 void spelling_arms(table_t& out);
 
+/** @brief The acknowledged field-write arms of #3284 (bench_field_write_arms.cpp). */
+void field_write_arms(table_t& out);
+
 }  // namespace tr::bench
