@@ -1,16 +1,16 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
 #
-# THE core source list (#1702) — the one place a `cpp/core/src/*.cpp`, a
-# `cpp/links/common/src/*.cpp` or a platform block's `cpp/platform/blocks/<block>/src/*.cpp`
-# (#3253) is named.
+# THE core source list (#1702) — the one place a `cpp/core/src/*.cpp`, a link module's
+# `cpp/links/<module>/src/*.cpp` (#3252, #3254) or a platform block's
+# `cpp/platform/blocks/<block>/src/*.cpp` (#3253) is named.
 #
 # Every build that compiles core takes its sources from the groups below:
 #   * cpp/core/CMakeLists.txt (the CMake build, host + every preset);
 #   * cpp/integrations/esp-idf/libtracer/CMakeLists.txt (the ESP-IDF component), which
 #     `include()`s this file from the repo, or from the copy the release job vendors
 #     into the component next to cpp/core/src;
-#   * PlatformIO compiles `cpp/core/src` and `cpp/links/common/src` by FILTER (`+<*>` minus
+#   * PlatformIO compiles `cpp/core/src` and each `cpp/links/<module>/src` by FILTER (`+<*>` minus
 #     deny-lists in cpp/integrations/platformio/pio_esp32_can.py), so it cannot include a
 #     CMake file.
 #     tools/check_source_list.py holds that deny-list to these groups instead.
@@ -26,12 +26,17 @@
 #
 # tools/check_source_list.py parses this file: keep each group a plain
 # `set(LIBTRACER_SOURCES_<GROUP> "${_libtracer_src}/<file>.cpp" ...)`, with
-# `${_libtracer_links_common_src}` in place of `${_libtracer_src}` for a links/common source and
-# `${_libtracer_<block>_src}` for a platform block's.
+# `${_libtracer_links_<module>_src}` in place of `${_libtracer_src}` for a link module's source
+# and `${_libtracer_<block>_src}` for a platform block's.
 
 get_filename_component(_libtracer_src "${CMAKE_CURRENT_LIST_DIR}/../src" ABSOLUTE)
-get_filename_component(_libtracer_links_common_src "${CMAKE_CURRENT_LIST_DIR}/../../links/common/src"
-                       ABSOLUTE)
+get_filename_component(_libtracer_links "${CMAKE_CURRENT_LIST_DIR}/../../links" ABSOLUTE)
+set(_libtracer_links_common_src "${_libtracer_links}/common/src")
+set(_libtracer_links_tcp_src "${_libtracer_links}/tcp/src")
+set(_libtracer_links_udp_src "${_libtracer_links}/udp/src")
+set(_libtracer_links_http_src "${_libtracer_links}/http/src")
+set(_libtracer_links_ws_src "${_libtracer_links}/ws/src")
+set(_libtracer_links_can_src "${_libtracer_links}/can/src")
 get_filename_component(_libtracer_blocks "${CMAKE_CURRENT_LIST_DIR}/../../platform/blocks" ABSOLUTE)
 set(_libtracer_posix_sockets_src "${_libtracer_blocks}/posix-sockets/src")
 set(_libtracer_lwip_sockets_src "${_libtracer_blocks}/lwip-sockets/src")
@@ -70,10 +75,13 @@ set(LIBTRACER_SOURCES_CORE_NET_PLANE
     "${_libtracer_src}/fwd_originate.cpp"
 )
 
-# Always compiled beside core, outside it: the in-process loopback link and the static
-# thread a host-side link runs on.
-set(LIBTRACER_SOURCES_LINKS_BASE
+# Always compiled beside core, outside it: the in-process loopback link, in the library around
+# the modules, and the static thread a host-side link runs on, with the platform's adapters
+# (the socket endpoint starts one).
+set(LIBTRACER_SOURCES_LOOPBACK
     "${_libtracer_src}/loopback.cpp"
+)
+set(LIBTRACER_SOURCES_STATIC_THREAD
     "${_libtracer_src}/static_thread.cpp"
 )
 
@@ -92,7 +100,7 @@ set(LIBTRACER_SOURCES_SELF_HEAL_LINKS
 # The register_builtin_transports dispatcher has ONE source, this template (#2439). Every
 # build generates its copy from it: the two CMake consumers through the function below,
 # PlatformIO through cpp/integrations/platformio/libtracer_builtin_transports.py.
-set(LIBTRACER_BUILTIN_DISPATCHER_TEMPLATE "${_libtracer_src}/builtin_transports.cpp.in")
+set(LIBTRACER_BUILTIN_DISPATCHER_TEMPLATE "${_libtracer_links_common_src}/builtin_transports.cpp.in")
 
 # libtracer_generate_builtin_transports(<out_file> [<kind>...])
 #
@@ -136,31 +144,34 @@ function(libtracer_generate_builtin_transports out_file)
     endif()
 endfunction()
 
-# The builtin socket transports: each transport's own TU, and separately its factory glue
-# TU (register_<kind>_transport), which only a net-plane build compiles.
+# The link modules (#3254), one folder and one target each. The socket links: each link's own
+# TU, and separately its factory glue TU (register_<kind>_transport), which only a net-plane
+# build compiles. The HTTP responder is a module of its own, which the WebSocket link builds on.
 set(LIBTRACER_SOURCES_TRANSPORT_UDP
-    "${_libtracer_src}/transport_udp.cpp"
+    "${_libtracer_links_udp_src}/transport_udp.cpp"
 )
 set(LIBTRACER_SOURCES_TRANSPORT_TCP
-    "${_libtracer_src}/transport_tcp.cpp"
+    "${_libtracer_links_tcp_src}/transport_tcp.cpp"
 )
 set(LIBTRACER_SOURCES_TRANSPORT_WS
-    "${_libtracer_src}/transport_ws.cpp"
-    "${_libtracer_src}/http_responder.cpp"
+    "${_libtracer_links_ws_src}/transport_ws.cpp"
+)
+set(LIBTRACER_SOURCES_TRANSPORT_HTTP
+    "${_libtracer_links_http_src}/http_responder.cpp"
 )
 set(LIBTRACER_SOURCES_BUILTIN_UDP
-    "${_libtracer_src}/builtin_transport_udp.cpp"
+    "${_libtracer_links_udp_src}/builtin_transport_udp.cpp"
 )
 set(LIBTRACER_SOURCES_BUILTIN_TCP
-    "${_libtracer_src}/builtin_transport_tcp.cpp"
+    "${_libtracer_links_tcp_src}/builtin_transport_tcp.cpp"
 )
 # The `ws` kind is two glue TUs (#2816): its DIAL half, which registers the kind, and its LISTEN
 # half, which a build lists only where the core WS server is its WebSocket server.
 set(LIBTRACER_SOURCES_BUILTIN_WS_DIAL
-    "${_libtracer_src}/builtin_transport_ws_dial.cpp"
+    "${_libtracer_links_ws_src}/builtin_transport_ws_dial.cpp"
 )
 set(LIBTRACER_SOURCES_BUILTIN_WS_LISTEN
-    "${_libtracer_src}/builtin_transport_ws_listen.cpp"
+    "${_libtracer_links_ws_src}/builtin_transport_ws_listen.cpp"
 )
 
 # posix_endpoint_t, the recv-thread/endpoint scaffold every socket-owning transport shares
@@ -189,11 +200,11 @@ set(LIBTRACER_SOURCES_SOCKET_SEND_LWIP
     "${_libtracer_lwip_sockets_src}/socket_send_lwip.cpp"
 )
 
-# The CAN transport (portable framing/reassembly), plus its two can_link_t platform
+# The CAN link module (portable framing/reassembly), plus its two can_link_t platform
 # bindings: the real SocketCAN link (Linux only; the socketcan block) and the always-off stub
 # for elsewhere.
 set(LIBTRACER_SOURCES_TRANSPORT_CAN
-    "${_libtracer_src}/transport_can.cpp"
+    "${_libtracer_links_can_src}/transport_can.cpp"
 )
 set(LIBTRACER_SOURCES_SOCKETCAN_LINUX
     "${_libtracer_socketcan_src}/socketcan_link.cpp"
@@ -210,7 +221,13 @@ set(LIBTRACER_SOURCES_QUIC
 )
 
 unset(_libtracer_src)
+unset(_libtracer_links)
 unset(_libtracer_links_common_src)
+unset(_libtracer_links_tcp_src)
+unset(_libtracer_links_udp_src)
+unset(_libtracer_links_http_src)
+unset(_libtracer_links_ws_src)
+unset(_libtracer_links_can_src)
 unset(_libtracer_blocks)
 unset(_libtracer_posix_sockets_src)
 unset(_libtracer_lwip_sockets_src)

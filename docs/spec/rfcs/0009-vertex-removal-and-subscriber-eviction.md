@@ -92,7 +92,7 @@ xfail in `cpp/tests/testbed/README.md`:
 - **Link state never falls.** `set_link_state(name, true)` is called exactly once,
   at creation (`cpp/links/common/src/transport_vertex.cpp`). Kill a node and its peers'
   `/net/<conn>` still reads **up**, forever.
-- **There is no reconnect anywhere** — `cpp/core/include/libtracer/transport_tcp.hpp`
+- **There is no reconnect anywhere** — `cpp/links/tcp/include/libtracer/tcp/transport_tcp.hpp`
   states it outright: *"Reconnect is out of scope."*
 - **There is no child removal, so a failed link cannot even be recreated under its
   own name.** `make_connection` rejects a duplicate NAME with `PATH_IN_USE`

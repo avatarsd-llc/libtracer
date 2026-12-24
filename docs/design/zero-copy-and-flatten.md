@@ -24,7 +24,7 @@ byte source is the wrong shape:
 
 | Structural copy | Site | Why it cannot go |
 |---|---|---|
-| Ingress ownership | `rope_t::flatten` (`cpp/core/src/rope.cpp:rope_t::flatten_core`), frame ingress into the accepted segment (`cpp/core/src/transport_tcp.cpp:tcp_transport_t::on_conn`) | A transient recv buffer cannot be borrowed by a rope that outlives the receive call |
+| Ingress ownership | `rope_t::flatten` (`cpp/core/src/rope.cpp:rope_t::flatten_core`), frame ingress into the accepted segment (`cpp/links/tcp/src/transport_tcp.cpp:tcp_transport_t::on_conn`) | A transient recv buffer cannot be borrowed by a rope that outlives the receive call |
 | Mutation ownership | `own_wire` (`cpp/core/src/op_resolve_view.cpp:view_node::own_wire`) | A mutated multi-link value must own a contiguous, patchable, trailer-cleared segment |
 | WS client mask | the WebSocket dialer's send (`ws_client_transport_t`, on every target): the payload is gathered and masked in one pass | RFC 6455 §5.3 has a client mask every frame it sends, so the bytes on the wire are never the borrowed spans |
 
@@ -67,11 +67,11 @@ where the mechanism lives:
   (`cpp/core/include/libtracer/core/rope.hpp:to_iovec() const`) emits one
   span per link into the original segments. The host WS server builds `[header, link0, link1, …]`
   and `sendmsg`s it with "no flatten, no re-copy (server frames are UNMASKED, RFC 6455 §5.1)"
-  (`cpp/core/src/transport_ws.cpp:ws_server_transport_t::send(std::span<const std::span<const std::byte>> iov)`); TCP prepends a u32-LE length via `prefixed_iov_t`
-  (`cpp/core/src/transport_tcp.cpp:prefixed_iov_t`). With `kMaxServerIov = 16`
-  (`cpp/core/src/transport_ws.cpp:constexpr std::size_t kMaxServerIov = kMaxInlineIov`),
+  (`cpp/links/ws/src/transport_ws.cpp:ws_server_transport_t::send(std::span<const std::span<const std::byte>> iov)`); TCP prepends a u32-LE length via `prefixed_iov_t`
+  (`cpp/links/tcp/src/transport_tcp.cpp:prefixed_iov_t`). With `kMaxServerIov = 16`
+  (`cpp/links/ws/src/transport_ws.cpp:constexpr std::size_t kMaxServerIov = kMaxInlineIov`),
   the common reply (≤ ~6 spans) fits the stack `std::array<::iovec, kMaxServerIov + 1>`
-  (`cpp/core/src/transport_ws.cpp:ws_server_transport_t::send(std::span<const std::span<const std::byte>> iov)`) — zero heap, zero payload copy. The only host TX copy is the
+  (`cpp/links/ws/src/transport_ws.cpp:ws_server_transport_t::send(std::span<const std::span<const std::byte>> iov)`) — zero heap, zero payload copy. The only host TX copy is the
   kernel skb copy every BSD socket pays.
 - **Flatten refuses a heterogeneous rope.** A DEVICE link is not CPU-addressable, so a host memcpy
   would fault; the one body `flatten` and `try_flatten` share checks `all_host()` up front and
@@ -92,14 +92,14 @@ identifiers for the rest of this page.
 
 | # | Site | Single-link? | Multi-link? | Kind | Removed by the rope cursor? |
 |---|------|:--:|:--:|---------|---------|
-| ① | Ingress ownership — `flatten` (`cpp/core/src/rope.cpp:rope_t::flatten_core`), pull-path frame ingress into the accepted segment (`cpp/core/src/transport_tcp.cpp:tcp_transport_t::on_conn`) | yes (it *is* the recv) | yes | Structural | No — orthogonal; it is the ingress floor |
+| ① | Ingress ownership — `flatten` (`cpp/core/src/rope.cpp:rope_t::flatten_core`), pull-path frame ingress into the accepted segment (`cpp/links/tcp/src/transport_tcp.cpp:tcp_transport_t::on_conn`) | yes (it *is* the recv) | yes | Structural | No — orthogonal; it is the ingress floor |
 | ② | Branch write — `value.try_materialize(*value_backend_)` (`cpp/core/src/graph.cpp:graph_t::write_branch`) | no — refcount bump | yes (one flatten to feed the span cursor) | Fallback | Multi-link leg: yes, via a rope-native branch decode |
 | ③ | Field write — the twin of ② (`cpp/core/src/graph.cpp:graph_t::write(vertex_handle_t vh,`) | no — refcount bump | yes | Fallback | Same as ② |
 | ④ | Branch-write decode arena, drawn from the table source since #2879 (`cpp/core/src/graph.cpp:graph_t::write_branch`) | yes — paid on every branch write | yes | Structure scratch, not a payload copy | **No** — see §3; the rope cursor is a byte source, not a structure store |
 | ⑤ | `own_wire` mutation ownership — `sub.flatten(backend())` (`cpp/core/src/op_resolve_view.cpp:view_node::own_wire`) | no — a single link is still COPIED, through the same backend (`cpp/core/src/op_resolve_view.cpp:view_node::own_wire`, #793) | yes — flattens the multi-link subrope | Structural for *mutated* values | No — this step *is* the ownership copy; it still owns |
 | ⑥ | Per-node parse contiguity — `ensure_cache` → `wire().materialize(backend())` (`cpp/core/src/op_resolve_view.cpp:wire().materialize(backend())`) | no — a single-link node adopts | only per **straddling** node | Fallback, span-node-shaped | Yes — rope-native node accessors remove it |
 | ⑦ | `deliver_rope` span fallback (`cpp/core/include/libtracer/core/receiver_slot.hpp:receiver_slot_t::deliver_rope`) | no | yes — only when no rope sink is installed; a refused materialize now DROPS the frame rather than handing the sink an empty span (#917) | Fallback — the cost of a span-only sink | Yes — installing the rope sink removes it; see §4.1 |
-| ⑧ | WS RX reassembly — RETIRED by #2483: each fragment is received into a segment and chained by the shared `ws_assembler_t` (`cpp/core/include/libtracer/ws_assembler.hpp`) | no — unfragmented delivers borrowed (scratch-backed, no per-frame alloc for fitting frames), or OWNING out of an injected bounded pool where an integrator named one (#1565, rank 2 below) | no copy on an owning link (the fragments are chained); a borrowed link, and a fragmented credential, copy the completed message once | — | Closed |
+| ⑧ | WS RX reassembly — RETIRED by #2483: each fragment is received into a segment and chained by the shared `ws_assembler_t` (`cpp/links/ws/include/libtracer/ws/ws_assembler.hpp`) | no — unfragmented delivers borrowed (scratch-backed, no per-frame alloc for fitting frames), or OWNING out of an injected bounded pool where an integrator named one (#1565, rank 2 below) | no copy on an owning link (the fragments are chained); a borrowed link, and a fragmented credential, copy the completed message once | — | Closed |
 | ⑨ | WS client mask — the dialer gathers the payload and masks it in the same pass (`ws_client_transport_t::send_masked`); the server side writes its frames gathered, with no copy | one pass per frame | yes | Structural: RFC 6455 §5.3 client masking | **No** — TX-side; the cursor is irrelevant |
 | ⑫ | Reply-route synthesis — `tlv_sliced` (`cpp/core/src/fwd_reply.hpp:emit_cursor_t::tlv_sliced`, called at `cpp/core/src/fwd_reply.cpp:assemble_reply`) | yes | yes | Bounded frame synthesis: the route wires are rewritten | No — these are emitted bytes, not a copy of payload |
 
@@ -317,7 +317,7 @@ asynchronously, awaited. A borrowed view of that buffer would dangle. Ingress mu
 bytes in an owned segment.
 
 **Why the pull path pays nothing extra.** Every stream link runs frame ingress the same way
-(`cpp/core/src/transport_tcp.cpp:tcp_transport_t::on_conn`): the header is read alone, then
+(`cpp/links/tcp/src/transport_tcp.cpp:tcp_transport_t::on_conn`): the header is read alone, then
 the body straight into a segment drawn at its exact length from the injected backend
 (`cpp/links/common/include/libtracer/common/frame_ingress.hpp:frame_ingress_t::read`), and the next frame's prefix
 rides that same read. The pooled receive target *is* the owned segment — one kernel copy and zero
@@ -327,7 +327,7 @@ is delivered.
 
 **WS reassembly (⑧) chains rather than copies.** Each fragment is received straight into a
 segment and chained by the shared assembler
-(`cpp/core/include/libtracer/ws_assembler.hpp:ws_assembler_t::on_piece`), the CAN model, on core's WS
+(`cpp/links/ws/include/libtracer/ws/ws_assembler.hpp:ws_assembler_t::on_piece`), the CAN model, on core's WS
 links: an owning link copies nothing.
 
 **The DEVICE-link constraint never conflicts with pool-recv.** Receive targets are always host

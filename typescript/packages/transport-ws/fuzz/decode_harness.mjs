@@ -5,7 +5,7 @@
  * @brief ws differential-fuzz harness (#60 / hardening) — the TypeScript side
  * of the RFC 6455 WebSocket frame-decoder differential fuzzer.
  *
- * The twin of the C++ cpp/core/tests/ws_fuzz_harness.cpp: it reads one hex-encoded
+ * The twin of the C++ cpp/links/ws/tests/ws_fuzz_harness.cpp: it reads one hex-encoded
  * frame per stdin line and prints the BYTE-IDENTICAL canonical decode result,
  * so conformance/ws_diff_fuzz.py can compare the two cores line-for-line.
  *

@@ -6,8 +6,9 @@
 ADR-0083 Decision 11: no owning std type crosses core's public API. Inputs are views and
 outputs go into caller buffers or core containers (``tr::mem::bytes_t``,
 ``tr::mem::block_array_t``, ``tr::mem::string_t``). Every header under
-``cpp/core/include/libtracer``, ``cpp/links/common/include/libtracer`` and a platform's or a
-platform block's ``include/libtracer`` (#3253) is installed, so this scans all of their code:
+``cpp/core/include/libtracer``, a link module's ``cpp/links/<module>/include/libtracer`` and a
+platform's or a platform block's ``include/libtracer`` (#3253) is installed, so this scans all of
+their code:
 signatures,
 public and private members, and inline bodies. A header's inline body is compiled into
 the embedder's translation unit, so an owning std type there reaches the embedder's heap
@@ -38,6 +39,12 @@ history, or for the host-side spelling a caller may keep) is never counted.
 * LINKS/COMMON ISOLATION (#3252). The links/common module is held the same way, with core and
   the seams as what it may include besides itself: its headers, the sources of its groups and
   every private header they reach.
+* LINK MODULE ISOLATION (#3254). Each link module (tcp, udp, http, ws, can, noise) is held the
+  same way, with core, links/common, the seams and the modules it declares as its dependencies
+  (ws: http) as what it may include besides itself. The socket links (tcp, udp, ws) may also name
+  the posix-sockets block's stream endpoint, ``libtracer/platform/posix_endpoint.hpp``, which
+  they are written on. Every link module's groups must exist and name a source, as core's do;
+  noise is header-only and has none.
 
 Usage::
 
@@ -56,20 +63,34 @@ from typing import NamedTuple
 
 ROOT = Path(__file__).resolve().parent.parent
 BASELINE = ROOT / "tools" / "public_std_baseline.json"
-SCAN_ROOTS = ("cpp/core/include/libtracer", "cpp/links/common/include/libtracer",
+SCAN_ROOTS = ("cpp/core/include/libtracer", "cpp/links/*/include/libtracer",
               "cpp/platform/*/include/libtracer", "cpp/platform/blocks/*/include/libtracer")
 SOURCE_LIST = "cpp/core/cmake/libtracer_sources.cmake"
 
 
 class module_t(NamedTuple):
-    """@brief One isolated module: its public headers, its source folder and groups, and the
-    libtracer header folders (its own and its dependencies') it may include."""
+    """@brief One isolated module: its public headers, its source folder and groups, the
+    libtracer header folders (its own and its dependencies') it may include, and the platform
+    block headers beyond the seams it may name."""
 
     name: str
     headers: str
     src: str
     groups: tuple[str, ...]
     allowed: tuple[str, ...]
+    blocks: tuple[str, ...] = ()
+
+
+def link_module(name: str, groups: tuple[str, ...], deps: tuple[str, ...] = (),
+                blocks: tuple[str, ...] = ()) -> module_t:
+    """@brief A link module under cpp/links/ (#3254), which may include core, links/common, the
+    modules @p deps and itself."""
+    return module_t(f"links/{name}", f"cpp/links/{name}/include/libtracer/{name}",
+                    f"cpp/links/{name}/src", groups, ("core", "common", *deps, name), blocks)
+
+
+# The posix-sockets block's stream endpoint, which the socket links are written on.
+SOCKET_ENDPOINT = ("posix_endpoint",)
 
 
 MODULES = (
@@ -77,6 +98,13 @@ MODULES = (
              ("CORE", "CORE_NET_PLANE"), ("core",)),
     module_t("links/common", "cpp/links/common/include/libtracer/common", "cpp/links/common/src",
              ("LINKS_COMMON", "SELF_HEAL_LINKS"), ("core", "common")),
+    link_module("tcp", ("TRANSPORT_TCP", "BUILTIN_TCP"), blocks=SOCKET_ENDPOINT),
+    link_module("udp", ("TRANSPORT_UDP", "BUILTIN_UDP"), blocks=SOCKET_ENDPOINT),
+    link_module("http", ("TRANSPORT_HTTP",)),
+    link_module("ws", ("TRANSPORT_WS", "BUILTIN_WS_DIAL", "BUILTIN_WS_LISTEN"), ("http",),
+                SOCKET_ENDPOINT),
+    link_module("can", ("TRANSPORT_CAN",)),
+    link_module("noise", ()),
 )
 
 # The seam contract (#3253): the header names every platform provides under
@@ -96,7 +124,7 @@ PLATFORM_OR_THREAD = (
 def forbidden(module: module_t) -> re.Pattern[str]:
     """@brief The includes @p module may not make."""
     own = "".join(f"(?!{m}/)" for m in module.allowed)
-    seams = r"(?!platform/(?:" + "|".join(SEAMS) + r")\.hpp$)"
+    seams = r"(?!platform/(?:" + "|".join(SEAMS + module.blocks) + r")\.hpp$)"
     return re.compile(PLATFORM_OR_THREAD + r"|^libtracer/" + own + seams
                       + r"(?!config_override\.hpp$)")
 
@@ -316,7 +344,7 @@ def main(argv: list[str] | None = None) -> int:
     for e in errors:
         print(f"FAIL {e}")
     print(f"public-std: {owning} owning std type(s) in installed headers, {includes} "
-          f"forbidden include(s) in core and links/common; {len(errors)} failure(s)")
+          f"forbidden include(s) in core and the link modules; {len(errors)} failure(s)")
     return 1 if errors else 0
 
 

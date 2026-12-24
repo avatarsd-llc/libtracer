@@ -57,7 +57,7 @@ on:
     types: [opened, synchronize, reopened, labeled]
     paths:
       - "cpp/core/**"
-      - "cpp/links/common/**"
+      - "cpp/links/**"
       - "cpp/platform/**"
       - "typescript/**"
       - "cpp/tests/testbed/**"

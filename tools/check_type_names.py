@@ -26,7 +26,7 @@ import re
 import sys
 from pathlib import Path
 
-ROOTS = ("cpp/core/include", "cpp/links/common/include", "cpp/platform", "cpp/backends",
+ROOTS = ("cpp/core/include", "cpp/links", "cpp/platform", "cpp/backends",
          "cpp/integrations/esp-idf/libtracer/include")
 """@brief Public header trees, relative to the repository root."""
 

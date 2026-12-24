@@ -5,7 +5,7 @@
  * @brief RFC 6455 vector-agreement test.
  *
  * Every assertion here mirrors a known vector in the C++ codec test
- * (cpp/core/tests/ws_test.cpp). Matching these byte-for-byte is the
+ * (cpp/links/ws/tests/ws_test.cpp). Matching these byte-for-byte is the
  * cross-implementation agreement guarantee: the TS codec produces/accepts the
  * SAME bytes as the C++ `tr::net::ws` codec, so a TS client interoperates with
  * the C++ transport_ws server.

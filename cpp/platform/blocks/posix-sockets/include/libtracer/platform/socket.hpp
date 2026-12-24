@@ -6,13 +6,17 @@
  */
 #pragma once
 
+#include <arpa/inet.h>
+#include <netinet/in.h>
 #include <sys/socket.h>
 #include <sys/uio.h>
+#include <unistd.h>
 
 /**
  * @file
  * @brief The `socket` seam (#3253) as the posix-sockets block provides it: the BSD socket
- *        calls and types (`recvmsg`, `sendmsg`, `iovec`, `msghdr`, the `MSG_*` flags).
+ *        calls and types (`socket`, `bind`, `recvmsg`, `sendmsg`, `close`, `iovec`, `msghdr`,
+ *        `sockaddr_in`, `inet_pton`, the `MSG_*` flags).
  *
  * A link module reads and writes a socket through this header name,
  * `libtracer/platform/socket.hpp`, and never through a system header of its own; the platform

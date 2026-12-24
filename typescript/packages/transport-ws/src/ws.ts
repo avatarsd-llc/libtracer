@@ -3,10 +3,10 @@
 
 /**
  * @brief RFC 6455 WebSocket frame codec — a pure-TS port of the C++ reference
- * codec in cpp/core/include/libtracer/ws.hpp (`tr::net::ws`).
+ * codec in cpp/links/ws/include/libtracer/ws/ws.hpp (`tr::net::ws`).
  *
  * It is socket-free and has no I/O; correctness is gated byte-for-byte against
- * the same known vectors the C++ codec is tested with (cpp/core/tests/ws_test.cpp).
+ * the same known vectors the C++ codec is tested with (cpp/links/ws/tests/ws_test.cpp).
  * This is the cross-implementation agreement layer: a TS client framed by this
  * codec interoperates with the C++ `tr::net::transport_ws` server, and vice versa.
  *

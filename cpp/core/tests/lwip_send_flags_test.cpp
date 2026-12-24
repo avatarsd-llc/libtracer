@@ -36,8 +36,8 @@
 #include "libtracer/core/mem_source.hpp"
 #include "libtracer/core/value.hpp"
 #include "libtracer/platform/posix_endpoint.hpp"
-#include "libtracer/transport_tcp.hpp"
-#include "libtracer/transport_udp.hpp"
+#include "libtracer/tcp/transport_tcp.hpp"
+#include "libtracer/udp/transport_udp.hpp"
 #include "socket_send.hpp"
 #include "test_support.hpp"
 

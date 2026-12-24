@@ -47,7 +47,7 @@
 #include <vector>
 
 #include "fwd_frame_builder.hpp"
-#include "libtracer/builtin_transports.hpp"
+#include "libtracer/common/builtin_transports.hpp"
 #include "libtracer/core/backend.hpp"
 #include "libtracer/core/byteorder.hpp"
 #include "libtracer/core/config_reader.hpp"
@@ -56,11 +56,11 @@
 #include "libtracer/core/mem_heap.hpp"
 #include "libtracer/core/mem_source.hpp"
 #include "libtracer/core/tlv_emit.hpp"
+#include "libtracer/tcp/transport_tcp.hpp"
 #include "libtracer/tracer.hpp"
-#include "libtracer/transport_tcp.hpp"
-#include "libtracer/transport_udp.hpp"
-#include "libtracer/transport_ws.hpp"
-#include "libtracer/ws.hpp"
+#include "libtracer/udp/transport_udp.hpp"
+#include "libtracer/ws/transport_ws.hpp"
+#include "libtracer/ws/ws.hpp"
 #include "send_tap.hpp"
 #include "test_await.hpp"
 #include "test_support.hpp"
@@ -825,7 +825,7 @@ std::vector<std::byte> fwd_write(std::initializer_list<std::string_view> dst, st
  * `ws_transport_test` constructs `ws_client_transport_t` DIRECTLY, so the factory's argument list
  * is never read; `test_link_is_armed_after_wiring` above goes in through `provide_link`, which
  * takes the staged-link branch and never calls a factory at all. The built-in `ws` factory
- * (`cpp/core/src/builtin_transport_ws_dial.cpp`) sits between them: were its link to start
+ * (`cpp/links/ws/src/builtin_transport_ws_dial.cpp`) sits between them: were its link to start
  * receiving inside the constructor, it would race whoever installs the receiver — silently, because
  * a decode into an empty `receiver_slot_t` moves no counter at all.
  *
@@ -945,7 +945,7 @@ void test_factory_built_ws_dial_delivers_push_on_connect() {
 
     {
         // The FULL ctor — the one that installs the built-in `kind` catalog, so `kind=ws`
-        // below is served by cpp/core/src/builtin_transport_ws_dial.cpp and by nothing else.
+        // below is served by cpp/links/ws/src/builtin_transport_ws_dial.cpp and by nothing else.
         // Declared in its own scope so the socket (and its recv thread) is torn down before the
         // router and graph it delivers into.
         transport_vertex_t net(node, router);
@@ -1149,10 +1149,10 @@ std::vector<std::byte> tcp_record(std::span<const std::byte> payload) {
  * unchanged: `tcp_test`'s raw-peer case constructs `tcp_transport_t` DIRECTLY, so the
  * factory's argument list is never read, and `test_link_is_armed_after_wiring` goes in through
  * `provide_link`, which takes the staged-link branch and calls no factory at all. The
- * built-in `tcp` factory (`cpp/core/src/builtin_transport_tcp.cpp`) sits between them. Were its
- * link to start receiving inside the constructor, the recv thread would be
- * spawned there, racing the receiver install — silently, because a decode
- * into an empty `receiver_slot_t` moves no counter at all.
+ * built-in `tcp` factory (`cpp/links/tcp/src/builtin_transport_tcp.cpp`) sits between them. Were
+ * its link to start receiving inside the constructor, the recv thread would be spawned there,
+ * racing the receiver install — silently, because a decode into an empty `receiver_slot_t` moves no
+ * counter at all.
  *
  * So this drives a raw-peer harness through the PRODUCTION creation path — a graph write of
  * SPEC{kind=tcp, addr, port} to the tcp DIAL module's creator endpoint — and observes
@@ -1233,9 +1233,9 @@ void test_factory_built_tcp_dial_delivers_push_on_connect() {
 
     {
         // The FULL ctor — the one that installs the built-in `kind` catalog, so `kind=tcp`
-        // below is served by cpp/core/src/builtin_transport_tcp.cpp and by nothing else. Declared
-        // in its own scope so the socket (and its recv thread) is torn down before the router
-        // and graph it delivers into.
+        // below is served by cpp/links/tcp/src/builtin_transport_tcp.cpp and by nothing else.
+        // Declared in its own scope so the socket (and its recv thread) is torn down before the
+        // router and graph it delivers into.
         transport_vertex_t net(node, router);
         // ADR-0073 §4: the application mints the module name. `declare_builtin_modules` above
         // covers udp/ws; the tcp DIAL module is declared here, where it is used.

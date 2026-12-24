@@ -38,9 +38,9 @@ INPUT                  = cpp/core/include/libtracer/core/config.hpp \
                          cpp/core/include/libtracer/core/mem_pool.hpp \
                          cpp/core/include/libtracer/core/mem_borrowed.hpp \
                          cpp/backends/cuda/include/libtracer/mem_cuda.hpp \
-                         cpp/core/include/libtracer/can_reassembly.hpp \
-                         cpp/core/include/libtracer/can_framing.hpp \
-                         cpp/core/include/libtracer/can.hpp \
+                         cpp/links/can/include/libtracer/can/can_reassembly.hpp \
+                         cpp/links/can/include/libtracer/can/can_framing.hpp \
+                         cpp/links/can/include/libtracer/can/can.hpp \
                          cpp/core/include/libtracer/core/packed_path.hpp \
                          cpp/core/include/libtracer/core/key_view.hpp \
                          cpp/core/include/libtracer/core/path.hpp \
@@ -52,7 +52,7 @@ INPUT                  = cpp/core/include/libtracer/core/config.hpp \
                          cpp/core/include/libtracer/core/link_index.hpp \
                          cpp/platform/linux/include/libtracer/platform/thread_id.hpp \
                          cpp/core/include/libtracer/core/transport.hpp \
-                         cpp/core/include/libtracer/http_responder.hpp \
+                         cpp/links/http/include/libtracer/http/http_responder.hpp \
                          cpp/core/include/libtracer/core/frame.hpp \
                          cpp/core/include/libtracer/core/graph.hpp \
                          cpp/core/include/libtracer/core/hook.hpp \
@@ -65,12 +65,12 @@ INPUT                  = cpp/core/include/libtracer/core/config.hpp \
                          cpp/core/include/libtracer/core/vertex_stripe.hpp \
                          cpp/core/include/libtracer/core/acl_ace.hpp \
                          cpp/core/include/libtracer/core/security_acl.hpp \
-                         cpp/core/include/libtracer/security_noise.hpp \
-                         cpp/core/include/libtracer/security_noise_crypto.hpp \
+                         cpp/links/noise/include/libtracer/noise/security_noise.hpp \
+                         cpp/links/noise/include/libtracer/noise/security_noise_crypto.hpp \
                          cpp/platform/blocks/openssl/include/libtracer/platform/crypto.hpp \
                          cpp/platform/blocks/sodium/include/libtracer/platform/crypto.hpp \
                          cpp/platform/blocks/psa-crypto/include/libtracer/platform/crypto.hpp \
-                         cpp/core/include/libtracer/transport_noise.hpp \
+                         cpp/links/noise/include/libtracer/noise/transport_noise.hpp \
                          cpp/core/include/libtracer/core/status.hpp \
                          cpp/core/include/libtracer/core/error.hpp \
                          cpp/core/include/libtracer/core/tlv.hpp \
@@ -90,14 +90,14 @@ INPUT                  = cpp/core/include/libtracer/core/config.hpp \
                          cpp/links/common/include/libtracer/common/length_prefix_framer.hpp \
                          cpp/core/include/libtracer/core/config_reader.hpp \
                          cpp/links/common/include/libtracer/common/conn_spec.hpp \
-                         cpp/core/include/libtracer/transport_tcp.hpp \
-                         cpp/core/include/libtracer/transport_udp.hpp \
-                         cpp/core/include/libtracer/transport_can.hpp \
-                         cpp/core/include/libtracer/can_tx_pool.hpp \
+                         cpp/links/tcp/include/libtracer/tcp/transport_tcp.hpp \
+                         cpp/links/udp/include/libtracer/udp/transport_udp.hpp \
+                         cpp/links/can/include/libtracer/can/transport_can.hpp \
+                         cpp/links/can/include/libtracer/can/can_tx_pool.hpp \
                          cpp/core/include/libtracer/tls_profile.hpp \
                          cpp/core/include/libtracer/transport_quic.hpp \
                          cpp/core/include/libtracer/transport_webtransport.hpp \
-                         cpp/core/include/libtracer/transport_ws.hpp \
+                         cpp/links/ws/include/libtracer/ws/transport_ws.hpp \
                          cpp/links/common/include/libtracer/common/transport_vertex.hpp \
                          cpp/links/common/include/libtracer/common/transport_factory.hpp \
                          cpp/links/common/include/libtracer/common/self_heal_link.hpp \
@@ -106,14 +106,14 @@ INPUT                  = cpp/core/include/libtracer/core/config.hpp \
                          cpp/core/include/libtracer/core/park.hpp \
                          cpp/core/include/libtracer/core/fwd_frame_view.hpp \
                          cpp/core/include/libtracer/core/grammar.hpp \
-                         cpp/core/include/libtracer/ws.hpp \
-                         cpp/core/include/libtracer/ws_http.hpp \
-                         cpp/core/include/libtracer/ws_assembler.hpp \
-                         cpp/core/include/libtracer/ws_framing.hpp \
+                         cpp/links/ws/include/libtracer/ws/ws.hpp \
+                         cpp/links/http/include/libtracer/http/ws_http.hpp \
+                         cpp/links/ws/include/libtracer/ws/ws_assembler.hpp \
+                         cpp/links/ws/include/libtracer/ws/ws_framing.hpp \
                          cpp/links/common/include/libtracer/common/frame_ingress.hpp \
                          cpp/core/include/libtracer/core/crc.hpp \
                          cpp/core/include/libtracer/loopback.hpp \
-                         cpp/core/include/libtracer/builtin_transports.hpp \
+                         cpp/links/common/include/libtracer/common/builtin_transports.hpp \
                          cpp/core/include/libtracer/core/lkv_slot.hpp \
                          cpp/core/include/libtracer/core/guard.hpp \
                          cpp/core/include/libtracer/core/guard_mutex.hpp \

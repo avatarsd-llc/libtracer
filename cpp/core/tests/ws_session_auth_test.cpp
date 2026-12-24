@@ -42,7 +42,7 @@
 #include "libtracer/core/fwd_router.hpp"
 #include "libtracer/platform/wait.hpp"
 #include "libtracer/tracer.hpp"
-#include "libtracer/transport_ws.hpp"
+#include "libtracer/ws/transport_ws.hpp"
 #include "test_support.hpp"
 
 namespace {
