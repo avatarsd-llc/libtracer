@@ -20,19 +20,22 @@
  * | Target | TU (block) | Wait | Wake |
  * | --- | --- | --- | --- |
  * | Linux host | `wait_epoll.cpp` (epoll) | one `epoll` set, level-triggered | an `eventfd` |
- * | lwIP sockets (ESP-IDF chip) | `wait_poll.cpp` (lwip-sockets) | `select(2)` over the
- * registered sockets | a loopback datagram socket |
+ * | lwIP sockets (ESP-IDF chip) | `wait_lwip.cpp` (lwip-sockets) | lwIP's own socket event
+ * callback marks the socket pending (#2148) | a binary semaphore on the driver's stack, given
+ * once per burst |
  *
- * Both run one conformance suite (`wait_module_test`). The lwIP-callback adapter of ADR-0087
- * §3, where a callback only hands a buffer over and rings the app's task, is #2148's.
+ * Both run one conformance suite (`wait_module_test`; the lwIP adapter on the host against a
+ * model of the lwIP and FreeRTOS calls it makes). On lwIP the callback runs in lwIP's
+ * context and only marks the socket and rings the driver: lwIP has already queued the packet
+ * buffer on the socket, and graph code runs on the driver, never in the tcpip task.
  *
  * **Who drives it.** The application, from the thread or task it chooses, by calling
  * @ref tr::net::wait_module_t::run, and a link given that module through its config's `wait`
- * member spawns no thread. A link given none falls back to a thread of its own that drives a
- * private module holding only that link's sockets: the thread-per-link adapter, kept for
- * applications that do not drive a module. The config's `wait` stays a runtime pointer while
- * some links still lack the node module; once every link has it, the fallback becomes a
- * compile-time policy (ADR-0071 §Amendment).
+ * member spawns no thread. On the lwIP adapter that is the only way a socket link waits: a
+ * link given no module is refused (`%tr::net::kLinkThreads`, #2148), so a chip spends no task
+ * stack on a link. A host build keeps the thread-per-link fallback, a thread of the link's own
+ * driving a private module that holds only its sockets, for applications that do not drive a
+ * module.
  *
  * **Who pays for the table: the receiving link.** A source's place in the lwIP adapter's list
  * is its own @ref tr::net::wait_source_t::next, in the record its link owns, so each peer is
@@ -89,15 +92,27 @@ struct unlisted_t {
 template <bool Listed, typename T>
 using listed_member_t = std::conditional_t<Listed, T, unlisted_t<T>>;
 
+/**
+ * @brief Whether a socket link given no wait module waits on a thread of its own: the
+ *        thread-per-link fallback, a private module that thread drives (#2147).
+ *
+ * True on the `epoll` adapter of a host. False on the lwIP adapter (#2148), where every socket
+ * link waits on the node's module, driven by the application's task, and a link given none is
+ * refused: a chip spends no task stack on a link. The fallback is the adapter's policy, so it
+ * follows the adapter's own binding, `%tr::net::kListedWaitSources`, and needs no knob of its
+ * own.
+ */
+inline constexpr bool kLinkThreads = !kListedWaitSources;
+
 /** @brief The readiness bits a @ref tr::net::wait_source_t callback is handed. */
 enum class ready_t : std::uint8_t {
     NONE = 0,   /**< @brief Nothing. */
     READ = 1,   /**< @brief Readable, or a listening socket has a connection to accept. */
     WRITE = 2,  /**< @brief Writable, reported only while write interest is armed. */
     HANGUP = 4, /**< @brief The peer hung up or the socket failed: a read reports which. The
-                     `epoll` adapter reports it from the kernel; the lwIP adapter, whose
-                     `select` folds a hang-up into READ, only for a socket closed while still
-                     attached. */
+                     `epoll` adapter reports it from the kernel; the lwIP adapter from the
+                     socket's error mark, or for a socket closed while still attached, and
+                     only to a source that waits on something. */
 };
 
 /** @brief True when @p set says a read is due: readable, or hung up (the read reports it). */
@@ -241,10 +256,12 @@ class wait_module_t {
      * whole before it (a no-op) or whole after it (the source is off the wait). On `epoll` it
      * reads `s.fd` once, under the lock, and records it in `s.registered` before registering
      * it.
-     * @retval false The platform refused the registration, or, on the poll adapter, the socket
-     *         is numbered past `FD_SETSIZE`; nothing was attached, and nobody already attached
-     *         was evicted. Neither adapter draws memory, so neither attach nor a dispatch pass
-     *         fails for want of it.
+     * On lwIP it chains the module's event callback after the socket's own, under lwIP's
+     * core, and marks the socket pending so its first pass reads what lwIP already queued.
+     * @retval false The platform refused the registration, or, on the lwIP adapter, the
+     *         socket is past lwIP's socket array; nothing was attached, and nobody already
+     *         attached was evicted. Neither adapter draws memory, so neither attach nor a
+     *         dispatch pass fails for want of it.
      */
     [[nodiscard]] bool attach(wait_source_t& s) noexcept;
 
@@ -262,7 +279,7 @@ class wait_module_t {
      *        any thread. A no-op for a detached source. It takes the module's lock, which nobody
      *        holds across a callback or a readiness wait, but which the epoll adapter holds across
      *        its `epoll_ctl`: a disarm may wait behind another link's add or delete, or behind
-     *        the poll adapter's driver rebuilding its set.
+     *        the lwIP adapter's driver reading its list.
      *
      * On `epoll` it deletes the descriptor @ref attach registered (`s.registered`).
      *
@@ -285,8 +302,9 @@ class wait_module_t {
      * socket cannot be closed under the call, and disarms it on the driving thread once the
      * frame is out. A no-op when the interest is already as asked. Takes no lock: on `epoll`
      * it modifies the descriptor @ref attach registered (`s.registered`, read seq_cst). On the
-     * poll adapter a change made on the module's own driving thread rings nothing, since the
-     * next pass rebuilds its set anyway; from any other thread it rings once.
+     * lwIP adapter arming marks the socket pending, so a send buffer that freed before the
+     * arm is still seen; a change made on the module's own driving thread rings nothing, since
+     * the next pass reads the marks before it waits, and from any other thread it rings once.
      */
     void want_write(wait_source_t& s, bool on) noexcept;
 
@@ -334,10 +352,10 @@ class wait_module_t {
      *        so an application's own work, posted from another task, is looked at now.
      *
      * Thread-safe: any task may call it, at any time. Called on the driving thread it does
-     * nothing on the poll adapter, since that thread looks again before it waits; on `epoll` it
+     * nothing on the lwIP adapter, since that thread looks again before it waits; on `epoll` it
      * makes the next pass return at once, which is harmless. Not ISR-safe on either adapter:
-     * it is an `eventfd` write or, on lwIP, a socket send, so an interrupt hands it to a task.
-     * Wakes coalesce: several before a pass end one wait.
+     * it is an `eventfd` write or, on lwIP, a semaphore give, so an interrupt hands it to a
+     * task. Wakes coalesce: several before a pass end one wait.
      */
     void wake() noexcept { ring(); }
 
@@ -380,14 +398,20 @@ class wait_module_t {
             park_wait(firing_, f, std::memory_order_seq_cst);
         waiters_.fetch_sub(1);
     }
-    /** @brief Wake a blocked pass (@ref wake, the stop and, on the poll adapter, a set change
-     *         made off its driving thread: the driver rebuilds its set before it waits again, so
-     *         a change it makes itself needs no wake). */
+    /** @brief Wake a blocked pass (@ref wake, the stop and, on the lwIP adapter, a change
+     *         made off its driving thread: the driver reads the pending marks before it waits
+     *         again, so a change it makes itself needs no wake). */
     void ring() noexcept;
 
-    /** @brief The adapter's two descriptors: the `epoll` set and its `eventfd`, or the poll
-     *         adapter's loopback doorbell socket twice (its sending and receiving end). */
+    /** @brief The `epoll` adapter's two descriptors: the set and its `eventfd`. The lwIP
+     *         adapter opens none and holds 0 in both, so @ref ok holds. */
     int fd_[2] = {-1, -1};
+    /** @brief The lwIP adapter's doorbell: the semaphore its driver waits on during a pass,
+     *         published before it reads the pending marks, and claimed by the first ring of a
+     *         burst (null once claimed, or between passes; a ring that finds no driver
+     *         waiting leaves a mark there, so the next pass does not wait). An empty member on
+     *         `epoll`. */
+    [[no_unique_address]] listed_member_t<kListedWaitSources, std::atomic<void*>> bell_{};
     /** @brief Bumped by every detach: a batch taken before a bump may name a source that is
      *         gone, so it is dropped. */
     std::atomic<std::uint32_t> gen_{0};
@@ -399,11 +423,11 @@ class wait_module_t {
     /** @brief Detaches blocked waiting for a callback: the driver notifies only while one is. */
     std::atomic<std::uint32_t> waiters_{0};
     std::atomic<bool> stopping_{false}; /**< @brief Set by @ref stop. */
-    /** @brief Serializes attach and disarm; the poll adapter's driver holds it while it rebuilds
-     *         its set, never across a callback. A leaf: nothing under it calls out, waits for the
-     *         driver, allocates through a seam or takes another lock. */
+    /** @brief Serializes attach and disarm; the lwIP adapter's driver holds it while it reads
+     *         its list head and pending marks, never across a callback or its wait. A leaf: nothing
+     * under it calls out, waits for the driver, allocates through a seam or takes another lock. */
     tr::mutex_t m_;
-    /** @brief The poll adapter's list of attached sources, linked through their own
+    /** @brief The lwIP adapter's list of attached sources, linked through their own
      *         @ref wait_source_t::next (null on epoll). Under `m_`. */
     wait_source_t* head_ = nullptr;
 };
