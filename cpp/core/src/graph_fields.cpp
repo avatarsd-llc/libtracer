@@ -513,7 +513,9 @@ namespace {
  *
  * @param record The record as written: one TLV, validated here.
  * @param s      Filled on success, its `source_view` the zero-copy retain a later
- *               `:subscribers[]` read ropes into the REPLY (ADR-0035); untouched on a type
+ *               `:subscribers[]` read ropes into the REPLY (ADR-0035) — kept as-is only by
+ *               `subscribe_wire`; the field door, lent its record for the call (#3297),
+ *               replaces it with its own copy; untouched on a type
  *               refusal. On a source refusal it may hold part of the record, and the door
  *               drops it: the slot was never admitted.
  * @param src    The graph's table source, which the cold half draws from.
