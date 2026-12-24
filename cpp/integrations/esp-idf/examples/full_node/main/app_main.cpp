@@ -354,9 +354,9 @@ bytes_t b_fwd(tr::graph::fwd_op_t op, std::span<const std::byte> dst,
 
 /** @brief Read the u32 out of a stored VALUE TLV (a vertex's last-known value), in place. */
 std::uint32_t value_u32_of(const view_t& lkv) {
-    const auto t = tr::wire::tlv_node_t::over(lkv);
-    if (!t || t->type() != type_t::VALUE || t->payload().size() != 4) return 0;
-    return tr::detail::load_le<std::uint32_t>(t->payload());
+    const auto p = tr::wire::plain_value_payload(lkv.bytes());
+    if (!p || p->size() != 4) return 0;
+    return tr::detail::load_le<std::uint32_t>(*p);
 }
 
 /** @brief The trailing 4-byte VALUE of a FWD reply (the read's result), read in place. */
