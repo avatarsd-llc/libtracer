@@ -430,6 +430,52 @@ void test_current_merge_takes_no_lock() {
     check(rebuilds == 1, "and answered it from the cache, with no rebuild");
 }
 
+/** @brief Every draw counted by size, then served by the process root. */
+class counting_source_t final : public tr::mem::block_source_t {
+   public:
+    counting_source_t() noexcept : tr::mem::block_source_t("counting") {}
+    [[nodiscard]] void* try_alloc(std::size_t n, std::size_t a) noexcept override {
+        ++live;
+        merge_draws += std::size_t{n == sizeof(tr::graph::acl_merge_t)};
+        return tr::mem::default_root().try_alloc(n, a);
+    }
+    void release(void* p, std::size_t n, std::size_t a) noexcept override {
+        --live;
+        tr::mem::default_root().release(p, n, a);
+    }
+    std::ptrdiff_t live = 0;     /**< @brief Blocks drawn and not yet released. */
+    std::size_t merge_draws = 0; /**< @brief Draws the size of one published merge. */
+};
+
+/**
+ * @brief The published merge is drawn from the graph's injected source, never the platform
+ *        heap, and every merge a rebuild displaces goes back to it (#3281).
+ */
+void test_merge_block_draws_from_the_injected_source() {
+    std::printf("the merge block is drawn from the graph's injected source (#3281):\n");
+    counting_source_t src;
+    {
+        graph_t g(src);
+        g.set_hook(&tr::graph::graph_hooks_t::subject_lookup, {caller_is_subject, nullptr});
+        (void)g.register_vertex(path_t("/anc"), role_t::STORED_VALUE);
+        const vertex_handle_t bearer =
+            g.register_vertex(path_t("/anc/bearer"), role_t::STORED_VALUE);
+        const std::vector<ace_t> own = {grant(kKeeper, acl_right_t::WRITE, false)};
+        (void)g.write(path_t("/anc/bearer:acl"), make_value(tr::graph::encode_acl(own)));
+        (void)g.write(path_t("/anc:acl"), make_value(ancestor_acl(0)));  // both states exist
+        const std::size_t before = src.merge_draws;
+        (void)g.read(bearer, kProbe);  // the first gate builds and publishes the merge
+        check(src.merge_draws == before + 1, "the first gate drew one merge block from it");
+        // Each rewrite displaces the published merge; the chain must give every one back.
+        for (std::uint32_t e = 1; e <= 8; ++e) {
+            (void)g.write(path_t("/anc:acl"), make_value(ancestor_acl(e)));
+            (void)g.read(bearer, kProbe);
+        }
+        check(src.merge_draws == before + 9, "and one per rebuild after that");
+    }
+    check(src.live == 0, "every block, displaced merges included, went back to it");
+}
+
 /**
  * @brief Readers evaluate a bearer's merge while rebuilds replace it and an ancestor `:acl`
  *        writer invalidates it (#3281) — the reclamation half of the lock-free read.
@@ -626,6 +672,7 @@ void test_ancestor_rewrite_vs_descendant_eval(std::size_t rewritten_level, std::
 int main() {
     test_mark_inside_rebuild_defeats_the_publish();
     test_current_merge_takes_no_lock();
+    test_merge_block_draws_from_the_injected_source();
     test_readers_vs_rebuild_and_acl_write();
     // Both shapes, because neither subsumes the other — see the file header. TOP is the one
     // ADR-0078 measured against the predecessor protocol; NEAREST is the one that reaches the
