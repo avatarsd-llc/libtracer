@@ -9,10 +9,11 @@
  * The pattern the graph module page documents: the caller borrows its own buffer once
  * (`view::borrow_const` over the graph's value source, one control block), then writes
  * `view_t::over(seg)` by handle per call. The relay delivers from the stack and keeps nothing,
- * so after setup the graph's injected source and the process-wide default value source both
- * see zero draws across `kWrites` writes, while every callback (the vertex's own and an
- * ancestor's) sees every write. A second case pins the caveat beside it: a retaining TARGET
- * adopts the borrowed bytes by reference, so the caller's buffer is what the target holds.
+ * so after setup the graph's injected source sees zero draws across `kWrites` writes, the
+ * process-wide default value source is left holding nothing new and never passes its earlier
+ * high-water mark, and every callback (the vertex's own and an ancestor's) sees every write. A
+ * second case pins the caveat beside it: a retaining TARGET adopts the borrowed bytes by reference,
+ * so the caller's buffer is what the target holds.
  */
 
 #include <array>
@@ -107,7 +108,10 @@ void test_zero_draws() {
         check(g.write(v, tr::view::view_t::over(seg)).has_value(), "the warm write lands");
 
         const std::size_t draws0 = src.draws;
-        const std::size_t default0 = tr::mem::value_source().stats().peak;
+        // The default source reports no draw count, only bytes: a write that drew and released
+        // under an earlier high-water mark would not show here. The counting source above is
+        // what pins zero draws; this half catches a block the writes left on the default.
+        const tr::mem::source_stats_t default0 = tr::mem::value_source().stats();
         bool all_ok = true;
         for (std::size_t i = 0; i < kWrites; ++i)
             all_ok = g.write(v, tr::view::view_t::over(seg)).has_value() && all_ok;
@@ -115,8 +119,9 @@ void test_zero_draws() {
         std::printf("    %zu writes: %zu draws from the graph's source\n", kWrites,
                     src.draws - draws0);
         check(src.draws == draws0, "the writes draw nothing from the graph's source");
-        check(tr::mem::value_source().stats().peak == default0,
-              "... and nothing from the default value source");
+        const tr::mem::source_stats_t default1 = tr::mem::value_source().stats();
+        check(default1.in_use == default0.in_use && default1.peak == default0.peak,
+              "... and leave nothing held on the default value source");
         check(own.seen == kWrites + 1 && above.seen == kWrites + 1,
               "the vertex's own and the ancestor's callback see every write");
         check(own.last == buffer.data(), "the callback is shown the caller's own bytes");
