@@ -13,8 +13,6 @@
 # ran no check at all (#803). This job closes that: its filter is the UNION of every tree a
 # citation can name plus every tree a citation can live in.
 #
-# `cpp/backends/**` joined that union with the GPU backend's move out of core (#1381).
-#
 # It is deliberately its own workflow rather than a step inside core-ci: the check needs
 # no build, no toolchain and ~0.3 s, and hanging it off a 3-way build matrix would make a
 # doc-only failure wait on compilation.
@@ -174,11 +172,11 @@ jobs:
         run: python3 tools/gen_record_index.py --check
       # The header-to-module-page map (#1728), generated from each public header's
       # `@file` `@brief`. It fails when a header has no row, so a new header cannot
-      # land undocumented. `cpp/core/**` and `cpp/backends/**` already fire this job.
+      # land undocumented. `cpp/**` already fires this job.
       - name: Every public header has a row in the file map
         run: python3 tools/gen_file_map.py --check
-      # The `_t` rule on public type names (#1723). `cpp/core/**`, `cpp/backends/**` and
-      # `cpp/integrations/**` already fire this job, and the check needs no build.
+      # The `_t` rule on public type names (#1723). `cpp/**` already fires this job, and the
+      # check needs no build.
       - name: Type-name check unit tests
         run: python3 -m unittest discover -s tools/tests -p "test_check_type_names.py" -v
       - name: Every public type follows the _t rule

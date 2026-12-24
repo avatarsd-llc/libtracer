@@ -11,7 +11,7 @@
  * the browser and above WebSocket for streams). This package carries libtracer
  * TLV frames over ONE WebTransport bidirectional stream with 4-byte u32-LE
  * length-prefix framing, wire-compatible with the C++
- * `tr::net::webtransport_transport_t` (the libtracer_quic module).
+ * `tr::net::webtransport_transport_t` (the libtracer_webtransport module).
  *
  * Two entry points:
  *   - the `framing` subpath: the pure, socket-free length-prefix record codec

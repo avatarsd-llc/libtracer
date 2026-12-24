@@ -19,7 +19,7 @@ everywhere and no registry ever sees a version collision:
 
 ``cpp/core/CMakeLists.txt`` reads ``VERSION`` directly (a release git tag wins over it),
 so it is not stamped here. The private TS monorepo root and the ROS 2 stub
-(``cpp/integrations/ros2``, unreleased) are intentionally left alone.
+(``cpp/platform/linux/ros2``, unreleased) are intentionally left alone.
 
 Usage::
 

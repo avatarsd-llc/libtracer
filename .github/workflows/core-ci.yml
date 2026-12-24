@@ -2613,7 +2613,7 @@ jobs:
         timeout-minutes: 8
         run: |
           mapfile -t files < <(find cpp/core/include cpp/core/src cpp/core/tests cpp/core/examples cpp/links cpp/platform \
-            backends cpp/tests/packaging -name '*.hpp' -o -name '*.cpp')
+            cpp/tests/packaging -name '*.hpp' -o -name '*.cpp')
           clang-format --dry-run --Werror "${files[@]}"
       - name: Clean this job's workspace off the host runner
         # LAST, on every outcome (#2343): deletes this job's checkout, build trees, sibling

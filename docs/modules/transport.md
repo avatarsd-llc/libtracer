@@ -14,7 +14,7 @@ TCP stream, 4-byte u32-LE length-prefix framing — the prefix is transport fram
 not part of the TLV), **`ws_client_transport_t`** / **`ws_server_transport_t`** (the
 browser↔robot WebSocket keystone, RFC 6455), **`transport_can`** (SocketCAN,
 classic + CAN-FD), **`quic_transport_t`** and **`webtransport_transport_t`** (the
-separate `libtracer_quic` module, msquic-backed).
+linux platform's separate `quic` and `webtransport` modules, msquic-backed).
 ```
 
 ## The seam
@@ -196,7 +196,9 @@ would keep delivering peer-named into a sink the router never installed.
 
 ## QUIC and WebTransport
 
-Both live in the separate `libtracer_quic` target, configured by
+They are modules of the linux platform, each its own target (`libtracer_quic` in
+`cpp/platform/linux/quic/`, `libtracer_webtransport` in `cpp/platform/linux/webtransport/`,
+built on quic), both configured by
 `LIBTRACER_WITH_QUIC` (`cpp/core/CMakeLists.txt:option(LIBTRACER_WITH_QUIC "Configure the`, default `OFF` because msquic must
 be installed). Core itself contains no `#ifdef` and no msquic reference: the module
 extends the transport catalog through `register_transport_type`, registering
@@ -209,7 +211,7 @@ under kind `webtransport`.
   msquic](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0043-quic-webtransport-optional-module-msquic.md)
   Phase A).
 - `webtransport_transport_t` — WebTransport over HTTP/3, the browser-reachable form
-  of QUIC: a module-private minimal H3/QPACK handshake layer (`cpp/core/src/wt_h3.hpp`,
+  of QUIC: a module-private minimal H3/QPACK handshake layer (`cpp/platform/linux/webtransport/src/wt_h3.hpp`,
   never installed) in front of one WebTransport bidirectional stream carrying the
   same framing (ADR-0043 Phase B). The browser side is the TypeScript
   `transport-webtransport` package ([ADR-0031 — direct browser-to-robot binding and

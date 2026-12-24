@@ -48,7 +48,7 @@ first build; the rest of the module set is enumerated in
 | `BUILD_TESTING` | unset (off) | compiles `cpp/core/tests` and registers the example programs as `example_*` smoke tests (`cpp/core/CMakeLists.txt:if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND EXISTS`) |
 | `LIBTRACER_BUILD_EXAMPLES` | on when libtracer is the top-level project | compiles the seven programs under `cpp/core/examples/` (`cpp/core/CMakeLists.txt:option(LIBTRACER_BUILD_EXAMPLES`) |
 | `LIBTRACER_NET_PLANE` | `ON` | the FWD routing plane — `op_resolve`, `fwd_router_t`, `transport_vertex` (`cpp/core/CMakeLists.txt:option(LIBTRACER_NET_PLANE`) |
-| `LIBTRACER_WITH_QUIC` | `OFF` | configures the separate `libtracer_quic` target (QUIC and WebTransport); needs msquic installed (`cpp/core/CMakeLists.txt:option(LIBTRACER_WITH_QUIC`) |
+| `LIBTRACER_WITH_QUIC` | `OFF` | configures the linux platform's `libtracer_quic` and `libtracer_webtransport` targets; needs msquic installed (`cpp/core/CMakeLists.txt:option(LIBTRACER_WITH_QUIC`) |
 
 Two of the seven examples — `two_node_fwd` and `tree_of_ropes` — are built and
 registered only under `LIBTRACER_NET_PLANE`, so `ctest -R example_` runs five of seven

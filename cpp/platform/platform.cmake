@@ -24,10 +24,14 @@
 #                                    the targets compiling the links take privately;
 #   LIBTRACER_PLATFORM_WAIT_SOURCES, LIBTRACER_PLATFORM_SOCKET_SOURCES,
 #   LIBTRACER_PLATFORM_BUS_SOURCES   the adapter sources of the wait, socket and bus seams;
-#   LIBTRACER_PLATFORM_CRYPTO_DIR_<backend>  each crypto backend's include folder.
+#   LIBTRACER_PLATFORM_CRYPTO_DIR_<backend>  each crypto backend's include folder;
+#   the global property LIBTRACER_PLATFORM_MODULES  the modules only this platform carries, each
+#                                    a folder beside its platform.cmake (#3257).
 #
 # A module that needs a seam the platform does not provide asks libtracer_require_seams, which
-# fails the configure naming the seam, so a missing seam is never a link error.
+# fails the configure naming the seam, so a missing seam is never a link error. An option that
+# selects a platform-only module asks libtracer_require_modules, which fails the configure naming
+# the module on a platform that does not carry it.
 
 # libtracer_require_seams(<what> <seam>...): fail the configure when the platform lacks one of
 # the seams <what> (an option or module name) needs.
@@ -42,12 +46,31 @@ function(libtracer_require_seams what)
     endforeach()
 endfunction()
 
-# A script-mode caller (the seam contract suite's refusal check) takes the function alone.
+# libtracer_require_modules(<what> <module>...): fail the configure when the platform does not
+# carry one of the platform-only modules <what> (an option or project name) selects. A global
+# property, so a project that consumes core (the ROS 2 package, the GPU backend) asks it too.
+function(libtracer_require_modules what)
+    get_property(_carried GLOBAL PROPERTY LIBTRACER_PLATFORM_MODULES)
+    foreach(_module IN LISTS ARGN)
+        if(NOT _module IN_LIST _carried)
+            list(JOIN _carried ", " _carried_text)
+            if(NOT _carried)
+                set(_carried_text "none")
+            endif()
+            message(FATAL_ERROR "libtracer: ${what} selects the `${_module}` module, which platform "
+                                "'${LIBTRACER_PLATFORM}' does not carry (it carries: "
+                                "${_carried_text}).")
+        endif()
+    endforeach()
+endfunction()
+
+# A script-mode caller (the seam contract suite's refusal checks) takes the functions alone.
 if(NOT CMAKE_SCRIPT_MODE_FILE)
     set(LIBTRACER_PLATFORM "linux" CACHE STRING "The platform libtracer is built for (linux)")
     set_property(CACHE LIBTRACER_PLATFORM PROPERTY STRINGS linux)
     get_filename_component(LIBTRACER_PLATFORM_ROOT "${CMAKE_CURRENT_LIST_DIR}" ABSOLUTE)
     set(LIBTRACER_BLOCKS_DIR "${LIBTRACER_PLATFORM_ROOT}/blocks")
+    set(LIBTRACER_PLATFORM_DIR "${LIBTRACER_PLATFORM_ROOT}/${LIBTRACER_PLATFORM}")
     if(NOT EXISTS "${LIBTRACER_PLATFORM_ROOT}/${LIBTRACER_PLATFORM}/platform.cmake")
         message(FATAL_ERROR "libtracer: LIBTRACER_PLATFORM='${LIBTRACER_PLATFORM}' names no "
                             "platform (expected one of: linux).")
