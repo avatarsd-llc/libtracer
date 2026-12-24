@@ -162,6 +162,16 @@ struct arena_node {
     static constexpr bool kBodyOutlivesNode = true;
 
     /**
+     * @brief What a field write's caller holds to lend this tier's payload for the call
+     *        (#3297): a segment over the arena span, which views a frame that may own nothing.
+     */
+    using lender_t = lent_bytes_t;
+    /** @brief The trailer-excluded whole TLV lent for the call, through @p lent. */
+    [[nodiscard]] view::rope_t lend_wire(lender_t& lent) const {
+        return view::rope_t(lent.lend(node().wire));
+    }
+
+    /**
      * @brief The trailer-excluded whole TLV as a fresh OWNED segment (the ADR-0041 §2 ownership
      *        copy of a borrowed arena span — the span tier always copies its bytes, since the arena
      *        outlives nothing).
@@ -954,11 +964,11 @@ template <class N, class ReplyError>
             // trailer-sliced copy (RFC-0028 §4 — an arriving CRC/TS trailer is NOT stored;
             // stored TLVs are trailer-less at rest, ADR-0035); shared, an ADR-0042 §3 subrope
             // of the frame (refcount, zero copy; multi-link on the rope tier). An empty rope is
-            // an allocation failure, a refused rope-tier flatten of a lent payload included.
-            lent_bytes_t lent;
+            // an allocation failure.
+            typename N::lender_t lent;  // empty on the rope tier
             const stored_tlv_t value =
                 !field.empty() && trailer_less(payload_node)
-                    ? stored_tlv_t{view::rope_t(lent.lend(payload_node.wire())), value_ref_t{}}
+                    ? stored_tlv_t{payload_node.lend_wire(lent), value_ref_t{}}
                     : share_or_copy_tlv(payload_node, frame_view, graph.share_hint(v),
                                         graph.value_source(), flat);
             if (value.rope.total_length() == 0) return reply_error(status_t::BACKPRESSURE);
