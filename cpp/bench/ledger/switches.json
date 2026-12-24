@@ -250,6 +250,15 @@
       "goal": 3,
       "moved_by": "#2152 (core's WebSocket server serves ESP-IDF)",
       "basis": "One gathered sendmsg per peer in the caller's thread, a tcpip_thread round trip each (2), times 8. Goal from #2136 user story 15: one doorbell per burst."
+    },
+    {
+      "id": "client link rx burst",
+      "target": "MID",
+      "source": "static",
+      "value": 1,
+      "goal": 1,
+      "moved_by": "#2148 (first pin: wait adapter on lwIP callbacks)",
+      "basis": "Task switches to bring one inbound burst on a client link (any number of segments lwIP's input delivers in one run) to the application's task that drives the wait module, CONFIG_LWIP_TCPIP_CORE_LOCKING=y as in full_node. wait_lwip.cpp: the first receive event's callback claims the driver's published doorbell and gives it (1 switch); every later event of the burst finds it claimed and only marks the socket; the reads that follow take the core lock in the driving task (0). Held on the host by wait_lwip_doorbell_test (one give for 32 receive events, against the lwIP host model). Goal from #2148's acceptance: 1 switch per burst."
     }
   ]
 }

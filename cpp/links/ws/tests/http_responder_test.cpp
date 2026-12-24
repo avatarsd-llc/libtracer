@@ -552,6 +552,9 @@ void test_fd_held_for_open_life() {
         while (node.app.closed_seen() == 0)
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
         check(node.app.closed_fds.back() == fd, "  its closed callback still reads it");
+        // The driver lets the fd go just after the callback returns, so give it that moment.
+        for (int i = 0; i < 1000 && held(); ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
         check(!held() && node.app.reasons_seen().back() == tr::net::http_close_t::PEER,
               "  then -1, the close heard as PEER");
     }
