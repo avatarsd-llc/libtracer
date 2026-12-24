@@ -73,5 +73,7 @@ void field_write_arms(table_t& out);
 
 /** @brief The plain-value read arms of #3286, accessor vs `over` (bench_plain_value_arms.cpp). */
 void plain_value_arms(table_t& out);
+/** @brief The Noise NNpsk0-over-UDP arms of #2064 (bench_noise_arms.cpp). */
+void noise_arms(table_t& out);
 
 }  // namespace tr::bench

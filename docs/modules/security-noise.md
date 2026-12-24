@@ -137,6 +137,38 @@ With the mark in RAM only, a responder reboot lets each recorded first message t
 in increasing counter order; with it persisted, none. Sessions, and a handshake in flight, keep the
 keys they began with across `replace_psk`.
 
+**A link created from a connection SPEC.** `noise_transport_factory<Carrier>(host, carrier)` is
+the link's transport factory, so a node can create Noise links the way it creates any other
+kind: register the factory under a kind name it picks and declare a module per role. The
+factory parses the link's kind-private keys from the raw config, and the shared connection
+settings carry none of them (reference/19, the lean rule):
+
+| key | type | `noise_config_t` field |
+| --- | --- | --- |
+| `psk` | NAME, required | `psk_ref`: the key-store name the host resolves; never the key |
+| `retry`, `retry_cap`, `attempt` | u32 | the initiator's deadlines |
+| `pending_expiry` | u32 | the responder's pending session |
+| `rekey_after`, `reject_after`, `previous_expiry` | u32 | the session deadlines |
+
+The deadlines are in the units of the `now` the application passes to the node's
+`transport_vertex_t::sweep`, which is milliseconds on a node with self-heal links. A key that is
+absent is 0, never due. The universal `max_frame` is the largest Tracer frame, and the carrier
+admits `max_frame + 25` bytes. A SPEC without `psk` is refused with `TYPE_MISMATCH`, and a name the
+key store does not hold with `TRANSPORT_DOWN`. The link runs its own attempts on `now`, so a DIAL
+connection is built when the SPEC is written and is not handed to the self-heal engine. A
+`noise::mark_store` host is refused at compile time, because the link would keep the PSK name
+longer than the raw config lives. Build such a link directly.
+
+```cpp
+// Every link the factory builds uses this config's memory and wait module.
+static const tr::net::udp_config_t carrier{.wait = net.wait_module()};
+net.register_transport_type(
+    "noise", tr::net::noise_transport_factory<tr::net::udp_transport_t>(host, carrier));
+(void)net.register_module("noise-server", "noise", tr::net::conn_role_t::LISTEN);
+// SPEC: conn_spec_t("peer").port(47400).kind("noise").text("psk", "site-key")
+//           .u32("pending_expiry", 2000)
+```
+
 On ESP-IDF, `CONFIG_LIBTRACER_NOISE_CRYPTO_PSA` turns the module on, and the
 [noise_link example](../examples/esp-idf-noise-link.md) carries one request and its reply over two
 links on an ESP32-C6, with what each link costs.
@@ -224,6 +256,10 @@ reproduce it too, as the RFC's §15 Q6 ruling requires: `noiseprotocol` (Python)
 ## API reference
 
 ```{doxygenconcept} tr::net::noise::crypto_backend
+:project: libtracer
+```
+
+```{doxygenfunction} tr::net::noise_transport_factory
 :project: libtracer
 ```
 
