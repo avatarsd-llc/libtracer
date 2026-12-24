@@ -178,6 +178,31 @@ class tlv_node_t {
 };
 
 /**
+ * @brief The payload of @p input when it is exactly one plain `VALUE` TLV: type `VALUE`,
+ *        `PL` clear (#3286).
+ *
+ * The span-tier read of a written or stored scalar. It runs the grammar's one header parse
+ * (@ref grammar::parse_header, which checks reserved bits, `LL` width, the length bound, trailer
+ * sizing, CRC trailer) and nothing else, where @ref tlv_node_t::over sets up a walk stack for
+ * children an opaque TLV cannot have. On every opaque TLV the two accept the same bytes with the
+ * same refusal, and the payload is @ref tlv_node_t::payload of the node `over` returns.
+ *
+ * @param input The bytes to read — exactly one TLV; trailing bytes ⇒ `FRAME_INVALID`.
+ * @return The payload (borrowing @p input, trailer excluded); the grammar's
+ *         `FRAME_TRUNCATED` / `FRAME_INVALID` / `FRAME_CRC_FAIL`; or `SCHEMA_TYPE_MISMATCH`
+ *         for a well-formed TLV that is not a `VALUE` or is structured.
+ */
+[[nodiscard]] inline std::expected<std::span<const std::byte>, err_t> plain_value_payload(
+    std::span<const std::byte> input) {
+    grammar::header_t h;
+    if (const auto r = grammar::parse_header(grammar::span_cursor_t{input}, h); !r)
+        return std::unexpected(r.error());
+    if (h.total != input.size()) return std::unexpected(err_t::FRAME_INVALID);  // trailing bytes
+    if (h.type != type_t::VALUE || h.opt.pl) return std::unexpected(err_t::SCHEMA_TYPE_MISMATCH);
+    return input.subspan(h.header, h.length);
+}
+
+/**
  * @brief The direct children of a validated @ref tlv_node_t, walked in place (#1648).
  *
  * A forward range over the parent's children region: each step reads ONE header (CRC deferred,

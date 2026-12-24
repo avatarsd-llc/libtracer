@@ -28,6 +28,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <expected>
+#include <optional>
 #include <span>
 #include <string_view>
 #include <vector>
@@ -302,6 +303,90 @@ int main() {
         check(dec.has_value(), "emit_tlv with a trailer-claiming opt still emits a VALID frame");
         check(dec && !dec->opt.ts && !dec->opt.cr && !dec->trailer.has_value(),
               "emit_tlv cleared the trailer bits it cannot honour (no phantom trailer)");
+    }
+
+    // plain_value_payload (#3286) runs the grammar's one header parse instead of over's walk, so
+    // its acceptance must be over's: on any input, it accepts iff over accepts a VALUE with PL
+    // clear, hands back the same payload span, and on an opaque refusal answers the same err_t.
+    // A table of shaped frames seeds a deterministic mutation fuzz (flip, truncate, extend).
+    {
+        const auto agrees = [](std::span<const std::byte> in) {
+            const auto node = tlv_node_t::over(in);
+            const auto pay = plain_value_payload(in);
+            const bool plain = node && node->type() == type_t::VALUE && !node->opt().pl;
+            if (pay.has_value() != plain) return false;
+            if (pay)
+                return pay->data() == node->payload().data() &&
+                       pay->size() == node->payload().size();
+            if (node) return pay.error() == err_t::SCHEMA_TYPE_MISMATCH;
+            // A structured input may be refused for a child the accessor never reads.
+            const bool opaque =
+                in.size() < 2 || !opt_t::decode(std::to_integer<std::uint8_t>(in[1])).pl;
+            return !opaque || pay.error() == node.error();
+        };
+        std::vector<std::vector<std::byte>> seeds;
+        for (const std::size_t n :
+             {std::size_t{0}, std::size_t{4}, std::size_t{300}, std::size_t{70000}}) {
+            for (const opt_t opt : {opt_t{}, opt_t{.cr = true}, opt_t{.cr = true, .cw = true},
+                                    opt_t{.ts = true, .tf = true}, opt_t{.ts = true, .cr = true}}) {
+                tlv_t v{.type = type_t::VALUE, .opt = opt};
+                const std::vector<std::byte> body(n, std::byte{0x5A});
+                v.payload = body;
+                if (opt.ts)
+                    v.trailer = trailer_t{.ts = timestamp_t{.relative = opt.tf, .value = 7},
+                                          .crc = std::nullopt};
+                seeds.push_back(encode(v));
+                v.type = type_t::NAME;  // a well-formed opaque TLV that is not a VALUE
+                seeds.push_back(encode(v));
+            }
+        }
+        seeds.push_back(encode(build_nested(2)));  // structured
+        seeds.push_back(
+            {std::byte{0x01}, std::byte{0x40}, std::byte{0}, std::byte{0}});  // VALUE, PL
+        bool table_ok = true;
+        for (const auto& s : seeds) table_ok = table_ok && !s.empty() && agrees(s);
+        check(table_ok, "plain_value_payload accepts exactly what over accepts as a plain VALUE");
+        const std::vector<std::byte>& crc32 = seeds[2];  // VALUE, empty payload, CRC-32C
+        auto bad_crc = crc32;
+        bad_crc.back() ^= std::byte{1};
+        const auto crc_fail = plain_value_payload(bad_crc);
+        check(!crc_fail && crc_fail.error() == err_t::FRAME_CRC_FAIL,
+              "a bad CRC trailer is refused as the grammar refuses it");
+        auto trailing = crc32;
+        trailing.push_back(std::byte{0});
+        const auto trail = plain_value_payload(trailing);
+        check(!trail && trail.error() == err_t::FRAME_INVALID,
+              "a trailing byte is refused as over refuses it");
+
+        std::uint64_t rng = 0x3286;
+        const auto next = [&rng] {
+            rng = rng * 6364136223846793005ULL + 1442695040888963407ULL;
+            return static_cast<std::size_t>(rng >> 33);
+        };
+        std::size_t disagreements = 0;
+        for (int i = 0; i < 20000; ++i) {
+            std::vector<std::byte> in = seeds[next() % seeds.size()];
+            if (in.size() > 4096) in.resize(4096 + next() % 16);  // keep the fuzz fast
+            switch (next() % 3) {
+                case 0:  // flip bytes, biased toward the header and the tail
+                    for (std::size_t k = 0, flips = 1 + next() % 3; k < flips && !in.empty(); ++k) {
+                        const std::size_t at = next() % 2
+                                                   ? next() % std::min<std::size_t>(in.size(), 8)
+                                                   : next() % in.size();
+                        in[at] ^= std::byte{static_cast<std::uint8_t>(1u << (next() % 8))};
+                    }
+                    break;
+                case 1:
+                    in.resize(in.empty() ? 0 : next() % in.size());
+                    break;
+                default:
+                    in.resize(in.size() + 1 + next() % 8,
+                              std::byte{static_cast<std::uint8_t>(next())});
+                    break;
+            }
+            disagreements += agrees(in) ? 0 : 1;
+        }
+        check(disagreements == 0, "plain_value_payload agrees with over on 20000 mutated frames");
     }
 
     return tr::testing::summary("frame");

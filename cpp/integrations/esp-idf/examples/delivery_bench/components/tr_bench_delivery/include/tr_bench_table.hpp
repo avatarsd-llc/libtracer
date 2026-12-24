@@ -71,4 +71,7 @@ void spelling_arms(table_t& out);
 /** @brief The acknowledged field-write arms of #3284 (bench_field_write_arms.cpp). */
 void field_write_arms(table_t& out);
 
+/** @brief The plain-value read arms of #3286, accessor vs `over` (bench_plain_value_arms.cpp). */
+void plain_value_arms(table_t& out);
+
 }  // namespace tr::bench

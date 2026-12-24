@@ -212,7 +212,7 @@ same way. Pass `opt_t{.pl = true}` for a structured payload.
 
 These live in `tr::wire` (L2/L3) because they produce wire bytes from wire types.
 The little-endian byte codec they build on, `load_le` / `store_le` / `append_le`
-(`byteorder.hpp`), is public in `tr::wire` too, for an embedder encoding its own fields. For reading, `frame.hpp`'s `tlv_node_t::over` is the entry point; for emitting a
+(`byteorder.hpp`), is public in `tr::wire` too, for an embedder encoding its own fields. For reading, `frame.hpp`'s `tlv_node_t::over` is the entry point, and `plain_value_payload` the span-tier read of one plain `VALUE` (one header parse, the same acceptance on an opaque TLV); for emitting a
 full `tlv_t` value with payload, children and trailers, `encode` is.
 
 ## The BATCH record — folding a flush into one written value
@@ -431,6 +431,10 @@ lives in [fwd-router.md](fwd-router.md) §the bound hop.
 ```{doxygenclass} tr::wire::tlv_node_t
 :project: libtracer
 :members:
+```
+
+```{doxygenfunction} tr::wire::plain_value_payload
+:project: libtracer
 ```
 
 ```{doxygenclass} tr::wire::tlv_children_t
