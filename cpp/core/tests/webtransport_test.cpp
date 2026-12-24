@@ -49,7 +49,7 @@
 #include "fwd_frame_builder.hpp"
 #include "libtracer/core/byteorder.hpp"
 #include "libtracer/core/tlv_emit.hpp"
-#include "libtracer/core/wait.hpp"
+#include "libtracer/platform/wait.hpp"
 #include "libtracer/tracer.hpp"
 #include "libtracer/transport_webtransport.hpp"
 #include "link_edge_log.hpp"

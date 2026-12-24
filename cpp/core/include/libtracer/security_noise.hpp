@@ -39,13 +39,14 @@
  * @section noise_backend The backend
  *
  * `B` meets @ref tr::net::noise::crypto_backend (`security_noise_crypto.hpp`). The build
- * names one, and `tr::net::noise::default_crypto_t` aliases it:
+ * names one, and `tr::net::noise::default_crypto_t` aliases it. Each is the platform's `crypto`
+ * seam, `libtracer/platform/crypto.hpp`, from the block of that name (#3253):
  *
  * | `LIBTRACER_NOISE_CRYPTO` | backend | where |
  * | --- | --- | --- |
- * | `openssl` | `openssl_crypto_t` (`security_noise_openssl.hpp`) | host |
- * | `sodium` | `sodium_crypto_t` (`security_noise_sodium.hpp`) | host |
- * | `psa` | `psa_crypto_t` (`security_noise_psa.hpp`), mbedTLS through PSA | ESP-IDF, host |
+ * | `openssl` | `openssl_crypto_t` (openssl block) | host |
+ * | `sodium` | `sodium_crypto_t` (sodium block) | host |
+ * | `psa` | `psa_crypto_t` (psa-crypto block), mbedTLS through PSA | ESP-IDF, host |
  * | `none` (default) | nothing: this module is not compiled | everywhere |
  */
 #pragma once
@@ -60,12 +61,10 @@
 
 #include "libtracer/security_noise_crypto.hpp"
 
-#if defined(LIBTRACER_NOISE_CRYPTO_OPENSSL)
-#include "libtracer/security_noise_openssl.hpp"
-#elif defined(LIBTRACER_NOISE_CRYPTO_SODIUM)
-#include "libtracer/security_noise_sodium.hpp"
-#elif defined(LIBTRACER_NOISE_CRYPTO_PSA)
-#include "libtracer/security_noise_psa.hpp"
+// The platform's `crypto` seam (#3253): the backend the build's LIBTRACER_NOISE_CRYPTO_* names.
+#if defined(LIBTRACER_NOISE_CRYPTO_OPENSSL) || defined(LIBTRACER_NOISE_CRYPTO_SODIUM) || \
+    defined(LIBTRACER_NOISE_CRYPTO_PSA)
+#include "libtracer/platform/crypto.hpp"
 #endif
 
 namespace tr::net::noise {

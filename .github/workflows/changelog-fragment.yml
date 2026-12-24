@@ -26,6 +26,7 @@ on:
     paths:
       - "cpp/core/include/**"
       - "cpp/links/common/include/**"
+      - "cpp/platform/**/include/**"
       - "cpp/backends/*/include/**"
       - "cpp/integrations/esp-idf/libtracer/include/**"
       - "**/changelog.d/**"

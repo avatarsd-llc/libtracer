@@ -161,6 +161,10 @@ def _census(cxx: str, size_tool: str, march: str, mabi: str, root: pathlib.Path)
         # The single-threaded node configuration (#1722) — ahead of cpp/core/include.
         f"-I{root / 'cpp' / 'core' / 'tests' / 'footprint' / 'config'}",
         f"-I{root / 'cpp' / 'core' / 'include'}",
+        # The seams core includes (#3253): the std block's sync (a hosted std library) and the
+        # posix-sockets block's wait declarations, until a bare-metal platform provides its own.
+        f"-I{root / 'cpp' / 'platform' / 'blocks' / 'std' / 'include'}",
+        f"-I{root / 'cpp' / 'platform' / 'blocks' / 'posix-sockets' / 'include'}",
     ]
     link_flags = [
         "-Os",

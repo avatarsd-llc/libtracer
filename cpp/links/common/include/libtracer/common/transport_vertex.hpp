@@ -31,10 +31,8 @@
 
 #include <array>
 #include <atomic>
-#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
-#include <mutex>
 #include <optional>
 #include <span>
 #include <string_view>
@@ -49,7 +47,8 @@
 #include "libtracer/core/mem_string.hpp"
 #include "libtracer/core/sync.hpp"
 #include "libtracer/core/transport.hpp"
-#include "libtracer/thread_id.hpp"
+#include "libtracer/platform/sync.hpp"
+#include "libtracer/platform/thread_id.hpp"
 
 namespace tr::net {
 

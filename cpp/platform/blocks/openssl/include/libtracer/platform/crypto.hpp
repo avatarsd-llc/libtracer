@@ -2,6 +2,9 @@
  * @file
  * @brief The OpenSSL 3 crypto backend of the Noise link (#2072): `LIBTRACER_NOISE_CRYPTO=openssl`.
  *
+ * The openssl block's `crypto` seam (#3253): a build that selects this backend puts this
+ * block's folder on the include path, and `libtracer/platform/crypto.hpp` resolves here.
+ *
  * SPDX-License-Identifier: Apache-2.0
  * SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
  *

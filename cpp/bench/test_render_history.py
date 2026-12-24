@@ -556,8 +556,8 @@ class MainAxis(unittest.TestCase):
         block = re.search(r"\n    paths:\n(.*?)\n    # A release tag", wf, re.S).group(1)
         filt = [re.sub(r"/\*\*$", "", m) for m in re.findall(r"- '([^']+)'", block)]
         self.assertEqual(filt, rh.BENCH_PATHS)
-        self.assertIn(" ".join(rh.BENCH_PATHS[:2]) + " \\\n            "
-                      + rh.BENCH_PATHS[2], wf)
+        self.assertIn(" ".join(rh.BENCH_PATHS[:3]) + " \\\n            "
+                      + rh.BENCH_PATHS[3], wf)
 
 
 class SuspectAndCarried(_NoGit):

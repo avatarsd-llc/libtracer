@@ -302,7 +302,7 @@ jobs:
       - name: Stamp idf_component.yml version from the tag
         if: ${{ env.IDF_COMPONENT_API_TOKEN != '' }}
         run: python3 tools/sync-version.py "${{ needs.verify.outputs.version }}"
-      - name: Vendor core and links/common into the component (self-contained archive)
+      - name: Vendor core, links/common and the platform blocks into the component (self-contained archive)
         if: ${{ env.IDF_COMPONENT_API_TOKEN != '' }}
         run: |
           mkdir -p cpp/integrations/esp-idf/libtracer/core
@@ -314,6 +314,11 @@ jobs:
           mkdir -p cpp/integrations/esp-idf/libtracer/links/common
           cp -r cpp/links/common/include cpp/links/common/src \
             cpp/integrations/esp-idf/libtracer/links/common/
+          # The platform blocks (#3253) sit beside them as `platform/blocks`, where the source
+          # list's `../../platform/blocks` resolves; the seam contract suite stays behind.
+          mkdir -p cpp/integrations/esp-idf/libtracer/platform
+          cp -r cpp/platform/blocks cpp/integrations/esp-idf/libtracer/platform/
+          rm -rf cpp/integrations/esp-idf/libtracer/platform/blocks/contract
       - name: Upload to the ESP Component Registry
         if: ${{ env.IDF_COMPONENT_API_TOKEN != '' }}
         working-directory: cpp/integrations/esp-idf/libtracer

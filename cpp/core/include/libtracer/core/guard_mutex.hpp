@@ -12,9 +12,9 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
-#include <thread>
 
 #include "libtracer/core/guard.hpp"
+#include "libtracer/platform/sync.hpp"
 
 /**
  * @file
@@ -167,7 +167,7 @@ struct alignas(std::max(LineBytes, alignof(std::atomic<bool>))) basic_mutex_guar
         for (;;) {
             for (unsigned spins = 0; taken_.load(std::memory_order_relaxed); ++spins) {
                 if (spins >= kSpinsBeforeNap) {
-                    std::this_thread::sleep_for(kNap);
+                    nap_thread(kNap);
                     spins = 0;
                 }
             }

@@ -3,8 +3,10 @@
 # SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
 """Hold every build of core to the ONE core source list (#1702).
 
-``cpp/core/cmake/libtracer_sources.cmake`` is the only place a ``cpp/core/src/*.cpp`` or a
-``cpp/links/common/src/*.cpp`` (#3252) is named. ``cpp/core/CMakeLists.txt`` and the ESP-IDF component
+``cpp/core/cmake/libtracer_sources.cmake`` is the only place a ``cpp/core/src/*.cpp``, a
+``cpp/links/common/src/*.cpp`` (#3252) or a platform block's ``src/*.cpp`` (#3253) is named.
+``cpp/core/CMakeLists.txt`` (with the platform it selects, ``cpp/platform/<platform>/platform.cmake``)
+and the ESP-IDF component
 (``cpp/integrations/esp-idf/libtracer/CMakeLists.txt``) ``include()`` it and select
 its groups; PlatformIO cannot include CMake, so it compiles both source folders by filter
 (``+<*>`` minus the ``DENY_*`` lists in ``cpp/integrations/platformio/pio_esp32_can.py``).
@@ -35,15 +37,24 @@ CORE_SRC = ROOT / "cpp" / "core" / "src"
 SOURCE_DIRS = {
     "_libtracer_src": CORE_SRC,
     "_libtracer_links_common_src": ROOT / "cpp" / "links" / "common" / "src",
+    "_libtracer_posix_sockets_src": ROOT / "cpp" / "platform" / "blocks" / "posix-sockets" / "src",
+    "_libtracer_lwip_sockets_src": ROOT / "cpp" / "platform" / "blocks" / "lwip-sockets" / "src",
+    "_libtracer_epoll_src": ROOT / "cpp" / "platform" / "blocks" / "epoll" / "src",
+    "_libtracer_socketcan_src": ROOT / "cpp" / "platform" / "blocks" / "socketcan" / "src",
 }
 SOURCE_LIST = ROOT / "cpp" / "core" / "cmake" / "libtracer_sources.cmake"
 CORE_CMAKE = ROOT / "cpp" / "core" / "CMakeLists.txt"
+# The platforms core's CMake can select (#3253): each selects groups for it, so together with
+# core's CMakeLists they are the one CMake consumer the check reads.
+CORE_PLATFORMS = (ROOT / "cpp" / "platform" / "linux" / "platform.cmake",)
 ESP_CMAKE = ROOT / "cpp" / "integrations" / "esp-idf" / "libtracer" / "CMakeLists.txt"
 PIO_SCRIPT = ROOT / "cpp" / "integrations" / "platformio" / "pio_esp32_can.py"
 
 # Groups core's own CMake deliberately never compiles.
 CORE_OPT_OUT = {
     "SOCKET_SEND_LWIP",  # lwIP's socket write (#3127): a chip's, and core's CMake builds no chip
+    "WAIT_POLL",  # the select wait over lwIP sockets (#2147): a chip's; linux waits with epoll
+    "SOCKETCAN_STUB",  # the bus stub: a chip's (TWAI is its bus); linux has SocketCAN (#3253)
 }
 
 # Groups the ESP-IDF component deliberately never compiles.
@@ -53,9 +64,9 @@ ESP_IDF_OPT_OUT = {
 
 # Each PlatformIO deny-list and the source groups it must name exactly.
 PIO_DENY = {
-    # Host-only stacks (msquic) and Linux kernel headers (SocketCAN; its stub stays in).
-    # The epoll wait adapter (#2147) is Linux-only too; the poll one is the package's.
-    "DENY_BASELINE": {"QUIC", "SOCKETCAN_LINUX", "WAIT_EPOLL"},
+    # Host-only stacks (msquic).
+    # The epoll wait and SocketCAN (#3253) are linux platform blocks the package never builds.
+    "DENY_BASELINE": {"QUIC"},
     # The bus-links opt-in (#1670) is off: no CAN transport and no CAN link.
     "DENY_WITHOUT_BUS_LINKS": {"TRANSPORT_CAN", "SOCKETCAN_STUB"},
     # The self-heal-links opt-in (#1670) is off.
@@ -93,8 +104,8 @@ def parse_groups(errors: list[str]) -> dict[str, list[str]]:
             match = _ENTRY_RE.match(token)
             if not match:
                 errors.append(f"{_rel(SOURCE_LIST)}: LIBTRACER_SOURCES_{name}: entry {token!r} "
-                              'is not of the form "${_libtracer_src}/<file>.cpp" (or '
-                              '"${_libtracer_links_common_src}/<file>.cpp")')
+                              'is not of the form "${_libtracer_src}/<file>.cpp" (or one of '
+                              f'{", ".join(SOURCE_DIRS)} in place of _libtracer_src)')
                 continue
             files.append(_rel(SOURCE_DIRS[match.group(1)] / match.group(2)))
         if name in groups:
@@ -123,9 +134,11 @@ def check_groups(groups: dict[str, list[str]], errors: list[str]) -> None:
 
 
 def check_cmake_consumer(path: pathlib.Path, groups: dict[str, list[str]],
-                         opt_out: set[str], errors: list[str]) -> None:
-    """A CMake consumer uses groups only, and decides on every group."""
-    text = _strip_cmake_comments(path.read_text("utf-8"))
+                         opt_out: set[str], errors: list[str],
+                         also: tuple[pathlib.Path, ...] = ()) -> None:
+    """A CMake consumer (@p path, with the files in @p also it includes) uses groups only, and
+    decides on every group."""
+    text = "\n".join(_strip_cmake_comments(p.read_text("utf-8")) for p in (path, *also))
     for name in sorted(set(_DIRECT_RE.findall(text))):
         errors.append(f"{_rel(path)} names src/{name} directly: select its "
                       f"LIBTRACER_SOURCES_* group from {_rel(SOURCE_LIST)} instead")
@@ -199,7 +212,7 @@ def main() -> int:
     errors: list[str] = []
     groups = parse_groups(errors)
     check_groups(groups, errors)
-    check_cmake_consumer(CORE_CMAKE, groups, CORE_OPT_OUT, errors)
+    check_cmake_consumer(CORE_CMAKE, groups, CORE_OPT_OUT, errors, CORE_PLATFORMS)
     check_cmake_consumer(ESP_CMAKE, groups, ESP_IDF_OPT_OUT, errors)
     check_platformio(groups, errors)
 

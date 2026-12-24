@@ -50,7 +50,7 @@ INPUT                  = cpp/core/include/libtracer/core/config.hpp \
                          cpp/core/include/libtracer/core/link_kind.hpp \
                          cpp/core/include/libtracer/core/link_id.hpp \
                          cpp/core/include/libtracer/core/link_index.hpp \
-                         cpp/core/include/libtracer/thread_id.hpp \
+                         cpp/platform/linux/include/libtracer/platform/thread_id.hpp \
                          cpp/core/include/libtracer/core/transport.hpp \
                          cpp/core/include/libtracer/http_responder.hpp \
                          cpp/core/include/libtracer/core/frame.hpp \
@@ -67,9 +67,9 @@ INPUT                  = cpp/core/include/libtracer/core/config.hpp \
                          cpp/core/include/libtracer/core/security_acl.hpp \
                          cpp/core/include/libtracer/security_noise.hpp \
                          cpp/core/include/libtracer/security_noise_crypto.hpp \
-                         cpp/core/include/libtracer/security_noise_openssl.hpp \
-                         cpp/core/include/libtracer/security_noise_sodium.hpp \
-                         cpp/core/include/libtracer/security_noise_psa.hpp \
+                         cpp/platform/blocks/openssl/include/libtracer/platform/crypto.hpp \
+                         cpp/platform/blocks/sodium/include/libtracer/platform/crypto.hpp \
+                         cpp/platform/blocks/psa-crypto/include/libtracer/platform/crypto.hpp \
                          cpp/core/include/libtracer/transport_noise.hpp \
                          cpp/core/include/libtracer/core/status.hpp \
                          cpp/core/include/libtracer/core/error.hpp \
@@ -118,14 +118,16 @@ INPUT                  = cpp/core/include/libtracer/core/config.hpp \
                          cpp/core/include/libtracer/core/guard.hpp \
                          cpp/core/include/libtracer/core/guard_mutex.hpp \
                          cpp/core/include/libtracer/core/sync.hpp \
+                         cpp/platform/blocks/std/include/libtracer/platform/sync.hpp \
                          cpp/core/include/libtracer/core/edge_pin.hpp \
                          cpp/core/include/libtracer/core/qsbr.hpp \
                          cpp/core/include/libtracer/core/mem_source_sync.hpp \
                          cpp/core/include/libtracer/core/mem_source_pmr.hpp \
                          cpp/core/include/libtracer/core/mem_source_backend.hpp \
                          cpp/core/include/libtracer/core/pin_instrument.hpp \
-                         cpp/core/include/libtracer/posix_endpoint.hpp \
-                         cpp/core/include/libtracer/core/wait.hpp \
+                         cpp/platform/blocks/posix-sockets/include/libtracer/platform/posix_endpoint.hpp \
+                         cpp/platform/blocks/posix-sockets/include/libtracer/platform/wait.hpp \
+                         cpp/platform/blocks/posix-sockets/include/libtracer/platform/socket.hpp \
                          cpp/core/include/libtracer/static_thread.hpp \
                          cpp/core/include/libtracer/core/receiver_slot.hpp \
                          cpp/core/include/libtracer/core/sink_slot.hpp \

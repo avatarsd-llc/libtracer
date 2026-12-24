@@ -6,11 +6,8 @@
  */
 #pragma once
 
-#include <condition_variable>
-#include <mutex>
-#include <shared_mutex>
-
 #include "libtracer/core/config.hpp"
+#include "libtracer/platform/sync.hpp"
 
 /**
  * @file
@@ -18,9 +15,10 @@
  *        core sleeps on, bound at compile time by `config_t::sync_t` (#2454).
  *
  * Every lock core holds across work that can block, and every condition it waits on, is one
- * of these three; core spells no `std::mutex` of its own. The host binding is the standard
- * library's, unchanged. An ESP-IDF chip binds `tr::esp::static_sync_t`, whose primitives hold
- * their FreeRTOS semaphore inline: the standard ones there are pthread objects whose semaphore
+ * of these three; core spells no `std::mutex` of its own. The default binding, `std_sync_t`,
+ * comes from the platform's `sync` seam (`libtracer/platform/sync.hpp`, #3253), as do the lock
+ * templates these are locked with. An ESP-IDF chip binds `tr::esp::static_sync_t`, whose primitives
+ * hold their FreeRTOS semaphore inline: the standard ones there are pthread objects whose semaphore
  * the IDF pthread layer takes from the platform heap, which the no-heap census cannot see from
  * inside the archive and therefore refuses by name (`tools/check_no_heap.py`).
  *
@@ -29,13 +27,6 @@
  */
 
 namespace tr {
-
-/** @brief The host's blocking primitives: the standard library's, as core always used. */
-struct std_sync_t {
-    using mutex_t = std::mutex;                /**< @brief The blocking lock. */
-    using shared_mutex_t = std::shared_mutex;  /**< @brief Shared readers, one writer. */
-    using condvar_t = std::condition_variable; /**< @brief Waits on a `unique_lock<mutex_t>`. */
-};
 
 /** @brief This build's blocking lock (`config_t::sync_t::mutex_t`). */
 using mutex_t = graph::config_t::sync_t::mutex_t;
