@@ -506,6 +506,15 @@ if(LIBTRACER_NET_PLANE)
     # RFC-0036 §6: binds acl/ace-retired-bit and acl/ace-duplicate-key at the `:acl` door.
     add_test(NAME acl COMMAND acl_test)
 
+    # #3285 — whom a subscription edge's delivery is judged as: every door a link drives
+    # stores the writer's subject, never an empty one; an owner-wired edge is never judged,
+    # not even after an :acl change; a trusted delivery survives subject-hook republishes
+    # (a TSan target).
+    add_executable(delivery_subject_test delivery_subject_test.cpp)
+    target_link_libraries(delivery_subject_test PRIVATE libtracer Threads::Threads)
+    libtracer_test_warnings(delivery_subject_test)
+    add_test(NAME delivery_subject COMMAND delivery_subject_test)
+
     # #1665 — acl_allows reads the ACE-expiry clock only once an ACL will be evaluated.
     # Counts libstdc++'s system_clock::now() by interposition; exit 77 = not observable here.
     add_executable(acl_clock_read_test acl_clock_read_test.cpp)
