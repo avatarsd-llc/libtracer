@@ -133,6 +133,53 @@ namespace tr::net {
 inline constexpr std::uint16_t kEgressControlDepth = 11;
 
 /**
+ * @brief The producer's "more follows" hint (#3225): while one is alive on a thread, each
+ *        write a stream link makes on that thread asks the socket layer to hold its bytes for
+ *        the write that follows.
+ *
+ * Every stream socket of the TCP and WebSocket links has Nagle's algorithm off, so a write
+ * leaves as soon as it is made and never waits on the peer's ACK of the one before it. A burst
+ * of frames would then go out one segment per frame. A producer that knows more frames follow
+ * says so for every write but the last, and the frames go out in full segments:
+ *
+ * @code
+ * for (std::size_t i = 0; i < n; ++i) {
+ *     const tr::net::more_follows_t more(i + 1 < n);  // the last write is not held
+ *     (void)g.write(v, values[i]);
+ * }
+ * @endcode
+ *
+ * It covers the writes the thread itself makes, through a link's direct write or as the
+ * writer that drains frames other senders left waiting. It is `MSG_MORE` on each of them; a
+ * socket layer without the flag writes them as they are. The first write the thread makes to
+ * the socket with no hint alive sends what the socket holds. Held bytes wait in the socket's
+ * own send queue, not in a library buffer, and nothing here reads a clock: a burst whose last
+ * write does not reach a socket the burst wrote to leaves that socket's held bytes to the
+ * socket layer, which on Linux sends them within its retransmission timeout. So a burst ends
+ * with a write to the same subscribers, outside the hint.
+ *
+ * UDP and the HTTP responder do not read it. Scopes nest: each restores the hint it found.
+ *
+ * @note Thread-local: a hint on one thread never holds another thread's writes.
+ */
+class more_follows_t {
+   public:
+    /** @brief Hold this thread's stream writes for the one that follows while @p more. */
+    explicit more_follows_t(bool more = true) noexcept : was_(held_) { held_ = more; }
+    /** @brief Restore the hint this scope found. */
+    ~more_follows_t() { held_ = was_; }
+    more_follows_t(const more_follows_t&) = delete;
+    more_follows_t& operator=(const more_follows_t&) = delete;
+
+    /** @brief Whether this thread's stream writes are held for the one that follows. */
+    [[nodiscard]] static bool held() noexcept { return held_; }
+
+   private:
+    static inline thread_local bool held_ = false; /**< @brief This thread's hint. */
+    bool was_;                                     /**< @brief The hint this scope found. */
+};
+
+/**
  * @brief One outbound frame, built once and shared by every peer it reaches.
  *
  * One block from the link's egress source: this header, then the copied head bytes. A frame

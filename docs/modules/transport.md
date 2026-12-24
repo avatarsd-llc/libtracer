@@ -500,6 +500,11 @@ they are the reason a new binding is small.
 :project: libtracer
 ```
 
+```{doxygenclass} tr::net::more_follows_t
+:project: libtracer
+:members:
+```
+
 ```{doxygenclass} tr::net::egress_frame_t
 :project: libtracer
 :members:
