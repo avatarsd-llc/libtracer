@@ -7,6 +7,7 @@
 
 idf_component_register(
     SRCS "bench_run.cpp" "bench_delivery_arms.cpp" "bench_spelling_arms.cpp"
+         "bench_field_write_arms.cpp"
     INCLUDE_DIRS "include"
     # `libtracer` is the name the in-tree component directory (cpp/integrations/esp-idf/libtracer)
     # registers under; an image that vendors it under another name renames this requirement.
