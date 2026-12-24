@@ -2666,6 +2666,12 @@ add_executable(retention_only_vertex_heap_test retention_only_vertex_heap_test.c
 target_link_libraries(retention_only_vertex_heap_test PRIVATE libtracer)
 libtracer_test_warnings(retention_only_vertex_heap_test)
 add_test(NAME retention_only_vertex_heap COMMAND retention_only_vertex_heap_test)
+# #3282: the zero-block local write (retention NONE + one borrowed segment) draws nothing per
+# write, and a retaining target holds the borrowed bytes by reference.
+add_executable(zero_block_write_test zero_block_write_test.cpp)
+target_link_libraries(zero_block_write_test PRIVATE libtracer)
+libtracer_test_warnings(zero_block_write_test)
+add_test(NAME zero_block_write COMMAND zero_block_write_test)
 # #1991, #2672 — a vertex name is drawn from the graph's injected source into its name block.
 add_executable(name_block_seam_test name_block_seam_test.cpp)
 target_link_libraries(name_block_seam_test PRIVATE libtracer Threads::Threads)
