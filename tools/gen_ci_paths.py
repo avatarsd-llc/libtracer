@@ -118,7 +118,7 @@ CORE_PROJECT = "cpp/core"
 # Module folders outside cpp/core that the core project's configure adds whole (#3252): their
 # CMakeLists, sources, headers and tests are all its inputs, so each is a root like cpp/core,
 # not a list of the files one configure happens to name.
-CORE_MODULE_DIRS = ("cpp/links/common",)
+CORE_MODULE_DIRS = ("cpp/links/common", "cpp/platform")
 CONFIGURE_ARGS = ["-DBUILD_TESTING=ON"]
 
 # Every generated note line carries MARKER, which is how `--apply` recognises its own

@@ -44,7 +44,7 @@
 #include <string_view>
 #include <vector>
 
-#include "libtracer/posix_endpoint.hpp"
+#include "libtracer/platform/posix_endpoint.hpp"
 #include "test_support.hpp"
 
 namespace {

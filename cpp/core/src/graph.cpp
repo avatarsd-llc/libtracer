@@ -15,7 +15,6 @@
 #include <limits>
 #include <map>
 #include <memory_resource>
-#include <mutex>
 #include <new>
 #include <optional>
 #include <string_view>
@@ -35,7 +34,8 @@
 #include "libtracer/core/tlv_arena.hpp"
 #include "libtracer/core/tlv_emit.hpp"
 #include "libtracer/core/view.hpp"
-#include "libtracer/core/wait.hpp"
+#include "libtracer/platform/sync.hpp"
+#include "libtracer/platform/wait.hpp"
 
 namespace tr::graph {
 

@@ -9,7 +9,7 @@
  *        sized for two Noise links and nothing else.
  *
  * Without static slots every key import allocates, a first message's handshake key included,
- * and security_noise_psa.hpp refuses to build. The rule (docs/modules/security-noise.md): at
+ * and the psa-crypto backend refuses to build. The rule (docs/modules/security-noise.md): at
  * least 6 slots per Noise link (two sessions of two keys during a rekey, the handshake cipher
  * and the ephemeral key), plus the peak of the image's other PSA users, each slot as large as
  * the largest key imported. This image has two links and no other PSA user: 12 slots of 32 B.

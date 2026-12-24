@@ -24,13 +24,13 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <mutex>
 #include <string_view>
 
 #include "libtracer/core/link_id.hpp"
 #include "libtracer/core/mem_source.hpp"
 #include "libtracer/core/mem_string.hpp"
 #include "libtracer/core/sync.hpp"
+#include "libtracer/platform/sync.hpp"
 
 namespace tr::graph {
 

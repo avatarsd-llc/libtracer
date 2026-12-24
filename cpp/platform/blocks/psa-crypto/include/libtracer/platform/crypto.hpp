@@ -3,6 +3,9 @@
  * @brief The PSA Crypto backend of the Noise link (#2072): `LIBTRACER_NOISE_CRYPTO=psa`, the
  *        ESP-IDF default (mbedTLS through the PSA API).
  *
+ * The psa-crypto block's `crypto` seam (#3253): a build that selects this backend puts this
+ * block's folder on the include path, and `libtracer/platform/crypto.hpp` resolves here.
+ *
  * SPDX-License-Identifier: Apache-2.0
  * SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
  *

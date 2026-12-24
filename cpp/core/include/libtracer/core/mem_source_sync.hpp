@@ -6,10 +6,9 @@
  */
 #pragma once
 
-#include <mutex>
-
 #include "libtracer/core/guard.hpp"
 #include "libtracer/core/sync.hpp"
+#include "libtracer/platform/sync.hpp"
 
 /**
  * @file

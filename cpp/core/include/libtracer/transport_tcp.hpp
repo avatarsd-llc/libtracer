@@ -41,7 +41,7 @@
 #include "libtracer/common/length_prefix_framer.hpp"
 #include "libtracer/core/mem_heap.hpp"
 #include "libtracer/core/transport.hpp"
-#include "libtracer/posix_endpoint.hpp"
+#include "libtracer/platform/posix_endpoint.hpp"
 
 namespace tr::net {
 

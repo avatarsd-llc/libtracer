@@ -309,7 +309,7 @@ The #1491/#1494 topology: one producer streaming into one node as fast as the no
 - A stream server, WebSocket or TCP, reads a session only while its egress is idle, and one
   read completes at most three frames (WebSocket) or two records (TCP), so the replies a
   stalled session's own requests leave waiting, beside an answer to each AWAIT it has parked,
-  always fit its control lane: none is shed (`cpp/core/include/libtracer/posix_endpoint.hpp:slot_server_t::read_pass`,
+  always fit its control lane: none is shed (`cpp/platform/blocks/posix-sockets/include/libtracer/platform/posix_endpoint.hpp:slot_server_t::read_pass`,
   #3197 (AWAIT answers in the control lane), #3210 (TCP server reply bound)).
 - A stream's frames to a peer wait in that stream's own lane and are shed or refused past its
   depth, so a streamer cannot build an unbounded backlog the control answers would queue behind.

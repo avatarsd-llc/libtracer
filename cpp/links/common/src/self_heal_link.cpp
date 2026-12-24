@@ -19,7 +19,7 @@
 #include "libtracer/core/frame.hpp"
 #include "libtracer/core/park.hpp"
 #include "libtracer/core/sync.hpp"
-#include "libtracer/core/wait.hpp"
+#include "libtracer/platform/wait.hpp"
 
 namespace tr::net {
 

@@ -8,6 +8,11 @@
 # hit the compiler cache.
 set(LIBTRACER_VECTORS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../conformance/vectors/v1")
 
+# The platform's seam folders (#3253) as -I flags: a list for a compile a test runs itself, and
+# `|`-joined (LT_PLATFORM_FLAGS) for a script-mode probe, which takes them as one argument.
+list(TRANSFORM LIBTRACER_PLATFORM_INCLUDE_DIRS PREPEND "-I" OUTPUT_VARIABLE _lt_platform_include_flags)
+list(JOIN _lt_platform_include_flags "|" LT_PLATFORM_FLAGS)
+
 function(libtracer_test_warnings tgt)
     if(MSVC)
         target_compile_options(${tgt} PRIVATE /W4)
@@ -490,6 +495,7 @@ if(EXISTS "${LIBTRACER_ESP_DIR}/libtracer/twai_link.cpp")
     target_include_directories(static_thread_freertos_test PRIVATE
         "${LIBTRACER_ESP_DIR}/tests/host/fake_sdkconfig"
         "${LIBTRACER_ESP_DIR}/tests/host/fake_idf"
+        "${LIBTRACER_BLOCKS_DIR}/freertos/include"
         $<TARGET_PROPERTY:libtracer,INTERFACE_INCLUDE_DIRECTORIES>)
     target_compile_definitions(static_thread_freertos_test PRIVATE ESP_PLATFORM=1
         $<TARGET_PROPERTY:libtracer,INTERFACE_COMPILE_DEFINITIONS>)
@@ -679,13 +685,6 @@ set_tests_properties(edge_publish PROPERTIES RUN_SERIAL TRUE TIMEOUT 300)
 # pre-existing edge.
 # #1505 — a HANDLER write allocates exactly one block fewer per write than a retaining one,
 # at every link count. Its own binary because it owns a global `operator new` counter.
-# #1532: the ownership-stamp identity primitive. Header-only and platform-branching, so the
-# host arm is unit-tested here and the FreeRTOS arm is compiled by the esp-idf full_node gate.
-add_executable(thread_id_test thread_id_test.cpp)
-target_link_libraries(thread_id_test PRIVATE libtracer)
-libtracer_test_warnings(thread_id_test)
-add_test(NAME thread_id COMMAND thread_id_test)
-
 add_executable(batch_compose_alloc_test batch_compose_alloc_test.cpp)
 target_link_libraries(batch_compose_alloc_test PRIVATE libtracer_core)
 libtracer_test_warnings(batch_compose_alloc_test)
@@ -1116,7 +1115,8 @@ add_library(libtracer_narrow_fanout STATIC ${LIBTRACER_SOURCES_CORE} ${LIBTRACER
 target_include_directories(libtracer_narrow_fanout BEFORE PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/narrow_fanout)
 target_include_directories(libtracer_narrow_fanout PUBLIC
-    ${CMAKE_CURRENT_SOURCE_DIR}/../include ${CMAKE_CURRENT_SOURCE_DIR}/../../links/common/include)
+    ${CMAKE_CURRENT_SOURCE_DIR}/../include ${CMAKE_CURRENT_SOURCE_DIR}/../../links/common/include
+    ${LIBTRACER_PLATFORM_INCLUDE_DIRS})
 target_link_libraries(libtracer_narrow_fanout PUBLIC Threads::Threads)
 target_compile_features(libtracer_narrow_fanout PUBLIC cxx_std_23)
 
@@ -1315,7 +1315,8 @@ if(LIBTRACER_NET_PLANE)
         target_include_directories(libtracer_copy_default_${_root} BEFORE PUBLIC
             ${CMAKE_CURRENT_SOURCE_DIR}/copy_default)
         target_include_directories(libtracer_copy_default_${_root} PUBLIC
-            ${CMAKE_CURRENT_SOURCE_DIR}/../include ${CMAKE_CURRENT_SOURCE_DIR}/../../links/common/include)
+            ${CMAKE_CURRENT_SOURCE_DIR}/../include ${CMAKE_CURRENT_SOURCE_DIR}/../../links/common/include
+    ${LIBTRACER_PLATFORM_INCLUDE_DIRS})
         target_compile_definitions(libtracer_copy_default_${_root} PUBLIC
             LT_COPY_DEFAULT_ROOT=${_root})
         target_link_libraries(libtracer_copy_default_${_root} PUBLIC Threads::Threads)
@@ -1652,7 +1653,8 @@ using config_t = listed_wait_config_t;
     target_include_directories(libtracer_listed_wait BEFORE PUBLIC
         ${CMAKE_CURRENT_BINARY_DIR}/listed-wait)
     target_include_directories(libtracer_listed_wait PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/../include
-        ${CMAKE_CURRENT_SOURCE_DIR}/../../links/common/include)
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../links/common/include ${LIBTRACER_PLATFORM_INCLUDE_DIRS}
+        ${LIBTRACER_PLATFORM_PRIVATE_INCLUDE_DIRS})
     target_link_libraries(libtracer_listed_wait PUBLIC Threads::Threads)
     target_compile_features(libtracer_listed_wait PUBLIC cxx_std_23)
     add_executable(wait_module_poll_test wait_module_test.cpp)
@@ -1762,8 +1764,8 @@ if(LIBTRACER_TRANSPORT_TCP AND LIBTRACER_TRANSPORT_UDP)
     # sendmsg flag rule (-Wl,--wrap=sendmsg): the real tcp and udp transports' gathered frames
     # must reach a loopback peer whole.
     add_executable(lwip_send_flags_test lwip_send_flags_test.cpp
-        "${PROJECT_SOURCE_DIR}/src/socket_send_lwip.cpp")
-    target_include_directories(lwip_send_flags_test PRIVATE "${PROJECT_SOURCE_DIR}/src")
+        ${LIBTRACER_SOURCES_SOCKET_SEND_LWIP})
+    target_include_directories(lwip_send_flags_test PRIVATE ${LIBTRACER_PLATFORM_PRIVATE_INCLUDE_DIRS})
     target_link_libraries(lwip_send_flags_test PRIVATE libtracer)
     target_link_options(lwip_send_flags_test PRIVATE "-Wl,--wrap=sendmsg")
     libtracer_test_warnings(lwip_send_flags_test)
@@ -2050,7 +2052,8 @@ add_executable(pool_only_dispatch_test
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/mem_source.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/mem_source_backend.cpp
 )
-target_include_directories(pool_only_dispatch_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../include)
+target_include_directories(pool_only_dispatch_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../include
+                           ${LIBTRACER_PLATFORM_INCLUDE_DIRS})
 target_compile_features(pool_only_dispatch_test PRIVATE cxx_std_23)
 libtracer_test_warnings(pool_only_dispatch_test)
 target_compile_definitions(pool_only_dispatch_test PRIVATE LIBTRACER_BACKEND_SET_POOL_ONLY)
@@ -2172,6 +2175,7 @@ using config_t = spin_forbidden_config_t;
 add_test(NAME spin_pool_guard COMMAND ${CMAKE_COMMAND}
          -DLT_CXX=${CMAKE_CXX_COMPILER}
          -DLT_CORE_INCLUDE=${CMAKE_CURRENT_SOURCE_DIR}/../include
+         "-DLT_PLATFORM_FLAGS=${LT_PLATFORM_FLAGS}"
          -DLT_FORBIDDEN_INCLUDE=${CMAKE_CURRENT_BINARY_DIR}/spin-forbidden
          -DLT_PROBE=${CMAKE_CURRENT_SOURCE_DIR}/spin_pool_guard_probe.cpp
          -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/spin_pool_guard.cmake)
@@ -2392,6 +2396,7 @@ using config_t = bus_closed_config_t;
     add_test(NAME bus_can_guard COMMAND ${CMAKE_COMMAND}
              -DLT_CXX=${CMAKE_CXX_COMPILER}
              -DLT_CORE_INCLUDE=${CMAKE_CURRENT_SOURCE_DIR}/../include
+         "-DLT_PLATFORM_FLAGS=${LT_PLATFORM_FLAGS}"
              -DLT_LINKS_COMMON_INCLUDE=${CMAKE_CURRENT_SOURCE_DIR}/../../links/common/include
              -DLT_BUS_OPEN_INCLUDE=${CMAKE_CURRENT_SOURCE_DIR}/instrumented
              -DLT_BUS_CLOSED_INCLUDE=${CMAKE_CURRENT_BINARY_DIR}/bus-closed
@@ -2405,6 +2410,7 @@ endif()
 add_test(NAME transport_include_guard COMMAND ${CMAKE_COMMAND}
          -DLT_CXX=${CMAKE_CXX_COMPILER}
          -DLT_CORE_INCLUDE=${CMAKE_CURRENT_SOURCE_DIR}/../include
+         "-DLT_PLATFORM_FLAGS=${LT_PLATFORM_FLAGS}"
          -DLT_LINKS_COMMON_INCLUDE=${CMAKE_CURRENT_SOURCE_DIR}/../../links/common/include
          -DLT_WORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/transport-include-guard
          -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/transport_include_guard.cmake)
@@ -2539,6 +2545,7 @@ set_property(TEST lkv_slot_inversion PROPERTY SKIP_RETURN_CODE 77)
 add_test(NAME spin_slot_guard COMMAND ${CMAKE_COMMAND}
          -DLT_CXX=${CMAKE_CXX_COMPILER}
          -DLT_CORE_INCLUDE=${CMAKE_CURRENT_SOURCE_DIR}/../include
+         "-DLT_PLATFORM_FLAGS=${LT_PLATFORM_FLAGS}"
          -DLT_FIXTURES=${CMAKE_CURRENT_SOURCE_DIR}/spin_slot_guard
          -DLT_PROBE=${CMAKE_CURRENT_SOURCE_DIR}/spin_slot_guard_probe.cpp
          -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/spin_slot_guard.cmake)
@@ -2551,7 +2558,7 @@ add_test(NAME spin_slot_guard COMMAND ${CMAKE_COMMAND}
 # shipped, and fails with <regex> when <flag>... come first on its command line.
 function(libtracer_compile_tripwire name want)
     set(_cc "${CMAKE_CXX_COMPILER}|-std=c++23|-fsyntax-only")
-    set(_probe "-I${CMAKE_CURRENT_SOURCE_DIR}/../include|${CMAKE_CURRENT_SOURCE_DIR}/spin_slot_guard_probe.cpp")
+    set(_probe "-I${CMAKE_CURRENT_SOURCE_DIR}/../include|${LT_PLATFORM_FLAGS}|${CMAKE_CURRENT_SOURCE_DIR}/spin_slot_guard_probe.cpp")
     list(JOIN ARGN "|" _flags)
     add_test(NAME ${name} COMMAND ${CMAKE_COMMAND} -DLT_NAME=${name} "-DLT_WANT=${want}"
              "-DLT_ACCEPT_CMD=${_cc}|${_probe}" "-DLT_REJECT_CMD=${_cc}|${_flags}|${_probe}"
@@ -2623,7 +2630,7 @@ add_test(NAME reclaim_local_refused
          COMMAND ${CMAKE_CXX_COMPILER} -std=c++23 -fsyntax-only
                  -I${CMAKE_CURRENT_SOURCE_DIR}/fixtures/reclaim-local-refused
                  -I${PROJECT_SOURCE_DIR}/include -I${PROJECT_SOURCE_DIR}/../links/common/include
-                 ${CMAKE_CURRENT_SOURCE_DIR}/reclaim_local_refused.cpp)
+                 ${_lt_platform_include_flags} ${CMAKE_CURRENT_SOURCE_DIR}/reclaim_local_refused.cpp)
 set_tests_properties(reclaim_local_refused PROPERTIES
                      PASS_REGULAR_EXPRESSION "reclaim_local_t is withdrawn \\(#2127")
 

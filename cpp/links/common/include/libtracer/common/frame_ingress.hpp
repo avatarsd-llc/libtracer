@@ -34,9 +34,6 @@
 
 #pragma once
 
-#include <sys/socket.h>
-#include <sys/uio.h>
-
 #include <algorithm>
 #include <array>
 #include <cerrno>
@@ -47,6 +44,7 @@
 
 #include "libtracer/core/config.hpp"
 #include "libtracer/core/mem_heap.hpp"
+#include "libtracer/platform/socket.hpp"
 
 namespace tr::net {
 

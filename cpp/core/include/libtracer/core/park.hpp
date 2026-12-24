@@ -8,13 +8,12 @@
 
 #include <array>
 #include <atomic>
-#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
-#include <mutex>
 
 #include "libtracer/core/config.hpp"
 #include "libtracer/core/sync.hpp"
+#include "libtracer/platform/sync.hpp"
 
 /**
  * @file

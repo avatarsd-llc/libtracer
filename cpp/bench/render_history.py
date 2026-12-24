@@ -1322,7 +1322,7 @@ def align_store(data: dict | None) -> dict | None:
 # leg's git-log pathspec. A first-parent `main` commit that touched none of them built
 # byte-identical bench binaries to its nearest ancestor that did. test_render_history
 # checks this against the workflow file, so the three lists cannot drift apart.
-BENCH_PATHS = ["cpp/core", "cpp/links/common", "cpp/bench", ".github/workflows/perf-local.yml"]
+BENCH_PATHS = ["cpp/core", "cpp/links/common", "cpp/platform", "cpp/bench", ".github/workflows/perf-local.yml"]
 
 
 def _git_lines(*args: str) -> list[str] | None:

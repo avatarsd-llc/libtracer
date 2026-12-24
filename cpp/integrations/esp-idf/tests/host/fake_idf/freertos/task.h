@@ -6,8 +6,9 @@
  * SPDX-License-Identifier: Apache-2.0
  * SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
  *
- * `this_thread_id()` (cpp/core/include/libtracer/thread_id.hpp) asks "which task am I on?". A host
- * thread stands in for a task, so a thread-local address is a faithful identity token.
+ * `this_thread_id()` (the FreeRTOS block's `libtracer/platform/thread_id.hpp`) asks "which task
+ * am I on?". A host thread stands in for a task, so a thread-local address is a faithful identity
+ * token.
  *
  * The TWAI TU adds `vTaskDelay`, which its teardown drain uses instead of a spin
  * so a higher-priority destroying task cannot starve the writers it is waiting for

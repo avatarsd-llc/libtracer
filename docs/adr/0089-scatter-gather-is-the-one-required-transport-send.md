@@ -87,7 +87,7 @@ A **copy** here is a whole-payload `memcpy` in user space between the caller's s
 | --- | --- | --- | --- | --- |
 | UDP | span | 0 (`sendto`) | 0 (`sendmsg`, one entry) | `cpp/core/src/transport_udp.cpp:125-140` |
 | UDP | iov / retained | 0 (`sendmsg`) | 0 | `transport_udp.cpp:146-195`; retained via `transport.hpp:801-818` |
-| TCP | span / iov, idle | 0 | 0 | `cpp/core/src/transport_tcp.cpp:266-310` (`write_gather`, `cpp/core/src/posix_endpoint.cpp:336-339`) |
+| TCP | span / iov, idle | 0 | 0 | `cpp/core/src/transport_tcp.cpp:266-310` (`write_gather`, `cpp/platform/blocks/posix-sockets/src/posix_endpoint.cpp:336-339`) |
 | TCP | span / iov, queued | 1 (whole frame into the shared egress frame) | 1 | `posix_endpoint.cpp:375-393`, copy at `:386` |
 | TCP | retained, queued | 0 payload (head copied, value kept) | 0 | `transport_tcp.cpp:277-289`; `posix_endpoint.cpp:375-393` |
 | WebSocket server | span / iov, idle | 0 (unmasked, header + spans in one `writev`) | 0 | `cpp/core/src/transport_ws.cpp:271-334` |

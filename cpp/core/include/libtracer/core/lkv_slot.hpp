@@ -105,7 +105,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
-#include <thread>
 #include <type_traits>
 
 #include "libtracer/core/config.hpp"

@@ -99,21 +99,9 @@ jobs:
       DOCS_PATHS: |
         CONTEXT-AVOID.md
         CONTEXT.md
+        conformance/**
         cpp/bench/**
-        rust/examples/fwd_read_stats.rs
-        rust/examples/fwd_subscribe.rs
-        rust/examples/fwd_write.rs
-        rust/examples/path_tlv.rs
-        rust/examples/value_crc.rs
-        typescript/examples/remote-error.mjs
-        typescript/examples/subscribe.mjs
-        typescript/examples/value-crc.mjs
-        typescript/examples/write-read.mjs
-        typescript/examples/ws-dial.mjs
         cpp/core/**
-        cpp/links/common/**
-        docs/**
-        index.md
         cpp/integrations/esp-idf/examples/concepts/arena_sizing/main/app_main.cpp
         cpp/integrations/esp-idf/examples/concepts/minimal/main/app_main.cpp
         cpp/integrations/esp-idf/examples/concepts/noise_link/main/app_main.cpp
@@ -122,8 +110,21 @@ jobs:
         cpp/integrations/esp-idf/examples/concepts/stats_subpools/main/app_main.cpp
         cpp/integrations/esp-idf/libtracer/**
         cpp/integrations/esp-idf/tests/host/**
-        conformance/**
+        cpp/links/common/**
+        cpp/platform/**
+        docs/**
+        index.md
+        rust/examples/fwd_read_stats.rs
+        rust/examples/fwd_subscribe.rs
+        rust/examples/fwd_write.rs
+        rust/examples/path_tlv.rs
+        rust/examples/value_crc.rs
         tools/**
+        typescript/examples/remote-error.mjs
+        typescript/examples/subscribe.mjs
+        typescript/examples/value-crc.mjs
+        typescript/examples/write-read.mjs
+        typescript/examples/ws-dial.mjs
         .github/workflows/docs.yml
     outputs:
       relevant: ${{ steps.decide.outputs.relevant }}
