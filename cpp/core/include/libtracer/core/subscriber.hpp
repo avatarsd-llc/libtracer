@@ -605,8 +605,9 @@ struct subscriber_t {
     void* callback_ctx = nullptr;       /**< @brief Caller-owned context passed back to
                                              @ref callback; must outlive every delivery. */
     /**
-     * @brief The original SUBSCRIBER TLV view this slot was written from, retained zero-copy
-     *        (a refcount clone of the field-write payload).
+     * @brief The original SUBSCRIBER TLV this slot was written from: the field-write door's
+     *        own copy of the payload it was lent (#3297), or the block a wire subscribe
+     *        already holds it in.
      *
      * Empty for in-process callback sugar that carries no TLV (the local target sugar DOES
      * carry one — ADR-0049 encodes through the field-write door). A `:subscribers[]` read

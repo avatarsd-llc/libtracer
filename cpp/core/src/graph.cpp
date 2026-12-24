@@ -3815,12 +3815,12 @@ result_t<void> graph_t::subscribe(const path_t& src, const path_t& target,
         !wire::emit_header(sub, type_t::PATH, opt_t{}, key.size()) ||
         !sub.append(key.data(), key.size()) || !sub.append(qos.data(), qos.size()))
         return std::unexpected(status_t::BACKPRESSURE);
-    const std::optional<view::view_t> value = view::over_bytes(mem::as_span(sub), *value_backend_);
-    if (!value) return std::unexpected(status_t::BACKPRESSURE);
+    // Lent for the call: the `:subscribers` door copies the record it keeps (#3297).
+    lent_bytes_t record;
     field_path_t field;
     (void)field.steps.push_back(  // the first of kMaxFieldDepth slots: cannot be full
         field_step_t{.name = "subscribers", .indexed = true, .append = true});
-    return field_write(v, field, *value, write_ctx_t{});
+    return field_write(v, field, record.lend(mem::as_span(sub)), write_ctx_t{});
 }
 
 result_t<subscription_t> graph_t::subscribe(const path_t& src, subscriber_fn_t fn, void* ctx,
