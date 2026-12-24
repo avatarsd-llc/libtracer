@@ -44,8 +44,9 @@
  *       makes its REST call on the WebSocket port.
  *
  * On the `linux` target the app exits 0/1 with the self-proof (the CI gate);
- * on a chip it parks in the publish loop, so a real host on the LAN (Wi-Fi
- * creds via menuconfig) can dial the same listener — the on-silicon e2e.
+ * on a chip it parks in the publish loop, so a real host on the LAN (the board
+ * joins with the Wi-Fi config its NVS already holds) can dial the same listener —
+ * the on-silicon e2e.
  */
 
 #include <arpa/inet.h>
@@ -729,6 +730,7 @@ extern "C" void app_main(void) {
 
     if (!platform_bring_up()) {
         std::printf("FAIL: platform bring-up\n");
+        std::printf("full_node self-proof: FAILED (platform bring-up)\n");
         std::exit(1);
     }
 
