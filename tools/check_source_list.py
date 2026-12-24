@@ -3,17 +3,18 @@
 # SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
 """Hold every build of core to the ONE core source list (#1702).
 
-``cpp/core/cmake/libtracer_sources.cmake`` is the only place a ``cpp/core/src/*.cpp``, a
-``cpp/links/common/src/*.cpp`` (#3252) or a platform block's ``src/*.cpp`` (#3253) is named.
-``cpp/core/CMakeLists.txt`` (with the platform it selects, ``cpp/platform/<platform>/platform.cmake``)
+``cpp/core/cmake/libtracer_sources.cmake`` is the only place a ``cpp/core/src/*.cpp``, a link
+module's ``cpp/links/<module>/src/*.cpp`` (#3252, #3254) or a platform block's ``src/*.cpp``
+(#3253) is named. ``cpp/core/CMakeLists.txt`` (with the platform it selects,
+``cpp/platform/<platform>/platform.cmake``, and the link modules' ``cpp/links/<module>/CMakeLists.txt``)
 and the ESP-IDF component
 (``cpp/integrations/esp-idf/libtracer/CMakeLists.txt``) ``include()`` it and select
-its groups; PlatformIO cannot include CMake, so it compiles both source folders by filter
+its groups; PlatformIO cannot include CMake, so it compiles the source folders by filter
 (``+<*>`` minus the ``DENY_*`` lists in ``cpp/integrations/platformio/pio_esp32_can.py``).
 
 This check fails when:
 
-* a source on disk in either folder is in no group, a group names a file that is gone,
+* a source on disk in any of those folders is in no group, a group names a file that is gone,
   or a file is in two groups;
 * either CMake consumer names a core source itself instead of using a group, or
   leaves a group unmentioned (every group is a decision each consumer makes; the
@@ -37,6 +38,11 @@ CORE_SRC = ROOT / "cpp" / "core" / "src"
 SOURCE_DIRS = {
     "_libtracer_src": CORE_SRC,
     "_libtracer_links_common_src": ROOT / "cpp" / "links" / "common" / "src",
+    "_libtracer_links_tcp_src": ROOT / "cpp" / "links" / "tcp" / "src",
+    "_libtracer_links_udp_src": ROOT / "cpp" / "links" / "udp" / "src",
+    "_libtracer_links_http_src": ROOT / "cpp" / "links" / "http" / "src",
+    "_libtracer_links_ws_src": ROOT / "cpp" / "links" / "ws" / "src",
+    "_libtracer_links_can_src": ROOT / "cpp" / "links" / "can" / "src",
     "_libtracer_posix_sockets_src": ROOT / "cpp" / "platform" / "blocks" / "posix-sockets" / "src",
     "_libtracer_lwip_sockets_src": ROOT / "cpp" / "platform" / "blocks" / "lwip-sockets" / "src",
     "_libtracer_epoll_src": ROOT / "cpp" / "platform" / "blocks" / "epoll" / "src",
@@ -44,9 +50,10 @@ SOURCE_DIRS = {
 }
 SOURCE_LIST = ROOT / "cpp" / "core" / "cmake" / "libtracer_sources.cmake"
 CORE_CMAKE = ROOT / "cpp" / "core" / "CMakeLists.txt"
-# The platforms core's CMake can select (#3253): each selects groups for it, so together with
-# core's CMakeLists they are the one CMake consumer the check reads.
-CORE_PLATFORMS = (ROOT / "cpp" / "platform" / "linux" / "platform.cmake",)
+# The platforms core's CMake can select (#3253) and the link modules it adds (#3254): each selects
+# groups for it, so together with core's CMakeLists they are the one CMake consumer the check reads.
+CORE_PLATFORMS = (ROOT / "cpp" / "platform" / "linux" / "platform.cmake",
+                  *sorted((ROOT / "cpp" / "links").glob("*/CMakeLists.txt")))
 ESP_CMAKE = ROOT / "cpp" / "integrations" / "esp-idf" / "libtracer" / "CMakeLists.txt"
 PIO_SCRIPT = ROOT / "cpp" / "integrations" / "platformio" / "pio_esp32_can.py"
 

@@ -74,12 +74,12 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 PAGE = ROOT / "docs" / "modules" / "connection-config.md"
 
-# Where a connection config can be read. `cpp/core/src` holds every transport factory (and
-# `cpp/links/common` the vertex that reads the universal keys)
-# and the universal-key parse; the header tree is scanned too so a reader that
-# moves into a header does not silently leave the gate's field of view.
+# Where a connection config can be read. The link modules under `cpp/links` hold every transport
+# factory (#3254) and links/common the vertex that reads the universal keys and their parse; the
+# header trees are scanned too so a reader that moves into a header does not silently leave the
+# gate's field of view.
 SOURCE_DIRS = (ROOT / "cpp" / "core" / "src", ROOT / "cpp" / "core" / "include",
-               ROOT / "cpp" / "links" / "common" / "src", ROOT / "cpp" / "links" / "common" / "include",
+               *sorted(ROOT.glob("cpp/links/*/src")), *sorted(ROOT.glob("cpp/links/*/include")),
                ROOT / "cpp" / "platform")
 SOURCE_SUFFIXES = (".cpp", ".hpp")
 

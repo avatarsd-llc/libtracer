@@ -6,7 +6,7 @@
  * ADR-0029).
  *
  * It mirrors the seam of the C++ `tr::net::ws_client_transport_t`
- * (cpp/core/src/transport_ws.cpp): a `send(bytes)` that puts a complete libtracer
+ * (cpp/links/ws/src/transport_ws.cpp): a `send(bytes)` that puts a complete libtracer
  * TLV onto the wire as ONE binary WebSocket frame, plus a receiver registration
  * for inbound frames. A libtracer TLV is carried as a single RFC 6455 BINARY
  * frame (opcode 0x2): the C++ transport sends the whole TLV as one masked client

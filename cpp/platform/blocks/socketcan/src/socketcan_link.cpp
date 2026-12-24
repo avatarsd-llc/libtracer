@@ -27,8 +27,8 @@
 #include <cstring>
 #include <utility>
 
+#include "libtracer/can/transport_can.hpp"
 #include "libtracer/platform/wait.hpp"
-#include "libtracer/transport_can.hpp"
 
 namespace tr::net {
 

@@ -22,8 +22,8 @@
 #include <cstdint>
 #include <cstring>
 
-#include "libtracer/can_framing.hpp"
-#include "libtracer/can_reassembly.hpp"
+#include "libtracer/can/can_framing.hpp"
+#include "libtracer/can/can_reassembly.hpp"
 #include "libtracer/core/mem_pool.hpp"
 #include "libtracer/core/view.hpp"
 

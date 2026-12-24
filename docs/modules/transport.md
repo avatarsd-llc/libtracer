@@ -22,7 +22,7 @@ separate `libtracer_quic` module, msquic-backed).
 A transport accepts a complete frame's bytes — a `FWD` frame — and emits them; inbound frames
 arrive on the installed sink, which may fire on an internal transport thread. Framing
 below the TLV is the transport's own business: a datagram kind needs none, a stream
-kind adds a `u32-LE length ++ frame` record (`cpp/core/include/libtracer/transport_tcp.hpp`),
+kind adds a `u32-LE length ++ frame` record (`cpp/links/tcp/include/libtracer/tcp/transport_tcp.hpp`),
 a CAN kind fragments and reassembles.
 
 The reference catalog describes the same shape — a small callback-based seam, one

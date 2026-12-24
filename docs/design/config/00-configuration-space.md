@@ -100,10 +100,11 @@ full node.
 | CMake option | module | ESP-IDF counterpart | what dropping it removes |
 | --- | --- | --- | --- |
 | `LIBTRACER_NET_PLANE` | FWD routing plane (`op_resolve`, `fwd_router`, `transport_vertex`) | none — the component has no counterpart | inter-node forwarding; a pure in-process graph still works |
-| `LIBTRACER_TRANSPORT_TCP` | `tcp_transport_t` | `CONFIG_LIBTRACER_TRANSPORT_TCP` | — |
-| `LIBTRACER_TRANSPORT_UDP` | `udp_transport_t` | `CONFIG_LIBTRACER_TRANSPORT_UDP` | — |
-| `LIBTRACER_TRANSPORT_WS` | `transport_ws_*` | `CONFIG_LIBTRACER_WS_CLIENT` and `CONFIG_LIBTRACER_WS_SERVER`, one per half (see below) | — |
-| `LIBTRACER_TRANSPORT_CAN` | `transport_can` + its platform link | `CONFIG_LIBTRACER_TRANSPORT_CAN` | — |
+| `LIBTRACER_TRANSPORT_TCP` | `tcp_transport_t` (`libtracer_tcp`) | `CONFIG_LIBTRACER_TRANSPORT_TCP` | — |
+| `LIBTRACER_TRANSPORT_UDP` | `udp_transport_t` (`libtracer_udp`) | `CONFIG_LIBTRACER_TRANSPORT_UDP` | — |
+| `LIBTRACER_TRANSPORT_HTTP` | `http_server_t` (`libtracer_http`) | compiled with the WebSocket halves | the WebSocket module, which needs it |
+| `LIBTRACER_TRANSPORT_WS` | `transport_ws_*` (`libtracer_ws`) | `CONFIG_LIBTRACER_WS_CLIENT` and `CONFIG_LIBTRACER_WS_SERVER`, one per half (see below) | — |
+| `LIBTRACER_TRANSPORT_CAN` | `transport_can` + its platform link (`libtracer_can`) | `CONFIG_LIBTRACER_TRANSPORT_CAN` | — |
 | `LIBTRACER_WITH_QUIC` | `libtracer_quic` (needs msquic) | none | off by default |
 
 `LIBTRACER_WITH_CUDA` is **gone** (#1381): the GPU backend is a tier module with its own CMake
@@ -117,8 +118,10 @@ graph runtime. See [10-module-catalog.md](../../reference/10-module-catalog.md) 
 responsible for and [12-deployment-profiles.md](../../reference/12-deployment-profiles.md) for the profiles
 these combinations serve.
 
-The socket transports sharing one dependency (`posix_endpoint`) is handled by the build, not
-by the modules: it compiles when *any* of them is on.
+Each link option builds its link module (#3254), a folder under `cpp/links/` and a target of its
+own; `libtracer` links every module the build makes. The socket links sharing one dependency
+(`posix_endpoint`) is handled by the build, not by the modules: it compiles into
+`libtracer_platform` when *any* of them is on.
 
 **One pair, one or two options.** `LIBTRACER_TRANSPORT_WS` names the WebSocket *module*: core's
 `ws_client_transport_t` and `ws_server_transport_t`, the built-in `ws_dial` and `ws_listen`

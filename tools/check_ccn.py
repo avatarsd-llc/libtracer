@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
-"""Cyclomatic-complexity ratchet for ``cpp/core/``, ``cpp/links/common/`` and ``cpp/platform/``,
+"""Cyclomatic-complexity ratchet for ``cpp/core/``, ``cpp/links/`` and ``cpp/platform/``,
 plus the agent-doc length cap (#1790).
 
 Every function in ``cpp/core/include``, ``cpp/core/src``, the same two folders of
-``cpp/links/common`` and every folder of ``cpp/platform`` (#3253) is measured with ``lizard`` at the
+every link module under ``cpp/links`` (#3252, #3254) and every folder of ``cpp/platform`` (#3253) is measured with ``lizard`` at the
 pinned version below (CCN counting changes between lizard releases, so a different
 version is refused rather than compared).
 
@@ -55,7 +55,10 @@ CEILING = 15
 FILE_EXCESS_FLOOR = 10
 AGENT_DOC_MAX_LINES = 100
 AGENT_DOCS = ("CLAUDE.md", "CONTEXT.md")
-SCAN_ROOTS = ("cpp/core/include", "cpp/core/src", "cpp/links/common/include", "cpp/links/common/src",
+# Each link module's headers and sources (#3252, #3254), and not its tests, as for core.
+LINK_MODULES = ("common", "tcp", "udp", "http", "ws", "can", "noise")
+SCAN_ROOTS = ("cpp/core/include", "cpp/core/src",
+              *(f"cpp/links/{m}/{part}" for m in LINK_MODULES for part in ("include", "src")),
               "cpp/platform")
 SUFFIXES = (".h", ".hpp", ".c", ".cc", ".cpp")
 # Generated, vendored and third-party code. None lives under SCAN_ROOTS today; the
@@ -180,7 +183,7 @@ def report(functions, base_functions=None) -> str:
     """@brief The Markdown job summary: distribution, then per-file excess vs base."""
     v = sorted(c for _, _, c, _ in functions)
     lines = [
-        "## Cyclomatic complexity (cpp/core/, cpp/links/common/, cpp/platform/)",
+        "## Cyclomatic complexity (cpp/core/, cpp/links/, cpp/platform/)",
         "",
         "| functions | median | mean | p90 | p99 | max | above 15 | above 30 |",
         "|---|---|---|---|---|---|---|---|",

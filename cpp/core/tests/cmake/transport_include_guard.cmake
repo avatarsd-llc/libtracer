@@ -14,15 +14,17 @@
 #                                         check would pass just as happily if the dependency
 #                                         listing stopped reporting libtracer headers at all.
 #
-# Required -D arguments: LT_CXX, LT_CORE_INCLUDE, LT_PLATFORM_FLAGS, LT_LINKS_COMMON_INCLUDE, LT_WORK_DIR.
+# Required -D arguments: LT_CXX, LT_CORE_INCLUDE, LT_PLATFORM_FLAGS, LT_LINKS_FLAGS, LT_WORK_DIR.
 
-foreach(_arg LT_CXX LT_CORE_INCLUDE LT_PLATFORM_FLAGS LT_LINKS_COMMON_INCLUDE LT_WORK_DIR)
+foreach(_arg LT_CXX LT_CORE_INCLUDE LT_PLATFORM_FLAGS LT_LINKS_FLAGS LT_WORK_DIR)
     if(NOT DEFINED ${_arg})
         message(FATAL_ERROR "transport_include_guard.cmake: -D${_arg}=... is required")
     endif()
 endforeach()
 # The platform's seam folders (#3253): `|`-joined -I flags, one argument on the ctest line.
 string(REPLACE "|" ";" _lt_platform "${LT_PLATFORM_FLAGS}")
+# The link modules' include folders (#3254), the same way.
+string(REPLACE "|" ";" _lt_links "${LT_LINKS_FLAGS}")
 
 file(MAKE_DIRECTORY "${LT_WORK_DIR}")
 
@@ -32,7 +34,7 @@ function(lt_include_closure header out_var)
     set(_probe "${LT_WORK_DIR}/${_stem}_probe.cpp")
     file(WRITE "${_probe}" "#include \"libtracer/${header}.hpp\"\n")
     execute_process(
-        COMMAND "${LT_CXX}" -std=c++23 -M "-I${LT_CORE_INCLUDE}" ${_lt_platform} "-I${LT_LINKS_COMMON_INCLUDE}"
+        COMMAND "${LT_CXX}" -std=c++23 -M "-I${LT_CORE_INCLUDE}" ${_lt_platform} ${_lt_links}
                 "${_probe}"
         RESULT_VARIABLE _rc
         OUTPUT_VARIABLE _out
@@ -43,7 +45,7 @@ function(lt_include_closure header out_var)
     set(${out_var} "${_out}" PARENT_SCOPE)
 endfunction()
 
-set(_lean_headers common/transport_factory transport_can transport_quic transport_webtransport
+set(_lean_headers common/transport_factory can/transport_can transport_quic transport_webtransport
                   common/self_heal_link)
 foreach(_h IN LISTS _lean_headers)
     lt_include_closure(${_h} _deps)

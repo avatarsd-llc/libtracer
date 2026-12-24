@@ -16,7 +16,7 @@
 
 #include "libtracer/common/transport_vertex.hpp"
 #include "libtracer/platform/posix_endpoint.hpp"
-#include "libtracer/transport_udp.hpp"
+#include "libtracer/udp/transport_udp.hpp"
 
 namespace tr::net {
 

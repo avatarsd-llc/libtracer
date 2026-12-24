@@ -43,11 +43,11 @@
 #include <thread>
 #include <vector>
 
-#include "libtracer/transport_tcp.hpp"
+#include "libtracer/tcp/transport_tcp.hpp"
 #include "test_support.hpp"
 
 #if defined(LIBTRACER_BROADCAST_WS)
-#include "libtracer/transport_ws.hpp"
+#include "libtracer/ws/transport_ws.hpp"
 #endif
 
 using tr::testing::check;

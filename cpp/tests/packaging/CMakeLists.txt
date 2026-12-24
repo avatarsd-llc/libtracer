@@ -33,3 +33,16 @@ target_link_libraries(links_common_app PRIVATE libtracer::links_common)
 
 add_executable(platform_app platform_main.cpp)
 target_link_libraries(platform_app PRIVATE libtracer::platform)
+
+# The http module alone (#3254): the responder serves a request handed over the raw-HTTP seam,
+# linked against `libtracer::http` (and so the platform, links/common and core) and no WebSocket
+# link. The program is the module's own test, cpp/links/http/tests/http_alone_test.cpp.
+add_executable(http_app ${CMAKE_CURRENT_SOURCE_DIR}/../../links/http/tests/http_alone_test.cpp)
+target_link_libraries(http_app PRIVATE libtracer::http)
+
+# The udp and noise modules alone (#3254), when the package was configured with a Noise crypto
+# backend (LIBTRACER_NOISE_CRYPTO): two Noise links over UDP handshake and carry a frame.
+if(TARGET libtracer::noise)
+    add_executable(udp_noise_app udp_noise_main.cpp)
+    target_link_libraries(udp_noise_app PRIVATE libtracer::udp libtracer::noise)
+endif()

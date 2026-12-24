@@ -40,9 +40,9 @@
 #include "bench_common.hpp"
 #include "bench_net.hpp"
 #include "libtracer/core/mem_poly_ptr.hpp"
-#include "libtracer/transport_tcp.hpp"
-#include "libtracer/transport_udp.hpp"
-#include "libtracer/transport_ws.hpp"
+#include "libtracer/tcp/transport_tcp.hpp"
+#include "libtracer/udp/transport_udp.hpp"
+#include "libtracer/ws/transport_ws.hpp"
 
 using namespace std::chrono_literals;
 using tr::net::transport_t;

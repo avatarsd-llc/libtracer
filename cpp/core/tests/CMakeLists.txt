@@ -1,18 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
 
-# The conformance vectors reach the tests at RUN time (#2990): every test below gets
-# LIBTRACER_VECTORS_DIR in its ctest ENVIRONMENT (the block above the timeout default at
-# the end of this file), and test_vectors.hpp reads it. A compile definition would put the
-# checkout's absolute path into each object, so a build from another directory could never
-# hit the compiler cache.
-set(LIBTRACER_VECTORS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../conformance/vectors/v1")
-
-# The platform's seam folders (#3253) as -I flags: a list for a compile a test runs itself, and
-# `|`-joined (LT_PLATFORM_FLAGS) for a script-mode probe, which takes them as one argument.
-list(TRANSFORM LIBTRACER_PLATFORM_INCLUDE_DIRS PREPEND "-I" OUTPUT_VARIABLE _lt_platform_include_flags)
-list(JOIN _lt_platform_include_flags "|" LT_PLATFORM_FLAGS)
-
 function(libtracer_test_warnings tgt)
     if(MSVC)
         target_compile_options(${tgt} PRIVATE /W4)
@@ -288,41 +276,6 @@ libtracer_test_warnings(rope_decode_fuzz_test)
 add_test(NAME rope_decode_fuzz COMMAND rope_decode_fuzz_test)
 set_tests_properties(rope_decode_fuzz PROPERTIES LABELS core)
 
-# #54 — transport_ws RFC 6455 protocol layer (handshake key + frame codec; header-only).
-add_executable(ws_test ws_test.cpp)
-target_link_libraries(ws_test PRIVATE libtracer)
-libtracer_test_warnings(ws_test)
-add_test(NAME ws COMMAND ws_test)
-
-# #2483 — ws_assembler_t, the one RFC 6455 reassembly (header-only), pinned by one table.
-add_executable(ws_assembler_test ws_assembler_test.cpp)
-target_link_libraries(ws_assembler_test PRIVATE libtracer)
-libtracer_test_warnings(ws_assembler_test)
-add_test(NAME ws_assembler COMMAND ws_assembler_test)
-
-# #2484 — ws_framing_t (header-only), the one set of RFC 6455 receive rules, framing a raw
-# stream through frame_ingress_t::feed in pieces cut at every size.
-add_executable(ws_framing_test ws_framing_test.cpp)
-target_link_libraries(ws_framing_test PRIVATE libtracer)
-libtracer_test_warnings(ws_framing_test)
-add_test(NAME ws_framing COMMAND ws_framing_test)
-
-# #55 — transport_can pure framing layer (29-bit ID codec, can_framing,
-# can_reassembly, the CAN transport's own advertise codec; no SocketCAN). Links libtracer for heap_alloc.
-add_executable(can_frames_test can_frames_test.cpp)
-target_link_libraries(can_frames_test PRIVATE libtracer)
-libtracer_test_warnings(can_frames_test)
-add_test(NAME can_frames COMMAND can_frames_test)
-
-if(LIBTRACER_TRANSPORT_CAN)
-    # #55 (increment 2) — transport_can SocketCAN binding, exercised over an in-memory
-    # fake link (no kernel CAN needed; the real vcan path runs in the can-vcan-e2e CI job).
-    add_executable(transport_can_test transport_can_test.cpp)
-    target_link_libraries(transport_can_test PRIVATE libtracer)
-    libtracer_test_warnings(transport_can_test)
-    add_test(NAME transport_can COMMAND transport_can_test)
-endif()
-
 if(LIBTRACER_NET_PLANE AND LIBTRACER_TRANSPORT_CAN AND LIBTRACER_TRANSPORT_TCP AND LIBTRACER_TRANSPORT_UDP AND LIBTRACER_TRANSPORT_WS)
     # #848 — the transport EGRESS framing path soft-fails: a refusing allocator yields a
     # DROPPED FRAME AND A LIVE NODE (never abort()), across ws / tcp / udp / can, plus the
@@ -389,39 +342,6 @@ if(LIBTRACER_NET_PLANE AND LIBTRACER_TRANSPORT_CAN)
     libtracer_test_warnings(transport_can_peers_test)
     add_test(NAME transport_can_peers COMMAND transport_can_peers_test)
 endif()
-
-# #55 (increment 2) — real-bus smoke test over a kernel vcan0 device, plus the #931
-# can_link_t seam-rule vectors (an injected RTR / 11-bit standard frame must not
-# cross ingress; an over-length classic frame must not cross egress). Self-skips
-# (clean exit) when vcan0 cannot bind, so it is harmless in the normal suite; the
-# dedicated can-vcan-e2e CI job sets vcan0 up so the SocketCAN path runs for real.
-# LINUX-ONLY: it speaks <linux/can.h> directly to inject the frames no well-formed
-# link would emit — platform selection is a build-system concern, never an in-source
-# #ifdef (the same doctrine that picks socketcan_link.cpp over its stub). It also links
-# socketcan_link_t itself, so it needs the CAN module as well as the platform (#1293).
-# #2523: ctest runs it through vcan_private_ns.sh, which gives each run its OWN vcan0 in
-# a fresh unprivileged user + network namespace. The enumeration and bystander checks
-# count every node on the bus, so two runs on one host (two sanitizer jobs on the same
-# runner host) failed each other on a shared vcan0. Where no namespace can be made (a
-# Docker job, no vcan module) the wrapper runs the test as before, unless
-# LIBTRACER_VCAN_NS=required (the CI host jobs), which fails the run instead.
-if(LIBTRACER_TRANSPORT_CAN AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
-  add_executable(transport_can_vcan_test transport_can_vcan_test.cpp)
-  target_link_libraries(transport_can_vcan_test PRIVATE libtracer)
-  libtracer_test_warnings(transport_can_vcan_test)
-  add_test(NAME transport_can_vcan
-           COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/vcan_private_ns.sh"
-                   $<TARGET_FILE:transport_can_vcan_test>)
-endif()
-
-# #383 — owned in-flight TX storage for asynchronous can_link_t backends (the
-# TWAI UAF fix's host-testable half): ownership/exhaustion/reuse invariants,
-# the acquirer-vs-tx-done-ISR cross-thread contract (TSan-meaningful), and the
-# FULL policy — bounded backpressure loses nothing, zero-wait drops are counted.
-add_executable(can_tx_pool_test can_tx_pool_test.cpp)
-target_link_libraries(can_tx_pool_test PRIVATE libtracer)
-libtracer_test_warnings(can_tx_pool_test)
-add_test(NAME can_tx_pool COMMAND can_tx_pool_test)
 
 # The ESP host suites (TWAI): the chip TUs compiled here against host fakes of the
 # IDF facilities their contracts rest on. They are the targets in cpp/core/ whose sources live
@@ -961,14 +881,9 @@ libtracer_test_warnings(conformance_runner)
 add_test(NAME conformance COMMAND conformance_runner)
 
 # The Noise link's crypto backend (#2072), only when LIBTRACER_NOISE_CRYPTO names one: the
-# runner then also replays the noise/ transcripts (RFC-0033 Appendix A) on that backend, and
-# security_noise_test proves the backend seam, its refusals and its allocation counts.
+# runner then also replays the noise/ transcripts (RFC-0033 Appendix A) on that backend.
 if(TARGET libtracer_noise)
     target_link_libraries(conformance_runner PRIVATE libtracer_noise)
-    add_executable(security_noise_test security_noise_test.cpp)
-    target_link_libraries(security_noise_test PRIVATE libtracer_noise)
-    libtracer_test_warnings(security_noise_test)
-    add_test(NAME security_noise COMMAND security_noise_test)
 endif()
 
 # M2 — substrate harness (links the built library; atomic refcounts).
@@ -1111,11 +1026,12 @@ target_compile_definitions(inline_fanout_test PRIVATE EXPECT_INLINE_FANOUT=8)
 libtracer_test_warnings(inline_fanout_test)
 add_test(NAME inline_fanout COMMAND inline_fanout_test)
 
-add_library(libtracer_narrow_fanout STATIC ${LIBTRACER_SOURCES_CORE} ${LIBTRACER_SOURCES_LINKS_BASE})
+add_library(libtracer_narrow_fanout STATIC ${LIBTRACER_SOURCES_CORE} ${LIBTRACER_SOURCES_LOOPBACK}
+    ${LIBTRACER_SOURCES_STATIC_THREAD})
 target_include_directories(libtracer_narrow_fanout BEFORE PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/narrow_fanout)
 target_include_directories(libtracer_narrow_fanout PUBLIC
-    ${CMAKE_CURRENT_SOURCE_DIR}/../include ${CMAKE_CURRENT_SOURCE_DIR}/../../links/common/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/../include ${LIBTRACER_LINKS_INCLUDE_DIRS}
     ${LIBTRACER_PLATFORM_INCLUDE_DIRS})
 target_link_libraries(libtracer_narrow_fanout PUBLIC Threads::Threads)
 target_compile_features(libtracer_narrow_fanout PUBLIC cxx_std_23)
@@ -1311,11 +1227,12 @@ if(LIBTRACER_NET_PLANE)
     # The default build's half (an undeclared vertex follows the trait) is op_resolve_test's.
     foreach(_root IN ITEMS 0 1 2)
         add_library(libtracer_copy_default_${_root} STATIC
-            ${LIBTRACER_SOURCES_CORE} ${LIBTRACER_SOURCES_LINKS_BASE} ${LIBTRACER_SOURCES_CORE_NET_PLANE} ${LIBTRACER_SOURCES_LINKS_COMMON})
+            ${LIBTRACER_SOURCES_CORE} ${LIBTRACER_SOURCES_LOOPBACK} ${LIBTRACER_SOURCES_STATIC_THREAD}
+            ${LIBTRACER_SOURCES_CORE_NET_PLANE} ${LIBTRACER_SOURCES_LINKS_COMMON})
         target_include_directories(libtracer_copy_default_${_root} BEFORE PUBLIC
             ${CMAKE_CURRENT_SOURCE_DIR}/copy_default)
         target_include_directories(libtracer_copy_default_${_root} PUBLIC
-            ${CMAKE_CURRENT_SOURCE_DIR}/../include ${CMAKE_CURRENT_SOURCE_DIR}/../../links/common/include
+            ${CMAKE_CURRENT_SOURCE_DIR}/../include ${LIBTRACER_LINKS_INCLUDE_DIRS}
     ${LIBTRACER_PLATFORM_INCLUDE_DIRS})
         target_compile_definitions(libtracer_copy_default_${_root} PUBLIC
             LT_COPY_DEFAULT_ROOT=${_root})
@@ -1596,7 +1513,6 @@ if(LIBTRACER_NET_PLANE AND LIBTRACER_TRANSPORT_UDP AND LIBTRACER_TRANSPORT_WS)
     add_test(NAME transport_vertex COMMAND transport_vertex_test)
 endif()
 
-
 if(LIBTRACER_NET_PLANE AND LIBTRACER_TRANSPORT_UDP)
     # M5 — UDP transport harness (raw frame + two-node end-to-end over localhost UDP).
     add_executable(udp_test udp_test.cpp)
@@ -1646,14 +1562,14 @@ using config_t = listed_wait_config_t;
 
 }  // namespace tr::graph
 ")
-    add_library(libtracer_listed_wait STATIC ${LIBTRACER_SOURCES_CORE} ${LIBTRACER_SOURCES_LINKS_BASE}
-        ${LIBTRACER_SOURCES_POSIX_ENDPOINT} ${LIBTRACER_SOURCES_TRANSPORT_TCP}
-        ${LIBTRACER_SOURCES_TRANSPORT_UDP} ${LIBTRACER_SOURCES_WAIT_POLL}
-        ${LIBTRACER_SOURCES_SOCKET_SEND_POSIX})
+    add_library(libtracer_listed_wait STATIC ${LIBTRACER_SOURCES_CORE} ${LIBTRACER_SOURCES_LOOPBACK}
+        ${LIBTRACER_SOURCES_STATIC_THREAD} ${LIBTRACER_SOURCES_POSIX_ENDPOINT}
+        ${LIBTRACER_SOURCES_TRANSPORT_TCP} ${LIBTRACER_SOURCES_TRANSPORT_UDP}
+        ${LIBTRACER_SOURCES_WAIT_POLL} ${LIBTRACER_SOURCES_SOCKET_SEND_POSIX})
     target_include_directories(libtracer_listed_wait BEFORE PUBLIC
         ${CMAKE_CURRENT_BINARY_DIR}/listed-wait)
     target_include_directories(libtracer_listed_wait PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/../include
-        ${CMAKE_CURRENT_SOURCE_DIR}/../../links/common/include ${LIBTRACER_PLATFORM_INCLUDE_DIRS}
+        ${LIBTRACER_LINKS_INCLUDE_DIRS} ${LIBTRACER_PLATFORM_INCLUDE_DIRS}
         ${LIBTRACER_PLATFORM_PRIVATE_INCLUDE_DIRS})
     target_link_libraries(libtracer_listed_wait PUBLIC Threads::Threads)
     target_compile_features(libtracer_listed_wait PUBLIC cxx_std_23)
@@ -1682,9 +1598,12 @@ using config_t = listed_wait_config_t;
     add_test(NAME wait_poll_eintr COMMAND wait_poll_eintr_test)
     if(LIBTRACER_TRANSPORT_WS)
         # #3235: the HTTP responder's suite again on the lwIP adapter, the chip's wait.
-        target_sources(libtracer_listed_wait PRIVATE ${LIBTRACER_SOURCES_TRANSPORT_WS})
-        add_executable(http_responder_poll_test http_responder_test.cpp)
+        target_sources(libtracer_listed_wait PRIVATE ${LIBTRACER_SOURCES_TRANSPORT_WS}
+                                                     ${LIBTRACER_SOURCES_TRANSPORT_HTTP})
+        add_executable(http_responder_poll_test
+                       ${CMAKE_CURRENT_SOURCE_DIR}/../../links/ws/tests/http_responder_test.cpp)
         target_link_libraries(http_responder_poll_test PRIVATE libtracer_listed_wait)
+        target_include_directories(http_responder_poll_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
         target_link_options(http_responder_poll_test PRIVATE "-Wl,--wrap=sendmsg")
         libtracer_test_warnings(http_responder_poll_test)
         add_test(NAME http_responder_poll COMMAND http_responder_poll_test)
@@ -1703,16 +1622,6 @@ if(LIBTRACER_NET_PLANE AND LIBTRACER_TRANSPORT_TCP)
     target_link_options(tcp_test PRIVATE "-Wl,--wrap=recvmsg" "-Wl,--wrap=sendmsg")
     libtracer_test_warnings(tcp_test)
     add_test(NAME tcp COMMAND tcp_test)
-    # #2857 — a tcp dial never blocks its caller: the connect completes on the wait, a silent
-    # server is ended by the application's liveness check or a teardown, a refusal is a
-    # link-down, and a send before the connect is a counted drop. `shutdown` is wrapped so one case
-    # refuses it as lwIP does for a connect in flight.
-    add_executable(tcp_dial_nonblocking_test tcp_dial_nonblocking_test.cpp)
-    target_link_libraries(tcp_dial_nonblocking_test PRIVATE libtracer)
-    target_link_options(tcp_dial_nonblocking_test PRIVATE "-Wl,--wrap=shutdown")
-    libtracer_test_warnings(tcp_dial_nonblocking_test)
-    add_test(NAME tcp_dial_nonblocking COMMAND tcp_dial_nonblocking_test)
-    set_tests_properties(tcp_dial_nonblocking PROPERTIES TIMEOUT 60)
 endif()
 
 if(LIBTRACER_NET_PLANE AND LIBTRACER_TRANSPORT_TCP)
@@ -1724,38 +1633,6 @@ if(LIBTRACER_NET_PLANE AND LIBTRACER_TRANSPORT_TCP)
     libtracer_test_warnings(retained_send_test)
     add_test(NAME retained_send COMMAND retained_send_test)
     set_tests_properties(retained_send PROPERTIES TIMEOUT 240)
-endif()
-
-if(LIBTRACER_NET_PLANE AND LIBTRACER_TRANSPORT_TCP)
-    # #1294 — the peer-receiver seam carries an opaque per-peer HANDLE, not a name string:
-    # the POD contract (8 B, reserved-zero generation, no null arm), `peer_name` as the one
-    # bridge back to the routing plane's name, the minted-handle round trip through delivery,
-    # and the generation bump that keeps a recycled slot from inheriting a session identity.
-    add_executable(peer_handle_seam_test peer_handle_seam_test.cpp)
-    target_link_libraries(peer_handle_seam_test PRIVATE libtracer)
-    libtracer_test_warnings(peer_handle_seam_test)
-    add_test(NAME peer_handle_seam COMMAND peer_handle_seam_test)
-endif()
-
-if(LIBTRACER_TRANSPORT_TCP)
-    # #838 — the host twin of #835: a stream send into a peer that stopped reading is BOUNDED
-    # (the write mutex is held across it, so an unbounded one froze every sender on the link),
-    # the shed frame is counted, and a peer that keeps stalling — or half-takes one record — is
-    # closed with attribution instead of blocked on forever. The helper-level arms run over a
-    # socketpair whose buffers are full; the last arm drives a real tcp_transport_t against a
-    # peer that never reads, which HANGS on the pre-fix code.
-    add_executable(send_stall_test send_stall_test.cpp)
-    target_link_libraries(send_stall_test PRIVATE libtracer)
-    libtracer_test_warnings(send_stall_test)
-    add_test(NAME send_stall COMMAND send_stall_test)
-    set_tests_properties(send_stall PROPERTIES TIMEOUT 60)
-    # #3210 — a TCP server session's own replies are never shed while its reader stalls: reads
-    # start on an idle egress and complete at most two records each (the WebSocket shape).
-    add_executable(tcp_reply_backpressure_test tcp_reply_backpressure_test.cpp)
-    target_link_libraries(tcp_reply_backpressure_test PRIVATE libtracer)
-    libtracer_test_warnings(tcp_reply_backpressure_test)
-    add_test(NAME tcp_reply_backpressure COMMAND tcp_reply_backpressure_test)
-    set_tests_properties(tcp_reply_backpressure PROPERTIES TIMEOUT 120)
 endif()
 
 if(LIBTRACER_TRANSPORT_TCP AND LIBTRACER_TRANSPORT_UDP)
@@ -1826,30 +1703,9 @@ if(LIBTRACER_ANY_SOCKET_TRANSPORT)
     target_link_libraries(write_fault_class_test PRIVATE libtracer)
     libtracer_test_warnings(write_fault_class_test)
     add_test(NAME write_fault_class COMMAND write_fault_class_test)
-    # #3130 — on a real tcp link: a write refused partway through a record fails the
-    # connection (the peer reads the cut, then EOF, and nothing after it); one refused before
-    # the record's first byte costs only that record.
-    if(LIBTRACER_TRANSPORT_TCP)
-        add_executable(stream_partial_fault_test stream_partial_fault_test.cpp)
-        target_link_libraries(stream_partial_fault_test PRIVATE libtracer)
-        libtracer_test_warnings(stream_partial_fault_test)
-        add_test(NAME stream_partial_fault COMMAND stream_partial_fault_test)
-        set_tests_properties(stream_partial_fault PROPERTIES TIMEOUT 60)
-    endif()
 endif()
 
 if(LIBTRACER_TRANSPORT_WS)
-    # #54 — transport_ws server socket layer (TCP accept + RFC6455 handshake + transport_t).
-    add_executable(ws_transport_test ws_transport_test.cpp)
-    target_link_libraries(ws_transport_test PRIVATE libtracer)
-    # sendmsg wrapped to apply lwIP's rule (lwip_send_rule.hpp, #3235).
-    target_link_options(ws_transport_test PRIVATE "-Wl,--wrap=sendmsg")
-    libtracer_test_warnings(ws_transport_test)
-    add_test(NAME ws_transport COMMAND ws_transport_test)
-    # A send that waits on the parked peer hangs rather than fails (#3158 full-window checks),
-    # so a hang ends here: the test runs about 4 s plain and under 10 s under TSan with three
-    # processes per CPU.
-    set_tests_properties(ws_transport PROPERTIES TIMEOUT 60)
     # #3186 — a WebSocket session writes by its learned PAIR and falls back on NOT_FOUND.
     add_executable(ws_compact_path_test ws_compact_path_test.cpp)
     target_link_libraries(ws_compact_path_test PRIVATE libtracer)
@@ -1858,31 +1714,11 @@ if(LIBTRACER_TRANSPORT_WS)
 endif()
 
 if(LIBTRACER_TRANSPORT_WS)
-    # #872 — the WS DATA path is bounded by the injected (backend, max_frame) seam: an over-cap
-    # declared length is refused off the frame HEADER (measured against the process peak RSS, not
-    # inferred), fragments cannot sum past the cap, and backend exhaustion is counted backpressure.
-    add_executable(ws_rx_bound_test ws_rx_bound_test.cpp)
-    target_link_libraries(ws_rx_bound_test PRIVATE libtracer)
-    libtracer_test_warnings(ws_rx_bound_test)
-    add_test(NAME ws_rx_bound COMMAND ws_rx_bound_test)
     # #3154: a produced reply is never shed while its session lives; its close counts it.
     add_executable(ws_reply_backpressure_test ws_reply_backpressure_test.cpp)
     target_link_libraries(ws_reply_backpressure_test PRIVATE libtracer)
     libtracer_test_warnings(ws_reply_backpressure_test)
     add_test(NAME ws_reply_backpressure COMMAND ws_reply_backpressure_test)
-    # #2152: the raw-HTTP seam serves the application's HTTP on the WebSocket port.
-    add_executable(ws_http_seam_test ws_http_seam_test.cpp)
-    target_link_libraries(ws_http_seam_test PRIVATE libtracer)
-    libtracer_test_warnings(ws_http_seam_test)
-    add_test(NAME ws_http_seam COMMAND ws_http_seam_test)
-    # #3194: the HTTP responder on that seam: limits, streamed bodies, keep-alive.
-    add_executable(http_responder_test http_responder_test.cpp)
-    target_link_libraries(http_responder_test PRIVATE libtracer)
-    # sendmsg wrapped to apply lwIP's rule (lwip_send_rule.hpp, #3235).
-    target_link_options(http_responder_test PRIVATE "-Wl,--wrap=sendmsg")
-    libtracer_test_warnings(http_responder_test)
-    add_test(NAME http_responder COMMAND http_responder_test)
-    set_tests_properties(http_responder PROPERTIES TIMEOUT 120)
     add_executable(ws_session_auth_test ws_session_auth_test.cpp)
     target_link_libraries(ws_session_auth_test PRIVATE libtracer)
     # recvmsg and shutdown wrapped to apply lwIP's rules: no empty or null iovec entry, and a
@@ -1895,28 +1731,6 @@ if(LIBTRACER_TRANSPORT_WS)
 endif()
 
 if(LIBTRACER_TRANSPORT_WS)
-    # RFC-0028 §6.9 / §9 item 6 — the two-frame race on one socket, the guard slice 9 lands
-    # behind: two threads publish onto ONE WS peer (the client's enqueue-then-write queue, and
-    # the server's broadcast + directed doors), and every frame must arrive whole, in each
-    # thread's order, or be dropped and counted. A retained-value queued send is one partial
-    # write away from a torn frame, and nothing else here races two frames onto one socket.
-    add_executable(ws_frame_race_test ws_frame_race_test.cpp)
-    target_link_libraries(ws_frame_race_test PRIVATE libtracer)
-    libtracer_test_warnings(ws_frame_race_test)
-    add_test(NAME ws_frame_race COMMAND ws_frame_race_test)
-    set_tests_properties(ws_frame_race PROPERTIES TIMEOUT 240)
-endif()
-
-if(LIBTRACER_TRANSPORT_WS)
-    # #934 car B — the WS OPENING HANDSHAKE is bounded by an injected PRE-AUTH budget: a
-    # never-terminated Upgrade request is refused BEFORE it is buffered (measured against the
-    # process peak RSS, not inferred), the refusal is counted and closes the link, the honored
-    # budget is the configured tighten-only `max_handshake`, and a legal dribbled request still
-    # completes — the budget is the whole request, not one read of it.
-    add_executable(ws_handshake_bound_test ws_handshake_bound_test.cpp)
-    target_link_libraries(ws_handshake_bound_test PRIVATE libtracer)
-    libtracer_test_warnings(ws_handshake_bound_test)
-    add_test(NAME ws_handshake_bound COMMAND ws_handshake_bound_test)
 
     # #2857 — a ws dial never blocks its caller: the Upgrade request is the connection's first
     # frame, a send before the 101 is a counted drop, a server that never answers is ended by
@@ -1927,21 +1741,6 @@ if(LIBTRACER_TRANSPORT_WS)
     add_test(NAME ws_dial_nonblocking COMMAND ws_dial_nonblocking_test)
     set_tests_properties(ws_dial_nonblocking PROPERTIES TIMEOUT 60)
 
-    # #2305 — the client's masking-key stream is seeded from one getrandom read per dial, never
-    # from a clock: two dials from one stack frame get different first masking keys.
-    add_executable(ws_mask_seed_test ws_mask_seed_test.cpp)
-    target_link_libraries(ws_mask_seed_test PRIVATE libtracer)
-    libtracer_test_warnings(ws_mask_seed_test)
-    add_test(NAME ws_mask_seed COMMAND ws_mask_seed_test)
-
-    # #2781 — a server session's first frame (the 101) that the socket cuts short is finished
-    # on writability: the link-time wrap of send(2) lets the server's first write move one
-    # byte, and the raw client still reads the whole 101 rather than waiting for a next send.
-    add_executable(ws_first_frame_short_test ws_first_frame_short_test.cpp)
-    target_link_libraries(ws_first_frame_short_test PRIVATE libtracer)
-    target_link_options(ws_first_frame_short_test PRIVATE "-Wl,--wrap=send")
-    libtracer_test_warnings(ws_first_frame_short_test)
-    add_test(NAME ws_first_frame_short COMMAND ws_first_frame_short_test)
 endif()
 
 if(LIBTRACER_TRANSPORT_TCP AND LIBTRACER_TRANSPORT_UDP AND LIBTRACER_TRANSPORT_WS)
@@ -1988,17 +1787,6 @@ if(LIBTRACER_TRANSPORT_TCP AND LIBTRACER_TRANSPORT_WS)
     set_tests_properties(link_seam PROPERTIES TIMEOUT 120)
 endif()
 
-if(LIBTRACER_TRANSPORT_WS)
-    # #54 (interop) — standalone ws_server_transport_t harness driven by the TypeScript
-    # transport-ws interop test (a real TS TransportWs client over a live socket).
-    # Deliberately NOT an add_test(): it is a helper binary the TS test spawns (see
-    # typescript/packages/transport-ws/test/interop.test.mjs and the
-    # ws-interop CI job), so it must not run as part of the C++ ctest suite.
-    add_executable(ws_interop_server ws_interop_server.cpp)
-    target_link_libraries(ws_interop_server PRIVATE libtracer)
-    libtracer_test_warnings(ws_interop_server)
-endif()
-
 if(LIBTRACER_NET_PLANE AND LIBTRACER_TRANSPORT_WS)
     # #56 / RFC-0004 (interop) — standalone FWD-serving node harness driven by the
     # TypeScript client SDK interop test (the web-UI<->device consumer proof). A
@@ -2022,15 +1810,6 @@ if(LIBTRACER_NET_PLANE)
     target_link_libraries(mesh_node PRIVATE libtracer)
     libtracer_test_warnings(mesh_node)
 endif()
-
-# #60 (hardening) — ws frame-decoder differential-fuzz harness. Reads one hex
-# frame per stdin line and prints a canonical decode result (OK/NEED_MORE/ERR),
-# byte-identical to the TS twin (transport-ws/fuzz/decode_harness.mjs), so
-# conformance/ws_diff_fuzz.py can diff the two decoders. Like
-# ws_interop_server it is a helper binary the driver spawns, NOT an add_test().
-add_executable(ws_fuzz_harness ws_fuzz_harness.cpp)
-target_link_libraries(ws_fuzz_harness PRIVATE libtracer)
-libtracer_test_warnings(ws_fuzz_harness)
 
 # M2 — the substrate harness's second build (`substrate_no_atomic`) is gone with the
 # LIBTRACER_NO_ATOMIC macro (#1722): the refcount's guarded binding is a template parameter
@@ -2181,19 +1960,6 @@ add_test(NAME spin_pool_guard COMMAND ${CMAKE_COMMAND}
          -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/spin_pool_guard.cmake)
 
 if(LIBTRACER_NET_PLANE AND LIBTRACER_TRANSPORT_TCP)
-    # #1223 step 2 — an accepted slot_server_t session's identity anchor: a real
-    # tcp_server_transport_t, real dialled sockets, and the two hazards the shape had to clear
-    # (unaddressable below the mount; :children[] untouched). Real threads ⇒ built under TSan.
-    add_executable(session_anchor_test session_anchor_test.cpp)
-    target_link_libraries(session_anchor_test PRIVATE libtracer)
-    libtracer_test_warnings(session_anchor_test)
-    add_test(NAME session_anchor COMMAND session_anchor_test)
-    # A reused session slot gets a fresh name, so a forwarded subscription the previous session
-    # made is refused and reaped instead of reaching the new occupant. Real sockets on A.
-    add_executable(slot_reuse_reaps_forwarded_sub_test slot_reuse_reaps_forwarded_sub_test.cpp)
-    target_link_libraries(slot_reuse_reaps_forwarded_sub_test PRIVATE libtracer)
-    libtracer_test_warnings(slot_reuse_reaps_forwarded_sub_test)
-    add_test(NAME slot_reuse_reaps_forwarded_sub COMMAND slot_reuse_reaps_forwarded_sub_test)
     # A forwarded WRITE through a mount — bus or point-to-point — is authorized at the mount's
     # connection vertex: real TCP sessions under a restrictive `:acl`, each refusal paired with
     # the identical admitted frame.
@@ -2286,124 +2052,6 @@ if(LIBTRACER_NET_PLANE AND (LIBTRACER_TRANSPORT_TCP OR LIBTRACER_TRANSPORT_WS))
     set_tests_properties(peer_push_tenancy PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE)
 endif()
 
-# The `bus` CTest LABEL — the tests that need the ADR-0044 bus module PRESENT (#375
-# deliverable 3), so a `kBusLinks = false` build can deselect them with `ctest -LE bus`.
-#
-# It is a label rather than a set of in-test `if constexpr` skips because the fact it records
-# is a property of the TARGET, not of a case: each executable below either constructs a
-# peer-named listener or wires a multi-peer link into the routing plane. Stating it here keeps it in ONE diffable place and makes it self-correcting:
-# a new bus-dependent test that forgets the label reds the bus-closed leg rather than passing
-# silently — which is the failure direction a deselection list is allowed to have.
-#
-# The converse is deliberate and belongs here so it is not "fixed" by a later reader:
-# `link_token_carry` is NOT on this list even though one of its eight cases drives a census bus.
-# There the bus dependence really is a property of a CASE — the other seven are tier-blind and one
-# of them IS the FLAT tier, the shape a bus-closed node actually runs — so that one case gates
-# itself on `tr::net::kBusLinks` in the test's `main` and PRINTS its skip. Labelling the target
-# instead would deselect the carry from the only configuration that ships without a bus.
-#
-# `if(TEST ...)` because the set is module-gated above: a build without CAN, without the net
-# plane, or without cpp/integrations/esp-idf/ present registers only a subset.
-set(LIBTRACER_BUS_TESTS
-    child_rx_churn
-    collect
-    edge_eviction
-    fwd_flatten_backend
-    mount_hop_acl
-    mount_routing
-    mount_shape_flip
-    orchestrate_depart
-    pair_hop_acl
-    peer_handle_seam
-    send_stall
-    server_broadcast_unlocked
-    session_anchor
-    slot_reuse_reaps_forwarded_sub
-    tcp
-    transport_can
-    transport_can_peers
-    transport_vertex
-    write_ctx
-    ws_reply_backpressure
-    ws_transport)
-foreach(_libtracer_bus_test IN LISTS LIBTRACER_BUS_TESTS)
-    if(TEST ${_libtracer_bus_test})
-        set_property(TEST ${_libtracer_bus_test} APPEND PROPERTY LABELS bus)
-    endif()
-endforeach()
-
-# The suites above that SEGFAULTED rather than failed under `kBusLinks = false` (#1438). The
-# label already deselects them; this is about what happens to someone who runs the closed build
-# WITHOUT the label filter, which used to be five crashes. Each of these now states a skip from
-# its own `main` (tr::testing::skipped) and exits 77, which this property is what makes CTest
-# read as `Skipped` rather than as a failure. 77 is the autotools convention CTest documents and
-# `tr::testing::kSkipExitCode` is the single spelling of it on the C++ side — change both
-# together. Only these five: the remaining `bus` suites already fail CLEANLY on that build,
-# which is an acceptable answer for a test whose subject was compiled out, and converting all of
-# them would be a much larger diff for no additional safety.
-set(LIBTRACER_BUS_SKIPPABLE_TESTS edge_eviction send_stall session_anchor tcp ws_transport
-    mount_hop_acl pair_hop_acl slot_reuse_reaps_forwarded_sub server_broadcast_unlocked)
-foreach(_libtracer_bus_test IN LISTS LIBTRACER_BUS_SKIPPABLE_TESTS)
-    if(TEST ${_libtracer_bus_test})
-        set_property(TEST ${_libtracer_bus_test} PROPERTY SKIP_RETURN_CODE 77)
-    endif()
-endforeach()
-
-# The suites whose SUBJECT is the RFC-0014 S5 link-liveness engine (#1470). On a
-# `kSelfHealLinks = false` build the engine is not in the image and
-# `register_transport_type` refuses their `self_heal_dial` kind, so neither can do anything
-# but crash or fail about a module the binary was never built with. Both state a skip from
-# their own `main` (tr::testing::skipped) and exit 77; the label is the primary deselection
-# (`ctest -LE selfheal`) and the property is what makes CTest read the exit as `Skipped` for
-# anyone who runs them anyway. Same two-part shape as the `bus` block above, and 77 must stay
-# in step with `tr::testing::kSkipExitCode`.
-set(LIBTRACER_SELF_HEAL_TESTS link_liveness net_lock_order)
-foreach(_libtracer_sh_test IN LISTS LIBTRACER_SELF_HEAL_TESTS)
-    if(TEST ${_libtracer_sh_test})
-        set_property(TEST ${_libtracer_sh_test} APPEND PROPERTY LABELS selfheal)
-        set_property(TEST ${_libtracer_sh_test} PROPERTY SKIP_RETURN_CODE 77)
-    endif()
-endforeach()
-
-# The other half of the refusal (#375 deliverable 3): `transport_can.cpp`'s
-# `static_assert(kBusLinks, ...)`. A rejection is not observable from a compiled binary — by the
-# time a test runs, the TU that should have been rejected has already compiled — so the check
-# drives the compiler over the REAL TU under both bindings, exactly as the #1158 spin-pool guard
-# does. Gated on the CAN module because that is the option whose combination with `kBusLinks =
-# false` is the contradiction; the bus-closed CI leg turns CAN off and so never reaches it, which
-# is precisely why this guard has to exist separately. The ALLOWED arm binds the test preset
-# (tests/instrumented, `kBusLinks = true`), the FORBIDDEN arm the fragment written here — both
-# explicit, because the stock default has been `false` since #1670.
-if(LIBTRACER_TRANSPORT_CAN)
-    file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/bus-closed/libtracer/config_override.hpp
-"/**
- * @file
- * @brief GENERATED test fixture — the ADR-0044 bus module closed out (#375 deliverable 3).
- */
-#pragma once
-
-namespace tr::graph {
-
-/** @brief The defaults, with no peer-named links at all (a point-to-point node). */
-struct bus_closed_config_t : default_config_t {
-    static constexpr bool kBusLinks = false;
-};
-
-using config_t = bus_closed_config_t;
-
-}  // namespace tr::graph
-")
-    add_test(NAME bus_can_guard COMMAND ${CMAKE_COMMAND}
-             -DLT_CXX=${CMAKE_CXX_COMPILER}
-             -DLT_CORE_INCLUDE=${CMAKE_CURRENT_SOURCE_DIR}/../include
-         "-DLT_PLATFORM_FLAGS=${LT_PLATFORM_FLAGS}"
-             -DLT_LINKS_COMMON_INCLUDE=${CMAKE_CURRENT_SOURCE_DIR}/../../links/common/include
-             -DLT_BUS_OPEN_INCLUDE=${CMAKE_CURRENT_SOURCE_DIR}/instrumented
-             -DLT_BUS_CLOSED_INCLUDE=${CMAKE_CURRENT_BINARY_DIR}/bus-closed
-             -DLT_PROBE=${CMAKE_CURRENT_SOURCE_DIR}/../src/transport_can.cpp
-             -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/bus_can_guard.cmake)
-endif()
-
 # #1720 — the transport headers (CAN, QUIC, WebTransport, the self-heal engine) name their
 # factory through the transport_factory.hpp leaf and must not parse graph.hpp or vertex.hpp.
 # Header-only, so it runs whether or not those modules are built here.
@@ -2411,7 +2059,7 @@ add_test(NAME transport_include_guard COMMAND ${CMAKE_COMMAND}
          -DLT_CXX=${CMAKE_CXX_COMPILER}
          -DLT_CORE_INCLUDE=${CMAKE_CURRENT_SOURCE_DIR}/../include
          "-DLT_PLATFORM_FLAGS=${LT_PLATFORM_FLAGS}"
-         -DLT_LINKS_COMMON_INCLUDE=${CMAKE_CURRENT_SOURCE_DIR}/../../links/common/include
+         "-DLT_LINKS_FLAGS=${LT_LINKS_FLAGS}"
          -DLT_WORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/transport-include-guard
          -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/transport_include_guard.cmake)
 
@@ -2629,7 +2277,7 @@ set_tests_properties(config_binding PROPERTIES LABELS core)
 add_test(NAME reclaim_local_refused
          COMMAND ${CMAKE_CXX_COMPILER} -std=c++23 -fsyntax-only
                  -I${CMAKE_CURRENT_SOURCE_DIR}/fixtures/reclaim-local-refused
-                 -I${PROJECT_SOURCE_DIR}/include -I${PROJECT_SOURCE_DIR}/../links/common/include
+                 -I${PROJECT_SOURCE_DIR}/include ${_lt_links_include_flags}
                  ${_lt_platform_include_flags} ${CMAKE_CURRENT_SOURCE_DIR}/reclaim_local_refused.cpp)
 set_tests_properties(reclaim_local_refused PROPERTIES
                      PASS_REGULAR_EXPRESSION "reclaim_local_t is withdrawn \\(#2127")
@@ -2713,68 +2361,181 @@ target_link_libraries(edge_slot_table_test PRIVATE libtracer)
 libtracer_test_warnings(edge_slot_table_test)
 add_test(NAME edge_slot_table COMMAND edge_slot_table_test)
 
-# #2448 — the timing-sensitive suites run alone under `ctest -j`. CI's PR and landing legs
-# run ctest in parallel (core-ci.yml, CTEST_PARALLEL_LEVEL); these suites spend real
-# sleeps, poll loops or socket timeouts (the CI time audit's sleep/poll list) or have
-# failed timeout-shaped under load before (ws_frame_race, #2027), so a crowded runner would
-# stretch the waits they measure. RUN_SERIAL keeps them off a loaded machine; every other
-# test still runs beside its neighbours. Appended here, not beside each add_test, so the
-# list is one place; `if(TEST)` skips a suite a configuration does not build.
-foreach(_serial IN ITEMS
-        send_stall                  # SO_SNDTIMEO send bounds, 200 ms sleeps, 10 ms poll loop
-        transport_alloc_softfail    # 15 real sleeps (200 ms and 150 ms)
-        tcp                         # 16 real sleeps, 2 s receive budgets
-        ws_transport                # 50 / 20 ms sleeps, deadline waits
-        udp                         # 150 ms sleep, 3 s drop-count deadlines
-        ws_frame_race               # failed at ~92 s under TSan three times in Oct (#2027)
-        egress                      # wall-clock bound: two sends past a stuck writer < 50 ms
-        frozen_peer                 # 200 ms sleeps, then asserts the poll thread kept up
-        server_broadcast_unlocked   # client reads under a 300 ms SO_RCVTIMEO
-)
-    if(TEST ${_serial})
-        set_tests_properties(${_serial} PROPERTIES RUN_SERIAL TRUE)
-    endif()
-endforeach()
-
-# #2990: every test above can find the conformance vectors (test_vectors.hpp). APPEND, so a
-# test's own ENVIRONMENT (the LSAN_OPTIONS above) is kept.
-get_property(_lt_tests DIRECTORY PROPERTY TESTS)
-set_property(TEST ${_lt_tests} APPEND PROPERTY ENVIRONMENT
-    "LIBTRACER_VECTORS_DIR=${LIBTRACER_VECTORS_DIR}")
-
-# #3024: the Noise suites, derived rather than listed. Every test executable in this directory
-# that links `libtracer_noise` joins the `noise_suites` build target and its test gets the
-# `noise` ctest label, so the crypto legs (core-ci `build-test-noise`) build and run exactly
-# these with `--target noise_suites` and `ctest -L '^noise$'`. A suite that gains a Noise
-# variant is covered by its link line alone. Its test is found by name, `<test>_test` or
-# `<test>_runner`; a Noise-linked executable with no such test stops the configure.
-if(TARGET libtracer_noise)
-    add_custom_target(noise_suites)
-    get_property(_libtracer_tests DIRECTORY PROPERTY TESTS)
-    get_property(_libtracer_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
-    foreach(_target IN LISTS _libtracer_targets)
-        get_target_property(_type ${_target} TYPE)
-        if(NOT _type STREQUAL "EXECUTABLE")
-            continue()
-        endif()
-        get_target_property(_libs ${_target} LINK_LIBRARIES)
-        if(NOT "libtracer_noise" IN_LIST _libs)
-            continue()
-        endif()
-        add_dependencies(noise_suites ${_target})
-        set(_labelled FALSE)
-        foreach(_test IN LISTS _libtracer_tests)
-            if(_target STREQUAL "${_test}_test" OR _target STREQUAL "${_test}_runner")
-                set_property(TEST ${_test} APPEND PROPERTY LABELS noise)
-                set(_labelled TRUE)
-            endif()
-        endforeach()
-        if(NOT _labelled)
-            message(FATAL_ERROR "${_target} links libtracer_noise but no test runs it as "
-                                "<test>_test or <test>_runner, so the crypto legs would skip it")
+# The properties a test carries by NAME, whichever folder declares it (#3254): the `bus` and
+# `selfheal` labels and skip codes, RUN_SERIAL for the timing-sensitive suites, the conformance
+# vectors' path, and the `noise` label. A test moves with its module (cpp/links/<module>/tests),
+# so every test folder calls this once, after its last test and before
+# libtracer_default_test_timeouts(); set_tests_properties reaches only the calling folder's tests.
+function(libtracer_test_dir_properties)
+    # The `bus` CTest LABEL — the tests that need the ADR-0044 bus module PRESENT (#375
+    # deliverable 3), so a `kBusLinks = false` build can deselect them with `ctest -LE bus`.
+    #
+    # It is a label rather than a set of in-test `if constexpr` skips because the fact it records
+    # is a property of the TARGET, not of a case: each executable below either constructs a
+    # peer-named listener or wires a multi-peer link into the routing plane. Stating it here keeps it in ONE diffable place and makes it self-correcting:
+    # a new bus-dependent test that forgets the label reds the bus-closed leg rather than passing
+    # silently — which is the failure direction a deselection list is allowed to have.
+    #
+    # The converse is deliberate and belongs here so it is not "fixed" by a later reader:
+    # `link_token_carry` is NOT on this list even though one of its eight cases drives a census bus.
+    # There the bus dependence really is a property of a CASE — the other seven are tier-blind and one
+    # of them IS the FLAT tier, the shape a bus-closed node actually runs — so that one case gates
+    # itself on `tr::net::kBusLinks` in the test's `main` and PRINTS its skip. Labelling the target
+    # instead would deselect the carry from the only configuration that ships without a bus.
+    #
+    # `if(TEST ...)` because the set is module-gated and spread over the test folders: a build
+    # without CAN, without the net plane, or without cpp/integrations/esp-idf/ present registers
+    # only a subset, and a folder declares only its own module's tests.
+    set(LIBTRACER_BUS_TESTS
+        child_rx_churn
+        collect
+        edge_eviction
+        fwd_flatten_backend
+        mount_hop_acl
+        mount_routing
+        mount_shape_flip
+        orchestrate_depart
+        pair_hop_acl
+        peer_handle_seam
+        send_stall
+        server_broadcast_unlocked
+        session_anchor
+        slot_reuse_reaps_forwarded_sub
+        tcp
+        transport_can
+        transport_can_peers
+        transport_vertex
+        write_ctx
+        ws_reply_backpressure
+        ws_transport)
+    foreach(_libtracer_bus_test IN LISTS LIBTRACER_BUS_TESTS)
+        if(TEST ${_libtracer_bus_test})
+            set_property(TEST ${_libtracer_bus_test} APPEND PROPERTY LABELS bus)
         endif()
     endforeach()
-endif()
+
+    # The suites above that SEGFAULTED rather than failed under `kBusLinks = false` (#1438). The
+    # label already deselects them; this is about what happens to someone who runs the closed build
+    # WITHOUT the label filter, which used to be five crashes. Each of these now states a skip from
+    # its own `main` (tr::testing::skipped) and exits 77, which this property is what makes CTest
+    # read as `Skipped` rather than as a failure. 77 is the autotools convention CTest documents and
+    # `tr::testing::kSkipExitCode` is the single spelling of it on the C++ side — change both
+    # together. Only these five: the remaining `bus` suites already fail CLEANLY on that build,
+    # which is an acceptable answer for a test whose subject was compiled out, and converting all of
+    # them would be a much larger diff for no additional safety.
+    set(LIBTRACER_BUS_SKIPPABLE_TESTS edge_eviction send_stall session_anchor tcp ws_transport
+        mount_hop_acl pair_hop_acl slot_reuse_reaps_forwarded_sub server_broadcast_unlocked)
+    foreach(_libtracer_bus_test IN LISTS LIBTRACER_BUS_SKIPPABLE_TESTS)
+        if(TEST ${_libtracer_bus_test})
+            set_property(TEST ${_libtracer_bus_test} PROPERTY SKIP_RETURN_CODE 77)
+        endif()
+    endforeach()
+
+    # The suites whose SUBJECT is the RFC-0014 S5 link-liveness engine (#1470). On a
+    # `kSelfHealLinks = false` build the engine is not in the image and
+    # `register_transport_type` refuses their `self_heal_dial` kind, so neither can do anything
+    # but crash or fail about a module the binary was never built with. Both state a skip from
+    # their own `main` (tr::testing::skipped) and exit 77; the label is the primary deselection
+    # (`ctest -LE selfheal`) and the property is what makes CTest read the exit as `Skipped` for
+    # anyone who runs them anyway. Same two-part shape as the `bus` block above, and 77 must stay
+    # in step with `tr::testing::kSkipExitCode`.
+    set(LIBTRACER_SELF_HEAL_TESTS link_liveness net_lock_order)
+    foreach(_libtracer_sh_test IN LISTS LIBTRACER_SELF_HEAL_TESTS)
+        if(TEST ${_libtracer_sh_test})
+            set_property(TEST ${_libtracer_sh_test} APPEND PROPERTY LABELS selfheal)
+            set_property(TEST ${_libtracer_sh_test} PROPERTY SKIP_RETURN_CODE 77)
+        endif()
+    endforeach()
+
+    # #2448 — the timing-sensitive suites run alone under `ctest -j`. CI's PR and landing legs
+    # run ctest in parallel (core-ci.yml, CTEST_PARALLEL_LEVEL); these suites spend real
+    # sleeps, poll loops or socket timeouts (the CI time audit's sleep/poll list) or have
+    # failed timeout-shaped under load before (ws_frame_race, #2027), so a crowded runner would
+    # stretch the waits they measure. RUN_SERIAL keeps them off a loaded machine; every other
+    # test still runs beside its neighbours. Appended here, not beside each add_test, so the
+    # list is one place; `if(TEST)` skips a suite a configuration does not build.
+    foreach(_serial IN ITEMS
+            send_stall                  # SO_SNDTIMEO send bounds, 200 ms sleeps, 10 ms poll loop
+            transport_alloc_softfail    # 15 real sleeps (200 ms and 150 ms)
+            tcp                         # 16 real sleeps, 2 s receive budgets
+            ws_transport                # 50 / 20 ms sleeps, deadline waits
+            udp                         # 150 ms sleep, 3 s drop-count deadlines
+            ws_frame_race               # failed at ~92 s under TSan three times in Oct (#2027)
+            egress                      # wall-clock bound: two sends past a stuck writer < 50 ms
+            frozen_peer                 # 200 ms sleeps, then asserts the poll thread kept up
+            server_broadcast_unlocked   # client reads under a 300 ms SO_RCVTIMEO
+    )
+        if(TEST ${_serial})
+            set_tests_properties(${_serial} PROPERTIES RUN_SERIAL TRUE)
+        endif()
+    endforeach()
+
+    # #2990: every test can find the conformance vectors (test_vectors.hpp). APPEND, so a
+    # test's own ENVIRONMENT (an LSAN_OPTIONS of its own) is kept.
+    get_property(_lt_tests DIRECTORY PROPERTY TESTS)
+    if(_lt_tests)
+        set_property(TEST ${_lt_tests} APPEND PROPERTY ENVIRONMENT
+            "LIBTRACER_VECTORS_DIR=${LIBTRACER_VECTORS_DIR}")
+    endif()
+
+    # #3024: the Noise suites, derived rather than listed. Every test executable in the calling
+    # directory that links `libtracer_noise` joins the `noise_suites` build target and its test
+    # gets the `noise` ctest label, so the crypto legs (core-ci `build-test-noise`) build and run exactly
+    # these with `--target noise_suites` and `ctest -L '^noise$'`. A suite that gains a Noise
+    # variant is covered by its link line alone. Its test is found by name, `<test>_test` or
+    # `<test>_runner`; a Noise-linked executable with no such test stops the configure.
+    if(TARGET libtracer_noise)
+        if(NOT TARGET noise_suites)
+            add_custom_target(noise_suites)
+        endif()
+        get_property(_libtracer_tests DIRECTORY PROPERTY TESTS)
+        get_property(_libtracer_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
+        foreach(_target IN LISTS _libtracer_targets)
+            get_target_property(_type ${_target} TYPE)
+            if(NOT _type STREQUAL "EXECUTABLE")
+                continue()
+            endif()
+            get_target_property(_libs ${_target} LINK_LIBRARIES)
+            if(NOT "libtracer_noise" IN_LIST _libs)
+                continue()
+            endif()
+            add_dependencies(noise_suites ${_target})
+            set(_labelled FALSE)
+            foreach(_test IN LISTS _libtracer_tests)
+                if(_target STREQUAL "${_test}_test" OR _target STREQUAL "${_test}_runner")
+                    set_property(TEST ${_test} APPEND PROPERTY LABELS noise)
+                    set(_labelled TRUE)
+                endif()
+            endforeach()
+            if(NOT _labelled)
+                message(FATAL_ERROR "${_target} links libtracer_noise but no test runs it as "
+                                    "<test>_test or <test>_runner, so the crypto legs would skip it")
+            endif()
+        endforeach()
+    endif()
+endfunction()
+libtracer_test_dir_properties()
+
+# libtracer_link_module_tests(<module>): finish a link module's test folder (#3254),
+# cpp/links/<module>/tests, after its last test. Every executable there takes this folder's
+# shared test helpers (test_support.hpp, lwip_send_rule.hpp, ...) and joins the aggregate
+# `libtracer_<module>_tests`, every test carries the ctest label <module>, and the folder gets the
+# by-name properties above and the default TIMEOUT. So `cmake --build <dir> --target
+# libtracer_<module>_tests` builds the module, what it links and its tests alone, and
+# `ctest -L <module>` runs them: how CI proves a link module builds and passes on its own.
+function(libtracer_link_module_tests module)
+    get_property(_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
+    get_property(_tests DIRECTORY PROPERTY TESTS)
+    foreach(_target IN LISTS _targets)
+        target_include_directories(${_target} PRIVATE ${PROJECT_SOURCE_DIR}/tests)
+    endforeach()
+    if(_tests)
+        set_property(TEST ${_tests} APPEND PROPERTY LABELS ${module})
+    endif()
+    add_custom_target(libtracer_${module}_tests DEPENDS ${_targets})
+    libtracer_test_dir_properties()
+    libtracer_default_test_timeouts()
+endfunction()
 
 # The core module's own tests (#3251): every test executable that links `libtracer_core` and
 # not the library around it. `cmake --build <dir> --target libtracer_core_tests` builds core and

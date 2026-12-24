@@ -46,7 +46,7 @@
 #include "libtracer/core/mem_borrowed.hpp"
 #include "libtracer/core/rope.hpp"
 #include "libtracer/core/tlv_emit.hpp"
-#include "libtracer/transport_udp.hpp"
+#include "libtracer/udp/transport_udp.hpp"
 #include "link_harness.hpp"
 
 #if defined(LIBTRACER_BENCH_NOISE_LINK)
@@ -56,7 +56,7 @@
 #include <cstring>
 #include <string_view>
 
-#include "libtracer/transport_noise.hpp"  // #2073
+#include "libtracer/noise/transport_noise.hpp"  // #2073
 #endif
 
 namespace {

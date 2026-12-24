@@ -61,9 +61,9 @@
 #include "libtracer/core/rope.hpp"
 #include "libtracer/core/tlv_emit.hpp"
 #include "libtracer/core/transport.hpp"
+#include "libtracer/tcp/transport_tcp.hpp"
 #include "libtracer/tracer.hpp"
-#include "libtracer/transport_tcp.hpp"
-#include "libtracer/transport_udp.hpp"
+#include "libtracer/udp/transport_udp.hpp"
 
 namespace {
 

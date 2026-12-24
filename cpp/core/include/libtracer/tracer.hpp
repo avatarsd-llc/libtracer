@@ -38,5 +38,5 @@
 #include "libtracer/core/vertex.hpp"
 #include "libtracer/core/view.hpp"
 #include "libtracer/loopback.hpp"
-#include "libtracer/transport_tcp.hpp"
-#include "libtracer/transport_udp.hpp"
+#include "libtracer/tcp/transport_tcp.hpp"
+#include "libtracer/udp/transport_udp.hpp"

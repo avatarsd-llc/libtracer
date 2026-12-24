@@ -365,7 +365,7 @@ identifier, or an error flag, so the ingress rule has nothing to judge.)
   everywhere else, keeping sanitizer and non-Linux builds clean. Concurrency mirrors
   `transport_ws`: serialized writes, the fd reset under the write lock before close,
   a bounded receive timeout polling the stop flag, destructor does stop→join→close.
-- An **in-memory fake link** (in `cpp/core/tests/transport_can_test.cpp`) pairs two
+- An **in-memory fake link** (in `cpp/links/can/tests/transport_can_test.cpp`) pairs two
   transports on one bus with no syscalls — this is what makes the binding fully
   testable in a plain container with no `vcan` module.
 
@@ -661,7 +661,7 @@ reply completion at the `op_resolver_t` terminus, which resolves synchronously.
 
 ### Test surface
 
-- **Docker-local, no kernel CAN** — `cpp/core/tests/transport_can_test.cpp` pairs two
+- **Docker-local, no kernel CAN** — `cpp/links/can/tests/transport_can_test.cpp` pairs two
   transports over the in-memory fake link and asserts a multi-CAN-frame TLV round-trips
   byte-exact (classic **and** CAN-FD), advertise/map learning works, FD DLC padding is
   correct yet trimmed away, and the lifecycle is clean.
@@ -669,7 +669,7 @@ reply completion at the `op_resolver_t` terminus, which resolves synchronously.
   link: `:children[]` synthesizes exactly the audible peers, no peer vertex is created,
   and a directed group reaches its target while a bystander delivers nothing. Both run
   under the sanitizer builds.
-- **Real `vcan0`** — `cpp/core/tests/transport_can_vcan_test.cpp` drives two
+- **Real `vcan0`** — `cpp/links/can/tests/transport_can_vcan_test.cpp` drives two
   `socketcan_link_t` over a kernel virtual-CAN device and asserts a byte-exact frame
   each way, and carries the seam-rule vectors that need a real socket to exist: a bare
   `CAN_RAW` adversary injects an RTR frame and an 11-bit standard frame alongside one
@@ -681,7 +681,7 @@ reply completion at the `op_resolver_t` terminus, which resolves synchronously.
   truncated frame would be witnessed under its own id). It **self-skips** when
   `vcan0` cannot bind, so the required gates never depend on kernel CAN; the dedicated
   **`can-vcan-e2e`** workflow runs it where the socket path is real. ctest runs it
-  through `cpp/core/tests/vcan_private_ns.sh`, which gives each run its own `vcan0` in a
+  through `cpp/links/can/tests/vcan_private_ns.sh`, which gives each run its own `vcan0` in a
   fresh unprivileged user and network namespace (#2523): the enumeration and bystander
   checks count every node on the bus, so two runs on one host must never share one.
 

@@ -222,8 +222,8 @@ Rules that follow:
 - **Size the pool from the transport, not from hope.** `udp_transport_t` sizes RX
   segments to `min(64 KiB, backend->max_segment_size())`, and to one byte past the link's
   `max_frame` within that; unset, `max_frame` is one MTU (`kDefaultMaxFrame = 1472`, #2132)
-  (`cpp/core/src/transport_udp.cpp:const std::size_t rx_cap =`; `kMaxDatagram = 65536` at
-  `cpp/core/include/libtracer/transport_udp.hpp:udp_transport_t::kMaxDatagram`). Give the pool MTU-sized slots and
+  (`cpp/links/udp/src/transport_udp.cpp:const std::size_t rx_cap =`; `kMaxDatagram = 65536` at
+  `cpp/links/udp/include/libtracer/udp/transport_udp.hpp:udp_transport_t::kMaxDatagram`). Give the pool MTU-sized slots and
   datagrams arrive without a 64 KiB scratch buffer on a small thread stack.
 
 ## 2. Role composition and the transport RAM lever
@@ -339,7 +339,7 @@ without the project-side symbol, the line is inert.
 - **Egress is gather, not copy.** The rope-to-wire path lowers to an iovec `sendmsg`
   (`cpp/platform/blocks/posix-sockets/src/posix_endpoint.cpp:stream_endpoint_t::write_all_iov`,
   written by `cpp/platform/blocks/lwip-sockets/src/socket_send_lwip.cpp:socket_send` on a
-  chip; the TCP assembly is at `cpp/core/src/transport_tcp.cpp:prefixed_iov_t`). lwIP provides
+  chip; the TCP assembly is at `cpp/links/tcp/src/transport_tcp.cpp:prefixed_iov_t`). lwIP provides
   `sendmsg`, but takes only the flags `MSG_DONTWAIT` and `MSG_MORE`, so the chip's socket write
   passes no other. Do not flatten payloads before send; the only legitimate flatten is a
   substrate boundary DMA cannot span.

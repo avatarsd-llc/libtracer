@@ -95,10 +95,10 @@
 #include "libtracer/core/fwd_router.hpp"
 #include "libtracer/core/mem_poly_ptr.hpp"
 #include "libtracer/core/tlv_emit.hpp"
+#include "libtracer/tcp/transport_tcp.hpp"
 #include "libtracer/tracer.hpp"
-#include "libtracer/transport_tcp.hpp"
-#include "libtracer/transport_udp.hpp"
-#include "libtracer/transport_ws.hpp"
+#include "libtracer/udp/transport_udp.hpp"
+#include "libtracer/ws/transport_ws.hpp"
 
 extern char** environ;
 

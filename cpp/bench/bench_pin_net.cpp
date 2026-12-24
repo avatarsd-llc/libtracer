@@ -69,7 +69,7 @@
 #include "libtracer/core/mem_pool.hpp"
 #include "libtracer/core/tlv_emit.hpp"
 #include "libtracer/tracer.hpp"
-#include "libtracer/transport_udp.hpp"
+#include "libtracer/udp/transport_udp.hpp"
 
 using namespace std::chrono_literals;
 

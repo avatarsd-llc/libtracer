@@ -27,13 +27,13 @@
 #include <thread>
 #include <vector>
 
-#include "libtracer/builtin_transports.hpp"
+#include "libtracer/common/builtin_transports.hpp"
 #include "libtracer/common/conn_spec.hpp"
 #include "libtracer/platform/wait.hpp"
+#include "libtracer/tcp/transport_tcp.hpp"
 #include "libtracer/tracer.hpp"
-#include "libtracer/transport_tcp.hpp"
-#include "libtracer/transport_udp.hpp"
-#include "libtracer/transport_ws.hpp"
+#include "libtracer/udp/transport_udp.hpp"
+#include "libtracer/ws/transport_ws.hpp"
 #include "transport_vertex_test_access.hpp"
 
 namespace {

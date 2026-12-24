@@ -49,12 +49,12 @@
 #include <thread>
 #include <utility>
 
-#include "libtracer/builtin_transports.hpp"
+#include "libtracer/common/builtin_transports.hpp"
 #include "libtracer/common/conn_spec.hpp"
 #include "libtracer/core/mem_slab_pool.hpp"
 #include "libtracer/core/mem_source_backend.hpp"
 #include "libtracer/tracer.hpp"
-#include "libtracer/transport_ws.hpp"
+#include "libtracer/ws/transport_ws.hpp"
 #include "transport_vertex_test_access.hpp"
 
 /** @brief Global nothrow `operator new` calls: the heap source's draws (see the file note). */

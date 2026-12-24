@@ -60,7 +60,7 @@
       "ccn": [
         17
       ],
-      "file": "cpp/core/src/transport_can.cpp"
+      "file": "cpp/links/can/src/transport_can.cpp"
     },
     "tr::net::classify_write_fault": {
       "ccn": [

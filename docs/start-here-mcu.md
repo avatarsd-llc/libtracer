@@ -41,6 +41,7 @@ node does not use:
 | --- | --- | --- |
 | `LIBTRACER_NET_PLANE` | `ON` | off for a node that only talks in-process |
 | `LIBTRACER_TRANSPORT_TCP`, `_UDP`, `_WS` | `ON` | keep only the transport the node uses |
+| `LIBTRACER_TRANSPORT_HTTP` | `ON` | off unless the node serves HTTP; `_WS` needs it on |
 | `LIBTRACER_TRANSPORT_CAN` | `OFF` | on for a CAN node; it needs `kBusLinks = true` in the fragment |
 | `LIBTRACER_SELF_HEAL_LINKS` | `OFF` | leave off unless the node needs the link-liveness engine; it also needs `kSelfHealLinks = true` |
 | `LIBTRACER_WITH_QUIC` | `OFF` | leave off: QUIC needs msquic, a host library |
