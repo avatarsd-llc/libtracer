@@ -750,6 +750,11 @@ the creator door by calling `attach(child_key)`.
 :members:
 ```
 
+```{doxygenstruct} tr::graph::acl_merge_t
+:project: libtracer
+:members:
+```
+
 ```{doxygenenum} tr::graph::emission_mode_t
 :project: libtracer
 ```
