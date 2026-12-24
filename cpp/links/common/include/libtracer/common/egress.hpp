@@ -150,13 +150,36 @@ inline constexpr std::uint16_t kEgressControlDepth = 11;
  * @endcode
  *
  * It covers the writes the thread itself makes, through a link's direct write or as the
- * writer that drains frames other senders left waiting. It is `MSG_MORE` on each of them; a
- * socket layer without the flag writes them as they are. The first write the thread makes to
- * the socket with no hint alive sends what the socket holds. Held bytes wait in the socket's
- * own send queue, not in a library buffer, and nothing here reads a clock: a burst whose last
- * write does not reach a socket the burst wrote to leaves that socket's held bytes to the
- * socket layer, which on Linux sends them within its retransmission timeout. So a burst ends
- * with a write to the same subscribers, outside the hint.
+ * writer that drains frames other senders left waiting. It is `MSG_MORE` on each of them. The
+ * first write the thread makes to the socket with no hint alive sends what the socket holds.
+ * Held bytes wait in the socket's own send queue, not in a library buffer, and nothing here
+ * reads a clock.
+ *
+ * **A burst ends with an unhinted write to the same sockets.** Bytes a hinted write left held
+ * go out with the next write to that socket made outside the hint, so the last frame of a
+ * burst is written with no hint alive, to every subscriber the burst reached:
+ *
+ * @code
+ * {
+ *     const tr::net::more_follows_t more;  // frames 0 .. n-2: held
+ *     for (std::size_t i = 0; i + 1 < n; ++i) (void)g.write(v, values[i]);
+ * }
+ * (void)g.write(v, values[n - 1]);  // unhinted, to the same subscribers: sends them all
+ * @endcode
+ *
+ * A burst whose last write does not reach a socket the burst wrote to leaves that socket's
+ * held bytes to the socket layer:
+ *
+ * - **Linux** holds them until the next write without `MSG_MORE`, or until an ACK of data
+ *   already in flight; with nothing in flight, until the kernel's probe timer, armed at the
+ *   retransmission timeout (at least `TCP_RTO_MIN`, 200 ms), sends them. A lone held write
+ *   on loopback arrives after about 207 ms.
+ * - **lwIP** (ESP-IDF v6.0) holds nothing: `lwip_sendmsg` maps `MSG_MORE` to `NETCONN_MORE`,
+ *   which `lwip_netconn_do_writemore` passes to `tcp_write` as `TCP_WRITE_FLAG_MORE`; that
+ *   flag only leaves the PSH bit off and sizes the segment's buffer for appends, and
+ *   `tcp_output` runs after every write, so under `TCP_NODELAY` the bytes leave at once.
+ *   Writes merge into one segment only while it waits for the peer's window. Read from the
+ *   lwIP source; not yet confirmed on hardware.
  *
  * UDP and the HTTP responder do not read it. Scopes nest: each restores the hint it found.
  *
