@@ -1343,7 +1343,7 @@ jobs:
             [ -n "${f:-}" ] || continue
             mkdir -p "$out/$(dirname "$f")"; cp "$b/$f" "$out/$f"
           done
-          (cd "$out" && find . -type f | sed 's|^\./||' | sort | xargs sha256sum >SHA256SUMS)
+          (cd "$out" && find . -type f | sed 's|^\./||' | sort | xargs sha256sum >"$RUNNER_TEMP/SHA256SUMS") && mv "$RUNNER_TEMP/SHA256SUMS" "$out/"
           {
             echo "source_sha=$(git rev-parse "$SOURCE_SHA^{commit}")"
             echo "example=$EXAMPLE"
