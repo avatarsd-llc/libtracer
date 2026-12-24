@@ -454,6 +454,13 @@ if(LIBTRACER_INSTALL)
     foreach(_libtracer_platform_dir IN LISTS LIBTRACER_PLATFORM_INCLUDE_DIRS)
         install(DIRECTORY ${_libtracer_platform_dir}/libtracer DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
     endforeach()
+    # The crypto seam (#3253): the one backend this build names answers
+    # libtracer/platform/crypto.hpp, so an installed Noise consumer finds the header
+    # security_noise.hpp includes. A `none` build installs no backend.
+    if(NOT LIBTRACER_NOISE_CRYPTO STREQUAL "none")
+        install(DIRECTORY ${LIBTRACER_PLATFORM_CRYPTO_DIR_${LIBTRACER_NOISE_CRYPTO}}/libtracer
+                DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+    endif()
     # config.hpp itself is the checked-in default the directory copy above brought along. The
     # build no longer generates an override fragment (#1722), so an embedder that configures a
     # non-default package ships its own libtracer/config_override.hpp beside it (ADR-0068).

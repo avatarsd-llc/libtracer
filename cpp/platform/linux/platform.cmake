@@ -7,6 +7,12 @@
 # cpp/platform/platform.cmake for the seam contract. Its source groups live in the one source
 # list, cpp/core/cmake/libtracer_sources.cmake, which the caller has included.
 
+# epoll and PF_CAN are Linux kernel interfaces: refuse another system at configure time rather
+# than fail its compile.
+if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    message(FATAL_ERROR "libtracer: platform 'linux' builds for a Linux system, and this build "
+                        "targets '${CMAKE_SYSTEM_NAME}'; no other platform is provided yet.")
+endif()
 set(LIBTRACER_PLATFORM_SEAMS sync thread_id socket wait bus crypto)
 set(LIBTRACER_PLATFORM_INCLUDE_DIRS
     "${LIBTRACER_BLOCKS_DIR}/std/include"            # sync

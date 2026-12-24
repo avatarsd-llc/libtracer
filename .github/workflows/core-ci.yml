@@ -1489,6 +1489,16 @@ jobs:
           # Every suite that links libtracer_noise, derived in cpp/core/tests/CMakeLists.txt (#3024).
           cmake --build cpp/core/build-noise --parallel "$BUILD_JOBS" --target noise_suites
           ctest --test-dir cpp/core/build-noise --output-on-failure --no-tests=error -L '^noise$'
+      - name: An installed Noise consumer finds the crypto seam (#3253)
+        # The install carries the backend this build named as libtracer/platform/crypto.hpp, which
+        # security_noise.hpp includes; a consumer compiled against the prefix alone proves it.
+        run: |
+          cmake --install cpp/core/build-noise --prefix "${RUNNER_TEMP}/noise-prefix"
+          up=$(echo "${{ matrix.crypto }}" | tr a-z A-Z)
+          extra=""
+          [ "${{ matrix.crypto }}" != psa ] || extra="-I$RUNNER_TEMP/mbedtls/include"
+          c++ -std=c++23 -fsyntax-only -I"${RUNNER_TEMP}/noise-prefix/include" $extra \
+            -DLIBTRACER_NOISE_CRYPTO_${up}=1 cpp/tests/packaging/noise_main.cpp
       - name: Compiler cache statistics (this job)
         # Hit rate of THIS job only: the stats log is per-job, the cache's own counters
         # are shared by every runner. Absent on the hosted route (no `/ccache`).

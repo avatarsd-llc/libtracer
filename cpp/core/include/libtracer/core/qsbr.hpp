@@ -266,10 +266,6 @@
 
 namespace tr::graph::detail_qsbr {
 
-/** @brief This target has `membarrier(2)` with the private expedited command (the platform's
- *         `sync` seam, `tr::kHaveMembarrier`). */
-inline constexpr bool kHaveMembarrier = ::tr::kHaveMembarrier;
-
 /** @brief How the bracket and the reclaim side order the announcement (@ref qsbr_flavours). */
 enum class fence_flavour_t : std::uint8_t {
     COMPILER = 0,   /**< @brief One hart: compiler barriers only (@ref qsbr_single_hart). */
@@ -302,7 +298,7 @@ static_assert(fence_flavour(true, false, false) == fence_flavour_t::COMPILER &&
 
 /** @brief This build's flavour, from @ref tr::graph::kSingleCore and the asymmetric opt-in. */
 inline constexpr fence_flavour_t kFlavour =
-    fence_flavour(kSingleCore, kQsbrAsymmetricFence, kHaveMembarrier);
+    fence_flavour(kSingleCore, kQsbrAsymmetricFence, ::tr::kHaveMembarrier);
 
 /**
  * @brief The asymmetric fence is compiled in (@ref qsbr_asym): the build asks for it, the target
