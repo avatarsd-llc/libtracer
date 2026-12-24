@@ -54,3 +54,9 @@ CONFIG_LWIP_TCPIP_CORE_LOCKING=y
 CONFIG_LWIP_TCPIP_CORE_LOCKING_INPUT=y
 # The wait module's poll adapter wakes through a loopback datagram socket (#2147).
 CONFIG_LWIP_NETIF_LOOPBACK=y
+
+# The NVS station path links the Wi-Fi stack into every build, which puts the app past the
+# default 1 MiB factory partition on esp32c6. ESP-IDF's single-app-large table gives the
+# factory app 1500K and keeps nvs (0x9000, 0x6000) and phy_init (0xf000) where the default
+# table has them, so a Wi-Fi config already stored in NVS survives a flash.
+CONFIG_PARTITION_TABLE_SINGLE_APP_LARGE=y

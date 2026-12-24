@@ -26,7 +26,8 @@ growing set of issues is blocked on exactly that — #1532 (the boot repro), #15
 ## What the first slice proves
 
 `full_node` built for `esp32c6` with **no Wi-Fi SSID configured** — the CI default
-— runs its whole self-proof on the chip, over lwIP's loopback netif with no radio:
+— runs its whole self-proof on the chip, over lwIP's loopback netif; the radio is
+not needed (it joins only a network whose station config the board's NVS already holds):
 
 * the node reaches `app_main` and brings up a `/sensor/temp` vertex;
 * the UDP listener is created **in band**, by a `SPEC` write to the module's
