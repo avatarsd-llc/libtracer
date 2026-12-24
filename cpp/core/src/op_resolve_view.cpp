@@ -126,9 +126,11 @@ class view_node {
      */
     struct lender_t {};
     /** @brief The trailer-excluded whole TLV lent for the call: a subrope of the delivery's
-     *         own links (refcount, zero copy, no flatten). */
-    [[nodiscard]] view::rope_t lend_wire(lender_t& /*lent*/) const {
-        return v_->wire().subrope(0, wire_size());
+     *         own links (refcount, zero copy, no flatten). A payload split across more links
+     *         than a rope holds inline spills its chain into @p rx, the receiving link's own
+     *         source, so the peer that split it pays from its own link's budget. */
+    [[nodiscard]] view::rope_t lend_wire(lender_t& /*lent*/, mem::block_source_t* rx) const {
+        return v_->wire().subrope(0, wire_size(), rx);
     }
 
     /**

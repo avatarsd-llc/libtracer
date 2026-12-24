@@ -289,9 +289,14 @@ class rope_t {
      * of the inbound frame, never a copy of it.
      * @note Precondition: `off + len <= total_length()` (debug-asserted via the
      *       subview window invariant; a shorter tail yields a shorter rope).
+     * @param src Where the result's link chain spills when the window covers more than
+     *            `kInline` links; null for `mem::table_source()`, the default rope's. A
+     *            sub-range a peer provoked passes the receiving link's own source (#3297).
      */
-    [[nodiscard]] rope_t subrope(std::size_t off, std::size_t len) const {
+    [[nodiscard]] rope_t subrope(std::size_t off, std::size_t len,
+                                 mem::block_source_t* src = nullptr) const {
         rope_t out;
+        out.src_ = src;
         std::size_t skip = off;
         std::size_t remaining = len;
         for (const view_t& l : links()) {

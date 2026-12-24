@@ -166,8 +166,9 @@ struct arena_node {
      *        (#3297): a segment over the arena span, which views a frame that may own nothing.
      */
     using lender_t = lent_bytes_t;
-    /** @brief The trailer-excluded whole TLV lent for the call, through @p lent. */
-    [[nodiscard]] view::rope_t lend_wire(lender_t& lent) const {
+    /** @brief The trailer-excluded whole TLV lent for the call, through @p lent. One link, so
+     *         no chain to spill: the receiving link's source is not read. */
+    [[nodiscard]] view::rope_t lend_wire(lender_t& lent, mem::block_source_t* /*rx*/) const {
         return view::rope_t(lent.lend(node().wire));
     }
 
@@ -968,7 +969,8 @@ template <class N, class ReplyError>
             typename N::lender_t lent;  // empty on the rope tier
             const stored_tlv_t value =
                 !field.empty() && trailer_less(payload_node)
-                    ? stored_tlv_t{payload_node.lend_wire(lent), value_ref_t{}}
+                    ? stored_tlv_t{payload_node.lend_wire(lent, link_token.inbound->walk),
+                                   value_ref_t{}}
                     : share_or_copy_tlv(payload_node, frame_view, graph.share_hint(v),
                                         graph.value_source(), flat);
             if (value.rope.total_length() == 0) return reply_error(status_t::BACKPRESSURE);
