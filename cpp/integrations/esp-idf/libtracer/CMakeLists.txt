@@ -123,26 +123,20 @@ if(CONFIG_LIBTRACER_TRANSPORT_UDP OR CONFIG_LIBTRACER_TRANSPORT_TCP OR CONFIG_LI
    OR CONFIG_LIBTRACER_WS_SERVER)
     list(APPEND LIBTRACER_SRCS ${LIBTRACER_SOURCES_POSIX_ENDPOINT})
     # The wait module's adapter (#2147) and the socket write (#3127): epoll and the C
-    # library's sockets on the `linux` target, select(2) and lwIP's sockets on a chip. TU
-    # choices, as the WS plane's is.
+    # library's sockets on the `linux` target, lwIP's socket event callbacks (#2148) and lwIP's
+    # sockets on a chip. TU choices, as the WS plane's is.
     if(IDF_TARGET STREQUAL "linux")
         list(APPEND LIBTRACER_SRCS ${LIBTRACER_SOURCES_WAIT_EPOLL}
              ${LIBTRACER_SOURCES_SOCKET_SEND_POSIX})
     else()
         # lwIP's socket write (#3127): its sendmsg refuses MSG_NOSIGNAL, so a chip compiles
         # the write that never passes it.
-        list(APPEND LIBTRACER_SRCS ${LIBTRACER_SOURCES_WAIT_POLL}
+        list(APPEND LIBTRACER_SRCS ${LIBTRACER_SOURCES_WAIT_LWIP}
              ${LIBTRACER_SOURCES_SOCKET_SEND_LWIP})
-        # Its sources are linked through their own records (#2147, receiver pays): the
-        # fragment below binds kListedWaitSources, and wait_poll.cpp refuses to compile without.
+        # Its sources are linked through their own records (#2147, receiver pays), and no link
+        # runs a thread of its own (#2148): the fragment below binds kListedWaitSources, and
+        # wait_lwip.cpp refuses to compile without.
         set(LIBTRACER_LISTED_WAIT_SOURCES true)
-        # The lwIP adapter's doorbell is a UDP socket on lwIP's loopback interface: without
-        # it a stop or a set change never wakes the wait (ADR-0071 Amendment 2026-11-08).
-        # Skipped in the requirements-expansion pass, which has no sdkconfig yet.
-        if(NOT CMAKE_BUILD_EARLY_EXPANSION AND NOT CONFIG_LWIP_NETIF_LOOPBACK)
-            message(FATAL_ERROR "libtracer: the wait module's lwIP adapter needs "
-                "CONFIG_LWIP_NETIF_LOOPBACK=y (its wake is a loopback datagram socket).")
-        endif()
     endif()
 endif()
 

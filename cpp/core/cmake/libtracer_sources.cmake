@@ -181,13 +181,13 @@ set(LIBTRACER_SOURCES_POSIX_ENDPOINT
 )
 
 # The wait module's two adapters (ADR-0087 §3, #2147), one per target, picked by which TU
-# compiles: one epoll set on a Linux host (the epoll block), select(2) over lwIP sockets (the
-# lwip-sockets block).
+# compiles: one epoll set on a Linux host (the epoll block), lwIP's own socket event callbacks
+# on a chip (the lwip-sockets block, #2148).
 set(LIBTRACER_SOURCES_WAIT_EPOLL
     "${_libtracer_epoll_src}/wait_epoll.cpp"
 )
-set(LIBTRACER_SOURCES_WAIT_POLL
-    "${_libtracer_lwip_sockets_src}/wait_poll.cpp"
+set(LIBTRACER_SOURCES_WAIT_LWIP
+    "${_libtracer_lwip_sockets_src}/wait_lwip.cpp"
 )
 
 # The socket write's two layers (#3127), one per target, picked by which TU compiles: the C
