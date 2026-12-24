@@ -758,7 +758,18 @@ struct graph_t::field_surface_t {
         // child names no local target, and this door has nowhere else to deliver.
         if (const auto parsed = parse_wire_subscriber(value, s, g.table_source()); !parsed)
             return std::unexpected(parsed.error());
-        if (!s.target_key) return std::unexpected(status_t::TYPE_MISMATCH);
+        // The record is lent for the call (`lent_bytes_t`, #3297), and the entry outlives it:
+        // the edge keeps its own copy, drawn from the graph's value backend, which a
+        // `:subscribers` read ropes into its reply. The parse above kept no other view of it.
+        // One refusal, indexed: no target first (TYPE_MISMATCH), then a refused copy.
+        std::optional<view::view_t> kept = view::over_bytes(value.bytes(), *g.value_backend_);
+        if (const unsigned refused = unsigned{!s.target_key} | (unsigned{!kept} << 1u);
+            refused != 0) {
+            constexpr status_t kRefused[] = {status_t::TYPE_MISMATCH, status_t::TYPE_MISMATCH,
+                                             status_t::BACKPRESSURE, status_t::TYPE_MISMATCH};
+            return std::unexpected(kRefused[refused]);
+        }
+        s.source_view = std::move(*kept);
         // The fan-in gate context for this edge's deliveries (#81); the empty (local)
         // context needs no cold half. The edge's SESSION — the name its departure evicts it
         // by (`vertex_t::evict_link_edges`) — is the link a write carried in, stored as
