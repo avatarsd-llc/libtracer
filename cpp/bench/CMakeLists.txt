@@ -331,6 +331,11 @@ add_executable(bench_write_spelling bench_write_spelling.cpp)
 target_link_libraries(bench_write_spelling PRIVATE libtracer)
 target_compile_options(bench_write_spelling PRIVATE -Wall -Wextra)
 
+# #3286 — a plain VALUE's payload read from a span: the accessor against tlv_node_t::over.
+add_executable(bench_plain_value bench_plain_value.cpp)
+target_link_libraries(bench_plain_value PRIVATE libtracer)
+target_compile_options(bench_plain_value PRIVATE -Wall -Wextra)
+
 # #3284 — one acknowledged field write, request in and ack out; run_resolve_profile.sh splits
 # its terminus cost by phase under callgrind.
 add_executable(bench_field_write bench_field_write.cpp)

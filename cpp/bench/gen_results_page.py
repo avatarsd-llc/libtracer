@@ -347,6 +347,12 @@ INSTRUMENTS: tuple[instrument_t, ...] = (
         "ACL enforcement; the two spellings alternate at each point. A diagnostic, not a gate.",
         "ns p50 / p99 · instructions per write · dst bytes"),
     instrument_t(
+        "bench_plain_value.cpp", "inproc", (),
+        "Reads the payload of one plain `VALUE` TLV from a span through `plain_value_payload` "
+        "and through `tlv_node_t::over`, with an A/A repeat of the `over` arm; payload 4 B to "
+        "16 KiB, no trailer, so both arms should be flat across sizes. A diagnostic, not a gate.",
+        "ns per read · instructions per read"),
+    instrument_t(
         "bench_field_write.cpp", "framed", (),
         "Times one acknowledged field write (`:settings.app.kp`), request in and acknowledgement "
         "out, through a `fwd_router_t` with one link, beside the same write with no selector, with "
