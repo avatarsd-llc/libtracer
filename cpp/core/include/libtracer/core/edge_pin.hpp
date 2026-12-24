@@ -243,8 +243,17 @@ inline void register_gate_asym() noexcept {
  *         visible, and the caller frees nothing.
  */
 [[nodiscard]] inline bool gate_barrier() noexcept {
-    if constexpr (kGateAsym)
+    if constexpr (kGateAsym) {
+        // Register first, so the flavours cannot mix. The flag only ever turns true inside the
+        // one-time registration, and a caller returning from `register_gate_asym` happens-after
+        // that registration finished. So a reader that announced with a plain store (it saw
+        // true) is always met here by a reclaimer that sees true and issues the `membarrier`. A
+        // reader that saw false announced `seq_cst`, which either reclaimer flavour covers. A
+        // standalone vertex gated while the first `graph_t` is still being built is covered as
+        // well.
+        register_gate_asym();
         if (gate_asym().load(std::memory_order_relaxed)) return ::tr::membarrier_fence();
+    }
     return true;
 }
 
