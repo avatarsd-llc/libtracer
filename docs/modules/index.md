@@ -75,6 +75,7 @@ Each module has its own page in the sidebar, grouped by layer:
   advertise, splitter, reassembly, binding)
 - **Cross-cutting** — [status & errors](status.md) (`status_t` / `result_t<T>` / `err_t`),
   [config](config.md) (the named-traits type and the policies it selects),
+  [platform](platform.md) (the seam contract, the blocks and `LIBTRACER_PLATFORM`),
   [security & ACL](security-acl.md) (typed entries and the policy seam),
   [security & Noise](security-noise.md) (the Noise link and its compile-time crypto backend),
   [instrumentation](instrumentation.md) (the optional reachability counters)
@@ -120,6 +121,7 @@ Interface map <interface-map>
 File map — header to page <file-map>
 status & errors — result taxonomy <status>
 config — the build's traits type <config>
+platform — the seam contract and the blocks <platform>
 instrumentation — reachability counters <instrumentation>
 ```
 

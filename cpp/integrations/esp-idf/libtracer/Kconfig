@@ -148,7 +148,7 @@ menu "libtracer"
             allocation. Every chip build already has mbedtls; an app built for the linux
             target adds REQUIRES mbedtls to its own component.
 
-            The app must also give mbedTLS static key slots, or security_noise_psa.hpp
+            The app must also give mbedTLS static key slots, or the psa-crypto backend
             refuses to build: without them every key import allocates, and a first
             message imports its handshake key before its PSK tag is checked (RFC-0033
             5.8). The slot table is shared by every PSA user in the image, so the app

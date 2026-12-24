@@ -21,16 +21,18 @@
 # -fsyntax-only: the guard fires in the front end, so there is nothing to gain from codegen
 # or a link step, and skipping them keeps the check well under a second.
 #
-# Required -D arguments: LT_CXX, LT_CORE_INCLUDE, LT_FORBIDDEN_INCLUDE, LT_PROBE.
+# Required -D arguments: LT_CXX, LT_CORE_INCLUDE, LT_PLATFORM_FLAGS, LT_FORBIDDEN_INCLUDE, LT_PROBE.
 
-foreach(_arg LT_CXX LT_CORE_INCLUDE LT_FORBIDDEN_INCLUDE LT_PROBE)
+foreach(_arg LT_CXX LT_CORE_INCLUDE LT_PLATFORM_FLAGS LT_FORBIDDEN_INCLUDE LT_PROBE)
     if(NOT DEFINED ${_arg})
         message(FATAL_ERROR "spin_pool_guard.cmake: -D${_arg}=... is required")
     endif()
 endforeach()
+# The platform's seam folders (#3253): `|`-joined -I flags, one argument on the ctest line.
+string(REPLACE "|" ";" _lt_platform "${LT_PLATFORM_FLAGS}")
 
 execute_process(
-    COMMAND "${LT_CXX}" -std=c++23 -fsyntax-only "-I${LT_CORE_INCLUDE}" "${LT_PROBE}"
+    COMMAND "${LT_CXX}" -std=c++23 -fsyntax-only "-I${LT_CORE_INCLUDE}" ${_lt_platform} "${LT_PROBE}"
     RESULT_VARIABLE _allowed_rc
     OUTPUT_VARIABLE _allowed_out
     ERROR_VARIABLE _allowed_err)
@@ -42,7 +44,7 @@ endif()
 
 execute_process(
     COMMAND "${LT_CXX}" -std=c++23 -fsyntax-only "-I${LT_FORBIDDEN_INCLUDE}"
-            "-I${LT_CORE_INCLUDE}" "${LT_PROBE}"
+            "-I${LT_CORE_INCLUDE}" ${_lt_platform} "${LT_PROBE}"
     RESULT_VARIABLE _forbidden_rc
     OUTPUT_VARIABLE _forbidden_out
     ERROR_VARIABLE _forbidden_err)

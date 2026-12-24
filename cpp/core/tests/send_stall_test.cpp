@@ -53,7 +53,7 @@
 #include <vector>
 
 #include "libtracer/core/mem_heap.hpp"
-#include "libtracer/posix_endpoint.hpp"
+#include "libtracer/platform/posix_endpoint.hpp"
 #include "libtracer/transport_tcp.hpp"
 #include "test_support.hpp"
 

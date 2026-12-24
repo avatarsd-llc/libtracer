@@ -45,7 +45,7 @@
 
 #include "libtracer/common/conn_spec.hpp"
 #include "libtracer/common/self_heal_link.hpp"
-#include "libtracer/core/wait.hpp"
+#include "libtracer/platform/wait.hpp"
 #include "libtracer/tracer.hpp"
 #include "libtracer/transport_tcp.hpp"
 #include "link_teardown_table.hpp"

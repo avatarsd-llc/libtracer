@@ -78,7 +78,7 @@
 #include "libtracer/core/receiver_slot.hpp"
 #include "libtracer/core/status.hpp"
 #include "libtracer/core/transport.hpp"
-#include "libtracer/core/wait.hpp"
+#include "libtracer/platform/wait.hpp"
 #include "libtracer/tls_profile.hpp"
 
 #if defined(__SANITIZE_THREAD__)

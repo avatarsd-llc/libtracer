@@ -13,7 +13,6 @@
 #include <functional>
 #include <initializer_list>
 #include <span>
-#include <thread>
 #include <utility>
 
 #include "libtracer/common/self_heal_link.hpp"
@@ -26,7 +25,8 @@
 #include "libtracer/core/park.hpp"
 #include "libtracer/core/path.hpp"
 #include "libtracer/core/tlv_emit.hpp"
-#include "libtracer/core/wait.hpp"
+#include "libtracer/platform/sync.hpp"
+#include "libtracer/platform/wait.hpp"
 
 namespace tr::net {
 

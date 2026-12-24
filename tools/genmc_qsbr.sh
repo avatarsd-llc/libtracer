@@ -6,7 +6,8 @@
 #
 # FENCED is checked under RC11 and IMM. COMPILER (kSingleCore) is checked under SC only: its
 # correctness argument is one hart's, whose preempted executions are SC interleavings.
-# MEMBARRIER is not covered: GenMC does not model the syscall's IPI.
+# MEMBARRIER is not covered: GenMC does not model the syscall's IPI. The platform's `sync` seam
+# (#3253) is cpp/core/tests/genmc/platform's stand-in, which has no membarrier and no thread headers.
 set -euo pipefail
 GENMC=${GENMC:-genmc}
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -17,7 +18,8 @@ fail=0
 run() {  # preset model scenario brackets
     local out
     out=$("$GENMC" --disable-estimation "--$2" -- -std=c++20 "-I$root/cpp/core/tests/genmc/$1" \
-        "-I$root/cpp/core/include" "-D$3" "-D$4" "$src" 2>&1) || true
+        "-I$root/cpp/core/tests/genmc/platform" "-I$root/cpp/core/include" "-D$3" "-D$4" "$src" \
+        2>&1) || true
     local n
     n=$(grep -m1 'complete executions' <<<"$out" | grep -o '[0-9]*$' || true)
     if grep -q 'No errors were detected' <<<"$out"; then

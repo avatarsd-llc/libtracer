@@ -46,7 +46,7 @@
 #include "libtracer/core/mem_poly_ptr.hpp"
 #include "libtracer/core/sync.hpp"
 #include "libtracer/core/transport.hpp"
-#include "libtracer/core/wait.hpp"
+#include "libtracer/platform/wait.hpp"
 
 /** @brief The POSIX scatter-gather descriptor (`<sys/uio.h>`), forward-declared
  *         so this header need not pull the system socket headers in. */

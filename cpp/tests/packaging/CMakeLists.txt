@@ -30,3 +30,6 @@ target_link_libraries(core_app PRIVATE libtracer::core)
 # which brings core with it, and nothing of the library around them.
 add_executable(links_common_app links_common_main.cpp)
 target_link_libraries(links_common_app PRIVATE libtracer::links_common)
+
+add_executable(platform_app platform_main.cpp)
+target_link_libraries(platform_app PRIVATE libtracer::platform)

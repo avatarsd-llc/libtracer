@@ -26,7 +26,7 @@
  * itself is unchanged and stays bound by `cpp/core/tests/net_lock_order_test.cpp`.
  */
 
-#include "libtracer/thread_id.hpp"
+#include "libtracer/platform/thread_id.hpp"
 
 #include <atomic>
 #include <cstdio>

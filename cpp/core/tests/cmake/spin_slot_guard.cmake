@@ -15,17 +15,19 @@
 # A forbidden arm that fails for any other reason (a typo, a missing header) is reported as a
 # failure rather than accepted as a pass — the difference between this and a bare WILL_FAIL.
 #
-# Required -D arguments: LT_CXX, LT_CORE_INCLUDE, LT_FIXTURES, LT_PROBE.
+# Required -D arguments: LT_CXX, LT_CORE_INCLUDE, LT_PLATFORM_FLAGS, LT_FIXTURES, LT_PROBE.
 
-foreach(_arg LT_CXX LT_CORE_INCLUDE LT_FIXTURES LT_PROBE)
+foreach(_arg LT_CXX LT_CORE_INCLUDE LT_PLATFORM_FLAGS LT_FIXTURES LT_PROBE)
     if(NOT DEFINED ${_arg})
         message(FATAL_ERROR "spin_slot_guard.cmake: -D${_arg}=... is required")
     endif()
 endforeach()
+# The platform's seam folders (#3253): `|`-joined -I flags, one argument on the ctest line.
+string(REPLACE "|" ";" _lt_platform "${LT_PLATFORM_FLAGS}")
 
 function(_lt_compile out_rc out_log)
     execute_process(
-        COMMAND "${LT_CXX}" -std=c++23 -fsyntax-only ${ARGN} "-I${LT_CORE_INCLUDE}" "${LT_PROBE}"
+        COMMAND "${LT_CXX}" -std=c++23 -fsyntax-only ${ARGN} "-I${LT_CORE_INCLUDE}" ${_lt_platform} "${LT_PROBE}"
         RESULT_VARIABLE _rc
         OUTPUT_VARIABLE _out
         ERROR_VARIABLE _err)

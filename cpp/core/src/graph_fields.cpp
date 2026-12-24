@@ -20,9 +20,7 @@
 #include <array>
 #include <cstring>
 #include <iterator>
-#include <mutex>
 #include <optional>
-#include <shared_mutex>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -36,6 +34,7 @@
 #include "libtracer/core/tlv.hpp"
 #include "libtracer/core/tlv_emit.hpp"
 #include "libtracer/core/view.hpp"
+#include "libtracer/platform/sync.hpp"
 
 namespace tr::graph {
 

@@ -3,7 +3,7 @@
  * SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
  */
 
-#include "libtracer/posix_endpoint.hpp"
+#include "libtracer/platform/posix_endpoint.hpp"
 
 #include <arpa/inet.h>
 #include <fcntl.h>
