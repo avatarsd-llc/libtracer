@@ -2061,7 +2061,7 @@ jobs:
       # `fire_fault_hook` instantiated for it) fails the check.
       - name: The fault-injection hooks are absent from the default archive
         run: |
-          hooks=$(grep -rhE -A2 '^struct [a-z_]+_hook_t \{$' cpp/core/include/libtracer cpp/links/common/include/libtracer \
+          hooks=$(grep -rhE -A2 '^struct [a-z_]+_hook_t \{$' cpp/core/include/libtracer cpp/links/common/include/libtracer cpp/platform \
                   | awk '/^struct /{tag=$2} /^ +static inline .*\(\*hook\)\(/{print tag}' | sort -u)
           if [ -z "$hooks" ]; then
             echo "ERROR: no hook declaration matched; the pattern no longer fits the headers" >&2
@@ -2391,7 +2391,7 @@ jobs:
         # clang-format comes from the CI image; the step measures well under a minute.
         timeout-minutes: 8
         run: |
-          mapfile -t files < <(find cpp/core/include cpp/core/src cpp/core/tests cpp/core/examples cpp/links \
+          mapfile -t files < <(find cpp/core/include cpp/core/src cpp/core/tests cpp/core/examples cpp/links cpp/platform \
             backends cpp/tests/packaging -name '*.hpp' -o -name '*.cpp')
           clang-format --dry-run --Werror "${files[@]}"
       - name: Clean this job's workspace off the host runner
