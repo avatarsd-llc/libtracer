@@ -1022,6 +1022,9 @@ jobs:
             echo "${w[*]}" >>"$RUNNER_TEMP/ab-commands.txt"
           done
           [ -s "$RUNNER_TEMP/ab-commands.txt" ] || { echo "::error::commands is empty"; exit 1; }
+          # Both commits' trees and builds go on the runner user's disk, not the RAM-backed work
+          # tree; the step before the workspace cleanup removes them on every outcome.
+          echo "AB_TREES=$HOME/ci-build/ab-$GITHUB_RUN_ID" >>"$GITHUB_ENV"
           cat "$RUNNER_TEMP/ab-commands.txt"
 
       # `nproc`, as gate-pr: studio-bench is un-quota'd and these steps only compile.
@@ -1037,11 +1040,11 @@ jobs:
           mapfile -t bins < <(cut -d' ' -f1 "$RUNNER_TEMP/ab-commands.txt" | sort -u)
           for side in base head; do
             if [ "$side" = base ]; then sha="$BASE_SHA"; else sha="$HEAD_SHA"; fi
-            git worktree add --detach "../ab-$side" "$sha"
-            [ -d "../ab-$side/cpp/bench" ] || { echo "::error::$sha has no cpp/bench (it predates #3250)"; exit 1; }
-            cmake -S "../ab-$side/cpp/bench" -B "../ab-$side/cpp/bench/build" -DCMAKE_BUILD_TYPE=Release \
+            git worktree add --detach "$AB_TREES/$side" "$sha"
+            [ -d "$AB_TREES/$side/cpp/bench" ] || { echo "::error::$sha has no cpp/bench (it predates #3250)"; exit 1; }
+            cmake -S "$AB_TREES/$side/cpp/bench" -B "$AB_TREES/$side/cpp/bench/build" -DCMAKE_BUILD_TYPE=Release \
               -DCMAKE_CXX_FLAGS="$BENCH_CXX_FLAGS"
-            cmake --build "../ab-$side/cpp/bench/build" --target "${bins[@]}" --parallel "$BUILD_JOBS"
+            cmake --build "$AB_TREES/$side/cpp/bench/build" --target "${bins[@]}" --parallel "$BUILD_JOBS"
           done
 
       # As bench-local's step of the same name, for this job's bench CPUs.
@@ -1082,7 +1085,7 @@ jobs:
               for arm in ${orders[$(((r - 1) % 3))]}; do
                 side=$arm; [ "$arm" != aa ] || side=base
                 echo "round $r/$ROUNDS  $arm  ${cmds[$i]}"
-                taskset -c "$BENCH_CPU" "../ab-$side/cpp/bench/build/${w[0]}" "${w[@]:1}" \
+                taskset -c "$BENCH_CPU" "$AB_TREES/$side/cpp/bench/build/${w[0]}" "${w[@]:1}" \
                   >>"ab-raw/$i-$arm.txt" 2>>"ab-raw/$i-$arm.err" || {
                   echo "::error::round $r $arm '${cmds[$i]}' exited non-zero (ab-raw/$i-$arm.err)"; fail=1; }
               done
@@ -1173,6 +1176,9 @@ jobs:
           while read -r pid cpus; do
             taskset -a -p -c "$cpus" "$pid" || true  # a Worker may already have exited
           done <"$RUNNER_TEMP/runner-affinity.txt"
+      - name: Remove both bench trees from disk
+        if: always()
+        run: '[ -z "${AB_TREES:-}" ] || rm -rf "$AB_TREES"'
       - name: Clean this job's workspace off the host runner
         # LAST, on every outcome (#2343). Gated by tools/check_ci_workspace_cleanup.py.
         if: always()
