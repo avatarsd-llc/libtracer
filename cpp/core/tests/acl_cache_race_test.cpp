@@ -466,14 +466,67 @@ void test_merge_block_draws_from_the_injected_source() {
         const std::size_t before = src.merge_draws;
         (void)g.read(bearer, kProbe);  // the first gate builds and publishes the merge
         check(src.merge_draws == before + 1, "the first gate drew one merge block from it");
-        // Each rewrite displaces the published merge; the chain must give every one back.
+        // Each rewrite displaces the published merge, and each rebuild runs inside a router
+        // frame bracket, as one reached from an inbound frame does. The displaced merge must
+        // be freed at once all the same: the live count never climbs past its first level.
+        std::ptrdiff_t first = 0;
+        bool bounded = true;
         for (std::uint32_t e = 1; e <= 8; ++e) {
             (void)g.write(path_t("/anc:acl"), make_value(ancestor_acl(e)));
-            (void)g.read(bearer, kProbe);
+            {
+                const tr::graph::detail_qsbr::frame_scope_t frame;
+                (void)g.read(bearer, kProbe);
+            }
+            if (e == 1) first = src.live;
+            bounded &= src.live <= first;
         }
         check(src.merge_draws == before + 9, "and one per rebuild after that");
+        check(bounded, "a rebuild inside a QSBR bracket frees the merge it displaced at once");
     }
     check(src.live == 0, "every block, displaced merges included, went back to it");
+}
+
+/**
+ * @brief A merge another thread is evaluating when a rebuild displaces it survives that
+ *        rebuild, and the next gate on the vertex frees it (#3281).
+ *
+ * The other thread parks INSIDE `eval`, under its pin, while this one invalidates and
+ * rebuilds. The displaced merge must not be freed under it (ASan names that) and must not
+ * outlive the next gate either: the live count returns to its level before the rebuild.
+ */
+void test_pinned_merge_is_freed_by_the_next_gate() {
+    std::printf("a merge pinned across its displacement is freed by the next gate (#3281):\n");
+    counting_source_t src;
+    static const std::vector<std::byte> name = as_bytes("pinned");  // outlives v (#2672)
+    vertex_t v{role_t::STORED_VALUE, name, {}};
+    const ace_t keeper[] = {grant(kKeeper, acl_right_t::WRITE, false)};
+    (void)v.set_acl(keeper, src);
+    const std::vector<ace_t> inherited = {grant(kProbe, acl_right_t::READ, true)};
+    const auto rebuild = [&](tr::graph::ace_table_t& merged) { return merged.append(inherited); };
+    const auto subject = [](std::span<const ace_t> merged) { return merged_subject(merged); };
+    (void)v.with_effective_aces(src, rebuild, subject);  // builds the first merge
+    const std::ptrdiff_t steady = src.live;
+
+    std::atomic<int> phase{0};  // 1: the reader is inside eval; 2: the rebuild is done
+    std::vector<std::byte> seen;
+    std::thread reader([&] {
+        (void)v.with_effective_aces(src, rebuild, [&](std::span<const ace_t> merged) {
+            phase.store(1, std::memory_order_release);
+            while (phase.load(std::memory_order_acquire) != 2) std::this_thread::yield();
+            seen = merged_subject(merged);  // still readable: the rebuild kept it
+            return 0;
+        });
+    });
+    while (phase.load(std::memory_order_acquire) != 1) std::this_thread::yield();
+    v.mark_acl_cache_dirty();
+    (void)v.with_effective_aces(src, rebuild, subject);  // rebuilds and displaces the pinned one
+    const std::ptrdiff_t during = src.live;
+    phase.store(2, std::memory_order_release);
+    reader.join();
+    check(during > steady, "the rebuild kept the merge the other thread had pinned");
+    check(seen == as_bytes(kProbe), "which that thread read whole after the rebuild");
+    (void)v.with_effective_aces(src, rebuild, subject);  // the next gate finds it unpinned
+    check(src.live == steady, "and the next gate freed it: one merge per vertex again");
 }
 
 /**
@@ -673,6 +726,7 @@ int main() {
     test_mark_inside_rebuild_defeats_the_publish();
     test_current_merge_takes_no_lock();
     test_merge_block_draws_from_the_injected_source();
+    test_pinned_merge_is_freed_by_the_next_gate();
     test_readers_vs_rebuild_and_acl_write();
     // Both shapes, because neither subsumes the other — see the file header. TOP is the one
     // ADR-0078 measured against the predecessor protocol; NEAREST is the one that reaches the
