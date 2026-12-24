@@ -1097,16 +1097,19 @@ struct default_config_t {
      * @brief Whether every `tr::net::wait_source_t` carries its own link in the lwIP wait
      *        adapter's list (#2147, receiver pays).
      *
-     * The lwIP adapter (`wait_poll.cpp`, `select(2)`) keeps no table: each attached source is
-     * linked through a pointer in the record its link owns, so a peer is paid by the link it
-     * arrived on and the module draws nothing. The `epoll` adapter needs no such link, so a
-     * build that compiles it leaves the pointer out and pays nothing for it.
+     * The lwIP adapter (`wait_lwip.cpp`, on lwIP's own socket event callbacks, #2148) keeps no
+     * list of its own: each attached source is linked through a pointer in the record its link
+     * owns, so a peer is paid by the link it arrived on. The `epoll` adapter needs no such
+     * link, so a build that compiles it leaves the pointer out and pays nothing for it. The
+     * binding also says which adapter the build has, so it decides the thread-per-link
+     * fallback too (`%tr::net::kLinkThreads`): a build that binds it `true` runs no link
+     * thread, and every socket link waits on the node's module.
      *
      * **Default `false`**, the `epoll` adapter of a Linux host. A build that compiles
-     * `wait_poll.cpp` sets it `true`: the ESP-IDF component does so for every chip target, and
-     * a non-Linux host build (whose CMake picks the same adapter) does so in its override
-     * fragment: `static constexpr bool kListedWaitSources = true;`. The two adapters each
-     * refuse to compile under the other binding, so the TU list and this knob cannot disagree.
+     * `wait_lwip.cpp` sets it `true`: the ESP-IDF component does so for every chip target, and
+     * another lwIP build does so in its override fragment:
+     * `static constexpr bool kListedWaitSources = true;`. The two adapters each refuse to
+     * compile under the other binding, so the TU list and this knob cannot disagree.
      */
     static constexpr bool kListedWaitSources = false;
 

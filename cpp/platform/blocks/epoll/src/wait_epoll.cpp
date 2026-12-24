@@ -32,7 +32,7 @@ namespace tr::net {
 // no list link in every source (kListedWaitSources is the lwIP adapter's).
 static_assert(!kListedWaitSources,
               "wait_epoll.cpp is compiled on a build whose config binds kListedWaitSources = "
-              "true, which only the lwIP adapter (wait_poll.cpp) uses: every wait_source_t would "
+              "true, which only the lwIP adapter (wait_lwip.cpp) uses: every wait_source_t would "
               "carry a pointer this adapter never reads. Leave it at its default, false.");
 
 namespace {

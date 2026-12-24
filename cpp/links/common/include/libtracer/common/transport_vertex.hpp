@@ -323,10 +323,12 @@ class transport_vertex_t {
      * @param wait       The node's wait module (#2147, ADR-0087): every link the built-in
      *                   udp, tcp and ws factories build puts its sockets on it and owns no
      *                   thread, and the application drives it with `wait_module_t::run` on
-     *                   the thread it chooses. `nullptr` (the default) changes nothing: each
-     *                   such link keeps a thread of its own. Read through @ref wait_module.
-     *                   Must outlive
-     *                   this vertex and the `graph_t::collect()` that frees a removed link.
+     *                   the thread it chooses. `nullptr` (the default) gives each such link a
+     *                   thread of its own on a host; on a build without link threads (the
+     *                   lwIP adapter's, `%tr::net::kLinkThreads`, #2148) such a link is
+     *                   refused, so a chip node names its module here. Read through
+     *                   @ref wait_module. Must outlive this vertex and the
+     *                   `graph_t::collect()` that frees a removed link.
      *
      * This ctor is defined beside the built-in catalog it registers, in the dispatcher each
      * build generates from `builtin_transports.cpp.in`, so it links with `libtracer`, the

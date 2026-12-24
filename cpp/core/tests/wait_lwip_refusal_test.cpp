@@ -5,16 +5,18 @@
 /**
  * @file
  * @brief The lwIP adapter's one refusal at attach (#2147, the #2156 rule on the wait module):
- *        a socket numbered past `FD_SETSIZE` is refused, and nobody attached is evicted; and a
+ *        a socket past lwIP's socket array is refused, and nobody attached is evicted; and a
  *        socket closed while still attached is reported to its source as a hang-up.
  *
- * The receiving link pays for its own place in the adapter's list, and the descriptor sets
- * are fixed `fd_set`s, so the module draws no memory and an attach is never refused for it.
- * This suite raises the descriptor limit, fills the numbers below `FD_SETSIZE`, and connects
- * a newcomer to a TCP server on the module: the newcomer's socket lands past the set, and the
- * server's refused registration must close it, keep the first peer open and enumerated, and
- * admit the next peer once low numbers are free again. Built against a library with the lwIP
- * adapter and `kListedWaitSources` bound, as a chip build is.
+ * The receiving link pays for its own place in the adapter's list, and its per-socket marks
+ * are sized by lwIP's socket count (`NUM_SOCKETS`), so the module draws no memory and an
+ * attach is never refused for it. On a chip no socket lands past that array; in the host model
+ * (`lwip_model/`, #2148) the array is `FD_SETSIZE` descriptors. This suite raises the
+ * descriptor limit, fills the numbers below it, and connects a newcomer to a TCP server on the
+ * module: the newcomer's socket lands past the array, and the server's refused registration
+ * must close it, keep the first peer open and enumerated, and admit the next peer once low
+ * numbers are free again. Built against a library with the lwIP adapter and
+ * `kListedWaitSources` bound, as a chip build is.
  */
 
 #include <arpa/inet.h>
@@ -83,7 +85,8 @@ bool eventually(Pred done) {
     return done();
 }
 
-/** @brief Raise the soft descriptor limit past `FD_SETSIZE`; false when the hard one is lower. */
+/** @brief Raise the soft descriptor limit past the model's socket array (`NUM_SOCKETS`,
+ *         `FD_SETSIZE` descriptors); false when the hard one is lower. */
 bool room_past_the_set() {
     rlimit r{};
     if (::getrlimit(RLIMIT_NOFILE, &r) != 0 || r.rlim_max < FD_SETSIZE + 64) return false;
@@ -92,7 +95,7 @@ bool room_past_the_set() {
 }
 
 void test_refused_attach_refuses_the_newcomer() {
-    std::printf("-- a socket past the set is refused, and nobody is evicted\n");
+    std::printf("-- a socket past lwIP's socket array is refused, and nobody is evicted\n");
     tr::net::wait_module_t module;
     check(module.ok(), "the module opened, drawing no memory");
     std::thread driver([&module] { module.run(); });
@@ -118,7 +121,7 @@ void test_refused_attach_refuses_the_newcomer() {
         past.pair[0] = high;
         past.src.fd.store(high);
         check(high >= FD_SETSIZE && !module.attach(past.src),
-              "a socket numbered past FD_SETSIZE is refused at attach");
+              "a socket past lwIP's socket array is refused at attach");
 
         const int newcomer = tcp_connect(server.local_port());
         pollfd p{newcomer, POLLIN, 0};
@@ -154,9 +157,9 @@ void test_closed_while_attached_hears_a_hangup() {
     };
     check(module.attach(lost.src), "the source is attached");
     ::close(lost.pair[0]);              // breaks the detach-before-close rule on purpose
-    module.want_write(lost.src, true);  // rings the doorbell, so the next wait sees the bad socket
+    module.want_write(lost.src, true);  // marks it and rings, so the next pass looks at it
     check(eventually([&] { return hangups.load() != 0; }),
-          "the failed wait reports a hang-up to the source whose socket is gone");
+          "a source whose socket lwIP no longer knows hears a hang-up");
     module.detach(lost.src);
     lost.pair[0] = -1;
     module.stop();
@@ -166,11 +169,11 @@ void test_closed_while_attached_hears_a_hangup() {
 }  // namespace
 
 int main() {
-    std::printf("== #2147: the poll adapter refuses at attach ==\n");
+    std::printf("== #2147: the lwIP adapter refuses at attach ==\n");
     if (!room_past_the_set())
-        return tr::testing::skipped("wait_poll_refusal_test",
+        return tr::testing::skipped("wait_lwip_refusal_test",
                                     "the hard descriptor limit is below FD_SETSIZE");
     test_refused_attach_refuses_the_newcomer();
     test_closed_while_attached_hears_a_hangup();
-    return tr::testing::summary("wait_poll_refusal_test");
+    return tr::testing::summary("wait_lwip_refusal_test");
 }

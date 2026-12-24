@@ -235,7 +235,8 @@ struct write_result_t {
 class posix_endpoint_t {
    protected:
     /** @brief Constructs not yet waiting.
-     *  @param node The node's wait module, or null for the thread-per-link fallback. It must
+     *  @param node The node's wait module, or null for the thread-per-link fallback (a build
+     *              without `%tr::net::kLinkThreads` refuses null at @ref start). It must
      *              outlive the link. */
     explicit posix_endpoint_t(wait_module_t* node = nullptr) noexcept : node_(node) {}
 
@@ -257,8 +258,10 @@ class posix_endpoint_t {
      * @param stack_size The fallback thread's stack in bytes, 0 for the platform default
      *                   (ignored on the node's module, whose driver is the application's).
      * @param src        The link's `link_memory_t::stack`. It MUST outlive @ref stop_and_join.
-     * @retval false The private module or its thread was refused: nothing waits. The caller
-     *         MUST report it, by leaving the link inert (`ok()` false) or bringing it down.
+     * @retval false The private module or its thread was refused, or the link was given no
+     *         module on a build without link threads (`%tr::net::kLinkThreads`, the lwIP
+     *         adapter's, #2148): nothing waits. The caller MUST report it, by leaving the
+     *         link inert (`ok()` false) or bringing it down.
      */
     [[nodiscard]] bool start(std::size_t stack_size, mem::block_source_t& src);
 
@@ -366,17 +369,29 @@ class posix_endpoint_t {
     struct fallback_t;
     /** @brief The fallback's state, drawn from the link's `link_memory_t::stack` in
      *         @ref start; null on the node's module, which needs none of it. One pointer, so
-     *         a link on the node's module pays nothing for the fallback it does not use. */
-    fallback_t* fallback_ = nullptr;
+     *         a link on the node's module pays nothing for the fallback it does not use, and
+     *         an empty member on a build without link threads (`%tr::net::kLinkThreads`). */
+    [[no_unique_address]] listed_member_t<kLinkThreads, fallback_t*> fallback_{};
+    /** @brief The fallback state (`fallback_`), or null on a build without link threads. */
+    [[nodiscard]] fallback_t* fallback() const noexcept {
+        return [](const auto& f) -> fallback_t* {
+            if constexpr (std::is_pointer_v<std::remove_cvref_t<decltype(f)>>)
+                return f;
+            else
+                return nullptr;
+        }(fallback_);
+    }
 };
 
 // A link pays its registration and three pointers, nothing more: the shut flag lives in the
 // registration's tail padding, on every target and with or without the listed adapter. A
-// member that does not fit there grows every POSIX link (#2827).
-static_assert(sizeof(posix_endpoint_t) == sizeof(wait_source_t) + 3 * sizeof(void*),
+// member that does not fit there grows every POSIX link (#2827). A build without link threads
+// pays two: it holds no fallback (#2148).
+static_assert(sizeof(posix_endpoint_t) ==
+                  sizeof(wait_source_t) + (kLinkThreads ? 3 : 2) * sizeof(void*),
               "posix_endpoint_t is its registration plus three pointers (56 B on an x86-64 "
-              "Linux host, 32 B on esp32c6 with the lwIP adapter): a member here grows every "
-              "POSIX link and its ledger rows (#2827)");
+              "Linux host), or two without link threads (28 B on esp32c6 with the lwIP "
+              "adapter): a member here grows every POSIX link and its ledger rows (#2827)");
 
 /**
  * @brief The one-peer fd/teardown discipline every POSIX STREAM transport
