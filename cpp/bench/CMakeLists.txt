@@ -331,6 +331,12 @@ add_executable(bench_write_spelling bench_write_spelling.cpp)
 target_link_libraries(bench_write_spelling PRIVATE libtracer)
 target_compile_options(bench_write_spelling PRIVATE -Wall -Wextra)
 
+# #3284 — one acknowledged field write, request in and ack out; run_resolve_profile.sh splits
+# its terminus cost by phase under callgrind.
+add_executable(bench_field_write bench_field_write.cpp)
+target_link_libraries(bench_field_write PRIVATE libtracer)
+target_compile_options(bench_field_write PRIVATE -Wall -Wextra)
+
 # What target_binding_t buys the LOCAL target edge (#830, shipped in #1174): the depth A/B
 # between `deref_vertex_slot` and the `find_ptr` fallback, its A/A null, and the
 # target_canonical_resolves() ablation — all in ONE binary, because both arms are the same
