@@ -426,16 +426,21 @@ hot path. Three choices together make a write draw no block from any source:
 1. Declare the vertex `retention_t::NONE`. Its write takes the relay arm: it keeps no value
    and no ring, and it delivers from a `value_storage_t` on the writer's stack.
 2. Borrow the caller's buffer once with `view::borrow_const` (or `view::borrow`), over a
-   `mem::borrowed_backend_t` built on the graph's `value_source()`. That one call draws the
-   segment's control block. Keep the segment for as long as the buffer lives.
+   `mem::borrowed_backend_t` built on the source the graph draws its values from (its
+   `value_source()`). That one call draws the segment's control block; a null segment is the
+   source refusing it, and the caller answers BACKPRESSURE. Keep the segment for as long as the
+   buffer lives, and declare the backend before the graph: a value still referenced when the
+   graph is destroyed returns its control block through the backend.
 3. Write `view_t::over(seg)` by handle on each call: `g.write(handle, view_t::over(seg))`.
    Building the view bumps the segment's reference count and draws nothing.
 
 ```cpp
-tr::mem::borrowed_backend_t borrowed(g.value_source(), tr::mem::mem_space_t::HOST);
+tr::mem::borrowed_backend_t borrowed(src, tr::mem::mem_space_t::HOST);  // before the graph
+tr::graph::graph_t g(src);
 const auto v = g.register_vertex(path, role_t::STORED_VALUE, {},
                                  {.retention = retention_t::NONE});
 const auto seg = tr::view::borrow_const(buffer, borrowed);  // one control block, once
+if (!seg) return tr::graph::status_t::BACKPRESSURE;         // the source refused it
 for (;;) {
     fill(buffer);                                            // the caller's own bytes
     (void)g.write(v, tr::view::view_t::over(seg));           // no draw
@@ -449,8 +454,9 @@ and a filter that substitutes a value pays for what it builds. `zero_block_write
 a thousand times through this pattern and counts zero draws after setup.
 
 The pattern ends where something retains the value. A **retaining target** subscriber (a
-target vertex that keeps `LAST` or `N`) adopts the delivered value as it is, so it holds the
-caller's segment by reference, not a copy of the bytes. While such a target holds the value,
+target vertex that keeps `LAST` or `N`) costs one value block per write, because it keeps a
+value the relay did not store. That block's link references the caller's segment, so the
+target holds the caller's bytes by reference, not a copy. While such a target holds the value,
 refilling the buffer changes what the target answers to a read. That is the borrow contract of
 [views](views.md) and [segment](segment.md): the bytes outlive every view over them. If the
 vertex has a retaining target, give each write its own bytes (`view::over_bytes` copies), or

@@ -256,8 +256,9 @@ Every read, write and await resolves against the **local** DAG using a **path ha
 A local write can run with no heap and no pool on its hot path. A `retention_t::NONE` vertex
 whose subscribers are callbacks, written by handle through one long-lived borrowed segment over
 the caller's buffer, draws no block per write: the relay delivers from the writer's stack and
-keeps nothing. A retaining target subscriber breaks the pattern's buffer reuse, because it
-holds the caller's bytes by reference rather than copying them. The steps and that caveat are
+keeps nothing. A retaining target subscriber costs one block per write, and it breaks the
+pattern's buffer reuse, because it holds the caller's bytes by reference rather than copying
+them. The steps and that caveat are
 in the graph module's [zero-block local write](../modules/graph.md#the-zero-block-local-write).
 
 ### Runtime vertex registration
