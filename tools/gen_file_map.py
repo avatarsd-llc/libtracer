@@ -17,7 +17,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "docs" / "modules" / "file-map.md"
-HEADER_GLOBS = ("cpp/core/include/libtracer/core/*.hpp", "cpp/links/common/include/libtracer/common/*.hpp",
+HEADER_GLOBS = ("cpp/core/include/libtracer/core/*.hpp", "cpp/links/*/include/libtracer/*/*.hpp",
                 "cpp/core/include/libtracer/*.hpp", "cpp/backends/*/include/libtracer/*.hpp",
                 "cpp/platform/*/include/libtracer/platform/*.hpp",
                 "cpp/platform/blocks/*/include/libtracer/platform/*.hpp")

@@ -39,14 +39,14 @@
 #include <vector>
 
 #include "libtracer/common/conn_spec.hpp"
+#include "libtracer/tcp/transport_tcp.hpp"
 #include "libtracer/tracer.hpp"
-#include "libtracer/transport_tcp.hpp"
 #include "test_support.hpp"
 
 #if defined(LIBTRACER_NOW_DOOR_NOISE)
 #include <cstring>
 
-#include "libtracer/transport_noise.hpp"
+#include "libtracer/noise/transport_noise.hpp"
 #endif
 
 namespace {

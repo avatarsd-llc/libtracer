@@ -30,7 +30,7 @@
 #     component in place by pointing `EXTRA_COMPONENT_DIRS` at it (see the bundled
 #     examples' top-level CMakeLists.txt).
 #   * Published registry component: the release job vendors cpp/core/ (with
-#     cpp/links/common/ and cpp/platform/blocks/ beside it) INTO this
+#     cpp/links/ and cpp/platform/blocks/ beside it) INTO this
 #     directory so the archive is self-contained (a consumer only gets the
 #     component, not the whole repo). When that vendored copy is present, prefer
 #     it. This keeps one CMakeLists correct in both modes.
@@ -55,7 +55,7 @@ set(LIBTRACER_SRCS
     # The order keeps the archive's member order, and so the image layout, the same as one
     # library had.
     ${LIBTRACER_SOURCES_CORE}
-    ${LIBTRACER_SOURCES_LINKS_BASE}
+    ${LIBTRACER_SOURCES_LOOPBACK} ${LIBTRACER_SOURCES_STATIC_THREAD}
     ${LIBTRACER_SOURCES_CORE_NET_PLANE}
     ${LIBTRACER_SOURCES_LINKS_COMMON}
 )
@@ -111,8 +111,9 @@ if(CONFIG_LIBTRACER_WS_SERVER)
     list(APPEND LIBTRACER_SRCS ${LIBTRACER_SOURCES_BUILTIN_WS_LISTEN})
     list(APPEND LIBTRACER_BUILTIN_KINDS ws_listen)
 endif()
+# The ws link module builds on the http module (#3254), which a chip compiles with it.
 if(CONFIG_LIBTRACER_WS_CLIENT OR CONFIG_LIBTRACER_WS_SERVER)
-    list(APPEND LIBTRACER_SRCS ${LIBTRACER_SOURCES_TRANSPORT_WS})
+    list(APPEND LIBTRACER_SRCS ${LIBTRACER_SOURCES_TRANSPORT_WS} ${LIBTRACER_SOURCES_TRANSPORT_HTTP})
 endif()
 
 # posix_endpoint_t — the wait/endpoint scaffold shared by every socket transport, WebSocket
@@ -145,10 +146,10 @@ if(CONFIG_LIBTRACER_TRANSPORT_UDP OR CONFIG_LIBTRACER_TRANSPORT_TCP OR CONFIG_LI
     endif()
 endif()
 
-# register_builtin_transports dispatcher, generated from core's one template
-# (src/builtin_transports.cpp.in, #2439) by the function cpp/core/CMakeLists.txt uses, so it
-# calls ONLY the enabled register_*_transport and passes the same arguments a core build
-# does.
+# register_builtin_transports dispatcher, generated from the one template
+# (cpp/links/common/src/builtin_transports.cpp.in, #2439) by the function cpp/core/CMakeLists.txt
+# uses, so it calls ONLY the enabled register_*_transport and passes the same arguments a core
+# build does.
 libtracer_generate_builtin_transports(
     "${CMAKE_CURRENT_BINARY_DIR}/generated/builtin_transports.cpp" ${LIBTRACER_BUILTIN_KINDS})
 list(APPEND LIBTRACER_SRCS "${CMAKE_CURRENT_BINARY_DIR}/generated/builtin_transports.cpp")
@@ -550,6 +551,14 @@ idf_component_register(
         "${CMAKE_CURRENT_BINARY_DIR}/generated/include"
         "${LIBTRACER_ROOT}/core/include"
         "${LIBTRACER_ROOT}/links/common/include"
+        # The link modules (#3254), each its own folder; a module this component does not
+        # compile is only a header folder nobody includes.
+        "${LIBTRACER_ROOT}/links/tcp/include"
+        "${LIBTRACER_ROOT}/links/udp/include"
+        "${LIBTRACER_ROOT}/links/http/include"
+        "${LIBTRACER_ROOT}/links/ws/include"
+        "${LIBTRACER_ROOT}/links/can/include"
+        "${LIBTRACER_ROOT}/links/noise/include"
         # The seams core and links/common include (#3253), until this component is the esp-idf
         # platform: the std block's sync (std_sync_t, the lock templates; a chip binds its own
         # policy in the generated fragment above), the FreeRTOS block's thread_id, and the

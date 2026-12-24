@@ -50,13 +50,13 @@
 #include "tlv_tree.hpp"  // host-only owning tree (#1829)
 
 #if defined(LIBTRACER_TEST_HAS_TCP)
-#include "libtracer/transport_tcp.hpp"
+#include "libtracer/tcp/transport_tcp.hpp"
 #endif
 #if defined(LIBTRACER_TEST_HAS_WS)
-#include "libtracer/transport_ws.hpp"
+#include "libtracer/ws/transport_ws.hpp"
 #endif
 #if defined(LIBTRACER_TEST_HAS_UDP)
-#include "libtracer/transport_udp.hpp"
+#include "libtracer/udp/transport_udp.hpp"
 #endif
 
 namespace {

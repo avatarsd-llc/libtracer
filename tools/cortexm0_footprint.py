@@ -196,6 +196,8 @@ def _compile_and_link(
         # posix-sockets block's wait declarations, until a bare-metal platform provides its own.
         f"-I{root / 'cpp' / 'platform' / 'blocks' / 'std' / 'include'}",
         f"-I{root / 'cpp' / 'platform' / 'blocks' / 'posix-sockets' / 'include'}",
+        # The CAN framing row's link module (#3254).
+        f"-I{root / 'cpp' / 'links' / 'can' / 'include'}",
     ]
     link_flags = [
         "-Os",

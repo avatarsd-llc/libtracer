@@ -50,7 +50,7 @@
 #include <cstdint>
 #include <span>
 
-#include "libtracer/security_noise_crypto.hpp"
+#include "libtracer/noise/security_noise_crypto.hpp"
 
 namespace tr::net::noise {
 

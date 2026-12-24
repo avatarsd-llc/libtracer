@@ -32,11 +32,11 @@
 #include <cstdio>
 #include <utility>
 
-#include "libtracer/builtin_transports.hpp"
+#include "libtracer/can/transport_can.hpp"
+#include "libtracer/common/builtin_transports.hpp"
 #include "libtracer/common/transport_vertex.hpp"
 #include "libtracer/core/mem_heap.hpp"
 #include "libtracer/core/mem_poly_ptr.hpp"
-#include "libtracer/transport_can.hpp"
 #include "libtracer_esp/twai_link.hpp"
 
 namespace {
@@ -88,7 +88,7 @@ extern "C" void app_main(void) {
     if (g_run_hardware) build_can_stack();
     // #984's gate half: name register_builtin_transports, the dispatcher the hook
     // generates on espressif32 with udp and tcp only (#2439: from core's one template,
-    // cpp/core/src/builtin_transports.cpp.in). Taking the address forces the linker to
+    // cpp/links/common/src/builtin_transports.cpp.in). Taking the address forces the linker to
     // resolve the definition and every register_*_transport it calls, so an undefined
     // reference here means the hook failed to compile the generated TU. Without this line
     // nothing in the fixture reaches the built-in catalog, so the generated TU goes unlinked.

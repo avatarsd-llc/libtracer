@@ -26,10 +26,10 @@ on:
       - tools/gen_capability_matrix.py
       - .github/workflows/capability-matrix.yml
       - cpp/core/src/**
-      - cpp/links/common/src/**
+      - cpp/links/*/src/**
       - cpp/platform/**
       - cpp/core/tests/**
-      - cpp/links/common/tests/**
+      - cpp/links/*/tests/**
       - conformance/vectors/**
       - rust/**
       - typescript/**

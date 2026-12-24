@@ -40,5 +40,7 @@ if(LIBTRACER_NET_PLANE)
     add_dependencies(libtracer_links_common_tests egress_test egress_inversion_test)
 endif()
 
+# The properties a test carries by name (RUN_SERIAL for `egress`, the conformance vectors' path).
+libtracer_test_dir_properties()
 # #2599: the default TIMEOUT for every test above without its own. Keep this the last line.
 libtracer_default_test_timeouts()

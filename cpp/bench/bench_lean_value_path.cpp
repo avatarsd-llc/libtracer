@@ -147,12 +147,12 @@ void operator delete[](void* p, const std::nothrow_t&) noexcept { counted_free(p
 #include <vector>
 
 #include "bench_common.hpp"
+#include "libtracer/can/transport_can.hpp"
 #include "libtracer/core/op_resolve.hpp"
 #include "libtracer/core/tlv_emit.hpp"
 #include "libtracer/core/tlv_view.hpp"
 #include "libtracer/loopback.hpp"
 #include "libtracer/tracer.hpp"
-#include "libtracer/transport_can.hpp"
 
 namespace {
 

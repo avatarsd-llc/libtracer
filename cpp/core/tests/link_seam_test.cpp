@@ -61,9 +61,9 @@
 #include "libtracer/common/self_heal_link.hpp"
 #include "libtracer/common/transport_factory.hpp"
 #include "libtracer/core/byteorder.hpp"
-#include "libtracer/transport_tcp.hpp"
-#include "libtracer/transport_ws.hpp"
-#include "libtracer/ws.hpp"
+#include "libtracer/tcp/transport_tcp.hpp"
+#include "libtracer/ws/transport_ws.hpp"
+#include "libtracer/ws/ws.hpp"
 #include "link_seam_suite.hpp"
 #include "test_support.hpp"
 

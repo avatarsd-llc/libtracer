@@ -63,15 +63,16 @@
  * each line back and rebuilding:
  *   - `send_impl`'s `adv.path = cfg_.path` restored => A1 REDDENS (91 PASS / 1 FAIL, rc=1):
  *     "a CAN send allocates NOTHING — payload, framing and advertise alike".
- *   - `emit_hello`'s `hello.path = cfg_.path` restored (`cpp/core/src/transport_can.cpp:224`)
+ *   - `emit_hello`'s `hello.path = cfg_.path` restored (`cpp/links/can/src/transport_can.cpp:224`)
  *     => everything stays green: 92 PASS / 0 FAIL here, 88/88 under `ctest`.
  * That gap is a DIFFERENT reason from the two PONG sites above, not a weaker version of it.
- * `emit_hello` is called exactly once, from the constructor (`cpp/core/src/transport_can.cpp:99`),
- * so it is neither per-send nor peer-reachable, and the wire is unchanged either way
+ * `emit_hello` is called exactly once, from the constructor
+ * (`cpp/links/can/src/transport_can.cpp:99`), so it is neither per-send nor peer-reachable, and the
+ * wire is unchanged either way
  * (`emit_advertise` never reads `advertise_t::path` — it walks `cfg_.path` in place). It is
  * outside what A1's per-send allocation BUDGET is a budget over. The copy A1 does cover is
  * the one a peer can provoke: `send_impl` calls `emit_advertise` on every send that carries
- * bytes (`cpp/core/src/transport_can.cpp:262`).
+ * bytes (`cpp/links/can/src/transport_can.cpp:262`).
  */
 
 #include <arpa/inet.h>
@@ -99,10 +100,11 @@
 #include <thread>
 #include <vector>
 
-#include "libtracer/builtin_transports.hpp"
-#include "libtracer/can.hpp"
-#include "libtracer/can_framing.hpp"
-#include "libtracer/can_reassembly.hpp"
+#include "libtracer/can/can.hpp"
+#include "libtracer/can/can_framing.hpp"
+#include "libtracer/can/can_reassembly.hpp"
+#include "libtracer/can/transport_can.hpp"
+#include "libtracer/common/builtin_transports.hpp"
 #include "libtracer/core/fwd_router.hpp"
 #include "libtracer/core/graph.hpp"
 #include "libtracer/core/iov_table.hpp"
@@ -112,11 +114,10 @@
 #include "libtracer/core/value.hpp"
 #include "libtracer/core/view.hpp"
 #include "libtracer/loopback.hpp"
-#include "libtracer/transport_can.hpp"
-#include "libtracer/transport_tcp.hpp"
-#include "libtracer/transport_udp.hpp"
-#include "libtracer/transport_ws.hpp"
-#include "libtracer/ws.hpp"
+#include "libtracer/tcp/transport_tcp.hpp"
+#include "libtracer/udp/transport_udp.hpp"
+#include "libtracer/ws/transport_ws.hpp"
+#include "libtracer/ws/ws.hpp"
 #include "route_frame_builder.hpp"  // host-only frame builders (#1779)
 #include "test_support.hpp"
 

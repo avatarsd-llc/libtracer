@@ -4,7 +4,7 @@
 
 PlatformIO has no CMake, so its build script (``pio_esp32_can.py``) cannot call
 ``libtracer_generate_builtin_transports`` from ``cpp/core/cmake/libtracer_sources.cmake``. It
-calls :func:`render` instead, over the same template, ``cpp/core/src/builtin_transports.cpp.in``.
+calls :func:`render` instead, over the same template, ``cpp/links/common/src/builtin_transports.cpp.in``.
 The rule is the CMake function's: each template call carries a ``// builtin: <kind>``
 marker; the call of a listed kind is kept with its marker dropped, every other marked line
 is deleted, and a kind the template does not know is an error.

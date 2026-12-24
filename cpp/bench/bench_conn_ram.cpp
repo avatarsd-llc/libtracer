@@ -104,16 +104,16 @@
 #define BENCH_HAS_USABLE_SIZE 1
 #endif
 
-#include "libtracer/can.hpp"
+#include "libtracer/can/can.hpp"
+#include "libtracer/can/transport_can.hpp"
 #include "libtracer/core/fwd_router.hpp"
 #include "libtracer/core/graph.hpp"
 #include "libtracer/core/mem_pool.hpp"
 #include "libtracer/core/mem_source_backend.hpp"
 #include "libtracer/core/tlv_emit.hpp"
-#include "libtracer/transport_can.hpp"
-#include "libtracer/transport_tcp.hpp"
-#include "libtracer/transport_udp.hpp"
-#include "libtracer/transport_ws.hpp"
+#include "libtracer/tcp/transport_tcp.hpp"
+#include "libtracer/udp/transport_udp.hpp"
+#include "libtracer/ws/transport_ws.hpp"
 
 // --- the counting allocator override (all variants) --------------------------
 

@@ -97,7 +97,7 @@
 
 #include "../core/tests/route_frame_builder.hpp"  // host-only frame builders (#1779)
 #include "bench_common.hpp"
-#include "libtracer/can.hpp"
+#include "libtracer/can/can.hpp"
 #include "libtracer/core/frame.hpp"
 #include "libtracer/core/fwd_router.hpp"
 #include "libtracer/core/graph.hpp"
@@ -109,7 +109,7 @@
 #include "libtracer/core/rope_decode.hpp"
 #include "libtracer/core/tlv_emit.hpp"
 #include "libtracer/core/view.hpp"
-#include "libtracer/ws.hpp"
+#include "libtracer/ws/ws.hpp"
 
 // --- global operator-new counter (this TU owns the override) -----------------
 

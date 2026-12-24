@@ -38,9 +38,9 @@
 #include <utility>
 #include <vector>
 
-#include "libtracer/builtin_transports.hpp"
+#include "libtracer/common/builtin_transports.hpp"
 #include "libtracer/common/self_heal_link.hpp"
-#include "libtracer/transport_ws.hpp"
+#include "libtracer/ws/transport_ws.hpp"
 #include "test_support.hpp"
 
 namespace {

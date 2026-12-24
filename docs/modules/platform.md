@@ -27,8 +27,9 @@ The seams (#3253, the seam contract):
 | `crypto` | a Noise crypto backend | optional; header, picked by `LIBTRACER_NOISE_CRYPTO` |
 
 There is no clock seam: libtracer reads no clock. The public-std gate
-(`tools/check_public_std.py`) holds core and links/common to these header names: any other
-`libtracer/platform/` header, and any platform or thread system header, fails it.
+(`tools/check_public_std.py`) holds core and the link modules to these header names: any other
+`libtracer/platform/` header, and any platform or thread system header, fails it. The one
+exception is the socket links' stream endpoint (below).
 
 The blocks, and the platform that composes them:
 
@@ -44,9 +45,10 @@ The blocks, and the platform that composes them:
 
 The linux platform (`cpp/platform/linux/platform.cmake`) composes `std`, `posix-sockets`,
 `epoll`, `socketcan` and the three crypto blocks, plus its own `thread_id` header
-(`std::thread::id`). Its adapters that build against core alone, the `epoll` wait, are the
-`libtracer_platform` target (`libtracer::platform`); the socket endpoint and the bus driver
-compile into `libtracer` with the link that needs them.
+(`std::thread::id`). Its adapters are the `libtracer_platform` target (`libtracer::platform`):
+the `epoll` wait and the static thread a host-side link runs on, and, when a socket link is on,
+the socket endpoint and the socket write. The bus driver compiles into the CAN link
+(`libtracer_can`), the one module that names it.
 
 ## Selecting a platform
 
@@ -76,8 +78,8 @@ ctest --test-dir build -L seam_contract
 
 ## Pitfalls
 
-- A block's own header (`libtracer/platform/posix_endpoint.hpp`) is not a seam: a link module
-  may use it, core and links/common may not.
+- A block's own header (`libtracer/platform/posix_endpoint.hpp`) is not a seam: the socket links
+  (tcp, udp, ws) may use it, core, links/common and the other link modules may not.
 - The `thread_id` and `sync` seams are separate headers on purpose: the ESP-IDF component takes
   the std block's `sync` with the FreeRTOS block's `thread_id`, because ESP-IDF's
   `pthread_self()` asserts in a task it did not create (#1532, task identity on a bare RTOS

@@ -46,7 +46,7 @@
 #include "libtracer/core/tlv.hpp"
 #include "libtracer/core/tlv_emit.hpp"
 #include "libtracer/tracer.hpp"
-#include "libtracer/transport_ws.hpp"
+#include "libtracer/ws/transport_ws.hpp"
 #include "test_values.hpp"
 
 namespace {

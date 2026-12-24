@@ -110,7 +110,7 @@ jobs:
         cpp/integrations/esp-idf/examples/concepts/stats_subpools/main/app_main.cpp
         cpp/integrations/esp-idf/libtracer/**
         cpp/integrations/esp-idf/tests/host/**
-        cpp/links/common/**
+        cpp/links/**
         cpp/platform/**
         docs/**
         index.md

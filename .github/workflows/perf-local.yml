@@ -113,7 +113,7 @@ on:
       # here cost the ONE pinned bench machine a measurement window on an unchanged
       # binary. Keep this list and the density leg's git-log pathspec identical.
       - 'cpp/core/**'
-      - 'cpp/links/common/**'
+      - 'cpp/links/**'
       - 'cpp/platform/**'
       - 'cpp/bench/**'
       - '.github/workflows/perf-local.yml'
@@ -187,7 +187,7 @@ jobs:
           # The same paths: filter above, as a commit list — first-parent, so one
           # merge is one candidate rather than every commit it carries.
           git log --first-parent HEAD --format=%H -- \
-            cpp/core cpp/links/common cpp/platform \
+            cpp/core cpp/links cpp/platform \
             cpp/bench .github/workflows/perf-local.yml > "$RUNNER_TEMP/bench_shas.txt"
           # depth=1: the store is ~28 MB and only its tip is ever read.
           git fetch --no-tags --depth=1 origin gh-pages

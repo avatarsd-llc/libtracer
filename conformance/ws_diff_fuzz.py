@@ -6,7 +6,7 @@
 The ws frame layer is network-facing attack surface: it parses untrusted bytes
 (FIN/opcode, the 7/16/64-bit length encodings, the client mask, and the
 overflow-safe 64-bit-over-long path) BEFORE the libtracer TLV layer ever sees
-them. The curated vectors in cpp/core/tests/ws_test.cpp /
+them. The curated vectors in cpp/links/ws/tests/ws_test.cpp /
 transport-ws/test/ws-codec.test.mjs pin a handful of shapes; this catches the
 drift between the two cores those points miss — and, just as importantly, proves
 NEITHER decoder crashes / reads out of bounds on any input.
@@ -14,7 +14,7 @@ NEITHER decoder crashes / reads out of bounds on any input.
 It mirrors conformance/diff_fuzz.py (the TLV wire-codec differential
 fuzzer), but over two impls instead of three:
 
-  * C++  tr::net::ws::decode_frame   via cpp/core/tests/ws_fuzz_harness.cpp, and
+  * C++  tr::net::ws::decode_frame   via cpp/links/ws/tests/ws_fuzz_harness.cpp, and
   * TS   decodeFrame                 via transport-ws/fuzz/decode_harness.mjs.
 
 Both harnesses speak one canonical decode line per hex-frame stdin line:
@@ -49,9 +49,9 @@ REPO = HERE.parent  # conformance -> repo root
 
 # Same locate-the-built-binary convention as diff_fuzz.py's CXX_FALLBACKS.
 CXX_FALLBACKS = [
-    REPO / "build" / "tests" / "ws_fuzz_harness",
-    REPO / "cpp" / "core" / "build" / "tests" / "ws_fuzz_harness",
-    Path("/tmp/lt-build/tests/ws_fuzz_harness"),
+    REPO / "build" / "links_ws_tests" / "ws_fuzz_harness",
+    REPO / "cpp" / "core" / "build" / "links_ws_tests" / "ws_fuzz_harness",
+    Path("/tmp/lt-build/links_ws_tests/ws_fuzz_harness"),
 ]
 TS_HARNESS = REPO / "typescript" / "packages" / "transport-ws" / "fuzz" / "decode_harness.mjs"
 TS_DIST = REPO / "typescript" / "packages" / "transport-ws" / "dist" / "ws.js"

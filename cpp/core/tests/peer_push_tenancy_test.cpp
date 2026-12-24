@@ -37,10 +37,10 @@
 #include "libtracer/core/tlv_emit.hpp"
 #include "libtracer/tracer.hpp"
 #if defined(LIBTRACER_TEST_HAS_TCP)
-#include "libtracer/transport_tcp.hpp"
+#include "libtracer/tcp/transport_tcp.hpp"
 #endif
 #if defined(LIBTRACER_TEST_HAS_WS)
-#include "libtracer/transport_ws.hpp"
+#include "libtracer/ws/transport_ws.hpp"
 #endif
 #include "test_support.hpp"
 #include "test_values.hpp"

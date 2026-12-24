@@ -187,7 +187,7 @@ a field on `conn_settings_t`, and no kind can read another kind's key.
 
 ### `tcp` — the LISTEN-side bus facet
 
-<!-- config-keys:begin cpp/core/src/builtin_transport_tcp.cpp -->
+<!-- config-keys:begin cpp/links/tcp/src/builtin_transport_tcp.cpp -->
 
 | key | value | applies to | default | meaning |
 | --- | --- | --- | --- | --- |
@@ -203,7 +203,7 @@ check (#2198), not by a send timeout.
 
 ### `ws` — the same keys, verbatim
 
-<!-- config-keys:begin cpp/core/src/builtin_transport_ws_dial.cpp -->
+<!-- config-keys:begin cpp/links/ws/src/builtin_transport_ws_dial.cpp -->
 
 | key | value | applies to | default | meaning |
 | --- | --- | --- | --- | --- |
@@ -215,7 +215,7 @@ check (#2198), not by a send timeout.
 
 ### `udp` — no kind-private keys
 
-<!-- config-keys:begin cpp/core/src/builtin_transport_udp.cpp -->
+<!-- config-keys:begin cpp/links/udp/src/builtin_transport_udp.cpp -->
 
 The `udp` factory constructs no config reader at all: `addr`/`port`/`max_frame` from
 the universal set, plus the role its module fixes, are the whole of its
@@ -237,7 +237,7 @@ still matters — it is consumed by the connection vertex itself, to select this
 and to cross-check the module the SPEC was written to. A bus has no dial/listen
 asymmetry, so `can` is ONE module for both roles.)
 
-<!-- config-keys:begin cpp/core/src/transport_can.cpp -->
+<!-- config-keys:begin cpp/links/can/src/transport_can.cpp -->
 
 | key | value | applies to | default | meaning |
 | --- | --- | --- | --- | --- |
