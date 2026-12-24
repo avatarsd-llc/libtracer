@@ -37,7 +37,7 @@ extern "C" {
  * The image should set `CONFIG_LIBTRACER_INSTRUMENT_COUNTERS=y`; without it the table says
  * the `tick_resolve` and `ancestor_walks` columns prove nothing.
  *
- * A buffer of 8 KiB holds the table with room to spare. A smaller one is filled as far as it
+ * A buffer of 12 KiB holds the table with room to spare. A smaller one is filled as far as it
  * goes, and then its last bytes (before the closing NUL) are overwritten with a
  * `[TRUNCATED: buffer of N B, the table needs M B]` line, which may cut the table mid-line.
  *

@@ -12,4 +12,10 @@ cmake_minimum_required(VERSION 3.16)
 set(EXTRA_COMPONENT_DIRS "${CMAKE_CURRENT_LIST_DIR}/../../libtracer")
 
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
+
+# The Noise arm (#2064): mbedTLS's PSA key-slot table is sized by the application, since every
+# PSA user in the image shares it (CONFIG_LIBTRACER_NOISE_CRYPTO_PSA's help). The sizes live in
+# main/psa_slots.h.
+idf_build_set_property(COMPILE_DEFINITIONS
+    "MBEDTLS_USER_CONFIG_FILE=\"${CMAKE_CURRENT_LIST_DIR}/main/psa_slots.h\"" APPEND)
 project(delivery_bench)
