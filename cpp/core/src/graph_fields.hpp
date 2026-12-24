@@ -70,6 +70,11 @@ class lent_bytes_t {
  *        decode and type-check the record, parse it once, and retain it zero-copy. Defined in
  *        `graph_fields.cpp`.
  *
+ * The zero-copy retain is kept only by `subscribe_wire`, whose record already sits in a block
+ * it owns. The `:subscribers` field door is lent its record for the call (`lent_bytes_t`,
+ * #3297) and replaces the retain with its own copy before the edge is stored; a new door that
+ * keeps the retain must own its record the same way.
+ *
  * @param src The graph's table source: the cold half draws from it (#1885).
  * @return TYPE_MISMATCH iff @p record is not one valid SUBSCRIBER TLV — the doors' one shared
  *         refusal of the record — and BACKPRESSURE when what the record needs could not be

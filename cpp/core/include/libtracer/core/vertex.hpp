@@ -460,8 +460,12 @@ struct handlers_t {
      *
      * @warning A returned view is READ during the call that returned it — the store copies the
      *          bytes out before returning — so it may point at storage the filter owns, but that
-     *          storage must outlive the return. The context is BORROWED for the call, as for
-     *          @ref on_admit. Unset ⇒ bytes store verbatim, as before.
+     *          storage must outlive the return. The value and the context are BORROWED for the
+     *          call. The value's view may reference a segment on the writer's stack (a
+     *          `FWD{WRITE}` terminus lends a field write its payload, #3297), so copying the
+     *          view does NOT keep it: a filter that keeps the value copies its bytes, for
+     *          example with `value_ref_t::copy(value.bytes(), src)`. Unset ⇒ bytes store
+     *          verbatim, as before.
      * @note "Nothing is stored" binds the field, not the owner's state. An owner whose admit
      *       ACTS on the write may refuse after acting in part, and then says so: the
      *       subscription selector (#2024, RFC-0034 §2.1) answers a BACKPRESSURE to an `active`
@@ -477,6 +481,12 @@ struct handlers_t {
      *        the change with an ordinary data write per §C — the field write itself never
      *        wakes `await` and never propagates). Unset ⇒ the bytes just store (a passive
      *        metadata field).
+     *
+     * @warning The key and the value are BORROWED for the call. The value's view may reference
+     *          a segment on the writer's stack (a `FWD{WRITE}` terminus lends a field write its
+     *          payload, #3297), so copying the view does NOT keep it: a seam that applies the
+     *          value later copies its bytes, for example with
+     *          `value_ref_t::copy(value.bytes(), src)`.
      */
     app_field_write_hook_t on_app_field_write;
     /**
