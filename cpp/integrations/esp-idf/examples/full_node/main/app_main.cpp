@@ -55,6 +55,7 @@
 
 #include <array>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cinttypes>
 #include <cstdint>
@@ -223,7 +224,12 @@ struct web_app_t {
 };
 
 /** @brief Send @p request on the WebSocket port, with `Connection: close` among its headers,
- *         and read what the node's HTTP answered until it closes. */
+ *         and read what the node's HTTP answered until it closes.
+ *
+ * On the `linux` target this runs on a FreeRTOS task, and the port's tick is a SIGALRM
+ * installed without `SA_RESTART`: any blocking call here may return `EINTR`, which is resumed,
+ * never taken for the end of the reply. A connect it cuts goes on in the kernel, and the
+ * first send waits for it to finish. */
 std::string http_exchange(std::string_view request) {
     const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0) return {};
@@ -232,15 +238,18 @@ std::string http_exchange(std::string_view request) {
     addr.sin_port = htons(kWebPort);
     addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     std::string out;
-    if (::connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0) {
+    if (::connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0 || errno == EINTR) {
         for (std::size_t at = 0; at < request.size();) {
             const ssize_t n = ::send(fd, request.data() + at, request.size() - at, 0);
+            if (n < 0 && errno == EINTR) continue;
             if (n <= 0) break;
             at += static_cast<std::size_t>(n);
         }
         char buf[512];
-        for (ssize_t n; (n = ::recv(fd, buf, sizeof(buf), 0)) > 0;)
-            out.append(buf, static_cast<std::size_t>(n));
+        for (ssize_t n; (n = ::recv(fd, buf, sizeof(buf), 0)) != 0;) {
+            if (n > 0) out.append(buf, static_cast<std::size_t>(n));
+            if (n < 0 && errno != EINTR) break;
+        }
     }
     ::close(fd);
     return out;
