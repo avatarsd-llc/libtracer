@@ -18,11 +18,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "docs" / "modules" / "file-map.md"
 HEADER_GLOBS = ("cpp/core/include/libtracer/core/*.hpp", "cpp/links/*/include/libtracer/*/*.hpp",
-                "cpp/core/include/libtracer/*.hpp", "cpp/backends/*/include/libtracer/*.hpp",
+                "cpp/core/include/libtracer/*.hpp",
                 "cpp/platform/*/include/libtracer/platform/*.hpp",
+                "cpp/platform/linux/*/include/libtracer/*/*.hpp",
                 "cpp/platform/blocks/*/include/libtracer/platform/*.hpp")
 # A platform header is named in PAGES by its folder under cpp/platform (#3253): every platform
-# answers the same seam header names, so a file name alone names several headers there.
+# answers the same seam header names, so a file name alone names several headers there. A
+# platform's own module is named the same way (`linux/quic/transport_quic.hpp`, #3257).
 PLATFORM = "cpp/platform/"
 BLOB = "https://github.com/avatarsd-llc/libtracer/blob/main/"
 
@@ -41,7 +43,7 @@ PAGES = {
         "backend.hpp", "placement.hpp", "mem_heap.hpp", "mem_borrowed.hpp", "mem_pool.hpp",
         "mem_source.hpp", "mem_string.hpp", "mem_sorted_map.hpp", "mem_chunked_map.hpp",
         "mem_poly_ptr.hpp",
-        "mem_source_backend.hpp", "mem_source_pmr.hpp", "mem_source_sync.hpp", "mem_cuda.hpp",
+        "mem_source_backend.hpp", "mem_source_pmr.hpp", "mem_source_sync.hpp", "linux/cuda/mem_cuda.hpp",
         "mem_slab_pool.hpp",
         "mem_arena.hpp",
     ],
@@ -73,8 +75,8 @@ PAGES = {
     "transport.md": [
         "transport.hpp", "peer_handle.hpp", "link_kind.hpp", "loopback.hpp",
         "transport_udp.hpp", "transport_tcp.hpp", "transport_ws.hpp", "http_responder.hpp", "ws.hpp", "ws_http.hpp", "ws_assembler.hpp", "ws_framing.hpp",
-        "frame_ingress.hpp", "transport_quic.hpp",
-        "transport_webtransport.hpp", "blocks/posix-sockets/posix_endpoint.hpp", "iov_table.hpp",
+        "frame_ingress.hpp", "linux/quic/transport_quic.hpp",
+        "linux/webtransport/transport_webtransport.hpp", "blocks/posix-sockets/posix_endpoint.hpp", "iov_table.hpp",
         "egress.hpp",
         "park.hpp",
         "receiver_slot.hpp", "self_heal_link.hpp", "builtin_transports.hpp",
@@ -84,7 +86,7 @@ PAGES = {
         "blocks/std/sync.hpp", "linux/thread_id.hpp", "blocks/freertos/thread_id.hpp",
         "blocks/posix-sockets/socket.hpp", "blocks/posix-sockets/wait.hpp",
     ],
-    "connection-config.md": ["conn_spec.hpp", "config_reader.hpp", "tls_profile.hpp"],
+    "connection-config.md": ["conn_spec.hpp", "config_reader.hpp", "linux/quic/tls_profile.hpp"],
     "can.md": [
         "can.hpp", "can_framing.hpp", "can_reassembly.hpp", "can_tx_pool.hpp",
         "transport_can.hpp", "inline_fn.hpp",

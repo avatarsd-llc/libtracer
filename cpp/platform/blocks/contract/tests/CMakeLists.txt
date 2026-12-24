@@ -33,6 +33,14 @@ add_test(NAME seam_refusal COMMAND ${CMAKE_COMMAND}
 set_tests_properties(seam_refusal PROPERTIES LABELS seam_contract
     PASS_REGULAR_EXPRESSION "LIBTRACER_TRANSPORT_CAN needs the `bus` seam")
 
+# The same for a platform-only module (#3257): an option that selects one fails on a platform that
+# does not carry it, naming the module, here the quic module on a microcontroller platform.
+add_test(NAME module_refusal COMMAND ${CMAKE_COMMAND}
+         -DLT_PLATFORM_CMAKE=${CMAKE_CURRENT_SOURCE_DIR}/../../../platform.cmake
+         -P ${CMAKE_CURRENT_SOURCE_DIR}/module_refusal.cmake)
+set_tests_properties(module_refusal PROPERTIES LABELS seam_contract
+    PASS_REGULAR_EXPRESSION "LIBTRACER_WITH_QUIC selects the `quic` module")
+
 add_custom_target(libtracer_seam_contract_tests DEPENDS seam_contract_test thread_id_test)
 
 # #2599: the default TIMEOUT for every test above without its own. Keep this the last line.

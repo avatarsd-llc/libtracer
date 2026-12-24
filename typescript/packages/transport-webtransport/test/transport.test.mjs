@@ -11,7 +11,7 @@
  * split/coalesced reads, the ClientTransport seam (send/onFrame/onClose),
  * close semantics, and the connect deadline. The REAL browser <-> C++ server
  * path is covered by interop-browser.test.mjs (puppeteer, when available) and
- * — entirely in C++ — by cpp/core/tests/webtransport_test.cpp's client half.
+ * — entirely in C++ — by cpp/platform/linux/webtransport/tests/webtransport_test.cpp's client half.
  */
 
 import { test } from 'node:test';

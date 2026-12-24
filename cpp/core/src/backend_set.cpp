@@ -19,7 +19,7 @@
  * path, never a correctness dependency.
  *
  * The one arm this TU does NOT own is the DEVICE-space byte-move: a vendor accelerator
- * backend lives in the `cpp/backends/` tier and registers its hook through
+ * backend is a platform module (linux `cuda`) and registers its hook through
  * `register_device_backend` (`device_backend.cpp`, #1381), so no vendor name appears
  * here and adding a second accelerator changes nothing in core.
  */

@@ -186,8 +186,8 @@ class RequireFragmentTest(unittest.TestCase):
         self.commit()
         self.assertIn("cpp/integrations/esp-idf/libtracer/changelog.d", self.gaps())
 
-    def test_backend_header_maps_to_core(self):
-        write(os.path.join(self.repo, "cpp/backends/cuda/include/libtracer/m.hpp"), "// m\n")
+    def test_platform_module_header_maps_to_core(self):
+        write(os.path.join(self.repo, "cpp/platform/linux/cuda/include/libtracer/cuda/m.hpp"), "// m\n")
         self.commit()
         self.assertIn("cpp/core/changelog.d", self.gaps())
 

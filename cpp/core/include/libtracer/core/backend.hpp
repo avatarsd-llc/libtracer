@@ -82,7 +82,7 @@ enum class mem_space_t : std::uint8_t {
  * regardless.
  *
  * The set is closed over the backends `cpp/core/` itself compiles. A vendor backend
- * from the `cpp/backends/` tier does **not** get an enumerator: it is identified by
+ * from a platform module (linux `cuda`) gets **no** enumerator: it is identified by
  * its `mem_backend_t` object (@ref register_device_backend), which is what
  * `destroy` already routes on, so core never has to name it.
  */
@@ -204,7 +204,7 @@ class mem_backend_t : public block_source_t {
     /**
      * @brief The address space this backend's segments live in (default `HOST`).
      *
-     * A `DEVICE` backend (one from the `cpp/backends/` tier) must override this;
+     * A `DEVICE` backend (a platform module, linux `cuda`) must override this;
      * segments inherit it (`%segment.hpp`), and the codec uses it to skip CPU
      * access to device links.
      */
@@ -256,7 +256,7 @@ using device_transfer_fn_t = bool (*)(view::segment_t* seg, std::span<std::byte>
  * The L0 mirror of `tr::net::transport_vertex_t::register_transport_type`: a
  * module outside core supplies the value, the composition root wires it in, and
  * core never names the module (docs/adr/0024 Amendment 1; the module seam is
- * docs/adr/0043 §1). The `cpp/backends/` tier holds the first in-tree caller.
+ * docs/adr/0043 §1). The linux `cuda` platform module holds the first in-tree caller.
  *
  * Keyed by the **backend object**, not by @ref mem_space_t — `DEVICE` is one
  * enumerator shared by every accelerator, and the segment's `backend` pointer is
@@ -323,7 +323,7 @@ void destroy_dispatch(view::segment_t* seg) noexcept;
  * A `DEVICE`-space segment takes the registry arm instead: its backend's
  * @ref register_device_backend hook, or `false` when nothing is registered for it
  * — no host arm ever sees a pointer the CPU may not dereference (#928). That is
- * where `after_io` gets its first caller, in the `cpp/backends/` tier module that owns
+ * where `after_io` gets its first caller, in the linux `cuda` platform module that owns
  * the device copy (docs/adr/0024). Defined in `backend_set.cpp` (the module-set TU).
  *
  * @param seg  The segment to read from or write to; `nullptr` yields `false`.

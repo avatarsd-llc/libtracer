@@ -52,7 +52,7 @@
 #include <utility>
 #include <vector>
 
-// The msquic-based suites cross the same non-instrumented library boundary src/msquic_endpoint.hpp
+// The msquic-based suites cross the same non-instrumented library boundary msquic_endpoint.hpp
 // does, and must restate its happens-before edges for TSan. No-ops outside a TSan build.
 #if defined(__SANITIZE_THREAD__)
 #define LIBTRACER_TEST_TSAN 1
@@ -247,7 +247,7 @@ inline void tsan_acquire([[maybe_unused]] void* p) {
 
 /**
  * @brief RAII happens-before edge for ONE library callback invocation: acquire on entry,
- *        release on exit — the `src/msquic_endpoint.hpp` guard, restated test-side.
+ *        release on exit — the quic module's `msquic_endpoint.hpp` guard, restated test-side.
  */
 struct tsan_cb_guard_t {
     void* p; /**< @brief The object whose callbacks are serialised by the library. */
