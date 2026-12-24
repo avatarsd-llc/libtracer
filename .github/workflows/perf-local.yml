@@ -369,18 +369,26 @@ jobs:
 
       # BACKFILL (`workflow_dispatch` with `commit`). The bench tree, the tooling and this
       # workflow stay at the dispatched ref, so the point is taken with today's instrument;
-      # only cpp/core/, the code under test, is swapped for the past commit's. That is the
-      # comparison a trend line needs (one instrument across the axis), and it keeps every
+      # only the library tree, the code under test, is swapped for the past commit's. That is
+      # the comparison a trend line needs (one instrument across the axis), and it keeps every
       # step below on the tooling it was written for. The stamp says so on every point.
-      - name: Backfill — take cpp/core/ from the past commit
+      # The past commit may predate the cpp/ move (#3250) or cpp/links (#3252): its library
+      # is taken in its own layout and lands at cpp/core/, where the bench tree builds it.
+      - name: Backfill — take the library tree from the past commit
         if: needs.density.outputs.commit != ''
         env:
           COMMIT: ${{ needs.density.outputs.commit }}
         run: |
           set -euo pipefail
           git fetch --no-tags --depth=1 origin "$COMMIT"
-          rm -rf core
-          git archive "$COMMIT" core | tar -x
+          rm -rf cpp/core cpp/links
+          if git cat-file -e "$COMMIT:cpp/core" 2>/dev/null; then
+            trees=(cpp/core)
+            if git cat-file -e "$COMMIT:cpp/links" 2>/dev/null; then trees+=(cpp/links); fi
+            git archive "$COMMIT" "${trees[@]}" | tar -x
+          else
+            git archive --prefix=cpp/ "$COMMIT" core | tar -x
+          fi
           echo "BACKFILL_NOTE=backfill: core@${COMMIT:0:8} measured with bench@${GITHUB_SHA:0:8}" >> "$GITHUB_ENV"
 
       # Deliberately `-j "$(nproc)"`, not BUILD_JOBS (#1637): this runner (`studio-bench`)
