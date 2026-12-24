@@ -24,7 +24,7 @@
 #include <cstdint>
 #include <mutex>
 
-#include "libtracer/core/wait.hpp"
+#include "libtracer/platform/wait.hpp"
 
 namespace tr::net {
 

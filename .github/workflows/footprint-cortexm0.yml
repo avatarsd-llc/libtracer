@@ -55,6 +55,7 @@ on:
     paths:
       - "cpp/core/**"
       - "cpp/links/common/**"
+      - "cpp/platform/**"
       - "tools/cortexm0_footprint.py"
       - "tools/check_no_heap.py"
       - ".github/workflows/footprint-cortexm0.yml"

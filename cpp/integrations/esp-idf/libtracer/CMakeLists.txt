@@ -29,7 +29,8 @@
 #     folder (which holds core/) is three levels up. An ESP-IDF project consumes the
 #     component in place by pointing `EXTRA_COMPONENT_DIRS` at it (see the bundled
 #     examples' top-level CMakeLists.txt).
-#   * Published registry component: the release job vendors cpp/core/ INTO this
+#   * Published registry component: the release job vendors cpp/core/ (with
+#     cpp/links/common/ and cpp/platform/blocks/ beside it) INTO this
 #     directory so the archive is self-contained (a consumer only gets the
 #     component, not the whole repo). When that vendored copy is present, prefer
 #     it. This keeps one CMakeLists correct in both modes.
@@ -157,7 +158,9 @@ list(APPEND LIBTRACER_SRCS "${CMAKE_CURRENT_BINARY_DIR}/generated/builtin_transp
 # expose no lwIP types. On the `linux` target the same includes resolve into
 # glibc, so no lwip component is needed (and IDF does not provide one there).
 set(LIBTRACER_PRIV_REQUIRES pthread)
-set(LIBTRACER_PRIV_INCLUDE_DIRS "")
+# The posix-sockets block's private socket-write declaration (socket_send.hpp), which the
+# links and both socket-write layers include (#3253).
+set(LIBTRACER_PRIV_INCLUDE_DIRS "${LIBTRACER_ROOT}/platform/blocks/posix-sockets/src")
 
 # CAN transport (#393-gated): portable framing/reassembly (transport_can.cpp) + its
 # can_link_t platform binding — the real SocketCAN link on the linux host (glibc ships
@@ -547,6 +550,13 @@ idf_component_register(
         "${CMAKE_CURRENT_BINARY_DIR}/generated/include"
         "${LIBTRACER_ROOT}/core/include"
         "${LIBTRACER_ROOT}/links/common/include"
+        # The seams core and links/common include (#3253), until this component is the esp-idf
+        # platform: the std block's sync (std_sync_t, the lock templates; a chip binds its own
+        # policy in the generated fragment above), the FreeRTOS block's thread_id, and the
+        # posix-sockets block's socket and wait, which lwIP answers on a chip.
+        "${LIBTRACER_ROOT}/platform/blocks/std/include"
+        "${LIBTRACER_ROOT}/platform/blocks/freertos/include"
+        "${LIBTRACER_ROOT}/platform/blocks/posix-sockets/include"
         "include"
     PRIV_INCLUDE_DIRS ${LIBTRACER_PRIV_INCLUDE_DIRS}
     REQUIRES ${LIBTRACER_REQUIRES}
@@ -573,6 +583,8 @@ target_compile_features(${COMPONENT_LIB} PUBLIC cxx_std_23)
 # mbedtls adds `REQUIRES mbedtls` itself.
 if(CONFIG_LIBTRACER_NOISE_CRYPTO_PSA)
     target_compile_definitions(${COMPONENT_LIB} PUBLIC LIBTRACER_NOISE_CRYPTO_PSA=1)
+    # The psa-crypto block answers the crypto seam, libtracer/platform/crypto.hpp (#3253).
+    target_include_directories(${COMPONENT_LIB} PUBLIC "${LIBTRACER_ROOT}/platform/blocks/psa-crypto/include")
     idf_component_optional_requires(PUBLIC mbedtls)
 endif()
 

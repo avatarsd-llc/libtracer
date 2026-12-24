@@ -47,7 +47,7 @@ They **compose**; neither implies the other. A named peer is not thereby authent
 
 **Reason 2 — the NARROW lens says it is the wrong default.** `peer_named=true` is not free per peer. It is exactly the switch that turns peer churn into graph state:
 
-- `bus()` returns the facet iff the flag is set (`cpp/core/include/libtracer/posix_endpoint.hpp:675`), and only then does a live session announce itself (`cpp/core/src/posix_endpoint.cpp:636`; a FLAT server announces nothing — `posix_endpoint.hpp:933`).
+- `bus()` returns the facet iff the flag is set (`cpp/platform/blocks/posix-sockets/include/libtracer/platform/posix_endpoint.hpp:675`), and only then does a live session announce itself (`cpp/platform/blocks/posix-sockets/src/posix_endpoint.cpp:636`; a FLAT server announces nothing — `posix_endpoint.hpp:933`).
 - That announcement lands as `fwd_router_t::bus_peer_up`, which registers a **session-anchor vertex** per peer (`cpp/core/src/fwd_router.cpp:1006`), retired on departure by `bus_peer_down`.
 - Retirement **parks a value seam** the graph cannot free on its own; only an explicit `graph_t::collect()` frees it (see CONTEXT.md, *value-seam park*). A bus node with peer churn that never collects grows the park forever; a FLAT server parks nothing on teardown and needs no collect point at all.
 

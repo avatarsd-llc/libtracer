@@ -42,7 +42,7 @@
 #include <thread>
 #include <vector>
 
-#include "libtracer/core/wait.hpp"
+#include "libtracer/platform/wait.hpp"
 #include "libtracer/transport_ws.hpp"
 #include "lwip_send_rule.hpp"
 #include "test_support.hpp"

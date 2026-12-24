@@ -39,10 +39,8 @@
 #include <array>
 #include <atomic>
 #include <concepts>
-#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
-#include <mutex>
 #include <new>
 #include <optional>
 #include <span>
@@ -60,6 +58,7 @@
 #include "libtracer/core/sink_slot.hpp"
 #include "libtracer/core/sync.hpp"
 #include "libtracer/core/transport.hpp"
+#include "libtracer/platform/sync.hpp"
 
 namespace tr::net {
 

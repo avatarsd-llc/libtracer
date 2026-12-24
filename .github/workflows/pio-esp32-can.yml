@@ -67,6 +67,7 @@ on:
       - "cpp/links/common/include/**"
       - "cpp/core/src/**"
       - "cpp/links/common/src/**"
+      - "cpp/platform/**"
       - "cpp/tests/packaging/pio_esp32_can/**"
       - "tools/check_source_list.py"
       - "tools/check_builtin_transports.py"

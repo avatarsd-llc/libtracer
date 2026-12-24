@@ -74,7 +74,7 @@
 #include <string_view>
 
 #include "libtracer/common/frame_ingress.hpp"
-#include "libtracer/core/wait.hpp"
+#include "libtracer/platform/wait.hpp"
 #include "libtracer/transport_ws.hpp"
 #include "libtracer/ws_http.hpp"
 

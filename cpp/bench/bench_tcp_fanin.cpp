@@ -10,11 +10,11 @@
  * as the number of simultaneous peers rises.
  *
  * That gap matters because of a deliberate design choice whose cost has never been priced.
- * `slot_server_t::run` (`cpp/core/src/posix_endpoint.cpp`, the poll loop the tcp
- * and ws servers have shared since #871) is a **single thread** that rebuilds a
- * `pollfd` vector over every live session and calls `::poll` on all of them. Its own comment names
- * the reasoning — *"per-peer thread (the MCU-shaped choice, #362)"* — and for a 16 KB single-core
- * MCU it is plainly right: one thread, one stack, no per-peer scheduling.
+ * `slot_server_t::run` (`cpp/platform/blocks/posix-sockets/src/posix_endpoint.cpp`, the poll loop
+ * the tcp and ws servers have shared since #871) is a **single thread** that rebuilds a `pollfd`
+ * vector over every live session and calls `::poll` on all of them. Its own comment names the
+ * reasoning — *"per-peer thread (the MCU-shaped choice, #362)"* — and for a 16 KB single-core MCU
+ * it is plainly right: one thread, one stack, no per-peer scheduling.
  *
  * **The host runs that same choice.** On a 24-core machine every peer's bytes are demultiplexed by
  * one thread doing an O(peers) descriptor scan per wakeup. This project's design center is

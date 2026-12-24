@@ -323,6 +323,7 @@ jobs:
         cpp/integrations/esp-idf/libtracer/**
         cpp/integrations/esp-idf/tests/host/**
         cpp/links/common/**
+        cpp/platform/**
         cpp/tests/packaging/**
         tools/refuse_membarrier.c
         .github/workflows/core-ci.yml
@@ -836,6 +837,14 @@ jobs:
         run: |
           cmake --build cpp/core/build-core-alone --target libtracer_links_common_tests --parallel "$BUILD_JOBS"
           ctest --test-dir cpp/core/build-core-alone -L links_common --output-on-failure
+      - name: The seam contract suite passes on the linux platform (#3253)
+        # Builds the platform's own adapters (`libtracer_platform`) and the seam contract
+        # tests, which link only them and core, then runs exactly those (ctest label
+        # `seam_contract`): the sync, thread_id, socket and wait seams as core and the links rely
+        # on them. A seam that stops meeting the contract, or starts to need a link, fails here.
+        run: |
+          cmake --build cpp/core/build-core-alone --target libtracer_seam_contract_tests --parallel "$BUILD_JOBS"
+          ctest --test-dir cpp/core/build-core-alone -L seam_contract --output-on-failure
       - name: Compiler cache statistics (this job)
         # Hit rate of THIS job only: the stats log is per-job, the cache's own counters
         # are shared by every runner. Absent on the hosted route (no `/ccache`).
@@ -1450,7 +1459,7 @@ jobs:
             cp -a "/opt/mbedtls-src/mbedtls-$v" "$RUNNER_TEMP/"
             # The installed config header carries what the backend needs (#2072): exclusive
             # buffers (no copy per call) and static key slots (no allocation per key import,
-            # which the dynamic key store excludes); security_noise_psa.hpp refuses without
+            # which the dynamic key store excludes); the psa-crypto backend refuses without
             # them. Slots are 32 B, the documented size. The count is 14, the fewest the
             # suites pass with: a test process runs both ends of a link, each at the
             # documented 6 during a rekey (#2074), and the generation test holds extra peers.
@@ -2050,12 +2059,13 @@ jobs:
           fi
           echo "checking: $(echo $hooks)"
           if nm -C cpp/core/build-install/libtracer_core.a cpp/core/build-install/libtracer_links_common.a \
+               cpp/core/build-install/libtracer_platform.a \
                cpp/core/build-install/libtracer.a \
                | grep -wF "$hooks"; then
             echo "ERROR: a fault-injection hook is still in the default archives" >&2
             exit 1
           fi
-          echo "ok: no fault-injection hook in libtracer_core.a, libtracer_links_common.a or libtracer.a"
+          echo "ok: no fault-injection hook in libtracer_core.a, libtracer_links_common.a, libtracer_platform.a or libtracer.a"
       - name: Consume via find_package(libtracer)
         run: |
           cmake -S cpp/tests/packaging -B "${RUNNER_TEMP}/consumer" \
@@ -2064,6 +2074,7 @@ jobs:
           "${RUNNER_TEMP}/consumer/app"
           "${RUNNER_TEMP}/consumer/core_app"
           "${RUNNER_TEMP}/consumer/links_common_app"
+          "${RUNNER_TEMP}/consumer/platform_app"
       - name: Compiler cache statistics (this job)
         # Hit rate of THIS job only: the stats log is per-job, the cache's own counters
         # are shared by every runner. Absent on the hosted route (no `/ccache`).

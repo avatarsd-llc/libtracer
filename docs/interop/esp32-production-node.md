@@ -337,12 +337,12 @@ without the project-side symbol, the line is inert.
   fan-out payload did not fit. A session drop turns one slow subscriber into a
   reconnect storm.
 - **Egress is gather, not copy.** The rope-to-wire path lowers to an iovec `sendmsg`
-  (`cpp/core/src/posix_endpoint.cpp:stream_endpoint_t::write_all_iov`, written by
-  `cpp/core/src/socket_send_lwip.cpp:socket_send` on a chip; the TCP assembly is at
-  `cpp/core/src/transport_tcp.cpp:prefixed_iov_t`). lwIP provides `sendmsg`, but takes only the
-  flags `MSG_DONTWAIT` and `MSG_MORE`, so the chip's socket write passes no other. Do not
-  flatten payloads before send; the only legitimate flatten is a substrate boundary
-  DMA cannot span.
+  (`cpp/platform/blocks/posix-sockets/src/posix_endpoint.cpp:stream_endpoint_t::write_all_iov`,
+  written by `cpp/platform/blocks/lwip-sockets/src/socket_send_lwip.cpp:socket_send` on a
+  chip; the TCP assembly is at `cpp/core/src/transport_tcp.cpp:prefixed_iov_t`). lwIP provides
+  `sendmsg`, but takes only the flags `MSG_DONTWAIT` and `MSG_MORE`, so the chip's socket write
+  passes no other. Do not flatten payloads before send; the only legitimate flatten is a
+  substrate boundary DMA cannot span.
 - **Backpressure beats buffering.** Where a node buffers for a slow subscriber, the
   buffer is bounded and newest-wins. An unbounded egress queue on a 512 KB-RAM chip
   is a crash with extra steps.

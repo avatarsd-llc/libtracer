@@ -40,9 +40,9 @@ Import("env", "pio_lib_builder")  # noqa: F821  (injected by PlatformIO/SCons at
 # them. Precedence verified against the pinned platformio==6.1.18 the CI job
 # installs; bumping that pin is the act that re-validates this assumption.
 #
-# This is the portable baseline every platform gets — the former manifest filter,
-# verbatim: the whole core minus the TUs that need host-only stacks (msquic,
-# libwebtransport) or Linux kernel headers (SocketCAN; its stub stays in). The GPU
+# This is the portable baseline every platform gets: the whole core minus the TUs that need
+# host-only stacks (msquic, libwebtransport). The platform adapters (sockets, waits, the bus)
+# live in cpp/platform/blocks (#3253) and compile in the PLATFORM BLOCKS section below. The GPU
 # backend needs no entry since #1381 — it is a `cpp/backends/` tier module and this
 # package only exports `cpp/core/`, so there is nothing to filter out.
 #
@@ -51,11 +51,9 @@ Import("env", "pio_lib_builder")  # noqa: F821  (injected by PlatformIO/SCons at
 # name exactly the files of the source groups it stands for, so a core source added,
 # removed or regrouped there without the matching edit here fails CI. Keep them literal
 # lists of file names; the check reads them without running this script.
-DENY_BASELINE = [  # LIBTRACER_SOURCES_QUIC + SOCKETCAN_LINUX + WAIT_EPOLL (Linux epoll, #2147)
+DENY_BASELINE = [  # LIBTRACER_SOURCES_QUIC
     "transport_quic.cpp",
     "transport_webtransport.cpp",
-    "socketcan_link.cpp",
-    "wait_epoll.cpp",
 ]
 DENY_WITHOUT_BUS_LINKS = [  # LIBTRACER_SOURCES_TRANSPORT_CAN + LIBTRACER_SOURCES_SOCKETCAN_STUB
     "transport_can.cpp",
@@ -89,8 +87,8 @@ env.Replace(SRC_FILTER=["+<*>"] + _deny(DENY_BASELINE))  # noqa: F821
 #   custom_libtracer_bus_links = yes        ; CAN (+ TWAI on espressif32), peer-named listeners
 #   custom_libtracer_self_heal_links = yes  ; engine-managed udp/tcp/ws DIAL connections
 #
-# The wait module's adapter is not a switch: this package denies the epoll one on every
-# platform (DENY_BASELINE), so it always compiles wait_poll.cpp, and the fragment always binds
+# The wait module's adapter is not a switch: this package never compiles the epoll one (it
+# builds no epoll block), so it always compiles wait_poll.cpp, and the fragment always binds
 # `kListedWaitSources = true`, the link that adapter keeps in each source (#2147, as the
 # ESP-IDF component binds it for a chip target).
 #
@@ -242,26 +240,50 @@ if not _shared.get("LIBTRACER_PIO_LINKS_COMMON_ADDED"):
         src_filter=["+<*>"] + ([] if _self_heal_links else _deny(DENY_WITHOUT_SELF_HEAL_LINKS)),
     )
 
+# PLATFORM BLOCKS (#3253). The seams core and links/common include come from
+# cpp/platform/blocks, as the ESP-IDF component composes them: the std block's sync, the
+# thread_id of FreeRTOS on espressif32 (the linux platform's std one elsewhere), and the
+# posix-sockets block's socket and wait. Their headers go on the library's and the consumer's
+# include path; the socket endpoint (posix-sockets) and the select wait (lwip-sockets) compile
+# here. Core's WS server and client run on lwIP (#2152, #2816), and lwIP's socket write takes no
+# flag it refuses (#3127), so espressif32 compiles lwIP's socket write and every other platform
+# the C library's: selection by which TU compiles, the no-feature-macro doctrine, the same as
+# the component's CMake. ONCE per `pio run`, for the reason the dispatcher above is guarded.
+_blocks = os.path.join(_pkg, "cpp", "platform", "blocks")
+_thread_id_dir = (os.path.join(_blocks, "freertos", "include") if _espressif32
+                  else os.path.join(_pkg, "cpp", "platform", "linux", "include"))
+_seam_dirs = [os.path.join(_blocks, "std", "include"), _thread_id_dir,
+              os.path.join(_blocks, "posix-sockets", "include")]
+env.PrependUnique(CPPPATH=_seam_dirs)  # noqa: F821
+DefaultEnvironment().PrependUnique(CPPPATH=_seam_dirs)  # noqa: F821
+# socket_send.hpp, the posix-sockets block's private socket write the links and both socket
+# writes include: the library's path only.
+env.Append(CPPPATH=[os.path.join(_blocks, "posix-sockets", "src")])  # noqa: F821
+# Same POSIX-spelling shim the ESP-IDF component puts on its PRIV_INCLUDE_DIRS: IDF's libc
+# declares poll() only under <sys/poll.h>, and the posix-sockets block's posix_endpoint.cpp
+# includes the neutral <poll.h>. Without it the package does not compile on a chip target AT
+# ALL, TWAI or not, so it is applied before the blocks compile.
+_compat = os.path.join(_pkg, "cpp", "integrations", "esp-idf", "libtracer", "compat", "include")
+if _espressif32 and os.path.isdir(_compat):
+    env.Append(CPPPATH=[_compat])  # noqa: F821
+if not _shared.get("LIBTRACER_PIO_BLOCKS_ADDED"):
+    _shared["LIBTRACER_PIO_BLOCKS_ADDED"] = True
+    env.BuildSources(  # noqa: F821
+        os.path.join("$BUILD_DIR", "libtracer_posix_sockets"),
+        os.path.join(_blocks, "posix-sockets", "src"),
+        src_filter=["+<*>"] + (_deny(DENY_ESPRESSIF32) if _espressif32 else []),
+    )
+    env.BuildSources(  # noqa: F821
+        os.path.join("$BUILD_DIR", "libtracer_lwip_sockets"),
+        os.path.join(_blocks, "lwip-sockets", "src"),
+        src_filter=["+<*>"] + ([] if _espressif32 else _deny(DENY_NOT_ESPRESSIF32)),
+    )
+
 # Only the Espressif 32 platform ships the TWAI + FreeRTOS headers twai_link needs.
 if _espressif32:
-    # Core's WS server and client run on lwIP (#2152, #2816), as the ESP-IDF component's chip
-    # build compiles them, and lwIP's socket write takes no flag it refuses (#3127, lwIP socket
-    # write). Selection by which TU compiles, the no-feature-macro doctrine, the same as the
-    # component's CMake.
-    env.Append(SRC_FILTER=_deny(DENY_ESPRESSIF32))  # noqa: F821
     # twai_link lives in the ESP-IDF component tree, not cpp/core/.
     _twai_dir = os.path.join(_pkg, "cpp", "integrations", "esp-idf", "libtracer")
     _twai_src = os.path.join(_twai_dir, "twai_link.cpp")
-
-    # Same POSIX-spelling shim the ESP-IDF component puts on its PRIV_INCLUDE_DIRS:
-    # IDF's libc declares poll() only under <sys/poll.h>, and cpp/core/src/posix_endpoint.cpp
-    # (always in this package's srcFilter, and pulled in by the udp/tcp transports)
-    # includes the neutral <poll.h>. Without it the package does not compile on a chip
-    # target AT ALL, TWAI or not — so it is applied next to the platform check rather
-    # than inside the twai_link guard below.
-    _compat = os.path.join(_twai_dir, "compat", "include")
-    if os.path.isdir(_compat):
-        env.Append(CPPPATH=[_compat])
 
     # TWAI is a CAN link, so it rides the bus opt-in with transport_can.cpp (#1670).
     if _bus_links and os.path.isfile(_twai_src):
@@ -284,7 +306,3 @@ if _espressif32:
                 _twai_dir,
                 src_filter=["-<*>", "+<twai_link.cpp>"],
             )
-else:
-    # Every other platform's sockets are the C library's: the write that passes MSG_NOSIGNAL
-    # (#3127), never lwIP's.
-    env.Append(SRC_FILTER=_deny(DENY_NOT_ESPRESSIF32))  # noqa: F821

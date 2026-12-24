@@ -58,6 +58,7 @@ on:
     paths:
       - "cpp/core/**"
       - "cpp/links/common/**"
+      - "cpp/platform/**"
       - "typescript/**"
       - "cpp/tests/testbed/**"
       - ".github/workflows/mesh-testbed.yml"

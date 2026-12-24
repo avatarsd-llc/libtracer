@@ -24,7 +24,7 @@
 #include <cstdio>
 #include <thread>
 
-#include "libtracer/core/wait.hpp"
+#include "libtracer/platform/wait.hpp"
 #include "test_support.hpp"
 
 /** @brief The one-byte sends: the doorbell's. */

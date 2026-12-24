@@ -261,29 +261,14 @@
 #include <cstdint>
 #include <type_traits>
 
-#if defined(__linux__) && defined(__has_include)
-#if __has_include(<linux/membarrier.h>)
-#include <linux/membarrier.h>
-#include <sys/syscall.h>
-#include <unistd.h>
-#if defined(__NR_membarrier)
-// The `MEMBARRIER_CMD_*` names are enumerators, not macros, so the header is detected here.
-#define LIBTRACER_QSBR_MEMBARRIER 1
-#endif
-#endif
-#endif
-
 #include "libtracer/core/config.hpp"
+#include "libtracer/platform/sync.hpp"
 
 namespace tr::graph::detail_qsbr {
 
-#if defined(LIBTRACER_QSBR_MEMBARRIER)
-/** @brief This target has `membarrier(2)` with the private expedited command. */
-inline constexpr bool kHaveMembarrier = true;
-#else
-/** @brief This target has `membarrier(2)` with the private expedited command. */
-inline constexpr bool kHaveMembarrier = false;
-#endif
+/** @brief This target has `membarrier(2)` with the private expedited command (the platform's
+ *         `sync` seam, `tr::kHaveMembarrier`). */
+inline constexpr bool kHaveMembarrier = ::tr::kHaveMembarrier;
 
 /** @brief How the bracket and the reclaim side order the announcement (@ref qsbr_flavours). */
 enum class fence_flavour_t : std::uint8_t {
@@ -762,17 +747,14 @@ inline void enter() noexcept {
  * relies on the answer. A refused registration leaves the fenced entry in place for good.
  */
 [[nodiscard]] inline bool asym_ready() noexcept {
-#if defined(LIBTRACER_QSBR_MEMBARRIER)
     if constexpr (kMembarrier) {
         static const bool ok = [] {
-            const bool reg =
-                syscall(__NR_membarrier, MEMBARRIER_CMD_REGISTER_PRIVATE_EXPEDITED, 0, 0) == 0;
+            const bool reg = ::tr::membarrier_register();
             if (reg) registry().ctl.asym.store(1, std::memory_order_relaxed);
             return reg;
         }();
         return ok;
     }
-#endif
     return false;
 }
 
@@ -843,14 +825,11 @@ template <class Wants>
                                        registry_t& r = registry()) noexcept {
     const std::uint32_t c = r.ctl.epoch.load(kLoadOrder);  // L_c, before F_W
     full_fence();
-#if defined(LIBTRACER_QSBR_MEMBARRIER)
     if constexpr (kMembarrier) {
         if (!wants(scan<std::memory_order_relaxed>(c, r))) return {};
-        if (asym_ready() && syscall(__NR_membarrier, MEMBARRIER_CMD_PRIVATE_EXPEDITED, 0, 0) != 0)
-            return {};
+        if (asym_ready() && !::tr::membarrier_fence()) return {};
         std::atomic_thread_fence(std::memory_order_seq_cst);
     }
-#endif
     return scan<kLoadOrder>(c, r);
 }
 

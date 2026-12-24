@@ -48,7 +48,7 @@
 #include "libtracer/can_framing.hpp"
 #include "libtracer/core/mem_heap.hpp"
 #include "libtracer/core/mem_pool.hpp"
-#include "libtracer/core/wait.hpp"
+#include "libtracer/platform/wait.hpp"
 #include "link_teardown_table.hpp"
 #include "test_support.hpp"
 

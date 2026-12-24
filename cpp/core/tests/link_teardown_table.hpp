@@ -63,7 +63,7 @@
 #include <thread>
 
 #include "libtracer/core/transport.hpp"
-#include "libtracer/core/wait.hpp"
+#include "libtracer/platform/wait.hpp"
 
 namespace tr::testing::teardown {
 
