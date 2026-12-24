@@ -39,13 +39,15 @@ std::atomic<std::size_t> g_gives{0};
 
 /** @brief Every socket's netconn and record. */
 struct table_t {
-    std::array<netconn, NUM_SOCKETS> conns{};
-    std::array<lwip_sock, NUM_SOCKETS> socks{};
+    // Indexed by descriptor, a model detail: lwIP's own array is indexed by descriptor less
+    // LWIP_SOCKET_OFFSET, which lwip_socket_dbg_get_socket bounds as lwIP does.
+    std::array<netconn, FD_SETSIZE> conns{};
+    std::array<lwip_sock, FD_SETSIZE> socks{};
     table_t() {
-        for (int fd = 0; fd < NUM_SOCKETS; ++fd) {
+        for (int fd = 0; fd < FD_SETSIZE; ++fd) {
             const auto i = static_cast<std::size_t>(fd);
             conns[i].callback = &sockets_event;
-            conns[i].callback_arg.socket = fd;
+            conns[i].callback_arg.socket = fd;  // lwIP names the descriptor, not the index
             socks[i].conn = {fd, &conns[i]};
             socks[i].rcvevent = {fd, mark_kind_t::RCV};
             socks[i].sendevent = {fd, mark_kind_t::SEND};
@@ -66,7 +68,7 @@ int g_epoll = -1;
  *         socket's registration outlives its number while another reference holds its file
  *         (an accepted socket the peer still owns, a dup), and lwIP never tells a reused
  *         socket of its predecessor's events. */
-std::array<std::uint32_t, NUM_SOCKETS> g_watch_gen{};
+std::array<std::uint32_t, FD_SETSIZE> g_watch_gen{};
 
 /** @brief Deliver @p evt to socket @p fd 's netconn under the core. */
 void deliver(int fd, netconn_evt evt) {
@@ -83,7 +85,7 @@ void tcpip_thread() {
         for (int k = 0; k < n; ++k) {
             const std::uint64_t tag = evs[static_cast<std::size_t>(k)].data.u64;
             const int fd = static_cast<int>(tag & 0xFFFF'FFFFU);
-            if (fd < 0 || fd >= NUM_SOCKETS ||
+            if (fd < 0 || fd >= FD_SETSIZE ||
                 g_watch_gen[static_cast<std::size_t>(fd)] != static_cast<std::uint32_t>(tag >> 32U))
                 continue;  // an earlier socket of the same number
             const std::uint32_t e = evs[static_cast<std::size_t>(k)].events;
@@ -153,7 +155,7 @@ void unprotect() noexcept { g_core.unlock(); }
 using namespace tr::testing::lwip_model;
 
 extern "C" lwip_sock* lwip_socket_dbg_get_socket(int fd) {
-    if (fd < 0 || fd >= NUM_SOCKETS) return nullptr;
+    if (fd < LWIP_SOCKET_OFFSET || fd >= FD_SETSIZE) return nullptr;
     const auto i = static_cast<std::size_t>(fd);
     lwip_sock& s = table().socks[i];
     if (g_in_call && s.conn != nullptr) watch(fd);
