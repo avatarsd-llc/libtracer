@@ -68,7 +68,6 @@
 #include "libtracer/core/mem_source.hpp"
 #include "libtracer/core/path.hpp"
 #include "libtracer/core/path_pair.hpp"
-#include "libtracer/core/reclaim.hpp"
 #include "libtracer/core/rope.hpp"
 #include "libtracer/core/status.hpp"
 #include "libtracer/core/subscriber.hpp"
@@ -761,14 +760,16 @@ struct ring_state_t {
 
 /**
  * @brief One PUBLISHED effective-ACE merge (ADR-0050): immutable once published, read with no
- *        lock by @ref vertex_t::with_effective_aces, and freed only once the QSBR domain
- *        (`%qsbr.hpp`) shows that no reader can still hold it (#3281).
+ *        lock by @ref vertex_t::with_effective_aces under an edge pin (`%edge_pin.hpp`), and
+ *        freed only once no pin announces it (#3281).
  *
  * A rebuild never edits a published merge; it builds the next one and swaps the pointer, so
- * an unlocked reader sees a whole merge or none. The merge it displaced hangs off the new one
- * through @ref prior, stamped with the epoch it was unpublished at, until a later rebuild's
- * horizon shows every reader past that epoch. Only this library type is freed there, so no
- * embedder code runs under the stripe lock or under a caller's graph lock.
+ * an unlocked reader sees a whole merge or none. The merge it displaced is freed at once
+ * unless a reader on another thread is evaluating it at that instant; such a merge hangs off
+ * the new one through @ref prior until the next gate or rebuild on this vertex finds it
+ * unpinned. Only this library type is freed there, so no embedder code runs on the gate.
+ * Every block is drawn from the vertex extension's source, the graph's injected table
+ * source, so a leftover merge is charged to the node that owns the vertex.
  */
 struct acl_merge_t {
     /** @brief Take @p merged whole; its block and its source change hands. */
@@ -776,17 +777,37 @@ struct acl_merge_t {
 
     /** @brief The merge: own ACEs, then the ancestors' INHERIT-flagged ones, nearest first. */
     ace_table_t aces;
-    /** @brief The merges displaced before this one and not yet freed, newest first. Written
-     *         only under the vertex stripe lock. */
-    acl_merge_t* prior = nullptr;
-    /** @brief The QSBR epoch this merge was unpublished at; meaningful once it is on a
-     *         @ref prior chain. */
-    std::uint32_t retired_at = 0;
+    /** @brief Displaced merges a reader still pinned when they were displaced, not yet freed.
+     *         Written only under the vertex stripe lock; a lock-free reader loads it only to
+     *         learn whether there is anything to free. */
+    std::atomic<acl_merge_t*> prior{nullptr};
+
+    /**
+     * @brief Unlink every merge on @p head's @ref prior chain that no edge pin announces.
+     *        Call with the vertex stripe lock held, after the displacing store.
+     * @return The unlinked merges, chained through @ref prior, for @ref drop to free once the
+     *         lock is released.
+     */
+    static acl_merge_t* cut_unpinned(acl_merge_t& head) noexcept {
+        acl_merge_t* dead = nullptr;
+        std::atomic<acl_merge_t*>* link = &head.prior;
+        for (acl_merge_t* m = link->load(std::memory_order_relaxed); m != nullptr;
+             m = link->load(std::memory_order_relaxed)) {
+            if (detail_ep::is_pinned(m)) {
+                link = &m->prior;
+                continue;
+            }
+            link->store(m->prior.load(std::memory_order_relaxed), std::memory_order_relaxed);
+            m->prior.store(dead, std::memory_order_relaxed);
+            dead = m;
+        }
+        return dead;
+    }
 
     /** @brief Free @p m and every merge on its @ref prior chain. Null-safe. */
     static void drop(acl_merge_t* m) noexcept {
         while (m != nullptr) {
-            acl_merge_t* const next = m->prior;
+            acl_merge_t* const next = m->prior.load(std::memory_order_relaxed);
             tr::mem::drop_in(m->aces.source(), m);
             m = next;
         }
@@ -3067,15 +3088,17 @@ class vertex_t {
      *
      * Staleness is ONE bit of ONE word (ADR-0078): `%acl_state_t::acl_gen` is odd.
      *
-     * **A current merge is read with no lock** (#3281). The verb opens a QSBR read-side
-     * section (`%detail_qsbr::enter`, under `reclaim_qsbr`), loads the counter, loads the
-     * published @ref acl_merge_t, and loads the counter again: an even value seen twice names
-     * the merge published for exactly that value, which @p eval then reads inside the section.
-     * The pair is sound because a rebuilder stores the pointer only while the counter is ODD
-     * and before its publish CAS makes it even, so a pointer newer than the reader's counter
-     * value was stored after that value was left, and the second load sees it moved. The
-     * section closes without a drain: the gate runs under callers' graph locks, where no
-     * embedder release hook may run.
+     * **A current merge is read with no lock** (#3281). The verb loads the counter, PINS the
+     * published @ref acl_merge_t with this thread's edge pin (`%detail_ep::pin_t`, the
+     * announce-and-validate protocol #635 introduced for the edge array), and loads the counter
+     * again: an even value seen twice names the merge published for exactly that value, which
+     * @p eval reads under the pin. The pair is sound because a rebuilder stores the pointer
+     * only while the counter is ODD and before its publish CAS makes it even, so a pointer
+     * newer than the reader's counter value was stored after that value was left, and the
+     * second load sees it moved. The pin is the only shared write a read makes, to this
+     * thread's own cache line; it joins no grace period, so nothing a gate does can hold back
+     * another thread's reclamation. A thread that could not claim a pin cell evaluates under
+     * the stripe lock instead, which is safe because displacing a merge takes that lock.
      *
      * When the counter is odd, that odd value and this vertex's own parsed ACEs are
      * SNAPSHOTTED under the stripe lock and @p rebuild runs with the lock RELEASED (#361 §2)
@@ -3100,11 +3123,12 @@ class vertex_t {
      * premise left is that the counter does not WRAP onto a stale-but-even value
      * (`%acl_state_t::acl_gen`).
      *
-     * Reclamation: the displaced merge is stamped with a fresh QSBR epoch
-     * (`%detail_qsbr::advance`) and kept on the new merge's @ref acl_merge_t::prior chain;
-     * every merge on that chain the domain's horizon already shows past is cut off under the
-     * lock and freed after it. A merge a reader may still hold waits for a later rebuild or
-     * the vertex's teardown, never for a reader: nothing here waits, and nothing is refused.
+     * Reclamation: the displaced merge goes on the new merge's @ref acl_merge_t::prior chain,
+     * and @ref acl_merge_t::cut_unpinned frees, after the lock, every merge on it that no pin
+     * announces. The rebuilding thread holds no pin by then, so on one core the merge is
+     * always freed at once. One that another thread was evaluating at that instant stays until
+     * the next gate on this vertex sees the chain non-empty and cuts it the same way, or the
+     * next rebuild, or teardown. Nothing waits and nothing is refused.
      *
      * @param src     Draws the one merge that is not cached: a vertex with no `:acl` state
      *                (never a bearer) is merged afresh on every call.
@@ -3113,12 +3137,13 @@ class vertex_t {
      *                snapshot IS the merge's first part and costs no second copy; runs
      *                UNLOCKED (it may take other vertices' stripes freely). False when a
      *                source refused the table (#2287).
-     * @param eval    Pure evaluation over the cached merge, run with no lock held. A BARE
-     *                descendant evaluates the merge's `kAceInherit` **subsequence**, which
-     *                `eval` selects with `effective_acl_t::allows`'s `required_flags` rather
-     *                than receiving a second, pre-projected list — filtering in place is
-     *                order-identical and costs no storage. ADR-0050 policy contract: no
-     *                locks/clock/graph inside.
+     * @param eval    Pure evaluation over the cached merge, run under the pin or the stripe
+     *                lock. A BARE descendant evaluates the merge's `kAceInherit`
+     *                **subsequence**, which `eval` selects with `effective_acl_t::allows`'s
+     *                `required_flags` rather than receiving a second, pre-projected list —
+     *                filtering in place is order-identical and costs no storage. ADR-0050
+     *                policy contract: no locks/clock/graph inside, so it never reaches a second
+     *                pin.
      * @return Whatever @p eval returns, or nullopt when the merge could not be built — the
      *         cache stays stale, so the next call tries again, and the caller fails closed.
      */
@@ -3135,29 +3160,32 @@ class vertex_t {
             return eval(std::span<const ace_t>(merged));
         }
         acl_state_t& e = *state;
-        // What keeps a published merge alive across `eval`. Under `reclaim_strict` there is no
-        // preemption and no second core, so no rebuild can run inside it and it is empty.
-        struct section_t {
-            section_t() noexcept {
-                if constexpr (reclaim_policy_t::kDefersToDispatchExit) detail_qsbr::enter();
-            }
-            ~section_t() {
-                if constexpr (reclaim_policy_t::kDefersToDispatchExit) (void)detail_qsbr::leave();
-            }
-            section_t(const section_t&) = delete;
-            section_t& operator=(const section_t&) = delete;
-        };
         while (true) {
+            std::optional<decltype(eval(std::span<const ace_t>{}))> verdict;
+            bool leftovers = false;
             {
-                const section_t section;
+                detail_ep::pin_t pin;  // released before anything below takes a lock
                 const std::uint32_t gen = e.acl_gen.load(std::memory_order_acquire);
-                const acl_merge_t* const m = e.eff.load(std::memory_order_acquire);
-                if ((gen & 1u) == 0 && e.acl_gen.load(std::memory_order_relaxed) == gen)
-                    return eval(std::span<const ace_t>(m->aces));
+                const acl_merge_t* const m = pin.valid() ? pin.acquire(e.eff) : nullptr;
+                if (m != nullptr && (gen & 1u) == 0 &&
+                    e.acl_gen.load(std::memory_order_relaxed) == gen) {
+                    verdict.emplace(eval(std::span<const ace_t>(m->aces)));
+                    leftovers = m->prior.load(std::memory_order_relaxed) != nullptr;
+                }
             }
+            if (verdict && !leftovers) return verdict;
             std::unique_lock lock(vertex_stripe_of(this).m);
             const std::uint32_t gen = e.acl_gen.load(std::memory_order_acquire);
-            if ((gen & 1u) == 0) continue;  // another rebuild published since the read above
+            if (verdict || (gen & 1u) == 0) {
+                // A merge some reader pinned through its displacement, or no pin cell: under
+                // the lock the published merge cannot be displaced, so it is read here.
+                acl_merge_t* const cur = e.eff.load(std::memory_order_relaxed);
+                acl_merge_t* const dead = acl_merge_t::cut_unpinned(*cur);
+                if (!verdict) verdict.emplace(eval(std::span<const ace_t>(cur->aces)));
+                lock.unlock();
+                acl_merge_t::drop(dead);
+                return verdict;
+            }
             ace_table_t merged(e.aces.source());
             if (!merged.append(e.aces)) return std::nullopt;  // snapshot; rebuild runs unlocked
             lock.unlock();
@@ -3169,24 +3197,16 @@ class vertex_t {
             // until the CAS below: the pointer is never stored while a reader may trust it.
             if ((e.acl_gen.load(std::memory_order_relaxed) & 1u) != 0) {
                 acl_merge_t* const fresh = std::exchange(dead, nullptr);
-                acl_merge_t* const old = e.eff.load(std::memory_order_relaxed);
-                fresh->prior = old;
-                e.eff.store(fresh, std::memory_order_release);
+                fresh->prior.store(e.eff.load(std::memory_order_relaxed),
+                                   std::memory_order_relaxed);
+                // seq_cst, as every displacing store under the pin protocol is
+                // (`detail_ep::pin_t::acquire`): the scan in cut_unpinned is ordered after it.
+                e.eff.store(fresh, std::memory_order_seq_cst);
                 // An :acl write that raced the walk defeats this, and the loop rebuilds.
                 std::uint32_t expected = gen;
                 (void)e.acl_gen.compare_exchange_strong(
                     expected, gen + 1, std::memory_order_release, std::memory_order_relaxed);
-                if (old != nullptr) {
-                    // Close the epoch after the unpublish, then cut off every merge on the
-                    // chain that no reader can still hold: epochs grow down the chain, so the
-                    // ripe ones are its tail.
-                    old->retired_at = detail_qsbr::advance();
-                    const detail_qsbr::horizon_t h =
-                        detail_qsbr::horizon([](const detail_qsbr::horizon_t&) { return true; });
-                    acl_merge_t** link = &fresh->prior;
-                    while (*link != nullptr && !h.past((*link)->retired_at)) link = &(*link)->prior;
-                    dead = std::exchange(*link, nullptr);
-                }
+                dead = acl_merge_t::cut_unpinned(*fresh);
             }
             lock.unlock();
             acl_merge_t::drop(dead);  // outside the lock, like every free on this vertex
