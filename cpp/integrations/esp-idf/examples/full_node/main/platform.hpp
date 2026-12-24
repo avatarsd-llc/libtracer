@@ -18,8 +18,9 @@
 #include "libtracer/core/backend.hpp"
 
 /**
- * @brief Bring the platform up (chips: NVS + netif + Wi-Fi station from
- *        menuconfig, skipped when no SSID is configured; linux host: a no-op).
+ * @brief Bring the platform up (chips: NVS + netif + a Wi-Fi station joined with the
+ *        config stored in NVS, or the menuconfig SSID when one is set, and loopback only
+ *        when neither is; linux host: a no-op).
  *
  * Returns false only on an unrecoverable bring-up error.
  */

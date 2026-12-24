@@ -1,13 +1,15 @@
 menu "full_node example"
 
     config FULL_NODE_WIFI_SSID
-        string "Wi-Fi SSID (empty = loopback-only, no radio)"
+        string "Wi-Fi SSID (empty = the station config stored in NVS)"
         default ""
         help
-            SSID of the Wi-Fi station to join. Leave empty (the default, and
-            what CI builds) to skip Wi-Fi entirely: the node's self-proof runs
-            over lwIP's loopback netif. Set it (plus the password) to make the
-            node's UDP listener reachable from a real host peer on the LAN.
+            Leave empty (the default, and what CI builds): the board joins the
+            network whose station config its NVS already holds, and nobody
+            enters or sees a credential. With none stored the node runs on
+            lwIP's loopback netif alone, which is all the self-proof needs. A
+            value here (plus the password) overrides the stored config for one
+            boot only; it is not written to NVS.
 
     config FULL_NODE_WIFI_PASSWORD
         string "Wi-Fi password"
