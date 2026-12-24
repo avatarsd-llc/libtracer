@@ -461,16 +461,18 @@ struct device_node_t {
 
     graph_t graph;
     fwd_router_t router{graph, {.link_src = &link_src}};
+    /** @brief The node's wait module (#2148): the application's task below runs it, and every
+     *         socket link the node has, the config-created UDP links and every WebSocket
+     *         session, is read, answered and written on that task. On a chip no link has a
+     *         task of its own. */
+    tr::net::wait_module_t wait;
     /**
-     * @brief Owns the config-created sockets; declared LAST so its recv
-     *        threads stop before the router/graph they feed are torn down.
+     * @brief Owns the config-created sockets, every one of them on @ref wait ; declared after
+     *        the router/graph they feed.
      */
-    transport_vertex_t net{graph, router, "/net", &rx_pool};
+    transport_vertex_t net{graph, router, "/net", &rx_pool, &tr::mem::net_source(), nullptr, &wait};
 
 #if defined(CONFIG_LIBTRACER_WS_SERVER)
-    /** @brief The node's wait module: the application's task below runs it, and every
-     *         WebSocket session is read, answered and written on that task. */
-    tr::net::wait_module_t wait;
     /** @brief The node's HTTP routes and their per-connection state. */
     web_app_t web_app;
     /** @brief Its callbacks, which every HTTP connection shares. */
@@ -501,6 +503,9 @@ struct device_node_t {
             if (now >= next) next = http.sweep(now, deadline, deadline);
         } while (wait.run_once(1000));
     }};
+#else
+    /** @brief The application's task that drives @ref wait . */
+    std::thread wait_task{[this] { wait.run(); }};
 #endif
 
     std::optional<tr::graph::vertex_handle_t> sensor;
@@ -544,10 +549,12 @@ int run_host_probe(device_node_t& dev) {
     std::printf("host peer: dialing the device node over real datagrams (127.0.0.1:%u)\n",
                 static_cast<unsigned>(kNodePort));
 
-    // A plain heap-backed peer — this side plays the workstation/UI host.
+    // A plain heap-backed peer — this side plays the workstation/UI host. Its dial link waits on
+    // the device's module, the one this image's application task drives.
     graph_t graph;
     fwd_router_t router(graph);
-    transport_vertex_t net(graph, router);
+    transport_vertex_t net(graph, router, "/net", &tr::mem::net_backend(), &tr::mem::net_source(),
+                           nullptr, &dev.wait);
     // ADR-0073 §4 (declared-only): this host-peer application mints the module its
     // udp dial link mounts under (the built-in's suggested name).
     (void)net.register_module(std::string(tr::net::kUdpClientSuggestedModule), "udp",
@@ -751,11 +758,11 @@ extern "C" void app_main(void) {
                 static_cast<unsigned>(dev.link_src.classes_used()),
                 static_cast<unsigned>(kLinkClasses),
                 static_cast<unsigned>(dev.link_src.overflowed()));
-    // The thread-stack region's census (#2288): every receive thread and worker the node
-    // brought up drew its stack from `tr::mem::stack_source()`. On a chip that is a region
-    // of its own (CONFIG_LIBTRACER_THREAD_STACKS), and a refusal there is a thread that never
-    // ran, so it fails the self-proof. Elsewhere the source is the default root, whose census
-    // also counts value refusals, so it is only printed.
+    // The thread-stack region's census (#2288): every library thread the node brought up drew
+    // its stack from `tr::mem::stack_source()`; on a chip no socket link has one (#2148). On a chip
+    // that is a region of its own (CONFIG_LIBTRACER_THREAD_STACKS), and a refusal there is a thread
+    // that never ran, so it fails the self-proof. Elsewhere the source is the default root, whose
+    // census also counts value refusals, so it is only printed.
     const tr::mem::source_stats_t stacks = tr::mem::stack_source().stats();
     std::printf("thread stacks: %u/%u B peak, %u refused\n", static_cast<unsigned>(stacks.peak),
                 static_cast<unsigned>(stacks.capacity), static_cast<unsigned>(stacks.refused));
@@ -780,8 +787,8 @@ extern "C" void app_main(void) {
     // The same loop is this node's `collect()` point. A peer can create and remove connections
     // through `/net/<module>/conn`, and each removal shuts the link down and parks it (with its
     // socket, on lwIP) until a `collect()` runs: a node that never collects keeps every removed
-    // link, and lwIP's few sockets run out. The receive tasks keep running meanwhile, and that
-    // is fine: the router brackets every frame they hand it, and `collect()` frees a parked
+    // link, and lwIP's few sockets run out. The wait task keeps running meanwhile, and that
+    // is fine: the router brackets every frame it hands it, and `collect()` frees a parked
     // link only once no frame that could reach it is still inside. This loop's own graph
     // operations have returned by each call, which settles the in-process readers.
     //

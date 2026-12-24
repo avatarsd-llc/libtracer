@@ -80,7 +80,9 @@ TRANSPORT_ROWS = (
     # 2,488 -> 2,476 B (-12): #3127, the datagram goes out through the socket write the
     # endpoint row counts (socket_send_lwip), not a sendto/sendmsg pair of its own.
     # 2,476 -> 2,360 B (-116, #2152, ruled): measured on full_node. Static RAM unchanged.
-    ("datagram (UDP)", ("transport_udp", "builtin_transport_udp"), 2360, None),
+    # 2,360 -> 2,356 B (-4, #2148): posix_endpoint_t holds no fallback pointer on a chip, so the
+    # members after it sit 4 B nearer and a few loads encode shorter. Static RAM unchanged.
+    ("datagram (UDP)", ("transport_udp", "builtin_transport_udp"), 2356, None),
     # 9,216 -> 9,446 B (#2147): a frame read resumes across readiness turns, so frame ingress is
     # out of line and the connection and listener each gain a callback.
     # 9,446 -> 9,422 B (#2830): image-only re-pin; no byte from the image, 24 B of old slack.
@@ -129,7 +131,9 @@ TRANSPORT_ROWS = (
     # unchanged.
     # 8,322 -> 7,862 B (-460, #2816): frame ingress has no read-ahead, so the read's feed of the
     # read-ahead scratch is gone from TCP's instantiations. Static RAM unchanged.
-    ("stream (TCP)", ("transport_tcp", "builtin_transport_tcp"), 7862, None),
+    # 7,862 -> 7,856 B (-6, #2148): posix_endpoint_t holds no fallback pointer on a chip, so
+    # the members after it sit 4 B nearer and a few loads encode shorter. Static RAM unchanged.
+    ("stream (TCP)", ("transport_tcp", "builtin_transport_tcp"), 7856, None),
     # 8,896 -> 9,080 B (#2147): the poll loops give way to turn functions, the write-interest
     # arm and disarm, and the thread-per-link fallback's block.
     # 9,080 -> 9,262 B: #2751 teardown fix; follow-up #2801 buys back
@@ -212,7 +216,10 @@ TRANSPORT_ROWS = (
     # 11,736 -> 11,746 B (+10, #3270): the flush's disarm keeps write interest while the egress
     # is busy (writer role held, frame held or waiting in a lane), so it reads the egress's busy
     # state where it read the held frame alone. Static RAM unchanged.
-    ("socket endpoint (shared by UDP and TCP)", ("posix_endpoint", "socket_send_lwip"), 11746,
+    # 11,746 -> 11,442 B (-304, #2148): a chip runs no link thread (kLinkThreads), so the
+    # thread-per-link fallback (its private module, its static_thread_t start and join, and the
+    # fallback pointer) is gone from posix_endpoint. Static RAM unchanged.
+    ("socket endpoint (shared by UDP and TCP)", ("posix_endpoint", "socket_send_lwip"), 11442,
      None),
     ("CAN (transport_can + TWAI link)", ("transport_can", "twai_link", "socketcan_link_stub"),
      None, "compiled, not linked: full_node creates no CAN connection, so --gc-sections drops it"),
@@ -364,7 +371,10 @@ FOOTPRINT_PINS = {
     # (esp_ws_client_link 9,022 B out; the client half of transport_ws and its ws_dial glue in,
     # with frame ingress's read-ahead deleted). The image also drops tcp_transport, esp-tls and
     # mbedTLS. Static RAM unchanged (component 50,148 B).
-    "WebSocket (server + client link)": 20905,
+    # 20,905 -> 20,891 B (-14, #2148): posix_endpoint_t holds no fallback pointer on a chip, so
+    # the WebSocket links' members sit 4 B nearer and a few loads encode shorter. Static RAM
+    # of the row unchanged (the component's +58 B is the lwIP wait adapter's per-socket table).
+    "WebSocket (server + client link)": 20891,
 }
 
 

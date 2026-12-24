@@ -7,9 +7,12 @@
  * @brief #2147: the wait module's conformance suite, and the links on it.
  *
  * Built twice: `wait_module_test` runs it against the build's adapter (epoll on a Linux host),
- * `wait_module_poll_test` against the lwIP adapter (`wait_poll.cpp`), in a library built with
- * `kListedWaitSources` bound, as a chip build is. Both must pass the
- * same assertions (ADR-0071's two-implementations rule).
+ * `wait_module_lwip_test` against the lwIP adapter (`wait_lwip.cpp`, #2148), in a library built
+ * with `kListedWaitSources` bound, as a chip build is, whose lwIP and FreeRTOS calls go to the
+ * host model in `lwip_model/`. Both must pass the same assertions (ADR-0071's
+ * two-implementations rule). That build runs no link thread (`tr::net::kLinkThreads`), so it
+ * checks that a link given no module is refused where the host build checks its fallback
+ * thread.
  *
  * The idle checks count the driving thread's voluntary context switches from
  * `/proc/self/task/<tid>/status`: a wait with no timeout makes none while nothing is ready.
@@ -66,8 +69,10 @@ char sched_state(pid_t tid) {
     return comm_end != std::string::npos && comm_end + 2 < stat.size() ? stat[comm_end + 2] : '\0';
 }
 
-/** @brief True iff @p nr is a readiness wait: what a wait module or a link thread blocks in. */
+/** @brief True iff @p nr is a readiness wait: what a wait module or a link thread blocks in.
+ *         The lwIP adapter's driver waits on a semaphore, a futex in the host model. */
 bool is_wait_syscall(long nr) {
+    if (tr::net::kListedWaitSources && nr == SYS_futex) return true;
     const long waits[] = {
 #ifdef SYS_poll
         SYS_poll,
@@ -512,6 +517,17 @@ void test_links_share_one_module() {
     for (auto& u : udps) u->shut_down();
 }
 
+/** @brief Without link threads (the lwIP adapter's build, #2148) a link given no module is
+ *         refused, and no thread is spawned for it. */
+void test_no_module_is_refused() {
+    std::printf("-- no link threads: a link given no wait module is refused\n");
+    const std::vector<pid_t> old = thread_ids();
+    tr::net::tcp_server_transport_t server(0, {});
+    tr::net::udp_transport_t udp(0, "127.0.0.1", 9, {});
+    check(!server.ok() && !udp.ok(), "a listener and a UDP link given no module are not up");
+    check(spawned_since(old).empty(), "and no thread was spawned for them");
+}
+
 void test_fallback_thread_is_idle() {
     std::printf("-- the thread-per-link fallback: quiet links' threads wake 0 times\n");
     // Only the threads the links add are counted, so a runtime's helper thread (a
@@ -563,6 +579,9 @@ void test_run_once_times_out() {
     const auto t0 = std::chrono::steady_clock::now();
     check(m.run_once(100), "a pass that finds nothing returns true");
     const auto dt = std::chrono::steady_clock::now() - t0;
+    std::printf(
+        "   the pass took %lld ms\n",
+        static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(dt).count()));
     check(dt >= 80ms && dt < 1s, "it waited about its 100 ms timeout, not forever");
     check(c.reads.load() == 0 && c.writes.load() == 0, "and fired nothing");
     (void)::send(c.pair[1], "x", 1, 0);
@@ -649,7 +668,10 @@ int main() {
     test_detach_inside_callback();
     test_idle_sources_wake_nobody();
     test_links_share_one_module();
-    test_fallback_thread_is_idle();
+    if constexpr (tr::net::kLinkThreads)
+        test_fallback_thread_is_idle();
+    else
+        test_no_module_is_refused();
     test_run_once_times_out();
     test_run_once_woken();
     test_wake();

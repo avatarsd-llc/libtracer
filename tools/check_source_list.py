@@ -60,7 +60,7 @@ PIO_SCRIPT = ROOT / "cpp" / "integrations" / "platformio" / "pio_esp32_can.py"
 # Groups core's own CMake deliberately never compiles.
 CORE_OPT_OUT = {
     "SOCKET_SEND_LWIP",  # lwIP's socket write (#3127): a chip's, and core's CMake builds no chip
-    "WAIT_POLL",  # the select wait over lwIP sockets (#2147): a chip's; linux waits with epoll
+    "WAIT_LWIP",  # the wait on lwIP's socket callbacks (#2148): a chip's; linux waits with epoll
     "SOCKETCAN_STUB",  # the bus stub: a chip's (TWAI is its bus); linux has SocketCAN (#3253)
 }
 
@@ -80,8 +80,9 @@ PIO_DENY = {
     "DENY_WITHOUT_SELF_HEAL_LINKS": {"SELF_HEAL_LINKS"},
     # espressif32: lwIP's socket write replaces the C library's (#3127).
     "DENY_ESPRESSIF32": {"SOCKET_SEND_POSIX"},
-    # Every other platform: the C library's sockets, so not lwIP's socket write (#3127).
-    "DENY_NOT_ESPRESSIF32": {"SOCKET_SEND_LWIP"},
+    # Every other platform: the C library's sockets, so neither lwIP's socket write (#3127)
+    # nor its wait (#2148).
+    "DENY_NOT_ESPRESSIF32": {"SOCKET_SEND_LWIP", "WAIT_LWIP"},
 }
 
 _SET_RE = re.compile(r"\bset\(\s*LIBTRACER_SOURCES_(\w+)\s+(.*?)\)", re.S)
