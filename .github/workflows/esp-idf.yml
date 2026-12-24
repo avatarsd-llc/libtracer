@@ -1272,7 +1272,7 @@ jobs:
     container:
       image: espressif/idf@sha256:2253a1fa731e9cceae599d81537ddf28da40d5e9ec64211e46741579c0412671
       options: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '--memory 10g --cgroup-parent=runners-ci.slice -v /home/lt-runner/ci-build-ct:/ci-build' || '--memory 10g' }}
-    timeout-minutes: 30
+    timeout-minutes: 180  # a batch may hold ~10 cold IDF builds
     defaults:
       run:
         shell: bash -e {0}
@@ -1329,7 +1329,7 @@ jobs:
           root = pathlib.Path(os.environ["RUNNER_TEMP"], "entries")
           names, bad = [], []
           path_re = re.compile(r"^cpp/(integrations/esp-idf/examples/[A-Za-z0-9_-]+|bench/esp_[A-Za-z0-9_-]+)$")
-          cred_re = re.compile(r'^\s*CONFIG_[A-Z0-9_]*WIFI_(SSID|PASSWORD)\s*=\s*"?[^"\s]', re.M)
+          cred_re = re.compile(r'^\s*CONFIG_[A-Z0-9_]*WIFI_(SSID|PASSWORD)\s*=(.*)$', re.M)
           for i, e in enumerate(entries):
               if not isinstance(e, dict):
                   bad.append(f"entry {i} is not an object"); continue
@@ -1341,7 +1341,7 @@ jobs:
                   bad.append(f"entry {i}: example must be cpp/integrations/esp-idf/examples/<name> or cpp/bench/esp_<name>, got '{ex}'")
               if not re.fullmatch(r"[A-Za-z0-9._-]+", name) or name in names:
                   bad.append(f"entry {i}: artifact_name '{name}' is empty, repeated or holds characters outside [A-Za-z0-9._-]")
-              if cred_re.search(extra):
+              if any(m.group(2).strip() not in ('', '""') for m in cred_re.finditer(extra)):
                   bad.append(f"entry {i}: sdkconfig_extra sets a WIFI_SSID or WIFI_PASSWORD value; credentials never go into a CI image")
               full = subprocess.run(["git", "rev-parse", "--verify", "-q", f"{sha}^{{commit}}"],
                                     capture_output=True, text=True).stdout.strip() if sha else ""
