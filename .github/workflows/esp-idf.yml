@@ -73,7 +73,34 @@ on:
       - "cpp/core/tests/footprint/**"
       - ".github/workflows/esp-idf.yml"
       - "!**/*.md" # Markdown is never an input here (core-ci.yml, DOCS-ONLY PULL REQUESTS)
+  # A plain dispatch runs the nightly set. Two dispatch paths run ONE job instead and skip
+  # every other: `c6-compare` (base_sha + head_sha) and `image-build` (source_sha + example).
   workflow_dispatch:
+    inputs:
+      base_sha:
+        description: 'C6 compare: base commit (with head_sha). Builds full_node and transport_footprint at both.'
+        type: string
+        default: ''
+      head_sha:
+        description: 'C6 compare: head commit'
+        type: string
+        default: ''
+      source_sha:
+        description: 'Image build: the commit to build (any commit on a branch of this repository)'
+        type: string
+        default: ''
+      example:
+        description: 'Image build: example directory, e.g. cpp/integrations/esp-idf/examples/delivery_bench'
+        type: string
+        default: ''
+      sdkconfig_extra:
+        description: 'Image build: extra sdkconfig defaults lines (non-secret; newline or literal \n separated)'
+        type: string
+        default: ''
+      artifact_name:
+        description: 'Image build: name of the uploaded artifact'
+        type: string
+        default: 'esp32c6-image'
 
 # ── Footprint contract (full-node job): TRACKED, never GATED ─────────────────
 # The libtracer component's flash and static-RAM contribution is MEASURED and
@@ -124,7 +151,7 @@ jobs:
   # PlatformIO deny-lists name exactly the groups they stand for. A list mistake fails
   # here in seconds instead of as a much later full-node LINK error.
   srcs-drift:
-    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/'))
+    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/')) && !inputs.base_sha && !inputs.source_sha
     runs-on: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","ci-local"]') || 'ubuntu-24.04' }}
     container:
       image: ghcr.io/avatarsd-llc/libtracer-ci:noble-c24fa6268d1d
@@ -196,7 +223,7 @@ jobs:
   # broken reporter must not look like a green report; that is the one verdict an
   # advisory instrument still owes.
   rv32-census:
-    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/'))
+    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/')) && !inputs.base_sha && !inputs.source_sha
     runs-on: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","ci-local"]') || 'ubuntu-24.04' }}
     container:
       image: espressif/idf:release-v6.0
@@ -265,7 +292,7 @@ jobs:
   esp-build:
     # Chained after full-node-trimmed (#2975): the heavy IDF builds run one at a time. `!cancelled()`
     # runs it whatever full-node-trimmed's verdict, but never without a clean srcs-drift.
-    if: "!cancelled() && needs.srcs-drift.result == 'success' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/'))"
+    if: "!cancelled() && needs.srcs-drift.result == 'success' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/')) && !inputs.base_sha && !inputs.source_sha"
     needs: [srcs-drift, full-node-trimmed]
     runs-on: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","ci-local"]') || 'ubuntu-24.04' }}
     # Measured worst leg 6.07 min (esp32c6, p50 5.83); the other three targets 3.5-3.7.
@@ -391,7 +418,7 @@ jobs:
   # the linux-target run below (full-node-host), and bus-/radio-level validation is the
   # on-silicon checklist on #183.
   full-node:
-    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/'))
+    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/')) && !inputs.base_sha && !inputs.source_sha
     needs: srcs-drift
     runs-on: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","ci-local"]') || 'ubuntu-24.04' }}
     container:
@@ -578,7 +605,7 @@ jobs:
   transport-footprint:
     # Chained after full-node (#2975): the heavy IDF builds run one at a time. `!cancelled()`
     # runs it whatever full-node's verdict, but never without a clean srcs-drift.
-    if: "!cancelled() && needs.srcs-drift.result == 'success' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/'))"
+    if: "!cancelled() && needs.srcs-drift.result == 'success' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/')) && !inputs.base_sha && !inputs.source_sha"
     needs: [srcs-drift, full-node]
     runs-on: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","ci-local"]') || 'ubuntu-24.04' }}
     container:
@@ -718,7 +745,7 @@ jobs:
   full-node-trimmed:
     # Chained after transport-footprint (#2975): the heavy IDF builds run one at a time. `!cancelled()`
     # runs it whatever transport-footprint's verdict, but never without a clean srcs-drift.
-    if: "!cancelled() && needs.srcs-drift.result == 'success' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/'))"
+    if: "!cancelled() && needs.srcs-drift.result == 'success' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/')) && !inputs.base_sha && !inputs.source_sha"
     needs: [srcs-drift, transport-footprint]
     runs-on: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","ci-local"]') || 'ubuntu-24.04' }}
     container:
@@ -824,7 +851,7 @@ jobs:
   # to end. This is the runtime proof CI can give without silicon. Same v5.5 +
   # g++-12 arrangement as host-build (see the NOTE there re v6.0 linux target).
   full-node-host:
-    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/'))
+    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/')) && !inputs.base_sha && !inputs.source_sha
     runs-on: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","ci-local"]') || 'ubuntu-24.04' }}
     container:
       image: espressif/idf:release-v5.5
@@ -936,7 +963,7 @@ jobs:
   # longer resolve this example at all; the two `linux`-target jobs move to the
   # oldest release branch that satisfies the floor.
   host-build:
-    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/'))
+    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/')) && !inputs.base_sha && !inputs.source_sha
     runs-on: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","ci-local"]') || 'ubuntu-24.04' }}
     container:
       image: espressif/idf:release-v5.5
@@ -1043,7 +1070,7 @@ jobs:
   # that across all four targets). Board-only steps (flash, monitor, a peer on the network) are
   # named on each page and not run.
   concepts:
-    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/'))
+    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/')) && !inputs.base_sha && !inputs.source_sha
     needs: srcs-drift
     runs-on: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","ci-local"]') || 'ubuntu-24.04' }}
     container:
@@ -1131,7 +1158,7 @@ jobs:
   # since an exit is a reset). release-v5.5 and g++-12 for the reason host-build gives.
   # arena_sizing runs with its init-exhaustion step off; that step aborts by design.
   concepts-host:
-    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/'))
+    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/')) && !inputs.base_sha && !inputs.source_sha
     needs: srcs-drift
     runs-on: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","ci-local"]') || 'ubuntu-24.04' }}
     container:
@@ -1221,6 +1248,313 @@ jobs:
         if: always()
         run: w="${GITHUB_WORKSPACE%/}"; w="${w:?}"; t="${RUNNER_TEMP:?}"; r=0; if [ "$(id -u)" != 0 ] && [ "$RUNNER_ENVIRONMENT" = self-hosted ]; then docker run --rm -v "$w/..:/w" -v "$t:/t" ghcr.io/avatarsd-llc/libtracer-ci:noble-c24fa6268d1d sh -c 'read -r a h b </proc/self/uid_map; [ "$h" = 0 ] || set -- 0:0; chown -R "$1" /w /t' sh "$(id -u):$(id -g)" || r=1; fi; find "$w/.." -mindepth 1 -maxdepth 1 ! -path "$w/../${w##*/}" -exec rm -rf {} + || r=1; find "$w" -mindepth 1 -maxdepth 1 -exec rm -rf {} + || r=1; find "$t" -mindepth 1 -maxdepth 1 ! -name '_*' -exec rm -rf {} + || r=1; chown -R "$(stat -c '%u:%g' "$w/..")" "$t" || r=1; [ "$r" = 0 ] || echo "::warning::this job left files in the runner workspace; the next job's free-space check names a full disk"
 
+  # IMAGE BUILD (workflow_dispatch with `source_sha`). Builds one example for esp32c6 at any
+  # commit on a branch of this repository, in the pinned IDF v6.0 image the size gates use, and
+  # uploads the flashable set: every file flash_args names (bootloader, partition table, app,
+  # and the rest), flash_args itself, flasher_args.json with the offsets, a SHA256SUMS over
+  # those files and a SOURCE file naming the commit, the example and the extra defaults. The
+  # commit is checked out beside the workflow's own ref, so it need not carry this workflow.
+  # The extra defaults are for non-secret values only: a non-empty WIFI_SSID or WIFI_PASSWORD
+  # key is refused, because the artifact and its SOURCE file are readable by anyone who can
+  # read the run.
+  image-build:
+    if: >-
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
+      (github.event_name == 'workflow_dispatch' && inputs.source_sha != '')
+    runs-on: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","ci-local"]') || 'ubuntu-24.04' }}
+    container:
+      image: espressif/idf@sha256:2253a1fa731e9cceae599d81537ddf28da40d5e9ec64211e46741579c0412671
+      options: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '--memory 10g --cgroup-parent=runners-ci.slice -v /home/lt-runner/ci-build-ct:/ci-build' || '--memory 10g' }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash -e {0}
+    env:
+      CI_BUILD_ON_DISK: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '1' || '' }}
+      CI_BUILD_LINKS: c6-trees
+      SOURCE_SHA: ${{ inputs.source_sha }}
+      EXAMPLE: ${{ inputs.example }}
+      SDKCONFIG_EXTRA: ${{ inputs.sdkconfig_extra }}
+      ARTIFACT_NAME: ${{ inputs.artifact_name }}
+    steps:
+      - name: Check the runner workspace has room
+        # FIRST, before checkout (#2343). Gated by tools/check_ci_workspace_cleanup.py.
+        run: set -- "$GITHUB_WORKSPACE"; [ -z "${CI_BUILD_ON_DISK:-}" ] || { d=$HOME; [ ! -d /ci-build ] || d=/ci-build; set -- "$@" "$d"; }; n=0; for d in "$@"; do while a=$(df -Pk "$d" | awk 'NR==2 {print $4}'); [ "${a:-0}" -lt 4194304 ]; do n=$((n+1)); [ "$n" -le 40 ] || { echo "::error::runner space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB) after 20 min of waiting; clean the runner, this is not a test failure"; exit 1; }; echo "::notice::runner space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB); waiting 30 s for space, attempt $n of 40"; sleep 30; done; done
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the branch-containment check reads the history
+          persist-credentials: false
+      - name: Put this job's build directories on disk
+        # #2983, as in full-node. The commits' worktrees go under c6-trees, so their build
+        # trees land on disk too.
+        if: env.CI_BUILD_ON_DISK != ''
+        run: |
+          root=/ci-build; [ -d "$root" ] || root="$HOME/ci-build"
+          mkdir -p "$root"
+          find "$root" -mindepth 1 -maxdepth 1 -mmin +360 -exec rm -rf {} +
+          d="$root/${{ github.run_id }}-${{ github.job }}-${{ strategy.job-index }}"
+          rm -rf "$d"
+          for b in $CI_BUILD_LINKS; do mkdir -p "$d/$b"; rm -rf "$b"; ln -s "$d/$b" "$b"; done
+          ln -s "$GITHUB_WORKSPACE" "$d/src"
+          mkdir -p "$d/tmp"
+          { echo "CI_BUILD_DIR=$d"; echo "CI_SRC=$d/src"; echo "CCACHE_BASEDIR=$d"; echo "TMPDIR=$d/tmp"; } >> "$GITHUB_ENV"
+          df -h "$root" | tail -n 1
+      - name: Check the inputs and check out the source commit
+        run: |
+          set -euo pipefail
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git fetch -q --no-tags origin '+refs/heads/*:refs/remotes/origin/*'
+          on_branch() {
+            c="$(git rev-parse --verify -q "$1^{commit}")" || { echo "::error::$1 is not a commit in this repository"; return 1; }
+            [ -n "$(git branch -r --contains "$c")" ] || { echo "::error::$1 is on no branch of this repository; fork commits never run here"; return 1; }
+          }
+          on_branch "$SOURCE_SHA"
+          [[ "$EXAMPLE" =~ ^cpp/integrations/esp-idf/examples/[A-Za-z0-9_-]+$ ]] \
+            || { echo "::error::example must be cpp/integrations/esp-idf/examples/<name>, got '$EXAMPLE'"; exit 1; }
+          [[ "$ARTIFACT_NAME" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "::error::artifact_name may hold only [A-Za-z0-9._-]"; exit 1; }
+          mkdir -p c6-trees
+          printf '%s\n' "$SDKCONFIG_EXTRA" | sed 's/\\n/\n/g' | sed '/^[[:space:]]*$/d' >"$RUNNER_TEMP/sdkconfig.extra"
+          if grep -Eq '^[[:space:]]*CONFIG_[A-Z0-9_]*WIFI_(SSID|PASSWORD)[[:space:]]*=[[:space:]]*"?[^"[:space:]]' "$RUNNER_TEMP/sdkconfig.extra"; then
+            echo "::error::sdkconfig_extra sets a WIFI_SSID or WIFI_PASSWORD value; credentials never go into a CI image"
+            exit 1
+          fi
+          git worktree add --detach c6-trees/src "$SOURCE_SHA"
+          [ -f "c6-trees/src/$EXAMPLE/CMakeLists.txt" ] || { echo "::error::$EXAMPLE is not an IDF project at $SOURCE_SHA"; exit 1; }
+          echo "full sha: $(git rev-parse "$SOURCE_SHA^{commit}")"
+          cat "$RUNNER_TEMP/sdkconfig.extra"
+      - name: Build the example for esp32c6
+        working-directory: c6-trees/src/${{ inputs.example }}
+        run: |
+          . "${IDF_PATH}/export.sh"
+          defaults="$RUNNER_TEMP/sdkconfig.extra"
+          [ ! -f sdkconfig.defaults ] || defaults="sdkconfig.defaults;$defaults"
+          echo "SDKCONFIG_DEFAULTS=$defaults"
+          rm -f sdkconfig
+          idf.py -D SDKCONFIG_DEFAULTS="$defaults" set-target esp32c6
+          idf.py -D SDKCONFIG_DEFAULTS="$defaults" build
+      - name: Stage the flashable set, SHA256SUMS and SOURCE
+        run: |
+          set -euo pipefail
+          b="c6-trees/src/$EXAMPLE/build"
+          out="$RUNNER_TEMP/image"; rm -rf "$out"; mkdir -p "$out"
+          cp "$b/flash_args" "$b/flasher_args.json" "$out/"
+          # flash_args: one line of options, then `<offset> <path relative to build/>` lines.
+          tail -n +2 "$b/flash_args" | while read -r _ f; do
+            [ -n "${f:-}" ] || continue
+            mkdir -p "$out/$(dirname "$f")"; cp "$b/$f" "$out/$f"
+          done
+          (cd "$out" && find . -type f | sed 's|^\./||' | sort | xargs sha256sum >SHA256SUMS)
+          {
+            echo "source_sha=$(git rev-parse "$SOURCE_SHA^{commit}")"
+            echo "example=$EXAMPLE"
+            echo "target=esp32c6"
+            echo "idf_image=espressif/idf@sha256:2253a1fa731e9cceae599d81537ddf28da40d5e9ec64211e46741579c0412671"
+            echo "workflow_ref=$GITHUB_SHA"
+            echo "sdkconfig_extra:"
+            sed 's/^/  /' "$RUNNER_TEMP/sdkconfig.extra"
+          } >"$out/SOURCE"
+          (cd "$out" && cat SOURCE SHA256SUMS && cat flash_args)
+      - name: Upload the image
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.artifact_name }}
+          path: ${{ runner.temp }}/image
+          if-no-files-found: error
+          retention-days: 7
+      - name: Remove this job's build directories from disk
+        if: always() && env.CI_BUILD_DIR != ''
+        run: rm -rf "$CI_BUILD_DIR"
+      - name: Clean this job's workspace off the host runner
+        # LAST, on every outcome (#2343). Gated by tools/check_ci_workspace_cleanup.py.
+        if: always()
+        run: w="${GITHUB_WORKSPACE%/}"; w="${w:?}"; t="${RUNNER_TEMP:?}"; r=0; if [ "$(id -u)" != 0 ] && [ "$RUNNER_ENVIRONMENT" = self-hosted ]; then docker run --rm -v "$w/..:/w" -v "$t:/t" ghcr.io/avatarsd-llc/libtracer-ci:noble-c24fa6268d1d sh -c 'read -r a h b </proc/self/uid_map; [ "$h" = 0 ] || set -- 0:0; chown -R "$1" /w /t' sh "$(id -u):$(id -g)" || r=1; fi; find "$w/.." -mindepth 1 -maxdepth 1 ! -path "$w/../${w##*/}" -exec rm -rf {} + || r=1; find "$w" -mindepth 1 -maxdepth 1 -exec rm -rf {} + || r=1; find "$t" -mindepth 1 -maxdepth 1 ! -name '_*' -exec rm -rf {} + || r=1; chown -R "$(stat -c '%u:%g' "$w/..")" "$t" || r=1; [ "$r" = 0 ] || echo "::warning::this job left files in the runner workspace; the next job's free-space check names a full disk"
+
+  # C6 COMPARE (workflow_dispatch with `base_sha` and `head_sha`). Builds the two pinned
+  # images, full_node and transport_footprint, for esp32c6 at both commits in the pinned
+  # digest image, runs each commit's own size and stack gates, and prints what moved: every
+  # numeric row of the gates' JSON, each function's stack frame (-fstack-usage, which changes
+  # no code; full_node's worktree copy gets the option the way transport_footprint's
+  # CMakeLists already sets it) and each function's size in the ELF (nm). It is the CI path
+  # for a "codegen / stack identity" check. The job fails when a head gate fails; a base gate
+  # failure is reported only.
+  c6-compare:
+    if: >-
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
+      (github.event_name == 'workflow_dispatch' && inputs.base_sha != '')
+    runs-on: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","ci-local"]') || 'ubuntu-24.04' }}
+    container:
+      image: espressif/idf@sha256:2253a1fa731e9cceae599d81537ddf28da40d5e9ec64211e46741579c0412671
+      options: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '--memory 10g --cgroup-parent=runners-ci.slice -v /home/lt-runner/ci-build-ct:/ci-build' || '--memory 10g' }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash -e {0}
+    env:
+      CI_BUILD_ON_DISK: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '1' || '' }}
+      CI_BUILD_LINKS: c6-trees
+      BASE_SHA: ${{ inputs.base_sha }}
+      HEAD_SHA: ${{ inputs.head_sha }}
+    steps:
+      - name: Check the runner workspace has room
+        # FIRST, before checkout (#2343). Gated by tools/check_ci_workspace_cleanup.py.
+        run: set -- "$GITHUB_WORKSPACE"; [ -z "${CI_BUILD_ON_DISK:-}" ] || { d=$HOME; [ ! -d /ci-build ] || d=/ci-build; set -- "$@" "$d"; }; n=0; for d in "$@"; do while a=$(df -Pk "$d" | awk 'NR==2 {print $4}'); [ "${a:-0}" -lt 4194304 ]; do n=$((n+1)); [ "$n" -le 40 ] || { echo "::error::runner space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB) after 20 min of waiting; clean the runner, this is not a test failure"; exit 1; }; echo "::notice::runner space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB); waiting 30 s for space, attempt $n of 40"; sleep 30; done; done
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the branch-containment check reads the history
+          persist-credentials: false
+      - name: Put this job's build directories on disk
+        # #2983, as in full-node. The commits' worktrees go under c6-trees, so their build
+        # trees land on disk too.
+        if: env.CI_BUILD_ON_DISK != ''
+        run: |
+          root=/ci-build; [ -d "$root" ] || root="$HOME/ci-build"
+          mkdir -p "$root"
+          find "$root" -mindepth 1 -maxdepth 1 -mmin +360 -exec rm -rf {} +
+          d="$root/${{ github.run_id }}-${{ github.job }}-${{ strategy.job-index }}"
+          rm -rf "$d"
+          for b in $CI_BUILD_LINKS; do mkdir -p "$d/$b"; rm -rf "$b"; ln -s "$d/$b" "$b"; done
+          ln -s "$GITHUB_WORKSPACE" "$d/src"
+          mkdir -p "$d/tmp"
+          { echo "CI_BUILD_DIR=$d"; echo "CI_SRC=$d/src"; echo "CCACHE_BASEDIR=$d"; echo "TMPDIR=$d/tmp"; } >> "$GITHUB_ENV"
+          df -h "$root" | tail -n 1
+      - name: Check both commits and check them out
+        run: |
+          set -euo pipefail
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git fetch -q --no-tags origin '+refs/heads/*:refs/remotes/origin/*'
+          on_branch() {
+            c="$(git rev-parse --verify -q "$1^{commit}")" || { echo "::error::$1 is not a commit in this repository"; return 1; }
+            [ -n "$(git branch -r --contains "$c")" ] || { echo "::error::$1 is on no branch of this repository; fork commits never run here"; return 1; }
+          }
+          [ -n "$HEAD_SHA" ] || { echo "::error::head_sha is required with base_sha"; exit 1; }
+          on_branch "$BASE_SHA"; on_branch "$HEAD_SHA"
+          mkdir -p c6-trees
+          git worktree add --detach c6-trees/base "$BASE_SHA"
+          git worktree add --detach c6-trees/head "$HEAD_SHA"
+      - name: Build both commits' pinned images and run their size and stack gates
+        run: |
+          set +e -uo pipefail # a gate's verdict is collected, not fatal here
+          . "${IDF_PATH}/export.sh"
+          rcs=""
+          gate() { # side label command...
+            local side=$1 label=$2; shift 2
+            "$@"; local rc=$?
+            echo "gate $side $label rc=$rc" | tee -a "$RUNNER_TEMP/gates.txt"
+            [ "$side" != head ] || [ "$rc" = 0 ] || rcs="$rcs $label"
+          }
+          sizes() { # image dir: the esp-idf-size JSONs, as full-node extracts them
+            MAP=$(find build/ -maxdepth 1 -name '*.map' | head -n1)
+            python -m esp_idf_size --format json2 --archives "$MAP" > size_components.json
+            python -m esp_idf_size --format json2 "$MAP" > size_summary.json
+            python -m esp_idf_size --format json2 --files "$MAP" > size_files.json
+          }
+          for side in base head; do
+            t="$GITHUB_WORKSPACE/c6-trees/$side"; o="$GITHUB_WORKSPACE/c6-out/$side"; mkdir -p "$o"
+            ex="$t/cpp/integrations/esp-idf/examples"
+            grep -q -- '-fstack-usage' "$ex/full_node/CMakeLists.txt" || \
+              sed -i 's/^project(full_node)$/idf_build_set_property(COMPILE_OPTIONS "-fstack-usage" APPEND)\nproject(full_node)/' "$ex/full_node/CMakeLists.txt"
+            for img in full_node transport_footprint; do
+              (cd "$ex/$img" && idf.py set-target esp32c6 && idf.py build) || { echo "::error::$side $img did not build"; exit 1; }
+              (cd "$ex/$img" && sizes) || { echo "::error::$side $img: esp-idf-size failed"; exit 1; }
+              CXX=$(sed -n 's/^set(CMAKE_CXX_COMPILER "\(.*\)")$/\1/p' "$ex/$img"/build/CMakeFiles/*/CMakeCXXCompiler.cmake | head -n1)
+              tc="$("$CXX" --version | head -n1)"
+              (cd "$ex/$img" && gate "$side" "size-$img" python3 "$t/tools/esp_size_gate.py" --image "$img" \
+                --components-json size_components.json --summary-json size_summary.json \
+                --files-json size_files.json --toolchain "$tc" --target esp32c6 --out-json "$o/size-$img.json")
+              find "$ex/$img/build" -name '*.su' -exec cat {} + >"$o/$img.su"
+              riscv32-esp-elf-nm -S -C "$ex/$img/build/$img.elf" >"$o/$img.nm"
+            done
+            (cd "$ex/transport_footprint" && gate "$side" stack-ws-client-rx python3 "$t/tools/esp_stack_gate.py" \
+              --build build --toolchain "$tc" --target esp32c6 --cxxfilt riscv32-esp-elf-c++filt \
+              --out-json "$o/stack-ws-client-rx.json")
+          done
+          echo "${rcs:-no head gate failed}" >"$RUNNER_TEMP/head-gate-failures.txt"
+      - name: What moved between base and head (gate rows, stack frames, function sizes)
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib, re
+          out = pathlib.Path("c6-out")
+          lines = []
+          def flat(x, pre=""):
+              if isinstance(x, dict):
+                  for k, v in x.items():
+                      yield from flat(v, f"{pre}.{k}" if pre else str(k))
+              elif isinstance(x, list):
+                  for i, v in enumerate(x):
+                      key = v.get("name") or v.get("row") or v.get("arm") if isinstance(v, dict) else None
+                      yield from flat(v, f"{pre}[{key if key else i}]")
+              elif isinstance(x, (int, float)) and not isinstance(x, bool):
+                  yield pre, x
+          def table(title, base, head, top=80):
+              keys = sorted(set(base) | set(head), key=lambda k: -abs(head.get(k, 0) - base.get(k, 0)))
+              moved = [k for k in keys if base.get(k) != head.get(k)]
+              lines.append(f"\n#### {title}: {len(moved)} of {len(keys)} moved"
+                           f" (sum base {sum(base.values())}, head {sum(head.values())})\n")
+              if moved:
+                  lines.append("| name | base | head | delta |\n|---|---:|---:|---:|")
+                  for k in moved[:top]:
+                      b, h = base.get(k), head.get(k)
+                      d = (h or 0) - (b or 0)
+                      lines.append(f"| `{k[:140]}` | {'-' if b is None else b} | {'-' if h is None else h} | {d:+} |")
+                  if len(moved) > top:
+                      lines.append(f"\n{len(moved) - top} more in the artifact.")
+          def load_json(side, name):
+              f = out / side / name
+              return dict(flat(json.loads(f.read_text()))) if f.exists() else {}
+          SU = re.compile(r"^(.*?):\d+:\d+:(.*)\t(\d+)\t")
+          def su(side, img):
+              rows = {}
+              f = out / side / f"{img}.su"
+              for line in (f.read_text(errors="replace").splitlines() if f.exists() else []):
+                  m = SU.match(line)
+                  if m:
+                      k = f"{os.path.basename(m.group(1))}: {m.group(2)}"
+                      rows[k] = max(rows.get(k, 0), int(m.group(3)))
+              return rows
+          def nm(side, img):
+              rows = {}
+              f = out / side / f"{img}.nm"
+              for line in (f.read_text(errors="replace").splitlines() if f.exists() else []):
+                  p = line.split(None, 3)
+                  if len(p) == 4 and p[2] in "tTwW":
+                      rows[p[3]] = rows.get(p[3], 0) + int(p[1], 16)
+              return rows
+          for name in ("size-full_node.json", "size-transport_footprint.json", "stack-ws-client-rx.json"):
+              table(f"gate rows, {name}", load_json("base", name), load_json("head", name))
+          for img in ("full_node", "transport_footprint"):
+              table(f"stack frame per function (bytes), {img}", su("base", img), su("head", img))
+              table(f"function size in the ELF (bytes), {img}", nm("base", img), nm("head", img))
+          gates = pathlib.Path(os.environ["RUNNER_TEMP"], "gates.txt")
+          text = (f"### C6 compare: base `{os.environ['BASE_SHA']}`, head `{os.environ['HEAD_SHA']}`\n\n"
+                  + "```\n" + (gates.read_text() if gates.exists() else "no gate ran\n") + "```\n"
+                  + "\n".join(lines) + "\n")
+          print(text)
+          (out / "summary.md").write_text(text)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as s:
+              s.write(text)
+          PY
+      - name: Upload the gate JSON, stack frames and symbol sizes
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: c6-compare-${{ github.run_id }}
+          path: c6-out
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Fail when a head gate failed
+        run: |
+          f="$(cat "$RUNNER_TEMP/head-gate-failures.txt")"
+          [ "$f" = "no head gate failed" ] || { echo "::error::head gate(s) failed:$f"; exit 1; }
+      - name: Remove this job's build directories from disk
+        if: always() && env.CI_BUILD_DIR != ''
+        run: rm -rf "$CI_BUILD_DIR"
+      - name: Clean this job's workspace off the host runner
+        # LAST, on every outcome (#2343). Gated by tools/check_ci_workspace_cleanup.py.
+        if: always()
+        run: w="${GITHUB_WORKSPACE%/}"; w="${w:?}"; t="${RUNNER_TEMP:?}"; r=0; if [ "$(id -u)" != 0 ] && [ "$RUNNER_ENVIRONMENT" = self-hosted ]; then docker run --rm -v "$w/..:/w" -v "$t:/t" ghcr.io/avatarsd-llc/libtracer-ci:noble-c24fa6268d1d sh -c 'read -r a h b </proc/self/uid_map; [ "$h" = 0 ] || set -- 0:0; chown -R "$1" /w /t' sh "$(id -u):$(id -g)" || r=1; fi; find "$w/.." -mindepth 1 -maxdepth 1 ! -path "$w/../${w##*/}" -exec rm -rf {} + || r=1; find "$w" -mindepth 1 -maxdepth 1 -exec rm -rf {} + || r=1; find "$t" -mindepth 1 -maxdepth 1 ! -name '_*' -exec rm -rf {} + || r=1; chown -R "$(stat -c '%u:%g' "$w/..")" "$t" || r=1; [ "$r" = 0 ] || echo "::warning::this job left files in the runner workspace; the next job's free-space check names a full disk"
+
 concurrency:
-  group: esp-idf-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.sha }}
+  # A dispatch keys on its own run, so a second dispatch never supersedes a pending one.
+  group: esp-idf-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.event_name == 'workflow_dispatch' && format('dispatch-{0}', github.run_id) || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
