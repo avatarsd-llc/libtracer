@@ -52,7 +52,14 @@
  *     ALLOW ACE for `"peer"` on the parent. Every delivery runs the full judge: the lookup call
  *     and the cached-merge evaluation. The row minus `publish-target` is the gate's price.
  *
- * Both rows carry fan 1. `target_canonical_resolves()` is printed in the NOTE line; it answers
+ *   - `publish-target-handler` — an owner-wired `subscribe(src, target)` to a HANDLER sink:
+ *     the trusted edge (empty caller context) whose leg is the slot deref, the registration
+ *     check and `on_write` (#3287 (slim HANDLER-target leg)). The sink's `on_write` counts the
+ *     deliveries.
+ *
+ * The target rows carry fan 1 and run at 64 B, 1 KiB, 4 KiB and 16 KiB; the delivery adopts or
+ * borrows the source's block, so the size axis checks that no leg copies the payload.
+ * `target_canonical_resolves()` is printed in the NOTE line; it answers
  * 0 on this (lean) build because the counter is compiled out, and the on-chip example, which
  * compiles it in, is where it proves the bound leg ran.
  *
@@ -84,9 +91,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <optional>
 #include <span>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -134,12 +143,12 @@ constexpr std::uint64_t kLatencyWindowNs = 300'000'000;
 }
 
 /** @brief Which half of a write an arm drives, and where a write delivers. */
-enum class verb_t { ASSIGN, WRITE, TARGET, TARGET_ACL };
+enum class verb_t { ASSIGN, WRITE, TARGET, TARGET_ACL, TARGET_HANDLER };
 
 /** @brief The RESULT `mode` string for @p v. */
 [[nodiscard]] const char* verb_name(verb_t v) {
     constexpr const char* kNames[] = {"publish-assign", "publish-write", "publish-target",
-                                      "publish-target-acl"};
+                                      "publish-target-acl", "publish-target-handler"};
     return kNames[static_cast<int>(v)];
 }
 
@@ -207,8 +216,9 @@ bool wire_target_edge(graph_t& g, vertex_handle_t src, bool acl) {
  *
  * @param verb Which verb to time.
  * @param subs 0 or 1 in-process subscribers on the vertex under test.
+ * @param size Payload bytes.
  */
-void run(verb_t verb, std::size_t subs) {
+void run(verb_t verb, std::size_t subs, std::size_t size = kSize) {
     graph_t g;
     const path_t path = *path_t::parse("/bench/publish");
     const vertex_handle_t v = g.register_vertex(path, role_t::STORED_VALUE);
@@ -222,13 +232,30 @@ void run(verb_t verb, std::size_t subs) {
     }
 
     std::atomic<std::uint64_t> received{0};
+    // The HANDLER sink's `on_write` counts what it is handed; function scope, because `thunk`
+    // binds it by reference for the life of the registration.
+    auto on_write = [&](const tr::graph::value_t&,
+                        const tr::graph::write_ctx_t&) -> tr::graph::result_t<void> {
+        received.fetch_add(1, std::memory_order_relaxed);
+        return {};
+    };
+    if (verb == verb_t::TARGET_HANDLER) {
+        tr::graph::handlers_t h;
+        h.on_write = tr::graph::thunk(on_write);
+        const path_t at = *path_t::parse("/bench/sink");
+        (void)g.register_vertex(at, role_t::HANDLER, std::move(h));
+        if (!g.subscribe(path, at)) {
+            std::printf("WARN %s the owner-wired edge was refused — no row\n", verb_name(verb));
+            return;
+        }
+    }
     // Function scope, NOT the `if` below: the `F&` subscribe overload binds the callback by
     // reference, so a lambda declared inside the branch would be destroyed while the edge
     // still pointed at it — and the arm would time a dangling call rather than a delivery.
     auto cb = [&](const tr::graph::value_t&) { received.fetch_add(1, std::memory_order_relaxed); };
     if (subs != 0 && !to_target) (void)g.subscribe(path, cb);
 
-    const std::vector<std::byte> tlv = value_tlv(kSize);
+    const std::vector<std::byte> tlv = value_tlv(size);
     std::atomic<std::uint64_t> ok{0};
     const auto op = [&] {
         const bool good = verb == verb_t::ASSIGN ? g.assign(v, owned_view(tlv)).has_value()
@@ -263,8 +290,8 @@ void run(verb_t verb, std::size_t subs) {
     // §4.6.2 erratum corrects. Zero means "this row does not measure throughput" (#553).
     const bool delivers = verb != verb_t::ASSIGN && subs != 0;
     const double deliv_s = delivers ? ops_per_s : 0.0;
-    const double mb_s = deliv_s * static_cast<double>(kSize) / 1e6;
-    emit("libtracer", verb_name(verb), kSize, subs, 1, ops_per_s, deliv_s, mb_s, lat.summarize());
+    const double mb_s = deliv_s * static_cast<double>(size) / 1e6;
+    emit("libtracer", verb_name(verb), size, subs, 1, ops_per_s, deliv_s, mb_s, lat.summarize());
 
     // A target delivery lands as the sink's stored value, so it has no callback to count it:
     // every write that published delivered unless a drop counter says otherwise (a denial
@@ -274,9 +301,10 @@ void run(verb_t verb, std::size_t subs) {
     if (sink && g.read(*sink).has_value() && g.read(*sink)->get() == g.read(v)->get())
         received.store(ok.load() - drops.no_target - drops.denied - drops.out_of_memory);
     std::printf(
-        "NOTE %s fan=%zu batch=%zu published=%llu delivered=%llu denied=%llu resolves=%llu "
+        "NOTE %s size=%zu fan=%zu batch=%zu published=%llu delivered=%llu denied=%llu "
+        "resolves=%llu "
         "lookups=%llu\n",
-        verb_name(verb), subs, batch, static_cast<unsigned long long>(published),
+        verb_name(verb), size, subs, batch, static_cast<unsigned long long>(published),
         static_cast<unsigned long long>(received.load(std::memory_order_relaxed)),
         static_cast<unsigned long long>(drops.denied),
         static_cast<unsigned long long>(g.target_canonical_resolves()),
@@ -296,13 +324,29 @@ void run(verb_t verb, std::size_t subs) {
 
 }  // namespace
 
-/** @brief Both verbs at both subscriber counts, one process, arms interleaved by verb. */
-int main() {
+/**
+ * @brief Both verbs at both subscriber counts, then the target rows at each payload size; one
+ *        process, arms interleaved by verb.
+ *
+ * `bench_publish_leg <mode> [<size>]` runs only the rows of that RESULT mode (and size), so a
+ * profiler such as callgrind sees one row's operations and nothing else.
+ */
+int main(int argc, char** argv) {
+    const std::string_view only = argc > 1 ? argv[1] : "";
+    const std::size_t only_size = argc > 2 ? std::strtoul(argv[2], nullptr, 10) : 0;
+    const auto row = [&](verb_t verb, std::size_t subs, std::size_t size) {
+        if ((only.empty() || only == verb_name(verb)) && (only_size == 0 || only_size == size))
+            run(verb, subs, size);
+    };
     for (std::size_t subs : {std::size_t{0}, std::size_t{1}}) {
-        run(verb_t::ASSIGN, subs);
-        run(verb_t::WRITE, subs);
+        row(verb_t::ASSIGN, subs, kSize);
+        row(verb_t::WRITE, subs, kSize);
     }
-    run(verb_t::TARGET, 1);
-    run(verb_t::TARGET_ACL, 1);
+    for (std::size_t size :
+         {std::size_t{64}, std::size_t{1024}, std::size_t{4096}, std::size_t{16384}}) {
+        row(verb_t::TARGET, 1, size);
+        row(verb_t::TARGET_ACL, 1, size);
+        row(verb_t::TARGET_HANDLER, 1, size);
+    }
     return 0;
 }
