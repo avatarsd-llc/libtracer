@@ -1091,6 +1091,58 @@ void run_acl_gated_mt(std::size_t T, std::size_t S = 64) {
          lat.summarize());
 }
 
+/**
+ * @brief The fan-in row (mode acl-fanin-d4): an owner's write to `/fanin/src` delivers over a
+ *        GATED edge, one made under the caller `peer`, into the local target
+ *        `/acl/hub/dev/leaf0`, which bears its own `:acl`. Every delivery pays the target's
+ *        WRITE gate with that caller (`dispatch_edge_target` → `acl_judge`), on @p S-byte values.
+ */
+void run_acl_fanin(std::size_t S) {
+    using tr::graph::acl_right_t;
+    graph_t g;
+    acl_bench::install_resolver(g);
+    const vertex_handle_t leaf = acl_bench::build_tree(g, 1, S)[0];
+    acl_bench::install_acl(g, "/acl/hub/dev/leaf0:acl",
+                           static_cast<std::uint32_t>(acl_right_t::WRITE));
+    (void)g.register_vertex(*path_t::parse("/fanin"), role_t::STORED_VALUE);
+    const vertex_handle_t src =
+        g.register_vertex(*path_t::parse("/fanin/src"), role_t::STORED_VALUE);
+    std::vector<std::byte> segs;
+    for (const char* seg : {"acl", "hub", "dev", "leaf0"})
+        (void)tr::wire::emit_path_segment(segs, seg);
+    std::vector<std::byte> path_tlv;
+    tr::wire::emit_tlv(path_tlv, tr::wire::type_t::PATH, tr::wire::opt_t{}, segs);
+    std::vector<std::byte> sub;
+    tr::wire::emit_tlv(sub, tr::wire::type_t::SUBSCRIBER, tr::wire::opt_t{.pl = true}, path_tlv);
+    if (!g.write(src, path_t::parse("/fanin/src:subscribers[]")->field(), owned_view(sub),
+                 "peer")) {
+        std::printf("WARN acl-fanin-d4 the gated edge was refused: no row\n");
+        return;
+    }
+    const std::vector<std::byte> tlv = value_tlv(S);
+    volatile std::size_t sink = 0;
+    const auto put = [&]() { sink += g.write(src, owned_view(tlv)).has_value() ? 1u : 0u; };
+
+    constexpr std::size_t MSGS = 1'000'000;
+    constexpr std::size_t LATN = 200'000;
+    for (std::size_t i = 0; i < 1000; ++i) put();  // warmup
+    const auto t0 = now_ns();
+    for (std::size_t i = 0; i < MSGS; ++i) put();
+    const double ops_s = MSGS / ((now_ns() - t0) / 1e9);
+    Latency lat;
+    lat.reserve(LATN);
+    for (std::size_t i = 0; i < LATN; ++i) {
+        const auto a = now_ns();
+        put();
+        lat.add(now_ns() - a);
+    }
+    (void)sink;
+    // Non-vacuity: the deliveries landed, so every timed write paid the target's gate.
+    if (!g.read(leaf).has_value()) std::printf("WARN acl-fanin-d4 the target holds no value\n");
+    emit("libtracer", "acl-fanin-d4", S, 1, 1, ops_s, ops_s, ops_s * static_cast<double>(S) / 1e6,
+         lat.summarize());
+}
+
 /** @brief One LKV copy-store measurement's outcome. */
 struct lkv_result_t {
     double ops_per_s = 0;      /**< @brief alloc+free pairs per second. */
@@ -1787,12 +1839,13 @@ void run_path_parse() {
 
 namespace {
 
-/** @brief `acl`: the ACL-gate rows alone (A/B runs) — uncontended, then contended at 4, each at
- *         64 B and at 1, 4 and 16 KiB. */
+/** @brief `acl`: the ACL-gate rows alone (A/B runs) — uncontended, contended at 4, and the
+ *         gated fan-in edge, each at 64 B and at 1, 4 and 16 KiB. */
 void run_mode_acl() {
     constexpr std::size_t kAclSizes[] = {64, 1024, 4096, 16384};
     for (std::size_t S : kAclSizes) run_acl_gated(S);
     for (std::size_t S : kAclSizes) run_acl_gated_mt(4, S);
+    for (std::size_t S : kAclSizes) run_acl_fanin(S);
 }
 
 /** @brief `deliver`: the deliver-only (`propagate`) fan sweep alone (A/B runs). */
