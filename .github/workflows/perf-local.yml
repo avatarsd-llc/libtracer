@@ -371,8 +371,8 @@ jobs:
       # only the library tree, the code under test, is swapped for the past commit's. That is
       # the comparison a trend line needs (one instrument across the axis), and it keeps every
       # step below on the tooling it was written for. The stamp says so on every point.
-      # The past commit may predate the cpp/ move (#3250) or cpp/links (#3252): its library
-      # is taken in its own layout and lands at cpp/core/, where the bench tree builds it.
+      # Today's bench tree builds only the module layout (cpp/core + cpp/links, since #3252),
+      # so backfill reaches back to that commit; an older commit stops here with an error.
       - name: Backfill — take the library tree from the past commit
         if: needs.density.outputs.commit != ''
         env:
@@ -380,14 +380,12 @@ jobs:
         run: |
           set -euo pipefail
           git fetch --no-tags --depth=1 origin "$COMMIT"
-          rm -rf cpp/core cpp/links
-          if git cat-file -e "$COMMIT:cpp/core" 2>/dev/null; then
-            trees=(cpp/core)
-            if git cat-file -e "$COMMIT:cpp/links" 2>/dev/null; then trees+=(cpp/links); fi
-            git archive "$COMMIT" "${trees[@]}" | tar -x
-          else
-            git archive --prefix=cpp/ "$COMMIT" core | tar -x
+          if ! git cat-file -e "$COMMIT:cpp/links/common" 2>/dev/null; then
+            echo "::error::backfill needs the cpp/core + cpp/links layout (#3252); ${COMMIT:0:8} predates it"
+            exit 1
           fi
+          rm -rf cpp/core cpp/links
+          git archive "$COMMIT" cpp/core cpp/links | tar -x
           echo "BACKFILL_NOTE=backfill: core@${COMMIT:0:8} measured with bench@${GITHUB_SHA:0:8}" >> "$GITHUB_ENV"
 
       # Deliberately `-j "$(nproc)"`, not BUILD_JOBS (#1637): this runner (`studio-bench`)
