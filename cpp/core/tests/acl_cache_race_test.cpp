@@ -79,6 +79,7 @@
 #include <thread>
 #include <vector>
 
+#include "fwd_frame_builder.hpp"
 #include "graph_sinks.hpp"
 #include "libtracer/core/security_acl.hpp"
 #include "libtracer/core/vertex.hpp"
@@ -529,6 +530,98 @@ void test_pinned_merge_is_freed_by_the_next_gate() {
     check(src.live == steady, "and the next gate freed it: one merge per vertex again");
 }
 
+/** @brief Gates that found this thread's edge-pin cell already announced, and gates seen. */
+std::atomic<std::uint64_t> g_pinned_at_gate{0};
+std::atomic<std::uint64_t> g_gates_seen{0};
+
+/**
+ * @brief The test resolver, plus a check that this thread's edge-pin cell is EMPTY when the
+ *        gate is entered. The resolver runs inside the gate, before the gate takes its own pin,
+ *        so a cell still announced here is a pin the caller leaked into the gate. A plain load,
+ *        so it holds with `NDEBUG` set, where `pin_t`'s own assertion compiles out.
+ */
+std::expected<void, tr::wire::err_t> subject_checking_pin(void*, std::string_view caller,
+                                                          tr::mem::bytes_t& out, std::uint64_t&) {
+    const std::size_t cell = tr::graph::detail_ep::index();
+    if (cell != tr::graph::detail_ep::kNoIndex &&
+        tr::graph::detail_ep::registry().cells[cell].pinned.load(std::memory_order_relaxed) !=
+            nullptr)
+        g_pinned_at_gate.fetch_add(1, std::memory_order_relaxed);
+    g_gates_seen.fetch_add(1, std::memory_order_relaxed);
+    return tr::testing::subject_into(out, caller);
+}
+
+/**
+ * @brief A fan-out delivering to a local target that bears its own `:acl` takes the edge pin
+ *        and the gate's pin on ONE thread, in sequence, while an ancestor `:acl` writer forces
+ *        rebuilds of the target's merge (#3281).
+ *
+ * The sequence is `snapshot_edges` (pin, copy-out, release) → `dispatch_edge_target` → the
+ * WRITE gate on the target (`with_effective_aces`: pin, eval, release). The pin does not
+ * nest, so the gate must find the cell empty; the resolver checks that at every gate entry.
+ * The ASan and TSan legs check the rest: a merge or an edge array freed under either pin is a
+ * use-after-free there.
+ */
+void test_fan_out_gate_after_edge_pin() {
+    std::printf("fan-out: edge pin, then the target's gate pin, under rebuilds (#3281):\n");
+    {
+        // The instrument is live: with this thread's pin held, the resolver counts it.
+        int target = 0;
+        const std::atomic<int*> published{&target};
+        tr::graph::detail_ep::pin_t pin;
+        if (pin.valid()) {
+            (void)pin.acquire(published);
+            tr::mem::bytes_t token(tr::mem::table_source());
+            std::uint64_t now = 0;
+            (void)subject_checking_pin(nullptr, "peer", token, now);
+            check(g_pinned_at_gate.exchange(0) == 1, "the resolver sees a held pin when one is");
+        }
+    }
+    constexpr std::uint32_t kEpochs = 1024;
+    constexpr std::uint32_t kPublishesMin = 4096;
+    graph_t g;
+    g.set_hook(&tr::graph::graph_hooks_t::subject_lookup, {subject_checking_pin, nullptr});
+    const vertex_handle_t src = g.register_vertex(path_t("/src"), role_t::STORED_VALUE);
+    (void)g.register_vertex(path_t("/anc"), role_t::STORED_VALUE);
+    const vertex_handle_t sink = g.register_vertex(path_t("/anc/sink"), role_t::STORED_VALUE);
+    const std::vector<ace_t> src_acl = {grant("peer", acl_right_t::READ, false)};
+    (void)g.write(path_t("/src:acl"), make_value(tr::graph::encode_acl(src_acl)));
+    const std::vector<ace_t> sink_acl = {grant("peer", acl_right_t::WRITE, false)};
+    (void)g.write(path_t("/anc/sink:acl"), make_value(tr::graph::encode_acl(sink_acl)));
+    std::vector<std::byte> sub;
+    tr::wire::emit_tlv(sub, tr::wire::type_t::SUBSCRIBER, tr::wire::opt_t{.pl = true},
+                       tr::testing::b_path({"anc", "sink"}));
+    const auto field = path_t::parse("/src:subscribers[]");
+    check(g.write(src, field->field(), make_value(sub), "peer").has_value(),
+          "peer wires /src to the local target /anc/sink, which bears its own :acl");
+
+    std::vector<std::byte> datum;
+    const std::byte payload[1] = {std::byte{9}};
+    tr::wire::emit_tlv(datum, tr::wire::type_t::VALUE, tr::wire::opt_t{}, payload);
+    const std::vector<std::byte> even_acl = ancestor_acl(0);
+    const std::vector<std::byte> odd_acl = ancestor_acl(1);
+    const std::uint64_t gates_before = g_gates_seen.load();
+    std::atomic<std::uint32_t> written{0};
+    std::thread writer([&] {
+        for (std::uint32_t e = 1; e <= kEpochs; ++e) {
+            (void)g.write(path_t("/anc:acl"), make_value(grants_probe(e) ? even_acl : odd_acl));
+            written.store(e, std::memory_order_release);
+        }
+    });
+    std::uint32_t publishes = 0;
+    while (written.load(std::memory_order_acquire) < kEpochs || publishes < kPublishesMin) {
+        (void)g.write(src, make_value(datum));  // the owner's write fans out to the sink
+        ++publishes;
+    }
+    writer.join();
+    const std::uint64_t gates = g_gates_seen.load() - gates_before;
+    std::printf("  %u publishes, %llu target gates under %u ancestor rewrites\n", publishes,
+                static_cast<unsigned long long>(gates), kEpochs);
+    check(gates >= publishes, "every publish reached the target's WRITE gate");
+    check(g_pinned_at_gate.load() == 0, "no gate was entered with the thread's edge pin held");
+    check(g.read(sink).has_value(), "and the deliveries landed on the target");
+}
+
 /**
  * @brief Readers evaluate a bearer's merge while rebuilds replace it and an ancestor `:acl`
  *        writer invalidates it (#3281) — the reclamation half of the lock-free read.
@@ -727,6 +820,7 @@ int main() {
     test_current_merge_takes_no_lock();
     test_merge_block_draws_from_the_injected_source();
     test_pinned_merge_is_freed_by_the_next_gate();
+    test_fan_out_gate_after_edge_pin();
     test_readers_vs_rebuild_and_acl_write();
     // Both shapes, because neither subsumes the other — see the file header. TOP is the one
     // ADR-0078 measured against the predecessor protocol; NEAREST is the one that reaches the

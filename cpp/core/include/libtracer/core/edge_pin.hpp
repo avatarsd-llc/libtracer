@@ -7,13 +7,26 @@
  * SPDX-License-Identifier: Apache-2.0
  * SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
  *
- * This is the announce/scan PROTOCOL shape of a hazard pointer applied to exactly ONE site —
- * `vertex_t::snapshot_edges` — and nothing else. It is deliberately NOT the generalized,
- * graph-owned, type-erased reclamation domain ADR-0072 proposed and PR #750 got rejected for:
- * there is no registered tenant list, nothing is added to any READ path, no embedder-owned
- * destructor can run inside it (a published edge array owns only library types), and a
- * participant never waits for another participant. What it borrows is the two-store dance and
- * the scan, which are the parts that were never in dispute.
+ * This is the announce/scan PROTOCOL shape of a hazard pointer applied to exactly TWO sites,
+ * each holding the pin for a bounded, pure, non-nesting window:
+ *
+ *   - `vertex_t::snapshot_edges` pins the published edge array across the copy-out alone, and
+ *     `scan_retired_edges` scans the cells outside every lock;
+ *   - `vertex_t::with_effective_aces` (#3281) pins the published `acl_merge_t` across the
+ *     ADR-0050 `eval` alone, which is pure (no lock, no clock, no graph call) and so never
+ *     reaches the edge site or a second gate. `acl_merge_t::cut_unpinned` scans under the
+ *     bearer's stripe lock, O(`kEdgePinSlots`) loads, on the rebuild path and on a gate that
+ *     finds a displaced merge left behind.
+ *
+ * The second site is on the gated read, write and fan-in path, so this domain no longer adds
+ * NOTHING to a read path: a gated operation on a vertex with its own `:acl` pays one announce
+ * and one validating load (`seq_cst` on more than one core, compiler-ordered on one hart) in
+ * place of the stripe mutex it took before. ADR-0075's 2026-12-24 note records it. It is still
+ * NOT the generalized, graph-owned, type-erased reclamation domain ADR-0072 proposed and PR #750
+ * got rejected for: there is no registered tenant list, no embedder-owned destructor can run
+ * inside it (both pinned types own only library types), and a participant never waits for
+ * another participant. What it borrows is the two-store dance and the scan, which are the parts
+ * that were never in dispute.
  *
  * Why a pin is admissible here when ADR-0072's supersession said fan-out could not hold one:
  * `snapshot_edges` already COPIES OUT (`edge_view_t` holds refcount shares) and `graph_t::fan_out`

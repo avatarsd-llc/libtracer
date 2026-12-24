@@ -3125,10 +3125,11 @@ class vertex_t {
      *
      * Reclamation: the displaced merge goes on the new merge's @ref acl_merge_t::prior chain,
      * and @ref acl_merge_t::cut_unpinned frees, after the lock, every merge on it that no pin
-     * announces. The rebuilding thread holds no pin by then, so on one core the merge is
-     * always freed at once. One that another thread was evaluating at that instant stays until
-     * the next gate on this vertex sees the chain non-empty and cuts it the same way, or the
-     * next rebuild, or teardown. Nothing waits and nothing is refused.
+     * announces. The rebuilding thread holds no pin by then, so without a second core or
+     * preemption the merge is always freed at once. One that another thread was evaluating at that
+     * instant stays until the next gate on this vertex sees the chain non-empty and cuts it the
+     * same way, or the next rebuild, or teardown. A task preempted inside `eval` on one core keeps
+     * its pin, and its merge becomes such a leftover. Nothing waits and nothing is refused.
      *
      * @param src     Draws the one merge that is not cached: a vertex with no `:acl` state
      *                (never a bearer) is merged afresh on every call.
