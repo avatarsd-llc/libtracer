@@ -43,8 +43,8 @@
 #include <type_traits>
 #include <vector>
 
-#include "libtracer/can_framing.hpp"
-#include "libtracer/can_reassembly.hpp"
+#include "libtracer/can/can_framing.hpp"
+#include "libtracer/can/can_reassembly.hpp"
 #include "libtracer/core/mem_source.hpp"
 #include "libtracer/core/rope.hpp"
 #include "libtracer/core/view.hpp"

@@ -58,8 +58,8 @@
 #include "libtracer/core/byteorder.hpp"
 #include "libtracer/core/error.hpp"
 #include "libtracer/core/tlv_emit.hpp"
+#include "libtracer/tcp/transport_tcp.hpp"
 #include "libtracer/tracer.hpp"
-#include "libtracer/transport_tcp.hpp"
 #include "test_support.hpp"
 #include "tlv_tree.hpp"
 

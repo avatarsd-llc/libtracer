@@ -40,8 +40,8 @@
 
 #include "libtracer/core/mem_source.hpp"
 #include "libtracer/core/tlv_emit.hpp"
-#include "libtracer/transport_noise.hpp"
-#include "libtracer/transport_udp.hpp"
+#include "libtracer/noise/transport_noise.hpp"
+#include "libtracer/udp/transport_udp.hpp"
 #include "psa/crypto.h"
 #include "sdkconfig.h"
 #if !CONFIG_IDF_TARGET_LINUX

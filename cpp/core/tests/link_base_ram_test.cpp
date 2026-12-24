@@ -47,9 +47,9 @@
 #include <vector>
 
 #include "libtracer/common/egress.hpp"
-#include "libtracer/transport_tcp.hpp"
-#include "libtracer/transport_ws.hpp"
-#include "libtracer/ws.hpp"
+#include "libtracer/tcp/transport_tcp.hpp"
+#include "libtracer/ws/transport_ws.hpp"
+#include "libtracer/ws/ws.hpp"
 
 namespace {
 

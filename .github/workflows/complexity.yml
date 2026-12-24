@@ -1,18 +1,20 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
 #
-# Cyclomatic-complexity ratchet on cpp/core/, cpp/links/common/ and cpp/platform/ and the
+# Cyclomatic-complexity ratchet on cpp/core/, cpp/links/ and cpp/platform/ and the
 # agent-doc length cap (#1790), plus the public-std ratchet (#1781): `tools/check_public_std.py`
-# counts every owning std type in the installed headers (cpp/core/include/libtracer,
-# cpp/links/common/include/libtracer and the platform's), comments and strings excluded, against
-# tools/public_std_baseline.json. A count may only go down, toward zero (ADR-0083 Decision 11).
-# The same ratchet keeps the core module (#3251) free of platform, thread and link includes,
-# and links/common (#3252) free of them with core as its one allowed dependency: each
-# module's headers, the sources of its source groups (cpp/core/cmake/libtracer_sources.cmake)
-# and their private headers. Both may include the platform's seam headers (#3253) and nothing
-# else under libtracer/platform/.
+# counts every owning std type in the installed headers (cpp/core/include/libtracer, each link
+# module's cpp/links/<module>/include/libtracer and the platform's), comments and strings
+# excluded, against tools/public_std_baseline.json. A count may only go down, toward zero
+# (ADR-0083 Decision 11). The same ratchet keeps the core module (#3251) free of platform, thread
+# and link includes, links/common (#3252) free of them with core as its one allowed dependency,
+# and each link module (#3254) free of them with core, links/common and its declared
+# dependencies: each module's headers, the sources of its source groups
+# (cpp/core/cmake/libtracer_sources.cmake) and their private headers. All may include the
+# platform's seam headers (#3253) and nothing else under libtracer/platform/, except the socket
+# links' stream endpoint.
 #
-# `tools/check_ccn.py` measures every function in cpp/core/, cpp/links/common/ and cpp/platform/ with a
+# `tools/check_ccn.py` measures every function in cpp/core/, cpp/links/ and cpp/platform/ with a
 # pinned lizard: an unpinned function above CCN 15 fails, a pinned one may only go
 # down (tools/ccn_pins.json), and CLAUDE.md / CONTEXT.md must stay at 100 lines or
 # fewer. The job summary carries the CCN distribution and, report only, each file's
@@ -43,9 +45,9 @@ on:
     # Duplicated rather than a YAML anchor: GitHub Actions does not expand aliases.
     paths:
       - "cpp/core/include/**"
-      - "cpp/links/common/include/**"
+      - "cpp/links/*/include/**"
       - "cpp/core/src/**"
-      - "cpp/links/common/src/**"
+      - "cpp/links/*/src/**"
       - "cpp/platform/**"
       - "cpp/core/cmake/libtracer_sources.cmake"
       - "CLAUDE.md"

@@ -76,9 +76,9 @@ STAMPING_TUS = ("transport_vertex.cpp", "self_heal_link.cpp")
 # every absence assertion below vacuously green.
 MIN_PLAUSIBLE_OBJECTS = 10
 
-# The libtracer source folders an object's mirrored path names: core's, links/common's and the
-# platform blocks' (#3253).
-SOURCE_DIRS = ("core/src", "links/common/src", "platform/blocks/")
+# The libtracer source folders an object's mirrored path names: core's, the link modules' (#3252,
+# #3254) and the platform blocks' (#3253).
+SOURCE_DIRS = ("core/src", "links/", "platform/blocks/")
 
 
 def find_libtracer_objects(build_dir: pathlib.Path) -> list[pathlib.Path]:

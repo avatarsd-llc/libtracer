@@ -38,7 +38,7 @@
 
 #include "bench_common.hpp"
 #include "bench_compose.hpp"
-#include "libtracer/transport_udp.hpp"
+#include "libtracer/udp/transport_udp.hpp"
 
 using namespace std::chrono_literals;
 using bench::compose::phase_t;

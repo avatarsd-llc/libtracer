@@ -9,7 +9,7 @@
 #
 # WHERE vcan0 COMES FROM (#2348, #2523). The job never touches the host's network: no
 # modprobe, no `ip link add` on the host, nothing that needs root. ctest runs the test
-# through cpp/core/tests/vcan_private_ns.sh, which gives each run its OWN vcan0 inside a
+# through cpp/links/can/tests/vcan_private_ns.sh, which gives each run its OWN vcan0 inside a
 # fresh unprivileged user + network namespace, so two runs on one host (this job and a
 # sanitizer leg, or the two sanitizer slots) never share a bus. That needs only the
 # host's `vcan` module, which the host loads at boot (a namespace cannot load it), and
@@ -33,11 +33,11 @@ on:
     - cron: "0 0 * * *"
   pull_request:
     paths:
-      - "cpp/core/src/transport_can.cpp"
-      - "cpp/core/include/libtracer/transport_can.hpp"
-      - "cpp/core/include/libtracer/can.hpp"
-      - "cpp/core/tests/transport_can_vcan_test.cpp"
-      - "cpp/core/tests/vcan_private_ns.sh"
+      - "cpp/links/can/src/transport_can.cpp"
+      - "cpp/links/can/include/libtracer/can/transport_can.hpp"
+      - "cpp/links/can/include/libtracer/can/can.hpp"
+      - "cpp/links/can/tests/transport_can_vcan_test.cpp"
+      - "cpp/links/can/tests/vcan_private_ns.sh"
       - ".github/workflows/can-vcan-e2e.yml"
   workflow_dispatch:
 

@@ -35,7 +35,7 @@ FILEMAP = {
     "graph.hpp": ["cpp/core/include/libtracer/core/graph.hpp"],
     "config.hpp.in": ["cpp/core/include/libtracer/core/config.hpp.in"],
     "app_main.cpp": ["examples/a/app_main.cpp", "examples/b/app_main.cpp"],
-    "transport_ws.hpp": ["cpp/core/include/libtracer/transport_ws.hpp"],
+    "transport_ws.hpp": ["cpp/links/ws/include/libtracer/ws/transport_ws.hpp"],
 }
 
 GRAPH = "cpp/core/src/graph.cpp"
@@ -65,7 +65,7 @@ class LineCitationRefusalTest(unittest.TestCase):
 
     def test_a_range_and_a_comma_list_are_refused(self):
         self.assert_refuses("`graph.cpp:12-20` and `transport_ws.hpp:181,339`",
-                            f"{GRAPH}:12-20", "cpp/core/include/libtracer/transport_ws.hpp:181,339")
+                            f"{GRAPH}:12-20", "cpp/links/ws/include/libtracer/ws/transport_ws.hpp:181,339")
 
     def test_the_unbackticked_form_inside_a_code_excerpt_is_refused(self):
         self.assert_refuses("cpp/core/src/graph.cpp:1021   std::array<std::byte, 4096> stack;",

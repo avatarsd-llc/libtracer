@@ -23,7 +23,8 @@ RUN apt-get update -qq \
 
 WORKDIR /src
 COPY cpp/core/ cpp/core/
-# links/common (#3252) builds beside core; core's CMake adds it and its tests.
+# The link modules (links/common, #3252, and each link, #3254) build beside core; core's CMake
+# adds them and their tests.
 COPY cpp/links/ cpp/links/
 # The platform (#3253): core's CMake selects it and composes the seams from its blocks.
 COPY cpp/platform/ cpp/platform/

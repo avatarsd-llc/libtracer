@@ -42,7 +42,7 @@
 #include "libtracer/core/tlv_emit.hpp"
 #if defined(LIBTRACER_NOISE_CRYPTO_OPENSSL) || defined(LIBTRACER_NOISE_CRYPTO_SODIUM) || \
     defined(LIBTRACER_NOISE_CRYPTO_PSA)
-#include "libtracer/security_noise.hpp"
+#include "libtracer/noise/security_noise.hpp"
 #endif
 #include "libtracer/tracer.hpp"
 #include "test_support.hpp"

@@ -34,7 +34,7 @@ on:
     types: [opened, synchronize, reopened, labeled]
     paths:
       - "cpp/core/**"
-      - "cpp/links/common/**"
+      - "cpp/links/**"
       - "cpp/platform/**"
       - "typescript/**"
       - ".github/workflows/ws-interop.yml"
@@ -125,7 +125,7 @@ jobs:
       - name: Run the TS <-> C++ transport_ws interop test over a real socket
         working-directory: typescript/packages/transport-ws
         env:
-          LIBTRACER_WS_INTEROP_SERVER: ${{ github.workspace }}/cpp/core/build/tests/ws_interop_server
+          LIBTRACER_WS_INTEROP_SERVER: ${{ github.workspace }}/cpp/core/build/links_ws_tests/ws_interop_server
         run: npm test
       - name: Compiler cache statistics (this job)
         # Hit rate of THIS job only: the stats log is per-job, the cache's own counters
@@ -338,7 +338,7 @@ jobs:
 
       - name: Differential-fuzz the C++ and TS ws frame decoders
         env:
-          LIBTRACER_WS_FUZZ_HARNESS: ${{ github.workspace }}/cpp/core/build/tests/ws_fuzz_harness
+          LIBTRACER_WS_FUZZ_HARNESS: ${{ github.workspace }}/cpp/core/build/links_ws_tests/ws_fuzz_harness
         run: python3 conformance/ws_diff_fuzz.py -n 2000
       - name: Compiler cache statistics (this job)
         # Hit rate of THIS job only: the stats log is per-job, the cache's own counters

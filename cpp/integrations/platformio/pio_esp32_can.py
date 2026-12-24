@@ -41,7 +41,8 @@ Import("env", "pio_lib_builder")  # noqa: F821  (injected by PlatformIO/SCons at
 # installs; bumping that pin is the act that re-validates this assumption.
 #
 # This is the portable baseline every platform gets: the whole core minus the TUs that need
-# host-only stacks (msquic, libwebtransport). The platform adapters (sockets, waits, the bus)
+# host-only stacks (msquic, libwebtransport). The link modules (#3254) live in cpp/links and
+# compile in the LINK MODULES section below, and the platform adapters (sockets, waits, the bus)
 # live in cpp/platform/blocks (#3253) and compile in the PLATFORM BLOCKS section below. The GPU
 # backend needs no entry since #1381 — it is a `cpp/backends/` tier module and this
 # package only exports `cpp/core/`, so there is nothing to filter out.
@@ -189,7 +190,7 @@ _pkg = pio_lib_builder.path  # noqa: F821
 _espressif32 = env.get("PIOPLATFORM", "") == "espressif32"  # noqa: F821
 
 # BUILTIN DISPATCHER (#2439). register_builtin_transports is generated from core's one
-# template, cpp/core/src/builtin_transports.cpp.in, by the same rule the CMake builds apply
+# template, cpp/links/common/src/builtin_transports.cpp.in, by the same rule the CMake builds apply
 # (libtracer_builtin_transports.py; tools/check_builtin_transports.py holds the two
 # generators byte-identical). This package compiles every built-in transport's glue TU, so
 # the dispatcher lists every kind.
@@ -198,7 +199,7 @@ _gen_spec = importlib.util.spec_from_file_location(
     os.path.join(_pkg, "cpp", "integrations", "platformio", "libtracer_builtin_transports.py"))
 _gen = importlib.util.module_from_spec(_gen_spec)
 _gen_spec.loader.exec_module(_gen)
-with open(os.path.join(_pkg, "cpp", "core", "src", "builtin_transports.cpp.in"),
+with open(os.path.join(_pkg, "cpp", "links", "common", "src", "builtin_transports.cpp.in"),
           encoding="utf-8") as _f:
     _template = _f.read()
 _builtin_kinds = ["udp", "tcp", "ws_listen", "ws_dial"]
@@ -239,6 +240,25 @@ if not _shared.get("LIBTRACER_PIO_LINKS_COMMON_ADDED"):
         os.path.join(_links_common, "src"),
         src_filter=["+<*>"] + ([] if _self_heal_links else _deny(DENY_WITHOUT_SELF_HEAL_LINKS)),
     )
+
+# LINK MODULES (#3254). Each link sits in its own folder, cpp/links/<module>, beside
+# links/common: every module's headers go on the library's and the consumer's include path, and
+# the sources of tcp, udp, http and ws compile here, can's only on the bus opt-in (its deny-list,
+# as for core's sources above). noise is header-only. ONCE per `pio run`, for the reason the
+# dispatcher above is guarded.
+_links = os.path.join(_pkg, "cpp", "links")
+_link_modules = ("tcp", "udp", "http", "ws", "can", "noise")
+_link_dirs = [os.path.join(_links, m, "include") for m in _link_modules]
+env.PrependUnique(CPPPATH=_link_dirs)  # noqa: F821
+DefaultEnvironment().PrependUnique(CPPPATH=_link_dirs)  # noqa: F821
+if not _shared.get("LIBTRACER_PIO_LINK_MODULES_ADDED"):
+    _shared["LIBTRACER_PIO_LINK_MODULES_ADDED"] = True
+    for _module in ("tcp", "udp", "http", "ws", "can"):
+        env.BuildSources(  # noqa: F821
+            os.path.join("$BUILD_DIR", f"libtracer_{_module}"),
+            os.path.join(_links, _module, "src"),
+            src_filter=["+<*>"] + ([] if _bus_links else _deny(DENY_WITHOUT_BUS_LINKS)),
+        )
 
 # PLATFORM BLOCKS (#3253). The seams core and links/common include come from
 # cpp/platform/blocks, as the ESP-IDF component composes them: the std block's sync, the

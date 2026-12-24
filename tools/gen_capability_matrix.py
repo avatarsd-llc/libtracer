@@ -38,7 +38,7 @@ CORES = [
         "Typed TLVs":      ("✅", "", [f"{VEC}/tlv-types", f"{VEC}/path", f"{CTEST}/path_test.cpp", f"{CTEST}/acl_test.cpp"]),
         "FWD / FIELD":     ("✅", "", [f"{VEC}/fwd", f"{VEC}/field", f"{CTEST}/op_resolve_test.cpp", f"{CTEST}/fwd_fanout_test.cpp"]),
         "Client / node":   ("✅", "", [f"{CTEST}/graph_test.cpp", f"{CTEST}/fwd_node_server.cpp"]),
-        "Transports":      ("✅", "tcp/udp/ws/quic/wt/can", [f"{CTEST}/tcp_test.cpp", f"{CTEST}/udp_test.cpp", f"{CTEST}/ws_transport_test.cpp", f"{CTEST}/transport_can_test.cpp", f"{CTEST}/transport_conformance_test.cpp"]),
+        "Transports":      ("✅", "tcp/udp/ws/quic/wt/can", [f"{CTEST}/tcp_test.cpp", f"{CTEST}/udp_test.cpp", "cpp/links/ws/tests/ws_transport_test.cpp", "cpp/links/can/tests/transport_can_test.cpp", f"{CTEST}/transport_conformance_test.cpp"]),
         "Graph runtime":   ("✅", "", [f"{CTEST}/graph_test.cpp", f"{CTEST}/subtree_test.cpp", f"{CTEST}/children_test.cpp"]),
         "Cross-validated": ("✅", "golden", [f"{CTEST}/conformance_runner.cpp"]),
         "Published":       ("—", "the library", []),
@@ -91,8 +91,8 @@ INTEGRATIONS = [
      ("⚠️", "18-line stub", []), ("⚠️", "early stub", [])),
 ]
 
-# Module catalog rows to auto-derive from the source tree. name -> the cpp/core/src TU
-# stem and the cpp/core/tests stem; status is DETECTED, not asserted, so a catalog
+# Module catalog rows to auto-derive from the source tree. name -> the TU stem and the test
+# stem, found in cpp/core or in a link module's folder under cpp/links (#3254); status is DETECTED, not asserted, so a catalog
 # entry with no TU is honestly "planned" (the earlier overclaim guard).
 MODULES = [
     ("transport_tcp", "transport_tcp", "tcp_test"),
@@ -127,12 +127,23 @@ def check_evidence():
     return misses
 
 
+def find_tu(src_stem):
+    """The repo-relative path of a module's translation unit, in cpp/core/src or a link module's
+    src folder (#3254), or None."""
+    for d in [ROOT / "cpp" / "core" / "src", *sorted((ROOT / "cpp" / "links").glob("*/src"))]:
+        if (d / f"{src_stem}.cpp").exists():
+            return (d / f"{src_stem}.cpp").relative_to(ROOT).as_posix()
+    return None
+
+
 def module_status(src_stem, test_stem):
     """Detect a module's real status from the tree (not asserted)."""
     inc = ROOT / "cpp" / "core" / "include" / "libtracer"
-    has_src = (ROOT / "cpp" / "core" / "src" / f"{src_stem}.cpp").exists() or \
-              (inc / f"{src_stem}.hpp").exists() or (inc / "core" / f"{src_stem}.hpp").exists()
-    has_test = (ROOT / "cpp" / "core" / "tests" / f"{test_stem}.cpp").exists()
+    has_src = find_tu(src_stem) is not None or (inc / f"{src_stem}.hpp").exists() or \
+              (inc / "core" / f"{src_stem}.hpp").exists() or \
+              any((ROOT / "cpp" / "links").glob(f"*/include/libtracer/*/{src_stem}.hpp"))
+    has_test = (ROOT / "cpp" / "core" / "tests" / f"{test_stem}.cpp").exists() or \
+               any((ROOT / "cpp" / "links").glob(f"*/tests/{test_stem}.cpp"))
     if has_src and has_test:
         return ("✅", "implemented · tested")
     if has_src:
@@ -192,11 +203,11 @@ def render():
     L.append("      </tbody></table></div>")
     # modules table (auto-derived)
     L.append('  <h3 style="margin:1rem 0 .5rem">C++ modules (auto-derived from the source tree)</h3>')
-    L.append('  <p style="font-size:.85rem;color:var(--color-foreground-secondary);margin:.25rem 0 .5rem">Status detected from <code>cpp/core/src</code> + <code>cpp/core/tests</code> — a module the catalog lists but has no source at all (no TU and no header) shows as <b>planned</b>; a header-only module counts as implemented, with an empty translation-unit cell.</p>')
+    L.append('  <p style="font-size:.85rem;color:var(--color-foreground-secondary);margin:.25rem 0 .5rem">Status detected from <code>cpp/core</code> and <code>cpp/links</code> sources and tests — a module the catalog lists but has no source at all (no TU and no header) shows as <b>planned</b>; a header-only module counts as implemented, with an empty translation-unit cell.</p>')
     L.append('  <div class="capm-wrap"><table class="capm-table"><thead><tr><th>Module</th><th>Translation unit</th><th>Status</th></tr></thead><tbody>')
     for name, src, test in MODULES:
         b, n = module_status(src, test)
-        tu = f"cpp/core/src/{src}.cpp" if (ROOT / "cpp" / "core" / "src" / f"{src}.cpp").exists() else "—"
+        tu = find_tu(src) or "—"
         L.append("        <tr>" + f'<td class="capm-name">{name}</td>' +
                  f'<td class="capm-name" style="font-weight:400"><code>{tu}</code></td>' + cell(b, n) + "</tr>")
     L.append("      </tbody></table></div>")

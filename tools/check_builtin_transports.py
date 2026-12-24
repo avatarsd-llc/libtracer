@@ -3,7 +3,7 @@
 # SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
 """Hold every build's ``register_builtin_transports`` to the one template (#2439).
 
-``cpp/core/src/builtin_transports.cpp.in`` is the only source of the built-in transport
+``cpp/links/common/src/builtin_transports.cpp.in`` is the only source of the built-in transport
 dispatcher. Two generators turn it into a build's copy: the CMake function
 ``libtracer_generate_builtin_transports`` (``cpp/core/cmake/libtracer_sources.cmake``), which
 core and the ESP-IDF component call at configure time, and
@@ -35,7 +35,7 @@ import tempfile
 sys.dont_write_bytecode = True  # the generator import must leave no __pycache__ in the tree
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-TEMPLATE = ROOT / "cpp" / "core" / "src" / "builtin_transports.cpp.in"
+TEMPLATE = ROOT / "cpp" / "links" / "common" / "src" / "builtin_transports.cpp.in"
 SOURCE_LIST = ROOT / "cpp" / "core" / "cmake" / "libtracer_sources.cmake"
 PY_GENERATOR = ROOT / "cpp" / "integrations" / "platformio" / "libtracer_builtin_transports.py"
 # Each build file and the generator call it must make.
@@ -110,11 +110,12 @@ def check_generators(errors: list[str]) -> int:
 def check_kinds(errors: list[str]) -> list[str]:
     """The template marks exactly the glue TUs on disk."""
     kinds = _load_python_generator().known_kinds(TEMPLATE.read_text("utf-8"))
+    # Each link module compiles its own kinds' glue TUs (#3254).
     glue = sorted(p.stem.removeprefix("builtin_transport_")
-                  for p in (ROOT / "cpp" / "core" / "src").glob("builtin_transport_*.cpp"))
+                  for p in (ROOT / "cpp" / "links").glob("*/src/builtin_transport_*.cpp"))
     if sorted(kinds) != glue:
         errors.append(f"{_rel(TEMPLATE)} marks kinds {sorted(kinds)}, but the glue TUs "
-                      f"cpp/core/src/builtin_transport_<kind>.cpp are {glue}")
+                      f"cpp/links/<module>/src/builtin_transport_<kind>.cpp are {glue}")
     if len(kinds) != len(set(kinds)):
         errors.append(f"{_rel(TEMPLATE)} marks a kind twice: {kinds}")
     return kinds

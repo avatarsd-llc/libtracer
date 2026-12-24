@@ -58,8 +58,8 @@
 #include <vector>
 
 #include "libtracer/core/fwd_frame_view.hpp"
-#include "libtracer/transport_tcp.hpp"
-#include "libtracer/transport_udp.hpp"
+#include "libtracer/tcp/transport_tcp.hpp"
+#include "libtracer/udp/transport_udp.hpp"
 
 namespace {
 

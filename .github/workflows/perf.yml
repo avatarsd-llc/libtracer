@@ -76,7 +76,7 @@ on:
       # interleave of two BYTE-IDENTICAL binaries, whose tie reads as a pass on the PR page
       # (#1479). Enrolling a path this job cannot measure is worse than not enrolling it.
       - 'cpp/core/**'
-      - 'cpp/links/common/**'
+      - 'cpp/links/**'
       - 'cpp/platform/**'
       - 'cpp/bench/**'
       - 'docs/methodology.md'
@@ -84,7 +84,7 @@ on:
   pull_request:
     paths:
       - 'cpp/core/**'
-      - 'cpp/links/common/**'
+      - 'cpp/links/**'
       - 'cpp/platform/**'
       - 'cpp/bench/**'
       - 'docs/methodology.md'

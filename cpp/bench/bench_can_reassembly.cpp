@@ -38,8 +38,8 @@
 #include <utility>
 #include <vector>
 
+#include "libtracer/can/transport_can.hpp"
 #include "libtracer/tracer.hpp"
-#include "libtracer/transport_can.hpp"
 
 namespace {
 

@@ -10,7 +10,7 @@
  * over the on-chip TWAI controller (ESP-IDF's CAN 2.0 peripheral, driven by the
  * `esp_driver_twai` node API). The seam is what makes `tr::net::can_transport_t`
  * portable: the framing / advertise / reassembly layers above it are pure and
- * host-tested (cpp/core/tests/transport_can_test.cpp over a fake link); this class
+ * host-tested (cpp/links/can/tests/transport_can_test.cpp over a fake link); this class
  * only moves raw classic-CAN frames. It lives in the ESP-IDF component tree —
  * NOT in cpp/core/ — because it needs IDF headers; the build system selects it for
  * chip targets (cpp/integrations/esp-idf/libtracer/CMakeLists.txt), never a macro.
@@ -37,10 +37,10 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/semphr.h"
-#include "libtracer/can_tx_pool.hpp"
+#include "libtracer/can/can_tx_pool.hpp"
+#include "libtracer/can/transport_can.hpp"
 #include "libtracer/core/sync.hpp"
 #include "libtracer/static_thread.hpp"
-#include "libtracer/transport_can.hpp"
 
 namespace tr::net {
 

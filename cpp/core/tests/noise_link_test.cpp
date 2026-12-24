@@ -48,9 +48,9 @@
 #include "libtracer/core/byteorder.hpp"
 #include "libtracer/core/fwd_router.hpp"
 #include "libtracer/core/tlv_emit.hpp"
+#include "libtracer/noise/transport_noise.hpp"
 #include "libtracer/tracer.hpp"
-#include "libtracer/transport_noise.hpp"
-#include "libtracer/transport_udp.hpp"
+#include "libtracer/udp/transport_udp.hpp"
 #include "test_support.hpp"
 #include "test_values.hpp"
 #include "tlv_tree.hpp"  // host-only owning tree (#1829)

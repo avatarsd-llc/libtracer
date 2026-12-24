@@ -302,18 +302,24 @@ jobs:
       - name: Stamp idf_component.yml version from the tag
         if: ${{ env.IDF_COMPONENT_API_TOKEN != '' }}
         run: python3 tools/sync-version.py "${{ needs.verify.outputs.version }}"
-      - name: Vendor core, links/common and the platform blocks into the component (self-contained archive)
+      - name: Vendor core, the link modules and the platform blocks into the component (self-contained archive)
         if: ${{ env.IDF_COMPONENT_API_TOKEN != '' }}
         run: |
           mkdir -p cpp/integrations/esp-idf/libtracer/core
           # cpp/core/cmake carries the shared source list the component's CMakeLists
           # includes (#1702), and its presence is how that CMakeLists detects this copy.
           cp -r cpp/core/include cpp/core/src cpp/core/cmake cpp/integrations/esp-idf/libtracer/core/
-          # links/common (#3252) sits beside core as `links/common`, where the source list's
-          # `../../links/common/src` resolves from the copied core/cmake.
-          mkdir -p cpp/integrations/esp-idf/libtracer/links/common
-          cp -r cpp/links/common/include cpp/links/common/src \
-            cpp/integrations/esp-idf/libtracer/links/common/
+          # links/common (#3252) and each link module (#3254) sit beside core as
+          # `links/<module>`, where the source list's `../../links/<module>/src` resolves from the
+          # copied core/cmake; each module's tests stay behind.
+          for module in common tcp udp http ws can noise; do
+            mkdir -p "cpp/integrations/esp-idf/libtracer/links/$module"
+            for part in include src; do
+              if [ -d "cpp/links/$module/$part" ]; then
+                cp -r "cpp/links/$module/$part" "cpp/integrations/esp-idf/libtracer/links/$module/"
+              fi
+            done
+          done
           # The platform blocks (#3253) sit beside them as `platform/blocks`, where the source
           # list's `../../platform/blocks` resolves; the seam contract suite stays behind.
           mkdir -p cpp/integrations/esp-idf/libtracer/platform

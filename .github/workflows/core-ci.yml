@@ -322,7 +322,7 @@ jobs:
         cpp/core/**
         cpp/integrations/esp-idf/libtracer/**
         cpp/integrations/esp-idf/tests/host/**
-        cpp/links/common/**
+        cpp/links/**
         cpp/platform/**
         cpp/tests/packaging/**
         tools/refuse_membarrier.c
@@ -819,7 +819,7 @@ jobs:
           cmake -S cpp/core -B cpp/core/build-minimal -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo \
             -DLIBTRACER_NET_PLANE=OFF \
             -DLIBTRACER_TRANSPORT_TCP=OFF -DLIBTRACER_TRANSPORT_UDP=OFF \
-            -DLIBTRACER_TRANSPORT_WS=OFF -DLIBTRACER_TRANSPORT_CAN=OFF
+            -DLIBTRACER_TRANSPORT_WS=OFF -DLIBTRACER_TRANSPORT_HTTP=OFF -DLIBTRACER_TRANSPORT_CAN=OFF
           cmake --build cpp/core/build-minimal --parallel "$BUILD_JOBS"
           ctest --test-dir cpp/core/build-minimal --output-on-failure
       - name: The core module builds and passes alone (#3251)
@@ -845,6 +845,41 @@ jobs:
         run: |
           cmake --build cpp/core/build-core-alone --target libtracer_seam_contract_tests --parallel "$BUILD_JOBS"
           ctest --test-dir cpp/core/build-core-alone -L seam_contract --output-on-failure
+      - name: The tcp link module builds and passes on its own (#3254)
+        # Builds `libtracer_tcp` and the tests that link only it (and so the platform, links/common and core), then
+        # runs exactly those (ctest label `tcp`). A change that makes the module need another link
+        # module, or the library around the modules, fails to link here.
+        run: |
+          cmake --build cpp/core/build-core-alone --target libtracer_tcp_tests --parallel "$BUILD_JOBS"
+          ctest --test-dir cpp/core/build-core-alone -L '^tcp$' --output-on-failure
+      - name: The udp link module builds and passes on its own (#3254)
+        # Builds `libtracer_udp` and the tests that link only it (and so the platform, links/common and core), then
+        # runs exactly those (ctest label `udp`). A change that makes the module need another link
+        # module, or the library around the modules, fails to link here.
+        run: |
+          cmake --build cpp/core/build-core-alone --target libtracer_udp_tests --parallel "$BUILD_JOBS"
+          ctest --test-dir cpp/core/build-core-alone -L '^udp$' --output-on-failure
+      - name: The http link module builds and passes on its own (#3254)
+        # Builds `libtracer_http` and the tests that link only it (and so the platform, links/common and core, and no WebSocket link), then
+        # runs exactly those (ctest label `http`). A change that makes the module need another link
+        # module, or the library around the modules, fails to link here.
+        run: |
+          cmake --build cpp/core/build-core-alone --target libtracer_http_tests --parallel "$BUILD_JOBS"
+          ctest --test-dir cpp/core/build-core-alone -L '^http$' --output-on-failure
+      - name: The ws link module builds and passes on its own (#3254)
+        # Builds `libtracer_ws` and the tests that link only it (and so the http module, the platform, links/common and core), then
+        # runs exactly those (ctest label `ws`). A change that makes the module need another link
+        # module, or the library around the modules, fails to link here.
+        run: |
+          cmake --build cpp/core/build-core-alone --target libtracer_ws_tests --parallel "$BUILD_JOBS"
+          ctest --test-dir cpp/core/build-core-alone -L '^ws$' --output-on-failure
+      - name: The can link module builds and passes on its own (#3254)
+        # Builds `libtracer_can` and the tests that link only it (and so links/common and core), then
+        # runs exactly those (ctest label `can`). A change that makes the module need another link
+        # module, or the library around the modules, fails to link here.
+        run: |
+          cmake --build cpp/core/build-core-alone --target libtracer_can_tests --parallel "$BUILD_JOBS"
+          ctest --test-dir cpp/core/build-core-alone -L '^can$' --output-on-failure
       - name: Compiler cache statistics (this job)
         # Hit rate of THIS job only: the stats log is per-job, the cache's own counters
         # are shared by every runner. Absent on the hosted route (no `/ccache`).
@@ -1489,16 +1524,22 @@ jobs:
           # Every suite that links libtracer_noise, derived in cpp/core/tests/CMakeLists.txt (#3024).
           cmake --build cpp/core/build-noise --parallel "$BUILD_JOBS" --target noise_suites
           ctest --test-dir cpp/core/build-noise --output-on-failure --no-tests=error -L '^noise$'
-      - name: An installed Noise consumer finds the crypto seam (#3253)
+      - name: core + udp + noise alone, from the installed package (#3253, #3254)
         # The install carries the backend this build named as libtracer/platform/crypto.hpp, which
-        # security_noise.hpp includes; a consumer compiled against the prefix alone proves it.
+        # security_noise.hpp includes, and exports `libtracer::noise` with its crypto library. The
+        # packaging fixture links `libtracer::udp` and `libtracer::noise` alone (udp_noise_app):
+        # two Noise links over UDP handshake and carry a frame. The psa leg's mbedtls prefix comes
+        # from CMAKE_PREFIX_PATH in the environment. The package is configured as a consumer's is,
+        # without the test build's preset fragment, so the app and the archives agree on config_t.
         run: |
-          cmake --install cpp/core/build-noise --prefix "${RUNNER_TEMP}/noise-prefix"
-          up=$(echo "${{ matrix.crypto }}" | tr a-z A-Z)
-          extra=""
-          [ "${{ matrix.crypto }}" != psa ] || extra="-I$RUNNER_TEMP/mbedtls/include"
-          c++ -std=c++23 -fsyntax-only -I"${RUNNER_TEMP}/noise-prefix/include" $extra \
-            -DLIBTRACER_NOISE_CRYPTO_${up}=1 cpp/tests/packaging/noise_main.cpp
+          cmake -S cpp/core -B cpp/core/build-noise-install -DBUILD_TESTING=OFF -DCMAKE_BUILD_TYPE=Release \
+            -DLIBTRACER_NOISE_CRYPTO=${{ matrix.crypto }}
+          cmake --build cpp/core/build-noise-install --parallel "$BUILD_JOBS"
+          cmake --install cpp/core/build-noise-install --prefix "${RUNNER_TEMP}/noise-prefix"
+          cmake -S cpp/tests/packaging -B "${RUNNER_TEMP}/noise-consumer" \
+            -DCMAKE_PREFIX_PATH="${RUNNER_TEMP}/noise-prefix"
+          cmake --build "${RUNNER_TEMP}/noise-consumer" --parallel "$BUILD_JOBS" --target udp_noise_app
+          "${RUNNER_TEMP}/noise-consumer/udp_noise_app"
       - name: Compiler cache statistics (this job)
         # Hit rate of THIS job only: the stats log is per-job, the cache's own counters
         # are shared by every runner. Absent on the hosted route (no `/ccache`).
@@ -2061,21 +2102,23 @@ jobs:
       # `fire_fault_hook` instantiated for it) fails the check.
       - name: The fault-injection hooks are absent from the default archive
         run: |
-          hooks=$(grep -rhE -A2 '^struct [a-z_]+_hook_t \{$' cpp/core/include/libtracer cpp/links/common/include/libtracer cpp/platform \
+          hooks=$(grep -rhE -A2 '^struct [a-z_]+_hook_t \{$' cpp/core/include/libtracer cpp/links cpp/platform \
                   | awk '/^struct /{tag=$2} /^ +static inline .*\(\*hook\)\(/{print tag}' | sort -u)
           if [ -z "$hooks" ]; then
             echo "ERROR: no hook declaration matched; the pattern no longer fits the headers" >&2
             exit 1
           fi
           echo "checking: $(echo $hooks)"
+          # Each link module's archive (#3254) is in its own build folder, links_<module>/.
           if nm -C cpp/core/build-install/libtracer_core.a cpp/core/build-install/libtracer_links_common.a \
                cpp/core/build-install/libtracer_platform.a \
+               cpp/core/build-install/links_*/libtracer_*.a \
                cpp/core/build-install/libtracer.a \
                | grep -wF "$hooks"; then
             echo "ERROR: a fault-injection hook is still in the default archives" >&2
             exit 1
           fi
-          echo "ok: no fault-injection hook in libtracer_core.a, libtracer_links_common.a, libtracer_platform.a or libtracer.a"
+          echo "ok: no fault-injection hook in libtracer_core.a, libtracer_links_common.a, libtracer_platform.a, the link modules' archives or libtracer.a"
       - name: Consume via find_package(libtracer)
         run: |
           cmake -S cpp/tests/packaging -B "${RUNNER_TEMP}/consumer" \
@@ -2085,6 +2128,7 @@ jobs:
           "${RUNNER_TEMP}/consumer/core_app"
           "${RUNNER_TEMP}/consumer/links_common_app"
           "${RUNNER_TEMP}/consumer/platform_app"
+          "${RUNNER_TEMP}/consumer/http_app"
       - name: Compiler cache statistics (this job)
         # Hit rate of THIS job only: the stats log is per-job, the cache's own counters
         # are shared by every runner. Absent on the hosted route (no `/ccache`).

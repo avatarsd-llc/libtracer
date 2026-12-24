@@ -123,7 +123,7 @@
 #define BENCH_HAS_USABLE_SIZE 1
 #endif
 
-#include "libtracer/builtin_transports.hpp"
+#include "libtracer/common/builtin_transports.hpp"
 #include "libtracer/core/byteorder.hpp"
 #include "libtracer/core/mem_source_backend.hpp"
 #include "libtracer/core/tlv_emit.hpp"

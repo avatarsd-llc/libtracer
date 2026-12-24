@@ -88,7 +88,7 @@ no flag it refuses (#3127, lwIP socket write).
   package's **source filter** (a manifest `build.srcFilter` would take precedence over
   the script's and cannot express the per-environment `espressif32` WS exclusion).
 - `libtracer_builtin_transports.py` — the generator the hook runs to write
-  `register_builtin_transports` from core's one template, `cpp/core/src/builtin_transports.cpp.in`
+  `register_builtin_transports` from core's one template, `cpp/links/common/src/builtin_transports.cpp.in`
   (#2439): udp, tcp and ws everywhere, udp and tcp on `espressif32`. The CMake builds
   generate theirs from the same template; `tools/check_builtin_transports.py` holds the two
   generators byte-identical.

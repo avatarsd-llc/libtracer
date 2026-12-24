@@ -34,9 +34,9 @@
 
 #include "libtracer/core/mem_source.hpp"
 #include "libtracer/loopback.hpp"
-#include "libtracer/transport_tcp.hpp"
-#include "libtracer/transport_udp.hpp"
-#include "libtracer/transport_ws.hpp"
+#include "libtracer/tcp/transport_tcp.hpp"
+#include "libtracer/udp/transport_udp.hpp"
+#include "libtracer/ws/transport_ws.hpp"
 #include "test_support.hpp"
 
 namespace {

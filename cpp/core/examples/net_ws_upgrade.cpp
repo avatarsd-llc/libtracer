@@ -53,8 +53,8 @@
 #include <vector>
 
 #include "libtracer/core/mem_heap.hpp"
-#include "libtracer/transport_ws.hpp"
-#include "libtracer/ws.hpp"
+#include "libtracer/ws/transport_ws.hpp"
+#include "libtracer/ws/ws.hpp"
 
 namespace {
 

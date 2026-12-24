@@ -56,6 +56,7 @@
 #include <thread>
 #include <vector>
 
+#include "libtracer/can/transport_can.hpp"
 #include "libtracer/core/fwd_router.hpp"
 #include "libtracer/core/graph.hpp"
 #include "libtracer/core/mem_heap.hpp"
@@ -64,10 +65,9 @@
 #include "libtracer/core/tlv_emit.hpp"
 #include "libtracer/core/transport.hpp"
 #include "libtracer/loopback.hpp"
-#include "libtracer/transport_can.hpp"
-#include "libtracer/transport_tcp.hpp"
-#include "libtracer/transport_udp.hpp"
-#include "libtracer/transport_ws.hpp"
+#include "libtracer/tcp/transport_tcp.hpp"
+#include "libtracer/udp/transport_udp.hpp"
+#include "libtracer/ws/transport_ws.hpp"
 
 namespace {
 

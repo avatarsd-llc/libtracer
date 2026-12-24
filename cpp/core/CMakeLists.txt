@@ -90,16 +90,19 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 #     runtime. A pure in-process node needs nothing more.
 #   * LIBTRACER_NET_PLANE adds the FWD routing plane (op_resolve,
 #     fwd_router, transport_vertex) — a node that forwards to other nodes.
-#   * LIBTRACER_TRANSPORT_{TCP,UDP,WS,CAN} each add their transport's TU(s), plus
-#     shared deps (posix_endpoint when any socket transport is on; socketcan_link when
-#     CAN is on). udp/tcp/ws are the net-plane builtins auto-registered on the
-#     transport vertex; can/quic/webtransport are opt-in external factories.
+#   * LIBTRACER_TRANSPORT_{TCP,UDP,WS,HTTP,CAN} each build their link module (#3254), a
+#     folder under cpp/links/ and a target `libtracer_<module>`, plus shared deps
+#     (posix_endpoint when any socket link is on; socketcan_link when CAN is on). WS builds
+#     on HTTP, the responder for a request that is not an upgrade, which stands alone.
+#     udp/tcp/ws are the net-plane builtins auto-registered on the transport vertex;
+#     can/quic/webtransport are opt-in external factories.
 option(LIBTRACER_NET_PLANE
        "Build the FWD net/routing plane (op_resolve, fwd_router, transport_vertex)"
        ON)
 option(LIBTRACER_TRANSPORT_TCP "Build the TCP stream transport (tcp_transport_t)" ON)
 option(LIBTRACER_TRANSPORT_UDP "Build the UDP datagram transport (udp_transport_t)" ON)
-option(LIBTRACER_TRANSPORT_WS "Build the WebSocket transport (transport_ws_*)" ON)
+option(LIBTRACER_TRANSPORT_WS "Build the WebSocket transport (transport_ws_*); needs HTTP" ON)
+option(LIBTRACER_TRANSPORT_HTTP "Build the HTTP responder (http_server_t)" ON)
 # The link-module default (#1670): ON only for this project's top-level test build. A CAN link
 # is peer-named by construction, so it needs `kBusLinks = true` — and `transport_can.cpp`
 # refuses to compile without it — which the lean default no longer binds. The test build's
@@ -177,80 +180,106 @@ target_include_directories(libtracer_links_common ${_libtracer_links_common_scop
     $<INSTALL_INTERFACE:include>
 )
 
-# The platform's adapters that build against core alone (#3253): the wait seam's adapter
-# (epoll on linux). The adapters that build on the links (the socket endpoint, the bus driver)
-# compile into libtracer below, with the link that needs them.
-add_library(libtracer_platform STATIC ${LIBTRACER_PLATFORM_WAIT_SOURCES})
+# The platform's adapters (#3253): the wait seam's adapter (epoll on linux) and the static thread
+# a host-side link runs on, always, and the socket seam's adapter (the stream endpoint and the
+# socket write) when a socket link is on. That one builds on links/common's egress and ingress,
+# so the target links links/common (and so core). The bus seam's adapter compiles into the CAN
+# link, the one module that names it.
+add_library(libtracer_platform STATIC ${LIBTRACER_PLATFORM_WAIT_SOURCES}
+                                      ${LIBTRACER_SOURCES_STATIC_THREAD})
 add_library(libtracer::platform ALIAS libtracer_platform)
-target_link_libraries(libtracer_platform PUBLIC libtracer_core)
+target_link_libraries(libtracer_platform PUBLIC libtracer_links_common)
+set(_libtracer_socket_link OFF)
+foreach(_libtracer_option LIBTRACER_TRANSPORT_TCP LIBTRACER_TRANSPORT_UDP LIBTRACER_TRANSPORT_WS
+                          LIBTRACER_TRANSPORT_HTTP)
+    if(${_libtracer_option})
+        libtracer_require_seams(${_libtracer_option} socket wait)
+        set(_libtracer_socket_link ON)
+    endif()
+endforeach()
+if(_libtracer_socket_link)
+    target_sources(libtracer_platform PRIVATE ${LIBTRACER_PLATFORM_SOCKET_SOURCES})
+    target_include_directories(libtracer_platform PRIVATE ${LIBTRACER_PLATFORM_PRIVATE_INCLUDE_DIRS})
+endif()
 
-# The library around core and links/common: the in-process loopback link and the static
-# thread (always), then the links and their platform adapters as the options below select
-# them. It links links/common and the platform (and so core) PUBLIC, so `libtracer::libtracer`
-# is still the whole node.
-add_library(libtracer STATIC ${LIBTRACER_SOURCES_LINKS_BASE})
-target_link_libraries(libtracer PUBLIC libtracer_links_common libtracer_platform)
-target_include_directories(libtracer PRIVATE ${LIBTRACER_PLATFORM_PRIVATE_INCLUDE_DIRS})
+# The link modules (#3254): one folder under cpp/links/ and one target each, over links/common
+# and the platform's seams. A module whose seam the platform lacks fails here, naming the seam.
+set(LIBTRACER_LINKS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../links")
+# Every link module's public include folder, for a test library that compiles their sources
+# itself (cpp/core/tests).
+set(LIBTRACER_LINKS_INCLUDE_DIRS "${_libtracer_links_common_dir}/include")
+foreach(_libtracer_module tcp udp http ws can noise)
+    list(APPEND LIBTRACER_LINKS_INCLUDE_DIRS "${LIBTRACER_LINKS_DIR}/${_libtracer_module}/include")
+endforeach()
+
+# libtracer_link_module(<module> SOURCES <src>... DEPENDS <target>... [KINDS <kind>...])
+#
+# Make cpp/links/<module> the static target `libtracer_<module>` (alias and export name
+# `libtracer::<module>`, archive `libtracer_<module>.a`) from <src>..., linking <target>...
+# PUBLIC. Its headers are <libtracer/<module>/...>. KINDS names the built-in factory kinds its
+# glue TUs register (the template's `// builtin:` markers): the library around the modules
+# generates its config-string factory from the kinds of the link targets it links.
+function(libtracer_link_module module)
+    cmake_parse_arguments(PARSE_ARGV 1 _lm "" "" "SOURCES;DEPENDS;KINDS")
+    set(_t libtracer_${module})
+    add_library(${_t} STATIC ${_lm_SOURCES})
+    add_library(libtracer::${module} ALIAS ${_t})
+    target_link_libraries(${_t} PUBLIC ${_lm_DEPENDS})
+    target_include_directories(${_t} PUBLIC
+        $<BUILD_INTERFACE:${LIBTRACER_LINKS_DIR}/${module}/include>
+        $<INSTALL_INTERFACE:include>)
+    target_include_directories(${_t} PRIVATE ${LIBTRACER_PLATFORM_PRIVATE_INCLUDE_DIRS})
+    set_target_properties(${_t} PROPERTIES OUTPUT_NAME tracer_${module} EXPORT_NAME ${module}
+                                           LIBTRACER_BUILTIN_KINDS "${_lm_KINDS}")
+    set_property(GLOBAL APPEND PROPERTY LIBTRACER_LINK_TARGETS ${_t})
+endfunction()
+
+if(LIBTRACER_TRANSPORT_WS AND NOT LIBTRACER_TRANSPORT_HTTP)
+    message(FATAL_ERROR "libtracer: LIBTRACER_TRANSPORT_WS builds on the http module; turn "
+                        "LIBTRACER_TRANSPORT_HTTP on too.")
+endif()
+foreach(_libtracer_module TCP UDP HTTP WS CAN)
+    if(LIBTRACER_TRANSPORT_${_libtracer_module})
+        string(TOLOWER ${_libtracer_module} _libtracer_dir)
+        add_subdirectory(${LIBTRACER_LINKS_DIR}/${_libtracer_dir}
+                         ${CMAKE_CURRENT_BINARY_DIR}/links_${_libtracer_dir})
+    endif()
+endforeach()
+# noise: a decorator over any byte link, header-only, when LIBTRACER_NOISE_CRYPTO names a backend.
+add_subdirectory(${LIBTRACER_LINKS_DIR}/noise ${CMAKE_CURRENT_BINARY_DIR}/links_noise)
+get_property(LIBTRACER_LINK_TARGETS GLOBAL PROPERTY LIBTRACER_LINK_TARGETS)
+
+# The library around the modules: the in-process loopback link and, with the net plane, the
+# config-string link factory. It links links/common, the platform and every link module (and so
+# core) PUBLIC, so `libtracer::libtracer` is still the whole node.
+add_library(libtracer STATIC ${LIBTRACER_SOURCES_LOOPBACK})
+target_link_libraries(libtracer PUBLIC libtracer_links_common libtracer_platform
+                                       ${LIBTRACER_LINK_TARGETS})
+# Every link module's headers, built or not: the umbrella header (`tracer.hpp`) names the tcp and
+# udp links, and a header-only use of a link compiles in any build, as when the headers lived in
+# core's folder.
+target_include_directories(libtracer PUBLIC "$<BUILD_INTERFACE:${LIBTRACER_LINKS_INCLUDE_DIRS}>")
 
 # The net/routing plane (LIBTRACER_NET_PLANE). The graph runtime above works without it
 # for a pure in-process node.
 if(LIBTRACER_NET_PLANE)
-    # The built-in transport-factory registrations transport_vertex_t wires up. One glue
-    # TU per enabled builtin (udp/tcp, and ws as its dial and listen halves, #2816), plus
-    # the dispatcher (register_builtin_transports)
-    # generated from the one template, src/builtin_transports.cpp.in (#2439), calling
-    # exactly the enabled ones. The ESP-IDF component generates it with the same function,
-    # and PlatformIO with its build script. No preprocessor macros: a disabled transport
-    # contributes neither its glue TU nor a call, so nothing references a dropped transport.
+    # The config-string link factory transport_vertex_t wires up: the dispatcher
+    # (register_builtin_transports), generated from the one template,
+    # cpp/links/common/src/builtin_transports.cpp.in (#2439), calling exactly the factory kinds
+    # of the link targets linked above (#3254), each of which compiles its own glue TU (udp,
+    # tcp, and ws as its dial and listen halves, #2816). The ESP-IDF component generates it
+    # with the same function, and PlatformIO with its build script. No preprocessor macros: a
+    # link not linked contributes neither its glue TU nor a call, so nothing references it.
     set(_libtracer_builtin_kinds "")
-    if(LIBTRACER_TRANSPORT_UDP)
-        target_sources(libtracer PRIVATE ${LIBTRACER_SOURCES_BUILTIN_UDP})
-        list(APPEND _libtracer_builtin_kinds udp)
-    endif()
-    if(LIBTRACER_TRANSPORT_TCP)
-        target_sources(libtracer PRIVATE ${LIBTRACER_SOURCES_BUILTIN_TCP})
-        list(APPEND _libtracer_builtin_kinds tcp)
-    endif()
-    if(LIBTRACER_TRANSPORT_WS)
-        target_sources(libtracer PRIVATE ${LIBTRACER_SOURCES_BUILTIN_WS_DIAL}
-                                         ${LIBTRACER_SOURCES_BUILTIN_WS_LISTEN})
-        list(APPEND _libtracer_builtin_kinds ws_listen ws_dial)
-    endif()
+    foreach(_libtracer_target IN LISTS LIBTRACER_LINK_TARGETS)
+        get_target_property(_libtracer_kinds ${_libtracer_target} LIBTRACER_BUILTIN_KINDS)
+        list(APPEND _libtracer_builtin_kinds ${_libtracer_kinds})
+    endforeach()
     libtracer_generate_builtin_transports(
         ${CMAKE_CURRENT_BINARY_DIR}/generated/builtin_transports.cpp ${_libtracer_builtin_kinds})
     target_sources(libtracer PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated/builtin_transports.cpp)
 endif()
 
-# Socket transports — tcp/udp/ws share posix_endpoint_t (the recv-thread/endpoint
-# scaffold), the platform's socket adapter, compiled when ANY of them is on. The wait seam's
-# adapter is in libtracer_platform above.
-foreach(_libtracer_socket_link LIBTRACER_TRANSPORT_TCP LIBTRACER_TRANSPORT_UDP LIBTRACER_TRANSPORT_WS)
-    if(${_libtracer_socket_link})
-        libtracer_require_seams(${_libtracer_socket_link} socket wait)
-    endif()
-endforeach()
-if(LIBTRACER_TRANSPORT_TCP OR LIBTRACER_TRANSPORT_UDP OR LIBTRACER_TRANSPORT_WS)
-    target_sources(libtracer PRIVATE ${LIBTRACER_PLATFORM_SOCKET_SOURCES})
-endif()
-if(LIBTRACER_TRANSPORT_TCP)
-    target_sources(libtracer PRIVATE ${LIBTRACER_SOURCES_TRANSPORT_TCP})
-endif()
-if(LIBTRACER_TRANSPORT_UDP)
-    target_sources(libtracer PRIVATE ${LIBTRACER_SOURCES_TRANSPORT_UDP})
-endif()
-if(LIBTRACER_TRANSPORT_WS)
-    target_sources(libtracer PRIVATE ${LIBTRACER_SOURCES_TRANSPORT_WS})
-endif()
-
-# CAN transport (portable framing/reassembly) + its can_link_t platform binding, the
-# platform's bus seam (no in-source #ifdefs): the Linux PF_CAN implementation on linux.
-# Platform ports (e.g. the ESP-IDF component's twai_link_t) implement the same can_link_t seam
-# in their tree.
-if(LIBTRACER_TRANSPORT_CAN)
-    libtracer_require_seams(LIBTRACER_TRANSPORT_CAN bus)
-    target_sources(libtracer PRIVATE ${LIBTRACER_SOURCES_TRANSPORT_CAN}
-                                     ${LIBTRACER_PLATFORM_BUS_SOURCES})
-endif()
 # Namespaced alias so a build-tree consumer (add_subdirectory / FetchContent) links
 # the SAME `libtracer::libtracer` name that `find_package(libtracer)` provides from
 # the installed package — one target spelling regardless of how libtracer was pulled in.
@@ -284,7 +313,7 @@ endif()
 # red build here rather than a mislabelled error code on the wire at a peer (#876). Promoted
 # per switch, not blanket -Werror: a warning that has no wire consequence still must not fail
 # a build on a toolchain nobody has tried yet.
-set(_libtracer_compiled_targets libtracer_core libtracer_platform libtracer)
+set(_libtracer_compiled_targets libtracer_core libtracer_platform libtracer ${LIBTRACER_LINK_TARGETS})
 if(LIBTRACER_NET_PLANE)
     list(APPEND _libtracer_compiled_targets libtracer_links_common)
 endif()
@@ -361,71 +390,6 @@ if(LIBTRACER_WITH_QUIC)
     endif()
 endif()
 
-# The security_noise module's crypto backend (RFC-0033, #2072): one compile-time choice, no
-# runtime switch. `none` (the default) configures nothing, so a build without the Noise link
-# compiles none of it and links no crypto library. Any other value makes the header-only
-# INTERFACE target `libtracer_noise`, which carries the backend library and the
-# `LIBTRACER_NOISE_CRYPTO_<BACKEND>` define that `security_noise.hpp` aliases as
-# `tr::net::noise::default_crypto_t`. The core library itself stays crypto-free (ADR-0045).
-#   openssl  libcrypto 3 (find_package(OpenSSL))
-#   sodium   libsodium (sodium.h + libsodium)
-#   psa      mbedTLS through PSA: an existing MbedTLS::tfpsacrypto / MbedTLS::mbedcrypto
-#            target, else find_package(MbedTLS), else psa/crypto.h + libtfpsacrypto or
-#            libmbedcrypto on the search path. Build it with MBEDTLS_PSA_ASSUME_EXCLUSIVE_BUFFERS
-#            (see the psa-crypto block's libtracer/platform/crypto.hpp).
-set(LIBTRACER_NOISE_CRYPTO "none" CACHE STRING
-    "Crypto backend of the Noise link module (none, openssl, sodium, psa)")
-set_property(CACHE LIBTRACER_NOISE_CRYPTO PROPERTY STRINGS none openssl sodium psa)
-if(NOT LIBTRACER_NOISE_CRYPTO STREQUAL "none")
-    libtracer_require_seams("LIBTRACER_NOISE_CRYPTO=${LIBTRACER_NOISE_CRYPTO}" crypto)
-    add_library(libtracer_noise INTERFACE)
-    # The platform's crypto seam (#3253): the block that answers libtracer/platform/crypto.hpp
-    # with the backend named here.
-    target_include_directories(libtracer_noise INTERFACE
-        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
-        "$<BUILD_INTERFACE:${LIBTRACER_PLATFORM_CRYPTO_DIR_${LIBTRACER_NOISE_CRYPTO}}>")
-    target_compile_features(libtracer_noise INTERFACE cxx_std_23)
-    if(LIBTRACER_NOISE_CRYPTO STREQUAL "openssl")
-        find_package(OpenSSL 3 REQUIRED COMPONENTS Crypto)
-        target_link_libraries(libtracer_noise INTERFACE OpenSSL::Crypto)
-        target_compile_definitions(libtracer_noise INTERFACE LIBTRACER_NOISE_CRYPTO_OPENSSL=1)
-    elseif(LIBTRACER_NOISE_CRYPTO STREQUAL "sodium")
-        find_path(LIBTRACER_SODIUM_INCLUDE_DIR sodium.h)
-        find_library(LIBTRACER_SODIUM_LIBRARY NAMES sodium libsodium)
-        if(NOT LIBTRACER_SODIUM_INCLUDE_DIR OR NOT LIBTRACER_SODIUM_LIBRARY)
-            message(FATAL_ERROR "LIBTRACER_NOISE_CRYPTO=sodium but libsodium was not found "
-                "(install libsodium-dev, or set CMAKE_PREFIX_PATH).")
-        endif()
-        target_include_directories(libtracer_noise SYSTEM INTERFACE "${LIBTRACER_SODIUM_INCLUDE_DIR}")
-        target_link_libraries(libtracer_noise INTERFACE "${LIBTRACER_SODIUM_LIBRARY}")
-        target_compile_definitions(libtracer_noise INTERFACE LIBTRACER_NOISE_CRYPTO_SODIUM=1)
-    elseif(LIBTRACER_NOISE_CRYPTO STREQUAL "psa")
-        if(NOT TARGET MbedTLS::tfpsacrypto AND NOT TARGET MbedTLS::mbedcrypto)
-            find_package(MbedTLS CONFIG QUIET)
-        endif()
-        if(TARGET MbedTLS::tfpsacrypto)
-            target_link_libraries(libtracer_noise INTERFACE MbedTLS::tfpsacrypto)
-        elseif(TARGET MbedTLS::mbedcrypto)
-            target_link_libraries(libtracer_noise INTERFACE MbedTLS::mbedcrypto)
-        else()
-            find_path(LIBTRACER_PSA_INCLUDE_DIR psa/crypto.h)
-            find_library(LIBTRACER_PSA_LIBRARY NAMES tfpsacrypto mbedcrypto)
-            if(NOT LIBTRACER_PSA_INCLUDE_DIR OR NOT LIBTRACER_PSA_LIBRARY)
-                message(FATAL_ERROR "LIBTRACER_NOISE_CRYPTO=psa but no PSA Crypto library was "
-                    "found (an MbedTLS CMake package, or psa/crypto.h and libmbedcrypto; set "
-                    "CMAKE_PREFIX_PATH).")
-            endif()
-            target_include_directories(libtracer_noise SYSTEM INTERFACE "${LIBTRACER_PSA_INCLUDE_DIR}")
-            target_link_libraries(libtracer_noise INTERFACE "${LIBTRACER_PSA_LIBRARY}")
-        endif()
-        target_compile_definitions(libtracer_noise INTERFACE LIBTRACER_NOISE_CRYPTO_PSA=1)
-    else()
-        message(FATAL_ERROR "LIBTRACER_NOISE_CRYPTO='${LIBTRACER_NOISE_CRYPTO}': expected one of "
-            "none, openssl, sodium, psa.")
-    endif()
-    message(STATUS "libtracer: Noise link crypto backend = ${LIBTRACER_NOISE_CRYPTO}")
-endif()
-
 # Install / export: make libtracer consumable with `find_package(libtracer)` and
 # `target_link_libraries(app PRIVATE libtracer::libtracer)` — the release-hardening
 # packaging seam (before this, a downstream could only source-vendor the tree).
@@ -441,15 +405,25 @@ if(LIBTRACER_INSTALL)
     include(GNUInstallDirs)
     include(CMakePackageConfigHelpers)
 
-    install(TARGETS libtracer_core libtracer_platform libtracer_links_common libtracer
+    # Every module target (#3251-#3254), each under its own `libtracer::<module>` name: a
+    # consumer links the modules it uses, or `libtracer::libtracer` for the whole node.
+    set(_libtracer_installed libtracer_core libtracer_platform libtracer_links_common
+        ${LIBTRACER_LINK_TARGETS} libtracer)
+    if(TARGET libtracer_noise)
+        list(APPEND _libtracer_installed libtracer_noise)
+    endif()
+    install(TARGETS ${_libtracer_installed}
         EXPORT libtracerTargets
         ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
         LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
         RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
         INCLUDES DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 
-    install(DIRECTORY include/libtracer ${_libtracer_links_common_dir}/include/libtracer
-        DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+    install(DIRECTORY include/libtracer DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+    # links/common's headers and every link module's (#3254), as `libtracer` carries them.
+    foreach(_libtracer_links_dir IN LISTS LIBTRACER_LINKS_INCLUDE_DIRS)
+        install(DIRECTORY ${_libtracer_links_dir}/libtracer DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+    endforeach()
     # The platform's seam headers (#3253), from the block folders it composes.
     foreach(_libtracer_platform_dir IN LISTS LIBTRACER_PLATFORM_INCLUDE_DIRS)
         install(DIRECTORY ${_libtracer_platform_dir}/libtracer DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
@@ -472,10 +446,11 @@ if(LIBTRACER_INSTALL)
         NAMESPACE libtracer::
         DESTINATION ${LIBTRACER_CMAKE_CONFIG_DIR})
 
-    # Dependencies the exported config must re-find. Threads is unconditional, and it is now
-    # the only one: with the GPU backend moved to the `cpp/backends/` tier (#1381) core's export
-    # carries no vendor usage requirement to reconstruct — the tier links its own toolkit.
-    set(LIBTRACER_PACKAGE_DEPENDENCIES "find_dependency(Threads)")
+    # Dependencies the exported config must re-find. Threads is unconditional; the other is the
+    # Noise module's crypto library, when it is an imported target (links/noise). With the GPU
+    # backend moved to the `cpp/backends/` tier (#1381) core's export carries no vendor usage
+    # requirement to reconstruct — the tier links its own toolkit.
+    set(LIBTRACER_PACKAGE_DEPENDENCIES "find_dependency(Threads)\n${LIBTRACER_NOISE_PACKAGE_DEPENDENCY}")
 
     configure_package_config_file(
         ${CMAKE_CURRENT_SOURCE_DIR}/cmake/libtracerConfig.cmake.in
@@ -528,9 +503,33 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR
     # `#include_next` (see the fragment), never shadowing the configuration a CI leg tests.
     target_include_directories(libtracer_core BEFORE PUBLIC
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/tests/instrumented>)
+    # The conformance vectors reach the tests at RUN time (#2990): every test gets
+    # LIBTRACER_VECTORS_DIR in its ctest ENVIRONMENT (libtracer_test_dir_properties in
+    # tests/CMakeLists.txt), and test_vectors.hpp reads it. A compile definition would put the
+    # checkout's absolute path into each object, so a build from another directory could never
+    # hit the compiler cache.
+    set(LIBTRACER_VECTORS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../conformance/vectors/v1")
+
+    # The platform's seam folders (#3253) as -I flags: a list for a compile a test runs itself, and
+    # `|`-joined (LT_PLATFORM_FLAGS) for a script-mode probe, which takes them as one argument.
+    list(TRANSFORM LIBTRACER_PLATFORM_INCLUDE_DIRS PREPEND "-I"
+         OUTPUT_VARIABLE _lt_platform_include_flags)
+    list(JOIN _lt_platform_include_flags "|" LT_PLATFORM_FLAGS)
+    # The link modules' include folders (#3254), the same two ways.
+    list(TRANSFORM LIBTRACER_LINKS_INCLUDE_DIRS PREPEND "-I"
+         OUTPUT_VARIABLE _lt_links_include_flags)
+    list(JOIN _lt_links_include_flags "|" LT_LINKS_FLAGS)
     add_subdirectory(tests)
-    # The links/common module's own tests (#3252), beside its sources.
+    # The links/common module's own tests (#3252), beside its sources, and each link module's
+    # (#3254) whose target this build makes. Each declares its tests against its module's target
+    # and carries the ctest label of its module.
     add_subdirectory(${_libtracer_links_common_dir}/tests ${CMAKE_CURRENT_BINARY_DIR}/links_common_tests)
+    foreach(_libtracer_module tcp udp http ws can noise)
+        if(TARGET libtracer_${_libtracer_module})
+            add_subdirectory(${LIBTRACER_LINKS_DIR}/${_libtracer_module}/tests
+                             ${CMAKE_CURRENT_BINARY_DIR}/links_${_libtracer_module}_tests)
+        endif()
+    endforeach()
     # The seam contract suite (#3253), run on the selected platform.
     add_subdirectory(${LIBTRACER_BLOCKS_DIR}/contract/tests ${CMAKE_CURRENT_BINARY_DIR}/seam_contract_tests)
 endif()

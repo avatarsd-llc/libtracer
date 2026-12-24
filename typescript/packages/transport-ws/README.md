@@ -3,8 +3,8 @@
 WebSocket transport for [libtracer](https://github.com/avatarsd-llc/libtracer) —
 an RFC 6455 frame codec plus a `TransportWs` client that carries libtracer TLV
 frames over WebSocket. It is **wire-compatible with the C++
-`tr::net::transport_ws`** (`cpp/core/include/libtracer/ws.hpp`,
-`cpp/core/src/transport_ws.cpp`): a TS client interoperates with a C++ server and
+`tr::net::transport_ws`** (`cpp/links/ws/include/libtracer/ws/ws.hpp`,
+`cpp/links/ws/src/transport_ws.cpp`): a TS client interoperates with a C++ server and
 vice versa.
 
 A transport is a vertex behind a swappable seam
