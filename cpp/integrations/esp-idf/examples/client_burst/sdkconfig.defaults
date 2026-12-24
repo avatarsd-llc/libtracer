@@ -1,0 +1,11 @@
+# The three client links (#2148): UDP, TCP and the WebSocket dialer.
+CONFIG_LIBTRACER_TRANSPORT_UDP=y
+CONFIG_LIBTRACER_TRANSPORT_TCP=y
+CONFIG_LIBTRACER_WS_CLIENT=y
+# The wait module's doorbell-wake counter, which this example prints.
+CONFIG_LIBTRACER_INSTRUMENT_COUNTERS=y
+# lwIP core locking, the component's recommended sdkconfig (README "Recommended sdkconfig"):
+# the reads a wake leads to take the core lock in the driving task and wake nothing more.
+CONFIG_LWIP_TCPIP_CORE_LOCKING=y
+CONFIG_LWIP_TCPIP_CORE_LOCKING_INPUT=y
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192

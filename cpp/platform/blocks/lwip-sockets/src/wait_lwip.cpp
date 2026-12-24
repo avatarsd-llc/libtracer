@@ -353,6 +353,11 @@ bool wait_module_t::run_once(std::uint32_t timeout_ms) noexcept {
             // Nothing ready: wait for the doorbell, or the caller's timeout, read from no clock.
             lock.unlock();
             given = xSemaphoreTake(bell, ticks_of(timeout_ms)) == pdTRUE;
+            if (given)
+                [](auto& w) {
+                    if constexpr (requires { w.fetch_add(1U); })
+                        w.fetch_add(1U, std::memory_order_relaxed);
+                }(wakes_);
             lock.lock();
             seen = gen_.load();
             first = head_;

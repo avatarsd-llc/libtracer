@@ -363,6 +363,23 @@ class wait_module_t {
      *         blocked pass. Idempotent. */
     void stop() noexcept;
 
+    /**
+     * @brief Waits the lwIP adapter's driver ended on a doorbell give: the driving task's
+     *        wakes, one per inbound burst while the module keeps up (#2148).
+     *
+     * Monotonic, a relaxed read. Counted only when the build binds
+     * `%tr::graph::default_config_t::kInstrumentCounters`; otherwise, and on the `epoll`
+     * adapter, always 0, and the module holds no counter.
+     */
+    [[nodiscard]] std::uint32_t doorbell_wakes() const noexcept {
+        return [](const auto& w) -> std::uint32_t {
+            if constexpr (requires { w.load(); })
+                return w.load(std::memory_order_relaxed);
+            else
+                return 0;
+        }(wakes_);
+    }
+
    private:
     /**
      * @brief The driver's one fire: mark @p s firing, then run @p fire (which may read @p s
@@ -412,6 +429,10 @@ class wait_module_t {
      *         waiting leaves a mark there, so the next pass does not wait). An empty member on
      *         `epoll`. */
     [[no_unique_address]] listed_member_t<kListedWaitSources, std::atomic<void*>> bell_{};
+    /** @brief @ref doorbell_wakes : a counter where the lwIP adapter is built with
+     *         `kInstrumentCounters`, else an empty member. */
+    [[no_unique_address]] listed_member_t<kListedWaitSources && graph::kInstrumentCounters,
+                                          std::atomic<std::uint32_t>> wakes_{};
     /** @brief Bumped by every detach: a batch taken before a bump may name a source that is
      *         gone, so it is dropped. */
     std::atomic<std::uint32_t> gen_{0};

@@ -1,0 +1,47 @@
+menu "client_burst example"
+
+    config CLIENT_BURST_WIFI_SSID
+        string "Wi-Fi SSID"
+        default ""
+        help
+            The network the board joins (station mode). Empty: no Wi-Fi, for a build check or the
+            linux target, where the host's own sockets reach the peer.
+
+    config CLIENT_BURST_WIFI_PASSWORD
+        string "Wi-Fi password"
+        default ""
+        help
+            WPA2 password for CLIENT_BURST_WIFI_SSID. Ignored when the SSID is empty.
+
+    config CLIENT_BURST_HOST_IP
+        string "Burst peer IPv4 address"
+        default "127.0.0.1"
+        help
+            The host running cpp/bench/burst_peer.py, as an IPv4 literal.
+
+    config CLIENT_BURST_UDP_PORT
+        int "Burst peer UDP port"
+        range 1 65535
+        default 47391
+
+    config CLIENT_BURST_TCP_PORT
+        int "Burst peer TCP port"
+        range 1 65535
+        default 47392
+
+    config CLIENT_BURST_WS_PORT
+        int "Burst peer WebSocket port"
+        range 1 65535
+        default 47393
+
+    config CLIENT_BURST_BURSTS
+        int "Bursts the peer sends on each link"
+        range 1 1000
+        default 20
+
+    config CLIENT_BURST_FRAMES
+        int "Frames per burst"
+        range 1 64
+        default 8
+
+endmenu
