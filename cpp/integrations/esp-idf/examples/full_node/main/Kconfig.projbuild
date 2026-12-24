@@ -18,4 +18,13 @@ menu "full_node example"
             WPA2 password for FULL_NODE_WIFI_SSID. Ignored when the SSID is
             empty.
 
+    config FULL_NODE_MSG_MORE_RUN
+        bool "MSG_MORE capture run (#3225): send hinted shapes on the WebSocket server"
+        default n
+        help
+            For the ESP32-C6 capture run only. A task broadcasts a 64 B frame on
+            the WebSocket server every 2 s, alternating a lone hinted frame
+            (shape A) with a burst of 8 whose last frame is unhinted (shape B).
+            Off by default; only the capture-run branch turns it on.
+
 endmenu

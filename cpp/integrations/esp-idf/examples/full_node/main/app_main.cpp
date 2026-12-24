@@ -73,6 +73,7 @@
 #include <utility>
 #include <vector>
 
+#include "libtracer/common/egress.hpp"
 #include "libtracer/common/transport_vertex.hpp"
 #include "libtracer/core/byteorder.hpp"
 #include "libtracer/core/fwd_router.hpp"
@@ -794,6 +795,27 @@ extern "C" void app_main(void) {
     std::uint32_t v = 23;
 #if defined(CONFIG_LIBTRACER_WS_SERVER)
     const auto start = std::chrono::steady_clock::now();
+#endif
+#if defined(CONFIG_FULL_NODE_MSG_MORE_RUN) && defined(CONFIG_LIBTRACER_WS_SERVER)
+    // The #3225 capture run: once the WebSocket server is up, every 2 s alternate a lone
+    // hinted frame (shape A) with a burst of 8 whose last frame is unhinted (shape B), each a
+    // 64 B payload. A capture host reads the segments and their PSH bits off the wire.
+    std::thread{[&dev] {
+        while (!dev.web.link_up()) std::this_thread::sleep_for(100ms);
+        const std::array<std::byte, 64> p{};
+        while (true) {
+            {
+                const tr::net::more_follows_t m;
+                dev.web.send(std::span<const std::byte>(p));
+            }
+            std::this_thread::sleep_for(2s);
+            for (int i = 0; i < 8; ++i) {
+                const tr::net::more_follows_t m(i + 1 < 8);
+                dev.web.send(std::span<const std::byte>(p));
+            }
+            std::this_thread::sleep_for(2s);
+        }
+    }}.detach();
 #endif
     while (true) {
         (void)dev.write_sensor(v++);
