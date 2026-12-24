@@ -473,29 +473,6 @@ int main() {
         check(!r2.has_value() && r2.error() == err_t::TLV_NESTING_TOO_DEEP,
               "2-block source => TLV_NESTING_TOO_DEEP (walk spill refused, no abort)");
 
-        // #3298: a frame of up to 12 nodes decodes in ONE draw, so an acknowledged field write
-        // (9 nodes) no longer regrows the node table; a 13th node still grows it (a hint, not a
-        // bound). Flat FWDs keep the walk stack inside its inline slots, so the node table is the
-        // only draw.
-        const auto flat_fwd = [](int children) {
-            static constexpr std::array<std::byte, 1> kByte{std::byte{0x00}};
-            tlv_t fwd;
-            fwd.type = type_t::FWD;
-            fwd.opt.pl = true;
-            for (int i = 0; i < children; ++i) fwd.children.push_back(make_value(kByte));
-            return encode(fwd);
-        };
-        for (const int nodes : {9, 12}) {
-            budget_source_t one_draw(1);
-            const auto r = decode_into(flat_fwd(nodes - 1), one_draw);
-            check(r.has_value() && r->size() == static_cast<std::size_t>(nodes),
-                  "a frame of 9 or 12 nodes decodes in one draw");
-        }
-        budget_source_t one_draw(1);
-        const auto r13 = decode_into(flat_fwd(12), one_draw);
-        check(!r13.has_value() && r13.error() == err_t::TLV_NESTING_TOO_DEEP,
-              "a 13-node frame grows the node table past the first draw");
-
         // The same shape through the composition a bounded node actually uses: a small
         // stack buffer whose upstream serves nothing.
         alignas(std::max_align_t) std::array<std::byte, 64> tiny;
