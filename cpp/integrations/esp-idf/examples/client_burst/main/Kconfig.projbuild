@@ -4,8 +4,10 @@ menu "client_burst example"
         string "Wi-Fi SSID"
         default ""
         help
-            The network the board joins (station mode). Empty: no Wi-Fi, for a build check or the
-            linux target, where the host's own sockets reach the peer.
+            Leave empty: the board joins the network whose station config its NVS already
+            holds, and nobody enters or sees a credential. A value here overrides that config
+            for one boot only (it is not written to NVS). Ignored on the linux target, where the
+            host's own sockets reach the peer.
 
     config CLIENT_BURST_WIFI_PASSWORD
         string "Wi-Fi password"

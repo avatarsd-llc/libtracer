@@ -22,9 +22,9 @@
  * not deliver every frame. Then `thread stacks: ...` reports the library's own task stacks (0 B
  * peak: no link owns a task), and `client_burst: OK|FAILED`.
  *
- * Board steps: set `CLIENT_BURST_WIFI_SSID`, `CLIENT_BURST_WIFI_PASSWORD` and
- * `CLIENT_BURST_HOST_IP` in menuconfig, run `python3 cpp/bench/burst_peer.py --bind 0.0.0.0` on
- * that host, then flash and monitor.
+ * Board steps: the board joins the Wi-Fi network whose station config its NVS already holds.
+ * Set `CLIENT_BURST_HOST_IP`, run `python3 cpp/bench/burst_peer.py --bind 0.0.0.0` on that host,
+ * then flash (`idf.py flash`, which leaves NVS as it is) and monitor.
  */
 
 #include <array>
@@ -48,6 +48,7 @@
 #include "sdkconfig.h"
 #if !CONFIG_IDF_TARGET_LINUX
 #include "esp_event.h"
+#include "esp_log.h"
 #include "esp_netif.h"
 #include "esp_wifi.h"
 #include "nvs_flash.h"
@@ -61,32 +62,51 @@ constexpr unsigned kBursts = CONFIG_CLIENT_BURST_BURSTS;
 constexpr unsigned kFrames = CONFIG_CLIENT_BURST_FRAMES;
 constexpr std::string_view kHost = CONFIG_CLIENT_BURST_HOST_IP;
 
-/** @brief Join the configured Wi-Fi network and wait up to 30 s for an address; true with no
- *         SSID set or on the `linux` target. */
+/**
+ * @brief Join Wi-Fi and wait up to 30 s for an address; true at once on the `linux` target.
+ *
+ * The station config is the one already stored in the board's NVS (`WIFI_STORAGE_FLASH`): this
+ * example never asks for credentials, never writes or erases NVS, and never prints the SSID or
+ * password. ESP-IDF's own logs name networks, so every ESP-IDF log is turned off first.
+ * `CLIENT_BURST_WIFI_SSID`, empty by default, overrides the stored config for one boot only
+ * (`WIFI_STORAGE_RAM`), for a bench whose board stores none.
+ */
 bool network_up() {
 #if CONFIG_IDF_TARGET_LINUX
     return true;
 #else
-    esp_err_t err = nvs_flash_init();
-    if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
-        if (nvs_flash_erase() != ESP_OK) return false;
-        err = nvs_flash_init();
-    }
-    if (err != ESP_OK || esp_netif_init() != ESP_OK || esp_event_loop_create_default() != ESP_OK)
+    if (nvs_flash_init() != ESP_OK) {
+        std::printf("client_burst: NVS did not open\n");
         return false;
-    if (CONFIG_CLIENT_BURST_WIFI_SSID[0] == '\0') return true;
+    }
+    if (esp_netif_init() != ESP_OK || esp_event_loop_create_default() != ESP_OK) return false;
+    // ESP-IDF's own logs name networks: the `wifi` tag the one it joins (INFO) and any access
+    // point it rejects (`Invalid AP ... SSID=`), and the supplicant its own. Every ESP-IDF log is
+    // off from here; this example reports through its own lines, which name no network.
+    esp_log_level_set("*", ESP_LOG_NONE);
     esp_netif_t* const sta = esp_netif_create_default_wifi_sta();
     wifi_init_config_t init = WIFI_INIT_CONFIG_DEFAULT();
-    if (esp_wifi_init(&init) != ESP_OK) return false;
-    wifi_config_t cfg = {};
-    std::snprintf(reinterpret_cast<char*>(cfg.sta.ssid), sizeof(cfg.sta.ssid), "%s",
-                  CONFIG_CLIENT_BURST_WIFI_SSID);
-    std::snprintf(reinterpret_cast<char*>(cfg.sta.password), sizeof(cfg.sta.password), "%s",
-                  CONFIG_CLIENT_BURST_WIFI_PASSWORD);
-    if (esp_wifi_set_mode(WIFI_MODE_STA) != ESP_OK ||
-        esp_wifi_set_config(WIFI_IF_STA, &cfg) != ESP_OK || esp_wifi_start() != ESP_OK ||
-        esp_wifi_connect() != ESP_OK)
+    // The driver loads the stored config at init (WIFI_STORAGE_FLASH, its default); it is read
+    // there, and storage moves to RAM before any set, so nothing this boot does reaches NVS.
+    if (esp_wifi_init(&init) != ESP_OK || esp_wifi_set_storage(WIFI_STORAGE_FLASH) != ESP_OK)
         return false;
+    wifi_config_t cfg = {};
+    if constexpr (CONFIG_CLIENT_BURST_WIFI_SSID[0] == '\0') {
+        if (esp_wifi_get_config(WIFI_IF_STA, &cfg) != ESP_OK || cfg.sta.ssid[0] == 0) {
+            std::printf("client_burst: no stored Wi-Fi config in NVS\n");
+            return false;
+        }
+    } else {
+        std::snprintf(reinterpret_cast<char*>(cfg.sta.ssid), sizeof(cfg.sta.ssid), "%s",
+                      CONFIG_CLIENT_BURST_WIFI_SSID);
+        std::snprintf(reinterpret_cast<char*>(cfg.sta.password), sizeof(cfg.sta.password), "%s",
+                      CONFIG_CLIENT_BURST_WIFI_PASSWORD);
+    }
+    if (esp_wifi_set_storage(WIFI_STORAGE_RAM) != ESP_OK ||
+        esp_wifi_set_mode(WIFI_MODE_STA) != ESP_OK ||
+        esp_wifi_set_config(WIFI_IF_STA, &cfg) != ESP_OK)
+        return false;
+    if (esp_wifi_start() != ESP_OK || esp_wifi_connect() != ESP_OK) return false;
     for (int i = 0; i < 300; ++i) {
         esp_netif_ip_info_t ip{};
         if (esp_netif_get_ip_info(sta, &ip) == ESP_OK && ip.ip.addr != 0) {
@@ -95,6 +115,7 @@ bool network_up() {
         }
         std::this_thread::sleep_for(100ms);
     }
+    std::printf("client_burst: no address from Wi-Fi within 30 s\n");
     return false;
 #endif
 }
@@ -162,14 +183,20 @@ bool run_link(const char* name, tr::net::transport_t& link, tr::net::wait_module
 extern "C" void app_main(void) {
     std::printf("client_burst: %u bursts of %u frames per link, peer %.*s (#2148)\n", kBursts,
                 kFrames, static_cast<int>(kHost.size()), kHost.data());
-    bool ok = network_up();
-    if (!ok) std::printf("client_burst: FAILED, no network\n");
+    if (!network_up()) {
+        std::printf("client_burst: FAILED\n");
+#if CONFIG_IDF_TARGET_LINUX
+        std::exit(1);
+#endif
+        return;
+    }
+    bool ok = true;
 
     // The node's wait module, driven by a task of the application's: every link reads there.
     tr::net::wait_module_t wait;
     std::thread wait_task([&wait] { wait.run(); });
 
-    if (ok) {
+    {
         tally_t t;
         tr::net::udp_transport_t udp(0, kHost, CONFIG_CLIENT_BURST_UDP_PORT,
                                      tr::net::udp_config_t{.wait = &wait});
