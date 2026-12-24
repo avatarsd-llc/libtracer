@@ -25,6 +25,8 @@ WORKDIR /src
 COPY cpp/core/ cpp/core/
 # links/common (#3252) builds beside core; core's CMake adds it and its tests.
 COPY cpp/links/ cpp/links/
+# The platform (#3253): core's CMake selects it and composes the seams from its blocks.
+COPY cpp/platform/ cpp/platform/
 
 # Only the mesh_node target — the rest of the test suite is not needed in an image
 # whose sole job is to be one node of a mesh.

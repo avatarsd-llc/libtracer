@@ -20,13 +20,13 @@
 
 #include <cstddef>
 #include <expected>
-#include <mutex>
 #include <span>
 #include <utility>
 
 #include "libtracer/core/rope.hpp"
 #include "libtracer/core/sync.hpp"
 #include "libtracer/core/view.hpp"
+#include "libtracer/platform/sync.hpp"
 
 #if defined(__SANITIZE_THREAD__)
 #define LIBTRACER_SLOT_TSAN 1

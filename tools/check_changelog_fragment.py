@@ -10,6 +10,7 @@ public header:
 
   cpp/core/include/**                               -> cpp/core/changelog.d/
   cpp/links/common/include/**                       -> cpp/core/changelog.d/
+  cpp/platform/**/include/**                        -> cpp/core/changelog.d/
   cpp/backends/*/include/**                         -> cpp/core/changelog.d/
   cpp/integrations/esp-idf/libtracer/include/**     -> cpp/integrations/esp-idf/libtracer/changelog.d/
 
@@ -34,6 +35,7 @@ import changelog_assemble as ca
 RULES = [
     (re.compile(r"^cpp/core/include/"), "cpp/core/changelog.d"),
     (re.compile(r"^cpp/links/common/include/"), "cpp/core/changelog.d"),
+    (re.compile(r"^cpp/platform/(?:[^/]+/)+include/"), "cpp/core/changelog.d"),
     (re.compile(r"^cpp/backends/[^/]+/include/"), "cpp/core/changelog.d"),
     (re.compile(r"^cpp/integrations/esp-idf/libtracer/include/"), "cpp/integrations/esp-idf/libtracer/changelog.d"),
 ]

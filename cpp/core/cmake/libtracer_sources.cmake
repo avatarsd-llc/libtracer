@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
 #
-# THE core source list (#1702) — the one place a `cpp/core/src/*.cpp` or a
-# `cpp/links/common/src/*.cpp` is named.
+# THE core source list (#1702) — the one place a `cpp/core/src/*.cpp`, a
+# `cpp/links/common/src/*.cpp` or a platform block's `cpp/platform/blocks/<block>/src/*.cpp`
+# (#3253) is named.
 #
 # Every build that compiles core takes its sources from the groups below:
 #   * cpp/core/CMakeLists.txt (the CMake build, host + every preset);
@@ -25,11 +26,17 @@
 #
 # tools/check_source_list.py parses this file: keep each group a plain
 # `set(LIBTRACER_SOURCES_<GROUP> "${_libtracer_src}/<file>.cpp" ...)`, with
-# `${_libtracer_links_common_src}` in place of `${_libtracer_src}` for a links/common source.
+# `${_libtracer_links_common_src}` in place of `${_libtracer_src}` for a links/common source and
+# `${_libtracer_<block>_src}` for a platform block's.
 
 get_filename_component(_libtracer_src "${CMAKE_CURRENT_LIST_DIR}/../src" ABSOLUTE)
 get_filename_component(_libtracer_links_common_src "${CMAKE_CURRENT_LIST_DIR}/../../links/common/src"
                        ABSOLUTE)
+get_filename_component(_libtracer_blocks "${CMAKE_CURRENT_LIST_DIR}/../../platform/blocks" ABSOLUTE)
+set(_libtracer_posix_sockets_src "${_libtracer_blocks}/posix-sockets/src")
+set(_libtracer_lwip_sockets_src "${_libtracer_blocks}/lwip-sockets/src")
+set(_libtracer_epoll_src "${_libtracer_blocks}/epoll/src")
+set(_libtracer_socketcan_src "${_libtracer_blocks}/socketcan/src")
 
 # The core module (#3251), always compiled into `libtracer_core`: the L2/L3 wire codec
 # (frame + tlv_arena), the L0/L1 substrate (backends + view/rope), path and the L4 graph
@@ -156,36 +163,40 @@ set(LIBTRACER_SOURCES_BUILTIN_WS_LISTEN
     "${_libtracer_src}/builtin_transport_ws_listen.cpp"
 )
 
-# posix_endpoint_t, the recv-thread/endpoint scaffold every socket-owning transport shares.
+# posix_endpoint_t, the recv-thread/endpoint scaffold every socket-owning transport shares
+# (the posix-sockets block, #3253).
 set(LIBTRACER_SOURCES_POSIX_ENDPOINT
-    "${_libtracer_src}/posix_endpoint.cpp"
+    "${_libtracer_posix_sockets_src}/posix_endpoint.cpp"
 )
 
 # The wait module's two adapters (ADR-0087 §3, #2147), one per target, picked by which TU
-# compiles: one epoll set on a Linux host, poll(2) over lwIP sockets everywhere else.
+# compiles: one epoll set on a Linux host (the epoll block), select(2) over lwIP sockets (the
+# lwip-sockets block).
 set(LIBTRACER_SOURCES_WAIT_EPOLL
-    "${_libtracer_src}/wait_epoll.cpp"
+    "${_libtracer_epoll_src}/wait_epoll.cpp"
 )
 set(LIBTRACER_SOURCES_WAIT_POLL
-    "${_libtracer_src}/wait_poll.cpp"
+    "${_libtracer_lwip_sockets_src}/wait_poll.cpp"
 )
 
 # The socket write's two layers (#3127), one per target, picked by which TU compiles: the C
-# library's sockets on a host (with MSG_NOSIGNAL), lwIP's on a chip (whose sendmsg refuses it).
+# library's sockets on a host (with MSG_NOSIGNAL; posix-sockets), lwIP's on a chip (whose
+# sendmsg refuses it; lwip-sockets).
 set(LIBTRACER_SOURCES_SOCKET_SEND_POSIX
-    "${_libtracer_src}/socket_send_posix.cpp"
+    "${_libtracer_posix_sockets_src}/socket_send_posix.cpp"
 )
 set(LIBTRACER_SOURCES_SOCKET_SEND_LWIP
-    "${_libtracer_src}/socket_send_lwip.cpp"
+    "${_libtracer_lwip_sockets_src}/socket_send_lwip.cpp"
 )
 
 # The CAN transport (portable framing/reassembly), plus its two can_link_t platform
-# bindings: the real SocketCAN link (Linux only) and the always-off stub for elsewhere.
+# bindings: the real SocketCAN link (Linux only; the socketcan block) and the always-off stub
+# for elsewhere.
 set(LIBTRACER_SOURCES_TRANSPORT_CAN
     "${_libtracer_src}/transport_can.cpp"
 )
 set(LIBTRACER_SOURCES_SOCKETCAN_LINUX
-    "${_libtracer_src}/socketcan_link.cpp"
+    "${_libtracer_socketcan_src}/socketcan_link.cpp"
 )
 set(LIBTRACER_SOURCES_SOCKETCAN_STUB
     "${_libtracer_src}/socketcan_link_stub.cpp"
@@ -200,3 +211,8 @@ set(LIBTRACER_SOURCES_QUIC
 
 unset(_libtracer_src)
 unset(_libtracer_links_common_src)
+unset(_libtracer_blocks)
+unset(_libtracer_posix_sockets_src)
+unset(_libtracer_lwip_sockets_src)
+unset(_libtracer_epoll_src)
+unset(_libtracer_socketcan_src)

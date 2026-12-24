@@ -6,8 +6,9 @@
 ADR-0083 Decision 11: no owning std type crosses core's public API. Inputs are views and
 outputs go into caller buffers or core containers (``tr::mem::bytes_t``,
 ``tr::mem::block_array_t``, ``tr::mem::string_t``). Every header under
-``cpp/core/include/libtracer`` and ``cpp/links/common/include/libtracer`` is installed, so this
-scans all of their code: signatures,
+``cpp/core/include/libtracer``, ``cpp/links/common/include/libtracer`` and a platform's or a
+platform block's ``include/libtracer`` (#3253) is installed, so this scans all of their code:
+signatures,
 public and private members, and inline bodies. A header's inline body is compiled into
 the embedder's translation unit, so an owning std type there reaches the embedder's heap
 exactly as a signature would.
@@ -30,13 +31,13 @@ history, or for the host-side spelling a caller may keep) is never counted.
   FreeRTOS, ESP-IDF), no thread header (``<thread>``, ``<mutex>``, ...) and no libtracer
   header outside ``libtracer/core/`` in any core header, core source or private header a
   core source reaches, transitively. Such an include counts under the key
-  ``include:<name>``. The pins left today are the std sync policy and the reclamation
-  fences, owned by #3253 (the seam contract) and #3258 (the inline policy). A core source
+  ``include:<name>``. What core blocks, yields, fences or waits with comes from the seam
+  contract (#3253): the header names ``libtracer/platform/<seam>.hpp`` every platform
+  provides (``SEAMS``), which core and the links may include, and only those. A core source
   group that is missing or names no source fails the gate, so it never scans nothing.
-* LINKS/COMMON ISOLATION (#3252). The links/common module is held the same way, with core as
-  the one libtracer module it may include besides itself: its headers, the sources of its
-  groups and every private header they reach. Its pins are the socket and thread headers
-  the platform seams take over, owned by #3253 and #3258.
+* LINKS/COMMON ISOLATION (#3252). The links/common module is held the same way, with core and
+  the seams as what it may include besides itself: its headers, the sources of its groups and
+  every private header they reach.
 
 Usage::
 
@@ -55,7 +56,8 @@ from typing import NamedTuple
 
 ROOT = Path(__file__).resolve().parent.parent
 BASELINE = ROOT / "tools" / "public_std_baseline.json"
-SCAN_ROOTS = ("cpp/core/include/libtracer", "cpp/links/common/include/libtracer")
+SCAN_ROOTS = ("cpp/core/include/libtracer", "cpp/links/common/include/libtracer",
+              "cpp/platform/*/include/libtracer", "cpp/platform/blocks/*/include/libtracer")
 SOURCE_LIST = "cpp/core/cmake/libtracer_sources.cmake"
 
 
@@ -77,9 +79,13 @@ MODULES = (
              ("LINKS_COMMON", "SELF_HEAL_LINKS"), ("core", "common")),
 )
 
+# The seam contract (#3253): the header names every platform provides under
+# `libtracer/platform/`, the one platform spelling core and the links may include.
+SEAMS = ("sync", "thread_id", "socket", "wait", "bus", "crypto")
+
 # What a module never includes (#3251, #3252): platform and thread headers, and any libtracer
-# header outside the modules it may include. Checked on the raw `#include` line, so a comment
-# never counts.
+# header outside the modules it may include and the seams. Checked on the raw `#include` line,
+# so a comment never counts.
 PLATFORM_OR_THREAD = (
     r"^(?:sys/|linux/|netinet/|arpa/|net/|lwip/|freertos/|FreeRTOS|esp_|driver/|hal/|soc/)"
     r"|^(?:unistd|pthread|poll|fcntl|signal|sched|termios|netdb)\.h$"
@@ -90,7 +96,9 @@ PLATFORM_OR_THREAD = (
 def forbidden(module: module_t) -> re.Pattern[str]:
     """@brief The includes @p module may not make."""
     own = "".join(f"(?!{m}/)" for m in module.allowed)
-    return re.compile(PLATFORM_OR_THREAD + r"|^libtracer/" + own + r"(?!config_override\.hpp$)")
+    seams = r"(?!platform/(?:" + "|".join(SEAMS) + r")\.hpp$)"
+    return re.compile(PLATFORM_OR_THREAD + r"|^libtracer/" + own + seams
+                      + r"(?!config_override\.hpp$)")
 
 
 FORBIDDEN_INCLUDE = forbidden(MODULES[0])
@@ -161,7 +169,7 @@ def scan_text(text: str) -> list[tuple[int, str, str]]:
 def scan_tree(root: Path = ROOT) -> dict[str, list[tuple[int, str, str]]]:
     """@brief Every installed header's hits, keyed by its repo-relative path."""
     found = {}
-    for path in sorted(p for r in SCAN_ROOTS for p in (root / r).rglob("*")):
+    for path in sorted(p for r in SCAN_ROOTS for d in root.glob(r) for p in d.rglob("*")):
         if path.suffix not in (".h", ".hpp") or not path.is_file():
             continue
         hits = scan_text(path.read_text(encoding="utf-8"))

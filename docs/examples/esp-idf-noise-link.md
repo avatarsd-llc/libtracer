@@ -14,8 +14,8 @@ trips.
   The module is header-only, so an image without the option compiles none of it.
 - **The application sizes mbedTLS's key-slot table.** `main/psa_slots.h` is passed as
   `MBEDTLS_USER_CONFIG_FILE` from the project `CMakeLists.txt`. The rule is 6 slots per Noise
-  link, so these two links need 12, each 32 B. Without static slots `security_noise_psa.hpp`
-  refuses to build.
+  link, so these two links need 12, each 32 B. Without static slots the psa-crypto backend
+  (`libtracer/platform/crypto.hpp`) refuses to build.
 - **The library holds no key, no entropy and no clock.** The host type gives it the key store
   (`resolve_psk`), the random source (`ephemeral`, PSA's, backed by the hardware RNG) and the
   initiator counter (`next_counter`, a `noise::boot_counter_t`). The clock reaches the links as

@@ -40,14 +40,12 @@
 #include <atomic>
 #include <chrono>
 #include <concepts>
-#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <functional>
 #include <memory>
-#include <mutex>
 #include <new>
 #include <optional>
 #include <span>
@@ -78,6 +76,7 @@
 #include "libtracer/core/vertex_handle.hpp"
 #include "libtracer/core/vertex_stripe.hpp"
 #include "libtracer/core/view.hpp"
+#include "libtracer/platform/sync.hpp"
 
 namespace tr::graph {
 

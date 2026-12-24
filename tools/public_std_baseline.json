@@ -23,42 +23,10 @@
       "vector": 2
     }
   },
-  "cpp/core/include/libtracer/core/fwd_router.hpp": {
-    "owner": "#3253 (seam contract): the std sync policy moves behind the platform's sync seam; #3258 adds the inline policy",
-    "counts": {
-      "include:condition_variable": 1,
-      "include:mutex": 1
-    }
-  },
-  "cpp/core/include/libtracer/core/graph.hpp": {
-    "owner": "#3253 (seam contract): the std sync policy moves behind the platform's sync seam; #3258 adds the inline policy",
-    "counts": {
-      "include:mutex": 1,
-      "include:shared_mutex": 1
-    }
-  },
-  "cpp/core/include/libtracer/core/guard_mutex.hpp": {
-    "owner": "#3253 (seam contract): the std sync policy moves behind the platform's sync seam; #3258 adds the inline policy",
-    "counts": {
-      "include:thread": 1
-    }
-  },
   "cpp/core/include/libtracer/core/key_view.hpp": {
     "owner": "#1781 step 3: split_levels removed; for_each_level is the allocation-free form",
     "counts": {
       "vector": 1
-    }
-  },
-  "cpp/core/include/libtracer/core/link_index.hpp": {
-    "owner": "#3253 (seam contract): the std sync policy moves behind the platform's sync seam; #3258 adds the inline policy",
-    "counts": {
-      "include:mutex": 1
-    }
-  },
-  "cpp/core/include/libtracer/core/lkv_slot.hpp": {
-    "owner": "#3253 (seam contract): the std sync policy moves behind the platform's sync seam; #3258 adds the inline policy",
-    "counts": {
-      "include:thread": 1
     }
   },
   "cpp/core/include/libtracer/core/mem_heap.hpp": {
@@ -68,43 +36,16 @@
       "vector": 3
     }
   },
-  "cpp/core/include/libtracer/core/mem_source_sync.hpp": {
-    "owner": "#3253 (seam contract): the std sync policy moves behind the platform's sync seam; #3258 adds the inline policy",
-    "counts": {
-      "include:mutex": 1
-    }
-  },
   "cpp/core/include/libtracer/core/packed_path.hpp": {
     "owner": "#1781 step 3 (contract): removed once callers use the core-array form added in step 1",
     "counts": {
       "vector": 3
     }
   },
-  "cpp/core/include/libtracer/core/park.hpp": {
-    "owner": "#3253 (seam contract): the std sync policy moves behind the platform's sync seam; #3258 adds the inline policy",
-    "counts": {
-      "include:condition_variable": 1,
-      "include:mutex": 1
-    }
-  },
   "cpp/core/include/libtracer/core/path_element.hpp": {
     "owner": "#1781 step 3 (contract): removed once callers use the core-array form added in step 1",
     "counts": {
       "vector": 1
-    }
-  },
-  "cpp/core/include/libtracer/core/qsbr.hpp": {
-    "owner": "#3253 (seam contract): the reclamation fence and the single-thread probe come from the platform",
-    "counts": {
-      "include:linux/membarrier.h": 1,
-      "include:sys/syscall.h": 1,
-      "include:unistd.h": 1
-    }
-  },
-  "cpp/core/include/libtracer/core/receiver_slot.hpp": {
-    "owner": "#3253 (seam contract): the std sync policy moves behind the platform's sync seam; #3258 adds the inline policy",
-    "counts": {
-      "include:mutex": 1
     }
   },
   "cpp/core/include/libtracer/core/rope.hpp": {
@@ -117,26 +58,6 @@
     "owner": "#1781 step 2: the ACE merge and parse/encode staging move onto core tables; step 3 removes the vector forms",
     "counts": {
       "vector": 2
-    }
-  },
-  "cpp/core/include/libtracer/core/segment.hpp": {
-    "owner": "#3253 (seam contract): the reclamation fence and the single-thread probe come from the platform",
-    "counts": {
-      "include:sys/single_threaded.h": 1
-    }
-  },
-  "cpp/core/include/libtracer/core/sink_slot.hpp": {
-    "owner": "#3253 (seam contract): the std sync policy moves behind the platform's sync seam; #3258 adds the inline policy",
-    "counts": {
-      "include:thread": 1
-    }
-  },
-  "cpp/core/include/libtracer/core/sync.hpp": {
-    "owner": "#3253 (seam contract): the std sync policy moves behind the platform's sync seam; #3258 adds the inline policy",
-    "counts": {
-      "include:condition_variable": 1,
-      "include:mutex": 1,
-      "include:shared_mutex": 1
     }
   },
   "cpp/core/include/libtracer/core/tlv_emit.hpp": {
@@ -152,65 +73,15 @@
     }
   },
   "cpp/core/include/libtracer/core/vertex.hpp": {
-    "owner": "#1781 step 2: ACE storage, app-field snapshot and edge_sources move onto core tables; #1885: the snapshot_edges overflow buffer; includes: #3253 (seam contract): the std sync policy moves behind the platform's sync seam; #3258 adds the inline policy",
+    "owner": "#1781 step 2: ACE storage, app-field snapshot and edge_sources move onto core tables; #1885: the snapshot_edges overflow buffer",
     "counts": {
-      "include:condition_variable": 1,
-      "include:mutex": 1,
       "vector": 4
-    }
-  },
-  "cpp/core/include/libtracer/core/vertex_stripe.hpp": {
-    "owner": "#3253 (seam contract): the std sync policy moves behind the platform's sync seam; #3258 adds the inline policy",
-    "counts": {
-      "include:condition_variable": 1,
-      "include:mutex": 1
-    }
-  },
-  "cpp/core/src/graph.cpp": {
-    "owner": "#3253 (seam contract): the std sync policy moves behind the platform's sync seam; #3258 adds the inline policy",
-    "counts": {
-      "include:mutex": 1
-    }
-  },
-  "cpp/core/src/graph_fields.cpp": {
-    "owner": "#3253 (seam contract): the std sync policy moves behind the platform's sync seam; #3258 adds the inline policy",
-    "counts": {
-      "include:mutex": 1,
-      "include:shared_mutex": 1
     }
   },
   "cpp/links/common/include/libtracer/common/conn_spec.hpp": {
     "owner": "#1781 step 2: the SPEC staging moves to bytes_t; step 3 removes the vector bytes()",
     "counts": {
       "vector": 4
-    }
-  },
-  "cpp/links/common/include/libtracer/common/frame_ingress.hpp": {
-    "owner": "#3253 (seam contract): the socket read comes from the platform's socket seam",
-    "counts": {
-      "include:sys/socket.h": 1,
-      "include:sys/uio.h": 1
-    }
-  },
-  "cpp/links/common/include/libtracer/common/self_heal_link.hpp": {
-    "owner": "#3253 (seam contract): the std sync policy moves behind the platform's sync seam; #3258 adds the inline policy; thread_id is the platform's execution seam",
-    "counts": {
-      "include:libtracer/thread_id.hpp": 1,
-      "include:mutex": 1
-    }
-  },
-  "cpp/links/common/include/libtracer/common/transport_vertex.hpp": {
-    "owner": "#3253 (seam contract): the std sync policy moves behind the platform's sync seam; #3258 adds the inline policy; thread_id is the platform's execution seam",
-    "counts": {
-      "include:condition_variable": 1,
-      "include:libtracer/thread_id.hpp": 1,
-      "include:mutex": 1
-    }
-  },
-  "cpp/links/common/src/transport_vertex.cpp": {
-    "owner": "#3253 (seam contract): the std sync policy moves behind the platform's sync seam; #3258 adds the inline policy",
-    "counts": {
-      "include:thread": 1
     }
   }
 }

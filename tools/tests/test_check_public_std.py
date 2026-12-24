@@ -111,6 +111,16 @@ class CoreIsolationTest(unittest.TestCase):
                 "#include <libtracer/config_override.hpp>\n// #include <thread>\n")
         self.assertEqual(_includes(text), [])
 
+    def test_the_seam_headers_are_allowed_and_nothing_else_under_platform(self):
+        # The seam contract (#3253): core and the links include the platform's seams by these
+        # header names; a block's own header, or a system header, stays forbidden.
+        seams = "".join(f'#include "libtracer/platform/{s}.hpp"\n' for s in gate.SEAMS)
+        self.assertEqual(_includes(seams), [])
+        self.assertEqual(_includes('#include "libtracer/platform/posix_endpoint.hpp"\n'
+                                   '#include <libtracer/platform/sync_extra.hpp>\n'),
+                         ["include:libtracer/platform/posix_endpoint.hpp",
+                          "include:libtracer/platform/sync_extra.hpp"])
+
     def test_a_new_forbidden_include_in_core_fails_the_gate(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)

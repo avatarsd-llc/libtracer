@@ -77,6 +77,7 @@ on:
       # (#1479). Enrolling a path this job cannot measure is worse than not enrolling it.
       - 'cpp/core/**'
       - 'cpp/links/common/**'
+      - 'cpp/platform/**'
       - 'cpp/bench/**'
       - 'docs/methodology.md'
       - '.github/workflows/perf*.yml'
@@ -84,6 +85,7 @@ on:
     paths:
       - 'cpp/core/**'
       - 'cpp/links/common/**'
+      - 'cpp/platform/**'
       - 'cpp/bench/**'
       - 'docs/methodology.md'
       - '.github/workflows/perf*.yml'

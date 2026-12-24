@@ -26,11 +26,9 @@
 #include <expected>
 #include <functional>
 #include <memory>
-#include <mutex>
 #include <new>
 #include <optional>
 #include <set>
-#include <shared_mutex>
 #include <span>
 #include <string>
 #include <string_view>
@@ -61,6 +59,7 @@
 #include "libtracer/core/vertex.hpp"
 #include "libtracer/core/vertex_handle.hpp"
 #include "libtracer/core/view.hpp"
+#include "libtracer/platform/sync.hpp"
 
 namespace tr::wire {
 class tlv_node_t;  // fwd-decl: the child factory takes a `const tlv_node_t*` config (no L2

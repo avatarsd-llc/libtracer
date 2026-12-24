@@ -46,8 +46,9 @@
 #include <atomic>
 #include <cstdint>
 #include <optional>
-#include <thread>
 #include <type_traits>
+
+#include "libtracer/platform/sync.hpp"
 
 namespace tr {
 
@@ -174,8 +175,8 @@ class sink_slot_t {
         std::uint32_t reads) const noexcept {
         for (std::uint32_t i = 0; i < reads; ++i) {
             const std::uint32_t before = gen_.load(std::memory_order_acquire);
-            if ((i & 63U) == 63U) std::this_thread::yield();  // let a preempted publisher run
-            if ((before & 1U) != 0U) continue;                // a publish is in flight
+            if ((i & 63U) == 63U) yield_thread();  // let a preempted publisher run
+            if ((before & 1U) != 0U) continue;     // a publish is in flight
             const Fn fn = fn_.load(std::memory_order_relaxed);
             void* const ctx = ctx_.load(std::memory_order_relaxed);
             std::atomic_thread_fence(std::memory_order_acquire);

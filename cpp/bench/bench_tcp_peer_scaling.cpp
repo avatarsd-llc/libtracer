@@ -6,10 +6,10 @@
  * SPDX-License-Identifier: Apache-2.0
  * SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
  *
- * `slot_server_t::run` (`cpp/core/src/posix_endpoint.cpp`, the poll loop the tcp
- * and ws servers have shared since #871) is one thread that, per wakeup,
- * rebuilds a `pollfd` vector over every live session **under `peers_m_`** and calls `::poll`
- * on all of them. Three costs hide in that sentence and they are independent:
+ * `slot_server_t::run` (`cpp/platform/blocks/posix-sockets/src/posix_endpoint.cpp`, the poll loop
+ * the tcp and ws servers have shared since #871) is one thread that, per wakeup, rebuilds a
+ * `pollfd` vector over every live session **under `peers_m_`** and calls `::poll` on all of them.
+ * Three costs hide in that sentence and they are independent:
  *
  *  1. **One thread** serves accept and every peer, so a 24-core host runs the transport on one
  * core.
@@ -31,7 +31,7 @@
  * CONNECTED-BUT-SILENT peers sweeps. Idle peers are raw `::connect`ed sockets: no dialer thread,
  * no client CPU, no frames. The server treats them as live sessions regardless — it has no
  * handshake, so a peer is in the poll set the moment it is accepted
- * (`slot_server_t::accept_peer`, `cpp/core/src/posix_endpoint.cpp`).
+ * (`slot_server_t::accept_peer`, `cpp/platform/blocks/posix-sockets/src/posix_endpoint.cpp`).
  *
  * Therefore **every nanosecond this arm loses is scanning overhead**, limits 2 and 3, with the
  * work held exactly constant. If the active peer's rate is flat across the sweep, those two

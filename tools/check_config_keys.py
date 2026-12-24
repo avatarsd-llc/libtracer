@@ -79,7 +79,8 @@ PAGE = ROOT / "docs" / "modules" / "connection-config.md"
 # and the universal-key parse; the header tree is scanned too so a reader that
 # moves into a header does not silently leave the gate's field of view.
 SOURCE_DIRS = (ROOT / "cpp" / "core" / "src", ROOT / "cpp" / "core" / "include",
-               ROOT / "cpp" / "links" / "common" / "src", ROOT / "cpp" / "links" / "common" / "include")
+               ROOT / "cpp" / "links" / "common" / "src", ROOT / "cpp" / "links" / "common" / "include",
+               ROOT / "cpp" / "platform")
 SOURCE_SUFFIXES = (".cpp", ".hpp")
 
 # The reader's own header declares the accessors; it reads no keys of its own.

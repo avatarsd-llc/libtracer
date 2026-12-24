@@ -167,7 +167,7 @@ The PSA backend needs three things from the mbedTLS build:
   heap. ESP-IDF's port sets it.
 - `MBEDTLS_PSA_STATIC_KEY_SLOTS` without `MBEDTLS_PSA_KEY_STORE_DYNAMIC` (mbedTLS 3.6.1 and
   later), or every key import allocates, a first message's handshake key included.
-  `security_noise_psa.hpp` refuses to build without it.
+  the psa-crypto backend (`libtracer/platform/crypto.hpp`) refuses to build without it.
 - A slot table sized by the app, because every PSA user in the image shares it. The rule:
 
   | setting | at least |

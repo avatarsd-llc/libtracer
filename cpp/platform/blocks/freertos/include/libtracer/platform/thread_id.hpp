@@ -1,7 +1,7 @@
 /**
  * @file
- * @brief `tr::detail::thread_id_t` — the current execution context's identity, on every
- *        supported target INCLUDING a bare RTOS task
+ * @brief `tr::detail::thread_id_t` on FreeRTOS: the running task's identity, valid in a bare
+ *        RTOS task as well as a pthread-created one
  * ([#1532](https://github.com/avatarsd-llc/libtracer/issues/1532)).
  *
  * SPDX-License-Identifier: Apache-2.0
@@ -36,9 +36,10 @@
  *
  * @section how What this answers instead
  *
- * `xTaskGetCurrentTaskHandle()` on ESP-IDF — always valid, never allocates, never asserts, and
- * correct for pthread-created and native tasks alike, since an `esp_pthread_t` is a wrapper
- * around exactly that handle. `std::this_thread::get_id()` everywhere else.
+ * `xTaskGetCurrentTaskHandle()` — always valid, never allocates, never asserts, and correct for
+ * pthread-created and native tasks alike, since an `esp_pthread_t` is a wrapper around exactly
+ * that handle. This is the FreeRTOS block's `thread_id` seam (#3253); a hosted platform's
+ * answers `std::this_thread::get_id()`.
  *
  * **The sentinel and every live value are distinguishable, by construction.** That is the
  * property the ESP-IDF failure mode above turned on, so it is stated as an invariant rather
@@ -49,16 +50,10 @@
  */
 #pragma once
 
-#if defined(ESP_PLATFORM)
 #include "freertos/FreeRTOS.h"  // IWYU pragma: keep — ordering: FreeRTOS.h before task.h
 #include "freertos/task.h"
-#else
-#include <thread>
-#endif
 
 namespace tr::detail {
-
-#if defined(ESP_PLATFORM)
 
 /** @brief The FreeRTOS task handle of the running task, as an opaque identity. */
 using thread_id_t = void*;
@@ -78,17 +73,6 @@ inline char pre_scheduler = 0;
     void* const handle = static_cast<void*>(xTaskGetCurrentTaskHandle());
     return handle != nullptr ? handle : static_cast<void*>(&thread_id_impl::pre_scheduler);
 }
-
-#else
-
-/** @brief The hosted identity: `std::thread::id`. */
-using thread_id_t = std::thread::id;
-
-/** @brief The running context's identity. Never equal to @ref unowned_thread_id — a running
- *         thread's `std::thread::id` is never the default-constructed one. */
-[[nodiscard]] inline thread_id_t this_thread_id() noexcept { return std::this_thread::get_id(); }
-
-#endif
 
 /** @brief The "nobody owns it" value a stamp is cleared to. Distinct from every value
  *         @ref this_thread_id can answer. */

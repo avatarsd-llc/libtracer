@@ -17,7 +17,13 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "docs" / "modules" / "file-map.md"
-HEADER_GLOBS = ("cpp/core/include/libtracer/core/*.hpp", "cpp/links/common/include/libtracer/common/*.hpp", "cpp/core/include/libtracer/*.hpp", "cpp/backends/*/include/libtracer/*.hpp")
+HEADER_GLOBS = ("cpp/core/include/libtracer/core/*.hpp", "cpp/links/common/include/libtracer/common/*.hpp",
+                "cpp/core/include/libtracer/*.hpp", "cpp/backends/*/include/libtracer/*.hpp",
+                "cpp/platform/*/include/libtracer/platform/*.hpp",
+                "cpp/platform/blocks/*/include/libtracer/platform/*.hpp")
+# A platform header is named in PAGES by its folder under cpp/platform (#3253): every platform
+# answers the same seam header names, so a file name alone names several headers there.
+PLATFORM = "cpp/platform/"
 BLOB = "https://github.com/avatarsd-llc/libtracer/blob/main/"
 
 # Module page (under docs/modules/) -> the public headers it owns. Every public header
@@ -52,12 +58,12 @@ PAGES = {
         "graph.hpp", "vertex.hpp", "vertex_handle.hpp", "value.hpp", "hook.hpp", "app_fields.hpp",
         "function_ref.hpp", "subscriber.hpp", "subscription_selector.hpp",
         "vertex_stripe.hpp", "lkv_slot.hpp", "edge_pin.hpp", "qsbr.hpp", "link_id.hpp",
-        "link_index.hpp", "thread_id.hpp", "seq_latch.hpp", "path_object.hpp",
+        "link_index.hpp", "seq_latch.hpp", "path_object.hpp",
     ],
     "security-acl.md": ["security_acl.hpp", "acl_ace.hpp"],
     "security-noise.md": [
-        "security_noise.hpp", "security_noise_crypto.hpp", "security_noise_openssl.hpp",
-        "security_noise_sodium.hpp", "security_noise_psa.hpp", "transport_noise.hpp",
+        "security_noise.hpp", "security_noise_crypto.hpp", "transport_noise.hpp",
+        "blocks/openssl/crypto.hpp", "blocks/sodium/crypto.hpp", "blocks/psa-crypto/crypto.hpp",
     ],
     "fwd-router.md": [
         "fwd_router.hpp", "fwd_frame_view.hpp", "op_resolve.hpp",
@@ -68,10 +74,15 @@ PAGES = {
         "transport.hpp", "peer_handle.hpp", "link_kind.hpp", "loopback.hpp",
         "transport_udp.hpp", "transport_tcp.hpp", "transport_ws.hpp", "http_responder.hpp", "ws.hpp", "ws_http.hpp", "ws_assembler.hpp", "ws_framing.hpp",
         "frame_ingress.hpp", "transport_quic.hpp",
-        "transport_webtransport.hpp", "posix_endpoint.hpp", "wait.hpp", "iov_table.hpp", "egress.hpp",
+        "transport_webtransport.hpp", "blocks/posix-sockets/posix_endpoint.hpp", "iov_table.hpp",
+        "egress.hpp",
         "park.hpp",
         "receiver_slot.hpp", "self_heal_link.hpp", "builtin_transports.hpp",
         "transport_factory.hpp", "static_thread.hpp",
+    ],
+    "platform.md": [
+        "blocks/std/sync.hpp", "linux/thread_id.hpp", "blocks/freertos/thread_id.hpp",
+        "blocks/posix-sockets/socket.hpp", "blocks/posix-sockets/wait.hpp",
     ],
     "connection-config.md": ["conn_spec.hpp", "config_reader.hpp", "tls_profile.hpp"],
     "can.md": [
@@ -95,6 +106,15 @@ def brief_of(path):
     return re.sub(r"%(?=\w)", "", text).replace("|", "\\|")
 
 
+def key_of(path):
+    """The name PAGES gives a header: its file name, or for a platform header its folder under
+    cpp/platform and its file name (`blocks/std/sync.hpp`)."""
+    rel = path.relative_to(ROOT).as_posix()
+    if rel.startswith(PLATFORM):
+        return rel[len(PLATFORM):].split("/include/")[0] + "/" + path.name
+    return path.name
+
+
 def render():
     """Return the full page as a string, or raise ValueError listing every problem."""
     headers = sorted(p for g in HEADER_GLOBS for p in ROOT.glob(g))
@@ -108,9 +128,9 @@ def render():
             page_of[name] = page
     by_name = {}
     for h in headers:
-        if h.name in by_name:
-            errors.append(f"{h.name}: two public headers share this name")
-        by_name[h.name] = h
+        if key_of(h) in by_name:
+            errors.append(f"{key_of(h)}: two public headers share this name")
+        by_name[key_of(h)] = h
     errors += [f"{n}: public header with no row in PAGES" for n in sorted(set(by_name) - set(page_of))]
     errors += [f"{n}: in PAGES but no such public header" for n in sorted(set(page_of) - set(by_name))]
     rows = []
@@ -121,7 +141,7 @@ def render():
             errors.append(str(e))
             continue
         rel = h.relative_to(ROOT).as_posix()
-        page = page_of.get(h.name)
+        page = page_of.get(key_of(h))
         if page:
             rows.append(f"| [`{rel}`]({BLOB}{rel}) | [{page[:-3]}]({page}) | {brief} |")
     if errors:

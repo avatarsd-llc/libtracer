@@ -27,6 +27,7 @@ on:
       - .github/workflows/capability-matrix.yml
       - cpp/core/src/**
       - cpp/links/common/src/**
+      - cpp/platform/**
       - cpp/core/tests/**
       - cpp/links/common/tests/**
       - conformance/vectors/**

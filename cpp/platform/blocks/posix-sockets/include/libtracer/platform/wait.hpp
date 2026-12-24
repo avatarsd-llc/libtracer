@@ -13,14 +13,15 @@
  * timeout. It blocks until a socket is ready or @ref tr::net::wait_module_t::stop wakes it,
  * so a quiet node wakes 0 times a second, and the library reads no clock to wait.
  *
- * The adapter is the build's, picked by which translation unit compiles (ADR-0071, never an
- * in-source `#ifdef`):
+ * This is the `wait` seam (#3253), `libtracer/platform/wait.hpp`, as the posix-sockets block
+ * declares it for every adapter over socket descriptors. The adapter is the platform's, picked
+ * by which translation unit compiles (ADR-0071, never an in-source `#ifdef`):
  *
- * | Target | TU | Wait | Wake |
+ * | Target | TU (block) | Wait | Wake |
  * | --- | --- | --- | --- |
- * | Linux host | `wait_epoll.cpp` | one `epoll` set, level-triggered | an `eventfd` |
- * | lwIP sockets (ESP-IDF chip) | `wait_poll.cpp` | `select(2)` over the registered sockets | a
- * loopback datagram socket |
+ * | Linux host | `wait_epoll.cpp` (epoll) | one `epoll` set, level-triggered | an `eventfd` |
+ * | lwIP sockets (ESP-IDF chip) | `wait_poll.cpp` (lwip-sockets) | `select(2)` over the
+ * registered sockets | a loopback datagram socket |
  *
  * Both run one conformance suite (`wait_module_test`). The lwIP-callback adapter of ADR-0087
  * §3, where a callback only hands a buffer over and rings the app's task, is #2148's.
