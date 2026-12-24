@@ -71,4 +71,7 @@ void spelling_arms(table_t& out);
 /** @brief The acknowledged field-write arms of #3284 (bench_field_write_arms.cpp). */
 void field_write_arms(table_t& out);
 
+/** @brief The Noise NNpsk0-over-UDP arms of #2064 (bench_noise_arms.cpp). */
+void noise_arms(table_t& out);
+
 }  // namespace tr::bench

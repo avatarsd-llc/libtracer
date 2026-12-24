@@ -23,6 +23,7 @@ constexpr tr::bench::arm_set_fn kArmSets[] = {
     &tr::bench::delivery_arms,
     &tr::bench::spelling_arms,
     &tr::bench::field_write_arms,
+    &tr::bench::noise_arms,
 };
 
 }  // namespace
