@@ -251,6 +251,16 @@ Every read, write and await resolves against the **local** DAG using a **path ha
 - Know anything about the network beyond the routes it addresses.
 - Use a different call for local versus remote. `read("/sensor/temp")` and `read("/net/can0/sensor/temp")` are the same call.
 
+### A write needs no heap
+
+A local write can run with no heap and no pool on its hot path. A `retention_t::NONE` vertex
+whose subscribers are callbacks, written by handle through one long-lived borrowed segment over
+the caller's buffer, draws no block per write: the relay delivers from the writer's stack and
+keeps nothing. A retaining target subscriber costs one block per write, and it breaks the
+pattern's buffer reuse, because it holds the caller's bytes by reference rather than copying
+them. The steps and that caveat are
+in the graph module's [zero-block local write](../modules/graph.md#the-zero-block-local-write).
+
 ### Runtime vertex registration
 
 A path handle does **not** have to be known at init. Registration is a normal runtime operation: registering a new vertex returns a handle valid for the lifetime of that vertex. This is what lets a scanner register a 1-Wire or Modbus device, or a transport accept a hot-plugged CAN or Zigbee node, **after** the node has booted — the discovered path is registered when the device appears, and reads and writes use the returned handle thereafter. In-band creation — a `SPEC` write to a creator endpoint ([ADR-0059](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0059-creator-endpoint-creation-and-removal-are-writes-to-a-vertex.md), superseding the `:children[]` creation-field spelling of [ADR-0017](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0017-in-band-vertex-creation-controller-orchestration.md)) — is the wire-side form of the same operation; for a connection that endpoint is `/net/<module>/conn`.
