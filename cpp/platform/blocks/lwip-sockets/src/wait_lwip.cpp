@@ -80,15 +80,17 @@ constexpr std::size_t kSockets = NUM_SOCKETS;
 constexpr std::size_t kPendingWords = (kSockets + 31U) / 32U;
 
 /** @brief Each socket index's module while it is attached, else null: what @ref on_event
- *         rings. Written under the core lock (attach) or before the source leaves the list
- *         (disarm); read by @ref on_event . */
+ *         rings. Written under the module's lock, by attach once the source is listed and by
+ *         disarm as it unlists it; read by @ref on_event , under lwIP's core, and the module's
+ *         destructor waits that out. */
 std::array<std::atomic<wait_module_t*>, kSockets> g_owner{};
 /** @brief Each socket index's pending bit: set by @ref on_event (and by a change that wants
  *         the driver to look again), taken by the pass that fires the socket. */
 std::array<std::atomic<std::uint32_t>, kPendingWords> g_pending{};
 /** @brief What each socket index's source waits on, @ref kWantsRead | @ref kWantsWrite : an
  *         event the source does not wait on (an ACK freeing send room while no write is
- *         armed, the common case after every send) marks the socket but rings nobody. */
+ *         armed, the common case after every send) neither marks the socket nor rings; 0
+ *         while no source is attached at the index. */
 std::array<std::atomic<std::uint8_t>, kSockets> g_wants{};
 /** @brief @ref g_wants : reads. */
 constexpr std::uint8_t kWantsRead = 1;
@@ -180,8 +182,12 @@ std::uint8_t ready_of(const wait_source_t& s, int fd, std::uint8_t i) noexcept {
 void on_event(netconn* conn, netconn_evt evt, u16_t len) {
     g_lwip_event.load(std::memory_order_acquire)(conn, evt, len);
     if (conn == nullptr || evt == NETCONN_EVT_RCVMINUS || evt == NETCONN_EVT_SENDMINUS) return;
-    const int i = conn->callback_arg.socket;  // below zero until an accept names the socket
-    if (i < 0 || static_cast<std::size_t>(i) >= kSockets) return;
+    // lwIP names the socket by its descriptor, LWIP_SOCKET_OFFSET past its index (ESP-IDF:
+    // FD_SETSIZE - CONFIG_LWIP_MAX_SOCKETS), and by a negative count until an accept names it.
+    const int fd = conn->callback_arg.socket;
+    if (fd < 0) return;
+    const int i = index_of(fd);
+    if (i < 0) return;
     // Read after lwIP raised its mark, against interest_moved's record then mark (seq_cst):
     // either this sees the new interest, or that change's pass reads the mark.
     const std::uint8_t wants = g_wants[static_cast<std::size_t>(i)].load();
@@ -269,8 +275,10 @@ void wait_module_t::disarm(wait_source_t& s) noexcept {
     else
         link_of(*at).store(after, std::memory_order_relaxed);
     s.attached.store(false, std::memory_order_relaxed);
-    if (const int i = index_of(s.fd.load(std::memory_order_relaxed)); i >= 0)
+    if (const int i = index_of(s.fd.load(std::memory_order_relaxed)); i >= 0) {
         g_owner[static_cast<std::size_t>(i)].store(nullptr);
+        g_wants[static_cast<std::size_t>(i)].store(0);
+    }
     gen_.fetch_add(1);  // seq_cst: the other half of fire_marked's handshake
 }
 
