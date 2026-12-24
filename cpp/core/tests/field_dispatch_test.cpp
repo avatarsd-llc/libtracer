@@ -20,6 +20,7 @@
  * docs/reference/05-protocol-tlvs.md in full, including the `:`-field control surface).
  */
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -582,6 +583,71 @@ void test_subscribe_wire_requires_link() {
 
 }  // namespace
 
+/**
+ * @brief No field door keeps a view of the value it is handed (#3297).
+ *
+ * The terminus lends a field write its payload's own bytes for the call, so a door that
+ * stores must copy what it stores. Each write here hands a door a view of bytes the test
+ * owns and then scribbles over: the test's own reference must be the segment's only one
+ * after the call, and what each door stored must read back as written.
+ */
+void test_field_doors_keep_no_view_of_the_value() {
+    std::printf("no field door keeps a view of the value it is handed (#3297):\n");
+    graph_t g;
+    const vertex_handle_t v = g.register_vertex(path_t("/dev"), role_t::STORED_VALUE);
+    (void)g.register_vertex(path_t("/sink_a"), role_t::STORED_VALUE);
+    (void)g.register_vertex(path_t("/sink_b"), role_t::STORED_VALUE);
+    std::vector<app_field_t> table;
+    table.push_back(app_field_t{.name = "kp", .access = app_access_t::RW});
+    check(g.set_policy(v, {.app_fields = std::move(table)}).has_value(),
+          "the vertex declares :settings.app.kp");
+    const auto bytes_of = [](const tr::view::view_t& view) {
+        const std::span<const std::byte> b = view.bytes();
+        return std::vector<std::byte>(b.begin(), b.end());
+    };
+    std::vector<std::byte> spec;
+    tr::wire::emit_name(spec, "type");
+    tr::wire::emit_name(spec, "stored_value");
+    tr::wire::emit_name(spec, "name");
+    tr::wire::emit_name(spec, "made");
+    std::vector<std::byte> spec_tlv;
+    tr::wire::emit_tlv(spec_tlv, tr::wire::type_t::SPEC, tr::wire::opt_t{.pl = true}, spec);
+    std::vector<std::byte> acl_tlv;  // no entries: no restrictions
+    tr::wire::emit_tlv(acl_tlv, tr::wire::type_t::ACL, tr::wire::opt_t{.pl = true}, {});
+    const std::vector<std::byte> setting =
+        bytes_of(make_value({0x02, 0x00, 0x02, 0x00, 0x2A, 0x00}));
+    const std::vector<std::byte> sub_a = bytes_of(subscriber_tlv("sink_a"));
+    const std::vector<std::byte> sub_b = bytes_of(subscriber_tlv("sink_b"));
+    struct write_t {
+        const char* what;
+        field_path_t field;
+        const std::vector<std::byte>* bytes;
+    };
+    const write_t writes[] = {
+        {":settings.app.kp", fp("settings", sel_t::BARE, {"app", "kp"}), &setting},
+        {":acl", fp("acl", sel_t::BARE), &acl_tlv},
+        {":subscribers[]", fp("subscribers", sel_t::APPEND), &sub_a},
+        {":subscribers[0]", fp("subscribers", sel_t::SLOT), &sub_b},
+        {":children[]", fp("children", sel_t::APPEND), &spec_tlv},
+    };
+    for (const write_t& w : writes) {
+        std::vector<std::byte> lent = *w.bytes;
+        const tr::view::segment_ptr_t seg = tr::view::borrow_const(lent);
+        expect(write_status(g, v, w.field, tr::view::view_t::over(seg), {}), kOk, w.what);
+        check(seg.get()->refcount.load_acquire() == 1, "... and the door keeps no view of it");
+        std::fill(lent.begin(), lent.end(), std::byte{0xEE});
+    }
+    const auto reads_back = [&](const field_path_t& f, const std::vector<std::byte>& want) {
+        const auto r = g.read(v, f, {});
+        return r && std::ranges::equal((*r)->only().bytes(), want);
+    };
+    check(reads_back(fp("settings", sel_t::BARE, {"app", "kp"}), setting),
+          ":settings.app.kp reads back as written, not as the scribbled bytes");
+    check(reads_back(fp("subscribers", sel_t::SLOT), sub_b),
+          ":subscribers[0] reads back the replacing record, not the scribbled bytes");
+    check(g.find(path_t("/dev/made").key()).has_value(), ":children[] made the child");
+}
+
 int main() {
     std::printf("field dispatch parity (#869)\n");
     test_field_shape_matrix();
@@ -590,5 +656,6 @@ int main() {
     test_append_plus_wildcard_is_refused();
     test_subscribe_wire_requires_return_route();
     test_subscribe_wire_requires_link();
+    test_field_doors_keep_no_view_of_the_value();
     return tr::testing::summary("field_dispatch");
 }

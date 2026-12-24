@@ -121,6 +121,19 @@ class view_node {
     static constexpr bool kBodyOutlivesNode = false;
 
     /**
+     * @brief Nothing to hold to lend this tier's payload (#3297): its links already reference
+     *        the delivery's own segments, so lending costs the caller's frame no storage.
+     */
+    struct lender_t {};
+    /** @brief The trailer-excluded whole TLV lent for the call: a subrope of the delivery's
+     *         own links (refcount, zero copy, no flatten). A payload split across more links
+     *         than a rope holds inline spills its chain into @p rx, the receiving link's own
+     *         source, so the peer that split it pays from its own link's budget. */
+    [[nodiscard]] view::rope_t lend_wire(lender_t& /*lent*/, mem::block_source_t* rx) const {
+        return v_->wire().subrope(0, wire_size(), rx);
+    }
+
+    /**
      * @brief The trailer-excluded whole TLV as a fresh OWNED segment (ADR-0053 ⑤): a multi-link
      *        value is flattened ONCE and adopted — not materialized into the node cache and then
      *        copied a second time by the shared `own_tlv`.

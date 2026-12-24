@@ -18,6 +18,7 @@
  * `inbound_ref_t`, the way the router passes the receiving link's.
  */
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -27,6 +28,8 @@
 
 #include "fwd_frame_builder.hpp"
 #include "libtracer/core/mem_source.hpp"
+#include "libtracer/core/tlv_emit.hpp"
+#include "libtracer/core/tlv_view.hpp"
 #include "libtracer/tracer.hpp"
 #include "test_support.hpp"
 #include "test_values.hpp"
@@ -231,6 +234,65 @@ void test_resolver_passes_the_inbound_source() {
           "  ... with STATUS tr::flow::backpressure");
 }
 
+/**
+ * @brief A rope-tier field write lends its payload as a subrope of the delivery (#3297). Split
+ *        across more links than a rope holds inline, that chain spills into the receiving
+ *        link's own source, never the process-wide table source: the peer that fragmented the
+ *        payload pays from its own link's budget.
+ */
+void test_split_field_write_draws_the_inbound_source() {
+    std::printf("a rope-tier field write split across links spills into the inbound source:\n");
+    counting_source_t tables("test_graph_tables");
+    graph_t g(tables);
+    const vertex_handle_t v = g.register_vertex(path_t("/dev"), role_t::STORED_VALUE);
+    std::vector<tr::graph::app_field_t> table;
+    table.push_back(tr::graph::app_field_t{.name = "kp", .access = tr::graph::app_access_t::RW});
+    check(g.set_policy(v, {.app_fields = std::move(table)}).has_value(),
+          "  (setup: /dev declares :settings.app.kp)");
+    op_resolver_t resolver(g);
+    counting_source_t link("test_link");
+    const tr::graph::inbound_ref_t inbound{"peer", {}, nullptr, nullptr, &link};
+
+    std::vector<std::byte> names;
+    for (const char* n : {"settings", "app", "kp"}) tr::wire::emit_name(names, n);
+    std::vector<std::byte> selector;
+    tr::wire::emit_tlv(selector, tr::wire::type_t::FIELD, tr::wire::opt_t{.pl = true}, names);
+    std::vector<std::byte> payload;
+    tr::wire::emit_tlv(payload, tr::wire::type_t::VALUE, tr::wire::opt_t{},
+                       std::vector<std::byte>(48, std::byte{0x5A}));
+    const std::vector<std::string_view> dst{"dev"};
+    const std::vector<std::string_view> src{"reply-ep"};
+    const auto fwd = tr::testing::b_fwd(fwd_op_t::WRITE, tr::testing::b_path(dst),
+                                        tr::testing::b_path(src), selector, payload);
+    const std::size_t at = fwd.size() - payload.size();  // the payload ends the frame
+
+    // The frame over one segment, its payload cut into `pieces` links of equal length.
+    const auto write_in = [&](std::size_t pieces) {
+        const tr::view::view_t whole = tr::view::view_t::over(tr::view::borrow_const(fwd));
+        tr::view::rope_t frame(tr::mem::heap_source());
+        frame.append(whole.subview(0, at));
+        const std::size_t step = payload.size() / pieces;
+        for (std::size_t i = 0; i < pieces; ++i) {
+            const std::size_t off = at + i * step;
+            frame.append(whole.subview(off, i + 1 == pieces ? fwd.size() - off : step));
+        }
+        const auto view = tr::wire::tlv_view_t::over(std::move(frame));
+        const std::size_t w0 = link.draws;
+        const bool ok = view.has_value() && resolver.resolve(*view, inbound).has_value();
+        return ok ? link.draws - w0 : SIZE_MAX;
+    };
+    check(write_in(2) == 0, "  a payload in two links fits the rope inline and draws nothing");
+    check(write_in(4) > 0, "  a payload in four links spills its chain into the inbound source");
+    const auto kp = g.read(v, [] {
+        field_path_t f;
+        for (const char* n : {"settings", "app", "kp"})
+            (void)f.steps.push_back(field_step_t{.name = n});
+        return f;
+    }());
+    check(kp && std::ranges::equal((*kp)->only().bytes(), payload),
+          "  and the field stores the payload whole");
+}
+
 }  // namespace
 
 int main() {
@@ -238,5 +300,6 @@ int main() {
     test_refused_walk_answers_backpressure();
     test_refused_mid_walk();
     test_resolver_passes_the_inbound_source();
+    test_split_field_write_draws_the_inbound_source();
     return tr::testing::summary("walk_source");
 }

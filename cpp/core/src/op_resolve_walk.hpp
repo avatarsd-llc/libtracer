@@ -34,6 +34,7 @@
 #include <vector>
 
 #include "fwd_reply.hpp"
+#include "graph_fields.hpp"
 #include "libtracer/core/byteorder.hpp"
 #include "libtracer/core/config.hpp"
 #include "libtracer/core/error.hpp"
@@ -159,6 +160,17 @@ struct arena_node {
      *        @ref selector_to_field lets the step names view the arena and copies nothing.
      */
     static constexpr bool kBodyOutlivesNode = true;
+
+    /**
+     * @brief What a field write's caller holds to lend this tier's payload for the call
+     *        (#3297): a segment over the arena span, which views a frame that may own nothing.
+     */
+    using lender_t = lent_bytes_t;
+    /** @brief The trailer-excluded whole TLV lent for the call, through @p lent. One link, so
+     *         no chain to spill: the receiving link's source is not read. */
+    [[nodiscard]] view::rope_t lend_wire(lender_t& lent, mem::block_source_t* /*rx*/) const {
+        return view::rope_t(lent.lend(node().wire));
+    }
 
     /**
      * @brief The trailer-excluded whole TLV as a fresh OWNED segment (the ADR-0041 §2 ownership
@@ -852,8 +864,9 @@ template <class N, class ReplyError>
         // subscriber instead of a local fan-out edge (#136); its stored views
         // (source SUBSCRIBER + return route) are subscription-scoped and keep
         // the ADR-0041 one-copy behavior unconditionally (ADR-0042 §3 applies
-        // to the value store only).
-        const bool remote_sub = !inbound_link.empty() && is_subscribe_append(field) &&
+        // to the value store only). The first two tests are cheap and touch nothing, so they
+        // combine with `&` rather than branch.
+        const bool remote_sub = !inbound_link.empty() & is_subscribe_append(field) &&
                                 payload_node.type() == type_t::SUBSCRIBER;
 
         // The remote-subscribe binding: what it stores for the life of the subscription (the
@@ -941,14 +954,25 @@ template <class N, class ReplyError>
                 v, view::view_t{block, 0, sub_n}, view::view_t{block, sub_n, route_n}, inbound_link,
                 std::move(reverse_route), subject, carried.token, carried.link, &id);
         } else {
-            // The stored written value, by the vertex's copy-or-share hint and the build's
-            // block source (RFC-0022 Amendment 3): copied, ONE inline block holding a
+            // A field write stores no value: the field surface copies what it keeps, so it is
+            // lent the payload's own wire bytes for the call (#3297), with nothing drawn and
+            // nothing copied here. A payload whose opt byte carries trailer bits cannot be
+            // lent, since what a door stores must be trailer-less and the frame's opt byte is
+            // not ours to patch; it takes the copy below, which clears them.
+            //
+            // A value write stores what it is handed, by the vertex's copy-or-share hint and the
+            // build's block source (RFC-0022 Amendment 3): copied, ONE inline block holding a
             // trailer-sliced copy (RFC-0028 §4 — an arriving CRC/TS trailer is NOT stored;
             // stored TLVs are trailer-less at rest, ADR-0035); shared, an ADR-0042 §3 subrope
             // of the frame (refcount, zero copy; multi-link on the rope tier). An empty rope is
             // an allocation failure.
-            const stored_tlv_t value = share_or_copy_tlv(
-                payload_node, frame_view, graph.share_hint(v), graph.value_source(), flat);
+            typename N::lender_t lent;  // empty on the rope tier
+            const stored_tlv_t value =
+                !field.empty() && trailer_less(payload_node)
+                    ? stored_tlv_t{payload_node.lend_wire(lent, link_token.inbound->walk),
+                                   value_ref_t{}}
+                    : share_or_copy_tlv(payload_node, frame_view, graph.share_hint(v),
+                                        graph.value_source(), flat);
             if (value.rope.total_length() == 0) return reply_error(status_t::BACKPRESSURE);
 
             // The arrival link's catalog identity (#1650) rides the token seam the walk already
@@ -1012,7 +1036,8 @@ template <class N, class ReplyError>
     // wait leaves this thread. Blocking here held the receive context of the link the
     // request arrived on, and every frame queued behind it. The READ gate answers first,
     // as on the synchronous arm below.
-    if (await_defer.fn != nullptr && await_defer.deferred != nullptr) {
+    // Two pointer tests, combined with `&` rather than branched on.
+    if ((await_defer.fn != nullptr) & (await_defer.deferred != nullptr)) {
         if (!graph.allows(v, subject, acl_right_t::READ))
             return error_reply(route, status_t::PERMISSION_DENIED, egress);
         const deferred_await_t d{.vertex = v,
