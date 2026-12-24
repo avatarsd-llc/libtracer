@@ -73,7 +73,7 @@ Frames are advertised rope groups; each NAL unit or slice is a lean id-matched f
 A ROS 2 node speaks libtracer transparently through the **`rmw_tracer`** RMW plugin ([ADR-0023](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0023-ros2-binding-via-rmw-tracer.md)). Like `rtsp`, `rmw_tracer` is a binding rather than a catalogued module.
 
 ```
-Rung 2/3  +  cpp/integrations/ros2/rmw_tracer  (RMW_IMPLEMENTATION=rmw_tracer)
+Rung 2/3  +  cpp/platform/linux/ros2/rmw_tracer  (RMW_IMPLEMENTATION=rmw_tracer)
   ROS topic ↔ path · ROS QoS ↔ SUBSCRIBER.delivery_policy · CDR msg = opaque VALUE
   loaned-message API → zero-copy take
   + discovery_mdns (topic/graph discovery) + executor_c (vertex compute)

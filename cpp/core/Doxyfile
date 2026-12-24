@@ -37,7 +37,7 @@ INPUT                  = cpp/core/include/libtracer/core/config.hpp \
                          cpp/core/include/libtracer/core/mem_poly_ptr.hpp \
                          cpp/core/include/libtracer/core/mem_pool.hpp \
                          cpp/core/include/libtracer/core/mem_borrowed.hpp \
-                         cpp/backends/cuda/include/libtracer/mem_cuda.hpp \
+                         cpp/platform/linux/cuda/include/libtracer/cuda/mem_cuda.hpp \
                          cpp/links/can/include/libtracer/can/can_reassembly.hpp \
                          cpp/links/can/include/libtracer/can/can_framing.hpp \
                          cpp/links/can/include/libtracer/can/can.hpp \
@@ -94,9 +94,9 @@ INPUT                  = cpp/core/include/libtracer/core/config.hpp \
                          cpp/links/udp/include/libtracer/udp/transport_udp.hpp \
                          cpp/links/can/include/libtracer/can/transport_can.hpp \
                          cpp/links/can/include/libtracer/can/can_tx_pool.hpp \
-                         cpp/core/include/libtracer/tls_profile.hpp \
-                         cpp/core/include/libtracer/transport_quic.hpp \
-                         cpp/core/include/libtracer/transport_webtransport.hpp \
+                         cpp/platform/linux/quic/include/libtracer/quic/tls_profile.hpp \
+                         cpp/platform/linux/quic/include/libtracer/quic/transport_quic.hpp \
+                         cpp/platform/linux/webtransport/include/libtracer/webtransport/transport_webtransport.hpp \
                          cpp/links/ws/include/libtracer/ws/transport_ws.hpp \
                          cpp/links/common/include/libtracer/common/transport_vertex.hpp \
                          cpp/links/common/include/libtracer/common/transport_factory.hpp \

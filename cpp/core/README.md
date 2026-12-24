@@ -41,7 +41,6 @@ cpp/core/
 │   ├── fwd_router.hpp child_registry.hpp op_resolve.hpp   FWD source-routing (RFC-0004)
 │   ├── transport_vertex.hpp          connection as a /net/<conn> vertex (ADR-0027)
 │   ├── transport_tcp.hpp transport_udp.hpp transport_ws.hpp transport_can.hpp   socket / bus transports
-│   ├── transport_quic.hpp            msquic QUIC transport — the separate libtracer_quic module (ADR-0043)
 │   └── tracer.hpp                    umbrella include
 ├── src/                  codec, substrate, graph, FWD router, transports
 ├── tests/                conformance_runner + graph_test + fwd_* + transport_vertex_test + tcp/udp/ws/can + CMake
@@ -68,5 +67,5 @@ ctest --test-dir build --output-on-failure
 
 Separate modules (a host links a module only if it uses it; the default build has zero external dependencies and never compiles module sources):
 
-- **`libtracer_quic`** — the msquic QUIC transport (`-DLIBTRACER_WITH_QUIC=ON` configures the target; `quic_test` joins the suite). Needs [msquic](https://github.com/microsoft/msquic); point `CMAKE_PREFIX_PATH` at its install prefix if it isn't system-installed. Wire it in with `net.register_transport_type("quic", tr::net::quic_transport_factory(profiles))`, where `profiles` is the app's `tls_profile_t` table.
-- **`libtracer_cuda`** — the GPU device backend, and no longer part of core: it is a tier module under [`cpp/backends/cuda/`](../backends/cuda/README.md), its own CMake project that consumes core (`cmake -S cpp/backends/cuda -B build/cuda`). Needs the CUDA toolkit; tested locally via `tools/test-cuda.sh` (no GPU in CI). It plugs in through `tr::mem::register_device_backend`, the memory layer's mirror of `register_transport_type` — nothing under `cpp/core/` names CUDA.
+- **`libtracer_quic`** and **`libtracer_webtransport`** — the msquic QUIC and WebTransport links, modules of the linux platform under [`cpp/platform/linux/quic/`](../platform/linux/quic/) and [`cpp/platform/linux/webtransport/`](../platform/linux/webtransport/) (`-DLIBTRACER_WITH_QUIC=ON` configures both targets; their tests join the suite, and a platform that does not carry them refuses the option at configure time). Needs [msquic](https://github.com/microsoft/msquic); point `CMAKE_PREFIX_PATH` at its install prefix if it isn't system-installed. Wire QUIC in with `net.register_transport_type("quic", tr::net::quic_transport_factory(profiles))` (`<libtracer/quic/transport_quic.hpp>`), where `profiles` is the app's `tls_profile_t` table (`<libtracer/quic/tls_profile.hpp>`).
+- **`libtracer_cuda`** — the GPU device backend, a module of the linux platform under [`cpp/platform/linux/cuda/`](../platform/linux/cuda/README.md), its own CMake project that consumes core (`cmake -S cpp/platform/linux/cuda -B build/cuda`; `<libtracer/cuda/mem_cuda.hpp>`). Needs the CUDA toolkit; tested locally via `tools/test-cuda.sh` (no GPU in CI). It plugs in through `tr::mem::register_device_backend`, the memory layer's mirror of `register_transport_type` — nothing under `cpp/core/` names CUDA.

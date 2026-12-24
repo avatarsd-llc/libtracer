@@ -16,7 +16,7 @@
  *   - LIBTRACER_WT_INTEROP_SERVER: path to the built wt_interop_server binary;
  *   - puppeteer: installed (`npm i -D puppeteer` where the harness should run —
  *     it is deliberately NOT a devDependency; the mocked-WebTransport unit
- *     tests cover the transport logic, and cpp/core/tests/webtransport_test.cpp
+ *     tests cover the transport logic, and cpp/platform/linux/webtransport/tests/webtransport_test.cpp
  *     covers the wire end-to-end in C++).
  *
  * The dev certificate is generated here: `serverCertificateHashes` is only

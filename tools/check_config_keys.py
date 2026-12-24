@@ -119,7 +119,7 @@ VALUE_SPELLING = {
     "flag": "`VALUE` u8 (flag)",
 }
 
-# `<!-- config-keys:begin cpp/core/src/transport_quic.cpp cpp/core/src/msquic_endpoint.hpp -->`
+# `<!-- config-keys:begin cpp/platform/linux/quic/src/transport_quic.cpp cpp/platform/linux/quic/src/msquic_endpoint.hpp -->`
 # … `<!-- config-keys:end -->`: the kind's own file first, then the shared files it reads
 # through.
 BLOCK_BEGIN = re.compile(r"<!--\s*config-keys:begin\s+(\S+(?:\s+[^\s-]\S*)*)\s*-->")

@@ -21,7 +21,7 @@ Three kinds of artifact live under those two trees, and the difference is which 
 
 Native cores are the deliberate choice of [ADR-0028](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0028-native-cores-kept-consistent-by-conformance-vectors.md): rather than one C core reached through FFI everywhere, each language gets an idiomatic implementation and the *contract* — a shared vector set, not a shared binary — is what keeps them from drifting. That ADR explicitly supersedes the earlier two-crate `libtracer-sys` FFI plan for Rust.
 
-**The top-level folder names the implementation, not the kind.** Each native core has its own top-level folder: `cpp/`, `rust/` and `typescript/`. `cpp/integrations/` holds the ports *and* one adapter ([`cpp/integrations/ros2`](https://github.com/avatarsd-llc/libtracer/tree/main/cpp/integrations/ros2/), the `rmw_tracer` RMW implementation, which compiles against the C++ core), and no native core at all. Read the kind column below, not the path.
+**The top-level folder names the implementation, not the kind.** Each native core has its own top-level folder: `cpp/`, `rust/` and `typescript/`. `cpp/integrations/` holds the ports, and the linux platform holds one adapter ([`cpp/platform/linux/ros2`](https://github.com/avatarsd-llc/libtracer/tree/main/cpp/platform/linux/ros2/), the `rmw_tracer` RMW implementation, which compiles against the C++ core); neither holds a native core. Read the kind column below, not the path.
 
 ---
 
@@ -42,7 +42,7 @@ Native cores are the deliberate choice of [ADR-0028](https://github.com/avatarsd
 | **ESP-IDF component** | [`cpp/integrations/esp-idf/`](https://github.com/avatarsd-llc/libtracer/tree/main/cpp/integrations/esp-idf/) | port | the full C++ node on ESP32 silicon, plus four platform-native translation units |
 | **PlatformIO library** | [`cpp/integrations/platformio/`](https://github.com/avatarsd-llc/libtracer/tree/main/cpp/integrations/platformio/) | port | the default C++ source set to any PlatformIO board, plus an ESP32 TWAI build hook |
 | **ESPHome component** | [`cpp/integrations/esphome/`](https://github.com/avatarsd-llc/libtracer/tree/main/cpp/integrations/esphome/) | port (stub) | nothing yet — one empty Python module |
-| **`rmw_tracer`** | [`cpp/integrations/ros2/`](https://github.com/avatarsd-llc/libtracer/tree/main/cpp/integrations/ros2/) | adapter | ROS 2 nodes over the C++ graph, when it is finished |
+| **`rmw_tracer`** | [`cpp/platform/linux/ros2/`](https://github.com/avatarsd-llc/libtracer/tree/main/cpp/platform/linux/ros2/) | adapter | ROS 2 nodes over the C++ graph, when it is finished |
 
 There are no in-tree *bridges* — the `cpp/integrations/bridges/<protocol>/` slot that [CONTRIBUTING.md](https://github.com/avatarsd-llc/libtracer/blob/main/.github/CONTRIBUTING.md) reserves for foreign-protocol translators (Modbus, Z-Wave, vendor RPC) is empty.
 
@@ -167,7 +167,7 @@ On the target spectrum: the **C++** core is the only one that spans NARROW throu
 
 ## Pitfalls
 
-- **Reading `cpp/integrations/` as "ports only".** It holds the ports and one adapter. `cpp/integrations/ros2` compiles against the C++ core and implements no wire format of its own; the capability matrix files it with the ports for exactly that reason.
+- **Reading the ROS 2 adapter as a port.** `cpp/platform/linux/ros2` compiles against the C++ core and implements no wire format of its own; the capability matrix files it with the ports for exactly that reason.
 - **Reading "cross-validated" as covering more than the codec.** All-green means three cores agree byte-for-byte on the frames the vectors and the fuzzer describe. It does not mean three cores implement the same amount of libtracer — two of them implement no graph at all.
 - **Reading a published package as a finished surface.** Publication and maturity are independent axes here: the crate and all four npm packages publish on a release tag, and three of the four npm packages are marked experimental. "On npm" answers *can I install it*, not *will the API hold*.
 - **Assuming a port inherits every transport.** It does not. A PlatformIO `espressif32` build has no WebSocket; an ESP-IDF chip build registers no `ws` kind in the built-in catalog, so a creation SPEC naming `kind=ws` written to a `ws` module's `conn` endpoint with no staged link answers `SCHEMA_NOT_FOUND` — its WebSocket links are handed in by the application rather than constructed by a factory.

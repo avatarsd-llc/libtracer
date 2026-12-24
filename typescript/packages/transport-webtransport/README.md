@@ -4,7 +4,7 @@ WebTransport transport for [libtracer](https://github.com/avatarsd-llc/libtracer
 — a browser `WebTransport` client that carries libtracer TLV frames over **one
 bidirectional stream** with **4-byte u32-LE length-prefix framing**. It is
 **wire-compatible with the C++ `tr::net::webtransport_transport_t`**
-(`cpp/core/include/libtracer/transport_webtransport.hpp`, the `libtracer_quic`
+(`cpp/platform/linux/webtransport/include/libtracer/webtransport/transport_webtransport.hpp`, the `libtracer_webtransport`
 module): a browser connects directly to a node's graph
 ([ADR-0043](../../../docs/adr/0043-quic-webtransport-optional-module-msquic.md)
 Phase B — the [#92](https://github.com/avatarsd-llc/libtracer/issues/92) /
@@ -57,7 +57,7 @@ structurally (`send` / `onFrame` / `onClose`), exactly like `TransportWs` —
 
 Node has **no native WebTransport client**, so this package's unit tests run
 against a mocked `WebTransport` (web streams), and the wire itself is proven
-end-to-end in C++ (`cpp/core/tests/webtransport_test.cpp` implements the client
+end-to-end in C++ (`cpp/platform/linux/webtransport/tests/webtransport_test.cpp` implements the client
 half of the handshake). A real-browser interop harness
 (`test/interop-browser.test.mjs`) drives chrome-headless via puppeteer against
 the C++ `wt_interop_server` echo binary; it skips gracefully unless

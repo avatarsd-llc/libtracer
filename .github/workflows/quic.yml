@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
 #
-# Dedicated job for the libtracer_quic transport MODULE (ADR-0043 Phase A:
-# quic_transport_t; Phase B: webtransport_transport_t + its minimal H3 layer,
-# src/wt_h3.hpp) — a separate library target a QUIC/WebTransport-talking host
-# links; the core never compiles these sources. SEPARATE from core-ci on
+# Dedicated job for the linux platform's quic and webtransport MODULES (#3257;
+# ADR-0043 Phase A: quic_transport_t in cpp/platform/linux/quic; Phase B:
+# webtransport_transport_t + its minimal H3 layer in cpp/platform/linux/webtransport)
+# — separate library targets a QUIC/WebTransport-talking host links; the core never
+# compiles these sources. SEPARATE from core-ci on
 # purpose: the required core gates stay dependency-free. This job builds msquic
 # from source (cached by tag), configures the module (-DLIBTRACER_WITH_QUIC=ON),
 # and runs the FULL ctest suite (quic + webtransport included) plus ASan+UBSan
@@ -36,12 +37,14 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, labeled]
     paths:
-      - "cpp/core/src/transport_quic.cpp"
-      - "cpp/core/include/libtracer/transport_quic.hpp"
-      - "cpp/core/src/transport_webtransport.cpp"
-      - "cpp/core/include/libtracer/transport_webtransport.hpp"
-      - "cpp/core/src/wt_h3.hpp"
-      - "cpp/core/src/msquic_endpoint.hpp"  # the shared msquic-mechanical base of both transports
+      # The two modules whole (#3257): sources, headers, the shared msquic-mechanical base
+      # (quic/src/msquic_endpoint.hpp), their CMake, their tests (the tight-heap gate, its
+      # out-of-process peer and the raw client they share, #934, included) and the TSan
+      # suppressions.
+      - "cpp/platform/linux/quic/**"
+      - "cpp/platform/linux/webtransport/**"
+      - "cpp/platform/platform.cmake"  # the module refusal both modules pass through
+      - "cpp/platform/linux/platform.cmake"  # the linux platform that carries them
       - "cpp/core/include/libtracer/core/frame.hpp"  # quic/webtransport TUs decode through it
       - "cpp/core/include/libtracer/core/grammar.hpp"  # the one wire grammar frame decoding walks
       - "cpp/links/common/include/libtracer/common/length_prefix_framer.hpp"  # quic/webtransport RX reassembler
@@ -53,18 +56,7 @@ on:
       - "cpp/links/common/src/transport_vertex.cpp"
       - "cpp/links/common/include/libtracer/common/transport_vertex.hpp"
       - "cpp/core/include/libtracer/core/mem_heap.hpp"  # tr::detail::try_* — the nothrow growth both TUs refuse through
-      - "cpp/core/tests/quic_test.cpp"
-      - "cpp/core/tests/webtransport_test.cpp"
-      - "cpp/core/tests/wt_interop_server.cpp"
-      - "cpp/core/tests/tsan-msquic.supp"
       - "!**/*.md" # Markdown is never an input here (core-ci.yml, DOCS-ONLY PULL REQUESTS)
-      # #934 — the tight-heap gate and its out-of-process peer. Without these four entries a
-      # PR that only touches the gate (or the driver, or the shared raw client they both take
-      # their peer from) never runs this job at all, so the one test that proves a pre-auth
-      # allocation refuses instead of aborting would go unexecuted on the PR that changed it.
-      - "cpp/core/tests/webtransport_alloc_gate_test.cpp"
-      - "cpp/core/tests/wt_peer_driver.cpp"
-      - "cpp/core/tests/raw_wt_client.hpp"
       # #874 — the shared test runner. quic_test.cpp and webtransport_test.cpp take their
       # runner, their frame collector AND their TSan happens-before shims from test_support.hpp,
       # so a change confined to it can break both of these TUs without touching either. This
@@ -201,7 +193,7 @@ jobs:
         # default (release), sanitizers single_writer (asan) and tsan single_writer (tsan).
         # wt_interop_server is built, not run, so a change that breaks it still fails
         # here; wt-interop.yml runs it. Keep the -R list in step with the add_test() calls
-        # under `if(LIBTRACER_WITH_QUIC)` in cpp/core/tests/CMakeLists.txt.
+        # in the two modules' tests/CMakeLists.txt (cpp/platform/linux/{quic,webtransport}).
         run: |
           cmake -S cpp/core -B cpp/core/build-quic-${{ matrix.name }} -DBUILD_TESTING=ON \
             -DLIBTRACER_WITH_QUIC=ON -DCMAKE_PREFIX_PATH="$GITHUB_WORKSPACE/msquic-install" \

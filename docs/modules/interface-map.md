@@ -105,8 +105,8 @@ and `op_resolver_t` carry path-addressed `read` / `write` / `await` /
 (`transport_vertex_t`, ADR-0027). The socket transports are WebSocket, UDP, TCP and CAN;
 `udp`, `tcp` and `ws` are also registered as `/net` connection kinds, while CAN is bound
 as a `transport_t` directly. QUIC and WebTransport are built when
-`LIBTRACER_WITH_QUIC` configures the `libtracer_quic` module, which extends the kind
-catalog through `register_transport_type` rather than being compiled into
+`LIBTRACER_WITH_QUIC` configures the linux platform's `quic` and `webtransport` modules,
+which extend the kind catalog through `register_transport_type` rather than being compiled into
 `transport_vertex.cpp`. Per-module and per-implementation coverage is enumerated in the
 generated [capability matrix](../capability-matrix.md); this page does not restate it.
 
