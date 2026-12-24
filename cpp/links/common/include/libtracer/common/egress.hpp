@@ -149,8 +149,11 @@ inline constexpr std::uint16_t kEgressControlDepth = 11;
  * }
  * @endcode
  *
- * It covers the writes the thread itself makes, through a link's direct write or as the
- * writer that drains frames other senders left waiting. It is `MSG_MORE` on each of them. The
+ * It covers every stream write the thread makes while the guard lives: the application's own
+ * frames, through a link's direct write or as the writer that drains frames other senders left
+ * waiting, and any frame the library originates on that thread, such as a reply or a
+ * control-lane frame to a peer outside the burst. So keep the guard's scope tight around the
+ * burst's own writes. It is `MSG_MORE` on each of them. The
  * first write the thread makes to the socket with no hint alive sends what the socket holds.
  * Held bytes wait in the socket's own send queue, not in a library buffer, and nothing here
  * reads a clock.
