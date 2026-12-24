@@ -6,8 +6,6 @@
  */
 #pragma once
 
-#include <chrono>
-
 /**
  * @file
  * @brief The `sync` seam as the GenMC run of qsbr.hpp provides it (tools/genmc_qsbr.sh): no
@@ -36,8 +34,9 @@ inline constexpr bool kHaveMembarrier = false;
 /** @brief Nothing to yield to outside the model's own scheduling. */
 inline void yield_thread() noexcept {}
 
-/** @brief Nothing to sleep on in the model. */
-template <class Rep, class Period>
-inline void nap_thread(const std::chrono::duration<Rep, Period>& /*d*/) noexcept {}
+/** @brief Nothing to sleep on in the model; takes any duration without `<chrono>`, which pulls
+ *         the standard thread headers in through `<sstream>` on libstdc++ 13. */
+template <class Duration>
+inline void nap_thread(const Duration& /*d*/) noexcept {}
 
 }  // namespace tr
