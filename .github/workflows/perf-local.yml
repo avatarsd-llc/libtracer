@@ -384,8 +384,11 @@ jobs:
             echo "::error::backfill needs the cpp/core + cpp/links layout (#3252); ${COMMIT:0:8} predates it"
             exit 1
           fi
-          rm -rf cpp/core cpp/links
-          git archive "$COMMIT" cpp/core cpp/links | tar -x
+          # cpp/platform holds the seam blocks since #3253; an earlier commit keeps them in cpp/core.
+          trees=(cpp/core cpp/links)
+          if git cat-file -e "$COMMIT:cpp/platform" 2>/dev/null; then trees+=(cpp/platform); fi
+          rm -rf cpp/core cpp/links cpp/platform
+          git archive "$COMMIT" "${trees[@]}" | tar -x
           echo "BACKFILL_NOTE=backfill: core@${COMMIT:0:8} measured with bench@${GITHUB_SHA:0:8}" >> "$GITHUB_ENV"
 
       # Deliberately `-j "$(nproc)"`, not BUILD_JOBS (#1637): this runner (`studio-bench`)
