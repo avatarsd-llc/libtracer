@@ -101,6 +101,10 @@ on:
         description: 'Image build: name of the uploaded artifact'
         type: string
         default: 'esp32c6-image'
+      batch:
+        description: 'Image build, batch form: JSON array of {source_sha, example, sdkconfig_extra, artifact_name}, at most 10, built in order on one runner'
+        type: string
+        default: ''
 
 # ── Footprint contract (full-node job): TRACKED, never GATED ─────────────────
 # The libtracer component's flash and static-RAM contribution is MEASURED and
@@ -151,7 +155,7 @@ jobs:
   # PlatformIO deny-lists name exactly the groups they stand for. A list mistake fails
   # here in seconds instead of as a much later full-node LINK error.
   srcs-drift:
-    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/')) && !inputs.base_sha && !inputs.source_sha
+    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/')) && !inputs.base_sha && !inputs.source_sha && !inputs.batch
     runs-on: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","ci-local"]') || 'ubuntu-24.04' }}
     container:
       image: ghcr.io/avatarsd-llc/libtracer-ci:noble-c24fa6268d1d
@@ -223,7 +227,7 @@ jobs:
   # broken reporter must not look like a green report; that is the one verdict an
   # advisory instrument still owes.
   rv32-census:
-    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/')) && !inputs.base_sha && !inputs.source_sha
+    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/')) && !inputs.base_sha && !inputs.source_sha && !inputs.batch
     runs-on: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","ci-local"]') || 'ubuntu-24.04' }}
     container:
       image: espressif/idf:release-v6.0
@@ -292,7 +296,7 @@ jobs:
   esp-build:
     # Chained after full-node-trimmed (#2975): the heavy IDF builds run one at a time. `!cancelled()`
     # runs it whatever full-node-trimmed's verdict, but never without a clean srcs-drift.
-    if: "!cancelled() && needs.srcs-drift.result == 'success' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/')) && !inputs.base_sha && !inputs.source_sha"
+    if: "!cancelled() && needs.srcs-drift.result == 'success' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/')) && !inputs.base_sha && !inputs.source_sha && !inputs.batch"
     needs: [srcs-drift, full-node-trimmed]
     runs-on: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","ci-local"]') || 'ubuntu-24.04' }}
     # Measured worst leg 6.07 min (esp32c6, p50 5.83); the other three targets 3.5-3.7.
@@ -418,7 +422,7 @@ jobs:
   # the linux-target run below (full-node-host), and bus-/radio-level validation is the
   # on-silicon checklist on #183.
   full-node:
-    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/')) && !inputs.base_sha && !inputs.source_sha
+    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/')) && !inputs.base_sha && !inputs.source_sha && !inputs.batch
     needs: srcs-drift
     runs-on: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","ci-local"]') || 'ubuntu-24.04' }}
     container:
@@ -605,7 +609,7 @@ jobs:
   transport-footprint:
     # Chained after full-node (#2975): the heavy IDF builds run one at a time. `!cancelled()`
     # runs it whatever full-node's verdict, but never without a clean srcs-drift.
-    if: "!cancelled() && needs.srcs-drift.result == 'success' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/')) && !inputs.base_sha && !inputs.source_sha"
+    if: "!cancelled() && needs.srcs-drift.result == 'success' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/')) && !inputs.base_sha && !inputs.source_sha && !inputs.batch"
     needs: [srcs-drift, full-node]
     runs-on: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","ci-local"]') || 'ubuntu-24.04' }}
     container:
@@ -745,7 +749,7 @@ jobs:
   full-node-trimmed:
     # Chained after transport-footprint (#2975): the heavy IDF builds run one at a time. `!cancelled()`
     # runs it whatever transport-footprint's verdict, but never without a clean srcs-drift.
-    if: "!cancelled() && needs.srcs-drift.result == 'success' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/')) && !inputs.base_sha && !inputs.source_sha"
+    if: "!cancelled() && needs.srcs-drift.result == 'success' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/')) && !inputs.base_sha && !inputs.source_sha && !inputs.batch"
     needs: [srcs-drift, transport-footprint]
     runs-on: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","ci-local"]') || 'ubuntu-24.04' }}
     container:
@@ -851,7 +855,7 @@ jobs:
   # to end. This is the runtime proof CI can give without silicon. Same v5.5 +
   # g++-12 arrangement as host-build (see the NOTE there re v6.0 linux target).
   full-node-host:
-    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/')) && !inputs.base_sha && !inputs.source_sha
+    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/')) && !inputs.base_sha && !inputs.source_sha && !inputs.batch
     runs-on: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","ci-local"]') || 'ubuntu-24.04' }}
     container:
       image: espressif/idf:release-v5.5
@@ -963,7 +967,7 @@ jobs:
   # longer resolve this example at all; the two `linux`-target jobs move to the
   # oldest release branch that satisfies the floor.
   host-build:
-    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/')) && !inputs.base_sha && !inputs.source_sha
+    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/')) && !inputs.base_sha && !inputs.source_sha && !inputs.batch
     runs-on: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","ci-local"]') || 'ubuntu-24.04' }}
     container:
       image: espressif/idf:release-v5.5
@@ -1070,7 +1074,7 @@ jobs:
   # that across all four targets). Board-only steps (flash, monitor, a peer on the network) are
   # named on each page and not run.
   concepts:
-    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/')) && !inputs.base_sha && !inputs.source_sha
+    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/')) && !inputs.base_sha && !inputs.source_sha && !inputs.batch
     needs: srcs-drift
     runs-on: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","ci-local"]') || 'ubuntu-24.04' }}
     container:
@@ -1158,7 +1162,7 @@ jobs:
   # since an exit is a reset). release-v5.5 and g++-12 for the reason host-build gives.
   # arena_sizing runs with its init-exhaustion step off; that step aborts by design.
   concepts-host:
-    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/')) && !inputs.base_sha && !inputs.source_sha
+    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/')) && !inputs.base_sha && !inputs.source_sha && !inputs.batch
     needs: srcs-drift
     runs-on: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","ci-local"]') || 'ubuntu-24.04' }}
     container:
@@ -1248,19 +1252,22 @@ jobs:
         if: always()
         run: w="${GITHUB_WORKSPACE%/}"; w="${w:?}"; t="${RUNNER_TEMP:?}"; r=0; if [ "$(id -u)" != 0 ] && [ "$RUNNER_ENVIRONMENT" = self-hosted ]; then docker run --rm -v "$w/..:/w" -v "$t:/t" ghcr.io/avatarsd-llc/libtracer-ci:noble-c24fa6268d1d sh -c 'read -r a h b </proc/self/uid_map; [ "$h" = 0 ] || set -- 0:0; chown -R "$1" /w /t' sh "$(id -u):$(id -g)" || r=1; fi; find "$w/.." -mindepth 1 -maxdepth 1 ! -path "$w/../${w##*/}" -exec rm -rf {} + || r=1; find "$w" -mindepth 1 -maxdepth 1 -exec rm -rf {} + || r=1; find "$t" -mindepth 1 -maxdepth 1 ! -name '_*' -exec rm -rf {} + || r=1; chown -R "$(stat -c '%u:%g' "$w/..")" "$t" || r=1; [ "$r" = 0 ] || echo "::warning::this job left files in the runner workspace; the next job's free-space check names a full disk"
 
-  # IMAGE BUILD (workflow_dispatch with `source_sha`). Builds one example for esp32c6 at any
-  # commit on a branch of this repository, in the pinned IDF v6.0 image the size gates use, and
+  # IMAGE BUILD (workflow_dispatch with `source_sha`, or `batch` for a list). Builds an
+  # ESP-IDF project (an example, or a cpp/bench/esp_* image) for esp32c6 at any commit on a
+  # branch of this repository, in the pinned IDF v6.0 image the size gates use, and
   # uploads the flashable set: every file flash_args names (bootloader, partition table, app,
   # and the rest), flash_args itself, flasher_args.json with the offsets, a SHA256SUMS over
   # those files and a SOURCE file naming the commit, the example and the extra defaults. The
   # commit is checked out beside the workflow's own ref, so it need not carry this workflow.
   # The extra defaults are for non-secret values only: a non-empty WIFI_SSID or WIFI_PASSWORD
   # key is refused, because the artifact and its SOURCE file are readable by anyone who can
-  # read the run.
+  # read the run. A batch builds its entries one after another on this one runner, uploads
+  # each as its own artifact, and removes each entry's worktree and build tree before the
+  # next, because the runner work tree is RAM-backed.
   image-build:
     if: >-
       (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
-      (github.event_name == 'workflow_dispatch' && inputs.source_sha != '')
+      (github.event_name == 'workflow_dispatch' && (inputs.source_sha != '' || inputs.batch != ''))
     runs-on: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","ci-local"]') || 'ubuntu-24.04' }}
     container:
       image: espressif/idf@sha256:2253a1fa731e9cceae599d81537ddf28da40d5e9ec64211e46741579c0412671
@@ -1276,6 +1283,7 @@ jobs:
       EXAMPLE: ${{ inputs.example }}
       SDKCONFIG_EXTRA: ${{ inputs.sdkconfig_extra }}
       ARTIFACT_NAME: ${{ inputs.artifact_name }}
+      BATCH: ${{ inputs.batch }}
     steps:
       - name: Check the runner workspace has room
         # FIRST, before checkout (#2343). Gated by tools/check_ci_workspace_cleanup.py.
@@ -1299,68 +1307,150 @@ jobs:
           mkdir -p "$d/tmp"
           { echo "CI_BUILD_DIR=$d"; echo "CI_SRC=$d/src"; echo "CCACHE_BASEDIR=$d"; echo "TMPDIR=$d/tmp"; } >> "$GITHUB_ENV"
           df -h "$root" | tail -n 1
-      - name: Check the inputs and check out the source commit
+      - name: Check every entry (commit on a branch, project path, artifact name, no credentials)
+        id: entries
         run: |
           set -euo pipefail
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           git fetch -q --no-tags origin '+refs/heads/*:refs/remotes/origin/*'
-          on_branch() {
-            c="$(git rev-parse --verify -q "$1^{commit}")" || { echo "::error::$1 is not a commit in this repository"; return 1; }
-            [ -n "$(git branch -r --contains "$c")" ] || { echo "::error::$1 is on no branch of this repository; fork commits never run here"; return 1; }
-          }
-          on_branch "$SOURCE_SHA"
-          [[ "$EXAMPLE" =~ ^cpp/integrations/esp-idf/examples/[A-Za-z0-9_-]+$ ]] \
-            || { echo "::error::example must be cpp/integrations/esp-idf/examples/<name>, got '$EXAMPLE'"; exit 1; }
-          [[ "$ARTIFACT_NAME" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "::error::artifact_name may hold only [A-Za-z0-9._-]"; exit 1; }
-          mkdir -p c6-trees
-          printf '%s\n' "$SDKCONFIG_EXTRA" | sed 's/\\n/\n/g' | sed '/^[[:space:]]*$/d' >"$RUNNER_TEMP/sdkconfig.extra"
-          if grep -Eq '^[[:space:]]*CONFIG_[A-Z0-9_]*WIFI_(SSID|PASSWORD)[[:space:]]*=[[:space:]]*"?[^"[:space:]]' "$RUNNER_TEMP/sdkconfig.extra"; then
-            echo "::error::sdkconfig_extra sets a WIFI_SSID or WIFI_PASSWORD value; credentials never go into a CI image"
-            exit 1
-          fi
-          git worktree add --detach c6-trees/src "$SOURCE_SHA"
-          [ -f "c6-trees/src/$EXAMPLE/CMakeLists.txt" ] || { echo "::error::$EXAMPLE is not an IDF project at $SOURCE_SHA"; exit 1; }
-          echo "full sha: $(git rev-parse "$SOURCE_SHA^{commit}")"
-          cat "$RUNNER_TEMP/sdkconfig.extra"
-      - name: Build the example for esp32c6
-        working-directory: c6-trees/src/${{ inputs.example }}
+          python3 - <<'PY'
+          import json, os, pathlib, re, subprocess, sys
+          batch = os.environ["BATCH"].strip()
+          if batch:
+              entries = json.loads(batch)
+              if not isinstance(entries, list) or not entries:
+                  sys.exit("::error::batch must be a non-empty JSON array")
+          else:
+              entries = [{"source_sha": os.environ["SOURCE_SHA"], "example": os.environ["EXAMPLE"],
+                          "sdkconfig_extra": os.environ["SDKCONFIG_EXTRA"],
+                          "artifact_name": os.environ["ARTIFACT_NAME"]}]
+          if len(entries) > 10:
+              sys.exit(f"::error::a batch holds at most 10 entries (one upload step each), got {len(entries)}")
+          root = pathlib.Path(os.environ["RUNNER_TEMP"], "entries")
+          names, bad = [], []
+          path_re = re.compile(r"^cpp/(integrations/esp-idf/examples/[A-Za-z0-9_-]+|bench/esp_[A-Za-z0-9_-]+)$")
+          cred_re = re.compile(r'^\s*CONFIG_[A-Z0-9_]*WIFI_(SSID|PASSWORD)\s*=\s*"?[^"\s]', re.M)
+          for i, e in enumerate(entries):
+              if not isinstance(e, dict):
+                  bad.append(f"entry {i} is not an object"); continue
+              sha, ex = str(e.get("source_sha", "")), str(e.get("example", ""))
+              name = str(e.get("artifact_name", ""))
+              extra = str(e.get("sdkconfig_extra", "") or "").replace("\\n", "\n")
+              extra = "\n".join(l for l in extra.splitlines() if l.strip())
+              if not path_re.match(ex):
+                  bad.append(f"entry {i}: example must be cpp/integrations/esp-idf/examples/<name> or cpp/bench/esp_<name>, got '{ex}'")
+              if not re.fullmatch(r"[A-Za-z0-9._-]+", name) or name in names:
+                  bad.append(f"entry {i}: artifact_name '{name}' is empty, repeated or holds characters outside [A-Za-z0-9._-]")
+              if cred_re.search(extra):
+                  bad.append(f"entry {i}: sdkconfig_extra sets a WIFI_SSID or WIFI_PASSWORD value; credentials never go into a CI image")
+              full = subprocess.run(["git", "rev-parse", "--verify", "-q", f"{sha}^{{commit}}"],
+                                    capture_output=True, text=True).stdout.strip() if sha else ""
+              if not full:
+                  bad.append(f"entry {i}: '{sha}' is not a commit in this repository")
+              elif not subprocess.run(["git", "branch", "-r", "--contains", full],
+                                      capture_output=True, text=True).stdout.strip():
+                  bad.append(f"entry {i}: {sha} is on no branch of this repository; fork commits never run here")
+              else:
+                  cm = subprocess.run(["git", "show", f"{full}:{ex}/CMakeLists.txt"], capture_output=True, text=True)
+                  if cm.returncode or not re.search(r"^\s*project\s*\(", cm.stdout, re.M):
+                      bad.append(f"entry {i}: {ex} at {full[:12]} has no CMakeLists.txt that calls project()")
+              d = root / str(i); d.mkdir(parents=True, exist_ok=True)
+              (d / "sha").write_text(full); (d / "example").write_text(ex)
+              (d / "name").write_text(name); (d / "extra").write_text(extra + "\n" if extra else "")
+              names.append(name)
+              print(f"entry {i}: {name} = {ex} @ {full or sha}" + (f"\n  {extra}" if extra else ""))
+          if bad:
+              print("\n".join(f"::error::{b}" for b in bad)); sys.exit(1)
+          with open(os.environ["GITHUB_OUTPUT"], "a") as o:
+              o.write(f"n={len(entries)}\nnames={json.dumps(names)}\n")
+          PY
+      - name: Build each entry for esp32c6, stage it, and remove its trees before the next
         run: |
+          # +e: an entry's failure is collected, and the subshell's own `set -e` only holds
+          # outside an if/&& context.
+          set +e -uo pipefail
           . "${IDF_PATH}/export.sh"
-          defaults="$RUNNER_TEMP/sdkconfig.extra"
-          [ ! -f sdkconfig.defaults ] || defaults="sdkconfig.defaults;$defaults"
-          echo "SDKCONFIG_DEFAULTS=$defaults"
-          rm -f sdkconfig
-          idf.py -D SDKCONFIG_DEFAULTS="$defaults" set-target esp32c6
-          idf.py -D SDKCONFIG_DEFAULTS="$defaults" build
-      - name: Stage the flashable set, SHA256SUMS and SOURCE
-        run: |
-          set -euo pipefail
-          b="c6-trees/src/$EXAMPLE/build"
-          out="$RUNNER_TEMP/image"; rm -rf "$out"; mkdir -p "$out"
-          cp "$b/flash_args" "$b/flasher_args.json" "$out/"
-          # flash_args: one line of options, then `<offset> <path relative to build/>` lines.
-          tail -n +2 "$b/flash_args" | while read -r _ f; do
-            [ -n "${f:-}" ] || continue
-            mkdir -p "$out/$(dirname "$f")"; cp "$b/$f" "$out/$f"
+          fail=0
+          mkdir -p c6-trees
+          for d in "$RUNNER_TEMP"/entries/*/; do
+            i=$(basename "$d"); sha=$(cat "$d/sha"); ex=$(cat "$d/example"); name=$(cat "$d/name")
+            echo "::group::entry $i: $name ($ex @ $sha)"
+            out="$RUNNER_TEMP/images/$i"; rm -rf "$out"; mkdir -p "$out"
+            git worktree add --detach c6-trees/src "$sha"; rc=$?
+            [ "$rc" != 0 ] || { (
+              set -e
+              cd "c6-trees/src/$ex"
+              defaults="$RUNNER_TEMP/entries/$i/extra"
+              [ ! -f sdkconfig.defaults ] || defaults="sdkconfig.defaults;$defaults"
+              echo "SDKCONFIG_DEFAULTS=$defaults"
+              rm -f sdkconfig
+              idf.py -D SDKCONFIG_DEFAULTS="$defaults" set-target esp32c6
+              idf.py -D SDKCONFIG_DEFAULTS="$defaults" build
+              cp build/flash_args build/flasher_args.json "$out/"
+              # flash_args: one line of options, then `<offset> <path relative to build/>` lines.
+              tail -n +2 build/flash_args | while read -r _ f; do
+                [ -n "${f:-}" ] || continue
+                mkdir -p "$out/$(dirname "$f")"; cp "build/$f" "$out/$f"
+              done
+              (cd "$out" && find . -type f | sed 's|^\./||' | sort | xargs sha256sum >"$RUNNER_TEMP/SHA256SUMS") && mv "$RUNNER_TEMP/SHA256SUMS" "$out/"
+              {
+                echo "source_sha=$sha"
+                echo "example=$ex"
+                echo "target=esp32c6"
+                echo "idf_image=espressif/idf@sha256:2253a1fa731e9cceae599d81537ddf28da40d5e9ec64211e46741579c0412671"
+                echo "workflow_ref=$GITHUB_SHA"
+                echo "sdkconfig_extra:"
+                sed 's/^/  /' "$RUNNER_TEMP/entries/$i/extra"
+              } >"$out/SOURCE"
+              cat "$out/SOURCE" "$out/SHA256SUMS"
+            ); rc=$?; }
+            if [ "$rc" = 0 ]; then echo "entry $i ($name): built"
+            else echo "::error::entry $i ($name) failed"; rm -rf "$out"; fail=1; fi
+            git worktree remove --force c6-trees/src 2>/dev/null || rm -rf c6-trees/src
+            git worktree prune
+            echo "::endgroup::"
           done
-          (cd "$out" && find . -type f | sed 's|^\./||' | sort | xargs sha256sum >"$RUNNER_TEMP/SHA256SUMS") && mv "$RUNNER_TEMP/SHA256SUMS" "$out/"
-          {
-            echo "source_sha=$(git rev-parse "$SOURCE_SHA^{commit}")"
-            echo "example=$EXAMPLE"
-            echo "target=esp32c6"
-            echo "idf_image=espressif/idf@sha256:2253a1fa731e9cceae599d81537ddf28da40d5e9ec64211e46741579c0412671"
-            echo "workflow_ref=$GITHUB_SHA"
-            echo "sdkconfig_extra:"
-            sed 's/^/  /' "$RUNNER_TEMP/sdkconfig.extra"
-          } >"$out/SOURCE"
-          (cd "$out" && cat SOURCE SHA256SUMS && cat flash_args)
-      - name: Upload the image
+          exit "$fail"
+      - name: Upload entry 0
+        if: always() && steps.entries.outputs.n > 0
         uses: actions/upload-artifact@v4
-        with:
-          name: ${{ inputs.artifact_name }}
-          path: ${{ runner.temp }}/image
-          if-no-files-found: error
-          retention-days: 7
+        with: {name: "${{ fromJSON(steps.entries.outputs.names)[0] }}", path: "${{ runner.temp }}/images/0", if-no-files-found: warn, retention-days: 7}
+      - name: Upload entry 1
+        if: always() && steps.entries.outputs.n > 1
+        uses: actions/upload-artifact@v4
+        with: {name: "${{ fromJSON(steps.entries.outputs.names)[1] }}", path: "${{ runner.temp }}/images/1", if-no-files-found: warn, retention-days: 7}
+      - name: Upload entry 2
+        if: always() && steps.entries.outputs.n > 2
+        uses: actions/upload-artifact@v4
+        with: {name: "${{ fromJSON(steps.entries.outputs.names)[2] }}", path: "${{ runner.temp }}/images/2", if-no-files-found: warn, retention-days: 7}
+      - name: Upload entry 3
+        if: always() && steps.entries.outputs.n > 3
+        uses: actions/upload-artifact@v4
+        with: {name: "${{ fromJSON(steps.entries.outputs.names)[3] }}", path: "${{ runner.temp }}/images/3", if-no-files-found: warn, retention-days: 7}
+      - name: Upload entry 4
+        if: always() && steps.entries.outputs.n > 4
+        uses: actions/upload-artifact@v4
+        with: {name: "${{ fromJSON(steps.entries.outputs.names)[4] }}", path: "${{ runner.temp }}/images/4", if-no-files-found: warn, retention-days: 7}
+      - name: Upload entry 5
+        if: always() && steps.entries.outputs.n > 5
+        uses: actions/upload-artifact@v4
+        with: {name: "${{ fromJSON(steps.entries.outputs.names)[5] }}", path: "${{ runner.temp }}/images/5", if-no-files-found: warn, retention-days: 7}
+      - name: Upload entry 6
+        if: always() && steps.entries.outputs.n > 6
+        uses: actions/upload-artifact@v4
+        with: {name: "${{ fromJSON(steps.entries.outputs.names)[6] }}", path: "${{ runner.temp }}/images/6", if-no-files-found: warn, retention-days: 7}
+      - name: Upload entry 7
+        if: always() && steps.entries.outputs.n > 7
+        uses: actions/upload-artifact@v4
+        with: {name: "${{ fromJSON(steps.entries.outputs.names)[7] }}", path: "${{ runner.temp }}/images/7", if-no-files-found: warn, retention-days: 7}
+      - name: Upload entry 8
+        if: always() && steps.entries.outputs.n > 8
+        uses: actions/upload-artifact@v4
+        with: {name: "${{ fromJSON(steps.entries.outputs.names)[8] }}", path: "${{ runner.temp }}/images/8", if-no-files-found: warn, retention-days: 7}
+      - name: Upload entry 9
+        if: always() && steps.entries.outputs.n > 9
+        uses: actions/upload-artifact@v4
+        with: {name: "${{ fromJSON(steps.entries.outputs.names)[9] }}", path: "${{ runner.temp }}/images/9", if-no-files-found: warn, retention-days: 7}
       - name: Remove this job's build directories from disk
         if: always() && env.CI_BUILD_DIR != ''
         run: rm -rf "$CI_BUILD_DIR"
