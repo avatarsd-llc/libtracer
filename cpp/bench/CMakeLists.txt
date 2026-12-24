@@ -477,6 +477,10 @@ add_executable(bench_peer_counts bench_peer_counts.cpp
                ${CMAKE_CURRENT_SOURCE_DIR}/../links/ws/src/transport_ws.cpp)
 target_compile_definitions(bench_peer_counts PRIVATE LIBTRACER_COUNT_MASK_COPY=bench_note_mask_copy)
 target_link_libraries(bench_peer_counts PRIVATE libtracer ${CMAKE_DL_LIBS})
+# transport_ws.cpp sets its sockets' options through the posix-sockets block's private
+# `socket_send.hpp` (#3225), as the ws module's own build does.
+target_include_directories(bench_peer_counts PRIVATE
+                           ${CMAKE_CURRENT_SOURCE_DIR}/../platform/blocks/posix-sockets/src)
 # The interposed memcpy/memmove are byte loops; without this flag GCC recognizes the loop
 # idiom and compiles it back into a call to memcpy, which then recurses into itself.
 target_compile_options(bench_peer_counts PRIVATE -Wall -Wextra -fno-tree-loop-distribute-patterns)
