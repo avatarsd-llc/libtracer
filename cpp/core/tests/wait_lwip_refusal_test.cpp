@@ -11,7 +11,7 @@
  * The receiving link pays for its own place in the adapter's list, and its per-socket marks
  * are sized by lwIP's socket count (`NUM_SOCKETS`), so the module draws no memory and an
  * attach is never refused for it. On a chip no socket lands past that array; in the host model
- * (`lwip_model/`, #2148) the array is `FD_SETSIZE` descriptors. This suite raises the
+ * (`lwip_model/`, #2148) the array runs from descriptor 3 to `FD_SETSIZE`. This suite raises the
  * descriptor limit, fills the numbers below it, and connects a newcomer to a TCP server on the
  * module: the newcomer's socket lands past the array, and the server's refused registration
  * must close it, keep the first peer open and enumerated, and admit the next peer once low
@@ -85,8 +85,8 @@ bool eventually(Pred done) {
     return done();
 }
 
-/** @brief Raise the soft descriptor limit past the model's socket array (`NUM_SOCKETS`,
- *         `FD_SETSIZE` descriptors); false when the hard one is lower. */
+/** @brief Raise the soft descriptor limit past the model's socket array (its last
+ *         descriptor is `FD_SETSIZE - 1`); false when the hard one is lower. */
 bool room_past_the_set() {
     rlimit r{};
     if (::getrlimit(RLIMIT_NOFILE, &r) != 0 || r.rlim_max < FD_SETSIZE + 64) return false;
