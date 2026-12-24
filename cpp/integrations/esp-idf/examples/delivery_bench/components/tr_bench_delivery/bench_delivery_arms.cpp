@@ -28,11 +28,15 @@
  *     delivery also admits a ring entry and sheds the one it replaces.
  *   - `fan-cb-4`, `fan-cb-16` — the write fanned out to 4 and 16 callback edges.
  *   - `fan-tgt-4`, `fan-tgt-16` — the write fanned out to 4 and 16 target vertices.
+ *   - `write-hdl-1` — a write delivered to one HANDLER target over an owner-wired
+ *     `subscribe(src, target)` edge: the trusted leg (the empty caller context), which is the
+ *     slot deref, the registration check and `on_write` (#3287 (slim HANDLER-target leg)).
  *
- * Fan-out to 1 is `write-cb-1` and `write-tgt-1`. Every target edge is made by a
- * `:subscribers[]` write under the caller `peer`, so it stores a non-empty caller: an owner's
- * edge carries the empty context, which the gate admits before the lookup, and the ACL-on arm
- * would then time no judge at all.
+ * Fan-out to 1 is `write-cb-1` and `write-tgt-1`. Every STORED_VALUE and STREAM target edge is
+ * made by a `:subscribers[]` write under the caller `peer`, so it stores a non-empty caller: an
+ * owner's edge carries the empty context, which the gate admits before the lookup, and the
+ * ACL-on arm would then time no judge at all. A HANDLER sink stores nothing, so its own
+ * `on_write` counts the deliveries.
  *
  * @section db_clock The clock
  *
@@ -99,6 +103,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "esp_cpu.h"
@@ -277,6 +282,8 @@ constexpr arm_t kArms[] = {
      role_t::STORED_VALUE},
     {"fan-tgt-16", "write -> 16 target vertices, ACL off", verb_t::WRITE, 0, 16, false,
      role_t::STORED_VALUE},
+    {"write-hdl-1", "write -> 1 HANDLER target, trusted edge", verb_t::WRITE, 0, 1, false,
+     role_t::HANDLER},
 };
 constexpr std::size_t kArmCount = sizeof(kArms) / sizeof(kArms[0]);
 
@@ -334,9 +341,23 @@ cell_t run_arm(const arm_t& arm, std::vector<std::uint32_t>& lat, bool tally) {
         if (!g.subscribe(path_t("/bench/publish"), &on_delivery, &called)) return c;
     if (arm.targets != 0 && !grant_peer(g)) return c;
     std::vector<vertex_handle_t> sinks;
+    // A HANDLER sink counts its own deliveries into `called`; `thunk` binds this by reference.
+    auto on_write = [&called](const tr::graph::value_t&,
+                              const tr::graph::write_ctx_t&) -> tr::graph::result_t<void> {
+        ++called;
+        return {};
+    };
     for (unsigned i = 0; i < arm.targets; ++i) {
         const std::string leaf = "sink" + std::to_string(i);
-        sinks.push_back(g.register_vertex(path_t("/bench/" + leaf), arm.target_role));
+        const path_t at("/bench/" + leaf);
+        if (arm.target_role == role_t::HANDLER) {
+            tr::graph::handlers_t h;
+            h.on_write = tr::graph::thunk(on_write);
+            (void)g.register_vertex(at, role_t::HANDLER, std::move(h));
+            if (!g.subscribe(path_t("/bench/publish"), at)) return c;  // owner-wired: trusted
+            continue;
+        }
+        sinks.push_back(g.register_vertex(at, arm.target_role));
         if (!target_edge(g, v, leaf)) return c;
     }
     if (arm.acl)
@@ -382,6 +403,8 @@ cell_t run_arm(const arm_t& arm, std::vector<std::uint32_t>& lat, bool tally) {
         const auto held = g.read(sink);
         if (!held || held->get() != last->get()) return c;
     }
+    // A HANDLER sink stores nothing to verify: it must have run once per timed write.
+    if (arm.target_role == role_t::HANDLER && called != kIters * arm.targets) return c;
     // Callbacks count themselves; a verified sink took every write its drops did not refuse.
     c.delivered = called + static_cast<std::uint64_t>(kIters) * sinks.size() - c.dropped;
     std::sort(lat.begin(), lat.end());
