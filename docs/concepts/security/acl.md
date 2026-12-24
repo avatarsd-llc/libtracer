@@ -113,13 +113,16 @@ bytes. An ACL is written by the owner and read on demand; it never rides on a da
 
 The first `:acl` write on a vertex draws its ACL state from the vertex's extension source, and
 the entries, subjects included, are one table block. The effective ACL, own entries merged with
-inherited ones, is cached beside them and rebuilt only after an `:acl` on the path changes.
+inherited ones, is cached in a block of its own and rebuilt only after an `:acl` on the path
+changes. A rebuild publishes the new block by pointer; the block it replaces is freed by a later
+rebuild once no gate can still be reading it.
 
 ### Latency
 
 The data path pays one null check while no subject lookup is installed. With one, a gate whose
-cached merge is current pays one atomic load to know it, then evaluates the merged entries; a
-lease is judged at check time, never cached. `acl_cache_race_test` pins the cache; no bench on
+cached merge is current takes no lock: it opens a QSBR read-side section, reads the cache word
+twice and the merge pointer once, then evaluates the merged entries; a lease is judged at check
+time, never cached. `acl_cache_race_test` pins the cache; no bench on
 this page times a gate.
 
 ### Flash and RAM per target

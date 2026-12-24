@@ -68,6 +68,7 @@
 #include "libtracer/core/mem_source.hpp"
 #include "libtracer/core/path.hpp"
 #include "libtracer/core/path_pair.hpp"
+#include "libtracer/core/reclaim.hpp"
 #include "libtracer/core/rope.hpp"
 #include "libtracer/core/status.hpp"
 #include "libtracer/core/subscriber.hpp"
@@ -759,7 +760,41 @@ struct ring_state_t {
 };
 
 /**
- * @brief A vertex's `:acl` state — its parsed ACEs, the cached effective merge and the cache
+ * @brief One PUBLISHED effective-ACE merge (ADR-0050): immutable once published, read with no
+ *        lock by @ref vertex_t::with_effective_aces, and freed only once the QSBR domain
+ *        (`%qsbr.hpp`) shows that no reader can still hold it (#3281).
+ *
+ * A rebuild never edits a published merge; it builds the next one and swaps the pointer, so
+ * an unlocked reader sees a whole merge or none. The merge it displaced hangs off the new one
+ * through @ref prior, stamped with the epoch it was unpublished at, until a later rebuild's
+ * horizon shows every reader past that epoch. Only this library type is freed there, so no
+ * embedder code runs under the stripe lock or under a caller's graph lock.
+ */
+struct acl_merge_t {
+    /** @brief Take @p merged whole; its block and its source change hands. */
+    explicit acl_merge_t(ace_table_t&& merged) noexcept : aces(std::move(merged)) {}
+
+    /** @brief The merge: own ACEs, then the ancestors' INHERIT-flagged ones, nearest first. */
+    ace_table_t aces;
+    /** @brief The merges displaced before this one and not yet freed, newest first. Written
+     *         only under the vertex stripe lock. */
+    acl_merge_t* prior = nullptr;
+    /** @brief The QSBR epoch this merge was unpublished at; meaningful once it is on a
+     *         @ref prior chain. */
+    std::uint32_t retired_at = 0;
+
+    /** @brief Free @p m and every merge on its @ref prior chain. Null-safe. */
+    static void drop(acl_merge_t* m) noexcept {
+        while (m != nullptr) {
+            acl_merge_t* const next = m->prior;
+            tr::mem::drop_in(m->aces.source(), m);
+            m = next;
+        }
+    }
+};
+
+/**
+ * @brief A vertex's `:acl` state — its parsed ACEs, the published effective merge and the cache
  *        word — LAZILY allocated on the first `:acl` write (#1640).
  *
  * Split off `%vertex_ext_t` so the extension block holds only what an ext-bearing vertex of
@@ -771,7 +806,12 @@ struct ring_state_t {
  */
 struct acl_state_t {
     /** @brief Empty ACE tables drawn from @p src — the extension block's own source. */
-    explicit acl_state_t(tr::mem::block_source_t& src) noexcept : aces(src), eff_aces(src) {}
+    explicit acl_state_t(tr::mem::block_source_t& src) noexcept : aces(src) {}
+    /** @brief Free the published merge and every merge still waiting on its chain; the vertex
+     *         outlives every thread that evaluated it (the ADR-0069 §6 contract). */
+    ~acl_state_t() { acl_merge_t::drop(eff.load(std::memory_order_acquire)); }
+    acl_state_t(const acl_state_t&) = delete;
+    acl_state_t& operator=(const acl_state_t&) = delete;
 
     /** @brief The `:acl` parsed into core-subset ACEs at write time (#81) — the ONLY stored
      *         ACL state (#907); guarded by the vertex mutex. `graph_t::acl_allows` evaluates
@@ -782,12 +822,15 @@ struct acl_state_t {
      *         (⇒ closed) on an open vertex. One table block, subjects included (#2287). */
     ace_table_t aces;
     /** @brief The ADR-0050 cached effective-ACE merge (own + INHERIT-flagged ancestor ACEs,
-     *         pre-merged in evaluation order); guarded by the vertex mutex, rebuilt lazily
-     *         whenever `acl_gen` turns ODD. Only the MERGE is cached, never a verdict —
-     *         expiry evaluates at check time against the caller's now. */
-    ace_table_t eff_aces;
+     *         pre-merged in evaluation order), null until the first rebuild. Read LOCK-FREE
+     *         (#3281); stored only under the vertex mutex, by a rebuild, while `acl_gen` is
+     *         ODD. One pointer where the merge's table used to sit inline, so the state is
+     *         smaller and the merge's header moves into its own block. Only the MERGE is
+     *         cached, never a verdict — expiry evaluates at check time against the caller's
+     *         now. */
+    std::atomic<acl_merge_t*> eff{nullptr};
     /** @brief `:acl`-invalidation counter AND cache-validity stamp in ONE word (ADR-0078):
-     *         ODD ⇒ `eff_aces` is stale, EVEN ⇒ it is the merge published for exactly this
+     *         ODD ⇒ `eff` is stale, EVEN ⇒ it is the merge published for exactly this
      *         value. Every invalidator (@ref vertex_t::set_acl, the placeholder revert,
      *         @ref vertex_t::mark_acl_cache_dirty) advances it lock-free to the next ODD
      *         value; a rebuilder publishes by CAS-ing the value it snapshotted BEFORE its walk
@@ -2856,7 +2899,8 @@ class vertex_t {
                 const std::lock_guard lock(vertex_stripe_of(this).m);
                 a->acl_present = false;
                 a->aces.clear();
-                a->eff_aces.clear();
+                // The published merge stays: a lock-free gate may be reading it, and the odd
+                // counter already keeps every later gate off it until a rebuild replaces it.
                 invalidate_acl_cache(*a);  // ADR-0078: nothing here a rebuilder can clobber
             }
         }
@@ -3021,12 +3065,27 @@ class vertex_t {
      * @brief Evaluate against this vertex's cached effective-ACE merge, rebuilding
      *        it first iff it is stale — the ADR-0050 cached-merge verb.
      *
-     * Staleness is ONE bit of ONE word (ADR-0078): `%vertex_ext_t::acl_gen` is odd. When it
-     * is, that odd value and this vertex's own parsed ACEs are SNAPSHOTTED and @p rebuild runs
-     * with the stripe lock RELEASED (#361 §2) — the graph's rebuild walks the immutable parent
-     * chain taking each ancestor's @ref with_aces one stripe lock at a time, never nested, so
-     * an ancestor sharing this vertex's stripe cannot self-deadlock. Back under the lock the
-     * rebuilder publishes by CAS-ing that snapshot to snapshot + 1 (even), then @p eval runs.
+     * Staleness is ONE bit of ONE word (ADR-0078): `%acl_state_t::acl_gen` is odd.
+     *
+     * **A current merge is read with no lock** (#3281). The verb opens a QSBR read-side
+     * section (`%detail_qsbr::enter`, under `reclaim_qsbr`), loads the counter, loads the
+     * published @ref acl_merge_t, and loads the counter again: an even value seen twice names
+     * the merge published for exactly that value, which @p eval then reads inside the section.
+     * The pair is sound because a rebuilder stores the pointer only while the counter is ODD
+     * and before its publish CAS makes it even, so a pointer newer than the reader's counter
+     * value was stored after that value was left, and the second load sees it moved. The
+     * section closes without a drain: the gate runs under callers' graph locks, where no
+     * embedder release hook may run.
+     *
+     * When the counter is odd, that odd value and this vertex's own parsed ACEs are
+     * SNAPSHOTTED under the stripe lock and @p rebuild runs with the lock RELEASED (#361 §2)
+     * — the graph's rebuild walks the immutable parent chain taking each ancestor's
+     * @ref with_aces one stripe lock at a time, never nested, so an ancestor sharing this
+     * vertex's stripe cannot self-deadlock. The merge is moved into its own block outside the
+     * lock; back under it, if the counter is still odd, the rebuilder stores the pointer and
+     * publishes by CAS-ing the snapshot to snapshot + 1 (even). Then it goes back to the
+     * lock-free read. A counter found even there means another rebuild published first, and
+     * this merge is dropped.
      *
      * Race resolution (rebuild vs concurrent `:acl` write): every invalidator — @ref set_acl,
      * the placeholder revert, the subtree mark an ancestor `:acl` write fans out (@ref
@@ -3036,9 +3095,16 @@ class vertex_t {
      * defeats the CAS. That is the whole of the coherence argument, and it is what the retired
      * `{acl_gen, acl_cache_dirty}` pair could not give: there they were two ops, and a mark
      * landing between them was overwritten by `dirty = false`, pinning a stale merge as clean
-     * FOREVER (#880) — a revoked policy still enforced. A failed CAS also discards a `merged`
-     * that may be TORN across the write rather than answering from it. The one premise left is
-     * that the counter does not WRAP onto a stale-but-even value (`%vertex_ext_t::acl_gen`).
+     * FOREVER (#880) — a revoked policy still enforced. A merge stored before a failed CAS may
+     * be TORN across the write, and no reader answers from it: the counter stays odd. The one
+     * premise left is that the counter does not WRAP onto a stale-but-even value
+     * (`%acl_state_t::acl_gen`).
+     *
+     * Reclamation: the displaced merge is stamped with a fresh QSBR epoch
+     * (`%detail_qsbr::advance`) and kept on the new merge's @ref acl_merge_t::prior chain;
+     * every merge on that chain the domain's horizon already shows past is cut off under the
+     * lock and freed after it. A merge a reader may still hold waits for a later rebuild or
+     * the vertex's teardown, never for a reader: nothing here waits, and nothing is refused.
      *
      * @param src     Draws the one merge that is not cached: a vertex with no `:acl` state
      *                (never a bearer) is merged afresh on every call.
@@ -3047,12 +3113,12 @@ class vertex_t {
      *                snapshot IS the merge's first part and costs no second copy; runs
      *                UNLOCKED (it may take other vertices' stripes freely). False when a
      *                source refused the table (#2287).
-     * @param eval    Pure evaluation over the cached merge. A BARE descendant evaluates
-     *                the merge's `kAceInherit` **subsequence**, which `eval` selects with
-     *                `effective_acl_t::allows`'s `required_flags` rather than receiving a
-     *                second, pre-projected list — filtering in place is order-identical
-     *                and costs no storage. ADR-0050 policy contract: no locks/clock/graph
-     *                inside.
+     * @param eval    Pure evaluation over the cached merge, run with no lock held. A BARE
+     *                descendant evaluates the merge's `kAceInherit` **subsequence**, which
+     *                `eval` selects with `effective_acl_t::allows`'s `required_flags` rather
+     *                than receiving a second, pre-projected list — filtering in place is
+     *                order-identical and costs no storage. ADR-0050 policy contract: no
+     *                locks/clock/graph inside.
      * @return Whatever @p eval returns, or nullopt when the merge could not be built — the
      *         cache stays stale, so the next call tries again, and the caller fails closed.
      */
@@ -3069,28 +3135,62 @@ class vertex_t {
             return eval(std::span<const ace_t>(merged));
         }
         acl_state_t& e = *state;
-        std::unique_lock lock(vertex_stripe_of(this).m);
+        // What keeps a published merge alive across `eval`. Under `reclaim_strict` there is no
+        // preemption and no second core, so no rebuild can run inside it and it is empty.
+        struct section_t {
+            section_t() noexcept {
+                if constexpr (reclaim_policy_t::kDefersToDispatchExit) detail_qsbr::enter();
+            }
+            ~section_t() {
+                if constexpr (reclaim_policy_t::kDefersToDispatchExit) (void)detail_qsbr::leave();
+            }
+            section_t(const section_t&) = delete;
+            section_t& operator=(const section_t&) = delete;
+        };
         while (true) {
-            // The fast path is ONE acquire load and a parity test — what the retired dirty
-            // flag cost, which is why the published stamp lives in this word rather than
-            // beside it (a second load measured ~1% on the acl-inherit-d4 gate bench).
+            {
+                const section_t section;
+                const std::uint32_t gen = e.acl_gen.load(std::memory_order_acquire);
+                const acl_merge_t* const m = e.eff.load(std::memory_order_acquire);
+                if ((gen & 1u) == 0 && e.acl_gen.load(std::memory_order_relaxed) == gen)
+                    return eval(std::span<const ace_t>(m->aces));
+            }
+            std::unique_lock lock(vertex_stripe_of(this).m);
             const std::uint32_t gen = e.acl_gen.load(std::memory_order_acquire);
-            if ((gen & 1u) == 0) break;  // even ⇒ the cached merge is current
+            if ((gen & 1u) == 0) continue;  // another rebuild published since the read above
             ace_table_t merged(e.aces.source());
             if (!merged.append(e.aces)) return std::nullopt;  // snapshot; rebuild runs unlocked
             lock.unlock();
             if (!rebuild(merged)) return std::nullopt;
+            acl_merge_t* dead = tr::mem::make_in<acl_merge_t>(merged.source(), std::move(merged));
+            if (dead == nullptr) return std::nullopt;
             lock.lock();
-            std::uint32_t expected = gen;
-            if (!e.acl_gen.compare_exchange_strong(expected, gen + 1, std::memory_order_release,
-                                                   std::memory_order_relaxed))
-                continue;  // an :acl write raced the walk — drop the possibly-torn merge
-            // The word says FRESH before the merge lands, but the stripe lock spans both and
-            // every reader of eff_aces holds it, so no one can observe the gap.
-            std::swap(e.eff_aces, merged);
-            break;
+            // Only a rebuilder holding this lock makes the counter even, so odd here stays odd
+            // until the CAS below: the pointer is never stored while a reader may trust it.
+            if ((e.acl_gen.load(std::memory_order_relaxed) & 1u) != 0) {
+                acl_merge_t* const fresh = std::exchange(dead, nullptr);
+                acl_merge_t* const old = e.eff.load(std::memory_order_relaxed);
+                fresh->prior = old;
+                e.eff.store(fresh, std::memory_order_release);
+                // An :acl write that raced the walk defeats this, and the loop rebuilds.
+                std::uint32_t expected = gen;
+                (void)e.acl_gen.compare_exchange_strong(
+                    expected, gen + 1, std::memory_order_release, std::memory_order_relaxed);
+                if (old != nullptr) {
+                    // Close the epoch after the unpublish, then cut off every merge on the
+                    // chain that no reader can still hold: epochs grow down the chain, so the
+                    // ripe ones are its tail.
+                    old->retired_at = detail_qsbr::advance();
+                    const detail_qsbr::horizon_t h =
+                        detail_qsbr::horizon([](const detail_qsbr::horizon_t&) { return true; });
+                    acl_merge_t** link = &fresh->prior;
+                    while (*link != nullptr && !h.past((*link)->retired_at)) link = &(*link)->prior;
+                    dead = std::exchange(*link, nullptr);
+                }
+            }
+            lock.unlock();
+            acl_merge_t::drop(dead);  // outside the lock, like every free on this vertex
         }
-        return eval(std::span<const ace_t>(e.eff_aces));
     }
 
     // -- application property fields (RFC-0010) ------------------------------------------
