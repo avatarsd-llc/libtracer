@@ -2471,7 +2471,6 @@ function(libtracer_test_dir_properties)
     # list is one place; `if(TEST)` skips a suite a configuration does not build.
     foreach(_serial IN ITEMS
             send_stall                  # SO_SNDTIMEO send bounds, 200 ms sleeps, 10 ms poll loop
-            transport_alloc_softfail    # 15 real sleeps (200 ms and 150 ms)
             tcp                         # 16 real sleeps, 2 s receive budgets
             ws_transport                # 50 / 20 ms sleeps, deadline waits
             udp                         # 150 ms sleep, 3 s drop-count deadlines
