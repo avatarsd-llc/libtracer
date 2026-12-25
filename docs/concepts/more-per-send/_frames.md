@@ -316,7 +316,7 @@ Frame 1 of 1, B to C, 28 B, sent in the sending vertex's lane, depth 1:
    22  01 00 02 00 66 00          payload: VALUE, len 2 = u16 LE 102
 ```
 
-A subtree: `/arm`, `/arm/j1` and `/arm/j2` each assigned once, and C subscribed to each. `propagate(arm)` sends one frame per vertex, 5 frames, 158 B; `propagate(arm, FOLD)` sends the swept subtree as one branch write, 3 frames, 137 B.
+A subtree: `/arm`, `/arm/j1` and `/arm/j2` each assigned once, and C subscribed to `/arm` alone. `propagate(arm)` sends one frame per vertex, 3 frames, 96 B; `propagate(arm, FOLD)` sends 1 frame, 75 B.
 
 ```cpp
 (void)g.assign(arm, value_u16(100));
@@ -325,35 +325,49 @@ A subtree: `/arm`, `/arm/j1` and `/arm/j2` each assigned once, and C subscribed 
 (void)g.propagate(arm, tr::graph::emission_mode_t::FOLD);
 ```
 
-Frame 1 of 3, B to C, FOLD, 31 B, sent in the sending vertex's lane, depth 1:
+Frame 1 of 3, B to C, per vertex, 32 B, sent in the sending vertex's lane, depth 1:
 
 ```text
   off  bytes                    field
-    0  0f 40 1b 00              FWD, len 27, opt 0x40 (PL)
+    0  0f 40 1c 00              FWD, len 28, opt 0x40 (PL)
     4  01 00 01 00 01             op: VALUE, len 1 = 1 (WRITE)
-    9  06 00 08 00                dst: PATH, len 8
+    9  06 00 09 00                dst: PATH, len 9
    13  04 66 6f 6c 64               segment "fold"
-   18  02 6a 32                     segment "j2"
-   21  06 00 00 00                src: PATH, len 0
+   18  03 61 72 6d                  segment "arm"
+   22  06 00 00 00                src: PATH, len 0
                                     (empty)
-   25  01 00 02 00 66 00          payload: VALUE, len 2 = u16 LE 102
+   26  01 00 02 00 64 00          payload: VALUE, len 2 = u16 LE 100
 ```
 
-Frame 2 of 3, B to C, FOLD, 31 B, sent in the sending vertex's lane, depth 1:
+Frame 2 of 3, B to C, per vertex, 32 B, sent in the sending vertex's lane, depth 1:
 
 ```text
   off  bytes                    field
-    0  0f 40 1b 00              FWD, len 27, opt 0x40 (PL)
+    0  0f 40 1c 00              FWD, len 28, opt 0x40 (PL)
     4  01 00 01 00 01             op: VALUE, len 1 = 1 (WRITE)
-    9  06 00 08 00                dst: PATH, len 8
+    9  06 00 09 00                dst: PATH, len 9
    13  04 66 6f 6c 64               segment "fold"
-   18  02 6a 31                     segment "j1"
-   21  06 00 00 00                src: PATH, len 0
+   18  03 61 72 6d                  segment "arm"
+   22  06 00 00 00                src: PATH, len 0
                                     (empty)
-   25  01 00 02 00 65 00          payload: VALUE, len 2 = u16 LE 101
+   26  01 00 02 00 65 00          payload: VALUE, len 2 = u16 LE 101
 ```
 
-Frame 3 of 3, B to C, FOLD, 75 B, sent in the sending vertex's lane, depth 1:
+Frame 3 of 3, B to C, per vertex, 32 B, sent in the sending vertex's lane, depth 1:
+
+```text
+  off  bytes                    field
+    0  0f 40 1c 00              FWD, len 28, opt 0x40 (PL)
+    4  01 00 01 00 01             op: VALUE, len 1 = 1 (WRITE)
+    9  06 00 09 00                dst: PATH, len 9
+   13  04 66 6f 6c 64               segment "fold"
+   18  03 61 72 6d                  segment "arm"
+   22  06 00 00 00                src: PATH, len 0
+                                    (empty)
+   26  01 00 02 00 66 00          payload: VALUE, len 2 = u16 LE 102
+```
+
+Frame 1 of 1, B to C, FOLD, 75 B, sent in the sending vertex's lane, depth 1:
 
 ```text
   off  bytes                    field
@@ -487,6 +501,8 @@ Frame 1 of 1, delivery leg 2, A to C, 39 B, sent in the control lane:
    33  01 00 02 00 64 00          payload: VALUE, len 2 = u16 LE 100
 ```
 
+A forwards leg 2 in its control lane: the frame comes from no vertex of A's, so A has no vertex lane to queue it in.
+
 The uniform batch of variant 4 through the same hop: leg 1 1 frame, 67 B, leg 2 1 frame, 67 B. The route costs the same whether a frame carries one sample or many.
 
 #### 7. A coalesced WebSocket or TCP segment
@@ -613,7 +629,7 @@ Leg 1, B to A, nonce 2: the 39 B frame unfolded in variant 6 becomes a 64 B data
   off  bytes                    field
     0  04                       type 0x04: transport message, key phase 0
     1  02 00 00 00 00 00 00 00  nonce: u64 LE 2
-    9  06 09 6f d3 f8 ed cc d4  ciphertext, 39 B: the frame above, ChaCha20-Poly1305
+    9  06 09 6f d3 f8 ed cc d4  ciphertext, 39 B: the frame, sealed with ChaCha20-Poly1305
    17  03 69 38 63 61 66 4f f4
    25  a4 e2 10 b0 c1 2f cd c9
    33  6f bf 90 fd 6b 67 1e 63
@@ -628,7 +644,7 @@ Leg 2, A to C, nonce 3: the 39 B frame unfolded in variant 6 becomes a 64 B data
   off  bytes                    field
     0  04                       type 0x04: transport message, key phase 0
     1  03 00 00 00 00 00 00 00  nonce: u64 LE 3
-    9  8e 10 d4 7f 38 9b e2 d0  ciphertext, 39 B: the frame above, ChaCha20-Poly1305
+    9  8e 10 d4 7f 38 9b e2 d0  ciphertext, 39 B: the frame, sealed with ChaCha20-Poly1305
    17  c9 bc 6d fd 2a 50 31 12
    25  9e 52 82 47 a2 0a 3e 98
    33  f5 6b df 17 96 9d 81 c7
@@ -647,11 +663,11 @@ Each row is one run above. The link columns add each link's own framing to every
 | 2. BATCH, framed, non-uniform | 1 | 72 | 74 | 76 | 97 | all 3 |
 | 2. BATCH, packed, uniform | 1 | 48 | 50 | 52 | 73 | all 3 |
 | 3. STREAM entries | 3 | 105 | 111 | 117 | 180 | all 3 |
-| 3. STREAM, assign + propagate | 3 | 105 | 111 | 117 | 180 | as sent |
+| 3. STREAM, assign + propagate | 3 | 105 | 111 | 117 | 180 | all 3 |
 | 4. BATCH, framed, uniform (dt_ns) | 1 | 56 | 58 | 60 | 81 | all 3 |
 | 5. assign + propagate | 1 | 28 | 30 | 32 | 53 | the newest |
-| 5. propagate, per vertex (subtree) | 5 | 158 | 168 | 178 | 283 | 3 vertices |
-| 5. propagate, FOLD (subtree) | 3 | 137 | 143 | 149 | 212 | 3 vertices |
+| 5. propagate, per vertex (subtree) | 3 | 96 | 102 | 108 | 171 | 3 vertices |
+| 5. propagate, FOLD (subtree) | 1 | 75 | 77 | 79 | 100 | 3 vertices |
 | 6. Single write, leg B to A | 1 | 39 | 41 | 43 | 64 | 1 |
 | 6. Single write, leg A to C | 1 | 39 | 41 | 43 | 64 | 1 |
 | 6. BATCH (dt_ns), leg B to A | 1 | 67 | 69 | 71 | 92 | all 3 |
