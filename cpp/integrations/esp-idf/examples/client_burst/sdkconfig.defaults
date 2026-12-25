@@ -9,3 +9,6 @@ CONFIG_LIBTRACER_INSTRUMENT_COUNTERS=y
 CONFIG_LWIP_TCPIP_CORE_LOCKING=y
 CONFIG_LWIP_TCPIP_CORE_LOCKING_INPUT=y
 CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
+# The UDP arm sends bursts of 8 datagrams. ESP-IDF's default UDP receive mailbox holds 6, and
+# lwIP drops a datagram that arrives while it is full, so a burst of 8 lost 2. Hold a whole burst.
+CONFIG_LWIP_UDP_RECVMBOX_SIZE=16
