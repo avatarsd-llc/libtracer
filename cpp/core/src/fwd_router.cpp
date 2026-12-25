@@ -85,8 +85,9 @@ struct seg_reader_t {
      * stack cost of this reader no longer moves when a mount gets wider.
      *
      * A span source holds every segment in one piece, so it stitches nothing and carries
-     * no slots (#2342): its reader is the cursor reference alone, which keeps 128 B off the
-     * span tier's frame on both the borrowed and the one-link owning receive paths.
+     * no slots (#2342): its reader is the cursor reference alone. On esp32c6 that took the span
+     * tier's frame from 592 to 496 B, on both the borrowed and the one-link owning receive
+     * paths.
      */
     static constexpr bool kStitches = !std::is_same_v<Cursor, wire::grammar::span_cursor_t>;
     std::array<std::byte, kStitches ? graph::kMaxSegmentBytes * 2 : 0> scratch;
