@@ -45,6 +45,10 @@ CONFIG_LIBTRACER_BUS_LINKS=y
 # transport_footprint example links it.
 CONFIG_LIBTRACER_WS_CLIENT=n
 CONFIG_LIBTRACER_SELF_HEAL_LINKS=y
+# It compiles CAN for coverage but makes no TWAI link, and no socket link draws a task on a
+# chip (#2148), so it starts no library thread: no thread-stack region (#3309). The derived
+# default would hold one TWAI dispatch stack.
+CONFIG_LIBTRACER_THREAD_STACKS=0
 
 # lwIP core locking, the component's recommended sdkconfig (README "Recommended sdkconfig",
 # #2131): a socket call takes the lwIP core mutex in the calling task instead of a round trip
