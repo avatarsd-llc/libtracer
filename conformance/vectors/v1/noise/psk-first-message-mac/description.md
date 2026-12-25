@@ -1,14 +1,15 @@
 # noise/psk-first-message-mac
 
 The first-message MAC and counter of RFC-0038 §7.2, the check a responder runs on a device-family
-first message (XXpsk3 `0x18`, IKpsk2 `0x28`) before any public-key work. `identity.json` holds the
-MAC label, `K_mac`, and for each of the two first messages of `xxpsk3-first-contact` and
-`ikpsk2-link-up`: the good message, which passes, and six that a responder refuses, each with the
-counter it is counted in:
+first message (XXpsk3 `0x18`, IKpsk2 `0x28`) before any public-key work. The browser's claim is
+XXpsk3 under an application-supplied PSK, so it carries the same MAC. `identity.json` holds the MAC
+label, `K_mac` for the fleet PSK and `k_mac_claim` for the claim PSK, and for each of the three first
+messages of `xxpsk3-first-contact`, `ikpsk2-link-up` and `xxpsk3-browser-claim`: the good message,
+which passes, and six that a responder refuses, each with the counter it is counted in:
 
 - a flipped MAC bit, a flipped counter byte, a flipped ephemeral-key byte, and the same message under
   another PSK: `noise_handshake_failed`;
-- a changed type byte (`0x10` or `0x20`), at an endpoint that accepts only the device family:
+- a changed type byte (`0x10`, which is reserved, or `0x20`, at an endpoint that does not accept IK):
   `malformed_rx`;
 - a counter equal to the responder's mark: `noise_handshake_replayed`.
 

@@ -1,0 +1,42 @@
+{
+  "case": "noise/xxpsk3-browser-claim",
+  "source": "RFC-0038 \u00a76, \u00a77, \u00a78; docs/spec/rfcs/0038-identity-credential-and-noise-identity-patterns.md",
+  "protocol_name": "Noise_XXpsk3_25519_ChaChaPoly_SHA256",
+  "inputs": {
+    "prologue": "547261636572206f766572204e6f697365207631",
+    "initiator_static_private": "a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf",
+    "responder_static_private": "c09c1cd72097760101ae219a64a71cd7d7af5146e44e427c6692245783e5f27a",
+    "initiator_ephemeral_private": "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+    "responder_ephemeral_private": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f",
+    "psk": "1f1e1d1c1b1a191817161514131211100f0e0d0c0b0a09080706050403020100",
+    "mac_label": "547261636572206f766572204e6f6973652076312066697273742d6d657373616765204d4143",
+    "msg1_counter_decimal": "4294967297",
+    "msg1_payload": "",
+    "msg2_payload": "026f70617175652063726564656e7469616c206f662064657669636520422c20776869636820746865206c696272617279206e6576657220706172736573",
+    "msg3_payload": "01",
+    "frame_i2r": "0100040070696e67",
+    "frame_r2i": "0100040070616e67",
+    "transport_phase_decimal": "0"
+  },
+  "derived": {
+    "initiator_static_public": "605a725d2a4adfeeb1a29e17edd621c1b7593ee8cdbc44ac6c4ab6e2f805d23c",
+    "responder_static_public": "3de70cb2b9bb0bda3873d13e8a7cf4ea870dabeb296caa1dfce0a5f411c8d234",
+    "initiator_ephemeral_public": "358072d6365880d1aeea329adf9121383851ed21a28e3b75e965d0d2cd166254",
+    "responder_ephemeral_public": "79a631eede1bf9c98f12032cdeadd0e7a079398fc786b88cc846ec89af85a51a"
+  },
+  "outputs": {
+    "msg1": "18358072d6365880d1aeea329adf9121383851ed21a28e3b75e965d0d2cd1662540031119878ff2de0e237bf7532902b670100000001000000c256d764e848da10b65f659d36bfea32",
+    "msg2": "1979a631eede1bf9c98f12032cdeadd0e7a079398fc786b88cc846ec89af85a51a5119447922ea2e4eed4a777d5745ac79296b121c05c356969a7a72432d70d75157a42664782066a11f0853de394a891aa691435db33d286e70655c8b531732e01808b8625404bc40deb32cea007353feac5620d45dc29f509b3635151b4073b5e1f2aa89c9971b7de4a34cd10f58c360a9755a0695675e687dc01ea87e0e",
+    "msg3": "1a71e23762e331ef58e36e251e58b2bbb0a219880232cc5ddcd0ad2dfe52b233dde8d44e9f0d26912df1b58a64d3f1910b088fdeae0a4b15fe9d7a5908b63e2717ea",
+    "msg1_bytes_decimal": "73",
+    "msg2_bytes_decimal": "159",
+    "msg3_bytes_decimal": "66",
+    "handshake_hash": "7c4128494ae07cdf0429f8ee5480bf39b1aac712f4010c47172e7adf9f961263",
+    "k_i2r": "f834ce3388d80b75e7d6f2e6f0cbebf5993da5b453c52c525e6dfec0d1f39df0",
+    "k_r2i": "eecb0606f42deb28e583d0d9270a95b00e5b3f9ffaf8a879c39e3a8d952dcae7",
+    "confirmation": "0400000000000000009491d3346a7be6da9263de2edb4290c9",
+    "datagram_i2r": "040100000000000000b2992349b37150003d1dfddc5c70151e6fbdd907acfb9e0e",
+    "acknowledgement": "040000000000000000bb51f8bb24844d09f950b10d767e4f21",
+    "datagram_r2i": "040100000000000000ef4341259487da3003b2debce4f5b6fcfb233c22e2240a00"
+  }
+}
