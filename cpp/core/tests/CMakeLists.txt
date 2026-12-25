@@ -1402,6 +1402,13 @@ if(LIBTRACER_NET_PLANE)
     libtracer_test_warnings(fwd_terminus_refusal_reply_test)
     add_test(NAME fwd_terminus_refusal_reply COMMAND fwd_terminus_refusal_reply_test)
 
+    # An acknowledged 16 KiB field write whose draw the node's source refuses is answered by
+    # exactly one frame, the addressed BACKPRESSURE ERROR, at every refusal point.
+    add_executable(fwd_field_write_refusal_test fwd_field_write_refusal_test.cpp)
+    target_link_libraries(fwd_field_write_refusal_test PRIVATE libtracer)
+    libtracer_test_warnings(fwd_field_write_refusal_test)
+    add_test(NAME fwd_field_write_refusal COMMAND fwd_field_write_refusal_test)
+
     # #1709 — a terminus reply leaves through the inbound link with no by-name lookup when
     # that link is point-to-point; a bus keeps its peer resolution.
     add_executable(fwd_terminus_reply_link_test fwd_terminus_reply_link_test.cpp)

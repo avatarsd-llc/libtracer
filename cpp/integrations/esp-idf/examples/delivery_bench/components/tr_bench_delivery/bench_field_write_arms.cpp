@@ -22,7 +22,9 @@
  * alternate within a round. A row is REFUSED unless, before its timed writes, one write was
  * answered by exactly one RESULT, landed in `kp` and left the vertex's own value unwritten;
  * and, after them, every timed write was answered by a RESULT and `kp` holds the written
- * payload (it is reset to a different payload before the timed writes).
+ * payload (it is reset to a different payload before the timed writes). A row whose checked
+ * write was answered by exactly one ERROR says so, with the ERROR's status: that is the node
+ * refusing the write (a refused draw answers `tr::flow::backpressure`), not a wrong reply count.
  *
  * The node draws from the build's default root, the static arena on this target, as a node
  * built without a source does. The arena's census closes the section, so a refused size says
@@ -44,6 +46,7 @@
 #include <new>
 #include <span>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "esp_cpu.h"
@@ -191,18 +194,30 @@ bool field_write_request(bytes_t& out, std::size_t n) {
            tr::wire::emit_tlv(out, tr::wire::type_t::FWD, {.pl = true}, tr::mem::as_span(body));
 }
 
-/** @brief True when @p reply is a REPLY whose kind is RESULT (RFC-0004 §B: op, dst, src, kind). */
-bool is_result(std::span<const std::byte> reply) {
+/** @brief A reply's kind and, for an ERROR, its registered status code. */
+struct reply_read_t {
+    int kind = -1;          /**< @brief The `kind` byte; -1 when the reply did not parse. */
+    std::uint16_t code = 0; /**< @brief `STATUS{ERROR{code}}`'s code; 0 for a RESULT. */
+};
+
+/** @brief Read @p reply as a REPLY (RFC-0004 §B: op, dst, src, kind, then STATUS{ERROR{code}}). */
+reply_read_t read_reply(std::span<const std::byte> reply) {
+    reply_read_t out;
     const auto root = tr::wire::tlv_node_t::over(reply, tr::mem::heap_source());
-    if (!root) return false;
+    if (!root) return out;
     std::size_t i = 0;
     for (const tr::wire::tlv_node_t k : root->children()) {
-        if (i++ != 3) continue;
         const auto p = k.payload();
-        return !p.empty() && std::to_integer<std::uint8_t>(p[0]) ==
-                                 static_cast<std::uint8_t>(tr::graph::reply_kind_t::RESULT);
+        if (i == 3 && !p.empty()) out.kind = std::to_integer<std::uint8_t>(p[0]);
+        if (i++ != 4) continue;
+        for (const tr::wire::tlv_node_t err : k.children())
+            for (const tr::wire::tlv_node_t code : err.children())
+                if (code.payload().size() == 2)
+                    out.code = static_cast<std::uint16_t>(
+                        std::to_integer<std::uint16_t>(code.payload()[0]) |
+                        std::to_integer<std::uint16_t>(code.payload()[1]) << 8);
     }
-    return false;
+    return out;
 }
 
 /** @brief True when `kp` holds at least @p n bytes and its last byte is @p fill. */
@@ -232,6 +247,8 @@ struct cell_t {
     bool ran = false;
     std::uint32_t p50 = 0, p99 = 0;
     std::size_t request_bytes = 0;
+    /** @brief The status of the one ERROR that answered the checked write; 0 when none did. */
+    std::uint16_t error_code = 0;
 };
 
 /** @brief Run one row once: a fresh node, @ref kWarm untimed writes, @ref kIters timed. */
@@ -261,7 +278,10 @@ cell_t run_row(const row_t& row, std::vector<std::uint32_t>& lat, std::uint32_t 
     link.keep = true;
     (void)link.arrive(req);
     link.keep = false;
-    if (link.sends != 1 || !is_result(tr::mem::as_span(link.last)) ||
+    const reply_read_t reply = read_reply(tr::mem::as_span(link.last));
+    if (link.sends == 1 && reply.kind == static_cast<int>(tr::graph::reply_kind_t::ERROR))
+        c.error_code = reply.code;  // answered once, and refused: the row says so
+    if (link.sends != 1 || reply.kind != static_cast<int>(tr::graph::reply_kind_t::RESULT) ||
         !kp_holds(g, row.payload, 0xAB) || g.read(path_t(kTarget)).has_value())
         return c;
     link.result_bytes = link.last.size();
@@ -304,14 +324,17 @@ void tr::bench::field_write_arms(table_t& out) {
     // Static, not on the caller's task stack; reset for every run.
     static cell_t best[kRowCount];
     static bool refused[kRowCount];
+    static std::uint16_t error_code[kRowCount];
     std::fill(std::begin(best), std::end(best), cell_t{});
     std::fill(std::begin(refused), std::end(refused), false);
+    std::fill(std::begin(error_code), std::end(error_code), std::uint16_t{0});
     std::vector<std::uint32_t> lat;
     lat.reserve(kIters);
     for (int r = 0; r < kRounds; ++r) {
         for (std::size_t j = 0; j < kRowCount; ++j) {
             const cell_t c = run_row(kRows[j], lat, bracket);
             refused[j] = refused[j] || !c.ran;
+            error_code[j] = c.error_code != 0 ? c.error_code : error_code[j];
             best[j].p50 = best[j].ran ? std::min(best[j].p50, c.p50) : c.p50;
             best[j].p99 = best[j].ran ? std::min(best[j].p99, c.p99) : c.p99;
             best[j].request_bytes = std::max(best[j].request_bytes, c.request_bytes);
@@ -331,6 +354,17 @@ void tr::bench::field_write_arms(table_t& out) {
     out.put("|---|--:|--:|--:|--:|--:|--:|\n");
     for (std::size_t j = 0; j < kRowCount; ++j) {
         const cell_t& c = best[j];
+        if (refused[j] && error_code[j] != 0) {
+            out.put(
+                "| %s | %u | REFUSED by the node: the checked write was answered by exactly one "
+                "ERROR, status 0x%04x%s; no figures | | | | |\n",
+                kRows[j].name, static_cast<unsigned>(kRows[j].payload),
+                static_cast<unsigned>(error_code[j]),
+                error_code[j] == std::to_underlying(tr::wire::err_t::FLOW_BACKPRESSURE)
+                    ? " (tr::flow::backpressure)"
+                    : "");
+            continue;
+        }
         if (refused[j]) {
             out.put(
                 "| %s | %u | REFUSED: in some round a write was not answered by exactly one "
