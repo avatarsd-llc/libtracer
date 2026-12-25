@@ -65,6 +65,7 @@
 #include "libtracer/core/link_id.hpp"
 #include "libtracer/core/link_kind.hpp"
 #include "libtracer/core/lkv_slot.hpp"
+#include "libtracer/core/mem_heap.hpp"
 #include "libtracer/core/mem_source.hpp"
 #include "libtracer/core/path.hpp"
 #include "libtracer/core/path_pair.hpp"
@@ -3153,12 +3154,25 @@ class vertex_t {
         WRITE_ONLY, /**< @brief Declared `wo` — no read surface (RFC-0010 §A.4). */
         UNSET,      /**< @brief Declared but never written and no initial value. */
         OK,         /**< @brief Value copied out. */
-        REFUSED,    /**< @brief Set, but @p out's source refused the copy — BACKPRESSURE. */
+        REFUSED,    /**< @brief Set, but @p backend refused the value block — BACKPRESSURE. */
     };
 
-    /** @brief Read the app field @p name into @p out (the stored TLV bytes, verbatim);
-     *         @p out is written only on @ref app_read_t::OK, drawn from its own source. */
-    [[nodiscard]] app_read_t app_field_get(std::string_view name, tr::mem::bytes_t& out) {
+    /**
+     * @brief Read the app field @p name into @p out: the stored TLV bytes, verbatim, copied
+     *        once into one value block drawn from @p backend (#3284).
+     *
+     * The copy is the read's only one: the block it lands in is the value the read answers,
+     * so no intermediate copy holds a second block of the field's size. The draw happens
+     * under the vertex lock, as the store's own `assign_bytes` does. @p out is written only
+     * on @ref app_read_t::OK.
+     *
+     * @warning @p backend is called with this vertex's stripe lock held, so it must never
+     *          take a vertex stripe lock (or call back into the graph): a backend that did
+     *          could deadlock on the stripe it is called under. The graph's value backend, a
+     *          block source behind a plain lock of its own, never does.
+     */
+    [[nodiscard]] app_read_t app_field_get(std::string_view name, tr::mem::mem_backend_t& backend,
+                                           view::view_t& out) {
         const std::lock_guard lock(vertex_stripe_of(this).m);
         vertex_ext_t* e = ext_.load(std::memory_order_acquire);
         const std::ptrdiff_t i = find_app_slot(e, name);
@@ -3167,8 +3181,12 @@ class vertex_t {
         const std::size_t idx = static_cast<std::size_t>(i);
         if (t.slots[idx].access == app_access_t::WO) return app_read_t::WRITE_ONLY;
         if (t.values == nullptr || t.values[idx].empty()) return app_read_t::UNSET;
-        return tr::mem::assign_bytes(out, tr::mem::as_span(t.values[idx])) ? app_read_t::OK
-                                                                           : app_read_t::REFUSED;
+        // The stored bytes are a non-empty TLV, so `nullopt` is exactly a refused block.
+        std::optional<view::view_t> copy =
+            view::over_bytes(tr::mem::as_span(t.values[idx]), backend);
+        if (!copy) return app_read_t::REFUSED;
+        out = std::move(*copy);
+        return app_read_t::OK;
     }
 
     /**
