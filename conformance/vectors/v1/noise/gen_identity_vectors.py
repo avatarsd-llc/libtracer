@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
-"""Generate the identity-pattern Noise vectors of RFC-0038 (draft): XX, IK, XXpsk3, IKpsk2.
+"""Generate the identity-pattern Noise vectors of RFC-0038: XX, IK, XXpsk3, IKpsk2.
 
 Every Noise byte comes from the third-party `noiseprotocol` library, and every one is derived a
 second time by a from-the-text implementation in this file (Noise revision 34, §5 and §9), which
@@ -35,7 +35,7 @@ from noise.connection import Keypair, NoiseConnection
 
 HERE = pathlib.Path(__file__).resolve().parent
 warnings.filterwarnings("ignore", "One of ephemeral keypairs", UserWarning)  # fixed test keys
-SOURCE = "RFC-0038 (draft) §6, §7, §8; docs/spec/rfcs/0038-identity-credential-and-noise-identity-patterns.md"
+SOURCE = "RFC-0038 §6, §7, §8; docs/spec/rfcs/0038-identity-credential-and-noise-identity-patterns.md"
 PROLOGUE = b"Tracer over Noise v1"
 MAC_LABEL = b"Tracer over Noise v1 first-message MAC"
 PSK = bytes(range(0x00, 0x20))

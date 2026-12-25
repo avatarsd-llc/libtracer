@@ -1,6 +1,6 @@
 {
   "case": "noise/ed25519-to-x25519",
-  "source": "RFC-0038 (draft) \u00a76, \u00a77, \u00a78; docs/spec/rfcs/0038-identity-credential-and-noise-identity-patterns.md",
+  "source": "RFC-0038 \u00a76, \u00a77, \u00a78; docs/spec/rfcs/0038-identity-credential-and-noise-identity-patterns.md",
   "keys": {
     "device_a": {
       "ed25519_seed": "606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f",

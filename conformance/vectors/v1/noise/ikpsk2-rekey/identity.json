@@ -1,6 +1,6 @@
 {
   "case": "noise/ikpsk2-rekey",
-  "source": "RFC-0038 (draft) \u00a76, \u00a77, \u00a78; docs/spec/rfcs/0038-identity-credential-and-noise-identity-patterns.md",
+  "source": "RFC-0038 \u00a76, \u00a77, \u00a78; docs/spec/rfcs/0038-identity-credential-and-noise-identity-patterns.md",
   "protocol_name": "Noise_IKpsk2_25519_ChaChaPoly_SHA256",
   "inputs": {
     "prologue": "547261636572206f766572204e6f697365207631",
