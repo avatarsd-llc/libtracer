@@ -10,8 +10,8 @@
  * An application keeps per-link liveness and traffic accounting by naming a frame observer in
  * its configuration. The router calls `frame_observer_t::on_frame(inbound_link_name)` once per
  * frame and holds nothing for it: in each span-tier ingress (the link thunk, `on_frame`,
- * `on_frame_bus`) and at the top of the rope tier, never inside the shared `on_frame_impl` that
- * a one-link rope and `originate` also enter. A frame that dispatch
+ * `on_frame_bus`) and in each rope-tier ingress (the rope thunks and their door), never inside
+ * the shared `on_frame_impl` that a one-link rope and `originate` also enter. A frame that dispatch
  * then refuses (too short, a type the router does not serve, a READ of a vertex that does not
  * exist) is still a frame that arrived, so it is observed too. A frame the node originates
  * itself arrived on no link, so it is not.
