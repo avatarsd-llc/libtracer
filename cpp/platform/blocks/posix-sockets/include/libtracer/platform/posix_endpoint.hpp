@@ -521,9 +521,16 @@ class stream_endpoint_t : protected posix_endpoint_t {
 
     /**
      * @brief One egress write turn of the caller's own gathered record (the direct write).
-     * @see write_all_iov for the parameters.
+     *
+     * When the build sends by reference (`LIBTRACER_SEND_BY_REF_MIN`, #3353) and @p vec holds
+     * at least that many bytes, the turn writes the shared frame @p frame builds instead, so
+     * that the socket layer may keep it until the peer acknowledges it and a fan-out's
+     * sessions share one block; a frame refused falls back to @p vec . Otherwise @p frame is
+     * not called.
+     * @see write_all_iov for @p fd and @p vec .
      */
-    static egress_step_t write_gather(int fd, std::span<const ::iovec> vec);
+    egress_step_t write_gather(int fd, std::span<const ::iovec> vec,
+                               function_ref_t<egress_frame_t*()> frame);
 
     /**
      * @brief A shared frame of the gathered record @p rec: what comes before @p value's links

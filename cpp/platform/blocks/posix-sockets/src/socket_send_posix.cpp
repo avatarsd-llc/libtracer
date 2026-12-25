@@ -24,7 +24,8 @@ constexpr int MSG_NOSIGNAL = 0;
 constexpr int kSendFlags = MSG_NOSIGNAL | MSG_DONTWAIT;
 }  // namespace
 
-ssize_t socket_send(int fd, const ::msghdr& msg) noexcept {
+ssize_t socket_send(int fd, const ::msghdr& msg,
+                    const send_pin_t* /*pin: this layer copies*/) noexcept {
     assert(entries_hold_bytes(msg));
     const int flags = kSendFlags | (msg.msg_flags & kSendMore);
     if (msg.msg_iovlen != 1 || msg.msg_controllen != 0) return ::sendmsg(fd, &msg, flags);
