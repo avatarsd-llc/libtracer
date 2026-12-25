@@ -1,0 +1,63 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
+"""tools/ctest_shard.py: shards partition the suite and carry the targets they run."""
+
+import re
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import ctest_shard  # noqa: E402
+
+B = "/b"
+BY_PATH = {f"{B}/tests/{n}": n for n in ("a_test", "b_test", "c_test", "fix_test", "big_test")}
+COST = {"a_test": 1, "b_test": 1, "c_test": 1, "fix_test": 1, "big_test": 9, "lib": 30}
+
+
+def t(name, cmd, **props):
+    return {"name": name, "command": cmd,
+            "properties": [{"name": k, "value": v} for k, v in props.items()]}
+
+
+TESTS = [
+    t("a", [f"{B}/tests/a_test"]),
+    t("a2", [f"{B}/tests/a_test", "--case", "2"]),
+    t("b", [f"{B}/tests/b_test"], FIXTURES_REQUIRED=["srv"]),
+    t("srv_up", [f"{B}/tests/fix_test"], FIXTURES_SETUP=["srv"]),
+    t("c", ["/usr/bin/python3", "x.py"], ENVIRONMENT=[f"BIN={B}/tests/c_test"]),
+    t("big", [f"{B}/tests/big_test"]),
+    t("tripwire", ["/usr/bin/cmake", "--build", B, "--target", "nope"]),
+]
+
+
+class Shard(unittest.TestCase):
+    def shards(self, n):
+        return [ctest_shard.plan(TESTS, BY_PATH, COST, i, n) for i in range(1, n + 1)]
+
+    def test_partition(self):
+        for n in (1, 2, 3):
+            got = [name for tests, _, _ in self.shards(n) for name in tests]
+            self.assertEqual(sorted(got), sorted(x["name"] for x in TESTS), n)
+
+    def test_targets_follow_tests(self):
+        for tests, targets, _ in self.shards(3):
+            if "c" in tests:
+                self.assertIn("c_test", targets)  # named through ENVIRONMENT
+            if "a" in tests:
+                self.assertIn("a2", tests)  # same target, same shard
+
+    def test_fixture_travels_with_its_user(self):
+        for tests, targets, _ in self.shards(3):
+            self.assertEqual("b" in tests, "srv_up" in tests)
+            if "b" in tests:
+                self.assertTrue({"b_test", "fix_test"} <= set(targets))
+
+    def test_regex_matches_exactly(self):
+        rx = re.compile(ctest_shard.regex(["a", "x.y", "c+"]))
+        self.assertTrue(rx.match("x.y") and rx.match("c+") and rx.match("a"))
+        self.assertFalse(rx.match("xzy") or rx.match("ab"))
+
+
+if __name__ == "__main__":
+    unittest.main()
