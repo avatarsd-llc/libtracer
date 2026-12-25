@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
+#
+# Defaults for ws_fan_bench (#3353).
+
+# As the footprint-reference example builds: for size.
+CONFIG_COMPILER_OPTIMIZATION_SIZE=y
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
+CONFIG_PTHREAD_TASK_STACK_SIZE_DEFAULT=8192
+
+# The WebSocket server, and no client.
+CONFIG_LIBTRACER_WS_SERVER=y
+CONFIG_LIBTRACER_WS_CLIENT=n
+
+# lwIP core locking, the component's recommended sdkconfig: the by-reference send (#3353) runs
+# under it on ESP-IDF.
+CONFIG_LWIP_TCPIP_CORE_LOCKING=y
+CONFIG_LWIP_TCPIP_CORE_LOCKING_INPUT=y
+
+# The idle-task watchdog stays on, as on every bench image: a watchdog print is a finding. The
+# publishing loop yields one tick a second (app_main.cpp), so the idle task runs well inside the
+# watchdog's window.
+
+# One app partition of 1.5 MiB: the image writes only the bootloader (0x0), the partition table
+# (0x8000) and the app (0x10000). NVS stays at 0x9000 and is never written by the image.
+CONFIG_PARTITION_TABLE_SINGLE_APP_LARGE=y
