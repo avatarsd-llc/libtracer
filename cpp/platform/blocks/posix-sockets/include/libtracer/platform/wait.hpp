@@ -23,9 +23,12 @@
  * | lwIP sockets (ESP-IDF chip) | `wait_lwip.cpp` (lwip-sockets) | lwIP's own socket event
  * callback marks the socket pending (#2148) | a binary semaphore on the driver's stack, given
  * once per burst |
+ * | lwIP raw pcbs, `NO_SYS` 1 (bare metal) | `wait_lwip_raw.cpp` (lwip-raw) | lwIP's raw
+ * callbacks change the block's descriptor records, which each pass reads (#2149) | none: the
+ * pass never waits, as nothing runs beside the application's loop |
  *
- * Both run one conformance suite (`wait_module_test`; the lwIP adapter on the host against a
- * model of the lwIP and FreeRTOS calls it makes). On lwIP the callback runs in lwIP's
+ * The two socket adapters run one conformance suite (`wait_module_test`); the lwip-raw adapter,
+ * on one executor, runs its block's own suites on lwIP's Unix port built `NO_SYS` 1. On lwIP the callback runs in lwIP's
  * context and only marks the socket and rings the driver: lwIP has already queued the packet
  * buffer on the socket, and graph code runs on the driver, never in the tcpip task.
  *
@@ -342,6 +345,9 @@ class wait_module_t {
      * the next due time a server's `sweep` answered. A wake from another thread (an attach,
      * a write interest armed, a @ref stop) ends the wait early. Returns at once with nothing
      * dispatched on a timeout, an interrupted wait or a pass whose sources were not ready.
+     *
+     * On the lwip-raw adapter (`NO_SYS` 1) the pass never waits and reads no @p timeout_ms :
+     * nothing beside the application's loop could end a wait, so the loop sleeps on its own.
      *
      * @param timeout_ms The longest wait, in milliseconds; 0 only looks.
      * @retval false @ref stop was called: nothing was waited for or dispatched.
