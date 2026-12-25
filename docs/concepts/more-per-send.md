@@ -107,6 +107,36 @@ classes are being removed ([#2164](https://github.com/avatarsd-llc/libtracer/iss
 remove the unused delivery_class bits, scheduled for v0.25.0 by the maintainer decision of
 2026-12-25).
 
+## Worked example
+
+Each variant below is one way the same samples reach the wire. The middle column names the call
+or setting that produces it, so you can reproduce the frames from your own code.
+
+| # | Variant | Produced by | What changes on the wire |
+| ---: | --- | --- | --- |
+| 1 | Single writes | `graph_t::write(v, value)`, once per value | one frame per value |
+| 2 | App BATCH record | `tr::wire::compose_batch(backend, tr::wire::batch_carriage_t::STANDALONE, base_ns, samples, offsets_ns)`, then `write`; packed: `tr::wire::encode_packed_batch` | one `0x80` record: a `TIME` base, the offsets on a non-uniform stream, then the samples |
+| 3 | STREAM entries | receiver: `register_vertex(path, role_t::STREAM)`, then `set_policy(v, {.retention = retention_t::N, .depth = n})`; sender: `write` per entry | one frame per entry, the same bytes as variant 1; depth lives at the receiver, with no wire byte |
+| 4 | Timeline with `dt_ns` | `compose_batch` with `offsets_ns` empty, and the stream's descriptor declaring `dt_ns != 0`; the reader passes it to `tr::wire::read_batch` | as variant 2 with no offset run: 0 B per sample on time |
+| 5 | `assign` + `propagate` flush | `graph_t::assign(v, value)` per value, then `graph_t::propagate(v)`; a subtree: `propagate(v, emission_mode_t::FOLD)` | one frame with the newest value; FOLD gives one branch-write frame for the subtree |
+| 6 | Forwarded frame with a PAIR route | automatic for a subscription made through a mount; chain cache `config_t::kPathChainBytes` (default 40) | the destination path is PAIR elements, 11 B each, one fewer per hop |
+| 7 | Coalesced WS or TCP segment | `const tr::net::more_follows_t more;` around all but the last write of a burst | the same frames, packed into fewer TCP segments on Linux |
+| 8 | Noise transport message per hop | a `tr::net::noise_link_t` built from a `tr::net::noise_config_t`; on ESP-IDF, crypto through `CONFIG_LIBTRACER_NOISE_CRYPTO_PSA=y` (default `n`) | the frame encrypted, plus a type byte, an 8-byte nonce and a 16-byte tag: 25 B |
+
+A remote subscription's `SUBSCRIBER` record still carries the delivery-class bits, bits 6–7 of
+its delivery-policy word. They are carried and read by nothing, and they are being removed
+([#2164](https://github.com/avatarsd-llc/libtracer/issues/2164), remove the unused
+delivery_class bits).
+
+### Wire frames, byte by byte
+
+```{admonition} Placeholder: generated frames
+The byte-by-byte unfolding of each variant above, generated from the encoder, goes here. Its
+include is added by the frame-unfold work on this page; no frame bytes are typed by hand.
+```
+
+% FRAME-UNFOLD INCLUDE: replace the admonition above with the generated include.
+
 ## Cost
 
 Each child page carries its own Wire bytes, Allocations, Latency and Flash and RAM tables. The
