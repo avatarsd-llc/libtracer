@@ -532,6 +532,8 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR
     endforeach()
     # The seam contract suite (#3253), run on the selected platform.
     add_subdirectory(${LIBTRACER_BLOCKS_DIR}/contract/tests ${CMAKE_CURRENT_BINARY_DIR}/seam_contract_tests)
+    # The lwip-raw block's TCP write (#3353), over a fake raw TCP API: host-only, no lwIP.
+    add_subdirectory(${LIBTRACER_BLOCKS_DIR}/lwip-raw/tests ${CMAKE_CURRENT_BINARY_DIR}/lwip_raw_tests)
 endif()
 
 # M3: the in-process pub/sub example (the P0 node end to end). Built by default
