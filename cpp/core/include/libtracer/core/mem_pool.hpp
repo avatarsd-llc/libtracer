@@ -81,7 +81,7 @@ class pool_t final : public mem_backend_t {
     // free-list ops are syscall-free — but `alloc`/`destroy` do an UNSYNCHRONIZED RMW on
     // `free_head_`/`free_count_`, so an ISR interleaving with task-context use corrupts the
     // list. ISR safety is a critical section, i.e. `synchronized_pool_t` with an ISR-safe
-    // policy (`tr::esp::critical_pool_t`), never the bare pool.
+    // policy (`tr::mem::critical_pool_t`), never the bare pool.
     static constexpr bool needs_cache_ops =
         false; /**< @brief No DMA cache maintenance (plain RAM slab). */
     static constexpr bool is_isr_safe =
@@ -131,8 +131,8 @@ class pool_t final : public mem_backend_t {
  * The policy is a `tr::guard` — the SAME critical-section trait the LKV slot binds
  * (RFC-0028 §5.5, slice 10), so a target states its concurrency model once:
  * @ref graph::guard_t is the default, which is `tr::mutex_guard_t` on a host (one RMW to
- * take; a contender naps rather than spins) and the interrupt-masked `tr::esp::critical_guard_t`
- * on an ESP-IDF chip (`tr::esp::critical_pool_t`). The target knows its concurrency model at
+ * take; a contender naps rather than spins) and the interrupt-masked `tr::critical_guard_t`
+ * on an ESP-IDF chip (`tr::mem::critical_pool_t`). The target knows its concurrency model at
  * BUILD time, so the choice is a template argument, not a runtime knob: no branch, no vtable,
  * no per-alloc indirection on a ~120 ns operation. The many-core lock-free index+tag CAS
  * upgrade (the free list is already index-based) stays the recorded ADR-0060 §2 follow-up.
@@ -158,8 +158,8 @@ class synchronized_pool_t final : public mem_backend_t {
                   "and this build set tr::mem::kSpinWaitSafe = false: a spinner that outranks "
                   "the lock holder never yields the CPU the holder needs, so the wait is "
                   "unbounded and the target hangs. Bind the target's interrupt-masked guard "
-                  "instead -- on ESP-IDF that is tr::esp::critical_pool_t "
-                  "(libtracer_esp/critical_pool.hpp).");
+                  "instead -- on ESP-IDF that is tr::mem::critical_pool_t "
+                  "(libtracer/platform/critical_pool.hpp).");
 
    public:
     /** @brief Carve @p slab into @p slot_payload-byte slots (see @ref pool_t), thread-safe. */

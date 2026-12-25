@@ -26,8 +26,7 @@ import re
 import sys
 from pathlib import Path
 
-ROOTS = ("cpp/core/include", "cpp/links", "cpp/platform",
-         "cpp/integrations/esp-idf/libtracer/include")
+ROOTS = ("cpp/core/include", "cpp/links", "cpp/platform")
 """@brief Public header trees, relative to the repository root."""
 
 DECL_RE = re.compile(
@@ -84,7 +83,9 @@ def headers(root: Path):
     for r in ROOTS:
         base = root / r
         if base.is_dir():
-            yield from sorted(base.rglob("*.hpp"))
+            # An example program's headers are the application's, not the library's: the
+            # esp-idf platform's examples live in its folder (#3256).
+            yield from sorted(p for p in base.rglob("*.hpp") if "/examples/" not in p.as_posix())
 
 
 def main() -> int:

@@ -33,7 +33,7 @@ on:
       - conformance/vectors/**
       - rust/**
       - typescript/**
-      - cpp/integrations/esp-idf/**
+      - cpp/platform/esp-idf/**
   workflow_dispatch:
 
 permissions:

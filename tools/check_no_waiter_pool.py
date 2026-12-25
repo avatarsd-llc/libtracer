@@ -22,7 +22,7 @@ waits on an atomic itself would trip this too; ``full_node``, the example it run
 
 Usage::
 
-    tools/check_no_waiter_pool.py --elf cpp/integrations/esp-idf/examples/full_node/build/full_node.elf
+    tools/check_no_waiter_pool.py --elf cpp/platform/esp-idf/examples/full_node/build/full_node.elf
 """
 from __future__ import annotations
 

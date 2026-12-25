@@ -21,7 +21,8 @@ HEADER_GLOBS = ("cpp/core/include/libtracer/core/*.hpp", "cpp/links/*/include/li
                 "cpp/core/include/libtracer/*.hpp",
                 "cpp/platform/*/include/libtracer/platform/*.hpp",
                 "cpp/platform/linux/*/include/libtracer/*/*.hpp",
-                "cpp/platform/blocks/*/include/libtracer/platform/*.hpp")
+                "cpp/platform/blocks/*/include/libtracer/platform/*.hpp",
+                "cpp/platform/esp-idf/*/include/libtracer/*/*.hpp")
 # A platform header is named in PAGES by its folder under cpp/platform (#3253): every platform
 # answers the same seam header names, so a file name alone names several headers there. A
 # platform's own module is named the same way (`linux/quic/transport_quic.hpp`, #3257).
@@ -80,10 +81,12 @@ PAGES = {
         "egress.hpp",
         "park.hpp",
         "receiver_slot.hpp", "self_heal_link.hpp", "builtin_transports.hpp",
-        "transport_factory.hpp", "static_thread.hpp",
+        "transport_factory.hpp",
     ],
     "platform.md": [
         "blocks/std/sync.hpp", "linux/thread_id.hpp", "blocks/freertos/thread_id.hpp",
+        "blocks/freertos/sync.hpp", "esp-idf/critical_guard.hpp", "esp-idf/critical_pool.hpp",
+        "esp-idf/twai/twai_link.hpp",
         "blocks/posix-sockets/socket.hpp", "blocks/posix-sockets/wait.hpp",
     ],
     "connection-config.md": ["conn_spec.hpp", "config_reader.hpp", "linux/quic/tls_profile.hpp"],
