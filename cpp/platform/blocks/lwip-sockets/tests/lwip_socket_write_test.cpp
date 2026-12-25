@@ -11,8 +11,11 @@
  * a stream fails the call at an entry with no base, after the entries before it are queued
  * (`tcp_write` checks the pointer before the length, #3235). The first two cases pin those two
  * rules on the lwIP this build runs, so a change of lwIP's pin that moved them is seen here.
- * Then the real tcp and udp links, on a wait module as on a chip, send gathered frames over
- * loopback, and the peer is the judge.
+ * Then the real tcp, udp and WebSocket links, on a wait module as on a chip, send gathered
+ * frames over loopback, and the peer is the judge. The WebSocket server's retained broadcast
+ * hands lwIP the frame header and the value's own bytes as separate entries (ADR-0087 §2), and
+ * the client's masked send gathers its own: either one handing lwIP an entry with no base loses
+ * the frame here.
  */
 
 #include <arpa/inet.h>
@@ -22,11 +25,13 @@
 
 #include <atomic>
 #include <cerrno>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <memory>
 #include <span>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -37,6 +42,7 @@
 #include "libtracer/platform/wait.hpp"
 #include "libtracer/tcp/transport_tcp.hpp"
 #include "libtracer/udp/transport_udp.hpp"
+#include "libtracer/ws/transport_ws.hpp"
 #include "stream_pair.hpp"
 #include "test_support.hpp"
 
@@ -164,6 +170,60 @@ void test_udp_gathered_datagram_arrives(tr::net::wait_module_t& wait) {
     ::close(rx);
 }
 
+void test_ws_frames_arrive(tr::net::wait_module_t& wait) {
+    std::printf("WebSocket frames arrive whole, both ways:\n");
+    using namespace std::chrono_literals;
+    tr::testing::frame_sink_t at_server;
+    tr::testing::frame_sink_t at_client;
+    tr::net::ws_server_transport_t server(0, tr::net::ws_server_config_t{.wait = &wait});
+    server.set_receiver([&](std::span<const std::byte> f) { at_server.push(f); });
+    check(server.ok(), "the ws server listens on the module");
+    tr::net::ws_client_transport_t client("127.0.0.1", server.local_port(),
+                                          tr::net::ws_client_config_t{.wait = &wait});
+    client.set_receiver([&](std::span<const std::byte> f) { at_client.push(f); });
+    check(client.ok() && client.start_receiving() && tr::testing::wait_until_up(client),
+          "the ws client completed its handshake on the module");
+    const auto peers = [&server] {
+        std::size_t n = 0;
+        server.enumerate_peers([&n](std::string_view) { ++n; });
+        return n;
+    };
+    for (int i = 0; i < 200 && peers() == 0; ++i) std::this_thread::sleep_for(10ms);
+    check(peers() == 1, "the server holds the session");
+
+    const auto before = tr::net::write_fault_stats();
+    // The server's retained broadcast: a head of its own, then a 4 KiB kept value by reference.
+    const std::vector<std::byte> head(8, std::byte{0x3C});
+    std::vector<std::byte> body(4096);
+    for (std::size_t i = 0; i < body.size(); ++i) body[i] = static_cast<std::byte>(i * 5 + 1);
+    static int vertex = 0;  // the lane's identity: compared, never dereferenced
+    const tr::graph::delivery_lane_t lane{.key = &vertex, .depth = 8, .reliable = false};
+    const tr::graph::value_ref_t v =
+        tr::graph::value_ref_t::adopt(tr::graph::value_t::make_copy(body, tr::mem::heap_source()));
+    const std::span<const std::byte> heads[1] = {head};
+    server.send(std::span<const std::span<const std::byte>>(heads), *v, lane);
+    std::vector<std::byte> want(head);
+    want.insert(want.end(), body.begin(), body.end());
+    check(at_client.wait_for_count(1, 5000ms) && at_client.at(0) == want,
+          "the client read the head and the 4 KiB value as one message, byte for byte");
+
+    // The client's gathered send, masked into one frame.
+    const std::vector<std::byte> a(100, std::byte{0x5A});
+    const std::vector<std::byte> b(1500, std::byte{0xA5});
+    const std::span<const std::byte> parts[2] = {a, b};
+    client.send(std::span<const std::span<const std::byte>>(parts));
+    std::vector<std::byte> sent(a);
+    sent.insert(sent.end(), b.begin(), b.end());
+    check(at_server.wait_for_count(1, 5000ms) && at_server.at(0) == sent,
+          "the server read the client's two parts as one message, byte for byte");
+    const auto after = tr::net::write_fault_stats();
+    check(after.malformed_calls == before.malformed_calls, "no malformed call was counted");
+    check(server.drop_stats().dropped_tx == 0 && client.drop_stats().dropped_tx == 0,
+          "and nothing was dropped");
+    client.shut_down();
+    server.shut_down();
+}
+
 }  // namespace
 
 int main() {
@@ -174,6 +234,7 @@ int main() {
     std::thread driver([&wait] { wait.run(); });
     test_tcp_kept_value_frame_arrives(wait);
     test_udp_gathered_datagram_arrives(wait);
+    test_ws_frames_arrive(wait);
     wait.stop();
     driver.join();
     return tr::testing::summary("lwip_socket_write_test");
