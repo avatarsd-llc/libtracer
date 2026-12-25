@@ -130,12 +130,8 @@ delivery_class bits).
 
 ### Wire frames, byte by byte
 
-```{admonition} Placeholder: generated frames
-The byte-by-byte unfolding of each variant above, generated from the encoder, goes here. Its
-include is added by the frame-unfold work on this page; no frame bytes are typed by hand.
+```{include} more-per-send/_frames.md
 ```
-
-% FRAME-UNFOLD INCLUDE: replace the admonition above with the generated include.
 
 ## Cost
 
