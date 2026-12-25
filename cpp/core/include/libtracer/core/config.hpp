@@ -1287,6 +1287,26 @@ struct default_config_t {
     static constexpr bool kFaultInjection = false;
 
     /**
+     * @brief Whether the build places the write and fan-out hot path in a fast memory region
+     *        (on ESP-IDF, IRAM) through a linker fragment, so every function the fragment names
+     *        must have exactly one definition.
+     *
+     * A linker fragment places a function by its symbol. An `inline` function that some object
+     * declines to inline leaves one weak copy per object, and no fragment can place all of
+     * them. On, the QSBR read-side entry (`%detail_qsbr::enter`) is one out-of-line function in
+     * `qsbr.cpp`, `%detail_qsbr::enter_placed`, and every bracket calls it.
+     *
+     * **Default `false`.** Off, `%detail_qsbr::enter` is an ordinary `inline` function the
+     * compiler inlines at will: on a host at `-O3` that saves a call per bracket, which a
+     * fan-out or publish row measures (#3283).
+     *
+     * **Who sets it.** A build that links the hot-path fragment; the CI leg that checks the
+     * one definition sets it in its preset fragment. Override fragment:
+     * `static constexpr bool kHotPathIram = true;`
+     */
+    static constexpr bool kHotPathIram = false;
+
+    /**
      * @brief Whether a vertex can carry a CREATION HOOK (RFC-0030 §7.2): app logic on a parent
      *        that decides whether a data write to a missing child creates it.
      *
@@ -1528,6 +1548,8 @@ using acl_policy_t = config_t::acl_policy_t;
 inline constexpr bool kInstrumentCounters = config_t::kInstrumentCounters;
 /** @brief @ref default_config_t::kFaultInjection for this build. */
 inline constexpr bool kFaultInjection = config_t::kFaultInjection;
+/** @brief @ref default_config_t::kHotPathIram for this build. */
+inline constexpr bool kHotPathIram = config_t::kHotPathIram;
 /** @brief @ref default_config_t::kCreationHooks for this build. */
 inline constexpr bool kCreationHooks = config_t::kCreationHooks;
 /** @brief @ref default_config_t::kSessionAdmission for this build. */
