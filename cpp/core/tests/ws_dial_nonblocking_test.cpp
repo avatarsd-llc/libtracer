@@ -217,8 +217,11 @@ void test_a_reset_before_the_101_is_healed() {
             while (!stop.load()) {
                 pollfd p{.fd = server.lfd, .events = POLLIN, .revents = 0};
                 if (::poll(&p, 1, 20) <= 0) continue;
-                reset(::accept(server.lfd, nullptr, nullptr));
+                // Counted before the reset: the client sees the reset, and the main thread
+                // reads the count, only after it.
+                const int fd = ::accept(server.lfd, nullptr, nullptr);
                 accepted.fetch_add(1);
+                reset(fd);
             }
         });
         tr::net::conn_settings_t settings;
