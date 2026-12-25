@@ -451,7 +451,11 @@ The procedure is Noise §5 for the pattern. Around it, reference/23 §4 holds, c
   its reply take two round trips on an IK pattern and two and a half on a first contact. In the PSK
   patterns the acknowledgement is also the initiator's proof that the responder holds the PSK.
 - **The verifier is asked once per handshake on each side**, where the remote static key is proven
-  (below), and before the next public-key operation. A refusal aborts the handshake: the side sends
+  (below), and before the next public-key operation. An acceptance is held in the **handshake slot**:
+  the remote static key and the subject stay there, not in the link's state, until the session is
+  **promoted** to current (the confirmation on the responder, the acknowledgement on the initiator,
+  reference/23 §4). At promotion they become the link's verified identity. A handshake that never
+  promotes leaves the link's identity as it was. A refusal aborts the handshake: the side sends
   nothing more for it, keeps no state from it (beyond the mark, which on a PSK pattern already rose
   at §7.2 step 4), and counts it in `noise_identity_refused`.
 - **An initiator whose verifier refuses** ends the attempt and does not retry it: the link goes
@@ -520,17 +524,18 @@ state for it.
   #1994's.
 - **What the policy checks**: that the credential, if it names a key, names this X25519 static key,
   the one the handshake proved. A credential that names an ed25519 key is mapped by §6.2 first.
-- **What it returns**: a subject token, or a refusal. The default policy #1994 ships is trust on
-  first use. Its pin store (static key to subject) lives in that integration module, drawn from its
-  own source, never in core: about 64 B per pinned peer (the 32-byte key and a subject of up to 32
-  B). A link configured for this binding MUST have a policy, so no frame is delivered under an
-  unverified identity.
+- **What it returns**: a subject token, or a refusal. **The library ships no default verifier.** The
+  application supplies one. A link configured for this binding MUST have a policy, so no frame is
+  delivered under an unverified identity. Trust on first use is shown by the example of #1996, whose
+  pin store is the example's own, not the library's.
 - **What it holds is not the library's.** Anchor sets, peer lists, grants and revocation records are
   the policy's own state, drawn from the policy's own source (for example the CWT/COSE_Sign1 Ed25519
   verifier policy module, #1995, which is optional and outside core), or the application's. The
   library holds none of it, and does not know how a grant was obtained.
-- **Where the subject lives**: in the link's state (a connection's, on a WebSocket listener), with
-  the remote static key, from acceptance until the link's last session ends, across every rekey. The
+- **Where the subject lives**: in the handshake slot from acceptance until the session is promoted
+  (§6.6), then in the link's state (a connection's, on a WebSocket listener), with the remote static
+  key, until the link's last session ends, across every rekey. A rekey asks no verifier and leaves
+  the identity in place (§6.7). The
   link answers it for every frame it delivers (`transport_t::peer_subject`), and the terminus hands
   it to `graph_hooks_t::subject_lookup` as the caller context, where the ACL judges it (ADR-0018).
   This replaces reference/23 §10's fixed per-link subject.
@@ -578,18 +583,20 @@ link's slots, and `revoke` discards it; one verified after is refused. A refused
 counted in `noise_identity_refused` and answered with nothing (§9.3).
 
 **Ordering against frames in flight.** `revoke` takes each link's lock, the same lock the receive
-path holds from decryption until it hands a frame to the router, and the same one a send holds while
-it seals.
+path holds while it decrypts a datagram, and the same one a send holds while it seals. The receive
+path releases it before it hands the frame to the router: **no link lock is held across router
+delivery**, so `revoke` never waits on a delivery and a delivery never waits on `revoke`.
 
-- A frame handed to the router before `revoke` takes that link's lock stays delivered: it was judged
-  under the subject it arrived with.
-- A frame that has not been handed over when `revoke` takes the lock is never delivered. Its session
-  is gone, so it fails as reference/23 §5 says (`noise_stale`, or `noise_decrypt_failed`).
-- Once `revoke` returns, no frame from `static_key` is delivered and none is sealed to it on any
-  link. A datagram already handed to the carrier before that is not recalled: it is ciphertext under
+- **No frame is decrypted after `revoke` returns.** Once a link's sessions are discarded, a datagram
+  for them fails as reference/23 §5 says (`noise_stale`, or `noise_decrypt_failed`), and nothing is
+  sealed to `static_key` on any link.
+- **A frame already decrypted may still be delivered**, after `revoke` returns as well as before. It
+  was judged, and is delivered, under the subject it arrived with. `revoke` does not reach into the
+  router.
+- A datagram already handed to the carrier before `revoke` is not recalled: it is ciphertext under
   keys that no longer exist.
 - `revoke` is not atomic across links. Each link is cut under its own lock, and the guarantee is the
-  one above: when it returns, all of them are cut.
+  one above: when it returns, no link decrypts or seals for that key.
 
 **No timer.** `revoke` is an event. It runs on the policy's thread, synchronously, and arms nothing.
 Nothing it does waits for `now`.
@@ -791,8 +798,8 @@ copied: it is read where it was decrypted in place, during the verifier call.
   timing and, in every XXpsk3 and IKpsk2 first message, the clear counter.
 - **The counter is visible.** In NNpsk0 it was encrypted. An initiator that uses its wall clock as
   the counter discloses it to the path. One that uses a boot counter discloses its reboots.
-- **A credential means what the policy says.** The binding proves possession of a key; with the
-  default policy the credential is unread.
+- **A credential means what the policy says.** The binding proves possession of a key; a policy that
+  ignores the credential, such as #1996's trust-on-first-use example, leaves it unread.
 
 ### 9.2 Denial of service
 
@@ -864,7 +871,7 @@ credential ever travels per frame.
 | Noise link list | the intrusive pointer `revoke` walks, in `security_noise` (§6.10) | 4 B on a 32-bit target |
 | held refused | the bit that stops a DIAL link re-dialling a refused or revoked key (§6.6) | 1 bit, in an existing flags byte |
 | **steady state** | | **about 175 B** |
-| handshake slot, while a handshake runs | ephemeral key, `ck`, `h`, `k`, remote `e` and `s`, then the unconfirmed session | about 260 B |
+| handshake slot, while a handshake runs | ephemeral key, `ck`, `h`, `k`, remote `e` and `s`, then the unconfirmed session and the verified subject awaiting promotion (§6.6) | about 290 B |
 | stored handshake messages, UDP only | initiator: first (73 or `122 + L`) and XXpsk3 third (`66 + L`); responder: second (`98 + L` or `50 + L`) | up to about 300 B at `C` = 256 |
 | previous session (optional) | as reference/23 §8 | 96 B |
 | pre-proof reassembly, WebSocket | the largest first message accepted: 73 B (XXpsk3) up to `122 + C` (IKpsk2) | 73–634 B, transient |
@@ -874,7 +881,7 @@ credential ever travels per frame.
 - The `:identity` record grows by `12 + L` bytes, once per node.
 - **NARROW** (16 KB class): no previous session, `C` lowered at build time (256 by default), the
   handshake slot and stored messages held only while a handshake runs. About 175 B per link at rest,
-  inside the 256 B per-peer budget, and about 730 B per link at the peak of a UDP first contact.
+  inside the 256 B per-peer budget, and about 760 B per link at the peak of a UDP first contact.
   NNpsk0's link held about 300 B for its life. Holding the handshake slot for the link's life
   instead costs about 430 B at rest and is over budget (§16 Q11).
 - **MID / WIDE**: a previous session, `C` of 512, a larger `W` where reordering is deep.
@@ -957,6 +964,10 @@ The page is rewritten around three patterns. Section by section:
   §13.8 is replaced for the client family (§8).
 - **RFC-0033 §6.7 and reference/23 §12.7**: "a responder never sends more than it received" does not
   hold with a credential; §7.4's address rule replaces it.
+- **ADR-0086 Decision 3** says the default verifier policy is trust on first use. The library ships no
+  default verifier (maintainer decision 2026-12-25, recorded on #1994 and #3336): the application
+  supplies one, and #1996's example shows trust on first use. ADR-0086 itself is not edited; this
+  RFC is the record of the change.
 - **RFC-0033 Amendment 2 (reference/23 §13.1, §13.4, §13.10)** describes a browser reaching a node
   end to end through an intermediary that it does not trust, and a dial-out responder whose
   connection an intermediary pairs with another. Withdrawn: the WebSocket carrier is per hop. The
@@ -989,8 +1000,8 @@ The page is rewritten around three patterns. Section by section:
 | S0 | This RFC, the §16 decisions, Appendix A's vectors, ADR-0086's dated Decision 8 note and the status keys of RFC-0011, RFC-0033 and ADR-0086 (in this PR). | maintainer approval (2026-12-25) |
 | S1 | reference/05, the reference/23 rewrite, v1 §3, CONTEXT.md, informative pages, RFC-0033's and ADR-0086's notes (§11). | docs build |
 | S2 | The `:identity` credential in core and every reader; the `tlv-types` vectors. | core-ci |
-| S3 ([#1994](https://github.com/avatarsd-llc/libtracer/issues/1994)) | The verifier seam and its default trust-on-first-use policy. | core-ci; write-path bench unchanged with no policy |
-| S4 ([#3336](https://github.com/avatarsd-llc/libtracer/issues/3336)) | XXpsk3 and IKpsk2 in `security_noise` on UDP and WebSocket, host and ESP-IDF; §6.2's map; `revoke` (§6.10); NNpsk0 deleted with its code, example and vectors; the runner replays Appendix A. **Acceptance includes: a revoked peer's live session ends, on UDP and on a WebSocket; its next IKpsk2 is refused; a forwarded operation through a mount gets the same verdict at the door as at the terminus (§6.9); a DIAL link to a revoked or refused key goes `dormant`, held refused, and does not re-dial until the application releases it.** | core-ci; ESP size and stack gates; RAM against §10.2; handshake time on silicon |
+| S3 ([#1994](https://github.com/avatarsd-llc/libtracer/issues/1994)) | The verifier seam. The library ships no default verifier; trust on first use is shown by the example of [#1996](https://github.com/avatarsd-llc/libtracer/issues/1996). | core-ci; write-path bench unchanged with no policy |
+| S4 ([#3336](https://github.com/avatarsd-llc/libtracer/issues/3336)) | XXpsk3 and IKpsk2 in `security_noise` on UDP and WebSocket, host and ESP-IDF; §6.2's map; `revoke` (§6.10); NNpsk0 deleted with its code, example and vectors; the runner replays Appendix A. **Acceptance includes: a revoked peer's live session ends, on UDP and on a WebSocket; its next IKpsk2 is refused; a forwarded operation through a mount gets the same verdict at the door as at the terminus (§6.9); no frame is decrypted after `revoke` returns, a frame already decrypted may still be delivered, and no link lock is held across router delivery (§6.10); a DIAL link to a revoked or refused key goes `dormant`, held refused, and does not re-dial until the application releases it.** | core-ci; ESP size and stack gates; RAM against §10.2; handshake time on silicon |
 | S5 ([#2296](https://github.com/avatarsd-llc/libtracer/issues/2296)) | The per-hop WebSocket carrier: a board to a browser directly, and a board dialing a relay node; XXpsk3 claims and IK on it; the `ws-*` cases re-based. | core-ci |
 | S6 ([#2297](https://github.com/avatarsd-llc/libtracer/issues/2297)) | The browser client. | the browser-family vectors |
 | S7 ([#1995](https://github.com/avatarsd-llc/libtracer/issues/1995)) | The CWT/COSE_Sign1 Ed25519 verifier policy module, optional and outside core. | its own tests |
@@ -1036,9 +1047,9 @@ RFC-0033 §12.3 test that does not name NNpsk0 carries over on IKpsk2. New ones:
   evicted, nothing is sent to the peer, and its next IKpsk2 is refused by `verify`
   (`noise_identity_refused`).
 - `revoke` on a WebSocket: the connection closes, other connections of the listener are untouched.
-- `revoke` against frames in flight: a frame decrypted but not handed over when `revoke` takes the
-  lock is not delivered; after it returns, nothing from the key is delivered or sealed; a handshake
-  verified just before the policy changed is discarded, not completed.
+- `revoke` against frames in flight: after it returns, no datagram from the key is decrypted and none
+  is sealed to it; a frame decrypted before it may still be delivered; no link lock is held across
+  router delivery; a handshake verified just before the policy changed is discarded, not completed.
 - `revoke` of a key with no session changes nothing and costs one walk.
 - A DIAL link whose verifier refuses the responder, or whose peer was revoked, goes `dormant` held
   refused: no attempt on a retry deadline, for a standing binding or for an operation, and no
@@ -1089,7 +1100,7 @@ RFC-0033 §12.3 test that does not name NNpsk0 carries over on IKpsk2. New ones:
    is a defect here, fixed by erratum.
 2. **A published attack on sharing one key between Ed25519 and X25519**, or a flaw in §6.3's cited
    proof. Then the second key of §14 is needed.
-3. **A device that cannot afford** about 175 B per link at rest, or about 730 B at the peak of a UDP
+3. **A device that cannot afford** about 175 B per link at rest, or about 760 B at the peak of a UDP
    first contact, or a handshake time on silicon that makes a link-up unusable.
 4. **A recovery case that needs a keyless device.** A device with no key is unreachable on this
    binding until it is provisioned (§16 Q16). If a real flow cannot provision first, the binding
@@ -1139,7 +1150,8 @@ key, the credential's place, NNpsk0's deletion and the library's surface.
 17. **How `revoke` finds sessions.** A walk of the `security_noise` module's list of Noise links,
     not an index (§6.10).
 18. **`revoke` ordering.** As §6.10 states: the policy makes `verify` refuse before it calls
-    `revoke`; frames handed to the router before a link's lock is taken stay delivered; datagrams
+    `revoke`; no frame is decrypted after `revoke` returns, a frame already decrypted may still be
+    delivered, and no link lock is held across router delivery *(as corrected below)*; datagrams
     already given to the carrier are not recalled; no deny list in the binding.
 
 None of them puts out-of-band, label or pairing state in the library.
@@ -1175,6 +1187,17 @@ The vectors follow: `xx-browser-claim` is replaced by `xxpsk3-browser-claim`, an
 gate on a relaying node and the terminus: both judge `subject_for(inbound)`, the subject from `verify`
 when the link has one and the inbound link name otherwise (§6.9). A forwarded operation through a
 mount gets the same verdict as at the terminus, and #3336's acceptance includes it (§13.1, §13.3).
+
+**Maintainer decision 2026-12-25, recorded on #1994 and #3336.**
+
+- **No default verifier in the library.** The trust-on-first-use verifier leaves the library and
+  becomes the example of #1996. The application supplies a policy (§6.9, §11.4, §13.1).
+- **`revoke` ordering, corrected.** No frame is decrypted after `revoke` returns; a frame already
+  decrypted may still be delivered; no link lock is held across router delivery (§6.10). #3336
+  implements and tests it (§13.1, §13.3). This corrects Q18 above.
+- **The verified identity is stored at promotion.** `verify`'s result waits in the per-handshake slot
+  and becomes the link's identity when the session is promoted to current (§6.6, §6.9); the handshake
+  slot's RAM row grows by the subject it holds (§10.2).
 
 ## 17. Discussion
 
