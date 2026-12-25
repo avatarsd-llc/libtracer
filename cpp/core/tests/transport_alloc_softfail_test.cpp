@@ -1884,7 +1884,8 @@ void test_ws_reserved_control_opcode_fails_the_connection() {
                                                          std::span<const std::byte> payload,
                                                          std::uint32_t mask_key) {
     std::vector<std::byte> out(tr::net::ws::detail::client_frame_bytes(payload.size()));
-    tr::net::ws::detail::put_client_frame(out, op, payload, mask_key, /*fin=*/true);
+    const std::span<const std::byte> one[1] = {payload};
+    tr::net::ws::detail::put_client_frame_at(out, 0, op, one, mask_key, /*fin=*/true);
     return out;
 }
 

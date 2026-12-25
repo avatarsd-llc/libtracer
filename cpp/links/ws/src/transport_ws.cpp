@@ -929,8 +929,8 @@ void ws_client_transport_t::send_masked(std::span<const std::span<const std::byt
         drops_.count_dropped_tx();
         return;
     }
-    // Laid out in blocks the link's source recycles (#3093), and gathered as one write: on a
-    // chip's link I/O pool no frame needs one free block of its whole size.
+    // On a chip's link I/O pool, laid out in whole blocks of one class (#3093) and gathered as
+    // one write, so frames of any length reuse the same blocks.
     egress_once_t once([&] {
         return egress_frame_t::make_chunked(
             *io_src_, ws::detail::client_frame_bytes(len),

@@ -163,68 +163,48 @@ constinit detail::host_storage_t<kSlabPool> g_host{};
 /** @brief The MCU arena root, where the build has one (#1783). */
 constinit detail::mcu_storage_t<kMcuArena> g_mcu{};
 
-/** @brief The thread-stack pool over @ref g_stack_region (#2288): constant-initialized and
- *         never destroyed, for the reason the roots are not. Empty where there is no region. */
-template <bool>
-struct stack_storage_t {
+/** @brief A pool of its own over a static region (the thread stacks, #2288; the link I/O
+ *         pool, #3093): constant-initialized and never destroyed, for the reason the roots are
+ *         not. Empty where the build has no such region. */
+template <bool, std::size_t N>
+struct region_pool_t {
+    /** @brief Nothing to build on this build. */
+    constexpr region_pool_t(const char*, std::span<std::byte>,
+                            std::span<const std::size_t, N>) noexcept {}
     /** @brief Unreachable on this build. */
     [[noreturn]] block_source_t& pool() noexcept { std::abort(); }
 };
 
-/** @brief The build with a thread-stack region. */
-template <>
-struct stack_storage_t<true> {
-    using pool_t = arena_pool_t<graph::guard_t, 1>;
-    arena_t<graph::guard_t> arena{std::span<std::byte>(g_stack_region)};
-    std::array<void*, 1> heads{};
+/** @brief The build with the region. */
+template <std::size_t N>
+struct region_pool_t<true, N> {
+    using pool_t = arena_pool_t<graph::guard_t, N>;
+    arena_t<graph::guard_t> arena;
+    std::array<void*, N> heads{};
     union {
         pool_t pool_; /**< @brief The pool. */
     };
-    constexpr stack_storage_t() noexcept
-        : pool_("stack", std::span<const std::size_t, 1>(kStackClasses), std::span<void*, 1>(heads),
-                arena) {}
+    /** @brief A pool named @p name over @p region, on @p classes. */
+    constexpr region_pool_t(const char* name, std::span<std::byte> region,
+                            std::span<const std::size_t, N> classes) noexcept
+        : arena(region), pool_(name, classes, std::span<void*, N>(heads), arena) {}
     /** @brief Deliberately does not destroy the pool. */
-    ~stack_storage_t() {}
-    stack_storage_t(const stack_storage_t&) = delete;
-    stack_storage_t& operator=(const stack_storage_t&) = delete;
+    ~region_pool_t() {}
+    region_pool_t(const region_pool_t&) = delete;
+    region_pool_t& operator=(const region_pool_t&) = delete;
     /** @brief The pool. */
     block_source_t& pool() noexcept { return pool_; }
 };
 
-/** @brief The thread-stack pool, where the build has one. */
-constinit stack_storage_t<kStackArena> g_stack{};
+/** @brief The thread-stack pool over @ref g_stack_region, where the build has one. */
+constinit region_pool_t<kStackArena, 1> g_stack{"stack", std::span<std::byte>(g_stack_region),
+                                                std::span<const std::size_t, 1>(kStackClasses)};
 
-/** @brief The link I/O pool over the front @ref kIoBytes of the MCU arena's region (#3093),
- *         constant-initialized and never destroyed, for the reason the roots are not. Empty
- *         where the build sets none aside. */
-template <bool>
-struct io_storage_t {
-    /** @brief Unreachable on this build. */
-    [[noreturn]] block_source_t& pool() noexcept { std::abort(); }
-};
-
-/** @brief The build with a link I/O pool. */
-template <>
-struct io_storage_t<true> {
-    using pool_t = arena_pool_t<graph::guard_t, kIoClasses>;
-    arena_t<graph::guard_t> arena{std::span<std::byte>(detail::g_mcu_region).first(kIoBytes)};
-    std::array<void*, kIoClasses> heads{};
-    union {
-        pool_t pool_; /**< @brief The pool. */
-    };
-    constexpr io_storage_t() noexcept
-        : pool_("io", std::span<const std::size_t, kIoClasses>(kIoClassTable.data(), kIoClasses),
-                std::span<void*, kIoClasses>(heads), arena) {}
-    /** @brief Deliberately does not destroy the pool. */
-    ~io_storage_t() {}
-    io_storage_t(const io_storage_t&) = delete;
-    io_storage_t& operator=(const io_storage_t&) = delete;
-    /** @brief The pool. */
-    block_source_t& pool() noexcept { return pool_; }
-};
-
-/** @brief The link I/O pool, where the build has one. */
-constinit io_storage_t<kIoBytes != 0> g_io{};
+/** @brief The link I/O pool over the front @ref kIoBytes of the MCU arena's region, where the
+ *         build sets one aside (#3093). */
+constinit region_pool_t<kIoBytes != 0, kIoClasses> g_io{
+    "io", std::span<std::byte>(detail::g_mcu_region).first(kIoBytes),
+    std::span<const std::size_t, kIoClasses>(kIoClassTable.data(), kIoClasses)};
 
 /** @brief Rows of the host size-class table. */
 constexpr std::size_t kClasses = host_pool_t::classes();

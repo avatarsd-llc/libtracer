@@ -341,7 +341,7 @@ class transport_vertex_t {
     transport_vertex_t(graph::graph_t& graph, fwd_router_t& router,
                        std::string_view net_root = "/net",
                        mem::mem_backend_t* rx_backend = &mem::net_backend(),
-                       mem::block_source_t* egress_src = &mem::net_source(),
+                       mem::block_source_t* egress_src = nullptr,
                        const link_memory_t* link_memory = nullptr, wait_module_t* wait = nullptr);
 
     /**
@@ -379,7 +379,7 @@ class transport_vertex_t {
      */
     transport_vertex_t(graph::graph_t& graph, fwd_router_t& router, std::string_view net_root,
                        mem::mem_backend_t* rx_backend, slim_net_t,
-                       mem::block_source_t* egress_src = &mem::net_source(),
+                       mem::block_source_t* egress_src = nullptr,
                        const link_memory_t* link_memory = nullptr, wait_module_t* wait = nullptr);
 
     /**

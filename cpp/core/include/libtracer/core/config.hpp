@@ -1213,7 +1213,8 @@ struct default_config_t {
      *
      * A client frame is masked (RFC 6455 §5.1), so it is one copy of the whole frame drawn from
      * the link's `memory.io` while it is in flight. On a chip that is the link I/O pool, and the
-     * ESP-IDF component adds one frame of this size to the pool on an image that compiles the
+     * ESP-IDF component adds the whole 2 KiB blocks one frame of this size takes to the pool on an
+     * image that compiles the
      * client (`CONFIG_LIBTRACER_WS_CLIENT_MAX_FRAME`, default 4096). It sends nothing on the
      * wire and changes no receive cap.
      *

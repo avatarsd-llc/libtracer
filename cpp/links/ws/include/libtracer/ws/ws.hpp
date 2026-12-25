@@ -674,7 +674,7 @@ inline constexpr std::size_t kMaxClientFrameHeader = kMaxServerFrameHeader + 4;
  * implementation — @ref try_encode_frame appends the payload after it, @ref
  * encode_server_control delegates to it, and both gather sites in
  * `transport_ws.cpp` ride the payload spans behind it with no copy. The MASKED
- * client side does NOT share it: `detail::put_client_frame` carries its own
+ * client side does NOT share it: `detail::put_client_frame_at` carries its own
  * ladder, because the MASK bit rides in the same byte as the 7-bit length
  * (`0x80u | len`) and the 4-byte key follows the length it just wrote.
  *
@@ -766,7 +766,7 @@ inline constexpr std::size_t kMaxClientControlFrame = 2 + 4 + kMaxControlPayload
  * SERVER-side (unmasked) length-encoding implementation: every unmasked frame this header
  * emits — @ref try_encode_frame, this function, and both gather sites in `transport_ws.cpp` —
  * goes through it. The masked client side encodes its own lengths (see
- * `detail::put_client_frame` and @ref encode_client_control).
+ * `detail::put_client_frame_at` and @ref encode_client_control).
  *
  * @param out     The frame buffer to fill.
  * @param op      The control opcode (PONG / CLOSE).
@@ -897,32 +897,6 @@ inline void put_client_frame_at(std::span<std::byte> out, std::size_t at, opcode
     }
 }
 
-/**
- * @brief Write one whole MASKED client frame into @p out: @ref put_client_frame_at over the
- *        whole frame, used by @ref ws::try_encode_client_frame.
- *
- * @param parts The payload, in order: its spans are one payload, masked as one.
- * @pre @p out.size() >= `client_frame_bytes(` the parts' total size `)`.
- * @return The number of bytes written (exactly `client_frame_bytes(` that total `)`).
- */
-inline std::size_t put_client_frame(std::span<std::byte> out, opcode_t op,
-                                    std::span<const std::span<const std::byte>> parts,
-                                    std::uint32_t mask_key, bool fin) noexcept {
-    std::size_t len = 0;
-    for (const std::span<const std::byte>& part : parts) len += part.size();
-    const std::size_t total = client_frame_bytes(len);
-    put_client_frame_at(out.first(total), 0, op, parts, mask_key, fin);
-    return total;
-}
-
-/** @brief @ref put_client_frame over one contiguous @p payload. */
-inline std::size_t put_client_frame(std::span<std::byte> out, opcode_t op,
-                                    std::span<const std::byte> payload, std::uint32_t mask_key,
-                                    bool fin) noexcept {
-    const std::span<const std::byte> one[1] = {payload};
-    return put_client_frame(out, op, one, mask_key, fin);
-}
-
 }  // namespace detail
 
 /**
@@ -963,8 +937,9 @@ inline std::size_t put_client_frame(std::span<std::byte> out, opcode_t op,
     for (const std::span<const std::byte>& part : parts) len += part.size();
     const std::size_t want = detail::client_frame_bytes(len);
     if (!out.reserve(want)) return 0;
-    return detail::put_client_frame(std::span<std::byte>(out.data(), want), op, parts, mask_key,
-                                    fin);
+    detail::put_client_frame_at(std::span<std::byte>(out.data(), want), 0, op, parts, mask_key,
+                                fin);
+    return want;
 }
 
 /** @brief @ref try_encode_client_frame over one contiguous @p payload. */

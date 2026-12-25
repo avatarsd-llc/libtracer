@@ -318,9 +318,9 @@ void omitted_io_is_the_io_source() {
 }
 
 /**
- * @brief Pin #3093: a vertex given no `egress_src` and no default leaves each built-in link on
- *        its own io default, `tr::mem::io_source()`, while the vertex's own store is the net
- *        pool.
+ * @brief Pin #3093: a vertex built with the default `egress_src` and no link memory leaves
+ *        each built-in link on its own io default, `tr::mem::io_source()`, while the vertex's
+ *        own store is the net pool.
  */
 void null_egress_src_is_the_io_source() {
     std::printf("tcp, a vertex given no egress source and no default:\n");
@@ -331,7 +331,8 @@ void null_egress_src_is_the_io_source() {
         g, tr::net::router_planes_t{
                .link_src = &plane, .rx = &plane, .flat = &plane_rx, .egress = &plane_rx});
     {
-        tr::net::transport_vertex_t net(g, router, "/net", &plane_rx, nullptr, nullptr);
+        // The egress source and the link memory left at their defaults, as a chip node writes it.
+        tr::net::transport_vertex_t net(g, router, "/net", &plane_rx);
         check(&net.egress_source() == &tr::mem::net_source(),
               "the vertex's own store is the net pool");
         (void)net.register_module(std::string(tr::net::kTcpServerSuggestedModule), "tcp",

@@ -323,11 +323,11 @@ foreach(kind TRANSPORT_UDP TRANSPORT_TCP WS_CLIENT WS_SERVER TRANSPORT_CAN)
     endif()
 endforeach()
 math(EXPR LIBTRACER_LINK_IO_BYTES "${LIBTRACER_LINK_IO_KINDS} * ${LIBTRACER_LINK_IO_PER_KIND}")
-# The WebSocket client's largest frame (#3093): a frame it sends is one masked copy in the pool,
-# laid out in 2 KiB blocks (tr::net::kEgressBlockBytes), so an image that compiles the client
-# adds what one frame of WS_CLIENT_MAX_FRAME takes there: whole 2 KiB blocks, then the last part
-# in its power-of-two class. The header room is the frame header (14 B) plus 32 B for the
-# first block's and 16 B for each further block's own header, above what rv32 needs.
+# The WebSocket client's largest frame (#3093). A frame it sends is one masked copy in the pool,
+# laid out in whole 2 KiB blocks (tr::net::kEgressBlockBytes, one class, so frames of any length
+# reuse the same blocks), so an image that compiles the client adds the blocks one frame of
+# WS_CLIENT_MAX_FRAME takes: the first holds 2,048 - 32 bytes, each further one 2,048 - 16
+# (headroom above rv32's 24 and 8 B block headers), and the frame is its payload plus 14 B.
 # Defined only on an image with the client; without one (or in the early pass) unbounded.
 if(DEFINED CONFIG_LIBTRACER_WS_CLIENT_MAX_FRAME)
     set(LIBTRACER_WS_CLIENT_MAX_FRAME ${CONFIG_LIBTRACER_WS_CLIENT_MAX_FRAME})
@@ -335,17 +335,14 @@ else()
     set(LIBTRACER_WS_CLIENT_MAX_FRAME SIZE_MAX)
 endif()
 if(CONFIG_LIBTRACER_WS_CLIENT AND LIBTRACER_LINK_IO_PER_KIND GREATER 0)
-    math(EXPR LIBTRACER_WSC_REST "${LIBTRACER_WS_CLIENT_MAX_FRAME} + 14 + 32")
-    set(LIBTRACER_WSC_NEED 0)
-    while(LIBTRACER_WSC_REST GREATER 2048)
-        math(EXPR LIBTRACER_WSC_NEED "${LIBTRACER_WSC_NEED} + 2048")
-        math(EXPR LIBTRACER_WSC_REST "${LIBTRACER_WSC_REST} - 2048 + 16")
+    math(EXPR LIBTRACER_WSC_REST "${LIBTRACER_WS_CLIENT_MAX_FRAME} + 14 - (2048 - 32)")
+    set(LIBTRACER_WSC_BLOCKS 1)
+    while(LIBTRACER_WSC_REST GREATER 0)
+        math(EXPR LIBTRACER_WSC_BLOCKS "${LIBTRACER_WSC_BLOCKS} + 1")
+        math(EXPR LIBTRACER_WSC_REST "${LIBTRACER_WSC_REST} - (2048 - 16)")
     endwhile()
-    set(LIBTRACER_WSC_LAST 64)
-    while(LIBTRACER_WSC_LAST LESS LIBTRACER_WSC_REST)
-        math(EXPR LIBTRACER_WSC_LAST "${LIBTRACER_WSC_LAST} * 2")
-    endwhile()
-    math(EXPR LIBTRACER_LINK_IO_BYTES "${LIBTRACER_LINK_IO_BYTES} + ${LIBTRACER_WSC_NEED} + ${LIBTRACER_WSC_LAST}")
+    math(EXPR LIBTRACER_LINK_IO_BYTES
+         "${LIBTRACER_LINK_IO_BYTES} + ${LIBTRACER_WSC_BLOCKS} * 2048")
 endif()
 # The build-wide copy-or-share hint (#2226). The early pass falls back to the Kconfig default,
 # DEFAULT (follow the block source), like the link modules below.

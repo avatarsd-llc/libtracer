@@ -70,15 +70,15 @@ struct twai_link_config_t {
     /**
      * @brief The link's memory (@ref link_memory_t), the shape the WS links take (#1880).
      *
-     * Only `io` is read, and it MUST outlive the link. The in-flight TX pool
-     * (`tx_queue_depth + 1` slots and their flags) is drawn from it once, by the
-     * constructor, and a store that refuses it is a sizing bug that aborts there
-     * (`mem::exhausted_at_init`, ADR-0083). The ISR→dispatch queue's storage
-     * (`rx_queue_depth` fixed records) is drawn from it by the constructor too, and the
-     * dispatch thread's stack and task block by @ref twai_link_t::start (#2288): the RTOS
-     * creates both statically, so nothing comes from the platform heap. A refused queue
-     * leaves the link not up (@ref twai_link_t::ok); a refused stack leaves it not
-     * receiving. Null means the process net sub-pool. `rx` and `state` are unused.
+     * `state` and `stack` are read, and each MUST outlive the link. The in-flight TX pool
+     * (`tx_queue_depth + 1` slots and their flags) and the ISR→dispatch queue's storage
+     * (`rx_queue_depth` fixed records) are held for the link's life, so both come from `state`
+     * (#3093), drawn once by the constructor: a refused TX pool is a sizing bug that aborts
+     * there (`mem::exhausted_at_init`, ADR-0083), and a refused queue leaves the link not up
+     * (@ref twai_link_t::ok). The dispatch thread's stack and task block come from `stack`,
+     * drawn by @ref twai_link_t::start (#2288), and a refused stack leaves it not receiving.
+     * The RTOS creates all of them statically, so nothing comes from the platform heap. Null
+     * means that plane's process default. `rx` and `io` are unused.
      */
     link_memory_t memory{};
 };
@@ -214,7 +214,7 @@ class twai_link_t final : public can_link_t {
     /** @brief The dispatch thread's entry: `run()` on the @ref twai_link_t @p self. */
     static void entry(void* self);
 
-    mem::block_source_t* src_;       /**< @brief `memory.io`: the RX queue and the TX pool. */
+    mem::block_source_t* src_;       /**< @brief `memory.state`: the RX queue and the TX pool. */
     mem::block_source_t* stack_src_; /**< @brief `memory.stack`: the dispatch thread (#2288). */
     twai_node_handle_t node_ = nullptr;
     QueueHandle_t rx_queue_ = nullptr;        /**< @brief Of can_frame_data_t, ISR -> dispatch. */
