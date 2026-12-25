@@ -22,7 +22,8 @@
       "neutral_element_y_1": "0100000000000000000000000000000000000000000000000000000000000000",
       "order_2_y_minus_1": "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
       "non_canonical_y_equals_p": "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
-      "x_zero_with_sign_bit": "0100000000000000000000000000000000000000000000000000000000000080"
+      "x_zero_with_sign_bit": "0100000000000000000000000000000000000000000000000000000000000080",
+      "mixed_order_b_plus_order_2": "20eb4c806a916ace6b008048c4c27e233a9e29e58ac7f6b483c1e59bc11a0c55"
     },
     "browser": {
       "x25519_private": "a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf",

@@ -5,22 +5,22 @@ SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
 
 # RFC 0038 — An opaque credential in `:identity`, and Tracer over Noise on the node's ed25519 key: XX and IK for browsers, XXpsk3 and IKpsk2 between devices, NNpsk0 deleted
 
-<!-- status: draft -->
+<!-- status: accepted -->
 
 | Field | Value |
 | ---- | ---- |
 | **RFC** | 0038 |
 | **Title** | An opaque credential in `:identity`, and Tracer over Noise on the node's ed25519 key: XX and IK for browsers, XXpsk3 and IKpsk2 between devices, NNpsk0 deleted |
-| **Status** | **draft** (2026-12-25). Awaiting maintainer rulings on §16. |
+| **Status** | **accepted** (2026-12-25; proposed the same day). The maintainer ruled every question of the draft's §16 as recommended, with the specifics §16 now records (the acceptance ruling, maintainer ruling 2026-12-25, on [#3337](https://github.com/avatarsd-llc/libtracer/pull/3337)). The comment window was waived by default and not invoked. Appendix B is informative and goes to the downstream party separately; acceptance does not wait for it. The normative pages change in slice S1 (§13.1). |
 | **Author(s)** | AvatarSD (maintainer) |
 | **Created** | 2026-12-25 |
-| **Comment window** | Waived by default while the project is solo-maintained ([GOVERNANCE.md](../../../.github/GOVERNANCE.md) §"Errata, amendments, and the comment window"). `docs/implementations.md` lists no registered implementation, so the revert trigger has not fired. §16 Q15 asks whether to invoke it for downstream input. |
+| **Comment window** | Waived by default while the project is solo-maintained ([GOVERNANCE.md](../../../.github/GOVERNANCE.md) §"Errata, amendments, and the comment window"). `docs/implementations.md` lists no registered implementation, so the revert trigger has not fired. Not invoked (§16 Q15). |
 | **Instrument** | **Amendment.** It adds an optional member to the `:identity` record of [reference/05](../../reference/05-protocol-tlvs.md), replaces the handshake of the Noise link binding of [reference/23](../../reference/23-noise-link-binding.md), and adds one `:stats.link.<child>` noun. Each is a normative annex of v1 §3. It deletes NNpsk0, so it moves wire bytes: §12. |
-| **Tracking issue** | [#1993](https://github.com/avatarsd-llc/libtracer/issues/1993). The NNpsk0 replacement is the maintainer ruling of 2026-12-25 recorded on #1993; its implementation is [#3336](https://github.com/avatarsd-llc/libtracer/issues/3336). |
+| **Tracking issue** | [#1993](https://github.com/avatarsd-llc/libtracer/issues/1993). The NNpsk0 replacement is the maintainer ruling of 2026-12-25 recorded on #1993 and in #3336's body; its implementation is [#3336](https://github.com/avatarsd-llc/libtracer/issues/3336). |
 | **Target spec version** | v1 itself. `docs/spec/v1.md` still reads "(DRAFT)". |
 | **Amends** | [RFC-0011](0011-node-identity-facet.md): the `:identity` record gains an optional third member (§5). [RFC-0033](0033-noise-nnpsk0-datagram-link-binding.md): this is its **Amendment 3**, which deletes NNpsk0 and puts XXpsk3 and IKpsk2 in its place (§7, §11), and carries §7 and Amendment 2 A2.11 (the identity patterns). [ADR-0086](../../adr/0086-identity-is-app-level-key-plus-opaque-credential-anchored-names-are-a-policy.md) Decision 8's pattern list (§11.4). |
 | **Builds on** | [ADR-0018](../../adr/0018-access-control-authorization-pluggable-subject-token.md) (the subject seam), [ADR-0045](../../adr/0045-in-graph-authentication-per-hop-ed25519-tofu-noise.md) Decisions 3–5, [ADR-0082](../../adr/0082-auth-subject-and-peer-named-are-decoupled-claims-default-stays-false.md) (a subject is not an address), ADR-0086 Decisions 1–9, RFC-0033 and its Amendments 1 and 2. |
-| **Unblocks** | [#1994](https://github.com/avatarsd-llc/libtracer/issues/1994) (the verifier seam consumes §6.9 and §6.10), [#1995](https://github.com/avatarsd-llc/libtracer/issues/1995) (a verifier policy; Appendix B proposes its credential format), [#1996](https://github.com/avatarsd-llc/libtracer/issues/1996), [#2296](https://github.com/avatarsd-llc/libtracer/issues/2296)'s identity half, [#2297](https://github.com/avatarsd-llc/libtracer/issues/2297) (the browser client) and [#3336](https://github.com/avatarsd-llc/libtracer/issues/3336). |
+| **Unblocks** | [#1994](https://github.com/avatarsd-llc/libtracer/issues/1994) (the verifier seam consumes §6.9 and §6.10), [#1995](https://github.com/avatarsd-llc/libtracer/issues/1995) (the envelope verifier policy module; Appendix B proposes its credential format), [#1996](https://github.com/avatarsd-llc/libtracer/issues/1996), [#2296](https://github.com/avatarsd-llc/libtracer/issues/2296)'s identity half, [#2297](https://github.com/avatarsd-llc/libtracer/issues/2297) (the browser client) and [#3336](https://github.com/avatarsd-llc/libtracer/issues/3336). |
 
 > **Numbering note.** Numbering gaps and why they are not reused are recorded in the
 > [ADR and RFC index](../../adr-rfc-index.md#numbering-gaps).
@@ -61,7 +61,7 @@ rekey, the credential in the handshake, and NNpsk0 deleted outright. This RFC is
    got it (a first contact, a credential, provisioning) is its own business. No automatic downgrade
    to XX (§7.6).
 8. **Carriers.** Device patterns on UDP and WebSocket. Browser patterns on WebSocket only (§6.1).
-9. **Vectors.** Six cases, generated offline by `noiseprotocol` and libsodium and derived a second
+9. **Vectors.** Seven cases, generated offline by `noiseprotocol` and libsodium and derived a second
    time from the Noise text, with the generator recorded (Appendix A).
 
 The core stays crypto-free. The binding is the `security_noise` module's, and the credential's
@@ -98,7 +98,7 @@ ruling; the device-family ruling settled the device side.
 - **An opaque credential**: one signed envelope `{type, target, seq, hash, sig}`, for a device
   credential chained to an offline root, a client grant signed by the owner, and revocation. Roots
   are the application's. The library part is the bytes and the verifier seam (#1994); envelope
-  verification is a policy module (#1995).
+  verification is the envelope verifier policy module (#1995).
 - **A browser tab generates its own key**, approved by the owner out of band. No PAKE for now.
 - **Traffic**: small control frames, occasional arrays of a few KiB.
 
@@ -122,7 +122,7 @@ the only pre-DH gate for a static-key pattern (§15 Q5); on the WebSocket carrie
 pattern supplies its own admission order, slot-draw point, pre-proof bound and counter scope
 (reference/23 §13.11).
 
-**The device-family ruling** (maintainer ruling 2026-12-25, on #1993):
+**The device-family ruling** (maintainer ruling 2026-12-25, on #1993 and #3336):
 
 1. Device to device uses **IKpsk2 for link-up and rekey**, and **XXpsk3 for first contact**. The PSK
    proves fleet membership at first contact too.
@@ -146,7 +146,7 @@ anchors (co-owners, an offline recovery key, an enrolled cloud node), changed at
 envelopes; its peer list is keyed by static key and revocable; and revoking a key, or removing an
 anchor a peer's grant depended on, must end that peer's live sessions and refuse its next handshake.
 The proposed seam is `verify(static_key, credential)` plus `revoke(static_key)`. The anchor set and
-the peer list are the policy module's own state (#1995), from its own source.
+the peer list are the envelope verifier policy module's own state (#1995), from its own source.
 
 **Issue #1993's acceptance criteria**: the map pinned, the key-separation argument, the ADR-0082
 sentence, the vectors, the normative pages and the Breaking surface.
@@ -266,10 +266,15 @@ browser's static key is the key the tab generates, and MAY be a bare X25519 key 
 1. Decode `A` per RFC 8032 §5.1.3 into `(x, y)`. Decoding fails, and the key MUST be refused, when
    the encoded `y` is at or above `p = 2^255 − 19`, when no `x` exists, or when `x = 0` and the sign
    bit is 1.
-2. Refuse the point if it has small order (`[8](x, y)` is the neutral element). That refuses `y = 1`
-   and `y = −1`, so step 3 never divides by zero.
-3. `u = (1 + y) · (1 − y)^(−1) mod p` (RFC 7748 §4.1).
-4. The X25519 public key is `u`, fully reduced, as 32 bytes little-endian (RFC 7748 §5).
+2. Refuse the point if it has small order (`[8](x, y)` is the neutral element). This refuses the
+   neutral element itself and `y = −1`, so step 4 never divides by zero.
+3. Refuse the point unless it lies in the prime-order subgroup: `[L](x, y)` MUST be the neutral
+   element, where `L = 2^252 + 27742317777372353535851937790883648493` is the group order (RFC 8032
+   §5.1). This refuses every mixed-order point (a prime-order key plus a small-order component),
+   which libsodium also refuses, so two implementations agree on which keys are valid. X25519's clamp
+   would clear the cofactor anyway; the check is for agreement and testability.
+4. `u = (1 + y) · (1 − y)^(−1) mod p` (RFC 7748 §4.1).
+5. The X25519 public key is `u`, fully reduced, as 32 bytes little-endian (RFC 7748 §5).
 
 **Private key.** From the 32-byte ed25519 seed `k` (RFC 8032 §5.1.5):
 
@@ -289,11 +294,11 @@ The `ed25519-to-x25519` vector pins both (Appendix A).
 - **The sign of `x` is lost.** `A` and `−A` map to one `u` (the vector shows it). Whoever holds one
   private key holds the other's, so nobody gains, but an X25519 key does not name one ed25519 key.
   Comparisons are therefore made in X25519 form: a policy that holds an ed25519 key (from
-  `:identity`, a pairing code or a credential) maps it with this section and compares the result with
+  `:identity`, an application source or a credential) maps it with this section and compares the result with
   the handshake's remote static key. It never maps the other way.
 - **The seed must be reachable.** A key held in a secure element that offers only ed25519 signing
   cannot be used. A host that keeps the key opaque performs the X25519 operations with the derived
-  scalar behind its crypto seam, so the library holds no static secret (§9.2).
+  scalar behind its crypto seam, so the library holds no static secret (§10.2).
 - **A receiver cannot see the ed25519 origin** of a remote static key. reference/23 §2's all-zero rule
   applies to every Diffie-Hellman (`ee`, `es`, `se`, `ss`), so a low-order static key aborts the
   handshake.
@@ -309,12 +314,22 @@ record why that is safe, or carry a second key. It records why.
 - **Outputs are hashed before use.** Every Diffie-Hellman result goes into Noise's HKDF, and a peer
   sees only ciphertext under keys derived from it. A peer that picks the other point obtains no raw
   `[s]P`, the oracle an attack on a shared scalar would want.
-- **A proof exists for this pairing.** Thormarker, *On using the same key pair for Ed25519 and an
-  X25519 based KEM* (IACR ePrint 2021/509), proves Ed25519 signatures and an X25519-based KEM jointly
-  secure on one key pair, in the random-oracle model under gap Diffie-Hellman. A Noise static-key
-  exchange is KEM-like in that model: the peer supplies a point, and the result only keys an AEAD.
-- **It is deployed practice.** Signal's XEdDSA runs signatures and X25519 on one key at scale.
-- **What it costs.** The argument holds in the random-oracle model, and a future weakness of either
+- **A proof exists for this pairing.** Erik Thormarker, *On using the same key pair for Ed25519 and
+  an X25519 based KEM* (IACR Cryptology ePrint Archive, report 2021/509), proves "the joint security
+  in the ROM of an X25519 based KEM with an HKDF-Extract-like KDF construction and Ed25519", with no
+  assumption of domain separation between the two systems' random-oracle use. It extends Degabriele,
+  Lehmann, Paterson, Smart and Strefler's result for a generic elliptic-curve Schnorr signature and an
+  ECDH-based KEM. A Noise static-key exchange is close to that KEM: the peer supplies a point, and the
+  result goes through HKDF and only keys an AEAD. It is not the paper's exact construction, so the
+  claim here is that the proof covers the closest analysed case, not this binding verbatim.
+  (Citation checked against the paper's ePrint page, 2026-12-25.)
+- **Related deployed practice, in the other direction.** Signal's XEdDSA signs with an X25519 key
+  pair (with a randomized nonce), so it shows one key serving both uses at scale, but it is not the
+  construction here: an ed25519 key with deterministic nonces, used for Diffie-Hellman.
+- **Where the proof stops.** The paper analyses a KEM: the static key meets a fresh ephemeral point.
+  XX's `es` and `se` and IK's `es` and `se` have that shape. IK's static-static `ss` does not, and is
+  covered only by analogy with it.
+- **What it costs.** The proof holds in the random-oracle model, and a future weakness of either
   use reaches both. A second static key, signed by the ed25519 key, would avoid that for 32 B of key
   and 64 B of signature in the record and in every first contact. §14 records why it is not proposed
   (§16 Q2).
@@ -379,8 +394,9 @@ the credential the message carries (0 when none). An encrypted payload of `n` by
   responder's pre-known key. It is encrypted wherever it rides, so the path never sees it. §5.2's
   "one credential per node" applies.
 - **A rekey carries no credential** (§6.7).
-- **Bounds.** `L` is at most 512. A receiver has a compile-time receive cap `C ≤ 512` and refuses a
-  credential above it. A handshake datagram whose size is outside `[fixed, fixed + C]` for its type is
+- **Bounds.** `L` is at most 512 on the wire. A receiver has a compile-time receive cap `C ≤ 512` and
+  refuses a credential above it. A NARROW build defaults to a small `C` (256 in the reference
+  implementation, enough for Appendix B's device credential); a MID or WIDE build to 512. A handshake datagram whose size is outside `[fixed, fixed + C]` for its type is
   counted in `malformed_rx` before any decryption or MAC.
 - A nonzero reserved flag bit, or a non-empty first-contact first payload, is a failed handshake,
   counted in `noise_handshake_failed`.
@@ -403,9 +419,16 @@ The procedure is Noise §5 for the pattern. Around it, reference/23 §4 holds, c
   patterns the acknowledgement is also the initiator's proof that the responder holds the PSK.
 - **The verifier is asked once per handshake on each side**, where the remote static key is proven
   (below), and before the next public-key operation. A refusal aborts the handshake: the side sends
-  nothing more for it, keeps no state from it, and counts it in `noise_identity_refused`. On a
-  WebSocket an initiator whose verifier refuses closes the connection, as an ended first attempt does
-  (§13.5).
+  nothing more for it, keeps no state from it (beyond the mark, which on a PSK pattern already rose
+  at §7.2 step 4), and counts it in `noise_identity_refused`.
+- **An initiator whose verifier refuses** ends the attempt and does not retry it: the link goes
+  `dormant` and is **held refused**. While it is held refused, the link starts no attempt, neither on
+  a retry deadline, nor for a standing binding, nor for an operation (which fails at once as on any
+  dormant link, reference/23 §1). The application releases it through host API, typically after it
+  has supplied a different peer key or decided to make a first contact. On a WebSocket the initiator
+  also closes the connection, as an ended first attempt does (§13.5). The flag is one bit per link.
+  Without it a link would re-dial a peer it refuses at every retry deadline, four X25519 operations
+  each time, forever.
 
 **First contact (XX, XXpsk3).**
 
@@ -462,11 +485,15 @@ state for it.
 - **The call.** `verify(static_key, credential) → subject | refusal`, asked at the point §6.6 names in
   each handshake. `static_key` is the remote static key in X25519 form (32 B). `credential` is 0 to `C`
   bytes, borrowed for the call. Nothing else crosses the seam. Its spelling is host API and #1994's.
+- **What the policy checks**: that the credential, if it names a key, names this X25519 static key,
+  the one the handshake proved. A credential that names an ed25519 key is mapped by §6.2 first.
 - **What it returns**: a subject token, or a refusal. The default policy #1994 ships is trust on first
-  use. A link configured for this binding MUST have a policy, so no frame is delivered under an
+  use. Its pin store (static key to subject) lives in that integration module, drawn from its own
+  source, never in core: about 64 B per pinned peer (the 32-byte key and a subject of up to 32 B). A link configured for this binding MUST have a policy, so no frame is delivered under an
   unverified identity.
 - **What it holds is not the library's.** Anchor sets, peer lists, grants and revocation records are
-  the policy's own state, drawn from the policy's own source (#1995), or the application's. The
+  the policy's own state, drawn from the policy's own source (the envelope verifier policy module,
+  #1995), or the application's. The
   library holds none of it, and does not know how a grant was obtained.
 - **Where the subject lives**: in the link's state (a connection's, on a WebSocket listener), with the
   remote static key, from acceptance until the link's last session ends, across every rekey. The link
@@ -489,10 +516,13 @@ held remote static key equals `static_key` (a 32-byte compare):
 
 1. every session the link holds (current, previous, pending, unacknowledged) and its handshake slot
    are discarded, their keys wiped, exactly as reference/23 §7's `reject_after` discards them;
-2. the link reports that discard as reference/23 §10 says: a current session discarded with no replacement. So:
-   - **over UDP**, the link goes down. A DIAL link reports `reconnecting` if a standing binding holds it
-     and `dormant` otherwise, and the connection vertex's generation advances. Nothing is sent to the
-     peer: §9's silence holds, and the peer learns only that its traffic is not answered;
+2. the link reports that discard as reference/23 §10 says: a current session discarded with no
+   replacement. So:
+   - **over UDP**, the link goes down and the connection vertex's generation advances. A DIAL link
+     goes `dormant` and is **held refused** (§6.6): it does not re-dial the revoked key, whether or
+     not a standing binding holds it, until the application releases it. A LISTEN link keeps
+     `listening`. Nothing is sent to the peer: §9's silence holds, and the peer learns only that its
+     traffic is not answered;
    - **over a WebSocket**, the connection is closed (reference/23 §13.6: a connection never outlives
      its last session). An accepted connection's close ends that child only. A link with its own
      connection vertex goes down, and its generation advances;
@@ -524,14 +554,20 @@ seals.
 **No timer.** `revoke` is an event. It runs on the policy's thread, synchronously, and arms nothing.
 Nothing it does waits for `now`.
 
-**How the binding finds the sessions: a walk, not an index.** The node keeps its Noise links on one
-intrusive list (one pointer per link), and a WebSocket listener already enumerates its connections.
-`revoke` walks them and compares each held remote static key.
+**How the binding finds the sessions: a walk, not an index.** The `security_noise` module, not core,
+keeps every Noise link it builds on one intrusive list (one pointer per link, one head per module
+instance). A WebSocket listener is on that list once, and `revoke` walks its accepted connections
+through the listener's own slot table. `revoke` compares each held remote static key.
+
+**A revoked device still holds the fleet PSK.** On the device family, a revoked peer's first messages
+still pass the MAC, so each of its IKpsk2 attempts costs the responder two Diffie-Hellmans before
+`verify` refuses it. That is bounded by the peer's own retry schedule. Replacing the PSK on the
+remaining devices restores the pre-DH refusal for it.
 
 - **Cost**: one 32-byte compare per Noise link or connection, plus the lock, per call. Revocation is a
   control-plane event, rare, and the walk never touches a data path.
 - **RAM in the library**: one pointer per Noise link (4 B on a 32-bit target) and one list head per
-  node. Nothing per tracked key: the remote static key each link already holds for the rekey check
+  `security_noise` instance, all in the module, none in core. Nothing per tracked key: the remote static key each link already holds for the rekey check
   (§6.7) is what is compared.
 - **An index** (static key → sessions) would make `revoke` independent of the link count, at the cost
   of an entry per session and a structure to maintain on every handshake and close. Not proposed: the
@@ -793,7 +829,7 @@ browser claim is about 780 B of handshake. On a WebSocket each message adds its 
 - The `:identity` record grows by `12 + L` bytes, once per node.
 - **NARROW** (16 KB class): no previous session, `C` lowered at build time (256 covers Appendix B's
   device credential), the handshake slot and stored messages held only while a handshake runs. About
-  170 B per link at rest, inside the 256 B per-peer budget, and about 730 B per link at the peak of a
+  175 B per link at rest, inside the 256 B per-peer budget, and about 730 B per link at the peak of a
   UDP first contact. NNpsk0's link held about 300 B for its life. Holding the handshake slot for the
   link's life instead costs about 430 B at rest and is over budget (§16 Q11).
 - **MID / WIDE**: a previous session, `C` of 512, a larger `W` where reordering is deep.
@@ -853,7 +889,9 @@ The page is rewritten around four patterns. Section by section:
   reference/19, the ESP-IDF noise example page.
 - **RFC-0033**: status key `superseded-in-part-by: RFC-0038`, and a pointer section "Amendment 3, see
   RFC-0038 §7".
-- **ADR-0086**: a dated note on Decision 8 (§11.4) and the §16 Q13 outcome.
+- **ADR-0086**: a dated amendment (in this RFC's pull request) on Decisions 4, 5, 7 and 8 (§11.4,
+  §16 Q13).
+- **RFC-0011 and RFC-0033**: their status keys point to this RFC (in this RFC's pull request).
 
 ### 11.4 Records this RFC contradicts, said explicitly
 
@@ -870,7 +908,7 @@ The page is rewritten around four patterns. Section by section:
 - **ADR-0086 Decisions 4, 5 and 7** describe the shipped policy as one signature by one anchor, with
   no chains and no rights in the credential. The downstream input asks for a chain to an offline root
   and a grant that carries rights. Both are policy, not wire. Appendix B proposes how to meet them and
-  §16 Q13 asks.
+  §16 Q13 records the outcome.
 
 ## 12. Breaking surface
 
@@ -885,7 +923,8 @@ The page is rewritten around four patterns. Section by section:
   NAMEs, and a record without it is unchanged), the transport messages, and every frame inside them.
 - **Host API** (not wire): `graph_t::set_identity` gains a credential argument; the Noise link config
   gains the family, the accepted patterns, the static-key reference, the peer's static key for IK and
-  `C`; `verify` and `revoke` are #1994's seam, and the node gains its list of Noise links (§6.10).
+  `C`; the admission hook (§8); the held-refused release (§6.6); `verify` and `revoke` are #1994's
+  seam; `security_noise` keeps its list of Noise links (§6.10).
   Each PR adds its changelog fragment.
 
 ## 13. Slices and conformance
@@ -894,25 +933,26 @@ The page is rewritten around four patterns. Section by section:
 
 | Slice | Contents | Gate |
 | --- | --- | --- |
-| S0 | This RFC, the §16 rulings, and Appendix A's vectors (in this PR). | maintainer approval |
+| S0 | This RFC, the §16 decisions, Appendix A's vectors, ADR-0086's dated amendment and the status keys of RFC-0011, RFC-0033 and ADR-0086 (in this PR). | maintainer approval (2026-12-25) |
 | S1 | reference/05, the reference/23 rewrite, v1 §3, CONTEXT.md, informative pages, RFC-0033's and ADR-0086's notes (§11). | docs build |
 | S2 | The `:identity` credential in core and every reader; the `tlv-types` vectors. | core-ci |
 | S3 ([#1994](https://github.com/avatarsd-llc/libtracer/issues/1994)) | The verifier seam and its default trust-on-first-use policy. | core-ci; write-path bench unchanged with no policy |
-| S4 ([#3336](https://github.com/avatarsd-llc/libtracer/issues/3336)) | XXpsk3 and IKpsk2 in `security_noise` on UDP and WebSocket, host and ESP-IDF; §6.2's map; `revoke` (§6.10); NNpsk0 deleted with its code, example and vectors; the runner replays Appendix A. **Acceptance includes: a revoked peer's live session ends, on UDP and on a WebSocket, and its next IKpsk2 is refused.** | core-ci; ESP size and stack gates; RAM against §10.2; handshake time on silicon |
+| S4 ([#3336](https://github.com/avatarsd-llc/libtracer/issues/3336)) | XXpsk3 and IKpsk2 in `security_noise` on UDP and WebSocket, host and ESP-IDF; §6.2's map; `revoke` (§6.10); NNpsk0 deleted with its code, example and vectors; the runner replays Appendix A. **Acceptance includes: a revoked peer's live session ends, on UDP and on a WebSocket; its next IKpsk2 is refused; a DIAL link to a revoked or refused key goes `dormant`, held refused, and does not re-dial until the application releases it.** | core-ci; ESP size and stack gates; RAM against §10.2; handshake time on silicon |
 | S5 ([#2296](https://github.com/avatarsd-llc/libtracer/issues/2296)) | XX and IK on the WebSocket carrier; the `ws-*` cases re-based. | core-ci |
 | S6 ([#2297](https://github.com/avatarsd-llc/libtracer/issues/2297)) | The browser client. | the browser-family vectors |
-| S7 ([#1995](https://github.com/avatarsd-llc/libtracer/issues/1995)) | A policy module for the credential format the downstream confirms (Appendix B). | its own tests |
+| S7 ([#1995](https://github.com/avatarsd-llc/libtracer/issues/1995)) | The envelope verifier policy module, for the credential format the downstream confirms (Appendix B). | its own tests |
 
 ### 13.2 Conformance vectors
 
 **`noise/`**, in this PR (Appendix A): `ed25519-to-x25519`, `xxpsk3-first-contact`,
 `ikpsk2-link-up`,
-`ikpsk2-rekey`, `xx-browser-claim`, `ik-browser-session`.
+`ikpsk2-rekey`, `xx-browser-claim`, `ik-browser-session`, and `psk-first-message-mac` (a good first
+message and six refused before any Diffie-Hellman: a bad MAC, a bad counter or ephemeral byte under
+the MAC, another PSK, a changed type, a replayed counter).
 
-**`noise/`**, to follow in S4 and S5 from the same generator: refusal cases (a first message with a
-bad MAC, a replayed counter, a nonzero reserved flag bit, a non-empty first-contact first payload, a
-credential above `C`, a rekey with a changed static key, a rekey carrying a credential) and the `ws-*`
-cases re-based on IKpsk2.
+**`noise/`**, to follow in S4 and S5 from the same generator: refusal cases (a nonzero reserved flag
+bit, a non-empty first-contact first payload, a credential above `C`, a rekey with a changed static
+key, a rekey carrying a credential) and the `ws-*` cases re-based on IKpsk2.
 
 **`tlv-types`**, in S2: `identity-ed25519` (unchanged), `identity-ed25519-credential` (§5.1), and
 `identity-credential-empty`, `-misordered`, `-oversize` (refused, `tr::schema::type_mismatch`).
@@ -944,6 +984,10 @@ RFC-0033 §12.3 test that does not name NNpsk0 carries over on IKpsk2. New ones:
   is not delivered; after it returns, nothing from the key is delivered or sealed; a handshake
   verified just before the policy changed is discarded, not completed.
 - `revoke` of a key with no session changes nothing and costs one walk.
+- A DIAL link whose verifier refuses the responder, or whose peer was revoked, goes `dormant` held
+  refused: no attempt on a retry deadline, for a standing binding or for an operation, and no X25519,
+  until the application releases it.
+- The key map refuses a mixed-order key exactly as libsodium does (`ed25519-to-x25519`).
 
 ## 14. Alternatives considered
 
@@ -989,69 +1033,62 @@ RFC-0033 §12.3 test that does not name NNpsk0 carries over on IKpsk2. New ones:
    is a defect here, fixed by erratum.
 2. **A published attack on sharing one key between Ed25519 and X25519**, or a flaw in §6.3's cited
    proof. Then the second key of §14 is needed.
-3. **A device that cannot afford** about 170 B per link at rest, or about 730 B at the peak of a UDP
+3. **A device that cannot afford** about 175 B per link at rest, or about 730 B at the peak of a UDP
    first contact, or a handshake time on silicon that makes a link-up unusable.
-4. **A recovery case with no device key.** NNpsk0 served a board whose identity was not provisioned.
-   If such a board cannot generate a key before its first contact, the device family cannot reach
-   it.
+4. **A recovery case that needs a keyless device.** A device with no key is unreachable on this
+   binding until it is provisioned (§16 Q16). If a real flow cannot provision first, the binding needs
+   a remedy it does not have.
 5. **A credential above 512 B** that the consumer's model needs.
 
-## 16. Questions for the maintainer
+## 16. Decisions
 
-Each carries a recommendation. They become rulings. The device-family ruling settled the device patterns, the key,
-the credential's place and NNpsk0's deletion, so none of those is asked again.
+The draft asked eighteen questions. The maintainer ruled on 2026-12-25 (the acceptance ruling, on
+#3337) that every one goes as the draft recommended, with the specifics noted below. The
+device-family and out-of-band rulings of the same day had already settled the device patterns, the
+key, the credential's place, NNpsk0's deletion and the library's surface.
 
-1. **Browser family over UDP.** Leave XX and IK on the WebSocket carrier only? **Recommended: yes.**
-   No client needs UDP, and it would need a counter and an amplification rule of its own.
-2. **One key or two.** One ed25519 key in X25519 form, with §6.3's argument? The device-family ruling says one;
-   the question is only whether §6.3 is enough. **Recommended: yes**, and the reviewer should check
-   the citation (Thormarker, ePrint 2021/509) against the paper.
-3. **What the verifier sees.** The remote static key in X25519 form, with policies mapping ed25519
-   keys to it, rather than an ed25519 key added to the payload? **Recommended: X25519 form.**
-4. **The credential bound.** 1 to 512 bytes, with a compile-time receive cap `C ≤ 512`?
-   **Recommended: yes.** Appendix B's device credential is about 380 B. 255 fits one envelope but not
-   a chain; 1024 makes an IKpsk2 first message about 1.2 KiB.
+1. **Browser family over UDP.** Not specified: XX and IK are conforming on the WebSocket carrier
+   only (§6.1).
+2. **One key or two.** One ed25519 key in X25519 form, on §6.3's argument. The citation was checked
+   against the paper, and §6.3 states what the paper proves and how far it reaches.
+3. **What the verifier sees.** The X25519 static key the handshake proved. The policy checks that the
+   credential maps to that key (§6.9).
+4. **The credential bound.** 512 B on the wire, and a compile-time receive cap `C`, with a small
+   default on NARROW (§6.5).
 5. **The credential in `:identity`.** Optional and independent of the handshake, byte-identical when
-   both are present, and public? **Recommended: yes.**
-6. **The first-message MAC (§7.2).** Its key, label, 16-byte truncation and coverage (type, Noise
-   message, counter)? **Recommended: yes.** It keeps NNpsk0's no-DH-before-PSK property, which
-   the device-family ruling does not mention but which RFC-0033 rated load-bearing.
-7. **KK.** Not specified? **Recommended: not specified.**
-8. **The counter in clear** (§6.5, §9.1), authenticated by the MAC, instead of encrypted as in NNpsk0?
-   **Recommended: yes**; it cannot be checked before a Diffie-Hellman otherwise.
-9. **Rekey.** The family's IK pattern, the same keys, no credential, no re-verification?
-   **Recommended: yes.**
-10. **Supplying the peer key and selecting the pattern (§7.6).** The application hands an IK initiator
-    the peer's key; IK when it does, first contact when it does not; no automatic downgrade?
-    **Recommended: yes.**
-11. **The handshake slot.** Drawn per handshake and returned after (about 170 B per link at rest),
-    rather than held (about 430 B)? A rekey can then be refused under exhaustion, and the session
-    lasts until `reject_after`. **Recommended: per handshake.**
-12. **Browser-family denial of service.** No `mac1` and no cookie; the bound is admission plus an
-    optional application admission hook before the first Diffie-Hellman? **Recommended: yes.**
-13. **The downstream credential model against ADR-0086.** The consumer asks for a device credential
-    chained to an offline root (Decisions 4 and 7: one level, no chains) and a grant that carries
-    rights (Decision 4: rights stay in the receiver's ACL). Neither touches the wire or core.
-    **Recommended**: a grant carries a role (the subject token) and the device's ACL keeps the role's
-    rights, so Decision 4 holds; allow one delegation level (root, issuer, leaf) in the policy #1995
-    ships, as a dated amendment of Decision 7's description of that policy; retitle #1995 from an
-    anchored-name verifier to an envelope verifier, the anchored name being one envelope type. The
-    downstream anchor set (co-owners, recovery key, cloud node) fits Decision 5's anchor store as a
-    set changed by signed envelopes (Appendix B.2 type `0x05`).
-14. **Appendix B.** Send the envelope encoding and sequence rules to the downstream party as a proposal
-    for confirmation? **Recommended: yes.** It binds nothing here.
-15. **Instrument and window.** One amendment RFC that amends RFC-0011 and carries RFC-0033 Amendment 3,
-    window waived by default; or split Amendment 3 into its own section in RFC-0033? **Recommended:
-    one RFC**, with RFC-0033 pointing to it (§11.3); downstream input already arrives on the issue.
-16. **The recovery case (§15 item 4).** Accept that a board with no key cannot be reached until it
-    generates one? **Recommended: yes**; generating an ed25519 key needs only the entropy seam the
-    binding already requires.
-17. **`revoke` finds sessions by a walk** of the node's Noise links (one pointer per link, one 32-byte
-    compare per link per call), not by an index? **Recommended: walk.** Revocation is rare and the
-    link population small; an index costs RAM per session for a control-plane call.
-18. **`revoke` ordering (§6.10).** The policy makes `verify` refuse before it calls `revoke`; frames
-    handed to the router before a link's lock is taken stay delivered; datagrams already given to the
-    carrier are not recalled; no deny list in the binding? **Recommended: yes.**
+   both are present, and public (§5.2).
+6. **The first-message MAC.** Accepted as §7.2 states it, before any Diffie-Hellman on the PSK
+   patterns. Vectors for a good MAC and for refusals before any Diffie-Hellman are
+   `noise/psk-first-message-mac` (Appendix A).
+7. **KK.** Not specified.
+8. **The counter in clear**, authenticated by the MAC (§6.5, §9.1).
+9. **Rekey.** The family's IK pattern, the same keys, no credential, no re-verification (§6.7).
+10. **The peer key and the pattern.** The application hands an IK initiator the peer's key; IK when it
+    does, a first contact when it does not; no automatic downgrade (§7.6).
+11. **The handshake slot.** Drawn per handshake and returned after it (§8, §10.2).
+12. **Browser-family denial of service.** No `mac1` and no cookie; admission, plus an optional
+    application admission hook before the first Diffie-Hellman (§8, §9.2).
+13. **The credential model and ADR-0086.** A grant carries a role, and rights stay in the device's ACL,
+    so Decision 4 holds. The envelope verifier policy module (#1995) allows one delegation level
+    (anchor, issuer, leaf), and its anchor store is a set changed at run time by signed envelopes.
+    Both are recorded as a dated amendment of ADR-0086 in this RFC's pull request.
+14. **Appendix B.** Informative. It goes to the downstream party separately as a proposal, and this RFC
+    does not wait for the answer.
+15. **Instrument and window.** One RFC, carrying the NNpsk0 deletion as RFC-0033 Amendment 3 (§7). The
+    window is waived by default and not invoked.
+16. **A keyless device.** It is unreachable on this binding until it is provisioned with a key, and
+    provisioning is the application's concern. Generating an ed25519 key needs only the entropy seam
+    the binding already requires.
+17. **How `revoke` finds sessions.** A walk of the node's Noise links, not an index (§6.10).
+18. **`revoke` ordering.** As §6.10 states: the policy makes `verify` refuse before it calls `revoke`;
+    frames handed to the router before a link's lock is taken stay delivered; datagrams already given
+    to the carrier are not recalled; no deny list in the binding.
+
+None of them puts out-of-band, label or pairing state in the library.
+
+Added at review, before acceptance: the prime-order subgroup check of §6.2, so that the map agrees
+with libsodium on every key, and the held-refused rule of §6.6, so that a link never re-dials a key
+its verifier refused or its policy revoked.
 
 ## 17. Discussion
 
@@ -1080,7 +1117,7 @@ venv/bin/python -I conformance/vectors/v1/noise/gen_identity_vectors.py --check 
   keys, and unless each transport datagram opens under `noiseprotocol`'s cipher state at its nonce.
 - The key map is derived twice: by libsodium (PyNaCl 1.6.2, `crypto_sign_ed25519_*_to_curve25519`) and
   by the script from RFC 8032 and RFC 7748, and `X25519(sk, 9)` is checked against the mapped public
-  key. libsodium and the script both refuse the four refused keys.
+  key. libsodium and the script both refuse the five refused keys, including a mixed-order one.
 - The framing (type byte, trailer `T`, transport header) is this RFC's and is written by the script
   alone. The two derivations share the `cryptography` package's primitives.
 - The files are `noise/<case>/identity.json`, in RFC-0033's transcript shape (`case`, `source`,
@@ -1109,6 +1146,7 @@ credentials          ASCII test strings (opaque to the binding), lengths 29, 61 
 | `ikpsk2-rekey` | IKpsk2, no credentials, key phase 1 | 122, 50 | `9dff18e1…016daac4` |
 | `xx-browser-claim` | XX, device credential in msg2, none in msg3 | 33, 159, 66 | `7e953d2b…65469896` |
 | `ik-browser-session` | IK, grant in msg1 | 130, 50 | `205da180…26df7153` |
+| `psk-first-message-mac` | §7.2's check on the first messages of the two PSK cases: one good, six refused, each with its counter and zero X25519 operations | — | — |
 
 Key-map anchors: device A's ed25519 key `174553b4…82993fd5` maps to X25519 `e240f142…f7bf754a`, and
 its seed to the scalar `d837bddf…cfe9bc4c`. Device B's key `cd14b37f…3ee5f3aa` and its negation
@@ -1120,9 +1158,10 @@ the files.
 ## Appendix B — A signed-envelope credential and its sequence rules (informative, PROPOSAL)
 
 > **Proposal for downstream confirmation, not normative.** The library never reads any of this. It is
-> a proposed format for the policy module of #1995, written to §2.2's input (fields type, target,
+> a proposed format for the envelope verifier policy module (#1995), written to §2.2's input (fields type, target,
 > seq, hash and sig; application-defined roots; revocation in the same format). Every choice is open
-> until the downstream party confirms it, and §16 Q13 asks how it sits with ADR-0086.
+> until the downstream party confirms it, and §16 Q13 records how it sits with ADR-0086. Acceptance of this RFC does not wait for that
+> confirmation.
 
 ### B.1 Encoding
 

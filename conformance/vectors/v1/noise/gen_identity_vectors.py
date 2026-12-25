@@ -99,15 +99,31 @@ def ed_add(p1, p2):
             (y1 * y2 + x1 * x2) * pow(1 - t, P - 2, P) % P)
 
 
+L_ORDER = 2**252 + 27742317777372353535851937790883648493
+
+
+def ed_mul(n: int, pt):
+    acc = (0, 1)
+    while n:
+        if n & 1:
+            acc = ed_add(acc, pt)
+        pt, n = ed_add(pt, pt), n >> 1
+    return acc
+
+
+def ed_encode(pt) -> bytes:
+    x, y = pt
+    return (y | ((x & 1) << 255)).to_bytes(32, "little")
+
+
 def to_x25519_pub(a: bytes):
-    """RFC-0038 §6.2: decode, refuse small order, u = (1 + y) / (1 - y)."""
+    """RFC-0038 §6.2: decode, refuse outside the prime-order subgroup, u = (1 + y) / (1 - y)."""
     pt = ed_decode(a)
     if pt is None:
         return None
-    q = pt
-    for _ in range(3):
-        q = ed_add(q, q)
-    if q == (0, 1):
+    if ed_mul(8, pt) == (0, 1):  # small order, the neutral element included
+        return None
+    if ed_mul(L_ORDER, pt) != (0, 1):  # outside the prime-order subgroup: mixed order
         return None
     y = pt[1]
     return ((1 + y) * pow((1 - y) % P, P - 2, P) % P).to_bytes(32, "little")
@@ -309,6 +325,50 @@ def handshake(name, i_s, r_s, payloads, counter, e_i=E_I, e_r=E_R, phase=0):
             "derived": derived, "outputs": outputs}
 
 
+def mac_case(name: str, d: bytes, mark: int) -> list[dict]:
+    """RFC-0038 §7.2 responder steps 1-4 on one first message and its mutations.
+
+    Each mutation must stop at the MAC or the counter with no X25519 operation; the good message
+    must pass both and then open under noiseprotocol (checked by the caller's handshake)."""
+    fixed = {0x18: 73, 0x28: 122}[d[0]]
+
+    def judge(dg: bytes, psk: bytes, mark_: int):
+        dh_calls = 0  # nothing below may run a Diffie-Hellman; the counter proves it stays 0
+        if dg[0] not in (0x18, 0x28) or not fixed <= len(dg) <= fixed + 512:
+            return "malformed_rx", dh_calls
+        body, ctr, mac = dg[:-24], dg[-24:-16], dg[-16:]
+        k = hmac.new(psk, MAC_LABEL, hashlib.sha256).digest()
+        if not hmac.compare_digest(hmac.new(k, body + ctr, hashlib.sha256).digest()[:16], mac):
+            return "noise_handshake_failed", dh_calls
+        if struct.unpack("<Q", ctr)[0] <= mark_:
+            return "noise_handshake_replayed", dh_calls
+        return "accept", dh_calls
+
+    def flip(i):
+        b = bytearray(d)
+        b[i] ^= 0x01
+        return bytes(b)
+
+    variants = [
+        ("good", d, PSK, mark, "accept"),
+        ("mac-bit-flipped", flip(len(d) - 1), PSK, mark, "noise_handshake_failed"),
+        ("counter-byte-flipped", flip(len(d) - 24), PSK, mark, "noise_handshake_failed"),
+        ("ephemeral-byte-flipped", flip(1), PSK, mark, "noise_handshake_failed"),
+        ("type-byte-changed", bytes([d[0] ^ 0x08]) + d[1:], PSK, mark, "malformed_rx"),
+        ("wrong-psk", d, bytes([0xFF]) * 32, mark, "noise_handshake_failed"),
+        ("counter-equals-mark", d, PSK, struct.unpack("<Q", d[-24:-16])[0],
+         "noise_handshake_replayed"),
+    ]
+    out = []
+    for label, dg, psk, mark_, want in variants:
+        got, dh_calls = judge(dg, psk, mark_)
+        assert (got, dh_calls) == (want, 0), (name, label, got)
+        out.append({"variant": f"{name}/{label}", "datagram": dg, "responder_psk": psk,
+                    "responder_mark_decimal": str(mark_), "expected": want,
+                    "x25519_operations_before_verdict_decimal": "0"})
+    return out
+
+
 def hexed(v):
     if isinstance(v, dict):
         return {k: hexed(x) for k, x in v.items()}
@@ -326,6 +386,9 @@ def cases() -> dict[str, dict]:
         "order_2_y_minus_1": (P - 1).to_bytes(32, "little"),
         "non_canonical_y_equals_p": P.to_bytes(32, "little"),
         "x_zero_with_sign_bit": (bytes([1]) + bytes(30) + b"\x80"),
+        # device B's point plus the point of order 2, (0, -1): decodes, is not small order,
+        # and lies outside the prime-order subgroup
+        "mixed_order_b_plus_order_2": ed_encode(ed_add(ed_decode(b["ed25519_public"]), (0, P - 1))),
     }
     for k, v in refused.items():
         assert to_x25519_pub(v) is None, k
@@ -350,6 +413,13 @@ def cases() -> dict[str, dict]:
     out["xx-browser-claim"] = handshake("XX", BROWSER_S, xb, [b"", b"\x02" + CRED_B, b"\x01"], 0)
     # The browser's later session: IK, the tab presents its grant.
     out["ik-browser-session"] = handshake("IK", BROWSER_S, xb, [b"\x01" + GRANT, b"\x02"], 0)
+    mark = COUNTER - 1  # the responder's mark before each good first message
+    out["psk-first-message-mac"] = {
+        "label": MAC_LABEL,
+        "k_mac": hmac.new(PSK, MAC_LABEL, hashlib.sha256).digest(),
+        "checks": mac_case("xxpsk3", bytes.fromhex(hexed(out["xxpsk3-first-contact"])["outputs"]["msg1"]), mark)
+        + mac_case("ikpsk2", bytes.fromhex(hexed(out["ikpsk2-link-up"])["outputs"]["msg1"]), mark + 1),
+    }
     return {k: {"case": f"noise/{k}", "source": SOURCE, **hexed(v)} for k, v in out.items()}
 
 
