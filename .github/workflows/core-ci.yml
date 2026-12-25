@@ -274,6 +274,18 @@ name: core-ci
 # `variant_legs` and `sanitizer_legs`; the verdict requires a nightly-only job to be skipped on a
 # landing and to succeed on the nightly.
 #
+# A LANDED TREE RUNS ONCE (2026-12-25). The train merges a batch's members one by one, and
+# the last merge leaves `main` with exactly the tree of the batch head that just passed the
+# full matrix (arch-pass batch.sh checks "main tree == batch tree"). On a push to `main`,
+# `changes` lists core-ci's successful pull_request runs and looks for one on a `batch/*`
+# head whose commit tree is main's tree; if it finds one, relevant=false and the push runs
+# nothing (the verdict is green on the skips). The intermediate member merges are already
+# superseded in the cancelling `main` group. The batch run tested the PR merge commit, which
+# equals the head's tree because a batch branches off `main` and only one batch is in CI at
+# a time; if `main` had moved under it, the landed tree carries that move and no longer
+# matches, so it runs. A tag, the nightly and a dispatch never take this branch, and an API
+# error or no match runs the set as before.
+#
 # DOCS-ONLY PULL REQUESTS (#2348). A changed `*.md` file never makes core-ci relevant
 # (nothing core-ci builds reads one), so a PR of docs/ and Markdown alone skips every
 # job here and the required `build-test` verdict reports success on the skips. The
@@ -349,6 +361,10 @@ jobs:
       # 10g is the per-job memory budget.
       options: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '--memory 10g --cgroup-parent=runners-ci.slice' || '--memory 10g' }}
     timeout-minutes: 10
+    permissions:
+      contents: read
+      # Lists core-ci's batch runs for the landed-tree check (header, A LANDED TREE RUNS ONCE).
+      actions: read
     env:
       # DERIVED by tools/gen_ci_paths.py -- do not hand-edit: this list is what
       # core-ci's jobs read and build. `gen_ci_paths.py --apply` rewrites it.
@@ -400,6 +416,8 @@ jobs:
           BEFORE: ${{ github.event.before }}
           REPO_URL: ${{ github.server_url }}/${{ github.repository }}
           FOCUS: ${{ inputs.test_regex }}
+          REF: ${{ github.ref }}
+          GH_TOKEN: ${{ github.token }}
         # Every uncertain branch answers `true` (run everything): a needless build costs
         # minutes, a wrong skip is a green required check on code nobody built. The
         # patterns are only `<dir>/**` and exact paths, and bash's `[[ == ]]` lets `*`
@@ -434,6 +452,20 @@ jobs:
             [ "$relevant" = true ] || echo "no changed path matches CORE_CI_PATHS; core-ci's jobs are skipped"
           else
             echo "event '$EVENT' has no comparable base; running everything"
+          fi
+          # A main push whose tree a batch head already passed core-ci on runs nothing (header,
+          # A LANDED TREE RUNS ONCE). Any doubt (an API error, no match) leaves the decision above.
+          if [ "$relevant" = true ] && [ "$EVENT" = push ] && [ "$REF" = refs/heads/main ]; then
+            tree=$(git rev-parse 'HEAD^{tree}')
+            tested=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/core-ci.yml/runs?event=pull_request&status=success&per_page=50" \
+              --jq "[.workflow_runs[] | select((.head_branch | startswith(\"batch/\")) and .head_commit.tree_id == \"$tree\") | .html_url] | first // empty" 2>/dev/null) || tested=""
+            if [ -n "$tested" ]; then
+              relevant=false
+              echo "main's tree $tree is the tree of a batch head whose full core-ci run passed: $tested"
+              echo "::notice::landed tree already tested by $tested; core-ci's jobs are skipped"
+            else
+              echo "no passing batch run has main's tree $tree; running the main-push set"
+            fi
           fi
           if [ "$EVENT" = "workflow_dispatch" ] && [ -n "$FOCUS" ]; then
             relevant=false
@@ -2753,7 +2785,9 @@ jobs:
 # so a newer merge superseding an older smoke run loses nothing; the full matrix runs
 # nightly and on tags, which key on the sha and never cancel.
 concurrency:
-  # A dispatch keys on its own run: GitHub keeps one PENDING run per group, so a shared
-  # key would let a second focused dispatch silently supersede the first.
-  group: core-ci-${{ github.event_name == 'pull_request' && github.event.pull_request.number || (github.event_name == 'push' && github.ref == 'refs/heads/main') && 'main' || github.event_name == 'workflow_dispatch' && format('dispatch-{0}', github.run_id) || github.sha }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
+  # A dispatch keys on workflow + ref + its whole input set, and cancels an older dispatch
+  # with the same key (2026-12-25): re-dispatching the same focused leg on a branch
+  # supersedes the stale one, while two dispatches that differ in any input (another
+  # regex, sanitizer, preset or repeat count) never touch each other.
+  group: core-ci-${{ github.event_name == 'pull_request' && github.event.pull_request.number || (github.event_name == 'push' && github.ref == 'refs/heads/main') && 'main' || github.event_name == 'workflow_dispatch' && format('dispatch-{0}-{1}|{2}|{3}|{4}|{5}|{6}', github.ref_name, inputs.test_regex, inputs.repeat, inputs.config, inputs.sanitizer, inputs.cmake_options, inputs.targets) || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch' }}

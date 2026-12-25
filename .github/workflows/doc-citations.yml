@@ -116,8 +116,10 @@ permissions:
 # so a newer merge superseding an older smoke run loses nothing; the full matrix runs
 # nightly and on tags, which key on the sha and never cancel.
 concurrency:
-  group: doc-citations-${{ github.event_name == 'pull_request' && github.event.pull_request.number || (github.event_name == 'push' && github.ref == 'refs/heads/main') && 'main' || github.sha }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
+  # A dispatch keys on workflow + ref (this workflow takes no inputs), and a newer dispatch
+  # of the same ref cancels the older one (2026-12-25). Tag and nightly runs keep the sha.
+  group: doc-citations-${{ github.event_name == 'pull_request' && github.event.pull_request.number || (github.event_name == 'push' && github.ref == 'refs/heads/main') && 'main' || github.event_name == 'workflow_dispatch' && format('dispatch-{0}', github.ref_name) || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch' }}
 
 jobs:
   check:
