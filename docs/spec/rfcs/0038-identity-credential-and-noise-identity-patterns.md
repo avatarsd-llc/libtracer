@@ -77,7 +77,7 @@ meaning is a verifier policy's, in an optional integration module outside core.
 - **A browser cannot hold a fleet PSK.** A fleet PSK shipped to a browser tab is a fleet PSK
   published. RFC-0033 Amendment 2 carries Noise to a browser over a WebSocket, but NNpsk0 only
   (reference/23 §13.11). A client needs a static key of its own, and a claim PSK that the
-  application gives it for one device, not the fleet's.
+  application supplies, never the fleet's.
 - **NNpsk0 proves the fleet, not the device.** Every holder of the PSK is every other. A device that
   is lost leaks the fleet, and the receiver's ACL cannot tell two devices apart (reference/23 §10:
   the subject is fixed per link). The device-family ruling gives devices their own identity on the
@@ -277,11 +277,12 @@ are hex, integers little-endian.
 - The client family over UDP is not conforming: no client needs it, and it would need its own replay
   counter and amplification rule (§16 Q1).
 - **Configuration, not negotiation.** Which family a link uses, and whether a responder accepts it,
-  is configuration on each side. A responder MAY accept both patterns of a family, and on a
-  WebSocket endpoint both families, on one endpoint: the datagram type picks the pattern and the
-  initiator chooses (§7.6). A handshake datagram of a pattern the responder does not accept is
-  counted in `malformed_rx`. Nothing is retried in another pattern. The subprotocol stays
-  `tracer-noise-v1`.
+  is configuration on each side. A responder MAY accept both patterns of its family on one link or
+  endpoint: the datagram type picks the pattern, and the initiator chooses (§7.6). Both families'
+  first contact is XXpsk3 (type `0x18`), and an endpoint binds one PSK (reference/23 §13.4), so a
+  device that serves both families on WebSocket does so on two endpoints, one per PSK (§8). A
+  handshake datagram of a pattern the responder does not accept is counted in `malformed_rx`.
+  Nothing is retried in another pattern. The subprotocol stays `tracer-noise-v1`.
 
 ### 6.2 The key: ed25519 in its X25519 form
 
@@ -373,16 +374,17 @@ XXpsk3:                               IK / IKpsk2:
                                         <- e, ee, se       (IKpsk2: , psk)
 ```
 
-- **Protocol names**: `Noise_XX_25519_ChaChaPoly_SHA256`, `Noise_IK_25519_ChaChaPoly_SHA256` (32
-  bytes, so the initial `h` is the name padded with zeros), `Noise_XXpsk3_25519_ChaChaPoly_SHA256`
-  and `Noise_IKpsk2_25519_ChaChaPoly_SHA256` (36 bytes, so the initial `h` is their SHA-256), Noise
+- **Protocol names**: `Noise_IK_25519_ChaChaPoly_SHA256` (32 bytes, so the initial `h` is the name
+  padded with zeros), `Noise_XXpsk3_25519_ChaChaPoly_SHA256` and
+  `Noise_IKpsk2_25519_ChaChaPoly_SHA256` (36 bytes, so the initial `h` is their SHA-256), Noise
   §5.2. In the PSK patterns every `e` also calls `MixKey(e.pub)` (Noise §9).
-- **Prologue**: reference/23 §2's 20 bytes, `Tracer over Noise v1`, for all four. The protocol name
+- **Prologue**: reference/23 §2's 20 bytes, `Tracer over Noise v1`, for all three. The protocol name
   separates the patterns; a future binding version changes the prologue for all of them.
 - **IK's pre-message**: both sides `MixHash` the responder's static key after the prologue (Noise
   §7). The initiator obtains it as §7.6 says.
-- **The PSK** (device family): reference/23 §2's rules stand unchanged: 32 bytes from the
-  application, by reference, never in a frame, record or read.
+- **The PSK**, the fleet PSK of the device family and the claim PSK of a client's claim alike:
+  reference/23 §2's rules stand unchanged: 32 bytes from the application, named by reference, never
+  in a frame, record or read. Where the application gets a claim PSK is its own business.
 - **Primitives, ephemeral keys, constant time, the all-zero rule**: reference/23 §2, for every
   Diffie-Hellman of the pattern.
 - **No application data in a handshake message** (reference/23 §2, §12.5). The confirmation, not the
@@ -432,8 +434,9 @@ first-message MAC (§7.2).
 - **What moved from RFC-0033 §7**, which expected the flags byte and counter at the start of every
   first payload: a first-contact first payload is not authenticated by any secret, so `fresh` moves
   to the third message; and the counter moves to the clear trailer `T`, where the MAC covers it and
-  the responder can check it before any Diffie-Hellman (§7.2). The client family has no counter
-  (§8.2).
+  the responder can check it before any Diffie-Hellman (§7.2). A client's XXpsk3 claim carries
+  `T` and is checked against a mark like any other (§7.2, §8). IK, the one pattern with no PSK, has
+  no counter (§8).
 
 ### 6.6 The handshake, the confirmation and the acknowledgement
 
@@ -611,10 +614,10 @@ the remaining devices restores the pre-DH refusal for it.
   proposed: the population of Noise links on a node is small, and the hot path stays
   population-independent either way (§16 Q17).
 - **RAM per tracked key in the policy** is the policy's, from its own source: about 48 B per peer
-  for a key, a sequence mark and a role reference, and about 40 B per trust anchor. On a NARROW
+  for a key, a revocation record and a role reference, and about 40 B per trust anchor. On a NARROW
   device with 8 peers and 4 anchors, about 550 B, outside the library's budget.
 
-## 7. Part C: the device family, and the RFC-0033 amendment
+## 7. Part C: the PSK patterns, and the RFC-0033 amendment
 
 **Normative**, at acceptance in reference/23 (§11.1). This is RFC-0033 **Amendment 3**: it deletes
 NNpsk0 and puts XXpsk3 and IKpsk2 in its place, on both carriers.
@@ -702,13 +705,13 @@ reference/23 §4's retransmission rules hold, extended to three messages:
 
 ### 7.5 The WebSocket carrier
 
-reference/23 §13 holds for the device family with "the PSK proof" read as "the first-message MAC and
-counter checks" (§7.2):
+reference/23 §13 holds for every XXpsk3 and IKpsk2 first message, a client's claim included, with
+"the PSK proof" read as "the first-message MAC and counter checks" (§7.2):
 
 - The **pre-proof bound** (§13.2) is the largest first message the endpoint accepts: 73 bytes for
-  XXpsk3, `122 + C` for IKpsk2, and §8's bounds where the endpoint also accepts the client family.
-- **§13.8** (admission, the counter mark per PSK, the connection lifetime) applies to the device
-  family unchanged apart from that reading. It no longer says "NNpsk0 only".
+  XXpsk3, `122 + C` for IKpsk2, and `98 + C` where a client endpoint also accepts IK (§8).
+- **§13.8** (admission, the counter mark per PSK, the connection lifetime) applies to XXpsk3 and
+  IKpsk2 unchanged apart from that reading. It no longer says "NNpsk0 only".
 - **No retransmission** on this carrier (§13.5): a duplicate first message is dropped and counted in
   `noise_retransmits`, and nothing is answered, because only the path can duplicate one.
 
@@ -864,7 +867,7 @@ credential ever travels per frame.
 | handshake slot, while a handshake runs | ephemeral key, `ck`, `h`, `k`, remote `e` and `s`, then the unconfirmed session | about 260 B |
 | stored handshake messages, UDP only | initiator: first (73 or `122 + L`) and XXpsk3 third (`66 + L`); responder: second (`98 + L` or `50 + L`) | up to about 300 B at `C` = 256 |
 | previous session (optional) | as reference/23 §8 | 96 B |
-| pre-proof reassembly, WebSocket | the largest first message accepted | 33–634 B, transient |
+| pre-proof reassembly, WebSocket | the largest first message accepted: 73 B (XXpsk3) up to `122 + C` (IKpsk2) | 73–634 B, transient |
 
 - The static secret is per node, not per link, and a host that runs X25519 behind its crypto seam
   keeps it out of the library.
@@ -891,9 +894,9 @@ credential ever travels per frame.
 
 ### 11.1 reference/23 (normative annex)
 
-The page is rewritten around four patterns. Section by section:
+The page is rewritten around three patterns. Section by section:
 
-- **Header and §The pattern**: the four patterns and their families (§6.1, §6.4) replace NNpsk0.
+- **Header and §The pattern**: the three patterns and their families (§6.1, §6.4) replace NNpsk0.
 - **§Terms**: gains the terms of §4. **§What this page does not fix**: the "later bindings" bullet
   goes; it gains the spelling of `verify` and `revoke`, how the application supplies a peer key, the
   admission hook, `C`, and the credential format, as host or policy choices.
@@ -983,7 +986,7 @@ The page is rewritten around four patterns. Section by section:
 
 | Slice | Contents | Gate |
 | --- | --- | --- |
-| S0 | This RFC, the §16 decisions, Appendix A's vectors, ADR-0086's dated amendment and the status keys of RFC-0011, RFC-0033 and ADR-0086 (in this PR). | maintainer approval (2026-12-25) |
+| S0 | This RFC, the §16 decisions, Appendix A's vectors, ADR-0086's dated Decision 8 note and the status keys of RFC-0011, RFC-0033 and ADR-0086 (in this PR). | maintainer approval (2026-12-25) |
 | S1 | reference/05, the reference/23 rewrite, v1 §3, CONTEXT.md, informative pages, RFC-0033's and ADR-0086's notes (§11). | docs build |
 | S2 | The `:identity` credential in core and every reader; the `tlv-types` vectors. | core-ci |
 | S3 ([#1994](https://github.com/avatarsd-llc/libtracer/issues/1994)) | The verifier seam and its default trust-on-first-use policy. | core-ci; write-path bench unchanged with no policy |
@@ -1027,8 +1030,8 @@ RFC-0033 §12.3 test that does not name NNpsk0 carries over on IKpsk2. New ones:
   message is recovered by retransmission.
 - An IK attempt to a peer with a changed key never completes and never falls back to a first
   contact.
-- Client-family exhaustion refuses the newcomer and evicts no one; pre-proof bounds hold at 33 and
-  `98 + C`.
+- Client-family exhaustion refuses the newcomer and evicts no one; pre-proof bounds hold at 73
+  (an XXpsk3 claim) and `98 + C` (IK).
 - `revoke` on UDP: the link goes down, its generation advances, the peer's subscriptions are
   evicted, nothing is sent to the peer, and its next IKpsk2 is refused by `verify`
   (`noise_identity_refused`).
