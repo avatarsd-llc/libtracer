@@ -1,0 +1,13 @@
+# BENCH-ONLY (ruling 395, 2026-12-25): the write and delivery hot path in IRAM, so a C6
+# cross-build A/B is not swung by flash-cache placement. Never shipped.
+[mapping:libtracer_hot_path_iram]
+archive: libtracer.a
+entries:
+    graph (noflash)
+    qsbr (noflash)
+    graph_fields (noflash)
+    path_object (noflash)
+    fwd_reply (noflash)
+    op_resolve (noflash)
+    op_resolve_view (noflash)
+    fwd_router (noflash)
