@@ -1857,6 +1857,18 @@ constexpr std::uint32_t kHookSettleReads = 1U << 16;
 
 graph_t::gate_verdict_t graph_t::acl_judge(vertex_t* v, std::string_view caller,
                                            acl_right_t right) const {
+    // The trusted channel is the EMPTY caller context — a local API call — settled FIRST,
+    // before the hook slot is read and before the resolver runs (#905). It used to be a
+    // resolver return value (`nullopt`), whose natural reading ("I cannot name this caller")
+    // meant "grant everything", every gate included. A remote op carries the inbound link's
+    // NAME, so it cannot spell this arm: it carries its caller through
+    // `make_remote(src, caller)`. #974 was a second, since-deleted net-plane write path (the
+    // COMPACT terminus, #1951) that once carried none: unattributed, it landed here and was
+    // waved through every ACE. Any net-plane write path must carry a caller for that reason.
+    // Ahead of the slot read (#3285): an owner-wired edge's delivery is one branch here, and a
+    // `set_hook` republish it overlaps cannot drop it as UNDECIDED, since the verdict for the
+    // owner never depended on the hook.
+    if (caller.empty()) return gate_verdict_t::ALLOWED;
     // ONE coherent read of the {fn, ctx} pair for the whole gate (#1049) — never a
     // re-read at the call below, which is what let a concurrent install free the
     // std::function predecessor's captures under a gate that was already inside it.
@@ -1871,15 +1883,6 @@ graph_t::gate_verdict_t graph_t::acl_judge(vertex_t* v, std::string_view caller,
     const auto lookup = *settled;
     if (lookup.fn == nullptr)
         return gate_verdict_t::ALLOWED;  // cleared by the republish it waited out
-    // The trusted channel is the EMPTY caller context — a local API call — settled HERE,
-    // before the resolver runs (#905). It used to be a resolver return value (`nullopt`),
-    // whose natural reading ("I cannot name this caller") meant "grant everything", every
-    // gate included. A remote op carries the inbound link's NAME, so it cannot spell
-    // this arm: it carries its caller through `make_remote(src, caller)`. #974 was a second,
-    // since-deleted net-plane write path (the COMPACT terminus, #1951) that once carried none:
-    // unattributed, it landed here and was waved through every ACE. Any net-plane write path
-    // must carry a caller for that reason.
-    if (caller.empty()) return gate_verdict_t::ALLOWED;
     // The token lands in a stack frame first (#1781): a subject is a short name or id, so a
     // gated operation allocates nothing for it, and a longer one spills to the table source.
     std::array<std::byte, kSubjectFrameBytes> frame_bytes;

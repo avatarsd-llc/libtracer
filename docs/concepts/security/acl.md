@@ -55,6 +55,18 @@ asks. `WRITE` on B is judged on this node: a remote target by the connection ver
 delivers through. Each delivery then passes `WRITE` on its target again
 ([RFC-0036 §3.4](../../spec/rfcs/0036-two-rights-fields-are-paths-under-their-vertex.md)).
 
+**Whom a delivery is judged as.** A delivery passes that `WRITE` gate under the subject the
+subscription was admitted under. A subscription a peer made over a link is judged as that peer: its
+link name, or the per-peer subject the link derived, and never the empty context, so no peer can
+make an edge that skips the gate. A subscription the owner wires with `subscribe(src, target)`
+carries the empty context, which every gate trusts. Its deliveries are not judged: the gate settles
+the empty context first, before it reads the subject lookup, and calls no lookup and walks no ACL.
+Nothing judges such an edge later. A changed `:acl` on its target or source does not stop it, and
+`expire_subscriptions()` leaves it alone. It stops when it is cleared, by the owner or by any party
+with `READ` on the source and `WRITE` on the target, or when its target is retired. A deployment
+whose ACL changes must stop a subscription lets a peer make it under its own subject, or clears it
+from the application ([reference 05 §0x0A ACL](../../reference/05-protocol-tlvs.md#0x0a--acl)).
+
 **Leases.** An entry with a non-zero `expires_ns` is a lease, compared with the `now` the
 application's subject lookup supplies on its own clock. A lookup that supplies no `now` makes
 every lease fail closed: a leased ALLOW grants nothing.
@@ -141,7 +153,7 @@ this page times a gate.
 [reference 05 §0x0A ACL](../../reference/05-protocol-tlvs.md#0x0a--acl).
 
 **Exercised by:** `acl-aces`, `ace-duplicate-key`, `ace-retired-bit`, `acl_test`,
-`effective_acl_test`, `security_acl_test`, `mount_hop_acl_test`.
+`effective_acl_test`, `security_acl_test`, `mount_hop_acl_test`, `delivery_subject_test`.
 
 ## History
 
