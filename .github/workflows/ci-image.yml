@@ -36,8 +36,10 @@ permissions:
   packages: write
 
 concurrency:
-  group: ci-image-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.sha }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # A dispatch keys on workflow + ref (this workflow takes no inputs), and a newer dispatch
+  # of the same ref cancels the older one (2026-12-25). Tag and nightly runs keep the sha.
+  group: ci-image-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.event_name == 'workflow_dispatch' && format('dispatch-{0}', github.ref_name) || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' }}
 
 jobs:
   build-push:
