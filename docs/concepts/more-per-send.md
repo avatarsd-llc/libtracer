@@ -202,7 +202,7 @@ are not normative.
 
 **Exercised by:** `batch-composed-standalone`, `pair-hop-egress`, `batch_test`,
 `delivery_class_honour_test`, `egress_test`, `ws_more_follows_test`, `wait_lwip_doorbell_test`,
-`pair_test`.
+`pair_test`, `frame_unfold_test`.
 
 ## History
 

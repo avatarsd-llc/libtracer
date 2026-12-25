@@ -159,13 +159,6 @@ std::string hex(std::span<const std::byte> b) {
     return s;
 }
 
-/** @brief @p b as one hex run, no spaces. */
-std::string hex_run(std::span<const std::byte> b) {
-    std::string s;
-    for (const std::byte x : b) s += fmt("%02x", unsigned(std::to_integer<std::uint8_t>(x)));
-    return s;
-}
-
 /** @brief Little-endian unsigned read of @p b (at most 8 bytes). */
 std::uint64_t le(std::span<const std::byte> b) {
     std::uint64_t v = 0;
@@ -706,8 +699,6 @@ void direct_variants() {
     check(c.g.set_policy(sink_s, {.retention = tr::graph::retention_t::N, .depth = 8}).has_value(),
           "C's /stream-sink is a STREAM of depth 8");
     (void)c.vertex("/fold/arm");
-    (void)c.vertex("/fold/j1");
-    (void)c.vertex("/fold/j2");
     b.mount("net/link/c", at_b);
     c.mount("net/link/b", at_c);
     subscriptions_t subs;
@@ -719,10 +710,8 @@ void direct_variants() {
     at_c.tap(nullptr);
     check(b.g.has_subscribers(x) && !sub_frames.empty(), "the subscribe bound, and was seen");
     check(subs.add(c, "/net/link/b/s:subscribers[]", "/stream-sink", 0x0040) &&
-              subs.add(c, "/net/link/b/arm:subscribers[]", "/fold/arm", 0x0040) &&
-              subs.add(c, "/net/link/b/arm/j1:subscribers[]", "/fold/j1", 0x0040) &&
-              subs.add(c, "/net/link/b/arm/j2:subscribers[]", "/fold/j2", 0x0040),
-          "C subscribes to /s, /arm, /arm/j1 and /arm/j2 alike");
+              subs.add(c, "/net/link/b/arm:subscribers[]", "/fold/arm", 0x0040),
+          "C subscribes to /s and /arm alike");
 
     heading("The subscription every variant rides");
     para(
@@ -845,7 +834,7 @@ void direct_variants() {
          "for (const std::uint16_t v : {100, 101, 102}) (void)g.assign(s, value_u16(v));\n"
          "(void)g.propagate(s);");
     show_run("B to C", run);
-    g_cmp.push_back({"3. STREAM, assign + propagate", sizes(run), "as sent"});
+    g_cmp.push_back({"3. STREAM, assign + propagate", sizes(run), "all 3"});
     run.clear();
 
     // 4. A timeline with dt_ns: the uniform batch.
@@ -900,15 +889,14 @@ void direct_variants() {
     pump();
     para(
         "A subtree: `/arm`, `/arm/j1` and `/arm/j2` each assigned once, and C subscribed to "
-        "each. `propagate(arm)` sends one frame per vertex, " +
-        totals(per_vertex) +
-        "; `propagate(arm, FOLD)` sends the swept subtree as one branch write, " + totals(run) +
-        ".");
+        "`/arm` alone. `propagate(arm)` sends one frame per vertex, " +
+        totals(per_vertex) + "; `propagate(arm, FOLD)` sends " + totals(run) + ".");
     code("cpp",
          "(void)g.assign(arm, value_u16(100));\n"
          "(void)g.assign(j1, value_u16(101));\n"
          "(void)g.assign(j2, value_u16(102));\n"
          "(void)g.propagate(arm, tr::graph::emission_mode_t::FOLD);");
+    show_run("B to C, per vertex", per_vertex);
     show_run("B to C, FOLD", run);
     g_cmp.push_back({"5. propagate, per vertex (subtree)", sizes(per_vertex), "3 vertices"});
     g_cmp.push_back({"5. propagate, FOLD (subtree)", sizes(run), "3 vertices"});
@@ -972,6 +960,9 @@ void hop_variant() {
     pump();
     show_run("delivery leg 1, B to A", g_leg1);
     show_run("delivery leg 2, A to C", g_leg2);
+    para(
+        "A forwards leg 2 in its control lane: the frame comes from no vertex of A's, so A "
+        "has no vertex lane to queue it in.");
     g_cmp.push_back({"6. Single write, leg B to A", sizes(g_leg1), "1"});
     g_cmp.push_back({"6. Single write, leg A to C", sizes(g_leg2), "1"});
 
@@ -1202,7 +1193,7 @@ void show_datagram(const std::string& caption, std::span<const std::byte> d) {
           fmt("nonce: u64 LE %llu", static_cast<unsigned long long>(le(d.subspan(1, 8)))));
     const std::size_t ct = d.size() - noise::kTransportOverhead;
     u.add(d.subspan(noise::kTransportHeaderBytes, ct), 0,
-          fmt("ciphertext, %zu B: the frame above, ChaCha20-Poly1305", ct));
+          fmt("ciphertext, %zu B: the frame, sealed with ChaCha20-Poly1305", ct));
     u.add(d.last(noise::kTagLen), 0, fmt("tag, %zu B", noise::kTagLen));
     check(u.complete(), "the datagram's listing covers each of its bytes once");
     para(caption);
