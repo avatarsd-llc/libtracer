@@ -24,7 +24,7 @@ lock each stage takes, where the buffers come from, and what the delivery legs c
 | --- | --- |
 | ACL gate | `acl_allows(v, caller, WRITE)`; a denial returns `PERMISSION_DENIED` and stores nothing |
 | branch fork | a POINT payload with the branch bit set decomposes through `write_branch` (`graph.cpp:graph_t::write_branch`) |
-| store | `store_value` (`graph.cpp:graph_t::store_value(vertex_t* v, role_t role, std::uint32_t gen`) — LKV or history per role, sequence bump, `await` wake |
+| store | `store_value` (`graph.cpp:graph_t::store_value(vertex_t* v, role_t role, std::uint32_t gen, view::rope_t&& value`) — LKV or history per role, sequence bump, `await` wake |
 | deliver | `deliver_vertex` for a leaf value, `deliver_current` for a `STREAM` (`graph.cpp:graph_t::write_impl`) |
 
 The handle overload is the whole of `write(vertex_handle_t, rope_t, caller)`
@@ -42,7 +42,7 @@ before the handler runs), hands it to `on_write` by reference (RFC-0028 D10) and
 `deliver_vertex` (`graph.cpp:graph_t::handler_write_deliver`). `dispatch_edge_target`'s per-edge clone is gone too
 (RFC-0028 slices 4 and 7): a stored target **adopts** the published block through the adopting
 `store_value` overload — one `retain`, no allocation — a HANDLER target is handed that same
-block by reference, and a nothrow `value_t::try_rope` clone is left only for caller-owned
+block by reference through `handler_write`, past the store, and a nothrow `value_t::try_rope` clone is left only for caller-owned
 storage delivered to a stored target.
 
 ### 1.1 Write versus retire
@@ -204,8 +204,8 @@ and its `fan_out` is a no-op. An idle write — nobody subscribed above — pays
 
 ## 4. Delivery termination
 
-A delivery landing on a target applies exactly the target-local effects of a write — store,
-`await` wake, and the target's own handler reaction, all inside `store_value` — and **never**
+A delivery landing on a target applies exactly the target-local effects of a write — store and
+`await` wake inside `store_value`, or the target's own handler reaction in `handler_write` — and **never**
 re-dispatches to the target's own `:subscribers[]` and never bubbles (`graph.cpp:graph_t::dispatch_edge_target`).
 Propagation past a target is the target's own logic: a controller re-emits on its execution, a
 handler re-emits when it chooses.
@@ -286,7 +286,7 @@ struct delivery_drops_t {
 | counter | condition | site |
 | --- | --- | --- |
 | `no_target` | the target PATH resolved to no live vertex — retired, or never created | `graph.cpp:graph_t::dispatch_edge_target` |
-| `denied` | a subscription edge's delivery was refused by the target's `:acl`, gated on the **edge's stored caller**, not the writer's | `graph.cpp:graph_t::dispatch_edge_target` |
+| `denied` | a subscription edge's delivery was refused by the target's `:acl`, gated on the **edge's stored caller**, not the writer's; an edge with the empty (trusted) caller is not judged | `graph.cpp:graph_t::dispatch_edge_target` |
 | `denied` | a WRITE was refused at the graph's own gate — the API write and the `FWD{WRITE}` terminus enter through it | `graph.cpp:graph_t::write_impl` |
 | `out_of_memory` | a target delivery's store was declined — the slot publish, the receiving ring's admission, or the clone a HANDLER target still takes | `graph.cpp:graph_t::dispatch_edge_target` |
 | `fan_out_truncated` | the wide-fan-out overflow buffer could not be reserved, so every edge past the inline prefix was abandoned | `vertex.hpp:if (src[i].active.load(std::memory_order_acquire)) ++drops.truncated` |
