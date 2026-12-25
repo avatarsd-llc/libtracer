@@ -304,7 +304,9 @@ void test_part_write_resumes() {
     r = flush(eg, p, sock);
     check(r.condemn && r.shed == 1 && sock.condemned == 1,
           "a failed write mid-frame is shed and condemns the peer, inside the role");
-    eg.close(p);
+    const tr::net::egress_closed_t closed = eg.close(p);
+    check(closed.cut && !closed.gone && closed.lost == 0,
+          "its close reports the cut frame as its cause, with nothing left to lose");
     check(src.live.load() == 0, "nothing leaked");
 }
 
