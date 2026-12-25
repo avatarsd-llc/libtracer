@@ -20,6 +20,7 @@
 #include <lwip/pbuf.h>
 #include <lwip/tcp.h>
 #include <lwip/udp.h>
+#include <netinet/tcp.h>
 
 #include <algorithm>
 #include <array>
