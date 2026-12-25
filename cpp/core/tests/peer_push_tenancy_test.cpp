@@ -11,9 +11,12 @@
  * slot. The new session did not subscribe, so it must not receive the push, and the push is
  * dropped and counted in `dropped_tx`.
  *
- * The push is parked at that point by the fault-injection seam `directed_send_hook_t::hook`. A FLAT
- * listener's subscription belongs to the listener as a whole (ADR-0082), so its pushes go to
- * the listener and are not directed to a session; it has nothing to check here.
+ * The push is parked at that point by the fault-injection seam `directed_send_hook_t::hook`. The
+ * server's own thread reaches the seam too, replying to the clients' READs, so the hook is
+ * installed before the server starts and cleared after it stops, and acts only on the test's
+ * thread once armed (#3330). A FLAT listener's subscription belongs to the listener as a whole
+ * (ADR-0082), so its pushes go to the listener and are not directed to a session; it has nothing to
+ * check here.
  */
 
 #include <algorithm>
@@ -146,14 +149,39 @@ bool answered(Client& c, frame_sink_t& rx) {
         3s);
 }
 
-/** @brief What the directed-send seam does once: A leaves and C takes A's slot. */
+/**
+ * @brief What the directed-send seam does once: A leaves and C takes A's slot.
+ *
+ * Set before the server starts. While it runs, only `driver` is read off the test's thread;
+ * the rest is touched by the test's thread alone.
+ */
 struct reuse_t {
+    std::thread::id driver;        /**< @brief The test's thread, the one the push runs on. */
     void (*leave)() = nullptr;     /**< @brief Drop A's client. */
     bool (*take_slot)() = nullptr; /**< @brief Connect C and wait until it holds slot 0. */
+    bool armed = false;
     bool fired = false;
     bool reused = false;
 };
 reuse_t g_reuse;
+
+/** @brief The seam: once armed, on the test's thread, A leaves and C holds A's slot. */
+void reuse_slot() {
+    if (std::this_thread::get_id() != g_reuse.driver || !std::exchange(g_reuse.armed, false)) {
+        return;
+    }
+    g_reuse.fired = true;
+    g_reuse.leave();                       // A leaves ...
+    g_reuse.reused = g_reuse.take_slot();  // ... and C holds A's slot, next tenancy
+}
+
+/** @brief Clears the seam when it leaves scope, after the server declared later has stopped. */
+struct hook_installed_t {
+    hook_installed_t() { tr::net::detail::directed_send_hook_t::hook = reuse_slot; }
+    ~hook_installed_t() { tr::net::detail::directed_send_hook_t::hook = nullptr; }
+    hook_installed_t(const hook_installed_t&) = delete;
+    hook_installed_t& operator=(const hook_installed_t&) = delete;
+};
 
 /** @brief The per-kind state the seam's plain-function callbacks reach. */
 template <class Server, class Client>
@@ -183,6 +211,20 @@ void push_to_a_reused_slot(const char* kind) {
         (void)g.write(sink, make_value(b_value_u32(1)));
         (void)g.write(other, make_value(b_value_u32(2)));
         fwd_router_t router(g);
+        g_reuse = reuse_t{
+            .driver = std::this_thread::get_id(),
+            .leave = [] { st::a.reset(); },
+            .take_slot =
+                [] {
+                    st::c = std::make_unique<Client>("127.0.0.1", st::port);
+                    st::c->set_receiver(*st::rx_c);
+                    (void)st::c->start_receiving();
+                    if (!answered(*st::c, *st::rx_c)) return false;
+                    const std::string now = session_in_slot(*st::server, 0);
+                    return !now.empty() && now != st::a_name;
+                },
+        };
+        const hook_installed_t hook;  // before the server's thread exists, cleared after it ends
         Server server(0, Config{.max_peers = 4, .peer_named = true});
         check(router.attach_link("cli", server), "  the listener is a routed child");
         frame_sink_t rx_a;
@@ -204,26 +246,10 @@ void push_to_a_reused_slot(const char* kind) {
                   3s),
               "  A subscribed: a write pushes to A");
 
-        g_reuse = reuse_t{
-            .leave = [] { st::a.reset(); },
-            .take_slot =
-                [] {
-                    st::c = std::make_unique<Client>("127.0.0.1", st::port);
-                    st::c->set_receiver(*st::rx_c);
-                    (void)st::c->start_receiving();
-                    if (!answered(*st::c, *st::rx_c)) return false;
-                    const std::string now = session_in_slot(*st::server, 0);
-                    return !now.empty() && now != st::a_name;
-                },
-        };
-        tr::net::detail::directed_send_hook_t::hook = [] {
-            if (std::exchange(g_reuse.fired, true)) return;
-            g_reuse.leave();                       // A leaves ...
-            g_reuse.reused = g_reuse.take_slot();  // ... and C holds A's slot, next tenancy
-        };
         const std::uint64_t dropped0 = server.drop_stats().dropped_tx;
+        g_reuse.armed = true;
         (void)g.write(sink, make_value(b_value_u32(9)));
-        tr::net::detail::directed_send_hook_t::hook = nullptr;
+        g_reuse.armed = false;
         check(g_reuse.fired && g_reuse.reused, "  C took A's slot while the push was in flight");
         std::this_thread::sleep_for(300ms);
         check(!rx_c.holds(b_value_u32(9)), "  and C never receives A's push");
