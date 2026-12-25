@@ -141,7 +141,7 @@ Statuses: `draft`, `proposed`, `in-comment`, `accepted`, `superseded`, `rejected
 | [RFC-0035](spec/rfcs/0035-subscribers-slot-surface-suspend-and-manage.md) | `:subscribers[N]` as one surface: list, create, suspend, resume and clear any subscription | accepted |  |  |
 | [RFC-0036](spec/rfcs/0036-two-rights-fields-are-paths-under-their-vertex.md) | Two rights, and `:` fields are paths under their vertex | accepted |  | [ADR-0020](adr/0020-acl-nfsv4-style-aces-with-inheritance.md) (part) |
 | [RFC-0037](spec/rfcs/0037-ace-expiry-takes-the-applications-now.md) | ACE expiry is judged against the application's `now` | accepted |  |  |
-| [RFC-0038](spec/rfcs/0038-identity-credential-and-noise-identity-patterns.md) | An opaque credential in `:identity`, and Tracer over Noise on the node's ed25519 key: XX and IK for browsers, XXpsk3 and IKpsk2 between devices, NNpsk0 deleted | accepted |  | [ADR-0086](adr/0086-identity-is-app-level-key-plus-opaque-credential-anchored-names-are-a-policy.md) (part), [RFC-0033](spec/rfcs/0033-noise-nnpsk0-datagram-link-binding.md) (part) |
+| [RFC-0038](spec/rfcs/0038-identity-credential-and-noise-identity-patterns.md) | An opaque credential in `:identity`, and Tracer over Noise on the node's ed25519 key: XXpsk3 for every first contact, IKpsk2 between devices and IK for clients afterwards, NNpsk0 deleted | accepted |  | [ADR-0086](adr/0086-identity-is-app-level-key-plus-opaque-credential-anchored-names-are-a-policy.md) (part), [RFC-0033](spec/rfcs/0033-noise-nnpsk0-datagram-link-binding.md) (part) |
 
 ## Numbering gaps
 

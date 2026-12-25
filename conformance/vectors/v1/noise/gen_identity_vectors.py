@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
-"""Generate the identity-pattern Noise vectors of RFC-0038: XX, IK, XXpsk3, IKpsk2.
+"""Generate the Noise vectors of RFC-0038: XXpsk3, IKpsk2 and IK.
 
 Every Noise byte comes from the third-party `noiseprotocol` library, and every one is derived a
 second time by a from-the-text implementation in this file (Noise revision 34, §5 and §9), which
@@ -38,7 +38,8 @@ warnings.filterwarnings("ignore", "One of ephemeral keypairs", UserWarning)  # f
 SOURCE = "RFC-0038 §6, §7, §8; docs/spec/rfcs/0038-identity-credential-and-noise-identity-patterns.md"
 PROLOGUE = b"Tracer over Noise v1"
 MAC_LABEL = b"Tracer over Noise v1 first-message MAC"
-PSK = bytes(range(0x00, 0x20))
+PSK = bytes(range(0x00, 0x20))  # the fleet PSK (device family)
+CLAIM_PSK = bytes(range(0x1F, -1, -1))  # an application-supplied claim PSK (client family)
 E_I, E_R = bytes(range(0x20, 0x40)), bytes(range(0x40, 0x60))
 E_I2, E_R2 = bytes(range(0xC0, 0xE0)), bytes(range(0xE0, 0x100))  # the rekey's ephemerals
 SEED_A, SEED_B = bytes(range(0x60, 0x80)), bytes(range(0x80, 0xA0))  # device ed25519 seeds
@@ -50,7 +51,6 @@ PING, PANG = bytes.fromhex("0100040070696e67"), bytes.fromhex("0100040070616e67"
 COUNTER = (1 << 32) | 1  # boot 1, attempt 1, as RFC-0033 Appendix A
 
 PATTERNS = {  # name: (pre-message: responder static known?, messages, type codes, psk)
-    "XX": (False, [["e"], ["e", "ee", "s", "es"], ["s", "se"]], [0x10, 0x11, 0x12]),
     "XXpsk3": (False, [["e"], ["e", "ee", "s", "es"], ["s", "se", "psk"]], [0x18, 0x19, 0x1A]),
     "IK": (True, [["e", "es", "s", "ss"], ["e", "ee", "se"]], [0x20, 0x21]),
     "IKpsk2": (True, [["e", "es", "s", "ss"], ["e", "ee", "se", "psk"]], [0x28, 0x29]),
@@ -168,11 +168,12 @@ def nonce(n: int) -> bytes:
 
 
 class Side:
-    def __init__(self, name: str, initiator: bool, s: bytes, e: bytes, rs: bytes | None):
+    def __init__(self, name: str, initiator: bool, s: bytes, e: bytes, rs: bytes | None,
+                 psk: bytes = PSK):
         full = f"Noise_{name}_25519_ChaChaPoly_SHA256".encode()
         self.h = full.ljust(32, b"\0") if len(full) <= 32 else hashlib.sha256(full).digest()
         self.ck, self.k, self.n = self.h, None, 0
-        self.psk = "psk" in name
+        self.psk, self.psk_bytes = "psk" in name, psk
         self.init, self.s, self.e, self.rs, self.re = initiator, s, e, rs, None
         self.mix_hash(PROLOGUE)
         if PATTERNS[name][0]:
@@ -221,7 +222,7 @@ class Side:
             elif t == "s":
                 out += self.enc(x_pub(self.s))
             elif t == "psk":
-                self.mix_key_and_hash(PSK)
+                self.mix_key_and_hash(self.psk_bytes)
             else:
                 self.dh_token(t)
         return out + self.enc(payload)
@@ -237,7 +238,7 @@ class Side:
                 n = 48 if self.k is not None else 32
                 self.rs, msg = self.dec(msg[:n]), msg[n:]
             elif t == "psk":
-                self.mix_key_and_hash(PSK)
+                self.mix_key_and_hash(self.psk_bytes)
             else:
                 self.dh_token(t)
         return self.dec(msg)
@@ -248,11 +249,11 @@ class Side:
 
 # ---- noiseprotocol, the third-party derivation --------------------------------------------------
 
-def lib_side(name, initiator, s, e, rs):
+def lib_side(name, initiator, s, e, rs, psk=PSK):
     c = NoiseConnection.from_name(f"Noise_{name}_25519_ChaChaPoly_SHA256".encode())
     c.set_as_initiator() if initiator else c.set_as_responder()
     if "psk" in name:
-        c.set_psks(psk=PSK)
+        c.set_psks(psk=psk)
     c.set_prologue(PROLOGUE)
     c.set_keypair_from_private_bytes(Keypair.STATIC, s)
     c.set_keypair_from_private_bytes(Keypair.EPHEMERAL, e)
@@ -264,9 +265,9 @@ def lib_side(name, initiator, s, e, rs):
 
 # ---- RFC-0038 framing ----------------------------------------------------------------------------
 
-def mac_trailer(body: bytes, counter: int) -> bytes:
+def mac_trailer(body: bytes, counter: int, psk: bytes = PSK) -> bytes:
     """RFC-0038 §7.2: a PSK pattern's first message ends in the counter and a 16-byte MAC."""
-    k = hmac.new(PSK, MAC_LABEL, hashlib.sha256).digest()
+    k = hmac.new(psk, MAC_LABEL, hashlib.sha256).digest()
     c = struct.pack("<Q", counter)
     return c + hmac.new(k, body + c, hashlib.sha256).digest()[:16]
 
@@ -276,14 +277,14 @@ def seal(key: bytes, phase: int, n: int, pt: bytes) -> bytes:
         nonce(n), pt, b"")
 
 
-def handshake(name, i_s, r_s, payloads, counter, e_i=E_I, e_r=E_R, phase=0):
+def handshake(name, i_s, r_s, payloads, counter, e_i=E_I, e_r=E_R, phase=0, psk=PSK):
     """Both derivations of one handshake and its four transport datagrams. Returns the case."""
     pre, msgs, types = PATTERNS[name]
     r_pub = x_pub(r_s)
-    ours = (Side(name, True, i_s, e_i, r_pub if pre else None),
-            Side(name, False, r_s, e_r, None))
-    lib = (lib_side(name, True, i_s, e_i, r_pub if pre else None),
-           lib_side(name, False, r_s, e_r, None))
+    ours = (Side(name, True, i_s, e_i, r_pub if pre else None, psk),
+            Side(name, False, r_s, e_r, None, psk))
+    lib = (lib_side(name, True, i_s, e_i, r_pub if pre else None, psk),
+           lib_side(name, False, r_s, e_r, None, psk))
     datagrams = []
     for idx, tokens in enumerate(msgs):
         w = idx % 2  # 0: the initiator writes
@@ -293,7 +294,7 @@ def handshake(name, i_s, r_s, payloads, counter, e_i=E_I, e_r=E_R, phase=0):
         assert bytes(lib[1 - w].read_message(m)) == payloads[idx], (name, idx, "read")
         d = bytes([types[idx]]) + m
         if idx == 0 and "psk" in name:
-            d += mac_trailer(d, counter)
+            d += mac_trailer(d, counter, psk)
         datagrams.append(d)
     assert ours[0].h == ours[1].h == bytes(lib[0].get_handshake_hash())
     k1, k2 = ours[0].split()
@@ -316,7 +317,7 @@ def handshake(name, i_s, r_s, payloads, counter, e_i=E_I, e_r=E_R, phase=0):
               "responder_static_private": r_s, "initiator_ephemeral_private": e_i,
               "responder_ephemeral_private": e_r}
     if "psk" in name:
-        inputs.update({"psk": PSK, "mac_label": MAC_LABEL, "msg1_counter_decimal": str(counter)})
+        inputs.update({"psk": psk, "mac_label": MAC_LABEL, "msg1_counter_decimal": str(counter)})
     inputs.update({f"msg{i + 1}_payload": p for i, p in enumerate(payloads)})
     inputs.update({"frame_i2r": PING, "frame_r2i": PANG, "transport_phase_decimal": str(phase)})
     derived = {"initiator_static_public": x_pub(i_s), "responder_static_public": r_pub,
@@ -325,7 +326,7 @@ def handshake(name, i_s, r_s, payloads, counter, e_i=E_I, e_r=E_R, phase=0):
             "derived": derived, "outputs": outputs}
 
 
-def mac_case(name: str, d: bytes, mark: int) -> list[dict]:
+def mac_case(name: str, d: bytes, mark: int, psk: bytes = PSK) -> list[dict]:
     """RFC-0038 §7.2 responder steps 1-4 on one first message and its mutations.
 
     Each mutation must stop at the MAC or the counter with no X25519 operation; the good message
@@ -350,13 +351,13 @@ def mac_case(name: str, d: bytes, mark: int) -> list[dict]:
         return bytes(b)
 
     variants = [
-        ("good", d, PSK, mark, "accept"),
-        ("mac-bit-flipped", flip(len(d) - 1), PSK, mark, "noise_handshake_failed"),
-        ("counter-byte-flipped", flip(len(d) - 24), PSK, mark, "noise_handshake_failed"),
-        ("ephemeral-byte-flipped", flip(1), PSK, mark, "noise_handshake_failed"),
-        ("type-byte-changed", bytes([d[0] ^ 0x08]) + d[1:], PSK, mark, "malformed_rx"),
-        ("wrong-psk", d, bytes([0xFF]) * 32, mark, "noise_handshake_failed"),
-        ("counter-equals-mark", d, PSK, struct.unpack("<Q", d[-24:-16])[0],
+        ("good", d, psk, mark, "accept"),
+        ("mac-bit-flipped", flip(len(d) - 1), psk, mark, "noise_handshake_failed"),
+        ("counter-byte-flipped", flip(len(d) - 24), psk, mark, "noise_handshake_failed"),
+        ("ephemeral-byte-flipped", flip(1), psk, mark, "noise_handshake_failed"),
+        ("type-byte-changed", bytes([d[0] ^ 0x08]) + d[1:], psk, mark, "malformed_rx"),
+        ("wrong-psk", d, bytes([0xEE]) * 32, mark, "noise_handshake_failed"),
+        ("counter-equals-mark", d, psk, struct.unpack("<Q", d[-24:-16])[0],
          "noise_handshake_replayed"),
     ]
     out = []
@@ -409,16 +410,22 @@ def cases() -> dict[str, dict]:
     # The rekey of that session: IKpsk2, no credentials, fresh clear, key phase 1.
     out["ikpsk2-rekey"] = handshake("IKpsk2", xa, xb, [b"\x00", b"\x01"], COUNTER + 2,
                                     E_I2, E_R2, phase=1)
-    # A browser's claim: XX, the device presents its credential, the tab has no grant yet.
-    out["xx-browser-claim"] = handshake("XX", BROWSER_S, xb, [b"", b"\x02" + CRED_B, b"\x01"], 0)
+    # A browser's claim: XXpsk3 under an application-supplied PSK; the device presents its
+    # credential, the tab has none yet.
+    out["xxpsk3-browser-claim"] = handshake(
+        "XXpsk3", BROWSER_S, xb, [b"", b"\x02" + CRED_B, b"\x01"], COUNTER, psk=CLAIM_PSK)
     # The browser's later session: IK, the tab presents its grant.
     out["ik-browser-session"] = handshake("IK", BROWSER_S, xb, [b"\x01" + GRANT, b"\x02"], 0)
     mark = COUNTER - 1  # the responder's mark before each good first message
     out["psk-first-message-mac"] = {
         "label": MAC_LABEL,
         "k_mac": hmac.new(PSK, MAC_LABEL, hashlib.sha256).digest(),
+        "k_mac_claim": hmac.new(CLAIM_PSK, MAC_LABEL, hashlib.sha256).digest(),
         "checks": mac_case("xxpsk3", bytes.fromhex(hexed(out["xxpsk3-first-contact"])["outputs"]["msg1"]), mark)
-        + mac_case("ikpsk2", bytes.fromhex(hexed(out["ikpsk2-link-up"])["outputs"]["msg1"]), mark + 1),
+        + mac_case("ikpsk2", bytes.fromhex(hexed(out["ikpsk2-link-up"])["outputs"]["msg1"]), mark + 1)
+        + mac_case("xxpsk3-claim",
+                   bytes.fromhex(hexed(out["xxpsk3-browser-claim"])["outputs"]["msg1"]), mark,
+                   CLAIM_PSK),
     }
     return {k: {"case": f"noise/{k}", "source": SOURCE, **hexed(v)} for k, v in out.items()}
 
