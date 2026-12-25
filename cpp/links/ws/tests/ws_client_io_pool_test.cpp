@@ -357,26 +357,21 @@ void io_source_carves_its_total() {
     check(io.stats().in_use == 0, "io_source: every block went back");
 }
 
-}  // namespace
-
-int main() {
-    std::printf("ws client on a chip-shaped build (#3093), kWsClientMaxFrame = %zu:\n", kBound);
-    io_source_carves_its_total();
-    chain_order_and_resume();
-    refused_part_way();
-    burst_on_the_default_share();
-    drift_never_carves_past_the_total();
-    counting_source_t io;  // outlives the client
+/** @brief The client end to end against a server, each on an io source of its own, so neither
+ *         draws from `io_source()`. */
+void client_end_to_end() {
+    counting_source_t io;         // outlives the client
+    counting_source_t server_io;  // and the server
     sink_t sink;
     tr::mem::source_backend_t rx(tr::mem::heap_source());
-    tr::net::ws_server_transport_t server(0, {.memory = {.rx = &rx}});
+    tr::net::ws_server_transport_t server(0, {.memory = {.rx = &rx, .io = &server_io}});
     check(server.ok(), "server listening");
     server.set_receiver(sink);
     tr::net::ws_client_transport_t client("127.0.0.1", server.local_port(),
                                           {.memory = {.io = &io}});
     client.start_receiving();
     check(client.ok() && tr::testing::wait_until_up(client), "client connected");
-    if (!server.ok() || !client.link_up()) return tr::testing::summary("ws_client_io_pool");
+    if (!server.ok() || !client.link_up()) return;
 
     const std::vector<std::byte> over(kBound + 1, std::byte{0x5A});
     const int draws0 = io.draws.load();
@@ -398,5 +393,21 @@ int main() {
     }
     check(one && same, "at the bound: the server receives its bytes whole, and only it");
     check(client.drop_stats().dropped_tx == dropped0 + 1, "at the bound: nothing more is dropped");
+}
+
+}  // namespace
+
+int main() {
+    std::printf("ws client on a chip-shaped build (#3093), kWsClientMaxFrame = %zu:\n", kBound);
+    chain_order_and_resume();
+    refused_part_way();
+    burst_on_the_default_share();
+    drift_never_carves_past_the_total();
+    client_end_to_end();
+    // LAST, and the only case that touches the process-wide io_source(): it carves the whole
+    // pool into its 64 B class, and the pool never gives a carved block back to the arena, so
+    // after it every io_source() draw larger than 64 B is refused. Every other case draws from
+    // a source of its own.
+    io_source_carves_its_total();
     return tr::testing::summary("ws_client_io_pool");
 }

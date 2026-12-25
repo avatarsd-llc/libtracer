@@ -498,12 +498,17 @@ menu "libtracer"
         range 0 65536
         default 2048
         help
-            Bytes the link I/O pool holds for each link kind this build
-            compiles (libtracer #3093): the udp, tcp, WebSocket client,
-            WebSocket server and CAN links each count once. The pool is that
-            many bytes carved off the front of the LIBTRACER_ARENA_BYTES arena,
-            so it adds no static RAM; the value, table and net sub-pools get
-            the rest. A build with no link compiles no pool.
+            Bytes the link I/O pool holds for each link kind this build compiles
+            (libtracer #3093): the udp, tcp, WebSocket client, WebSocket server
+            and CAN links each count once. The per-kind figure only sizes one
+            shared pool; it is not a reservation for each kind, and any link may
+            draw up to the whole pool, so one link that keeps frames in flight
+            can leave the others refused (counted). The pool is that many bytes
+            times the compiled kinds, plus the WebSocket client's frame blocks
+            (LIBTRACER_WS_CLIENT_MAX_FRAME), carved off the front of the
+            LIBTRACER_ARENA_BYTES arena, so it adds no static RAM; the value,
+            table and net sub-pools get the rest. A build with no link compiles
+            no pool.
 
             It is the default of every link's link_memory_t::io and of its
             egress store, tr::mem::io_source(): what a link draws while a frame
