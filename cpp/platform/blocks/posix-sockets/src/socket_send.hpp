@@ -76,8 +76,9 @@ inline constexpr int kSendMore = 0;
  * and WebSocket links accept or dial, and on every connection the HTTP responder adopts. A
  * burst of small frames then goes out one segment per frame unless its producer holds every
  * write but the last for the one that follows (@ref tr::net::more_follows_t, #3225, which a
- * stream link's write passes on as @ref kSendMore): the socket then merges the burst into
- * full segments, and its last write sends them.
+ * stream link's write passes on as @ref kSendMore): Linux then merges the burst into full
+ * segments, and its last write sends them. lwIP holds nothing for the hint, so there each
+ * write still leaves at once.
  */
 inline void set_nodelay(int fd) noexcept {
     const int one = 1;
