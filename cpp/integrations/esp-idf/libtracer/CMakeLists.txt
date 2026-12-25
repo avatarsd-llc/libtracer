@@ -291,13 +291,15 @@ else()
 endif()
 # The thread-stack region (#2288): THREAD_STACKS default-sized stacks plus each one's task
 # block (640 B covers the record, StaticTask_t and the done semaphore on every chip), apart from
-# the arena above. Same two-pass fallback; the heap-rooted opt-out and the linux target bind 0.
+# the arena above. Same two-pass fallback, to the Kconfig default (#3309): one stack when the
+# TWAI link compiles, else none; the heap-rooted opt-out and the linux target bind 0.
 if(DEFINED CONFIG_LIBTRACER_THREAD_STACKS)
     set(LIBTRACER_THREAD_STACKS ${CONFIG_LIBTRACER_THREAD_STACKS})
-elseif(CONFIG_LIBTRACER_DEFAULT_ROOT_HEAP OR IDF_TARGET STREQUAL "linux")
-    set(LIBTRACER_THREAD_STACKS 0)
+elseif(CONFIG_LIBTRACER_TRANSPORT_CAN AND NOT CONFIG_LIBTRACER_DEFAULT_ROOT_HEAP
+       AND NOT IDF_TARGET STREQUAL "linux")
+    set(LIBTRACER_THREAD_STACKS 1)
 else()
-    set(LIBTRACER_THREAD_STACKS 2)
+    set(LIBTRACER_THREAD_STACKS 0)
 endif()
 if(CONFIG_PTHREAD_TASK_STACK_SIZE_DEFAULT)
     set(LIBTRACER_THREAD_STACK_BYTES ${CONFIG_PTHREAD_TASK_STACK_SIZE_DEFAULT})
