@@ -1028,9 +1028,10 @@ bool fwd_router_t::add_child(std::string_view name, transport_t& link, mem::bloc
                 // One host link takes the span tier from here, its owning view riding to the
                 // terminus: the rope tier's frame is never on this stack (#2342).
                 if (frame.link_count() == 1 && frame.all_host())
-                    cc->self->on_frame_impl(cc->name, frame.only().bytes(), &frame.only(), cc);
+                    cc->self->on_frame_impl(cc->name, frame.only().bytes(), &frame.only(), cc,
+                                            false);
                 else
-                    cc->self->on_frame_rope_impl(cc->name, std::move(frame), cc);
+                    cc->self->on_frame_rope_impl(cc->name, std::move(frame), cc, false);
             },
             &ctx);
     } else {
@@ -1039,7 +1040,7 @@ bool fwd_router_t::add_child(std::string_view name, transport_t& link, mem::bloc
                 auto* const cc = static_cast<child_rx_ctx_t*>(c);
                 const frame_scope_t scope;
                 graph::config_t::frame_observer_t::on_frame(cc->name);  // #2580
-                cc->self->on_frame_impl(cc->name, frame, nullptr, cc);
+                cc->self->on_frame_impl(cc->name, frame, nullptr, cc, false);
             },
             &ctx);
     }
@@ -1788,13 +1789,13 @@ void fwd_router_t::on_frame_bus(const child_rx_ctx_t& ctx, peer_handle_t peer,
     const std::string_view name = resolve_peer_name(*ctx.entry, peer, scratch);
     if (name.empty()) return;  // no bus facet, or a handle this kind does not name
     graph::config_t::frame_observer_t::on_frame(name);  // #2580
-    on_frame_impl(name, frame, nullptr, &ctx, peer);
+    on_frame_impl(name, frame, nullptr, &ctx, true, peer);
 }
 
 void fwd_router_t::on_frame_rope(std::string_view inbound_name, view::rope_t frame) {
     const frame_scope_t scope;
     graph::config_t::frame_observer_t::on_frame(inbound_name);  // #2580
-    on_frame_rope_impl(inbound_name, std::move(frame), nullptr);
+    on_frame_rope_impl(inbound_name, std::move(frame), nullptr, false);
 }
 
 void fwd_router_t::on_frame_rope_bus(const child_rx_ctx_t& ctx, peer_handle_t peer,
@@ -1806,9 +1807,9 @@ void fwd_router_t::on_frame_rope_bus(const child_rx_ctx_t& ctx, peer_handle_t pe
     // receiver does (#2342).
     graph::config_t::frame_observer_t::on_frame(name);
     if (frame.link_count() == 1 && frame.all_host())
-        on_frame_impl(name, frame.only().bytes(), &frame.only(), &ctx, peer);
+        on_frame_impl(name, frame.only().bytes(), &frame.only(), &ctx, true, peer);
     else
-        on_frame_rope_impl(name, std::move(frame), &ctx, peer);
+        on_frame_rope_impl(name, std::move(frame), &ctx, true, peer);
 }
 
 bool fwd_router_t::door_allows(const child_registry_t::child_t* door, std::string_view caller,
@@ -1975,7 +1976,8 @@ template <class Cursor, class Reject, class Terminus, class Reply>
 }
 
 void fwd_router_t::on_frame_rope_impl(std::string_view inbound_name, view::rope_t frame,
-                                      const child_rx_ctx_t* inbound_ctx, peer_handle_t peer) {
+                                      const child_rx_ctx_t* inbound_ctx, bool from_peer,
+                                      peer_handle_t peer) {
     // The rope tier. Its entries count the frame (#2580) and hand a one-link host rope to
     // `on_frame_impl` themselves (#2342): this frame holds the rope cursor's routing state, and
     // a single-piece frame, which is nearly every frame, must not pay for it on the receive
@@ -1995,7 +1997,7 @@ void fwd_router_t::on_frame_rope_impl(std::string_view inbound_name, view::rope_
         // A frame that is not a FWD is a type this router does not serve; a retired one is
         // counted and answered (`refuse_unserved_type`), never dropped in silence (#1951).
         if (!route_fwd_ingress(
-                inbound_name, cur, inbound_ctx, peer.valid(),
+                inbound_name, cur, inbound_ctx, from_peer,
                 /* reject */
                 [&](graph::status_t status, const fwd_pre_t& pre) {
                     // The rejection reply needs a contiguous decode; this is a COLD error
@@ -2050,7 +2052,7 @@ void fwd_router_t::on_frame_rope_impl(std::string_view inbound_name, view::rope_
 
 void fwd_router_t::on_frame_impl(std::string_view inbound_name, std::span<const std::byte> frame,
                                  const view_t* frame_view, const child_rx_ctx_t* inbound_ctx,
-                                 peer_handle_t peer) {
+                                 bool from_peer, peer_handle_t peer) {
     if (frame.size() < 4) return;
 
     // The FWD plane never builds a tlv_t (ADR-0038 inv. #1 / ADR-0041 §5): the
@@ -2059,7 +2061,7 @@ void fwd_router_t::on_frame_impl(std::string_view inbound_name, std::span<const 
     // the pmr arena; a refused hop reads the frame in place (`wire::tlv_node_t`, #1648).
     const wire::grammar::span_cursor_t cur{frame};
     const bool routed = route_fwd_ingress(
-        inbound_name, cur, inbound_ctx, peer.valid(),
+        inbound_name, cur, inbound_ctx, from_peer,
         /* reject */
         // Always inlined (#1859): out of line, this by-reference closure forces `frame` onto
         // the stack and the cursor's 16-byte copy of it stalls store-to-load forwarding on

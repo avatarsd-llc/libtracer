@@ -181,7 +181,7 @@ graph::result_t<void> fwd_router_t::originate(origin_t& slot, fwd_op_t op, const
     // origin, so a forward hop grows `src` by nothing and a local terminus hands its reply to
     // the record (`resolve_terminus`). The view lets a local WRITE store by reference.
     const view_t frame = view_t::over(std::move(seg));
-    on_frame_impl({}, frame.bytes(), &frame, nullptr, peer_handle_t{});
+    on_frame_impl({}, frame.bytes(), &frame, nullptr, false, peer_handle_t{});
     return {};
 }
 

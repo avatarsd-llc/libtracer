@@ -1576,19 +1576,16 @@ class fwd_router_t {
      *         frame arrived through one (nullptr on the `on_frame_rope` door). A link's receiver
      *         hands it only a rope of several links, or one with a device link (#2342): a
      *         one-link host rope goes to `on_frame_impl`, so this frame is never on its
-     *         stack. @p peer is the sending bus peer's handle, and valid exactly when the
-     *         frame came from one: every handle the bus seam hands down is (`peer_handle_t`). */
+     *         stack. */
     void on_frame_rope_impl(std::string_view inbound_name, view::rope_t frame,
-                            const child_rx_ctx_t* inbound_ctx, peer_handle_t peer = {});
+                            const child_rx_ctx_t* inbound_ctx, bool from_peer,
+                            peer_handle_t peer = {});
     /** @brief The shared routing body: @p frame_view is the owning frame when the
-     *         link delivers ropes (nullptr on the borrowed-span path). @p peer is the sending
-     *         bus peer's handle, valid exactly when the frame came from one (every handle the
-     *         bus seam hands down is), so it also says whether the frame is a bus peer's: no
-     *         separate flag rides along, and a one-link rope's call fits in the argument
-     *         registers of a 32-bit RISC-V receiver thunk (#2342). */
+     *         link delivers ropes (nullptr on the borrowed-span path). @p bus_child is the
+     *         owning child's qualified name when the frame came from a bus peer, else empty. */
     void on_frame_impl(std::string_view inbound_name, std::span<const std::byte> frame,
                        const view::view_t* frame_view, const child_rx_ctx_t* inbound_ctx = nullptr,
-                       peer_handle_t peer = {});
+                       bool from_peer = false, peer_handle_t peer = {});
     /**
      * @brief Terminus: arena-decode @p frame (ADR-0041) and resolve + reply.
      *
