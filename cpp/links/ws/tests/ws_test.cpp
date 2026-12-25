@@ -363,5 +363,24 @@ int main() {
         check(all_ok, "masked 1000-byte frame decodes at every buffer offset mod 8");
     }
 
+    // #3093: a masked client frame written in parts (one per egress block) is byte-for-byte
+    // the frame written whole, for a payload gathered from several spans: every part masks at
+    // its own key phase.
+    {
+        std::vector<std::byte> a(70), b(1), c(229);
+        for (std::size_t i = 0; i < a.size(); ++i) a[i] = static_cast<std::byte>(i * 7u);
+        b[0] = std::byte{0xA5};
+        for (std::size_t i = 0; i < c.size(); ++i) c[i] = static_cast<std::byte>(i * 13u + 1u);
+        const std::span<const std::byte> parts[3] = {a, b, c};
+        const std::size_t total = detail::client_frame_bytes(a.size() + b.size() + c.size());
+        std::vector<std::byte> whole(total), split(total);
+        (void)detail::put_client_frame(whole, opcode_t::BINARY, parts, 0x37FA213Du, true);
+        for (std::size_t at = 0; at < total; at += 37) {
+            const std::size_t n = std::min<std::size_t>(37, total - at);
+            detail::put_client_frame_at(std::span<std::byte>(split).subspan(at, n), at,
+                                        opcode_t::BINARY, parts, 0x37FA213Du, true);
+        }
+        check(split == whole, "put_client_frame_at: a frame written in parts equals it whole");
+    }
     return tr::testing::summary("ws");
 }

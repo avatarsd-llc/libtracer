@@ -921,6 +921,53 @@ void test_a_held_role_keeps_the_write_request() {
     check(src.live.load() == 0, "nothing leaked");
 }
 
+/**
+ * @brief #3093: a copied part longer than one block is laid out in a chain of blocks, gathered
+ *        in order as one frame, and every block goes back on the last release, also when the
+ *        source refuses a block part-way.
+ */
+void test_chunked_frame() {
+    counting_source_t src;
+    const std::size_t bytes = 1000;
+    const auto fill = [](std::span<std::byte> out, std::size_t at) {
+        for (std::size_t i = 0; i < out.size(); ++i)
+            out[i] = static_cast<std::byte>((at + i) & 0xFFu);
+    };
+    egress_frame_t* const f = egress_frame_t::make_chunked(src, bytes, fill, 128);
+    check(f != nullptr, "chunked: the frame is built");
+    if (f == nullptr) return;
+    check(f->size() == bytes, "chunked: its size is the copied part's");
+    check(src.live.load() > 1 && f->span_count() == static_cast<std::size_t>(src.live.load()),
+          "chunked: one span per block, more than one block");
+    std::vector<std::span<const std::byte>> spans(f->span_count());
+    bytes_t got;
+    for (std::size_t i = 0, k = f->spans_from(0, spans.data()); i < k; ++i)
+        got.insert(got.end(), spans[i].begin(), spans[i].end());
+    bool in_order = got.size() == bytes;
+    for (std::size_t i = 0; in_order && i < bytes; ++i)
+        in_order = got[i] == static_cast<std::byte>(i & 0xFFu);
+    check(in_order, "chunked: the gather is the copied part, in order");
+    const std::size_t off = 300;
+    bytes_t rest;
+    for (std::size_t i = 0, k = f->spans_from(off, spans.data()); i < k; ++i)
+        rest.insert(rest.end(), spans[i].begin(), spans[i].end());
+    check(rest.size() == bytes - off && rest.front() == static_cast<std::byte>(off & 0xFFu),
+          "chunked: a resumed write starts at its offset");
+    egress_frame_t::release(f);
+    check(src.live.load() == 0, "chunked: the last release returns every block");
+
+    egress_frame_t* const cut = egress_frame_t::make_chunked(
+        src, bytes,
+        [&](std::span<std::byte> out, std::size_t at) {
+            fill(out, at);
+            if (at != 0) src.refuse.store(true);  // the next block is refused
+        },
+        128);
+    src.refuse.store(false);
+    check(cut == nullptr && src.live.load() == 0,
+          "chunked: a refused block part-way returns every block drawn");
+}
+
 int main() {
     std::printf("== #2144: the shared-frame egress module ==\n");
     test_slot_size();
@@ -939,5 +986,6 @@ int main() {
     test_with_role_on_a_dead_peer();
     test_with_role_leaves_a_push_to_the_flush();
     test_a_held_role_keeps_the_write_request();
+    test_chunked_frame();
     return tr::testing::summary("egress_test");
 }

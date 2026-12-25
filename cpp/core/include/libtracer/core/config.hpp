@@ -1692,6 +1692,11 @@ inline constexpr std::size_t kLinkIoBytes = tr::graph::config_t::kLinkIoBytes;
  *        `tr::mem::default_root()` is `tr::mem::heap_source()`.
  */
 inline constexpr bool kHeapRoot = !kSlabPool && kArenaBytes == 0;
+/**
+ * @brief The bytes of the link I/O pool behind `tr::mem::io_source()` on this build (#3093):
+ *        `kLinkIoBytes` on a static-arena build, 0 on a host or heap-rooted one, which has none.
+ */
+inline constexpr std::size_t kLinkIoPoolBytes = !kSlabPool && !kHeapRoot ? kLinkIoBytes : 0;
 /** @brief @ref tr::graph::default_config_t::kRxMaxSegment for this build. */
 inline constexpr std::size_t kRxMaxSegment = tr::graph::config_t::kRxMaxSegment;
 static_assert(kRxMaxSegment != 0, "kRxMaxSegment 0 would refuse every received frame");

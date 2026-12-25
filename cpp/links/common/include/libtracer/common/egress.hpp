@@ -69,6 +69,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -205,12 +206,30 @@ class more_follows_t {
     bool was_;                                     /**< @brief The hint this scope found. */
 };
 
+static_assert(mem::kLinkIoPoolBytes == 0 || mem::kLinkIoPoolBytes >= 256,
+              "a link I/O pool holds at least 256 bytes (kLinkIoBytes, "
+              "CONFIG_LIBTRACER_LINK_IO_BYTES x the compiled link kinds), or is 0");
+
+/**
+ * @brief The largest block a frame's copied part draws from the link's egress source (#3093).
+ *
+ * On a build with a link I/O pool (`mem::kLinkIoPoolBytes`) it is the pool's largest class,
+ * up to 2 KiB, so a long copied part, a WebSocket client's masked frame, is laid out in
+ * blocks the pool recycles and goes out as one gathered write: no frame is bounded by one
+ * free block. Elsewhere it is unbounded, and every frame is one block.
+ */
+inline constexpr std::size_t kEgressBlockBytes =
+    mem::kLinkIoPoolBytes == 0 ? SIZE_MAX
+                               : std::min(std::size_t{2048}, std::bit_floor(mem::kLinkIoPoolBytes));
+
 /**
  * @brief One outbound frame, built once and shared by every peer it reaches.
  *
- * One block from the link's egress source: this header, then the copied head bytes. A frame
- * that ends with a published value keeps it by reference and its bytes follow the head on
- * the wire. The last @ref release returns the block to the source it came from, on whatever
+ * One block from the link's egress source: this header, then the copied head bytes. A copied
+ * part longer than @ref kEgressBlockBytes allows continues in a chain of further blocks from
+ * the same source (@ref make_chunked), written after the head in one gather. A frame that
+ * ends with a published value keeps it by reference and its bytes follow the copied part on
+ * the wire. The last @ref release returns every block to the source it came from, on whatever
  * thread drops it.
  */
 class egress_frame_t {
@@ -246,6 +265,43 @@ class egress_frame_t {
         return f;
     }
 
+    /**
+     * @brief Draw a frame of @p bytes copied bytes laid out in blocks of at most
+     *        @ref kEgressBlockBytes, and let @p fill write each block's share.
+     *
+     * @param src   The link's egress source.
+     * @param bytes The copied part's length; the first call to @p fill gets at least its first
+     *              64 bytes, so a header that short is never split.
+     * @param fill  Writes the copied bytes `[at, at + out.size())` into `out`, given `(out, at)`.
+     * @param block The largest block to draw, header included: at least 128.
+     * @return The frame with one reference, or null when @p src refused any of its blocks
+     *         (every block it had drawn goes back).
+     */
+    [[nodiscard]] static egress_frame_t* make_chunked(
+        mem::block_source_t& src, std::size_t bytes,
+        function_ref_t<void(std::span<std::byte>, std::size_t)> fill,
+        std::size_t block = kEgressBlockBytes) noexcept {
+        const std::size_t first = std::min(bytes, block - sizeof(egress_frame_t));
+        egress_frame_t* const f = make(src, first, [&](std::span<std::byte> out) {
+            fill(out, 0);
+            return out.size();
+        });
+        chunk_t** tail = f != nullptr ? &f->chunks_ : nullptr;
+        for (std::size_t at = first; tail != nullptr && at < bytes;) {
+            const std::size_t len = std::min(bytes - at, block - sizeof(chunk_t));
+            void* const mem = src.try_alloc(sizeof(chunk_t) + len, alignof(chunk_t));
+            if (mem == nullptr) {
+                release(f);
+                return nullptr;
+            }
+            *tail = new (mem) chunk_t{nullptr, len};
+            fill(std::span<std::byte>((*tail)->data(), len), at);
+            tail = &(*tail)->next;
+            at += len;
+        }
+        return f;
+    }
+
     /** @brief Draw a frame whose copied part is @p spans, in order, then @p value if any. */
     [[nodiscard]] static egress_frame_t* make(mem::block_source_t& src,
                                               std::span<const std::span<const std::byte>> spans,
@@ -273,6 +329,11 @@ class egress_frame_t {
         if (f == nullptr || f->refs_.fetch_sub(1, std::memory_order_acq_rel) != 1) return;
         mem::block_source_t* const src = f->src_;
         const std::size_t bytes = f->block_bytes_;
+        for (chunk_t* c = f->chunks_; c != nullptr;) {
+            chunk_t* const next = c->next;
+            src->release(c, sizeof(chunk_t) + c->len, alignof(chunk_t));
+            c = next;
+        }
         f->~egress_frame_t();
         src->release(f, bytes, alignof(egress_frame_t));
     }
@@ -285,11 +346,16 @@ class egress_frame_t {
     [[nodiscard]] const graph::value_t* value() const noexcept { return value_.get(); }
     /** @brief The frame's whole length on the wire. */
     [[nodiscard]] std::size_t size() const noexcept {
-        return head_len_ + (value_ ? value_->total_length() : 0);
+        std::size_t n = head_len_ + (value_ ? value_->total_length() : 0);
+        for (const chunk_t* c = chunks_; c != nullptr; c = c->next) n += c->len;
+        return n;
     }
-    /** @brief Spans the frame is written from: the head, then one per value link. */
+    /** @brief Spans the frame is written from: the head, one per further copied block, then
+     *         one per value link. */
     [[nodiscard]] std::size_t span_count() const noexcept {
-        return 1 + (value_ ? value_->link_count() : 0);
+        std::size_t n = 1 + (value_ ? value_->link_count() : 0);
+        for (const chunk_t* c = chunks_; c != nullptr; c = c->next) ++n;
+        return n;
     }
 
     /**
@@ -317,12 +383,26 @@ class egress_frame_t {
             off = 0;
         };
         put(head());
+        for (const chunk_t* c = chunks_; c != nullptr; c = c->next) put({c->data(), c->len});
         if (value_)
             for (const view::view_t& l : value_->links()) put(l.bytes());
         return n;
     }
 
    private:
+    /** @brief A further block of the copied part (@ref make_chunked): this header, then
+     *         @ref len bytes. */
+    struct chunk_t {
+        chunk_t* next;   /**< @brief The next block, or null. */
+        std::size_t len; /**< @brief Copied bytes after this header. */
+        /** @brief The copied bytes. */
+        [[nodiscard]] std::byte* data() noexcept { return reinterpret_cast<std::byte*>(this + 1); }
+        /** @brief The copied bytes. */
+        [[nodiscard]] const std::byte* data() const noexcept {
+            return reinterpret_cast<const std::byte*>(this + 1);
+        }
+    };
+
     egress_frame_t(mem::block_source_t& src, std::size_t bytes) noexcept
         : src_(&src), block_bytes_(bytes) {}
     ~egress_frame_t() = default;
@@ -337,6 +417,7 @@ class egress_frame_t {
     mem::block_source_t* src_;           /**< @brief Where the block goes back to. */
     std::size_t block_bytes_;            /**< @brief The block's size, for the sized release. */
     graph::value_ref_t value_;           /**< @brief The kept payload, or empty. */
+    chunk_t* chunks_ = nullptr;          /**< @brief Further copied blocks, in order, or null. */
 };
 
 /** @brief How one write turn on one frame ended — the link's write callback answers this. */

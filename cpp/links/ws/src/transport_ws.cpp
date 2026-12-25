@@ -915,19 +915,22 @@ void ws_client_transport_t::send_masked(std::span<const std::span<const std::byt
     // MUST be masked (RFC 6455 §5.1), so unlike every server-side send this one cannot gather
     // the caller's bytes by reference: its wire bytes are written once, gathered and masked in
     // ONE pass (`ws::detail::mask_copy`, #2145), into the one frame `once` draws from the
-    // link's own egress source (#2267). The idle writer writes that frame and lets it go; a
-    // write the socket holds keeps the SAME frame on the wire, never a second masked copy; a
-    // publisher that arrives while a write is in flight shares it. So the link keeps no
-    // buffer between sends, and exhaustion drops the frame (#848, #932) instead of aborting
-    // under -fno-exceptions. The writer never waits (#2252).
+    // link's own egress source (#2267), in as many blocks as that source's classes need. The idle
+    // writer writes that frame and lets it go; a write the socket holds keeps the SAME frame on the
+    // wire, never a second masked copy; a publisher that arrives while a write is in flight shares
+    // it. So the link keeps no buffer between sends, and exhaustion drops the frame (#848, #932)
+    // instead of aborting under -fno-exceptions. The writer never waits (#2252).
     const std::uint32_t epoch = epoch_.of(0);  // before anything is drawn
     const std::uint32_t key = next_mask_key();
     std::size_t len = 0;
     for (const std::span<const std::byte>& part : frame) len += part.size();
+    // Laid out in blocks the link's source recycles (#3093), and gathered as one write: on a
+    // chip's link I/O pool no frame needs one free block of its whole size.
     egress_once_t once([&] {
-        return egress_frame_t::make(
-            *io_src_, ws::detail::client_frame_bytes(len), [&](std::span<std::byte> out) {
-                return ws::detail::put_client_frame(out, ws::opcode_t::BINARY, frame, key, true);
+        return egress_frame_t::make_chunked(
+            *io_src_, ws::detail::client_frame_bytes(len),
+            [&](std::span<std::byte> out, std::size_t at) {
+                ws::detail::put_client_frame_at(out, at, ws::opcode_t::BINARY, frame, key, true);
             });
     });
     egress_send(

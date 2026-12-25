@@ -489,9 +489,12 @@ menu "libtracer"
 
             A refused draw is reported, never silent: that one frame is
             dropped, counted in the link's dropped_tx, and
-            tr::mem::io_source().stats() counts the refusal. A WebSocket
-            client sends each frame as one masked copy from here, so the pool
-            must hold the largest frame it sends. A link given its own
+            tr::mem::io_source().stats() counts the refusal. A frame whose
+            copied part is long, a WebSocket client's masked frame, is laid out
+            in blocks of up to 2 KiB and sent as one gathered write, so it
+            needs that much free room in the pool, not one free block of its
+            size. A WebSocket server sends a published value by reference and
+            draws only its header here. A link given its own
             memory.io, or a transport vertex given an egress source, does not
             draw here. 0 compiles no pool and puts link I/O back on the
             arena's net sub-pool, unbounded but by the arena.

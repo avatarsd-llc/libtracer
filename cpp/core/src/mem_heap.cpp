@@ -62,7 +62,7 @@ alignas(
 
 /** @brief The bytes carved off the front of the MCU arena for the link I/O pool (#3093): 0
  *         where the build has no arena or sets none aside. */
-constexpr std::size_t kIoBytes = kMcuArena ? kLinkIoBytes : 0;
+constexpr std::size_t kIoBytes = kLinkIoPoolBytes;
 
 static_assert(
     kIoBytes == 0 || kIoBytes + graph::config_t::kSizeClasses[0] <= kArenaBytes,
