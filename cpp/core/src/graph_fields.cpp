@@ -1004,10 +1004,11 @@ struct graph_t::field_surface_t {
         if (app == app_sel_t::NONE) return single_link(g, g.read_settings(v));
         if (app == app_sel_t::CONTAINER) return single_link(g, g.read_settings_app(v));
         if (app != app_sel_t::NAMED) return std::unexpected(status_t::SCHEMA_NOT_FOUND);
-        // ONE locked lookup classifies the field and copies its stored bytes, as before: a
-        // vertex without the owner's read seam pays nothing more for it.
-        mem::bytes_t bytes(*g.tables_);
-        const vertex_t::app_read_t got = v->app_field_get(key.view(), bytes);
+        // ONE locked lookup classifies the field and copies its stored bytes straight into the
+        // value block the read answers (#3284): one copy, one draw. A vertex
+        // without the owner's read seam pays nothing more for it.
+        view::view_t value;
+        const vertex_t::app_read_t got = v->app_field_get(key.view(), *g.value_backend_, value);
         // ENOTTY (undeclared), and `wo` has no read surface either (the secret never mirrors
         // back) — the same caller-independent identity, deliberately indistinguishable. Both
         // answer before the owner's read seam is asked, so it never runs on a field without a
@@ -1027,11 +1028,7 @@ struct graph_t::field_surface_t {
         if (got == vertex_t::app_read_t::UNSET)  // declared but empty — distinct
             return std::unexpected(status_t::NOT_FOUND);
         if (got == vertex_t::app_read_t::REFUSED) return std::unexpected(status_t::BACKPRESSURE);
-        // `bytes` is a non-empty stored TLV; `nullopt` is exactly an alloc
-        // failure → BACKPRESSURE (the audited alloc/copy/over locus).
-        const auto out = view::over_bytes(mem::as_span(bytes), *g.value_backend_);
-        if (!out) return std::unexpected(status_t::BACKPRESSURE);
-        return g.composed_or_backpressure(view::rope_t{*out});
+        return g.composed_or_backpressure(view::rope_t{std::move(value)});
     }
 
     /**
