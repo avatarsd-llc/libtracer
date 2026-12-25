@@ -1392,6 +1392,11 @@ jobs:
                 [ -n "${f:-}" ] || continue
                 mkdir -p "$out/$(dirname "$f")"; cp "build/$f" "$out/$f"
               done
+              # Not flashed: the app's ELF and linker map plus `idf.py size`, so a board result can be
+              # read against function addresses and section sizes. Kept apart under debug/.
+              mkdir -p "$out/debug"
+              cp build/*.elf build/*.map "$out/debug/"
+              idf.py -D SDKCONFIG_DEFAULTS="$defaults" size >"$out/debug/size.txt"
               (cd "$out" && find . -type f | sed 's|^\./||' | sort | xargs sha256sum >"$RUNNER_TEMP/SHA256SUMS") && mv "$RUNNER_TEMP/SHA256SUMS" "$out/"
               {
                 echo "source_sha=$sha"
