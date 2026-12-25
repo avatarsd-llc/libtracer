@@ -1769,6 +1769,17 @@ add_test(NAME park COMMAND park_test)
 set_tests_properties(park PROPERTIES LABELS core)
 set_tests_properties(park PROPERTIES TIMEOUT 120)
 
+# #2596 — tr::inline_sync_t, the single-executor sync policy, by name in every leg: empty locks
+# the standard templates take, and a wait that would block stops (observed in a forked child,
+# POSIX-only). The sync=inline leg, which binds it with kParkStripes = 0, adds the bound path.
+if(UNIX)
+    add_executable(inline_sync_test inline_sync_test.cpp)
+    target_link_libraries(inline_sync_test PRIVATE libtracer_core)
+    libtracer_test_warnings(inline_sync_test)
+    add_test(NAME inline_sync COMMAND inline_sync_test)
+    set_tests_properties(inline_sync PROPERTIES LABELS core)
+endif()
+
 if(LIBTRACER_TRANSPORT_TCP AND LIBTRACER_TRANSPORT_WS)
     # #2145 / #2310 — a dialer send takes no mutex: none to an idle peer, and none when the
     # record waits (the lane lock is a bit of the peer's own role byte). Counted by interposing pthread_mutex_lock; skips (77) under
@@ -2474,6 +2485,51 @@ function(libtracer_test_dir_properties)
         if(TEST ${_serial})
             set_tests_properties(${_serial} PROPERTIES RUN_SERIAL TRUE)
         endif()
+    endforeach()
+
+    # #2596: the `threads` label, derived rather than listed. A test whose executable starts a
+    # thread of its own (std::thread, std::jthread, std::async, tr::static_thread_t, a loopback
+    # channel's thread, pthread_create), in a source or in a test header one of its sources
+    # includes, is labelled, so the sync=inline leg of core-ci deselects it with `-LE threads`:
+    # under a policy whose locks are no-ops, a second thread is a data race, not a test. Found
+    # by name, `<test>_test` or `<test>_runner`, as the noise suites below are. A threaded test
+    # this misses reds that leg (its wait stops) rather than passing silently.
+    set(_lt_thread_re "std::(thread|jthread|async)[^:_a-z]|static_thread_t|loopback_|pthread_create")
+    get_property(_lt_tests DIRECTORY PROPERTY TESTS)
+    foreach(_test IN LISTS _lt_tests)
+        foreach(_target IN ITEMS ${_test}_test ${_test}_runner)
+            if(NOT TARGET ${_target})
+                continue()
+            endif()
+            get_target_property(_srcs ${_target} SOURCES)
+            get_target_property(_dir ${_target} SOURCE_DIR)
+            set(_files "")
+            foreach(_src IN LISTS _srcs)
+                if(NOT IS_ABSOLUTE "${_src}")
+                    set(_src "${_dir}/${_src}")
+                endif()
+                if(NOT EXISTS "${_src}")
+                    continue()
+                endif()
+                list(APPEND _files "${_src}")
+                file(STRINGS "${_src}" _incs REGEX "^#include \"[^\"]+\"")
+                foreach(_inc IN LISTS _incs)
+                    string(REGEX REPLACE "^#include \"([^\"]+)\".*" "\\1" _inc "${_inc}")
+                    foreach(_base IN ITEMS "${_dir}" "${PROJECT_SOURCE_DIR}/tests")
+                        if(EXISTS "${_base}/${_inc}")
+                            list(APPEND _files "${_base}/${_inc}")
+                        endif()
+                    endforeach()
+                endforeach()
+            endforeach()
+            foreach(_file IN LISTS _files)
+                file(STRINGS "${_file}" _hits REGEX "${_lt_thread_re}" LIMIT_COUNT 1)
+                if(_hits)
+                    set_property(TEST ${_test} APPEND PROPERTY LABELS threads)
+                    break()
+                endif()
+            endforeach()
+        endforeach()
     endforeach()
 
     # #2990: every test can find the conformance vectors (test_vectors.hpp). APPEND, so a

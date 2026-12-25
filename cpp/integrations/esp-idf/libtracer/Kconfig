@@ -496,9 +496,32 @@ menu "libtracer"
             libstdc++ makes std::mutex's constructor constexpr only where its
             gthreads port supports static init, which ESP-IDF's does not.)
 
+    config LIBTRACER_INLINE_SYNC
+        bool "Single executor: no-op locks (tr::inline_sync_t)"
+        default n
+        help
+            Bind tr::inline_sync_t as the blocking primitives (libtracer
+            #2596) instead of tr::esp::static_sync_t. Every mutex, shared
+            mutex and condition variable libtracer holds becomes an empty
+            type whose operations compile away, and a condition wait whose
+            predicate is false stops the program (assert, then abort).
+
+            Only for a build where ONE task runs all libtracer work: that
+            task drives the wait module and delivery runs inline. Any second
+            task or ISR that calls into libtracer is a data race under this
+            policy. Socket links already run no thread of their own on a chip
+            (#2148); a TWAI link's receive task is a second context, so do not
+            enable this with a TWAI link.
+
+            Saves each stripe's FreeRTOS mutex (vertex lock stripes and the
+            park table), and lets LIBTRACER_PARK_STRIPES be 0. Binds
+            tr::graph::config_t::sync_t.
+
     config LIBTRACER_PARK_STRIPES
         int "Park-table stripe count"
+        range 0 64 if LIBTRACER_INLINE_SYNC
         range 1 64
+        default 0 if LIBTRACER_INLINE_SYNC
         default 4 if FREERTOS_UNICORE
         default 8
         help
@@ -510,7 +533,9 @@ menu "libtracer"
             stripes cost 400 B and 8 cost 800 B. Nothing comes from the heap.
             Two words that share a stripe cost a spurious wake and a re-check,
             never a lost wake, and only contended or teardown paths park, so
-            a small count is safe. Delivered as
+            a small count is safe. 0 (only with LIBTRACER_INLINE_SYNC, its
+            default there) compiles no table: on one executor nothing else
+            can move a parked word. Delivered as
             tr::graph::default_config_t::kParkStripes in the generated
             config fragment.
 

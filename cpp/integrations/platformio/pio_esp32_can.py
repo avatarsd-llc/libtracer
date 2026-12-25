@@ -265,7 +265,8 @@ if not _shared.get("LIBTRACER_PIO_LINK_MODULES_ADDED"):
 # PLATFORM BLOCKS (#3253). The seams core and links/common include come from
 # cpp/platform/blocks, as the ESP-IDF component composes them: the std block's sync, the
 # thread_id of FreeRTOS on espressif32 (the linux platform's std one elsewhere), and the
-# posix-sockets block's socket and wait. Their headers go on the library's and the consumer's
+# posix-sockets block's socket and wait, plus the inline block's single-executor policy for an
+# override fragment to bind (#2596). Their headers go on the library's and the consumer's
 # include path; the socket endpoint (posix-sockets) and the select wait (lwip-sockets) compile
 # here. Core's WS server and client run on lwIP (#2152, #2816), and lwIP's socket write takes no
 # flag it refuses (#3127), so espressif32 compiles lwIP's socket write and every other platform
@@ -275,7 +276,8 @@ _blocks = os.path.join(_pkg, "cpp", "platform", "blocks")
 _thread_id_dir = (os.path.join(_blocks, "freertos", "include") if _espressif32
                   else os.path.join(_pkg, "cpp", "platform", "linux", "include"))
 _seam_dirs = [os.path.join(_blocks, "std", "include"), _thread_id_dir,
-              os.path.join(_blocks, "posix-sockets", "include")]
+              os.path.join(_blocks, "posix-sockets", "include"),
+              os.path.join(_blocks, "inline", "include")]  # inline_sync_t, for a fragment
 env.PrependUnique(CPPPATH=_seam_dirs)  # noqa: F821
 DefaultEnvironment().PrependUnique(CPPPATH=_seam_dirs)  # noqa: F821
 # socket_send.hpp, the posix-sockets block's private socket write the links and both socket

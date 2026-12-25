@@ -81,7 +81,7 @@ PAGES = {
         "transport_factory.hpp", "static_thread.hpp",
     ],
     "platform.md": [
-        "blocks/std/sync.hpp", "linux/thread_id.hpp", "blocks/freertos/thread_id.hpp",
+        "blocks/std/sync.hpp", "blocks/inline/inline_sync.hpp", "linux/thread_id.hpp", "blocks/freertos/thread_id.hpp",
         "blocks/posix-sockets/socket.hpp", "blocks/posix-sockets/wait.hpp",
     ],
     "connection-config.md": ["conn_spec.hpp", "config_reader.hpp", "tls_profile.hpp"],

@@ -36,6 +36,7 @@ The blocks, and the platform that composes them:
 | Block | Answers | Used by |
 | --- | --- | --- |
 | `std` | `sync` with the standard library | linux, the ESP-IDF component, the footprint builds |
+| `inline` | `tr::inline_sync_t`, the single-executor policy a fragment binds as `config_t::sync_t` (not yet a whole `sync` seam) | on the include path of linux, the ESP-IDF component and the footprint builds, whose fragment binds it |
 | `freertos` | `thread_id` with the running task's handle | the ESP-IDF component |
 | `posix-sockets` | `socket`, `wait` (the descriptor wait), the socket endpoint and the C library's socket write | linux, the ESP-IDF component |
 | `lwip-sockets` | the `select` wait adapter and lwIP's socket write | the ESP-IDF component, a host test |
@@ -76,6 +77,34 @@ cmake --build build --target libtracer_seam_contract_tests
 ctest --test-dir build -L seam_contract
 ```
 
+## The single-executor policy
+
+A build where one context runs all libtracer work (the application's task drives the wait
+module, and delivery runs to completion inline) binds `tr::inline_sync_t` from the inline block
+in its override fragment (#2596):
+
+```cpp
+#include <libtracer/platform/inline_sync.hpp>
+struct my_config_t : default_config_t {
+    using sync_t = ::tr::inline_sync_t;
+    static constexpr std::size_t kParkStripes = 0;
+};
+```
+
+Its locks are empty types whose operations compile away. A condition wait whose predicate is
+false, which no other context could ever make true, stops the program instead of returning.
+The policy declares `kSingleExecutor`, which core reads as `tr::kSingleExecutor`. With it, the
+park table may have no stripes, and a socket link given no wait module is refused instead of
+running a thread of its own (`tr::net::kLinkThreads` is false). On ESP-IDF,
+`CONFIG_LIBTRACER_INLINE_SYNC` binds it. The `sync=inline` leg of core-ci builds the whole tree
+under it and runs the core suite's single-threaded tests (`ctest -L core -LE threads`).
+
+The thread-identity checks need no change under one executor: the control-plane re-entry
+stamps of `transport_vertex_t` and the self-heal driver seat still tell the one context
+re-entering from the one that is not, and the per-thread records (the QSBR participant cell,
+the LKV participant, the value cache) are one record, whose grace-period rule holds with one
+participant.
+
 ## Pitfalls
 
 - A block's own header (`libtracer/platform/posix_endpoint.hpp`) is not a seam: the socket links
@@ -86,6 +115,10 @@ ctest --test-dir build -L seam_contract
   task).
 
 ## API reference
+
+```{doxygenstruct} tr::inline_sync_t
+:project: libtracer
+```
 
 ```{doxygenfunction} tr::yield_thread
 :project: libtracer

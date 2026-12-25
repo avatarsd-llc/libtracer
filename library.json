@@ -37,6 +37,7 @@
       "cpp/links/can/src/**",
       "cpp/links/noise/include/**",
       "cpp/platform/blocks/std/include/**",
+      "cpp/platform/blocks/inline/include/**",
       "cpp/platform/blocks/freertos/include/**",
       "cpp/platform/blocks/posix-sockets/**",
       "cpp/platform/blocks/lwip-sockets/**",
