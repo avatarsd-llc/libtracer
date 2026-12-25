@@ -472,10 +472,15 @@ that breaks one of them is a finding; cite the rule.
 - **A dispatch supersedes its own repeat.** A `workflow_dispatch` run keys its group on
   workflow + ref + its whole input set, with cancel-in-progress: dispatching the same
   focused leg on the same branch again cancels the stale run, and dispatches that differ
-  in any input never touch each other. perf-local's measurements and esp-idf image
-  builds (`source_sha` or `batch` set) keep a key of their own run and are never cancelled.
+  in any input never touch each other. perf-local keeps its own groups (its A/B
+  dispatches key on their own run; a series measurement is never cancelled), and esp-idf
+  image builds (`source_sha` or `batch` set) and ci-image's publish keep groups no
+  dispatch cancels. A dispatch cancels an older one only once that run has started; one
+  still waiting for a runner holds the group, and the newer run waits as its single
+  pending run.
 - **A landed tree runs once.** On a push to `main`, core-ci's `changes` job looks for a
-  successful core-ci run on a `batch/*` head whose tree equals main's tree; when it finds
+  successful core-ci run on a `batch/*` head of this repository whose tree equals main's
+  tree and whose full-matrix job `build-test-closed-modules` succeeded; when it finds
   one, every core-ci job skips and the `build-test` verdict is green on the skips. Any
   doubt (no match, an API error) runs the main-push set. Tags and the nightly always run
   everything.
