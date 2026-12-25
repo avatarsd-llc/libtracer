@@ -17,6 +17,11 @@
  *  - a chained frame gathers its blocks in order, a write resumed at any offset (across a block
  *    boundary too) starts at that byte, and its last release returns every block;
  *  - a chained frame whose source refuses a block part-way returns every block it drew;
+ *  - `tr::mem::io_source()` carves exactly its derived total (`kLinkIoBytes`) and refuses,
+ *    counted, past it;
+ *  - client frames whose sizes drift through every class from 64 to 1,024 B at full control-lane
+ *    depth never carve past a pool of the derived total, and every draw past it is refused and
+ *    counted;
  *  - on a pool of the client's default share, a burst of 8 small masked frames queued behind a
  *    peer that reads nothing, then a frame at the default bound, is taken whole with no
  *    refusal, and the peer gets every byte in order once it reads.
@@ -263,13 +268,104 @@ void burst_on_the_default_share() {
     check(pool.stats().in_use == 0, "burst on the default share: every block went back");
 }
 
+/** @brief The largest client payload whose single-block frame lands in class @p cls. */
+std::size_t payload_for_class(std::size_t cls) {
+    std::size_t p = cls;
+    while (p > 0 && sizeof(egress_frame_t) + tr::net::ws::detail::client_frame_bytes(p) > cls) --p;
+    return p;
+}
+
+/**
+ * @brief The drifting-size worst case on a pool of the derived total: round after round, 12
+ *        client frames (the control lane's 11 plus the one on the wire) of one class, queued
+ *        while the peer reads nothing, then drained, the class stepping 64, 128, ... 1,024 B
+ *        and around again. Each class keeps what it carved, so the carve climbs to the pool's
+ *        total and no further: draws past it are refused, and counted as shed frames.
+ */
+void drift_never_carves_past_the_total() {
+    tr::mem::arena_t<tr::graph::guard_t> arena{std::span<std::byte>(g_share)};
+    std::array<void*, 6> heads{};
+    tr::mem::arena_pool_t<tr::graph::guard_t, 6> pool(
+        "drift", std::span<const std::size_t, 6>(kShareClasses), std::span<void*, 6>(heads), arena);
+    std::uint32_t shed = 0;
+    bool within = true;
+    {
+        tr::net::egress_t eg(pool);
+        tr::net::egress_peer_t p;
+        eg.open(p);
+        fake_sock_t sock;
+        for (int lap = 0; lap < 2; ++lap) {
+            for (const std::size_t cls : {64u, 128u, 256u, 512u, 1024u}) {
+                const std::size_t payload = payload_for_class(cls);
+                const std::vector<std::byte> bytes(payload, std::byte{0x3C});
+                const std::span<const std::byte> one[1] = {bytes};
+                const std::size_t total = tr::net::ws::detail::client_frame_bytes(payload);
+                sock.room = 0;
+                for (std::uint16_t i = 0; i <= tr::net::kEgressControlDepth; ++i) {
+                    tr::net::egress_once_t once([&] {
+                        return egress_frame_t::make_chunked(
+                            pool, total, [&](std::span<std::byte> out, std::size_t from) {
+                                tr::net::ws::detail::put_client_frame_at(
+                                    out, from, tr::net::ws::opcode_t::BINARY, one, i, true);
+                            });
+                    });
+                    shed += eg.send(
+                                  p, {}, once,
+                                  [&] {
+                                      const egress_frame_t* const f = once();
+                                      if (f == nullptr)
+                                          return tr::net::egress_step_t{0, false, true};
+                                      return sock.write(*f, 0);
+                                  },
+                                  [&](const egress_frame_t& f, std::size_t off) {
+                                      return sock.write(f, off);
+                                  },
+                                  [] {})
+                                .shed;
+                    within = within && arena.used() <= kShare;
+                }
+                sock.room = SIZE_MAX;
+                shed += eg.flush(
+                              p,
+                              [&](const egress_frame_t& f, std::size_t off) {
+                                  return sock.write(f, off);
+                              },
+                              [] {})
+                            .shed;
+            }
+        }
+        eg.close(p);
+    }
+    std::printf("  drift on %zu B: carved %zu B, %zu refused, %u frames shed\n", kShare,
+                arena.used(), pool.stats().refused, shed);
+    check(within && arena.used() <= kShare, "drift: the carve never passes the pool's total");
+    check(pool.stats().refused > 0 && shed > 0,
+          "drift: draws past the total are refused, and counted as shed frames");
+    check(pool.stats().in_use == 0, "drift: every block went back");
+}
+
+/** @brief `io_source()` carves exactly the derived total, `kLinkIoBytes`, and refuses past it. */
+void io_source_carves_its_total() {
+    tr::mem::block_source_t& io = tr::mem::io_source();
+    std::vector<void*> blocks;
+    for (void* b = io.try_alloc(64, 64); b != nullptr; b = io.try_alloc(64, 64))
+        blocks.push_back(b);
+    check(blocks.size() * 64 == tr::mem::kLinkIoBytes,
+          "io_source: it carves exactly kLinkIoBytes in 64 B blocks");
+    check(io.stats().refused == 1, "io_source: the draw past it is refused and counted");
+    for (void* b : blocks) io.release(b, 64, 64);
+    check(io.stats().in_use == 0, "io_source: every block went back");
+}
+
 }  // namespace
 
 int main() {
     std::printf("ws client on a chip-shaped build (#3093), kWsClientMaxFrame = %zu:\n", kBound);
+    io_source_carves_its_total();
     chain_order_and_resume();
     refused_part_way();
     burst_on_the_default_share();
+    drift_never_carves_past_the_total();
     counting_source_t io;  // outlives the client
     sink_t sink;
     tr::mem::source_backend_t rx(tr::mem::heap_source());

@@ -53,15 +53,15 @@ menu "libtracer"
             frame held in the link I/O pool while it is in flight: a frame that
             fits one 2 KiB block is one block of its own power-of-two class, and
             a longer one a chain of whole 2 KiB blocks. This image's pool grows
-            by the blocks one frame of this size takes with its headers. On a 32-bit chip the
-            first block holds 2,024 bytes of frame and each further block 2,040,
-            where the frame is the payload plus its 6 to 14-byte masked
-            header (8 bytes from 126 to 65,535). The default, 4056, is the
-            largest payload that fills exactly two blocks: 4,096 B of pool. A
-            larger value takes a third block, 2,048 B more. The pool is carved
-            from the same LIBTRACER_ARENA_BYTES arena, so it adds no static RAM.
-            A larger frame is refused and counted in the link's dropped_tx;
-            nothing is drawn for it.
+            by the blocks one frame of this size takes with its headers. On a
+            32-bit chip the first block holds 2,024 bytes of frame and each
+            further block 2,040, where the frame is the payload plus its 6 to
+            14-byte masked header (8 bytes from 126 to 65,535). The default,
+            4056, is the largest payload that fills exactly two blocks: 4,096 B
+            of pool. A larger value takes a third block, 2,048 B more. The pool
+            is carved from the same LIBTRACER_ARENA_BYTES arena, so it adds no
+            static RAM. A larger frame is refused and counted in the link's
+            dropped_tx; nothing is drawn for it.
 
             Raise it on a node whose client sends larger values, and raise
             LIBTRACER_ARENA_BYTES with it if the arena gets too small. It
@@ -515,12 +515,12 @@ menu "libtracer"
             64 B, so a burst of sends can never starve the value and table pools,
             and a full value pool can never refuse a send.
 
-            A refused draw is reported, never silent: that one frame is
-            dropped, counted in the link's dropped_tx, and
-            tr::mem::io_source().stats() counts the refusal. A WebSocket
-            client's masked frame that does not fit one 2 KiB block is laid out
-            in whole 2 KiB blocks, so long frames of any length reuse the same
-            blocks; its share is sized by LIBTRACER_WS_CLIENT_MAX_FRAME. A WebSocket server sends a published
+            A refused draw is reported, never silent: that one frame is dropped,
+            counted in the link's dropped_tx, and tr::mem::io_source().stats()
+            counts the refusal. A WebSocket client's masked frame that does not
+            fit one 2 KiB block is laid out in whole 2 KiB blocks, so long
+            frames of any length reuse the same blocks; its share is sized by
+            LIBTRACER_WS_CLIENT_MAX_FRAME. A WebSocket server sends a published
             value by reference and draws only its header here. A link given its
             own memory.io, or a transport vertex given an egress source, does
             not draw here. 0 compiles no pool and puts link I/O back on the

@@ -325,13 +325,12 @@ endforeach()
 math(EXPR LIBTRACER_LINK_IO_BYTES "${LIBTRACER_LINK_IO_KINDS} * ${LIBTRACER_LINK_IO_PER_KIND}")
 # The WebSocket client's largest frame (#3093). A frame it sends is one masked copy in the pool;
 # one longer than a block is laid out in whole 2 KiB blocks (tr::net::kEgressBlockBytes, one
-# class, so long frames of any length reuse the same blocks), so an image that compiles the
-# client adds the blocks one frame of
-# WS_CLIENT_MAX_FRAME takes. The first block holds 2,048 B less the frame header
-# (egress_frame_t, 8 + 4 pointers) and each further one 2,048 B less a chunk header
-# (egress_chunk_t, 2 pointers); egress.hpp asserts both sizes. The frame is the payload plus
-# its RFC 6455 client header: 2 B, 2 more from 126 B, 8 more past 65,535 B, then the 4 B mask.
-# On a 32-bit chip the default 4,056 B fills exactly two blocks (transport_ws.cpp asserts it).
+# class, so long frames of any length reuse the same blocks), so an image that compiles the client
+# adds the blocks one frame of WS_CLIENT_MAX_FRAME takes. The first block holds 2,048 B less the
+# frame header (egress_frame_t, 8 + 4 pointers) and each further one 2,048 B less a chunk header
+# (egress_chunk_t, 2 pointers); egress.hpp asserts both sizes. The frame is the payload plus its
+# RFC 6455 client header: 2 B, 2 more from 126 B, 8 more past 65,535 B, then the 4 B mask. On a
+# 32-bit chip the default 4,056 B fills exactly two blocks (transport_ws.cpp asserts it).
 # Defined only on an image with the client; without one (or in the early pass) unbounded.
 if(DEFINED CONFIG_LIBTRACER_WS_CLIENT_MAX_FRAME)
     set(LIBTRACER_WS_CLIENT_MAX_FRAME ${CONFIG_LIBTRACER_WS_CLIENT_MAX_FRAME})
