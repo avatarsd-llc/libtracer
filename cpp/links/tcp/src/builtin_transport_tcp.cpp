@@ -75,7 +75,7 @@ void register_tcp_transport(transport_vertex_t& vertex, mem::mem_backend_t* rx_b
                         std::unexpected(graph::status_t::TYPE_MISMATCH));
             const auto max_peers = static_cast<std::size_t>(cfg.u32("max_peers").value_or(0));
             auto link = dial_or_listen(
-                s,
+                s, wait,
                 [&] {
                     // DEFERRED recv thread (#1045, the `ws` factory's shape): the connection is
                     // dialled here, but `transport_vertex_t::make_connection` only wires the

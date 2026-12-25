@@ -694,7 +694,8 @@ struct default_config_t {
      * draws from the platform heap, out of the archive's sight; the static spelling holds its
      * semaphore inline and allocates nothing. A single-executor build, where one context runs
      * all libtracer work, binds `tr::inline_sync_t` (`libtracer/platform/inline_sync.hpp`,
-     * #2596): its locks are no-ops and a wait that would block stops. Override fragment:
+     * #2596): its locks are no-ops, a drain or contention wait that would block stops, and
+     * `graph_t::await` answers `TIMEOUT` at once instead of waiting. Override fragment:
      * `using sync_t = my_rtos_sync_t;`.
      */
     using sync_t = ::tr::std_sync_t;
