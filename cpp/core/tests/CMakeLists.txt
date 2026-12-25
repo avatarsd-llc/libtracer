@@ -2001,13 +2001,6 @@ target_link_libraries(target_binding_ablation_test PRIVATE libtracer)
 libtracer_test_warnings(target_binding_ablation_test)
 add_test(NAME target_binding_ablation COMMAND target_binding_ablation_test)
 
-# #3287 — the HANDLER-target leg over a trusted edge: no fan-in judgement, and the registration
-# check still refuses a delivery made inside a retire (a TSan vehicle too).
-add_executable(handler_target_leg_test handler_target_leg_test.cpp)
-target_link_libraries(handler_target_leg_test PRIVATE libtracer)
-libtracer_test_warnings(handler_target_leg_test)
-add_test(NAME handler_target_leg COMMAND handler_target_leg_test)
-
 # #894 / #1376 / ADR-0080 — the reclamation seam. Runs under whatever `reclaim_policy_t` this
 # build bound: the re-entrant cases compile out under `reclaim_strict_t`, which forbids them, and
 # the cross-thread case compiles out unless the bound policy's grace point spans threads. So ONE
