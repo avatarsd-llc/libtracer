@@ -121,4 +121,44 @@ add_executable(ws_fuzz_harness ws_fuzz_harness.cpp)
 target_link_libraries(ws_fuzz_harness PRIVATE libtracer_ws)
 libtracer_test_warnings(ws_fuzz_harness)
 
+# #3093 — the client's compile-time frame bound: the ws link over the required core, compiled
+# with a fragment that binds a small kWsClientMaxFrame, as a chip's component binds it.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/ws-client-max-frame/libtracer/config_override.hpp
+"/**
+ * @file
+ * @brief GENERATED test fixture: the defaults with a 256-byte WebSocket client frame bound (#3093).
+ */
+#pragma once
+
+#include <cstddef>
+
+namespace tr::graph {
+
+/** @brief The defaults, with the client's frames bound to 256 bytes. */
+struct ws_client_max_frame_config_t : default_config_t {
+    static constexpr std::size_t kWsClientMaxFrame = 256;
+};
+
+using config_t = ws_client_max_frame_config_t;
+
+}  // namespace tr::graph
+")
+    add_library(libtracer_ws_client_max_frame STATIC ${LIBTRACER_SOURCES_CORE}
+        ${LIBTRACER_SOURCES_STATIC_THREAD} ${LIBTRACER_SOURCES_POSIX_ENDPOINT}
+        ${LIBTRACER_SOURCES_TRANSPORT_WS} ${LIBTRACER_SOURCES_TRANSPORT_HTTP}
+        ${LIBTRACER_SOURCES_WAIT_EPOLL} ${LIBTRACER_SOURCES_SOCKET_SEND_POSIX})
+    target_include_directories(libtracer_ws_client_max_frame BEFORE PUBLIC
+        ${CMAKE_CURRENT_BINARY_DIR}/ws-client-max-frame)
+    target_include_directories(libtracer_ws_client_max_frame PUBLIC ${PROJECT_SOURCE_DIR}/include
+        ${LIBTRACER_LINKS_INCLUDE_DIRS} ${LIBTRACER_PLATFORM_INCLUDE_DIRS}
+        ${LIBTRACER_PLATFORM_PRIVATE_INCLUDE_DIRS})
+    target_link_libraries(libtracer_ws_client_max_frame PUBLIC Threads::Threads)
+    target_compile_features(libtracer_ws_client_max_frame PUBLIC cxx_std_23)
+    add_executable(ws_client_max_frame_test ws_client_max_frame_test.cpp)
+    target_link_libraries(ws_client_max_frame_test PRIVATE libtracer_ws_client_max_frame)
+    libtracer_test_warnings(ws_client_max_frame_test)
+    add_test(NAME ws_client_max_frame COMMAND ws_client_max_frame_test)
+endif()
+
 libtracer_link_module_tests(ws)

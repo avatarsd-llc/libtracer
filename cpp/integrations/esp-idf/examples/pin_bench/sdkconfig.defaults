@@ -25,3 +25,10 @@ CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
 # node ships (ADR-0039 erratum) and what the rv32 census in this PR compiles with, so the
 # runtime numbers and the static numbers describe one binary shape.
 CONFIG_COMPILER_OPTIMIZATION_SIZE=y
+
+# No socket link here either (#3093): this app runs in process and dials nothing, so it turns
+# off the link kinds it never uses, and the link I/O pool (CONFIG_LIBTRACER_LINK_IO_BYTES per
+# compiled kind, plus a WebSocket client frame) takes none of its arena.
+CONFIG_LIBTRACER_TRANSPORT_UDP=n
+CONFIG_LIBTRACER_TRANSPORT_TCP=n
+CONFIG_LIBTRACER_WS_CLIENT=n
