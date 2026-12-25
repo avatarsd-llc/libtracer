@@ -1481,13 +1481,15 @@ std::optional<wire::path_ref_element_t> fwd_router_t::reverse_hop_ref(
 }
 
 transport_t* fwd_router_t::bound_egress(wire::path_ref_element_t e, std::string_view caller,
+                                        const child_rx_ctx_t* caller_ctx, peer_handle_t caller_peer,
                                         std::optional<graph::acl_right_t> right) const {
     // §5.1 in order: bounds and generation (inside `deref_vertex_slot`, which also refuses a
     // saturated element), then the door the vertex is and its ONE gate. The authorization
     // comes last and is never skipped — a generation match authorizes nothing (§6.2).
     if (!graph_.deref_vertex_slot(e.index, e.generation)) return nullptr;
     const child_registry_t::child_t* const door = registry_.by_conn_slot(e.index);
-    if (door == nullptr || !door_allows(door, caller, right)) return nullptr;
+    if (door == nullptr || !door_allows(door, caller, caller_ctx, caller_peer, right))
+        return nullptr;
     // The link and its shape from ONE word (#882). A bus mount's door is never an egress:
     // its `send()` broadcasts (§10, ADR-0073 §3).
     const child_registry_t::egress_t eg = door->egress();
@@ -1513,8 +1515,8 @@ std::optional<graph::acl_right_t> fwd_router_t::fwd_op_right(std::uint8_t op_byt
 template <class Cursor, class Reject>
 fwd_router_t::head_dst_t fwd_router_t::route_pair_forward(
     std::string_view inbound_name, const child_rx_ctx_t* inbound_ctx,
-    const child_registry_t::child_t* door, bool from_peer, const Cursor& cur, const fwd_pre_t& pre,
-    std::uint8_t op_byte, Reject&& reject, wire::path_pair_t& out_target) {
+    const child_registry_t::child_t* door, bool from_peer, peer_handle_t peer, const Cursor& cur,
+    const fwd_pre_t& pre, std::uint8_t op_byte, Reject&& reject, wire::path_pair_t& out_target) {
     // The head element, read off the window the peek already opened. Only the HEAD can be this
     // hop's (RFC-0029 §4.2: element k is read by node k and by no other), so nothing past it is
     // looked at. The peek answered `PATH_ESCAPE`, so the head IS an escape record (`00` first)
@@ -1581,7 +1583,8 @@ fwd_router_t::head_dst_t fwd_router_t::route_pair_forward(
     if (ar) {
         const child_rx_ctx_t* const mount = ctx_by_name(ar->mount);
         const child_registry_t::child_t* const door = mount != nullptr ? mount->entry : nullptr;
-        if (!door_allows(door, inbound_name, graph::acl_right_t::WRITE)) return head_dst_t::HANDLED;
+        if (!door_allows(door, inbound_name, inbound_ctx, peer, graph::acl_right_t::WRITE))
+            return head_dst_t::HANDLED;
         // The session is the one the slot's word names, read BEFORE the anchor's generation is
         // checked again (#2234): a successor's word is published only after the retire that
         // moved the generation, so a word read here that is not the minted tenancy's fails
@@ -1596,7 +1599,7 @@ fwd_router_t::head_dst_t fwd_router_t::route_pair_forward(
         // `NOT_FOUND` (§10). A tail below a vertex that is no door names nothing below itself,
         // `INVALID_PATH` (§6 step 3) — asked only once the hop has refused, so a forwarded
         // hop scans the registry once.
-        egress.link = bound_egress(pair, inbound_name, fwd_op_right(op_byte));
+        egress.link = bound_egress(pair, inbound_name, inbound_ctx, peer, fwd_op_right(op_byte));
         if (egress.link == nullptr && registry_.by_conn_slot(pair.index) == nullptr) {
             reject(graph::status_t::INVALID_PATH, pre);
             return head_dst_t::HANDLED;
@@ -1793,6 +1796,7 @@ void fwd_router_t::on_frame_rope_bus(const child_rx_ctx_t& ctx, peer_handle_t pe
 }
 
 bool fwd_router_t::door_allows(const child_registry_t::child_t* door, std::string_view caller,
+                               const child_rx_ctx_t* caller_ctx, peer_handle_t caller_peer,
                                std::optional<graph::acl_right_t> right) const {
     // One relaxed load on a graph that enforces no ACL, and nothing else.
     if (door == nullptr || !graph_.acl_enforced()) return true;
@@ -1802,10 +1806,18 @@ bool fwd_router_t::door_allows(const child_registry_t::child_t* door, std::strin
     // does an op this build names no right for.
     const std::optional<graph::vertex_handle_t> v =
         right ? graph_.registered_vertex_at(door->conn_slot) : std::nullopt;
+    if (!v) return false;
+    // The SUBJECT the terminus would judge (#3347): the frame's peer, asked of the link
+    // it arrived in exactly as the terminus asks it, then the resolver's own `subject_for`, so
+    // a hop and a local apply of one peer's operation are judged under one principal. Paid
+    // only here, enforcing, and a link with no per-peer identity answers its own name.
+    std::array<char, kPeerNameChars> scratch;  // uninitialised, as the terminus's
+    const std::string_view subject = resolver_.subject_for(
+        {caller, terminus_peer(caller_ctx, caller_peer), caller_ctx}, scratch);
     // THE `allows` of the router — every spelling's hop is decided here (RFC-0029 §6.4). It
     // refuses a vertex that retired while the gate ran, so a door is never crossed
     // mid-retire (#1940).
-    return v && graph_.allows(*v, caller, *right);
+    return graph_.allows(*v, subject, *right);
 }
 
 template <class Cursor, class Terminus>
@@ -1842,7 +1854,7 @@ inline void fwd_router_t::reach_terminus(const Cursor& cur, const fwd_pre_t& pre
 template <class Cursor, class Reject, class Terminus, class Reply>
 [[gnu::always_inline]] inline bool fwd_router_t::route_fwd_ingress(
     std::string_view inbound_name, const Cursor& cur, const child_rx_ctx_t* inbound_ctx,
-    bool from_peer, Reject&& reject, Terminus&& terminus, Reply&& reply) {
+    bool from_peer, peer_handle_t peer, Reject&& reject, Terminus&& terminus, Reply&& reply) {
     // The classification gate is the frame's own TYPE byte, and that is the whole of it: a
     // FWD frame is data-plane, and no peek failure below can turn it back into a control
     // frame: a FWD the peek refuses (an EMPTY op VALUE among them) reaches the terminus on both
@@ -1899,8 +1911,8 @@ template <class Cursor, class Reject, class Terminus, class Reply>
     // and the terminus refuses it as a malformed address (RFC-0029 §5.1, §5.3).
     if (kind == fwd_dst_kind_t::PATH_ESCAPE) {
         wire::path_pair_t head_target{};
-        const head_dst_t d = route_pair_forward(inbound_name, inbound_ctx, door, from_peer, cur,
-                                                pre, op_byte, reject, head_target);
+        const head_dst_t d = route_pair_forward(inbound_name, inbound_ctx, door, from_peer, peer,
+                                                cur, pre, op_byte, reject, head_target);
         // TERMINUS: the head element dereferenced to a LOCAL vertex and was the last one, so
         // this node is the terminus and the frame stops here. It does NOT pass through the
         // REPLY test at the bottom of this driver, and must not: the arm already refused a
@@ -1929,7 +1941,8 @@ template <class Cursor, class Reject, class Terminus, class Reply>
         if (op == fwd_op_t::REPLY)
             hit.take_reply_egress();
         else
-            hit.refuse_unless(door_allows(hit.mount, inbound_name, fwd_op_right(op_byte)));
+            hit.refuse_unless(
+                door_allows(hit.mount, inbound_name, inbound_ctx, peer, fwd_op_right(op_byte)));
         if (hit.link != nullptr) {
             route_fwd_forward(inbound_name, inbound_ctx, door, from_peer, cur,
                               {.link = hit.link, .session = hit.session}, pre);
@@ -1988,7 +2001,7 @@ void fwd_router_t::on_frame_rope_impl(std::string_view inbound_name, view::rope_
         // A frame that is not a FWD is a type this router does not serve; a retired one is
         // counted and answered (`refuse_unserved_type`), never dropped in silence (#1951).
         if (!route_fwd_ingress(
-                inbound_name, cur, inbound_ctx, from_peer,
+                inbound_name, cur, inbound_ctx, from_peer, peer,
                 /* reject */
                 [&](graph::status_t status, const fwd_pre_t& pre) {
                     // The rejection reply needs a contiguous decode; this is a COLD error
@@ -2052,7 +2065,7 @@ void fwd_router_t::on_frame_impl(std::string_view inbound_name, std::span<const 
     // the pmr arena; a refused hop reads the frame in place (`wire::tlv_node_t`, #1648).
     const wire::grammar::span_cursor_t cur{frame};
     const bool routed = route_fwd_ingress(
-        inbound_name, cur, inbound_ctx, from_peer,
+        inbound_name, cur, inbound_ctx, from_peer, peer,
         /* reject */
         // Always inlined (#1859): out of line, this by-reference closure forces `frame` onto
         // the stack and the cursor's 16-byte copy of it stalls store-to-load forwarding on
@@ -2645,7 +2658,8 @@ void fwd_router_t::deliver_remote(const graph::remote_delivery_t& sub, const gra
                                                     ? wire::path_pair_at(rev.subspan(4), 0)
                                                     : std::nullopt;
     if (e0) {
-        if (transport_t* const bound = bound_egress(*e0, sub.caller, graph::acl_right_t::READ)) {
+        if (transport_t* const bound =
+                bound_egress(*e0, sub.caller, nullptr, {}, graph::acl_right_t::READ)) {
             out = bound;
             if (bound != link) to = 0;  // another link's token is not this one's
             dst = rev.subspan(4u + wire::kPathPairRecordBytes);
