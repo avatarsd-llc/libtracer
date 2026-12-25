@@ -14,8 +14,10 @@
  * instead of the server shedding replies. Once the client reads, every request gets exactly one
  * reply and no frame was dropped.
  *
- * Then a session that closes with replies held counts them in the server's close statistics
- * and on its departure notification; it is not a socket error and cut no frame.
+ * Then a reply write that cuts its frame mid-way closes the session: the close counts the
+ * replies still queued in the server's close statistics and on its departure notification,
+ * and its cause as a cut frame, apart from a socket error. The cut is forced through the
+ * link-time wraps of `send(2)` and `sendmsg(2)`, which pass every other write through.
  *
  * The window case runs at 16 and at 32 requests in flight per write burst as well as with an
  * unbounded writer: the bytes a stalled session leaves in the kernel are bounded by the
@@ -35,6 +37,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
@@ -235,58 +238,6 @@ void fast_writer_case(std::size_t total, std::size_t burst) {
     ::close(fd);
 }
 
-/** @brief A session that closes with replies held counts them, and says so on its departure. */
-void close_counts_lost_case() {
-    std::printf("-- a session closing with replies held counts them on its departure\n");
-    tr::net::ws_server_config_t cfg{};
-    cfg.peer_named = true;
-    tr::net::ws_server_transport_t server{0, cfg};
-    std::array<std::byte, kReplyBytes> reply{};
-    tr::net::bus_link_t* const bus = server.bus();
-    check(bus != nullptr, "the server is peer-named");
-    if (bus == nullptr) return;
-    auto answer = [&](tr::net::peer_handle_t peer, std::span<const std::byte>) {
-        if (tr::net::transport_t* const to = bus->peer_link_of(peer))
-            to->send(std::span<const std::byte>(reply));
-    };
-    bus->set_peer_receiver(answer);
-    struct down_t {
-        std::atomic<std::uint32_t> lost{0};
-        std::atomic<int> calls{0};
-    } down;
-    bus->set_peer_down_notifier(
-        [](void* c, tr::net::peer_handle_t, std::string_view, std::uint32_t lost) {
-            auto& d = *static_cast<down_t*>(c);
-            d.lost.store(lost);
-            d.calls.fetch_add(1);
-        },
-        &down);
-    check(server.ok(), "the server listens");
-    const int fd = tcp_connect(server.local_port());
-    check(fd >= 0 && handshake(fd), "the client is upgraded");
-    const auto frame = request_frame();
-    for (int i = 0; i < 4096 && server.stats().lost == 0; ++i) {
-        pollfd pfd{.fd = fd, .events = POLLOUT, .revents = 0};
-        if (::poll(&pfd, 1, 50) <= 0) break;  // the window closed: replies are held
-        if (!write_all(fd, frame.data(), frame.size())) break;
-    }
-    std::this_thread::sleep_for(100ms);
-    reset_close(fd);  // the peer is gone with its replies still held, mid-frame
-    const auto deadline = std::chrono::steady_clock::now() + 5s;
-    while (down.calls.load() == 0 && std::chrono::steady_clock::now() < deadline)
-        std::this_thread::sleep_for(5ms);
-    const auto stats = server.stats();
-    std::printf("   lost %u on the departure, %u on the server; cut %u, error %u\n",
-                static_cast<unsigned>(down.lost.load()), static_cast<unsigned>(stats.lost),
-                static_cast<unsigned>(stats.cut_frame), static_cast<unsigned>(stats.socket_error));
-    check(down.calls.load() == 1, "the session's departure was announced");
-    check(stats.lost == down.lost.load(), "what it still held is counted on its departure");
-    check(stats.lost + server.drop_stats().dropped_tx > 0,
-          "every reply it lost is counted: still held at the close, or shed by the failed write");
-    check(stats.cut_frame == 1, "the close is counted as a cut frame");
-    check(stats.socket_error == 0, "and not as a socket error");
-}
-
 /** @brief A peer that resets while nothing of ours is held is a socket-error close. */
 void reset_with_nothing_held_case() {
     std::printf("-- a reset with nothing held is a socket-error close, nothing lost\n");
@@ -390,6 +341,150 @@ void release_park() {
     const std::lock_guard lock(g_park.m);
     g_park.released = true;
     g_park.cv.notify_all();
+}
+
+/** @brief The bytes of a reply the cut write moves: inside its 4-byte header. */
+constexpr std::size_t kCutBytes = 3;
+/** @brief This thread's writes left to cut: at 2 the next parks on @ref g_park and then moves
+ *         @ref kCutBytes, at 1 the retry of the rest finds the socket reset. */
+thread_local int t_cut_writes = 0;
+
+/** @brief The bytes of @p len this thread's write may move; 0 fails it as a reset. */
+std::size_t cut_allows(std::size_t len) {
+    if (t_cut_writes == 0) return len;
+    if (--t_cut_writes == 0) return 0;
+    std::unique_lock lock(g_park.m);
+    g_park.parked = true;
+    g_park.cv.notify_all();
+    g_park.cv.wait(lock, [] { return g_park.released; });
+    return std::min(len, kCutBytes);
+}
+
+}  // namespace
+
+extern "C" {
+ssize_t __real_send(int fd, const void* buf, std::size_t len, int flags);
+ssize_t __real_sendmsg(int fd, const msghdr* msg, int flags);
+
+/** @brief The link-time wrap of `send(2)`: cut on cue (@ref cut_allows), else write. */
+ssize_t __wrap_send(int fd, const void* buf, std::size_t len, int flags) {
+    const std::size_t n = cut_allows(len);
+    if (n == 0) {
+        errno = ECONNRESET;
+        return -1;
+    }
+    return __real_send(fd, buf, n, flags);
+}
+
+/** @brief The link-time wrap of `sendmsg(2)`: cut on cue (@ref cut_allows), else write. A cut
+ *         moves the first entry's first bytes. */
+ssize_t __wrap_sendmsg(int fd, const msghdr* msg, int flags) {
+    std::size_t len = 0;
+    for (std::size_t i = 0; i < msg->msg_iovlen; ++i) len += msg->msg_iov[i].iov_len;
+    const std::size_t n = cut_allows(len);
+    if (n == 0) {
+        errno = ECONNRESET;
+        return -1;
+    }
+    if (n == len) return __real_sendmsg(fd, msg, flags);
+    return __real_send(fd, msg->msg_iov[0].iov_base, std::min(n, msg->msg_iov[0].iov_len), flags);
+}
+}
+
+namespace {
+
+/**
+ * @brief A reply write that cuts its frame mid-way and then finds the socket reset closes the
+ *        session as a cut frame, not a socket error, and counts the replies still queued
+ *        behind it, on the server and on the session's departure.
+ *
+ * The cut is forced, not hoped for: the replying thread's write parks in the send wrap,
+ * holding the session's egress, while the test queues replies behind it. Released, it moves
+ * @ref kCutBytes of its frame, and the retry of the rest is refused as a reset.
+ */
+void cut_frame_close_case() {
+    std::printf("-- a write cut mid-frame closes as a cut frame, its queued replies counted\n");
+    tr::net::ws_server_config_t cfg{};
+    cfg.peer_named = true;
+    tr::net::ws_server_transport_t server{0, cfg};
+    const std::array<std::byte, kReplyBytes> reply{};
+    tr::net::bus_link_t* const bus = server.bus();
+    check(bus != nullptr, "the server is peer-named");
+    if (bus == nullptr) return;
+    struct asker_t {
+        std::mutex m;
+        std::condition_variable cv;
+        tr::net::peer_handle_t peer{};
+        bool asked = false;
+    } asker;
+    auto note = [&](tr::net::peer_handle_t from, std::span<const std::byte>) {
+        const std::lock_guard lock(asker.m);
+        asker.peer = from;
+        asker.asked = true;
+        asker.cv.notify_all();
+    };
+    bus->set_peer_receiver(note);
+    struct down_t {
+        std::atomic<std::uint32_t> lost{0};
+        std::atomic<int> calls{0};
+    } down;
+    bus->set_peer_down_notifier(
+        [](void* c, tr::net::peer_handle_t, std::string_view, std::uint32_t lost) {
+            auto& d = *static_cast<down_t*>(c);
+            d.lost.store(lost);
+            d.calls.fetch_add(1);
+        },
+        &down);
+    check(server.ok(), "the server listens");
+    const int fd = tcp_connect(server.local_port());
+    check(fd >= 0 && handshake(fd), "the client is upgraded");
+    const auto frame = request_frame();
+    check(write_all(fd, frame.data(), frame.size()), "one request sent");
+    tr::net::transport_t* to = nullptr;
+    {
+        std::unique_lock lock(asker.m);
+        if (asker.cv.wait_for(lock, 5s, [&] { return asker.asked; }))
+            to = bus->peer_link_of(asker.peer);
+    }
+    check(to != nullptr, "the request names its session's link");
+    if (to == nullptr) {
+        ::close(fd);
+        return;
+    }
+    arm_park(0);
+    std::thread holder([&] {
+        t_cut_writes = 2;  // parks, then cuts its frame after kCutBytes
+        to->send(std::span<const std::byte>(reply));
+    });
+    check(await_parked(), "the replying thread holds the session's egress");
+    constexpr std::uint32_t kQueued = 3;
+    for (std::uint32_t i = 0; i < kQueued; ++i) to->send(std::span<const std::byte>(reply));
+    release_park();
+    holder.join();
+    const auto deadline = std::chrono::steady_clock::now() + 5s;
+    while (down.calls.load() == 0 && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::sleep_for(5ms);
+    const auto stats = server.stats();
+    std::printf("   lost %u on the departure, %u on the server; cut %u, error %u, shed %llu\n",
+                static_cast<unsigned>(down.lost.load()), static_cast<unsigned>(stats.lost),
+                static_cast<unsigned>(stats.cut_frame), static_cast<unsigned>(stats.socket_error),
+                static_cast<unsigned long long>(server.drop_stats().dropped_tx));
+    check(down.calls.load() == 1, "the session's departure was announced");
+    check(stats.cut_frame == 1, "the close is counted as a cut frame");
+    check(stats.socket_error == 0, "and not as a socket error");
+    check(stats.lost == kQueued, "the replies queued behind the cut one are counted as lost");
+    check(down.lost.load() == kQueued, "and so on the session's departure");
+    check(server.drop_stats().dropped_tx == 1, "the cut reply itself is counted as shed");
+    std::array<std::byte, 64> b{};
+    std::size_t got = 0;
+    for (;;) {
+        pollfd pfd{.fd = fd, .events = POLLIN, .revents = 0};
+        const ssize_t r = ::poll(&pfd, 1, 5000) == 1 ? ::recv(fd, b.data(), b.size(), 0) : -1;
+        if (r <= 0) break;
+        got += static_cast<std::size_t>(r);
+    }
+    check(got == kCutBytes, "the client reads the cut frame's first bytes, then the end");
+    ::close(fd);
 }
 
 /** @brief Whether @p e 's server lists a served session within 5 s: the client sees its 101
@@ -623,7 +718,7 @@ int main() {
     fast_writer_case(2000, 0);
     fast_writer_case(2000, 16);
     fast_writer_case(2000, 32);
-    close_counts_lost_case();
+    cut_frame_close_case();
     reset_with_nothing_held_case();
     concurrent_broadcaster_case();
     router_replies_case(2000, 0);
