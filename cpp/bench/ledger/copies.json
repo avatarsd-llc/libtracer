@@ -10,7 +10,7 @@
   "band_abs": 0,
   "band_pct": 0,
   "_band": "0: a copy count is exact. Every pinned row read min = max over 3 repetitions, and its median matched the peer-cost study's TCP figures byte for byte. The WS rows read lower than the study's (3150 against 3266 B at 1 KiB) because this run is paced, so the stream buffer never holds a second frame's tail when it compacts.",
-  "_goal": "From #2136: ingress receives straight into an exact-length segment (0 copies), a server egress is one shared frame (0), a WS client send gathers and masks in one pass (1x), the 48 B TCP client handoff head stays. The stored value is assumed still copied below the 4 KiB share knee: the copy-or-share trait may remove that copy too, and a row that beats its goal is simply re-pinned. UDP ingress already receives into a max_frame segment (#2136 ingress), so a UDP-in relay row holds only the egress side's goal.",
+  "_goal": "From #2136: ingress receives straight into an exact-length segment (0 copies), a server egress is one shared frame (0), a WS client send gathers and masks in one pass (1x), the 48 B TCP client handoff head stays. The goals below 4 KiB still count one copy of the stored value: they were set when kShareThresholdBytes copied every value under 4 KiB on the host (and every value on ESP). #2143 deleted that threshold, and the block source's copy-or-share trait now decides (RFC-0022 Amendment 3), so a row that beats its goal is simply re-pinned. UDP ingress already receives into a max_frame segment (#2136 ingress), so a UDP-in relay row holds only the egress side's goal.",
   "rows": [
     {
       "id": "tcp-relay-srv @64",
@@ -463,40 +463,40 @@
       "target": "MID",
       "source": "static",
       "payload": 64,
-      "value": 136,
+      "value": 72,
       "goal": 64,
-      "moved_by": "#2152 (core's WebSocket server serves ESP-IDF)",
-      "basis": "ws_server_transport_t on lwIP: lwip_recv copies the pbuf (1): the header and the first body bytes into the 14 B header slot, which frame ingress copies into the body's exact segment (at most 12 B), the rest straight into that segment; the LKV store copies the value again, since kShareThresholdBytes is SIZE_MAX on ESP (1). Unfragmented frame."
+      "moved_by": "#2143 (copy-or-share trait: the static arena shares, so the stored value keeps its receive segment; this row was re-read after it)",
+      "basis": "ws_server_transport_t on lwIP: lwip_recv copies the pbuf (1): the header and the first body bytes into the 14 B header slot, which frame ingress copies into the body's exact segment (8 B below 126 B, 6 B above, after the 6 or 8 B masked client header), the rest straight into that segment. The stored value keeps that segment and copies nothing: the component's static arena shares and its default share hint follows the block source (#2143, RFC-0022 Amendment 3; Kconfig LIBTRACER_DEFAULT_SHARE_HINT), as the WIDE ws-relay-srv rows measure on the host for the same ingress (8 and 6 B). Unfragmented frame. A static count read from the code: no CI run measures it. #3308 (lend the received pbuf to transient dispatch) is the change that moves it."
     },
     {
       "id": "ws-server rx @1024",
       "target": "MID",
       "source": "static",
       "payload": 1024,
-      "value": 2054,
+      "value": 1030,
       "goal": 1024,
-      "moved_by": "#2152 (core's WebSocket server serves ESP-IDF)",
-      "basis": "ws_server_transport_t on lwIP: lwip_recv copies the pbuf (1): the header and the first body bytes into the 14 B header slot, which frame ingress copies into the body's exact segment (at most 12 B), the rest straight into that segment; the LKV store copies the value again, since kShareThresholdBytes is SIZE_MAX on ESP (1). Unfragmented frame."
+      "moved_by": "#2143 (copy-or-share trait: the static arena shares, so the stored value keeps its receive segment; this row was re-read after it)",
+      "basis": "ws_server_transport_t on lwIP: lwip_recv copies the pbuf (1): the header and the first body bytes into the 14 B header slot, which frame ingress copies into the body's exact segment (8 B below 126 B, 6 B above, after the 6 or 8 B masked client header), the rest straight into that segment. The stored value keeps that segment and copies nothing: the component's static arena shares and its default share hint follows the block source (#2143, RFC-0022 Amendment 3; Kconfig LIBTRACER_DEFAULT_SHARE_HINT), as the WIDE ws-relay-srv rows measure on the host for the same ingress (8 and 6 B). Unfragmented frame. A static count read from the code: no CI run measures it. #3308 (lend the received pbuf to transient dispatch) is the change that moves it."
     },
     {
       "id": "ws-server rx @4096",
       "target": "MID",
       "source": "static",
       "payload": 4096,
-      "value": 8198,
+      "value": 4102,
       "goal": 4096,
-      "moved_by": "#2152 (core's WebSocket server serves ESP-IDF)",
-      "basis": "ws_server_transport_t on lwIP: lwip_recv copies the pbuf (1): the header and the first body bytes into the 14 B header slot, which frame ingress copies into the body's exact segment (at most 12 B), the rest straight into that segment; the LKV store copies the value again, since kShareThresholdBytes is SIZE_MAX on ESP (1). Unfragmented frame."
+      "moved_by": "#2143 (copy-or-share trait: the static arena shares, so the stored value keeps its receive segment; this row was re-read after it)",
+      "basis": "ws_server_transport_t on lwIP: lwip_recv copies the pbuf (1): the header and the first body bytes into the 14 B header slot, which frame ingress copies into the body's exact segment (8 B below 126 B, 6 B above, after the 6 or 8 B masked client header), the rest straight into that segment. The stored value keeps that segment and copies nothing: the component's static arena shares and its default share hint follows the block source (#2143, RFC-0022 Amendment 3; Kconfig LIBTRACER_DEFAULT_SHARE_HINT), as the WIDE ws-relay-srv rows measure on the host for the same ingress (8 and 6 B). Unfragmented frame. A static count read from the code: no CI run measures it. #3308 (lend the received pbuf to transient dispatch) is the change that moves it."
     },
     {
       "id": "ws-server rx @16384",
       "target": "MID",
       "source": "static",
       "payload": 16384,
-      "value": 32774,
+      "value": 16390,
       "goal": 16384,
-      "moved_by": "#2152 (core's WebSocket server serves ESP-IDF)",
-      "basis": "ws_server_transport_t on lwIP: lwip_recv copies the pbuf (1): the header and the first body bytes into the 14 B header slot, which frame ingress copies into the body's exact segment (at most 12 B), the rest straight into that segment; the LKV store copies the value again, since kShareThresholdBytes is SIZE_MAX on ESP (1). Unfragmented frame."
+      "moved_by": "#2143 (copy-or-share trait: the static arena shares, so the stored value keeps its receive segment; this row was re-read after it)",
+      "basis": "ws_server_transport_t on lwIP: lwip_recv copies the pbuf (1): the header and the first body bytes into the 14 B header slot, which frame ingress copies into the body's exact segment (8 B below 126 B, 6 B above, after the 6 or 8 B masked client header), the rest straight into that segment. The stored value keeps that segment and copies nothing: the component's static arena shares and its default share hint follows the block source (#2143, RFC-0022 Amendment 3; Kconfig LIBTRACER_DEFAULT_SHARE_HINT), as the WIDE ws-relay-srv rows measure on the host for the same ingress (8 and 6 B). Unfragmented frame. A static count read from the code: no CI run measures it. #3308 (lend the received pbuf to transient dispatch) is the change that moves it."
     },
     {
       "id": "esp_ws_client send @64",
