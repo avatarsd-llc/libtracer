@@ -7,4 +7,4 @@ The rekey of the `ikpsk2-link-up` session (RFC-0038 §6.7): IKpsk2 again, the sa
 third-party `noiseprotocol` library and from the Noise text, and the key map twice, with libsodium
 and from RFC 7748 and RFC 8032, and writes nothing unless both agree. The file is not named
 `transcript.json`, because the conformance runner replays those as NNpsk0 until the RFC-0038
-implementation lands. Status: draft, with RFC-0038.
+implementation lands. Status: RFC-0038, accepted.

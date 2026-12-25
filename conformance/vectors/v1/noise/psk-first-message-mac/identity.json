@@ -1,6 +1,6 @@
 {
   "case": "noise/psk-first-message-mac",
-  "source": "RFC-0038 (draft) \u00a76, \u00a77, \u00a78; docs/spec/rfcs/0038-identity-credential-and-noise-identity-patterns.md",
+  "source": "RFC-0038 \u00a76, \u00a77, \u00a78; docs/spec/rfcs/0038-identity-credential-and-noise-identity-patterns.md",
   "label": "547261636572206f766572204e6f6973652076312066697273742d6d657373616765204d4143",
   "k_mac": "aeb8566031557e6133e119be17907fed225a7b211070e0e2fdfd37caea81b8e6",
   "checks": [

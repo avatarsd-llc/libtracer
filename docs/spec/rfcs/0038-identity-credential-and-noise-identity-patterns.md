@@ -817,7 +817,8 @@ browser claim is about 780 B of handshake. On a WebSocket each message adds its 
 | remote static key | for the rekey check (§6.7) | 32 B |
 | subject | the verifier's token, bounded by the host's peer-name size (32 B today) | 32 B |
 | mark | device family on UDP, per link (per PSK on a WebSocket endpoint) | 8 B |
-| Noise link list | the intrusive pointer `revoke` walks (§6.10) | 4 B on a 32-bit target |
+| Noise link list | the intrusive pointer `revoke` walks, in `security_noise` (§6.10) | 4 B on a 32-bit target |
+| held refused | the bit that stops a DIAL link re-dialling a refused or revoked key (§6.6) | 1 bit, in an existing flags byte |
 | **steady state** | | **about 175 B** |
 | handshake slot, while a handshake runs | ephemeral key, `ck`, `h`, `k`, remote `e` and `s`, then the unconfirmed session | about 260 B |
 | stored handshake messages, UDP only | initiator: first (73 or `122 + L`) and XXpsk3 third (`66 + L`); responder: second (`98 + L` or `50 + L`) | up to about 300 B at `C` = 256 |
@@ -1079,7 +1080,8 @@ key, the credential's place, NNpsk0's deletion and the library's surface.
 16. **A keyless device.** It is unreachable on this binding until it is provisioned with a key, and
     provisioning is the application's concern. Generating an ed25519 key needs only the entropy seam
     the binding already requires.
-17. **How `revoke` finds sessions.** A walk of the node's Noise links, not an index (§6.10).
+17. **How `revoke` finds sessions.** A walk of the `security_noise` module's list of Noise links, not
+    an index (§6.10).
 18. **`revoke` ordering.** As §6.10 states: the policy makes `verify` refuse before it calls `revoke`;
     frames handed to the router before a link's lock is taken stay delivered; datagrams already given
     to the carrier are not recalled; no deny list in the binding.
