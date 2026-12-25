@@ -648,14 +648,10 @@ this carrier pays nothing for it.
 
 ### 13.1 What this adds
 
-A browser cannot open a UDP socket, but it can open a WebSocket. This carrier lets a browser hold a
-session with the node it connects to, and lets a node behind NAT dial out to a relay. A relay is a
-Tracer node of its own, and the binding stays per hop through it (§1). The session ends at the
-relay, which routes each frame as any forwarding hop does and sends it on over its own link. The
-node behind the relay sees the relay's identity, not the browser's, and the rights each hop grants
-narrow along the route ([05-protocol-tlvs.md](05-protocol-tlvs.md) §`0x0A`, "A mount narrows").
-Nothing is claimed end to end through a relay (RFC-0033 §Erratum 2026-12-25). A page served
-locally by the node keeps using the plain WebSocket link.
+A browser cannot open a UDP socket, but it can open a WebSocket. This carrier lets a browser reach
+a node through an intermediary that it does not trust, such as a cloud forwarder. The intermediary
+carries ciphertext and holds no key. A page served locally by the node keeps using the plain
+WebSocket link.
 
 A WebSocket **message** preserves its boundaries, which is the one property this page asks of a
 carrier (§Terms). So this is the same binding over a second carrier, and not a stream binding
@@ -926,18 +922,15 @@ The browser `WebSocket` API fixes what an initiator can do. These rules are the 
 
 ### 13.10 Security considerations (informative)
 
-- **What a relay sees.** A relay is a Tracer node, so the session ends there. It reads every frame
-  it forwards and re-encrypts it on its own session toward the next node. A deployment trusts a
-  relay as far as it trusts any forwarding node: the relay's gate judges the browser, and the node
-  behind it judges the relay.
-- **What the carrier path sees.** Anything between two Tracer nodes that is not one of them sees
-  Noise ciphertext, the two message types, nonces, sizes and timing. It cannot read a frame or forge
-  one. It can withhold traffic or close a connection, as any path can.
-- **TLS** on any hop is optional defence for that hop. The binding does not depend on it.
-- **The page is inside the trust boundary.** Script that runs the binding sees the keys, so the
-  session is only as trustworthy as the origin the page came from.
-- **The binding remains per hop in Tracer's sense** (§1). The Noise hop ends at the next Tracer
-  node, relay or not. A frame forwarded onward leaves this session there.
+- **What the intermediary sees.** Noise ciphertext, the two message types, nonces, sizes and timing.
+  It cannot read a frame or forge one. It can withhold traffic or close a connection, as any path can.
+- **TLS** on any hop is optional defence for that hop. The end-to-end claim does not depend on it.
+- **The page is inside the trust boundary.** Script that runs the binding sees the keys. The
+  end-to-end claim holds only when the page comes from an origin the user trusts for that key, and
+  not from the intermediary being relied on not to read the traffic.
+- **The binding remains per hop in Tracer's sense** (§1). The Noise hop here spans the
+  intermediary, which is not a Tracer node. A frame forwarded onward by the far node leaves this
+  session there.
 - **The PSK** is still one per link pair (§12.4). A browser holds the PSK that the application gives
   it, and §13.8 states what sharing one means.
 
