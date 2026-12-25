@@ -16,8 +16,12 @@ for its image, which links the client and attaches it to a router. From the clie
 callback, `ws_client_transport_t::on_conn`, it takes the worst static path, frame by frame, on
 the client's one delivery arm:
 
-* **owning** (the client always delivers ropes): the rope receiver thunk and
-  `on_frame_rope_impl`.
+* **owning** (the client always delivers ropes): the rope receiver thunk and the worst of its
+  two tiers, which is `on_frame_rope_impl` for a rope of several links;
+* **one-piece owning**: the same receiver with the rope tier left out, which is the path every
+  single-piece frame takes (#2342). The receiver thunk hands a one-link rope to
+  `on_frame_impl` itself, so this row is the borrowed path's frames below the thunk: the cut
+  and the anchors fail the row if a frame of the rope tier comes back between them.
 
 The row is compared with its pin in STACK_PINS, the way tools/esp_size_gate.py
 compares the per-transport flash rows: on esp32c6, built by PINNED_TOOLCHAIN (shared with that
@@ -135,6 +139,12 @@ STACK_PINS = {
     # single-buffer read, and advance is 240 B (256 B before). The path from deliver_rope down
     # is unchanged. Measured in the pinned IDF image (transport_footprint, esp32c6).
     "owning": 7648,
+    # The owning row with the rope tier left out: the path a single-piece frame takes.
+    # #2342: the rope receiver thunk hands a one-link host rope to on_frame_impl, so
+    # on_frame_rope_impl's frame (640 B) is no longer beneath it, and a span source's segment
+    # reader carries no stitch slots (128 B off on_frame_impl). Measured in the pinned IDF image
+    # (transport_footprint, esp32c6).
+    "one-piece owning": 99999,
 }
 
 ROOT = r"^tr::net::ws_client_transport_t::on_conn\("
@@ -199,15 +209,21 @@ EDGE_CALLERS = {
     ),
     "CAN raw link": ("tr::net::can_transport_t::emit_windows",),
 }
-# The arm leaves out the borrowed receiver and its thunk, which the client never calls.
+# Each arm leaves out the borrowed receiver and its thunk, which the client never calls; the
+# one-piece arm leaves out the rope tier too.
 ARM_CUTS = {
     "owning": rf"deliver_borrowed|{SPAN_THUNK}",
+    "one-piece owning": (rf"deliver_borrowed|{SPAN_THUNK}"
+                         r"|^tr::net::fwd_router_t::on_frame_rope_impl\("),
 }
 # Frames the walk must reach on each arm, or the row fails.
 ANCHORS = {
     "owning": (ROPE_THUNK, r"^tr::net::fwd_router_t::on_frame_rope_impl\(",
                r"^tr::net::fwd_router_t::resolve_terminus",
                r"^tr::graph::op_resolver_t::resolve\("),
+    "one-piece owning": (ROPE_THUNK, r"^tr::net::fwd_router_t::on_frame_impl\(",
+                          r"^tr::net::fwd_router_t::resolve_terminus\(",
+                          r"^tr::graph::op_resolver_t::resolve\("),
 }
 
 NODE_RE = re.compile(r'node: \{ title: "([^"]+)" label: "([^"]*)"')
