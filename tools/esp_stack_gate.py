@@ -138,7 +138,12 @@ STACK_PINS = {
     # (384 B, its 256 B throwaway scratch for a refused body) replaces the IDF client's
     # single-buffer read, and advance is 240 B (256 B before). The path from deliver_rope down
     # is unchanged. Measured in the pinned IDF image (transport_footprint, esp32c6).
-    "owning": 7648,
+    # #2342: +16 B, the rope receiver thunk in add_child (80 -> 96 B). It now hands a one-link
+    # host rope to on_frame_impl itself, which takes on_frame_rope_impl (640 B) off the
+    # single-piece path: that path fell by 720 B (one-piece owning row below), and this worst
+    # case, a rope of several links, pays only the thunk's 16 B. Raised by maintainer ruling
+    # (2026-12-25, #2342). Measured in the pinned IDF image (transport_footprint, esp32c6).
+    "owning": 7664,
     # The owning row with the rope tier left out: the path a single-piece frame takes.
     # #2342: 6,304 B. The rope receiver thunk hands a one-link host rope to on_frame_impl, so
     # on_frame_rope_impl's frame (640 B) is no longer beneath it, and a span source's segment
