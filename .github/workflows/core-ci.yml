@@ -279,6 +279,15 @@ name: core-ci
 # job here and the required `build-test` verdict reports success on the skips. The
 # path-filtered C++ workflows exclude `**/*.md` the same way; doc-citations, docs and
 # mermaid-lint still run.
+#
+# FOCUSED DISPATCH. A manual dispatch with no inputs runs the full nightly set, as before.
+# A dispatch that names `test_regex` runs ONE job instead, `focused`: one build of cpp/core in
+# the chosen preset, optionally under ASan+UBSan or TSan, then `ctest -R <regex>` repeated
+# until the first failure. It is the CI path for "loop one test N times" and for a single
+# sanitizer leg, now that no build or test runs on the host by hand. `changes` reports
+# relevant=false for it, so every other job skips and the `build-test` verdict is green on the
+# skips; `focused` reports its own result. Like every sanitizer leg it is a host job on
+# ci-local and runs ctest under `setarch -R` (TSan is fatal under ASLR on this host).
 on:
   push:
     branches: [main]
@@ -287,6 +296,33 @@ on:
   schedule:
     - cron: "0 0 * * *"
   workflow_dispatch:
+    inputs:
+      test_regex:
+        description: 'Focused leg: ctest -R regex. Empty runs the full nightly set.'
+        type: string
+        default: ''
+      repeat:
+        description: 'Focused leg: ctest --repeat until-fail:N'
+        type: string
+        default: '1'
+      config:
+        description: 'Focused leg: preset under cpp/core/tests/presets (default = acl_full=OFF, single_writer_slot_t)'
+        type: choice
+        options: [default, wide, narrow, acl-full, hazard-slot, heap-root, reclaim-strict]
+        default: default
+      sanitizer:
+        description: 'Focused leg: none (RelWithDebInfo), asan (ASan+UBSan) or tsan'
+        type: choice
+        options: [none, asan, tsan]
+        default: none
+      cmake_options:
+        description: 'Focused leg: extra cmake configure arguments, e.g. -DLIBTRACER_FOO=ON'
+        type: string
+        default: ''
+      targets:
+        description: 'Focused leg: build targets, space-separated. Empty builds everything.'
+        type: string
+        default: ''
 
 # ── CTEST PARALLELISM (#2448) ───────────────────────────────────────────────────────
 # Every ctest call in this file reads CTEST_PARALLEL_LEVEL, so no ctest line names `-j`.
@@ -363,6 +399,7 @@ jobs:
           EVENT: ${{ github.event_name }}
           BEFORE: ${{ github.event.before }}
           REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+          FOCUS: ${{ inputs.test_regex }}
         # Every uncertain branch answers `true` (run everything): a needless build costs
         # minutes, a wrong skip is a green required check on code nobody built. The
         # patterns are only `<dir>/**` and exact paths, and bash's `[[ == ]]` lets `*`
@@ -397,6 +434,10 @@ jobs:
             [ "$relevant" = true ] || echo "no changed path matches CORE_CI_PATHS; core-ci's jobs are skipped"
           else
             echo "event '$EVENT' has no comparable base; running everything"
+          fi
+          if [ "$EVENT" = "workflow_dispatch" ] && [ -n "$FOCUS" ]; then
+            relevant=false
+            echo "focused dispatch (test_regex=$FOCUS): only the focused job runs (header, FOCUSED DISPATCH)"
           fi
           echo "relevant=$relevant" >> "$GITHUB_OUTPUT"
           echo "relevant=$relevant"
@@ -1857,6 +1898,122 @@ jobs:
         if: always()
         run: w="${GITHUB_WORKSPACE%/}"; w="${w:?}"; t="${RUNNER_TEMP:?}"; r=0; if [ "$(id -u)" != 0 ] && [ "$RUNNER_ENVIRONMENT" = self-hosted ]; then docker run --rm -v "$w/..:/w" -v "$t:/t" ghcr.io/avatarsd-llc/libtracer-ci:noble-c24fa6268d1d sh -c 'read -r a h b </proc/self/uid_map; [ "$h" = 0 ] || set -- 0:0; chown -R "$1" /w /t' sh "$(id -u):$(id -g)" || r=1; fi; find "$w/.." -mindepth 1 -maxdepth 1 ! -path "$w/../${w##*/}" -exec rm -rf {} + || r=1; find "$w" -mindepth 1 -maxdepth 1 -exec rm -rf {} + || r=1; find "$t" -mindepth 1 -maxdepth 1 ! -name '_*' -exec rm -rf {} + || r=1; chown -R "$(stat -c '%u:%g' "$w/..")" "$t" || r=1; [ "$r" = 0 ] || echo "::warning::this job left files in the runner workspace; the next job's free-space check names a full disk"
 
+  # FOCUSED DISPATCH (header). One build of cpp/core in the dispatched preset and sanitizer,
+  # then the named tests repeated until the first failure. The steps are the tsan job's: a host
+  # job on ci-local (setarch -R cannot run in a container), BUILD_JOBS from the slice count, the
+  # build tree on disk. Its compiler cache is one directory for every focused configuration:
+  # ccache keys on the flags, so sharing it is safe and bounds the disk to one 4G cache.
+  focused:
+    if: >-
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
+      (github.event_name == 'workflow_dispatch' && inputs.test_regex != '')
+    runs-on: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","ci-local"]') || 'ubuntu-24.04' }}
+    # The TSan full build is the slow case (the tsan job's 75); the repeats add the rest.
+    timeout-minutes: 120
+    name: focused (${{ inputs.sanitizer }}, ${{ inputs.config }}) -R ${{ inputs.test_regex }} x${{ inputs.repeat }}
+    env:
+      CI_BUILD_ON_DISK: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '1' || '' }}
+      CI_BUILD_LINKS: cpp/core/build-focused
+    steps:
+      - name: Check the runner workspace has room
+        # FIRST, before checkout: a full runner disk fails here, named, instead of as an
+        # action download or a test (#2343). Gated by tools/check_ci_workspace_cleanup.py.
+        run: set -- "$GITHUB_WORKSPACE"; [ -z "${CI_BUILD_ON_DISK:-}" ] || { d=$HOME; [ ! -d /ci-build ] || d=/ci-build; set -- "$@" "$d"; }; n=0; for d in "$@"; do while a=$(df -Pk "$d" | awk 'NR==2 {print $4}'); [ "${a:-0}" -lt 4194304 ]; do n=$((n+1)); [ "$n" -le 40 ] || { echo "::error::runner space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB) after 20 min of waiting; clean the runner, this is not a test failure"; exit 1; }; echo "::notice::runner space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB); waiting 30 s for space, attempt $n of 40"; sleep 30; done; done
+      - name: Set build parallelism (BUILD_JOBS) + compiler cache
+        run: |
+          if [ "$RUNNER_ENVIRONMENT" = "self-hosted" ]; then
+            n=1; seen=0
+            for slice in /sys/fs/cgroup/runners.slice/runners-ci.slice /sys/fs/cgroup/user.slice/user-*.slice/user@*.service/runners.slice/runners-ci.slice; do
+              [ -d "$slice" ] || continue
+              seen=1; n=$(( n + $(find "$slice" -maxdepth 1 -name 'docker-*.scope' 2>/dev/null | wc -l) ))
+            done
+            if [ "$seen" = 1 ]; then
+              echo "libtracer CI jobs running (containers in runners-ci.slice, rootful and rootless, + this host job): $n"
+              if [ "$n" -le 3 ]; then jobs=4; else jobs=2; fi
+            else jobs=2; fi
+            {
+              echo "CMAKE_C_COMPILER_LAUNCHER=ccache"
+              echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache"
+              echo "CCACHE_DIR=$HOME/ccache-host-san/focused"
+              echo "CCACHE_MAXSIZE=4G"
+              echo "CCACHE_COMPILERCHECK=content"
+              echo "CCACHE_BASEDIR=$(realpath "$GITHUB_WORKSPACE")"
+              echo "CCACHE_NOHASHDIR=1"
+              echo "CCACHE_STATSLOG=$RUNNER_TEMP/ccache-stats.log"
+            } >> "$GITHUB_ENV"
+          else jobs="$(nproc)"; fi
+          echo "BUILD_JOBS=$jobs" >> "$GITHUB_ENV"
+          echo "BUILD_JOBS=$jobs"
+      - name: Host toolchain (asserted, not assumed)
+        run: |
+          g++ --version | head -1
+          cmake --version | head -1
+          if [ "$RUNNER_ENVIRONMENT" = "self-hosted" ]; then ccache --version | head -1; fi
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Put this job's build directories on disk
+        # #2983, as in build-test.
+        if: env.CI_BUILD_ON_DISK != ''
+        run: |
+          root=/ci-build; [ -d "$root" ] || root="$HOME/ci-build"
+          mkdir -p "$root"
+          find "$root" -mindepth 1 -maxdepth 1 -mmin +360 -exec rm -rf {} +
+          d="$root/${{ github.run_id }}-${{ github.job }}-${{ strategy.job-index }}"
+          rm -rf "$d"
+          for b in $CI_BUILD_LINKS; do mkdir -p "$d/$b"; rm -rf "$b"; ln -s "$d/$b" "$b"; done
+          ln -s "$GITHUB_WORKSPACE" "$d/src"
+          mkdir -p "$d/tmp"
+          { echo "CI_BUILD_DIR=$d"; echo "CI_SRC=$d/src"; echo "CCACHE_BASEDIR=$d"; echo "TMPDIR=$d/tmp"; } >> "$GITHUB_ENV"
+          df -h "$root" | tail -n 1
+      - name: Configure + build + ctest -R (repeat until fail)
+        env:
+          CONFIG: ${{ inputs.config }}
+          SANITIZER: ${{ inputs.sanitizer }}
+          TEST_REGEX: ${{ inputs.test_regex }}
+          REPEAT: ${{ inputs.repeat }}
+          CMAKE_OPTIONS: ${{ inputs.cmake_options }}
+          TARGETS: ${{ inputs.targets }}
+          LIBTRACER_VCAN_NS: ${{ runner.environment == 'self-hosted' && 'required' || 'fallback' }}
+        run: |
+          set -euo pipefail
+          [[ "$REPEAT" =~ ^[1-9][0-9]*$ ]] || { echo "::error::repeat must be a positive integer, got '$REPEAT'"; exit 1; }
+          # The bindings each preset makes, as `changes` lists them, for config_binding_test.
+          acl=allow_only_policy_t; slot=single_writer_slot_t; reclaim=reclaim_qsbr_t
+          case "$CONFIG" in
+            wide) acl=full_acl_policy_t; slot=hazard_slot_t ;;
+            narrow) reclaim=reclaim_strict_t ;;
+            acl-full) acl=full_acl_policy_t ;;
+            hazard-slot) slot=hazard_slot_t ;;
+            reclaim-strict) reclaim=reclaim_strict_t ;;
+          esac
+          export LT_EXPECT_ACL_POLICY=$acl LT_EXPECT_LKV_SLOT=$slot LT_EXPECT_RECLAIM_POLICY=$reclaim
+          preset=""
+          [ "$CONFIG" = default ] || preset="-I${CI_SRC:-$PWD}/cpp/core/tests/presets/$CONFIG"
+          case "$SANITIZER" in
+            asan) type=Debug; flags="-fsanitize=address,undefined -fno-sanitize-recover=all -g" ;;
+            tsan) type=Debug; flags="-fsanitize=thread -g -O1" ;;
+            *) type=RelWithDebInfo; flags="" ;;
+          esac
+          read -ra extra <<<"$CMAKE_OPTIONS"
+          read -ra targets <<<"$TARGETS"
+          echo "config=$CONFIG sanitizer=$SANITIZER preset=${preset:-none} extra=${extra[*]:-none} targets=${targets[*]:-all}"
+          cmake -S "${CI_SRC:-.}/cpp/core" -B "${CI_BUILD_DIR:-.}/cpp/core/build-focused" -DBUILD_TESTING=ON \
+            -DCMAKE_BUILD_TYPE="$type" -DCMAKE_CXX_FLAGS="$flags $preset" "${extra[@]}"
+          cmake --build cpp/core/build-focused --parallel "$BUILD_JOBS" ${targets[@]:+--target "${targets[@]}"}
+          setarch "$(uname -m)" -R ctest --test-dir cpp/core/build-focused --output-on-failure \
+            --no-tests=error -R "$TEST_REGEX" --repeat "until-fail:$REPEAT"
+      - name: Compiler cache statistics (this job)
+        if: always() && env.CCACHE_DIR != ''
+        run: ccache --show-log-stats -v || true
+      - name: Remove this job's build directories from disk
+        if: always() && env.CI_BUILD_DIR != ''
+        run: rm -rf "$CI_BUILD_DIR"
+      - name: Clean this job's workspace off the host runner
+        # LAST, on every outcome (#2343). Gated by tools/check_ci_workspace_cleanup.py.
+        if: always()
+        run: w="${GITHUB_WORKSPACE%/}"; w="${w:?}"; t="${RUNNER_TEMP:?}"; r=0; if [ "$(id -u)" != 0 ] && [ "$RUNNER_ENVIRONMENT" = self-hosted ]; then docker run --rm -v "$w/..:/w" -v "$t:/t" ghcr.io/avatarsd-llc/libtracer-ci:noble-c24fa6268d1d sh -c 'read -r a h b </proc/self/uid_map; [ "$h" = 0 ] || set -- 0:0; chown -R "$1" /w /t' sh "$(id -u):$(id -g)" || r=1; fi; find "$w/.." -mindepth 1 -maxdepth 1 ! -path "$w/../${w##*/}" -exec rm -rf {} + || r=1; find "$w" -mindepth 1 -maxdepth 1 -exec rm -rf {} + || r=1; find "$t" -mindepth 1 -maxdepth 1 ! -name '_*' -exec rm -rf {} + || r=1; chown -R "$(stat -c '%u:%g' "$w/..")" "$t" || r=1; [ "$r" = 0 ] || echo "::warning::this job left files in the runner workspace; the next job's free-space check names a full disk"
+
   tsan-membarrier:
     # After the sanitizers (#2975), so core-ci holds at most two sanitizer-sized trees at
     # once (this and a tsan leg). `!cancelled()` runs it whatever the sanitizers' verdict.
@@ -2576,5 +2733,7 @@ jobs:
 # so a newer merge superseding an older smoke run loses nothing; the full matrix runs
 # nightly and on tags, which key on the sha and never cancel.
 concurrency:
-  group: core-ci-${{ github.event_name == 'pull_request' && github.event.pull_request.number || (github.event_name == 'push' && github.ref == 'refs/heads/main') && 'main' || github.sha }}
+  # A dispatch keys on its own run: GitHub keeps one PENDING run per group, so a shared
+  # key would let a second focused dispatch silently supersede the first.
+  group: core-ci-${{ github.event_name == 'pull_request' && github.event.pull_request.number || (github.event_name == 'push' && github.ref == 'refs/heads/main') && 'main' || github.event_name == 'workflow_dispatch' && format('dispatch-{0}', github.run_id) || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
