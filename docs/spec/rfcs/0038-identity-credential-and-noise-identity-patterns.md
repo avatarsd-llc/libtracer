@@ -531,6 +531,12 @@ state for it.
   link answers it for every frame it delivers (`transport_t::peer_subject`), and the terminus hands
   it to `graph_hooks_t::subject_lookup` as the caller context, where the ACL judges it (ADR-0018).
   This replaces reference/23 §10's fixed per-link subject.
+- **The door and the terminus judge the same subject** (maintainer decision 2026-12-25, recorded on
+  #3347). On a node that relays an operation onward through a mount, the forward gate (the door) and
+  the terminus both judge `subject_for(inbound)`: the verified per-peer subject from `verify` when the
+  inbound link has one, and the inbound link's name otherwise. A forwarded operation therefore gets
+  the same verdict at the door as it would at the terminus of that node, and no path through a mount
+  judges a weaker subject than the one the link proved.
 - **It is never sent.** No frame, record or read carries it.
 - **It is not an address.** An identity derived from a credential, such as a role or a name, is a
   subject only: it is not `peer_named` and never an addressing fact (ADR-0082).
@@ -981,7 +987,7 @@ The page is rewritten around four patterns. Section by section:
 | S1 | reference/05, the reference/23 rewrite, v1 §3, CONTEXT.md, informative pages, RFC-0033's and ADR-0086's notes (§11). | docs build |
 | S2 | The `:identity` credential in core and every reader; the `tlv-types` vectors. | core-ci |
 | S3 ([#1994](https://github.com/avatarsd-llc/libtracer/issues/1994)) | The verifier seam and its default trust-on-first-use policy. | core-ci; write-path bench unchanged with no policy |
-| S4 ([#3336](https://github.com/avatarsd-llc/libtracer/issues/3336)) | XXpsk3 and IKpsk2 in `security_noise` on UDP and WebSocket, host and ESP-IDF; §6.2's map; `revoke` (§6.10); NNpsk0 deleted with its code, example and vectors; the runner replays Appendix A. **Acceptance includes: a revoked peer's live session ends, on UDP and on a WebSocket; its next IKpsk2 is refused; a DIAL link to a revoked or refused key goes `dormant`, held refused, and does not re-dial until the application releases it.** | core-ci; ESP size and stack gates; RAM against §10.2; handshake time on silicon |
+| S4 ([#3336](https://github.com/avatarsd-llc/libtracer/issues/3336)) | XXpsk3 and IKpsk2 in `security_noise` on UDP and WebSocket, host and ESP-IDF; §6.2's map; `revoke` (§6.10); NNpsk0 deleted with its code, example and vectors; the runner replays Appendix A. **Acceptance includes: a revoked peer's live session ends, on UDP and on a WebSocket; its next IKpsk2 is refused; a forwarded operation through a mount gets the same verdict at the door as at the terminus (§6.9); a DIAL link to a revoked or refused key goes `dormant`, held refused, and does not re-dial until the application releases it.** | core-ci; ESP size and stack gates; RAM against §10.2; handshake time on silicon |
 | S5 ([#2296](https://github.com/avatarsd-llc/libtracer/issues/2296)) | The per-hop WebSocket carrier: a board to a browser directly, and a board dialing a relay node; XXpsk3 claims and IK on it; the `ws-*` cases re-based. | core-ci |
 | S6 ([#2297](https://github.com/avatarsd-llc/libtracer/issues/2297)) | The browser client. | the browser-family vectors |
 | S7 ([#1995](https://github.com/avatarsd-llc/libtracer/issues/1995)) | The CWT/COSE_Sign1 Ed25519 verifier policy module, optional and outside core. | its own tests |
@@ -1014,6 +1020,9 @@ RFC-0033 §12.3 test that does not name NNpsk0 carries over on IKpsk2. New ones:
   an IK responder's verifier, and a WebSocket initiator closes.
 - The subject reaches `subject_lookup` for every frame across a rekey, and is gone when the link's
   sessions end.
+- On a relaying node, an operation forwarded through a mount gets the same verdict at the door as the
+  same operation gets at the terminus: both judge `subject_for(inbound)`, the verified subject when
+  the link has one and the inbound link name otherwise.
 - On UDP, a retransmitted first message from another address is not answered; a lost second or third
   message is recovered by retransmission.
 - An IK attempt to a peer with a changed key never completes and never falls back to a first
@@ -1158,6 +1167,11 @@ maintainer ruled:
 
 The vectors follow: `xx-browser-claim` is replaced by `xxpsk3-browser-claim`, and
 `psk-first-message-mac` covers the claim's first message too.
+
+**Maintainer decision 2026-12-25, recorded on #3347.** The verified subject governs both the door
+gate on a relaying node and the terminus: both judge `subject_for(inbound)`, the subject from `verify`
+when the link has one and the inbound link name otherwise (§6.9). A forwarded operation through a
+mount gets the same verdict as at the terminus, and #3336's acceptance includes it (§13.1, §13.3).
 
 ## 17. Discussion
 
