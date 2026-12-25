@@ -140,7 +140,7 @@ target_compile_options(bench_can_reassembly PRIVATE -Wall -Wextra)
 
 # Terminus tier comparison (ADR-0053): the eager arena reader vs the lazy view reader on
 # the SAME frame. Replaces argument with measurement on whether the single-link
-# hand-off in the router's rope receivers (#2342) is a fast path or a missed one.
+# short-circuit in on_frame_rope_impl is a fast path or a missed one.
 add_executable(bench_terminus_tier bench_terminus_tier.cpp)
 target_link_libraries(bench_terminus_tier PRIVATE libtracer)
 target_compile_options(bench_terminus_tier PRIVATE -Wall -Wextra)
