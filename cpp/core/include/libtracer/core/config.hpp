@@ -1208,6 +1208,21 @@ struct default_config_t {
     static constexpr std::size_t kWsPendingMaxMessage = 4096;
 
     /**
+     * @brief The largest frame a WebSocket client sends, in payload bytes (#3093); a larger
+     *        one is refused, counted in the link's `dropped_tx`, and nothing is drawn for it.
+     *
+     * A client frame is masked (RFC 6455 §5.1), so it is one copy of the whole frame drawn from
+     * the link's `memory.io` while it is in flight. On a chip that is the link I/O pool, and the
+     * ESP-IDF component adds one frame of this size to the pool on an image that compiles the
+     * client (`CONFIG_LIBTRACER_WS_CLIENT_MAX_FRAME`, default 4096). It sends nothing on the
+     * wire and changes no receive cap.
+     *
+     * **Default: unbounded**, so a host build sends what it did before. Override fragment:
+     * `static constexpr std::size_t kWsClientMaxFrame = 16384;`
+     */
+    static constexpr std::size_t kWsClientMaxFrame = SIZE_MAX;
+
+    /**
      * @brief How long a WebSocket server session may stay pending (owing its handshake or its
      *        credential), in the units of the `now` the application passes to `sweep`.
      *
@@ -1770,6 +1785,10 @@ inline constexpr bool kAllowInsecureTls = tr::graph::config_t::kAllowInsecureTls
  * which carries the rationale. Its one consumer is `ws_server_transport_t`.
  */
 inline constexpr std::size_t kWsPendingMaxMessage = tr::graph::config_t::kWsPendingMaxMessage;
+
+/** @brief @ref tr::graph::default_config_t::kWsClientMaxFrame for this build (#3093); its one
+ *         consumer is `ws_client_transport_t`. */
+inline constexpr std::size_t kWsClientMaxFrame = tr::graph::config_t::kWsClientMaxFrame;
 
 /**
  * @brief How long a WebSocket server session may stay pending, in the units of the `now` the

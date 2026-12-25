@@ -924,6 +924,11 @@ void ws_client_transport_t::send_masked(std::span<const std::span<const std::byt
     const std::uint32_t key = next_mask_key();
     std::size_t len = 0;
     for (const std::span<const std::byte>& part : frame) len += part.size();
+    // Over the build's client frame bound (#3093) => refused, counted, nothing drawn.
+    if (len > kWsClientMaxFrame) {
+        drops_.count_dropped_tx();
+        return;
+    }
     // Laid out in blocks the link's source recycles (#3093), and gathered as one write: on a
     // chip's link I/O pool no frame needs one free block of its whole size.
     egress_once_t once([&] {
