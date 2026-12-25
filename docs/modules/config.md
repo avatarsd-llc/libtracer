@@ -197,6 +197,10 @@ supersedes the other.
 :project: libtracer
 ```
 
+```{doxygenvariable} tr::graph::kHotPathIram
+:project: libtracer
+```
+
 ```{doxygentypedef} tr::graph::acl_policy_t
 :project: libtracer
 ```

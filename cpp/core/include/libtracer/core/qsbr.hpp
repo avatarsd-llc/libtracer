@@ -679,16 +679,36 @@ inline void go_offline(registry_t& r, std::uint32_t cell) noexcept {
 }
 
 /**
+ * @brief Out of line in `qsbr.cpp`: the one definition of the read-side entry that a linker
+ *        fragment places when @ref tr::graph::default_config_t::kHotPathIram is on (#3283).
+ *
+ * In any other build its body is empty and nothing calls it; `--gc-sections` drops it.
+ */
+void enter_placed() noexcept;
+
+/**
  * @brief Enter a read-side section on this thread. Only the outermost one announces, so a
  *        nested section never re-announces at a newer epoch than the one it is covered by.
+ *
+ * One compile-time choice, @p Placed: by default an ordinary `inline` function the compiler
+ * inlines at will, the cheaper form on a host; with
+ * @ref tr::graph::default_config_t::kHotPathIram on, a call to @ref enter_placed, so the
+ * library holds one body a fragment can place.
+ *
+ * @tparam Placed Whether this build calls the placed definition; leave it defaulted.
  */
+template <bool Placed = kHotPathIram>
 inline void enter() noexcept {
-    thread_record_t& t = rec();
-    if (t.depth++ == 0) {
-        std::uint32_t c = t.cell;
-        if (c == 0) [[unlikely]]
-            c = claim(t);
-        go_online(registry(), c);
+    if constexpr (Placed) {
+        enter_placed();
+    } else {
+        thread_record_t& t = rec();
+        if (t.depth++ == 0) {
+            std::uint32_t c = t.cell;
+            if (c == 0) [[unlikely]]
+                c = claim(t);
+            go_online(registry(), c);
+        }
     }
 }
 
