@@ -12,7 +12,7 @@
  * `op_resolver_t::resolve`) and swallows the acknowledgement the router sends back.
  *
  * The target is `/dev/ctl`, a stored value that declares one read-write application field,
- * `kp`. Four arms, all with `dst` spelled as the canonical path:
+ * `kp`. Five arms, all with `dst` spelled as the canonical path:
  *
  *  - `field`       — `WRITE /dev/ctl :settings.app.kp`, acknowledged (`src = client/q1`);
  *  - `value`       — `WRITE /dev/ctl`, acknowledged: the same request with no selector, the
@@ -20,7 +20,9 @@
  *  - `field-noack` — the `field` request with an empty `src`: no acknowledgement is built or
  *                    sent, so the difference to `field` is the reply's whole cost;
  *  - `field-peer`  — the `field` request over a session server's link, which names each
- *                    frame's writer, so the terminus derives a per-writer ACL subject.
+ *                    frame's writer, so the terminus derives a per-writer ACL subject;
+ *  - `field-read`  — `READ /dev/ctl :settings.app.kp` with the same `src`, `kp` holding the
+ *                    point's payload: request in, the RESULT carrying the field's value out.
  *
  * With no arguments it times every arm at 64 B, 1 KiB, 4 KiB and 16 KiB and prints one RESULT
  * row per point plus a `NOTE` with the retired instructions per write (`instr_count.hpp`; zero
@@ -29,8 +31,9 @@
  * produce exactly one RESULT acknowledgement (none for `field-noack`), else a `WARN` line says
  * the point is not the one it names.
  *
- * `bench_field_write <arm> <bytes> <writes>` runs one point only: the warm-up, the check, then
- * exactly @p writes requests inside `measured_writes`, and nothing else. That is the form
+ * `bench_field_write <arm>` times that arm alone at the four sizes (the form an A/B of one arm
+ * runs). `bench_field_write <arm> <bytes> <writes>` runs one point only: the warm-up, the check,
+ * then exactly @p writes requests inside `measured_writes`, and nothing else. That is the form
  * `run_resolve_profile.sh` runs under callgrind, toggling collection on that one function so
  * the profile holds those writes and no set-up.
  */
@@ -119,7 +122,7 @@ struct session_link_t : tr::net::transport_t {
     }
 };
 
-enum class arm_t : std::uint8_t { FIELD, VALUE, FIELD_NOACK, FIELD_PEER };
+enum class arm_t : std::uint8_t { FIELD, VALUE, FIELD_NOACK, FIELD_PEER, FIELD_READ };
 
 [[nodiscard]] const char* arm_name(arm_t a) {
     switch (a) {
@@ -131,6 +134,8 @@ enum class arm_t : std::uint8_t { FIELD, VALUE, FIELD_NOACK, FIELD_PEER };
             return "field-noack";
         case arm_t::FIELD_PEER:
             return "field-peer";
+        case arm_t::FIELD_READ:
+            return "field-read";
     }
     return "?";
 }
@@ -141,7 +146,8 @@ bytes_t tlv(type_t type, std::span<const std::byte> body, opt_t opt = {}) {
     return out;
 }
 
-/** @brief `FWD{ op=WRITE, dst=/dev/ctl, [FIELD settings.app.kp], src, VALUE payload }`. */
+/** @brief `FWD{ op=WRITE, dst=/dev/ctl, [FIELD settings.app.kp], src, VALUE payload }`; for
+ *         `field-read`, `FWD{ op=READ, dst=/dev/ctl, FIELD settings.app.kp, src }`. */
 bytes_t write_request(arm_t arm, std::size_t payload) {
     bytes_t dst_body;
     (void)tr::wire::emit_path_segment(dst_body, "dev");
@@ -151,7 +157,9 @@ bytes_t write_request(arm_t arm, std::size_t payload) {
         (void)tr::wire::emit_path_segment(src_body, "client");
         (void)tr::wire::emit_path_segment(src_body, "q1");
     }
-    const std::byte op{static_cast<std::uint8_t>(tr::graph::fwd_op_t::WRITE)};
+    const bool read = arm == arm_t::FIELD_READ;
+    const std::byte op{
+        static_cast<std::uint8_t>(read ? tr::graph::fwd_op_t::READ : tr::graph::fwd_op_t::WRITE)};
     // Children in wire order: op, dst, the optional FIELD selector, src, payload.
     bytes_t children = tlv(type_t::VALUE, std::span<const std::byte>(&op, 1));
     const auto add = [&](const bytes_t& child) {
@@ -164,7 +172,7 @@ bytes_t write_request(arm_t arm, std::size_t payload) {
         add(tlv(type_t::FIELD, names, opt_t{.pl = true}));
     }
     add(tlv(type_t::PATH, src_body));
-    add(tlv(type_t::VALUE, bytes_t(payload, std::byte{0xAB})));
+    if (!read) add(tlv(type_t::VALUE, bytes_t(payload, std::byte{0xAB})));
     return tlv(type_t::FWD, children, opt_t{.pl = true});
 }
 
@@ -187,9 +195,11 @@ struct point_t {
     graph_t g;
     fwd_router_t router{g};
     session_link_t link;
+    std::size_t payload;
     bytes_t request;
 
-    point_t(arm_t arm, std::size_t payload) : request(write_request(arm, payload)) {
+    point_t(arm_t arm, std::size_t payload)
+        : payload(payload), request(write_request(arm, payload)) {
         link.peer = arm == arm_t::FIELD_PEER;
         (void)router.attach_link(kLink, link);
         const auto v =
@@ -198,6 +208,8 @@ struct point_t {
         table.push_back(
             tr::graph::app_field_t{.name = "kp", .access = tr::graph::app_access_t::RW});
         (void)g.set_policy(v, {.app_fields = table});
+        // A read point reads a field that holds its payload.
+        if (arm == arm_t::FIELD_READ) (void)link.arrive(write_request(arm_t::FIELD, payload));
     }
 
     /** @brief Warm the node, then check one write answers as the arm says; false if not. */
@@ -212,8 +224,10 @@ struct point_t {
         const bool field = arm != arm_t::VALUE;
         const bool in_kp = g.read(tr::graph::path_t("/dev/ctl:settings.app.kp")).has_value();
         const bool in_value = g.read(tr::graph::path_t("/dev/ctl")).has_value();
-        return link.sends == want && (want == 0 || is_result(link.last)) && in_kp == field &&
-               in_value != field;
+        // A read's RESULT carries the value, so it is longer than the payload.
+        const bool carries = arm != arm_t::FIELD_READ || link.last.size() > payload;
+        return link.sends == want && (want == 0 || is_result(link.last)) && carries &&
+               in_kp == field && in_value != field;
     }
 };
 
@@ -268,7 +282,19 @@ void run_point(arm_t arm, std::size_t payload) {
 }  // namespace
 
 int main(int argc, char** argv) {
-    constexpr arm_t kArms[] = {arm_t::FIELD, arm_t::VALUE, arm_t::FIELD_NOACK, arm_t::FIELD_PEER};
+    constexpr arm_t kArms[] = {arm_t::FIELD, arm_t::VALUE, arm_t::FIELD_NOACK, arm_t::FIELD_PEER,
+                               arm_t::FIELD_READ};
+    constexpr std::size_t kSizes[] = {64U, 1024U, 4096U, 16384U};
+    if (argc == 2) {
+        const std::string_view name = argv[1];
+        for (const arm_t arm : kArms) {
+            if (name != arm_name(arm)) continue;
+            for (const std::size_t payload : kSizes) run_point(arm, payload);
+            return 0;
+        }
+        std::fprintf(stderr, "bench_field_write: unknown arm %s\n", name.data());
+        return 2;
+    }
     if (argc == 4) {
         const std::string_view name = argv[1];
         const std::size_t payload = std::strtoull(argv[2], nullptr, 10);
@@ -285,13 +311,14 @@ int main(int argc, char** argv) {
             return 0;
         }
         std::fprintf(stderr,
-                     "bench_field_write: unknown arm %s (field, value, field-noack, field-peer)\n",
+                     "bench_field_write: unknown arm %s (field, value, field-noack, field-peer, "
+                     "field-read)\n",
                      name.data());
         return 2;
     }
     std::printf(
         "# bench_field_write — one acknowledged field write, request in, ack out (#3284)\n");
-    for (const std::size_t payload : {64U, 1024U, 4096U, 16384U})
+    for (const std::size_t payload : kSizes)
         for (const arm_t arm : kArms) run_point(arm, payload);
     return 0;
 }
