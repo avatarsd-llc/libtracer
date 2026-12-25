@@ -19,9 +19,9 @@ CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
 # that example serves WebSocket, opts in to CONFIG_LIBTRACER_WS_SERVER and builds for all
 # four targets.
 
-# No socket link here either (#3093): this app runs in process and dials nothing, so it turns
-# off the link kinds it never uses, and the link I/O pool (CONFIG_LIBTRACER_LINK_IO_BYTES per
-# compiled kind, plus a WebSocket client frame) takes none of its arena.
+# No udp or tcp link here (#3093): this app runs in process and dials nothing, so the link I/O
+# pool (CONFIG_LIBTRACER_LINK_IO_BYTES per compiled kind) takes none of its arena for them.
 CONFIG_LIBTRACER_TRANSPORT_UDP=n
 CONFIG_LIBTRACER_TRANSPORT_TCP=n
-CONFIG_LIBTRACER_WS_CLIENT=n
+# The WebSocket client stays on: this is the one image built for every matrix target that compiles it.
+CONFIG_LIBTRACER_WS_CLIENT=y
