@@ -202,9 +202,11 @@ foreach(_libtracer_option LIBTRACER_TRANSPORT_TCP LIBTRACER_TRANSPORT_UDP LIBTRA
         set(_libtracer_socket_link ON)
     endif()
 endforeach()
+# The platform's private headers (the socket write, and the lwip-raw block's descriptor table,
+# which its wait adapter reads too), for every adapter it compiles.
+target_include_directories(libtracer_platform PRIVATE ${LIBTRACER_PLATFORM_PRIVATE_INCLUDE_DIRS})
 if(_libtracer_socket_link)
     target_sources(libtracer_platform PRIVATE ${LIBTRACER_PLATFORM_SOCKET_SOURCES})
-    target_include_directories(libtracer_platform PRIVATE ${LIBTRACER_PLATFORM_PRIVATE_INCLUDE_DIRS})
 endif()
 
 # The link modules (#3254): one folder under cpp/links/ and one target each, over links/common
@@ -536,6 +538,10 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR
         # build-test-lwip-unix); every other test of this build keeps the C library's.
         libtracer_lwip_unix_executable(seam_contract_test thread_id_test wait_module_test
                                        http_responder_test)
+    endif()
+    # The lwip-raw block's suites (#2149), where linux runs it on lwIP's Unix port with NO_SYS 1.
+    if(LIBTRACER_LINUX_LWIP_RAW)
+        add_subdirectory(${LIBTRACER_BLOCKS_DIR}/lwip-raw/tests ${CMAKE_CURRENT_BINARY_DIR}/lwip_raw_tests)
     endif()
     # The esp-idf platform's host suites (#3256): its chip TUs (the static FreeRTOS task, and the
     # twai module's TWAI link) compiled against host fakes of the IDF facilities they rest on.
