@@ -175,12 +175,15 @@ void test_ws_frames_arrive(tr::net::wait_module_t& wait) {
     using namespace std::chrono_literals;
     tr::testing::frame_sink_t at_server;
     tr::testing::frame_sink_t at_client;
+    // The receivers are held by reference, so they are declared before, and outlive, both links.
+    auto server_rx = [&](std::span<const std::byte> f) { at_server.push(f); };
+    auto client_rx = [&](std::span<const std::byte> f) { at_client.push(f); };
     tr::net::ws_server_transport_t server(0, tr::net::ws_server_config_t{.wait = &wait});
-    server.set_receiver([&](std::span<const std::byte> f) { at_server.push(f); });
+    server.set_receiver(server_rx);
     check(server.ok(), "the ws server listens on the module");
     tr::net::ws_client_transport_t client("127.0.0.1", server.local_port(),
                                           tr::net::ws_client_config_t{.wait = &wait});
-    client.set_receiver([&](std::span<const std::byte> f) { at_client.push(f); });
+    client.set_receiver(client_rx);
     check(client.ok() && client.start_receiving() && tr::testing::wait_until_up(client),
           "the ws client completed its handshake on the module");
     const auto peers = [&server] {
