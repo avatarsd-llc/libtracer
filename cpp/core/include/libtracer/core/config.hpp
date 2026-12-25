@@ -596,6 +596,29 @@ struct default_config_t {
     static constexpr std::size_t kThreadStackArenaBytes = 0;
 
     /**
+     * @brief Bytes of the static arena (@ref kArenaBytes) set aside as the LINK I/O pool behind
+     *        `tr::mem::io_source()` (#3093); 0 = none.
+     *
+     * `tr::mem::io_source()` is the default of every link's `link_memory_t::io` and of
+     * `transport_t::egress_source()`: the per-send blocks a link draws while a frame is in
+     * flight (a waiting frame's head block, a lane's ring, a gather table's overflow, a masked
+     * or sealed copy). A nonzero value carves that many bytes off the front of the arena into a
+     * recycling pool of its own, power-of-two classes from 64 B, so a burst of sends can never
+     * starve the value, table and net sub-pools, and the reverse. The arena keeps its size; the
+     * root gets the rest. A refused draw drops that one frame, counted in the link's
+     * `dropped_tx`, and the pool's `stats()` counts the refusal. At 0, `io_source()` is
+     * `tr::mem::net_source()`.
+     *
+     * Not read where @ref kSlabPool is `true` or @ref kArenaBytes is 0. Must leave the arena at
+     * least its smallest size class.
+     *
+     * The ESP-IDF component derives it from the link kinds the build compiles
+     * (`CONFIG_LIBTRACER_LINK_IO_BYTES` per kind). Override fragment:
+     * `static constexpr std::size_t kLinkIoBytes = 4096;`.
+     */
+    static constexpr std::size_t kLinkIoBytes = 0;
+
+    /**
      * @brief The slab the host slab pool draws for a class, in bytes: the smallest unit it asks
      *        the root for (#1777). A power of two.
      *
@@ -1661,6 +1684,8 @@ inline constexpr std::size_t kSlabClassCap = tr::graph::config_t::kSlabClassCap;
 inline constexpr std::size_t kArenaBytes = tr::graph::config_t::kArenaBytes;
 /** @brief @ref tr::graph::default_config_t::kThreadStackArenaBytes for this build (#2288). */
 inline constexpr std::size_t kThreadStackArenaBytes = tr::graph::config_t::kThreadStackArenaBytes;
+/** @brief @ref tr::graph::default_config_t::kLinkIoBytes for this build (#3093). */
+inline constexpr std::size_t kLinkIoBytes = tr::graph::config_t::kLinkIoBytes;
 /**
  * @brief Whether this build's default root is the platform heap (#2090): `kSlabPool` is
  *        `false` and `kArenaBytes` is 0, so no static arena is compiled and

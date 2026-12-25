@@ -510,6 +510,20 @@ class heap_backend_t final : public detail::heap_backend_base_t {
 [[nodiscard]] block_source_t& net_source() noexcept;
 
 /**
+ * @brief The default LINK I/O source (#3093): what a link's `link_memory_t::io` and its
+ *        `transport_t::egress_source()` draw from when the application injects none.
+ *
+ * On an MCU arena build with `config_t::kLinkIoBytes` set (the ESP-IDF component derives it
+ * from the link kinds it compiles, `CONFIG_LIBTRACER_LINK_IO_BYTES` each), a bounded,
+ * recycling pool over that many bytes carved off the front of the arena: a burst of sends
+ * cannot starve the value, table and net sub-pools, and a refused draw drops that one frame,
+ * counted in the link's `dropped_tx` and in this source's `stats().refused`. Without one,
+ * and on a host, it is @ref net_source. It lives for the process and is safe to release on
+ * any thread, as a frame's last reference may be dropped on any.
+ */
+[[nodiscard]] block_source_t& io_source() noexcept;
+
+/**
  * @brief The default THREAD-STACK source (#2288): where a link's `tr::static_thread_t` draws
  *        its stack and task block when the application injects no `link_memory_t::stack`.
  *

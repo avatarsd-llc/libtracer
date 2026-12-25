@@ -46,14 +46,17 @@ void register_builtin_transports(transport_vertex_t& vertex, mem::mem_backend_t*
 // The slim wiring PLUS the built-in transport-factory catalog entries (config `kind`
 // selectors) this build compiled in. Delegating to the slim ctor keeps the catalog wiring in
 // one place; the call below is the ONLY reference to register_builtin_transports, so it (and
-// the builtins) stay linked exactly when this ctor is reachable.
+// the builtins) stay linked exactly when this ctor is reachable. The factories take the
+// caller's `egress_src` as given, not the vertex's resolved store: a null one leaves each
+// link on its own default, `mem::io_source()` (#3093), while this vertex's tables and the link
+// objects stay on the net sub-pool.
 transport_vertex_t::transport_vertex_t(graph::graph_t& graph, fwd_router_t& router,
                                        std::string_view net_root, mem::mem_backend_t* rx_backend,
                                        mem::block_source_t* egress_src,
                                        const link_memory_t* link_memory, wait_module_t* wait)
     : transport_vertex_t(graph, router, net_root, rx_backend, slim_net, egress_src, link_memory,
                          wait) {
-    register_builtin_transports(*this, rx_backend_, egress_src_);
+    register_builtin_transports(*this, rx_backend_, egress_src);
 }
 
 }  // namespace tr::net

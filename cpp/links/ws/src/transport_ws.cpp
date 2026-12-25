@@ -775,16 +775,14 @@ ws_client_transport_t::ws_client_transport_t(std::string_view host, std::uint16_
     // Every masked frame this link sends is egress store (#1661, #2267): drawn from
     // `memory.io` per send, not from the process heap, and never kept past its write. The
     // egress opens below, with the upgrade request as its first frame.
-    : stream_endpoint_t(config.memory.io != nullptr ? *config.memory.io : mem::net_source(), false,
-                        config.wait),
+    : stream_endpoint_t(config.memory.io_or_default(), false, config.wait),
       backend_(config.memory.rx),
       recv_stack_(config.recv_stack),
       stack_src_(&config.memory.stack_or_default()) {
-    mem::block_source_t* const egress_src = config.memory.io;
     // Wire the BASE's egress store to the same one, before anything can send: the gather
     // temporary of `transport_t::send(iov)` and this class's masked frames are then one
     // store, not two. First statement on purpose, before anything can send.
-    if (egress_src != nullptr) set_egress_source(*egress_src);
+    set_egress_source(config.memory.io_or_default());
     max_frame_ = length_prefix_framer_t::configured_cap(config.max_frame);  // tighten-only (#1035)
     // One home for the resolution, shared with the accept side (#934): a dialled server is
     // no more trusted with our pre-auth memory than a peer that dialled us.

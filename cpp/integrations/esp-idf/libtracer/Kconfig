@@ -465,6 +465,39 @@ menu "libtracer"
 
             Binds tr::graph::config_t::kThreadStackArenaBytes.
 
+    config LIBTRACER_LINK_IO_BYTES
+        int "Link I/O pool: bytes per compiled link kind"
+        depends on !LIBTRACER_DEFAULT_ROOT_HEAP
+        range 0 65536
+        default 2048
+        help
+            Bytes the link I/O pool holds for each link kind this build
+            compiles (libtracer #3093): the udp, tcp, WebSocket client,
+            WebSocket server and CAN links each count once. The pool is that
+            many bytes carved off the front of the LIBTRACER_ARENA_BYTES arena,
+            so it adds no static RAM; the value, table and net sub-pools get
+            the rest. A build with no link compiles no pool.
+
+            It is the default of every link's link_memory_t::io and of its
+            egress store, tr::mem::io_source(): what a link draws while a frame
+            is in flight (a waiting frame's head block, a lane's ring, a
+            gather table's overflow, a WebSocket client's masked copy of the
+            frame, a Noise link's sealed copy) and a TWAI link's queues. It
+            recycles in power-of-two classes from 64 B, so a burst of sends
+            can never starve the value and table pools, and a full value pool
+            can never refuse a send.
+
+            A refused draw is reported, never silent: that one frame is
+            dropped, counted in the link's dropped_tx, and
+            tr::mem::io_source().stats() counts the refusal. A WebSocket
+            client sends each frame as one masked copy from here, so the pool
+            must hold the largest frame it sends. A link given its own
+            memory.io, or a transport vertex given an egress source, does not
+            draw here. 0 compiles no pool and puts link I/O back on the
+            arena's net sub-pool, unbounded but by the arena.
+
+            Binds tr::graph::config_t::kLinkIoBytes (per kind x kinds).
+
     config LIBTRACER_VERTEX_LOCK_STRIPES
         int "Vertex lock-stripe count"
         range 1 256

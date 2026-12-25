@@ -60,6 +60,26 @@ constexpr std::size_t kStackClasses[1] = {alignof(std::max_align_t)};
 alignas(
     64) constinit std::array<std::byte, kStackArena ? kThreadStackArenaBytes : 0> g_stack_region{};
 
+/** @brief The bytes carved off the front of the MCU arena for the link I/O pool (#3093): 0
+ *         where the build has no arena or sets none aside. */
+constexpr std::size_t kIoBytes = kMcuArena ? kLinkIoBytes : 0;
+
+static_assert(
+    kIoBytes == 0 || kIoBytes + graph::config_t::kSizeClasses[0] <= kArenaBytes,
+    "kLinkIoBytes leaves the arena its smallest size class: raise kArenaBytes "
+    "(CONFIG_LIBTRACER_ARENA_BYTES) or lower kLinkIoBytes (CONFIG_LIBTRACER_LINK_IO_BYTES)");
+
+/** @brief The link I/O pool's classes: powers of two from 64 B, so a frame of any length finds
+ *         a block it can reuse and the region is not split into a class per length. */
+constexpr std::array<std::size_t, 11> kIoClassTable = {64,   128,  256,   512,   1024, 2048,
+                                                       4096, 8192, 16384, 32768, 65536};
+
+/** @brief The rows of @ref kIoClassTable the I/O region can carve, at least one. */
+constexpr std::size_t kIoClasses = std::max<std::size_t>(
+    1, static_cast<std::size_t>(
+           std::upper_bound(kIoClassTable.begin(), kIoClassTable.end(), kIoBytes) -
+           kIoClassTable.begin()));
+
 }  // namespace
 
 namespace detail {
@@ -121,7 +141,7 @@ struct mcu_storage_t<true> {
     };
     /** @brief Constant-initializes the root. */
     constexpr mcu_storage_t() noexcept
-        : root_(std::span<std::byte>(g_mcu_region),
+        : root_(std::span<std::byte>(g_mcu_region).subspan(kIoBytes),
                 std::span<const std::size_t, kArenaClasses>(
                     std::data(graph::config_t::kSizeClasses), kArenaClasses),
                 std::span<void*, mcu_root_t::kHeads>(g_mcu_heads.data(), mcu_root_t::kHeads)) {}
@@ -173,6 +193,38 @@ struct stack_storage_t<true> {
 
 /** @brief The thread-stack pool, where the build has one. */
 constinit stack_storage_t<kStackArena> g_stack{};
+
+/** @brief The link I/O pool over the front @ref kIoBytes of the MCU arena's region (#3093),
+ *         constant-initialized and never destroyed, for the reason the roots are not. Empty
+ *         where the build sets none aside. */
+template <bool>
+struct io_storage_t {
+    /** @brief Unreachable on this build. */
+    [[noreturn]] block_source_t& pool() noexcept { std::abort(); }
+};
+
+/** @brief The build with a link I/O pool. */
+template <>
+struct io_storage_t<true> {
+    using pool_t = arena_pool_t<graph::guard_t, kIoClasses>;
+    arena_t<graph::guard_t> arena{std::span<std::byte>(detail::g_mcu_region).first(kIoBytes)};
+    std::array<void*, kIoClasses> heads{};
+    union {
+        pool_t pool_; /**< @brief The pool. */
+    };
+    constexpr io_storage_t() noexcept
+        : pool_("io", std::span<const std::size_t, kIoClasses>(kIoClassTable.data(), kIoClasses),
+                std::span<void*, kIoClasses>(heads), arena) {}
+    /** @brief Deliberately does not destroy the pool. */
+    ~io_storage_t() {}
+    io_storage_t(const io_storage_t&) = delete;
+    io_storage_t& operator=(const io_storage_t&) = delete;
+    /** @brief The pool. */
+    block_source_t& pool() noexcept { return pool_; }
+};
+
+/** @brief The link I/O pool, where the build has one. */
+constinit io_storage_t<kIoBytes != 0> g_io{};
 
 /** @brief Rows of the host size-class table. */
 constexpr std::size_t kClasses = host_pool_t::classes();
@@ -429,6 +481,14 @@ block_source_t& stack_source() noexcept {
         return g_stack.pool();
     } else {
         return default_root();
+    }
+}
+
+block_source_t& io_source() noexcept {
+    if constexpr (kIoBytes != 0) {
+        return g_io.pool();
+    } else {
+        return net_source();
     }
 }
 

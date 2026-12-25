@@ -298,8 +298,11 @@ class transport_vertex_t {
      *                   block from — the base `transport_t::send(iov)` temporary and the
      *                   `iov_table_t` overflow, both sized by the SENDING peer. Sizing it
      *                   is what bounds this node's egress allocation; exhaustion drops the
-     *                   frame and counts it, exactly as it already does. Default: the
-     *                   process net sub-pool (#1777). Must outlive every
+     *                   frame and counts it, exactly as it already does. Default
+     *                   (`nullptr`): each such link keeps its own default,
+     *                   `mem::io_source()`, the link I/O pool on a chip (#3093), while this
+     *                   vertex's tables and the link objects draw from the process net
+     *                   sub-pool (#1777). Must outlive every
      *                   owned transport, so this object AND the graph's next
      *                   `graph_t::collect()` after a removal (or the graph). A kind's own factory
      *                   registered later via @ref register_transport_type reaches the same
@@ -311,13 +314,14 @@ class transport_vertex_t {
      *                   links without writing a factory of its own. Its `rx` is not read:
      *                   @p rx_backend is the receive plane. A null `io` means @p egress_src,
      *                   a null `state` or `stack` that plane's process default. `io` is
-     *                   not null unless written so: its initialiser is the net pool, so
-     *                   `link_memory_t{.state = ..., .stack = ...}` moves those links'
-     *                   egress store from @p egress_src to the net pool, and only
+     *                   not null unless written so: its initialiser is `mem::io_source()`,
+     *                   so `link_memory_t{.state = ..., .stack = ...}` moves those links'
+     *                   egress store from @p egress_src to that source, and only
      *                   `.io = nullptr` keeps @p egress_src (#2612). `nullptr`
-     *                   (the default) changes nothing: those links draw from the net pool, as
-     *                   before. A link built by a factory that names its own memory keeps
-     *                   it. Read through @ref link_memory. The object and every source it
+     *                   (the default) changes nothing: those links draw their io from
+     *                   @p egress_src, or from `mem::io_source()` where that is null. A
+     *                   link built by a factory that names its own memory keeps it. Read
+     *                   through @ref link_memory. The object and every source it
      *                   names must outlive this vertex and the `graph_t::collect()` that
      *                   frees a removed link, as @p egress_src must.
      * @param wait       The node's wait module (#2147, ADR-0087): every link the built-in
@@ -474,7 +478,9 @@ class transport_vertex_t {
 
     /**
      * @brief This net plane's EGRESS store — the one the built-in factories wire into every
-     *        socket they construct (see the ctor's `egress_src`, #873 / ADR-0079).
+     *        socket they construct when the ctor was given one (see the ctor's `egress_src`,
+     *        #873 / ADR-0079); given none, the net sub-pool, and those sockets keep
+     *        `mem::io_source()` (#3093).
      *
      * Exposed so a factory registered through @ref register_transport_type (the out-of-tree
      * kinds — `quic`, `can`, an embedder's own) can hand the SAME store to the link it

@@ -185,12 +185,12 @@ template <class Dial, class Listen>
 /** @brief Register the built-in `udp` transport factory on @p vertex (needs transport_udp).
  *         @p egress_src is the ADR-0079 egress store — see `with_egress_source`. */
 void register_udp_transport(transport_vertex_t& vertex, mem::mem_backend_t* rx_backend,
-                            mem::block_source_t* egress_src = &mem::net_source());
+                            mem::block_source_t* egress_src = &mem::io_source());
 
 /** @brief Register the built-in `tcp` transport factory on @p vertex (needs transport_tcp).
  *         @p egress_src is the ADR-0079 egress store — see `with_egress_source`. */
 void register_tcp_transport(transport_vertex_t& vertex, mem::mem_backend_t* rx_backend,
-                            mem::block_source_t* egress_src = &mem::net_source());
+                            mem::block_source_t* egress_src = &mem::io_source());
 
 /** @brief What the `ws` kind parsed for one LISTEN connection, handed to its listen half. */
 struct ws_listen_args_t {
@@ -235,14 +235,14 @@ void register_ws_dial_transport(transport_vertex_t& vertex, mem::mem_backend_t* 
  * @param vertex     The transport vertex to register the catalog entries on.
  * @param rx_backend The ADR-0042 §2 receive-segment seam threaded to owning transports.
  * @param egress_src The ADR-0079 net-plane EGRESS store threaded to every socket these
- *                   factories construct — see `with_egress_source`. Default: the
- *                   process net sub-pool (#1777).
+ *                   factories construct — see `with_egress_source`. Default:
+ *                   `mem::io_source()`, the link I/O pool (#3093).
  *
  * Each register_*_transport also reads the vertex's node-wide link memory default
  * (`transport_vertex_t::link_memory`, #2574) and builds every link from it — see
  * `builtin_link_memory`.
  */
 void register_builtin_transports(transport_vertex_t& vertex, mem::mem_backend_t* rx_backend,
-                                 mem::block_source_t* egress_src = &mem::net_source());
+                                 mem::block_source_t* egress_src = &mem::io_source());
 
 }  // namespace tr::net
