@@ -1780,6 +1780,17 @@ if(UNIX)
     set_tests_properties(inline_sync PROPERTIES LABELS core)
 endif()
 
+# #2596 — on a single-executor build an await answers at once: graph_t::await and the
+# synchronous AWAIT arm of op_resolver_t (no await-defer sink) answer TIMEOUT on an unchanged
+# vertex instead of waiting. Skipped (77) under any other sync policy.
+if(LIBTRACER_NET_PLANE)
+    add_executable(inline_await_test inline_await_test.cpp)
+    target_link_libraries(inline_await_test PRIVATE libtracer_core)
+    libtracer_test_warnings(inline_await_test)
+    add_test(NAME inline_await COMMAND inline_await_test)
+    set_tests_properties(inline_await PROPERTIES LABELS core SKIP_RETURN_CODE 77)
+endif()
+
 if(LIBTRACER_TRANSPORT_TCP AND LIBTRACER_TRANSPORT_WS)
     # #2145 / #2310 — a dialer send takes no mutex: none to an idle peer, and none when the
     # record waits (the lane lock is a bit of the peer's own role byte). Counted by interposing pthread_mutex_lock; skips (77) under
@@ -2489,12 +2500,13 @@ function(libtracer_test_dir_properties)
 
     # #2596: the `threads` label, derived rather than listed. A test whose executable starts a
     # thread of its own (std::thread, std::jthread, std::async, tr::static_thread_t, a loopback
-    # channel's thread, pthread_create), in a source or in a test header one of its sources
-    # includes, is labelled, so the sync=inline leg of core-ci deselects it with `-LE threads`:
-    # under a policy whose locks are no-ops, a second thread is a data race, not a test. Found
-    # by name, `<test>_test` or `<test>_runner`, as the noise suites below are. A threaded test
-    # this misses reds that leg (its wait stops) rather than passing silently.
-    set(_lt_thread_re "std::(thread|jthread|async)[^:_a-z]|static_thread_t|loopback_|pthread_create")
+    # channel's thread, pthread_create), in a source or in any test header its sources reach
+    # through quoted includes, transitively, is labelled, so the sync=inline leg of core-ci
+    # deselects it with `-LE threads`: under a policy whose locks are no-ops, a second thread is
+    # a data race, not a test. Found by name, `<test>_test` or `<test>_runner`, as the noise
+    # suites below are. It is a text scan: a thread started some other way is missed, and the
+    # leg catches such a test only if it reaches a wait that stops (a race with no wait can pass).
+    set(_lt_thread_re "std::(thread|jthread|async)([^:_a-z]|$)|static_thread_t|loopback_|pthread_create")
     get_property(_lt_tests DIRECTORY PROPERTY TESTS)
     foreach(_test IN LISTS _lt_tests)
         foreach(_target IN ITEMS ${_test}_test ${_test}_runner)
@@ -2503,32 +2515,36 @@ function(libtracer_test_dir_properties)
             endif()
             get_target_property(_srcs ${_target} SOURCES)
             get_target_property(_dir ${_target} SOURCE_DIR)
-            set(_files "")
+            set(_todo "")
             foreach(_src IN LISTS _srcs)
                 if(NOT IS_ABSOLUTE "${_src}")
                     set(_src "${_dir}/${_src}")
                 endif()
-                if(NOT EXISTS "${_src}")
+                list(APPEND _todo "${_src}")
+            endforeach()
+            set(_seen "")
+            while(_todo)
+                list(POP_FRONT _todo _file)
+                if(_file IN_LIST _seen OR NOT EXISTS "${_file}")
                     continue()
                 endif()
-                list(APPEND _files "${_src}")
-                file(STRINGS "${_src}" _incs REGEX "^#include \"[^\"]+\"")
-                foreach(_inc IN LISTS _incs)
-                    string(REGEX REPLACE "^#include \"([^\"]+)\".*" "\\1" _inc "${_inc}")
-                    foreach(_base IN ITEMS "${_dir}" "${PROJECT_SOURCE_DIR}/tests")
-                        if(EXISTS "${_base}/${_inc}")
-                            list(APPEND _files "${_base}/${_inc}")
-                        endif()
-                    endforeach()
-                endforeach()
-            endforeach()
-            foreach(_file IN LISTS _files)
+                list(APPEND _seen "${_file}")
                 file(STRINGS "${_file}" _hits REGEX "${_lt_thread_re}" LIMIT_COUNT 1)
                 if(_hits)
                     set_property(TEST ${_test} APPEND PROPERTY LABELS threads)
                     break()
                 endif()
-            endforeach()
+                file(STRINGS "${_file}" _incs REGEX "^#include \"[^\"]+\"")
+                get_filename_component(_here "${_file}" DIRECTORY)
+                foreach(_inc IN LISTS _incs)
+                    string(REGEX REPLACE "^#include \"([^\"]+)\".*" "\\1" _inc "${_inc}")
+                    foreach(_base IN ITEMS "${_here}" "${_dir}" "${PROJECT_SOURCE_DIR}/tests")
+                        if(EXISTS "${_base}/${_inc}")
+                            list(APPEND _todo "${_base}/${_inc}")
+                        endif()
+                    endforeach()
+                endforeach()
+            endwhile()
         endforeach()
     endforeach()
 

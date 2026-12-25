@@ -91,15 +91,22 @@ struct my_config_t : default_config_t {
 };
 ```
 
-Its locks are empty types whose operations compile away. A condition wait whose predicate is
-false, which no other context could ever make true, stops the program instead of returning.
-The policy declares `kSingleExecutor`, which core reads as `tr::kSingleExecutor`. With it, the
-park table may have no stripes, and a socket link given no wait module is refused instead of
-running a thread of its own (`tr::net::kLinkThreads` is false). On ESP-IDF,
+Its locks are empty types whose operations compile away. Core's drain and contention waits
+find their predicate already true on one executor; one whose predicate is false, which no other
+context could ever make true, stops the program instead of returning. Core's data wait,
+`graph_t::await`, does not wait on such a build: an unchanged vertex answers `TIMEOUT` at
+once, and so does the synchronous AWAIT of an `op_resolver_t` with no await-defer sink. A
+router defers its AWAITs, as on any build. The policy declares `kSingleExecutor`, which core
+reads as `tr::kSingleExecutor`. With it, the park table may have no stripes, and a socket link
+given no wait module is refused instead of running a thread of its own (`tr::net::kLinkThreads`
+is false): a built-in factory answers `TYPE_MISMATCH` for it. On ESP-IDF,
 `CONFIG_LIBTRACER_INLINE_SYNC` binds it. The `sync=inline` leg of core-ci builds the whole tree
 under it and runs the core suite's single-threaded tests (`ctest -L core -LE threads`).
 
-The thread-identity checks need no change under one executor: the control-plane re-entry
+The CAN link's lap fence (`transport_can.cpp`, a wait with no predicate while frames are in
+flight) is reached on one executor only by a send re-entered during a send, which deadlocked
+before; the CAN and TWAI receive threads are contexts of their own and are not single-executor
+capable. The thread-identity checks need no change under one executor: the control-plane re-entry
 stamps of `transport_vertex_t` and the self-heal driver seat still tell the one context
 re-entering from the one that is not, and the per-thread records (the QSBR participant cell,
 the LKV participant, the value cache) are one record, whose grace-period rule holds with one

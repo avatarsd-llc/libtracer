@@ -29,10 +29,12 @@
  * ```
  *
  * A condition wait on one executor cannot be ended by anyone else: if its predicate is false,
- * no other context exists to make it true, so the wait would block forever. Every core wait
- * is a drain or a contention wait, and on one executor both find their predicate already
- * true; a false one is a bug, and @ref inline_condvar_t stops there in every build type
- * rather than return with the predicate still false.
+ * no other context exists to make it true, so the wait would block forever. Core's drain and
+ * contention waits find their predicate already true on one executor, so a false one is a bug,
+ * and @ref tr::inline_condvar_t stops there in every build type rather than return with the
+ * predicate still false. Core's one data wait, `graph_t::await` (and the synchronous AWAIT
+ * of an `op_resolver_t` with no await-defer sink, which calls it), does not wait on such a
+ * build: an unchanged vertex answers `TIMEOUT` at once.
  *
  * The policy declares `kSingleExecutor`, which `libtracer/core/sync.hpp` reads as
  * `tr::kSingleExecutor`: it lets the park table have no stripes (`kParkStripes = 0`) and turns

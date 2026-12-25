@@ -503,8 +503,9 @@ menu "libtracer"
             Bind tr::inline_sync_t as the blocking primitives (libtracer
             #2596) instead of tr::esp::static_sync_t. Every mutex, shared
             mutex and condition variable libtracer holds becomes an empty
-            type whose operations compile away, and a condition wait whose
-            predicate is false stops the program (assert, then abort).
+            type whose operations compile away. A drain or contention wait
+            whose predicate is false stops the program (assert, then abort),
+            and graph_t::await answers TIMEOUT at once instead of waiting.
 
             Only for a build where ONE task runs all libtracer work: that
             task drives the wait module and delivery runs inline. Any second
