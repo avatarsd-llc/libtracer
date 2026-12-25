@@ -469,6 +469,15 @@ class egress_frame_t {
     [[no_unique_address]] detail::egress_chain_t<kEgressChunked> chunks_{};
 };
 
+// The frame header: on a build without kEgressChunked (a host) the size it had before #3093,
+// 8 B + 3 pointers, so a host frame carries nothing for the chain; with it, one pointer more.
+// The ESP-IDF component sizes the WebSocket client's pool share from the chained header and the
+// chunk header (cpp/integrations/esp-idf/libtracer/CMakeLists.txt, #3093): keep them in step.
+static_assert(sizeof(egress_frame_t) == 8 + (kEgressChunked ? 4 : 3) * sizeof(void*),
+              "the frame header is 8 B + 3 pointers, plus the chain's pointer where chained");
+static_assert(sizeof(detail::egress_chunk_t) == 2 * sizeof(void*),
+              "the ESP-IDF pool derivation assumes a 2-pointer chunk header");
+
 /** @brief How one write turn on one frame ended — the link's write callback answers this. */
 struct egress_step_t {
     std::size_t moved = 0; /**< @brief Bytes this turn put on the wire. */

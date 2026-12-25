@@ -1215,7 +1215,7 @@ struct default_config_t {
      * the link's `memory.io` while it is in flight. On a chip that is the link I/O pool, and the
      * ESP-IDF component adds the whole 2 KiB blocks one frame of this size takes to the pool on an
      * image that compiles the
-     * client (`CONFIG_LIBTRACER_WS_CLIENT_MAX_FRAME`, default 4096). It sends nothing on the
+     * client (`CONFIG_LIBTRACER_WS_CLIENT_MAX_FRAME`, default 4056). It sends nothing on the
      * wire and changes no receive cap.
      *
      * **Default: unbounded**, so a host build sends what it did before. Override fragment:

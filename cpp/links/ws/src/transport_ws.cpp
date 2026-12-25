@@ -909,6 +909,18 @@ void ws_client_transport_t::send(std::span<const std::span<const std::byte>> hea
     send_masked(std::span<const std::span<const std::byte>>(parts.data(), n), lane);
 }
 
+// The ESP-IDF default client bound, CONFIG_LIBTRACER_WS_CLIENT_MAX_FRAME = 4056 (#3093), is the
+// largest payload whose masked frame fills exactly two 2 KiB blocks on a 32-bit chip, the
+// share its CMake derivation gives it.
+static_assert(!kEgressChunked || kEgressBlockBytes != 2048 || sizeof(void*) != 4 ||
+                  (ws::detail::client_frame_bytes(4056) <= 2 * kEgressBlockBytes -
+                                                               sizeof(egress_frame_t) -
+                                                               sizeof(detail::egress_chunk_t) &&
+                   ws::detail::client_frame_bytes(4057) > 2 * kEgressBlockBytes -
+                                                              sizeof(egress_frame_t) -
+                                                              sizeof(detail::egress_chunk_t)),
+              "4056 is the largest client payload that fills exactly two blocks");
+
 void ws_client_transport_t::send_masked(std::span<const std::span<const std::byte>> frame,
                                         const graph::delivery_lane_t& lane) {
     // One MASKED record per frame, through the link's egress (ADR-0087 §2). A client frame

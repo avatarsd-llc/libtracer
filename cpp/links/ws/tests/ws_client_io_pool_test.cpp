@@ -14,6 +14,8 @@
  *    link's `memory.io`, and counted in `dropped_tx`;
  *  - a frame at the bound is drawn as three whole blocks of one size, sent as one gather and
  *    received whole;
+ *  - a chained frame gathers its blocks in order, a write resumed at any offset (across a block
+ *    boundary too) starts at that byte, and its last release returns every block;
  *  - a chained frame whose source refuses a block part-way returns every block it drew.
  */
 
@@ -21,6 +23,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdio>
+#include <mutex>
 #include <new>
 #include <span>
 #include <thread>
@@ -66,15 +69,61 @@ class counting_source_t final : public tr::mem::block_source_t {
     std::atomic<int> refuse_after{1 << 30}; /**< @brief Draws still served. */
 };
 
-/** @brief What the server received: each frame's size. */
+/** @brief Byte @p i of the test pattern: no period that a block boundary could hide. */
+[[nodiscard]] std::byte pattern(std::size_t i) {
+    return static_cast<std::byte>((i * 7u + i / 251u) & 0xFFu);
+}
+
+/** @brief What the server received: the last frame's bytes, and how many frames. */
 struct sink_t {
+    std::mutex m;                       /**< @brief Guards @ref last. */
+    std::vector<std::byte> last;        /**< @brief The last frame. */
     std::atomic<std::size_t> frames{0}; /**< @brief Frames received. */
-    std::atomic<std::size_t> last{0};   /**< @brief The last one's size. */
     void operator()(std::span<const std::byte> f) {
-        last.store(f.size());
+        {
+            const std::lock_guard<std::mutex> lock(m);
+            last.assign(f.begin(), f.end());
+        }
         frames.fetch_add(1);
     }
 };
+
+/** @brief The bytes a frame's spans from @p off gather, in order. */
+[[nodiscard]] std::vector<std::byte> gather(const egress_frame_t& f, std::size_t off) {
+    std::vector<std::span<const std::byte>> spans(f.span_count());
+    std::vector<std::byte> out;
+    for (std::size_t i = 0, k = f.spans_from(off, spans.data()); i < k; ++i)
+        out.insert(out.end(), spans[i].begin(), spans[i].end());
+    return out;
+}
+
+/** @brief A chained frame gathers in order, resumes at any offset and returns every block. */
+void chain_order_and_resume() {
+    counting_source_t src;
+    constexpr std::size_t kBytes = 5000;
+    egress_frame_t* const f =
+        egress_frame_t::make_chunked(src, kBytes, [](std::span<std::byte> out, std::size_t at) {
+            for (std::size_t i = 0; i < out.size(); ++i) out[i] = pattern(at + i);
+        });
+    check(f != nullptr && src.draws.load() == 3 && f->span_count() == 3 && f->size() == kBytes,
+          "chain: 5,000 bytes take three whole blocks, one span each");
+    if (f == nullptr) return;
+    // The first block holds kFirst bytes and the second kFirst + kSecond: resume on, before and
+    // after each boundary, and at the ends.
+    constexpr std::size_t kFirst = kEgressBlockBytes - sizeof(egress_frame_t);
+    constexpr std::size_t kSecond = kEgressBlockBytes - sizeof(tr::net::detail::egress_chunk_t);
+    bool ok = true;
+    for (const std::size_t off : {std::size_t{0}, kFirst - 1, kFirst, kFirst + 1,
+                                  kFirst + kSecond - 1, kFirst + kSecond, kBytes - 1}) {
+        const std::vector<std::byte> got = gather(*f, off);
+        bool same = got.size() == kBytes - off;
+        for (std::size_t i = 0; same && i < got.size(); ++i) same = got[i] == pattern(off + i);
+        ok = ok && same;
+    }
+    check(ok, "chain: the gather is in order, and a resumed write starts at its byte");
+    egress_frame_t::release(f);
+    check(src.live.load() == 0, "chain: the last release returns every block");
+}
 
 /** @brief Poll @p done for up to 10 s. */
 template <class Done>
@@ -101,6 +150,7 @@ void refused_part_way() {
 
 int main() {
     std::printf("ws client on a chip-shaped build (#3093), kWsClientMaxFrame = %zu:\n", kBound);
+    chain_order_and_resume();
     refused_part_way();
     counting_source_t io;  // outlives the client
     sink_t sink;
@@ -122,11 +172,17 @@ int main() {
     check(client.drop_stats().dropped_tx == dropped0 + 1, "over the bound: dropped_tx counts it");
 
     const int whole0 = io.whole.load();
-    const std::vector<std::byte> at(kBound, std::byte{0xA5});
+    std::vector<std::byte> at(kBound);
+    for (std::size_t i = 0; i < at.size(); ++i) at[i] = pattern(i);
     client.send(at);
     check(io.whole.load() - whole0 == 3, "at the bound: three whole blocks, one class");
-    check(eventually([&] { return sink.frames.load() == 1; }) && sink.last.load() == kBound,
-          "at the bound: the server receives it whole, and only it");
+    const bool one = eventually([&] { return sink.frames.load() == 1; });
+    bool same = false;
+    {
+        const std::lock_guard<std::mutex> lock(sink.m);
+        same = sink.last == at;
+    }
+    check(one && same, "at the bound: the server receives its bytes whole, and only it");
     check(client.drop_stats().dropped_tx == dropped0 + 1, "at the bound: nothing more is dropped");
     return tr::testing::summary("ws_client_io_pool");
 }

@@ -326,8 +326,11 @@ math(EXPR LIBTRACER_LINK_IO_BYTES "${LIBTRACER_LINK_IO_KINDS} * ${LIBTRACER_LINK
 # The WebSocket client's largest frame (#3093). A frame it sends is one masked copy in the pool,
 # laid out in whole 2 KiB blocks (tr::net::kEgressBlockBytes, one class, so frames of any length
 # reuse the same blocks), so an image that compiles the client adds the blocks one frame of
-# WS_CLIENT_MAX_FRAME takes: the first holds 2,048 - 32 bytes, each further one 2,048 - 16
-# (headroom above rv32's 24 and 8 B block headers), and the frame is its payload plus 14 B.
+# WS_CLIENT_MAX_FRAME takes. The first block holds 2,048 B less the frame header
+# (egress_frame_t, 8 + 4 pointers) and each further one 2,048 B less a chunk header
+# (egress_chunk_t, 2 pointers); egress.hpp asserts both sizes. The frame is the payload plus
+# its RFC 6455 client header: 2 B, 2 more from 126 B, 8 more past 65,535 B, then the 4 B mask.
+# On a 32-bit chip the default 4,056 B fills exactly two blocks (transport_ws.cpp asserts it).
 # Defined only on an image with the client; without one (or in the early pass) unbounded.
 if(DEFINED CONFIG_LIBTRACER_WS_CLIENT_MAX_FRAME)
     set(LIBTRACER_WS_CLIENT_MAX_FRAME ${CONFIG_LIBTRACER_WS_CLIENT_MAX_FRAME})
@@ -335,11 +338,23 @@ else()
     set(LIBTRACER_WS_CLIENT_MAX_FRAME SIZE_MAX)
 endif()
 if(CONFIG_LIBTRACER_WS_CLIENT AND LIBTRACER_LINK_IO_PER_KIND GREATER 0)
-    math(EXPR LIBTRACER_WSC_REST "${LIBTRACER_WS_CLIENT_MAX_FRAME} + 14 - (2048 - 32)")
+    if(CMAKE_SIZEOF_VOID_P)
+        set(LIBTRACER_WSC_PTR ${CMAKE_SIZEOF_VOID_P})
+    else()
+        set(LIBTRACER_WSC_PTR 4)
+    endif()
+    if(LIBTRACER_WS_CLIENT_MAX_FRAME LESS 126)
+        set(LIBTRACER_WSC_HEADER 6)
+    elseif(LIBTRACER_WS_CLIENT_MAX_FRAME LESS 65536)
+        set(LIBTRACER_WSC_HEADER 8)
+    else()
+        set(LIBTRACER_WSC_HEADER 14)
+    endif()
+    math(EXPR LIBTRACER_WSC_REST "${LIBTRACER_WS_CLIENT_MAX_FRAME} + ${LIBTRACER_WSC_HEADER} - (2048 - (8 + 4 * ${LIBTRACER_WSC_PTR}))")
     set(LIBTRACER_WSC_BLOCKS 1)
     while(LIBTRACER_WSC_REST GREATER 0)
         math(EXPR LIBTRACER_WSC_BLOCKS "${LIBTRACER_WSC_BLOCKS} + 1")
-        math(EXPR LIBTRACER_WSC_REST "${LIBTRACER_WSC_REST} - (2048 - 16)")
+        math(EXPR LIBTRACER_WSC_REST "${LIBTRACER_WSC_REST} - (2048 - 2 * ${LIBTRACER_WSC_PTR})")
     endwhile()
     math(EXPR LIBTRACER_LINK_IO_BYTES
          "${LIBTRACER_LINK_IO_BYTES} + ${LIBTRACER_WSC_BLOCKS} * 2048")
