@@ -261,7 +261,7 @@ class posix_endpoint_t {
      * @retval false The private module or its thread was refused, or the link was given no
      *         module on a build without link threads (`%tr::net::kLinkThreads`: the lwIP
      *         adapter's, #2148, or a single-executor build's, #2596): nothing waits. The caller
-     * MUST report it, by leaving the link inert (`ok()` false) or bringing it down.
+     *         MUST report it, by leaving the link inert (`ok()` false) or bringing it down.
      */
     [[nodiscard]] bool start(std::size_t stack_size, mem::block_source_t& src);
 
