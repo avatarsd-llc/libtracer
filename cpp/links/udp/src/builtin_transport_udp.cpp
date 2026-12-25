@@ -63,7 +63,7 @@ void register_udp_transport(transport_vertex_t& vertex, mem::mem_backend_t* rx_b
                 return make_checked<udp_transport_t>(src, dial ? std::uint16_t{0} : s.port, s.addr,
                                                      dial ? s.port : std::uint16_t{0}, config);
             };
-            auto link = dial_or_listen(s, build, build);
+            auto link = dial_or_listen(s, wait, build, build);
             // The ADR-0079 egress store, wired before the link is handed to the router
             // (#873).
             return with_egress_source(std::move(link), egress);

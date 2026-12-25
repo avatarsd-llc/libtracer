@@ -309,7 +309,7 @@ on:
       config:
         description: 'Focused leg: preset under cpp/core/tests/presets (default = acl_full=OFF, single_writer_slot_t)'
         type: choice
-        options: [default, wide, narrow, acl-full, hazard-slot, heap-root, reclaim-strict, lwip-unix]
+        options: [default, wide, narrow, acl-full, hazard-slot, heap-root, reclaim-strict, lwip-unix, inline]
         default: default
       sanitizer:
         description: 'Focused leg: none (RelWithDebInfo), asan (ASan+UBSan) or tsan'
@@ -456,9 +456,10 @@ jobs:
           hazard='{"acl_full":"OFF","lkv_slot":"hazard_slot_t","preset":"hazard-slot"}'
           heap='{"acl_full":"OFF","lkv_slot":"single_writer_slot_t","root":"heap","preset":"heap-root"}'
           strict='{"acl_full":"OFF","lkv_slot":"single_writer_slot_t","reclaim":"strict","preset":"reclaim-strict"}'
+          inline='{"acl_full":"OFF","lkv_slot":"single_writer_slot_t","sync":"inline","preset":"inline","ctest_args":"-L core -LE threads"}'
           san_single='{"acl_full":"OFF","lkv_slot":"single_writer_slot_t","preset":""}'
           if [ "$NIGHTLY" = true ]; then
-            variant_legs="[$wide,$narrow,$acl,$hazard,$heap,$strict]"
+            variant_legs="[$wide,$narrow,$acl,$hazard,$heap,$strict,$inline]"
             sanitizer_legs="[$san_single,$wide,$hazard]"
           else
             variant_legs="[$wide,$narrow]"
@@ -675,8 +676,11 @@ jobs:
         # every other leg compiles it; `reclaim_strict_t` is the one opt-out (NARROW bare metal,
         # no preemption and no second core), and a seam whose other member nothing builds has
         # already rotted. `reclaim_test` follows the binding by `if constexpr`.
+        # The nightly also adds sync=inline (#2596, presets/inline): the single-executor
+        # policy `tr::inline_sync_t` with no park table, the whole tree built under it and the
+        # core suite's single-threaded tests run (`ctest_args`).
         include: ${{ fromJSON(needs.changes.outputs.variant_legs) }}
-    name: build-test (acl_full=${{ matrix.acl_full }}, slot=${{ matrix.lkv_slot }})${{ matrix.root && format(' root={0}', matrix.root) || '' }}${{ matrix.reclaim && format(' reclaim={0}', matrix.reclaim) || '' }}
+    name: build-test (acl_full=${{ matrix.acl_full }}, slot=${{ matrix.lkv_slot }})${{ matrix.root && format(' root={0}', matrix.root) || '' }}${{ matrix.reclaim && format(' reclaim={0}', matrix.reclaim) || '' }}${{ matrix.sync && format(' sync={0}', matrix.sync) || '' }}
     env:
       # Build on the runner user's disk, not the shared work tmpfs (#2983, BUILD ON DISK
       # in core-ci.yml's header). Self-hosted route only; elsewhere the flag is empty and
@@ -758,14 +762,16 @@ jobs:
           LT_EXPECT_DEFAULT_ROOT: ${{ matrix.root == 'heap' && 'heap' || 'slab_pool' }}
         # One fragment per leg: a combined leg's preset binds every setting its name carries,
         # and config_binding_test (the `this build binds:` line in the ctest output) checks
-        # each against the LT_EXPECT_* above.
+        # each against the LT_EXPECT_* above. `ctest_args` narrows a leg's run: the
+        # sync=inline leg (#2596) builds the whole tree under the single-executor policy and
+        # runs the core suite's single-threaded tests, `-L core -LE threads`.
         run: |
           preset="-I$PWD/cpp/core/tests/presets/${{ matrix.preset }}"
           echo "preset: $preset"
           cat "cpp/core/tests/presets/${{ matrix.preset }}/libtracer/config_override.hpp"
           cmake -S cpp/core -B cpp/core/build -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_CXX_FLAGS="$preset"
           cmake --build cpp/core/build --parallel "$BUILD_JOBS"
-          ctest --test-dir cpp/core/build --output-on-failure
+          ctest --test-dir cpp/core/build --output-on-failure ${{ matrix.ctest_args }}
           # The binding this whole suite ran under, printed (the full run hides passing output).
           ctest --test-dir cpp/core/build -R '^config_binding$' -V
       - name: Compiler cache statistics (this job)

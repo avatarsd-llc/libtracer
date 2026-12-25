@@ -100,9 +100,10 @@ using listed_member_t = std::conditional_t<Listed, T, unlisted_t<T>>;
  * link waits on the node's module, driven by the application's task, and a link given none is
  * refused: a chip spends no task stack on a link. The fallback is the adapter's policy, so it
  * follows the adapter's own binding, `%tr::net::kListedWaitSources`, and needs no knob of its
- * own.
+ * own. False on a single-executor build too (`%tr::kSingleExecutor`, #2596): a link's own thread
+ * would be a second executor beside the one the build's no-op locks rely on.
  */
-inline constexpr bool kLinkThreads = !kListedWaitSources;
+inline constexpr bool kLinkThreads = !kListedWaitSources && !::tr::kSingleExecutor;
 
 /** @brief The readiness bits a @ref tr::net::wait_source_t callback is handed. */
 enum class ready_t : std::uint8_t {
