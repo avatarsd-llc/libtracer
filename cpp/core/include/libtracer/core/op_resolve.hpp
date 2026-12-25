@@ -583,6 +583,22 @@ class op_resolver_t {
         await_defer_ctx_ = ctx;
     }
 
+    /**
+     * @brief Derive the operation's ACL subject from @p inbound — the ONE place the split
+     *        between *where it arrived* and *who sent it* is collapsed back to a token.
+     *
+     * Shared by both `resolve` overloads so the two tiers cannot drift (ADR-0053 §7's rule
+     * for the walk, applied to its caller context), and by a forwarder's door gate, so a
+     * hop judges the same principal the terminus does (#3347). Every guard below
+     * degrades to `inbound.link`, which is what the resolver has always used.
+     */
+    [[nodiscard]] std::string_view subject_for(const inbound_ref_t& inbound,
+                                               std::span<char> scratch) const {
+        if (subject_fn_ == nullptr || !inbound.peer.valid()) return inbound.link;
+        const std::string_view s = subject_fn_(subject_ctx_, inbound, scratch);
+        return s.empty() ? inbound.link : s;
+    }
+
    private:
     graph_t& graph_;
     mem::mem_backend_t* flat_ = &mem::heap_backend();    // rope-tier terminus flattens (#766)
@@ -623,21 +639,6 @@ class op_resolver_t {
     [[nodiscard]] await_defer_seam_t await_defer_seam(bool* deferred) const noexcept {
         return await_defer_seam_t{
             .fn = await_defer_fn_, .ctx = await_defer_ctx_, .deferred = deferred};
-    }
-
-    /**
-     * @brief Derive the operation's ACL subject from @p inbound — the ONE place the split
-     *        between *where it arrived* and *who sent it* is collapsed back to a token.
-     *
-     * Shared by both `resolve` overloads so the two tiers cannot drift (ADR-0053 §7's rule
-     * for the walk, applied to its caller context). Every guard below degrades to
-     * `inbound.link`, which is what the resolver has always used.
-     */
-    [[nodiscard]] std::string_view subject_for(const inbound_ref_t& inbound,
-                                               std::span<char> scratch) const {
-        if (subject_fn_ == nullptr || !inbound.peer.valid()) return inbound.link;
-        const std::string_view s = subject_fn_(subject_ctx_, inbound, scratch);
-        return s.empty() ? inbound.link : s;
     }
 };
 
