@@ -119,13 +119,14 @@ int injected_write_errno() {
 }
 
 /** @brief One nonblocking write attempt through the #948 injection seam, with the socket
- *         layer's flags (`socket_send.hpp`, #3127). */
-ssize_t send_gather(int fd, const msghdr& msg) {
+ *         layer's flags (`socket_send.hpp`, #3127) and @p pin, the owner of the bytes when
+ *         the build sends by reference (#3353). */
+ssize_t send_gather(int fd, const msghdr& msg, const detail::send_pin_t* pin) {
     if (const int fake = injected_write_errno(); fake != 0) {
         errno = fake;
         return -1;
     }
-    return detail::socket_send(fd, msg);
+    return detail::socket_send(fd, msg, pin);
 }
 
 }  // namespace
@@ -268,7 +269,15 @@ write_result_t stream_endpoint_t::write_all(int fd, std::span<const std::byte> b
     return write_all_iov(fd, std::span<const ::iovec>(&v, bytes.empty() ? 0 : 1));
 }
 
-write_result_t stream_endpoint_t::write_all_iov(int fd, std::span<const ::iovec> vec) {
+namespace {
+/**
+ * @brief @ref stream_endpoint_t::write_all_iov , with @p pin , the owner of @p vec 's bytes
+ *        when the build sends by reference (#3353), or null.
+ *
+ * Each call hands the socket layer the pin as the rest of the record sees it: the framing
+ * bytes still to copy, and whether the call starts the frame.
+ */
+write_result_t write_iov(int fd, std::span<const ::iovec> vec, const detail::send_pin_t* pin) {
     if (fd < 0) return {write_outcome_t::GONE, 0};
     std::size_t moved = 0;  // bytes of this record on the socket
     std::size_t i = 0;      // the first entry not yet fully written
@@ -292,7 +301,12 @@ write_result_t stream_endpoint_t::write_all_iov(int fd, std::span<const ::iovec>
         }
         // Nonblocking (#2252): a full socket refuses the call at once, so no caller waits on
         // a peer that stopped reading.
-        const ssize_t n = send_gather(fd, msg);
+        detail::send_pin_t part{};
+        if (pin != nullptr) {
+            part = *pin;
+            part.first = pin->first && moved == 0;  // a frame part-written is never skipped
+        }
+        const ssize_t n = send_gather(fd, msg, pin != nullptr ? &part : nullptr);
         if (n <= 0) {
             const write_fault_t fault = classify_write_fault(n);
             if (fault == write_fault_t::STALLED) return {write_outcome_t::STALLED, moved};
@@ -313,6 +327,11 @@ write_result_t stream_endpoint_t::write_all_iov(int fd, std::span<const ::iovec>
         }
     }
     return {write_outcome_t::COMPLETE, moved};
+}
+}  // namespace
+
+write_result_t stream_endpoint_t::write_all_iov(int fd, std::span<const ::iovec> vec) {
+    return write_iov(fd, vec, nullptr);
 }
 
 namespace {
@@ -364,8 +383,19 @@ peer_handle_t parse_session_name(std::string_view name) noexcept {
 }
 }  // namespace
 
-egress_step_t stream_endpoint_t::write_gather(int fd, std::span<const ::iovec> vec) {
-    return step_of(write_all_iov(fd, vec));
+egress_step_t stream_endpoint_t::write_gather(int fd, std::span<const ::iovec> vec,
+                                              function_ref_t<egress_frame_t*()> frame) {
+    if constexpr (detail::kSendByRefMin != SIZE_MAX) {
+        // By reference (#3353): a large record goes from the shared frame, which the socket
+        // layer can keep until the peer acknowledges it; a frame refused falls back to the copy.
+        std::size_t bytes = 0;
+        for (const ::iovec& v : vec) bytes += v.iov_len;
+        if (bytes >= detail::kSendByRefMin)
+            if (const egress_frame_t* const f = frame()) return write_frame(fd, *f, 0);
+    } else {
+        (void)frame;
+    }
+    return step_of(write_iov(fd, vec, nullptr));
 }
 
 egress_step_t stream_endpoint_t::write_frame(int fd, const egress_frame_t& f, std::size_t off) {
@@ -377,7 +407,23 @@ egress_step_t stream_endpoint_t::write_frame(int fd, const egress_frame_t& f, st
     // Refused before a byte moved: a shed frame, never a desync (off == 0), or a condemned
     // peer when the frame was already part-written.
     if (vec == nullptr) return {0, false, true};
-    return write_gather(fd, std::span<const ::iovec>(vec, f.spans_from(off, vec)));
+    const std::span<const ::iovec> rec(vec, f.spans_from(off, vec));
+    if constexpr (detail::kSendByRefMin != SIZE_MAX) {
+        // A whole wire frame at the threshold (frame_of) goes by reference, pinned by the frame
+        // (#3353): the socket layer holds it until the peer acknowledges it.
+        if (f.value() == nullptr && f.size() >= detail::kSendByRefMin) {
+            const detail::send_pin_t pin{
+                .owner = const_cast<egress_frame_t*>(&f),
+                .retain = [](void* o) noexcept { static_cast<egress_frame_t*>(o)->retain(); },
+                .release =
+                    [](void* o) noexcept {
+                        egress_frame_t::release(static_cast<egress_frame_t*>(o));
+                    },
+                .first = off == 0};
+            return step_of(write_iov(fd, rec, &pin));
+        }
+    }
+    return step_of(write_iov(fd, rec, nullptr));
 }
 
 std::size_t stream_endpoint_t::retained_parts(std::span<std::span<const std::byte>> parts,
@@ -392,6 +438,12 @@ std::size_t stream_endpoint_t::retained_parts(std::span<std::span<const std::byt
 
 egress_frame_t* stream_endpoint_t::frame_of(std::span<const ::iovec> rec,
                                             const graph::value_t* value) const {
+    if constexpr (detail::kSendByRefMin != SIZE_MAX) {
+        // By reference (#3353): the whole wire frame, header and payload, is built once here,
+        // one contiguous span every session's socket layer holds until its peer acknowledges
+        // it, so no session copies a header or the payload (maintainer ruling of 2026-12-25).
+        if (value != nullptr && value->total_length() >= detail::kSendByRefMin) value = nullptr;
+    }
     // The value's links end the gather, one entry per non-empty link: the frame copies what
     // comes before them and keeps the value itself.
     std::size_t tail = 0;
@@ -871,7 +923,8 @@ void slot_server_t::send_one(session_base_t& s, function_ref_t<egress_frame_t*()
     const auto fd = [&s] { return s.fd.load(std::memory_order_relaxed); };
     // The arm runs inside the session's writer role, so its fd cannot be closed under it.
     const egress_result_t r = egress_.send(
-        s.egress, lane, frame, [&] { return note_moved(s.tx_moved, write_gather(fd(), rec)); },
+        s.egress, lane, frame,
+        [&] { return note_moved(s.tx_moved, write_gather(fd(), rec, frame)); },
         [&](const egress_frame_t& f, std::size_t off) {
             return note_moved(s.tx_moved, write_frame(fd(), f, off));
         },
