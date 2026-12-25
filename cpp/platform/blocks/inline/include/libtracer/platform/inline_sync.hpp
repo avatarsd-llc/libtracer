@@ -98,7 +98,7 @@ struct inline_condvar_t {
     }
 };
 
-/** @brief The single-executor policy for `config_t::sync_t`: empty lock and condition types
+/** @brief The single-executor policy for `%config_t::sync_t`: empty lock and condition types
  *         whose operations compile away (#2596). */
 struct inline_sync_t {
     using mutex_t = inline_mutex_t;        /**< @brief The blocking lock: a no-op. */
