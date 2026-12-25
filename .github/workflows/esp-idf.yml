@@ -101,9 +101,13 @@ on:
         type: string
         default: 'esp32c6-image'
       batch:
-        description: 'Image build, batch form: JSON array of {source_sha, example, sdkconfig_extra, artifact_name}, at most 10, built in order on one runner'
+        description: 'Image build, batch form: JSON array of {source_sha, example, sdkconfig_extra, artifact_name[, lwipopts_tx_single_pbuf_0]}, at most 10, built in order on one runner'
         type: string
         default: ''
+      lwipopts_tx_single_pbuf_0:
+        description: 'Image build, measurement only (#3353): patch the IDF lwipopts.h to LWIP_NETIF_TX_SINGLE_PBUF 0 for this image (a batch entry sets "lwipopts_tx_single_pbuf_0": true instead)'
+        type: boolean
+        default: false
 
 # ── Footprint contract (full-node job): TRACKED, never GATED ─────────────────
 # The libtracer component's flash and static-RAM contribution is MEASURED and
@@ -1336,6 +1340,7 @@ jobs:
       SDKCONFIG_EXTRA: ${{ inputs.sdkconfig_extra }}
       ARTIFACT_NAME: ${{ inputs.artifact_name }}
       BATCH: ${{ inputs.batch }}
+      LWIPOPTS_TX_SINGLE_PBUF_0: ${{ inputs.lwipopts_tx_single_pbuf_0 }}
     steps:
       - name: Check the runner workspace has room
         # FIRST, before checkout (#2343). Gated by tools/check_ci_workspace_cleanup.py.
@@ -1375,7 +1380,8 @@ jobs:
           else:
               entries = [{"source_sha": os.environ["SOURCE_SHA"], "example": os.environ["EXAMPLE"],
                           "sdkconfig_extra": os.environ["SDKCONFIG_EXTRA"],
-                          "artifact_name": os.environ["ARTIFACT_NAME"]}]
+                          "artifact_name": os.environ["ARTIFACT_NAME"],
+                          "lwipopts_tx_single_pbuf_0": os.environ["LWIPOPTS_TX_SINGLE_PBUF_0"] == "true"}]
           if len(entries) > 10:
               sys.exit(f"::error::a batch holds at most 10 entries (one upload step each), got {len(entries)}")
           root = pathlib.Path(os.environ["RUNNER_TEMP"], "entries")
@@ -1389,6 +1395,11 @@ jobs:
               name = str(e.get("artifact_name", ""))
               extra = str(e.get("sdkconfig_extra", "") or "").replace("\\n", "\n")
               extra = "\n".join(l for l in extra.splitlines() if l.strip())
+              # #3353: a measurement image may build with lwIP's single-pbuf TX off; only an
+              # explicit JSON true asks for it.
+              tx0 = e.get("lwipopts_tx_single_pbuf_0", False)
+              if not isinstance(tx0, bool):
+                  bad.append(f"entry {i}: lwipopts_tx_single_pbuf_0 must be true or false, got {tx0!r}")
               if not path_re.match(ex):
                   bad.append(f"entry {i}: example must be cpp/platform/esp-idf/examples/<name> or cpp/bench/esp_<name>, got '{ex}'")
               if not re.fullmatch(r"[A-Za-z0-9._-]+", name) or name in names:
@@ -1409,8 +1420,10 @@ jobs:
               d = root / str(i); d.mkdir(parents=True, exist_ok=True)
               (d / "sha").write_text(full); (d / "example").write_text(ex)
               (d / "name").write_text(name); (d / "extra").write_text(extra + "\n" if extra else "")
+              (d / "tx0").write_text("true" if tx0 is True else "false")
               names.append(name)
-              print(f"entry {i}: {name} = {ex} @ {full or sha}" + (f"\n  {extra}" if extra else ""))
+              print(f"entry {i}: {name} = {ex} @ {full or sha}" + (" [lwipopts: LWIP_NETIF_TX_SINGLE_PBUF 0]" if tx0 is True else "")
+                    + (f"\n  {extra}" if extra else ""))
           if bad:
               print("\n".join(f"::error::{b}" for b in bad)); sys.exit(1)
           with open(os.environ["GITHUB_OUTPUT"], "a") as o:
@@ -1424,11 +1437,21 @@ jobs:
           . "${IDF_PATH}/export.sh"
           fail=0
           mkdir -p c6-trees
+          # #3353: the one line an entry with lwipopts_tx_single_pbuf_0 patches, for that
+          # entry's build only, and restored before the next.
+          lwipopts="$IDF_PATH/components/lwip/port/include/lwipopts.h"
+          cp "$lwipopts" "$RUNNER_TEMP/lwipopts.h.orig"
           for d in "$RUNNER_TEMP"/entries/*/; do
             i=$(basename "$d"); sha=$(cat "$d/sha"); ex=$(cat "$d/example"); name=$(cat "$d/name")
+            tx0=$(cat "$d/tx0")
             echo "::group::entry $i: $name ($ex @ $sha)"
             out="$RUNNER_TEMP/images/$i"; rm -rf "$out"; mkdir -p "$out"
             git worktree add --detach c6-trees/src "$sha"; rc=$?
+            if [ "$rc" = 0 ] && [ "$tx0" = true ]; then
+              sed -i 's/^#define LWIP_NETIF_TX_SINGLE_PBUF\([[:space:]]\+\)1$/#define LWIP_NETIF_TX_SINGLE_PBUF\10/' "$lwipopts"
+              grep -qE '^#define LWIP_NETIF_TX_SINGLE_PBUF[[:space:]]+0$' "$lwipopts" \
+                || { echo "::error::entry $i: lwipopts.h has no '#define LWIP_NETIF_TX_SINGLE_PBUF 1' line to patch"; rc=1; }
+            fi
             [ "$rc" != 0 ] || { (
               set -e
               cd "c6-trees/src/$ex"
@@ -1451,6 +1474,7 @@ jobs:
                 echo "target=esp32c6"
                 echo "idf_image=espressif/idf@sha256:2253a1fa731e9cceae599d81537ddf28da40d5e9ec64211e46741579c0412671"
                 echo "workflow_ref=$GITHUB_SHA"
+                echo "lwipopts_tx_single_pbuf_0=$tx0"
                 echo "sdkconfig_extra:"
                 sed 's/^/  /' "$RUNNER_TEMP/entries/$i/extra"
               } >"$out/SOURCE"
@@ -1460,6 +1484,7 @@ jobs:
             else echo "::error::entry $i ($name) failed"; rm -rf "$out"; fail=1; fi
             git worktree remove --force c6-trees/src 2>/dev/null || rm -rf c6-trees/src
             git worktree prune
+            cp "$RUNNER_TEMP/lwipopts.h.orig" "$lwipopts"
             echo "::endgroup::"
           done
           exit "$fail"
