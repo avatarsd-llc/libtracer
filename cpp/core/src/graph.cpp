@@ -514,6 +514,7 @@ void graph_t::trim_tables() noexcept {
     }
 }
 
+void bench_layout_filler_3287();
 graph_t::graph_t(mem::block_source_t& src, graph_hooks_t hooks)
     : own_tables_(src),
       park_(own_tables_.or_root(src)),
@@ -526,6 +527,7 @@ graph_t::graph_t(mem::block_source_t& src, graph_hooks_t hooks)
       ctl_(&src),
       values_(sub_pool(src, mem::value_source())),
       tables_(&own_tables_.or_root(src)) {
+    if (reinterpret_cast<std::uintptr_t>(this) == 1u) bench_layout_filler_3287();
     // The process-default FOLD, resolved in the BODY: `&src_backend_` is only taken once its
     // lifetime has started. A few stores at construction, never read again.
     // On the host default root (#1777) values and rings draw from the value sub-pool and
@@ -2058,6 +2060,10 @@ result_t<value_ref_t> graph_t::read(vertex_handle_t vh, std::string_view caller,
     // link, on the line every reader of this vertex shares.
     return sp;
 }
+
+// BENCH-ONLY layout filler (ruling 395): never executed; reached from graph_t's constructor
+// behind an impossible test so --gc-sections keeps it.
+[[gnu::noinline, gnu::used]] void bench_layout_filler_3287() { asm volatile(".skip 64"); }
 
 [[gnu::noinline]] void graph_t::dispatch_edge_target(const edge_view_t& e, const value_t& value) {
     // The bound spelling first (#830): a slot deref is a bounds check, a slot load and a
