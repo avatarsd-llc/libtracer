@@ -47,6 +47,18 @@
  * pair is then checked by one request echoed back byte for byte, untimed; a pair that fails it
  * refuses the row.
  *
+ * **Per stage (the UDP rows).** On `udp-frame-*` and `noise-udp-frame-*` the bench also splits
+ * each frame at four points lwIP and the frame's own path give it, with no library change: the
+ * LISTEN socket's UDP pcb receive callback (the tcpip task handing the datagram to the socket,
+ * after the loopback queue, the tcpip task's poll, `ip_input` and `udp_input`), entry to and
+ * return from the socket's netconn event callback (lwIP's own event callback and the wait
+ * module's mark and ring, chained after it), and the return of the DIAL side's `send`. The two
+ * lwIP callbacks are wrapped from this file, under lwIP's core, once a row's pair is up; each
+ * wrapper reads the cycle counter and calls what it replaced. Each stage's figure is the best of
+ * the rounds' p50, so the stages do not add up exactly to the row's p50. A frame whose tcpip
+ * work ran after `send` returned (the app then waits on the doorbell) is counted; its
+ * event-to-return stage is 0 and its last stage runs from the event's return.
+ *
  * Each figure is the best p50 and p99 of the rounds (contamination is one-sided); the frame
  * rows alternate within a round, and the 64 B Noise row is repeated as an A/A row whose
  * distance from the first is the run's noise floor. The cycle counter is read in this file
@@ -75,7 +87,19 @@
 #include "tr_bench_table.hpp"
 
 #if CONFIG_LIBTRACER_NOISE_CRYPTO_PSA
+#include <atomic>
+
 #include "esp_netif.h"
+#include "lwip/api.h"
+#include "lwip/priv/tcpip_priv.h"
+#include "lwip/sockets.h"
+#include "lwip/sys.h"
+#include "lwip/udp.h"
+// lwIP declares its socket record's accessor outside the header's C-linkage block; what that
+// header includes is included above, so the block below gives its own declarations C linkage.
+extern "C" {
+#include "lwip/priv/sockets_priv.h"
+}
 #include "libtracer/core/tlv_emit.hpp"
 #include "libtracer/noise/transport_noise.hpp"
 #include "libtracer/platform/wait.hpp"
@@ -133,11 +157,19 @@ constexpr row_t kRows[] = {
 };
 constexpr std::size_t kRowCount = sizeof(kRows) / sizeof(kRows[0]);
 
+/** @brief The per-stage split of a UDP row's frame: send to the pcb, the pcb to the netconn
+ *         event, the event callback itself, its return to `send` returning, and `send`
+ *         returning to the delivery. */
+constexpr std::size_t kStages = 5;
+
 /** @brief One row's figures for one round, in cycles, and its datagram's size. */
 struct cell_t {
     bool ran = false;
     std::uint32_t p50 = 0, p99 = 0;
     std::size_t wire_bytes = 0;
+    bool staged = false;               /**< @brief The stage figures below are set. */
+    std::uint32_t stage[kStages] = {}; /**< @brief Each stage's p50, cycles. */
+    std::uint32_t late = 0; /**< @brief Frames whose tcpip work ran after `send` returned. */
 };
 
 #if CONFIG_LIBTRACER_NOISE_CRYPTO_PSA
@@ -156,6 +188,12 @@ void keep_best(cell_t& best, bool& refused, const cell_t& c) {
     best.p50 = best.ran ? std::min(best.p50, c.p50) : c.p50;
     best.p99 = best.ran ? std::min(best.p99, c.p99) : c.p99;
     best.wire_bytes = std::max(best.wire_bytes, c.wire_bytes);
+    if (c.staged) {
+        for (std::size_t k = 0; k < kStages; ++k)
+            best.stage[k] = best.staged ? std::min(best.stage[k], c.stage[k]) : c.stage[k];
+        best.late = std::max(best.late, c.late);
+        best.staged = true;
+    }
     best.ran = best.ran || c.ran;
 }
 
@@ -369,6 +407,96 @@ struct udp_pair_t {
     bool clean() const { return true; }
 };
 
+/**
+ * @brief The stage probe: the LISTEN socket's UDP pcb receive callback and its netconn event
+ *        callback, each wrapped by a function here that reads the cycle counter around what it
+ *        replaced. Written in the tcpip task, read by the bench after the delivery, which the
+ *        wait module's doorbell (or lwIP's core lock) orders after them.
+ */
+struct stage_probe_t {
+    udp_recv_fn recv = nullptr;       /**< @brief The pcb's own receive (lwIP's recv_udp). */
+    netconn_callback event = nullptr; /**< @brief The socket's own event callback. */
+    std::atomic<std::uint32_t> t_pcb{0};
+    std::atomic<std::uint32_t> t_evt{0};
+    std::atomic<std::uint32_t> t_evt_end{0};
+    std::atomic<std::uint32_t> hits{0}; /**< @brief Receive events seen. */
+};
+stage_probe_t g_probe;
+
+/** @brief Each stage of each timed frame of the row running now, cycles. */
+std::uint32_t g_stage[kStages][kIters];
+
+void probe_recv(void* arg, udp_pcb* pcb, pbuf* p, const ip_addr_t* addr, u16_t port) {
+    g_probe.t_pcb.store(cycles(), std::memory_order_relaxed);
+    g_probe.recv(arg, pcb, p, addr, port);
+}
+
+void probe_event(netconn* conn, netconn_evt evt, u16_t len) {
+    const bool rx = evt == NETCONN_EVT_RCVPLUS && len != 0;
+    if (rx) g_probe.t_evt.store(cycles(), std::memory_order_relaxed);
+    g_probe.event(conn, evt, len);
+    if (!rx) return;
+    g_probe.t_evt_end.store(cycles(), std::memory_order_relaxed);
+    g_probe.hits.fetch_add(1, std::memory_order_release);
+}
+
+/** @brief What @ref probe_in_core is handed: the LISTEN socket's local port. */
+struct probe_call_t {
+    tcpip_api_call_data base; /**< @brief lwIP's call header, first. */
+    std::uint16_t port;
+};
+
+/** @brief Under lwIP's core: wrap the UDP socket bound to the port's two callbacks. */
+err_t probe_in_core(tcpip_api_call_data* call) {
+    const std::uint16_t port = reinterpret_cast<probe_call_t*>(call)->port;
+    for (int fd = LWIP_SOCKET_OFFSET; fd < LWIP_SOCKET_OFFSET + NUM_SOCKETS; ++fd) {
+        const lwip_sock* const sock = lwip_socket_dbg_get_socket(fd);
+        if (sock == nullptr || sock->conn == nullptr) continue;
+        netconn* const conn = sock->conn;
+        if (NETCONNTYPE_GROUP(netconn_type(conn)) != NETCONN_UDP || conn->pcb.udp == nullptr ||
+            conn->pcb.udp->local_port != port)
+            continue;
+        if (conn->callback == &probe_event) return ERR_OK;
+        g_probe.recv = conn->pcb.udp->recv;
+        g_probe.event = conn->callback;
+        conn->pcb.udp->recv = &probe_recv;
+        conn->callback = &probe_event;
+        return ERR_OK;
+    }
+    return ERR_ARG;
+}
+
+/** @brief Wrap the callbacks of the socket bound to @p port ; false if none is. */
+bool arm_probe(std::uint16_t port) {
+    probe_call_t call{.base = {}, .port = port};
+    return tcpip_api_call(&probe_in_core, &call.base) == ERR_OK;
+}
+
+/** @brief Split timed frame @p i from @p t0 , `send`'s return @p ret and the delivery @p t1 ;
+ *         false unless exactly one receive event came since @p hits_before . */
+bool record_stages(std::size_t i, std::uint32_t t0, std::uint32_t ret, std::uint32_t t1,
+                   std::uint32_t hits_before, std::uint32_t& late) {
+    if (g_probe.hits.load(std::memory_order_acquire) != hits_before + 1) return false;
+    const std::uint32_t pcb = g_probe.t_pcb.load(std::memory_order_relaxed);
+    const std::uint32_t evt = g_probe.t_evt.load(std::memory_order_relaxed);
+    const std::uint32_t end = g_probe.t_evt_end.load(std::memory_order_relaxed);
+    const bool inside = end - t0 <= ret - t0;
+    late += inside ? 0 : 1;
+    g_stage[0][i] = pcb - t0;
+    g_stage[1][i] = evt - pcb;
+    g_stage[2][i] = end - evt;
+    g_stage[3][i] = inside ? ret - end : 0;
+    g_stage[4][i] = t1 - (inside ? ret : end);
+    return true;
+}
+
+/** @brief The LISTEN socket's port on a pair over UDP; 0 on the in-memory pair. */
+std::uint16_t listen_port(const udp_pair_t& p) { return p.listen.local_port(); }
+std::uint16_t listen_port(const noise_pair_t<tr::net::udp_transport_t>& p) {
+    return p.listen.carrier().local_port();
+}
+std::uint16_t listen_port(const noise_pair_t<mem_carrier_t>& /*p*/) { return 0; }
+
 /** @brief A pair in static storage, one of each kind, one in use at a time. */
 template <class Pair>
 class pair_holder_t {
@@ -438,6 +566,10 @@ cell_t run_frame_row(const row_t& row, std::vector<std::uint32_t>& lat, std::uin
     if constexpr (!std::same_as<Pair, udp_pair_t>)
         if (p.dial.state() != tr::net::link_state_t::UP) return c;
 
+    const std::uint16_t port = listen_port(p);
+    bool staged = port != 0 && arm_probe(port);
+    std::uint32_t late = 0;
+
     sink_t& rx = p.at_listen;
     rx.got = 0;
     for (std::size_t i = 0; i < kWarm; ++i) {
@@ -448,14 +580,26 @@ cell_t run_frame_row(const row_t& row, std::vector<std::uint32_t>& lat, std::uin
     lat.clear();
     for (std::size_t i = 0; i < kIters; ++i) {
         const std::uint32_t before = rx.got;
+        const std::uint32_t hits = g_probe.hits.load(std::memory_order_relaxed);
         const std::uint32_t t0 = cycles();
         p.dial.send(frame);
+        const std::uint32_t ret = cycles();
         if (!drive(p, [&rx, before] { return rx.got != before; })) return c;
         lat.push_back(rx.t1 - t0 - bracket);
+        staged = staged && record_stages(i, t0, ret, rx.t1, hits, late);
     }
     if (rx.got != kWarm + kIters || rx.bad != 0 || !p.clean()) return c;
     percentiles(lat, c);
     c.wire_bytes = frame.size() + Pair::kOverhead;
+    if (staged) {
+        for (std::size_t k = 0; k < kStages; ++k) {
+            std::uint32_t* const v = g_stage[k];
+            std::nth_element(v, v + kIters / 2, v + kIters);
+            c.stage[k] = v[kIters / 2];
+        }
+        c.late = late;
+        c.staged = true;
+    }
     return c;
 }
 
@@ -570,6 +714,35 @@ void tr::bench::noise_arms(table_t& out) {
         out.put("| %s | %u | %u | %" PRIu32 " | %" PRIu32 " | %u | %u |\n", kRows[j].name,
                 static_cast<unsigned>(kRows[j].payload), static_cast<unsigned>(c.wire_bytes), c.p50,
                 c.p99, ns(c.p50), ns(c.p99));
+    }
+    out.put(
+        "\nPer stage, UDP rows (p50 cycles, best of rounds): send->pcb is the DIAL send through "
+        "lwIP's loopback queue and the tcpip task to the LISTEN pcb's receive; pcb->event is "
+        "recv_udp's netbuf and mailbox post; event is lwIP's event callback plus the wait "
+        "module's mark and ring; event->ret is the tcpip task's return to the app and `send` "
+        "unwinding; ret->delivery is the wait module's pass, `recvmsg` and the delivery. late: "
+        "frames (of %u, worst round) whose tcpip work ran after `send` returned\n\n",
+        static_cast<unsigned>(kIters));
+    out.put(
+        "| row | send->pcb | pcb->event | event | event->ret | ret->delivery | sum cyc | sum ns "
+        "| late |\n");
+    out.put("|---|--:|--:|--:|--:|--:|--:|--:|--:|\n");
+    for (std::size_t j = 0; j < kRowCount; ++j) {
+        const cell_t& c = best[j];
+        if (kRows[j].kind == pair_kind_t::NOISE_MEM) continue;
+        if (refused[j] || !c.staged) {
+            out.put(
+                "| %s | no stage figures: a probe did not arm or a frame did not raise exactly "
+                "one receive event | | | | | | | |\n",
+                kRows[j].name);
+            continue;
+        }
+        std::uint64_t sum = 0;
+        for (const std::uint32_t s : c.stage) sum += s;
+        out.put("| %s | %" PRIu32 " | %" PRIu32 " | %" PRIu32 " | %" PRIu32 " | %" PRIu32
+                " | %u | %u | %" PRIu32 " |\n",
+                kRows[j].name, c.stage[0], c.stage[1], c.stage[2], c.stage[3], c.stage[4],
+                static_cast<unsigned>(sum), ns(sum), c.late);
     }
     out.put("\n| handshake | p50 cyc | p99 cyc | p50 us | p99 us |\n");
     out.put("|---|--:|--:|--:|--:|\n");

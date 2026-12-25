@@ -12,7 +12,7 @@ idf_component_register(
     # `libtracer` is the name the in-tree component directory (cpp/integrations/esp-idf/libtracer)
     # registers under; an image that vendors it under another name renames this requirement.
     REQUIRES libtracer
-    PRIV_REQUIRES esp_hw_support esp_rom heap freertos esp_netif mbedtls
+    PRIV_REQUIRES esp_hw_support esp_rom heap freertos esp_netif lwip mbedtls
 )
 
 target_compile_features(${COMPONENT_LIB} PUBLIC cxx_std_23)
