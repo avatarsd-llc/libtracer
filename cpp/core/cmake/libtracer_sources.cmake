@@ -42,6 +42,7 @@ set(_libtracer_links_can_src "${_libtracer_links}/can/src")
 get_filename_component(_libtracer_blocks "${CMAKE_CURRENT_LIST_DIR}/../../platform/blocks" ABSOLUTE)
 set(_libtracer_posix_sockets_src "${_libtracer_blocks}/posix-sockets/src")
 set(_libtracer_lwip_sockets_src "${_libtracer_blocks}/lwip-sockets/src")
+set(_libtracer_lwip_raw_src "${_libtracer_blocks}/lwip-raw/src")
 set(_libtracer_epoll_src "${_libtracer_blocks}/epoll/src")
 set(_libtracer_socketcan_src "${_libtracer_blocks}/socketcan/src")
 set(_libtracer_std_src "${_libtracer_blocks}/std/src")
@@ -210,6 +211,18 @@ set(LIBTRACER_SOURCES_SOCKET_SEND_LWIP
     "${_libtracer_lwip_sockets_src}/socket_send_lwip.cpp"
 )
 
+# The lwip-raw block (#2149): the socket and wait seams over lwIP's raw pcbs, driven from the
+# application's main loop with NO_SYS 1. Its wait adapter and the descriptor table both seams
+# read compile together, as the wait module needs the table with no socket link; its socket
+# write answers socket_send.hpp in place of the two above.
+set(LIBTRACER_SOURCES_WAIT_LWIP_RAW
+    "${_libtracer_lwip_raw_src}/wait_lwip_raw.cpp"
+    "${_libtracer_lwip_raw_src}/raw_socket.cpp"
+)
+set(LIBTRACER_SOURCES_SOCKET_SEND_LWIP_RAW
+    "${_libtracer_lwip_raw_src}/socket_send_raw.cpp"
+)
+
 # The CAN link module (portable framing/reassembly), plus its two `bus` seam adapters: the
 # SocketCAN link (Linux only; the socketcan block) and the TWAI link (an ESP-IDF chip; the
 # esp-idf platform's twai module, #3256).
@@ -247,6 +260,7 @@ unset(_libtracer_links_can_src)
 unset(_libtracer_blocks)
 unset(_libtracer_posix_sockets_src)
 unset(_libtracer_lwip_sockets_src)
+unset(_libtracer_lwip_raw_src)
 unset(_libtracer_epoll_src)
 unset(_libtracer_socketcan_src)
 unset(_libtracer_std_src)

@@ -2,7 +2,8 @@
 # SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
 #
 # The linux platform (#3253): the std execution seams, POSIX sockets waited on with epoll (or
-# lwIP's Unix port, LIBTRACER_LINUX_LWIP, #3258), SocketCAN for the bus, and OpenSSL, libsodium
+# lwIP's Unix port, LIBTRACER_LINUX_LWIP, #3258, or its NO_SYS 1 build under the lwip-raw
+# block, LIBTRACER_LINUX_LWIP_RAW, #2149), SocketCAN for the bus, and OpenSSL, libsodium
 # or PSA Crypto for Noise; the inline block's single-executor policy is on the include path for
 # an override fragment to bind. Composed from cpp/platform/blocks/ plus this folder's own
 # `thread_id` header (std::thread::id); see cpp/platform/platform.cmake for the seam contract.
@@ -29,16 +30,36 @@ set(LIBTRACER_PLATFORM_THREAD_SOURCES ${LIBTRACER_SOURCES_STATIC_THREAD})
 # Unix port (#3258), waited on through lwIP's socket callbacks and written as a chip writes, so
 # the lwip-sockets block and the links on it run against the stack a chip runs. That build needs
 # a fragment that binds kListedWaitSources (the lwIP adapter's), runs no link thread, and is a
-# build-tree configuration: lwIP is fetched at configure time and is not installed.
+# build-tree configuration: lwIP is fetched at configure time and is not installed. Or, with
+# LIBTRACER_LINUX_LWIP_RAW, the lwip-raw block (#2149) on lwIP's Unix port built NO_SYS 1: the
+# socket and wait seams over raw pcbs, every IPv4 socket call routed to the block's descriptor
+# table, as a bare-metal target runs it from its main loop. That build's fragment binds
+# kListedWaitSources and the single-executor sync policy (the lwip-raw preset).
 option(LIBTRACER_LINUX_LWIP
        "linux: lwIP's Unix port for the socket and wait seams (the lwip-sockets block on a host)"
        OFF)
+option(LIBTRACER_LINUX_LWIP_RAW
+       "linux: lwIP's Unix port, NO_SYS 1, for the socket and wait seams (the lwip-raw block)"
+       OFF)
+if(LIBTRACER_LINUX_LWIP AND LIBTRACER_LINUX_LWIP_RAW)
+    message(FATAL_ERROR "libtracer: LIBTRACER_LINUX_LWIP and LIBTRACER_LINUX_LWIP_RAW each pick "
+                        "the socket layer; turn one of them on.")
+endif()
 if(LIBTRACER_LINUX_LWIP)
     include("${LIBTRACER_BLOCKS_DIR}/lwip-unix/lwip-unix.cmake")
     set(LIBTRACER_PLATFORM_WAIT_SOURCES ${LIBTRACER_SOURCES_WAIT_LWIP})
     set(LIBTRACER_PLATFORM_SOCKET_SOURCES ${LIBTRACER_SOURCES_POSIX_ENDPOINT}
                                           ${LIBTRACER_SOURCES_SOCKET_SEND_LWIP})
     set(LIBTRACER_PLATFORM_LINK_LIBRARIES lwip_unix)
+elseif(LIBTRACER_LINUX_LWIP_RAW)
+    include("${LIBTRACER_BLOCKS_DIR}/lwip-unix/lwip-unix.cmake")
+    include("${LIBTRACER_BLOCKS_DIR}/lwip-raw/host/lwip-raw-host.cmake")
+    set(LIBTRACER_PLATFORM_WAIT_SOURCES ${LIBTRACER_SOURCES_WAIT_LWIP_RAW}
+                                        ${LIBTRACER_LWIP_RAW_HOST_SOURCES})
+    set(LIBTRACER_PLATFORM_SOCKET_SOURCES ${LIBTRACER_SOURCES_POSIX_ENDPOINT}
+                                          ${LIBTRACER_SOURCES_SOCKET_SEND_LWIP_RAW})
+    set(LIBTRACER_PLATFORM_LINK_LIBRARIES lwip_raw_host)
+    list(APPEND LIBTRACER_PLATFORM_PRIVATE_INCLUDE_DIRS "${LIBTRACER_BLOCKS_DIR}/lwip-raw/src")
 else()
     set(LIBTRACER_PLATFORM_WAIT_SOURCES ${LIBTRACER_SOURCES_WAIT_EPOLL})
     set(LIBTRACER_PLATFORM_SOCKET_SOURCES ${LIBTRACER_SOURCES_POSIX_ENDPOINT}

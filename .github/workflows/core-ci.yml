@@ -309,7 +309,7 @@ on:
       config:
         description: 'Focused leg: preset under cpp/core/tests/presets (default = acl_full=OFF, single_writer_slot_t)'
         type: choice
-        options: [default, wide, narrow, acl-full, hazard-slot, heap-root, reclaim-strict, lwip-unix, inline]
+        options: [default, wide, narrow, acl-full, hazard-slot, heap-root, reclaim-strict, lwip-unix, lwip-raw, inline]
         default: default
       sanitizer:
         description: 'Focused leg: none (RelWithDebInfo), asan (ASan+UBSan) or tsan'
@@ -1608,8 +1608,12 @@ jobs:
   # (kListedWaitSources, the lwIP wait adapter's). It runs the seam contract suite, the wait
   # module's suite and the HTTP responder's on lwIP's own sockets, the lwip-sockets block's suites
   # and the Unix port's NO_SYS 1 build. lwIP's sendmsg is the chip's here, so a stream write that
-  # hands it an entry with no base fails the responder's suite (#3235). Part of the quick set
-  # (header, QUICK SET): it took over the lwIP adapter's suites the default leg ran on a host model.
+  # hands it an entry with no base fails the responder's suite (#3235). A second build runs the
+  # lwip-raw block's suites (#2149) on the Unix port built NO_SYS 1, the linux platform with
+  # LIBTRACER_LINUX_LWIP_RAW and the lwip-raw preset (one executor, inline_sync_t): the wait
+  # contract with readiness from lwIP's raw callbacks, teardown and the refusals. Part of the
+  # quick set (header, QUICK SET): it took over the lwIP adapter's suites the default leg ran on a
+  # host model.
   build-test-lwip-unix:
     needs: changes
     if: >-
@@ -1671,6 +1675,19 @@ jobs:
           n=$(ctest --test-dir cpp/core/build-lwip-unix -R "$tests" -N | sed -n 's/^Total Tests: //p')
           [ "$n" = 9 ] || { echo "::error::expected the 9 lwIP suites to match, found ${n:-none}; update the -R list"; exit 1; }
           ctest --test-dir cpp/core/build-lwip-unix -R "$tests" --output-on-failure --no-tests=error
+      - name: Configure on lwIP's Unix port with NO_SYS 1 + build + the lwip-raw suites
+        # The second build tree (and its own fetch of lwIP) is in the checkout too, so the
+        # cleanup step deletes it on every outcome. Keep the -R list in step with
+        # cpp/platform/blocks/lwip-raw/tests; a renamed or dropped suite fails the count.
+        run: |
+          cmake -S cpp/core -B cpp/core/build-lwip-raw -DBUILD_TESTING=ON \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo -DLIBTRACER_LINUX_LWIP_RAW=ON \
+            -DCMAKE_CXX_FLAGS="-I$PWD/cpp/core/tests/presets/lwip-raw"
+          cmake --build cpp/core/build-lwip-raw --parallel "$BUILD_JOBS" --target libtracer_lwip_raw_tests
+          tests='^(lwip_raw_wait|lwip_raw_refusal)$'
+          n=$(ctest --test-dir cpp/core/build-lwip-raw -R "$tests" -N | sed -n 's/^Total Tests: //p')
+          [ "$n" = 2 ] || { echo "::error::expected the 2 lwip-raw suites to match, found ${n:-none}; update the -R list"; exit 1; }
+          ctest --test-dir cpp/core/build-lwip-raw -R "$tests" --output-on-failure --no-tests=error
       - name: Compiler cache statistics (this job)
         # Hit rate of THIS job only: the stats log is per-job, the cache's own counters
         # are shared by every runner. Absent on the hosted route (no `/ccache`).

@@ -45,6 +45,7 @@ SOURCE_DIRS = {
     "_libtracer_links_can_src": ROOT / "cpp" / "links" / "can" / "src",
     "_libtracer_posix_sockets_src": ROOT / "cpp" / "platform" / "blocks" / "posix-sockets" / "src",
     "_libtracer_lwip_sockets_src": ROOT / "cpp" / "platform" / "blocks" / "lwip-sockets" / "src",
+    "_libtracer_lwip_raw_src": ROOT / "cpp" / "platform" / "blocks" / "lwip-raw" / "src",
     "_libtracer_epoll_src": ROOT / "cpp" / "platform" / "blocks" / "epoll" / "src",
     "_libtracer_socketcan_src": ROOT / "cpp" / "platform" / "blocks" / "socketcan" / "src",
     "_libtracer_std_src": ROOT / "cpp" / "platform" / "blocks" / "std" / "src",
@@ -73,6 +74,10 @@ CORE_OPT_OUT = {
 # Groups the ESP-IDF component deliberately never compiles.
 ESP_IDF_OPT_OUT = {
     "QUIC",  # the msquic-backed libtracer_quic module: host-only, never on a chip
+    # The lwip-raw block (#2149): built on the host's NO_SYS 1 port until the component runs it
+    # under lwIP's core lock (#3354).
+    "WAIT_LWIP_RAW",
+    "SOCKET_SEND_LWIP_RAW",
 }
 
 # Each PlatformIO deny-list and the source groups it must name exactly.
