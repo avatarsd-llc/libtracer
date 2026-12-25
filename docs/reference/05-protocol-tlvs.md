@@ -552,6 +552,20 @@ string. The paired `acl/bound-vs-canonical-*` vectors spelled the bound side as 
 retired (#2245); the reference implementation pins the pair on the PAIR spelling
 (`path_pair_test.cpp`) until RFC-0029 §13.4's re-spelled vectors land.
 
+**A mount narrows.** When host A mounts host B, an operation that a caller C sends through that
+mount passes two gates, on two hosts, for two subjects, and is applied only if both pass:
+
+1. at A, the gate at the connection vertex of A's mount of B, for C's subject on A and the right
+   the operation demands there (`READ` for a read or an await, `WRITE` for a write);
+2. at B, the operation's own gate at the target, for the subject B derives for its link from A.
+
+No host computes an intersection of the two, and neither gate sees the other's subject: B never
+sees C. A's gate is **per mount and per right, never per vertex of B**. A does not resolve the
+residual it forwards, so every caller that passes A's gate on that mount reaches whatever B grants
+A's link, and a right finer than the mount is B's to narrow, for A's subject. Each further mount on
+the route adds its own gate in the same way (RFC-0004 §F and §Erratum 2026-12-25;
+`fwd_router_t::door_allows`, `cpp/core/src/fwd_router.cpp`).
+
 #### Learning — passive, on the reply `src`, never load-bearing
 
 There is **no advertise, no request flag, no setup exchange and no control frame**. The `FWD` `op`
@@ -1020,7 +1034,7 @@ ACL (PL=1) {                                ; outer = ACE collection
 
 - A vertex without an `:acl` field defaults to "no restrictions" (when `security_acl` is not loaded) or "deny by default" (when `security_acl` is loaded with strict mode).
 
-The protocol does **authorization, not authentication**: identity authenticity is the transport's or a security module's job. The subject token is pluggable. v1 uses the transport-authenticated `origin_peer_id`, which is advisory on an unauthenticated bus; a security module may supply a stronger token (raw-key ed25519 with trust-on-first-use, the public key being the identity; CA-based X.509 is rejected) without changing the ACL model. ACL lists and capabilities are therefore one `subject → rights` authorization over a weaker or stronger token.
+The protocol does **authorization, not authentication**: identity authenticity is the transport's or a security module's job. The subject token is pluggable, and it is **per hop**. No v1 frame carries a peer id ([07-host-embedding.md](07-host-embedding.md) §The peer-id surface is specified but unrealised). The receiving host derives the subject from the link or session a frame arrived on: the per-peer subject the link supplies, else the inbound link name (`subject_for`, `cpp/core/include/libtracer/core/op_resolve.hpp`). A `FWD` that arrives over a link carries that link's subject and never its originator's ([ADR-0045](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0045-in-graph-authentication-per-hop-ed25519-tofu-noise.md) Decision 5; RFC-0004 §Erratum 2026-12-25). The subject is as strong as the link's authentication, so it is advisory on an unauthenticated bus; a security module may supply a stronger token (raw-key ed25519 with trust-on-first-use, the public key being the identity; CA-based X.509 is rejected) without changing the ACL model. ACL lists and capabilities are therefore one `subject → rights` authorization over a weaker or stronger token.
 
 ---
 
