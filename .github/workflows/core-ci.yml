@@ -2276,6 +2276,26 @@ jobs:
             exit 1
           fi
           echo "ok: no fault-injection hook in libtracer_core.a, libtracer_links_common.a, libtracer_platform.a, the link modules' archives or libtracer.a"
+      # A build that places the hot path by a linker fragment (config_t::kHotPathIram) needs
+      # each placed function to have exactly one definition (#3283): a core-only build with
+      # the knob on must hold one detail_qsbr::enter_placed and no out-of-line copy of the
+      # inline body.
+      - name: The placed QSBR read-side entry has exactly one definition
+        run: |
+          cmake -S cpp/core -B cpp/core/build-hot-path-iram -DBUILD_TESTING=OFF -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_CXX_FLAGS="-I$PWD/cpp/core/tests/presets/hot-path-iram"
+          cmake --build cpp/core/build-hot-path-iram --target libtracer_core --parallel "$BUILD_JOBS"
+          syms=$(nm -C --defined-only cpp/core/build-hot-path-iram/libtracer_core.a)
+          n=$(printf '%s\n' "$syms" | grep -c ' tr::graph::detail_qsbr::enter_placed()$' || true)
+          if [ "$n" != 1 ]; then
+            echo "ERROR: $n definitions of detail_qsbr::enter_placed(), want exactly 1" >&2
+            exit 1
+          fi
+          if printf '%s\n' "$syms" | grep -E ' tr::graph::detail_qsbr::enter(<(true|false)>)?\(\)$'; then
+            echo "ERROR: an object emits an out-of-line copy of the inline QSBR entry" >&2
+            exit 1
+          fi
+          echo "ok: one detail_qsbr::enter_placed(), no out-of-line copy of the inline enter"
       - name: Consume via find_package(libtracer)
         run: |
           cmake -S cpp/tests/packaging -B "${RUNNER_TEMP}/consumer" \
