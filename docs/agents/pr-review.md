@@ -535,7 +535,15 @@ that breaks one of them is a finding; cite the rule.
   manual dispatch run all of that plus each setting alone (the four single-setting
   legs, the plain hazard sanitizer legs, bus-closed, self-heal-closed, and esp32 and
   esp32c3). The `build-test` verdict requires a nightly-only job to be skipped on a
-  landing, so a landing that ran one, or a nightly that skipped one, is red.
+  landing, so a landing that ran one, or a nightly that skipped one, is red. A
+  core-ci dispatch picks its shape with `tier`: `nightly` (the default), `landing`
+  (what a `batch/*` PR runs) or `quick` (what a PR push runs).
+- **Sanitizer legs run as shards.** Every ASan+UBSan leg, TSan leg and the
+  membarrier TSan leg runs as 2 shards (`tools/ctest_shard.py`): each builds only
+  the targets its own tests run and runs `ctest -R` over its own test names, and
+  the shards partition the suite. Two shards of a leg run at once, about one leg's
+  tree, at the leg's usual `BUILD_JOBS`. Name the failing shard with its leg.
+  Examples that no test runs are compiled only by the build-test legs.
 - **Benches run only in quiet windows,** judged best-of-rounds, with an A/A row
   beside every A/B so the noise floor is on the page.
 

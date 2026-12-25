@@ -287,6 +287,20 @@ name: core-ci
 # matches, so it runs. A tag, the nightly and a dispatch never take this branch, and an API
 # error or no match runs the set as before.
 #
+# SHARDED SANITIZER LEGS (2026-12-25). The ASan+UBSan legs, the TSan legs and the
+# membarrier TSan leg compile far longer than they test (batch #3343: 19 of the membarrier
+# leg's 23 minutes were the build). Each runs as 2 shards: after configuring,
+# tools/ctest_shard.py reads the CMake file-api codemodel and `ctest --show-only`, keeps the
+# tests that share an executable or a fixture together, deals the groups over the shards by
+# compile cost, and the shard builds ONLY the targets its tests run, then `ctest -R` over its
+# own test names. Every shard computes the same plan from the same configure, so the shards
+# partition the suite (each prints the suite's digest); config_binding and qsbr_epoch_wrap's
+# extra checks run in whichever shard holds them. Targets no test executes (the examples
+# that are compiled but not run) are not built under the sanitizers; the build-test legs
+# still build everything. Two shards of a leg run at once (max-parallel 2), which holds about
+# the one leg's tree that max-parallel 1 held before, and each shard keeps the leg's
+# BUILD_JOBS and compiler cache, so no job compiles wider or uses more memory than before.
+#
 # DOCS-ONLY PULL REQUESTS (#2348). A changed `*.md` file never makes core-ci relevant
 # (nothing core-ci builds reads one), so a PR of docs/ and Markdown alone skips every
 # job here and the required `build-test` verdict reports success on the skips. The
@@ -294,6 +308,8 @@ name: core-ci
 # mermaid-lint still run.
 #
 # FOCUSED DISPATCH. A manual dispatch with no inputs runs the full nightly set, as before.
+# Its `tier` input picks another shape without a pull request: `landing` runs exactly what a
+# `batch/*` PR runs (the combined legs, ctest 4 at a time) and `quick` what a PR push runs.
 # A dispatch that names `test_regex` runs ONE job instead, `focused`: one build of cpp/core in
 # the chosen preset, optionally under ASan+UBSan or TSan, then `ctest -R <regex>` repeated
 # until the first failure. It is the CI path for "loop one test N times" and for a single
@@ -336,6 +352,11 @@ on:
         description: 'Focused leg: build targets, space-separated. Empty builds everything.'
         type: string
         default: ''
+      tier:
+        description: 'With no test_regex: nightly (every leg, serial ctest), landing (what a batch/* PR runs) or quick (what a PR push runs)'
+        type: choice
+        options: [nightly, landing, quick]
+        default: nightly
 
 # ── CTEST PARALLELISM (#2448) ───────────────────────────────────────────────────────
 # Every ctest call in this file reads CTEST_PARALLEL_LEVEL, so no ctest line names `-j`.
@@ -346,7 +367,7 @@ on:
 # serially (1), so serial ordering is still exercised before a release ships. The same
 # tests run in every leg either way; only their concurrency differs.
 env:
-  CTEST_PARALLEL_LEVEL: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.ref_type == 'tag') && '1' || '4' }}
+  CTEST_PARALLEL_LEVEL: ${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.tier != 'quick' && inputs.tier != 'landing') || github.ref_type == 'tag') && '1' || '4' }}
 
 jobs:
   # Decides whether this change can affect anything core-ci builds. It executes no build,
@@ -378,18 +399,22 @@ jobs:
         cpp/links/**
         cpp/platform/**
         cpp/tests/packaging/**
+        tools/ctest_shard.py
         tools/refuse_membarrier.c
+        tools/tests/test_ctest_shard.py
         .github/workflows/core-ci.yml
     outputs:
       relevant: ${{ steps.decide.outputs.relevant }}
-      # false on a branch push (main) and on a pull request whose head is not `batch/*`:
-      # run the quick set only (header, QUICK SET).
-      full: ${{ ((github.event_name == 'push' && github.ref_type == 'branch') || (github.event_name == 'pull_request' && !startsWith(github.head_ref, 'batch/'))) && 'false' || 'true' }}
-      # true on the nightly schedule, a release tag and a manual dispatch: the full matrix
-      # plus every single-setting leg (header, LANDING VERSUS NIGHTLY). false on a landing.
-      nightly: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref_type == 'tag')) && 'true' || 'false' }}
+      # false on a branch push (main), on a pull request whose head is not `batch/*` and on a
+      # dispatch of tier `quick`: run the quick set only (header, QUICK SET).
+      full: ${{ ((github.event_name == 'push' && github.ref_type == 'branch') || (github.event_name == 'pull_request' && !startsWith(github.head_ref, 'batch/')) || (github.event_name == 'workflow_dispatch' && inputs.tier == 'quick')) && 'false' || 'true' }}
+      # true on the nightly schedule, a release tag and a manual dispatch of tier `nightly`:
+      # the full matrix plus every single-setting leg (header, LANDING VERSUS NIGHTLY). false
+      # on a landing and on a dispatch of tier `landing` or `quick`.
+      nightly: ${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.tier != 'quick' && inputs.tier != 'landing') || (github.event_name == 'push' && github.ref_type == 'tag')) && 'true' || 'false' }}
       variant_legs: ${{ steps.legs.outputs.variant_legs }}
       sanitizer_legs: ${{ steps.legs.outputs.sanitizer_legs }}
+      membarrier_shards: ${{ steps.legs.outputs.membarrier_shards }}
     defaults:
       run:
         # Bash as on the hosted image (`bash -e {0}`): a container job otherwise falls back
@@ -488,7 +513,7 @@ jobs:
       - name: Choose the matrix legs for this tier
         id: legs
         env:
-          NIGHTLY: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref_type == 'tag')) && 'true' || 'false' }}
+          NIGHTLY: ${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.tier != 'quick' && inputs.tier != 'landing') || (github.event_name == 'push' && github.ref_type == 'tag')) && 'true' || 'false' }}
         # header, LANDING VERSUS NIGHTLY. `preset` names the directory under
         # cpp/core/tests/presets/ that the leg puts on the include path; the other keys name the
         # leg and state the bindings config_binding_test checks (LT_EXPECT_*). WIDE and NARROW
@@ -509,11 +534,20 @@ jobs:
             variant_legs="[$wide,$narrow]"
             sanitizer_legs="[$san_single,$wide]"
           fi
-          echo "variant_legs=$variant_legs" >> "$GITHUB_OUTPUT"
-          echo "sanitizer_legs=$sanitizer_legs" >> "$GITHUB_OUTPUT"
+          # header, SHARDED SANITIZER LEGS: every sanitizer leg runs as SHARDS jobs, and so does
+          # the membarrier TSan leg.
+          shards=2
+          sanitizer_legs=$(python3 -c 'import json,sys; n=int(sys.argv[2]); print(json.dumps([dict(l, shard=i, shards=n) for l in json.loads(sys.argv[1]) for i in range(1, n + 1)], separators=(",", ":")))' "$sanitizer_legs" "$shards")
+          membarrier_shards=$(python3 -c 'import json,sys; n=int(sys.argv[1]); print(json.dumps([{"shard": i, "shards": n} for i in range(1, n + 1)], separators=(",", ":")))' "$shards")
+          {
+            echo "variant_legs=$variant_legs"
+            echo "sanitizer_legs=$sanitizer_legs"
+            echo "membarrier_shards=$membarrier_shards"
+          } >> "$GITHUB_OUTPUT"
           echo "nightly=$NIGHTLY"
           echo "variant_legs=$variant_legs"
           echo "sanitizer_legs=$sanitizer_legs"
+          echo "membarrier_shards=$membarrier_shards"
       - name: Clean this job's workspace off the host runner
         # LAST, on every outcome (#2343): deletes this job's checkout, build trees, sibling
         # worktrees and temp files so the shared runner tmpfs does not fill, and hands the
@@ -1663,13 +1697,15 @@ jobs:
     # A landing runs the default slot and WIDE (hazard_slot_t with acl_full=ON,
     # presets/wide); the nightly, a tag and a dispatch add the plain hazard_slot_t leg
     # (header, LANDING VERSUS NIGHTLY; #2449). `changes` lists the legs (`sanitizer_legs`).
-    # One leg at a time: each ASan + UBSan Debug tree links several GB into the shared runner
-    # workspace, and two or three legs linking together ran it out of space (2026-11-27).
+    # One leg's worth of tree at a time: each ASan + UBSan Debug tree links several GB, and
+    # two or three legs linking together ran the shared workspace out of space (2026-11-27).
+    # A leg runs as shards that each build only the targets their tests run (header,
+    # SHARDED SANITIZER LEGS), so two shards at once hold about one leg's tree.
     strategy:
-      max-parallel: 1
+      max-parallel: 2
       matrix:
         include: ${{ fromJSON(needs.changes.outputs.sanitizer_legs) }}
-    name: sanitizers (slot=${{ matrix.lkv_slot }})${{ matrix.acl_full == 'ON' && ' acl_full=ON' || '' }}
+    name: sanitizers (slot=${{ matrix.lkv_slot }})${{ matrix.acl_full == 'ON' && ' acl_full=ON' || '' }} shard ${{ matrix.shard }}/${{ matrix.shards }}
     env:
       # Build on the runner user's disk, not the shared work tmpfs (#2983, BUILD ON DISK
       # in core-ci.yml's header). Self-hosted route only; elsewhere the flag is empty and
@@ -1728,6 +1764,7 @@ jobs:
         run: |
           g++ --version | head -1
           cmake --version | head -1
+          python3 --version
           if [ "$RUNNER_ENVIRONMENT" = "self-hosted" ]; then ccache --version | head -1; fi
       - uses: actions/checkout@v4
         with:
@@ -1764,13 +1801,18 @@ jobs:
           preset=""
           if [ -n "${{ matrix.preset }}" ]; then preset="-I${CI_SRC:-$PWD}/cpp/core/tests/presets/${{ matrix.preset }}"; fi
           echo "preset: ${preset:-none (default config)}"
+          python3 tools/ctest_shard.py query "${CI_BUILD_DIR:-.}/cpp/core/build-asan"
           cmake -S "${CI_SRC:-.}/cpp/core" -B "${CI_BUILD_DIR:-.}/cpp/core/build-asan" -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Debug \
             -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-sanitize-recover=all -g $preset"
-          cmake --build cpp/core/build-asan --parallel "$BUILD_JOBS"
+          python3 tools/ctest_shard.py plan cpp/core/build-asan "${{ matrix.shard }}" "${{ matrix.shards }}" "$RUNNER_TEMP/shard"
+          mapfile -t targets < "$RUNNER_TEMP/shard/targets"
+          cmake --build cpp/core/build-asan --parallel "$BUILD_JOBS" ${targets[@]:+--target "${targets[@]}"}
           # ASLR can make ASan/TSan abort in this runner; pin it off.
-          setarch "$(uname -m)" -R ctest --test-dir cpp/core/build-asan --output-on-failure
+          setarch "$(uname -m)" -R ctest --test-dir cpp/core/build-asan --output-on-failure --no-tests=error -R "$(cat "$RUNNER_TEMP/shard/regex")"
           # The binding this whole suite ran under, printed (the full run hides passing output).
-          setarch "$(uname -m)" -R ctest --test-dir cpp/core/build-asan -R '^config_binding$' -V
+          if grep -qx config_binding "$RUNNER_TEMP/shard/tests"; then
+            setarch "$(uname -m)" -R ctest --test-dir cpp/core/build-asan -R '^config_binding$' -V
+          fi
 
   # A host job on ci-local (header, HOST JOBS), for the same `setarch -R` reason.
       - name: Compiler cache statistics (this job)
@@ -1813,10 +1855,11 @@ jobs:
     # One leg at a time (#2975): each leg's tree is several GB on the shared runner
     # workspace; legs only wait, nothing is cancelled.
     strategy:
-      max-parallel: 1
+      # Two shards at once hold about one leg's tree (header, SHARDED SANITIZER LEGS).
+      max-parallel: 2
       matrix:
         include: ${{ fromJSON(needs.changes.outputs.sanitizer_legs) }}
-    name: tsan (slot=${{ matrix.lkv_slot }})${{ matrix.acl_full == 'ON' && ' acl_full=ON' || '' }}
+    name: tsan (slot=${{ matrix.lkv_slot }})${{ matrix.acl_full == 'ON' && ' acl_full=ON' || '' }} shard ${{ matrix.shard }}/${{ matrix.shards }}
     env:
       # Build on the runner user's disk, not the shared work tmpfs (#2983, BUILD ON DISK
       # in core-ci.yml's header). Self-hosted route only; elsewhere the flag is empty and
@@ -1875,6 +1918,7 @@ jobs:
         run: |
           g++ --version | head -1
           cmake --version | head -1
+          python3 --version
           if [ "$RUNNER_ENVIRONMENT" = "self-hosted" ]; then ccache --version | head -1; fi
       - uses: actions/checkout@v4
         with:
@@ -1911,12 +1955,17 @@ jobs:
           preset=""
           if [ -n "${{ matrix.preset }}" ]; then preset="-I${CI_SRC:-$PWD}/cpp/core/tests/presets/${{ matrix.preset }}"; fi
           echo "preset: ${preset:-none (default config)}"
+          python3 tools/ctest_shard.py query "${CI_BUILD_DIR:-.}/cpp/core/build-tsan"
           cmake -S "${CI_SRC:-.}/cpp/core" -B "${CI_BUILD_DIR:-.}/cpp/core/build-tsan" -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Debug \
             -DCMAKE_CXX_FLAGS="-fsanitize=thread -g -O1 $preset"
-          cmake --build cpp/core/build-tsan --parallel "$BUILD_JOBS"
-          setarch "$(uname -m)" -R ctest --test-dir cpp/core/build-tsan --output-on-failure
+          python3 tools/ctest_shard.py plan cpp/core/build-tsan "${{ matrix.shard }}" "${{ matrix.shards }}" "$RUNNER_TEMP/shard"
+          mapfile -t targets < "$RUNNER_TEMP/shard/targets"
+          cmake --build cpp/core/build-tsan --parallel "$BUILD_JOBS" ${targets[@]:+--target "${targets[@]}"}
+          setarch "$(uname -m)" -R ctest --test-dir cpp/core/build-tsan --output-on-failure --no-tests=error -R "$(cat "$RUNNER_TEMP/shard/regex")"
           # The binding this whole suite ran under, printed (the full run hides passing output).
-          setarch "$(uname -m)" -R ctest --test-dir cpp/core/build-tsan -R '^config_binding$' -V
+          if grep -qx config_binding "$RUNNER_TEMP/shard/tests"; then
+            setarch "$(uname -m)" -R ctest --test-dir cpp/core/build-tsan -R '^config_binding$' -V
+          fi
 
   # The TSan suite with the `kQsbrAsymmetricFence` opt-in bound (#2100): the default fenced
   # entry is what the `tsan` matrix above runs, since `reclaim_qsbr_t` is the default on every
@@ -1992,6 +2041,7 @@ jobs:
         run: |
           g++ --version | head -1
           cmake --version | head -1
+          python3 --version
           if [ "$RUNNER_ENVIRONMENT" = "self-hosted" ]; then ccache --version | head -1; fi
       - uses: actions/checkout@v4
         with:
@@ -2060,7 +2110,7 @@ jobs:
 
   tsan-membarrier:
     # After the sanitizers (#2975), so core-ci holds at most two sanitizer-sized trees at
-    # once (this and a tsan leg). `!cancelled()` runs it whatever the sanitizers' verdict.
+    # once (this and a tsan leg; with shards, two half trees each). `!cancelled()` runs it whatever the sanitizers' verdict.
     needs: [changes, sanitizers]
     if: >-
       !cancelled() &&
@@ -2070,7 +2120,12 @@ jobs:
     # profile denies the personality(ADDR_NO_RANDOMIZE) that `setarch -R` needs, and the
     # host allows it. core-ci's trust guard: a fork PR skips the job.
     runs-on: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","ci-local"]') || 'ubuntu-24.04' }}
-    name: tsan (fence=membarrier)
+    strategy:
+      # Its shards, two at once (header, SHARDED SANITIZER LEGS).
+      max-parallel: 2
+      matrix:
+        include: ${{ fromJSON(needs.changes.outputs.membarrier_shards) }}
+    name: tsan (fence=membarrier) shard ${{ matrix.shard }}/${{ matrix.shards }}
     # 90, not `tsan`'s 75: one build plus TWO full TSan ctest passes (plain, then with
     # membarrier refused, which was qsbr-fenced.yml's own 90-min job). 75 is the
     # cold-cache margin for one build and one pass (2026-11-01 ruling); the second pass
@@ -2134,6 +2189,7 @@ jobs:
         run: |
           g++ --version | head -1
           cmake --version | head -1
+          python3 --version
           if [ "$RUNNER_ENVIRONMENT" = "self-hosted" ]; then ccache --version | head -1; fi
       - uses: actions/checkout@v4
         with:
@@ -2168,10 +2224,13 @@ jobs:
           LIBTRACER_VCAN_NS: ${{ runner.environment == 'self-hosted' && 'required' || 'fallback' }}
           LT_EXPECT_MEMBARRIER: '1'
         run: |
+          python3 tools/ctest_shard.py query "${CI_BUILD_DIR:-.}/cpp/core/build-tsan-membarrier"
           cmake -S "${CI_SRC:-.}/cpp/core" -B "${CI_BUILD_DIR:-.}/cpp/core/build-tsan-membarrier" -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Debug \
             -DCMAKE_CXX_FLAGS="-fsanitize=thread -g -O1 -I${CI_SRC:-$PWD}/cpp/core/tests/presets/reclaim-qsbr-membarrier"
-          cmake --build cpp/core/build-tsan-membarrier --parallel "$BUILD_JOBS"
-          setarch "$(uname -m)" -R ctest --test-dir cpp/core/build-tsan-membarrier --output-on-failure
+          python3 tools/ctest_shard.py plan cpp/core/build-tsan-membarrier "${{ matrix.shard }}" "${{ matrix.shards }}" "$RUNNER_TEMP/shard"
+          mapfile -t targets < "$RUNNER_TEMP/shard/targets"
+          cmake --build cpp/core/build-tsan-membarrier --parallel "$BUILD_JOBS" ${targets[@]:+--target "${targets[@]}"}
+          setarch "$(uname -m)" -R ctest --test-dir cpp/core/build-tsan-membarrier --output-on-failure --no-tests=error -R "$(cat "$RUNNER_TEMP/shard/regex")"
       # The fenced fallback (#2121), on the SAME build (CI time audit, 2026-11-01:
       # this was qsbr-fenced.yml, a second TSan build with identical flags). A Linux runner
       # always accepts the membarrier registration, so the run above only takes the plain
@@ -2194,12 +2253,16 @@ jobs:
           LT_EXPECT_MEMBARRIER: refused
         run: |
           "$RUNNER_TEMP/refuse_membarrier" setarch "$(uname -m)" -R \
-            ctest --test-dir cpp/core/build-tsan-membarrier --output-on-failure
+            ctest --test-dir cpp/core/build-tsan-membarrier --output-on-failure --no-tests=error -R "$(cat "$RUNNER_TEMP/shard/regex")"
       - name: The fenced entry was the one taken
         env:
           LT_EXPECT_MEMBARRIER: refused
         run: |
           set -o pipefail
+          if ! grep -qx qsbr_epoch_wrap "$RUNNER_TEMP/shard/tests"; then
+            echo "qsbr_epoch_wrap runs in another shard; that shard confirms the fenced entry"
+            exit 0
+          fi
           "$RUNNER_TEMP/refuse_membarrier" setarch "$(uname -m)" -R \
             ctest --test-dir cpp/core/build-tsan-membarrier -R '^qsbr_epoch_wrap$' -V | tee "$RUNNER_TEMP/qsbr-fenced.log"
           if ! grep -q "membarrier registration: refused, fenced entry kept" "$RUNNER_TEMP/qsbr-fenced.log"; then
@@ -2597,6 +2660,8 @@ jobs:
       # phantom-clean sweep of the real files.
       - name: Workspace-ownership gate unit tests
         run: python3 -m unittest discover -s tools/tests -p "test_check_ci_workspace_cleanup.py" -v
+      - name: The sanitizer legs' shard planner (unit test)
+        run: python3 -m unittest discover -s tools/tests -p "test_ctest_shard.py" -v
       # The #1538 gate. It rides in `ci-paths` because this job's subject already is
       # "core-ci's own wiring is coherent". It sweeps EVERY workflow file, not just this
       # one, so a self-hosted container job added anywhere in the tree is caught the next
@@ -2802,5 +2867,5 @@ concurrency:
   # with the same key (2026-12-25): re-dispatching the same focused leg on a branch
   # supersedes the stale one, while two dispatches that differ in any input (another
   # regex, sanitizer, preset or repeat count) never touch each other.
-  group: core-ci-${{ github.event_name == 'pull_request' && github.event.pull_request.number || (github.event_name == 'push' && github.ref == 'refs/heads/main') && 'main' || github.event_name == 'workflow_dispatch' && format('dispatch-{0}-{1},{2},{3},{4},{5},{6}', github.ref_name, toJSON(inputs.test_regex), toJSON(inputs.repeat), toJSON(inputs.config), toJSON(inputs.sanitizer), toJSON(inputs.cmake_options), toJSON(inputs.targets)) || github.sha }}
+  group: core-ci-${{ github.event_name == 'pull_request' && github.event.pull_request.number || (github.event_name == 'push' && github.ref == 'refs/heads/main') && 'main' || github.event_name == 'workflow_dispatch' && format('dispatch-{0}-{1},{2},{3},{4},{5},{6},{7}', github.ref_name, toJSON(inputs.test_regex), toJSON(inputs.repeat), toJSON(inputs.config), toJSON(inputs.sanitizer), toJSON(inputs.cmake_options), toJSON(inputs.targets), toJSON(inputs.tier)) || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch' }}
