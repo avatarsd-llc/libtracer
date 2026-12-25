@@ -2146,12 +2146,17 @@ result_t<value_ref_t> graph_t::read(vertex_handle_t vh, std::string_view caller,
     // re-registered since the resolve above is refused and counted there as NO_TARGET.
     const role_t role = target->role();
     vertex_t::store_drops_t store_drops;
-    const result_t<value_ref_t> stored =
-        role == role_t::HANDLER
-            ? handler_write(target, gen, value, e.caller(), nullptr).transform([](bool) {
-                  return value_ref_t{};
-              })  // the "consumed" sentinel
-            : store_value(target, role, gen, value, store_drops, e.caller(), nullptr);
+    // Only the refusal is read below. A HANDLER write's `bool` maps to the "consumed" sentinel
+    // (an empty `value_ref_t`), its refusal to the same status. Spelled out rather than with
+    // `std::expected::transform`, which the oldest supported toolchain (g++ 12) lacks.
+    result_t<value_ref_t> stored = value_ref_t{};
+    if (role == role_t::HANDLER) {
+        if (const result_t<bool> handled = handler_write(target, gen, value, e.caller(), nullptr);
+            !handled)
+            stored = std::unexpected(handled.error());
+    } else {
+        stored = store_value(target, role, gen, value, store_drops, e.caller(), nullptr);
+    }
     if (!stored) {
         // The cause is now read off the status rather than assumed. Every refusal this leg
         // could see used to be a resource one (`BACKPRESSURE` — a declined slot publish, a
