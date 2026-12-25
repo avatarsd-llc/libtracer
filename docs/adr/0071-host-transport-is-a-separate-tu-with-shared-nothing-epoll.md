@@ -120,3 +120,31 @@ Slice 1 ships `tr::net::wait_module_t` with an `epoll` adapter (`wait_epoll.cpp`
 - **ESP sockets go from 2 to 4 of lwIP's 10 on the full node**, accepted. The poll adapter's doorbell needs `LWIP_NETIF_LOOPBACK`, and the component refuses to configure without it. The cost is measured on the C6 in a later hardware batch.
 - **Peer-table growth is paid by the shared module in slice 1.** Slice 3 MUST draw it from the receiving link's source (receiver pays). Discharged in slice 3 by the receiver-paid list below.
 - **The WS client PONG stayed a blocking, deadline-bounded write until slice 2**, run on the driving thread, so a stalled server could hold every link on the module for up to one liveness window per PING. Slice 2 (#2252) makes every stream write nonblocking, the PONG included: what the socket does not take waits in the egress and is resumed on writability.
+
+## Amendment (2026-12-24): lwIP callbacks, and no link thread on a chip (#2148)
+
+Recorded by [#2148](https://github.com/avatarsd-llc/libtracer/issues/2148) (wait adapter on lwIP
+callbacks).
+
+- **The `select(2)` adapter is replaced** by `wait_lwip.cpp`, the MID row of
+  [ADR-0087](0087-the-peer-path-is-one-frame-ingress-one-shared-egress-frame-one-wait-module-per-node.md)
+  §3. A callback chained after lwIP's own socket event callback marks the socket pending and gives
+  one doorbell per burst, a binary semaphore on the driving task's stack; the driver reads each
+  marked socket's readiness as lwIP's `select` would, and marks it again while it stays ready, so
+  the adapter stays level-triggered. Graph code never runs in the tcpip task. Its one table is a
+  fixed per-socket owner and pending mark sized by lwIP's socket count, as lwIP's own socket array
+  is; the receiving link still pays for its place in the list. The doorbell socket and the
+  `LWIP_NETIF_LOOPBACK` requirement of slice 3 are gone. The adapter reads lwIP's socket record
+  through `lwip_socket_dbg_get_socket` and `lwip/priv/sockets_priv.h`, which lwIP's own `select`
+  uses; a later lwIP that changes that record breaks the build, never silently.
+- **The thread-per-link fallback is a compile-time policy**, as the slice-1 amendment above
+  deferred: `tr::net::kLinkThreads` follows the adapter's own binding (`kListedWaitSources`), so a
+  build with the lwIP adapter refuses a link given no wait module and holds no fallback pointer. The
+  host's `epoll` build keeps the fallback.
+- **The packet buffer stays on the socket.** ADR-0087 §3 lets a transient dispatch borrow the
+  `pbuf`; this adapter keeps the BSD socket read, so every value is copied out of the `pbuf` by
+  `recv`, within ADR-0087 §7's one-copy bar. Borrowing it needs a raw-API read path, which waits for
+  lwIP on the host ([#3258](https://github.com/avatarsd-llc/libtracer/issues/3258)).
+- **Two adapters, one suite, on the host.** Until #3258 the lwIP adapter's conformance suite runs on
+  the host against a model of the lwIP and FreeRTOS calls it makes (`cpp/core/tests/lwip_model/`); a
+  chip build compiles it, and silicon latency joins the hardware bench batch.

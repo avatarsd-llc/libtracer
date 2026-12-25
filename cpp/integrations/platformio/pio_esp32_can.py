@@ -66,8 +66,9 @@ DENY_WITHOUT_SELF_HEAL_LINKS = [  # LIBTRACER_SOURCES_SELF_HEAL_LINKS
 DENY_ESPRESSIF32 = [  # SOCKET_SEND_POSIX (#3127)
     "socket_send_posix.cpp",
 ]
-DENY_NOT_ESPRESSIF32 = [  # SOCKET_SEND_LWIP: lwIP's socket write is a chip's (#3127)
-    "socket_send_lwip.cpp",
+DENY_NOT_ESPRESSIF32 = [  # SOCKET_SEND_LWIP + WAIT_LWIP: lwIP's write and wait are a chip's
+    "socket_send_lwip.cpp",  # (#3127)
+    "wait_lwip.cpp",  # on lwIP's socket event callbacks and FreeRTOS (#2148)
 ]
 
 
@@ -89,9 +90,10 @@ env.Replace(SRC_FILTER=["+<*>"] + _deny(DENY_BASELINE))  # noqa: F821
 #   custom_libtracer_self_heal_links = yes  ; engine-managed udp/tcp/ws DIAL connections
 #
 # The wait module's adapter is not a switch: this package never compiles the epoll one (it
-# builds no epoll block), so it always compiles wait_poll.cpp, and the fragment always binds
-# `kListedWaitSources = true`, the link that adapter keeps in each source (#2147, as the
-# ESP-IDF component binds it for a chip target).
+# builds no epoll block), so it always compiles wait_lwip.cpp, on lwIP's socket event callbacks
+# (#2148), and the fragment always binds `kListedWaitSources = true`, the link that adapter
+# keeps in each source (#2147, as the ESP-IDF component binds it for a chip target). Such a
+# build runs no link thread: every socket link waits on the application's wait module.
 #
 # The member half is a generated `libtracer/config_override.hpp`, put FIRST on the include
 # path. It YIELDS to a fragment the consumer supplies later on the path (the pattern
@@ -147,7 +149,7 @@ static_assert(tr::graph::config_t::kSelfHealLinks == {_heal},
               "libtracer: your config_override.hpp binds kSelfHealLinks differently from "
               "platformio.ini's custom_libtracer_self_heal_links; make the two agree.");
 static_assert(tr::graph::config_t::kListedWaitSources,
-              "libtracer: this package's wait module is the lwIP adapter (wait_poll.cpp), "
+              "libtracer: this package's wait module is the lwIP adapter (wait_lwip.cpp), "
               "which needs kListedWaitSources = true in your config_override.hpp.");
 static_assert(!tr::graph::config_t::kCxxExceptions || LIBTRACER_PIO_CXX_EXCEPTIONS,
               "libtracer: this build has no C++ exceptions; bind "
@@ -159,7 +161,7 @@ namespace tr::graph {{
 struct pio_config_t : default_config_t {{
     static constexpr bool kBusLinks = {_bus};
     static constexpr bool kSelfHealLinks = {_heal};
-    static constexpr bool kListedWaitSources = true;  // wait_poll.cpp, the lwIP adapter (#2147)
+    static constexpr bool kListedWaitSources = true;  // wait_lwip.cpp, the lwIP adapter (#2148)
     static constexpr bool kCxxExceptions = LIBTRACER_PIO_CXX_EXCEPTIONS;  // #3059
 }};
 

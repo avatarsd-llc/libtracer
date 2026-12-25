@@ -13,7 +13,7 @@
  * `MSG_MORE`, and raises no SIGPIPE, so it is never passed `MSG_NOSIGNAL`.
  *
  * It also holds @ref tr::net::detail::set_nodelay , the one setter of the stream-socket
- * option the TCP link and the HTTP responder take, on either socket layer.
+ * option the TCP and WebSocket links and the HTTP responder take, on either socket layer.
  */
 #pragma once
 
@@ -73,8 +73,11 @@ inline constexpr int kSendMore = 0;
  *
  * A write must then not wait behind the peer's ACK of the one before it: against a peer that
  * delays its ACKs, that costs tens of milliseconds per exchange. Set on every socket the TCP
- * link accepts or dials, and on every connection the HTTP responder adopts. A WebSocket
- * session keeps Nagle's algorithm, which merges a burst of small frames into full segments.
+ * and WebSocket links accept or dial, and on every connection the HTTP responder adopts. A
+ * burst of small frames then goes out one segment per frame unless its producer holds every
+ * write but the last for the one that follows (@ref tr::net::more_follows_t, #3225, which a
+ * stream link's write passes on as @ref kSendMore): the socket then merges the burst into
+ * full segments, and its last write sends them.
  */
 inline void set_nodelay(int fd) noexcept {
     const int one = 1;

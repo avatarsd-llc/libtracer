@@ -16,6 +16,9 @@
  * an MCU, `max_frame` is how a link is made to fit. The app sets it to 1 KiB and reads
  * the net sub-pool's census before and after the link comes up.
  *
+ * The link waits on the node's wait module, which an application task drives (#2148): on a
+ * chip no link runs a task of its own, so a node names its module to the `transport_vertex_t`.
+ *
  * Board-only step, not run here: a peer can reach the link only once the board has joined a
  * network (Wi-Fi or Ethernet bring-up, which is the application's and not libtracer's). From a
  * host on that network, dial `kind=udp`, `addr=<board IP>`, `port=47301`.
@@ -24,10 +27,12 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <thread>
 
 #include "libtracer/common/conn_spec.hpp"
 #include "libtracer/common/transport_vertex.hpp"
 #include "libtracer/core/fwd_router.hpp"
+#include "libtracer/platform/wait.hpp"
 #include "libtracer/tracer.hpp"
 #include "libtracer/udp/transport_udp.hpp"
 #include "sdkconfig.h"
@@ -70,7 +75,12 @@ extern "C" void app_main(void) {
 #endif
     tr::graph::graph_t g;
     tr::net::fwd_router_t router(g);
-    tr::net::transport_vertex_t net(g, router);  // receive and egress on the net sub-pool
+    // The node's wait module, driven by a task of the application's: every link reads there.
+    tr::net::wait_module_t wait;
+    std::thread wait_task([&wait] { wait.run(); });
+    // Receive and egress on the net sub-pool, every socket on `wait`.
+    tr::net::transport_vertex_t net(g, router, "/net", &tr::mem::net_backend(),
+                                    &tr::mem::net_source(), nullptr, &wait);
     check(
         net.register_module(tr::net::kUdpServerSuggestedModule, "udp", tr::net::conn_role_t::LISTEN)
             .has_value(),
@@ -91,5 +101,7 @@ extern "C" void app_main(void) {
                 before, s.in_use, static_cast<unsigned>(kMaxFrame));
     check(s.in_use > before && s.in_use - before < 4 * kMaxFrame,
           "the link drew its receive blocks from the net sub-pool, sized by max_frame");
+    wait.stop();
+    wait_task.join();
     finish();
 }

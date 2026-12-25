@@ -22,3 +22,12 @@ CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
 # Quiet the console: the wrapper prints the table once, after the whole run, and no other
 # component should log at INFO between its lines.
 CONFIG_LOG_DEFAULT_LEVEL_WARN=y
+
+# The Noise arm (#2064): the Noise link over ESP-IDF's mbedTLS through PSA, two links talking
+# over 127.0.0.1, which lwIP serves only with its loopback interface. Core locking is the
+# component's recommended lwIP setting (README "Recommended sdkconfig"). None of it is on the
+# path the other arms time.
+CONFIG_LIBTRACER_NOISE_CRYPTO_PSA=y
+CONFIG_LWIP_TCPIP_CORE_LOCKING=y
+CONFIG_LWIP_TCPIP_CORE_LOCKING_INPUT=y
+CONFIG_LWIP_NETIF_LOOPBACK=y

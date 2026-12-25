@@ -112,8 +112,9 @@ struct tcp_config_t {
     std::size_t recv_stack = 0;
     /** @brief The node's wait module (#2147): the link puts its sockets on it and owns no
      *         thread, and the application drives it (`wait_module_t::run`). Null: a thread of
-     *         the link's own drives a private one, sized by `recv_stack`. Must outlive the
-     *         link. */
+     *         the link's own drives a private one, sized by `recv_stack`, on a host; a build
+     *         without link threads (the lwIP adapter's, `%tr::net::kLinkThreads`, #2148)
+     *         refuses the link instead. Must outlive the link. */
     wait_module_t* wait = nullptr;
 };
 
@@ -141,8 +142,9 @@ struct tcp_server_config_t {
     std::size_t recv_stack = 0;
     /** @brief The node's wait module (#2147): the link puts its sockets on it and owns no
      *         thread, and the application drives it (`wait_module_t::run`). Null: a thread of
-     *         the link's own drives a private one, sized by `recv_stack`. Must outlive the
-     *         link. */
+     *         the link's own drives a private one, sized by `recv_stack`, on a host; a build
+     *         without link threads (the lwIP adapter's, `%tr::net::kLinkThreads`, #2148)
+     *         refuses the link instead. Must outlive the link. */
     wait_module_t* wait = nullptr;
 };
 

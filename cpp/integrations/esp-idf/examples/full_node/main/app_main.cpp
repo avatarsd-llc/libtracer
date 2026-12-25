@@ -56,6 +56,7 @@
 
 #include <array>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cinttypes>
 #include <cstdint>
@@ -224,7 +225,12 @@ struct web_app_t {
 };
 
 /** @brief Send @p request on the WebSocket port, with `Connection: close` among its headers,
- *         and read what the node's HTTP answered until it closes. */
+ *         and read what the node's HTTP answered until it closes.
+ *
+ * On the `linux` target this runs on a FreeRTOS task, and the port's tick is a SIGALRM
+ * installed without `SA_RESTART`: any blocking call here may return `EINTR`, which is resumed,
+ * never taken for the end of the reply. A connect it cuts goes on in the kernel, and the
+ * first send waits for it to finish. */
 std::string http_exchange(std::string_view request) {
     const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0) return {};
@@ -233,15 +239,18 @@ std::string http_exchange(std::string_view request) {
     addr.sin_port = htons(kWebPort);
     addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     std::string out;
-    if (::connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0) {
+    if (::connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0 || errno == EINTR) {
         for (std::size_t at = 0; at < request.size();) {
             const ssize_t n = ::send(fd, request.data() + at, request.size() - at, 0);
+            if (n < 0 && errno == EINTR) continue;
             if (n <= 0) break;
             at += static_cast<std::size_t>(n);
         }
         char buf[512];
-        for (ssize_t n; (n = ::recv(fd, buf, sizeof(buf), 0)) > 0;)
-            out.append(buf, static_cast<std::size_t>(n));
+        for (ssize_t n; (n = ::recv(fd, buf, sizeof(buf), 0)) != 0;) {
+            if (n > 0) out.append(buf, static_cast<std::size_t>(n));
+            if (n < 0 && errno != EINTR) break;
+        }
     }
     ::close(fd);
     return out;
@@ -355,9 +364,9 @@ bytes_t b_fwd(tr::graph::fwd_op_t op, std::span<const std::byte> dst,
 
 /** @brief Read the u32 out of a stored VALUE TLV (a vertex's last-known value), in place. */
 std::uint32_t value_u32_of(const view_t& lkv) {
-    const auto t = tr::wire::tlv_node_t::over(lkv);
-    if (!t || t->type() != type_t::VALUE || t->payload().size() != 4) return 0;
-    return tr::detail::load_le<std::uint32_t>(t->payload());
+    const auto p = tr::wire::plain_value_payload(lkv.bytes());
+    if (!p || p->size() != 4) return 0;
+    return tr::detail::load_le<std::uint32_t>(*p);
 }
 
 /** @brief The trailing 4-byte VALUE of a FWD reply (the read's result), read in place. */
@@ -462,16 +471,18 @@ struct device_node_t {
 
     graph_t graph;
     fwd_router_t router{graph, {.link_src = &link_src}};
+    /** @brief The node's wait module (#2148): the application's task below runs it, and every
+     *         socket link the node has, the config-created UDP links and every WebSocket
+     *         session, is read, answered and written on that task. On a chip no link has a
+     *         task of its own. */
+    tr::net::wait_module_t wait;
     /**
-     * @brief Owns the config-created sockets; declared LAST so its recv
-     *        threads stop before the router/graph they feed are torn down.
+     * @brief Owns the config-created sockets, every one of them on @ref wait ; declared after
+     *        the router/graph they feed.
      */
-    transport_vertex_t net{graph, router, "/net", &rx_pool};
+    transport_vertex_t net{graph, router, "/net", &rx_pool, &tr::mem::net_source(), nullptr, &wait};
 
 #if defined(CONFIG_LIBTRACER_WS_SERVER)
-    /** @brief The node's wait module: the application's task below runs it, and every
-     *         WebSocket session is read, answered and written on that task. */
-    tr::net::wait_module_t wait;
     /** @brief The node's HTTP routes and their per-connection state. */
     web_app_t web_app;
     /** @brief Its callbacks, which every HTTP connection shares. */
@@ -502,6 +513,9 @@ struct device_node_t {
             if (now >= next) next = http.sweep(now, deadline, deadline);
         } while (wait.run_once(1000));
     }};
+#else
+    /** @brief The application's task that drives @ref wait . */
+    std::thread wait_task{[this] { wait.run(); }};
 #endif
 
     std::optional<tr::graph::vertex_handle_t> sensor;
@@ -545,10 +559,12 @@ int run_host_probe(device_node_t& dev) {
     std::printf("host peer: dialing the device node over real datagrams (127.0.0.1:%u)\n",
                 static_cast<unsigned>(kNodePort));
 
-    // A plain heap-backed peer — this side plays the workstation/UI host.
+    // A plain heap-backed peer — this side plays the workstation/UI host. Its dial link waits on
+    // the device's module, the one this image's application task drives.
     graph_t graph;
     fwd_router_t router(graph);
-    transport_vertex_t net(graph, router);
+    transport_vertex_t net(graph, router, "/net", &tr::mem::net_backend(), &tr::mem::net_source(),
+                           nullptr, &dev.wait);
     // ADR-0073 §4 (declared-only): this host-peer application mints the module its
     // udp dial link mounts under (the built-in's suggested name).
     (void)net.register_module(std::string(tr::net::kUdpClientSuggestedModule), "udp",
@@ -753,11 +769,11 @@ extern "C" void app_main(void) {
                 static_cast<unsigned>(dev.link_src.classes_used()),
                 static_cast<unsigned>(kLinkClasses),
                 static_cast<unsigned>(dev.link_src.overflowed()));
-    // The thread-stack region's census (#2288): every receive thread and worker the node
-    // brought up drew its stack from `tr::mem::stack_source()`. On a chip that is a region
-    // of its own (CONFIG_LIBTRACER_THREAD_STACKS), and a refusal there is a thread that never
-    // ran, so it fails the self-proof. Elsewhere the source is the default root, whose census
-    // also counts value refusals, so it is only printed.
+    // The thread-stack region's census (#2288): every library thread the node brought up drew
+    // its stack from `tr::mem::stack_source()`; on a chip no socket link has one (#2148). On a chip
+    // that is a region of its own (CONFIG_LIBTRACER_THREAD_STACKS), and a refusal there is a thread
+    // that never ran, so it fails the self-proof. Elsewhere the source is the default root, whose
+    // census also counts value refusals, so it is only printed.
     const tr::mem::source_stats_t stacks = tr::mem::stack_source().stats();
     std::printf("thread stacks: %u/%u B peak, %u refused\n", static_cast<unsigned>(stacks.peak),
                 static_cast<unsigned>(stacks.capacity), static_cast<unsigned>(stacks.refused));
@@ -782,8 +798,8 @@ extern "C" void app_main(void) {
     // The same loop is this node's `collect()` point. A peer can create and remove connections
     // through `/net/<module>/conn`, and each removal shuts the link down and parks it (with its
     // socket, on lwIP) until a `collect()` runs: a node that never collects keeps every removed
-    // link, and lwIP's few sockets run out. The receive tasks keep running meanwhile, and that
-    // is fine: the router brackets every frame they hand it, and `collect()` frees a parked
+    // link, and lwIP's few sockets run out. The wait task keeps running meanwhile, and that
+    // is fine: the router brackets every frame it hands it, and `collect()` frees a parked
     // link only once no frame that could reach it is still inside. This loop's own graph
     // operations have returned by each call, which settles the in-process readers.
     //

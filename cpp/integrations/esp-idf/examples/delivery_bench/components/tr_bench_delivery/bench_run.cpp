@@ -20,9 +20,8 @@ namespace {
  * caller's stack (see `arm_graph_t` and tr_bench_delivery.h).
  */
 constexpr tr::bench::arm_set_fn kArmSets[] = {
-    &tr::bench::delivery_arms,
-    &tr::bench::spelling_arms,
-    &tr::bench::field_write_arms,
+    &tr::bench::delivery_arms,    &tr::bench::spelling_arms, &tr::bench::field_write_arms,
+    &tr::bench::plain_value_arms, &tr::bench::noise_arms,
 };
 
 }  // namespace

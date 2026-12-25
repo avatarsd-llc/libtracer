@@ -158,7 +158,7 @@ struct posix_endpoint_t::fallback_t {
 
 posix_endpoint_t::~posix_endpoint_t() {
     stop_and_join();
-    if (fallback_ != nullptr) mem::drop_in(*fallback_->src, fallback_);
+    if (fallback_t* const f = fallback()) mem::drop_in(*f->src, f);
 }
 
 void posix_endpoint_t::thread_entry(void* fallback) {
@@ -170,13 +170,18 @@ bool posix_endpoint_t::start(std::size_t stack_size, mem::block_source_t& src) {
         wait_.store(node_, std::memory_order_seq_cst);  // before attach reads the mark
         return true;
     }
-    // The fallback adapter: a private module, whose poll-adapter tables come from the same
-    // stack plane, and one thread of the link's own to drive it.
-    fallback_ = mem::make_in<fallback_t>(src, src);
-    if (fallback_ == nullptr || !fallback_->module.ok()) return false;
-    wait_.store(&fallback_->module, std::memory_order_seq_cst);  // before attach reads the mark
-    if (fallback_->thread.start(&posix_endpoint_t::thread_entry, fallback_, stack_size, "tr_wait",
-                                src))
+    // The lwIP adapter's build runs no link thread: a link waits on the node's module or not at
+    // all (#2148).
+    if constexpr (!kLinkThreads) return false;
+    // The fallback adapter: a private module, drawn from the stack plane with the thread's
+    // stack, and one thread of the link's own to drive it.
+    fallback_t* const f = mem::make_in<fallback_t>(src, src);
+    [f](auto& slot) {
+        if constexpr (std::is_pointer_v<std::remove_cvref_t<decltype(slot)>>) slot = f;
+    }(fallback_);
+    if (f == nullptr || !f->module.ok()) return false;
+    wait_.store(&f->module, std::memory_order_seq_cst);  // before attach reads the mark
+    if (f->thread.start(&posix_endpoint_t::thread_entry, f, stack_size, "tr_wait", src))
         return true;
     wait_.store(nullptr, std::memory_order_release);
     return false;
@@ -187,7 +192,7 @@ void posix_endpoint_t::stop_and_join() {
     stop_waiting();
     // The one wait: a private module's driver ends once its callback in flight returns, and on
     // the node's module the detach waits out this link's own callback in flight, if any.
-    if (fallback_ != nullptr) fallback_->thread.join();
+    if (fallback_t* const f = fallback()) f->thread.join();
     if (wait_module_t* const w = waiting()) w->detach(src_);
 }
 
@@ -201,7 +206,7 @@ void posix_endpoint_t::stop_waiting() {
     // Nothing is waited for: the thread may be this one, or be inside a callback that waits on
     // this one. A private module's driver sees the stop once its callback returns and ends; the
     // destructor joins it.
-    if (fallback_ != nullptr) fallback_->module.stop();
+    if (fallback_t* const f = fallback()) f->module.stop();
     w->disarm(src_);
 }
 
@@ -278,6 +283,9 @@ write_result_t stream_endpoint_t::write_all_iov(int fd, std::span<const ::iovec>
         ::iovec rest{static_cast<std::byte*>(vec[i].iov_base) + skip, vec[i].iov_len - skip};
         msg.msg_iov = const_cast<::iovec*>(vec.data() + i);
         msg.msg_iovlen = vec.size() - i;
+        // The producer's hold-for-more hint (#3225): the socket keeps the bytes for the next
+        // write, so a burst goes out in full segments with Nagle's algorithm off.
+        msg.msg_flags = more_follows_t::held() ? detail::kSendMore : 0;
         if (skip != 0) {
             msg.msg_iov = &rest;
             msg.msg_iovlen = 1;
