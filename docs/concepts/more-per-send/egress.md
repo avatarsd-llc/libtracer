@@ -43,11 +43,11 @@ frame up to a bound, as for a stream of samples or a log.
 flowchart LR
     accTitle: Depth-1 and depth-N lanes under a slow peer
     accDescr: Three frames arrive for a peer that is not reading. A depth-1 lane keeps only frame 3, the newest. A depth-4 lane keeps frames 1, 2 and 3 in order; when it is full, the best-effort arm sheds the oldest and the reliable arm refuses the newest, counted either way.
-    S["frames 1, 2, 3 for a slow peer"] --> D{"sending vertex's depth"}
+    S[/"frames 1, 2, 3 for a slow peer"/] --> D{"sending vertex's depth"}
     D -->|"1, the default"| A[("lane holds frame 3")]:::ring
     D -->|"N = 4"| B[("lane holds frames 1, 2, 3")]:::ring
-    B -->|"full: best-effort"| B1["shed the oldest, counted"]
-    B -->|"full: reliable"| B2["refuse the newest, counted"]
+    B -->|"full, best-effort: shed the oldest, counted"| B
+    B -->|"full, reliable: refuse the newest, counted"| B
 ```
 
 | | Depth 1 (SAMPLE) | Depth N (STREAM) | Control lane |
@@ -108,9 +108,9 @@ peers would.
 
 | Target | RAM per stream peer | Flash |
 | --- | --- | --- |
-| NARROW | one egress record, 24 B on x86-64 (ledger `ram_per_peer`, row `stream egress slot`), smaller on a 32-bit target (estimate); a lane ring only while frames wait | not isolated: inside each stream link's size-gate row |
+| NARROW | one egress record, 16 B on a 32-bit target, pinned by `egress_peer_t`'s static_assert (ledger `ram_per_peer`, row `stream egress slot`); a lane ring only while frames wait | not isolated: inside each stream link's size-gate row |
 | MID | as NARROW | as NARROW |
-| WIDE | 24 B | as NARROW |
+| WIDE | 24 B on x86-64, the same ledger row | as NARROW |
 
 ## What the library does not do
 

@@ -48,11 +48,11 @@ Skip it for a lone frame, for UDP, and on lwIP, where it changes nothing about t
 
 | | Linux | lwIP (ESP-IDF v6.0) |
 | --- | --- | --- |
-| A hinted write | held in the kernel's send queue (`MSG_MORE`) | leaves at once: under `TCP_NODELAY`, `tcp_output` runs after every write |
+| A hinted write | held in the kernel's send queue (`MSG_MORE`) | leaves at once, measured on an ESP32-C6: under `TCP_NODELAY`, `tcp_output` runs after every write |
 | The burst's unhinted last write | sends everything held | sends as usual |
-| Segments merge | yes, into full segments | only while a segment waits for the peer's window |
+| Segments merge | yes, into full segments | only while a segment waits to be sent: the peer's window, or a refused transmit |
 | A burst whose last write never reaches a socket | held until the next write, an ACK of data in flight, or the kernel's probe timer at the retransmission timeout, at least 200 ms | nothing is held |
-| PSH bit | set on the unhinted write | left clear on hinted writes; what it does on gathered writes is [#3339](https://github.com/avatarsd-llc/libtracer/issues/3339) (lwIP PSH behaviour) |
+| PSH bit | set on the unhinted write | clear on every write of more than one piece, hinted or not, so on every WebSocket data frame (header, then payload); a one-piece write carries PSH unless it is hinted |
 
 | | |
 | --- | --- |
@@ -75,12 +75,12 @@ and keep the guard's scope to the burst's own writes. The
 | Bounded read pass | reads of one session per pass | `slot_server_t::kReadsPerPass`, compile-time | 2, each only while the session's egress is idle |
 
 ```{mermaid}
-:caption: "Legend: orange = ring, grey dashed = not the library. The receiving side of a burst."
+:caption: "Legend: green = vertex, grey dashed = not the library. The receiving side of a burst."
 flowchart LR
     accTitle: One wake per burst and a bounded read pass on the receiving node
     accDescr: lwIP callbacks for a burst of inbound events set pending bits; only the first rings the doorbell, waking the driving task once. The task runs a pass that reads each ready session at most twice, and only while that session's egress is idle; frames land in the receiving vertex.
     E["lwIP callbacks: a burst of events"]:::notlib -->|"first event rings the doorbell"| T["driving task: one wake"]
-    T -->|"at most 2 reads per session, egress idle"| R[("receiving vertex")]:::ring
+    T -->|"at most 2 reads per session, egress idle"| R("receiving vertex"):::vertex
     T -.->|"egress busy: pause reads"| E
 ```
 
@@ -105,8 +105,9 @@ Measured once, on Linux loopback, a blast to one WebSocket subscriber, for #3225
 back-to-back frames), and recorded in its changelog fragment; no bench row holds it, and a
 `perf-local` blast row would. At 4 KiB and above a frame fills several segments by itself, so the
 hint saves at most a tail segment per frame (estimate). On the ESP32-C6, a burst of 8 frames
-arrived as 2 to 8 segments in one capture, probably merged by the capturing host
-([#3339](https://github.com/avatarsd-llc/libtracer/issues/3339), lwIP PSH behaviour).
+arrived as 2 to 8 segments in one capture taken on the receiving host. #3339 (state what lwIP does
+with PSH, merged) attributes that to the receiving host's GRO merging segments that carry no PSH,
+which a capture with GRO and LRO off has still to confirm.
 
 ### Allocations
 

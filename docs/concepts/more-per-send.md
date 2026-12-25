@@ -16,13 +16,13 @@ Every item a node sends pays some costs once per item: a TLV header and a routin
 sample, a syscall and a TCP segment per frame, a wake per enqueue, an edge per subscriber, and
 25 bytes per frame on a Noise hop. libtracer has a dozen ways to pay these once for many items,
 and they act at different layers of the stack. The application merges samples into one BATCH
-value, and an unflushed run of writes into one delivery. The egress builds a frame once for
-every peer and keeps only a slow peer's newest frame. The socket layer gathers a frame's pieces
-into one send, and a producer's hint packs a burst of frames into full TCP segments. The receiver
-wakes once per burst and reads in bounded passes, and a learned route shrinks each hop's address
-to 11 bytes. This page maps where each one acts and helps you pick; its four child pages take one
-layer each. The library never decides a batch size, a count or a window, and it reads no clock
-to decide one.
+value, and an unflushed run of writes on a plain vertex into one delivery. The egress builds a
+frame once for every peer and keeps only a slow peer's newest frame. The socket layer gathers a
+frame's pieces into one send, and a producer's hint packs a burst of frames into full TCP
+segments. The receiver wakes once per burst and reads in bounded passes, and a learned route
+shrinks each hop's address to 11 bytes. This page maps where each one acts and helps you pick;
+its four child pages take one layer each. The library never decides a batch size, a count or a
+window, and it reads no clock to decide one.
 
 ## The picture
 
@@ -62,11 +62,11 @@ flowchart TB
     Q -->|"discrete operation"| C2["one write with a reply, control lane"]
     Q -->|"array frames"| C3["BATCH record, packed if fixed width"]
     Q -->|telemetry| T{"every sample matters?"}
-    T -->|no| C4["assign + propagate at the consumer's rate"]
+    T -->|"no: assign + propagate at the consumer's rate"| C4["plain vertex, newest value"]
     T -->|yes| C5["STREAM ring at the receiver, fed by batches"]
     C3 --> W{"how does it leave?"}
     C5 --> W
-    W -->|"TCP or WS burst"| C6["more_follows_t around the burst"]
+    W -->|"TCP or WS burst: wrap it in more_follows_t"| C6["full segments on Linux"]
     W -->|"through a hop"| C7["PAIR route, automatic, batch to cut per-hop cost"]
 ```
 
@@ -83,7 +83,7 @@ Status: **main** has shipped; **v0.25.0** is milestoned for that release and not
 | Technique | What it merges | Acts at | Status | Page |
 | --- | --- | --- | --- | --- |
 | BATCH record, framed or packed | samples in time into one value | application | main | [application](more-per-send/application.md) |
-| `write` against `assign` + `propagate` | an unflushed run of writes into one delivery | application | main | [application](more-per-send/application.md) |
+| `write` against `assign` + `propagate` | on a plain vertex, an unflushed run of writes into one delivery; a STREAM vertex's flush sends one frame per entry | application | main | [application](more-per-send/application.md) |
 | `propagate` FOLD | a swept subtree into one branch-write frame | application | main; [#2394](https://github.com/avatarsd-llc/libtracer/issues/2394) (FOLD subscriber reads a folded batch) open | [application](more-per-send/application.md) |
 | Receiving vertex's role and depth | samples queued at the consumer, or only the newest kept | receiver | main | [application](more-per-send/application.md) |
 | Batched stream confirmation | one "received up to N" write per batch | application | main, a documented pattern | [application](more-per-send/application.md) |
@@ -94,7 +94,7 @@ Status: **main** has shipped; **v0.25.0** is milestoned for that release and not
 | Writer that never waits | senders: a busy peer takes the frame and the sender returns | egress | main; [#2252](https://github.com/avatarsd-llc/libtracer/issues/2252) (non-blocking writer) open | [egress](more-per-send/egress.md) |
 | Resend the current value after a drop | a dropped newest-value frame into one dirty bit | egress | v0.25.0, [#2252](https://github.com/avatarsd-llc/libtracer/issues/2252) (non-blocking writer) | [egress](more-per-send/egress.md) |
 | Scatter-gather send | a frame's pieces into one `writev` or `sendmsg` | socket | main | [socket](more-per-send/socket.md) |
-| `more_follows_t` | back-to-back frames into full TCP segments | socket | main, [#3225](https://github.com/avatarsd-llc/libtracer/issues/3225) (coalesce back-to-back frames); lwIP's PSH: [#3339](https://github.com/avatarsd-llc/libtracer/issues/3339) (lwIP PSH behaviour) open | [socket](more-per-send/socket.md) |
+| `more_follows_t` | back-to-back frames into full TCP segments | socket | main, [#3225](https://github.com/avatarsd-llc/libtracer/issues/3225) (coalesce back-to-back frames); on lwIP the hint holds nothing and PSH is clear on every gathered write, documented by #3339 (state what lwIP does with PSH, merged) | [socket](more-per-send/socket.md) |
 | One doorbell per burst | a burst of enqueues into one wake of the owning task | socket, lwIP | main | [socket](more-per-send/socket.md) |
 | Bounded read pass | reads per session per pass, at most 2 | socket | main | [socket](more-per-send/socket.md) |
 | Learned PAIR route | a name run into an 11-byte element per hop | hop | main | [hops](more-per-send/hops.md) |
@@ -116,9 +116,9 @@ or setting that produces it, so you can reproduce the frames from your own code.
 | ---: | --- | --- | --- |
 | 1 | Single writes | `graph_t::write(v, value)`, once per value | one frame per value |
 | 2 | App BATCH record | `tr::wire::compose_batch(backend, tr::wire::batch_carriage_t::STANDALONE, base_ns, samples, offsets_ns)`, then `write`; packed: `tr::wire::encode_packed_batch` | one `0x80` record: a `TIME` base, the offsets on a non-uniform stream, then the samples |
-| 3 | STREAM entries | receiver: `register_vertex(path, role_t::STREAM)`, then `set_policy(v, {.retention = retention_t::N, .depth = n})`; sender: `write` per entry | one frame per entry, the same bytes as variant 1; depth lives at the receiver, with no wire byte |
+| 3 | STREAM entries | receiver: `register_vertex(path, role_t::STREAM)`, then `set_policy(v, {.retention = retention_t::N, .depth = n})`; sender: `write` per entry, or `assign` per entry and one `propagate` on a STREAM source | one frame per entry either way, the same bytes as variant 1: a STREAM flush merges nothing; depth lives at the receiver, with no wire byte |
 | 4 | Timeline with `dt_ns` | `compose_batch` with `offsets_ns` empty, and the stream's descriptor declaring `dt_ns != 0`; the reader passes it to `tr::wire::read_batch` | as variant 2 with no offset run: 0 B per sample on time |
-| 5 | `assign` + `propagate` flush | `graph_t::assign(v, value)` per value, then `graph_t::propagate(v)`; a subtree: `propagate(v, emission_mode_t::FOLD)` | one frame with the newest value; FOLD gives one branch-write frame for the subtree |
+| 5 | `assign` + `propagate` flush, plain vertex | `graph_t::assign(v, value)` per value, then `graph_t::propagate(v)`; a subtree: `propagate(v, emission_mode_t::FOLD)` | from a plain vertex, one frame with the newest value; FOLD gives one branch-write frame for the subtree |
 | 6 | Forwarded frame with a PAIR route | automatic for a subscription made through a mount; chain cache `config_t::kPathChainBytes` (default 40) | the destination path is PAIR elements, 11 B each, one fewer per hop |
 | 7 | Coalesced WS or TCP segment | `const tr::net::more_follows_t more;` around all but the last write of a burst | the same frames, packed into fewer TCP segments on Linux |
 | 8 | Noise transport message per hop | a `tr::net::noise_link_t` built from a `tr::net::noise_config_t`; on ESP-IDF, crypto through `CONFIG_LIBTRACER_NOISE_CRYPTO_PSA=y` (default `n`) | the frame encrypted, plus a type byte, an 8-byte nonce and a 16-byte tag: 25 B |
@@ -166,7 +166,7 @@ are on the child pages.
 
 | Target | RAM | Flash |
 | --- | --- | --- |
-| NARROW | per stream peer, one egress record (24 B on x86-64: ledger `ram_per_peer`, row `stream egress slot`); a lane ring only while a frame waits | not isolated: inside each transport's size-gate row |
+| NARROW | per stream peer, one egress record: 16 B on a 32-bit target, pinned by `egress_peer_t`'s static_assert (ledger `ram_per_peer`, row `stream egress slot`); a lane ring only while a frame waits | not isolated: inside each transport's size-gate row |
 | MID | as NARROW; one subscription edge is about 430 B, measured on an ESP32 node ([reference 22 §3.1](../reference/22-backpressure-and-sizing.md#31-bounded-mcu-node-esp32-class-tens-of-kb-heap)) | as NARROW |
 | WIDE | 24 B per stream peer; 318 B per remote subscription (ledger `ram_per_peer`, row `ws remote subscription`) | as NARROW |
 
@@ -227,6 +227,8 @@ are not normative.
   #3210 (TCP server reply bound) bounded the read pass and sized the control lane (v0.24.1).
 - #3225 (coalesce back-to-back frames) turned Nagle's algorithm off on WebSocket sockets and
   added `more_follows_t`.
+- #3339 (state what lwIP does with PSH) documented that the hint holds nothing on lwIP, measured
+  on an ESP32-C6, and that lwIP leaves PSH clear on every write of more than one piece.
 - The maintainer decision of 2026-12-25 on #2164 (remove the unused delivery_class bits)
   scheduled the bits' removal for v0.25.0.
 :::

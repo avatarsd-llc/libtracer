@@ -5,10 +5,12 @@
 The cheapest merges are the ones the application makes, because it knows what its data is. It
 can compose many samples into one BATCH value, so they share one frame, one route walk and one
 ring entry. It can choose its verb: `write` delivers every write, while a run of `assign` calls
-followed by one `propagate` delivers once. And the consumer chooses what its own receiving vertex
-keeps: a STREAM ring of every entry, or only the newest value. These three choices, the verb,
-the batch and the receiving vertex's role, decide what a subscriber sees. The subscription's
-delivery-class bits decide nothing, and delivery classes are being removed
+followed by one `propagate` delivers once from a plain vertex, the newest value. From a STREAM
+vertex the same flush sends every owed entry, one frame each, so it merges nothing on the wire.
+And the consumer chooses what its own receiving vertex keeps: a STREAM ring of every entry, or
+only the newest value. These three choices, the verb, the batch and the receiving vertex's role,
+decide what a subscriber sees. The subscription's delivery-class bits decide nothing, and
+delivery classes are being removed
 ([#2164](https://github.com/avatarsd-llc/libtracer/issues/2164), remove the unused
 delivery_class bits).
 
@@ -18,11 +20,11 @@ delivery_class bits).
 :caption: "Legend: purple = application, green = vertex. Three ways to send five samples."
 flowchart LR
     accTitle: Five samples sent three ways
-    accDescr: Five write calls give five deliveries. Five assign calls then one propagate give one delivery of the newest value on a plain vertex, or of the five-entry list on a STREAM vertex. One BATCH record composed from the five samples and written once gives one delivery that carries all five.
+    accDescr: Five write calls give five deliveries. Five assign calls then one propagate on a plain vertex give one delivery of the newest value; on a STREAM vertex the same flush gives five deliveries, one frame per owed entry. One BATCH record composed from the five samples and written once gives one delivery that carries all five.
     A([application]):::app -->|"5 x write"| V1("vertex"):::vertex
     V1 -->|"5 deliveries"| S1([subscriber]):::app
     A -->|"5 x assign, 1 x propagate"| V2("vertex"):::vertex
-    V2 -->|"1 delivery: newest, or the list on a STREAM"| S2([subscriber]):::app
+    V2 -->|"plain: 1 delivery, the newest. STREAM: 5 frames"| S2([subscriber]):::app
     A -->|"compose BATCH, 1 x write"| V3("vertex"):::vertex
     V3 -->|"1 delivery, 5 samples inside"| S3([subscriber]):::app
 ```
@@ -41,10 +43,10 @@ Make the receiving vertex a STREAM only when the consumer must see every entry.
 
 | | `write` | `assign` then `propagate` | BATCH record |
 | --- | --- | --- | --- |
-| Merges | nothing: each write is a delivery | an unflushed run into one delivery | samples in time into one value |
+| Merges | nothing: each write is a delivery | on a plain vertex, an unflushed run into one delivery; on a STREAM vertex, nothing | samples in time into one value |
 | API | `graph_t::write(v, value)` | `graph_t::assign(v, value)`, then `graph_t::propagate(v)` | `tr::wire::compose_batch`, or `tr::wire::encode_packed_batch`, then `write` or `assign` + `propagate` |
 | Default | the verb every example uses | none: the application calls `propagate` when it chooses | none: the application decides when a batch is full |
-| Delivers | every write, in order | the newest value on a plain vertex; the since-flush list on a STREAM | one value; the reader walks it with `tr::wire::read_batch` |
+| Delivers | every write, in order | the newest value on a plain vertex; on a STREAM vertex, each owed entry as its own frame, in order | one value; the reader walks it with `tr::wire::read_batch` |
 | Trades away | a frame and a route walk per value | the intermediate values, on a plain vertex | per-sample latency: a sample waits for its batch |
 | Use when | each value is an event | the consumer needs the state, not the history | samples are produced together or at a fixed rate |
 | Not when | the producer outruns the consumer and only the state matters | every intermediate value matters on a plain vertex | samples are rare, or each one must leave at once |
@@ -64,9 +66,8 @@ flowchart LR
     accDescr: The same five deliveries reach two receiving vertices. A plain stored vertex keeps only the newest value. A STREAM vertex with depth 8 keeps all five in its ring, and when the ring is full it sheds the oldest entry on the best-effort arm or refuses the newest on the reliable arm.
     P("producer vertex"):::vertex -->|"5 deliveries"| N("plain vertex: keeps the newest"):::vertex
     P -->|"5 deliveries"| R[("STREAM vertex, depth 8: keeps all 5")]:::ring
-    R --> F{full?}
-    F -->|"best-effort, the default"| F1["shed the oldest, counted"]
-    F -->|reliable| F2["refuse the newest, counted"]
+    R -->|"full, best-effort (default): shed the oldest, counted"| R
+    R -->|"full, reliable: refuse the newest, counted"| R
 ```
 
 | | Plain vertex | STREAM vertex |
@@ -104,8 +105,9 @@ sets the three choices side by side.
 
 A BATCH saves a 4-byte header per sample when packed and spends 0 bytes per sample on time when
 uniform; the table at 64 B, 1 KiB, 4 KiB and 16 KiB is in
-[Batching §Wire bytes](../batching.md#wire-bytes). A flush sends one frame where `write` sent
-one per value. A STREAM receiver adds no byte on the wire.
+[Batching §Wire bytes](../batching.md#wire-bytes). A flush from a plain vertex sends one frame where
+`write` sent one per value; a flush from a STREAM vertex sends one frame per owed entry, the same
+bytes as that many writes. A STREAM receiver adds no byte on the wire.
 
 ### Allocations
 
