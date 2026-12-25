@@ -9,6 +9,7 @@
 #include <atomic>
 #include <cassert>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <functional>
 #include <initializer_list>
@@ -319,14 +320,20 @@ transport_vertex_t::ctl_txn_t::ctl_txn_t(const transport_vertex_t& owner, ctl_sc
     // Both checks run BEFORE their locks, or the diagnosis would be the hang it exists to
     // replace: a thread that reaches here already holding one has come back round through a
     // graph or router callback, and both are plain non-recursive std::mutexes.
+    // On a single-executor build the locks are no-ops, so a re-entry would not hang but run on
+    // over half-changed state: there each check stops in every build type (kReentryStops).
     assert(!owner_.ctl_held_by_this_thread() &&
            "transport_vertex_t::ctl_m_ re-entered: a graph/router callback reached back into "
            "the control plane. The work that fans out or joins belongs in ctl_txn_t phase 2.");
+    if constexpr (kReentryStops)
+        if (owner_.ctl_held_by_this_thread()) std::abort();
     if (scope == ctl_scope_t::OPERATION) {
         assert(!owner_.ops_held_by_this_thread() &&
                "transport_vertex_t control-plane operation re-entered from inside its own "
                "discharge: a liveness subscriber (or another graph/router callback) is "
                "mutating the control plane. Only the LOOKUP doors are re-entrant.");
+        if constexpr (kReentryStops)
+            if (owner_.ops_held_by_this_thread()) std::abort();
         ops_lock_.lock();
         owner_.ops_owner_.store(detail::this_thread_id(), std::memory_order_relaxed);
     }
@@ -536,6 +543,8 @@ transport_vertex_t::~transport_vertex_t() {
     // own: fail loudly instead of hanging.
     assert(!ops_held_by_this_thread() &&
            "transport_vertex_t destroyed from inside its own control-plane operation");
+    if constexpr (kReentryStops)
+        if (ops_held_by_this_thread()) std::abort();
     // First: every connection goes below, and its last edges publish to nothing.
     router_.set_link_edge_observer(nullptr, nullptr);
     // The creator endpoints first, so no connection can be created while the rest goes. Each

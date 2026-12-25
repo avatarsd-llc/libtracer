@@ -70,6 +70,12 @@
 
 namespace {
 
+// #2596: a control-plane re-entry stops the program in every build type exactly where the
+// locks cannot hang on it, the single-executor policy's no-op ones; elsewhere the release
+// build keeps its assert-only check.
+static_assert(tr::net::transport_vertex_t::kReentryStops == tr::kSingleExecutor,
+              "the re-entry checks stop in every build type only on a single-executor build");
+
 using namespace std::chrono_literals;
 namespace ws = tr::net::ws;
 using tr::graph::graph_t;

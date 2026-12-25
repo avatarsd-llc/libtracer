@@ -266,6 +266,18 @@ class transport_vertex_t {
     using transport_factory_t = net::transport_factory_t;
 
     /**
+     * @brief Whether a control-plane re-entry stops the program in every build type, not only
+     *        where `assert` is compiled in (#2596): true on a single-executor build
+     *        (`%tr::kSingleExecutor`).
+     *
+     * A transaction re-entered from inside its own phase 1 or discharge, or the plane destroyed
+     * from inside its own operation, is a bug the ownership stamps catch. With the standard
+     * locks a release build hangs on the non-recursive mutex there; with the single-executor
+     * policy's no-op locks it would run on over half-changed state, so it stops instead.
+     */
+    static constexpr bool kReentryStops = ::tr::kSingleExecutor;
+
+    /**
      * @brief Bind to @p graph and @p router and register the `client`/`listener` catalog
      *        types under the `/net` parent (which is registered if absent).
      *
