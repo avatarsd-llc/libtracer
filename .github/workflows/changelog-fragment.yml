@@ -28,7 +28,7 @@ on:
       - "cpp/links/*/include/**"
       - "cpp/platform/**/include/**"
       - "cpp/backends/*/include/**"
-      - "cpp/integrations/esp-idf/libtracer/include/**"
+      - "cpp/platform/esp-idf/libtracer/include/**"
       - "**/changelog.d/**"
       - "**/CHANGELOG.md"
       - "tools/changelog_assemble.py"

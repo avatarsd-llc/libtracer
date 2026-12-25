@@ -52,13 +52,13 @@ socket and receive buffer are what the [one-link example](esp-idf-one-link.md) s
 rows are from #2760, before the block was sized by role (#2762), which added about 200 B of code.
 The two session-state rows are after #3040, which keeps the handshake cipher key only in the
 backend's key slot.
-The integration README shows a [trimmed mbedTLS](https://github.com/avatarsd-llc/libtracer/blob/main/cpp/integrations/esp-idf/README.md#a-trimmed-mbedtls-for-a-noise-link)
+The integration README shows a [trimmed mbedTLS](https://github.com/avatarsd-llc/libtracer/blob/main/cpp/platform/esp-idf/README.md#a-trimmed-mbedtls-for-a-noise-link)
 that saves about 59 KB of the PSA row.
 Handshake time on silicon is not measured yet: no board was attached.
 
 ## Source
 
-```{literalinclude} /cpp/integrations/esp-idf/examples/concepts/noise_link/main/app_main.cpp
+```{literalinclude} /cpp/platform/esp-idf/examples/concepts/noise_link/main/app_main.cpp
 :language: cpp
 :linenos:
 ```
@@ -66,7 +66,7 @@ Handshake time on silicon is not measured yet: no board was attached.
 ## Build and run
 
 ```console
-$ cd cpp/integrations/esp-idf/examples/concepts/noise_link
+$ cd cpp/platform/esp-idf/examples/concepts/noise_link
 $ idf.py set-target esp32c6 build
 $ idf.py flash monitor        # board-only
 ```

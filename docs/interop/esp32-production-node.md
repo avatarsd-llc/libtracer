@@ -9,8 +9,8 @@ true. Where the
 how to run it within an MCU's RAM, flash and task budget.
 
 The compile-tested starting point is the bundled
-[`full_node` example](https://github.com/avatarsd-llc/libtracer/tree/main/cpp/integrations/esp-idf/examples/full_node)
-(`cpp/integrations/esp-idf/examples/full_node`); this page is the hardening layered on
+[`full_node` example](https://github.com/avatarsd-llc/libtracer/tree/main/cpp/platform/esp-idf/examples/full_node)
+(`cpp/platform/esp-idf/examples/full_node`); this page is the hardening layered on
 top of it.
 
 ---
@@ -36,7 +36,7 @@ static std::byte g_slab[14 * 1024];
 // never a bare pool_t. On this single-core target that is the interrupt-disable
 // policy (#770); a spinlock would let a high-priority task spin on a lock its
 // lower-priority holder cannot release.
-tr::esp::critical_pool_t rx_pool{std::span<std::byte>(g_slab, kRxRegion), 1536};
+tr::mem::critical_pool_t rx_pool{std::span<std::byte>(g_slab, kRxRegion), 1536};
 // ... transport_vertex_t net{graph, router, "/net", &rx_pool};
 
 // There is no pmr region: no core seam takes a std::pmr::memory_resource any more.
@@ -66,7 +66,7 @@ static tr::mem::pool_source_t<tr::mem::sync_mutex_t> link_blocks{link_region, li
 // ...                             .egress = &tr::mem::heap_backend()}};
 ```
 
-`cpp/integrations/esp-idf/examples/full_node` is this recipe as running code: two slab
+`cpp/platform/esp-idf/examples/full_node` is this recipe as running code: two slab
 regions (RX pool / link source) and a self-proof that prints the link
 source's own census (bytes used, size classes used, blocks overflowed), so the sizing above
 is a number to check against your own node rather than one to copy.
@@ -115,7 +115,7 @@ bounded slab and makes the critical section a compile-time policy, chosen as an
 ([ADR-0068](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0068-build-configuration-is-plain-cpp-config-header.md)).
 `tr::mem::synchronized_pool_t<>` over the HOST guard is the multi-core host pairing — wrong
 here, where a lower-priority task holding the lock cannot run while a higher-priority task
-waits on it. **`tr::esp::critical_pool_t`** (`libtracer_esp/critical_pool.hpp`, shipped by the
+waits on it. **`tr::mem::critical_pool_t`** (`libtracer/platform/critical_pool.hpp`, shipped by the
 ESP-IDF component because it needs FreeRTOS headers) is the interrupt-disable pairing
 ADR-0060 §2 names, and it is what a C6 injects — at the receive seam above, and at
 `value_backend` / `flat` if you want those bytes in the slab too. It is opt-in
@@ -238,7 +238,7 @@ Those two figures are a **budgeting rule of thumb**, not a measurement — they 
 no named instrument or host. The 12 KB has a configuration basis rather than a
 measured one: on ESP-IDF a `std::thread` is a pthread on FreeRTOS, so every recv
 thread takes `CONFIG_PTHREAD_TASK_STACK_SIZE_DEFAULT`, which the bundled example
-pins at `12288` (`cpp/integrations/esp-idf/examples/full_node/sdkconfig.defaults`).
+pins at `12288` (`cpp/platform/esp-idf/examples/full_node/sdkconfig.defaults`).
 Right-size against real high-water marks per §4 rather than against this number.
 :::
 
@@ -277,14 +277,14 @@ replaces, not by shaving the core.
 ## 3. Single-core tuning
 
 - **`CONFIG_LIBTRACER_VERTEX_LOCK_STRIPES=4`** (menuconfig → libtracer;
-  `cpp/integrations/esp-idf/libtracer/Kconfig:48`). The stripe table is the only global
+  `cpp/platform/esp-idf/libtracer/Kconfig:48`). The stripe table is the only global
   mutable buffer libtracer links: `N * sizeof(vertex_stripe_t)` bytes of `.bss`
   reserved at link time, plus the same for the condvar table. Sixteen stripes suit a
   multi-core host — that is the default (`kVertexLockStripes = 16`,
   `cpp/core/include/libtracer/core/config.hpp:default_config_t::kVertexLockStripes`) — while a single-core chip reclaims RAM at
   **4**, the component's default on a single-core chip
   (`config.hpp:default_config_t::kVertexLockStripes`). Each stripe holds its FreeRTOS
-  mutex inline (`tr::esp::static_mutex_t`, #2454), so the table draws no heap: on esp32c6
+  mutex inline (`tr::static_mutex_t`, #2454), so the table draws no heap: on esp32c6
   a stripe is 92 B plus a 16 B condvar, 432 B at 4 and 1,728 B at 16.
   `CONFIG_LIBTRACER_PARK_STRIPES` sizes the park table the same way, at 100 B a stripe.
 - **Turn lwIP core locking on**: `CONFIG_LWIP_TCPIP_CORE_LOCKING=y` and
@@ -397,7 +397,7 @@ JTAG session.
   source directly, or the PlatformIO deny-list disagrees with the groups.
 - **Platform TU selection is a build-system concern, not an `#ifdef`.** Chip targets
   compile `twai_link.cpp` plus a SocketCAN stub; the `linux` target compiles real
-  SocketCAN and no TWAI (`cpp/integrations/esp-idf/libtracer/CMakeLists.txt:if(CONFIG_LIBTRACER_TRANSPORT_CAN)`).
+  SocketCAN and no TWAI (`cpp/platform/esp-idf/libtracer/CMakeLists.txt:if(CONFIG_LIBTRACER_TRANSPORT_CAN)`).
   Extend that pattern rather than adding macros.
 - Build with `-fno-exceptions -fno-rtti` and treat any throwing construct on the
   delivery path as a defect (§1).

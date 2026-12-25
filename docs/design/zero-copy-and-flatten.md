@@ -349,8 +349,8 @@ section as a compile-time policy
 ([ADR-0047, build-time closed module sets](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0047-build-time-closed-module-sets-compile-time-seams.md)
 §2): a host keeps `synchronized_pool_t<>` over its mutex guard, and a single-core priority-preemptive target — where
 a lower-priority slot-holder cannot run while a higher-priority task spins — takes the
-interrupt-disable `tr::esp::critical_pool_t` from the ESP-IDF component
-(`cpp/integrations/esp-idf/libtracer/include/libtracer_esp/critical_pool.hpp`; it needs FreeRTOS
+interrupt-disable `tr::mem::critical_pool_t` from the ESP-IDF component
+(`cpp/platform/esp-idf/include/libtracer/platform/critical_pool.hpp`; it needs FreeRTOS
 headers, so it is not in `cpp/core/`). It is opt-in construction: no seam defaults to a pool.
 
 ---

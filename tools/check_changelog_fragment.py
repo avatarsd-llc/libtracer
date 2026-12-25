@@ -10,9 +10,9 @@ public header:
 
   cpp/core/include/**                               -> cpp/core/changelog.d/
   cpp/links/*/include/**                            -> cpp/core/changelog.d/
-  cpp/platform/**/include/**                        -> cpp/core/changelog.d/
+  cpp/platform/**/include/** (not esp-idf's own)    -> cpp/core/changelog.d/
   cpp/backends/*/include/**                         -> cpp/core/changelog.d/
-  cpp/integrations/esp-idf/libtracer/include/**     -> cpp/integrations/esp-idf/libtracer/changelog.d/
+  cpp/platform/esp-idf/**/include/**                -> cpp/platform/esp-idf/libtracer/changelog.d/
 
 A header added, modified, deleted or renamed counts. The rule is met when the same
 diff adds or edits a fragment in the mapped directory. The bindings have no header
@@ -35,9 +35,11 @@ import changelog_assemble as ca
 RULES = [
     (re.compile(r"^cpp/core/include/"), "cpp/core/changelog.d"),
     (re.compile(r"^cpp/links/[^/]+/include/"), "cpp/core/changelog.d"),
-    (re.compile(r"^cpp/platform/(?:[^/]+/)+include/"), "cpp/core/changelog.d"),
+    (re.compile(r"^cpp/platform/(?!esp-idf/)(?:[^/]+/)+include/"), "cpp/core/changelog.d"),
     (re.compile(r"^cpp/backends/[^/]+/include/"), "cpp/core/changelog.d"),
-    (re.compile(r"^cpp/integrations/esp-idf/libtracer/include/"), "cpp/integrations/esp-idf/libtracer/changelog.d"),
+    # The esp-idf platform's own headers (#3256) are the ESP component's API.
+    (re.compile(r"^cpp/platform/esp-idf/(?:[^/]+/)*include/"),
+     "cpp/platform/esp-idf/libtracer/changelog.d"),
 ]
 
 

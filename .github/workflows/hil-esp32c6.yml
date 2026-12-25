@@ -220,7 +220,7 @@ jobs:
 
       - name: Build full_node for esp32c6
         shell: bash
-        working-directory: cpp/integrations/esp-idf/examples/full_node
+        working-directory: cpp/platform/esp-idf/examples/full_node
         run: |
           . "${IDF_PATH}/export.sh"
           idf.py set-target esp32c6
@@ -228,7 +228,7 @@ jobs:
 
       - name: Stage the flashable image
         shell: bash
-        working-directory: cpp/integrations/esp-idf/examples/full_node
+        working-directory: cpp/platform/esp-idf/examples/full_node
         run: |
           python3 "${GITHUB_WORKSPACE}/tools/hil/hil_flash.py" stage \
             --build-dir build --out hil-image \
@@ -239,7 +239,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: hil-image-esp32c6
-          path: cpp/integrations/esp-idf/examples/full_node/hil-image
+          path: cpp/platform/esp-idf/examples/full_node/hil-image
           if-no-files-found: error
           # A hand-off to the flashing job of this same run, nothing more.
           retention-days: 1

@@ -256,7 +256,7 @@ class ReleaseNotesTest(unittest.TestCase):
                 self._write(tmp, "typescript/CHANGELOG.md", "# t\n\n## Unreleased\n\n- ts entry\n"),
                 self._write(
                     tmp,
-                    "cpp/integrations/esp-idf/libtracer/CHANGELOG.md",
+                    "cpp/platform/esp-idf/libtracer/CHANGELOG.md",
                     "# e\n\n## [Unreleased]\n\n- esp entry\n",
                 ),
             ]

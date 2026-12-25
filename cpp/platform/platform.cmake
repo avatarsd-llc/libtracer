@@ -2,12 +2,15 @@
 # SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
 #
 # The platform selection (#3253): one setting, LIBTRACER_PLATFORM, picks the folder under
-# cpp/platform/ whose platform.cmake composes the build's seams from cpp/platform/blocks/.
+# cpp/platform/ whose platform.cmake composes the build's seams from cpp/platform/blocks/:
+# `linux` (core's CMake build) or `esp-idf` (built through ESP-IDF, whose component
+# cpp/platform/esp-idf/libtracer selects it, #3256).
 #
 # The seam contract: every platform provides the same seams, by the same header names under
 # `libtracer/platform/`, all in the `tr::` namespace:
 #
-#   sync       blocking primitives, yield, nap, single-thread probe, reclamation fence (header)
+#   sync       blocking primitives, yield, nap, single-thread probe, reclamation fence, the
+#              static thread a link runs on (header; the platform compiles the thread)
 #   thread_id  the running context's identity (header)
 #   socket     the BSD socket calls and types (header)
 #   wait       the socket wait module (header; the platform compiles its adapter)
@@ -22,8 +25,10 @@
 #   LIBTRACER_PLATFORM_INCLUDE_DIRS  the block include folders that answer its header seams;
 #   LIBTRACER_PLATFORM_PRIVATE_INCLUDE_DIRS  the block folders of its private declarations, which
 #                                    the targets compiling the links take privately;
-#   LIBTRACER_PLATFORM_WAIT_SOURCES, LIBTRACER_PLATFORM_SOCKET_SOURCES,
-#   LIBTRACER_PLATFORM_BUS_SOURCES   the adapter sources of the wait, socket and bus seams;
+#   LIBTRACER_PLATFORM_THREAD_SOURCES, LIBTRACER_PLATFORM_WAIT_SOURCES,
+#   LIBTRACER_PLATFORM_SOCKET_SOURCES, LIBTRACER_PLATFORM_BUS_SOURCES
+#                                    the adapter sources of the sync (its static thread), wait,
+#                                    socket and bus seams;
 #   LIBTRACER_PLATFORM_CRYPTO_DIR_<backend>  each crypto backend's include folder.
 #
 # A module that needs a seam the platform does not provide asks libtracer_require_seams, which
@@ -44,13 +49,13 @@ endfunction()
 
 # A script-mode caller (the seam contract suite's refusal check) takes the function alone.
 if(NOT CMAKE_SCRIPT_MODE_FILE)
-    set(LIBTRACER_PLATFORM "linux" CACHE STRING "The platform libtracer is built for (linux)")
-    set_property(CACHE LIBTRACER_PLATFORM PROPERTY STRINGS linux)
+    set(LIBTRACER_PLATFORM "linux" CACHE STRING "The platform libtracer is built for (linux, esp-idf)")
+    set_property(CACHE LIBTRACER_PLATFORM PROPERTY STRINGS linux esp-idf)
     get_filename_component(LIBTRACER_PLATFORM_ROOT "${CMAKE_CURRENT_LIST_DIR}" ABSOLUTE)
     set(LIBTRACER_BLOCKS_DIR "${LIBTRACER_PLATFORM_ROOT}/blocks")
     if(NOT EXISTS "${LIBTRACER_PLATFORM_ROOT}/${LIBTRACER_PLATFORM}/platform.cmake")
         message(FATAL_ERROR "libtracer: LIBTRACER_PLATFORM='${LIBTRACER_PLATFORM}' names no "
-                            "platform (expected one of: linux).")
+                            "platform (expected one of: linux, esp-idf).")
     endif()
     include("${LIBTRACER_PLATFORM_ROOT}/${LIBTRACER_PLATFORM}/platform.cmake")
 endif()

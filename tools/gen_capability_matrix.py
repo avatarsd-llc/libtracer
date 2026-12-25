@@ -81,10 +81,10 @@ CAP_COLS = ["Wire codec", "Typed TLVs", "FWD / FIELD", "Client / node", "Transpo
 # Platform integrations (deliver the C++ core). (badge, note, [evidence]).
 INTEGRATIONS = [
     ("ESP-IDF", "port", "full C++ node — graph + FWD + udp/tcp/ws/can + TWAI",
-     ("✅", "esp32c6 + c3 + linux", ["cpp/integrations/esp-idf/libtracer/idf_component.yml", "cpp/integrations/esp-idf/libtracer/CMakeLists.txt"]),
+     ("✅", "esp32c6 + c3 + linux", ["cpp/platform/esp-idf/libtracer/idf_component.yml", "cpp/platform/esp-idf/libtracer/CMakeLists.txt"]),
      ("✅", "managed component", [])),
     ("PlatformIO", "port / packaging", "ships + compiles the core (default portable set)",
-     ("⚠️", "pack-verified", ["library.json"]), ("⚠️", "ships core; no pio consumer-build CI", [])),
+     ("⚠️", "pack-verified", ["cpp/platform/esp-idf/platformio/library.json"]), ("⚠️", "ships core; no pio consumer-build CI", [])),
     ("ESPHome", "—", "no-op placeholder component",
      ("❌", "", []), ("❌", "not implemented", [])),
     ("ROS 2 (rmw_tracer)", "binding", "drop-in RMW over the C++ graph",

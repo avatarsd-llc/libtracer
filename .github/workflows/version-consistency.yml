@@ -33,8 +33,8 @@ on:
   pull_request:
     paths:
       - VERSION
-      - library.json
-      - cpp/integrations/esp-idf/libtracer/idf_component.yml
+      - cpp/platform/esp-idf/platformio/library.json
+      - cpp/platform/esp-idf/libtracer/idf_component.yml
       - typescript/packages/**/package.json
       - typescript/package-lock.json
       - rust/Cargo.toml
@@ -102,7 +102,7 @@ jobs:
             > "${RUNNER_TEMP}/release-body.md"
           echo '----- release body (dry run) -----'
           cat "${RUNNER_TEMP}/release-body.md"
-          for pkg in cpp/core cpp/integrations/ros2 rust typescript cpp/integrations/esp-idf; do
+          for pkg in cpp/core cpp/integrations/ros2 rust typescript cpp/platform/esp-idf; do
             grep -q "^#### ${pkg}" "${RUNNER_TEMP}/release-body.md" \
               || { echo "::error::${pkg} contributes nothing to the release body"; exit 1; }
           done

@@ -42,7 +42,7 @@
  *
  * Two more `write` arms deliver to ONE local target vertex instead of a callback: the edge a
  * wire `SUBSCRIBER{PATH}` makes, served by `graph_t::dispatch_edge_target`. They are the host
- * twin of the on-chip `delivery_bench` example (`cpp/integrations/esp-idf/examples/`), so host and
+ * twin of the on-chip `delivery_bench` example (`cpp/platform/esp-idf/examples/`), so host and
  * chip time the same leg:
  *
  *   - `publish-target` — the edge is made by a `:subscribers[]` write under the caller

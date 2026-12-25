@@ -1,0 +1,517 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
+
+menu "libtracer"
+
+    # Per-transport module selection (#393) — mirrors the core CMake options
+    # LIBTRACER_TRANSPORT_{UDP,TCP,CAN}; WebSocket is two options here, its client and its
+    # server. UDP, TCP, CAN and the WebSocket client default y; the WebSocket server
+    # defaults n. Turn one
+    # OFF to shed that transport's translation units from libtracer.a for a node that
+    # never creates a connection of that kind — the RAM-audit "compose the C6 for its
+    # role" lever (shed unused transports), with NO in-source feature macros: which
+    # transport compiles is decided by which TUs the build selects. A SPEC of a
+    # trimmed `kind` then resolves to SCHEMA_NOT_FOUND (the factory is simply absent).
+
+    config LIBTRACER_TRANSPORT_UDP
+        bool "Build the UDP datagram transport"
+        default y
+        help
+            Compile the built-in `udp` transport (udp_transport_t + transport_udp.cpp
+            + its factory glue). ON by default. Turn OFF on a node that never creates
+            a `kind=udp` connection to drop those TUs from the archive.
+
+    config LIBTRACER_TRANSPORT_TCP
+        bool "Build the TCP stream transport"
+        default y
+        help
+            Compile the built-in `tcp` transport (tcp_transport_t / tcp_server_transport_t
+            + transport_tcp.cpp + its factory glue). ON by default. Turn OFF on a node
+            that never creates a `kind=tcp` connection.
+
+    config LIBTRACER_WS_CLIENT
+        bool "Build the WebSocket client"
+        default y
+        help
+            Compile core's WebSocket client (ws_client_transport_t) on lwIP's
+            sockets (#2816), registered as the built-in `ws_dial` kind. Given the
+            node's wait module through its config it owns no task. ON by default.
+            Turn OFF on a node that never dials a WebSocket link; the server is its
+            own option, LIBTRACER_WS_SERVER, below.
+
+            A ws DIAL no longer re-dials by itself; enable
+            CONFIG_LIBTRACER_SELF_HEAL_LINKS for automatic re-dial.
+
+    config LIBTRACER_WS_SERVER
+        bool "Build the WebSocket SERVER (core's ws_server_transport_t on lwIP)"
+        default n
+        help
+            Compile core's WebSocket server on lwIP's sockets (#2152), registered as
+            the built-in `ws_listen` kind. Given the node's wait module through its
+            config, it owns no task: the application's task drives the module, and
+            every session is read, answered and written there. A request that is not
+            an upgrade goes to the application's raw-HTTP handler on the same port
+            (ws_server_config_t::http), so its pages and OTA keep one port and origin.
+
+            It has no TLS: link security comes from Noise inside WebSocket (#2296).
+
+            OFF by default (the lean default): a node that only dials, or does not
+            speak WebSocket, carries no server. Independent of LIBTRACER_WS_CLIENT:
+            a node that only serves turns that one off.
+
+    config LIBTRACER_WS_SERVER_PENDING_MAX_MESSAGE
+        int "WebSocket server: largest message a session not yet admitted may send (bytes)"
+        depends on LIBTRACER_WS_SERVER
+        range 256 32768
+        default 4096
+        help
+            A session before admission carries only its credential, so a
+            session that has not been admitted yet assembles at most this
+            many bytes as one message, judged off the frame header before any
+            receive buffer is drawn. Past it the frame is counted in
+            rx_dropped_oversize and the session closes. The library's own largest
+            message before admission is the first Noise NNpsk0 handshake message
+            (58 bytes); 4096 leaves wide margin for an application credential.
+            Binds tr::graph::config_t::kWsPendingMaxMessage.
+
+    config LIBTRACER_WS_SERVER_AUTH_WINDOW_MS
+        int "WebSocket server: how long a session may stay pending (ms)"
+        depends on LIBTRACER_WS_SERVER
+        range 0 600000
+        default 10000
+        help
+            A connection that has not had its credential accepted is closed
+            with 4408 once it outlives this window, counted from the first
+            check after accept, judged by the application's own clock through
+            ws_server_transport_t::sweep (call it every half window). The
+            window is apart from the frozen-peer deadline the same call
+            applies. 0 judges pending sessions by that deadline. Binds
+            tr::graph::config_t::kWsAuthWindow.
+
+    config LIBTRACER_WS_SERVER_REQUEST_WINDOW_MS
+        int "WebSocket server: how long a connection may take to send its request (ms)"
+        depends on LIBTRACER_WS_SERVER
+        range 0 600000
+        default 5000
+        help
+            A connection that has not completed its opening request (request
+            line and headers) is closed with no response once it outlives
+            this window, counted from the first check after accept, through
+            the same ws_server_transport_t::sweep. Counted in request_expired.
+            0 judges such connections by the call's frozen-peer deadline.
+            Binds tr::graph::config_t::kWsRequestWindow.
+
+    config LIBTRACER_BUS_LINKS
+        bool "Carry the bus tier (peer-named links, per-peer addressing)"
+        default n
+        help
+            Bind tr::graph::default_config_t::kBusLinks = true: the ADR-0044
+            peer-named tier — per-peer addressing, in-band peer enumeration and
+            the peer-lifecycle notifiers — that a link serving MANY named peers
+            needs (#1670).
+
+            OFF by default since v0.17.0, the lean choice: a point-to-point node
+            does not pay for it (measured on rv32: 2,078 B of flash across
+            fwd_router.cpp and transport_vertex.cpp, 0 B of .bss). A WS server that
+            names each browser tab (ws_server_config_t::peer_named) needs it; CAN, a
+            bus by construction, is only offered below when this is on. With it off, a peer-named SPEC is refused
+            rather than quietly served as a flat link.
+
+    config LIBTRACER_TRANSPORT_CAN
+        bool "Build the CAN transport"
+        depends on LIBTRACER_BUS_LINKS
+        default y
+        help
+            Compile the CAN transport (transport_can.cpp portable framing/reassembly +
+            the TWAI-backed can_link_t on chip targets, SocketCAN on the linux host).
+            Needs LIBTRACER_BUS_LINKS (a CAN link is peer-named by construction), and
+            is ON by default once that is. Turn OFF on a bus node with no CAN bus —
+            this also drops the TWAI driver glue (twai_link.cpp).
+
+    config LIBTRACER_NOISE_CRYPTO_PSA
+        bool "Noise link crypto backend: mbedTLS through PSA"
+        default n
+        select MBEDTLS_CHACHA20_C
+        select MBEDTLS_POLY1305_C
+        select MBEDTLS_CHACHAPOLY_C
+        select MBEDTLS_HKDF_C
+        help
+            Make the Noise link's crypto (RFC-0033, security_noise.hpp) usable in this
+            image, over ESP-IDF's own mbedTLS through the PSA API: this component then
+            requires mbedtls and defines LIBTRACER_NOISE_CRYPTO_PSA, which aliases
+            tr::net::noise::default_crypto_t to psa_crypto_t. It selects
+            MBEDTLS_CHACHA20_C and MBEDTLS_CHACHAPOLY_C, which ESP-IDF leaves off by
+            default. On ESP-IDF 5.5 it also selects MBEDTLS_POLY1305_C, which
+            ChaCha20-Poly1305 depends on there, and MBEDTLS_HKDF_C, which Noise's key
+            derivation needs and 5.5 leaves off; 6.0 has neither option. ESP-IDF's port
+            already sets MBEDTLS_PSA_ASSUME_EXCLUSIVE_BUFFERS, so a frame costs no
+            allocation. Every chip build already has mbedtls; an app built for the linux
+            target adds REQUIRES mbedtls to its own component.
+
+            The app must also give mbedTLS static key slots, or the psa-crypto backend
+            refuses to build: without them every key import allocates, and a first
+            message imports its handshake key before its PSK tag is checked (RFC-0033
+            5.8). The slot table is shared by every PSA user in the image, so the app
+            sizes it, not this component:
+              - MBEDTLS_PSA_KEY_SLOT_COUNT: at least 6 per Noise link (two sessions of
+                two keys during a rekey, the handshake cipher and the ephemeral key),
+                plus the peak of the image's other PSA users (TLS, the supplicant).
+              - MBEDTLS_PSA_STATIC_KEY_SLOT_BUFFER_SIZE: at least the largest key any
+                of them imports. Noise's keys are all 32 B.
+            Left unsized, mbedTLS sizes 32 slots for the largest key type enabled, which
+            at ESP-IDF's defaults (an RSA-4096 key pair) is 76,616 B of .bss on an
+            ESP32-C6. Two Noise links need 12 slots of 32 B: 820 B of .bss on an
+            ESP32-C6 with ESP-IDF 6.0's mbedTLS 4, about 68 B a slot. Rough figures for
+            a mixed image at 16 slots: about 2 KB with TLS that verifies only ECDSA
+            P-256 or X25519 peers, about 5 KB with RSA-2048 server certificates, about
+            20 KB if the image holds its own RSA-2048 private key. A slot table that is
+            too small fails at run time (an import returns INSUFFICIENT_MEMORY or
+            NOT_SUPPORTED), not at build.
+
+            ESP-IDF has no option for these. Put them in a header and pass it as
+            MBEDTLS_USER_CONFIG_FILE, for example with
+            idf_build_set_property(COMPILE_DEFINITIONS "MBEDTLS_USER_CONFIG_FILE=..."
+            APPEND) in the project CMakeLists.txt. With IDF v6.0's mbedTLS 4 the two
+            sizes must skip mbedTLS's own config-check unit, which refuses PSA values
+            from that file (checked by an esp32c6 build, not yet run on silicon).
+            The 12 below is two Noise links and no other PSA user:
+                #define MBEDTLS_PSA_STATIC_KEY_SLOTS
+                #undef MBEDTLS_PSA_KEY_STORE_DYNAMIC
+                #if !defined(MBEDTLS_CONFIG_CHECK_WASSET_MBEDTLS_PSA_KEY_SLOT_COUNT)
+                #define MBEDTLS_PSA_KEY_SLOT_COUNT 12
+                #define MBEDTLS_PSA_STATIC_KEY_SLOT_BUFFER_SIZE 32
+                #endif
+
+            A NARROW image that needs PSA for nothing else is better served by
+            libsodium (the ESP-IDF component registry's port): it allocates nothing,
+            has no global table and needs no mbedTLS change. The backend is a
+            compile-time choice, so the swap is one define.
+
+            OFF by default: the module is header-only, so an image that does not turn
+            this on compiles none of it and links no crypto for it (#2072).
+
+    config LIBTRACER_SELF_HEAL_LINKS
+        bool "Build the link-liveness engine (self-healing dial connections)"
+        default n
+        help
+            Compile the RFC-0014 S5 link-liveness engine (self_heal_link.cpp) and
+            bind kSelfHealLinks = true: a config-created DIAL connection of a
+            built-in kind (udp/tcp/ws) is then minted DORMANT, dials on demand,
+            and self-heals with backoff. The engine owns no thread: its dials
+            complete on the wait module, and backoff is spaced by the application's
+            clock through the node's sweep.
+
+            OFF by default since v0.17.0 (#1670), the lean choice. Measured on an
+            ESP32-C6 image: 4,336 B of reachable self_heal_link_t symbols, and
+            0 B of .dram0.bss (the engine is code, not a static table). With it
+            off the built-in DIAL kinds dial EAGERLY at creation (no redial, no
+            backoff), a node staging its links with provide_link is unaffected,
+            and registering a custom self_heal_dial kind is REFUSED (the kind is
+            not catalogued and a SPEC naming it answers SCHEMA_NOT_FOUND) rather
+            than quietly downgraded.
+
+    config LIBTRACER_CREATION_HOOKS
+        bool "Let a vertex carry a creation hook (opt-in write-creates)"
+        default n
+        help
+            Bind tr::graph::config_t::kCreationHooks = true (RFC-0030 §7.2, #2000):
+            a parent vertex can then carry a creation hook, installed with
+            graph_t::set_creation_hook, that decides whether a data write to a
+            missing child creates it. Use it for an opt-in creation flow, such as
+            an OTA-style write that names the image it brings.
+
+            OFF by default, the lean choice (RFC-0030 §18 Q5). Off, no vertex has
+            a hook slot, graph_t::set_creation_hook answers SCHEMA_NOT_FOUND, and
+            a data write to a missing child is refused with not_found and creates
+            nothing. This is a per-image choice.
+
+    config LIBTRACER_INSTRUMENT_COUNTERS
+        bool "Compile in graph_t's bench instrumentation counters"
+        default n
+        help
+            Bind tr::graph::config_t::kInstrumentCounters = true (#1664): the
+            ancestor-walk and canonical-fallback counters graph_t::ancestor_walks
+            and graph_t::target_canonical_resolves read, and the pin/copy branch
+            counters of pin_instrument.hpp. A bench image sets it to prove a
+            measured write took the leg it claims; the delivery_bench example
+            does (#3185).
+
+            OFF by default, the lean choice. On, graph_t grows by two 64-bit
+            counters, and each increment is a libatomic call on a 32-bit RISC-V
+            chip; the bound target-edge delivery and a write with no ancestor
+            subscriber increment nothing. Never set it on a shipped image.
+
+    config LIBTRACER_SESSION_ADMISSION
+        bool "Let the embedder admit each session's subscriptions"
+        default n
+        help
+            Bind tr::graph::config_t::kSessionAdmission = true (#1841): the graph
+            then carries graph_hooks_t::session_admission, a hook that is offered
+            every remote subscription before its edge is added, keyed by the
+            session it arrives on, and may refuse it with BACKPRESSURE; it is told
+            again when that session departs. Use it to hold each session to a
+            subscription budget of your own.
+
+            OFF by default, the lean choice. Off, the graph has no slot for the
+            hook and the subscribe and departure paths pay nothing for it.
+
+    config LIBTRACER_READ_BUDGET
+        int "READs one session may send per run while another session reads"
+        range 0 254
+        default 0
+        help
+            Bind tr::graph::config_t::kReadBudget (#2774, #2865). With a budget
+            N, a READ this node terminates is answered BACKPRESSURE when it is
+            beyond the session's N-th in the current run AND at least two
+            sessions have READ in that run. A session alone in a run is never
+            refused, and neither is a WRITE, a subscribe, an AWAIT, a REPLY or
+            a frame this node forwards.
+
+            The application closes a run by calling
+            fwd_router_t::close_read_run from a task or timer on its own clock
+            (the library reads no clock). A session is one slot of a stream
+            server (the WS server link) or a whole link otherwise, and its
+            count lives in that slot.
+
+            0, the default, turns the budget off and compiles it away: every
+            tally member is an empty type and the check is not compiled, so a
+            default build pays 0 bytes and no branch.
+
+    choice LIBTRACER_DEFAULT_SHARE_HINT
+        prompt "Copy-or-share default for a vertex that declares no hint"
+        default LIBTRACER_DEFAULT_SHARE_HINT_DEFAULT
+        help
+            What a written value does with its receive block on a vertex whose
+            vertex_policy_t declares no share_hint (libtracer #2226, RFC-0022
+            Amendment 3). A vertex's own SHARE or COPY always wins.
+
+            Follow the block source (the default): the static arena and the
+            heap root share, so a trailer-less value received on an owning RX
+            source keeps its receive block instead of being copied.
+
+            Copy: every vertex copies unless it declares SHARE. Choose it on a
+            small receive pool whose long-lived values (knobs, settings) would
+            otherwise each hold a receive block for their whole life; declare
+            SHARE on the vertices whose large, short-lived values should keep
+            theirs. This is the posture the component had before #2143.
+
+            Share: every vertex shares wherever its value sits in one block.
+
+            Binds tr::graph::config_t::kDefaultShareHint, a compile-time
+            constant: the stock choice compiles to the same code as before the
+            option existed.
+
+        config LIBTRACER_DEFAULT_SHARE_HINT_DEFAULT
+            bool "Follow the block source (the static arena shares)"
+        config LIBTRACER_DEFAULT_SHARE_HINT_COPY
+            bool "Copy unless the vertex declares SHARE"
+        config LIBTRACER_DEFAULT_SHARE_HINT_SHARE
+            bool "Share unless the vertex declares COPY"
+    endchoice
+
+    config LIBTRACER_DEFAULT_ROOT_HEAP
+        bool "Default root: system heap, no static arena"
+        default n
+        help
+            Compile no static arena at all (libtracer #2090): no region, no
+            free-list heads and no root object, so the default root costs 0
+            bytes of static RAM (about 5.2 KB at a 4 KiB arena on esp32c6,
+            region included). The default root, the value, table and net
+            defaults and the default net backend then draw from the system
+            heap.
+
+            The trade-off: no static reservation, at the price of heap use,
+            unbounded, for every default the application has not redirected
+            (a graph_t built without a source, a link's null memory.io or
+            memory.state, a transport vertex's null egress source, and every
+            default backend that takes no graph). The no-heap
+            link check libtracer runs on its MCU archive does not hold for
+            this image, by design. Choose it when the application injects its
+            own block sources everywhere and wants the RAM back; keep an
+            arena when a default must stay bounded. The one default that stays
+            bounded here is a received frame's segment: see
+            LIBTRACER_RX_MAX_SEGMENT.
+
+            Binds tr::graph::config_t::kArenaBytes = 0.
+
+    config LIBTRACER_RX_MAX_SEGMENT
+        int "Default root heap: largest receive segment (bytes)"
+        depends on LIBTRACER_DEFAULT_ROOT_HEAP
+        range 2048 16777216
+        default 32768
+        help
+            This receiver's capacity for one received frame when the default
+            root is the system heap: the largest receive segment the default
+            rx backend draws. A frame above it is a resource refusal, in the
+            same class as an exhausted source. Nothing is drawn for it and the
+            peer is not told. A TCP link reads the frame past, counts it in
+            dropped_rx and stays up. A UDP link refuses the datagram whole and
+            counts it in malformed_rx. A WebSocket link caps a frame at the
+            smaller of its max_frame and this value, so a frame over it is
+            counted in malformed_rx and the connection fails, as for any frame
+            over its cap. No frame is ever truncated.
+
+            It is not a protocol limit and changes no byte on the wire. A link
+            given its own rx backend (a pool, for example) is bounded by that
+            backend instead, unless what it is given is the default heap
+            backend itself. The floor, 2048, stays above a UDP link's default
+            receive cap (1,472 bytes). Raise it to receive larger frames; the
+            heap must then be able to serve a block of that size.
+
+            Binds tr::graph::config_t::kRxMaxSegment.
+
+    config LIBTRACER_ARENA_BYTES
+        int "Default root: static arena size (bytes)"
+        depends on !LIBTRACER_DEFAULT_ROOT_HEAP
+        range 1024 4194304
+        default 262144 if IDF_TARGET_LINUX
+        default 32768
+        help
+            Size of the static arena behind libtracer's default root (ADR-0083,
+            libtracer #1783). A graph_t built without a source draws its values,
+            tables and the net defaults from it, and nothing in libtracer draws
+            from the heap for it. It is one .bss array, so the linker map shows
+            exactly what libtracer holds by default; it is reserved whether or
+            not it is used, and it never shrinks.
+
+            An exhausted arena refuses: a write answers BACKPRESSURE, a
+            registration at init stops with a message naming the sub-pool and
+            the bytes it needed. Size it against the node's peak, which the
+            :stats.mem.values, .tables and .net seams report per sub-pool. An
+            application that injects its own block source into every graph_t
+            can lower it. With every source injected (graph, router planes,
+            transport vertex), nothing draws here (libtracer #2052).
+
+            A UDP link's receive buffers are one byte past the smaller of its
+            SPEC's max_frame and its rx backend's slot. A link given a bounded rx
+            backend (a pool, as the full_node example's listener is) therefore
+            draws a slot-sized scratch from this arena. A link left on the
+            default rx backend has no slot bound, so its SPEC's max_frame alone
+            sizes them: unset, that is one MTU (1,472 B), so it draws 1,473 B
+            buffers here (libtracer #2132). A SPEC that raises max_frame toward
+            64 KiB draws buffers that large; on a 32 KiB arena those draws are
+            refused and every datagram is dropped, counted in dropped_rx. The linux target, which runs the
+            examples' host peers on those defaults, defaults to 256 KiB.
+
+            The free-list heads are sized from the arena: 3 sub-pools times
+            the size classes no larger than it, 4 bytes each on esp32c6 (576 B
+            at 4 KiB, 864 B at 32 KiB). To confirm at run time that every
+            default was redirected, read tr::mem::default_root().stats(): its
+            peak is the bytes ever carved, so 0 means nothing reached the
+            arena, and the arena can be lowered or, with
+            LIBTRACER_DEFAULT_ROOT_HEAP, removed.
+
+            Binds tr::graph::config_t::kArenaBytes.
+
+    config LIBTRACER_PARK_ENTRIES
+        int "Retire park: most slots held between two collect() calls"
+        range 4 65536
+        default 64
+        help
+            Counted in slots. The graph parks what a retirement unpublished
+            (a retired value seam, a removed connection's link, a creator
+            endpoint's context) until graph_t::collect() finds no reader can
+            still reach it. Every live connection holds its slots from
+            creation, so its removal is never refused: a point-to-point
+            connection 1, a bus connection 2, each declared module's creator
+            endpoint 2. The bound therefore also caps how many connections
+            the node keeps live at once: with one declared module and the
+            default, 62 point-to-point or 31 bus connections.
+
+            Past the bound the growth is refused, not served by evicting an
+            entry: a connection create answers BACKPRESSURE, counted in
+            graph_t::reclaim_refusals().park_refused, and a retirement that
+            would park a seam is refused and counted in retire_refused.
+            collect() makes room again. One slot is 12 bytes on a 32-bit
+            target, drawn from the graph's table source as the park fills.
+            The collect() after the one that drains a burst gives the block
+            back.
+
+            Binds tr::graph::config_t::kParkEntries.
+
+    config LIBTRACER_THREAD_STACKS
+        int "Thread-stack region: library threads it holds"
+        depends on !LIBTRACER_DEFAULT_ROOT_HEAP
+        range 0 64
+        default 0 if IDF_TARGET_LINUX
+        default 4
+        help
+            How many library threads the static thread-stack region holds
+            (libtracer #2288). Every thread libtracer spawns (a socket link's
+            receive loop, a udp link's, a ws dial's, the link-liveness worker,
+            the TWAI dispatch task) is a static FreeRTOS task whose stack and
+            task block are one block from the link's link_memory_t::stack. Its
+            default, tr::mem::stack_source(), is this region: a .bss array of
+            THREAD_STACKS x (CONFIG_PTHREAD_TASK_STACK_SIZE_DEFAULT + 640) bytes,
+            apart from the LIBTRACER_ARENA_BYTES arena, so a spawn can never
+            starve the value and table pools and a full value pool can never
+            refuse a spawn.
+
+            The default, 4, holds what the full_node example brings up (the udp
+            listener's and the udp dial's receive loops and the dial's
+            link-liveness worker) plus one spare for a heal that builds a new
+            socket before the dead one is reaped. Count one per listener, one
+            per DIAL link, one per engine-managed connection's worker, and one
+            per TWAI link. A thread whose stack hint differs from the pthread
+            default draws that size instead; size the count for it.
+
+            A refused spawn is reported, never silent: a listener or udp link
+            is not ok(), a DIAL link's creation answers BACKPRESSURE, and the
+            region's tr::mem::stack_source().stats() counts the refusal. 0
+            compiles no region and puts the stacks back in the value arena
+            (the default root), where a spawn can starve values and tables.
+            The linux target defaults to 0, because its threads are host
+            pthreads that draw no stack from any source.
+
+            Binds tr::graph::config_t::kThreadStackArenaBytes.
+
+    config LIBTRACER_VERTEX_LOCK_STRIPES
+        int "Vertex lock-stripe count"
+        range 1 256
+        default 4 if FREERTOS_UNICORE
+        default 16
+        help
+            Number of process-wide mutex/condvar lock stripes shared by every
+            graph vertex (libtracer #361 section 2). Its cost is STATIC RAM
+            only, reserved at link time and independent of how many vertices
+            you register: each stripe holds its FreeRTOS mutex inline
+            (tr::static_mutex_t, #2454), so nothing comes from the heap,
+            lazily or otherwise. On esp32c6 a stripe is 92 B of .bss plus a
+            16 B condvar: 4 stripes cost 432 B, 16 cost 1,728 B. A dual-core
+            build pads each stripe to a cache line as well.
+
+            The stripe a vertex rides is chosen by hashing its pinned address,
+            so lowering the count only raises CONTROL-PLANE lock contention
+            (ring trim, edge/ACL mutation, await wake); the lock-free LKV
+            read/write hot path is unaffected. A single-core chip defaults to
+            4, which reclaims RAM at negligible contention cost; the
+            multi-core default stays 16.
+
+            The value is delivered as the ordinary constexpr
+            tr::graph::kVertexLockStripes in a generated <libtracer/core/config.hpp>
+            (ADR-0068) that shadows the checked-in default for every translation
+            unit of the build — one shared header, so the stripe table's size can
+            never diverge across TUs. (On ESP-IDF the table itself is a guarded
+            function-local static, not the host's `inline constinit` one:
+            libstdc++ makes std::mutex's constructor constexpr only where its
+            gthreads port supports static init, which ESP-IDF's does not.)
+
+    config LIBTRACER_PARK_STRIPES
+        int "Park-table stripe count"
+        range 1 64
+        default 4 if FREERTOS_UNICORE
+        default 8
+        help
+            Number of mutex/condvar pairs in the park table, where a task
+            blocks until an atomic word changes (tr::park_wait, libtracer
+            #2507): a contended egress writer role, a teardown drain. Its
+            cost is STATIC RAM, reserved at link time: each pair holds its
+            FreeRTOS mutex inline (#2454), 100 B a stripe on esp32c6, so 4
+            stripes cost 400 B and 8 cost 800 B. Nothing comes from the heap.
+            Two words that share a stripe cost a spurious wake and a re-check,
+            never a lost wake, and only contended or teardown paths park, so
+            a small count is safe. Delivered as
+            tr::graph::default_config_t::kParkStripes in the generated
+            config fragment.
+
+endmenu

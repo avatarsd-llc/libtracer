@@ -99,9 +99,9 @@ target_link_libraries(app PRIVATE libtracer::libtracer)   # same target either w
 ```
 
 **Embedded / platform:** consume a prebuilt integration rather than building the core
-directly — the [ESP-IDF managed component](https://github.com/avatarsd-llc/libtracer/tree/main/cpp/integrations/esp-idf)
+directly — the [ESP-IDF managed component](https://github.com/avatarsd-llc/libtracer/tree/main/cpp/platform/esp-idf)
 (`REQUIRES libtracer`)
-or [PlatformIO](https://github.com/avatarsd-llc/libtracer/tree/main/cpp/integrations/platformio).
+or [PlatformIO](https://github.com/avatarsd-llc/libtracer/tree/main/cpp/platform/esp-idf/platformio).
 
 ## 3. A first node — register, write, read
 

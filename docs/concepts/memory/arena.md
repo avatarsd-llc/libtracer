@@ -59,7 +59,7 @@ heap-rooted build ([the zero-heap profile](zero-heap.md)). Each sub-pool's own c
 **Sizing.** With every source injected (the graph's root, the router's planes, the transport
 vertex's receive and egress stores) the arena's minimum is 0 bytes, measured on a bus connection
 created, published and listed with two peers. The ESP-IDF example
-`cpp/integrations/esp-idf/examples/concepts/arena_sizing` sets an 8 KiB arena, fills it, and
+`cpp/platform/esp-idf/examples/concepts/arena_sizing` sets an 8 KiB arena, fills it, and
 shows both refusals.
 
 ## Cost

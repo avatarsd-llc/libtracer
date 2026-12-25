@@ -180,13 +180,13 @@ target_include_directories(libtracer_links_common ${_libtracer_links_common_scop
     $<INSTALL_INTERFACE:include>
 )
 
-# The platform's adapters (#3253): the wait seam's adapter (epoll on linux) and the static thread
-# a host-side link runs on, always, and the socket seam's adapter (the stream endpoint and the
+# The platform's adapters (#3253): the wait seam's adapter (epoll on linux) and the sync seam's
+# static thread a link runs on (#3256), always, and the socket seam's adapter (the stream endpoint and the
 # socket write) when a socket link is on. That one builds on links/common's egress and ingress,
 # so the target links links/common (and so core). The bus seam's adapter compiles into the CAN
 # link, the one module that names it.
 add_library(libtracer_platform STATIC ${LIBTRACER_PLATFORM_WAIT_SOURCES}
-                                      ${LIBTRACER_SOURCES_STATIC_THREAD})
+                                      ${LIBTRACER_PLATFORM_THREAD_SOURCES})
 add_library(libtracer::platform ALIAS libtracer_platform)
 target_link_libraries(libtracer_platform PUBLIC libtracer_links_common)
 set(_libtracer_socket_link OFF)
@@ -532,6 +532,13 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR
     endforeach()
     # The seam contract suite (#3253), run on the selected platform.
     add_subdirectory(${LIBTRACER_BLOCKS_DIR}/contract/tests ${CMAKE_CURRENT_BINARY_DIR}/seam_contract_tests)
+    # The esp-idf platform's host suites (#3256): its chip TUs (the static FreeRTOS task, and the
+    # twai module's TWAI link) compiled against host fakes of the IDF facilities they rest on.
+    add_subdirectory(${LIBTRACER_PLATFORM_ROOT}/esp-idf/tests ${CMAKE_CURRENT_BINARY_DIR}/esp_idf_tests)
+    if(TARGET libtracer_can)
+        add_subdirectory(${LIBTRACER_PLATFORM_ROOT}/esp-idf/twai/tests
+                         ${CMAKE_CURRENT_BINARY_DIR}/esp_idf_twai_tests)
+    endif()
 endif()
 
 # M3: the in-process pub/sub example (the P0 node end to end). Built by default

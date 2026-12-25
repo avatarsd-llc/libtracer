@@ -181,10 +181,11 @@ class RequireFragmentTest(unittest.TestCase):
         self.assertEqual(self.gaps(), {})
 
     def test_fragment_in_the_wrong_package_does_not_count(self):
-        write(os.path.join(self.repo, "cpp/integrations/esp-idf/libtracer/include/libtracer_esp/b.hpp"), "// b\n")
+        write(os.path.join(self.repo, "cpp/platform/esp-idf/twai/include/libtracer/twai/b.hpp"), "// b\n")
         write(os.path.join(self.repo, "cpp/core/changelog.d/7.added.md"), "- x (#7).\n")
         self.commit()
-        self.assertIn("cpp/integrations/esp-idf/libtracer/changelog.d", self.gaps())
+        self.assertEqual(self.gaps(), {"cpp/platform/esp-idf/libtracer/changelog.d":
+                                       ["cpp/platform/esp-idf/twai/include/libtracer/twai/b.hpp"]})
 
     def test_backend_header_maps_to_core(self):
         write(os.path.join(self.repo, "cpp/backends/cuda/include/libtracer/m.hpp"), "// m\n")

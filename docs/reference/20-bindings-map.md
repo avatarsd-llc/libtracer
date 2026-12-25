@@ -39,9 +39,9 @@ Native cores are the deliberate choice of [ADR-0028](https://github.com/avatarsd
 
 | Artifact | Tree | Kind | Delivers |
 | --- | --- | --- | --- |
-| **ESP-IDF component** | [`cpp/integrations/esp-idf/`](https://github.com/avatarsd-llc/libtracer/tree/main/cpp/integrations/esp-idf/) | port | the full C++ node on ESP32 silicon, plus four platform-native translation units |
-| **PlatformIO library** | [`cpp/integrations/platformio/`](https://github.com/avatarsd-llc/libtracer/tree/main/cpp/integrations/platformio/) | port | the default C++ source set to any PlatformIO board, plus an ESP32 TWAI build hook |
-| **ESPHome component** | [`cpp/integrations/esphome/`](https://github.com/avatarsd-llc/libtracer/tree/main/cpp/integrations/esphome/) | port (stub) | nothing yet — one empty Python module |
+| **ESP-IDF component** | [`cpp/platform/esp-idf/`](https://github.com/avatarsd-llc/libtracer/tree/main/cpp/platform/esp-idf/) | port | the full C++ node on ESP32 silicon, plus four platform-native translation units |
+| **PlatformIO library** | [`cpp/platform/esp-idf/platformio/`](https://github.com/avatarsd-llc/libtracer/tree/main/cpp/platform/esp-idf/platformio/) | port | the default C++ source set to any PlatformIO board, plus an ESP32 TWAI build hook |
+| **ESPHome component** | [`cpp/platform/esp-idf/esphome/`](https://github.com/avatarsd-llc/libtracer/tree/main/cpp/platform/esp-idf/esphome/) | port (stub) | nothing yet — one empty Python module |
 | **`rmw_tracer`** | [`cpp/integrations/ros2/`](https://github.com/avatarsd-llc/libtracer/tree/main/cpp/integrations/ros2/) | adapter | ROS 2 nodes over the C++ graph, when it is finished |
 
 There are no in-tree *bridges* — the `cpp/integrations/bridges/<protocol>/` slot that [CONTRIBUTING.md](https://github.com/avatarsd-llc/libtracer/blob/main/.github/CONTRIBUTING.md) reserves for foreign-protocol translators (Modbus, Z-Wave, vendor RPC) is empty.

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
 #
-# On-silicon build gate for the cpp/integrations/esp-idf component. Builds the
+# On-silicon build gate for the cpp/platform/esp-idf component. Builds the
 # inprocess_mirror example (the libtracer P0 in-process profile) for a real
 # RISC-V target inside the official espressif/idf Docker image. A clean
 # `idf.py build` (a produced .bin/.elf, no errors) IS the gate — it proves
@@ -12,7 +12,7 @@
 # required core gates (build-test / sanitizers / format / doxygen) must never
 # depend on the multi-GB ESP-IDF toolchain image. esp32c6 is the required
 # target; the rest of the matrix exists so that every target claimed by
-# `cpp/integrations/esp-idf/libtracer/idf_component.yml`'s `targets:` list is
+# `cpp/platform/esp-idf/libtracer/idf_component.yml`'s `targets:` list is
 # actually built (#1159). That list is a SUPPORT CLAIM the component manager
 # enforces as a hard install rejection, so an unbuilt entry is a promise nothing
 # checks. esp32c3 is a second RISC-V single-core check; esp32 and esp32s3 are
@@ -54,7 +54,6 @@ on:
     - cron: "0 0 * * *"
   pull_request:
     paths:
-      - "cpp/integrations/esp-idf/**"
       - "cpp/core/src/**"
       - "cpp/links/*/src/**"
       - "cpp/platform/**"
@@ -63,7 +62,7 @@ on:
       - "tools/check_source_list.py"
       - "tools/check_builtin_transports.py"
       - "cpp/core/cmake/**"
-      - "cpp/integrations/platformio/pio_esp32_can.py"
+      - "tools/stage_esp_packages.sh"
       - "tools/check_esp_thread_id.py"
       - "tools/rv32_footprint.py"
       - "tools/esp_size_gate.py"
@@ -90,7 +89,7 @@ on:
         type: string
         default: ''
       example:
-        description: 'Image build: example directory, e.g. cpp/integrations/esp-idf/examples/delivery_bench'
+        description: 'Image build: example directory, e.g. cpp/platform/esp-idf/examples/delivery_bench'
         type: string
         default: ''
       sdkconfig_extra:
@@ -303,8 +302,9 @@ jobs:
     # 20 = ~3.3x. The espressif/idf image pull is inside the measured job time. That figure
     # predates the delivery_bench step (#3185, esp32c6 only): a second full IDF project with
     # its own config header, so the component is rebuilt, not reused. Re-measure on its
-    # first landing run; 20 still leaves ~2x if it costs as much as pin_bench.
-    timeout-minutes: 20
+    # first landing run; 20 still leaves ~2x if it costs as much as pin_bench. The seam
+    # contract build (#3256, esp32c6 and esp32c3) is a third small project: 25.
+    timeout-minutes: 25
     # Pinned ESP-IDF v6.0 release (GCC 15 RISC-V toolchain — C++23: std::expected,
     # std::span; matches the origin firmware's IDF v6.0-dev toolchain). Bumped from v5.3/GCC13.
     container:
@@ -325,7 +325,7 @@ jobs:
       # in core-ci.yml's header). Self-hosted route only; elsewhere the flag is empty and
       # the job builds in its checkout as before.
       CI_BUILD_ON_DISK: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '1' || '' }}
-      CI_BUILD_LINKS: cpp/integrations/esp-idf/examples/inprocess_mirror/build cpp/integrations/esp-idf/examples/pin_bench/build cpp/integrations/esp-idf/examples/delivery_bench/build
+      CI_BUILD_LINKS: cpp/platform/esp-idf/examples/inprocess_mirror/build cpp/platform/esp-idf/examples/pin_bench/build cpp/platform/esp-idf/examples/delivery_bench/build cpp/platform/esp-idf/tests/seam_contract/build
     steps:
       - name: Check the runner workspace has room
         # FIRST, before checkout: a full runner disk fails here, named, instead of as an
@@ -359,7 +359,7 @@ jobs:
 
       - name: Build inprocess_mirror (P0 in-process component) for ${{ matrix.target }}
         shell: bash
-        working-directory: cpp/integrations/esp-idf/examples/inprocess_mirror
+        working-directory: cpp/platform/esp-idf/examples/inprocess_mirror
         # The container ships the IDF tools; source the export script, then build.
         run: |
           . "${IDF_PATH}/export.sh"
@@ -374,7 +374,7 @@ jobs:
       - name: Build pin_bench (RFC-0022 §6 MCU apparatus) for ${{ matrix.target }}
         if: matrix.target == 'esp32c6'
         shell: bash
-        working-directory: cpp/integrations/esp-idf/examples/pin_bench
+        working-directory: cpp/platform/esp-idf/examples/pin_bench
         run: |
           . "${IDF_PATH}/export.sh"
           idf.py set-target ${{ matrix.target }}
@@ -386,7 +386,19 @@ jobs:
       - name: Build delivery_bench (per-delivery profile, #3185) for ${{ matrix.target }}
         if: matrix.target == 'esp32c6'
         shell: bash
-        working-directory: cpp/integrations/esp-idf/examples/delivery_bench
+        working-directory: cpp/platform/esp-idf/examples/delivery_bench
+        run: |
+          . "${IDF_PATH}/export.sh"
+          idf.py set-target ${{ matrix.target }}
+          idf.py build
+
+      # #3256: the seam contract suite on the esp-idf platform, built for the two RISC-V chips
+      # (the FreeRTOS block's sync and thread_id, lwIP's sockets and wait). A COMPILE gate on a
+      # chip; host-build runs it on the `linux` target.
+      - name: Build the seam contract suite (#3256) for ${{ matrix.target }}
+        if: matrix.target == 'esp32c6' || matrix.target == 'esp32c3'
+        shell: bash
+        working-directory: cpp/platform/esp-idf/tests/seam_contract
         run: |
           . "${IDF_PATH}/export.sh"
           idf.py set-target ${{ matrix.target }}
@@ -395,7 +407,7 @@ jobs:
       - name: Show build artifacts
         if: always()
         shell: bash
-        working-directory: cpp/integrations/esp-idf/examples/inprocess_mirror
+        working-directory: cpp/platform/esp-idf/examples/inprocess_mirror
         run: |
           ls -la build/*.bin build/*.elf 2>/dev/null || true
       - name: Remove this job's build directories from disk
@@ -449,7 +461,7 @@ jobs:
       # in core-ci.yml's header). Self-hosted route only; elsewhere the flag is empty and
       # the job builds in its checkout as before.
       CI_BUILD_ON_DISK: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '1' || '' }}
-      CI_BUILD_LINKS: cpp/integrations/esp-idf/examples/full_node/build
+      CI_BUILD_LINKS: cpp/platform/esp-idf/examples/full_node/build
     steps:
       - name: Check the runner workspace has room
         # FIRST, before checkout: a full runner disk fails here, named, instead of as an
@@ -483,7 +495,7 @@ jobs:
 
       - name: Build full_node (full-node component) for ${{ matrix.target }}
         shell: bash
-        working-directory: cpp/integrations/esp-idf/examples/full_node
+        working-directory: cpp/platform/esp-idf/examples/full_node
         run: |
           . "${IDF_PATH}/export.sh"
           idf.py set-target ${{ matrix.target }}
@@ -501,7 +513,7 @@ jobs:
       # `U xTaskGetCurrentTaskHandle`.
       - name: Assert no ownership stamp calls pthread_self (#1532)
         shell: bash
-        working-directory: cpp/integrations/esp-idf/examples/full_node
+        working-directory: cpp/platform/esp-idf/examples/full_node
         run: |
           . "${IDF_PATH}/export.sh"
           python3 "${GITHUB_WORKSPACE}/tools/check_esp_thread_id.py" --build-dir build
@@ -512,7 +524,7 @@ jobs:
       # come back unseen.
       - name: Assert the image links no atomic-wait table (#2507)
         shell: bash
-        working-directory: cpp/integrations/esp-idf/examples/full_node
+        working-directory: cpp/platform/esp-idf/examples/full_node
         run: |
           . "${IDF_PATH}/export.sh"
           python3 "${GITHUB_WORKSPACE}/tools/check_no_waiter_pool.py" --elf build/full_node.elf
@@ -525,7 +537,7 @@ jobs:
       - name: No-heap link check (libtracer.a references no heap)
         if: matrix.target == 'esp32c6'
         shell: bash
-        working-directory: cpp/integrations/esp-idf/examples/full_node
+        working-directory: cpp/platform/esp-idf/examples/full_node
         run: |
           . "${IDF_PATH}/export.sh"
           python3 "${GITHUB_WORKSPACE}/tools/check_no_heap.py" --target esp32c6 \
@@ -533,14 +545,14 @@ jobs:
             --objdump riscv32-esp-elf-objdump
 
       # Footprint report (docs/reference/00-overview.md §"build-size profiles";
-      # numbers described by cpp/integrations/esp-idf/README.md §Memory budget).
+      # numbers described by cpp/platform/esp-idf/README.md §Memory budget).
       # Prints the per-component breakdown to the log, publishes a markdown
       # table to the step summary and uploads a JSON artifact. It reports the
       # libtracer component's flash / static-RAM contribution; it sets no
       # ceiling on either (see the footprint contract at the top of this file).
       - name: Report footprint (idf.py size / size-components)
         shell: bash
-        working-directory: cpp/integrations/esp-idf/examples/full_node
+        working-directory: cpp/platform/esp-idf/examples/full_node
         run: |
           ls -la build/*.bin build/*.elf
           . "${IDF_PATH}/export.sh"
@@ -549,7 +561,7 @@ jobs:
 
       - name: Extract footprint JSON (esp-idf-size)
         shell: bash
-        working-directory: cpp/integrations/esp-idf/examples/full_node
+        working-directory: cpp/platform/esp-idf/examples/full_node
         run: |
           . "${IDF_PATH}/export.sh"
           MAP=$(find build/ -maxdepth 1 -name '*.map' | head -n1)
@@ -565,7 +577,7 @@ jobs:
 
       - name: Footprint report (step summary + component-size table)
         shell: bash
-        working-directory: cpp/integrations/esp-idf/examples/full_node
+        working-directory: cpp/platform/esp-idf/examples/full_node
         run: |
           # The compiler this image built with labels the per-transport rows: their pins
           # hold for that compiler on esp32c6 only (#2401, #1138).
@@ -583,7 +595,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: footprint-${{ matrix.target }}
-          path: cpp/integrations/esp-idf/examples/full_node/footprint-${{ matrix.target }}.json
+          path: cpp/platform/esp-idf/examples/full_node/footprint-${{ matrix.target }}.json
       - name: Remove this job's build directories from disk
         # #2983: before the workspace cleanup, on every outcome.
         if: always() && env.CI_BUILD_DIR != ''
@@ -627,7 +639,7 @@ jobs:
       # in core-ci.yml's header). Self-hosted route only; elsewhere the flag is empty and
       # the job builds in its checkout as before.
       CI_BUILD_ON_DISK: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '1' || '' }}
-      CI_BUILD_LINKS: cpp/integrations/esp-idf/examples/transport_footprint/build
+      CI_BUILD_LINKS: cpp/platform/esp-idf/examples/transport_footprint/build
     steps:
       - name: Check the runner workspace has room
         # FIRST, before checkout: a full runner disk fails here, named, instead of as an
@@ -661,7 +673,7 @@ jobs:
 
       - name: Build transport_footprint for esp32c6
         shell: bash
-        working-directory: cpp/integrations/esp-idf/examples/transport_footprint
+        working-directory: cpp/platform/esp-idf/examples/transport_footprint
         run: |
           . "${IDF_PATH}/export.sh"
           idf.py set-target esp32c6
@@ -669,7 +681,7 @@ jobs:
 
       - name: Extract footprint JSON (esp-idf-size)
         shell: bash
-        working-directory: cpp/integrations/esp-idf/examples/transport_footprint
+        working-directory: cpp/platform/esp-idf/examples/transport_footprint
         run: |
           . "${IDF_PATH}/export.sh"
           MAP=$(find build/ -maxdepth 1 -name '*.map' | head -n1)
@@ -679,7 +691,7 @@ jobs:
 
       - name: Footprint report (CAN and WebSocket rows, pinned)
         shell: bash
-        working-directory: cpp/integrations/esp-idf/examples/transport_footprint
+        working-directory: cpp/platform/esp-idf/examples/transport_footprint
         run: |
           CXX=$(sed -n 's/^set(CMAKE_CXX_COMPILER "\(.*\)")$/\1/p' build/CMakeFiles/*/CMakeCXXCompiler.cmake | head -n1)
           python3 "${GITHUB_WORKSPACE}/tools/esp_size_gate.py" \
@@ -697,7 +709,7 @@ jobs:
         # CMakeLists), which change no code; the gate reads the call graph and fails a row
         # over its esp32c6 pin. A raise needs a maintainer ruling.
         shell: bash
-        working-directory: cpp/integrations/esp-idf/examples/transport_footprint
+        working-directory: cpp/platform/esp-idf/examples/transport_footprint
         run: |
           . "${IDF_PATH}/export.sh"
           CXX=$(sed -n 's/^set(CMAKE_CXX_COMPILER "\(.*\)")$/\1/p' build/CMakeFiles/*/CMakeCXXCompiler.cmake | head -n1)
@@ -715,8 +727,8 @@ jobs:
         with:
           name: footprint-transports-esp32c6
           path: |
-            cpp/integrations/esp-idf/examples/transport_footprint/footprint-transports-esp32c6.json
-            cpp/integrations/esp-idf/examples/transport_footprint/stack-ws-client-rx-esp32c6.json
+            cpp/platform/esp-idf/examples/transport_footprint/footprint-transports-esp32c6.json
+            cpp/platform/esp-idf/examples/transport_footprint/stack-ws-client-rx-esp32c6.json
       - name: Remove this job's build directories from disk
         # #2983: before the workspace cleanup, on every outcome.
         if: always() && env.CI_BUILD_DIR != ''
@@ -765,7 +777,7 @@ jobs:
       # in core-ci.yml's header). Self-hosted route only; elsewhere the flag is empty and
       # the job builds in its checkout as before.
       CI_BUILD_ON_DISK: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '1' || '' }}
-      CI_BUILD_LINKS: cpp/integrations/esp-idf/examples/full_node/build
+      CI_BUILD_LINKS: cpp/platform/esp-idf/examples/full_node/build
     steps:
       - name: Check the runner workspace has room
         # FIRST, before checkout: a full runner disk fails here, named, instead of as an
@@ -799,7 +811,7 @@ jobs:
 
       - name: Build full_node (TCP+WS trimmed; UDP+CAN on) for esp32c6
         shell: bash
-        working-directory: cpp/integrations/esp-idf/examples/full_node
+        working-directory: cpp/platform/esp-idf/examples/full_node
         env:
           SDKCONFIG_DEFAULTS: "sdkconfig.defaults;sdkconfig.ci_trim"
         run: |
@@ -813,7 +825,7 @@ jobs:
 
       - name: Assert the trimmed transport TUs were shed (and UDP kept)
         shell: bash
-        working-directory: cpp/integrations/esp-idf/examples/full_node
+        working-directory: cpp/platform/esp-idf/examples/full_node
         run: |
           fail=0
           # transport_tcp + glue is the TCP half; transport_ws + its dial and listen glue
@@ -871,7 +883,7 @@ jobs:
       # in core-ci.yml's header). Self-hosted route only; elsewhere the flag is empty and
       # the job builds in its checkout as before.
       CI_BUILD_ON_DISK: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '1' || '' }}
-      CI_BUILD_LINKS: cpp/integrations/esp-idf/examples/full_node/build
+      CI_BUILD_LINKS: cpp/platform/esp-idf/examples/full_node/build
     steps:
       - name: Check the runner workspace has room
         # FIRST, before checkout: a full runner disk fails here, named, instead of as an
@@ -917,7 +929,7 @@ jobs:
 
       - name: Build full_node for the linux target
         shell: bash
-        working-directory: cpp/integrations/esp-idf/examples/full_node
+        working-directory: cpp/platform/esp-idf/examples/full_node
         env:
           CC: gcc-12
           CXX: g++-12
@@ -928,7 +940,7 @@ jobs:
 
       - name: Run full_node (device node + host peer over real datagrams)
         shell: bash
-        working-directory: cpp/integrations/esp-idf/examples/full_node
+        working-directory: cpp/platform/esp-idf/examples/full_node
         run: |
           ls -la build/full_node.elf
           ./build/full_node.elf
@@ -983,7 +995,7 @@ jobs:
       # in core-ci.yml's header). Self-hosted route only; elsewhere the flag is empty and
       # the job builds in its checkout as before.
       CI_BUILD_ON_DISK: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '1' || '' }}
-      CI_BUILD_LINKS: cpp/integrations/esp-idf/examples/host_smoke/build
+      CI_BUILD_LINKS: cpp/platform/esp-idf/examples/host_smoke/build cpp/platform/esp-idf/tests/seam_contract/build
     steps:
       - name: Check the runner workspace has room
         # FIRST, before checkout: a full runner disk fails here, named, instead of as an
@@ -1029,7 +1041,7 @@ jobs:
 
       - name: Build host_smoke (P0 in-process component) for the linux target
         shell: bash
-        working-directory: cpp/integrations/esp-idf/examples/host_smoke
+        working-directory: cpp/platform/esp-idf/examples/host_smoke
         env:
           CC: gcc-12
           CXX: g++-12
@@ -1040,15 +1052,55 @@ jobs:
 
       - name: Run host_smoke (register / write / read)
         shell: bash
-        working-directory: cpp/integrations/esp-idf/examples/host_smoke
+        working-directory: cpp/platform/esp-idf/examples/host_smoke
         run: |
           ls -la build/host_smoke.elf
           ./build/host_smoke.elf
 
+      # #3256: the seam contract suite on the esp-idf platform's `linux` target (the linux
+      # platform's execution seams, epoll, the C library's sockets): the process exits with
+      # the suites' verdict.
+      - name: Build the seam contract suite for the linux target
+        shell: bash
+        working-directory: cpp/platform/esp-idf/tests/seam_contract
+        env:
+          CC: gcc-12
+          CXX: g++-12
+        run: |
+          . "${IDF_PATH}/export.sh"
+          idf.py -D CMAKE_C_COMPILER=gcc-12 -D CMAKE_CXX_COMPILER=g++-12 \
+            --preview set-target linux build
+
+      - name: Run the seam contract suite (sync, socket, wait, thread_id)
+        shell: bash
+        working-directory: cpp/platform/esp-idf/tests/seam_contract
+        timeout-minutes: 3
+        run: ./build/seam_contract.elf
+
+      # #3256, the release dry run: stage the ESP component exactly as release.yml's
+      # esp-component job does (tools/stage_esp_packages.sh), pack the registry archive from
+      # the platform folder without uploading it, and build and run the seam contract suite
+      # again against the staged copy, which the component's CMakeLists prefers once present.
+      # LAST among the builds: the staged copy changes what every later build compiles.
+      - name: Release dry run — stage and pack the ESP component, build against the staged copy
+        shell: bash
+        env:
+          CC: gcc-12
+          CXX: g++-12
+        run: |
+          . "${IDF_PATH}/export.sh"
+          tools/stage_esp_packages.sh component
+          (cd cpp/platform/esp-idf/libtracer && compote component pack --name libtracer)
+          ls -la cpp/platform/esp-idf/libtracer/dist/
+          cd cpp/platform/esp-idf/tests/seam_contract
+          idf.py -B build/staged -D CMAKE_C_COMPILER=gcc-12 -D CMAKE_CXX_COMPILER=g++-12 \
+            --preview set-target linux build
+          ./build/staged/seam_contract.elf
+
       - name: Show build artifacts
         if: always()
         shell: bash
-        working-directory: cpp/integrations/esp-idf/examples/host_smoke
+        working-directory: cpp/platform/esp-idf/examples/host_smoke
         run: |
           ls -la build/*.elf 2>/dev/null || true
       - name: Remove this job's build directories from disk
@@ -1093,7 +1145,7 @@ jobs:
       # in core-ci.yml's header). Self-hosted route only; elsewhere the flag is empty and
       # the job builds in its checkout as before.
       CI_BUILD_ON_DISK: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '1' || '' }}
-      CI_BUILD_LINKS: cpp/integrations/esp-idf/examples/concepts/minimal/build cpp/integrations/esp-idf/examples/concepts/arena_sizing/build cpp/integrations/esp-idf/examples/concepts/single_threaded/build cpp/integrations/esp-idf/examples/concepts/one_link/build cpp/integrations/esp-idf/examples/concepts/stats_subpools/build cpp/integrations/esp-idf/examples/concepts/noise_link/build
+      CI_BUILD_LINKS: cpp/platform/esp-idf/examples/concepts/minimal/build cpp/platform/esp-idf/examples/concepts/arena_sizing/build cpp/platform/esp-idf/examples/concepts/single_threaded/build cpp/platform/esp-idf/examples/concepts/one_link/build cpp/platform/esp-idf/examples/concepts/stats_subpools/build cpp/platform/esp-idf/examples/concepts/noise_link/build
     steps:
       - name: Check the runner workspace has room
         # FIRST, before checkout: a full runner disk fails here, named, instead of as an
@@ -1129,7 +1181,7 @@ jobs:
         # Every example is built even after one fails (what fail-fast: false gave the
         # matrix), and the step fails at the end naming each one that did.
         shell: bash
-        working-directory: cpp/integrations/esp-idf/examples/concepts
+        working-directory: cpp/platform/esp-idf/examples/concepts
         run: |
           . "${IDF_PATH}/export.sh"
           failed=""
@@ -1179,7 +1231,7 @@ jobs:
       # in core-ci.yml's header). Self-hosted route only; elsewhere the flag is empty and
       # the job builds in its checkout as before.
       CI_BUILD_ON_DISK: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '1' || '' }}
-      CI_BUILD_LINKS: cpp/integrations/esp-idf/examples/concepts/minimal/build cpp/integrations/esp-idf/examples/concepts/arena_sizing/build cpp/integrations/esp-idf/examples/concepts/single_threaded/build cpp/integrations/esp-idf/examples/concepts/one_link/build cpp/integrations/esp-idf/examples/concepts/stats_subpools/build cpp/integrations/esp-idf/examples/concepts/noise_link/build
+      CI_BUILD_LINKS: cpp/platform/esp-idf/examples/concepts/minimal/build cpp/platform/esp-idf/examples/concepts/arena_sizing/build cpp/platform/esp-idf/examples/concepts/single_threaded/build cpp/platform/esp-idf/examples/concepts/one_link/build cpp/platform/esp-idf/examples/concepts/stats_subpools/build cpp/platform/esp-idf/examples/concepts/noise_link/build
     steps:
       - name: Check the runner workspace has room
         # FIRST, before checkout: a full runner disk fails here, named, instead of as an
@@ -1223,7 +1275,7 @@ jobs:
 
       - name: Build and run the six concepts on the linux target
         shell: bash
-        working-directory: cpp/integrations/esp-idf/examples/concepts
+        working-directory: cpp/platform/esp-idf/examples/concepts
         env:
           CC: gcc-12
           CXX: g++-12
@@ -1328,7 +1380,7 @@ jobs:
               sys.exit(f"::error::a batch holds at most 10 entries (one upload step each), got {len(entries)}")
           root = pathlib.Path(os.environ["RUNNER_TEMP"], "entries")
           names, bad = [], []
-          path_re = re.compile(r"^cpp/(integrations/esp-idf/examples/[A-Za-z0-9_-]+|bench/esp_[A-Za-z0-9_-]+)$")
+          path_re = re.compile(r"^cpp/(platform/esp-idf/examples/[A-Za-z0-9_-]+|bench/esp_[A-Za-z0-9_-]+)$")
           cred_re = re.compile(r'^\s*CONFIG_[A-Z0-9_]*WIFI_(SSID|PASSWORD)\s*=(.*)$', re.M)
           for i, e in enumerate(entries):
               if not isinstance(e, dict):
@@ -1338,7 +1390,7 @@ jobs:
               extra = str(e.get("sdkconfig_extra", "") or "").replace("\\n", "\n")
               extra = "\n".join(l for l in extra.splitlines() if l.strip())
               if not path_re.match(ex):
-                  bad.append(f"entry {i}: example must be cpp/integrations/esp-idf/examples/<name> or cpp/bench/esp_<name>, got '{ex}'")
+                  bad.append(f"entry {i}: example must be cpp/platform/esp-idf/examples/<name> or cpp/bench/esp_<name>, got '{ex}'")
               if not re.fullmatch(r"[A-Za-z0-9._-]+", name) or name in names:
                   bad.append(f"entry {i}: artifact_name '{name}' is empty, repeated or holds characters outside [A-Za-z0-9._-]")
               if any(m.group(2).strip() not in ('', '""') for m in cred_re.finditer(extra)):
@@ -1540,7 +1592,7 @@ jobs:
           }
           for side in base head; do
             t="$GITHUB_WORKSPACE/c6-trees/$side"; o="$GITHUB_WORKSPACE/c6-out/$side"; mkdir -p "$o"
-            ex="$t/cpp/integrations/esp-idf/examples"
+            ex="$t/cpp/platform/esp-idf/examples"
             grep -q -- '-fstack-usage' "$ex/full_node/CMakeLists.txt" || \
               sed -i 's/^project(full_node)$/idf_build_set_property(COMPILE_OPTIONS "-fstack-usage" APPEND)\nproject(full_node)/' "$ex/full_node/CMakeLists.txt"
             for img in full_node transport_footprint; do

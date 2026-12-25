@@ -39,6 +39,7 @@ on:
       - "cpp/links/can/tests/transport_can_vcan_test.cpp"
       - "cpp/links/can/tests/vcan_private_ns.sh"
       - "cpp/platform/blocks/socketcan/**"
+      - "cpp/platform/blocks/std/**"
       - ".github/workflows/can-vcan-e2e.yml"
   workflow_dispatch:
 

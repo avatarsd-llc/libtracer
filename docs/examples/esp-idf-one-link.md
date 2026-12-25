@@ -27,7 +27,7 @@ MCU, not a tuning knob.
 
 ## Source
 
-```{literalinclude} /cpp/integrations/esp-idf/examples/concepts/one_link/main/app_main.cpp
+```{literalinclude} /cpp/platform/esp-idf/examples/concepts/one_link/main/app_main.cpp
 :language: cpp
 :linenos:
 ```
@@ -35,7 +35,7 @@ MCU, not a tuning knob.
 ## Build and run
 
 ```console
-$ cd cpp/integrations/esp-idf/examples/concepts/one_link
+$ cd cpp/platform/esp-idf/examples/concepts/one_link
 $ idf.py set-target esp32c6 build
 $ idf.py flash monitor        # board-only
 ```

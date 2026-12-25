@@ -10,7 +10,7 @@
  * Host threads stand in for the single-core MCU's priority preemption: what an
  * interrupt-disable critical section serialises on an ESP32-C6, a lock serialises here,
  * and the free-list invariant under test is the same either way. The ESP-IDF policy
- * (`tr::esp::critical_guard_t`) cannot run on a host, so the seam — not that one adapter —
+ * (`tr::critical_guard_t`) cannot run on a host, so the seam — not that one adapter —
  * is what a host test can prove; the adapter is compile-gated by the IDF component build.
  *
  * Three checks, none of them needing a sanitizer to fire:

@@ -63,7 +63,7 @@ Every figure has these fields:
 | --- | --- |
 | `target` | The chip target, for example `esp32c6`. |
 | `toolchain` | The compiler's `--version` first line. |
-| `image` | The example under `cpp/integrations/esp-idf/examples/` the figure was measured on. |
+| `image` | The example under `cpp/platform/esp-idf/examples/` the figure was measured on. |
 | `sdkconfig_defaults` | That image's `sdkconfig.defaults` path at the tagged commit. |
 | `kconfig` | Its `CONFIG_*` settings, as strings. |
 

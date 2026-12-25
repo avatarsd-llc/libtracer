@@ -62,7 +62,7 @@ DEFAULT_CHANGELOGS = [
     "cpp/integrations/ros2/CHANGELOG.md",
     "rust/CHANGELOG.md",
     "typescript/CHANGELOG.md",
-    "cpp/integrations/esp-idf/libtracer/CHANGELOG.md",
+    "cpp/platform/esp-idf/libtracer/CHANGELOG.md",
 ]
 
 # Display name per package directory. A path not listed here falls back to its
@@ -72,7 +72,7 @@ PACKAGE_LABELS = {
     "cpp/integrations/ros2": "cpp/integrations/ros2 — the `rmw_tracer` stub (source-only, not published to any registry)",
     "rust": "rust — the `libtracer` crate",
     "typescript": "typescript — the `@avatarsd-llc/libtracer-*` npm packages",
-    "cpp/integrations/esp-idf/libtracer": "cpp/integrations/esp-idf — the ESP component",
+    "cpp/platform/esp-idf/libtracer": "cpp/platform/esp-idf — the ESP component",
 }
 
 

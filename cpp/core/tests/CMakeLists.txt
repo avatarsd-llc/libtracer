@@ -343,90 +343,6 @@ if(LIBTRACER_NET_PLANE AND LIBTRACER_TRANSPORT_CAN)
     add_test(NAME transport_can_peers COMMAND transport_can_peers_test)
 endif()
 
-# The ESP host suites (TWAI): the chip TUs compiled here against host fakes of the
-# IDF facilities their contracts rest on. They are the targets in cpp/core/ whose sources live
-# outside cpp/core/, so they are guarded on their presence: cpp/core/ must still configure as a
-# standalone tree (the mesh-testbed image copies cpp/core/ and nothing else, and any consumer may
-# do the same).
-set(LIBTRACER_ESP_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../integrations/esp-idf")
-
-if(EXISTS "${LIBTRACER_ESP_DIR}/libtracer/twai_link.cpp")
-    # #962 — the TWAI link's TX BACKPRESSURE window: the chip
-    # TU (cpp/integrations/esp-idf/libtracer/twai_link.cpp) compiled against a host fake of
-    # esp_driver_twai's node API plus the FreeRTOS counting semaphore and queue it is
-    # built on (fake_twai.hpp). This is the first host target to compile that TU at all,
-    # leaving the TWAI link's own FULL policy untested on any host until now. It is NOT
-    # the first host coverage of the CAN plane: transport_can_vcan_test drives real
-    # socketcan_link_t instances over kernel vcan0 and has its own CI leg
-    # (.github/workflows/can-vcan-e2e.yml). The gap this closes is the TWAI link, not CAN.
-    #
-    # The fake's semaphore counts callers parked in xSemaphoreTake AT ONCE, which is what
-    # makes "the wait was serialized behind the write lock" observable rather than a code
-    # reading. No socket is interposed and none is opened: the TWAI plane has none.
-    add_executable(twai_backpressure_test
-        "${LIBTRACER_ESP_DIR}/tests/host/twai_backpressure_test.cpp"
-        "${LIBTRACER_ESP_DIR}/tests/host/fake_twai.cpp"
-        "${LIBTRACER_ESP_DIR}/libtracer/twai_link.cpp")
-    target_include_directories(twai_backpressure_test PRIVATE
-        "${LIBTRACER_ESP_DIR}/tests/host"
-        "${LIBTRACER_ESP_DIR}/tests/host/fake_idf"
-        "${LIBTRACER_ESP_DIR}/libtracer"
-        "${LIBTRACER_ESP_DIR}/libtracer/include")
-    target_link_libraries(twai_backpressure_test PRIVATE libtracer)
-    libtracer_test_warnings(twai_backpressure_test)
-    add_test(NAME twai_backpressure COMMAND twai_backpressure_test)
-    # Wall-clock separations of 3-5x, on a suite that also parks threads on purpose.
-    # Generous against a loaded runner, and still far under CTest's default.
-    set_tests_properties(twai_backpressure PROPERTIES TIMEOUT 60)
-
-    # #1029 — the same chip TU and the same fake, driven from the OTHER direction. The
-    # fake modelled TX only: twai_node_receive_from_isr failed unconditionally and the
-    # registered rx-done callback was never invoked, so twai_link_t::on_rx_done_isr ran
-    # only on silicon. With script_rx/deliver_one_rx (the mirror of complete_one_tx) this
-    # pins what that body decides: the seam's shared ingress rule (can_rx_admissible, #931
-    # — the rule the two platform links diverged on once), the DLC decode capped at the
-    # classic width, and the ISR->dispatch handoff DROPPING rather than blocking when
-    # rx_queue_ is full. Production behaviour is unchanged by that issue; this is coverage.
-    add_executable(twai_rx_ingress_test
-        "${LIBTRACER_ESP_DIR}/tests/host/twai_rx_ingress_test.cpp"
-        "${LIBTRACER_ESP_DIR}/tests/host/fake_twai.cpp"
-        "${LIBTRACER_ESP_DIR}/libtracer/twai_link.cpp")
-    target_include_directories(twai_rx_ingress_test PRIVATE
-        "${LIBTRACER_ESP_DIR}/tests/host"
-        "${LIBTRACER_ESP_DIR}/tests/host/fake_idf"
-        "${LIBTRACER_ESP_DIR}/libtracer"
-        "${LIBTRACER_ESP_DIR}/libtracer/include")
-    target_link_libraries(twai_rx_ingress_test PRIVATE libtracer)
-    libtracer_test_warnings(twai_rx_ingress_test)
-    add_test(NAME twai_rx_ingress COMMAND twai_rx_ingress_test)
-    # One case parks the dispatch thread on purpose and then waits out a stragglers'
-    # window; the rest are sub-second. Generous against a loaded runner.
-    set_tests_properties(twai_rx_ingress PROPERTIES TIMEOUT 60)
-
-    # #2416 — static_thread_t's ESP-IDF branch: the REAL cpp/core/src/static_thread.cpp compiled
-    # with ESP_PLATFORM against fake_idf's FreeRTOS declarations and an empty sdkconfig.h, so
-    # the static-task spawn (one block from the source, xTaskCreateStaticPinnedToCore) runs on
-    # a host. It links NO libtracer: with ESP_PLATFORM set, static_thread_t has its FreeRTOS
-    # layout, which the library's POSIX objects do not share. It takes the library's include
-    # directories and definitions only.
-    add_executable(static_thread_freertos_test
-        "${LIBTRACER_ESP_DIR}/tests/host/static_thread_freertos_test.cpp"
-        "${CMAKE_CURRENT_SOURCE_DIR}/../src/static_thread.cpp")
-    target_include_directories(static_thread_freertos_test PRIVATE
-        "${LIBTRACER_ESP_DIR}/tests/host/fake_sdkconfig"
-        "${LIBTRACER_ESP_DIR}/tests/host/fake_idf"
-        "${LIBTRACER_BLOCKS_DIR}/freertos/include"
-        $<TARGET_PROPERTY:libtracer,INTERFACE_INCLUDE_DIRECTORIES>)
-    target_compile_definitions(static_thread_freertos_test PRIVATE ESP_PLATFORM=1
-        $<TARGET_PROPERTY:libtracer,INTERFACE_COMPILE_DEFINITIONS>)
-    target_link_libraries(static_thread_freertos_test PRIVATE Threads::Threads)
-    libtracer_test_warnings(static_thread_freertos_test)
-    add_test(NAME static_thread_freertos COMMAND static_thread_freertos_test)
-    set_tests_properties(static_thread_freertos PROPERTIES TIMEOUT 60)
-else()
-    message(STATUS "ESP host suites skipped: cpp/integrations/esp-idf is not in this tree")
-endif()
-
 # ADR-0050 — the pure ACL policy seam: both adapters + typed parse/build, no graph.
 add_executable(security_acl_test security_acl_test.cpp)
 target_link_libraries(security_acl_test PRIVATE libtracer_core)
@@ -2390,7 +2306,7 @@ function(libtracer_test_dir_properties)
     # instead would deselect the carry from the only configuration that ships without a bus.
     #
     # `if(TEST ...)` because the set is module-gated and spread over the test folders: a build
-    # without CAN, without the net plane, or without cpp/integrations/esp-idf/ present registers
+    # without CAN, without the net plane, or without cpp/platform/esp-idf/ present registers
     # only a subset, and a folder declares only its own module's tests.
     set(LIBTRACER_BUS_TESTS
         child_rx_churn

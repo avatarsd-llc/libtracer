@@ -48,8 +48,8 @@ it, so the number cannot drift inside the tree:
 
   | Manifest | Ecosystem |
   | --- | --- |
-  | [`library.json`](../library.json) | PlatformIO |
-  | [`cpp/integrations/esp-idf/libtracer/idf_component.yml`](../cpp/integrations/esp-idf/libtracer/idf_component.yml) | ESP Component Registry |
+  | [`cpp/platform/esp-idf/platformio/library.json`](../cpp/platform/esp-idf/platformio/library.json) | PlatformIO |
+  | [`cpp/platform/esp-idf/libtracer/idf_component.yml`](../cpp/platform/esp-idf/libtracer/idf_component.yml) | ESP Component Registry |
   | `typescript/packages/*/package.json` (×4) | npm (`@avatarsd-llc/*`) |
   | [`typescript/package-lock.json`](../typescript/package-lock.json) | npm (mirrors the four above) |
   | [`rust/Cargo.toml`](../rust/Cargo.toml) | crates.io |
@@ -93,7 +93,7 @@ CI-published registries, not unnecessary. CMake `FetchContent` is already covere
    in at step 1): [`cpp/core/CHANGELOG.md`](../cpp/core/CHANGELOG.md),
    [`rust/CHANGELOG.md`](../rust/CHANGELOG.md),
    [`typescript/CHANGELOG.md`](../typescript/CHANGELOG.md) and
-   [`cpp/integrations/esp-idf/libtracer/CHANGELOG.md`](../cpp/integrations/esp-idf/libtracer/CHANGELOG.md).
+   [`cpp/platform/esp-idf/libtracer/CHANGELOG.md`](../cpp/platform/esp-idf/libtracer/CHANGELOG.md).
    One tag publishes all four in lockstep, and since #607 the release body
    concatenates all four — a package whose entries are missing is a package whose
    users learn nothing from the release. (The failure this fixes was real: #676's
@@ -137,7 +137,7 @@ entries, the release is a minor bump, never a patch. Re-publishing one registry 
    python3 tools/changelog_assemble.py --write
    python3 tools/consolidate_changelog.py \
      cpp/core/CHANGELOG.md cpp/integrations/ros2/CHANGELOG.md rust/CHANGELOG.md \
-     typescript/CHANGELOG.md cpp/integrations/esp-idf/libtracer/CHANGELOG.md \
+     typescript/CHANGELOG.md cpp/platform/esp-idf/libtracer/CHANGELOG.md \
      --release X.Y.Z --write
    ```
    The assembler appends each fragment, in issue order, to the first `### <Heading>`
