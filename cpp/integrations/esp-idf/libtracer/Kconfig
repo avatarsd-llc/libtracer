@@ -434,30 +434,43 @@ menu "libtracer"
         depends on !LIBTRACER_DEFAULT_ROOT_HEAP
         range 0 64
         default 0 if IDF_TARGET_LINUX
-        default 4
+        default 1 if LIBTRACER_TRANSPORT_CAN
+        default 0
         help
             How many library threads the static thread-stack region holds
-            (libtracer #2288). Every thread libtracer spawns (a socket link's
-            receive loop, a udp link's, a ws dial's, the link-liveness worker,
-            the TWAI dispatch task) is a static FreeRTOS task whose stack and
-            task block are one block from the link's link_memory_t::stack. Its
-            default, tr::mem::stack_source(), is this region: a .bss array of
+            (libtracer #2288). A library thread on a chip is a static FreeRTOS
+            task whose stack and task block are one block from a memory
+            source. The TWAI link's dispatch task draws it from the link's
+            link_memory_t::stack, whose default, tr::mem::stack_source(), is
+            this region: a .bss array of
             THREAD_STACKS x (CONFIG_PTHREAD_TASK_STACK_SIZE_DEFAULT + 640) bytes,
             apart from the LIBTRACER_ARENA_BYTES arena, so a spawn can never
             starve the value and table pools and a full value pool can never
             refuse a spawn.
 
-            The default, 4, holds what the full_node example brings up (the udp
-            listener's and the udp dial's receive loops and the dial's
-            link-liveness worker) plus one spare for a heal that builds a new
-            socket before the dead one is reaped. Count one per listener, one
-            per DIAL link, one per engine-managed connection's worker, and one
-            per TWAI link. A thread whose stack hint differs from the pthread
-            default draws that size instead; size the count for it.
+            The default is derived from what the build enables (#3309). No
+            socket link (udp, tcp, ws, listener or DIAL) draws a task on a
+            chip: each waits on the application's wait module (#2148). The
+            self-heal engine owns no thread either (#2304). A loopback
+            channel's two receive threads draw from the source the channel is
+            built with (tr::mem::net_source() by default), not from this
+            region. What is left is one dispatch task per TWAI link, so the
+            default is 1 when LIBTRACER_TRANSPORT_CAN compiles the TWAI link,
+            and 0 otherwise.
 
-            A refused spawn is reported, never silent: a listener or udp link
-            is not ok(), a DIAL link's creation answers BACKPRESSURE, and the
-            region's tr::mem::stack_source().stats() counts the refusal. 0
+            The build can see which links compile, not how many the
+            application makes: the default holds one TWAI link. Raise it by one
+            per further TWAI link, and by two per loopback channel built on
+            tr::mem::stack_source(); lower it to 0 on an image that compiles
+            CAN but makes no TWAI link (the full_node example does). A thread
+            whose stack hint differs from the pthread default draws that size
+            instead; size the count for it. Each stack held costs
+            CONFIG_PTHREAD_TASK_STACK_SIZE_DEFAULT + 640 bytes of .bss, used or
+            not: 12,928 B at a 12,288 B pthread default.
+
+            A refused spawn is reported, never silent: a TWAI link is not
+            receiving() after its start, and the region's
+            tr::mem::stack_source().stats() counts the refusal. 0
             compiles no region and puts the stacks back in the value arena
             (the default root), where a spawn can starve values and tables.
             The linux target defaults to 0, because its threads are host
