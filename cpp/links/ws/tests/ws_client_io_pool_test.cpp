@@ -16,12 +16,18 @@
  *    received whole;
  *  - a chained frame gathers its blocks in order, a write resumed at any offset (across a block
  *    boundary too) starts at that byte, and its last release returns every block;
- *  - a chained frame whose source refuses a block part-way returns every block it drew.
+ *  - a chained frame whose source refuses a block part-way returns every block it drew;
+ *  - on a pool of the client's default share, a burst of 8 small masked frames queued behind a
+ *    peer that reads nothing, then a frame at the default bound, is taken whole with no
+ *    refusal, and the peer gets every byte in order once it reads.
  */
 
+#include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <mutex>
 #include <new>
@@ -30,6 +36,7 @@
 #include <vector>
 
 #include "libtracer/common/egress.hpp"
+#include "libtracer/core/mem_arena.hpp"
 #include "libtracer/core/mem_source.hpp"
 #include "libtracer/core/mem_source_backend.hpp"
 #include "libtracer/ws/transport_ws.hpp"
@@ -146,12 +153,123 @@ void refused_part_way() {
           "refused part-way: no frame, and both blocks drawn went back");
 }
 
+/**
+ * @brief A peer socket that takes at most `room` bytes now and records what it took: the
+ *        stalled-reader half of the burst case.
+ */
+struct fake_sock_t {
+    std::size_t room = 0;       /**< @brief Bytes it still takes. */
+    std::vector<std::byte> got; /**< @brief Everything it took, in order. */
+    tr::net::egress_step_t write(const egress_frame_t& f, std::size_t off) {
+        std::vector<std::span<const std::byte>> spans(f.span_count());
+        tr::net::egress_step_t step;
+        for (std::size_t i = 0, k = f.spans_from(off, spans.data()); i < k; ++i) {
+            const std::size_t n = std::min(spans[i].size(), room);
+            got.insert(got.end(), spans[i].begin(),
+                       spans[i].begin() + static_cast<std::ptrdiff_t>(n));
+            room -= n;
+            step.moved += n;
+            if (n < spans[i].size()) {
+                step.held = true;
+                break;
+            }
+        }
+        return step;
+    }
+};
+
+/** @brief The ESP-IDF default client bound (Kconfig `LIBTRACER_WS_CLIENT_MAX_FRAME`). */
+constexpr std::size_t kDefaultBound = 4056;
+
+/** @brief Whole blocks a masked client frame of @p payload bytes takes on this build. */
+constexpr std::size_t blocks_for(std::size_t payload) {
+    std::size_t bytes = tr::net::ws::detail::client_frame_bytes(payload);
+    std::size_t n = 1;
+    bytes -= std::min(bytes, kEgressBlockBytes - sizeof(egress_frame_t));
+    while (bytes > 0) {
+        bytes -= std::min(bytes, kEgressBlockBytes - sizeof(tr::net::detail::egress_chunk_t));
+        ++n;
+    }
+    return n;
+}
+
+/** @brief The client's default share on this build, as the ESP-IDF component derives it: its
+ *         link kind's 2,048 B plus the whole blocks one default-bound frame takes. */
+constexpr std::size_t kShare = 2048 + blocks_for(kDefaultBound) * kEgressBlockBytes;
+
+/** @brief The share's region and the pool over it: the link I/O pool's power-of-two classes. */
+alignas(64) std::array<std::byte, kShare> g_share{};
+constexpr std::size_t kShareClasses[] = {64, 128, 256, 512, 1024, 2048};
+
+/**
+ * @brief The client_burst shape (#3225) against the client's default share: 8 x 64 B frames
+ *        queued back to back while the peer reads nothing, then a 4,056 B frame, all on the
+ *        control lane a client send rides. Every frame is built as the client builds it
+ *        (`make_chunked` over `put_client_frame_at`), from a pool of exactly that share.
+ */
+void burst_on_the_default_share() {
+    tr::mem::arena_t<tr::graph::guard_t> arena{std::span<std::byte>(g_share)};
+    std::array<void*, 6> heads{};
+    tr::mem::arena_pool_t<tr::graph::guard_t, 6> pool(
+        "share", std::span<const std::size_t, 6>(kShareClasses), std::span<void*, 6>(heads), arena);
+    std::vector<std::byte> want;
+    std::uint32_t shed = 0;
+    fake_sock_t sock;  // reads nothing until the whole burst is queued
+    {
+        tr::net::egress_t eg(pool);
+        tr::net::egress_peer_t p;
+        eg.open(p);
+        const auto send = [&](std::size_t payload, std::uint32_t key) {
+            std::vector<std::byte> bytes(payload);
+            for (std::size_t i = 0; i < payload; ++i) bytes[i] = pattern(i + key);
+            const std::span<const std::byte> one[1] = {bytes};
+            const std::size_t total = tr::net::ws::detail::client_frame_bytes(payload);
+            const std::size_t at = want.size();
+            want.resize(at + total);
+            tr::net::ws::detail::put_client_frame_at(std::span<std::byte>(want).subspan(at, total),
+                                                     0, tr::net::ws::opcode_t::BINARY, one, key,
+                                                     true);
+            tr::net::egress_once_t once([&] {
+                return egress_frame_t::make_chunked(
+                    pool, total, [&](std::span<std::byte> out, std::size_t from) {
+                        tr::net::ws::detail::put_client_frame_at(
+                            out, from, tr::net::ws::opcode_t::BINARY, one, key, true);
+                    });
+            });
+            const tr::net::egress_result_t r = eg.send(
+                p, {}, once,
+                [&] {
+                    const egress_frame_t* const f = once();
+                    if (f == nullptr) return tr::net::egress_step_t{0, false, true};
+                    return sock.write(*f, 0);
+                },
+                [&](const egress_frame_t& f, std::size_t off) { return sock.write(f, off); },
+                [] {});
+            shed += r.shed;
+        };
+        for (std::uint32_t i = 0; i < 8; ++i) send(64, 0x01020304u + i);
+        send(kDefaultBound, 0x0A0B0C0Du);
+        sock.room = SIZE_MAX;  // the peer reads again
+        const tr::net::egress_result_t r = eg.flush(
+            p, [&](const egress_frame_t& f, std::size_t off) { return sock.write(f, off); }, [] {});
+        shed += r.shed;
+        eg.close(p);
+    }
+    std::printf("  share %zu B: pool peak %zu B, %zu refused\n", kShare, pool.stats().peak,
+                pool.stats().refused);
+    check(shed == 0 && pool.stats().refused == 0,
+          "burst on the default share: no frame shed and no block refused");
+    check(sock.got == want, "burst on the default share: every byte arrives, in order");
+    check(pool.stats().in_use == 0, "burst on the default share: every block went back");
+}
+
 }  // namespace
 
 int main() {
     std::printf("ws client on a chip-shaped build (#3093), kWsClientMaxFrame = %zu:\n", kBound);
     chain_order_and_resume();
     refused_part_way();
+    burst_on_the_default_share();
     counting_source_t io;  // outlives the client
     sink_t sink;
     tr::mem::source_backend_t rx(tr::mem::heap_source());

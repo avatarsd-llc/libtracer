@@ -265,8 +265,8 @@ struct egress_chain_t<false> {
  * @brief One outbound frame, built once and shared by every peer it reaches.
  *
  * One block from the link's egress source: this header, then the copied head bytes. On a build
- * with @ref kEgressChunked, a frame @ref make_chunked builds is a chain of whole
- * @ref kEgressBlockBytes blocks from the same source, written after one another in one gather. A
+ * with @ref kEgressChunked, a frame @ref make_chunked builds that does not fit one block is a
+ * chain of whole @ref kEgressBlockBytes blocks from the same source, written in one gather. A
  * frame that ends with a published value keeps it by reference and its bytes follow the copied part
  * on the wire. The last @ref release returns every block to the source it came from, on whatever
  * thread drops it.
@@ -307,10 +307,11 @@ class egress_frame_t {
     /**
      * @brief Draw a frame of @p bytes copied bytes and let @p fill write them, part by part.
      *
-     * On a build with @ref kEgressChunked every block is a whole @ref kEgressBlockBytes block,
-     * one class of the pool, so frames of any length recycle the same blocks and strand none in
-     * another class (#3093); the frame takes as many as its bytes need. Elsewhere it is one
-     * block of its own size, @ref make with one call to @p fill.
+     * A frame that fits one @ref kEgressBlockBytes block is one block of its own size, @ref make
+     * with one call to @p fill, from the pool's power-of-two classes, so a burst of small frames
+     * costs small blocks. On a build with @ref kEgressChunked a longer one is a chain of whole
+     * @ref kEgressBlockBytes blocks, the pool's largest class, so long frames of any length
+     * recycle the same blocks and strand none in another class (#3093).
      *
      * @param src   The link's egress source.
      * @param bytes The copied part's length. The first call to @p fill gets at least its first
@@ -322,37 +323,38 @@ class egress_frame_t {
     [[nodiscard]] static egress_frame_t* make_chunked(
         mem::block_source_t& src, std::size_t bytes,
         function_ref_t<void(std::span<std::byte>, std::size_t)> fill) noexcept {
-        if constexpr (!kEgressChunked) {
-            return make(src, bytes, [&](std::span<std::byte> out) {
-                fill(out, 0);
-                return out.size();
-            });
-        } else {
-            static_assert(kEgressBlockBytes >= sizeof(egress_frame_t) + 64 &&
-                              kEgressBlockBytes >= sizeof(detail::egress_chunk_t) + 64,
-                          "a block holds its header and at least 64 copied bytes");
-            void* mem = src.try_alloc(kEgressBlockBytes, alignof(egress_frame_t));
-            if (mem == nullptr) return nullptr;
-            auto* const f = new (mem) egress_frame_t(src, kEgressBlockBytes);
-            const std::size_t first = std::min(bytes, kEgressBlockBytes - sizeof(egress_frame_t));
-            f->head_len_ = static_cast<std::uint32_t>(first);
-            fill(std::span<std::byte>(f->head_data(), first), 0);
-            detail::egress_chunk_t** tail = f->chunks_.slot();
-            for (std::size_t at = first; at < bytes;) {
-                mem = src.try_alloc(kEgressBlockBytes, alignof(detail::egress_chunk_t));
-                if (mem == nullptr) {
-                    release(f);
-                    return nullptr;
+        if constexpr (kEgressChunked) {
+            if (bytes > kEgressBlockBytes - sizeof(egress_frame_t)) {
+                static_assert(kEgressBlockBytes >= sizeof(egress_frame_t) + 64 &&
+                                  kEgressBlockBytes >= sizeof(detail::egress_chunk_t) + 64,
+                              "a block holds its header and at least 64 copied bytes");
+                void* mem = src.try_alloc(kEgressBlockBytes, alignof(egress_frame_t));
+                if (mem == nullptr) return nullptr;
+                auto* const f = new (mem) egress_frame_t(src, kEgressBlockBytes);
+                const std::size_t first = kEgressBlockBytes - sizeof(egress_frame_t);
+                f->head_len_ = static_cast<std::uint32_t>(first);
+                fill(std::span<std::byte>(f->head_data(), first), 0);
+                detail::egress_chunk_t** tail = f->chunks_.slot();
+                for (std::size_t at = first; at < bytes;) {
+                    mem = src.try_alloc(kEgressBlockBytes, alignof(detail::egress_chunk_t));
+                    if (mem == nullptr) {
+                        release(f);
+                        return nullptr;
+                    }
+                    const std::size_t len =
+                        std::min(bytes - at, kEgressBlockBytes - sizeof(detail::egress_chunk_t));
+                    *tail = new (mem) detail::egress_chunk_t{nullptr, len};
+                    fill(std::span<std::byte>((*tail)->data(), len), at);
+                    tail = &(*tail)->next;
+                    at += len;
                 }
-                const std::size_t len =
-                    std::min(bytes - at, kEgressBlockBytes - sizeof(detail::egress_chunk_t));
-                *tail = new (mem) detail::egress_chunk_t{nullptr, len};
-                fill(std::span<std::byte>((*tail)->data(), len), at);
-                tail = &(*tail)->next;
-                at += len;
+                return f;
             }
-            return f;
         }
+        return make(src, bytes, [&](std::span<std::byte> out) {
+            fill(out, 0);
+            return out.size();
+        });
     }
 
     /** @brief Draw a frame whose copied part is @p spans, in order, then @p value if any. */
