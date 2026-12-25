@@ -701,9 +701,9 @@ segment in both.
 ## Erratum (2026-12-25): §F — the forward gate judges the hop's own subject, never an `origin_peer_id`
 
 Follows the maintainer ruling of 2026-12-25 on
-[#2296](https://github.com/avatarsd-llc/libtracer/issues/2296) (relays are per hop). The normative
-annex [reference/05](../../reference/05-protocol-tlvs.md) carried the same stale subject and is
-corrected in the same change.
+[#2296](https://github.com/avatarsd-llc/libtracer/issues/2296) (per-hop subjects; a mount
+narrows). The normative annex [reference/05](../../reference/05-protocol-tlvs.md) carried the
+same stale subject and is corrected in the same change.
 
 **What the text said.** §F: each intermediate transport vertex's `:acl` authorizes "may this
 `origin_peer_id` forward *through* me". Open question 2 asked whether a hop forwards under the
@@ -727,8 +727,8 @@ the rule: "A FWD arriving over an authenticated link carries that link's subject
 So a mount **narrows**: an operation through it passes the mounting host's per-mount gate for the
 caller and the mounted host's gate for the mounting host's link, with no intersection computed
 anywhere. The mounting host's gate is per mount and per right, never per vertex of the mounted
-host, because it never resolves the residual it forwards. reference/05 now says so in a paragraph
-beside "Authorization is spelling-independent".
+host, because it never resolves the residual it forwards. reference/05 now says so in §`0x0A`,
+beside the subject-token text.
 
 **Which change made them diverge.** §F was written on 2026-06-28, before the subject was
 designed. ADR-0045 (accepted 2026-07-03) settled identity per hop and rejected end-to-end identity
