@@ -140,7 +140,7 @@ inline constexpr std::uint16_t kEgressControlDepth = 11;
  * Every stream socket of the TCP and WebSocket links has Nagle's algorithm off, so a write
  * leaves as soon as it is made and never waits on the peer's ACK of the one before it. A burst
  * of frames would then go out one segment per frame. A producer that knows more frames follow
- * says so for every write but the last, and the frames go out in full segments:
+ * says so for every write but the last, and on Linux the frames go out in full segments:
  *
  * @code
  * for (std::size_t i = 0; i < n; ++i) {
@@ -177,12 +177,17 @@ inline constexpr std::uint16_t kEgressControlDepth = 11;
  *   already in flight; with nothing in flight, until the kernel's probe timer, armed at the
  *   retransmission timeout (at least `TCP_RTO_MIN`, 200 ms), sends them. A lone held write
  *   on loopback arrives after about 207 ms.
- * - **lwIP** (ESP-IDF v6.0) holds nothing: `lwip_sendmsg` maps `MSG_MORE` to `NETCONN_MORE`,
- *   which `lwip_netconn_do_writemore` passes to `tcp_write` as `TCP_WRITE_FLAG_MORE`; that
- *   flag only leaves the PSH bit off and sizes the segment's buffer for appends, and
- *   `tcp_output` runs after every write, so under `TCP_NODELAY` the bytes leave at once.
- *   Writes merge into one segment only while it waits for the peer's window. Read from the
- *   lwIP source; not yet confirmed on hardware.
+ * - **lwIP** (ESP-IDF v6.0) holds nothing, as an ESP32-C6 shows: a lone hinted frame leaves
+ *   at once. `lwip_sendmsg` maps `MSG_MORE` to `NETCONN_MORE`, which
+ *   `lwip_netconn_do_writemore` passes to `tcp_write` as `TCP_WRITE_FLAG_MORE`; that flag
+ *   only sizes the segment's buffer for appends and leaves the PSH bit off, and `tcp_output`
+ *   runs after every write, so under `TCP_NODELAY` the bytes leave at once. Writes merge into
+ *   one segment only while it waits to be sent (the peer's window, or a refused transmit).
+ *   PSH tells nothing there either: `lwip_netconn_do_writemore` sets `TCP_WRITE_FLAG_MORE`
+ *   for every entry of a gathered write but the last and never clears it, so the last
+ *   entry's `tcp_write` leaves PSH off too. Every write of more than one entry, a WebSocket
+ *   data frame (its header, then its payload) among them, goes out with PSH clear, hinted or
+ *   not; a one-entry write carries PSH unless it is hinted.
  *
  * UDP and the HTTP responder do not read it. Scopes nest: each restores the hint it found.
  *

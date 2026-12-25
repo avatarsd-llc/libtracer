@@ -284,7 +284,7 @@ write_result_t stream_endpoint_t::write_all_iov(int fd, std::span<const ::iovec>
         msg.msg_iov = const_cast<::iovec*>(vec.data() + i);
         msg.msg_iovlen = vec.size() - i;
         // The producer's hold-for-more hint (#3225): the socket keeps the bytes for the next
-        // write, so a burst goes out in full segments with Nagle's algorithm off.
+        // write, so on Linux a burst goes out in full segments with Nagle's algorithm off.
         msg.msg_flags = more_follows_t::held() ? detail::kSendMore : 0;
         if (skip != 0) {
             msg.msg_iov = &rest;
