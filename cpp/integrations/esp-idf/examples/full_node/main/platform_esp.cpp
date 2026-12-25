@@ -10,9 +10,9 @@
  * default) the station joins with the config the driver loaded from NVS at init;
  * with none stored the node prints so and runs on lwIP's loopback netif alone, the
  * self-proof needing no radio. A non-empty SSID (a developer's bench) overrides the
- * stored config for one boot. Either way the run never writes or erases NVS and never
- * prints the SSID or password; once joined, the node's UDP listener is reachable by a
- * real host peer (the on-silicon FWD e2e).
+ * stored config for one boot. Either way the run never erases NVS, never writes the
+ * station config to it and never prints the SSID or password; once joined, the
+ * node's UDP listener is reachable by a real host peer (the on-silicon FWD e2e).
  *
  * Selected by the build system (main/CMakeLists.txt); the linux host target
  * links platform_linux.cpp instead.
@@ -68,9 +68,9 @@ bool platform_bring_up() {
     esp_netif_t* const sta = esp_netif_create_default_wifi_sta();
     wifi_init_config_t init = WIFI_INIT_CONFIG_DEFAULT();
     // The driver loads the stored config at init (WIFI_STORAGE_FLASH, its default); it is read
-    // there, and storage moves to RAM before any set, so nothing this boot does reaches NVS.
-    if (esp_wifi_init(&init) != ESP_OK || esp_wifi_set_storage(WIFI_STORAGE_FLASH) != ESP_OK)
-        return false;
+    // there, and storage moves to RAM before any set, so the station config is never written
+    // back. (ESP-IDF may still store PHY calibration data in NVS when the radio starts.)
+    if (esp_wifi_init(&init) != ESP_OK) return false;
 
     wifi_config_t cfg = {};
     if constexpr (CONFIG_FULL_NODE_WIFI_SSID[0] == '\0') {

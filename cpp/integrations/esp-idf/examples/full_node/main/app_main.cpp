@@ -738,8 +738,8 @@ extern "C" void app_main(void) {
     std::printf("libtracer full node (ESP-IDF) starting\n");
 
     if (!platform_bring_up()) {
-        std::printf("FAIL: platform bring-up\n");
-        std::printf("full_node self-proof: FAILED (platform bring-up)\n");
+        std::printf("[FAIL] platform bring-up\n");
+        std::printf("full_node self-proof: FAILED (1 failure)\n");
         std::exit(1);
     }
 
