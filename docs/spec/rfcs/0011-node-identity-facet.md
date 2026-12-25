@@ -11,7 +11,7 @@ SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
 | ---- | ---- |
 | **RFC** | 0011 |
 | **Title** | Node identity facet: a wire-readable, pre-auth `:identity` field serving the ADR-0045 ed25519 TOFU public key at every vertex |
-| **Status** | **accepted** (2026-07-19 — maintainer ruling, window waived) |
+| **Status** | **accepted** (2026-07-19 — maintainer ruling, window waived). **Amended 2026-12-25 by [RFC-0038](0038-identity-credential-and-noise-identity-patterns.md) §5**: the record gains an optional third member, `cred`, an opaque credential of 1 to 512 bytes. |
 | **Author(s)** | AvatarSD (maintainer) |
 | **Created** | 2026-07-17 |
 | **Comment window closes** | 2026-07-31 (≥ 14 days after opening) |

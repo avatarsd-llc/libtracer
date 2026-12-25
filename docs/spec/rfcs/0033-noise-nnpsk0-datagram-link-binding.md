@@ -5,7 +5,7 @@ SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
 
 # RFC 0033 — A minimal Noise link binding: NNpsk0 over a datagram carrier
 
-<!-- status: accepted -->
+<!-- status: accepted; superseded-in-part-by: RFC-0038 -->
 
 | Field | Value |
 | ---- | ---- |
@@ -1544,6 +1544,15 @@ Each one carries a recommendation. **Ruled 2026-11-10: all ten as recommended.**
 10. **Accept the limit of the mark on NNpsk0 (A2.8)?** Recommend yes, with PSK replacement as the
     only recovery for an initiator whose counter went lower. A clear lets earlier first messages pass
     the counter check again, and a far-future counter cannot be bounded without a clock. A fuller answer belongs to a pattern with a live challenge.
+
+## Amendment 3 (2026-12-25, ruled) — NNpsk0 deleted; XXpsk3 and IKpsk2 in its place
+
+Carried by [RFC-0038](0038-identity-credential-and-noise-identity-patterns.md) §7 (accepted
+2026-12-25). Device-to-device links use XXpsk3 for a first contact and IKpsk2 for link-up and rekey,
+on the node's ed25519 key in X25519 form, with a PSK-keyed first-message MAC before any
+Diffie-Hellman. The NNpsk0 pattern, its 58- and 50-byte messages, its type codes `0x01` and `0x02`
+(retired, never reissued) and Appendix A below are deleted from the binding. This document keeps them
+as history. The binding's normative text moves to reference/23 in RFC-0038's slice S1.
 
 ## Appendix A — Test vectors
 

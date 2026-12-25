@@ -1,0 +1,33 @@
+{
+  "case": "noise/ed25519-to-x25519",
+  "source": "RFC-0038 \u00a76, \u00a77, \u00a78; docs/spec/rfcs/0038-identity-credential-and-noise-identity-patterns.md",
+  "keys": {
+    "device_a": {
+      "ed25519_seed": "606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f",
+      "ed25519_public": "174553b456dddfc6908ecab1c101fe6ab21e2baa0617795b7d43a63482993fd5",
+      "x25519_private": "d837bddf3a71712960db96d3a4bdc43ea7d7ebb89680c0d374d27733cfe9bc4c",
+      "x25519_public": "e240f142b821efa128c8a1b1ee98c5c2d0d6186429edeedd3cccde89f7bf754a"
+    },
+    "device_b": {
+      "ed25519_seed": "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f",
+      "ed25519_public": "cd14b37f956e953194ff7fb73b3d81dcc561d61a7538094b7c3e1a643ee5f3aa",
+      "x25519_private": "c09c1cd72097760101ae219a64a71cd7d7af5146e44e427c6692245783e5f27a",
+      "x25519_public": "3de70cb2b9bb0bda3873d13e8a7cf4ea870dabeb296caa1dfce0a5f411c8d234"
+    },
+    "negated_device_b": {
+      "ed25519_public": "cd14b37f956e953194ff7fb73b3d81dcc561d61a7538094b7c3e1a643ee5f32a",
+      "x25519_public": "3de70cb2b9bb0bda3873d13e8a7cf4ea870dabeb296caa1dfce0a5f411c8d234"
+    },
+    "refused": {
+      "neutral_element_y_1": "0100000000000000000000000000000000000000000000000000000000000000",
+      "order_2_y_minus_1": "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+      "non_canonical_y_equals_p": "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+      "x_zero_with_sign_bit": "0100000000000000000000000000000000000000000000000000000000000080",
+      "mixed_order_b_plus_order_2": "20eb4c806a916ace6b008048c4c27e233a9e29e58ac7f6b483c1e59bc11a0c55"
+    },
+    "browser": {
+      "x25519_private": "a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf",
+      "x25519_public": "605a725d2a4adfeeb1a29e17edd621c1b7593ee8cdbc44ac6c4ab6e2f805d23c"
+    }
+  }
+}
