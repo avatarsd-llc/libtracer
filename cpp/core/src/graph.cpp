@@ -30,6 +30,7 @@
 #include "libtracer/core/mem_slab_pool.hpp"
 #include "libtracer/core/packed_path.hpp"
 #include "libtracer/core/security_acl.hpp"
+#include "libtracer/core/sync.hpp"
 #include "libtracer/core/tlv.hpp"
 #include "libtracer/core/tlv_arena.hpp"
 #include "libtracer/core/tlv_emit.hpp"
@@ -3343,6 +3344,12 @@ result_t<value_ref_t> graph_t::await(vertex_handle_t vh, std::uint64_t now, std:
     if (!acl_allows(v, caller, acl_right_t::READ))
         return std::unexpected(status_t::PERMISSION_DENIED);
     if (deadline <= now) return std::unexpected(status_t::TIMEOUT);
+    // One executor (#2596): nothing else can write or expire while this call runs, so a change
+    // that has not landed yet cannot land before it returns. It answers as an expired deadline
+    // does instead of waiting. Its own thread wrote any change that did land (the gate may write).
+    if constexpr (tr::kSingleExecutor) {
+        if (w.armed) return std::unexpected(status_t::TIMEOUT);
+    }
     if (!vertex_t::wait_for_change(w)) return std::unexpected(status_t::TIMEOUT);
     return await_value(vh, w);
 }

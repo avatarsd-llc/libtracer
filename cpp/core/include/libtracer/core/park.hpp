@@ -33,6 +33,10 @@
  * touches the table. A word sharing a stripe with another costs a spurious wake and a
  * re-check, never a lost one. The table is its own, not the graph's vertex stripes, so a
  * caller holding a vertex stripe lock can still park and wake.
+ *
+ * A single-executor build (`tr::kSingleExecutor`, #2596) may set `kParkStripes = 0`: no table
+ * is reserved beyond one stripe of empty types, a wake does nothing, and a wait returns at once
+ * on a word that has moved and stops on one that has not, which no other context could move.
  */
 
 namespace tr {
@@ -40,9 +44,11 @@ namespace tr {
 namespace detail {
 
 /** @brief Stripes in the park table (`default_config_t::kParkStripes`); a collision is a
- *         spurious wake, never a missed one. */
+ *         spurious wake, never a missed one. 0 only on a single-executor build. */
 inline constexpr std::size_t kParkStripes = graph::config_t::kParkStripes;
-static_assert(kParkStripes >= 1, "the park table has at least one stripe");
+static_assert(kParkStripes >= 1 || kSingleExecutor,
+              "kParkStripes = 0 needs a single-executor sync_t (tr::inline_sync_t, #2596): with "
+              "a second context, a park must be able to sleep");
 
 /** @brief One stripe of the park table: the lock a sleeper re-checks its word under, and
  *         the condition variable it sleeps on. */
@@ -51,13 +57,18 @@ struct park_stripe_t {
     tr::condvar_t cv; /**< @brief Where sleepers on this stripe's words wait. */
 };
 
+/** @brief The table's length: @ref kParkStripes, or one stripe where that is 0. On a
+ *         single-executor build that one stripe is two empty types, constant-initialized: no
+ *         guard, no lock, and a wait on an unmoved word stops in `tr::inline_condvar_t`. */
+inline constexpr std::size_t kParkTableLength = kParkStripes != 0 ? kParkStripes : 1;
+
 /** @brief The stripe @p word parks on. A guarded function-local static: the condition
  *         variable is never constant-initialized, and only a sleeper or a wake reaches it. */
 inline park_stripe_t& park_stripe_of(const void* word) {
-    static std::array<park_stripe_t, kParkStripes> stripes;
+    static std::array<park_stripe_t, kParkTableLength> stripes;
     auto h = reinterpret_cast<std::uintptr_t>(word);
     h ^= h >> 9;  // fold higher entropy into the allocation-aligned low bits
-    return stripes[(h >> 4) % kParkStripes];
+    return stripes[(h >> 4) % kParkTableLength];
 }
 
 }  // namespace detail

@@ -21,10 +21,14 @@
  *
  * The CRC-32C fold reads one table (`kCrc32cSlices = 1`, #2116): this is the NARROW node, whose
  * 16 KiB flash budget cannot carry slice-by-8's 8 KiB of tables. The library default stays 8.
+ *
+ * The same one-thread promise binds the single-executor sync policy (`tr::inline_sync_t`,
+ * #2596): every blocking lock is a no-op, and the park table has no stripes.
  */
 #pragma once
 
 #include <cstddef>
+#include <libtracer/platform/inline_sync.hpp>
 
 namespace tr::graph {
 
@@ -32,6 +36,8 @@ namespace tr::graph {
  *         arena, no heap (#1783). */
 struct footprint_config_t : default_config_t {
     using guard_t = ::tr::no_guard_t;
+    using sync_t = ::tr::inline_sync_t;
+    static constexpr std::size_t kParkStripes = 0;
     static constexpr bool kSlabPool = false;
     static constexpr std::size_t kArenaBytes = 2048;
     static constexpr std::size_t kCrc32cSlices = 1;

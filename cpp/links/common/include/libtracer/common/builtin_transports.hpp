@@ -33,6 +33,7 @@
 #include "libtracer/core/mem_heap.hpp"
 #include "libtracer/core/mem_source.hpp"
 #include "libtracer/core/transport.hpp"
+#include "libtracer/platform/wait.hpp"
 
 namespace tr::net {
 
@@ -119,10 +120,19 @@ template <class T, class... Args>
  * `0` as if it were an omitted key, which conflated "you forgot the port" with "you do not
  * care which port", and left an in-band-created listener no way to ask for one. A DIAL still
  * refuses `0`: there is no such thing as dialling the ephemeral port.
+ *
+ * On a build without link threads (`%tr::net::kLinkThreads`: the lwIP adapter's, #2148, or a
+ * single-executor build's, #2596) a node with no wait module (@p wait null) cannot run a
+ * socket link at all, so every role answers `TYPE_MISMATCH` before a socket is opened: a
+ * PERMANENT "this node cannot serve that configuration", the cause named, where the link
+ * would otherwise come up inert and answer the TRANSIENT `TRANSPORT_DOWN` a retry never cures.
  */
 template <class Dial, class Listen>
-[[nodiscard]] graph::result_t<transport_ptr_t> dial_or_listen(const conn_settings_t& s, Dial&& dial,
-                                                              Listen&& listen) {
+[[nodiscard]] graph::result_t<transport_ptr_t> dial_or_listen(const conn_settings_t& s,
+                                                              const wait_module_t* wait,
+                                                              Dial&& dial, Listen&& listen) {
+    if constexpr (!kLinkThreads)
+        if (wait == nullptr) return std::unexpected(graph::status_t::TYPE_MISMATCH);
     if (s.role == conn_role_t::DIAL) {
         if (s.addr.empty() || s.port == 0) return std::unexpected(graph::status_t::TYPE_MISMATCH);
         return dial();

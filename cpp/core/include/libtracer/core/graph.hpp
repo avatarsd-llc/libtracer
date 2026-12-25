@@ -2323,6 +2323,11 @@ class graph_t {
      * that reaches @p deadline; an application that never calls it gets the change only.
      * @ref kNoDeadline asks for exactly that.
      *
+     * On a single-executor build (`%tr::kSingleExecutor`, #2596) nothing else can write the
+     * vertex or call @ref expire_awaits while this call runs, so it does not wait: a change that
+     * has not landed when the gate has answered answers `TIMEOUT` at once, as an expired deadline
+     * does. The application awaits again after its own next write or turn of its loop.
+     *
      * The READINESS FORM OF A DATA READ (RFC-0008 §A: `await` observes `assign`s at its own
      * vertex, in the state plane, independent of propagation) — so after a wake the value is
      * served through the SAME ROLE DISPATCH @ref read runs, and the two doors answer alike at

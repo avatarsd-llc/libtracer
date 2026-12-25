@@ -249,8 +249,9 @@ if(CONFIG_LIBTRACER_READ_BUDGET)
 else()
     set(LIBTRACER_READ_BUDGET 0)
 endif()
-# The park table's stripe count (#2454), the same two-pass fallback (core's default, 8).
-if(CONFIG_LIBTRACER_PARK_STRIPES)
+# The park table's stripe count (#2454), core's default (8) where the Kconfig pass has not run.
+# `DEFINED`, not truth: 0 is a valid count under LIBTRACER_INLINE_SYNC (#2596).
+if(DEFINED CONFIG_LIBTRACER_PARK_STRIPES)
     set(LIBTRACER_PARK_STRIPES ${CONFIG_LIBTRACER_PARK_STRIPES})
 else()
     set(LIBTRACER_PARK_STRIPES 8)
@@ -384,8 +385,12 @@ endif()
 # primitives hold their semaphore inline; check_no_heap.py refuses the pthread entry points by
 # name. The `linux` host target keeps core's std_sync_t, as it keeps the host guard. The header
 # includes only FreeRTOS and the standard library, so including it from the fragment is not a
-# cycle.
-if(IDF_TARGET STREQUAL "linux")
+# cycle. A single-executor build (CONFIG_LIBTRACER_INLINE_SYNC, #2596) binds the inline block's
+# tr::inline_sync_t on any target: no-op locks, which include only the standard library too.
+if(CONFIG_LIBTRACER_INLINE_SYNC)
+    set(LIBTRACER_SYNC_INCLUDE "#include \"libtracer/platform/inline_sync.hpp\"\n")
+    set(LIBTRACER_SYNC_BINDING "    using sync_t = ::tr::inline_sync_t;\n")
+elseif(IDF_TARGET STREQUAL "linux")
     set(LIBTRACER_SYNC_INCLUDE "")
     set(LIBTRACER_SYNC_BINDING "")
 else()
@@ -558,6 +563,7 @@ idf_component_register(
         # policy in the generated fragment above), the FreeRTOS block's thread_id, and the
         # posix-sockets block's socket and wait, which lwIP answers on a chip.
         "${LIBTRACER_ROOT}/platform/blocks/std/include"
+        "${LIBTRACER_ROOT}/platform/blocks/inline/include"  # inline_sync_t (#2596)
         "${LIBTRACER_ROOT}/platform/blocks/freertos/include"
         "${LIBTRACER_ROOT}/platform/blocks/posix-sockets/include"
         "include"

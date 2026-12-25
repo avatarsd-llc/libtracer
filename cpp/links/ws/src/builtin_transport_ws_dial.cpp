@@ -112,7 +112,7 @@ void register_ws_dial_transport(transport_vertex_t& vertex, mem::mem_backend_t* 
             const auto max_handshake =
                 static_cast<std::size_t>(cfg.u32("max_handshake").value_or(0));
             auto link = dial_or_listen(
-                s,
+                s, wait,
                 [&] {
                     // DEFERRED recv thread (#1025): the connection is dialled and handshaken here,
                     // but `transport_vertex_t::make_connection` only wires the receiver a few

@@ -266,6 +266,18 @@ class transport_vertex_t {
     using transport_factory_t = net::transport_factory_t;
 
     /**
+     * @brief Whether a control-plane re-entry stops the program in every build type, not only
+     *        where `assert` is compiled in (#2596): true on a single-executor build
+     *        (`%tr::kSingleExecutor`).
+     *
+     * A transaction re-entered from inside its own phase 1 or discharge, or the plane destroyed
+     * from inside its own operation, is a bug the ownership stamps catch. With the standard
+     * locks a release build hangs on the non-recursive mutex there; with the single-executor
+     * policy's no-op locks it would run on over half-changed state, so it stops instead.
+     */
+    static constexpr bool kReentryStops = ::tr::kSingleExecutor;
+
+    /**
      * @brief Bind to @p graph and @p router and register the `client`/`listener` catalog
      *        types under the `/net` parent (which is registered if absent).
      *
@@ -324,9 +336,10 @@ class transport_vertex_t {
      *                   udp, tcp and ws factories build puts its sockets on it and owns no
      *                   thread, and the application drives it with `wait_module_t::run` on
      *                   the thread it chooses. `nullptr` (the default) gives each such link a
-     *                   thread of its own on a host; on a build without link threads (the
-     *                   lwIP adapter's, `%tr::net::kLinkThreads`, #2148) such a link is
-     *                   refused, so a chip node names its module here. Read through
+     *                   thread of its own on a host; on a build without link threads
+     *                   (`%tr::net::kLinkThreads`: the lwIP adapter's, #2148, or a
+     *                   single-executor build's, #2596) such a link is refused, so such a
+     *                   node names its module here. Read through
      *                   @ref wait_module. Must outlive this vertex and the
      *                   `graph_t::collect()` that frees a removed link.
      *
