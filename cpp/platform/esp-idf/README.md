@@ -78,13 +78,13 @@ The transports compile against lwIP's BSD-socket layer **unmodified — no shim 
 
 Line references below are to ESP-IDF v6.0.3, the release line the `esp-idf` workflow's on-chip builds use (`espressif/idf:release-v6.0`), paths relative to the ESP-IDF root.
 
-**Where the copy is.** A retained push on `ws_server_transport_t` is written from the block the value was published in: the server gathers no payload, and hands the frame header and the value's own links to `sendmsg` as separate iovec parts ([ADR-0087](../../../docs/adr/0087-the-peer-path-is-one-frame-ingress-one-shared-egress-frame-one-wait-module-per-node.md) §2). Each destination session gets its own write on its socket, and lwIP's BSD socket layer copies the bytes into that connection's send buffer. The cost is therefore one copy per destination session, bounded per connection by `TCP_SND_BUF` (`components/lwip/port/include/lwipopts.h:627`, from `CONFIG_LWIP_TCP_SND_BUF_DEFAULT`, default 5760 at `components/lwip/Kconfig:671-673`).
+**Where the copy is.** A retained push on `ws_server_transport_t` is written from the block the value was published in: the server gathers no payload, and hands the frame header and the value's own links to `sendmsg` as separate iovec parts ([ADR-0087](../../../docs/adr/0087-the-peer-path-is-one-frame-ingress-one-shared-egress-frame-one-wait-module-per-node.md) §2). Each destination session gets its own write on its socket, and lwIP's BSD socket layer copies the bytes into that connection's send buffer. The cost is therefore one copy per destination session, bounded per connection by `TCP_SND_BUF` (ESP-IDF's `components/lwip/port/include/lwipopts.h`, line 627, from `CONFIG_LWIP_TCP_SND_BUF_DEFAULT`, default 5760 at `components/lwip/Kconfig:671-673`).
 
 **Why the socket layer copies.**
 
 - `lwip_send` and `lwip_sendmsg` build their write flags with `NETCONN_COPY` unconditionally (`components/lwip/lwip/src/api/sockets.c:1453` and `:1496`).
 - They accept no zero-copy flag: `lwip_sendmsg` rejects any flag outside `MSG_DONTWAIT | MSG_MORE` with `EOPNOTSUPP` (`sockets.c:1487`), and `lwip_send` only reads `MSG_MORE` and `MSG_DONTWAIT` (`sockets.c:1453-1455`).
-- ESP-IDF's lwIP port sets `LWIP_NETIF_TX_SINGLE_PBUF` to 1 (`components/lwip/port/include/lwipopts.h:765`), and with it `tcp_write` adds `TCP_WRITE_FLAG_COPY` to whatever flags it is given (`components/lwip/lwip/src/core/tcp_out.c:425-428`).
+- ESP-IDF's lwIP port sets `LWIP_NETIF_TX_SINGLE_PBUF` to 1 (ESP-IDF's `components/lwip/port/include/lwipopts.h`, line 765), and with it `tcp_write` adds `TCP_WRITE_FLAG_COPY` to whatever flags it is given (`components/lwip/lwip/src/core/tcp_out.c:425-428`).
 - lwIP's TCP write call, `tcp_write`, takes a data pointer and a length (`tcp_out.c:392-393`); the netconn layer calls it with the flags it was handed (`components/lwip/lwip/src/api/api_msg.c:1795`).
 
 **What the copy gives.** The bytes a peer has not acknowledged live in that peer's own connection, which is the receiver-pays rule of [ADR-0087](../../../docs/adr/0087-the-peer-path-is-one-frame-ingress-one-shared-egress-frame-one-wait-module-per-node.md). A by-reference send would keep the published block referenced until the peer acknowledges the bytes.
@@ -93,7 +93,7 @@ Line references below are to ESP-IDF v6.0.3, the release line the `esp-idf` work
 
 **Where a by-reference send belongs.** In this server, which owns its connections, as a compile-time policy that is off by default (ADR-0087 section 4). A size threshold selects the frames sent by reference. A per-session bound limits the bytes a session keeps referenced. A build-time check confirms that the lwIP configuration in use sends without copying.
 
-**A configuration knob that exists now.** `CONFIG_LWIP_TCP_OVERSIZE` is a choice of three options (`components/lwip/Kconfig:789-809`), which the port maps to `TCP_OVERSIZE`, the most bytes `tcp_write` may allocate ahead of time (`components/lwip/port/include/lwipopts.h:636-650`):
+**A configuration knob that exists now.** `CONFIG_LWIP_TCP_OVERSIZE` is a choice of three options (`components/lwip/Kconfig:789-809`), which the port maps to `TCP_OVERSIZE`, the most bytes `tcp_write` may allocate ahead of time (ESP-IDF's `components/lwip/port/include/lwipopts.h`, lines 636-650):
 
 | Option | `TCP_OVERSIZE` |
 | --- | --- |
