@@ -140,11 +140,14 @@ STACK_PINS = {
     # is unchanged. Measured in the pinned IDF image (transport_footprint, esp32c6).
     "owning": 7648,
     # The owning row with the rope tier left out: the path a single-piece frame takes.
-    # #2342: the rope receiver thunk hands a one-link host rope to on_frame_impl, so
+    # #2342: 6,304 B. The rope receiver thunk hands a one-link host rope to on_frame_impl, so
     # on_frame_rope_impl's frame (640 B) is no longer beneath it, and a span source's segment
-    # reader carries no stitch slots (128 B off on_frame_impl). Measured in the pinned IDF image
+    # reader carries no stitch slots (on_frame_impl 592 -> 496 B). The same path on the base
+    # ran through on_frame_rope_impl: 7,024 B, so a single-piece frame needs 720 B less. The
+    # thunk grows 80 -> 96 B (on_frame_impl's ninth argument word goes on the stack); the borrowed
+    # thunk is 64 B, so this row is the borrowed path plus 32 B. Measured in the pinned IDF image
     # (transport_footprint, esp32c6).
-    "one-piece owning": 99999,
+    "one-piece owning": 6304,
 }
 
 ROOT = r"^tr::net::ws_client_transport_t::on_conn\("
