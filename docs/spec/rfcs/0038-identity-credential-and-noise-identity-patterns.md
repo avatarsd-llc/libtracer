@@ -557,7 +557,8 @@ removed, in which case the policy computes which peers' grants depended on it an
 each.
 
 **What it does.** For each Noise link, and on a WebSocket listener each accepted connection, whose
-held remote static key equals `static_key` (a 32-byte compare):
+held remote static key equals `static_key`, **or whose handshake slot holds a proven remote static
+key equal to it** (a verified identity awaiting promotion, §6.6), each a 32-byte compare:
 
 1. every session the link holds (current, previous, pending, unacknowledged) and its handshake slot
    are discarded, their keys wiped, exactly as reference/23 §7's `reject_after` discards them;
@@ -573,7 +574,9 @@ held remote static key equals `static_key` (a 32-byte compare):
      connection vertex goes down, and its generation advances;
 3. the link-down notifier fires, so the peer's subscriptions are evicted as on any departure;
 4. a handshake in flight whose remote static key is already known (an IK first message, an XXpsk3
-   third message, or any later step) is abandoned with the sessions. One whose remote key is not
+   third message, or any later step) is abandoned with the sessions, including a first handshake
+   whose only record of the key is its handshake slot: a responder waiting for the confirmation is
+   never promoted after `revoke` returns. One whose remote key is not
    known yet cannot be for this key until it proves one, and then meets `verify`.
 
 **The next handshake is refused by `verify`, not by the binding.** The binding keeps no deny list. A
@@ -604,7 +607,8 @@ Nothing it does waits for `now`.
 **How the binding finds the sessions: a walk, not an index.** The `security_noise` module, not core,
 keeps every Noise link it builds on one intrusive list (one pointer per link, one head per module
 instance). A WebSocket listener is on that list once, and `revoke` walks its accepted connections
-through the listener's own slot table. `revoke` compares each held remote static key.
+through the listener's own slot table. `revoke` compares each held remote static key, and the
+proven remote static key in each handshake slot.
 
 **A revoked device still holds the fleet PSK.** On the device family, a revoked peer's first
 messages still pass the MAC, so each of its IKpsk2 attempts costs the responder two Diffie-Hellmans
@@ -958,16 +962,19 @@ The page is rewritten around three patterns. Section by section:
   devices and an application-supplied PSK for a client; then IKpsk2 between devices and IK for a
   client; all on one framing, on the node key". NNpsk0 and plain XX are gone.
 - **RFC-0033 as a whole**: its pattern is deleted. Its §2.1 premise (a recovery contact before any
-  identity exists) is now served by XXpsk3 with trust on first use, which needs both devices to have
-  keys; every device that runs this binding has one.
+  identity exists) is now served by XXpsk3 under a policy the application supplies (trust on first
+  use, as #1996's example shows, being one), which needs both devices to have keys; every device that
+  runs this binding has one.
 - **RFC-0033 §7**: the counter and flags leave the first payload (§6.5), KK is not specified, and
   §13.8 is replaced for the client family (§8).
 - **RFC-0033 §6.7 and reference/23 §12.7**: "a responder never sends more than it received" does not
   hold with a credential; §7.4's address rule replaces it.
-- **ADR-0086 Decision 3** says the default verifier policy is trust on first use. The library ships no
-  default verifier (maintainer decision 2026-12-25, recorded on #1994 and #3336): the application
-  supplies one, and #1996's example shows trust on first use. ADR-0086 itself is not edited; this
-  RFC is the record of the change.
+- **ADR-0086 Decision 3** says the default verifier policy is trust on first use, **Decision 5** that
+  anchored names ship as a default verifier policy in an integration module, and its
+  **Consequences** that the anchored-name policy is the shipped default on ESP-IDF and host. The
+  library ships no default verifier (maintainer decision 2026-12-25, recorded on #1994 and #3336):
+  the application supplies one, and #1996's example shows trust on first use. ADR-0086 carries
+  dated notes under Decisions 3 and 5 and in its Consequences (in this RFC's pull request).
 - **RFC-0033 Amendment 2 (reference/23 §13.1, §13.4, §13.10)** describes a browser reaching a node
   end to end through an intermediary that it does not trust, and a dial-out responder whose
   connection an intermediary pairs with another. Withdrawn: the WebSocket carrier is per hop. The
@@ -1001,7 +1008,7 @@ The page is rewritten around three patterns. Section by section:
 | S1 | reference/05, the reference/23 rewrite, v1 §3, CONTEXT.md, informative pages, RFC-0033's and ADR-0086's notes (§11). | docs build |
 | S2 | The `:identity` credential in core and every reader; the `tlv-types` vectors. | core-ci |
 | S3 ([#1994](https://github.com/avatarsd-llc/libtracer/issues/1994)) | The verifier seam. The library ships no default verifier; trust on first use is shown by the example of [#1996](https://github.com/avatarsd-llc/libtracer/issues/1996). | core-ci; write-path bench unchanged with no policy |
-| S4 ([#3336](https://github.com/avatarsd-llc/libtracer/issues/3336)) | XXpsk3 and IKpsk2 in `security_noise` on UDP and WebSocket, host and ESP-IDF; §6.2's map; `revoke` (§6.10); NNpsk0 deleted with its code, example and vectors; the runner replays Appendix A. **Acceptance includes: a revoked peer's live session ends, on UDP and on a WebSocket; its next IKpsk2 is refused; a forwarded operation through a mount gets the same verdict at the door as at the terminus (§6.9); no frame is decrypted after `revoke` returns, a frame already decrypted may still be delivered, and no link lock is held across router delivery (§6.10); a DIAL link to a revoked or refused key goes `dormant`, held refused, and does not re-dial until the application releases it.** | core-ci; ESP size and stack gates; RAM against §10.2; handshake time on silicon |
+| S4 ([#3336](https://github.com/avatarsd-llc/libtracer/issues/3336)) | XXpsk3 and IKpsk2 in `security_noise` on UDP and WebSocket, host and ESP-IDF; §6.2's map; `revoke` (§6.10); NNpsk0 deleted with its code, example and vectors; the runner replays Appendix A. **Acceptance includes: a revoked peer's live session ends, on UDP and on a WebSocket; its next IKpsk2 is refused; a forwarded operation through a mount gets the same verdict at the door as at the terminus (§6.9); no frame is decrypted after `revoke` returns, a frame already decrypted may still be delivered, and no link lock is held across router delivery (§6.10); a first handshake with a revoked key that awaits promotion is cut and never promoted (§6.10); a DIAL link to a revoked or refused key goes `dormant`, held refused, and does not re-dial until the application releases it.** | core-ci; ESP size and stack gates; RAM against §10.2; handshake time on silicon |
 | S5 ([#2296](https://github.com/avatarsd-llc/libtracer/issues/2296)) | The per-hop WebSocket carrier: a board to a browser directly, and a board dialing a relay node; XXpsk3 claims and IK on it; the `ws-*` cases re-based. | core-ci |
 | S6 ([#2297](https://github.com/avatarsd-llc/libtracer/issues/2297)) | The browser client. | the browser-family vectors |
 | S7 ([#1995](https://github.com/avatarsd-llc/libtracer/issues/1995)) | The CWT/COSE_Sign1 Ed25519 verifier policy module, optional and outside core. | its own tests |
@@ -1049,7 +1056,9 @@ RFC-0033 §12.3 test that does not name NNpsk0 carries over on IKpsk2. New ones:
 - `revoke` on a WebSocket: the connection closes, other connections of the listener are untouched.
 - `revoke` against frames in flight: after it returns, no datagram from the key is decrypted and none
   is sealed to it; a frame decrypted before it may still be delivered; no link lock is held across
-  router delivery; a handshake verified just before the policy changed is discarded, not completed.
+  router delivery; a handshake verified just before the policy changed is discarded, not completed; a responder whose first
+  handshake with the key waits for its confirmation (the key only in its handshake slot) is cut and
+  never promoted.
 - `revoke` of a key with no session changes nothing and costs one walk.
 - A DIAL link whose verifier refuses the responder, or whose peer was revoked, goes `dormant` held
   refused: no attempt on a retry deadline, for a standing binding or for an operation, and no
