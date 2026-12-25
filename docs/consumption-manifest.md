@@ -23,7 +23,7 @@ of those pins.
 
 | Section | Each figure is | From |
 | --- | --- | --- |
-| `stack` | the worst static stack from a receive entry point, per delivery arm (`borrowed`: no `memory.rx`; `owning`: `memory.rx` set). Application handlers and platform frames are not counted. | `tools/esp_stack_gate.py` on the `transport_footprint` image |
+| `stack` | the worst static stack from a receive entry point, per delivery arm (`borrowed`: no `memory.rx`; `owning`: `memory.rx` set, the worst of a rope of several links and a single piece; `one-piece owning`: `memory.rx` set, the path a single-piece frame takes). Application handlers and platform frames are not counted. | `tools/esp_stack_gate.py` on the `transport_footprint` image |
 | `flash` | text+rodata of the libtracer component, and of each transport's own objects, per image | `tools/esp_size_gate.py` on the `full_node` and `transport_footprint` images |
 | `static_ram` | data+bss+iram of the libtracer component per image, with its bytes per memory type (`DIRAM`, ...) | `tools/esp_size_gate.py` |
 | `object_ram` | library RAM per peer, per link at rest and per remote subscription; a few rows count blocks | the counted ledger, `cpp/bench/ledger/ram_per_peer.json` with `cpp/bench/ram_census_pins.json` |

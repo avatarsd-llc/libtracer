@@ -83,8 +83,13 @@ struct seg_reader_t {
      * segment being compared right now, and the resolved bus PEER name, which is referenced
      * right through `gather` and so must outlive every later read. Two slots, not W: the
      * stack cost of this reader no longer moves when a mount gets wider.
+     *
+     * A span source holds every segment in one piece, so it stitches nothing and carries
+     * no slots (#2342): its reader is the cursor reference alone, which keeps 128 B off the
+     * span tier's frame on both the borrowed and the one-link owning receive paths.
      */
-    std::array<std::byte, graph::kMaxSegmentBytes * 2> scratch;
+    static constexpr bool kStitches = !std::is_same_v<Cursor, wire::grammar::span_cursor_t>;
+    std::array<std::byte, kStitches ? graph::kMaxSegmentBytes * 2 : 0> scratch;
 
     /**
      * @brief Segment `[off, len)` as a view INTO THE SOURCE, or empty if that is impossible.
@@ -116,8 +121,9 @@ struct seg_reader_t {
         // The contiguous fast path IS `in_place` — this used to restate its span scan
         // byte for byte (#888). Past the length guard above, `in_place` can only come back
         // empty because the segment does not sit in one span, which is precisely the case
-        // the stitch slot below exists for, so delegating changes no answer.
-        if (const std::string_view v = in_place(off, len); !v.empty()) return v;
+        // the stitch slot below exists for, so delegating changes no answer. A span source
+        // has no such case: its empty answer is final, and it has no slot to stitch into.
+        if (const std::string_view v = in_place(off, len); !v.empty() || !kStitches) return v;
         std::size_t w = slot * graph::kMaxSegmentBytes;
         const std::size_t base = w;
         cur.for_each_span(off, len, [&](std::span<const std::byte> s) {
@@ -1018,7 +1024,14 @@ bool fwd_router_t::add_child(std::string_view name, transport_t& link, mem::bloc
             [](void* c, view::rope_t frame) {
                 auto* const cc = static_cast<child_rx_ctx_t*>(c);
                 const frame_scope_t scope;
-                cc->self->on_frame_rope_impl(cc->name, std::move(frame), cc, false);
+                graph::config_t::frame_observer_t::on_frame(cc->name);  // #2580
+                // One host link takes the span tier from here, its owning view riding to the
+                // terminus: the rope tier's frame is never on this stack (#2342).
+                if (frame.link_count() == 1 && frame.all_host())
+                    cc->self->on_frame_impl(cc->name, frame.only().bytes(), &frame.only(), cc,
+                                            false);
+                else
+                    cc->self->on_frame_rope_impl(cc->name, std::move(frame), cc, false);
             },
             &ctx);
     } else {
@@ -1781,6 +1794,7 @@ void fwd_router_t::on_frame_bus(const child_rx_ctx_t& ctx, peer_handle_t peer,
 
 void fwd_router_t::on_frame_rope(std::string_view inbound_name, view::rope_t frame) {
     const frame_scope_t scope;
+    graph::config_t::frame_observer_t::on_frame(inbound_name);  // #2580
     on_frame_rope_impl(inbound_name, std::move(frame), nullptr, false);
 }
 
@@ -1789,7 +1803,13 @@ void fwd_router_t::on_frame_rope_bus(const child_rx_ctx_t& ctx, peer_handle_t pe
     std::array<char, kPeerNameChars> scratch{};
     const std::string_view name = resolve_peer_name(*ctx.entry, peer, scratch);
     if (name.empty()) return;  // see on_frame_bus
-    on_frame_rope_impl(name, std::move(frame), &ctx, true, peer);
+    // Counted (#2580), then one host link takes the span tier, as the point-to-point rope
+    // receiver does (#2342).
+    graph::config_t::frame_observer_t::on_frame(name);
+    if (frame.link_count() == 1 && frame.all_host())
+        on_frame_impl(name, frame.only().bytes(), &frame.only(), &ctx, true, peer);
+    else
+        on_frame_rope_impl(name, std::move(frame), &ctx, true, peer);
 }
 
 bool fwd_router_t::door_allows(const child_registry_t::child_t* door, std::string_view caller,
@@ -1958,24 +1978,13 @@ template <class Cursor, class Reject, class Terminus, class Reply>
 void fwd_router_t::on_frame_rope_impl(std::string_view inbound_name, view::rope_t frame,
                                       const child_rx_ctx_t* inbound_ctx, bool from_peer,
                                       peer_handle_t peer) {
-    // The build's frame observer (#2580), for every rope-tier ingress: once per frame, before
-    // anything below can route, refuse or drop it. The span tier calls it in its three entries
-    // (the link thunk, `on_frame`, `on_frame_bus`) rather than in `on_frame_impl`, which this
-    // function and `originate` also enter: a one-link rope is not counted twice, and a frame
-    // the node originates itself, on no link, is not counted at all. The default does nothing
-    // and compiles away.
-    graph::config_t::frame_observer_t::on_frame(inbound_name);
-    // Single-link (every current producer): the link's bytes span feeds the SAME
-    // routing as the borrowed path — the forward hop below never touches the
-    // refcount (zero-heap, ADR-0038); only the terminus sees the owner, for the
-    // ADR-0042 §3 referenced store. This is the pre-ADR-0053 view path, unchanged.
-    if (frame.link_count() == 1) {
-        const view_t& v = frame.links()[0];
-        if (v.is_device()) return;  // CPU routing cannot read a DEVICE frame
-        on_frame_impl(inbound_name, v.bytes(), &v, inbound_ctx, from_peer, peer);
-        return;
-    }
-    // Multi-link: route a FORWARD hop directly over the rope — NO flatten
+    // The rope tier. Its entries count the frame (#2580) and hand a one-link host rope to
+    // `on_frame_impl` themselves (#2342): this frame holds the rope cursor's routing state, and
+    // a single-piece frame, which is nearly every frame, must not pay for it on the receive
+    // stack beneath the span tier's own. What reaches here is a rope of several links, or one
+    // a device link makes unreadable to the CPU.
+    //
+    // Route a FORWARD hop directly over the rope — NO flatten
     // (ADR-0053 ④b). The forward-vs-terminus split is read through the link-walking
     // grammar cursor and the egress scatter-gathers the untouched links; a header or
     // trailer straddling a link boundary is stitched by the cursor (grammar.hpp). Only
