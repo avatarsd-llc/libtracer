@@ -496,7 +496,8 @@ class stream_endpoint_t : protected posix_endpoint_t {
      * `sendmsg(2)` emits every iovec in one syscall; a stream write may stop anywhere, so the
      * loop resumes from the first unwritten byte while the socket takes more. @p vec is
      * READ-ONLY (#932): the gather is NOT consumed, so the same array may be fanned to many
-     * fds with no per-fd copy. The same ONE write-fault policy as @ref write_all (#948).
+     * fds with no per-fd copy. The same ONE write-fault policy as @ref write_all (#948). Each
+     * call carries the calling thread's @ref more_follows_t hint (#3225).
      *
      * @param fd  The destination fd; a negative fd is a no-op.
      * @param vec The entries to gather, in order, as ONE record.

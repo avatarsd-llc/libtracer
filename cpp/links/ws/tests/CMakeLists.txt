@@ -102,6 +102,12 @@ add_test(NAME ws_first_frame_short COMMAND ws_first_frame_short_test)
 # Deliberately NOT an add_test(): it is a helper binary the TS test spawns (see
 # typescript/packages/transport-ws/test/interop.test.mjs and the
 # ws-interop CI job), so it must not run as part of the C++ ctest suite.
+add_executable(ws_more_follows_test ws_more_follows_test.cpp)
+target_link_libraries(ws_more_follows_test PRIVATE libtracer_ws)
+target_link_options(ws_more_follows_test PRIVATE "-Wl,--wrap=send" "-Wl,--wrap=sendmsg")
+libtracer_test_warnings(ws_more_follows_test)
+add_test(NAME ws_more_follows COMMAND ws_more_follows_test)
+
 add_executable(ws_interop_server ws_interop_server.cpp)
 target_link_libraries(ws_interop_server PRIVATE libtracer_ws)
 libtracer_test_warnings(ws_interop_server)
