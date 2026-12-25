@@ -24,8 +24,10 @@
  * - **The C library's heap** for lwIP's memory and pools, so a sanitizer sees it.
  * - **The loopback interface** at 127.0.0.1: both ends of a connection live in the process,
  *   and no TAP device or privilege is needed.
- * - **The core-lock check** (`LWIP_ASSERT_CORE_LOCKED`): a call into lwIP's core without the
- *   lock fails an assertion, which a chip does not check.
+ * - **The core-lock check** (`LWIP_ASSERT_CORE_LOCKED`, with the tcpip thread marked by
+ *   `LWIP_MARK_TCPIP_THREAD`): a call into lwIP's core without the lock fails an assertion,
+ *   which a chip's default configuration does not check (ESP-IDF's
+ *   `CONFIG_LWIP_CHECK_THREAD_SAFETY` turns it on).
  */
 #ifndef LIBTRACER_LWIP_UNIX_SYS_LWIPOPTS_H
 #define LIBTRACER_LWIP_UNIX_SYS_LWIPOPTS_H
@@ -99,14 +101,18 @@
 #define ESP_LWIP_DNS_TIMERS_ONDEMAND 0
 #define DHCP_DOES_ARP_CHECK 0
 
-/* A call into the core without the lock fails an assertion (the Unix port's check). */
+/* A call into the core without the lock fails an assertion (the Unix port's check). The check
+   is live only once the tcpip thread is marked, so the mark is stated here too, not left to
+   the port's sys_arch.h. */
 #ifdef __cplusplus
 extern "C" {
 #endif
 void sys_check_core_locking(void);
+void sys_mark_tcpip_thread(void);
 #ifdef __cplusplus
 }
 #endif
 #define LWIP_ASSERT_CORE_LOCKED() sys_check_core_locking()
+#define LWIP_MARK_TCPIP_THREAD() sys_mark_tcpip_thread()
 
 #endif /* LIBTRACER_LWIP_UNIX_SYS_LWIPOPTS_H */

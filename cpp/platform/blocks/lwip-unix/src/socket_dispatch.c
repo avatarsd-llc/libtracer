@@ -14,7 +14,7 @@
  * (the `lwip_unix` target's link options), so a call from any object of it lands here, and
  * one on another descriptor (a file, an eventfd, an `AF_UNIX` or `AF_CAN` socket) goes on to the
  * C library. The fortified forms glibc substitutes for a read of a known-size buffer
- * (`__recv_chk`, ...) are routed as well.
+ * (`__recv_chk`, ...) are routed as well, and abort on a read past the buffer as glibc's do.
  *
  * lwIP starts with the first IPv4 socket: `tcpip_init`, which brings up the loopback interface
  * at 127.0.0.1, and the tcpip thread. lwIP has no `dup2`, so one that names an lwIP descriptor
@@ -97,6 +97,10 @@ ssize_t __wrap_write(int fd, const void* buf, size_t n);
 int __wrap_poll(struct pollfd* fds, nfds_t n, int timeout);
 int __wrap___poll_chk(struct pollfd* fds, nfds_t n, int timeout, size_t fdslen);
 
+/* glibc's report of a fortified call past its buffer: it aborts the process. A routed call is
+   checked as glibc checks it, so this build hides no overflow the C library's would catch. */
+void __chk_fail(void) __attribute__((noreturn));
+
 /** @brief Whether @p fd is one of lwIP's descriptors. */
 static int is_lwip(int fd) { return fd >= LWIP_SOCKET_OFFSET; }
 
@@ -163,8 +167,9 @@ ssize_t __wrap_recv(int fd, void* buf, size_t n, int flags) {
 }
 
 ssize_t __wrap___recv_chk(int fd, void* buf, size_t n, size_t buflen, int flags) {
-    return is_lwip(fd) ? lwip_recv(fd, buf, n < buflen ? n : buflen, flags)
-                       : __real___recv_chk(fd, buf, n, buflen, flags);
+    if (!is_lwip(fd)) return __real___recv_chk(fd, buf, n, buflen, flags);
+    if (n > buflen) __chk_fail();
+    return lwip_recv(fd, buf, n, flags);
 }
 
 ssize_t __wrap_recvfrom(int fd, void* buf, size_t n, int flags, struct sockaddr* from,
@@ -175,8 +180,9 @@ ssize_t __wrap_recvfrom(int fd, void* buf, size_t n, int flags, struct sockaddr*
 
 ssize_t __wrap___recvfrom_chk(int fd, void* buf, size_t n, size_t buflen, int flags,
                               struct sockaddr* from, socklen_t* fromlen) {
-    return is_lwip(fd) ? lwip_recvfrom(fd, buf, n < buflen ? n : buflen, flags, from, fromlen)
-                       : __real___recvfrom_chk(fd, buf, n, buflen, flags, from, fromlen);
+    if (!is_lwip(fd)) return __real___recvfrom_chk(fd, buf, n, buflen, flags, from, fromlen);
+    if (n > buflen) __chk_fail();
+    return lwip_recvfrom(fd, buf, n, flags, from, fromlen);
 }
 
 ssize_t __wrap_recvmsg(int fd, struct msghdr* msg, int flags) {
@@ -239,8 +245,9 @@ ssize_t __wrap_read(int fd, void* buf, size_t n) {
 }
 
 ssize_t __wrap___read_chk(int fd, void* buf, size_t n, size_t buflen) {
-    return is_lwip(fd) ? lwip_read(fd, buf, n < buflen ? n : buflen)
-                       : __real___read_chk(fd, buf, n, buflen);
+    if (!is_lwip(fd)) return __real___read_chk(fd, buf, n, buflen);
+    if (n > buflen) __chk_fail();
+    return lwip_read(fd, buf, n);
 }
 
 ssize_t __wrap_write(int fd, const void* buf, size_t n) {
@@ -253,6 +260,7 @@ int __wrap_poll(struct pollfd* fds, nfds_t n, int timeout) {
 }
 
 int __wrap___poll_chk(struct pollfd* fds, nfds_t n, int timeout, size_t fdslen) {
-    return n != 0 && is_lwip(fds[0].fd) ? lwip_poll(fds, n, timeout)
-                                        : __real___poll_chk(fds, n, timeout, fdslen);
+    if (n == 0 || !is_lwip(fds[0].fd)) return __real___poll_chk(fds, n, timeout, fdslen);
+    if (fdslen / sizeof(*fds) < n) __chk_fail();
+    return lwip_poll(fds, n, timeout);
 }

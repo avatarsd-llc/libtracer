@@ -147,4 +147,6 @@ callbacks).
   lwIP on the host ([#3258](https://github.com/avatarsd-llc/libtracer/issues/3258)).
 - **Two adapters, one suite, on the host.** Until #3258 the lwIP adapter's conformance suite runs on
   the host against a model of the lwIP and FreeRTOS calls it makes (`cpp/core/tests/lwip_model/`); a
-  chip build compiles it, and silicon latency joins the hardware bench batch.
+  chip build compiles it, and silicon latency joins the hardware bench batch. *Superseded by
+  #3258: the model is deleted, and the suite runs on lwIP's Unix port
+  (`cpp/platform/blocks/lwip-unix/`, core-ci's `build-test-lwip-unix`).*

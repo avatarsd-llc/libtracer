@@ -394,6 +394,7 @@ yourself**; CI already did.
 | What | Command | Needs hardware? |
 |---|---|---|
 | Build and test the core, as `build-test` does | `cmake -S cpp/core -B cpp/core/build -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo && cmake --build cpp/core/build -j && ctest --test-dir cpp/core/build --output-on-failure` | no |
+| The lwIP blocks on lwIP's Unix port, as `build-test-lwip-unix` does | `cmake -S cpp/core -B cpp/core/build-lwip-unix -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo -DLIBTRACER_LINUX_LWIP=ON -DCMAKE_CXX_FLAGS=-I$PWD/cpp/core/tests/presets/lwip-unix && cmake --build cpp/core/build-lwip-unix -j --target libtracer_seam_contract_tests libtracer_lwip_sockets_tests libtracer_lwip_unix_tests wait_module_test http_responder_test && ctest --test-dir cpp/core/build-lwip-unix --output-on-failure -R` with the suite list the job names; the configure fetches lwIP at the commit ESP-IDF v6.0.3 pins | no |
 | Conformance suite | `cmake --build cpp/core/build --target conformance_runner -j && python3 conformance/run-all.py` | no |
 | Differential fuzz against the corpus | `python3 conformance/diff_fuzz.py -n 2000` | no |
 | Rust bindings | `cargo test` in `rust/` | no |
@@ -468,7 +469,8 @@ that breaks one of them is a finding; cite the rule.
 - **A PR push runs a quick set; the full matrix runs on batches.** A push to a
   pull request, like a push to `main`, runs only the quick set: core-ci's
   `build-test` default leg (the other legs are the `build-test-variants` job),
-  `ci-paths` and `format`, plus the lint and docs checks whose paths the diff
+  `build-test-lwip-unix` (the lwIP blocks on lwIP's Unix port), `ci-paths` and `format`,
+  plus the lint and docs checks whose paths the diff
   touches (`no-binaries`, `doc-citations`, docs, mermaid-lint, complexity,
   version-consistency, capability-matrix, internet-draft, changelog-fragment). A pull request push
   also runs `symbol-ratchet` (#2601), which builds only when the diff touches

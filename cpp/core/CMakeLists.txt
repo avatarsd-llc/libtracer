@@ -405,6 +405,16 @@ endif()
 # its own follow-up. Gated on LIBTRACER_INSTALL (default: only when top-level), so
 # an embedding parent (cpp/bench/, esp-idf) that add_subdirectory()s core never
 # inherits install rules it didn't ask for.
+# A build on lwIP's Unix port (LIBTRACER_LINUX_LWIP) is a build-tree test configuration: its
+# platform compiles the lwIP wait adapter against an lwIP fetched into the build tree, which no
+# installed package carries, so it installs nothing.
+if(LIBTRACER_LINUX_LWIP)
+    if(LIBTRACER_INSTALL)
+        message(FATAL_ERROR "libtracer: LIBTRACER_LINUX_LWIP is a build-tree test configuration "
+                            "and installs nothing; leave LIBTRACER_INSTALL off.")
+    endif()
+    set(LIBTRACER_INSTALL OFF)
+endif()
 option(LIBTRACER_INSTALL "Generate install/export rules for libtracer" ${PROJECT_IS_TOP_LEVEL})
 if(LIBTRACER_INSTALL)
     include(GNUInstallDirs)
@@ -542,6 +552,10 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR
         add_subdirectory(${LIBTRACER_BLOCKS_DIR}/lwip-sockets/tests
                          ${CMAKE_CURRENT_BINARY_DIR}/lwip_sockets_tests)
         add_subdirectory(${LIBTRACER_BLOCKS_DIR}/lwip-unix/tests ${CMAKE_CURRENT_BINARY_DIR}/lwip_unix_tests)
+        # The suites of other folders that run on lwIP's sockets there (the core-ci job
+        # build-test-lwip-unix); every other test of this build keeps the C library's.
+        libtracer_lwip_unix_executable(seam_contract_test thread_id_test wait_module_test
+                                       http_responder_test)
     endif()
     # The esp-idf platform's host suites (#3256): its chip TUs (the static FreeRTOS task, and the
     # twai module's TWAI link) compiled against host fakes of the IDF facilities they rest on.
