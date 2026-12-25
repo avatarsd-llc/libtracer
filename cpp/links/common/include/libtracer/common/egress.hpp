@@ -140,7 +140,7 @@ inline constexpr std::uint16_t kEgressControlDepth = 11;
  * Every stream socket of the TCP and WebSocket links has Nagle's algorithm off, so a write
  * leaves as soon as it is made and never waits on the peer's ACK of the one before it. A burst
  * of frames would then go out one segment per frame. A producer that knows more frames follow
- * says so for every write but the last, and the frames go out in full segments:
+ * says so for every write but the last, and on Linux the frames go out in full segments:
  *
  * @code
  * for (std::size_t i = 0; i < n; ++i) {
