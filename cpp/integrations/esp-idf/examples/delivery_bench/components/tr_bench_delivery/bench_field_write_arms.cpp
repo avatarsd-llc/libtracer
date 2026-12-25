@@ -224,6 +224,7 @@ constexpr row_t kRows[] = {
     {"field-write-ack-64-aa", 64},
     {"field-write-ack-1k", 1024},
     {"field-write-ack-4k", 4096},
+    {"field-write-ack-16k", 16384},
 };
 constexpr std::size_t kRowCount = sizeof(kRows) / sizeof(kRows[0]);
 
