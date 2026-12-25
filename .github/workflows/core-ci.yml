@@ -278,8 +278,9 @@ name: core-ci
 # the last merge leaves `main` with exactly the tree of the batch head that just passed the
 # full matrix (arch-pass batch.sh checks "main tree == batch tree"). On a push to `main`,
 # `changes` lists core-ci's successful pull_request runs and looks for one on a `batch/*`
-# head whose commit tree is main's tree; if it finds one, relevant=false and the push runs
-# nothing (the verdict is green on the skips). The intermediate member merges are already
+# head of this repository (never a fork's) whose commit tree is main's tree and whose
+# full-matrix job `build-test-closed-modules` succeeded; if it finds one, relevant=false
+# and the push runs nothing (the verdict is green on the skips). The intermediate member merges are already
 # superseded in the cancelling `main` group. The batch run tested the PR merge commit, which
 # equals the head's tree because a batch branches off `main` and only one batch is in CI at
 # a time; if `main` had moved under it, the landed tree carries that move and no longer
@@ -453,12 +454,23 @@ jobs:
           else
             echo "event '$EVENT' has no comparable base; running everything"
           fi
-          # A main push whose tree a batch head already passed core-ci on runs nothing (header,
+          # A main push whose tree a batch head of this repository passed the full matrix on runs nothing (header,
           # A LANDED TREE RUNS ONCE). Any doubt (an API error, no match) leaves the decision above.
           if [ "$relevant" = true ] && [ "$EVENT" = push ] && [ "$REF" = refs/heads/main ]; then
             tree=$(git rev-parse 'HEAD^{tree}')
-            tested=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/core-ci.yml/runs?event=pull_request&status=success&per_page=50" \
-              --jq "[.workflow_runs[] | select((.head_branch | startswith(\"batch/\")) and .head_commit.tree_id == \"$tree\") | .html_url] | first // empty" 2>/dev/null) || tested=""
+            # A candidate is a successful run on a `batch/*` head of THIS repository (a fork PR
+            # skips every job and still ends green) with main's tree, and it counts only if its
+            # full-matrix job build-test-closed-modules succeeded (an all-skipped green run, a
+            # quick set, never does).
+            candidates=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/core-ci.yml/runs?event=pull_request&status=success&per_page=50" \
+              --jq ".workflow_runs[] | select((.head_branch | startswith(\"batch/\")) and .head_repository.full_name == \"$GITHUB_REPOSITORY\" and .head_commit.tree_id == \"$tree\") | .jobs_url + \" \" + .html_url" 2>/dev/null) || candidates=""
+            tested=""
+            while read -r jobs url; do
+              [ -n "$jobs" ] || continue
+              ok=$(gh api "$jobs?per_page=100" --jq '[.jobs[] | select(.name == "build-test-closed-modules" and .conclusion == "success")] | length' 2>/dev/null) || ok=0
+              if [ "${ok:-0}" -ge 1 ]; then tested=$url; break; fi
+              echo "$url has main's tree but no successful build-test-closed-modules; not a full-matrix pass"
+            done <<< "$candidates"
             if [ -n "$tested" ]; then
               relevant=false
               echo "main's tree $tree is the tree of a batch head whose full core-ci run passed: $tested"
@@ -2785,9 +2797,10 @@ jobs:
 # so a newer merge superseding an older smoke run loses nothing; the full matrix runs
 # nightly and on tags, which key on the sha and never cancel.
 concurrency:
-  # A dispatch keys on workflow + ref + its whole input set, and cancels an older dispatch
+  # A dispatch keys on workflow + ref + its whole input set (each input as a JSON string, so
+  # no input value can forge another input set's key), and cancels an older dispatch
   # with the same key (2026-12-25): re-dispatching the same focused leg on a branch
   # supersedes the stale one, while two dispatches that differ in any input (another
   # regex, sanitizer, preset or repeat count) never touch each other.
-  group: core-ci-${{ github.event_name == 'pull_request' && github.event.pull_request.number || (github.event_name == 'push' && github.ref == 'refs/heads/main') && 'main' || github.event_name == 'workflow_dispatch' && format('dispatch-{0}-{1}|{2}|{3}|{4}|{5}|{6}', github.ref_name, inputs.test_regex, inputs.repeat, inputs.config, inputs.sanitizer, inputs.cmake_options, inputs.targets) || github.sha }}
+  group: core-ci-${{ github.event_name == 'pull_request' && github.event.pull_request.number || (github.event_name == 'push' && github.ref == 'refs/heads/main') && 'main' || github.event_name == 'workflow_dispatch' && format('dispatch-{0}-{1},{2},{3},{4},{5},{6}', github.ref_name, toJSON(inputs.test_regex), toJSON(inputs.repeat), toJSON(inputs.config), toJSON(inputs.sanitizer), toJSON(inputs.cmake_options), toJSON(inputs.targets)) || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch' }}

@@ -40,7 +40,7 @@ name: docs
 # instead of once per member. The group is on the BUILD job, not the workflow: a run
 # cancelled at workflow level would take its in-flight `deploy` with it, and a deploy in
 # progress always finishes (ruling 2026-10-30). A superseded build skips its deploy, and
-# its `build` verdict reads the cancellation as superseded, not red, on a non-PR event.
+# its `build` verdict reads the cancellation as superseded, not red, on a non-PR build of main.
 on:
   push:
     branches: [main]
@@ -711,7 +711,7 @@ jobs:
           fi
           if [ "$RELEVANT" = "true" ]; then want=success; else want=skipped; fi
           # A main build superseded by a newer one in `docs-main` (header) is not red.
-          if [ "$BUILD" = cancelled ] && [ "$EVENT" != pull_request ]; then
+          if [ "$BUILD" = cancelled ] && [ "$GITHUB_REF" = refs/heads/main ] && [ "$EVENT" != pull_request ]; then
             echo "ok: docs-build was superseded by a newer build of $GITHUB_REF_NAME"
             exit 0
           fi
