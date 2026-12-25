@@ -40,6 +40,7 @@ The blocks, and the platform that composes them:
 | `freertos` | `sync` with static FreeRTOS primitives (`tr::static_sync_t`) and the static task's declaration, `thread_id` with the running task's handle | esp-idf on a chip |
 | `posix-sockets` | `socket`, `wait` (the descriptor wait), the socket endpoint and the C library's socket write | linux, esp-idf |
 | `lwip-sockets` | the wait adapter on lwIP's socket callbacks and lwIP's socket write | esp-idf on a chip, a host test |
+| `lwip-raw` | `socket` and `wait` over lwIP's raw pcbs with `NO_SYS` 1: a descriptor table the BSD calls reach, a wait adapter that is one pass on the application's main loop, and its socket write | linux with `LIBTRACER_LINUX_LWIP_RAW` (a host test), and the bare-metal platform to come (#3260) |
 | `epoll` | the `epoll` wait adapter | linux, esp-idf's `linux` target |
 | `socketcan` | `bus` with SocketCAN | linux, esp-idf's `linux` target |
 | `openssl`, `sodium`, `psa-crypto` | `crypto` | linux; `psa-crypto` also esp-idf |
@@ -93,6 +94,30 @@ ctest --test-dir build -L seam_contract
 
 On esp-idf the same two suites are an IDF project, `cpp/platform/esp-idf/tests/seam_contract/`,
 built for the chips and built and run on the `linux` target, whose exit code is their verdict.
+
+## The main loop, with no OS
+
+The `lwip-raw` block (#2149) runs the socket links where lwIP is built `NO_SYS` 1: no RTOS, no
+tcpip thread, no lock. The application's main loop feeds lwIP, runs one pass of the node's wait
+module, which fires every ready socket, and sleeps until its next turn; libtracer runs no thread,
+keeps no timer and reads no clock. The loop, from the block's suites:
+
+```{literalinclude} /cpp/platform/blocks/lwip-raw/tests/raw_loop.hpp
+:language: cpp
+:start-at: inline void turn
+:end-before: /** @brief Turn the loop
+```
+
+`run_once` never waits on this block, so its timeout is not read, and `run` would only spin. The
+links and the stream endpoint are unchanged: they make the BSD calls through the `socket` seam,
+which reach the block's descriptor table, `LIBTRACER_LWIP_RAW_SOCKETS` records sized at build
+time. A record holds its pcb and what lwIP delivered to it: TCP bytes stay in lwIP's own pbuf
+chain until a read takes them, so a reader that stops reading closes the peer's window, and a
+datagram socket holds one datagram and drops and counts the next. A connection a listener has no
+record for is reset and counted on the listener. A build binds `kListedWaitSources` and the
+single-executor policy (below). On a Linux host, `-DLIBTRACER_LINUX_LWIP_RAW=ON` with the
+`lwip-raw` preset builds it on lwIP's Unix port, the process's IPv4 socket calls routed to the
+table by the linker's `--wrap`, and `build-test-lwip-unix` runs its suites there.
 
 ## The single-executor policy
 
