@@ -521,6 +521,7 @@ struct esp_config_t : default_config_t {
     static constexpr std::size_t kParkEntries = ${LIBTRACER_PARK_ENTRIES};
     static constexpr std::size_t kThreadStackArenaBytes = ${LIBTRACER_THREAD_STACK_ARENA_BYTES};
     static constexpr share_hint_t kDefaultShareHint = share_hint_t::${LIBTRACER_DEFAULT_SHARE_HINT};
+    static constexpr bool kHotPathIram = true;  // BENCH-ONLY (ruling 395)
 ${LIBTRACER_SLOT_BINDING}${LIBTRACER_SYNC_BINDING}${LIBTRACER_FRAME_OBSERVER_BINDING}};
 
 using config_t = esp_config_t;
@@ -541,6 +542,7 @@ endif()
 
 idf_component_register(
     SRCS ${LIBTRACER_SRCS}
+    LDFRAGMENTS "hot_path_iram.lf"
     INCLUDE_DIRS
         "${CMAKE_CURRENT_BINARY_DIR}/generated/include"
         "${LIBTRACER_ROOT}/core/include"
