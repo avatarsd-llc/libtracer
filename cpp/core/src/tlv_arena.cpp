@@ -5,7 +5,6 @@
 
 #include "libtracer/core/tlv_arena.hpp"
 
-#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <optional>
@@ -124,17 +123,15 @@ std::expected<tlv_arena_t, err_t> decode_into(std::span<const std::byte> input,
     // node count. Exhaustion is TLV_NESTING_TOO_DEEP — the status RFC-0006 already
     // specifies for "exceeds this receiver's decode resources" — not an abort.
     tlv_arena_t arena(src);
-    // Pre-size the node vector so the frame decodes in ONE draw (#3298). Every node carries at
-    // least a 4-byte header, so `input.size() / 4` is a bound on the node count, never an
-    // underestimate: a short frame draws only what it could hold. The cap of 12 covers an
+    // Pre-size the node vector so a frame of up to 12 nodes decodes in ONE draw (#3298): an
     // acknowledged field write (FWD, op, dst, FIELD, three NAMEs, src, VALUE: 9 nodes) and a
-    // three-level selector, where the old flat hint of 8 regrew the table on every such frame:
-    // a second draw, a copy of the 8 nodes already written and a release. A capacity hint, not a
-    // bound: a deeper frame still grows, bounded only by `mr` (RFC-0006/0007, ADR-0051).
-    constexpr std::size_t kMinNodeBytes = 4;
-    constexpr std::size_t kReserveCap = 12;
-    if (!arena.nodes_.reserve(std::min(input.size() / kMinNodeBytes, kReserveCap)))
-        return std::unexpected(err_t::TLV_NESTING_TOO_DEEP);
+    // three-level selector, where a flat hint of 8 regrew the table on every such frame (a second
+    // draw, a copy of the 8 nodes already written and a release). A constant, not a figure
+    // derived from the frame length: the derived figure cost a shift and a compare on every
+    // decode and grew this function's text, and the ESP32-C6 field write got slower with it even
+    // though it saved the draw. A capacity hint, not a bound: a deeper frame still grows,
+    // bounded only by `mr` (RFC-0006/0007, ADR-0051).
+    if (!arena.nodes_.reserve(12)) return std::unexpected(err_t::TLV_NESTING_TOO_DEEP);
     arena_sink sink(arena.nodes_, &arena.root_ts_);
     std::array<grammar::walk_frame_t<grammar::span_cursor_t>, 8> slots;
     grammar::walk_stack_t<grammar::span_cursor_t> stack(slots, &src);
