@@ -1,0 +1,39 @@
+{
+  "case": "noise/ikpsk2-rekey",
+  "source": "RFC-0038 \u00a76, \u00a77, \u00a78; docs/spec/rfcs/0038-identity-credential-and-noise-identity-patterns.md",
+  "protocol_name": "Noise_IKpsk2_25519_ChaChaPoly_SHA256",
+  "inputs": {
+    "prologue": "547261636572206f766572204e6f697365207631",
+    "initiator_static_private": "d837bddf3a71712960db96d3a4bdc43ea7d7ebb89680c0d374d27733cfe9bc4c",
+    "responder_static_private": "c09c1cd72097760101ae219a64a71cd7d7af5146e44e427c6692245783e5f27a",
+    "initiator_ephemeral_private": "c0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedf",
+    "responder_ephemeral_private": "e0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff",
+    "psk": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "mac_label": "547261636572206f766572204e6f6973652076312066697273742d6d657373616765204d4143",
+    "msg1_counter_decimal": "4294967299",
+    "msg1_payload": "00",
+    "msg2_payload": "01",
+    "frame_i2r": "0100040070696e67",
+    "frame_r2i": "0100040070616e67",
+    "transport_phase_decimal": "1"
+  },
+  "derived": {
+    "initiator_static_public": "e240f142b821efa128c8a1b1ee98c5c2d0d6186429edeedd3cccde89f7bf754a",
+    "responder_static_public": "3de70cb2b9bb0bda3873d13e8a7cf4ea870dabeb296caa1dfce0a5f411c8d234",
+    "initiator_ephemeral_public": "dc2cca31e8e43bbd91dff7e475cca3347eb478107d5bd765aba4ae4a30c35d44",
+    "responder_ephemeral_public": "736845d54e87de09d6bb114aa7042c50a4a015bd9901d1a0026f5956533a1519"
+  },
+  "outputs": {
+    "msg1": "28dc2cca31e8e43bbd91dff7e475cca3347eb478107d5bd765aba4ae4a30c35d44b3b70d538f23aa2ef3c48a94b4ce78467a72c272d67afb595768476c34783f7d9a7d9cd4ba991efa2ff138fda19fd343ee1d5b5ab66a583c9289ea075e236267850300000001000000047c375217912226e47296f6ef76c104",
+    "msg2": "29736845d54e87de09d6bb114aa7042c50a4a015bd9901d1a0026f5956533a151986027df861e7848d2112a3d52cee08b8f0",
+    "msg1_bytes_decimal": "122",
+    "msg2_bytes_decimal": "50",
+    "handshake_hash": "9dff18e192034758730a3b24f73f01009a24e1c28f71784d01435d0b016daac4",
+    "k_i2r": "71a70b0ede9b5905bed20f31d45af18ff0a167b922652704d184dcbfca40b9d4",
+    "k_r2i": "30e85f9cce61e06a46132920948e96876f2f6817176c6a015eb12ba5b096a0c6",
+    "confirmation": "0500000000000000003c09592e5177170a84d2f93ef4cff686",
+    "datagram_i2r": "050100000000000000febcf8b350069497eb17249aa5b45606206cb23281227b1f",
+    "acknowledgement": "0500000000000000001c448a9d828b4139f3fcdaf394d4c7fe",
+    "datagram_r2i": "0501000000000000005cb65241a0fe89fb6d0f388a5ab9eeb92016e9a271d52f36"
+  }
+}
