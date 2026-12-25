@@ -1,8 +1,8 @@
 # Identity is app level: the node key is the only identity the protocol knows, an optional opaque credential rides beside it, and anchored names are a verifier policy in an integration module
 
-<!-- status: accepted; superseded-in-part-by: RFC-0033 -->
+<!-- status: accepted; superseded-in-part-by: RFC-0033, RFC-0038 -->
 
-Status: **accepted** (maintainer-ratified 2026-10-07, identity grill held during the IETF publication rollout). Amends [ADR-0045](0045-in-graph-authentication-per-hop-ed25519-tofu-noise.md): its Decisions 1, 2 and 5 stand; its Decision 3 (raw ed25519 keys, trust on first use) stands as the default and gains an optional credential and a verifier policy; its Decision 4 ("the path is a Noise-pattern channel") becomes a normative link binding. Builds on the subject seam of [ADR-0018](0018-access-control-authorization-pluggable-subject-token.md), the `:identity` facet of [RFC-0011](../spec/rfcs/0011-node-identity-facet.md), and the subject/addressing split of [ADR-0082](0082-auth-subject-and-peer-named-are-decoupled-claims-default-stays-false.md). The wire part lands later, through its own RFC (Decision 9). **Amended 2026-10-10 by [RFC-0033](../spec/rfcs/0033-noise-nnpsk0-datagram-link-binding.md)** (a minimal Noise link binding, NNpsk0 over a datagram carrier): Decision 8's pattern list gains NNpsk0 for links that carry a PSK only.
+Status: **accepted** (maintainer-ratified 2026-10-07, identity grill held during the IETF publication rollout). Amends [ADR-0045](0045-in-graph-authentication-per-hop-ed25519-tofu-noise.md): its Decisions 1, 2 and 5 stand; its Decision 3 (raw ed25519 keys, trust on first use) stands as the default and gains an optional credential and a verifier policy; its Decision 4 ("the path is a Noise-pattern channel") becomes a normative link binding. Builds on the subject seam of [ADR-0018](0018-access-control-authorization-pluggable-subject-token.md), the `:identity` facet of [RFC-0011](../spec/rfcs/0011-node-identity-facet.md), and the subject/addressing split of [ADR-0082](0082-auth-subject-and-peer-named-are-decoupled-claims-default-stays-false.md). The wire part lands later, through its own RFC (Decision 9). **Amended 2026-10-10 by [RFC-0033](../spec/rfcs/0033-noise-nnpsk0-datagram-link-binding.md)** (a minimal Noise link binding, NNpsk0 over a datagram carrier): Decision 8's pattern list gains NNpsk0 for links that carry a PSK only. **Amended 2026-12-25 by [RFC-0038](../spec/rfcs/0038-identity-credential-and-noise-identity-patterns.md)**, which carries Decision 9's wire part: NNpsk0 is deleted, devices use XXpsk3 and IKpsk2, and the shipped verifier policy allows one delegation level and a run-time anchor set (§Amendment 2026-12-25 below).
 
 ## Context
 
@@ -54,6 +54,13 @@ An application that wants expiry checks it in its own verifier policy against it
 
 A Noise link that does not follow the binding is not a conforming Tracer link. The binding fixes interop; the module catalog's `security_noise` slot remains the implementation.
 
+> **Amendment (2026-12-25),
+> [RFC-0038](../spec/rfcs/0038-identity-credential-and-noise-identity-patterns.md) §11.4,
+> maintainer-ruled.** The pattern list reads: **XX or IK** for a client that holds no PSK, on the
+> WebSocket carrier; **XXpsk3** for a first contact and **IKpsk2** for link-up and rekey between
+> devices that share a PSK. All of them run on the node key in its X25519 form, on one framing.
+> **NNpsk0 is deleted.** The note of 2026-10-10 below is kept as history.
+>
 > **Amendment (2026-10-10), [RFC-0033](../spec/rfcs/0033-noise-nnpsk0-datagram-link-binding.md) §10.4, maintainer-ruled (§15 Q2).** The pattern list reads: **XX or IK when the link carries identity** (the static key and credential rules above, specified by #1993), **NNpsk0 when it carries a PSK only** (`Noise_NNpsk0_25519_ChaChaPoly_SHA256` with an application-supplied pre-shared key, RFC-0033). All of them share one framing: RFC-0033's datagram types, nonce, replay window, key phase and counters, with each pattern taking its own handshake type codes. A Noise link that follows none of them is still not a conforming Tracer link.
 
 **9. Wire timing.** The wire part (the credential member of `:identity` and the Tracer over Noise binding) lands **before the v1.0 freeze**, through one RFC: an amendment of [RFC-0011](../spec/rfcs/0011-node-identity-facet.md) plus the binding. This ADR records the rulings; it does not change the spec.
@@ -81,3 +88,28 @@ CONTEXT.md is at its line cap, so the two terms this ADR introduces are defined 
 - The core stays crypto-free. The verifier code and its anchor store live in the integration module and cost nothing in a build that does not select it.
 - Trust ends by event, never by time: re-enrolment with a higher generation, or anchor removal.
 - Writing the RFC (Decision 9) is the next step. It must land before the v1.0 wire freeze, so it blocks publishing the protocol draft.
+
+## Amendment 2026-12-25 (RFC-0038)
+
+Maintainer-ruled 2026-12-25 with the acceptance of
+[RFC-0038](../spec/rfcs/0038-identity-credential-and-noise-identity-patterns.md) (its §16 Q13). It
+changes the description of the policy that ships, not the wire, and not core.
+
+- **Decision 4 stands, made concrete.** A grant credential carries a **role**, which the policy
+  returns as the subject token. The rights of that role stay in the receiving device's ACL. A
+  credential never carries rights.
+- **Decision 5: the anchor store is a set changed at run time.** A device may hold several anchors
+  (co-owners, an offline recovery key, an enrolled cloud node). An existing anchor adds one, and a
+  revocation removes one, by a signed envelope applied at run time. The anchor set and the peer list
+  are the policy module's own state, drawn from its own source, never core's. Removing an anchor
+  ends trust in what it vouched for, through the binding's `revoke` (RFC-0038 §6.10).
+- **Decision 7: one delegation level.** The shipped policy accepts at most one delegation: an anchor
+  vouches for an issuing key, which vouches for the leaf. That is what lets a device credential
+  chain to an offline root. There is still no path building, no CA store and no ASN.1. Each link is
+  one ed25519 signature over fixed fields.
+- **Naming.** The shipped policy is the **envelope verifier policy module**
+  ([#1995](https://github.com/avatarsd-llc/libtracer/issues/1995)). The anchored name of Decision 5
+  is one thing an envelope can carry. RFC-0038 Appendix B proposes the envelope format, and it is
+  informative.
+- **Out of band.** Verifying a key out of band (a label, a QR code, owner approval in an app) is the
+  application's concern. No such field, type or state enters the library.
