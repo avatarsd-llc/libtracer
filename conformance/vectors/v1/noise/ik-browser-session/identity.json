@@ -1,0 +1,36 @@
+{
+  "case": "noise/ik-browser-session",
+  "source": "RFC-0038 (draft) \u00a76, \u00a77, \u00a78; docs/spec/rfcs/0038-identity-credential-and-noise-identity-patterns.md",
+  "protocol_name": "Noise_IK_25519_ChaChaPoly_SHA256",
+  "inputs": {
+    "prologue": "547261636572206f766572204e6f697365207631",
+    "initiator_static_private": "a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf",
+    "responder_static_private": "c09c1cd72097760101ae219a64a71cd7d7af5146e44e427c6692245783e5f27a",
+    "initiator_ephemeral_private": "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+    "responder_ephemeral_private": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f",
+    "msg1_payload": "016f7061717565206772616e742068656c64206279207468652062726f77736572",
+    "msg2_payload": "02",
+    "frame_i2r": "0100040070696e67",
+    "frame_r2i": "0100040070616e67",
+    "transport_phase_decimal": "0"
+  },
+  "derived": {
+    "initiator_static_public": "605a725d2a4adfeeb1a29e17edd621c1b7593ee8cdbc44ac6c4ab6e2f805d23c",
+    "responder_static_public": "3de70cb2b9bb0bda3873d13e8a7cf4ea870dabeb296caa1dfce0a5f411c8d234",
+    "initiator_ephemeral_public": "358072d6365880d1aeea329adf9121383851ed21a28e3b75e965d0d2cd166254",
+    "responder_ephemeral_public": "79a631eede1bf9c98f12032cdeadd0e7a079398fc786b88cc846ec89af85a51a"
+  },
+  "outputs": {
+    "msg1": "20358072d6365880d1aeea329adf9121383851ed21a28e3b75e965d0d2cd1662547a4de2deae9e8f81a21efa9162a7635a6859d4ae74cf0bb2e4601be83bf6550585ec7367e9a4fc844e470e67c4b3614cf980554af32a0185e8baa5be5ae878fb738f4133ff93685176ac98f3e42c933f57d5b73214111d09404ccd87c376c47381",
+    "msg2": "2179a631eede1bf9c98f12032cdeadd0e7a079398fc786b88cc846ec89af85a51a182d1e6e26bb15d2e145fda5d706a4d67d",
+    "msg1_bytes_decimal": "130",
+    "msg2_bytes_decimal": "50",
+    "handshake_hash": "205da1805b82217ac07afdec642b1a390dcd9f6af4861390032d9d6b26df7153",
+    "k_i2r": "ff6129f11e9882d37004e7023971f869381e8c086b6d129bd303b0ceed459eec",
+    "k_r2i": "bff3882047db8b5c49fdb886c57cb76c97903e9267d334b0790f22cc3e2dfbb9",
+    "confirmation": "0400000000000000002602520d0bc7da48017a01e66230e0a8",
+    "datagram_i2r": "04010000000000000036a48fac5e777a5c8ffec138ce9c6b88b90073ffc4ec1764",
+    "acknowledgement": "0400000000000000006a0068e2da2af0bb2cc6a980650cd75d",
+    "datagram_r2i": "0401000000000000000e5fb8fb4269ec2d696fb4422ae725e0e87f962115cac552"
+  }
+}

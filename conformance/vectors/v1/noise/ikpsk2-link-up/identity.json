@@ -1,0 +1,39 @@
+{
+  "case": "noise/ikpsk2-link-up",
+  "source": "RFC-0038 (draft) \u00a76, \u00a77, \u00a78; docs/spec/rfcs/0038-identity-credential-and-noise-identity-patterns.md",
+  "protocol_name": "Noise_IKpsk2_25519_ChaChaPoly_SHA256",
+  "inputs": {
+    "prologue": "547261636572206f766572204e6f697365207631",
+    "initiator_static_private": "d837bddf3a71712960db96d3a4bdc43ea7d7ebb89680c0d374d27733cfe9bc4c",
+    "responder_static_private": "c09c1cd72097760101ae219a64a71cd7d7af5146e44e427c6692245783e5f27a",
+    "initiator_ephemeral_private": "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+    "responder_ephemeral_private": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f",
+    "psk": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "mac_label": "547261636572206f766572204e6f6973652076312066697273742d6d657373616765204d4143",
+    "msg1_counter_decimal": "4294967298",
+    "msg1_payload": "016f70617175652063726564656e7469616c206f66206465766963652041",
+    "msg2_payload": "02",
+    "frame_i2r": "0100040070696e67",
+    "frame_r2i": "0100040070616e67",
+    "transport_phase_decimal": "0"
+  },
+  "derived": {
+    "initiator_static_public": "e240f142b821efa128c8a1b1ee98c5c2d0d6186429edeedd3cccde89f7bf754a",
+    "responder_static_public": "3de70cb2b9bb0bda3873d13e8a7cf4ea870dabeb296caa1dfce0a5f411c8d234",
+    "initiator_ephemeral_public": "358072d6365880d1aeea329adf9121383851ed21a28e3b75e965d0d2cd166254",
+    "responder_ephemeral_public": "79a631eede1bf9c98f12032cdeadd0e7a079398fc786b88cc846ec89af85a51a"
+  },
+  "outputs": {
+    "msg1": "28358072d6365880d1aeea329adf9121383851ed21a28e3b75e965d0d2cd166254ffbc090dcb5604d435c941e9656551bb376c2933ba0138e670b53fe0591764c79dece8a46608bef22af4f9a24798c5990229d65b68c365ac5537037188c3cc858ba9a83cc20529985da16bda1bbb44bf3f0ee34a8e2364aded00a5f690b002000000010000002900002b89d43e106b7e23d94ce2ca92",
+    "msg2": "2979a631eede1bf9c98f12032cdeadd0e7a079398fc786b88cc846ec89af85a51a912c7a2a029be0b616af2c9bf4dd280e8b",
+    "msg1_bytes_decimal": "151",
+    "msg2_bytes_decimal": "50",
+    "handshake_hash": "89505a7bcc42d30994211c3f2bf35df168f5d88959b5479912ff6332c7e2f1d5",
+    "k_i2r": "c9640642b3e530d1d5dd95f314ff3f7db0f948af77717d24a0690b8e795ade7d",
+    "k_r2i": "82c026e025ae4e03f1dc9876580eae980a025d572b961bed9c91885e91a3bd7d",
+    "confirmation": "040000000000000000638fd091db4fc75645dc4f8cbe26943f",
+    "datagram_i2r": "040100000000000000e3326b350dd7340bd33ecc954513eddd85ca24182ce8eff6",
+    "acknowledgement": "0400000000000000008af8c49803308cfdf10417dc80b4a2df",
+    "datagram_r2i": "0401000000000000006412acf24101eb205afea645d598d428a54bd251dc169e10"
+  }
+}

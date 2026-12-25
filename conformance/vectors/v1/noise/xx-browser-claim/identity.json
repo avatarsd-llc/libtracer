@@ -1,0 +1,39 @@
+{
+  "case": "noise/xx-browser-claim",
+  "source": "RFC-0038 (draft) \u00a76, \u00a77, \u00a78; docs/spec/rfcs/0038-identity-credential-and-noise-identity-patterns.md",
+  "protocol_name": "Noise_XX_25519_ChaChaPoly_SHA256",
+  "inputs": {
+    "prologue": "547261636572206f766572204e6f697365207631",
+    "initiator_static_private": "a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf",
+    "responder_static_private": "c09c1cd72097760101ae219a64a71cd7d7af5146e44e427c6692245783e5f27a",
+    "initiator_ephemeral_private": "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+    "responder_ephemeral_private": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f",
+    "msg1_payload": "",
+    "msg2_payload": "026f70617175652063726564656e7469616c206f662064657669636520422c20776869636820746865206c696272617279206e6576657220706172736573",
+    "msg3_payload": "01",
+    "frame_i2r": "0100040070696e67",
+    "frame_r2i": "0100040070616e67",
+    "transport_phase_decimal": "0"
+  },
+  "derived": {
+    "initiator_static_public": "605a725d2a4adfeeb1a29e17edd621c1b7593ee8cdbc44ac6c4ab6e2f805d23c",
+    "responder_static_public": "3de70cb2b9bb0bda3873d13e8a7cf4ea870dabeb296caa1dfce0a5f411c8d234",
+    "initiator_ephemeral_public": "358072d6365880d1aeea329adf9121383851ed21a28e3b75e965d0d2cd166254",
+    "responder_ephemeral_public": "79a631eede1bf9c98f12032cdeadd0e7a079398fc786b88cc846ec89af85a51a"
+  },
+  "outputs": {
+    "msg1": "10358072d6365880d1aeea329adf9121383851ed21a28e3b75e965d0d2cd166254",
+    "msg2": "1179a631eede1bf9c98f12032cdeadd0e7a079398fc786b88cc846ec89af85a51a0c6f2f2f59df22ee676d569fcebed8d36db295d68fd77f54a3752d8d3f858326bc8cec6c607e2fa31fa7cdd42922add5344ce56bf78522d31df1ba6170d5b1e09eec2cbb05075400480a6ac9de38968ad35c9a9c7385d6a5d76c0e8ac1c1b2902fd18b6a2c233b2fd945d0d63affd9694fbeb56fe43659d1e57a445e563e",
+    "msg3": "12d53140660d0679b697ef13169154dfc6ce8b959fd864df2975cb7685451f3df13e3deb8570e4b6ec437ece01c6b82c99bb63975c91ae70c4a166e4d4c7830ffc2a",
+    "msg1_bytes_decimal": "33",
+    "msg2_bytes_decimal": "159",
+    "msg3_bytes_decimal": "66",
+    "handshake_hash": "7e953d2bf4f34d342070ae1e25679931758d29335ba6578002fa94c765469896",
+    "k_i2r": "468ee9e2e3e588d9af3496f5b0e6e78863f995dc46f9e629b9a928f729687f96",
+    "k_r2i": "007b81b839e1adaeaaf5b42f2603b9aa9dee5fae089d22bead3d3782e855bf33",
+    "confirmation": "040000000000000000eb1b2bc4365fd1934f2b0a0553b35d79",
+    "datagram_i2r": "040100000000000000780f40c4602bdb1734774fb4738af6c4ba51e00aae9524f9",
+    "acknowledgement": "040000000000000000f35655efe44502ad8cc84f7f41f3653d",
+    "datagram_r2i": "040100000000000000e33d8bda140a68acd178a52b8ef3488b5811b6c4258015d7"
+  }
+}
