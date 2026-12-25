@@ -18,3 +18,10 @@ CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
 # default for a server it never uses. Its CI compile coverage is the full_node job instead:
 # that example serves WebSocket, opts in to CONFIG_LIBTRACER_WS_SERVER and builds for all
 # four targets.
+
+# No udp or tcp link here (#3093): this app runs in process and dials nothing, so the link I/O
+# pool (CONFIG_LIBTRACER_LINK_IO_BYTES per compiled kind) takes none of its arena for them.
+CONFIG_LIBTRACER_TRANSPORT_UDP=n
+CONFIG_LIBTRACER_TRANSPORT_TCP=n
+# The WebSocket client stays on: this is the one image built for every matrix target that compiles it.
+CONFIG_LIBTRACER_WS_CLIENT=y

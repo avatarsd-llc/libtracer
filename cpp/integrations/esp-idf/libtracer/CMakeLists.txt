@@ -306,6 +306,59 @@ else()
 endif()
 math(EXPR LIBTRACER_THREAD_STACK_ARENA_BYTES
      "${LIBTRACER_THREAD_STACKS} * (${LIBTRACER_THREAD_STACK_BYTES} + 640)")
+# The link I/O pool (#3093): LINK_IO_BYTES for each link kind this build compiles, carved off
+# the front of the arena above. Same two-pass fallback, to the Kconfig default; the heap-rooted
+# opt-out binds 0, as it has no arena to carve from.
+if(DEFINED CONFIG_LIBTRACER_LINK_IO_BYTES)
+    set(LIBTRACER_LINK_IO_PER_KIND ${CONFIG_LIBTRACER_LINK_IO_BYTES})
+elseif(CONFIG_LIBTRACER_DEFAULT_ROOT_HEAP)
+    set(LIBTRACER_LINK_IO_PER_KIND 0)
+else()
+    set(LIBTRACER_LINK_IO_PER_KIND 2048)
+endif()
+set(LIBTRACER_LINK_IO_KINDS 0)
+foreach(kind TRANSPORT_UDP TRANSPORT_TCP WS_CLIENT WS_SERVER TRANSPORT_CAN)
+    if(CONFIG_LIBTRACER_${kind})
+        math(EXPR LIBTRACER_LINK_IO_KINDS "${LIBTRACER_LINK_IO_KINDS} + 1")
+    endif()
+endforeach()
+math(EXPR LIBTRACER_LINK_IO_BYTES "${LIBTRACER_LINK_IO_KINDS} * ${LIBTRACER_LINK_IO_PER_KIND}")
+# The WebSocket client's largest frame (#3093). A frame it sends is one masked copy in the pool;
+# one longer than a block is laid out in whole 2 KiB blocks (tr::net::kEgressBlockBytes, one
+# class, so long frames of any length reuse the same blocks), so an image that compiles the client
+# adds the blocks one frame of WS_CLIENT_MAX_FRAME takes. The first block holds 2,048 B less the
+# frame header (egress_frame_t, 8 + 4 pointers) and each further one 2,048 B less a chunk header
+# (egress_chunk_t, 2 pointers); egress.hpp asserts both sizes. The frame is the payload plus its
+# RFC 6455 client header: 2 B, 2 more from 126 B, 8 more past 65,535 B, then the 4 B mask. On a
+# 32-bit chip the default 4,056 B fills exactly two blocks (transport_ws.cpp asserts it).
+# Defined only on an image with the client; without one (or in the early pass) unbounded.
+if(DEFINED CONFIG_LIBTRACER_WS_CLIENT_MAX_FRAME)
+    set(LIBTRACER_WS_CLIENT_MAX_FRAME ${CONFIG_LIBTRACER_WS_CLIENT_MAX_FRAME})
+else()
+    set(LIBTRACER_WS_CLIENT_MAX_FRAME SIZE_MAX)
+endif()
+if(CONFIG_LIBTRACER_WS_CLIENT AND LIBTRACER_LINK_IO_PER_KIND GREATER 0)
+    if(CMAKE_SIZEOF_VOID_P)
+        set(LIBTRACER_WSC_PTR ${CMAKE_SIZEOF_VOID_P})
+    else()
+        set(LIBTRACER_WSC_PTR 4)
+    endif()
+    if(LIBTRACER_WS_CLIENT_MAX_FRAME LESS 126)
+        set(LIBTRACER_WSC_HEADER 6)
+    elseif(LIBTRACER_WS_CLIENT_MAX_FRAME LESS 65536)
+        set(LIBTRACER_WSC_HEADER 8)
+    else()
+        set(LIBTRACER_WSC_HEADER 14)
+    endif()
+    math(EXPR LIBTRACER_WSC_REST "${LIBTRACER_WS_CLIENT_MAX_FRAME} + ${LIBTRACER_WSC_HEADER} - (2048 - (8 + 4 * ${LIBTRACER_WSC_PTR}))")
+    set(LIBTRACER_WSC_BLOCKS 1)
+    while(LIBTRACER_WSC_REST GREATER 0)
+        math(EXPR LIBTRACER_WSC_BLOCKS "${LIBTRACER_WSC_BLOCKS} + 1")
+        math(EXPR LIBTRACER_WSC_REST "${LIBTRACER_WSC_REST} - (2048 - 2 * ${LIBTRACER_WSC_PTR})")
+    endwhile()
+    math(EXPR LIBTRACER_LINK_IO_BYTES
+         "${LIBTRACER_LINK_IO_BYTES} + ${LIBTRACER_WSC_BLOCKS} * 2048")
+endif()
 # The build-wide copy-or-share hint (#2226). The early pass falls back to the Kconfig default,
 # DEFAULT (follow the block source), like the link modules below.
 if(CONFIG_LIBTRACER_DEFAULT_SHARE_HINT_COPY)
@@ -520,6 +573,8 @@ struct esp_config_t : default_config_t {
     static constexpr bool kCxxExceptions = ${LIBTRACER_CXX_EXCEPTIONS};
     static constexpr std::size_t kParkEntries = ${LIBTRACER_PARK_ENTRIES};
     static constexpr std::size_t kThreadStackArenaBytes = ${LIBTRACER_THREAD_STACK_ARENA_BYTES};
+    static constexpr std::size_t kLinkIoBytes = ${LIBTRACER_LINK_IO_BYTES};
+    static constexpr std::size_t kWsClientMaxFrame = ${LIBTRACER_WS_CLIENT_MAX_FRAME};
     static constexpr share_hint_t kDefaultShareHint = share_hint_t::${LIBTRACER_DEFAULT_SHARE_HINT};
 ${LIBTRACER_SLOT_BINDING}${LIBTRACER_SYNC_BINDING}${LIBTRACER_FRAME_OBSERVER_BINDING}};
 

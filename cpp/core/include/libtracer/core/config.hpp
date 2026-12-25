@@ -596,6 +596,29 @@ struct default_config_t {
     static constexpr std::size_t kThreadStackArenaBytes = 0;
 
     /**
+     * @brief Bytes of the static arena (@ref kArenaBytes) set aside as the LINK I/O pool behind
+     *        `tr::mem::io_source()` (#3093); 0 = none.
+     *
+     * `tr::mem::io_source()` is the default of every link's `link_memory_t::io` and of
+     * `transport_t::egress_source()`: the per-send blocks a link draws while a frame is in
+     * flight (a waiting frame's head block, a lane's ring, a gather table's overflow, a masked
+     * or sealed copy). A nonzero value carves that many bytes off the front of the arena into a
+     * recycling pool of its own, power-of-two classes from 64 B, so a burst of sends can never
+     * starve the value, table and net sub-pools, and the reverse. The arena keeps its size; the
+     * root gets the rest. A refused draw drops that one frame, counted in the link's
+     * `dropped_tx`, and the pool's `stats()` counts the refusal. At 0, `io_source()` is
+     * `tr::mem::net_source()`.
+     *
+     * Not read where @ref kSlabPool is `true` or @ref kArenaBytes is 0. Must leave the arena at
+     * least its smallest size class.
+     *
+     * The ESP-IDF component derives it from the link kinds the build compiles
+     * (`CONFIG_LIBTRACER_LINK_IO_BYTES` per kind). Override fragment:
+     * `static constexpr std::size_t kLinkIoBytes = 4096;`.
+     */
+    static constexpr std::size_t kLinkIoBytes = 0;
+
+    /**
      * @brief The slab the host slab pool draws for a class, in bytes: the smallest unit it asks
      *        the root for (#1777). A power of two.
      *
@@ -1185,6 +1208,22 @@ struct default_config_t {
     static constexpr std::size_t kWsPendingMaxMessage = 4096;
 
     /**
+     * @brief The largest frame a WebSocket client sends, in payload bytes (#3093); a larger
+     *        one is refused, counted in the link's `dropped_tx`, and nothing is drawn for it.
+     *
+     * A client frame is masked (RFC 6455 §5.1), so it is one copy of the whole frame drawn from
+     * the link's `memory.io` while it is in flight. On a chip that is the link I/O pool, and the
+     * ESP-IDF component adds the whole 2 KiB blocks one frame of this size takes to the pool on an
+     * image that compiles the
+     * client (`CONFIG_LIBTRACER_WS_CLIENT_MAX_FRAME`, default 4056). It sends nothing on the
+     * wire and changes no receive cap.
+     *
+     * **Default: unbounded**, so a host build sends what it did before. Override fragment:
+     * `static constexpr std::size_t kWsClientMaxFrame = 16384;`
+     */
+    static constexpr std::size_t kWsClientMaxFrame = SIZE_MAX;
+
+    /**
      * @brief How long a WebSocket server session may stay pending (owing its handshake or its
      *        credential), in the units of the `now` the application passes to `sweep`.
      *
@@ -1661,12 +1700,19 @@ inline constexpr std::size_t kSlabClassCap = tr::graph::config_t::kSlabClassCap;
 inline constexpr std::size_t kArenaBytes = tr::graph::config_t::kArenaBytes;
 /** @brief @ref tr::graph::default_config_t::kThreadStackArenaBytes for this build (#2288). */
 inline constexpr std::size_t kThreadStackArenaBytes = tr::graph::config_t::kThreadStackArenaBytes;
+/** @brief @ref tr::graph::default_config_t::kLinkIoBytes for this build (#3093). */
+inline constexpr std::size_t kLinkIoBytes = tr::graph::config_t::kLinkIoBytes;
 /**
  * @brief Whether this build's default root is the platform heap (#2090): `kSlabPool` is
  *        `false` and `kArenaBytes` is 0, so no static arena is compiled and
  *        `tr::mem::default_root()` is `tr::mem::heap_source()`.
  */
 inline constexpr bool kHeapRoot = !kSlabPool && kArenaBytes == 0;
+/**
+ * @brief The bytes of the link I/O pool behind `tr::mem::io_source()` on this build (#3093):
+ *        `kLinkIoBytes` on a static-arena build, 0 on a host or heap-rooted one, which has none.
+ */
+inline constexpr std::size_t kLinkIoPoolBytes = !kSlabPool && !kHeapRoot ? kLinkIoBytes : 0;
 /** @brief @ref tr::graph::default_config_t::kRxMaxSegment for this build. */
 inline constexpr std::size_t kRxMaxSegment = tr::graph::config_t::kRxMaxSegment;
 static_assert(kRxMaxSegment != 0, "kRxMaxSegment 0 would refuse every received frame");
@@ -1740,6 +1786,10 @@ inline constexpr bool kAllowInsecureTls = tr::graph::config_t::kAllowInsecureTls
  * which carries the rationale. Its one consumer is `ws_server_transport_t`.
  */
 inline constexpr std::size_t kWsPendingMaxMessage = tr::graph::config_t::kWsPendingMaxMessage;
+
+/** @brief @ref tr::graph::default_config_t::kWsClientMaxFrame for this build (#3093); its one
+ *         consumer is `ws_client_transport_t`. */
+inline constexpr std::size_t kWsClientMaxFrame = tr::graph::config_t::kWsClientMaxFrame;
 
 /**
  * @brief How long a WebSocket server session may stay pending, in the units of the `now` the

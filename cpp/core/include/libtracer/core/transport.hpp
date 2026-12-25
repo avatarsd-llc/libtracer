@@ -477,12 +477,13 @@ struct link_memory_t {
      * @brief The link's EGRESS store (ADR-0079, #873): the per-frame scratch a kind draws
      *        while one outbound frame is in flight — `ws_client_transport_t`'s masked-frame copy
      *        and the base class's gather temporary. A kind with no such draw ignores it.
-     *        Default: the process net sub-pool (#1777), not null. So a node-wide default
+     *        Default: `mem::io_source()`, not null: on a chip a bounded pool sized at build
+     *        time, elsewhere the process net sub-pool (#3093). So a node-wide default
      *        (`transport_vertex_t`'s `link_memory`, #2574) that leaves this out puts every
-     *        built-in link's egress store on the net pool instead of the vertex's
+     *        built-in link's egress store on that source instead of the vertex's
      *        `egress_src`; write `.io = nullptr` to keep `egress_src` (#2612).
      */
-    mem::block_source_t* io = &mem::net_source();
+    mem::block_source_t* io = &mem::io_source();
 
     /**
      * @brief The link's connection-STATE store (#1780): what a kind holds for as long as a
@@ -509,9 +510,9 @@ struct link_memory_t {
      */
     mem::block_source_t* stack = &mem::stack_source();
 
-    /** @brief @ref io, or the process net sub-pool when a config left it null. */
+    /** @brief @ref io, or `mem::io_source()` when a config left it null. */
     [[nodiscard]] mem::block_source_t& io_or_default() const noexcept {
-        return io != nullptr ? *io : mem::net_source();
+        return io != nullptr ? *io : mem::io_source();
     }
     /** @brief @ref state, or the process net sub-pool when a config left it null. */
     [[nodiscard]] mem::block_source_t& state_or_default() const noexcept {
@@ -1067,8 +1068,8 @@ class transport_t {
      * store and the egress path is bounded by it, with exhaustion answered the way it
      * already is — the frame is DROPPED and counted, never truncated and never `abort()`.
      *
-     * The default is the process net sub-pool (#1777): unbounded, as a link nothing was wired
-     * into always was.
+     * The default is `mem::io_source()` (#3093): on a chip a bounded pool sized at build time,
+     * apart from the value and table pools; on a host the process net sub-pool.
      */
     [[nodiscard]] mem::block_source_t& egress_source() const noexcept { return *egress_src_; }
 
@@ -1552,7 +1553,7 @@ class transport_t {
     /** @brief The injected egress store — see @ref egress_source. Not atomic: it is wired
      *         once during bring-up, before any thread can send on this link, exactly as the
      *         receiver slots are. */
-    mem::block_source_t* egress_src_ = &mem::net_source();
+    mem::block_source_t* egress_src_ = &mem::io_source();
 
    public:
     /**

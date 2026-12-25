@@ -69,6 +69,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -205,12 +206,69 @@ class more_follows_t {
     bool was_;                                     /**< @brief The hint this scope found. */
 };
 
+static_assert(mem::kLinkIoPoolBytes == 0 || mem::kLinkIoPoolBytes >= 256,
+              "a link I/O pool holds at least 256 bytes (kLinkIoBytes, "
+              "CONFIG_LIBTRACER_LINK_IO_BYTES x the compiled link kinds), or is 0");
+
+/**
+ * @brief The block a long copied part is laid out in, on a build with a link I/O pool
+ *        (`mem::kLinkIoPoolBytes`, #3093): the pool's largest class, up to 2 KiB.
+ *
+ * Elsewhere it is unbounded and @ref kEgressChunked is false, so every frame is one block of its
+ * own size and nothing here costs a host build a byte or a branch.
+ */
+inline constexpr std::size_t kEgressBlockBytes =
+    mem::kLinkIoPoolBytes == 0 ? SIZE_MAX
+                               : std::min(std::size_t{2048}, std::bit_floor(mem::kLinkIoPoolBytes));
+
+/** @brief Whether this build lays a long copied part out in a chain of @ref kEgressBlockBytes
+ *         blocks (@ref egress_frame_t::make_chunked): only where a link I/O pool bounds them. */
+inline constexpr bool kEgressChunked = kEgressBlockBytes != SIZE_MAX;
+
+namespace detail {
+
+/** @brief A further block of a frame's copied part (`egress_frame_t::make_chunked`, #3093):
+ *         this header, then @ref len bytes. */
+struct egress_chunk_t {
+    egress_chunk_t* next; /**< @brief The next block, or null. */
+    std::size_t len;      /**< @brief Copied bytes after this header. */
+    /** @brief The copied bytes. */
+    [[nodiscard]] std::byte* data() noexcept { return reinterpret_cast<std::byte*>(this + 1); }
+    /** @brief The copied bytes. */
+    [[nodiscard]] const std::byte* data() const noexcept {
+        return reinterpret_cast<const std::byte*>(this + 1);
+    }
+};
+
+/** @brief A frame's chain of further blocks: its first block, or null. */
+template <bool kOn>
+struct egress_chain_t {
+    egress_chunk_t* first = nullptr; /**< @brief The first further block, or null. */
+    /** @brief The first further block, or null. */
+    [[nodiscard]] egress_chunk_t* get() const noexcept { return first; }
+    /** @brief Where the first further block is linked. */
+    [[nodiscard]] egress_chunk_t** slot() noexcept { return &first; }
+};
+
+/** @brief A build without chained frames: no member, and never a further block. */
+template <>
+struct egress_chain_t<false> {
+    /** @brief Never a further block. */
+    [[nodiscard]] static constexpr egress_chunk_t* get() noexcept { return nullptr; }
+    /** @brief Nowhere to link one; never called on such a build. */
+    [[nodiscard]] static constexpr egress_chunk_t** slot() noexcept { return nullptr; }
+};
+
+}  // namespace detail
+
 /**
  * @brief One outbound frame, built once and shared by every peer it reaches.
  *
- * One block from the link's egress source: this header, then the copied head bytes. A frame
- * that ends with a published value keeps it by reference and its bytes follow the head on
- * the wire. The last @ref release returns the block to the source it came from, on whatever
+ * One block from the link's egress source: this header, then the copied head bytes. On a build
+ * with @ref kEgressChunked, a frame @ref make_chunked builds that does not fit one block is a
+ * chain of whole @ref kEgressBlockBytes blocks from the same source, written in one gather. A
+ * frame that ends with a published value keeps it by reference and its bytes follow the copied part
+ * on the wire. The last @ref release returns every block to the source it came from, on whatever
  * thread drops it.
  */
 class egress_frame_t {
@@ -246,6 +304,59 @@ class egress_frame_t {
         return f;
     }
 
+    /**
+     * @brief Draw a frame of @p bytes copied bytes and let @p fill write them, part by part.
+     *
+     * A frame that fits one @ref kEgressBlockBytes block is one block of its own size, @ref make
+     * with one call to @p fill, from the pool's power-of-two classes, so a burst of small frames
+     * costs small blocks. On a build with @ref kEgressChunked a longer one is a chain of whole
+     * @ref kEgressBlockBytes blocks, the pool's largest class, so long frames of any length
+     * recycle the same blocks and strand none in another class (#3093).
+     *
+     * @param src   The link's egress source.
+     * @param bytes The copied part's length. The first call to @p fill gets at least its first
+     *              64 bytes, so a header that short is never split.
+     * @param fill  Writes the copied bytes `[at, at + out.size())` into `out`, given `(out, at)`.
+     * @return The frame with one reference, or null when @p src refused any of its blocks
+     *         (every block it had drawn goes back).
+     */
+    [[nodiscard]] static egress_frame_t* make_chunked(
+        mem::block_source_t& src, std::size_t bytes,
+        function_ref_t<void(std::span<std::byte>, std::size_t)> fill) noexcept {
+        if constexpr (kEgressChunked) {
+            if (bytes > kEgressBlockBytes - sizeof(egress_frame_t)) {
+                static_assert(kEgressBlockBytes >= sizeof(egress_frame_t) + 64 &&
+                                  kEgressBlockBytes >= sizeof(detail::egress_chunk_t) + 64,
+                              "a block holds its header and at least 64 copied bytes");
+                void* mem = src.try_alloc(kEgressBlockBytes, alignof(egress_frame_t));
+                if (mem == nullptr) return nullptr;
+                auto* const f = new (mem) egress_frame_t(src, kEgressBlockBytes);
+                const std::size_t first = kEgressBlockBytes - sizeof(egress_frame_t);
+                f->head_len_ = static_cast<std::uint32_t>(first);
+                fill(std::span<std::byte>(f->head_data(), first), 0);
+                detail::egress_chunk_t** tail = f->chunks_.slot();
+                for (std::size_t at = first; at < bytes;) {
+                    mem = src.try_alloc(kEgressBlockBytes, alignof(detail::egress_chunk_t));
+                    if (mem == nullptr) {
+                        release(f);
+                        return nullptr;
+                    }
+                    const std::size_t len =
+                        std::min(bytes - at, kEgressBlockBytes - sizeof(detail::egress_chunk_t));
+                    *tail = new (mem) detail::egress_chunk_t{nullptr, len};
+                    fill(std::span<std::byte>((*tail)->data(), len), at);
+                    tail = &(*tail)->next;
+                    at += len;
+                }
+                return f;
+            }
+        }
+        return make(src, bytes, [&](std::span<std::byte> out) {
+            fill(out, 0);
+            return out.size();
+        });
+    }
+
     /** @brief Draw a frame whose copied part is @p spans, in order, then @p value if any. */
     [[nodiscard]] static egress_frame_t* make(mem::block_source_t& src,
                                               std::span<const std::span<const std::byte>> spans,
@@ -273,6 +384,13 @@ class egress_frame_t {
         if (f == nullptr || f->refs_.fetch_sub(1, std::memory_order_acq_rel) != 1) return;
         mem::block_source_t* const src = f->src_;
         const std::size_t bytes = f->block_bytes_;
+        if constexpr (kEgressChunked) {
+            for (detail::egress_chunk_t* c = f->chunks_.get(); c != nullptr;) {
+                detail::egress_chunk_t* const next = c->next;
+                src->release(c, kEgressBlockBytes, alignof(detail::egress_chunk_t));
+                c = next;
+            }
+        }
         f->~egress_frame_t();
         src->release(f, bytes, alignof(egress_frame_t));
     }
@@ -285,11 +403,19 @@ class egress_frame_t {
     [[nodiscard]] const graph::value_t* value() const noexcept { return value_.get(); }
     /** @brief The frame's whole length on the wire. */
     [[nodiscard]] std::size_t size() const noexcept {
-        return head_len_ + (value_ ? value_->total_length() : 0);
+        std::size_t n = head_len_ + (value_ ? value_->total_length() : 0);
+        if constexpr (kEgressChunked)
+            for (const detail::egress_chunk_t* c = chunks_.get(); c != nullptr; c = c->next)
+                n += c->len;
+        return n;
     }
-    /** @brief Spans the frame is written from: the head, then one per value link. */
+    /** @brief Spans the frame is written from: the head, one per further copied block, then
+     *         one per value link. */
     [[nodiscard]] std::size_t span_count() const noexcept {
-        return 1 + (value_ ? value_->link_count() : 0);
+        std::size_t n = 1 + (value_ ? value_->link_count() : 0);
+        if constexpr (kEgressChunked)
+            for (const detail::egress_chunk_t* c = chunks_.get(); c != nullptr; c = c->next) ++n;
+        return n;
     }
 
     /**
@@ -317,6 +443,9 @@ class egress_frame_t {
             off = 0;
         };
         put(head());
+        if constexpr (kEgressChunked)
+            for (const detail::egress_chunk_t* c = chunks_.get(); c != nullptr; c = c->next)
+                put({c->data(), c->len});
         if (value_)
             for (const view::view_t& l : value_->links()) put(l.bytes());
         return n;
@@ -337,7 +466,19 @@ class egress_frame_t {
     mem::block_source_t* src_;           /**< @brief Where the block goes back to. */
     std::size_t block_bytes_;            /**< @brief The block's size, for the sized release. */
     graph::value_ref_t value_;           /**< @brief The kept payload, or empty. */
+    /** @brief Further copied blocks, in order (@ref make_chunked); no member at all on a build
+     *         without @ref kEgressChunked. */
+    [[no_unique_address]] detail::egress_chain_t<kEgressChunked> chunks_{};
 };
+
+// The frame header: on a build without kEgressChunked (a host) the size it had before #3093,
+// 8 B + 3 pointers, so a host frame carries nothing for the chain; with it, one pointer more.
+// The ESP-IDF component sizes the WebSocket client's pool share from the chained header and the
+// chunk header (cpp/integrations/esp-idf/libtracer/CMakeLists.txt, #3093): keep them in step.
+static_assert(sizeof(egress_frame_t) == 8 + (kEgressChunked ? 4 : 3) * sizeof(void*),
+              "the frame header is 8 B + 3 pointers, plus the chain's pointer where chained");
+static_assert(sizeof(detail::egress_chunk_t) == 2 * sizeof(void*),
+              "the ESP-IDF pool derivation assumes a 2-pointer chunk header");
 
 /** @brief How one write turn on one frame ended — the link's write callback answers this. */
 struct egress_step_t {

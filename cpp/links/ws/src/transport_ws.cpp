@@ -775,16 +775,14 @@ ws_client_transport_t::ws_client_transport_t(std::string_view host, std::uint16_
     // Every masked frame this link sends is egress store (#1661, #2267): drawn from
     // `memory.io` per send, not from the process heap, and never kept past its write. The
     // egress opens below, with the upgrade request as its first frame.
-    : stream_endpoint_t(config.memory.io != nullptr ? *config.memory.io : mem::net_source(), false,
-                        config.wait),
+    : stream_endpoint_t(config.memory.io_or_default(), false, config.wait),
       backend_(config.memory.rx),
       recv_stack_(config.recv_stack),
       stack_src_(&config.memory.stack_or_default()) {
-    mem::block_source_t* const egress_src = config.memory.io;
     // Wire the BASE's egress store to the same one, before anything can send: the gather
     // temporary of `transport_t::send(iov)` and this class's masked frames are then one
     // store, not two. First statement on purpose, before anything can send.
-    if (egress_src != nullptr) set_egress_source(*egress_src);
+    set_egress_source(config.memory.io_or_default());
     max_frame_ = length_prefix_framer_t::configured_cap(config.max_frame);  // tighten-only (#1035)
     // One home for the resolution, shared with the accept side (#934): a dialled server is
     // no more trusted with our pre-auth memory than a peer that dialled us.
@@ -911,25 +909,45 @@ void ws_client_transport_t::send(std::span<const std::span<const std::byte>> hea
     send_masked(std::span<const std::span<const std::byte>>(parts.data(), n), lane);
 }
 
+// The ESP-IDF default client bound, CONFIG_LIBTRACER_WS_CLIENT_MAX_FRAME = 4056 (#3093), is the
+// largest payload whose masked frame fills exactly two 2 KiB blocks on a 32-bit chip, the
+// share its CMake derivation gives it.
+static_assert(!kEgressChunked || kEgressBlockBytes != 2048 || sizeof(void*) != 4 ||
+                  (ws::detail::client_frame_bytes(4056) <= 2 * kEgressBlockBytes -
+                                                               sizeof(egress_frame_t) -
+                                                               sizeof(detail::egress_chunk_t) &&
+                   ws::detail::client_frame_bytes(4057) > 2 * kEgressBlockBytes -
+                                                              sizeof(egress_frame_t) -
+                                                              sizeof(detail::egress_chunk_t)),
+              "4056 is the largest client payload that fills exactly two blocks");
+
 void ws_client_transport_t::send_masked(std::span<const std::span<const std::byte>> frame,
                                         const graph::delivery_lane_t& lane) {
     // One MASKED record per frame, through the link's egress (ADR-0087 §2). A client frame
     // MUST be masked (RFC 6455 §5.1), so unlike every server-side send this one cannot gather
     // the caller's bytes by reference: its wire bytes are written once, gathered and masked in
     // ONE pass (`ws::detail::mask_copy`, #2145), into the one frame `once` draws from the
-    // link's own egress source (#2267). The idle writer writes that frame and lets it go; a
-    // write the socket holds keeps the SAME frame on the wire, never a second masked copy; a
-    // publisher that arrives while a write is in flight shares it. So the link keeps no
-    // buffer between sends, and exhaustion drops the frame (#848, #932) instead of aborting
-    // under -fno-exceptions. The writer never waits (#2252).
+    // link's own egress source (#2267), in as many blocks as that source's classes need. The idle
+    // writer writes that frame and lets it go; a write the socket holds keeps the SAME frame on the
+    // wire, never a second masked copy; a publisher that arrives while a write is in flight shares
+    // it. So the link keeps no buffer between sends, and exhaustion drops the frame (#848, #932)
+    // instead of aborting under -fno-exceptions. The writer never waits (#2252).
     const std::uint32_t epoch = epoch_.of(0);  // before anything is drawn
     const std::uint32_t key = next_mask_key();
     std::size_t len = 0;
     for (const std::span<const std::byte>& part : frame) len += part.size();
+    // Over the build's client frame bound (#3093) => refused, counted, nothing drawn.
+    if (len > kWsClientMaxFrame) {
+        drops_.count_dropped_tx();
+        return;
+    }
+    // On a chip's link I/O pool a frame longer than one block is laid out in whole blocks of one
+    // class (#3093) and gathered as one write; one that fits is one block of its own class.
     egress_once_t once([&] {
-        return egress_frame_t::make(
-            *io_src_, ws::detail::client_frame_bytes(len), [&](std::span<std::byte> out) {
-                return ws::detail::put_client_frame(out, ws::opcode_t::BINARY, frame, key, true);
+        return egress_frame_t::make_chunked(
+            *io_src_, ws::detail::client_frame_bytes(len),
+            [&](std::span<std::byte> out, std::size_t at) {
+                ws::detail::put_client_frame_at(out, at, ws::opcode_t::BINARY, frame, key, true);
             });
     });
     egress_send(

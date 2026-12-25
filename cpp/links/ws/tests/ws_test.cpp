@@ -81,7 +81,8 @@ std::string str_of(std::span<const std::byte> b) {
                                                          std::span<const std::byte> payload,
                                                          std::uint32_t mask_key) {
     std::vector<std::byte> out(tr::net::ws::detail::client_frame_bytes(payload.size()));
-    tr::net::ws::detail::put_client_frame(out, op, payload, mask_key, /*fin=*/true);
+    const std::span<const std::byte> one[1] = {payload};
+    tr::net::ws::detail::put_client_frame_at(out, 0, op, one, mask_key, /*fin=*/true);
     return out;
 }
 
@@ -140,7 +141,7 @@ int main() {
         const std::vector<std::byte> want =
             bytes_of({0x81, 0x85, 0x37, 0xfa, 0x21, 0x3d, 0x7f, 0x9f, 0x4d, 0x51, 0x58});
         check(client_frame_ref(opcode_t::TEXT, hello, 0x37FA213Du) == want,
-              "  put_client_frame(TEXT, \"Hello\", 0x37FA213D) == the §5.7 bytes");
+              "  put_client_frame_at(TEXT, \"Hello\", 0x37FA213D) == the §5.7 bytes");
         std::array<std::byte, kMaxClientControlFrame> ctl{};
         const std::size_t n = encode_client_control(ctl, opcode_t::PING, hello, 0x37FA213Du);
         check(n == 11 &&
@@ -331,9 +332,9 @@ int main() {
                     const std::array<std::span<const std::byte>, 3> parts{
                         whole.first(a), whole.subspan(a, b - a), whole.subspan(b)};
                     std::vector<std::byte> got(detail::client_frame_bytes(len));
-                    const std::size_t n = tr::net::ws::detail::put_client_frame(
-                        got, opcode_t::BINARY, parts, kKey, true);
-                    all_equal = all_equal && n == got.size() && got == want;
+                    tr::net::ws::detail::put_client_frame_at(got, 0, opcode_t::BINARY, parts,
+                                                             kKey, true);
+                    all_equal = all_equal && got == want;
                 }
             }
         }
@@ -363,5 +364,24 @@ int main() {
         check(all_ok, "masked 1000-byte frame decodes at every buffer offset mod 8");
     }
 
+    // #3093: a masked client frame written in parts (one per egress block) is byte-for-byte
+    // the frame written whole, for a payload gathered from several spans: every part masks at
+    // its own key phase.
+    {
+        std::vector<std::byte> a(70), b(1), c(229);
+        for (std::size_t i = 0; i < a.size(); ++i) a[i] = static_cast<std::byte>(i * 7u);
+        b[0] = std::byte{0xA5};
+        for (std::size_t i = 0; i < c.size(); ++i) c[i] = static_cast<std::byte>(i * 13u + 1u);
+        const std::span<const std::byte> parts[3] = {a, b, c};
+        const std::size_t total = detail::client_frame_bytes(a.size() + b.size() + c.size());
+        std::vector<std::byte> whole(total), split(total);
+        detail::put_client_frame_at(whole, 0, opcode_t::BINARY, parts, 0x37FA213Du, true);
+        for (std::size_t at = 0; at < total; at += 37) {
+            const std::size_t n = std::min<std::size_t>(37, total - at);
+            detail::put_client_frame_at(std::span<std::byte>(split).subspan(at, n), at,
+                                        opcode_t::BINARY, parts, 0x37FA213Du, true);
+        }
+        check(split == whole, "put_client_frame_at: a frame written in parts equals it whole");
+    }
     return tr::testing::summary("ws");
 }

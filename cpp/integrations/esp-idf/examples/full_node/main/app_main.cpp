@@ -477,9 +477,12 @@ struct device_node_t {
     tr::net::wait_module_t wait;
     /**
      * @brief Owns the config-created sockets, every one of them on @ref wait ; declared after
-     *        the router/graph they feed.
+     *        the router/graph they feed. No egress source is named, so each link draws its
+     *        per-send blocks from its own default, the link I/O pool (`tr::mem::io_source()`,
+     *        CONFIG_LIBTRACER_LINK_IO_BYTES per compiled link kind), as the WebSocket server
+     *        below does.
      */
-    transport_vertex_t net{graph, router, "/net", &rx_pool, &tr::mem::net_source(), nullptr, &wait};
+    transport_vertex_t net{graph, router, "/net", &rx_pool, nullptr, nullptr, &wait};
 
 #if defined(CONFIG_LIBTRACER_WS_SERVER)
     /** @brief The node's HTTP routes and their per-connection state. */
@@ -785,6 +788,16 @@ extern "C" void app_main(void) {
     const int stack_failures = tr::mem::kThreadStackArenaBytes != 0 && stacks.refused != 0 ? 1 : 0;
     if (stack_failures != 0) std::printf("FAIL: a library thread's stack was refused\n");
     failures += stack_failures;
+    // The link I/O pool's census (#3093): every per-send block the node's links drew. On an
+    // arena build with CONFIG_LIBTRACER_LINK_IO_BYTES set it is a pool of its own, and a refusal
+    // there is a frame that was dropped, so it fails the self-proof. Elsewhere the source is the
+    // net sub-pool, whose census also counts other refusals, so it is only printed.
+    const tr::mem::source_stats_t io = tr::mem::io_source().stats();
+    std::printf("link io: %u B peak of %u, %u refused\n", static_cast<unsigned>(io.peak),
+                static_cast<unsigned>(tr::mem::kLinkIoBytes), static_cast<unsigned>(io.refused));
+    const int io_failures = tr::mem::kLinkIoBytes != 0 && io.refused != 0 ? 1 : 0;
+    if (io_failures != 0) std::printf("FAIL: the link I/O pool refused a block\n");
+    failures += io_failures;
     std::printf("full_node self-proof: %s (%d failure%s)\n", failures == 0 ? "OK" : "FAILED",
                 failures, failures == 1 ? "" : "s");
 

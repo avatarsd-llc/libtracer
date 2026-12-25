@@ -31,3 +31,8 @@ CONFIG_LIBTRACER_NOISE_CRYPTO_PSA=y
 CONFIG_LWIP_TCPIP_CORE_LOCKING=y
 CONFIG_LWIP_TCPIP_CORE_LOCKING_INPUT=y
 CONFIG_LWIP_NETIF_LOOPBACK=y
+
+# The link kinds this bench uses (#3093): UDP alone, under the Noise arm. TCP and the WebSocket
+# client are off, so the link I/O pool holds UDP's share and takes no more of the arena.
+CONFIG_LIBTRACER_TRANSPORT_TCP=n
+CONFIG_LIBTRACER_WS_CLIENT=n
