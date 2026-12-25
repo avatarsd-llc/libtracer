@@ -83,14 +83,8 @@ struct seg_reader_t {
      * segment being compared right now, and the resolved bus PEER name, which is referenced
      * right through `gather` and so must outlive every later read. Two slots, not W: the
      * stack cost of this reader no longer moves when a mount gets wider.
-     *
-     * A span source holds every segment in one piece, so it stitches nothing and carries
-     * no slots (#2342): its reader is the cursor reference alone. On esp32c6 that took the span
-     * tier's frame from 592 to 496 B, on both the borrowed and the one-link owning receive
-     * paths.
      */
-    static constexpr bool kStitches = !std::is_same_v<Cursor, wire::grammar::span_cursor_t>;
-    std::array<std::byte, kStitches ? graph::kMaxSegmentBytes * 2 : 0> scratch;
+    std::array<std::byte, graph::kMaxSegmentBytes * 2> scratch;
 
     /**
      * @brief Segment `[off, len)` as a view INTO THE SOURCE, or empty if that is impossible.
@@ -122,9 +116,8 @@ struct seg_reader_t {
         // The contiguous fast path IS `in_place` — this used to restate its span scan
         // byte for byte (#888). Past the length guard above, `in_place` can only come back
         // empty because the segment does not sit in one span, which is precisely the case
-        // the stitch slot below exists for, so delegating changes no answer. A span source
-        // has no such case: its empty answer is final, and it has no slot to stitch into.
-        if (const std::string_view v = in_place(off, len); !v.empty() || !kStitches) return v;
+        // the stitch slot below exists for, so delegating changes no answer.
+        if (const std::string_view v = in_place(off, len); !v.empty()) return v;
         std::size_t w = slot * graph::kMaxSegmentBytes;
         const std::size_t base = w;
         cur.for_each_span(off, len, [&](std::span<const std::byte> s) {
