@@ -52,9 +52,8 @@ runtime does not re-encode it and adds no envelope. For a subscriber on vertex `
 - `delivery_scope` is a reserved key. No implementation reads it.
 - There is no `ON_CHANGE` byte diff, and no rate or interval throttle.
 - `batch_count` and `batch_window_ns` are retired. They are carried verbatim and read by nothing.
-- The `delivery_class` bits are decoded but not honoured: whatever class a subscriber asks for,
-  delivery follows the roles of the vertices on each side of the edge
-  ([05 §`0x04`](05-protocol-tlvs.md), "Bits 6–7 are DECODED, not yet honoured").
+- A subscription carries no delivery class: delivery follows the roles of the vertices on each
+  side of the edge ([05 §`0x04`](05-protocol-tlvs.md), "Bits 6–7 are reserved").
 - Per-element delivery is the subject of
   [RFC-0017](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0017-element-addressing-value-plane-index.md),
   which is a **draft** that nothing implements.

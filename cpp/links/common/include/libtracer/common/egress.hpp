@@ -19,8 +19,7 @@
  * A send names the lane it rides (@ref tr::graph::delivery_lane_t): the subscription edge it
  * comes from, and the shape the local vertex declared when the edge was admitted — its
  * retention depth and its §4.4 arm. Each peer (@ref tr::net::egress_peer_t) holds the frame on
- * the wire and, behind it, one ring per lane with frames waiting. Nothing else picks the shape,
- * and the `delivery_class` bits are never read here.
+ * the wire and, behind it, one ring per lane with frames waiting. Nothing else picks the shape.
  *
  * - **Depth 1 is a SAMPLE.** A newer frame overwrites the one waiting, so the newest frame
  *   wins and a slow peer holds one reference per vertex, not a queue. It is the degenerate

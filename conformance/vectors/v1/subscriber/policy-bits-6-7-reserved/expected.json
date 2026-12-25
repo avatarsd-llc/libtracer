@@ -1,0 +1,12 @@
+{
+  "name": "policy-bits-6-7-reserved",
+  "category": "subscriber",
+  "hex": "044028000600070006636C69656E740B40190002000F0064656C69766572795F706F6C69637901000200C000",
+  "total_bytes": 44,
+  "decoded": {
+    "type": "0x04 SUBSCRIBER",
+    "structured": true,
+    "meaning": "SUBSCRIBER{ PATH{ NAME \"client\" }, SETTINGS{ NAME \"delivery_policy\" VALUE u16=0x00C0 } } — only bits 6–7 set: reserved since RFC-0025 Amendment 7, so they MUST be ignored, never rejected; reliability=0, priority=0, durability_request=0",
+    "note": "an implementation that rejects the word, or reads bits 6–7 as any field, fails this vector; the record reads back from :subscribers[N] with the bits as written"
+  }
+}

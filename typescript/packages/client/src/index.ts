@@ -39,9 +39,6 @@ export {
   PAIR_ESCAPE_KIND,
   learnedChain,
   DELIVERY_DURABILITY_REQUEST,
-  DELIVERY_CLASS,
-  deliveryClassBits,
-  deliveryClassOf,
 } from './tlv.js';
 export type { ValueOptions, SubscriberOptions, ConnSpecOptions } from './tlv.js';
 

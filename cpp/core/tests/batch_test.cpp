@@ -47,7 +47,6 @@
 #include "libtracer/core/mem_borrowed.hpp"
 #include "libtracer/core/mem_heap.hpp"
 #include "libtracer/core/rope.hpp"
-#include "libtracer/core/subscriber.hpp"
 #include "libtracer/core/tlv_emit.hpp"
 #include "test_support.hpp"
 #include "test_vectors.hpp"
@@ -341,25 +340,6 @@ void emit_batch_offsets_appends_the_packed_child() {
           "an empty run still appends a well-formed, zero-length VALUE");
 }
 
-/** @brief RFC-0025 §4.1: the class field, and what an absent word still means. */
-void delivery_class_bits() {
-    std::printf("§4.1 delivery_class — bits 6-7 of the packed word:\n");
-    using tr::graph::delivery_class_t;
-    using tr::graph::delivery_policy_t;
-    static_assert(delivery_policy_t{}.delivery_class() == delivery_class_t::CONFLATE,
-                  "absent ⇒ all-zero ⇒ conflate: today's behaviour, byte-identically");
-    static_assert(delivery_policy_t{0x0040}.delivery_class() == delivery_class_t::IMMEDIATE);
-    static_assert(delivery_policy_t{0x0080}.delivery_class() == delivery_class_t::BATCH);
-    static_assert(delivery_policy_t{0x00C0}.delivery_class() == delivery_class_t::STREAM);
-    static_assert(delivery_policy_t{0xFF3F}.delivery_class() == delivery_class_t::CONFLATE,
-                  "every OTHER bit set leaks nothing into the class");
-    static_assert(delivery_policy_t{0x00C0}.reliability() == 0 &&
-                      delivery_policy_t{0x00C0}.priority() == 0 &&
-                      !delivery_policy_t{0x00C0}.durability_request(),
-                  "and the class leaks into no honoured field below it");
-    check(true, "the §4.1 packing is pinned by static_assert (see the source)");
-}
-
 /** @brief The three samples as VIEWS over stable buffers — what an app already holds. */
 struct sample_views_t {
     samples_t frames = three_samples();
@@ -623,7 +603,6 @@ int main() {
     a_readers_refusal_is_not_the_codecs();
     composition_references_rather_than_copies();
     emit_batch_offsets_appends_the_packed_child();
-    delivery_class_bits();
     packed_block_roundtrip();
     packed_block_malformed();
     packed_block_unaware();

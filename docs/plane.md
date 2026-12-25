@@ -282,8 +282,8 @@ A folded batch has the same layout in the swept node's single structured `VALUE`
 
 The batch is a plain value, so the graph does not know it is one. There is no flush timer, rate
 cap or batch window in the library. The `batch_count` and `batch_window_ns` subscription keys are
-retired and nothing reads them. The `delivery_class` bits in a `SUBSCRIBER` policy are assigned but
-not honoured.
+retired and nothing reads them. A `SUBSCRIBER` policy has no delivery class: whether a subscriber
+gets the newest value or every value is decided by its receiving vertex's role.
 
 ### Backpressure
 

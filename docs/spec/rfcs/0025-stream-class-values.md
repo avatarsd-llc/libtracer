@@ -11,7 +11,7 @@ SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
 | ---- | ---- |
 | **RFC** | 0025 |
 | **Title** | Stream-class values: delivery classes over the rope primitive |
-| **Status** | **accepted** (opened 2026-08-12, accepted 2026-08-12 by the merge of [PR #1192](https://github.com/avatarsd-llc/libtracer/pull/1192); implementation tracked by [#1204](https://github.com/avatarsd-llc/libtracer/issues/1204)). The comment window is **waived by default** per [GOVERNANCE](../../../.github/GOVERNANCE.md) single-maintainer rule — invoked explicitly only if outside input is wanted, and it was not invoked here. This line previously read `in-comment`, which under the waived-by-default rule is a state the RFC never occupied. **Amendment 1 (2026-08-21, §4.2.1) replaces §4.2's single-clock timestamp spelling with the three-clock model — wire/TX on the trailer (outermost frame, always `TF=0`), SAMPLE in a payload `TIME` (`0x0C`) child, PLAYOUT receiver-derived — and re-shapes the batch accordingly: a `TIME{u64 base}` child, per-sample time derived at **0 bytes/sample** for a uniform stream, a packed `i32` offset array for a non-uniform one. **Amendment 2 (2026-08-21, §4.6.1) relocates the ring: a producer never queues — the queue belongs to whoever consumes it, materializes at the *receiving* vertex as a STREAM, and is bounded in BYTES by that vertex's own injected `mem::block_source_t`; §4.4's pressure contract binds at the receiver ring, cross-writer total order is delegated to ADR-0019 HLC stamps, and the per-edge credit window is PARKED as the v2 wire-level escalation. Both amendments transcribe the 2026-08-20 grilling rulings (Q8, Q9, Q10) and neither adds a wire byte. **Amendment 3 (2026-08-21, §4.1.2) rules that `delivery_class = batch` is the wire encoding of RFC-0008's already-shipped `assign`/`propagate` flush** — accumulation is vertex STATE (LKV coalesce for a plain value, the bounded since-flush list for a STREAM), never a per-subscriber fold buffer; a flush emits the SNAPSHOT for a plain value and the FULL LIST for a STREAM; list-full flushes EARLY; `propagate` gains a FOLD emission mode (one RFC-0016-grammar branch-write frame per sweep, un-deferring RFC-0005 §E's `delivery_scope = SNAPSHOT` by reframing it as a branch write); and BATCH is formally assigned the user-range record type `0x80`. It resolves §4.1's contradiction with Amendment 2 and adds no wire byte beyond that assignment. **Amendment 4 (2026-08-23, §4.1.3) makes batching user-orchestrated**: a batch is a value the application composes and swaps in, flush is the owner's write, and `batch_count` / `batch_window_ns` are retired as graph and wire duties; no released wire byte moves. **Amendment 5 (2026-10-18, §4.1.4) adds a packed sample block for fixed-width samples**, switched by a `width` key in the §4.3 descriptor; it mints no type code, `opt` bit or registry entry. **Amendment 6 (2026-12-15, §4.7.1) withdraws §4.7's SHOULD for a reference playout helper**: playout (clock-offset estimation, de-jitter, late flagging, epoch reset) is application policy outside the library; §4.2.1's three-clock model stands and no wire byte moves. |
+| **Status** | **accepted** (opened 2026-08-12, accepted 2026-08-12 by the merge of [PR #1192](https://github.com/avatarsd-llc/libtracer/pull/1192); implementation tracked by [#1204](https://github.com/avatarsd-llc/libtracer/issues/1204)). The comment window is **waived by default** per [GOVERNANCE](../../../.github/GOVERNANCE.md) single-maintainer rule — invoked explicitly only if outside input is wanted, and it was not invoked here. This line previously read `in-comment`, which under the waived-by-default rule is a state the RFC never occupied. **Amendment 1 (2026-08-21, §4.2.1) replaces §4.2's single-clock timestamp spelling with the three-clock model — wire/TX on the trailer (outermost frame, always `TF=0`), SAMPLE in a payload `TIME` (`0x0C`) child, PLAYOUT receiver-derived — and re-shapes the batch accordingly: a `TIME{u64 base}` child, per-sample time derived at **0 bytes/sample** for a uniform stream, a packed `i32` offset array for a non-uniform one. **Amendment 2 (2026-08-21, §4.6.1) relocates the ring: a producer never queues — the queue belongs to whoever consumes it, materializes at the *receiving* vertex as a STREAM, and is bounded in BYTES by that vertex's own injected `mem::block_source_t`; §4.4's pressure contract binds at the receiver ring, cross-writer total order is delegated to ADR-0019 HLC stamps, and the per-edge credit window is PARKED as the v2 wire-level escalation. Both amendments transcribe the 2026-08-20 grilling rulings (Q8, Q9, Q10) and neither adds a wire byte. **Amendment 3 (2026-08-21, §4.1.2) rules that `delivery_class = batch` is the wire encoding of RFC-0008's already-shipped `assign`/`propagate` flush** — accumulation is vertex STATE (LKV coalesce for a plain value, the bounded since-flush list for a STREAM), never a per-subscriber fold buffer; a flush emits the SNAPSHOT for a plain value and the FULL LIST for a STREAM; list-full flushes EARLY; `propagate` gains a FOLD emission mode (one RFC-0016-grammar branch-write frame per sweep, un-deferring RFC-0005 §E's `delivery_scope = SNAPSHOT` by reframing it as a branch write); and BATCH is formally assigned the user-range record type `0x80`. It resolves §4.1's contradiction with Amendment 2 and adds no wire byte beyond that assignment. **Amendment 4 (2026-08-23, §4.1.3) makes batching user-orchestrated**: a batch is a value the application composes and swaps in, flush is the owner's write, and `batch_count` / `batch_window_ns` are retired as graph and wire duties; no released wire byte moves. **Amendment 5 (2026-10-18, §4.1.4) adds a packed sample block for fixed-width samples**, switched by a `width` key in the §4.3 descriptor; it mints no type code, `opt` bit or registry entry. **Amendment 6 (2026-12-15, §4.7.1) withdraws §4.7's SHOULD for a reference playout helper**: playout (clock-offset estimation, de-jitter, late flagging, epoch reset) is application policy outside the library; §4.2.1's three-clock model stands and no wire byte moves. **Amendment 7 (2026-12-25, §4.1.5) removes the delivery class**: no implementation honoured any class, conflate included, so bits 6–7 of the packed `delivery_policy` word return to the reserved range (written `0`, ignored on read, carried verbatim); how a subscriber receives stays decided by the role of the vertex on each side of the edge and the receiving vertex's declared arm. No field moves and no vector byte changes. |
 | **Author(s)** | AvatarSD (maintainer), with AI drafting |
 | **Created** | 2026-08-12 |
 | **Tracking issue** | [#879](https://github.com/avatarsd-llc/libtracer/issues/879) (folds [#863](https://github.com/avatarsd-llc/libtracer/issues/863), per-subscription delivery QoS) |
@@ -54,7 +54,9 @@ protocol already has**, with **zero new wire grammar**:
   per-subscriber buffer — accumulation is the source vertex's own state, and BATCH
   takes the user-range record type `0x80`. No per-vertex "I am a stream" flag exists:
   the plane is **demand-driven and init-free**, so load-bearing claim 5 (the graph
-  imposes no shape on user data) stays intact.
+  imposes no shape on user data) stays intact. **Amendment 7 (§4.1.5) removes the
+  delivery-class field**: nothing ever honoured it, so bits 6–7 are reserved again, and the
+  role of the receiving vertex (§4.6.1) is what decides conflation or queueing.
 - Under pressure, behaviour is the **existing `reliability` bits × the class**
   (§4.4): best-effort sheds oldest **with an explicit gap signal**
   (`tr::flow::address_shift_gap`, generalized by §4.5 to "a discontinuity in an
@@ -133,6 +135,12 @@ not re-opened:
 ## 4. Proposed change
 
 ### 4.1 Delivery class — bits 6–7 of the packed `delivery_policy` u16
+
+> **Amended 2026-12-25 by Amendment 7 (§4.1.5).** The `delivery_class` field is **removed**.
+> Bits 6–7 are reserved again: a sender MUST write them `0`, and a receiver MUST ignore them,
+> never reject them, and carry them verbatim. The table row and the four class bullets below
+> are kept as the record of what was accepted; none of them is normative. What a subscriber
+> observes is decided by the roles and the declared arm §4.1.5 clause 2 lists.
 
 RFC-0022 §3.A's packed u16 (carried under the existing `delivery_policy` key of the
 SUBSCRIBER's `qos_settings` SETTINGS child) gains one two-bit field. The full layout
@@ -722,6 +730,72 @@ width. A non-uniform stream adds the same `4 + 4n`-byte offset child to both col
   (§4.1.3); the reference helpers in `cpp/core/include/libtracer/core/batch.hpp` encode one into a
   caller's buffer and read one as a view over the received bytes, with no allocation.
 
+#### 4.1.5 Amendment 7 (2026-12-25, ruled) — the delivery class is removed; bits 6–7 are reserved again
+
+**Instrument.** Amendment, not erratum:
+[GOVERNANCE.md](../../../.github/GOVERNANCE.md) §"Errata, amendments, and the comment window"
+reserves an erratum for text that contradicts shipped, already-agreed behaviour. This removes a
+field from the normative surface and turns two bits a receiver decoded into reserved bits, so it
+is an amendment. The comment window is **waived by default** under that document's
+solo-maintainer clause and is **not invoked**. **No field moves and no vector byte changes**:
+bits 0–5 keep their meaning, and a word that sets bits 6–7 is still admitted. Ruled by the
+maintainer on 2026-12-25 and recorded on
+[#2164](https://github.com/avatarsd-llc/libtracer/issues/2164) (remove the unused delivery-class
+bits), which folds the stale-site audit of
+[#3351](https://github.com/avatarsd-llc/libtracer/issues/3351).
+
+**What this replaces.** §4.1's layout row
+`6–7 | delivery_class | 0 = conflate (default), 1 = immediate, 2 = batch, 3 = stream`, its four
+class bullets, and every later clause that names a class as a property of the subscription.
+
+**Why.** No implementation honours any class, conflate included. All three cores decoded the
+field, stored it and read it back, and nothing consulted it: the 2026-08-24 selector erratum had
+already put the §4.4 arm on the receiving vertex, Amendment 2 (§4.6.1) had put depth on the
+receiving vertex's role, Amendment 3 (§4.1.2 clause 2) had put flush emission on the source's
+role, and Amendment 4 (§4.1.3) had made the batch a value the application composes. What was left
+was a two-bit field whose four values all behaved the same. A field nothing reads is a redundant
+entity, and the v1 wire freeze would carry it for good; the docs meanwhile promised the classes
+would "land later".
+
+##### The judgement
+
+1. **The layout.** Bits 0–1 `reliability`, 2–4 `priority` and 5 `durability_request` are
+   unchanged. Bits **6–15** are reserved: a sender MUST write them `0`; a receiver MUST ignore
+   them, MUST NOT reject a word that sets them, and carries them verbatim, so they read back from
+   `:subscribers[]` as written. No field moves into bits 6–7, and nothing reserves them for a
+   later use.
+2. **What decides delivery.** The class semantics are withdrawn as a subscription property.
+   What a subscriber observes is decided by:
+   - **the receiving vertex's role** (§4.6.1 clause 2): a plain receiver holds the newest value
+     (last-wins, the LKV contract); a STREAM receiver queues every delivery, in order per
+     delivering thread (the 2026-11-08 erratum), under the §4.4 arm it declared;
+   - **the source vertex's role at a flush** (§4.1.2 clause 2): `propagate` emits the snapshot
+     of a plain source and the full since-flush list of a STREAM source;
+   - **the application** (§4.1.3): a batch is a value it composed, and a flush is its write.
+
+   Every clause of §4.1.2, §4.1.3 and §4.1.4 about the batch carrier, the fold emission mode
+   and the `0x80` record stands. Where those sections say `delivery_class = batch`, a
+   "batch-class subscription" or "class 2", read "a batch the application composed".
+3. **Entry identity is unchanged.** RFC-0030 §9.7 compares the whole `delivery_policy` word,
+   reserved bits included, when it tests an append for a duplicate. Two appends that differ only
+   in bits 6–7 are two entries, as two that differ only in bits 8–15 always were.
+4. **Vectors.** `subscriber/policy-reserved-bits` keeps its bytes (`0xFFC1`); its description
+   and its three-language gates now read "bits 6–15 reserved". A new vector,
+   `subscriber/policy-bits-6-7-reserved` (`0x00C0`), sets bits 6–7 alone and pins that a set bit
+   there is admitted, read as no field, and carried verbatim. §7's class vectors 1, 2 and 4 are
+   retired (none was ever a vector file); the behaviour 2 and 4 described is pinned by role, and
+   §7 item 7 is restated for a STREAM receiver.
+5. **Host APIs.** The reference implementation and the bindings delete the class type and its
+   accessors in the same change; no shim is kept.
+
+##### What this does NOT change
+
+- **Bits 0–5**, the absent-⇒-default doctrine, the verbatim-carry rule and §4.1.1's retired
+  magnitude keys.
+- **§4.2, §4.2.1 and §4.1.4**: the batch layout, its clocks and the packed block. **§4.4–§4.6**:
+  the two arms, the gap signal and the receiver ring.
+- **The wire op set.** No type code, frame shape or error identity changes.
+
 ### 4.2 Wire shape — the batch convention (zero new grammar)
 
 A **batch** is a structured (`opt.PL=1`) written value whose children are the
@@ -901,6 +975,11 @@ Ruled consequences:
 
 ### 4.4 The pressure contract — the receiver's declared arm × class, no new knob
 
+> **Amended 2026-12-25 by Amendment 7 (§4.1.5).** There is no class. Read "uniformly for the
+> immediate, batch and stream classes" below as "for every delivery into a STREAM receiver",
+> and "conflate ignores the arm" as "a plain (non-STREAM) receiver ignores the arm": it keeps
+> the newest value and has no ring to fill. The two arms stand verbatim.
+>
 > **Corrected 2026-08-24 by the §4.4/§4.1 selector erratum ([#1204](https://github.com/avatarsd-llc/libtracer/issues/1204)) — see §Erratum at the end of this document.** This
 > section's two arms stand verbatim. Its **selector** does not: the arm is selected by the
 > **receiving vertex's own declaration** (`ring_state_t::reliable`, set owner-side through
@@ -1275,6 +1354,11 @@ playout helper).
 
 ### 4.8 Why QoS rides the subscription, not the op
 
+> **Amended 2026-12-25 by Amendment 7 (§4.1.5).** The reasoning stands for the fields the
+> subscription still carries (`durability_request`, and `priority` and `reliability`, which are
+> carried but not honoured). Clauses 1 and 3 used the delivery class as their example; depth is
+> now asked for by the receiving vertex's role (§4.6.1 clause 2), not by a class on the edge.
+
 The 2026-08-06 grill chose QoS-on-subscription over a QoS-tag-on-the-op (#863's
 open framing) and left the rationale to be pinned here:
 
@@ -1313,6 +1397,10 @@ Each phase lands and is useful independently; the ordering is ratified.
 > was already retired by Amendment 2. Phase 3 has no magnitude work left in it. Phase 2's
 > batch convention is unblocked by the same ruling — **the application composes the batch**,
 > so the base-time source that blocked it is not a phase-2 deliverable at all.
+
+> **Amended 2026-12-25 by Amendment 7 (§4.1.5).** Phase 3's `delivery_class` bits are struck:
+> the field is removed and bits 6–7 are reserved. Phase 3 is the receiver ring, the pressure
+> contract and the gap signal.
 
 Phase 2 deliberately works **before** phase 3: under conflating delivery a whole
 batch is still one value write, so low-rate batched streams (the ≤ 1 Msps embedder
@@ -1354,6 +1442,11 @@ fan-out pressure.
 - `cpp/core/include/libtracer/core/error.hpp` — per-context classification note on
   `FLOW_ADDRESS_SHIFT_GAP` (phase 3).
 - Conformance vectors — §7.
+
+> **Amended 2026-12-25 by Amendment 7 (§4.1.5).** The `delivery_policy` bit table in
+> `docs/reference/05-protocol-tlvs.md` §`0x04` and `docs/reference/02-graph-model.md` loses the
+> `delivery_class` row and the class-semantics table (the batch carriage keeps its paragraph),
+> and the reserved range reads 6–15. `CONTEXT.md` carries no *delivery class* entry.
 
 ## 7. Compatibility and conformance
 
@@ -1429,6 +1522,16 @@ New vectors (the `stream/*` family, phase-3 unless noted):
 `delivery_policy` word is unchanged; only its description and its three-language gates narrow
 from "bits 6–15 reserved" to **"bits 8–15 reserved"** — in the **same commit** that ships
 `delivery_class`. **No vector file changes in Amendment 3's own PR.**
+
+**Amended 2026-12-25 by Amendment 7 (§4.1.5).** Vectors 1, 2 and 4 are **retired**: there is no
+class to be absent, immediate or stream. The behaviour 2 and 4 described is decided by the
+receiving vertex's role and is pinned host-side by `cpp/core/tests/stream_role_delivery_test.cpp`.
+Vector 7 reads "a STREAM receiver's first delivery is the first post-attach fan-out". The
+`subscriber/policy-reserved-bits` repair above is undone **in place, same bytes**: its description
+and gates read "bits 6–15 reserved" again. A new vector joins the list:
+
+19. `subscriber/policy-bits-6-7-reserved` (Amendment 7) — a `delivery_policy` of `0x00C0`, bits
+    6–7 alone: admitted, read as all defaults, and read back from `:subscribers[]` verbatim.
 
 **Migration.** Existing app-level conventions keep working untouched — they are
 opaque `VALUE` writes and remain so. The downstream scope and PWM-timeline vertices
@@ -1761,4 +1864,4 @@ a concurrent `propagate` or ancestor sweep) are not ordered against each other.
 **What changes.** §4.1's class `1`, `2` and `3` bullets and the §7 vector description now say
 *per delivering thread*, and [reference/05](../../reference/05-protocol-tlvs.md) §class semantics
 says the same. Wording only: no frame shape, type code, bit or vector byte moves, and the vector
-`stream/class-immediate-order`, which `cpp/core/tests/delivery_class_honour_test.cpp` drives from one thread, passes unchanged.
+`stream/class-immediate-order`, which `cpp/core/tests/delivery_class_honour_test.cpp` drives from one thread, passes unchanged. (Amendment 7, §4.1.5, retired that vector with the class; the test is now `cpp/core/tests/stream_role_delivery_test.cpp`.)

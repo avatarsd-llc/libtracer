@@ -46,8 +46,8 @@ again gets that entry back instead of a second edge, so a retry after a lost rep
 
 **Delivery policy.** One packed `u16` under the key `delivery_policy` in the record's `SETTINGS`.
 Absent means all zero, the default. Bit 5, `durability_request`, is the one honoured today: the
-subscribe itself delivers the producer's last value once, before any new write. Reliability,
-priority and delivery class are carried and read back; the bit layout is in
+subscribe itself delivers the producer's last value once, before any new write. Reliability and
+priority are carried and read back, and bits 6–15 are reserved; the bit layout is in
 [reference 02 §Subscriber delivery policy](../../reference/02-graph-model.md#subscriber-delivery-policy).
 
 **Subtree and terminal.** An edge on V observes writes to V and every descendant, carried as

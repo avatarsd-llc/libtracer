@@ -126,8 +126,8 @@ The 24 verdicts that need a new instrument fold into 12 proposed follow-ups (F1�
 | `reliability` | policy bits 0–1 | stored, "awaits nothing" (RFC-0025 erratum 2026-08-24) | stored and read back only | — | **delete**: return the bits to reserved. | F3 |
 | `priority` | policy bits 2–4 | stored, not yet honoured | stored and read back | — | **keep**: the one egress hint; honouring it is transport work. | |
 | `durability_request` | policy bit 5 | honoured | the latch; `subscriber/policy-durability` | — | **keep** | |
-| `delivery_class` | policy bits 6–7 | decoded, not yet honoured | all three cores decode it; `subscriber/policy-reserved-bits` | — | **keep**: phase 3 of #1204 (delivery classes) honours it. | |
-| reserved policy bits | bits 8–15 | `MUST` write 0, `MUST` ignore | `subscriber/policy-reserved-bits` | — | **keep** | |
+| `delivery_class` | policy bits 6–7 | removed (RFC-0025 Am. 7) | none: the bits are reserved | — | **delete**: no class was ever honoured. Done: RFC-0025 Amendment 7, [#2164](https://github.com/avatarsd-llc/libtracer/issues/2164) (remove the unused delivery-class bits). | |
+| reserved policy bits | bits 6–15 | `MUST` write 0, `MUST` ignore | `subscriber/policy-reserved-bits`, `subscriber/policy-bits-6-7-reserved` | — | **keep** | |
 | per-vertex `delivery_mode` | `:settings` key | "deferred" wire spelling | none: the core namespace is empty | — | **delete**: host-only state; the text contradicts RFC-0022. Done: erratum, PR [#2013](https://github.com/avatarsd-llc/libtracer/pull/2013). | F4 |
 
 ## 5. `POINT`, `ERROR`, `STATUS` (05 §`0x07`–`0x09`)

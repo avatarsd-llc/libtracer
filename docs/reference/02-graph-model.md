@@ -549,8 +549,7 @@ new wire structure — as one packed 16-bit value under the key `delivery_policy
 | 0–1 | `reliability` | `0` = best-effort, `1` = reliable; `2`–`3` reserved |
 | 2–4 | `priority` | `0`–`7`, `0` = default |
 | 5 | `durability_request` | `1` = deliver the producer's latched last value on join |
-| 6–7 | `delivery_class` | `0` = conflate (default), `1` = immediate, `2` = batch, `3` = stream ([RFC-0025](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0025-stream-class-values.md) §4.1) — assigned, not yet honoured |
-| 8–15 | reserved | written `0` and **ignored** on read, never rejected ([05 §`0x04` SUBSCRIBER](05-protocol-tlvs.md)) |
+| 6–15 | reserved | written `0` and **ignored** on read, never rejected ([05 §`0x04` SUBSCRIBER](05-protocol-tlvs.md)); bits 6–7 since [RFC-0025](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0025-stream-class-values.md) §4.1.5, Amendment 7 |
 
 **Absent ⇒ all-zero ⇒ the default behaviour**, byte-identically: a sender that predates the
 policy is a conforming sender. Only `durability_request` is honoured today (§the transient-local
@@ -560,15 +559,18 @@ fields into a new home. `reliability` is carried and read back **awaiting nothin
 pressure arm is declared owner-side at the *receiving* vertex (`vertex_policy_t::ring_source`), so bits 0–1 are
 carried verbatim and read by nothing
 ([RFC-0025](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0025-stream-class-values.md)
-§Erratum 2026-08-24). Bits 6–7 are **decoded but not yet honoured**: their default
-`0` (conflate) is today's behaviour byte-identically, and every core reads the field
-([RFC-0025](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0025-stream-class-values.md) §4.1.2 clause 7). What still owes
-[#1204](https://github.com/avatarsd-llc/libtracer/issues/1204) phase 3 is the *honouring*: the
-receiving vertex's ring. `delivery_class = 2` (batch) is the
-**wire encoding of the [RFC-0008](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0008-vertex-operations-assign-propagate.md) `assign`/`propagate` flush**: accumulation is
-the source vertex's own state — LKV coalesce for a plain value, the bounded since-last-flush list
-for a STREAM — and a flush emits the **snapshot** or the **full list** accordingly, never a
-per-subscriber buffer at the fan-out edge.
+§Erratum 2026-08-24).
+
+**How a subscriber receives is decided by the vertices, never by a bit in this word.** A plain
+receiving vertex holds the newest value (last-wins); a STREAM receiving vertex queues every
+delivery, in order per delivering thread, under the arm it declared (§Storage is declared
+owner-side, below). A flush follows the **source's** role: the
+**wire encoding of the [RFC-0008](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0008-vertex-operations-assign-propagate.md) `assign`/`propagate` flush** keeps
+accumulation in the source vertex's own state — LKV coalesce for a plain value, the bounded
+since-last-flush list for a STREAM — and emits the **snapshot** or the **full list** accordingly,
+never a per-subscriber buffer at the fan-out edge. Bits 6–7 carried a `delivery_class` for a time;
+no implementation honoured any of its values, so
+[RFC-0025](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0025-stream-class-values.md) §4.1.5 (Amendment 7) removed it and the bits are reserved.
 
 **Batching itself is user-orchestrated**
 ([RFC-0025](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0025-stream-class-values.md) §4.1.3, Amendment 4, 2026-08-23): a batch is a
@@ -674,7 +676,7 @@ segment on the host, 44 B on rv32, plus the bytes).
 Note the asymmetry this exposes: latency is bought per *write*, but the RAM is paid per *retained
 value*. A vertex that is written constantly and read constantly borrows one slot; a config vertex
 written once at boot borrows one slot **forever**. Long-held vertices are the ones to declare `COPY`,
-whatever the class.
+whatever their role.
 
 ### Owner-declared application fields (`settings.app`)
 
@@ -893,9 +895,10 @@ This shedding rule is what keeps the global topology safe for any shape — see 
   producer-side ring cost a **fixed +29 ns (+54 %) per write regardless of depth**, and four writers
   on one vertex fell from 4.59 M/s lock-free to 1.73 M/s through it. Since §4.6.1 the vertex that
   holds a ring is the receiving vertex.
-- [RFC-0025](../spec/rfcs/0025-stream-class-values.md) §4.1.2 clause 7: every core now reads bits
-  6–7 of the delivery policy, and the `subscriber/policy-reserved-bits` vector narrowed its
-  description to "bits 8–15 reserved" in the same commit — same bytes.
+- [RFC-0025](../spec/rfcs/0025-stream-class-values.md) §4.1.5, Amendment 7 (2026-12-25): the
+  `delivery_class` field in bits 6–7 of the delivery policy is **removed**; no implementation
+  honoured it. The bits are reserved, and the `subscriber/policy-reserved-bits` vector kept its
+  bytes.
 - [RFC-0025](../spec/rfcs/0025-stream-class-values.md) §4.1.3, Amendment 4 (2026-08-23):
   `batch_count` / `batch_window_ns` are **retired**.
 - [RFC-0022](../spec/rfcs/0022-delivery-policy-is-per-subscription-vertex-keeps-storage.md)

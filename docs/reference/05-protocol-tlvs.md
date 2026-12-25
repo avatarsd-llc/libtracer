@@ -221,13 +221,12 @@ timer, rate cap or scheduler, and explicit flush is the host-side `graph_t::prop
 | 0–1 | `reliability` | `0` = best-effort, `1` = reliable; `2`–`3` reserved |
 | 2–4 | `priority` | `0`–`7`, `0` = default |
 | 5 | `durability_request` | `1` = deliver the producer's latched last value on join |
-| 6–7 | `delivery_class` | `0` = conflate (default), `1` = immediate, `2` = batch, `3` = stream ([RFC-0025](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0025-stream-class-values.md) §4.1) — **assigned, not yet honoured**; see below |
-| 8–15 | reserved | MUST be written `0`, MUST be **ignored** on read |
+| 6–15 | reserved | MUST be written `0`, MUST be **ignored** on read (bits 6–7: [RFC-0025](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0025-stream-class-values.md) §4.1.5, Amendment 7) |
 
 **Absent ⇒ all-zero ⇒ the default behaviour**, byte-identically — a sender that predates the key
 is a conforming sender (`subscriber/policy-absent`). Reserved bits MUST be ignored, never
 rejected, and are carried verbatim so they read back unchanged from `:subscribers[]`
-(`subscriber/policy-reserved-bits`). Only `durability_request` is honoured today (§the latch
+(`subscriber/policy-reserved-bits`, `subscriber/policy-bits-6-7-reserved`). Only `durability_request` is honoured today (§the latch
 above, `subscriber/policy-durability`); `priority` is stored and read back, awaiting the transport
 work that honours it. `reliability` is stored and read back too, but it awaits **nothing** — the
 §4.4 pressure arm is the receiving vertex's own owner-side declaration, so bits 0–1 are carried
@@ -241,28 +240,15 @@ here** — a deadline or queue bound is a magnitude, and a bit-width on a magnit
 limit this project forbids; one would arrive as a full-width field in the subscription's cold
 half, never in these bits.
 
-**Bits 6–7 are DECODED, not yet honoured.** [RFC-0025](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0025-stream-class-values.md) §4.1 assigns them
-`delivery_class`; the default `0` (conflate) is today's behaviour byte-identically, which is
-why the assignment costs no wire byte and breaks no sender — a subscriber that predates the
-class wrote `0` there when the bits were reserved and is conflate-class **by construction**.
-Every core now reads the field (C++ `delivery_policy_t::delivery_class`, Rust
-`DeliveryPolicy::delivery_class`, TS `deliveryClassOf`), and the
-`subscriber/policy-reserved-bits` vector was repaired with it — **in place, same bytes**: its
-`0xFFC1` word is unchanged (it always carried `delivery_class = 3`), and only its description
-and its three-language gates narrowed to "bits 8–15 reserved"
-([RFC-0025](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0025-stream-class-values.md) §4.1.2, Amendment 3, clause 7). **Reading the class is not honouring
-it**: every class beyond `conflate` needs the fan-out-edge mechanics and the receiving
-vertex's ring, which land with [#1204](https://github.com/avatarsd-llc/libtracer/issues/1204) phase 3's remaining work. Until then a producer
-delivers as it always did, whatever a subscriber's word says.
+**Bits 6–7 are reserved** ([RFC-0025](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0025-stream-class-values.md) §4.1.5, Amendment 7, 2026-12-25). They carried a
+`delivery_class` for a time, and no implementation ever honoured any of its four values, so the
+field is removed. A sender that still sets them is admitted and its bits are carried verbatim like
+any reserved bit (`subscriber/policy-bits-6-7-reserved`). How a subscriber receives is decided by
+the vertices, not by this word: a plain receiving vertex holds the newest value (last-wins), a
+STREAM receiving vertex queues every delivery in order per delivering thread under the arm it
+declared ([RFC-0025](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0025-stream-class-values.md) §4.4, §4.6.1), and a flush follows the source's role (below).
 
-**Class semantics** ([RFC-0025](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0025-stream-class-values.md) §4.1, as amended):
-
-| class | delivery |
-| --- | --- |
-| `0` conflate | last-wins; delivery MAY coalesce to the newest value. The LKV contract, and the default. |
-| `1` immediate | every write delivered as its own event; order-preserving per delivering thread (deliveries from different threads are not ordered against each other), never conflated. |
-| `2` batch | the **wire encoding of the [RFC-0008](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0008-vertex-operations-assign-propagate.md) `assign`/`propagate` flush**. Accumulation is the source vertex's own state — a plain value **coalesces** (LKV overwrite, §B.2), a STREAM vertex keeps its **bounded since-last-flush list** (§E) — never a per-subscriber buffer at the fan-out edge. A flush emits the **snapshot** on a plain vertex and the **full list** on a STREAM. **Batching is user-orchestrated** ([RFC-0025](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0025-stream-class-values.md) §4.1.3, Amendment 4): the application ropes its sample values into ONE batch value, swaps it in through the ordinary atomic LKV publish, and calls `propagate`/push. The graph holds no counter, no window and no buffer, derives no time, and never interprets the record — `batch_count` / `batch_window_ns` are retired, and a full bounded list is still discharged rather than trimmed (no loss, no gap signal, no counter). **The batch has one layout and two spellings, chosen by carriage**: a **standalone** flush is one BATCH record (§User range, `0x80`); a flush **folded** into a `propagate(v, FOLD)` branch write is seated in the swept node's single structured `VALUE` (`opt.PL=1`) — the one value [RFC-0005](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0005-subtree-subscriptions.md) §B admits — byte-identical apart from the header type byte ([RFC-0025](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0025-stream-class-values.md) §4.1.2 clause 6, erratum 2026-08-23). |
-| `3` stream | append-preserving: every write delivered, in order per delivering thread, none conflated, with the RFC-0025 §4.4 pressure contract at the **receiving** vertex's ring. |
+**Batch carriage** ([RFC-0025](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0025-stream-class-values.md) §4.1.2, as amended). A batch is the **wire encoding of the [RFC-0008](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0008-vertex-operations-assign-propagate.md) `assign`/`propagate` flush**. Accumulation is the source vertex's own state — a plain value **coalesces** (LKV overwrite, §B.2), a STREAM vertex keeps its **bounded since-last-flush list** (§E) — never a per-subscriber buffer at the fan-out edge. A flush emits the **snapshot** on a plain vertex and the **full list** on a STREAM. **Batching is user-orchestrated** ([RFC-0025](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0025-stream-class-values.md) §4.1.3, Amendment 4): the application ropes its sample values into ONE batch value, swaps it in through the ordinary atomic LKV publish, and calls `propagate`/push. The graph holds no counter, no window and no buffer, derives no time, and never interprets the record — `batch_count` / `batch_window_ns` are retired, and a full bounded list is still discharged rather than trimmed (no loss, no gap signal, no counter). **The batch has one layout and two spellings, chosen by carriage**: a **standalone** flush is one BATCH record (§User range, `0x80`); a flush **folded** into a `propagate(v, FOLD)` branch write is seated in the swept node's single structured `VALUE` (`opt.PL=1`) — the one value [RFC-0005](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0005-subtree-subscriptions.md) §B admits — byte-identical apart from the header type byte ([RFC-0025](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0025-stream-class-values.md) §4.1.2 clause 6, erratum 2026-08-23).
 
 **Per-vertex `delivery_mode` ([RFC-0008](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0008-vertex-operations-assign-propagate.md)).** Whether a vertex rides an *ancestor's* `propagate` sweep is a value-agnostic property of the **vertex** (not the subscriber): `UNCONDITIONAL` (always swept), `IF_NEWER` (default — swept only if it was assigned since the last covering sweep, i.e. it holds a pending mark), `EXPLICIT` (never swept by an ancestor; deliverable only by a direct `propagate` on the vertex). `assign` and a direct `propagate` on the vertex are never gated by it. It is host state defaulting to `IF_NEWER`, set by the owner (`vertex_policy_t::delivery_mode`), and it has **no wire spelling**: a `:settings.delivery_mode` write or read answers `tr::schema::not_found` like any other name in the empty `:settings` core namespace (conformance vector `settings/delivery-mode-not-found`; RFC-0008 §C erratum 2026-10-08, [#1981](https://github.com/avatarsd-llc/libtracer/issues/1981)).
 

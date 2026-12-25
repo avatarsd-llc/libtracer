@@ -113,7 +113,7 @@ against the batch it holds, per
 
 ## What the library does not do
 
-- It does not queue at the producer, at any depth or delivery class.
+- It does not queue at the producer, at any depth.
 - It does not carry backpressure across a link in v1.
 - It does not let a peer read or set a ring's depth.
 - It does not shrink a ring silently when its source runs short.
