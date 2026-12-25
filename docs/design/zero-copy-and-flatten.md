@@ -243,10 +243,13 @@ gathers each region's per-link sub-spans into a `block_array_t` drawn from the i
 exhaustion drops the frame rather than throwing
 (`cpp/core/include/libtracer/core/fwd_router.hpp:The forward hop, read entirely by OFFSET`, [#596]).
 
-Two limits on that tier are load-bearing. First, **a single-link rope never reaches
-`resolve_terminus_rope`** — `on_frame_rope_impl` short-circuits it deliberately into the
-single-link view path (`cpp/core/src/fwd_router.cpp:fwd_router_t::on_frame_rope_impl`, the check at
-`cpp/core/src/fwd_router.cpp:if (frame.link_count() == 1)`). Second, the tier earns its place only
+Two limits on that tier are load-bearing. First, **a single-link rope from a link never reaches
+`resolve_terminus_rope`**: the two rope receivers hand a one-link host rope to the single-link
+view path themselves, so the rope tier's stack frame is never beneath it ([#2342]; the
+point-to-point receiver at `cpp/core/src/fwd_router.cpp:cc->self->on_frame_impl(cc->name, frame.only().bytes()`
+and the bus one at `cpp/core/src/fwd_router.cpp:on_frame_impl(name, frame.only().bytes()`). Only
+the test-only `on_frame_rope` door sends every rope it is handed through the rope tier
+(`cpp/core/src/fwd_router.cpp:on_frame_rope_impl(inbound_name, std::move(frame), nullptr, false)`). Second, the tier earns its place only
 on large, lightly
 fragmented frames: at 64 KB across 2 links it is ~12% ahead of flatten-then-arena, and behind it
 everywhere smaller (`cpp/core/include/libtracer/core/fwd_router.hpp:fwd_router_t::on_frame_impl`,
@@ -387,3 +390,4 @@ the gate.
 [#477]: https://github.com/avatarsd-llc/libtracer/issues/477
 [#588]: https://github.com/avatarsd-llc/libtracer/issues/588
 [#596]: https://github.com/avatarsd-llc/libtracer/issues/596
+[#2342]: https://github.com/avatarsd-llc/libtracer/issues/2342

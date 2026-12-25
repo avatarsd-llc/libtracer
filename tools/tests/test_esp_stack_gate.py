@@ -17,7 +17,8 @@ identity "demangler" stands in for c++filt:
   lambda, a woken await into its thunk, the router (and only fwd_router.cpp's file-local
   helpers) into the link's send, and CAN into its raw link; an edge that resolves no caller or
   no target fails the run;
-* each arm leaves out the other arm's thunk, the platform's frames and the reported-only paths;
+* each arm leaves out the other arm's thunk, the platform's frames and the reported-only paths,
+  and the one-piece arm the rope tier, so its path runs from the rope thunk into the span tier;
 * the gate fails a row over its pin, a build by another compiler, a walk that misses an arm's
   anchor frame, and an unbounded dynamic frame on the path; a recursion is cut and named.
 
@@ -139,7 +140,7 @@ def gate_main(texts, target="esp32c6", toolchain=TOOLCHAIN, callers=None):
 FRAMES = {RECV: 200, INGRESS: 250, SPAN: 64, ROPE: 80, IMPL: 600, ROPE_IMPL: 608, TERM: 560,
           RESOLVE: 880, WRITE: 128, SEND: 176, ASSERT: 300, WAKE: 32, REMOTE_EDGE: 48,
           AWAIT_THUNK: 16, REMOTE: 0, ANSWER: 240, DELIVER: 208, CAN_SEND: 48, TWAI: 48}
-EDGES = [(RECV, INGRESS), (INGRESS, site(RX)), (SPAN, IMPL), (ROPE, ROPE_IMPL),
+EDGES = [(RECV, INGRESS), (INGRESS, site(RX)), (SPAN, IMPL), (ROPE, ROPE_IMPL), (ROPE, IMPL),
          (ROPE_IMPL, IMPL), (IMPL, TERM), (TERM, RESOLVE), (TERM, site(REPLY)),
          (RESOLVE, WRITE), (WRITE, ASSERT), (WAKE, site(FIRE)),
          (REMOTE_EDGE, site(SINK)), (AWAIT_THUNK, ANSWER), (ANSWER, site(REPLY)),
@@ -159,6 +160,17 @@ class StackGateTest(unittest.TestCase):
         self.assertIn(ROPE_IMPL, [n for _, n in path])
         self.assertNotIn(SPAN, [n for _, n in path])
         self.assertEqual(total, 200 + 250 + 80 + 608 + 600 + 560 + 880 + 128)
+
+    def test_one_piece_arm_leaves_out_the_rope_tier(self):
+        total, path = run([ci(FRAMES, EDGES)], "one-piece owning")
+        names = [n for _, n in path]
+        self.assertEqual(names[names.index(ROPE) + 1], IMPL)
+        self.assertNotIn(ROPE_IMPL, names)
+        self.assertEqual(total, 200 + 250 + 80 + 600 + 560 + 880 + 128)
+
+    def test_one_piece_arm_fails_when_only_the_rope_tier_reaches_the_span_tier(self):
+        r = walk([ci(FRAMES, [e for e in EDGES if e != (ROPE, IMPL)])], "one-piece owning")
+        self.assertIn(gate.ANCHORS["one-piece owning"][1], r["missing"])
 
     def test_reply_send_counts_when_it_is_the_deeper_branch(self):
         frames = dict(FRAMES, **{SEND: 2000})

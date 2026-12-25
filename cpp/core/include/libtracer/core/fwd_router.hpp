@@ -1428,20 +1428,18 @@ class fwd_router_t {
                   "child_rx_ctx_t grew: bus-only state belongs on bus_token_cache_t");
 
     /**
-     * @brief Route one OWNING inbound frame from a rope-delivering link
-     *        (ADR-0042 §1, generalized per ADR-0053).
+     * @brief Route one OWNING inbound frame by name over the rope tier (ADR-0042 §1,
+     *        generalized per ADR-0053); test-only.
      *
-     * A single-link rope (every current producer) runs the same routing as
-     * @ref on_frame over the link's bytes span — the forward hop is untouched
-     * (offset-dispatch, zero heap) — and threads the owning view to the
-     * terminus, where a trailer-less WRITE payload may be stored as a
-     * subview of it (refcount share, zero copy) under the vertex's
-     * `share_hint` and the build's block source. A multi-link rope routes a FORWARD hop
-     * directly over the rope cursor (ADR-0053 ④b): the dispatch offsets are read
-     * through the link-walking @ref wire::grammar::rope_cursor_t and the egress
-     * scatter-gathers the untouched links — no flatten. Only a terminus / reply /
-     * control frame, which still needs a contiguous decode (the rope-aware sink is
+     * The rope routes a FORWARD hop directly over the rope cursor (ADR-0053 ④b): the
+     * dispatch offsets are read through the link-walking @ref wire::grammar::rope_cursor_t
+     * and the egress scatter-gathers the untouched links — no flatten. Only a terminus /
+     * reply / control frame, which still needs a contiguous decode (the rope-aware sink is
      * the migration ⑤/⑥ follow-on), pays the one flatten fallback.
+     *
+     * The link receivers take a one-link host rope to `on_frame_impl` instead, with the
+     * owning view threaded to the terminus (#2342); this door does not, and so drives the
+     * rope tier with any rope it is handed.
      */
     void on_frame_rope(std::string_view inbound_name, view::rope_t frame);
     /**
@@ -1574,8 +1572,11 @@ class fwd_router_t {
      *         door's own when it has no bus facet (a flat link, or the bus module closed). */
     static std::string_view resolve_peer_name(const child_registry_t::child_t& door,
                                               peer_handle_t peer, std::span<char> scratch);
-    /** @brief The shared rope routing body; @p inbound_ctx is the link's receiver ctx when the
-     *         frame arrived through one (nullptr on the public `on_frame_rope` entry). */
+    /** @brief The rope tier's routing body; @p inbound_ctx is the link's receiver ctx when the
+     *         frame arrived through one (nullptr on the `on_frame_rope` door). A link's receiver
+     *         hands it only a rope of several links, or one with a device link (#2342): a
+     *         one-link host rope goes to `on_frame_impl`, so this frame is never on its
+     *         stack. */
     void on_frame_rope_impl(std::string_view inbound_name, view::rope_t frame,
                             const child_rx_ctx_t* inbound_ctx, bool from_peer,
                             peer_handle_t peer = {});
