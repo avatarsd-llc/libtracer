@@ -8,10 +8,10 @@
  *
  * This is the consumer half of the `pio-esp32-can` CI job (see the sibling
  * platformio.ini and .github/workflows/pio-esp32-can.yml). It names exactly the
- * three things `cpp/integrations/platformio/pio_esp32_can.py` has to make reachable
+ * three things `cpp/platform/esp-idf/platformio/pio_esp32_can.py` has to make reachable
  * on an `espressif32` + `framework = espidf` target:
  *
- *  - `#include "libtracer_esp/twai_link.hpp"` — the header the hook exposes by
+ *  - `#include "libtracer/twai/twai_link.hpp"` — the header the hook exposes by
  *    appending the ESP-IDF component's `include/` to `CPPPATH`. A broken
  *    `extraScript` path (the hook not running, or `_pkg` resolving to the wrong
  *    directory) fails this translation unit at COMPILE time.
@@ -22,7 +22,7 @@
  *  - handing the link to a CLASSIC `tr::net::can_transport_t` and registering
  *    `tr::net::can_transport_factory()` — the shape the hook's own file comment
  *    tells a consumer to write, so the packaged `srcFilter` has to carry the
- *    portable CAN plane (`transport_can.cpp` + `socketcan_link_stub.cpp`) too.
+ *    portable CAN plane (`transport_can.cpp`) too.
  *
  * Nothing here runs on silicon: `app_main` calls `build_can_stack()` only
  * behind a `volatile` flag that is never set, so the TWAI controller is never
@@ -37,7 +37,7 @@
 #include "libtracer/common/transport_vertex.hpp"
 #include "libtracer/core/mem_heap.hpp"
 #include "libtracer/core/mem_poly_ptr.hpp"
-#include "libtracer_esp/twai_link.hpp"
+#include "libtracer/twai/twai_link.hpp"
 
 namespace {
 

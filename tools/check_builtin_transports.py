@@ -7,7 +7,7 @@
 dispatcher. Two generators turn it into a build's copy: the CMake function
 ``libtracer_generate_builtin_transports`` (``cpp/core/cmake/libtracer_sources.cmake``), which
 core and the ESP-IDF component call at configure time, and
-``cpp/integrations/platformio/libtracer_builtin_transports.py``, which the PlatformIO build
+``cpp/platform/esp-idf/platformio/libtracer_builtin_transports.py``, which the PlatformIO build
 script calls. The ESP-IDF component once kept a third, hand-built copy of the calls and it
 drifted: its calls dropped the egress store argument for a year.
 
@@ -37,13 +37,13 @@ sys.dont_write_bytecode = True  # the generator import must leave no __pycache__
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 TEMPLATE = ROOT / "cpp" / "links" / "common" / "src" / "builtin_transports.cpp.in"
 SOURCE_LIST = ROOT / "cpp" / "core" / "cmake" / "libtracer_sources.cmake"
-PY_GENERATOR = ROOT / "cpp" / "integrations" / "platformio" / "libtracer_builtin_transports.py"
+PY_GENERATOR = ROOT / "cpp" / "platform" / "esp-idf" / "platformio" / "libtracer_builtin_transports.py"
 # Each build file and the generator call it must make.
 CONSUMERS = {
     ROOT / "cpp" / "core" / "CMakeLists.txt": "libtracer_generate_builtin_transports(",
-    ROOT / "cpp" / "integrations" / "esp-idf" / "libtracer" / "CMakeLists.txt":
+    ROOT / "cpp" / "platform" / "esp-idf" / "libtracer" / "CMakeLists.txt":
         "libtracer_generate_builtin_transports(",
-    ROOT / "cpp" / "integrations" / "platformio" / "pio_esp32_can.py": "_gen.render(",
+    ROOT / "cpp" / "platform" / "esp-idf" / "platformio" / "pio_esp32_can.py": "_gen.render(",
 }
 # The trees a dispatcher definition could hide in.
 SCANNED_TREES = ("cpp",)

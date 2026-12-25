@@ -110,8 +110,8 @@ tr::net::reassembly_key_t key_of(std::uint16_t node, std::uint16_t base_endpoint
 
 }  // namespace
 
-// socketcan_link_t lives in its OWN translation unit (src/socketcan_link.cpp,
-// Linux-only; src/socketcan_link_stub.cpp elsewhere) — platform selection is a
+// socketcan_link_t lives in its OWN translation unit (the socketcan block's
+// socketcan_link.cpp, a Linux platform's `bus` seam) — platform selection is a
 // build-system concern, never an in-source #ifdef. This TU stays 100% portable:
 // the transport talks only to the can_link_t seam.
 

@@ -226,7 +226,7 @@ TRANSPORT_ROWS = (
     # the thread-local segment grows by 4 B per task (.flash.tbss 0x34 -> 0x38).
     ("socket endpoint (shared by UDP and TCP)", ("posix_endpoint", "socket_send_lwip"), 11455,
      None),
-    ("CAN (transport_can + TWAI link)", ("transport_can", "twai_link", "socketcan_link_stub"),
+    ("CAN (transport_can + TWAI link)", ("transport_can", "twai_link"),
      None, "compiled, not linked: full_node creates no CAN connection, so --gc-sections drops it"),
     ("WebSocket (server + client link)",
      ("transport_ws", "builtin_transport_ws_listen", "builtin_transport_ws_dial", "http_responder"),
@@ -235,7 +235,7 @@ TRANSPORT_ROWS = (
      "not built: header-only, and full_node leaves LIBTRACER_NOISE_CRYPTO_PSA off"),
 )
 
-# Rows pinned on the footprint-only image (#2678): cpp/integrations/esp-idf/examples/
+# Rows pinned on the footprint-only image (#2678): cpp/platform/esp-idf/examples/
 # transport_footprint links the two transports full_node drops, so their rows are pinned
 # there, measured the same way (esp32c6, the same pinned digest, PINNED_TOOLCHAIN). The
 # rows full_node pins stay pinned on full_node only; here they are reported.

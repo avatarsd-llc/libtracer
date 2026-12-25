@@ -9,9 +9,9 @@ someone typed.
 ## What to build
 
 **Start from a packaged integration.** The
-[ESP-IDF component](https://github.com/avatarsd-llc/libtracer/tree/main/cpp/integrations/esp-idf)
+[ESP-IDF component](https://github.com/avatarsd-llc/libtracer/tree/main/cpp/platform/esp-idf)
 and the
-[PlatformIO library](https://github.com/avatarsd-llc/libtracer/tree/main/cpp/integrations/platformio)
+[PlatformIO library](https://github.com/avatarsd-llc/libtracer/tree/main/cpp/platform/esp-idf/platformio)
 carry the source list and the MCU defaults. Building the core directly with CMake is
 [Getting started §2](getting-started.md#2-use-it-as-a-dependency).
 

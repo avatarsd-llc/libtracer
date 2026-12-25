@@ -6,7 +6,7 @@ file — under
 [`cpp/core/examples/`](https://github.com/avatarsd-llc/libtracer/tree/main/cpp/core/examples),
 [`rust/examples/`](https://github.com/avatarsd-llc/libtracer/tree/main/rust/examples),
 [`typescript/examples/`](https://github.com/avatarsd-llc/libtracer/tree/main/typescript/examples)
-or [`cpp/integrations/esp-idf/examples/concepts/`](https://github.com/avatarsd-llc/libtracer/tree/main/cpp/integrations/esp-idf/examples/concepts)
+or [`cpp/platform/esp-idf/examples/concepts/`](https://github.com/avatarsd-llc/libtracer/tree/main/cpp/platform/esp-idf/examples/concepts)
 — that CI **builds and runs as a smoke test** on every change. The code shown is included
 verbatim from that file, so it cannot drift from what actually compiles.
 
@@ -252,7 +252,7 @@ translation unit is the `rmw_tracer` identity, which has nothing to demonstrate 
 The ranking reads unchanged for the C++ rows, and adds one rung for a binding: **built and run
 by its own toolchain job, with the list explicit and the count recorded here**.
 `esp-idf` is the sixth case, and the first row that needs a **second toolchain and a board**.
-Its five examples are ESP-IDF projects under `cpp/integrations/esp-idf/examples/concepts/`, absent
+Its five examples are ESP-IDF projects under `cpp/platform/esp-idf/examples/concepts/`, absent
 from every ctest run above, so the count is **70** C++ examples under ctest, **5** Rust, **5**
 TypeScript and **5** ESP-IDF, **85** in all. `esp-idf.yml` carries them twice. The `concepts`
 job builds each one for `esp32c6`, one matrix leg per example, which is the compile gate on the

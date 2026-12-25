@@ -25,7 +25,7 @@
 
 #include "libtracer/core/iov_table.hpp"
 #include "libtracer/core/mem_source.hpp"
-#include "libtracer/static_thread.hpp"
+#include "libtracer/platform/sync.hpp"
 #include "socket_send.hpp"
 
 namespace tr::net {

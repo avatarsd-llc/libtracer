@@ -128,7 +128,6 @@ INPUT                  = cpp/core/include/libtracer/core/config.hpp \
                          cpp/platform/blocks/posix-sockets/include/libtracer/platform/posix_endpoint.hpp \
                          cpp/platform/blocks/posix-sockets/include/libtracer/platform/wait.hpp \
                          cpp/platform/blocks/posix-sockets/include/libtracer/platform/socket.hpp \
-                         cpp/core/include/libtracer/static_thread.hpp \
                          cpp/core/include/libtracer/core/receiver_slot.hpp \
                          cpp/core/include/libtracer/core/sink_slot.hpp \
                          cpp/core/include/libtracer/core/seq_latch.hpp

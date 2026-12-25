@@ -143,16 +143,21 @@ docs/test-report.md
 docs/consumption-figures.md
 docs/_extra/consumption-manifest.json
 
-# ESP component: the release job vendors cpp/core/ into the component and packs it to
-# dist/ for a self-contained registry archive — CI-only, never committed.
-cpp/integrations/esp-idf/libtracer/core/
-cpp/integrations/esp-idf/libtracer/dist/
+# The esp-idf platform's packages: tools/stage_esp_packages.sh vendors core, the link modules
+# and the platform into the ESP component (packed to dist/) and into the PlatformIO package
+# folder, for self-contained registry archives — CI-only, never committed (#3256).
+cpp/platform/esp-idf/libtracer/core/
+cpp/platform/esp-idf/libtracer/links/
+cpp/platform/esp-idf/libtracer/platform/
+cpp/platform/esp-idf/libtracer/dist/
+cpp/platform/esp-idf/platformio/cpp/
+cpp/platform/esp-idf/platformio/LICENSE
 cpp/bench/vendor
 
 # ESP-IDF writes these into the example dir on set-target / reconfigure.
-cpp/integrations/esp-idf/examples/*/sdkconfig
-cpp/integrations/esp-idf/examples/*/sdkconfig.old
-cpp/integrations/esp-idf/examples/*/dependencies.lock
+cpp/platform/esp-idf/examples/*/sdkconfig
+cpp/platform/esp-idf/examples/*/sdkconfig.old
+cpp/platform/esp-idf/examples/*/dependencies.lock
 
 # PlatformIO packaging fixture (cpp/tests/packaging/pio_esp32_can). The fixture IS
 # platformio.ini + src/main.cpp; everything else there is produced by the
