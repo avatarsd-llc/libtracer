@@ -91,6 +91,14 @@
 
 #define LWIP_STATS 0
 
+/* Espressif's lwIP asks every lwipopts.h for its extension switches: all off, plain lwIP. */
+#define ESP_LWIP 0
+#define ESP_LWIP_IGMP_TIMERS_ONDEMAND 0
+#define ESP_LWIP_MLD6_TIMERS_ONDEMAND 0
+#define ESP_LWIP_DHCP_FINE_TIMERS_ONDEMAND 0
+#define ESP_LWIP_DNS_TIMERS_ONDEMAND 0
+#define DHCP_DOES_ARP_CHECK 0
+
 /* A call into the core without the lock fails an assertion (the Unix port's check). */
 #ifdef __cplusplus
 extern "C" {
