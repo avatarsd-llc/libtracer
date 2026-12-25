@@ -10,12 +10,11 @@
  * single-link ropes included, so the lazy path is exercised by **every** TCP/QUIC/WS frame, not
  * only the rare fragmented ones".
  *
- * What shipped does the opposite. `fwd_router_t::on_frame_rope_impl` short-circuits a single-link
- * rope onto the span path (`fwd_router.cpp:337`, commented "the pre-ADR-0053 view path,
- * unchanged"), so the lazy reader serves ONLY multi-link ropes — precisely the rare fragmented
- * case the amendment said it must not be limited to. Every ordinary WS/TCP/UDP frame still pays
- * the eager arena decode, which `bench_forward_heap` counts at 9 allocations / 937 bytes per
- * terminus resolve.
+ * What shipped does the opposite. The router's rope receivers hand a single-link rope to the
+ * span path (#2342; before it, `on_frame_rope_impl` short-circuited it there), so the lazy reader
+ * serves ONLY multi-link ropes — precisely the rare fragmented case the amendment said it must not
+ * be limited to. Every ordinary WS/TCP/UDP frame still pays the eager arena decode, which
+ * `bench_forward_heap` counts at 9 allocations / 937 bytes per terminus resolve.
  *
  * Nothing measured whether that short-circuit is a fast path or a missed one, because
  * `bench_forward_demux` times the FORWARD hop (which never resolves) and `bench_forward_heap`
