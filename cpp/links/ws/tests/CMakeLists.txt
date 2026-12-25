@@ -28,8 +28,6 @@ add_test(NAME ws_framing COMMAND ws_framing_test)
 # #54 — transport_ws server socket layer (TCP accept + RFC6455 handshake + transport_t).
 add_executable(ws_transport_test ws_transport_test.cpp)
 target_link_libraries(ws_transport_test PRIVATE libtracer_ws)
-# sendmsg wrapped to apply lwIP's rule (lwip_send_rule.hpp, #3235).
-target_link_options(ws_transport_test PRIVATE "-Wl,--wrap=sendmsg")
 libtracer_test_warnings(ws_transport_test)
 add_test(NAME ws_transport COMMAND ws_transport_test)
 # A send that waits on the parked peer hangs rather than fails (#3158 full-window checks),
@@ -51,11 +49,10 @@ target_link_libraries(ws_http_seam_test PRIVATE libtracer_ws)
 libtracer_test_warnings(ws_http_seam_test)
 add_test(NAME ws_http_seam COMMAND ws_http_seam_test)
 
-# #3194: the HTTP responder on that seam: limits, streamed bodies, keep-alive.
+# #3194: the HTTP responder on that seam: limits, streamed bodies, keep-alive. It runs again on
+# lwIP's Unix port (LIBTRACER_LINUX_LWIP, #3258), whose sendmsg is the chip's.
 add_executable(http_responder_test http_responder_test.cpp)
 target_link_libraries(http_responder_test PRIVATE libtracer_ws)
-# sendmsg wrapped to apply lwIP's rule (lwip_send_rule.hpp, #3235).
-target_link_options(http_responder_test PRIVATE "-Wl,--wrap=sendmsg")
 libtracer_test_warnings(http_responder_test)
 add_test(NAME http_responder COMMAND http_responder_test)
 set_tests_properties(http_responder PROPERTIES TIMEOUT 120)

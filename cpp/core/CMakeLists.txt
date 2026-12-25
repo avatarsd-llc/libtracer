@@ -189,6 +189,11 @@ add_library(libtracer_platform STATIC ${LIBTRACER_PLATFORM_WAIT_SOURCES}
                                       ${LIBTRACER_PLATFORM_THREAD_SOURCES})
 add_library(libtracer::platform ALIAS libtracer_platform)
 target_link_libraries(libtracer_platform PUBLIC libtracer_links_common)
+# What the platform's adapters link (lwIP's Unix port on linux with LIBTRACER_LINUX_LWIP): a
+# build-tree configuration, which the installed package does not carry.
+foreach(_libtracer_platform_lib IN LISTS LIBTRACER_PLATFORM_LINK_LIBRARIES)
+    target_link_libraries(libtracer_platform PUBLIC $<BUILD_INTERFACE:${_libtracer_platform_lib}>)
+endforeach()
 set(_libtracer_socket_link OFF)
 foreach(_libtracer_option LIBTRACER_TRANSPORT_TCP LIBTRACER_TRANSPORT_UDP LIBTRACER_TRANSPORT_WS
                           LIBTRACER_TRANSPORT_HTTP)
@@ -532,6 +537,12 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR
     endforeach()
     # The seam contract suite (#3253), run on the selected platform.
     add_subdirectory(${LIBTRACER_BLOCKS_DIR}/contract/tests ${CMAKE_CURRENT_BINARY_DIR}/seam_contract_tests)
+    # The lwip-sockets block's suites and lwIP's Unix port's own (#3258), where linux runs on it.
+    if(LIBTRACER_LINUX_LWIP)
+        add_subdirectory(${LIBTRACER_BLOCKS_DIR}/lwip-sockets/tests
+                         ${CMAKE_CURRENT_BINARY_DIR}/lwip_sockets_tests)
+        add_subdirectory(${LIBTRACER_BLOCKS_DIR}/lwip-unix/tests ${CMAKE_CURRENT_BINARY_DIR}/lwip_unix_tests)
+    endif()
     # The esp-idf platform's host suites (#3256): its chip TUs (the static FreeRTOS task, and the
     # twai module's TWAI link) compiled against host fakes of the IDF facilities they rest on.
     add_subdirectory(${LIBTRACER_PLATFORM_ROOT}/esp-idf/tests ${CMAKE_CURRENT_BINARY_DIR}/esp_idf_tests)

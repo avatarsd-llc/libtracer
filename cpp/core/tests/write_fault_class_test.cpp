@@ -15,7 +15,7 @@
  * and the bytes are still deliverable.
  *
  * The flag that caused it is gone (#3127: a chip's socket write never passes lwIP a flag its
- * `sendmsg` refuses, `lwip_send_flags_test`), and the re-attempt #948 added is gone with it: a
+ * `sendmsg` refuses, `lwip_socket_write_test`), and the re-attempt #948 added is gone with it: a
  * call malformed in its arguments is refused again however often it is made, so a retry only
  * doubled the count. What stays is the classification.
  *
