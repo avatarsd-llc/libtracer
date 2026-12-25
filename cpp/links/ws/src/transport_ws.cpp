@@ -28,6 +28,7 @@
 #include "libtracer/ws/ws.hpp"
 #include "libtracer/ws/ws_assembler.hpp"
 #include "libtracer/ws/ws_framing.hpp"
+#include "socket_send.hpp"
 
 // ESP-IDF's getrandom never blocks and defines no flag for it; the C library's needs one.
 #ifndef GRND_NONBLOCK
@@ -342,7 +343,9 @@ transport_drop_stats_t ws_server_transport_t::peer_endpoint_t::drop_stats() cons
 }
 
 bool ws_server_transport_t::on_accept(session_base_t& base, int fd) {
-    (void)fd;  // no per-socket option of its own: WS rides the shared stream setup
+    // No Nagle (#3225): a reply or a frame behind an unacknowledged one never waits on the
+    // peer's delayed ACK. A producer that bursts holds its writes (`more_follows_t`) instead.
+    detail::set_nodelay(fd);
 
     session_t& s = static_cast<session_t&>(base);
     s.hs_buf.clear();
@@ -837,6 +840,8 @@ ws_client_transport_t::ws_client_transport_t(std::string_view host, std::uint16_
     egress_frame_t* const first = frame_of(std::span<const ::iovec>(&v, 1));
     const int fd = first != nullptr ? ::socket(AF_INET, SOCK_STREAM, 0) : -1;
     egress_.open(peer_, first);
+    // No Nagle (#3225), as on an accepted session; a refused socket (-1) takes no option.
+    detail::set_nodelay(fd);
     // The ok() fact (#1059): the dial started. The connect and the opening handshake complete
     // on the wait, and link_up() rises with the 101 (#2857).
     if (fd >= 0 && start_dial(fd, reinterpret_cast<const sockaddr*>(&peer), sizeof(peer)))
