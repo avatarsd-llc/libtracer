@@ -235,7 +235,15 @@ void fast_writer_case(std::size_t total, std::size_t burst) {
     ::close(fd);
 }
 
-/** @brief A session that closes with replies held counts them, and says so on its departure. */
+/**
+ * @brief A session that closes with replies held counts them, and says so on its departure.
+ *
+ * The client sends one request at a time and waits for the server to answer it, until the
+ * server reports the session's egress holding a reply (`tx_slots_busy`, #3216). Every request
+ * sent was read by then, so no later reply joins it and the held reply stays held, part of it
+ * on the wire: the client reads nothing. Only then does the client reset, and the server's
+ * next write cuts that frame mid-way. No step waits on a clock.
+ */
 void close_counts_lost_case() {
     std::printf("-- a session closing with replies held counts them on its departure\n");
     tr::net::ws_server_config_t cfg{};
@@ -245,42 +253,51 @@ void close_counts_lost_case() {
     tr::net::bus_link_t* const bus = server.bus();
     check(bus != nullptr, "the server is peer-named");
     if (bus == nullptr) return;
+    /** @brief The requests answered and the departure, signalled to the client's thread. */
+    struct seen_t {
+        std::mutex m;
+        std::condition_variable cv;
+        std::size_t answered = 0;
+        std::uint32_t lost = 0;
+        int departures = 0;
+    } seen;
     auto answer = [&](tr::net::peer_handle_t peer, std::span<const std::byte>) {
         if (tr::net::transport_t* const to = bus->peer_link_of(peer))
             to->send(std::span<const std::byte>(reply));
+        const std::lock_guard lock(seen.m);
+        ++seen.answered;
+        seen.cv.notify_all();
     };
     bus->set_peer_receiver(answer);
-    struct down_t {
-        std::atomic<std::uint32_t> lost{0};
-        std::atomic<int> calls{0};
-    } down;
     bus->set_peer_down_notifier(
         [](void* c, tr::net::peer_handle_t, std::string_view, std::uint32_t lost) {
-            auto& d = *static_cast<down_t*>(c);
-            d.lost.store(lost);
-            d.calls.fetch_add(1);
+            auto& d = *static_cast<seen_t*>(c);
+            const std::lock_guard lock(d.m);
+            d.lost = lost;
+            ++d.departures;
+            d.cv.notify_all();
         },
-        &down);
+        &seen);
     check(server.ok(), "the server listens");
     const int fd = tcp_connect(server.local_port());
     check(fd >= 0 && handshake(fd), "the client is upgraded");
     const auto frame = request_frame();
-    for (int i = 0; i < 4096 && server.stats().lost == 0; ++i) {
-        pollfd pfd{.fd = fd, .events = POLLOUT, .revents = 0};
-        if (::poll(&pfd, 1, 50) <= 0) break;  // the window closed: replies are held
+    // 4096 replies are 16 MiB, far past what the two sockets' buffers can hold.
+    for (std::size_t sent = 1; sent <= 4096 && server.tx_slots_busy() == 0; ++sent) {
         if (!write_all(fd, frame.data(), frame.size())) break;
+        std::unique_lock lock(seen.m);
+        if (!seen.cv.wait_for(lock, 10s, [&] { return seen.answered == sent; })) break;
     }
-    std::this_thread::sleep_for(100ms);
+    check(server.tx_slots_busy() == 1, "the session holds a reply the socket has not taken");
     reset_close(fd);  // the peer is gone with its replies still held, mid-frame
-    const auto deadline = std::chrono::steady_clock::now() + 5s;
-    while (down.calls.load() == 0 && std::chrono::steady_clock::now() < deadline)
-        std::this_thread::sleep_for(5ms);
+    std::unique_lock lock(seen.m);
+    (void)seen.cv.wait_for(lock, 10s, [&] { return seen.departures != 0; });
     const auto stats = server.stats();
     std::printf("   lost %u on the departure, %u on the server; cut %u, error %u\n",
-                static_cast<unsigned>(down.lost.load()), static_cast<unsigned>(stats.lost),
+                static_cast<unsigned>(seen.lost), static_cast<unsigned>(stats.lost),
                 static_cast<unsigned>(stats.cut_frame), static_cast<unsigned>(stats.socket_error));
-    check(down.calls.load() == 1, "the session's departure was announced");
-    check(stats.lost == down.lost.load(), "what it still held is counted on its departure");
+    check(seen.departures == 1, "the session's departure was announced");
+    check(stats.lost == seen.lost, "what it still held is counted on its departure");
     check(stats.lost + server.drop_stats().dropped_tx > 0,
           "every reply it lost is counted: still held at the close, or shed by the failed write");
     check(stats.cut_frame == 1, "the close is counted as a cut frame");
