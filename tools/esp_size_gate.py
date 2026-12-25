@@ -133,7 +133,9 @@ TRANSPORT_ROWS = (
     # read-ahead scratch is gone from TCP's instantiations. Static RAM unchanged.
     # 7,862 -> 7,856 B (-6, #2148): posix_endpoint_t holds no fallback pointer on a chip, so
     # the members after it sit 4 B nearer and a few loads encode shorter. Static RAM unchanged.
-    ("stream (TCP)", ("transport_tcp", "builtin_transport_tcp"), 7856, None),
+    # 7,856 -> 7,832 B (-24, #3225): no TCP source changes; the object compiles 24 B shorter
+    # beside the shared stream write that reads the hold-for-more hint. Static RAM unchanged.
+    ("stream (TCP)", ("transport_tcp", "builtin_transport_tcp"), 7832, None),
     # 8,896 -> 9,080 B (#2147): the poll loops give way to turn functions, the write-interest
     # arm and disarm, and the thread-per-link fallback's block.
     # 9,080 -> 9,262 B: #2751 teardown fix; follow-up #2801 buys back
@@ -219,7 +221,10 @@ TRANSPORT_ROWS = (
     # 11,746 -> 11,442 B (-304, #2148): a chip runs no link thread (kLinkThreads), so the
     # thread-per-link fallback (its private module, its static_thread_t start and join, and the
     # fallback pointer) is gone from posix_endpoint. Static RAM unchanged.
-    ("socket endpoint (shared by UDP and TCP)", ("posix_endpoint", "socket_send_lwip"), 11442,
+    # 11,442 -> 11,455 B (+13, #3225): each stream write reads the producer's thread-local
+    # hold-for-more hint (more_follows_t) into the call's MSG_MORE flag. Static RAM unchanged;
+    # the thread-local segment grows by 4 B per task (.flash.tbss 0x34 -> 0x38).
+    ("socket endpoint (shared by UDP and TCP)", ("posix_endpoint", "socket_send_lwip"), 11455,
      None),
     ("CAN (transport_can + TWAI link)", ("transport_can", "twai_link", "socketcan_link_stub"),
      None, "compiled, not linked: full_node creates no CAN connection, so --gc-sections drops it"),
@@ -374,7 +379,9 @@ FOOTPRINT_PINS = {
     # 20,905 -> 20,891 B (-14, #2148): posix_endpoint_t holds no fallback pointer on a chip, so
     # the WebSocket links' members sit 4 B nearer and a few loads encode shorter. Static RAM
     # of the row unchanged (the component's +58 B is the lwIP wait adapter's per-socket table).
-    "WebSocket (server + client link)": 20891,
+    # 20,891 -> 20,931 B (+40, #3225): the server's accept and the client's dial set
+    # TCP_NODELAY on the socket (one setsockopt each). Static RAM unchanged.
+    "WebSocket (server + client link)": 20931,
 }
 
 
