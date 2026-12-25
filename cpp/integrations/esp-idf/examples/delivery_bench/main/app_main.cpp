@@ -20,8 +20,8 @@
 #include "tr_bench_delivery.h"
 
 namespace {
-/** @brief The table, in static storage: 8 KiB holds it with room to spare. */
-char g_table[8192];
+/** @brief The table, in static storage: 12 KiB holds it with room to spare. */
+char g_table[12288];
 }  // namespace
 
 extern "C" void app_main() {
