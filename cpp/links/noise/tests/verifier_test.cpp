@@ -8,43 +8,43 @@
  * The policy here is a fake: a table from static key to subject, which records what it was
  * handed. The library ships the seam and no policy.
  *
- * The NNpsk0 handshake proves no static key, so these cases call the link's hand-off point
- * (`verified`) through the test door, at the step where an identity pattern proves the key
- * (#3336 calls it there). Everything after that point is the link's and the graph's own: the
- * subject at the terminus and the ACL, the refusal counter, the held-refused bit, and `revoke`.
+ * The handshakes are real (XXpsk3 for a first contact, IKpsk2 when the host holds the peer's
+ * key, #3336) between Appendix A's devices A and B, so each policy is asked with the static key
+ * the handshake proved and the credential it carried.
  *
  * Cases:
- *  - a host without identity builds today's link: no subject, never held, ten `:stats` nouns,
- *    and a node without a `subject_lookup` hook stays open;
- *  - the credential reaches the policy as the link was handed it, byte for byte and unread, and
- *    each frame is delivered under the subject its link's policy accepted;
- *  - the subject is captured with the decrypted frame: a revoke between decryption and the
- *    terminus leaves that frame judged under the subject it arrived with;
- *  - a link of an identity host delivers no frame without a subject;
+ *  - a host without a policy does not compile: no default verifier and no open fallback
+ *    (RFC-0038 §6.9 MUST); a node without a `subject_lookup` hook stays open;
+ *  - the credential reaches the policy as the peer presented it, byte for byte and unread, on a
+ *    first contact and on an IKpsk2 link-up;
  *  - at the graph's public interface, a READ over the link is judged under the subject the policy
- *    accepted: granted for the pinned subject, refused for another, and a changed key is refused
- *    and counted in `noise_identity_refused`;
+ *    accepted: granted for the pinned subject, refused for another; an unknown key is refused,
+ *    counted in `noise_identity_refused`, and answered with nothing;
  *  - a DIAL link whose policy refuses is held refused until the application releases it;
  *  - `revoke` ends the sessions of the revoked key on both sides, sends nothing, holds the DIAL
- *    side refused, and touches a link of another key not at all; a link joins its host's list
- *    when it is built and leaves it when it is destroyed.
+ *    side refused, touches a link of another key not at all, and skips a destroyed link;
+ *  - `revoke` of a key verified but still waiting in the handshake slot discards the handshake,
+ *    so the key never becomes the link's identity;
+ *  - `revoke` against inbound traffic on another thread: nothing is decrypted after it returns
+ *    (maintainer decision 2026-12-25, recorded on #3336).
  */
 
 #include "libtracer/noise/verifier.hpp"
 
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <deque>
 #include <expected>
-#include <functional>
 #include <mutex>
 #include <optional>
 #include <span>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -59,23 +59,10 @@
 #include "test_values.hpp"
 #include "tlv_tree.hpp"  // host-only owning tree (#1829)
 
-/** @brief The hand-off point is private: a test calls it under the link's lock, as #3336 does. */
-namespace tr::net {
-struct noise_link_test_door_t {
-    /** @brief Ask @p l's policy about @p key and @p credential, under the link's lock. */
-    template <class L>
-    static bool verified(L& l, const noise::static_key_t& key,
-                         std::span<const std::byte> credential) {
-        const std::lock_guard lock(l.mu_);
-        return l.verified(key, credential);
-    }
-};
-}  // namespace tr::net
-
 namespace {
 
 namespace noise = tr::net::noise;
-using door = tr::net::noise_link_test_door_t;
+using crypto_t = noise::default_crypto_t;
 using noise::counter_t;
 using noise::key32_t;
 using tr::graph::fwd_op_t;
@@ -87,19 +74,35 @@ using tr::net::link_state_t;
 using tr::net::noise_config_t;
 using tr::testing::check;
 
-/** @brief A key whose 32 bytes are all @p b. */
-constexpr key32_t key_of(std::uint8_t b) {
+/** @brief A 32-byte key from 64 hex digits (test inputs only). */
+constexpr key32_t key_hex(std::string_view s) {
     key32_t k{};
-    for (std::byte& x : k) x = std::byte{b};
+    const auto nib = [](char c) { return c <= '9' ? c - '0' : c - 'a' + 10; };
+    for (std::size_t i = 0; i < k.size(); ++i)
+        k[i] = static_cast<std::byte>((nib(s[2 * i]) << 4) | nib(s[2 * i + 1]));
     return k;
 }
 
-/** @brief The static keys of the cases: A's, B's, and one nobody pinned. */
-constexpr key32_t kKeyA = key_of(0xA1);
+/** @brief A 32-byte key whose byte i is `base + i` (Appendix A's seeds). */
+constexpr key32_t ramp(int base) {
+    key32_t k{};
+    for (std::size_t i = 0; i < k.size(); ++i) k[i] = static_cast<std::byte>(base + int(i));
+    return k;
+}
+
+/** @brief Device A's and B's ed25519 public keys (Appendix A, `ed25519-to-x25519`). */
+constexpr std::array<key32_t, 2> kEd = {
+    key_hex("174553b456dddfc6908ecab1c101fe6ab21e2baa0617795b7d43a63482993fd5"),
+    key_hex("cd14b37f956e953194ff7fb73b3d81dcc561d61a7538094b7c3e1a643ee5f3aa")};
+
+/** @brief The static keys of the cases, in X25519 form: A's, B's, and one nobody holds. */
+constexpr key32_t kKeyA =
+    key_hex("e240f142b821efa128c8a1b1ee98c5c2d0d6186429edeedd3cccde89f7bf754a");
 /** @brief See @ref kKeyA. */
-constexpr key32_t kKeyB = key_of(0xB2);
+constexpr key32_t kKeyB =
+    key_hex("3de70cb2b9bb0bda3873d13e8a7cf4ea870dabeb296caa1dfce0a5f411c8d234");
 /** @brief See @ref kKeyA. */
-constexpr key32_t kKeyOther = key_of(0xC3);
+constexpr key32_t kKeyOther = ramp(0xC0);
 
 /** @brief A VALUE TLV over @p payload: one complete Tracer frame. */
 std::vector<std::byte> value_frame(std::string_view payload) {
@@ -109,17 +112,39 @@ std::vector<std::byte> value_frame(std::string_view payload) {
     return out;
 }
 
-/** @brief A link host with no identity: a PSK, a deterministic ephemeral source, a counter.
- *         The generator is NOT a random source; an application injects a cryptographic one. */
+/**
+ * @brief A link host with no policy: a PSK, a node key, a peer key, a deterministic ephemeral
+ *        source and a counter. The generator is NOT a random source; an application injects a
+ *        cryptographic one.
+ */
 struct plain_host_t {
     std::uint64_t state = 0x9E3779B97F4A7C15; /**< @brief The test generator's state. */
     std::uint64_t counter = 0;                /**< @brief The last counter handed out. */
+    noise::node_key_t<crypto_t> key{};        /**< @brief This node's static key. */
+    std::optional<key32_t> peer{};            /**< @brief The peer key for IKpsk2, if held. */
 
-    /** @brief The key store: one PSK, `00 01 … 1f`, named `link-psk`. */
-    bool resolve_psk(std::string_view ref, key32_t& out) {
-        for (std::size_t i = 0; i < out.size(); ++i) out[i] = std::byte(i);
-        return ref == "link-psk";
+    /** @brief Device @p which (0 = A, 1 = B) of Appendix A. */
+    explicit plain_host_t(int which = 0) {
+        (void)crypto_t::init();
+        (void)key.install_ed25519(ramp(which == 0 ? 0x60 : 0x80), kEd[std::size_t(which)]);
     }
+    /** @brief The node's static key. */
+    const noise::node_key_t<crypto_t>& node_key() const { return key; }
+    /** @brief The peer's static key when the application holds it: then IKpsk2. */
+    bool peer_key(std::uint64_t, key32_t& out) const {
+        if (peer) out = *peer;
+        return peer.has_value();
+    }
+
+    /** @brief The key store: one PSK, named `link-psk`, and its MAC key, at a stable address. */
+    const noise::psk_t* psk(std::string_view ref) {
+        noise::key32_t k{};
+        for (std::size_t i = 0; i < k.size(); ++i) k[i] = std::byte(i);
+        const bool ok = ref == "link-psk" && psk_store.set<crypto_t>(k);
+        noise::wipe(k);
+        return ok ? &psk_store : nullptr;
+    }
+    noise::psk_t psk_store{}; /**< @brief The key store's one entry. */
     /** @brief The ephemeral source. */
     bool ephemeral(key32_t& out) {
         for (std::size_t i = 0; i < out.size(); i += 8) {
@@ -139,6 +164,7 @@ struct plain_host_t {
 /** @brief A link host with identity: the fake policy (a key-to-subject table that records what
  *         it was handed) and the link list its links join. */
 struct fake_host_t : plain_host_t {
+    using plain_host_t::plain_host_t;
     std::vector<std::pair<key32_t, std::string>> table{}; /**< @brief The accepted keys. */
     noise::link_list_t links{};                           /**< @brief The links of this host. */
     int asked = 0;                                        /**< @brief `verify` calls. */
@@ -159,6 +185,21 @@ struct fake_host_t : plain_host_t {
     noise::link_list_t& link_list() { return links; }
 };
 
+/** @brief A host with a policy but no link list: `revoke` could not reach its links. */
+struct no_list_host_t : plain_host_t {
+    /** @brief A policy that accepts everyone. */
+    std::optional<noise::subject_t> verify(const noise::static_key_t&, std::span<const std::byte>) {
+        return noise::subject_t::of("anyone");
+    }
+};
+
+// No default policy and no open fallback (RFC-0038 §6.9: a link configured for this binding MUST
+// have a policy): a host without `verify`, or without the list `revoke` walks, builds no link.
+static_assert(!noise::link_host<plain_host_t, crypto_t>,
+              "a host without a verifier policy must not build a Noise link");
+static_assert(!noise::link_host<no_list_host_t, crypto_t>,
+              "a host without a link list must not build a Noise link");
+static_assert(noise::link_host<fake_host_t, crypto_t>);
 static_assert(!noise::identity_host<plain_host_t> && noise::identity_host<fake_host_t>);
 static_assert(noise::subject_t::of("").has_value() == false &&
                   noise::subject_t::of(std::string_view("0123456789abcdef0123456789abcdefX"))
@@ -173,6 +214,7 @@ constexpr std::uint64_t kAddrB = 0xB;
 
 /** @brief The in-memory wire: every datagram sent, and what is queued for each end. */
 struct mem_wire_t {
+    std::mutex mu;        /**< @brief Guards the queues and the count, for the threaded case. */
     std::size_t sent = 0; /**< @brief Sent. */
     std::array<std::deque<std::pair<std::uint64_t, std::vector<std::byte>>>, 2>
         inbox; /**< @brief Queued. */
@@ -198,6 +240,7 @@ class mem_carrier_t final : public tr::net::transport_t {
     void send_to(std::uint64_t, std::span<const std::span<const std::byte>> iov) {
         std::vector<std::byte> d;
         for (const auto s : iov) d.insert(d.end(), s.begin(), s.end());
+        const std::lock_guard lock(wire_.mu);
         ++wire_.sent;
         wire_.inbox[std::size_t(1 - side_)].emplace_back(side_ == 0 ? kAddrA : kAddrB,
                                                          std::move(d));
@@ -215,15 +258,23 @@ class mem_carrier_t final : public tr::net::transport_t {
     /** @brief Deliver every datagram queued for this end; returns how many. */
     std::size_t pump() {
         std::size_t n = 0;
-        auto& q = wire_.inbox[std::size_t(side_)];
-        while (!q.empty()) {
-            auto [from, bytes] = std::move(q.front());
-            q.pop_front();
-            source_ = from;
-            rx_.deliver_borrowed(std::span<std::byte>(bytes));
-            ++n;
-        }
+        while (pump_one()) ++n;
         return n;
+    }
+    /** @brief Deliver the next datagram queued for this end, if any; the queue's lock is not
+     *         held while the link handles it. */
+    bool pump_one() {
+        std::pair<std::uint64_t, std::vector<std::byte>> d;
+        {
+            const std::lock_guard lock(wire_.mu);
+            auto& q = wire_.inbox[std::size_t(side_)];
+            if (q.empty()) return false;
+            d = std::move(q.front());
+            q.pop_front();
+        }
+        source_ = d.first;
+        rx_.deliver_borrowed(std::span<std::byte>(d.second));
+        return true;
     }
 
    private:
@@ -249,8 +300,8 @@ noise_config_t mem_config() {
 template <class H>
 struct mem_pair_t {
     mem_wire_t wire;
-    H host_a;
-    H host_b;
+    H host_a{0};
+    H host_b{1};
     mem_link_t<H> a{conn_role_t::DIAL, host_a, mem_config(), wire, 0};
     mem_link_t<H> b{conn_role_t::LISTEN, host_b, mem_config(), wire, 1};
 
@@ -259,16 +310,16 @@ struct mem_pair_t {
         while (b.carrier().pump() + a.carrier().pump() != 0) {
         }
     }
-    /** @brief The handshake's two messages, each side's policy asked where the key is proven,
-     *         then one frame each way: both links hold the acknowledged session. */
+    /** @brief The handshake, each side's policy asked where the key is proven, then one frame
+     *         each way: both links hold the acknowledged session. @p cred_a and @p cred_b are the
+     *         credentials A and B present; they must outlive the call. */
     void bring_up(std::span<const std::byte> cred_a = {}, std::span<const std::byte> cred_b = {}) {
+        (void)host_a.key.set_credential(cred_a);
+        (void)host_b.key.set_credential(cred_b);
         a.set_receiver(&ignore, nullptr);
         b.set_receiver(&echo, &b);
         a.dial();
-        b.carrier().pump();  // the first message; an IK responder proves the key here
-        if constexpr (noise::identity_host<H>) (void)door::verified(b, kKeyA, cred_a);
-        a.carrier().pump();  // the second message; the initiator proves the key here
-        if constexpr (noise::identity_host<H>) (void)door::verified(a, kKeyB, cred_b);
+        settle();
         a.send(std::span<const std::byte>(value_frame("ping")));
         settle();
         b.set_receiver(&ignore, nullptr);
@@ -286,21 +337,6 @@ std::string peer_subject_of(const tr::net::transport_t& l) {
     std::array<char, tr::net::kPeerNameChars> scratch{};
     return std::string(l.peer_subject(l.inbound_peer(), scratch));
 }
-
-/** @brief What a receiver saw of its link's subject, asked as the terminus asks it, while each
- *         frame was delivered. */
-struct seen_t {
-    const tr::net::transport_t* link = nullptr; /**< @brief The delivering link. */
-    std::vector<std::string> subjects{};        /**< @brief One per frame delivered. */
-    std::function<void()> first{};              /**< @brief Run in the callback, before asking. */
-
-    /** @brief The receiver body. */
-    static void on_frame(void* ctx, std::span<const std::byte>) {
-        auto* const self = static_cast<seen_t*>(ctx);
-        if (self->first) self->first();
-        self->subjects.push_back(peer_subject_of(*self->link));
-    }
-};
 
 /** @brief The link-state notifier as a counter of downs. */
 void count_down(void* ctx, bool up) {
@@ -330,100 +366,66 @@ std::uint64_t link_stat(graph_t& g, const char* path, std::string_view noun) {
     return decoded ? stat(*decoded, noun) : ~std::uint64_t{0};
 }
 
-/** @brief A host without identity builds the link as it was before the seam. */
-void no_verifier_is_todays_link() {
-    std::printf("a host without identity builds today's link:\n");
-    mem_pair_t<plain_host_t> n;
-    n.bring_up();
-    check(n.a.state() == link_state_t::UP && n.b.link_up(), "  the pair comes up");
-    check(!n.a.inbound_peer().valid() && !n.b.inbound_peer().valid(),
-          "  no per-peer handle, so the terminus keeps the link's own name");
-    check(peer_subject_of(n.a).empty() && peer_subject_of(n.b).empty(), "  no subject");
-    check(!n.a.held_refused() && !n.b.held_refused(), "  never held refused");
-
+/** @brief No policy is no access control: a node without a `subject_lookup` hook is open,
+ *         and that is not trust on first use (the library ships no policy). */
+void no_hook_is_open() {
+    std::printf("a node without a subject_lookup hook is open:\n");
     graph_t g;
-    check(!g.acl_enforced(), "  a node without a subject_lookup hook is open: not TOFU");
-    tr::net::fwd_router_t router(g);
-    (void)g.register_vertex(path_t("/sensor/temp"), role_t::STORED_VALUE);
-    mem_wire_t wire;
-    plain_host_t host;
-    mem_link_t<plain_host_t> l(conn_role_t::LISTEN, host, mem_config(), wire, 1);
-    (void)router.attach_link("a", l);
-    check(link_stat(g, "/sensor/temp:stats.link.a", "noise_oversize") == 0 &&
-              link_stat(g, "/sensor/temp:stats.link.a", "noise_identity_refused") ==
-                  ~std::uint64_t{0},
-          "  ten noise_* nouns: no noise_identity_refused");
-    std::printf("  per-link bytes: %zu without identity, %zu with (+%zu: identity %zu, hook %zu)\n",
-                sizeof(mem_link_t<plain_host_t>), sizeof(mem_link_t<fake_host_t>),
-                sizeof(mem_link_t<fake_host_t>) - sizeof(mem_link_t<plain_host_t>),
-                sizeof(noise::identity_t), sizeof(noise::revocable_link_t));
+    check(!g.acl_enforced(), "  acl_enforced() is false: not TOFU, no access control at all");
 }
 
-/** @brief The credential reaches the policy as the link was handed it: same bytes, unread. */
+/** @brief The credential reaches the policy as the peer presented it: same bytes, unread. */
 void credential_passes_through_unread() {
     std::printf("the credential reaches the policy unread:\n");
-    mem_pair_t<fake_host_t> n;
-    n.host_b.table = {{kKeyA, "alice"}};
-    n.host_a.table = {{kKeyB, "bob"}};
-    std::vector<std::byte> cred(300);
+    std::vector<std::byte> cred(200);
     for (std::size_t i = 0; i < cred.size(); ++i) cred[i] = std::byte(255 - i % 256);
-    n.bring_up(cred, {});
-    check(n.host_b.asked == 1 && n.host_a.asked == 1, "  each side asks its policy once");
-    check(n.host_b.seen_at == cred.data() && n.host_b.seen == cred,
-          "  the responder's policy gets the very bytes, unread and uncopied");
-    check(n.host_a.seen.empty(), "  no credential: an empty span");
-    seen_t at_a{.link = &n.a};
-    seen_t at_b{.link = &n.b};
-    n.a.set_receiver(&seen_t::on_frame, &at_a);
-    n.b.set_receiver(&seen_t::on_frame, &at_b);
-    n.a.send(std::span<const std::byte>(value_frame("ping")));
-    n.b.send(std::span<const std::byte>(value_frame("pong")));
-    n.settle();
-    check(at_b.subjects == std::vector<std::string>{"alice"} &&
-              at_a.subjects == std::vector<std::string>{"bob"},
-          "  each frame is delivered under the subject its link's policy accepted");
-    check(n.a.inbound_peer() == tr::net::kSolePeerHandle, "  ... for the link's one peer");
-    check(peer_subject_of(n.a).empty(), "  outside a delivery the link answers no subject");
+    {
+        mem_pair_t<fake_host_t> n;  // no peer key: an XXpsk3 first contact
+        n.host_b.table = {{kKeyA, "alice"}};
+        n.host_a.table = {{kKeyB, "bob"}};
+        n.bring_up(cred, {});
+        check(n.a.state() == link_state_t::UP, "  first contact: the pair comes up");
+        check(n.host_b.asked == 1 && n.host_a.asked == 1, "  each side asks its policy once");
+        check(n.host_b.seen == cred && n.host_b.seen_at != cred.data(),
+              "  the responder's policy gets the bytes A presented, decrypted where they arrived");
+        check(n.host_a.seen.empty(), "  B presented none: an empty span");
+        check(peer_subject_of(n.b) == "alice" && peer_subject_of(n.a) == "bob",
+              "  each link answers the subject its policy accepted");
+        check(n.a.inbound_peer() == tr::net::kSolePeerHandle, "  ... for its one peer");
+        check(n.a.remote_static() == kKeyB && n.b.remote_static() == kKeyA,
+              "  each link holds the other's static key");
+    }
+    {
+        mem_pair_t<fake_host_t> n;  // A holds B's key: an IKpsk2 link-up
+        n.host_a.peer = kKeyB;
+        n.host_b.table = {{kKeyA, "alice"}};
+        n.host_a.table = {{kKeyB, "bob"}};
+        n.bring_up(cred, cred);
+        check(n.a.state() == link_state_t::UP && n.host_b.seen == cred && n.host_a.seen.empty(),
+              "  IKpsk2: A's credential reaches B; B's second message carries none");
+    }
 }
 
-/** @brief The subject is captured with the decrypted frame: a revoke that lands between the
- *         decryption and the terminus leaves that frame judged under the subject it arrived
- *         with, and no later frame of the key is delivered. */
-void subject_is_captured_with_the_frame() {
-    std::printf("a frame is judged under the subject it arrived with:\n");
+/** @brief An unknown key is refused by the responder's policy: counted, answered by nothing. */
+void unknown_key_is_refused() {
+    std::printf("an unknown key is refused and answered by nothing:\n");
+    graph_t g;
+    tr::net::fwd_router_t router(g);
+    (void)g.register_vertex(path_t("/sensor/temp"), role_t::STORED_VALUE);
+    // The links after the router, so they are destroyed first.
     mem_pair_t<fake_host_t> n;
-    n.host_b.table = {{kKeyA, "alice"}};
+    n.host_a.peer = kKeyB;  // IKpsk2: the responder proves A's key on the first message
     n.host_a.table = {{kKeyB, "bob"}};
-    n.bring_up();
-    seen_t at_b{.link = &n.b, .first = [&n] { n.host_b.links.revoke(kKeyA); }};
-    n.b.set_receiver(&seen_t::on_frame, &at_b);
-    n.a.send(std::span<const std::byte>(value_frame("ping")));
-    n.b.carrier().pump();
-    check(at_b.subjects == std::vector<std::string>{"alice"},
-          "  revoked after decryption: the frame still carries alice to the terminus");
-    check(!n.b.link_up(), "  ... and the revoke took effect");
-    const std::uint64_t stale = n.b.count(counter_t::STALE);
-    n.a.send(std::span<const std::byte>(value_frame("ping")));
-    n.b.carrier().pump();
-    check(at_b.subjects.size() == 1 && n.b.count(counter_t::STALE) == stale + 1,
-          "  the next frame of the revoked key is not decrypted, counted in noise_stale");
-}
-
-/** @brief A link of an identity host delivers no frame without a subject. */
-void no_subject_no_delivery() {
-    std::printf("a link of an identity host delivers no frame without a subject:\n");
-    mem_pair_t<fake_host_t> n;
-    n.host_a.table = {{kKeyB, "bob"}};
-    seen_t at_b{.link = &n.b};
-    n.b.set_receiver(&seen_t::on_frame, &at_b);
+    (void)router.attach_link("a", n.b);
     n.a.dial();
-    n.b.carrier().pump();  // the responder's policy is never asked
-    n.a.carrier().pump();
-    check(door::verified(n.a, kKeyB, {}), "  the initiator accepts the responder");
-    n.a.send(std::span<const std::byte>(value_frame("ping")));
     n.b.carrier().pump();
-    check(at_b.subjects.empty() && n.b.count(counter_t::STALE) == 1,
-          "  the responder holds no subject: the frame is not delivered, counted in noise_stale");
+    check(n.host_b.asked == 1 && n.b.count(counter_t::IDENTITY_REFUSED) == 1 &&
+              link_stat(g, "/sensor/temp:stats.link.a", "noise_identity_refused") == 1,
+          "  refused, counted in :stats.link.a noise_identity_refused");
+    check(n.wire.sent == 1 && n.a.carrier().pump() == 0,
+          "  nothing sent back: the first message is the only datagram");
+    check(peer_subject_of(n.b).empty() && !n.b.held_refused(),
+          "  a LISTEN link keeps nothing from it and is never held");
 }
 
 /** @brief What the subject hook of B saw. */
@@ -499,20 +501,6 @@ bool read_as(std::string_view subject, callers_t& callers) {
                        decoded->children[4].payload.size() == 4 &&
                        std::memcmp(decoded->children[4].payload.data(), want.data() + 4, 4) == 0;
 
-    if (subject == "alice") {
-        // A changed key: the same peer slot proves another key, which the policy refuses.
-        check(!door::verified(n.b, kKeyOther, {}), "  a changed key is refused");
-        check(n.b.count(counter_t::IDENTITY_REFUSED) == 1 &&
-                  link_stat(gb, "/sensor/temp:stats.link.a", "noise_identity_refused") == 1,
-              "  ... counted in :stats.link.a noise_identity_refused");
-        check(!n.b.held_refused(), "  ... a LISTEN link is never held");
-        got_t again;
-        tr::net::fwd_router_t::origin_t slot2{&on_got, &again};
-        (void)ra.originate(slot2, fwd_op_t::READ, path_t("/b/sensor/temp"));
-        n.settle();
-        check(again.calls == 1 && callers.only("alice"),
-              "  ... and keeps nothing from it: the next READ is still judged as alice");
-    }
     return value;
 }
 
@@ -533,10 +521,9 @@ void refused_dial_is_held() {
     mem_pair_t<fake_host_t> n;
     n.host_b.table = {{kKeyA, "alice"}};
     n.a.dial();
-    n.b.carrier().pump();
-    check(door::verified(n.b, kKeyA, {}), "  the responder accepts the initiator");
-    n.a.carrier().pump();
-    check(!door::verified(n.a, kKeyB, {}), "  the initiator's policy refuses the responder");
+    n.b.carrier().pump();  // the first message; B answers with its key and credential
+    n.a.carrier().pump();  // the second message; A's policy refuses B's key
+    check(n.host_a.asked == 1, "  the initiator's policy is asked once, and refuses");
     check(n.a.held_refused() && n.a.state() == link_state_t::DORMANT && !n.a.link_up(),
           "  ... the attempt ends: held refused, dormant, no session");
     check(n.a.count(counter_t::IDENTITY_REFUSED) == 1, "  ... counted");
@@ -544,7 +531,8 @@ void refused_dial_is_held() {
     n.a.send(std::span<const std::byte>(value_frame("ping")));
     n.a.dial();
     (void)n.a.sweep(10'000, 0);
-    check(n.wire.sent == sent, "  no attempt for a send, a demand or a deadline");
+    check(n.wire.sent == sent && n.b.carrier().pump() == 0,
+          "  no third message, and no attempt for a send, a demand or a deadline");
     n.a.release_refused();
     check(!n.a.held_refused() && n.wire.sent == sent, "  released: nothing starts by itself");
     n.a.dial();
@@ -565,39 +553,106 @@ void revoke_ends_the_sessions() {
     check(n.a.state() == link_state_t::UP, "  the pair is up");
 
     n.host_a.links.revoke(kKeyOther);
-    check(n.a.state() == link_state_t::UP && downs_a == 0 && n.host_a.links.size() == 1,
+    check(n.a.state() == link_state_t::UP && downs_a == 0 && peer_subject_of(n.a) == "bob",
           "  a key no link holds changes nothing");
 
     const std::size_t sent = n.wire.sent;
     n.host_a.links.revoke(kKeyB);
     check(!n.a.link_up() && n.a.state() == link_state_t::DORMANT && n.a.held_refused(),
           "  the DIAL side: sessions gone, dormant, held refused");
-    check(downs_a == 1, "  ... its link-down fired");
+    check(downs_a == 1 && peer_subject_of(n.a).empty(),
+          "  ... its link-down fired, no subject left");
     n.a.send(std::span<const std::byte>(value_frame("ping")));
     check(n.wire.sent == sent, "  ... nothing is sent to the peer, and it does not re-dial");
 
     n.host_b.links.revoke(kKeyA);
     check(!n.b.link_up() && n.b.state() == link_state_t::LISTENING && !n.b.held_refused(),
           "  the LISTEN side: sessions gone, still listening, never held");
-    check(downs_b == 1, "  ... its link-down fired");
+    check(downs_b == 1 && peer_subject_of(n.b).empty(),
+          "  ... its link-down fired, no subject left");
 
     {
         mem_wire_t wire;
         mem_link_t<fake_host_t> gone(conn_role_t::DIAL, n.host_a, mem_config(), wire, 0);
-        check(n.host_a.links.size() == 2, "  a link joins its host's list when it is built");
     }
-    check(n.host_a.links.size() == 1, "  ... and leaves it when it is destroyed");
+    n.host_a.links.revoke(kKeyB);
+    check(n.a.held_refused(), "  a destroyed link left the list: the walk skips it");
+}
+
+/**
+ * @brief `revoke` of a key verified but not yet promoted (RFC-0038 §6.10 step 4): B has read A's
+ *        third message and verified A, and waits for the confirmation; revoking A then discards
+ *        the handshake, so A never becomes B's identity, and the confirmation finds no session.
+ */
+void revoke_before_confirmation() {
+    std::printf("revoke of a verified key still in the handshake slot:\n");
+    mem_pair_t<fake_host_t> n;
+    n.host_b.table = {{kKeyA, "alice"}};
+    n.host_a.table = {{kKeyB, "bob"}};
+    n.a.dial();
+    n.b.carrier().pump();      // msg1 -> B answers msg2
+    n.a.carrier().pump();      // msg2 -> A verifies B, sends msg3 and its confirmation
+    n.b.carrier().pump_one();  // msg3 only: B verifies A and holds the pending session
+    check(n.host_b.asked == 1, "  B verified A from the third message");
+    n.host_b.links.revoke(kKeyA);
+    n.b.carrier().pump();  // the confirmation
+    check(!n.b.remote_static() && peer_subject_of(n.b).empty() && !n.b.link_up(),
+          "  A never becomes B's identity: no session, no key, no subject");
+    check(n.b.count(counter_t::STALE) >= 1, "  the confirmation finds no session: stale");
+}
+
+/** @brief A receiver that counts the frames it gets, in an atomic. */
+void count_frame(void* ctx, std::span<const std::byte>) {
+    static_cast<std::atomic<std::size_t>*>(ctx)->fetch_add(1);
+}
+
+/**
+ * @brief `revoke` against inbound traffic on another thread: once it returns, no frame of the
+ *        revoked key is decrypted (maintainer decision 2026-12-25, recorded on #3336). A frame
+ *        decrypted before it may still be delivered: no lock is held across delivery. Run under
+ *        TSan in CI.
+ */
+void revoke_against_traffic() {
+    std::printf("revoke against inbound traffic on another thread:\n");
+    mem_pair_t<fake_host_t> n;
+    n.host_b.table = {{kKeyA, "alice"}};
+    n.host_a.table = {{kKeyB, "bob"}};
+    n.bring_up();
+    std::atomic<std::size_t> delivered{0};
+    n.b.set_receiver(&count_frame, &delivered);
+    constexpr std::size_t kFrames = 400;
+    const auto frame = value_frame("tick");
+    for (std::size_t i = 0; i < kFrames; ++i) n.a.send(std::span<const std::byte>(frame));
+    std::atomic<bool> go{false};
+    std::thread rx([&] {
+        while (!go.load()) std::this_thread::yield();
+        while (n.b.carrier().pump_one()) {
+        }
+    });
+    go.store(true);
+    while (delivered.load() < kFrames / 4) std::this_thread::yield();
+    n.host_b.links.revoke(kKeyA);
+    const std::size_t at_return = delivered.load();
+    rx.join();
+    const std::size_t after = delivered.load();
+    std::printf("  %zu of %zu frames delivered before revoke returned, %zu after\n", at_return,
+                kFrames, after - at_return);
+    check(after <= at_return + 1,
+          "  at most the one frame already decrypted is delivered after revoke returns");
+    check(n.b.count(counter_t::STALE) + after == kFrames,
+          "  every later frame finds no session (stale) and is never decrypted");
 }
 
 }  // namespace
 
 int main() {
-    no_verifier_is_todays_link();
+    no_hook_is_open();
     credential_passes_through_unread();
-    subject_is_captured_with_the_frame();
-    no_subject_no_delivery();
+    unknown_key_is_refused();
     subject_reaches_the_acl();
     refused_dial_is_held();
     revoke_ends_the_sessions();
+    revoke_before_confirmation();
+    revoke_against_traffic();
     return tr::testing::summary("noise_verifier");
 }

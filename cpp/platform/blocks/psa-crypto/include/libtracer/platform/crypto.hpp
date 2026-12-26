@@ -46,6 +46,7 @@
 #error "the PSA Noise backend needs MBEDTLS_PSA_STATIC_KEY_SLOTS: a key import must not allocate"
 #endif
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <span>
@@ -62,13 +63,31 @@ struct psa_crypto_t {
     /** @brief `psa_crypto_init`; idempotent. */
     [[nodiscard]] static bool init() { return psa_crypto_init() == PSA_SUCCESS; }
 
-    /** @brief SHA-256 of @p in. */
-    [[nodiscard]] static bool hash(std::span<const std::byte> in, key32_t& out) {
+    /** @brief SHA-256 of `a || b`, on a stack hash operation. */
+    [[nodiscard]] static bool hash(std::span<const std::byte> a, std::span<const std::byte> b,
+                                   key32_t& out) {
+        psa_hash_operation_t op = PSA_HASH_OPERATION_INIT;
         std::size_t len = 0;
-        return psa_hash_compute(PSA_ALG_SHA_256, reinterpret_cast<const std::uint8_t*>(in.data()),
+        const bool ok = psa_hash_setup(&op, PSA_ALG_SHA_256) == PSA_SUCCESS &&
+                        psa_hash_update(&op, reinterpret_cast<const std::uint8_t*>(a.data()),
+                                        a.size()) == PSA_SUCCESS &&
+                        psa_hash_update(&op, reinterpret_cast<const std::uint8_t*>(b.data()),
+                                        b.size()) == PSA_SUCCESS &&
+                        psa_hash_finish(&op, reinterpret_cast<std::uint8_t*>(out.data()),
+                                        out.size(), &len) == PSA_SUCCESS &&
+                        len == kHashLen;
+        if (!ok) (void)psa_hash_abort(&op);
+        return ok;
+    }
+
+    /** @brief SHA-512 of @p in. */
+    [[nodiscard]] static bool hash512(std::span<const std::byte> in,
+                                      std::array<std::byte, 64>& out) {
+        std::size_t len = 0;
+        return psa_hash_compute(PSA_ALG_SHA_512, reinterpret_cast<const std::uint8_t*>(in.data()),
                                 in.size(), reinterpret_cast<std::uint8_t*>(out.data()), out.size(),
                                 &len) == PSA_SUCCESS &&
-               len == kHashLen;
+               len == out.size();
     }
 
     /** @brief Noise HKDF as `PSA_ALG_HKDF(PSA_ALG_SHA_256)` with `salt = ck`, empty `info`. */
