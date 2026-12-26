@@ -33,10 +33,10 @@ because many substrates — MMIO, hardware FIFOs — cannot allocate at all.
 | `mem_borrowed` | nothing (your bytes) | frees only the control block | live/raw, MMIO header, ROM |
 | `mem_pool` | a caller slab | returns the slot to a free list | bounded / MCU / deterministic |
 
-A fourth, `mem_cuda`, is **not part of core at all**: it is a tier module under
-[`cpp/backends/cuda/`](https://github.com/avatarsd-llc/libtracer/blob/main/cpp/backends/cuda/README.md),
+A fourth, `mem_cuda`, is **not part of core at all**: it is a module of the linux platform under
+[`cpp/platform/linux/cuda/`](https://github.com/avatarsd-llc/libtracer/blob/main/cpp/platform/linux/cuda/README.md),
 its own CMake project that consumes core
-(`cpp/backends/cuda/CMakeLists.txt:add_library(libtracer_cuda STATIC src/mem_cuda.cpp)`). It needs
+(`cpp/platform/linux/cuda/CMakeLists.txt:add_library(libtracer_cuda STATIC src/mem_cuda.cpp)`). It needs
 the CUDA
 toolkit and a GPU, so it is never built in CI. Core carries no vendor name and no `#ifdef` for
 it — a `DEVICE`-space backend plugs in by **registering a transfer hook** ([below](#the-device-backend-seam)).
@@ -431,8 +431,8 @@ for what a shared free list costs under contention.
 (the-device-backend-seam)=
 ### Device memory — the registration seam
 
-Core keeps the *interface*; the vendor backend lives in the
-[`cpp/backends/`](https://github.com/avatarsd-llc/libtracer/blob/main/cpp/backends/cuda/README.md) tier.
+Core keeps the *interface*; the vendor backend is the linux platform's
+[`cuda`](https://github.com/avatarsd-llc/libtracer/blob/main/cpp/platform/linux/cuda/README.md) module.
 A `DEVICE`-space backend registers the pair `{backend, transfer hook}` and `tr::mem::transfer`
 routes that backend's segments to it — the L0 mirror of
 `tr::net::transport_vertex_t::register_transport_type`
@@ -449,7 +449,7 @@ clean `false`, exactly as every unrecognized device segment did before the regis
 :project: libtracer
 ```
 
-The GPU module's own entry points (built only in the tier):
+The GPU module's own entry points (built only in that module):
 
 ```{doxygenfunction} tr::mem::cuda_backend
 :project: libtracer

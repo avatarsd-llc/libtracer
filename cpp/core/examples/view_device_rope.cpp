@@ -20,7 +20,7 @@
  * peer as a malformed frame (#917).
  *
  * `borrow_device` tags ordinary host memory `DEVICE` and registers no byte-mover, so
- * `mem::transfer` refuses it — a real device backend lives in the `cpp/backends/` tier and
+ * `mem::transfer` refuses it — a real device backend is a platform module (linux `cuda`) and
  * registers its own. Nothing here is conditional: every verdict below is deterministic in a
  * stock build with no accelerator present.
  *
@@ -71,7 +71,7 @@ int main() {
     // transfer is declined by value rather than guessed at with a memcpy.
     std::array<std::byte, 8> staging{};
     check(ok, !tr::mem::transfer(dev_seg.get(), staging, tr::mem::io_dir_t::DEVICE_TO_CPU),
-          "and mem::transfer declines a DEVICE segment no cpp/backends/ module claims");
+          "and mem::transfer declines a DEVICE segment no platform module claims");
 
     // The host half of the same rope still flattens — the refusal is about the link, not the
     // rope type.

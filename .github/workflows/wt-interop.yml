@@ -38,12 +38,9 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, labeled]
     paths:
-      - "cpp/core/src/transport_webtransport.cpp"
-      - "cpp/core/include/libtracer/transport_webtransport.hpp"
-      - "cpp/core/src/wt_h3.hpp"
-      - "cpp/core/src/msquic_endpoint.hpp"
+      - "cpp/platform/linux/webtransport/**"  # the module whole, the harness included (#3257)
+      - "cpp/platform/linux/quic/**"  # the msquic base and TLS profiles it builds on
       - "cpp/links/common/include/libtracer/common/length_prefix_framer.hpp"
-      - "cpp/core/tests/wt_interop_server.cpp"
       - "cpp/core/CMakeLists.txt"
       - "cpp/core/tests/CMakeLists.txt"
       - "typescript/packages/transport-webtransport/**"
@@ -203,7 +200,7 @@ jobs:
       - name: Run the browser <-> C++ WebTransport interop test
         working-directory: typescript/packages/transport-webtransport
         env:
-          LIBTRACER_WT_INTEROP_SERVER: ${{ github.workspace }}/cpp/core/build-wt/tests/wt_interop_server
+          LIBTRACER_WT_INTEROP_SERVER: ${{ github.workspace }}/cpp/core/build-wt/platform_webtransport_tests/wt_interop_server
         run: |
           set -o pipefail
           # msquic ships as a shared lib; the spawned server needs it on the path.

@@ -39,7 +39,7 @@
  * a default.
  *
  * `quic` and `webtransport` are the shipped instances of the out-of-tree case: they live in
- * a separate `libtracer_quic` target that needs msquic, and nothing in the core references
+ * the linux platform's modules on msquic, and nothing in the core references
  * them (ADR-0043). What they use to join a node is this page and nothing more.
  *
  * Needs the net plane (`LIBTRACER_NET_PLANE`, on by default) for `transport_vertex_t`; no

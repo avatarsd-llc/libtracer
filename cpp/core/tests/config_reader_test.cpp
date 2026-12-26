@@ -411,8 +411,8 @@ void test_desync_stops_the_walk() {
 /**
  * @brief The security-sensitive shape: the quic / webtransport `cert` + `key` pair.
  *
- * `parse_wt_config` (`cpp/core/src/transport_webtransport.cpp`) kept a hand-rolled
- * every-offset copy of this walk after the other five parsers were migrated, so the
+ * `parse_wt_config` (`cpp/platform/linux/webtransport/src/transport_webtransport.cpp`) kept a
+ * hand-rolled every-offset copy of this walk after the other five parsers were migrated, so the
  * defect survived on the one shape where it names a **private key file**. The vector
  * is the issue's own, retargeted at `key`:
  *

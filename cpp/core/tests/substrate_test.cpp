@@ -308,7 +308,7 @@ device_hook_log_t g_hook_log;
  * @brief A `DEVICE`-space backend over caller-owned HOST bytes — the GPU-free stand-in that
  *        lets the `register_device_backend` seam be pinned on every PR (#1381).
  *
- * The real device backend is a `cpp/backends/` tier module needing a GPU, so CI can never build
+ * The real device backend is the linux `cuda` module, which needs a GPU, so CI can never build
  * it. What CI *can* build is a second member of the same seam: anything whose `space()` is
  * `DEVICE` takes `mem::transfer`'s registry arm, and the bytes behind it being ordinary RAM
  * is exactly what makes the routing observable without hardware.
@@ -357,7 +357,7 @@ tr::view::segment_ptr_t device_segment(tr::mem::mem_backend_t& backend,
  * @brief The device-backend registration seam (#1381) — `mem::transfer`'s out-of-core arm,
  *        proved without a GPU.
  *
- * This is the property the `cpp/backends/` tier depends on and the one the vendor `#ifdef` used
+ * This is the property the linux `cuda` module depends on and the one the vendor `#ifdef` used
  * to provide: a `DEVICE` segment reaches its OWN backend's byte-move, and only that one.
  * Registrations are process-global and this test fills the table, so it runs last.
  */

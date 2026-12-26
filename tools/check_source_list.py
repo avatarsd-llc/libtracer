@@ -65,15 +65,10 @@ CORE_OPT_OUT = {
 }
 
 # Groups the ESP-IDF component deliberately never compiles.
-ESP_IDF_OPT_OUT = {
-    "QUIC",  # the msquic-backed libtracer_quic module: host-only, never on a chip
-}
+ESP_IDF_OPT_OUT: set[str] = set()
 
 # Each PlatformIO deny-list and the source groups it must name exactly.
 PIO_DENY = {
-    # Host-only stacks (msquic).
-    # The epoll wait and SocketCAN (#3253) are linux platform blocks the package never builds.
-    "DENY_BASELINE": {"QUIC"},
     # The bus-links opt-in (#1670) is off: no CAN transport and no CAN link.
     "DENY_WITHOUT_BUS_LINKS": {"TRANSPORT_CAN", "SOCKETCAN_STUB"},
     # The self-heal-links opt-in (#1670) is off.

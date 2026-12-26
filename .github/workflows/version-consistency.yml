@@ -102,7 +102,7 @@ jobs:
             > "${RUNNER_TEMP}/release-body.md"
           echo '----- release body (dry run) -----'
           cat "${RUNNER_TEMP}/release-body.md"
-          for pkg in cpp/core cpp/integrations/ros2 rust typescript cpp/integrations/esp-idf; do
+          for pkg in cpp/core cpp/platform/linux/ros2 rust typescript cpp/integrations/esp-idf; do
             grep -q "^#### ${pkg}" "${RUNNER_TEMP}/release-body.md" \
               || { echo "::error::${pkg} contributes nothing to the release body"; exit 1; }
           done

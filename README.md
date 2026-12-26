@@ -41,7 +41,7 @@ libtracer is a **spec first**, then implementations. The C++ core is the golden 
 | **ESP‑IDF** ([`cpp/integrations/esp-idf/`](cpp/integrations/esp-idf/)) | packages the full C++ node as a managed component (CI‑built esp32c6/c3 + linux) | working |
 | **PlatformIO** ([`cpp/integrations/platformio/`](cpp/integrations/platformio/)) | packages + compiles the portable core (codec/graph/tcp/udp/ws/can; on `espressif32` **no ws** — the POSIX pair is excluded per #947/#984, see the [integration README](cpp/integrations/platformio/README.md)) | working; esp32 CAN via a best‑effort build hook (board‑unverified) |
 | **ESPHome** ([`cpp/integrations/esphome/`](cpp/integrations/esphome/)) | platform packaging | placeholder stub |
-| **ROS 2** (`rmw_tracer`, [`cpp/integrations/ros2/`](cpp/integrations/ros2/)) | drop‑in RMW over the C++ graph | **early stub** |
+| **ROS 2** (`rmw_tracer`, [`cpp/platform/linux/ros2/`](cpp/platform/linux/ros2/)) | drop‑in RMW over the C++ graph | **early stub** |
 
 ## Quick start
 
@@ -89,8 +89,9 @@ libtracer/
 ├── cpp/                 C++ reference implementation (Apache 2.0)
 │   ├── core/            The library — src, include, tests
 │   │   └── examples/    Runnable, CI-built example programs (CC0)
-│   ├── backends/        Vendor L0 memory backends — cuda/ (GPU); each its own CMake project
-│   ├── integrations/    Platform packaging — esp-idf/ (working) · platformio/ · esphome/ · ros2/
+│   ├── links/           Portable link modules — common/ · tcp/ · udp/ · ws/ · http/ · can/ · noise/
+│   ├── platform/        Platforms and the blocks they compose — linux/ (with quic/ · webtransport/ · ros2/ · cuda/)
+│   ├── integrations/    Platform packaging — esp-idf/ (working) · platformio/ · esphome/
 │   ├── bench/           libtracer↔Zenoh benchmark harness (feeds the live perf page)
 │   └── tests/           Packaging fixture and mesh testbed
 ├── rust/                Native Rust implementation (crates.io `libtracer`)

@@ -167,7 +167,7 @@ jobs:
           # its own `DEFAULT_CHANGELOGS`, which `tools/tests/test_release_tools.py` holds
           # in strict set equality with every tracked `CHANGELOG.md` and which
           # `version-consistency.yml` probes per package. A `--changelog` override here
-          # silently escapes both: it is how `cpp/integrations/ros2` — added to the defaults, the
+          # silently escapes both: it is how the ROS 2 package — added to the defaults, the
           # tests and the probe by the v0.13.0 cut — was still missing from the v0.13.0
           # and v0.14.0 release bodies while every gate stayed green.
           python3 tools/gen_release_notes.py \

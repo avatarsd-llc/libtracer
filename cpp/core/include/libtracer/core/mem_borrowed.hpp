@@ -183,7 +183,7 @@ namespace tr::view {
  *
  * The resulting view reports @ref view_t::is_device; the codec must not
  * CPU-dereference it (docs/adr/0024). A real device backend lives in the
- * `cpp/backends/` tier and registers its own byte-move (`register_device_backend`);
+ * linux `cuda` platform module and registers its own byte-move (`register_device_backend`);
  * this borrow tags existing memory `DEVICE` (e.g. for tests or a custom binding),
  * registers nothing, and so `mem::transfer` refuses it.
  */

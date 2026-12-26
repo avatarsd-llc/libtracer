@@ -103,12 +103,12 @@ CI-published registries, not unnecessary. CMake `FetchContent` is already covere
    consumers pin a range, so a break lands on them at the next bump. State every
    break in the release summary, not only in the CHANGELOG body.
    (Since `v0.13.0` there is a **fifth**:
-   [`cpp/integrations/ros2/CHANGELOG.md`](../cpp/integrations/ros2/CHANGELOG.md). `rmw_tracer`
+   [`cpp/platform/linux/ros2/CHANGELOG.md`](../cpp/platform/linux/ros2/CHANGELOG.md). `rmw_tracer`
    splits the two axes — it is **excluded from the version bump**
    (`sync-version.py` does not stamp it and its `package.xml` stays `0.0.0`,
    because it publishes to no registry) but **included in the release notes**
    (`gen_release_notes.py`'s `DEFAULT_CHANGELOGS`, so it contributes its own
-   `#### cpp/integrations/ros2` section). Those are independent: publishing nowhere is a
+   `#### cpp/platform/linux/ros2` section). Those are independent: publishing nowhere is a
    reason not to mint a version, not a reason to leave its users uninformed —
    and `tools/tests/test_release_tools.py` asserts strict set equality between
    `DEFAULT_CHANGELOGS` and every tracked `CHANGELOG.md`, so a new package
@@ -136,7 +136,7 @@ entries, the release is a minor bump, never a patch. Re-publishing one registry 
    python3 tools/changelog_assemble.py --check   # preview; exit 1 on a bad fragment
    python3 tools/changelog_assemble.py --write
    python3 tools/consolidate_changelog.py \
-     cpp/core/CHANGELOG.md cpp/integrations/ros2/CHANGELOG.md rust/CHANGELOG.md \
+     cpp/core/CHANGELOG.md cpp/platform/linux/ros2/CHANGELOG.md rust/CHANGELOG.md \
      typescript/CHANGELOG.md cpp/integrations/esp-idf/libtracer/CHANGELOG.md \
      --release X.Y.Z --write
    ```
@@ -172,7 +172,7 @@ entries, the release is a minor bump, never a patch. Re-publishing one registry 
      list — the same `DEFAULT_CHANGELOGS` the tool's tests and
      [`version-consistency.yml`](workflows/version-consistency.yml) gate. `release.yml`
      deliberately passes **no** `--changelog`: an override there is the one spelling of
-     the list that nothing reads back, and it is exactly how `cpp/integrations/ros2` — added to
+     the list that nothing reads back, and it is exactly how the ROS 2 package — added to
      the defaults, the tests and the probe by the v0.13.0 cut — was still missing from
      the v0.13.0 and v0.14.0 release bodies with every gate green). A package whose
      section is still called `[Unreleased]` at tag time

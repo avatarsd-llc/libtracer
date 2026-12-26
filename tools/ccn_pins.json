@@ -96,13 +96,13 @@
       "ccn": [
         31
       ],
-      "file": "cpp/core/src/transport_webtransport.cpp"
+      "file": "cpp/platform/linux/webtransport/src/transport_webtransport.cpp"
     },
     "tr::net::wt_h3::decode_field_section": {
       "ccn": [
         25
       ],
-      "file": "cpp/core/src/wt_h3.hpp"
+      "file": "cpp/platform/linux/webtransport/src/wt_h3.hpp"
     },
     "tr::wire::err_disposition": {
       "ccn": [

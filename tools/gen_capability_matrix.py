@@ -92,7 +92,8 @@ INTEGRATIONS = [
 ]
 
 # Module catalog rows to auto-derive from the source tree. name -> the TU stem and the test
-# stem, found in cpp/core or in a link module's folder under cpp/links (#3254); status is DETECTED, not asserted, so a catalog
+# stem, found in cpp/core or in a module's folder under cpp/links (#3254) or cpp/platform/linux
+# (#3257); status is DETECTED, not asserted, so a catalog
 # entry with no TU is honestly "planned" (the earlier overclaim guard).
 MODULES = [
     ("transport_tcp", "transport_tcp", "tcp_test"),
@@ -127,10 +128,20 @@ def check_evidence():
     return misses
 
 
+# The folders that hold one module each: the link modules (#3254) and the linux platform's own
+# modules (#3257).
+MODULE_ROOTS = (ROOT / "cpp" / "links", ROOT / "cpp" / "platform" / "linux")
+
+
+def module_glob(pattern):
+    """Every path matching @p pattern under a module folder of MODULE_ROOTS, sorted."""
+    return sorted(p for r in MODULE_ROOTS for p in r.glob(pattern))
+
+
 def find_tu(src_stem):
-    """The repo-relative path of a module's translation unit, in cpp/core/src or a link module's
-    src folder (#3254), or None."""
-    for d in [ROOT / "cpp" / "core" / "src", *sorted((ROOT / "cpp" / "links").glob("*/src"))]:
+    """The repo-relative path of a module's translation unit, in cpp/core/src or a module's src
+    folder, or None."""
+    for d in [ROOT / "cpp" / "core" / "src", *module_glob("*/src")]:
         if (d / f"{src_stem}.cpp").exists():
             return (d / f"{src_stem}.cpp").relative_to(ROOT).as_posix()
     return None
@@ -141,9 +152,9 @@ def module_status(src_stem, test_stem):
     inc = ROOT / "cpp" / "core" / "include" / "libtracer"
     has_src = find_tu(src_stem) is not None or (inc / f"{src_stem}.hpp").exists() or \
               (inc / "core" / f"{src_stem}.hpp").exists() or \
-              any((ROOT / "cpp" / "links").glob(f"*/include/libtracer/*/{src_stem}.hpp"))
+              any(module_glob(f"*/include/libtracer/*/{src_stem}.hpp"))
     has_test = (ROOT / "cpp" / "core" / "tests" / f"{test_stem}.cpp").exists() or \
-               any((ROOT / "cpp" / "links").glob(f"*/tests/{test_stem}.cpp"))
+               any(module_glob(f"*/tests/{test_stem}.cpp"))
     if has_src and has_test:
         return ("✅", "implemented · tested")
     if has_src:
