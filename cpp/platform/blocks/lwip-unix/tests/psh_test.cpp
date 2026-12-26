@@ -75,6 +75,7 @@ err_t spy(netif* n, pbuf* p, const ip4_addr_t* addr) {
 bool install_spy() {
     LOCK_TCPIP_CORE();
     netif* lo = nullptr;
+    netif* n = nullptr;  // NETIF_FOREACH walks a variable it does not declare
     NETIF_FOREACH(n) {
         if (n->name[0] == 'l' && n->name[1] == 'o') lo = n;
     }
