@@ -1526,10 +1526,7 @@ cmake --build cpp/bench/build --target bench_publish_leg bench_writer_fanin -j
   definitional confusion the erratum corrects. Two more `write` rows deliver to one local
   target vertex instead of a callback (#3185 (on-chip per-delivery profile)):
   `publish-target` with ACL enforcement off and `publish-target-acl` with it on; the second
-  minus the first is the gate's price per delivery. `publish-target-handler` delivers over an
-  owner-wired `subscribe(src, target)` edge to a HANDLER sink: the trusted leg #3287 (slim
-  HANDLER-target leg) cut to the deref, the registration check and `on_write`. The target rows
-  run at 64 B, 1 KiB, 4 KiB and 16 KiB. They are the host twin of the ESP32-C6
+  minus the first is the gate's price per delivery. They are the host twin of the ESP32-C6
   `delivery_bench` example (`cpp/integrations/esp-idf/examples/delivery_bench`).
 - **`bench_writer_fanin`** runs 1/2/4/8 writers at one vertex, plain against a STREAM with a
   bounded history, the two arms back to back at each width so the ratio is same-run. It prices
