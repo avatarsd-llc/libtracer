@@ -1295,6 +1295,13 @@ if(LIBTRACER_NET_PLANE)
     target_link_libraries(write_ctx_test PRIVATE libtracer)
     libtracer_test_warnings(write_ctx_test)
     add_test(NAME write_ctx COMMAND write_ctx_test)
+    # #3347 — a forwarded hop's door gate judges the subject the terminus judges: two peers on
+    # one bus link and on one flat link get the same verdict at the mount and at a local HANDLER,
+    # and a link with no per-peer subject is still judged under its own name.
+    add_executable(door_subject_test door_subject_test.cpp)
+    target_link_libraries(door_subject_test PRIVATE libtracer)
+    libtracer_test_warnings(door_subject_test)
+    add_test(NAME door_subject COMMAND door_subject_test)
 endif()
 
 if(LIBTRACER_NET_PLANE)
