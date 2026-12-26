@@ -41,6 +41,7 @@
 #include "libtracer/core/tlv_emit.hpp"
 #include "libtracer/core/transport.hpp"
 #include "libtracer/tcp/transport_tcp.hpp"
+#include "own_thread_links.hpp"
 #include "test_support.hpp"
 #include "test_values.hpp"
 #include "tlv_tree.hpp"
@@ -263,6 +264,7 @@ void run() {
 }  // namespace
 
 int main() {
+    if constexpr (!tr::net::kLinkThreads) return tr::testing::skip_own_thread_links();
     // The session names under test are a peer-named listener's; a build with no bus module
     // has no such listener. Skip, do not crash.
     if constexpr (!tr::net::kBusLinks)

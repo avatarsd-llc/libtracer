@@ -118,6 +118,7 @@
 #include "libtracer/udp/transport_udp.hpp"
 #include "libtracer/ws/transport_ws.hpp"
 #include "libtracer/ws/ws.hpp"
+#include "own_thread_links.hpp"
 #include "route_frame_builder.hpp"  // host-only frame builders (#1779)
 #include "test_support.hpp"
 
@@ -2145,6 +2146,7 @@ void test_can_receive_tables_refusal_is_counted() {
 }
 
 int main() {
+    if constexpr (!tr::net::kLinkThreads) return tr::testing::skip_own_thread_links();
     std::printf("#848 — transport egress framing soft-fail\n");
     test_ws_server_send_span_is_allocation_free();
     test_ws_server_send_iov_overflow_drops();

@@ -37,6 +37,7 @@
 #include "libtracer/core/mem_heap.hpp"
 #include "libtracer/tcp/transport_tcp.hpp"
 #include "libtracer/ws/transport_ws.hpp"
+#include "own_thread_links.hpp"
 #include "test_support.hpp"
 
 namespace {
@@ -166,6 +167,7 @@ void test_dialer_counts() {
 }  // namespace
 
 int main() {
+    if constexpr (!tr::net::kLinkThreads) return tr::testing::skip_own_thread_links();
     std::mutex probe;
     const unsigned seen = locks_in([&] {
         probe.lock();

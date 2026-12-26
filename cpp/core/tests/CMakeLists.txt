@@ -9,6 +9,14 @@ function(libtracer_test_warnings tgt)
     endif()
 endfunction()
 
+# A suite that builds a socket link with no wait module (or drives one from a second thread)
+# skips itself on a build without link threads, a reclaim_strict_t build (#3383), through
+# own_thread_links.hpp; this sets the exit code ctest reads as Skipped. Call it beside the
+# suite's add_test; the suite's migration to a wait module deletes the call.
+function(libtracer_skips_own_thread_links test)
+    set_property(TEST ${test} PROPERTY SKIP_RETURN_CODE 77)
+endfunction()
+
 # MODULE GATING (#1293). cpp/core/CMakeLists.txt compiles the net/routing plane and each
 # transport only when its option is ON, so a test target that NAMES a symbol from one of
 # those TUs must be gated on the SAME option — otherwise the minimal module set
@@ -286,6 +294,7 @@ if(LIBTRACER_NET_PLANE AND LIBTRACER_TRANSPORT_CAN AND LIBTRACER_TRANSPORT_TCP A
     target_link_libraries(transport_alloc_softfail_test PRIVATE libtracer)
     libtracer_test_warnings(transport_alloc_softfail_test)
     add_test(NAME transport_alloc_softfail COMMAND transport_alloc_softfail_test)
+    libtracer_skips_own_thread_links(transport_alloc_softfail)
 endif()
 
 if(LIBTRACER_NET_PLANE AND LIBTRACER_TRANSPORT_TCP AND LIBTRACER_TRANSPORT_WS)
@@ -295,6 +304,7 @@ if(LIBTRACER_NET_PLANE AND LIBTRACER_TRANSPORT_TCP AND LIBTRACER_TRANSPORT_WS)
     target_link_libraries(link_base_ram_test PRIVATE libtracer)
     libtracer_test_warnings(link_base_ram_test)
     add_test(NAME link_base_ram COMMAND link_base_ram_test)
+    libtracer_skips_own_thread_links(link_base_ram)
 endif()
 
 if(LIBTRACER_NET_PLANE AND LIBTRACER_TRANSPORT_UDP AND LIBTRACER_TRANSPORT_TCP AND LIBTRACER_TRANSPORT_WS)
@@ -304,6 +314,7 @@ if(LIBTRACER_NET_PLANE AND LIBTRACER_TRANSPORT_UDP AND LIBTRACER_TRANSPORT_TCP A
     target_link_libraries(link_memory_default_test PRIVATE libtracer)
     libtracer_test_warnings(link_memory_default_test)
     add_test(NAME link_memory_default COMMAND link_memory_default_test)
+    libtracer_skips_own_thread_links(link_memory_default)
 endif()
 
 if(LIBTRACER_NET_PLANE AND LIBTRACER_TRANSPORT_UDP AND LIBTRACER_TRANSPORT_TCP AND LIBTRACER_TRANSPORT_WS)
@@ -313,6 +324,7 @@ if(LIBTRACER_NET_PLANE AND LIBTRACER_TRANSPORT_UDP AND LIBTRACER_TRANSPORT_TCP A
     target_link_libraries(link_teardown_wait_test PRIVATE libtracer)
     libtracer_test_warnings(link_teardown_wait_test)
     add_test(NAME link_teardown_wait COMMAND link_teardown_wait_test)
+    libtracer_skips_own_thread_links(link_teardown_wait)
 
     # #2813 — the one teardown table (link_teardown_table.hpp) over every host socket link, on
     # its own thread and on a node wait module: shut_down never waits, the destructor joins.
@@ -323,6 +335,7 @@ if(LIBTRACER_NET_PLANE AND LIBTRACER_TRANSPORT_UDP AND LIBTRACER_TRANSPORT_TCP A
         "-Wl,--wrap=accept")
     libtracer_test_warnings(link_teardown_table_test)
     add_test(NAME link_teardown_table COMMAND link_teardown_table_test)
+    libtracer_skips_own_thread_links(link_teardown_table)
 
     # #2147 slice 3 — the node's wait module through the transport vertex: a SPEC-created udp,
     # tcp or ws link puts its sockets on the module the vertex was given and spawns no thread.
@@ -1275,6 +1288,7 @@ if(LIBTRACER_NET_PLANE AND LIBTRACER_TRANSPORT_WS)
     # RFC-0025 §4.2.1 clause 4: it binds `stream/tf1-reserved`'s relay arm — a TF=1 root
     # crossing live hops verbatim.
     add_test(NAME fwd_multihop COMMAND fwd_multihop_test)
+    libtracer_skips_own_thread_links(fwd_multihop)
 endif()
 
 if(LIBTRACER_NET_PLANE AND LIBTRACER_TRANSPORT_WS)
@@ -1286,6 +1300,7 @@ if(LIBTRACER_NET_PLANE AND LIBTRACER_TRANSPORT_WS)
     target_link_libraries(orchestrate_depart_test PRIVATE libtracer)
     libtracer_test_warnings(orchestrate_depart_test)
     add_test(NAME orchestrate_depart COMMAND orchestrate_depart_test)
+    libtracer_skips_own_thread_links(orchestrate_depart)
 endif()
 
 if(LIBTRACER_NET_PLANE)
@@ -1418,6 +1433,7 @@ if(LIBTRACER_NET_PLANE)
         target_link_libraries(fwd_read_budget_test PRIVATE libtracer)
         libtracer_test_warnings(fwd_read_budget_test)
         add_test(NAME fwd_read_budget COMMAND fwd_read_budget_test)
+        libtracer_skips_own_thread_links(fwd_read_budget)
         set_property(TEST fwd_read_budget PROPERTY SKIP_RETURN_CODE 77)
     endif()
 
@@ -1490,6 +1506,7 @@ if(LIBTRACER_NET_PLANE)
     # RFC-0014 S7-B: it binds the `conn/liveness-enum` vector to the live connection
     # vertex.
     add_test(NAME link_liveness COMMAND link_liveness_test)
+    libtracer_skips_own_thread_links(link_liveness)
 
     # RFC-0014 S6 (#492) — the control-plane lock-order invariant: `ctl_m_` is never held
     # across a call that can re-enter transport_vertex_t (a subscriber fan-out, an engine
@@ -1520,6 +1537,7 @@ if(LIBTRACER_NET_PLANE AND LIBTRACER_TRANSPORT_UDP AND LIBTRACER_TRANSPORT_WS)
     # RFC-0014 S7-A: it binds the seven `conn/` control-plane vectors to the running
     # creator endpoint.
     add_test(NAME transport_vertex COMMAND transport_vertex_test)
+    libtracer_skips_own_thread_links(transport_vertex)
 endif()
 
 if(LIBTRACER_NET_PLANE AND LIBTRACER_TRANSPORT_UDP)
@@ -1528,6 +1546,7 @@ if(LIBTRACER_NET_PLANE AND LIBTRACER_TRANSPORT_UDP)
     target_link_libraries(udp_test PRIVATE libtracer)
     libtracer_test_warnings(udp_test)
     add_test(NAME udp COMMAND udp_test)
+    libtracer_skips_own_thread_links(udp)
     # The Noise link (#2073): one request and reply over a Noise session, in memory and over
     # UDP between two graph nodes, on the backend LIBTRACER_NOISE_CRYPTO names.
     if(TARGET libtracer_noise)
@@ -1535,6 +1554,7 @@ if(LIBTRACER_NET_PLANE AND LIBTRACER_TRANSPORT_UDP)
         target_link_libraries(noise_link_test PRIVATE libtracer libtracer_noise)
         libtracer_test_warnings(noise_link_test)
         add_test(NAME noise_link COMMAND noise_link_test)
+        libtracer_skips_own_thread_links(noise_link)
     endif()
 endif()
 
@@ -1628,6 +1648,7 @@ if(LIBTRACER_NET_PLANE AND LIBTRACER_TRANSPORT_TCP)
     target_link_options(tcp_test PRIVATE "-Wl,--wrap=recvmsg" "-Wl,--wrap=sendmsg")
     libtracer_test_warnings(tcp_test)
     add_test(NAME tcp COMMAND tcp_test)
+    libtracer_skips_own_thread_links(tcp)
 endif()
 
 if(LIBTRACER_NET_PLANE AND LIBTRACER_TRANSPORT_TCP)
@@ -1638,6 +1659,7 @@ if(LIBTRACER_NET_PLANE AND LIBTRACER_TRANSPORT_TCP)
     target_link_libraries(retained_send_test PRIVATE libtracer)
     libtracer_test_warnings(retained_send_test)
     add_test(NAME retained_send COMMAND retained_send_test)
+    libtracer_skips_own_thread_links(retained_send)
     set_tests_properties(retained_send PROPERTIES TIMEOUT 240)
 endif()
 
@@ -1653,6 +1675,7 @@ if(LIBTRACER_TRANSPORT_TCP AND LIBTRACER_TRANSPORT_UDP)
     target_link_options(lwip_send_flags_test PRIVATE "-Wl,--wrap=sendmsg")
     libtracer_test_warnings(lwip_send_flags_test)
     add_test(NAME lwip_send_flags COMMAND lwip_send_flags_test)
+    libtracer_skips_own_thread_links(lwip_send_flags)
     set_tests_properties(lwip_send_flags PROPERTIES TIMEOUT 60)
 endif()
 
@@ -1670,6 +1693,7 @@ if(LIBTRACER_TRANSPORT_TCP)
     endif()
     libtracer_test_warnings(server_broadcast_unlocked_test)
     add_test(NAME server_broadcast_unlocked COMMAND server_broadcast_unlocked_test)
+    libtracer_skips_own_thread_links(server_broadcast_unlocked)
     set_tests_properties(server_broadcast_unlocked PROPERTIES TIMEOUT 60)
 endif()
 
@@ -1681,6 +1705,7 @@ if(LIBTRACER_TRANSPORT_TCP AND LIBTRACER_TRANSPORT_WS)
     target_link_libraries(frozen_peer_test PRIVATE libtracer)
     libtracer_test_warnings(frozen_peer_test)
     add_test(NAME frozen_peer COMMAND frozen_peer_test)
+    libtracer_skips_own_thread_links(frozen_peer)
     set_tests_properties(frozen_peer PROPERTIES TIMEOUT 60)
 endif()
 
@@ -1717,6 +1742,7 @@ if(LIBTRACER_TRANSPORT_WS)
     target_link_libraries(ws_compact_path_test PRIVATE libtracer)
     libtracer_test_warnings(ws_compact_path_test)
     add_test(NAME ws_compact_path COMMAND ws_compact_path_test)
+    libtracer_skips_own_thread_links(ws_compact_path)
 endif()
 
 if(LIBTRACER_TRANSPORT_WS)
@@ -1725,6 +1751,7 @@ if(LIBTRACER_TRANSPORT_WS)
     target_link_libraries(ws_reply_backpressure_test PRIVATE libtracer)
     libtracer_test_warnings(ws_reply_backpressure_test)
     add_test(NAME ws_reply_backpressure COMMAND ws_reply_backpressure_test)
+    libtracer_skips_own_thread_links(ws_reply_backpressure)
     add_executable(ws_session_auth_test ws_session_auth_test.cpp)
     target_link_libraries(ws_session_auth_test PRIVATE libtracer)
     # recvmsg and shutdown wrapped to apply lwIP's rules: no empty or null iovec entry, and a
@@ -1734,6 +1761,7 @@ if(LIBTRACER_TRANSPORT_WS)
         "-Wl,--wrap=sendmsg" "-Wl,--wrap=send")
     libtracer_test_warnings(ws_session_auth_test)
     add_test(NAME ws_session_auth COMMAND ws_session_auth_test)
+    libtracer_skips_own_thread_links(ws_session_auth)
 endif()
 
 if(LIBTRACER_TRANSPORT_WS)
@@ -1757,6 +1785,7 @@ if(LIBTRACER_TRANSPORT_TCP AND LIBTRACER_TRANSPORT_UDP AND LIBTRACER_TRANSPORT_W
     target_link_libraries(transport_conformance_test PRIVATE libtracer)
     libtracer_test_warnings(transport_conformance_test)
     add_test(NAME transport_conformance COMMAND transport_conformance_test)
+    libtracer_skips_own_thread_links(transport_conformance)
 endif()
 
 # #2510 — park.hpp on its own (#2507): a store + wake wakes, no lost wake when they race the
@@ -1777,6 +1806,7 @@ if(LIBTRACER_TRANSPORT_TCP AND LIBTRACER_TRANSPORT_WS)
     target_link_libraries(egress_lock_count_test PRIVATE libtracer ${CMAKE_DL_LIBS})
     libtracer_test_warnings(egress_lock_count_test)
     add_test(NAME egress_lock_count COMMAND egress_lock_count_test)
+    libtracer_skips_own_thread_links(egress_lock_count)
     set_tests_properties(egress_lock_count PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
 endif()
 
@@ -1790,6 +1820,7 @@ if(LIBTRACER_TRANSPORT_TCP AND LIBTRACER_TRANSPORT_WS)
     target_link_libraries(link_seam_test PRIVATE libtracer)
     libtracer_test_warnings(link_seam_test)
     add_test(NAME link_seam COMMAND link_seam_test)
+    libtracer_skips_own_thread_links(link_seam)
     set_tests_properties(link_seam PROPERTIES TIMEOUT 120)
 endif()
 
@@ -1973,6 +2004,7 @@ if(LIBTRACER_NET_PLANE AND LIBTRACER_TRANSPORT_TCP)
     target_link_libraries(mount_hop_acl_test PRIVATE libtracer)
     libtracer_test_warnings(mount_hop_acl_test)
     add_test(NAME mount_hop_acl COMMAND mount_hop_acl_test)
+    libtracer_skips_own_thread_links(mount_hop_acl)
     # RFC-0029 S1: a PAIR-spelled hop or session delivery is authorized at the mount it
     # crosses, as the NAME spelling is — in-memory links, one call stack.
     add_executable(pair_hop_acl_test pair_hop_acl_test.cpp)
@@ -2027,6 +2059,7 @@ if(LIBTRACER_NET_PLANE AND LIBTRACER_TRANSPORT_TCP AND LIBTRACER_TRANSPORT_WS)
     target_link_libraries(bus_module_test PRIVATE libtracer Threads::Threads)
     libtracer_test_warnings(bus_module_test)
     add_test(NAME bus_module COMMAND bus_module_test)
+    libtracer_skips_own_thread_links(bus_module)
 endif()
 
 # #2911 — a terminus reply on a link that carries several sessions (a flat TCP or WS
@@ -2046,6 +2079,7 @@ if(LIBTRACER_NET_PLANE AND (LIBTRACER_TRANSPORT_TCP OR LIBTRACER_TRANSPORT_WS OR
         target_compile_definitions(flat_server_reply_test PRIVATE LIBTRACER_TEST_HAS_UDP=1)
     endif()
     add_test(NAME flat_server_reply COMMAND flat_server_reply_test)
+    libtracer_skips_own_thread_links(flat_server_reply)
     set_tests_properties(flat_server_reply PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE)
 endif()
 
@@ -2062,6 +2096,7 @@ if(LIBTRACER_NET_PLANE AND (LIBTRACER_TRANSPORT_TCP OR LIBTRACER_TRANSPORT_WS))
         target_compile_definitions(peer_push_tenancy_test PRIVATE LIBTRACER_TEST_HAS_WS=1)
     endif()
     add_test(NAME peer_push_tenancy COMMAND peer_push_tenancy_test)
+    libtracer_skips_own_thread_links(peer_push_tenancy)
     set_tests_properties(peer_push_tenancy PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE)
 endif()
 

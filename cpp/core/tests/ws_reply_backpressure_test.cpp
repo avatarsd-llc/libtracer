@@ -55,6 +55,7 @@
 #include "libtracer/tracer.hpp"
 #include "libtracer/ws/transport_ws.hpp"
 #include "libtracer/ws/ws.hpp"
+#include "own_thread_links.hpp"
 #include "test_support.hpp"
 #include "test_values.hpp"
 
@@ -617,6 +618,7 @@ void router_replies_case(std::size_t reads, std::size_t awaits, std::size_t ping
 }  // namespace
 
 int main() {
+    if constexpr (!tr::net::kLinkThreads) return tr::testing::skip_own_thread_links();
     std::printf("== #3154: a produced reply is never dropped silently ==\n");
     // Installed before any endpoint thread starts, and inert but for the thread that parks.
     tr::detail::write_fault_inject_hook_t::hook = &park_hook;

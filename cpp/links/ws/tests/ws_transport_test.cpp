@@ -57,6 +57,7 @@
 #include "libtracer/ws/ws.hpp"
 #include "link_edge_log.hpp"
 #include "lwip_send_rule.hpp"
+#include "own_thread_links.hpp"
 #include "test_support.hpp"
 
 namespace {
@@ -2292,6 +2293,7 @@ void test_link_up_false_after_a_teardown_during_shut_down() {
 }
 
 int main() {
+    if constexpr (!tr::net::kLinkThreads) return tr::testing::skip_own_thread_links();
     // #1438 — see tcp_test's twin of this guard: the `bus`-labelled cases below reach the
     // peer-named tier through `bus()`, which a build with no bus module answers null, so
     // running this suite there crashed rather than reporting. Skip, do not crash.

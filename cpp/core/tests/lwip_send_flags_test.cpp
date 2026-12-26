@@ -38,6 +38,7 @@
 #include "libtracer/platform/posix_endpoint.hpp"
 #include "libtracer/tcp/transport_tcp.hpp"
 #include "libtracer/udp/transport_udp.hpp"
+#include "own_thread_links.hpp"
 #include "socket_send.hpp"
 #include "test_support.hpp"
 
@@ -209,6 +210,7 @@ void test_udp_gathered_datagram_arrives() {
 }  // namespace
 
 int main() {
+    if constexpr (!tr::net::kLinkThreads) return tr::testing::skip_own_thread_links();
     std::printf("== #3127: gathered writes under lwIP's sendmsg flag rule ==\n");
     test_the_rule_is_lwips();
     test_the_empty_entry_rule_is_lwips();

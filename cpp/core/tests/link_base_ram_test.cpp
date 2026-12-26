@@ -50,6 +50,7 @@
 #include "libtracer/tcp/transport_tcp.hpp"
 #include "libtracer/ws/transport_ws.hpp"
 #include "libtracer/ws/ws.hpp"
+#include "own_thread_links.hpp"
 
 namespace {
 
@@ -315,6 +316,7 @@ void run_ws_client_sends() {
 }  // namespace
 
 int main() {
+    if constexpr (!tr::net::kLinkThreads) return tr::testing::skip_own_thread_links();
     std::printf("link_base_ram_test (#2156):\n");
     run_arm<tr::net::tcp_server_transport_t, tr::net::tcp_server_config_t>("tcp-server");
     run_arm<tr::net::ws_server_transport_t, tr::net::ws_server_config_t>("ws-server");
