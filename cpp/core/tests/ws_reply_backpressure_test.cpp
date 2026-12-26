@@ -659,43 +659,29 @@ void held_role_strands_nothing_case() {
     const std::size_t filled = fill_until_shed(server, reply, shed0);
     check(filled != 0, "the session's socket is full and a frame is held for it");
     arm_park(EAGAIN);  // released, the parked write finds the socket full
+    // Passes counted from before the holder: the socket becomes writable only by the client's
+    // reads, so the driver's pass on it lands once the client drains, with the role held, unless
+    // the kernel freed room on its own first (a pass before or after the park, never none).
+    const std::uint64_t p0 = passes.load();
     std::size_t parked_sent = 0;
     std::thread holder = park_a_sender(server, reply, parked_sent);
     check(await_parked(), "another thread holds the session's writer role");
-    // The client reads from now on; the socket drains, and the driver gets its pass on it.
-    std::atomic<std::size_t> got{0};
-    std::atomic<bool> done{false};
-    const std::uint64_t p0 = passes.load();
-    std::thread reader([&] {
-        std::array<char, 16384> chunk{};
-        while (!done.load()) {
-            pollfd pfd{.fd = fd, .events = POLLIN, .revents = 0};
-            if (::poll(&pfd, 1, 25) <= 0) continue;
-            const ssize_t r = ::recv(fd, chunk.data(), chunk.size(), 0);
-            if (r <= 0) return;
-            got.fetch_add(static_cast<std::size_t>(r));
-        }
-    });
-    const auto until = [](auto&& cond) {
-        const auto deadline = std::chrono::steady_clock::now() + 10s;
-        while (!cond() && std::chrono::steady_clock::now() < deadline)
-            std::this_thread::sleep_for(1ms);
-        return cond();
-    };
-    check(until([&] { return passes.load() != p0; }),
-          "the driver had its pass on the writable socket with the role held");
+    std::size_t got = drain_quiet(fd);  // the socket drains; the parked holder writes nothing
+    const auto deadline = std::chrono::steady_clock::now() + 10s;
+    while (passes.load() == p0 && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::sleep_for(1ms);
+    check(passes.load() != p0, "the driver had its pass on the writable socket");
     constexpr std::size_t kQueued = 4;
     for (std::size_t i = 0; i < kQueued; ++i) server.send(reply);  // left to the holder
     release_park();
     holder.join();
     const std::size_t want =
         (filled + parked_sent + kQueued - (server.drop_stats().dropped_tx - shed0)) * kReplyWire;
-    check(until([&] { return got.load() >= want; }), "every frame not shed goes out");
-    std::printf("   %zu of %zu bytes; %llu passes\n", got.load(), want,
+    got += read_n(fd, want - std::min(want, got), 10s);
+    std::printf("   %zu of %zu bytes; %llu passes\n", got, want,
                 static_cast<unsigned long long>(passes.load()));
-    check(got.load() == want, "and none twice");
-    done.store(true);
-    reader.join();
+    check(got == want, "every frame not shed goes out, with no later send");
+    check(stays_quiet(fd, 100ms), "and none twice");
     ::close(fd);
     wait.stop();
     driver.join();

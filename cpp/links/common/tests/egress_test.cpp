@@ -942,15 +942,18 @@ void test_a_waiter_mark_rearms_the_holder() {
     sock.room = 0;  // the peer is not reading
     int arms = 0;
     bool left = false;
-    const bytes_t own(8, std::byte{1});
-    tr::net::egress_once_t once([&] { return frame(src, 1); });
-    const egress_result_t r = eg.send(
-        p, lane_of(&vertex_a, 4), once, [&] { return sock.write(own); },
-        [&](const egress_frame_t& f, std::size_t off) { return sock.write(f, off); },
-        [&] { ++sock.condemned; },
-        [&] {
-            if (++arms == 1) left = !egress_t::waiter_arms(p);  // the waiter, in between
-        });
+    egress_result_t r;
+    {
+        const bytes_t own(8, std::byte{1});
+        tr::net::egress_once_t once([&] { return frame(src, 1); });  // its reference ends here
+        r = eg.send(
+            p, lane_of(&vertex_a, 4), once, [&] { return sock.write(own); },
+            [&](const egress_frame_t& f, std::size_t off) { return sock.write(f, off); },
+            [&] { ++sock.condemned; },
+            [&] {
+                if (++arms == 1) left = !egress_t::waiter_arms(p);  // the waiter, in between
+            });
+    }
     check(r.shed == 0 && left, "the frame is held; the waiter found the role held and left it");
     check(arms == 2, "the holder asked for writability again after the waiter's disarm");
     check(p.wants_write() && egress_t::waiter_arms(p),
