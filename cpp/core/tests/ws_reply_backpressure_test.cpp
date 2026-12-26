@@ -543,6 +543,165 @@ void paused_read_does_not_spin_case() {
 }
 
 /**
+ * @brief Send replies to @p server 's one session from this thread until one is shed: its
+ *        socket is full, a frame is held for it and write interest is armed. Starts once the
+ *        session is listed, since a send before that is a counted shed too.
+ * @param shed_before Set to the server's shed count when the first reply went out.
+ * @return The replies sent, or 0 when the session was not listed within 10 s.
+ */
+std::size_t fill_until_shed(tr::net::ws_server_transport_t& server,
+                            std::span<const std::byte> reply, std::uint64_t& shed_before) {
+    const auto deadline = std::chrono::steady_clock::now() + 10s;
+    for (std::size_t n = 0; n == 0;) {
+        server.enumerate_peers([&](std::string_view) { ++n; });
+        if (std::chrono::steady_clock::now() >= deadline) return 0;
+        if (n == 0) std::this_thread::sleep_for(2ms);
+    }
+    shed_before = server.drop_stats().dropped_tx;
+    std::size_t sent = 0;
+    while (server.drop_stats().dropped_tx == shed_before &&
+           std::chrono::steady_clock::now() < deadline) {
+        server.send(reply);
+        ++sent;
+    }
+    return server.drop_stats().dropped_tx != shed_before ? sent : 0;
+}
+
+/** @brief Read whatever @p fd has until nothing arrives for 100 ms; the bytes read. */
+std::size_t drain_quiet(int fd) {
+    std::array<char, 16384> chunk{};
+    std::size_t got = 0;
+    for (;;) {
+        pollfd pfd{.fd = fd, .events = POLLIN, .revents = 0};
+        if (::poll(&pfd, 1, 100) <= 0) return got;
+        const ssize_t r = ::recv(fd, chunk.data(), chunk.size(), 0);
+        if (r <= 0) return got;
+        got += static_cast<std::size_t>(r);
+    }
+}
+
+/**
+ * @brief Send from a new thread until its write parks (@ref park_hook), holding the session's
+ *        writer role: a send that found the role taken leaves its frame and parks nothing, so
+ *        it tries again. @p sent counts its sends.
+ */
+std::thread park_a_sender(tr::net::ws_server_transport_t& server, std::span<const std::byte> reply,
+                          std::size_t& sent) {
+    return std::thread([&server, reply, &sent] {
+        t_park_here = true;
+        do {
+            server.send(reply);
+            ++sent;
+        } while (t_park_here);
+    });
+}
+
+/**
+ * @brief #3396, the write-side twin of paused_read_does_not_spin_case: a frame is held for
+ *        a full socket and write interest is armed when another thread takes the session's
+ *        writer role and keeps it. Then the socket drains and stays writable. The driver finds
+ *        the role held, leaves the request for writability to the holder and sleeps, instead
+ *        of being woken by the writable socket on every pass. Released, the holder asks again
+ *        and every frame not shed goes out.
+ */
+void held_role_write_does_not_spin_case() {
+    std::printf("-- a writer role held on another thread: no write wake-up spin\n");
+    echo_server_t e;
+    const int fd = tcp_connect(e.server.local_port());
+    check(fd >= 0 && handshake(fd), "the client is upgraded");
+    std::uint64_t shed0 = 0;
+    const std::size_t filled = fill_until_shed(e.server, e.reply, shed0);
+    check(filled != 0, "the session's socket is full and a frame is held for it");
+    arm_park(0);
+    std::size_t parked_sent = 0;
+    std::thread holder = park_a_sender(e.server, e.reply, parked_sent);
+    check(await_parked(), "another thread holds the session's writer role");
+    std::size_t got = drain_quiet(fd);  // the socket drains, and stays writable
+    const auto cpu0 = cpu_now();
+    std::this_thread::sleep_for(300ms);
+    const auto spent = std::chrono::duration_cast<std::chrono::milliseconds>(cpu_now() - cpu0);
+    std::printf("   %lld ms of CPU over 300 ms with the role held and the socket writable\n",
+                static_cast<long long>(spent.count()));
+    check(spent < 60ms, "the driver sleeps while the role is held");
+    release_park();
+    holder.join();
+    const std::size_t want =
+        (filled + parked_sent - (e.server.drop_stats().dropped_tx - shed0)) * kReplyWire;
+    got += read_n(fd, want - std::min(want, got), 10s);
+    check(got == want, "released, every frame not shed goes out");
+    ::close(fd);
+}
+
+/**
+ * @brief #3396: frames queued while another thread holds the writer role go out once it lets
+ *        go, with no later send. Driven to states, on a wait module the test drives itself, so
+ *        a pass is an event: a frame held with write interest armed; a holder parked inside
+ *        its write; the socket drained, and the driver's pass on it, which finds the role held
+ *        and leaves the request to the holder; frames queued behind the holder. Released, the
+ *        holder's write finds the socket full (`EAGAIN`, injected), asks for writability and
+ *        finds the driver's mark as it lets the role go. Then the client reads every frame
+ *        not shed; a lost wake-up leaves them waiting with nobody asking for the socket.
+ *
+ * The CI focused leg repeats it alone (`ws_reply_backpressure_held_role`), under TSan too.
+ */
+void held_role_strands_nothing_case() {
+    std::printf("-- frames queued while another thread holds the role go out once it lets go\n");
+    tr::net::wait_module_t wait;
+    std::atomic<std::uint64_t> passes{0};
+    std::thread driver([&] {
+        while (wait.run_once(tr::net::wait_module_t::kWaitForever)) passes.fetch_add(1);
+    });
+    tr::net::ws_server_transport_t server{0, tr::net::ws_server_config_t{.wait = &wait}};
+    const std::array<std::byte, kReplyBytes> reply{};
+    const int fd = tcp_connect(server.local_port());
+    check(fd >= 0 && handshake(fd), "the client is upgraded");
+    std::uint64_t shed0 = 0;
+    const std::size_t filled = fill_until_shed(server, reply, shed0);
+    check(filled != 0, "the session's socket is full and a frame is held for it");
+    arm_park(EAGAIN);  // released, the parked write finds the socket full
+    std::size_t parked_sent = 0;
+    std::thread holder = park_a_sender(server, reply, parked_sent);
+    check(await_parked(), "another thread holds the session's writer role");
+    // The client reads from now on; the socket drains, and the driver gets its pass on it.
+    std::atomic<std::size_t> got{0};
+    std::atomic<bool> done{false};
+    const std::uint64_t p0 = passes.load();
+    std::thread reader([&] {
+        std::array<char, 16384> chunk{};
+        while (!done.load()) {
+            pollfd pfd{.fd = fd, .events = POLLIN, .revents = 0};
+            if (::poll(&pfd, 1, 25) <= 0) continue;
+            const ssize_t r = ::recv(fd, chunk.data(), chunk.size(), 0);
+            if (r <= 0) return;
+            got.fetch_add(static_cast<std::size_t>(r));
+        }
+    });
+    const auto until = [](auto&& cond) {
+        const auto deadline = std::chrono::steady_clock::now() + 10s;
+        while (!cond() && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::sleep_for(1ms);
+        return cond();
+    };
+    check(until([&] { return passes.load() != p0; }),
+          "the driver had its pass on the writable socket with the role held");
+    constexpr std::size_t kQueued = 4;
+    for (std::size_t i = 0; i < kQueued; ++i) server.send(reply);  // left to the holder
+    release_park();
+    holder.join();
+    const std::size_t want =
+        (filled + parked_sent + kQueued - (server.drop_stats().dropped_tx - shed0)) * kReplyWire;
+    check(until([&] { return got.load() >= want; }), "every frame not shed goes out");
+    std::printf("   %zu of %zu bytes; %llu passes\n", got.load(), want,
+                static_cast<unsigned long long>(passes.load()));
+    check(got.load() == want, "and none twice");
+    done.store(true);
+    reader.join();
+    ::close(fd);
+    wait.stop();
+    driver.join();
+}
+
+/**
  * @brief A write finds the socket dead at a frame boundary while frames wait in the lanes:
  *        the session is shut and torn down, and what it held is counted as lost by a socket
  *        error.
@@ -711,10 +870,18 @@ void router_replies_case(std::size_t reads, std::size_t awaits, std::size_t ping
 
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
     std::printf("== #3154: a produced reply is never dropped silently ==\n");
     // Installed before any endpoint thread starts, and inert but for the thread that parks.
     tr::detail::write_fault_inject_hook_t::hook = &park_hook;
+    // `--held-role`: the #3396 cases alone, for the CI leg that repeats them.
+    if (argc > 1 && std::string_view(argv[1]) == "--held-role") {
+        if constexpr (tr::graph::config_t::kFaultInjection) {
+            held_role_write_does_not_spin_case();
+            held_role_strands_nothing_case();
+        }
+        return tr::testing::summary("ws_reply_backpressure_test --held-role");
+    }
     fast_writer_case(2000, 0);
     fast_writer_case(2000, 16);
     fast_writer_case(2000, 32);
@@ -726,6 +893,8 @@ int main() {
     router_replies_case(2000, tr::graph::config_t::kMaxAwaitsPerLink, 2);
     if constexpr (tr::graph::config_t::kFaultInjection) {
         paused_read_does_not_spin_case();
+        held_role_write_does_not_spin_case();
+        held_role_strands_nothing_case();
         dead_between_frames_case();
     }
     return tr::testing::summary("ws_reply_backpressure_test");

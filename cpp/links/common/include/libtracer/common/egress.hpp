@@ -471,6 +471,12 @@ class egress_peer_t {
     /** @brief A write found this session's socket dead: nothing more is drained, and what
      *         still waits is the close's to count. Cleared by the next open. */
     static constexpr std::uint8_t kGone = 32;
+    /** @brief The waiter found the writer role held after its flush and left the request for
+     *         writability to the holder (@ref egress_t::waiter_arms , #3396): the holder's
+     *         release finds it, clears it and asks again. */
+    static constexpr std::uint8_t kWriteWanted = 64;
+    /** @brief What a holder clears as it lets the role go: the role, and the waiter's mark. */
+    static constexpr auto kLetGo = static_cast<std::uint8_t>(~(kWriter | kWriteWanted));
 
     /**
      * @brief One vertex's ring toward this peer: FIFO inside, one block from the link's
@@ -496,7 +502,8 @@ class egress_peer_t {
     egress_frame_t* wire_ = nullptr; /**< @brief The frame being written (writer only). */
     std::uint32_t off_ = 0;          /**< @brief Bytes of `wire_` on the wire (writer only). */
     std::atomic<std::uint8_t> role_{kClosed}; /**< @brief `kWriter` | `kClosed` | `kLanes` |
-                                                           `kLaneWait` | `kCut` | `kGone`. */
+                                                           `kLaneWait` | `kCut` | `kGone` |
+                                                           `kWriteWanted`. */
     std::atomic<bool> held_{false};           /**< @brief @ref wants_write. */
 };
 
@@ -668,7 +675,8 @@ class egress_t {
      * closes the fd).
      * @param fn  Called with whether nothing more can be written: no lane and no frame on the
      *            wire, or a write found the socket dead.
-     * @param arm Asks for the socket's writability.
+     * @param arm Asks for the socket's writability: again, inside a role claimed again, when
+     *            the waiter left its request to this holder meanwhile (@ref waiter_arms).
      * @return Whether @p fn ran.
      */
     template <class Fn, class Arm>
@@ -677,11 +685,48 @@ class egress_t {
         const bool gone = (p.role_.load(std::memory_order_relaxed) & egress_peer_t::kGone) != 0;
         std::forward<Fn>(fn)(
             gone || (p.wire_ == nullptr && p.tail_.load(std::memory_order_seq_cst) == nullptr));
-        if (!gone) arm();
-        const std::uint8_t was = p.role_.fetch_and(
-            static_cast<std::uint8_t>(~egress_peer_t::kWriter), std::memory_order_seq_cst);
-        if ((was & egress_peer_t::kClosed) != 0) park_wake(p.role_);  // a teardown waits for it
-        return true;
+        for (;;) {
+            if (!gone) arm();
+            // The holder's half of the write-interest handoff (see drain_owned): let the role
+            // go, and find the waiter's mark in the same read-modify-write.
+            const std::uint8_t was =
+                p.role_.fetch_and(egress_peer_t::kLetGo, std::memory_order_seq_cst);
+            if ((was & egress_peer_t::kClosed) != 0) park_wake(p.role_);  // a teardown waits
+            if ((was & egress_peer_t::kWriteWanted) == 0 || !claim(p)) return true;
+        }
+    }
+
+    /**
+     * @brief The waiter's half of the write-interest handoff (#3396): whether the waiter arms
+     *        @p p 's write interest itself once its flush is done. It does while a frame waits,
+     *        held for the socket or in a lane, and no other thread holds the writer role.
+     *
+     * While another thread holds the role it returns false and leaves the request to that
+     * holder. A level-triggered wait would otherwise fire on the socket every pass while the
+     * holder keeps the role, and the flush could take nothing: on one core with priorities, a
+     * waiter above the holder would never let it run again.
+     *
+     * The ordering, which the waiter's caller keeps by disarming FIRST and asking after: the
+     * read-modify-write that finds the role held also marks it (`kWriteWanted`, seq_cst), and
+     * the holder lets the role go with a read-modify-write of the same byte that returns the
+     * mark (drain_owned, @ref with_role). Both act on one byte, so its modification order
+     * decides it: either this call finds the role free, and the waiter arms for what the holder
+     * left (its frame is stored before its release, which this load reads), or the release
+     * finds the mark, after the waiter's disarm, and the holder claims the role again and asks
+     * for writability inside it. A release that races the waiter's decision never leaves
+     * frames waiting with nobody armed. The release path costs no load of its own: the mark is
+     * cleared by the instruction that let the role go, and read from its result.
+     * @note Driving thread only, outside the role.
+     */
+    [[nodiscard]] static bool waiter_arms(egress_peer_t& p) noexcept {
+        std::uint8_t r = p.role_.load(std::memory_order_seq_cst);
+        while ((r & egress_peer_t::kWriter) != 0)
+            if (p.role_.compare_exchange_weak(r, r | egress_peer_t::kWriteWanted,
+                                              std::memory_order_seq_cst))
+                return false;
+        return (r & egress_peer_t::kGone) == 0 &&
+               (p.tail_.load(std::memory_order_seq_cst) != nullptr ||
+                p.held_.load(std::memory_order_seq_cst));
     }
 
     /**
@@ -697,16 +742,18 @@ class egress_t {
      *                 the last check (#2812): it is condemned with nothing on its wire.
      * @param current  Asked inside the role: false when @p p's connection is no longer the one
      *                 the check looked at, and nothing is condemned.
+     * @param arm      Asks for the socket's writability, inside the role, for the frame left
+     *                 on the wire, as @ref send 's does.
      * @return True iff @p condemn ran.
      */
     bool condemn_held(egress_peer_t& p, function_ref_t<void()> condemn, bool rx_stuck,
-                      function_ref_t<bool()> current) {
+                      function_ref_t<bool()> current, function_ref_t<void()> arm) {
         if (!claim(p)) return false;
         egress_result_t r;
         r.condemn = current() && (rx_stuck || p.wire_ != nullptr);
         drain_owned(
             p, [](const egress_frame_t&, std::size_t) { return egress_step_t{0, true, false}; },
-            condemn, no_arm_t{}, r, r.condemn);
+            condemn, arm, r, r.condemn);
         return r.condemn;
     }
 
@@ -981,14 +1028,24 @@ class egress_t {
             // The writer's half of the store-buffering pair: let the role go, then look for a
             // lane. A pusher draws its lane, then claims (both seq_cst, no mutex here): either
             // this read finds the lane, or that claim finds the role free. Either way it leaves.
-            const std::uint8_t was = p.role_.fetch_and(
-                static_cast<std::uint8_t>(~egress_peer_t::kWriter), std::memory_order_seq_cst);
+            // The same read-modify-write is the holder's half of the write-interest handoff
+            // (@ref waiter_arms): it clears the waiter's mark with the role and returns it. A
+            // mark means the waiter disarmed while this held the role, perhaps after the arm
+            // above, and left the request to this holder: a held frame then takes a fresh turn
+            // in a role claimed again, which asks again. A claim that fails leaves it to the
+            // new holder, whose claim came after the waiter's disarm, and so does its arm.
+            const std::uint8_t was =
+                p.role_.fetch_and(egress_peer_t::kLetGo, std::memory_order_seq_cst);
             if ((was & egress_peer_t::kClosed) != 0) {
                 park_wake(p.role_);  // a teardown waits for exactly this
                 return;
             }
-            if (held || (was & egress_peer_t::kGone) != 0) return;  // the waiter resumes it
-            if (p.tail_.load(std::memory_order_seq_cst) == nullptr || !claim(p)) return;
+            if ((was & egress_peer_t::kGone) != 0) return;  // nothing more goes to it
+            if (held ? (was & egress_peer_t::kWriteWanted) == 0
+                     : p.tail_.load(std::memory_order_seq_cst) == nullptr)
+                return;  // a held frame's request stands; or nothing waits
+            if (!claim(p)) return;
+            held = drained = false;  // a fresh turn: the wire frame is written again, or held
         }
     }
 
