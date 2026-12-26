@@ -543,8 +543,9 @@ that breaks one of them is a finding; cite the rule.
   the targets its own tests run and runs `ctest -R` over its own test names. The
   shards partition the suite: a test the planner cannot tie to an executable runs in
   the last, catch-all shard, and a plan that loses or doubles a test, or disagrees
-  with `ctest -N`, fails the job. No test goes unrun. Two shards of a leg run at once, about one leg's
-  tree, at the leg's usual `BUILD_JOBS`. Name the failing shard with its leg.
+  with `ctest -N`, fails the job. No test goes unrun. Two shards of a leg run at
+  once, about one leg's tree, at the leg's usual `BUILD_JOBS`. Name the failing
+  shard with its leg.
   Examples that no test runs are compiled only by the build-test legs.
 - **Benches run only in quiet windows,** judged best-of-rounds, with an A/A row
   beside every A/B so the noise floor is on the page.
