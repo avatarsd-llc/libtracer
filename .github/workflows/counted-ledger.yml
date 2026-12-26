@@ -1,10 +1,28 @@
 # The counted-metrics ledger (#2137): the gate the peer-path work (#2136) is judged by.
 #
 # Copies, syscalls and task switches per relayed frame, RAM per peer and idle wakeups per
-# second, pinned per target in cpp/bench/ledger/*.json. Every figure is a COUNT, so it does not
-# move with runner load and needs no A/A pair: it can render a verdict on a hosted runner,
-# on every PR. A raise fails; a fall fails too, with the re-pin instruction, as the symbol
-# ratchet does, so a pin never sits above the truth.
+# second, pinned per target in cpp/bench/ledger/*.json.
+#
+# EXACT AND BANDED FAMILIES (#3388). Each family's tolerance, from ledger/*.json:
+#   * copies: exact (band 0).
+#   * syscalls: 0.05 per frame.
+#   * RAM per peer: rows the ledger pins itself are exact (band 0); rows sourced from
+#     ram_census_pins.json take that file's band, the larger of 8 B and 0.5 %.
+#   * idle wakeups: the larger of 5 /s and 10 %.
+# Copies, syscalls and RAM are deterministic counts: they do not move with runner load and
+# need no A/A pair. These four families are two-sided: a raise past the band fails, and a
+# fall past it fails too, with the re-pin instruction, as the symbol ratchet does, so a pin
+# never sits above the truth.
+#   * task switches: 0.1 per frame, ONE-sided. They are not load-independent: a run's
+#     rounds spread 0.02..0.24 switches per frame, and under backlog writes coalesce, so the
+#     count goes DOWN with load (nightly 51893121639 read 0.83 on a 0.99 pin, spread 0.17;
+#     run 51921758258 read 0.99, spread 0.02). So `"falls": "note"` in ledger/switches.json:
+#     a median more than 0.1 above its pin fails and names the row, and a fall is printed as
+#     a note. 0.1 is the band because an unloaded run's medians read 0.92..1.00 against
+#     0.99..1.00 pins (run 51921758258); the round spread is load. Not best-of-rounds: with
+#     contamination that can lower the count, the minimum would pick it.
+# Lowering a switches pin takes a PR that reproduces the lower figure on two runs and names
+# the change in `moved_by`. That is review policy: `diff` enforces only the `moved_by`.
 #
 # Two checks, and why both:
 #   * the pin-file ratchet (`counted_ledger.py diff`) compares the PR's pins with its base.
