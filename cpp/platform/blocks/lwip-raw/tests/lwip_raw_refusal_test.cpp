@@ -193,6 +193,9 @@ void one_datagram_held() {
                           static_cast<ssize_t>(sizeof(second));
                }),
           "... which receives it");
+    std::printf("    [diag] rx ready %u dropped %u, tx ready %u, in use %zu\n",
+                tr::net::raw::ready_of(rx, true, false), tr::net::raw::stats(rx).dropped,
+                tr::net::raw::ready_of(tx, true, false), tr::net::raw::in_use());
     check(::shutdown(rx, SHUT_RDWR) == 0 && ::recv(rx, big.data(), big.size(), 0) == 0,
           "a shut datagram socket reads end of stream");
     m.detach(rp.src);
