@@ -415,7 +415,8 @@ The gate finds the symbol by search, so an edit elsewhere in the file never touc
 citation; it fails when the symbol is renamed or removed, or names more than one place. An
 overload takes the start of its parameter list (`` `graph.hpp:graph_t::unsubscribe(const
 subscription_t& sub)` ``), and a statement inside a function takes a substring that occurs
-once (`` `fwd_router.cpp:if (frame.link_count() == 1)` ``). The gate refuses a line citation
+once (`` `fwd_router.cpp:if (frame.total_length() >= 4 && frame.all_host())` ``). The gate
+refuses a line citation
 (`file:123`, a range, or a bare colon-and-number continuation) in every living doc; only the dated ADRs, RFCs and
 research notes keep theirs, unchecked, as the record of the tree they described.
 

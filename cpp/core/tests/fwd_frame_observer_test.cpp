@@ -28,7 +28,8 @@
  * - BEFORE dispatch: each link records the count at the moment the router sends a reply down
  *   it, and that count already includes the frame being answered.
  * - Refused frames count: a 2-byte runt, a non-`FWD` TLV, and a READ of a missing vertex.
- * - A single device-link rope, which CPU routing cannot read, is still observed once.
+ * - A single device-link rope, which CPU routing cannot read, is still observed once, and
+ *   refused unread: nothing is sent on any link and no `router_stats_t` counter moves.
  * - `originate()` leaves the count unchanged: the node's own frame came in on no link.
  *
  * A CI leg that binds its own fragment has no counting observer; there the behavioural cases
@@ -191,11 +192,29 @@ void run() {
     expect_observed_before_dispatch(r);
     expect_one<O>("a two-link rope runt on r (dropped)", "r", [&] { r.inject_rope(runt, 2); });
     expect_one<O>("the public by-name span door", "door", [&] { router.on_frame("door", read); });
-    expect_one<O>("a one-link DEVICE rope on r (not CPU-readable, unrouted)", "r", [&] {
-        std::array<std::byte, 8> dev_bytes{};
-        tr::view::rope_t dev(tr::view::view_t::over(tr::view::borrow_device(dev_bytes)));
-        r.deliver_device(std::move(dev));
-    });
+    {
+        const std::size_t sends =
+            a.calls_at_send.size() + b.calls_at_send.size() + r.calls_at_send.size();
+        const tr::net::router_stats_t s0 = router.drop_stats();
+        expect_one<O>("a one-link DEVICE rope on r (not CPU-readable, unrouted)", "r", [&] {
+            std::array<std::byte, 8> dev_bytes{};
+            tr::view::rope_t dev(tr::view::view_t::over(tr::view::borrow_device(dev_bytes)));
+            r.deliver_device(std::move(dev));
+        });
+        // Refused without being read (#2342): nothing goes down any link, and no routing
+        // counter moves, so it was neither answered nor counted as a drop or a refusal.
+        const tr::net::router_stats_t s1 = router.drop_stats();
+        check(a.calls_at_send.size() + b.calls_at_send.size() + r.calls_at_send.size() == sends,
+              "  nothing was sent on any link");
+        check(s1.flatten_dropped == s0.flatten_dropped &&
+                  s1.forward_iov_dropped == s0.forward_iov_dropped &&
+                  s1.arena_dropped == s0.arena_dropped &&
+                  s1.assemble_dropped == s0.assemble_dropped &&
+                  s1.reply_iov_dropped == s0.reply_iov_dropped &&
+                  s1.delivery_iov_dropped == s0.delivery_iov_dropped &&
+                  s1.malformed_rx == s0.malformed_rx && s1.retired_rx == s0.retired_rx,
+              "  no routing counter moved");
+    }
     {
         std::printf("originate() of a local READ (the node's own frame, on no link):\n");
         const std::size_t before = O::calls;
