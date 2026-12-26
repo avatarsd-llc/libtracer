@@ -19,7 +19,8 @@
 
 namespace tr::net {
 
-socketcan_link_t::socketcan_link_t(std::string_view, std::size_t) {}
+socketcan_link_t::socketcan_link_t(std::string_view, std::size_t, wait_module_t* wait)
+    : wait_(wait) {}
 
 socketcan_link_t::~socketcan_link_t() = default;
 

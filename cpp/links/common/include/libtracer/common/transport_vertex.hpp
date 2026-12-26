@@ -324,9 +324,10 @@ class transport_vertex_t {
      *                   udp, tcp and ws factories build puts its sockets on it and owns no
      *                   thread, and the application drives it with `wait_module_t::run` on
      *                   the thread it chooses. `nullptr` (the default) gives each such link a
-     *                   thread of its own on a host; on a build without link threads (the
-     *                   lwIP adapter's, `%tr::net::kLinkThreads`, #2148) such a link is
-     *                   refused, so a chip node names its module here. Read through
+     *                   thread of its own on a host; on a build without link threads
+     *                   (`%tr::net::kLinkThreads`: the lwIP adapter's, #2148, and any build
+     *                   bound to `reclaim_strict_t`, #3383) such a link is refused, so a chip
+     *                   node or a strict-reclaim node names its module here. Read through
      *                   @ref wait_module. Must outlive this vertex and the
      *                   `graph_t::collect()` that frees a removed link.
      *

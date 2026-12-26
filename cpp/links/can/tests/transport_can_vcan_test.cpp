@@ -27,6 +27,12 @@
  * (CAN_RAW_RECV_OWN_MSGS defaults off) but other sockets on the same interface do,
  * so A→B and B→A are cleanly separable without self-delivery.
  *
+ * Every link waits on the test's own wait module, which the test drives on its own
+ * thread (#3384): no link runs a thread, every frame is read in the order the test asks
+ * for it, and each step is driven until the state it needs holds, never for a time. A
+ * build bound to `reclaim_strict_t` refuses a link given no module, so that is also the
+ * one shape that runs under every reclaim policy.
+ *
  * Linux-only by construction (it speaks `<linux/can.h>` directly); the build system
  * — not an in-source #ifdef — is what keeps it off other platforms.
  */
@@ -39,51 +45,46 @@
 #include <unistd.h>
 
 #include <algorithm>
-#include <chrono>
-#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <memory>
-#include <mutex>
 #include <optional>
 #include <span>
 #include <string>
 #include <string_view>
-#include <thread>
 #include <vector>
 
 #include "libtracer/can/can_framing.hpp"
 #include "libtracer/can/transport_can.hpp"
+#include "libtracer/platform/wait.hpp"
 #include "test_support.hpp"
 
 namespace {
 
-using namespace std::chrono_literals;
-
 using tr::testing::check;
 
+/** @brief Drive @p io on this thread until @p done holds. Each pass waits for a socket event
+ *         and nothing else, so a step that never comes is caught by the test's ctest timeout,
+ *         not by a clock of the test's own. */
+template <class Done>
+void pump(tr::net::wait_module_t& io, Done done) {
+    while (!done()) (void)io.run_once(tr::net::wait_module_t::kWaitForever);
+}
+
+/** @brief The frames a transport delivered: how many, and the last one. Written and read on
+ *         the test's thread, the one that drives the module. */
 class sink_t {
    public:
     void on(std::span<const std::byte> f) {
-        const std::lock_guard lock(m_);
         last_.assign(f.begin(), f.end());
         ++count_;
-        cv_.notify_all();
     }
-    bool wait_for_count(std::size_t n, std::chrono::milliseconds budget) {
-        std::unique_lock lock(m_);
-        return cv_.wait_for(lock, budget, [&] { return count_ >= n; });
-    }
-    std::vector<std::byte> last() {
-        const std::lock_guard lock(m_);
-        return last_;
-    }
+    [[nodiscard]] std::size_t count() const { return count_; }
+    [[nodiscard]] const std::vector<std::byte>& last() const { return last_; }
 
    private:
-    std::mutex m_;
-    std::condition_variable cv_;
     std::vector<std::byte> last_;
     std::size_t count_ = 0;
 };
@@ -167,21 +168,15 @@ class raw_can_socket_t {
     int fd_ = -1;
 };
 
-/** @brief A counting sink for raw seam frames — what @ref raw_can_socket_t injected. */
+/** @brief A counting sink for raw seam frames — what @ref raw_can_socket_t injected. Written
+ *         and read on the test's thread. */
 class frame_sink_t {
    public:
-    void on(const tr::net::can_frame_data_t& f) {
-        const std::lock_guard lock(m_);
-        seen_.push_back(f);
-    }
-    /** @brief A snapshot of the frames admitted so far. */
-    std::vector<tr::net::can_frame_data_t> snapshot() {
-        const std::lock_guard lock(m_);
-        return seen_;
-    }
+    void on(const tr::net::can_frame_data_t& f) { seen_.push_back(f); }
+    /** @brief The frames admitted so far. */
+    [[nodiscard]] const std::vector<tr::net::can_frame_data_t>& seen() const { return seen_; }
 
    private:
-    std::mutex m_;
     std::vector<tr::net::can_frame_data_t> seen_;
 };
 
@@ -189,9 +184,12 @@ class frame_sink_t {
 
 int main() {
     std::printf("transport_can REAL vcan0 smoke test:\n");
+    tr::net::wait_module_t io;
+    check(io.ok(), "the test's wait module opened");
 
     // Probe the bus; self-skip cleanly if vcan0 is unavailable.
-    auto probe = tr::mem::make_poly<tr::net::socketcan_link_t>(tr::mem::net_source(), "vcan0");
+    auto probe =
+        tr::mem::make_poly<tr::net::socketcan_link_t>(tr::mem::net_source(), "vcan0", 0, &io);
     if (!probe->ok()) {
         std::printf(
             "  [SKIP] vcan0 unavailable (no kernel CAN here) — covered by can-vcan-e2e CI\n");
@@ -199,12 +197,14 @@ int main() {
     }
     probe.reset();
 
-    auto link_a = tr::mem::make_poly<tr::net::socketcan_link_t>(tr::mem::net_source(), "vcan0");
-    auto link_b = tr::mem::make_poly<tr::net::socketcan_link_t>(tr::mem::net_source(), "vcan0");
+    auto link_a =
+        tr::mem::make_poly<tr::net::socketcan_link_t>(tr::mem::net_source(), "vcan0", 0, &io);
+    auto link_b =
+        tr::mem::make_poly<tr::net::socketcan_link_t>(tr::mem::net_source(), "vcan0", 0, &io);
     check(link_a->ok() && link_b->ok(), "two CAN_RAW sockets bound to vcan0");
 
     // Sinks + named receiver lambdas BEFORE the transports: the slot binds the
-    // callable by address, and ~can_transport_t joins its receive thread.
+    // callable by address, and ~can_transport_t detaches its link from the module.
     sink_t sink_a, sink_b;
     auto rx_a = [&](std::span<const std::byte> f) { sink_a.on(f); };
     auto rx_b = [&](std::span<const std::byte> f) { sink_b.on(f); };
@@ -219,16 +219,14 @@ int main() {
     // A -> B (a 20-byte payload spans 3 classic CAN data frames).
     const std::vector<std::byte> a2b = payload(20, 0x11);
     tx_a.send(a2b);
-    const bool got_b = sink_b.wait_for_count(1, 3s);
-    check(got_b, "B received A's frame over vcan0");
-    if (got_b) check(equal_bytes(sink_b.last(), a2b), "A->B bytes byte-exact over the real bus");
+    pump(io, [&] { return sink_b.count() >= 1; });
+    check(equal_bytes(sink_b.last(), a2b), "A->B bytes byte-exact over the real bus");
 
     // B -> A.
     const std::vector<std::byte> b2a = payload(14, 0x44);
     tx_b.send(b2a);
-    const bool got_a = sink_a.wait_for_count(1, 3s);
-    check(got_a, "A received B's frame over vcan0");
-    if (got_a) check(equal_bytes(sink_a.last(), b2a), "B->A bytes byte-exact over the real bus");
+    pump(io, [&] { return sink_a.count() >= 1; });
+    check(equal_bytes(sink_a.last(), b2a), "B->A bytes byte-exact over the real bus");
 
     // ADR-0044: stateless peer enumeration over the REAL bus. Both nodes have
     // spoken (join hello + the round trips above), so each is audible to the other.
@@ -242,7 +240,8 @@ int main() {
 
     // ADR-0044: directed per-peer send over the real bus. C (node 3) joins the same
     // vcan0; a frame A sends via its n2 peer endpoint reaches B and NOT C.
-    auto link_c = tr::mem::make_poly<tr::net::socketcan_link_t>(tr::mem::net_source(), "vcan0");
+    auto link_c =
+        tr::mem::make_poly<tr::net::socketcan_link_t>(tr::mem::net_source(), "vcan0", 0, &io);
     check(link_c->ok(), "third CAN_RAW socket bound to vcan0");
     sink_t sink_c;
     auto rx_c = [&](std::span<const std::byte> f) { sink_c.on(f); };
@@ -254,13 +253,16 @@ int main() {
     check(to_b != nullptr, "A resolves peer n2 to a directed endpoint");
     const std::vector<std::byte> directed = payload(18, 0x77);
     if (to_b != nullptr) to_b->send(directed);
-    const bool got_directed = sink_b.wait_for_count(2, 3s);
-    check(got_directed, "B received the DIRECTED frame over vcan0");
-    if (got_directed) {
-        check(equal_bytes(sink_b.last(), directed), "directed bytes byte-exact");
-    }
-    check(!sink_c.wait_for_count(1, 300ms),
-          "bystander C delivered nothing (directed group skips non-addressed peers)");
+    pump(io, [&] { return to_b == nullptr || sink_b.count() >= 2; });
+    check(to_b != nullptr && equal_bytes(sink_b.last(), directed), "directed bytes byte-exact");
+    // A broadcast after it is the barrier: vcan delivers in send order and the module reads
+    // C's frames in that order, so once C holds the broadcast it has read the directed group.
+    const std::vector<std::byte> barrier = payload(9, 0x33);
+    tx_a.send(barrier);
+    pump(io, [&] { return sink_c.count() >= 1; });
+    check(sink_c.count() == 1 && equal_bytes(sink_c.last(), barrier),
+          "bystander C delivered only the broadcast after it (directed group skips non-addressed "
+          "peers)");
 
     // ------------------------------------------------------------------------
     // #931 — the can_link_t seam's INGRESS rule over the real bus.
@@ -275,7 +277,8 @@ int main() {
     check(adversary.ok(), "bare CAN_RAW adversary socket bound to vcan0");
 
     frame_sink_t admitted;
-    auto guard_link = tr::mem::make_poly<tr::net::socketcan_link_t>(tr::mem::net_source(), "vcan0");
+    auto guard_link =
+        tr::mem::make_poly<tr::net::socketcan_link_t>(tr::mem::net_source(), "vcan0", 0, &io);
     check(guard_link->ok(), "seam-rule link bound to vcan0");
     guard_link->on_receive([&](const tr::net::can_frame_data_t& f) { admitted.on(f); });
     // The seam is two-phase (#1186): the sink is registered, so the link may read.
@@ -288,16 +291,10 @@ int main() {
     check(adversary.emit(kStandardId, 8), "injected an 11-bit standard frame");
     check(adversary.emit(CAN_EFF_FLAG | kDataId, 8), "injected the admissible control frame");
 
-    // vcan delivers in send order, so once the control frame lands the two ahead of
-    // it have already been offered; the extra settle is insurance against a
-    // descheduled receive thread, not a race the assertion depends on.
-    std::vector<tr::net::can_frame_data_t> got;
-    for (int i = 0; i < 60 && got.empty(); ++i) {
-        std::this_thread::sleep_for(50ms);
-        got = admitted.snapshot();
-    }
-    std::this_thread::sleep_for(200ms);
-    got = admitted.snapshot();
+    // vcan delivers in send order and the module reads one frame per turn, so once the
+    // control frame lands the two ahead of it have already been offered and judged.
+    pump(io, [&] { return !admitted.seen().empty(); });
+    const std::vector<tr::net::can_frame_data_t>& got = admitted.seen();
     check(got.size() == 1, "exactly one of the three injected frames crossed the seam");
     check(got.size() == 1 && got[0].id == kDataId,
           "the one admitted frame is the 29-bit DATA frame (RTR + standard refused)");
@@ -323,7 +320,8 @@ int main() {
     // ------------------------------------------------------------------------
     raw_can_socket_t observer("vcan0");
     check(observer.ok(), "observer CAN_RAW socket bound to vcan0");
-    auto tx_link = tr::mem::make_poly<tr::net::socketcan_link_t>(tr::mem::net_source(), "vcan0");
+    auto tx_link =
+        tr::mem::make_poly<tr::net::socketcan_link_t>(tr::mem::net_source(), "vcan0", 0, &io);
     check(tx_link->ok(), "egress-vector link bound to vcan0");
 
     constexpr std::uint32_t kOverId = 0x1BADBEu;
@@ -359,17 +357,15 @@ int main() {
     // without kernel CAN); the counter's merge-blocking guard is the unit case in
     // transport_can_test.
     // ------------------------------------------------------------------------
-    auto link_d = tr::mem::make_poly<tr::net::socketcan_link_t>(tr::mem::net_source(), "vcan0");
+    auto link_d =
+        tr::mem::make_poly<tr::net::socketcan_link_t>(tr::mem::net_source(), "vcan0", 0, &io);
     check(link_d->ok(), "fourth CAN_RAW socket bound to vcan0");
     tr::net::can_transport_t tx_d(std::move(link_d),
                                   {0, 4, tr::net::can::can_frame_mode_t::CLASSIC, "d/s"});
     // No set_receiver on D: this IS the window. A's broadcast group completes on
-    // D's receive thread and delivery finds both receiver slots empty.
+    // the module's pass and D's delivery finds both receiver slots empty.
     tx_a.send(payload(26, 0x2A));
-    const auto presink_deadline = std::chrono::steady_clock::now() + 3s;
-    while (tx_d.dropped_presink() == 0 && std::chrono::steady_clock::now() < presink_deadline) {
-        std::this_thread::sleep_for(10ms);
-    }
+    pump(io, [&] { return tx_d.dropped_presink() != 0; });
     check(tx_d.dropped_presink() == 1,
           "the pre-sink window drop ticked the NAMED counter over the real bus");
     check(tx_d.drop_stats().dropped_rx == 0, "and it was not folded into dropped_rx");

@@ -72,6 +72,13 @@ struct retired_callback_t {
  * no dispatch state, so no build can see it; that is the trade it exists to make (ADR-0080
  * Amendment 1 §1).
  *
+ * **No link thread** (maintainer decision 2026-12-26, #3383): a socket link's own thread would
+ * be the second thread the precondition rules out, and a plane torn down while it delivers
+ * frees the receiver under it. So a build bound to this policy compiles the thread-per-link
+ * fallback out (`%tr::net::kLinkThreads` is false), and a TCP, WebSocket or UDP link given no
+ * `wait` module is refused at start (`ok()` false, no thread started). Give every such link the
+ * node's wait module and drive it (`wait_module_t::run_once`) from the one thread.
+ *
  * It is not an alternative to @ref hazard_slot_t, which sits on a different axis (the LKV
  * slot, `lkv_slot_t`) and targets WIDE many-core hosts. Neither policy supersedes the other.
  *

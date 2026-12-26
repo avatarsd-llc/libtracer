@@ -356,15 +356,23 @@ identifier, or an error flag, so the ingress rule has nothing to judge.)
 
 - **`socketcan_link_t`** — the production impl: `socket(PF_CAN, SOCK_RAW, CAN_RAW)`,
   `CAN_RAW_FD_FRAMES` enabled best-effort (a classic-only controller works unchanged),
-  bound to a named interface (`vcan0`/`can0`), with a receive thread — spawned at
-  `start()`, not at construction — that translates each kernel
-  `can_frame`/`canfd_frame` into a mode-agnostic `can_frame_data_t`.
+  bound to a named interface (`vcan0`/`can0`). From `start()`, not at construction, it
+  reads each kernel `can_frame`/`canfd_frame` into a mode-agnostic `can_frame_data_t`:
+  on the node's wait module when it is given one (the factory's `wait` argument), one
+  frame per readiness turn on the application's thread and no thread of its own;
+  otherwise on a receive thread of its own. A build without link threads
+  (`tr::net::kLinkThreads`, any build bound to `reclaim_strict_t`) reads only on the
+  module and refuses a link given none (#3384): that policy rules out a second thread
+  inside a dispatch frame, and a receive thread delivering while a plane is torn down is
+  one. The ESP-IDF `twai_link_t`, which delivers only on its own dispatch task, is
+  refused on such a build.
   Platform selection is a build-system concern, not an in-source `#ifdef`: the Linux
   translation unit compiles on Linux and a no-op stub — whose `ok()` stays false, so
   a port such as an ESP-IDF TWAI link can supply the real `can_link_t` — compiles
   everywhere else, keeping sanitizer and non-Linux builds clean. Concurrency mirrors
   `transport_ws`: serialized writes, the fd reset under the write lock before close,
-  a bounded receive timeout polling the stop flag, destructor does stop→join→close.
+  on its own thread a bounded receive timeout polling the stop flag; the destructor
+  detaches from the module (or stops and joins the thread), then closes.
 - An **in-memory fake link** (in `cpp/links/can/tests/transport_can_test.cpp`) pairs two
   transports on one bus with no syscalls — this is what makes the binding fully
   testable in a plain container with no `vcan` module.
@@ -401,7 +409,8 @@ The steps are:
 
 ### Ingress: learn, reassemble, trim
 
-The receive thread decodes each frame's CAN ID, discards any frame outside its own
+The link's reader (the module's driving thread, or the receive thread) decodes each
+frame's CAN ID, discards any frame outside its own
 version band and any frame bearing its own node id (the self-echo guard). A
 **control-slot** frame feeds the per-node advertise byte stream (`decode_advertise`
 pops each complete manifest), which **learns the `id ↔ path` binding** and admits the

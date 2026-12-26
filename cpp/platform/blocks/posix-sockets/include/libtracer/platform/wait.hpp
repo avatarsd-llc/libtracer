@@ -33,9 +33,9 @@
  * @ref tr::net::wait_module_t::run, and a link given that module through its config's `wait`
  * member spawns no thread. On the lwIP adapter that is the only way a socket link waits: a
  * link given no module is refused (`%tr::net::kLinkThreads`, #2148), so a chip spends no task
- * stack on a link. A host build keeps the thread-per-link fallback, a thread of the link's own
- * driving a private module that holds only its sockets, for applications that do not drive a
- * module.
+ * stack on a link; so is one on a build bound to `reclaim_strict_t` (#3383). Any other host
+ * build keeps the thread-per-link fallback, a thread of the link's own driving a private
+ * module that holds only its sockets, for applications that do not drive a module.
  *
  * **Who pays for the table: the receiving link.** A source's place in the lwIP adapter's list
  * is its own @ref tr::net::wait_source_t::next, in the record its link owns, so each peer is
@@ -67,6 +67,7 @@
 
 #include "libtracer/core/config.hpp"
 #include "libtracer/core/park.hpp"
+#include "libtracer/core/reclaim.hpp"
 #include "libtracer/core/sync.hpp"
 
 namespace tr::net {
@@ -96,13 +97,18 @@ using listed_member_t = std::conditional_t<Listed, T, unlisted_t<T>>;
  * @brief Whether a socket link given no wait module waits on a thread of its own: the
  *        thread-per-link fallback, a private module that thread drives (#2147).
  *
- * True on the `epoll` adapter of a host. False on the lwIP adapter (#2148), where every socket
+ * True on the `epoll` adapter of a host whose reclamation policy defers to dispatch exit
+ * (`reclaim_qsbr_t`, the default). False on the lwIP adapter (#2148), where every socket
  * link waits on the node's module, driven by the application's task, and a link given none is
- * refused: a chip spends no task stack on a link. The fallback is the adapter's policy, so it
- * follows the adapter's own binding, `%tr::net::kListedWaitSources`, and needs no knob of its
- * own.
+ * refused: a chip spends no task stack on a link. False too under a policy that does not
+ * defer (`reclaim_strict_t`, maintainer decision 2026-12-26, #3383): that policy's
+ * precondition is that no second thread runs inside a dispatch frame, and a link thread is
+ * one, so a plane torn down while it delivers would free the receiver under it. There the
+ * fallback is compiled out and a link given no module is refused the same way. Both inputs
+ * are compile-time bindings, so the fallback needs no knob of its own.
  */
-inline constexpr bool kLinkThreads = !kListedWaitSources;
+inline constexpr bool kLinkThreads =
+    !kListedWaitSources && graph::reclaim_policy_t::kDefersToDispatchExit;
 
 /** @brief The readiness bits a @ref tr::net::wait_source_t callback is handed. */
 enum class ready_t : std::uint8_t {

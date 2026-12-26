@@ -165,7 +165,10 @@ set(LIBTRACER_PRIV_INCLUDE_DIRS "${LIBTRACER_ROOT}/platform/blocks/posix-sockets
 if(CONFIG_LIBTRACER_TRANSPORT_CAN)
     list(APPEND LIBTRACER_SRCS ${LIBTRACER_SOURCES_TRANSPORT_CAN})
     if(IDF_TARGET STREQUAL "linux")
-        list(APPEND LIBTRACER_SRCS ${LIBTRACER_SOURCES_SOCKETCAN_LINUX})
+        # The SocketCAN link waits on the node's wait module (#3384), so it needs the epoll
+        # adapter even in a build with no socket link (which adds it above otherwise).
+        list(APPEND LIBTRACER_SRCS ${LIBTRACER_SOURCES_SOCKETCAN_LINUX} ${LIBTRACER_SOURCES_WAIT_EPOLL})
+        list(REMOVE_DUPLICATES LIBTRACER_SRCS)
     else()
         list(APPEND LIBTRACER_SRCS ${LIBTRACER_SOURCES_SOCKETCAN_STUB} "twai_link.cpp")
     endif()

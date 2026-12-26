@@ -51,6 +51,16 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_test(NAME transport_can_vcan
              COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/vcan_private_ns.sh"
                      $<TARGET_FILE:transport_can_vcan_test>)
+
+    # #3384 — a plane holding a CAN connection is torn down with no CAN thread anywhere: the
+    # factory is given the test's wait module, which the test drives itself, and a build
+    # without link threads refuses a link given none. Real vcan0, through the same wrapper.
+    add_executable(can_plane_teardown_test can_plane_teardown_test.cpp)
+    target_link_libraries(can_plane_teardown_test PRIVATE libtracer_can)
+    libtracer_test_warnings(can_plane_teardown_test)
+    add_test(NAME can_plane_teardown
+             COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/vcan_private_ns.sh"
+                     $<TARGET_FILE:can_plane_teardown_test>)
 endif()
 
 # The other half of the refusal (#375 deliverable 3): `transport_can.cpp`'s

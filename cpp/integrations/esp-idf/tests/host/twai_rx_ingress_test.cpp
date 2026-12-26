@@ -63,6 +63,7 @@
 #include "fake_twai.hpp"
 #include "libtracer/core/mem_heap.hpp"
 #include "libtracer/core/mem_poly_ptr.hpp"
+#include "libtracer/core/reclaim.hpp"
 #include "libtracer_esp/twai_link.hpp"
 
 namespace {
@@ -439,8 +440,28 @@ void test_a_full_rx_queue_drops_rather_than_blocking() {
 
 }  // namespace
 
+/**
+ * @brief On a build bound to `reclaim_strict_t` the link is refused at construction (#3384):
+ *        its dispatch thread would be a second thread inside a dispatch frame, which that
+ *        policy rules out. No controller comes up, and `start` spawns nothing.
+ */
+void test_a_strict_reclaim_build_refuses_the_link() {
+    fake_twai::reset();
+    twai_link_t link(config_with_rx_depth(4));
+    check(!link.ok(), "a strict-reclaim build refuses the link (ok() false)");
+    check(!fake_twai::node_alive(), "and brings no controller up");
+    link.start();
+    check(!link.receiving(), "and start() spawns no dispatch thread");
+}
+
 int main() {
     std::printf("twai_link RX ingress host suite (#1029):\n");
+    if constexpr (!tr::graph::reclaim_policy_t::kDefersToDispatchExit) {
+        // Every other case needs the link up, which this build refuses.
+        test_a_strict_reclaim_build_refuses_the_link();
+        std::printf(g_failures == 0 ? "\nALL PASS\n" : "\n%d FAILURE(S)\n", g_failures);
+        return g_failures == 0 ? 0 : 1;
+    }
     test_a_standard_identifier_frame_is_refused();
     test_a_remote_request_frame_is_refused();
     test_an_extended_data_frame_is_delivered();
