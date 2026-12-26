@@ -3747,13 +3747,20 @@ class graph_t {
     // Fire the external-subscription observer for ONE slot mutation
     // (graph_hooks_t::subscription_observer). Returns immediately when no observer is installed or
     // `caller` is EMPTY — the latter is the whole external/local discrimination, in one place.
-    // `link` and `session` are reported as given (@ref sub_event_t). `sub_tlv` is the slot's
+    // `link` is reported as given, and the session is @p edge's (@ref edge_session), the cold
+    // half of the edge the event concerns (@ref sub_event_t). `sub_tlv` is the slot's
     // stored SUBSCRIBER TLV (empty for a callback-only slot, which no external door can create);
     // the event's target key is decoded from its PATH child. Called with NO graph lock held,
     // after the mutation has landed — see sub_observer_fn_t's re-entrancy warning.
     void notify_subscription(sub_event_t::kind_t kind, const vertex_t* v, std::string_view caller,
-                             std::string_view link, std::string_view session,
+                             std::string_view link, const remote_ptr_t& edge,
                              const view::view_t& sub_tlv, std::size_t slot) const;
+    // The session an edge is charged to, the name its RELEASE and its session's END carry: what
+    // the link object names @p remote's stored pair (`graph_hooks_t::link_name`, #1941), spelled
+    // in @p scratch, else the edge's caller (#943); empty for a local edge, which has no cold
+    // half. Shared by @ref release_admission and @ref notify_subscription.
+    [[nodiscard]] std::string_view edge_session(const remote_ptr_t& remote,
+                                                std::span<char> scratch) const;
     // Report @p n routed edges over `link` established or torn down through the
     // `link_hold` seam (#1816). A `link` that is not valid — a local edge, a field-write edge,
     // or no edge at all — reports nothing. Called with NO graph lock held.
@@ -3778,14 +3785,10 @@ class graph_t {
     // hold (`note_subscribers`), so this gives back the hold and the session charge. The record
     // stores nothing: the session's NAME is asked of the link object (`graph_hooks_t::link_name`,
     // #1941) for the pair the cold half @p remote stores, and only in a build that has the
-    // session seam to tell. @p v is context for the session event and may be null. Returns the
-    // session it released, spelled in @p scratch when the link object names it, so a removal's
-    // observer event names the same session (#3376). Called with NO graph lock held. Out of line
-    // for `hold_link`'s reason, but not cold: every unsubscribe runs it, and a cold callee moves
-    // its caller's path into a `.cold` clone.
-    [[gnu::noinline]] std::string_view release_admission(const remote_ptr_t& remote,
-                                                         const vertex_t* v,
-                                                         std::span<char> scratch) const;
+    // session seam to tell. @p v is context for the session event and may be null. Called with
+    // NO graph lock held. Out of line for `hold_link`'s reason, but not cold: every unsubscribe
+    // runs it, and a cold callee moves its caller's path into a `.cold` clone.
+    [[gnu::noinline]] void release_admission(const remote_ptr_t& remote, const vertex_t* v) const;
     // Offer one event to the session-admission seam (#1841); true = admitted, which is also the
     // answer with nothing installed, for an empty session, and for every RELEASE / END. In a
     // build without `config_t::kSessionAdmission` this folds to `true` at compile time, so the
