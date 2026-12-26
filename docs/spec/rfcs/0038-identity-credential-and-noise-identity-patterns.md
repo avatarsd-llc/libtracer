@@ -519,6 +519,9 @@ two sessions overlap, never three), with these rules:
   has accepted the responder and the third message is out. So on a first contact nothing is sealed
   under the new session before then, and the link still reports `up` only after the acknowledgement
   (§6.6).
+- **An abandoned rekey is a session boundary** for both roles *(erratum 2026-12-26, §16)*: when the
+  initiator abandons its unacknowledged session, or the responder its pending one, the link goes
+  down and re-handshakes. Neither role falls back to the old session, which is not kept.
 
 Each side therefore holds the remote static key (32 B) for as long as the link has a session.
 
@@ -618,7 +621,7 @@ delivery**, so `revoke` never waits on a delivery and a delivery never waits on 
 Nothing it does waits for `now`.
 
 **How the binding finds the sessions: a walk, not an index.** The `security_noise` module, not core,
-keeps every Noise link it builds on one intrusive list (one pointer per link, one head per module
+keeps every Noise link it builds on one intrusive list (a two-word hook per link, one head per module
 instance). A WebSocket listener is on that list once, and `revoke` walks its accepted connections
 through the listener's own slot table. `revoke` compares each held remote static key, and the
 proven remote static key in each handshake slot.
@@ -630,7 +633,7 @@ the remaining devices restores the pre-DH refusal for it.
 
 - **Cost**: one 32-byte compare per Noise link or connection, plus the lock, per call. Revocation is
   a control-plane event, rare, and the walk never touches a data path.
-- **RAM in the library**: one pointer per Noise link (4 B on a 32-bit target) and one list head per
+- **RAM in the library**: a two-word hook per Noise link (8 B on a 32-bit target) and one list head per
   `security_noise` instance, all in the module, none in core. Nothing per tracked key: the remote
   static key each link already holds for the rekey check (§6.7) is what is compared.
 - **An index** (static key → sessions) would make `revoke` independent of the link count, at the
@@ -897,8 +900,12 @@ run has measured it yet. The block a link keeps at rest:
   asserted at compile time, with no headroom, against the NARROW budget of 256 B per link at rest. Any
   growth needs a ruling, not a re-pin.
 - **Outside the block**, in the link object: the responder's mark on UDP (8 B; per PSK on a WebSocket
-  endpoint), the intrusive pointer of the Noise link list `revoke` walks (4 B, §6.10), and the
-  held-refused bit (§6.6) in an existing flags byte.
+  endpoint), the hook of the Noise link list `revoke` walks (two words, 8 B on rv32, §6.10), and the
+  held-refused bit (§6.6) in an existing flags byte. A UDP link therefore keeps 112 + 8 + 8 = 128 B
+  at rest, block and link object together. The hook is two words rather than one pointer because
+  one pointer would need a new virtual on core's `transport_t` for a key type core does not know,
+  and the walk is control-plane only *(erratum 2026-12-26, §16)*. The 112 B block and its pin do not
+  include the hook and are unchanged.
 - **A backend that holds raw keys** instead of PSA key ids stores two 32-byte keys in the session,
   56 B more.
 - **No previous session**, on any profile: a session that a rekey replaces is discarded when the new
@@ -1260,6 +1267,20 @@ mount gets the same verdict as at the terminus, and #3336's acceptance includes 
 - **No previous session on any profile.** The unacknowledged or pending session lives in the
   handshake slot, and the initiator sends on its unacknowledged session once its confirmation is
   out, so in-order traffic loses nothing at a rekey switch (§6.7).
+
+**Erratum (2026-12-26, maintainer decision 2026-12-26, recorded on
+[#3336](https://github.com/avatarsd-llc/libtracer/issues/3336) and
+[#1994](https://github.com/avatarsd-llc/libtracer/issues/1994)).** Two corrections that bring the
+text in line with behaviour already decided; the wire surface does not change.
+
+- **An abandoned unacknowledged rekey is a session boundary for both roles** (§6.7). The link goes
+  down and re-handshakes, and never falls back to the old session, consistent with "no previous
+  session". [#3391](https://github.com/avatarsd-llc/libtracer/issues/3391) implements it.
+- **The per-link list hook is two words, 8 B on rv32**, not one pointer of 4 B (§6.10, §10.2): one
+  pointer would need a new virtual on core's `transport_t` for a key type core does not know, and the
+  walk is control-plane only (the #1994 seam, reviewed on
+  [#3390](https://github.com/avatarsd-llc/libtracer/pull/3390)). The hook sits outside the 112 B
+  block, which stays as pinned; a UDP link totals 128 B at rest with its mark and hook.
 
 ## 17. Discussion
 
