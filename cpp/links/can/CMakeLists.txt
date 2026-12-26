@@ -4,7 +4,8 @@
 # The can link module (#3254): the portable CAN framing, reassembly and peer table, over
 # links/common, plus the platform's `bus` seam adapter (SocketCAN on linux), which this module
 # alone names. cpp/core/CMakeLists.txt adds this folder when LIBTRACER_TRANSPORT_CAN is on; it
-# needs `kBusLinks = true` (transport_can.cpp refuses to compile without it).
-libtracer_require_seams(LIBTRACER_TRANSPORT_CAN bus)
+# needs `kBusLinks = true` (transport_can.cpp refuses to compile without it). The SocketCAN link
+# waits on the platform's `wait` seam, the node's wait module (#3384), so it links its adapter.
+libtracer_require_seams(LIBTRACER_TRANSPORT_CAN bus wait)
 libtracer_link_module(can SOURCES ${LIBTRACER_SOURCES_TRANSPORT_CAN} ${LIBTRACER_PLATFORM_BUS_SOURCES}
-                      DEPENDS libtracer_links_common)
+                      DEPENDS libtracer_platform)

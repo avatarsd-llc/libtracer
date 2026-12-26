@@ -47,6 +47,7 @@
 #include "fake_twai.hpp"
 #include "libtracer/core/mem_heap.hpp"
 #include "libtracer/core/mem_poly_ptr.hpp"
+#include "libtracer/core/reclaim.hpp"
 #include "libtracer_esp/twai_link.hpp"
 
 namespace {
@@ -311,8 +312,28 @@ void test_a_completed_transmit_returns_its_slot() {
 
 }  // namespace
 
+/**
+ * @brief On a build bound to `reclaim_strict_t` the link is refused at construction (#3384):
+ *        its dispatch thread would be a second thread inside a dispatch frame, which that
+ *        policy rules out. No controller comes up, and `start` spawns nothing.
+ */
+void test_a_strict_reclaim_build_refuses_the_link() {
+    fake_twai::reset();
+    twai_link_t link(config_with_timeout(20));
+    check(!link.ok(), "a strict-reclaim build refuses the link (ok() false)");
+    check(!fake_twai::node_alive(), "and brings no controller up");
+    link.start();
+    check(!link.receiving(), "and start() spawns no dispatch thread");
+}
+
 int main() {
     std::printf("twai_link TX backpressure host suite (#962):\n");
+    if constexpr (!tr::graph::reclaim_policy_t::kDefersToDispatchExit) {
+        // Every other case needs the link up, which this build refuses.
+        test_a_strict_reclaim_build_refuses_the_link();
+        std::printf(g_failures == 0 ? "\nALL PASS\n" : "\n%d FAILURE(S)\n", g_failures);
+        return g_failures == 0 ? 0 : 1;
+    }
     test_the_backpressure_window_is_per_frame_not_per_queue();
     test_teardown_does_not_queue_behind_parked_writers();
     test_the_window_is_clamped_to_the_watchdog_period();

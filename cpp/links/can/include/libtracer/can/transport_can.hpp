@@ -17,8 +17,10 @@
  * impl, while tests pair two transports over an in-memory fake link (see
  * cpp/links/can/tests/transport_can_test.cpp). The transport itself never touches a socket.
  *
- * Concurrency mirrors transport_ws: the link's receive loop runs on an internal
- * thread and feeds the bridge through the registered receiver. A send holds the TX
+ * Concurrency mirrors transport_ws: the link's receive loop runs on the node's wait
+ * module, driven by the application's thread, or on a thread of the link's own where
+ * the build allows one (`%tr::net::kLinkThreads`), and feeds the bridge through the
+ * registered receiver. A send holds the TX
  * lock only to reserve its slot run and emit its advertise; its data slices go out
  * unlocked on that run, which no other group in flight shares (#2262).
  */
@@ -45,6 +47,7 @@
 #include "libtracer/core/mem_string.hpp"
 #include "libtracer/core/sync.hpp"
 #include "libtracer/core/transport.hpp"
+#include "libtracer/platform/wait.hpp"
 
 /**
  * @file
@@ -256,8 +259,9 @@ class can_link_t {
  *
  * Opens a `socket(PF_CAN, SOCK_RAW, CAN_RAW)`, enables CAN-FD frames
  * (`CAN_RAW_FD_FRAMES`, best-effort — a classic-only controller still works),
- * binds to the named interface (e.g. `"vcan0"`/`"can0"`); @ref start then spawns
- * the receive thread that translates each kernel frame into a
+ * binds to the named interface (e.g. `"vcan0"`/`"can0"`); @ref start then puts the
+ * socket on the node's wait module, or spawns the receive thread of the link's own
+ * when it was given none, and each kernel frame becomes a
  * @ref can_frame_data_t for the registered callback. The implementation is selected by the BUILD
  * SYSTEM, not by macros: Linux compiles `src/socketcan_link.cpp` (`<linux/can.h>`), every other
  * platform compiles `src/socketcan_link_stub.cpp`, whose @ref ok is always false — so
@@ -265,23 +269,36 @@ class can_link_t {
  * `twai_link_t`) implement @ref can_link_t in their own TU. The send path is
  * `MSG_NOSIGNAL`-equivalent (a raw CAN write cannot SIGPIPE) and serialized; the fd is reset under
  * the write lock before close on shutdown.
+ *
+ * **On the node's wait module** (#3384) the link owns no thread: every frame is read and
+ * delivered by the application's thread inside `wait_module_t::run_once`, one frame per
+ * readiness turn, as a datagram link reads. A build without link threads
+ * (`%tr::net::kLinkThreads`: one bound to `reclaim_strict_t`) reads only there: that policy
+ * rules out a second thread inside a dispatch frame, and a receive thread delivering while a
+ * plane is torn down is one, which frees the receiver under it. There a link given no module
+ * is refused at construction (@ref ok false, no socket, no thread).
  */
 class socketcan_link_t final : public can_link_t {
    public:
     /**
      * @brief Open + bind a `CAN_RAW` socket on interface @p ifname — no reading yet.
      *
-     * The socket is live for TX on return; the receive thread is spawned by
-     * @ref start, not here (#1186).
+     * The socket is live for TX on return; reading begins at @ref start, not here (#1186).
      * @param ifname The CAN network interface name (e.g. `"vcan0"`).
-     * @param recv_stack Receive-thread stack size in bytes, 0 = platform default.
-     *        Non-zero right-sizes the dispatch thread on an MCU (applied via
-     *        `pthread_attr_setstacksize` at @ref start; mirrors
-     *        `net::posix_endpoint_t::start`).
+     * @param recv_stack Receive-thread stack size in bytes, 0 = platform default
+     *        (applied via `pthread_attr_setstacksize` at @ref start; ignored on the node's
+     *        module, whose driver is the application's).
+     * @param wait The node's wait module: the link puts its socket on it and owns no
+     *        thread, and the application drives it (`wait_module_t::run_once`). Null: a
+     *        thread of the link's own reads, on a build with link threads; a build without
+     *        them (`%tr::net::kLinkThreads`, any build bound to `reclaim_strict_t`) refuses
+     *        the link instead (@ref ok false). Must outlive the link.
      */
-    explicit socketcan_link_t(std::string_view ifname, std::size_t recv_stack = 0);
+    explicit socketcan_link_t(std::string_view ifname, std::size_t recv_stack = 0,
+                              wait_module_t* wait = nullptr);
 
-    /** @brief Stop the receive thread and close the socket. */
+    /** @brief Stop reading (detach from the module, or join the receive thread) and close
+     *         the socket. Runs off every link callback thread. */
     ~socketcan_link_t();
 
     socketcan_link_t(const socketcan_link_t&) = delete;
@@ -290,35 +307,46 @@ class socketcan_link_t final : public can_link_t {
     /** @brief Write one frame to the bus (classic or FD per @ref can_frame_data_t::fd). */
     void write_raw(const can_frame_data_t& frame) override;
 
-    /** @brief Register the inbound-frame sink (invoked on the receive thread). */
+    /** @brief Register the inbound-frame sink (invoked on the module's driving thread or the
+     *         receive thread). */
     void on_receive(rx_fn_t rx) override;
 
     /**
-     * @brief Spawn the receive thread — call after @ref on_receive (#1186).
+     * @brief Begin reading — call after @ref on_receive (#1186): attach the socket to the
+     *        node's module, or spawn the receive thread.
      *
-     * A no-op when the socket never opened or the thread is already running.
-     * Frames the kernel buffered since the bind are read by the first iteration,
-     * so the two-phase split loses nothing.
+     * A no-op when the socket never opened or reading already began. Frames the kernel
+     * buffered since the bind are read first, so the two-phase split loses nothing.
      */
     void start() override;
 
-    /** @brief True if the socket opened and bound (false on non-Linux or any error). */
+    /** @brief True if the socket opened and bound (false on non-Linux, on any error, or for a
+     *         link given no wait module on a build without link threads). */
     [[nodiscard]] bool ok() const noexcept { return fd_ >= 0; }
 
    private:
-    void run();                             // receive thread
-    static void* thread_entry(void* self);  // pthread trampoline → run()
+    /** @brief The receive thread's loop: @ref read_one until the destructor stops it. */
+    void run();
+    /** @brief The pthread trampoline: `run()` on the @ref socketcan_link_t @p self. */
+    static void* thread_entry(void* self);
+    /** @brief The wait module's callback: one frame per readiness turn (@p ctx is the link). */
+    static void on_ready(void* ctx, wait_source_t& self, std::uint8_t ready);
+    /** @brief Read one frame with recv(2) @p flags and hand it to the sink, if it is an
+     *         admissible one. Returns at once when nothing is waiting or the read timed out. */
+    void read_one(int flags);
 
     int fd_ = -1;
     std::size_t recv_stack_ = 0;  // receive-thread stack hint, applied at start()
+    wait_module_t* wait_;         // the node's module, or null for the receive thread
+    wait_source_t src_{};         // the socket's registration on wait_
     rx_fn_t rx_;                  // guarded by m_
     tr::mutex_t m_;               // guards rx_
     tr::mutex_t write_m_;         // serializes writes / fd teardown
     std::atomic<bool> stop_{false};
     // pthread (not std::thread): its ctor throws on failure → std::abort under
     // -fno-exceptions; pthread_create returns an error code (see posix_endpoint).
-    pthread_t thread_{};    // valid only while started_
-    bool started_ = false;  // whether thread_ holds a joinable thread
+    pthread_t thread_{};    // valid only while started_ on the receive thread
+    bool started_ = false;  // whether reading began: attached, or thread_ joinable
 };
 
 /**
@@ -940,9 +968,17 @@ class can_transport_t final : public transport_t, public bus_link_t {
  *                 value — so the seam is reachable from production registration and
  *                 not only from a unit test. `nullptr` = the process net sub-pool (the static arena
  * on an MCU build, not the heap). Must outlive every transport built here.
+ * @param wait     The node's wait module (#3384): every link built here puts its socket on it
+ *                 and owns no thread, and the application drives it
+ *                 (`wait_module_t::run_once`), usually the transport vertex's own
+ *                 (`transport_vertex_t::wait_module`). `nullptr` gives each link a receive
+ *                 thread of its own on a build with link threads; a build without them
+ *                 (`%tr::net::kLinkThreads`, any build bound to `reclaim_strict_t`) refuses every
+ *                 connection with `TRANSPORT_DOWN` instead. Must outlive every link built here.
  * @return The factory functor for @ref transport_vertex_t::register_transport_type.
  */
 [[nodiscard]] transport_factory_t can_transport_factory(mem::block_source_t* reasm_src = nullptr,
-                                                        mem::mem_backend_t* rx_backend = nullptr);
+                                                        mem::mem_backend_t* rx_backend = nullptr,
+                                                        wait_module_t* wait = nullptr);
 
 }  // namespace tr::net
