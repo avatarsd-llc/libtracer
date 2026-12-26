@@ -580,6 +580,17 @@ std::size_t drain_quiet(int fd) {
     }
 }
 
+/** @brief Append to @p in what @p fd has within 25 ms; false once the peer is gone. */
+bool read_some(int fd, std::vector<std::byte>& in) {
+    std::array<std::byte, 16384> chunk{};
+    pollfd pfd{.fd = fd, .events = POLLIN, .revents = 0};
+    if (::poll(&pfd, 1, 25) <= 0) return true;
+    const ssize_t r = ::recv(fd, chunk.data(), chunk.size(), 0);
+    if (r <= 0) return false;
+    in.insert(in.end(), chunk.begin(), chunk.begin() + r);
+    return true;
+}
+
 /**
  * @brief Send from a new thread until its write parks (@ref park_hook), holding the session's
  *        writer role: a send that found the role taken leaves its frame and parks nothing, so
@@ -640,7 +651,8 @@ void held_role_write_does_not_spin_case() {
  *        and leaves the request to the holder; frames queued behind the holder. Released, the
  *        holder's write finds the socket full (`EAGAIN`, injected), asks for writability and
  *        finds the driver's mark as it lets the role go. Then the client reads every frame
- *        not shed; a lost wake-up leaves them waiting with nobody asking for the socket.
+ *        not shed, and a sentinel behind them; a lost wake-up leaves them waiting with nobody
+ *        asking for the socket. No step waits for a quiet window: each reads to a count.
  *
  * The CI focused leg repeats it alone (`ws_reply_backpressure_held_role`), under TSan too.
  */
@@ -666,10 +678,12 @@ void held_role_strands_nothing_case() {
     std::size_t parked_sent = 0;
     std::thread holder = park_a_sender(server, reply, parked_sent);
     check(await_parked(), "another thread holds the session's writer role");
-    std::size_t got = drain_quiet(fd);  // the socket drains; the parked holder writes nothing
+    // The client reads until the driver has had its pass: the socket drains, and the parked
+    // holder writes nothing meanwhile.
+    std::vector<std::byte> in;
     const auto deadline = std::chrono::steady_clock::now() + 10s;
     while (passes.load() == p0 && std::chrono::steady_clock::now() < deadline)
-        std::this_thread::sleep_for(1ms);
+        (void)read_some(fd, in);
     check(passes.load() != p0, "the driver had its pass on the writable socket");
     constexpr std::size_t kQueued = 4;
     for (std::size_t i = 0; i < kQueued; ++i) server.send(reply);  // left to the holder
@@ -677,11 +691,20 @@ void held_role_strands_nothing_case() {
     holder.join();
     const std::size_t want =
         (filled + parked_sent + kQueued - (server.drop_stats().dropped_tx - shed0)) * kReplyWire;
-    got += read_n(fd, want - std::min(want, got), 10s);
-    std::printf("   %zu of %zu bytes; %llu passes\n", got, want,
+    // Then one short sentinel frame behind them, in the same lane: the client reads until it
+    // has arrived, so a frame sent twice would be counted ahead of it, with no quiet window.
+    const std::array<std::byte, 16> sentinel{};
+    constexpr std::size_t kSentinelWire = 2 + 16;  // a 2-byte server header, then the body
+    server.send(sentinel);
+    const auto bound = std::chrono::steady_clock::now() + 20s;
+    while (in.size() < want + kSentinelWire && std::chrono::steady_clock::now() < bound)
+        if (!read_some(fd, in)) break;
+    std::printf("   %zu of %zu bytes; %llu passes\n", in.size(), want + kSentinelWire,
                 static_cast<unsigned long long>(passes.load()));
-    check(got == want, "every frame not shed goes out, with no later send");
-    check(stays_quiet(fd, 100ms), "and none twice");
+    check(in.size() >= want + kSentinelWire, "every frame not shed goes out, with no later send");
+    check(in.size() == want + kSentinelWire && in[want] == std::byte{0x82} &&
+              in[want + 1] == std::byte{16},
+          "and none twice: the sentinel follows the last of them");
     ::close(fd);
     wait.stop();
     driver.join();
