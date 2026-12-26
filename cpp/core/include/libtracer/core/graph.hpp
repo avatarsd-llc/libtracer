@@ -3465,16 +3465,15 @@ class graph_t {
      * refcount bumps rather than K blocks. Same gates and same tail as the rope overload:
      * the admission filter runs over a `rope_t` of the same links (only a normalisation mints
      * a block), the ring admission charges the receiving vertex's own source, and `drops` is
-     * zeroed on entry. Storing roles only: the target leg hands a HANDLER target @p value by
-     * reference through `handler_write` itself (RFC-0028 D10, #3287), so @p role, the leg's
-     * one reading (#2115), is never `HANDLER`. Caller-owned storage
-     * (`value.source() == nullptr`, a `value_storage_t` a branch write delivers without
-     * storing — a kept reference would outlive its frame) takes the rope overload instead,
-     * through one nothrow clone of the links.
-     * @return The published reference (the same block as @p value on the adopting arm), or
-     *         the refusal by value.
+     * zeroed on entry. A HANDLER target is handed @p value itself by reference (RFC-0028
+     * D10) — no clone, no block. Caller-owned storage (`value.source() == nullptr`, a
+     * `value_storage_t` a branch write delivers without storing — a kept reference would
+     * outlive its frame) takes the rope overload instead, through one nothrow clone of the
+     * links.
+     * @return The published reference (the same block as @p value on the adopting arm), the
+     *         empty "consumed" sentinel on a HANDLER, or the refusal by value.
      */
-    [[nodiscard]] result_t<value_ref_t> store_value(vertex_t* v, role_t role, std::uint32_t gen,
+    [[nodiscard]] result_t<value_ref_t> store_value(vertex_t* v, std::uint32_t gen,
                                                     const value_t& value,
                                                     vertex_t::store_drops_t& drops,
                                                     std::string_view caller,
@@ -3488,21 +3487,18 @@ class graph_t {
     [[nodiscard]] admission_t admit(vertex_t* v, const value_t& value, std::string_view caller,
                                     const net::link_kind_t* link) const;
     /**
-     * @brief The HANDLER leg of the rope `store_value`, the write arm and the target leg: hand
+     * @brief The HANDLER leg of both `store_value` overloads and of the write arm: hand
      *        @p value to @p v's `on_write` by reference (RFC-0028 D10) and store nothing.
      * @param gen The caller's `retire_gen()` reading: the seam runs only while @p v is still
      *            that registration, so a retire and a new registration never hand this write
      *            to the next owner's `on_write`.
-     * @param caller The writer's caller context, `write_ctx_t::subject` (empty: the owner).
-     * @param link The arrival link's catalog identity, or null for a local write.
      * @return The `deliver_written` of the seam snapshot that ran (the write arm delivers by
      *         it), the handler's own refusal, or `NOT_FOUND` —
      *         counted as a missing target — when no `on_write` is installed or @p v is no
      *         longer the registration @p gen names.
      */
     [[nodiscard]] result_t<bool> handler_write(vertex_t* v, std::uint32_t gen, const value_t& value,
-                                               std::string_view caller,
-                                               const net::link_kind_t* link);
+                                               const write_ctx_t& ctx);
     /**
      * @brief The rope arm's HANDLER leg: move a local write's links into stack storage (or,
      *        past `kUnstoredInline` links, one block) and run %handler_write over it.
