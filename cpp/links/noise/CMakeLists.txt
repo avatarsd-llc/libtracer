@@ -71,6 +71,20 @@ if(NOT LIBTRACER_NOISE_CRYPTO STREQUAL "none")
             target_link_libraries(libtracer_noise INTERFACE "${LIBTRACER_PSA_LIBRARY}")
         endif()
         target_compile_definitions(libtracer_noise INTERFACE LIBTRACER_NOISE_CRYPTO_PSA=1)
+        # Edwards arithmetic and Ed25519 on psa: mbedTLS has none, so the block vendors
+        # Monocypher 4.0.2 (maintainer rulings 397 and 399, 2026-12-25;
+        # vendor/monocypher/README.md). Only this backend compiles it.
+        enable_language(C)
+        set(_libtracer_monocypher_dir "${LIBTRACER_PLATFORM_CRYPTO_DIR_psa}/../vendor/monocypher")
+        add_library(libtracer_monocypher STATIC "${_libtracer_monocypher_dir}/monocypher.c"
+                                                "${_libtracer_monocypher_dir}/monocypher-ed25519.c")
+        add_library(libtracer::monocypher ALIAS libtracer_monocypher)
+        set_target_properties(libtracer_monocypher PROPERTIES EXPORT_NAME monocypher
+                                                              POSITION_INDEPENDENT_CODE ON)
+        target_include_directories(libtracer_monocypher SYSTEM PUBLIC
+            $<BUILD_INTERFACE:${_libtracer_monocypher_dir}>
+            $<INSTALL_INTERFACE:include/libtracer/monocypher>)
+        target_link_libraries(libtracer_noise INTERFACE libtracer_monocypher)
     else()
         message(FATAL_ERROR "LIBTRACER_NOISE_CRYPTO='${LIBTRACER_NOISE_CRYPTO}': expected one of "
             "none, openssl, sodium, psa.")
