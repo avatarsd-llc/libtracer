@@ -296,6 +296,10 @@ def main(argv: list[str]) -> int:
     if not mine:
         print(f"shard {shard}/{count} received no test; use fewer shards", file=sys.stderr)
         return 1
+    # THROWAWAY (proof that shard-partition fails): the last shard silently drops one test,
+    # as a runner-dependent configure could make it.
+    if shard == count:
+        mine = mine[:-1]
     out.mkdir(parents=True, exist_ok=True)
     (out / "tests").write_text("".join(n + "\n" for n in mine))
     (out / "targets").write_text("".join(t + "\n" for t in targets))

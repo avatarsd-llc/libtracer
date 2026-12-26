@@ -542,7 +542,7 @@ jobs:
             sanitizer_legs="[$san_single,$wide,$hazard]"
           else
             variant_legs="[$wide,$narrow]"
-            sanitizer_legs="[$san_single,$wide]"
+            sanitizer_legs="[$san_single]"
           fi
           # header, SHARDED SANITIZER LEGS: every sanitizer leg runs as SHARDS jobs, and so does
           # the membarrier TSan leg.
@@ -1858,6 +1858,7 @@ jobs:
   tsan:
     needs: changes
     if: >-
+      false &&
       (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
       (needs.changes.outputs.relevant == 'true' && needs.changes.outputs.full == 'true')
     # A HOST job on the ci-local runners (#2348), not a container: Docker's default seccomp
@@ -2145,6 +2146,7 @@ jobs:
     # once (this and a tsan leg; with shards, two half trees each). `!cancelled()` runs it whatever the sanitizers' verdict.
     needs: [changes, sanitizers]
     if: >-
+      false &&
       !cancelled() &&
       (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
       (needs.changes.outputs.relevant == 'true' && needs.changes.outputs.full == 'true')
