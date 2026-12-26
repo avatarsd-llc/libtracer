@@ -129,6 +129,7 @@ struct spec_t {
     std::int64_t alg = -8;                     /**< @brief The protected `alg`. */
     bool crit = false;                         /**< @brief Add a `crit` header. */
     bool duplicate_iss = false;                /**< @brief Repeat the `iss` claim. */
+    bool duplicate_kty = false;                /**< @brief Repeat `kty` in the `cnf` key. */
     bool duplicate_crv = false;                /**< @brief Repeat `crv` in the `cnf` key. */
     bool duplicate_x = false;                  /**< @brief Repeat `x` in the `cnf` key. */
     bytes_t extra_claim;                       /**< @brief One more claim (key 100). */
@@ -172,13 +173,18 @@ bytes_t make_token(const spec_t& s) {
     put_int(claims, 8);
     put_head(claims, 5, 1);
     put_int(claims, 1);
-    put_head(claims, 5, 3 + (s.duplicate_crv ? 1 : 0) + (s.duplicate_x ? 1 : 0));
+    put_head(claims, 5,
+             3 + (s.duplicate_kty ? 1 : 0) + (s.duplicate_crv ? 1 : 0) + (s.duplicate_x ? 1 : 0));
     put_int(claims, 1);
     put_int(claims, 1);
     put_int(claims, -1);
     put_int(claims, s.crv);
     put_int(claims, -2);
     put_bstr(claims, s.cnf);
+    if (s.duplicate_kty) {
+        put_int(claims, 1);
+        put_int(claims, 1);
+    }
     if (s.duplicate_crv) {
         put_int(claims, -1);
         put_int(claims, s.crv);
@@ -538,6 +544,7 @@ void test_malformed() {
     check(malformed(with([](spec_t& s) { s.iss = ""; })), "an empty iss");
     check(malformed(with([](spec_t& s) { s.duplicate_iss = true; })), "a duplicate iss");
     check(malformed(with([](spec_t& s) { s.crv = 1; })), "a cnf key on another curve");
+    check(malformed(with([](spec_t& s) { s.duplicate_kty = true; })), "a repeated kty in cnf");
     check(malformed(with([](spec_t& s) { s.duplicate_crv = true; })), "a repeated crv in cnf");
     check(malformed(with([](spec_t& s) { s.duplicate_x = true; })), "a repeated x in cnf");
 
