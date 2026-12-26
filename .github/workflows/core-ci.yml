@@ -1601,7 +1601,8 @@ jobs:
   # lwip-unix.cmake), with the lwip-unix preset (kListedWaitSources, the lwIP wait adapter's).
   # It runs the seam contract suite, the wait module's suite (tcp and udp on the module) and the
   # HTTP responder's on lwIP's own sockets, the lwip-sockets block's suites (tcp, udp and
-  # WebSocket frames on lwIP's sendmsg among them) and the Unix port's NO_SYS 1 build. lwIP's
+  # WebSocket frames on lwIP's sendmsg among them), the Unix port's NO_SYS 1 build, and PSH on a
+  # write's last segment (the gathered case expected to fail on stock lwIP, see its CMakeLists). lwIP's
   # sendmsg is the chip's here, so a stream write that hands it an entry with no base fails a
   # suite (#3235). Part of the quick set
   # (header, QUICK SET): it took over the lwIP adapter's suites the default leg ran on a host model.
@@ -1662,9 +1663,9 @@ jobs:
           cmake --build cpp/core/build-lwip-unix --parallel "$BUILD_JOBS" --target \
             libtracer_seam_contract_tests libtracer_lwip_sockets_tests libtracer_lwip_unix_tests \
             wait_module_test http_responder_test
-          tests='^(seam_contract|thread_id|seam_refusal|wait_module|http_responder|wait_lwip_doorbell|wait_lwip_refusal|lwip_socket_write|lwip_unix_nosys_loopback)$'
+          tests='^(seam_contract|thread_id|seam_refusal|wait_module|http_responder|wait_lwip_doorbell|wait_lwip_refusal|lwip_socket_write|lwip_unix_nosys_loopback|lwip_unix_psh_single|lwip_unix_psh_gathered)$'
           n=$(ctest --test-dir cpp/core/build-lwip-unix -R "$tests" -N | sed -n 's/^Total Tests: //p')
-          [ "$n" = 9 ] || { echo "::error::expected the 9 lwIP suites to match, found ${n:-none}; update the -R list"; exit 1; }
+          [ "$n" = 11 ] || { echo "::error::expected the 11 lwIP suites to match, found ${n:-none}; update the -R list"; exit 1; }
           ctest --test-dir cpp/core/build-lwip-unix -R "$tests" --output-on-failure --no-tests=error
       - name: Compiler cache statistics (this job)
         # Hit rate of THIS job only: the stats log is per-job, the cache's own counters
