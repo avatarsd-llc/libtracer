@@ -545,10 +545,9 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR
                          ${CMAKE_CURRENT_BINARY_DIR}/lwip_sockets_tests)
         add_subdirectory(${LIBTRACER_BLOCKS_DIR}/lwip-unix/tests ${CMAKE_CURRENT_BINARY_DIR}/lwip_unix_tests)
     endif()
-    # The lwip-raw block's suites (#2149), where linux runs it on lwIP's Unix port with NO_SYS 1.
-    if(LIBTRACER_LINUX_LWIP_RAW)
-        add_subdirectory(${LIBTRACER_BLOCKS_DIR}/lwip-raw/tests ${CMAKE_CURRENT_BINARY_DIR}/lwip_raw_tests)
-    endif()
+    # The lwip-raw block's tests: its TCP write (#3353) on every build, and its suites over the
+    # platform (#2149) where linux runs it on lwIP's Unix port with NO_SYS 1.
+    add_subdirectory(${LIBTRACER_BLOCKS_DIR}/lwip-raw/tests ${CMAKE_CURRENT_BINARY_DIR}/lwip_raw_tests)
     # The esp-idf platform's host suites (#3256): its chip TUs (the static FreeRTOS task, and the
     # twai module's TWAI link) compiled against host fakes of the IDF facilities they rest on.
     add_subdirectory(${LIBTRACER_PLATFORM_ROOT}/esp-idf/tests ${CMAKE_CURRENT_BINARY_DIR}/esp_idf_tests)
