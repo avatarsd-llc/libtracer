@@ -115,7 +115,7 @@ static_assert(!std::is_same_v<lkv_slot_t, hazard_slot_t> || detail_hp::kClaimWor
 static_assert(!::tr::is_mutex_guard_v<guard_t> || std::atomic<bool>::is_always_lock_free,
               "this target binds basic_mutex_guard_t, the host guard, but has no lock-free bool "
               "atomic — its one-word lock would take a libatomic lock; bind an interrupt-masked "
-              "guard_t here (the ESP-IDF component's tr::esp::critical_guard_t)");
+              "guard_t here (the ESP-IDF component's tr::critical_guard_t)");
 
 /**
  * @brief The bound slot models `lkv_slot` (RFC 0028 §5.6), whose `may_spin` declaration is

@@ -51,7 +51,7 @@ SCHEMA_URL = "https://avatarsd-llc.github.io/libtracer/consumption-manifest.sche
 FRAMING = ("Measured consumption for this release. Each figure reports what the library "
            "consumed in the build named beside it; compare it with your application's own "
            "budget.")
-EXAMPLES = REPO / "cpp" / "integrations" / "esp-idf" / "examples"
+EXAMPLES = REPO / "cpp" / "platform" / "esp-idf" / "examples"
 HOST = "x86-64 host (Linux)"
 #: The required-modules nodes: (label, target, flash key, RAM key, what flash counts).
 NODES = {
@@ -77,7 +77,7 @@ def kconfig(image: str) -> dict[str, str]:
 def image_config(image: str, target: str, toolchain: str) -> dict[str, Any]:
     """The build configuration of a figure measured on one ESP-IDF example image."""
     return {"target": target, "toolchain": toolchain, "image": image,
-            "sdkconfig_defaults": f"cpp/integrations/esp-idf/examples/{image}/sdkconfig.defaults",
+            "sdkconfig_defaults": f"cpp/platform/esp-idf/examples/{image}/sdkconfig.defaults",
             "kconfig": kconfig(image)}
 
 

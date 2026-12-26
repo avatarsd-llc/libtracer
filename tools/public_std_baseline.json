@@ -78,12 +78,6 @@
       "vector": 4
     }
   },
-  "cpp/links/can/include/libtracer/can/transport_can.hpp": {
-    "owner": "#3256: the SocketCAN link's receive thread leaves this header with the bus seam's own header, beside the chip's stub",
-    "counts": {
-      "include:pthread.h": 1
-    }
-  },
   "cpp/links/common/include/libtracer/common/conn_spec.hpp": {
     "owner": "#1781 step 2: the SPEC staging moves to bytes_t; step 3 removes the vector bytes()",
     "counts": {

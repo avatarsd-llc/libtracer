@@ -12,7 +12,8 @@
  *
  * - **sync**: the policy's three primitives lock and wake through the std lock templates; a
  *   spinner can yield and nap; the single-thread probe answers false once a second thread has
- *   started; the `membarrier` fence answers false where the target has none.
+ *   started; the `membarrier` fence answers false where the target has none; the static thread
+ *   a link runs on starts from a block source, runs its body once and joins (#3256).
  * - **socket**: a datagram socket is made, bound, read and written with the BSD calls.
  * - **wait**: the module reports a readable source to its callback from one pass, reports
  *   nothing once the source is detached, and a stopped module's pass returns false.
@@ -30,6 +31,7 @@
 #include <cstdio>
 #include <thread>
 
+#include "libtracer/core/mem_heap.hpp"
 #include "libtracer/core/sync.hpp"
 #include "libtracer/platform/socket.hpp"
 #include "libtracer/platform/sync.hpp"
@@ -98,6 +100,19 @@ void sync_execution_helpers() {
     } else {
         check(true, "membarrier is compiled in but the kernel refused the registration");
     }
+}
+
+/** @brief sync: the static thread a link runs on (#3256), spawned from the thread-stack source. */
+void sync_static_thread_runs_and_joins() {
+    std::printf("sync — the static thread:\n");
+    std::atomic<int> ran{0};
+    tr::static_thread_t thread;
+    check(thread.start([](void* arg) { static_cast<std::atomic<int>*>(arg)->fetch_add(1); }, &ran,
+                       0, "tr_seam", tr::mem::stack_source()),
+          "tr::static_thread_t starts from the thread-stack source");
+    check(thread.joinable(), "... and is joinable while it runs");
+    thread.join();
+    check(ran.load() == 1 && !thread.joinable(), "... runs its body once and joins");
 }
 
 /** @brief A loopback datagram socket bound to an ephemeral port. */
@@ -186,6 +201,7 @@ int main() {
     std::printf("seam contract (#3253)\n\n");
     sync_primitives_lock_and_wake();
     sync_execution_helpers();
+    sync_static_thread_runs_and_joins();
     socket_round_trip();
     wait_reports_ready_sources();
     return tr::testing::summary("seam_contract");

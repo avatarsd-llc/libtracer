@@ -182,8 +182,8 @@ out, and the measured footprint. The route after it:
 3. **[ESP32 node profile](interop/esp32-production-node.md)** — running libtracer as a
    primary communication stack inside an MCU's RAM, flash and task budget, and the
    sites where the bounded-reactor discipline is not yet complete.
-4. **[ESP-IDF component](https://github.com/avatarsd-llc/libtracer/tree/main/cpp/integrations/esp-idf)**
-   and **[PlatformIO](https://github.com/avatarsd-llc/libtracer/tree/main/cpp/integrations/platformio)**
+4. **[ESP-IDF component](https://github.com/avatarsd-llc/libtracer/tree/main/cpp/platform/esp-idf)**
+   and **[PlatformIO](https://github.com/avatarsd-llc/libtracer/tree/main/cpp/platform/esp-idf/platformio)**
    — consume a packaged integration rather than building the core directly
    ([Getting started §2](getting-started.md)).
 5. **[The configuration space](design/config/00-configuration-space.md)** — the size

@@ -6,8 +6,8 @@
 ``core-ci`` is the one workflow that owns the whole host ``ctest`` suite, and its
 trigger was a HAND-WRITTEN allowlist: ``cpp/core/**``, ``cpp/bench/**``,
 ``cpp/tests/packaging/**``. Several ctest targets compile or read files that live
-OUTSIDE those roots -- the ESP-IDF host suites name
-``cpp/integrations/esp-idf/libtracer/*.cpp`` directly as target sources, and a group of
+OUTSIDE those roots -- the ESP-IDF host suites named the component's own ``*.cpp``
+(now ``cpp/platform/esp-idf/``, #3256) directly as target sources, and a group of
 targets is handed ``conformance/vectors/v1`` as a compile definition. Neither
 tree was in the list, so a pull request confined to one of them ran NO host test at
 all, from the very suites written to cover it (#1082).
@@ -72,7 +72,7 @@ check, and none is changed by this script.
   * ``capability-matrix.yml`` -- NEGATIVE, and the premise is wrong:
     ``tools/gen_capability_matrix.py`` imports no ``subprocess`` and invokes no
     ctest. It cites ctest NAMES as evidence and checks the named artifacts exist.
-    Its ``pull_request`` filter already carries ``cpp/integrations/esp-idf/**`` and
+    Its ``pull_request`` filter already carries ``cpp/platform/esp-idf/**`` and
     ``conformance/vectors/**``.
   * ``can-vcan-e2e.yml`` -- builds every core target (so it does compile the ESP-IDF
     host suites) but RUNS one test, ``-R '^transport_can_vcan$'``. It is not the gate

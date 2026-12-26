@@ -235,7 +235,7 @@ TRANSPORT_ROWS = (
      "not built: header-only, and full_node leaves LIBTRACER_NOISE_CRYPTO_PSA off"),
 )
 
-# Rows pinned on the footprint-only image (#2678): cpp/integrations/esp-idf/examples/
+# Rows pinned on the footprint-only image (#2678): cpp/platform/esp-idf/examples/
 # transport_footprint links the two transports full_node drops, so their rows are pinned
 # there, measured the same way (esp32c6, the same pinned digest, PINNED_TOOLCHAIN). The
 # rows full_node pins stay pinned on full_node only; here they are reported.

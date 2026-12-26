@@ -63,7 +63,10 @@ LINUX_MODULES = ("quic", "webtransport", "ros2", "cuda")
 SCAN_ROOTS = ("cpp/core/include", "cpp/core/src",
               *(f"cpp/links/{m}/{part}" for m in LINK_MODULES for part in ("include", "src")),
               "cpp/platform/blocks", "cpp/platform/linux/include",
-              *(f"cpp/platform/linux/{m}/{part}" for m in LINUX_MODULES for part in ("include", "src")))
+              *(f"cpp/platform/linux/{m}/{part}" for m in LINUX_MODULES for part in ("include", "src")),
+              # The esp-idf platform's own headers and sources, and its twai module's (#3256); not
+              # its examples or host suites, as a link module's tests are not scanned either.
+              *(f"cpp/platform/esp-idf/{d}" for d in ("include", "src", "twai/include", "twai/src")))
 SUFFIXES = (".h", ".hpp", ".c", ".cc", ".cpp")
 # Generated, vendored and third-party code. None lives under SCAN_ROOTS today; the
 # patterns keep it out if some ever does.

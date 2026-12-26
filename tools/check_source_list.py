@@ -4,13 +4,13 @@
 """Hold every build of core to the ONE core source list (#1702).
 
 ``cpp/core/cmake/libtracer_sources.cmake`` is the only place a ``cpp/core/src/*.cpp``, a link
-module's ``cpp/links/<module>/src/*.cpp`` (#3252, #3254) or a platform block's ``src/*.cpp``
-(#3253) is named. ``cpp/core/CMakeLists.txt`` (with the platform it selects,
+module's ``cpp/links/<module>/src/*.cpp`` (#3252, #3254), a platform block's ``src/*.cpp``
+(#3253) or the esp-idf platform's (#3256) is named. ``cpp/core/CMakeLists.txt`` (with the platform it selects,
 ``cpp/platform/<platform>/platform.cmake``, and the link modules' ``cpp/links/<module>/CMakeLists.txt``)
 and the ESP-IDF component
-(``cpp/integrations/esp-idf/libtracer/CMakeLists.txt``) ``include()`` it and select
+(``cpp/platform/esp-idf/libtracer/CMakeLists.txt``) ``include()`` it and select
 its groups; PlatformIO cannot include CMake, so it compiles the source folders by filter
-(``+<*>`` minus the ``DENY_*`` lists in ``cpp/integrations/platformio/pio_esp32_can.py``).
+(``+<*>`` minus the ``DENY_*`` lists in ``cpp/platform/esp-idf/platformio/pio_esp32_can.py``).
 
 This check fails when:
 
@@ -47,6 +47,10 @@ SOURCE_DIRS = {
     "_libtracer_lwip_sockets_src": ROOT / "cpp" / "platform" / "blocks" / "lwip-sockets" / "src",
     "_libtracer_epoll_src": ROOT / "cpp" / "platform" / "blocks" / "epoll" / "src",
     "_libtracer_socketcan_src": ROOT / "cpp" / "platform" / "blocks" / "socketcan" / "src",
+    "_libtracer_std_src": ROOT / "cpp" / "platform" / "blocks" / "std" / "src",
+    "_libtracer_socketcan_stub_src": ROOT / "cpp" / "platform" / "blocks" / "socketcan-stub" / "src",
+    "_libtracer_esp_idf_src": ROOT / "cpp" / "platform" / "esp-idf" / "src",
+    "_libtracer_esp_idf_twai_src": ROOT / "cpp" / "platform" / "esp-idf" / "twai" / "src",
 }
 SOURCE_LIST = ROOT / "cpp" / "core" / "cmake" / "libtracer_sources.cmake"
 CORE_CMAKE = ROOT / "cpp" / "core" / "CMakeLists.txt"
@@ -54,14 +58,20 @@ CORE_CMAKE = ROOT / "cpp" / "core" / "CMakeLists.txt"
 # groups for it, so together with core's CMakeLists they are the one CMake consumer the check reads.
 CORE_PLATFORMS = (ROOT / "cpp" / "platform" / "linux" / "platform.cmake",
                   *sorted((ROOT / "cpp" / "links").glob("*/CMakeLists.txt")))
-ESP_CMAKE = ROOT / "cpp" / "integrations" / "esp-idf" / "libtracer" / "CMakeLists.txt"
-PIO_SCRIPT = ROOT / "cpp" / "integrations" / "platformio" / "pio_esp32_can.py"
+# The ESP-IDF component, with the esp-idf platform composition it includes (#3256).
+ESP_CMAKE = ROOT / "cpp" / "platform" / "esp-idf" / "libtracer" / "CMakeLists.txt"
+ESP_PLATFORM = (ROOT / "cpp" / "platform" / "esp-idf" / "platform.cmake",)
+PIO_SCRIPT = ROOT / "cpp" / "platform" / "esp-idf" / "platformio" / "pio_esp32_can.py"
 
 # Groups core's own CMake deliberately never compiles.
 CORE_OPT_OUT = {
     "SOCKET_SEND_LWIP",  # lwIP's socket write (#3127): a chip's, and core's CMake builds no chip
     "WAIT_LWIP",  # the wait on lwIP's socket callbacks (#2148): a chip's; linux waits with epoll
-    "SOCKETCAN_STUB",  # the bus stub: a chip's (TWAI is its bus); linux has SocketCAN (#3253)
+    # The esp-idf platform's chip adapters (#3256): core's CMake builds no chip.
+    "STATIC_THREAD_FREERTOS",  # the static FreeRTOS task
+    "TWAI",  # the TWAI bus
+    "SOCKETCAN_STUB",  # the always-off SocketCAN link: platforms without SocketCAN only
+    "CRITICAL_POOL",  # the interrupt-masked pool policy
 }
 
 # Groups the ESP-IDF component deliberately never compiles.
@@ -69,12 +79,15 @@ ESP_IDF_OPT_OUT: set[str] = set()
 
 # Each PlatformIO deny-list and the source groups it must name exactly.
 PIO_DENY = {
-    # The bus-links opt-in (#1670) is off: no CAN transport and no CAN link.
+    # The bus-links opt-in (#1670) is off: no CAN transport.
     "DENY_WITHOUT_BUS_LINKS": {"TRANSPORT_CAN", "SOCKETCAN_STUB"},
     # The self-heal-links opt-in (#1670) is off.
     "DENY_WITHOUT_SELF_HEAL_LINKS": {"SELF_HEAL_LINKS"},
     # espressif32: lwIP's socket write replaces the C library's (#3127).
     "DENY_ESPRESSIF32": {"SOCKET_SEND_POSIX"},
+    # espressif32, the esp-idf platform's sources: the component's chip-fact pin stays out
+    # (the package binds no kSingleCore).
+    "DENY_ESPRESSIF32_PLATFORM": {"CRITICAL_POOL"},
     # Every other platform: the C library's sockets, so neither lwIP's socket write (#3127)
     # nor its wait (#2148).
     "DENY_NOT_ESPRESSIF32": {"SOCKET_SEND_LWIP", "WAIT_LWIP"},
@@ -216,7 +229,7 @@ def main() -> int:
     groups = parse_groups(errors)
     check_groups(groups, errors)
     check_cmake_consumer(CORE_CMAKE, groups, CORE_OPT_OUT, errors, CORE_PLATFORMS)
-    check_cmake_consumer(ESP_CMAKE, groups, ESP_IDF_OPT_OUT, errors)
+    check_cmake_consumer(ESP_CMAKE, groups, ESP_IDF_OPT_OUT, errors, ESP_PLATFORM)
     check_platformio(groups, errors)
 
     if errors:

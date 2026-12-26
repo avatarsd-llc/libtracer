@@ -45,7 +45,7 @@ at run time and by a sizing message at init
 
 ## Source
 
-```{literalinclude} /cpp/integrations/esp-idf/examples/concepts/arena_sizing/main/app_main.cpp
+```{literalinclude} /cpp/platform/esp-idf/examples/concepts/arena_sizing/main/app_main.cpp
 :language: cpp
 :linenos:
 ```
@@ -53,7 +53,7 @@ at run time and by a sizing message at init
 ## Build and run
 
 ```console
-$ cd cpp/integrations/esp-idf/examples/concepts/arena_sizing
+$ cd cpp/platform/esp-idf/examples/concepts/arena_sizing
 $ idf.py set-target esp32c6 build
 $ idf.py flash monitor        # board-only
 ```

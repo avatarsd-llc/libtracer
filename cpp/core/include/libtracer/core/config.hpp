@@ -195,7 +195,7 @@ struct default_config_t {
      * What N costs, precisely: `N * sizeof(vertex_stripe_t)` bytes of `.bss` reserved at LINK
      * time (plus the same for the condvar table) — the table is not lazy, whatever the platform
      * does, and it holds the whole of each stripe's mutex: on an ESP-IDF chip that is the
-     * FreeRTOS semaphore `tr::esp::static_mutex_t` keeps inline (#2454), never a heap draw on
+     * FreeRTOS semaphore `tr::static_mutex_t` keeps inline (#2454), never a heap draw on
      * first lock. Elsewhere most of the struct is padding, and @ref kCacheLineBytes decides how
      * much. On esp32c6 a stripe is 92 B plus its 16 B condvar, so 16 stripes are 1,728 B; the
      * ESP-IDF component defaults a single-core chip to 4 (432 B).
@@ -655,7 +655,7 @@ struct default_config_t {
      * a release store to give back — whose contender re-reads briefly and then sleeps instead
      * of spinning on a descheduled holder; unrelated vertices rarely share one. A single-core
      * RTOS build binds an interrupt-masked critical section (the ESP-IDF component:
-     * `tr::esp::critical_guard_t`). The guard must never spin-wait where @ref kSpinWaitSafe is
+     * `tr::critical_guard_t`). The guard must never spin-wait where @ref kSpinWaitSafe is
      * `false` — that is the whole of #1618 — and a guard that declares `may_spin` is refused
      * there by both the slot and the pool.
      */
@@ -685,7 +685,7 @@ struct default_config_t {
      * `std::unique_lock<mutex_t>`.
      *
      * `std_sync_t` by default: `std::mutex`, `std::shared_mutex`, `std::condition_variable`.
-     * Every ESP-IDF chip target binds `tr::esp::static_sync_t` instead, because there each
+     * Every ESP-IDF chip target binds `tr::static_sync_t` instead, because there each
      * standard primitive is a pthread object whose FreeRTOS semaphore the IDF pthread layer
      * draws from the platform heap, out of the archive's sight; the static spelling holds its
      * semaphore inline and allocates nothing. Override fragment:

@@ -19,7 +19,7 @@ The seams (#3253, the seam contract):
 
 | Seam | What it provides | Kind |
 | --- | --- | --- |
-| `sync` | the blocking primitives' default policy (`tr::std_sync_t`), the lock templates, the yield and nap a spinner takes, the single-thread probe, the `membarrier` fence | header |
+| `sync` | the blocking primitives' default policy (`tr::std_sync_t`), the lock templates, the yield and nap a spinner takes, the single-thread probe, the `membarrier` fence, and the static thread a link runs on (`tr::static_thread_t`) | header, plus the platform's thread |
 | `thread_id` | the running context's identity (`tr::detail::thread_id_t`) | header |
 | `socket` | the BSD socket calls and types | header |
 | `wait` | the socket wait module (`tr::net::wait_module_t`) | header, plus the platform's adapter |
@@ -35,13 +35,14 @@ The blocks, and the platform that composes them:
 
 | Block | Answers | Used by |
 | --- | --- | --- |
-| `std` | `sync` with the standard library | linux, the ESP-IDF component, the footprint builds |
-| `freertos` | `thread_id` with the running task's handle | the ESP-IDF component |
-| `posix-sockets` | `socket`, `wait` (the descriptor wait), the socket endpoint and the C library's socket write | linux, the ESP-IDF component |
-| `lwip-sockets` | the `select` wait adapter and lwIP's socket write | the ESP-IDF component, a host test |
-| `epoll` | the `epoll` wait adapter | linux |
-| `socketcan` | `bus` with SocketCAN | linux |
-| `openssl`, `sodium`, `psa-crypto` | `crypto` | linux; `psa-crypto` also the ESP-IDF component |
+| `std` | `sync` with the standard library, and its static thread with `pthread_create` | linux, esp-idf's `linux` target, the footprint builds |
+| `freertos` | `sync` with static FreeRTOS primitives (`tr::static_sync_t`) and the static task's declaration, `thread_id` with the running task's handle | esp-idf on a chip |
+| `posix-sockets` | `socket`, `wait` (the descriptor wait), the socket endpoint and the C library's socket write | linux, esp-idf |
+| `lwip-sockets` | the wait adapter on lwIP's socket callbacks and lwIP's socket write | esp-idf on a chip, a host test |
+| `epoll` | the `epoll` wait adapter | linux, esp-idf's `linux` target |
+| `socketcan` | `bus` with SocketCAN | linux, esp-idf's `linux` target |
+| `socketcan-stub` | the always-off SocketCAN link the CAN module's config factory names where there is no SocketCAN | esp-idf on a chip, the PlatformIO package |
+| `openssl`, `sodium`, `psa-crypto` | `crypto` | linux; `psa-crypto` also esp-idf |
 
 The linux platform (`cpp/platform/linux/platform.cmake`) composes `std`, `posix-sockets`,
 `epoll`, `socketcan` and the three crypto blocks, plus its own `thread_id` header
@@ -64,14 +65,27 @@ Four modules exist only on linux and live in its folder, each its own target or 
 None of them is selectable for a microcontroller platform: an option or project that selects one
 on a platform that does not carry it fails the configure, naming the module.
 
+The esp-idf platform (`cpp/platform/esp-idf/platform.cmake`, #3256) composes, on a chip, the
+`freertos` block's `sync` and `thread_id`, `posix-sockets` and `lwip-sockets` for the sockets and
+the wait, `psa-crypto`, and its own pieces: the static FreeRTOS task (`src/static_thread.cpp`),
+the interrupt-masked guard and pool (`tr::critical_guard_t`, `tr::mem::critical_pool_t`) the
+component's generated configuration binds, and the twai module, `tr::net::twai_link_t`, for
+`bus`. Its `linux` target is a Linux host and takes the linux platform's execution seams, `epoll`
+and `socketcan`. The `freertos` block is written against FreeRTOS as ESP-IDF ships it (the
+`freertos/` header path and the portMUX critical section). The platform also owns its package
+manifests: the ESP registry component (`libtracer/`) and the PlatformIO package (`platformio/`),
+both staged and published from its folder.
+
 ## Selecting a platform
 
 ```sh
 cmake -S cpp/core -B build -DLIBTRACER_PLATFORM=linux
 ```
 
-`linux` is the default and, for now, the one value. A link whose seam the platform does not
-provide fails the configure with a message naming the seam, for example:
+`linux` is the default, and the one core's CMake builds. `esp-idf` builds through ESP-IDF: its
+component, `cpp/platform/esp-idf/libtracer`, selects it, and Kconfig selects the links. A link
+whose seam the platform does not provide fails the configure with a message naming the seam, for
+example:
 
 ```text
 libtracer: LIBTRACER_TRANSPORT_CAN needs the `bus` seam, which platform 'x' does not provide
@@ -86,24 +100,30 @@ libtracer: LIBTRACER_WITH_QUIC selects the `quic` module, which platform 'x' doe
 ## The seam contract suite
 
 `cpp/platform/blocks/contract/tests/` holds the suite every platform runs: the `sync`
-primitives lock and wake, the execution helpers behave, a datagram round-trips over the
-`socket` calls, the `wait` module reports a readable source and drops a detached one, and
-`thread_id` distinguishes contexts and never answers its sentinel. Each test links core and
-`libtracer_platform` and no link, under the ctest label `seam_contract`:
+primitives lock and wake, the execution helpers behave, the static thread starts and joins, a
+datagram round-trips over the `socket` calls, the `wait` module reports a readable source and
+drops a detached one, and `thread_id` distinguishes contexts and never answers its sentinel.
+Each test links core and `libtracer_platform` and no link, under the ctest label
+`seam_contract`:
 
 ```sh
 cmake --build build --target libtracer_seam_contract_tests
 ctest --test-dir build -L seam_contract
 ```
 
+On esp-idf the same two suites are an IDF project, `cpp/platform/esp-idf/tests/seam_contract/`,
+built for the chips and built and run on the `linux` target, whose exit code is their verdict.
+
 ## Pitfalls
 
 - A block's own header (`libtracer/platform/posix_endpoint.hpp`) is not a seam: the socket links
   (tcp, udp, ws) may use it, core, links/common and the other link modules may not.
-- The `thread_id` and `sync` seams are separate headers on purpose: the ESP-IDF component takes
-  the std block's `sync` with the FreeRTOS block's `thread_id`, because ESP-IDF's
-  `pthread_self()` asserts in a task it did not create (#1532, task identity on a bare RTOS
-  task).
+- The `thread_id` and `sync` seams are separate headers on purpose: a FreeRTOS `thread_id` is
+  the running task's handle whatever `sync` binds, because ESP-IDF's `pthread_self()` asserts in
+  a task it did not create (#1532, task identity on a bare RTOS task).
+- Two blocks declare `tr::static_thread_t`, each with its own layout, so one build includes one
+  `sync` header: a platform never puts both the `std` and the `freertos` block's include folder on
+  the path.
 
 ## API reference
 

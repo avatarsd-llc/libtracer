@@ -259,7 +259,7 @@ struct router_planes_t {
      * plain `std::size_t` head and count with no lock and no atomic, so two receive threads can be
      * handed the same slot — and must be composed with the target's arch-selected synchronisation
      * before injection: `mem::synchronized_pool_t<>` guards it with the build's one reader
-     * guard — the host `mutex_guard_t`, or `tr::esp::critical_pool_t`'s interrupt-masked
+     * guard — the host `mutex_guard_t`, or `tr::mem::critical_pool_t`'s interrupt-masked
      * `critical_guard_t` on an MCU. A bounded node points this at the same slab as @p link_src /
      * @p rx only through such a composition. Must outlive the router.
      */

@@ -2,16 +2,17 @@
 # SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
 #
 # THE core source list (#1702) — the one place a `cpp/core/src/*.cpp`, a link module's
-# `cpp/links/<module>/src/*.cpp` (#3252, #3254) or a platform block's
-# `cpp/platform/blocks/<block>/src/*.cpp` (#3253) is named.
+# `cpp/links/<module>/src/*.cpp` (#3252, #3254), a platform block's
+# `cpp/platform/blocks/<block>/src/*.cpp` (#3253) or the esp-idf platform's
+# `cpp/platform/esp-idf/{src,twai/src}/*.cpp` (#3256) is named.
 #
 # Every build that compiles core takes its sources from the groups below:
 #   * cpp/core/CMakeLists.txt (the CMake build, host + every preset);
-#   * cpp/integrations/esp-idf/libtracer/CMakeLists.txt (the ESP-IDF component), which
+#   * cpp/platform/esp-idf/libtracer/CMakeLists.txt (the ESP-IDF component), which
 #     `include()`s this file from the repo, or from the copy the release job vendors
 #     into the component next to cpp/core/src;
 #   * PlatformIO compiles `cpp/core/src` and each `cpp/links/<module>/src` by FILTER (`+<*>` minus
-#     deny-lists in cpp/integrations/platformio/pio_esp32_can.py), so it cannot include a
+#     deny-lists in cpp/platform/esp-idf/platformio/pio_esp32_can.py), so it cannot include a
 #     CMake file.
 #     tools/check_source_list.py holds that deny-list to these groups instead.
 #
@@ -26,8 +27,9 @@
 #
 # tools/check_source_list.py parses this file: keep each group a plain
 # `set(LIBTRACER_SOURCES_<GROUP> "${_libtracer_src}/<file>.cpp" ...)`, with
-# `${_libtracer_links_<module>_src}` in place of `${_libtracer_src}` for a link module's source
-# and `${_libtracer_<block>_src}` for a platform block's.
+# `${_libtracer_links_<module>_src}` in place of `${_libtracer_src}` for a link module's source,
+# `${_libtracer_<block>_src}` for a platform block's (`-` spelled `_`) and `${_libtracer_esp_idf_src}` or
+# `${_libtracer_esp_idf_twai_src}` for the esp-idf platform's.
 
 get_filename_component(_libtracer_src "${CMAKE_CURRENT_LIST_DIR}/../src" ABSOLUTE)
 get_filename_component(_libtracer_links "${CMAKE_CURRENT_LIST_DIR}/../../links" ABSOLUTE)
@@ -42,6 +44,11 @@ set(_libtracer_posix_sockets_src "${_libtracer_blocks}/posix-sockets/src")
 set(_libtracer_lwip_sockets_src "${_libtracer_blocks}/lwip-sockets/src")
 set(_libtracer_epoll_src "${_libtracer_blocks}/epoll/src")
 set(_libtracer_socketcan_src "${_libtracer_blocks}/socketcan/src")
+set(_libtracer_std_src "${_libtracer_blocks}/std/src")
+set(_libtracer_socketcan_stub_src "${_libtracer_blocks}/socketcan-stub/src")
+get_filename_component(_libtracer_esp_idf "${CMAKE_CURRENT_LIST_DIR}/../../platform/esp-idf" ABSOLUTE)
+set(_libtracer_esp_idf_src "${_libtracer_esp_idf}/src")
+set(_libtracer_esp_idf_twai_src "${_libtracer_esp_idf}/twai/src")
 
 # The core module (#3251), always compiled into `libtracer_core`: the L2/L3 wire codec
 # (frame + tlv_arena), the L0/L1 substrate (backends + view/rope), path and the L4 graph
@@ -77,13 +84,17 @@ set(LIBTRACER_SOURCES_CORE_NET_PLANE
 )
 
 # Always compiled beside core, outside it: the in-process loopback link, in the library around
-# the modules, and the static thread a host-side link runs on, with the platform's adapters
-# (the socket endpoint starts one).
+# the modules, and the static thread a link runs on (the `sync` seam's), with the platform's
+# adapters (the socket endpoint starts one): the std block's POSIX thread on a hosted platform,
+# the esp-idf platform's static FreeRTOS task on a chip (#3256).
 set(LIBTRACER_SOURCES_LOOPBACK
     "${_libtracer_src}/loopback.cpp"
 )
 set(LIBTRACER_SOURCES_STATIC_THREAD
-    "${_libtracer_src}/static_thread.cpp"
+    "${_libtracer_std_src}/static_thread.cpp"
+)
+set(LIBTRACER_SOURCES_STATIC_THREAD_FREERTOS
+    "${_libtracer_esp_idf_src}/static_thread.cpp"
 )
 
 # The links/common module (#3252), compiled into `libtracer_links_common` with the net plane:
@@ -100,7 +111,7 @@ set(LIBTRACER_SOURCES_SELF_HEAL_LINKS
 
 # The register_builtin_transports dispatcher has ONE source, this template (#2439). Every
 # build generates its copy from it: the two CMake consumers through the function below,
-# PlatformIO through cpp/integrations/platformio/libtracer_builtin_transports.py.
+# PlatformIO through cpp/platform/esp-idf/platformio/libtracer_builtin_transports.py.
 set(LIBTRACER_BUILTIN_DISPATCHER_TEMPLATE "${_libtracer_links_common_src}/builtin_transports.cpp.in")
 
 # libtracer_generate_builtin_transports(<out_file> [<kind>...])
@@ -201,17 +212,28 @@ set(LIBTRACER_SOURCES_SOCKET_SEND_LWIP
     "${_libtracer_lwip_sockets_src}/socket_send_lwip.cpp"
 )
 
-# The CAN link module (portable framing/reassembly), plus its two can_link_t platform
-# bindings: the real SocketCAN link (Linux only; the socketcan block) and the always-off stub
-# for elsewhere.
+# The CAN link module (portable framing/reassembly), plus its `bus` seam adapters: the
+# SocketCAN link (Linux only; the socketcan block), and on an ESP-IDF chip the TWAI link (the
+# esp-idf platform's twai module, #3256). Every platform without SocketCAN also compiles the
+# always-off SocketCAN stub (the socketcan-stub block), which the module's config-string factory
+# links against there.
 set(LIBTRACER_SOURCES_TRANSPORT_CAN
     "${_libtracer_links_can_src}/transport_can.cpp"
 )
 set(LIBTRACER_SOURCES_SOCKETCAN_LINUX
     "${_libtracer_socketcan_src}/socketcan_link.cpp"
 )
+set(LIBTRACER_SOURCES_TWAI
+    "${_libtracer_esp_idf_twai_src}/twai_link.cpp"
+)
 set(LIBTRACER_SOURCES_SOCKETCAN_STUB
-    "${_libtracer_src}/socketcan_link_stub.cpp"
+    "${_libtracer_socketcan_stub_src}/socketcan_link_stub.cpp"
+)
+
+# The esp-idf platform's interrupt-masked pool policy (#770, ADR-0060 §2): a chip's, compiled
+# only to type-check the policy against the portMUX macros (and pin the chip facts).
+set(LIBTRACER_SOURCES_CRITICAL_POOL
+    "${_libtracer_esp_idf_src}/critical_pool.cpp"
 )
 
 unset(_libtracer_src)
@@ -227,3 +249,8 @@ unset(_libtracer_posix_sockets_src)
 unset(_libtracer_lwip_sockets_src)
 unset(_libtracer_epoll_src)
 unset(_libtracer_socketcan_src)
+unset(_libtracer_std_src)
+unset(_libtracer_socketcan_stub_src)
+unset(_libtracer_esp_idf)
+unset(_libtracer_esp_idf_src)
+unset(_libtracer_esp_idf_twai_src)

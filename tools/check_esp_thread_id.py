@@ -39,7 +39,7 @@ semaphores and none of them consults the pthread registry. Only ``pthread_self``
 
 Usage::
 
-    tools/check_esp_thread_id.py --build-dir cpp/integrations/esp-idf/examples/full_node/build
+    tools/check_esp_thread_id.py --build-dir cpp/platform/esp-idf/examples/full_node/build
     tools/check_esp_thread_id.py --build-dir build --nm riscv32-esp-elf-nm
 
 Intended for a CHIP-target image. Do not run it against the ``linux`` target: there
@@ -77,8 +77,9 @@ STAMPING_TUS = ("transport_vertex.cpp", "self_heal_link.cpp")
 MIN_PLAUSIBLE_OBJECTS = 10
 
 # The libtracer source folders an object's mirrored path names: core's, the link modules' (#3252,
-# #3254) and the platform blocks' (#3253).
-SOURCE_DIRS = ("core/src", "links/", "platform/blocks/")
+# #3254), the platform blocks' (#3253) and the esp-idf platform's own (#3256).
+SOURCE_DIRS = ("core/src", "links/", "platform/blocks/", "platform/esp-idf/src/",
+               "platform/esp-idf/twai/")
 
 
 def find_libtracer_objects(build_dir: pathlib.Path) -> list[pathlib.Path]:

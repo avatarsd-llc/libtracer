@@ -34,7 +34,7 @@ namespace tr {
  * @brief The host guard: a one-word lock, and a table of them striped by address.
  *
  * On a single-core RTOS the guard is an interrupt-masked critical section (the ESP-IDF
- * component binds `tr::esp::critical_guard_t`), which makes the window unpreemptable. A host
+ * component binds `tr::critical_guard_t`), which makes the window unpreemptable. A host
  * process cannot mask interrupts, so this is the host's spelling of the same promise: a
  * contender that finds the window held gives the CPU back to whoever holds it, instead of
  * spinning until the holder is scheduled again.
