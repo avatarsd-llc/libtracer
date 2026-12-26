@@ -770,10 +770,11 @@ extern "C" void app_main(void) {
                 static_cast<unsigned>(kLinkClasses),
                 static_cast<unsigned>(dev.link_src.overflowed()));
     // The thread-stack region's census (#2288): every library thread the node brought up drew
-    // its stack from `tr::mem::stack_source()`; on a chip no socket link has one (#2148). On a chip
-    // that is a region of its own (CONFIG_LIBTRACER_THREAD_STACKS), and a refusal there is a thread
-    // that never ran, so it fails the self-proof. Elsewhere the source is the default root, whose
-    // census also counts value refusals, so it is only printed.
+    // its stack from `tr::mem::stack_source()`; on a chip no socket link has one (#2148), and this
+    // node makes no TWAI link, so it sets the region to 0 (#3309). On an image with a region
+    // (CONFIG_LIBTRACER_THREAD_STACKS above 0) a refusal there is a thread that never ran, so it
+    // fails the self-proof. Elsewhere the source is the default root, whose census also counts
+    // value refusals, so it is only printed.
     const tr::mem::source_stats_t stacks = tr::mem::stack_source().stats();
     std::printf("thread stacks: %u/%u B peak, %u refused\n", static_cast<unsigned>(stacks.peak),
                 static_cast<unsigned>(stacks.capacity), static_cast<unsigned>(stacks.refused));
