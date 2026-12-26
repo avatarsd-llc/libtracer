@@ -1100,6 +1100,8 @@ class fwd_router_t {
      */
     using frame_scope_t = graph::detail_qsbr::frame_scope_t;
 
+    struct child_rx_ctx_t;  // defined below; the gate takes the arrival context (#3347)
+
     /**
      * @brief The egress link a bound element names, after the full §5.1 check.
      *
@@ -1109,8 +1111,11 @@ class fwd_router_t {
      * dereferenced vertex for @p right (§6.2: a generation match authorizes nothing).
      *
      * @param e      The element to consume.
-     * @param caller The subject context — the inbound link's name at a forwarder, the
-     *               subscription's caller on a remote delivery.
+     * @param caller      The inbound link's name at a forwarder, the subscription's stored
+     *                    caller on a remote delivery.
+     * @param caller_ctx  The receive context the frame arrived through, or null (a delivery).
+     * @param caller_peer The frame's peer tag, if the seam gave one. With @p caller_ctx it is
+     *                    what `door_allows` derives the subject from.
      * @param right  The right the operation carries; `nullopt` for an opcode this build names
      *               no right for, which the gate refuses on a graph that enforces an ACL.
      * @retval nullptr Any part of the check failed, or the vertex is not a connection vertex
@@ -1125,6 +1130,8 @@ class fwd_router_t {
      * holds (`frame_scope_t`).
      */
     [[nodiscard]] transport_t* bound_egress(wire::path_ref_element_t e, std::string_view caller,
+                                            const child_rx_ctx_t* caller_ctx,
+                                            peer_handle_t caller_peer,
                                             std::optional<graph::acl_right_t> right) const;
 
     /**
@@ -1480,8 +1487,9 @@ class fwd_router_t {
      * On a bus the seam already tagged the frame, and @p peer is simply handed back. On a
      * FLAT link there is no such tag — that is what `peer_named=false` MEANS — so the link
      * itself is asked which peer it is delivering right now (`transport_t::inbound_peer`).
-     * Called only where the answer is consumed (a terminus resolve) and never on a forwarding
-     * hop, so a relayed frame pays nothing for it.
+     * Called only where the answer is consumed: a terminus resolve, and a hop's door gate on a
+     * graph that enforces an ACL (`door_allows`). A relayed frame on a graph that enforces
+     * nothing pays nothing for it.
      * @return The frame's peer, or a handle that is not `valid()` when there is no receive
      *         context, no registered link, or the kind mints no per-peer identity — on which
      *         the subject stays the inbound link's own name.
@@ -1705,8 +1713,8 @@ class fwd_router_t {
      */
     template <class Cursor, class Reject, class Terminus, class Reply>
     bool route_fwd_ingress(std::string_view inbound_name, const Cursor& cur,
-                           const child_rx_ctx_t* inbound_ctx, bool from_peer, Reject&& reject,
-                           Terminus&& terminus, Reply&& reply);
+                           const child_rx_ctx_t* inbound_ctx, bool from_peer, peer_handle_t peer,
+                           Reject&& reject, Terminus&& terminus, Reply&& reply);
     /**
      * @brief The forward hop, read entirely by OFFSET — no decoded tree (ADR-0038 inv. #1).
      *
@@ -1781,9 +1789,10 @@ class fwd_router_t {
     [[nodiscard]] head_dst_t route_pair_forward(std::string_view inbound_name,
                                                 const child_rx_ctx_t* inbound_ctx,
                                                 const child_registry_t::child_t* door,
-                                                bool from_peer, const Cursor& cur,
-                                                const fwd_pre_t& pre, std::uint8_t op_byte,
-                                                Reject&& reject, wire::path_pair_t& out_target);
+                                                bool from_peer, peer_handle_t peer,
+                                                const Cursor& cur, const fwd_pre_t& pre,
+                                                std::uint8_t op_byte, Reject&& reject,
+                                                wire::path_pair_t& out_target);
     /**
      * @brief The right a `FWD` op byte carries at a hop's gate — READ for READ/AWAIT, WRITE
      *        for WRITE, `nullopt` for a REPLY or an opcode this build cannot name (masked,
@@ -1792,15 +1801,22 @@ class fwd_router_t {
     [[nodiscard]] static std::optional<graph::acl_right_t> fwd_op_right(
         std::uint8_t op_byte) noexcept;
     /**
-     * @brief The ONE gate (RFC-0029 §6.4, §13.2 S6): may @p caller carry an operation needing
-     *        @p right through the connection vertex of @p door?
+     * @brief The ONE gate (RFC-0029 §6.4, §13.2 S6): may the subject of @p caller carry an
+     *        operation needing @p right through the connection vertex of @p door?
      *
      * Every spelling enters here at the door it reached: the NAME descent's matched mount,
      * the mount a PAIR hop dereferenced to, the mount a PAIR-named session anchor hangs off,
      * and the origin's and a remote delivery's first element. The vertex is the door's own
      * `child_registry_t::child_t::conn_slot`, read lock-free, and it is asked
-     * `graph_t::allows(vertex, caller, right)` here and nowhere else in the router, so a hop's
+     * `graph_t::allows(vertex, subject, right)` here and nowhere else in the router, so a hop's
      * verdict cannot depend on how it was spelled.
+     *
+     * The subject is the one the terminus judges (#3347): `graph::op_resolver_t::subject_for`
+     * over @p caller, the peer `terminus_peer` derives from @p caller_peer and @p caller_ctx,
+     * and the context as the supplier's origin. That is the per-peer subject on a link that
+     * mints one, and @p caller otherwise, so a peer's operation gets one verdict whether it is
+     * applied here or forwarded through a mount. It is derived only once the graph enforces
+     * and the door has a vertex.
      *
      * A graph that enforces no ACL passes everything (one relaxed load), and so does a null
      * @p door: no mount was matched, so there is no door to cross and the caller's own
@@ -1809,6 +1825,7 @@ class fwd_router_t {
      * included) are refused: there is nothing to grant the right.
      */
     [[nodiscard]] bool door_allows(const child_registry_t::child_t* door, std::string_view caller,
+                                   const child_rx_ctx_t* caller_ctx, peer_handle_t caller_peer,
                                    std::optional<graph::acl_right_t> right) const;
     /**
      * @brief This hop's REVERSE-direction element (RFC-0029 §7.1): a reference for the
