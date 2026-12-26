@@ -80,7 +80,20 @@ Line references below are to ESP-IDF v6.0.3, the release line the `esp-idf` work
 
 **The decision for this server.** `ws_server_transport_t` uses only public lwIP socket calls. It does not depend on a modified lwIP or on lwIP's internal headers, and it offers no build option that does.
 
-**Where a by-reference send belongs.** In this server, which owns its connections, as a compile-time policy that is off by default (ADR-0087 section 4). A size threshold selects the frames sent by reference. A per-session bound limits the bytes a session keeps referenced. A build-time check confirms that the lwIP configuration in use sends without copying.
+**Sending by reference (#3353).** The lwIP socket layer cannot do it, so it lives in the raw-pcb `lwip-raw` platform block (`cpp/platform/blocks/lwip-raw/src/tcp_send.hpp`), as a compile-time policy that is off by default (maintainer ruling of 2026-12-25 on #3353):
+
+- `LIBTRACER_SEND_BY_REF_MIN` selects the frames sent by reference. Such a frame is built once as one whole wire frame, the WebSocket header (or the TCP length prefix) and the payload, in the link's egress block. Server frames are unmasked, so every session's frame is the same bytes. Each session hands that one contiguous span to `tcp_write` without `TCP_WRITE_FLAG_COPY`: no session copies a header or the payload.
+- `tcp_sent` releases the block references in byte order as each peer acknowledges. The block lives until the last session's acknowledgement.
+- A frame larger than lwIP's free send buffer is written by reference in pieces as the window frees. A frame is never refused for its size: a session's byte bound is lwIP's own send buffer and queue length, and `ERR_MEM` is the backpressure.
+- `LIBTRACER_LWIP_PINS` (default 4) counts the frames one session holds pinned (ruling of 2026-12-25 on #3353). With every pin held, a new frame is skipped for that session alone and counted as dropped.
+- An application's graceful close keeps the pins until they are acknowledged or lwIP's error callback frees them, and counts the bytes pinned at the close. A failure teardown aborts the pcb and releases everything at once.
+- A build that sets the policy with `LWIP_NETIF_TX_SINGLE_PBUF=1` fails to compile.
+
+The policy is not wired into any platform yet: the block's wait side (#2149) does that.
+
+**What it saves on ESP-IDF Wi-Fi.** It saves the payload bytes each session holds until its peer acknowledges them: N sessions hold one block instead of N copies in lwIP. It does not save a copy per transmitted segment. `tcp_write` without the copy flag always builds a segment as a header pbuf chained to a `PBUF_ROM`/`PBUF_REF` data pbuf. wlanif's `low_level_output` (`components/esp_netif/lwip/netif/wlanif.c:91-105`) sends a single pbuf as it is, but it flattens a chain: it allocates a full-length `PBUF_RAM`, copies the chain into it, sends it and frees it. So each transmitted segment, retransmits included, still costs one transient full-size allocation and copy in the driver, per session. Under low heap that allocation can fail with `ERR_MEM`, and the segment is then dropped and retransmitted. A single-pbuf TCP send is not possible with stock lwIP, which offers no way to hand TCP a prebuilt pbuf, and no upstream change is planned.
+
+**ESP-IDF hard-codes the copy.** ESP-IDF v6.0's port defines `LWIP_NETIF_TX_SINGLE_PBUF` as 1 unconditionally (`components/lwip/port/include/lwipopts.h:765`), with no Kconfig option. A stock ESP-IDF build therefore refuses the policy. The `esp-idf` workflow's image build can patch that one line for a measurement image (`lwipopts_tx_single_pbuf_0`). Whether the policy ships on ESP-IDF depends on that measurement: peak RAM must fall, with no throughput loss at 64 B, 1 KiB, 4 KiB and 16 KiB, counting the driver's transient copy. Otherwise it stays a bare-metal (`NO_SYS`) raw-pcb option until an upstream switch exists.
 
 **A configuration knob that exists now.** `CONFIG_LWIP_TCP_OVERSIZE` is a choice of three options (`components/lwip/Kconfig:789-809`), which the port maps to `TCP_OVERSIZE`, the most bytes `tcp_write` may allocate ahead of time (`components/lwip/port/include/lwipopts.h:636-650`):
 

@@ -975,7 +975,7 @@ struct ws_client_transport_t::framing_t {
         const std::span<const ::iovec> rec(&v, 1);
         egress_once_t once([&] { return link.frame_of(rec); });
         link.egress_send(
-            once, [&](int wfd) { return link.write_gather(wfd, rec); }, link.epoch_.of(0));
+            once, [&](int wfd) { return link.write_gather(wfd, rec, once); }, link.epoch_.of(0));
     }
     /** @brief Answer a PING with a PONG carrying its payload. */
     void pong(std::span<const std::byte> payload) const { reply(ws::opcode_t::PONG, payload); }

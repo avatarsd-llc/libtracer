@@ -25,6 +25,8 @@
 #include <algorithm>
 #include <cstddef>
 
+#include "send_pin.hpp"
+
 namespace tr::net::detail {
 
 /**
@@ -47,8 +49,11 @@ namespace tr::net::detail {
  * @return The bytes the socket took, or -1 with `errno` set, as the call returned it. lwIP can
  *         answer -1 after queueing part of the bytes when the connection itself fails under
  *         the write (no route, or closed); a stream so failed is not written again.
+ *
+ * @param pin The owner of a stream write's bytes, when the build sends by reference
+ *            (send_pin.hpp, #3353), else null. A socket layer that copies ignores it.
  */
-ssize_t socket_send(int fd, const ::msghdr& msg) noexcept;
+ssize_t socket_send(int fd, const ::msghdr& msg, const send_pin_t* pin = nullptr) noexcept;
 
 #ifdef MSG_MORE
 /** @brief The hold-for-more hint @ref socket_send reads from `msg_flags`: `MSG_MORE`. */
