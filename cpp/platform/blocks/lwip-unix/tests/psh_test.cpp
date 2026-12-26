@@ -7,9 +7,9 @@
  * @brief Whether the last segment of a socket write carries PSH, on lwIP's Unix port built as
  *        ESP-IDF runs lwIP (#3258, ruling of 2026-12-25 on #3363).
  *
- * A spy in front of the loopback interface's output reads the flags of every TCP segment the
- * dialled end of a stream pair sends, and the test reads PSH on the segment that carries the
- * write's last byte. Two cases, one per argument:
+ * A spy on the loopback interface (a link-time wrap of `netif_loop_output`) reads the flags of
+ * every TCP segment the dialled end of a stream pair sends, and the test reads PSH on the segment
+ * that carries the write's last byte. Two cases, one per argument:
  *
  * - `single`: one `send` of 200 bytes. Its last segment carries PSH.
  * - `gathered`: one `sendmsg` of two 100-byte entries, with `MSG_DONTWAIT`. Its last segment
@@ -36,7 +36,6 @@
 #include "lwip/netif.h"
 #include "lwip/pbuf.h"
 #include "lwip/prot/tcp.h"
-#include "lwip/tcpip.h"
 #include "stream_pair.hpp"
 #include "test_support.hpp"
 
@@ -44,8 +43,6 @@ namespace {
 
 using tr::testing::check;
 
-/** @brief The loopback interface's own output, which the spy hands every packet on to. */
-netif_output_fn g_output = nullptr;
 /** @brief The dialled end's local port, in network byte order: whose segments are read. */
 std::atomic<std::uint16_t> g_port{0};
 /** @brief Payload bytes the dialled end has sent so far. */
@@ -53,8 +50,15 @@ std::atomic<std::size_t> g_sent{0};
 /** @brief The TCP flags of the last segment that carried payload. */
 std::atomic<std::uint8_t> g_last_flags{0};
 
+}  // namespace
+
+// lwIP's IPv4 output hands a packet for one of the interface's own addresses straight to
+// netif_loop_output (ip4.c), past the interface's output hook; the spy is a link-time wrap of
+// it (-Wl,--wrap=netif_loop_output), so it reads every segment that crosses the loopback.
+extern "C" {
+err_t __real_netif_loop_output(struct netif* netif, struct pbuf* p);
 /** @brief Under lwIP's core: read @p p 's TCP flags and payload length, then send it on. */
-err_t spy(netif* n, pbuf* p, const ip4_addr_t* addr) {
+err_t __wrap_netif_loop_output(struct netif* netif, struct pbuf* p) {
     std::array<std::uint8_t, 60 + 60> h{};
     const std::uint16_t got = pbuf_copy_partial(p, h.data(), static_cast<u16_t>(h.size()), 0);
     const std::size_t ihl = static_cast<std::size_t>(h[0] & 0x0FU) * 4U;
@@ -68,24 +72,11 @@ err_t spy(netif* n, pbuf* p, const ip4_addr_t* addr) {
             g_sent.fetch_add(total - ihl - thl);
         }
     }
-    return g_output(n, p, addr);
+    return __real_netif_loop_output(netif, p);
+}
 }
 
-/** @brief Put the spy in front of the loopback interface's output, once. */
-bool install_spy() {
-    LOCK_TCPIP_CORE();
-    netif* lo = nullptr;
-    netif* n = nullptr;  // NETIF_FOREACH walks a variable it does not declare
-    NETIF_FOREACH(n) {
-        if (n->name[0] == 'l' && n->name[1] == 'o') lo = n;
-    }
-    if (lo != nullptr && lo->output != &spy) {
-        g_output = lo->output;
-        lo->output = &spy;
-    }
-    UNLOCK_TCPIP_CORE();
-    return lo != nullptr;
-}
+namespace {
 
 /** @brief Wait up to 2 s for @p bytes of payload to have left the dialled end. */
 bool sent(std::size_t bytes) {
@@ -106,7 +97,6 @@ int main(int argc, char** argv) {
     socklen_t len = sizeof(local);
     (void)::getsockname(sv[1], reinterpret_cast<sockaddr*>(&local), &len);
     g_port.store(local.sin_port);
-    check(install_spy(), "the spy reads the loopback interface's output");
 
     std::array<std::byte, 200> bytes{};
     if (which == "single") {

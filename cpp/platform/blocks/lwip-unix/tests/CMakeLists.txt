@@ -21,6 +21,7 @@ set_tests_properties(lwip_unix_nosys_loopback PROPERTIES TIMEOUT 60)
 # the gathered case fails, and its expectation flips to PSH.
 add_executable(lwip_unix_psh_test psh_test.cpp)
 target_link_libraries(lwip_unix_psh_test PRIVATE lwip_unix_dispatch)
+target_link_options(lwip_unix_psh_test PRIVATE "-Wl,--wrap=netif_loop_output")
 libtracer_test_warnings(lwip_unix_psh_test)
 add_test(NAME lwip_unix_psh_single COMMAND lwip_unix_psh_test single)
 add_test(NAME lwip_unix_psh_gathered COMMAND lwip_unix_psh_test gathered)
