@@ -439,7 +439,8 @@ std::uint64_t stream_endpoint_t::sweep_one(std::uint64_t now, std::uint64_t dead
     if (!egress_.condemn_held(
             peer_, [this] { condemn_fd(conn_fd_.load(std::memory_order_acquire)); },
             (!rx && rx_owed) || dialing,
-            [&] { return epoch_.word().load(std::memory_order_acquire) == epoch; }))
+            [&] { return epoch_.word().load(std::memory_order_acquire) == epoch; },
+            [this] { arm_write(src_); }))
         return now + (now - deadline) + 1;
     live_since_ = now;
     frozen_closed_.fetch_add(1, std::memory_order_relaxed);
@@ -492,15 +493,23 @@ void stream_endpoint_t::flush_one(int fd) {
     disarm_flushed(src_, peer_);
 }
 
-void stream_endpoint_t::disarm_flushed(wait_source_t& s, const egress_peer_t& peer) {
-    // Interest follows the egress while it is busy, armed here too: a session's first frame
-    // is flushed before any writability event, and one the socket cut short would otherwise
-    // wait for the next send (#2781). A writer role held on another thread counts, as does a
-    // frame in a lane: a sender that finds the role held leaves its frame to the holder, and a
-    // holder that writes nothing (`egress_t::with_role`) leaves it to this flush (#3270). Then
-    // look again: a holder whose claim and arm landed after the first look is seen here.
-    waiter().want_write(s, peer.busy());
-    if (peer.busy()) waiter().want_write(s, true);
+void stream_endpoint_t::disarm_flushed(wait_source_t& s, egress_peer_t& peer) {
+    // Interest follows what waits, armed here too: a session's first frame is flushed before
+    // any writability event, and one the socket cut short would otherwise wait for the next
+    // send (#2781). A frame in a lane counts: a holder that writes nothing
+    // (`egress_t::with_role`) leaves it to this flush (#3270). A writer role held on another
+    // thread does not: this level-triggered wait would fire on it every pass while the holder
+    // keeps it, and on one core this thread would never let that holder run (#3396). The
+    // request is left to the holder instead, which asks again once it lets the role go.
+    // The handoff (egress_t::waiter_arms): disarm FIRST, then ask, both seq_cst. Either the
+    // ask finds the role free and arms what the holder left, or it marks the held role and
+    // the holder's release, after this disarm, finds the mark and arms again. A request that
+    // stands while something waits and nobody holds the role is kept, with no disarm.
+    if (!egress_t::waiter_arms(peer)) {
+        waiter().want_write(s, false);
+        if (!egress_t::waiter_arms(peer)) return;
+    }
+    waiter().want_write(s, true);
 }
 
 bool stream_endpoint_t::start_dial(int fd, const ::sockaddr* to, ::socklen_t len) {

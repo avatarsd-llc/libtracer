@@ -1557,6 +1557,8 @@ if(LIBTRACER_TRANSPORT_WS)
     target_link_libraries(ws_reply_backpressure_test PRIVATE libtracer)
     libtracer_test_warnings(ws_reply_backpressure_test)
     add_test(NAME ws_reply_backpressure COMMAND ws_reply_backpressure_test)
+    # #3396: its held-writer-role cases alone, for a focused leg that repeats them.
+    add_test(NAME ws_reply_backpressure_held_role COMMAND ws_reply_backpressure_test --held-role)
     add_executable(ws_session_auth_test ws_session_auth_test.cpp)
     target_link_libraries(ws_session_auth_test PRIVATE libtracer)
     # recvmsg and shutdown wrapped to apply lwIP's rules: no empty or null iovec entry, and a
@@ -2245,6 +2247,7 @@ function(libtracer_test_dir_properties)
         transport_vertex
         write_ctx
         ws_reply_backpressure
+        ws_reply_backpressure_held_role
         ws_transport)
     foreach(_libtracer_bus_test IN LISTS LIBTRACER_BUS_TESTS)
         if(TEST ${_libtracer_bus_test})

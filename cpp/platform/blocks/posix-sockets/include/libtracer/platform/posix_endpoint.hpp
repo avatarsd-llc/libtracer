@@ -667,9 +667,10 @@ class stream_endpoint_t : protected posix_endpoint_t {
      */
     void flush_one(int fd);
 
-    /** @brief After a flush, set write interest on @p s to whether @p peer still holds a
-     *         frame, then re-arm it if a sender held one meanwhile (driving thread). */
-    void disarm_flushed(wait_source_t& s, const egress_peer_t& peer);
+    /** @brief After a flush, set write interest on @p s to whether a frame of @p peer still
+     *         waits, held or in a lane; while another thread holds its writer role, leave the
+     *         request to that holder (`egress_t::waiter_arms`, #3396). Driving thread. */
+    void disarm_flushed(wait_source_t& s, egress_peer_t& peer);
 
     /**
      * @brief Start a dialer's connect of @p fd to @p to , never waiting (#2857): the socket is

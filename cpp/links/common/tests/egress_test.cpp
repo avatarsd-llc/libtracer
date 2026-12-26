@@ -879,44 +879,84 @@ void test_with_role_leaves_a_push_to_the_flush() {
 }
 
 /**
- * @brief The interleaving of #3270, on the waiter's rule that a busy egress keeps write
- *        interest: with_role asks for writability, the waiter's turn (its flush cannot claim
- *        the held role, and nothing waits yet) looks at the peer and keeps the request because
- *        the role is held, and only then a sender pushes, finds the role held and leaves its
- *        frame to the holder. The request stands when the role goes, so the next flush writes
- *        the frame. A rule that looked only at waiting frames withdrew the request here, and the
- *        frame waited with no writer and no request.
+ * @brief The interleaving of #3270, on the waiter's rule since #3396: with_role asks for
+ *        writability, the waiter's turn (its flush cannot claim the held role, and nothing waits
+ *        yet) finds the role held and leaves the request to the holder, and only then a sender
+ *        pushes, finds the role held and leaves its frame to the holder. The holder finds the
+ *        waiter's mark as it lets the role go and asks again, so the next flush writes the frame.
+ *        A rule that looked only at waiting frames withdrew the request here, and the frame
+ *        waited with no writer and no request.
  */
-void test_a_held_role_keeps_the_write_request() {
-    std::printf("a waiter keeps the write request while another thread holds the role:\n");
+void test_a_held_role_rearms_after_release() {
+    std::printf("a waiter leaves the write request to the holder, which asks again:\n");
     counting_source_t src;
     egress_t eg(src);
     egress_peer_t p;
     eg.open(p);
     fake_sock_t sock;
     const delivery_lane_t a = lane_of(&vertex_a, 4);
-    bool wanted = false;  // the waiter's write interest
+    int arms = 0;
+    bool left = false;  // the waiter left the request to the holder
     bool nothing_waited = false;
     egress_result_t pushed;
     const bool ran = eg.with_role(
         p, [](bool) {},
         [&] {
-            wanted = true;
+            if (++arms > 1) return;  // the holder asking again, once it let the role go
             // The waiter's turn: its flush cannot claim the held role, and it decides as the
-            // stream endpoint does (disarm_flushed): keep the request while the egress is busy.
+            // stream endpoint does (disarm_flushed).
             nothing_waited = !p.wants_write() && flush(eg, p, sock).shed == 0 && sock.got.empty();
-            wanted = p.busy();
+            left = !egress_t::waiter_arms(p);
             // Then another thread's send finds the role held: it pushes and leaves.
             std::thread sender([&] { pushed = send(eg, p, sock, src, 7, a); });
             sender.join();
         });
     check(ran && nothing_waited, "with_role ran; the waiter's flush found nothing to write");
-    check(wanted, "the waiter kept the request: the role was held");
+    check(left, "the waiter left the request to the holder: the role was held");
+    check(arms == 2, "the holder asked again as it let the role go");
     check(pushed.shed == 0 && sock.got.empty(), "the sender's frame waits in its lane");
-    check(p.busy(), "and the egress stays busy with it once the role is free");
+    check(egress_t::waiter_arms(p), "and with the role free, a waiter arms for it itself");
     (void)flush(eg, p, sock);
     check(marks(sock.got) == std::vector<std::uint8_t>{7}, "the next flush writes the frame");
-    check(!p.busy(), "after which the egress is idle");
+    check(!p.busy() && !egress_t::waiter_arms(p), "after which the egress is idle");
+    eg.close(p);
+    check(src.live.load() == 0, "nothing leaked");
+}
+
+/**
+ * @brief #3396: a sender holds a frame for a full socket and asks for writability; inside
+ *        its role still, the waiter disarms and finds the role held, so it leaves the request
+ *        to the holder. The holder finds the mark as it lets the role go, claims the role again
+ *        and takes a fresh turn, which holds the frame and asks again. Nothing is left waiting
+ *        with nobody asking for the socket.
+ */
+void test_a_waiter_mark_rearms_the_holder() {
+    std::printf("a waiter that disarms after the holder's arm is answered by a second arm:\n");
+    counting_source_t src;
+    egress_t eg(src);
+    egress_peer_t p;
+    eg.open(p);
+    fake_sock_t sock;
+    sock.room = 0;  // the peer is not reading
+    int arms = 0;
+    bool left = false;
+    const bytes_t own(8, std::byte{1});
+    tr::net::egress_once_t once([&] { return frame(src, 1); });
+    const egress_result_t r = eg.send(
+        p, lane_of(&vertex_a, 4), once, [&] { return sock.write(own); },
+        [&](const egress_frame_t& f, std::size_t off) { return sock.write(f, off); },
+        [&] { ++sock.condemned; },
+        [&] {
+            if (++arms == 1) left = !egress_t::waiter_arms(p);  // the waiter, in between
+        });
+    check(r.shed == 0 && left, "the frame is held; the waiter found the role held and left it");
+    check(arms == 2, "the holder asked for writability again after the waiter's disarm");
+    check(p.wants_write() && egress_t::waiter_arms(p),
+          "the frame stays held, and a waiter with the role free arms for it");
+    sock.room = SIZE_MAX;
+    (void)flush(eg, p, sock);
+    check(marks(sock.got) == std::vector<std::uint8_t>{1}, "the next flush writes it once");
+    check(!egress_t::waiter_arms(p), "after which nothing waits");
     eg.close(p);
     check(src.live.load() == 0, "nothing leaked");
 }
@@ -938,6 +978,7 @@ int main() {
     test_concurrent_handoff();
     test_with_role_on_a_dead_peer();
     test_with_role_leaves_a_push_to_the_flush();
-    test_a_held_role_keeps_the_write_request();
+    test_a_held_role_rearms_after_release();
+    test_a_waiter_mark_rearms_the_holder();
     return tr::testing::summary("egress_test");
 }
