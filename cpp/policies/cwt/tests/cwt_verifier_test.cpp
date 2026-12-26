@@ -416,8 +416,7 @@ struct fake_link_t : tr::net::noise::revocable_link_t {
 };
 
 void test_revoke_live_sessions() {
-    std::printf("One revocation write refuses the next handshake and ends live sessions:
-");
+    std::printf("One revocation write refuses the next handshake and ends live sessions:\n");
     fixture_t f;
     tr::net::noise::link_list_t links;
     f.config.links = &links;
