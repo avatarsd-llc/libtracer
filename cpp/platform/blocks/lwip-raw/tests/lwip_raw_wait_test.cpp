@@ -72,6 +72,14 @@ int dial(std::uint16_t port) {
     return fd >= 0 && r == -1 && errno == EINPROGRESS ? fd : -1;
 }
 
+/** @brief Print what the table holds for @p fd , for a failure's log. */
+void dump(const char* what, int fd) {
+    const auto st = tr::net::raw::stats(fd);
+    std::printf("    [diag] %s: fd %d, records in use %zu, ready %u, refused %u, dropped %u\n",
+                what, fd, tr::net::raw::in_use(), tr::net::raw::ready_of(fd, true, true),
+                st.refused, st.dropped);
+}
+
 /** @brief The pass reads no timeout and waits for nothing; a stopped module answers false. */
 void pass_waits_for_nothing() {
     std::printf("a pass on the main loop:\n");
@@ -149,7 +157,9 @@ void readiness_from_callbacks() {
 
     m.pause_reads(ap.src, true);
     check(::send(dfd, hello, 5, 0) == 5, "the dial writes again");
-    for (int i = 0; i < 20; ++i) turn(m);
+    // Nagle holds the second write until the first is acknowledged: turn until it is queued.
+    check(pump(m, [&] { return tr::net::raw::ready_of(afd, true, false) != 0; }),
+          "the bytes arrive");
     check(ap.fires == 0, "a source whose reads are paused is not fired for bytes");
     m.pause_reads(ap.src, false);
     turn(m);
@@ -180,6 +190,7 @@ void readiness_on_sent() {
     wait_module_t m;
     std::uint16_t port = 0;
     const int lfd = listener(port);
+    check(lfd >= 0, "a listener");
     const int dfd = dial(port);
     probe_t dp(dfd);
     check(m.attach(dp.src), "the dial is attached");
@@ -187,6 +198,10 @@ void readiness_on_sent() {
     check(pump(m, [&] { return dp.saw(ready_t::WRITE); }), "the dial connects");
     int afd = -1;
     check(pump(m, [&] { return (afd = ::accept(lfd, nullptr, nullptr)) >= 0; }), "it is accepted");
+    if (afd < 0) {
+        dump("listener", lfd);
+        dump("dial", dfd);
+    }
 
     std::array<std::uint8_t, 1024> chunk{};
     std::size_t sent = 0;
@@ -239,6 +254,10 @@ void readiness_on_err() {
     check(m.attach(dp.src), "the dial is attached");
     int afd = -1;
     check(pump(m, [&] { return (afd = ::accept(lfd, nullptr, nullptr)) >= 0; }), "it is accepted");
+    if (afd < 0) {
+        dump("listener", lfd);
+        dump("dial", dfd);
+    }
     const char x[] = "unread";
     check(::send(dfd, x, sizeof(x), 0) == sizeof(x),
           "the dial writes bytes the other end never reads");
