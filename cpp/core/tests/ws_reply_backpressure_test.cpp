@@ -687,6 +687,9 @@ void held_role_strands_nothing_case() {
     const std::size_t filled = fill_until_shed(server, reply, shed0);
     check(filled != 0, "the session's socket is full and a frame is held for it");
     arm_park(0);
+    // Passes counted from before the holder: the kernel may free room on its own, and a pass
+    // between the holder's arm and a later count would leave nothing to wait for.
+    const std::uint64_t p0 = passes.load();
     std::size_t parked_sent = 0;
     std::thread holder([&] {
         t_park_release = true;  // a send that found the role taken reaches no release: again
@@ -699,7 +702,6 @@ void held_role_strands_nothing_case() {
     // The client reads until the driver has had its pass on the writable socket, with the role
     // held: it disarms after the holder's arm and leaves the request to the holder.
     std::vector<std::byte> in;
-    const std::uint64_t p0 = passes.load();
     auto deadline = std::chrono::steady_clock::now() + 10s;
     while (passes.load() == p0 && std::chrono::steady_clock::now() < deadline)
         (void)read_some(fd, in);
