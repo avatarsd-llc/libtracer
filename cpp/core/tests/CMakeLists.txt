@@ -1773,6 +1773,7 @@ if(LIBTRACER_TRANSPORT_WS)
     target_link_libraries(ws_dial_nonblocking_test PRIVATE libtracer)
     libtracer_test_warnings(ws_dial_nonblocking_test)
     add_test(NAME ws_dial_nonblocking COMMAND ws_dial_nonblocking_test)
+    libtracer_skips_own_thread_links(ws_dial_nonblocking)
     set_tests_properties(ws_dial_nonblocking PROPERTIES TIMEOUT 60)
 
 endif()
