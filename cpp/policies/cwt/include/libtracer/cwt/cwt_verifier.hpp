@@ -304,7 +304,7 @@ inline void parse_cose_key(cbor_reader_t& r, cwt_view_t& out) noexcept {
     unsigned seen = 0;
     for (std::uint64_t n = r.read(5); r.ok() && n > 0; --n) {
         const cbor_reader_t::head_t k = r.head();
-        const unsigned bit = k.major == 0 && k.arg <= kCnf ? 1U << k.arg : 0U;
+        const unsigned bit = k.major == 0 && k.arg <= std::uint64_t{kCnf} ? 1U << k.arg : 0U;
         r.require((seen & bit) == 0);
         seen |= bit;
         if (k.major > 1) r.skip_from(k);  // a text label: not a claim this policy reads
