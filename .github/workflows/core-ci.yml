@@ -1596,16 +1596,15 @@ jobs:
         if: always()
         run: w="${GITHUB_WORKSPACE%/}"; w="${w:?}"; t="${RUNNER_TEMP:?}"; r=0; if [ "$(id -u)" != 0 ] && [ "$RUNNER_ENVIRONMENT" = self-hosted ]; then docker run --rm -v "$w/..:/w" -v "$t:/t" ghcr.io/avatarsd-llc/libtracer-ci:noble-c24fa6268d1d sh -c 'read -r a h b </proc/self/uid_map; [ "$h" = 0 ] || set -- 0:0; chown -R "$1" /w /t' sh "$(id -u):$(id -g)" || r=1; fi; find "$w/.." -mindepth 1 -maxdepth 1 ! -path "$w/../${w##*/}" -exec rm -rf {} + || r=1; find "$w" -mindepth 1 -maxdepth 1 -exec rm -rf {} + || r=1; find "$t" -mindepth 1 -maxdepth 1 ! -name '_*' -exec rm -rf {} + || r=1; chown -R "$(stat -c '%u:%g' "$w/..")" "$t" || r=1; [ "$r" = 0 ] || echo "::warning::this job left files in the runner workspace; the next job's free-space check names a full disk"
 
-  # #3258 — the lwIP blocks on lwIP's Unix port: the linux platform built with
-  # LIBTRACER_LINUX_LWIP, which fetches lwIP at the commit ESP-IDF v6.0.3 pins (the block's
-  # lwip-unix.cmake), with the lwip-unix preset (kListedWaitSources, the lwIP wait adapter's).
-  # It runs the seam contract suite, the wait module's suite (tcp and udp on the module) and the
-  # HTTP responder's on lwIP's own sockets, the lwip-sockets block's suites (tcp, udp and
-  # WebSocket frames on lwIP's sendmsg among them), the Unix port's NO_SYS 1 build, and PSH on a
-  # write's last segment (the gathered case expected to fail on stock lwIP, see its CMakeLists). lwIP's
-  # sendmsg is the chip's here, so a stream write that hands it an entry with no base fails a
-  # suite (#3235). Part of the quick set
-  # (header, QUICK SET): it took over the lwIP adapter's suites the default leg ran on a host model.
+  # #3258 — the lwIP blocks on lwIP's Unix port: the linux platform built with LIBTRACER_LINUX_LWIP,
+  # which fetches lwIP at the commit ESP-IDF v6.0.3 pins (the block's lwip-unix.cmake), with the
+  # lwip-unix preset (kListedWaitSources, the lwIP wait adapter's). It runs the seam contract suite,
+  # the wait module's suite (tcp and udp on the module) and the HTTP responder's on lwIP's own
+  # sockets, the lwip-sockets block's suites (tcp, udp and WebSocket frames on lwIP's sendmsg among
+  # them), the Unix port's NO_SYS 1 build, and PSH on a write's last segment (the gathered case pins
+  # lwIP's known missing PSH; see its CMakeLists). lwIP's sendmsg is the chip's here, so a stream
+  # write that hands it an entry with no base fails a suite (#3235). Part of the quick set (header,
+  # QUICK SET): it took over the lwIP adapter's suites the default leg ran on a host model.
   build-test-lwip-unix:
     needs: changes
     if: >-
