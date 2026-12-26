@@ -28,7 +28,19 @@ name: docs
 # redeploys `main`. It is a hosted job. perf-local itself triggers only on pushes to
 # `main` or a `v*` tag, the schedule and manual dispatch, never from a fork, and the
 # `changes` job checks the triggering run's repository, branch and event again before
-# anything builds.
+# anything builds. It also asks whether that run banked a point at all (its `bench-local`
+# job succeeded): an A/B dispatch (`ab-bench`) or a catch-up that found the store dense
+# enough writes nothing to gh-pages, and a rebuild for it is a 20-minute build of an
+# unchanged page (2026-12-25: one main sha was rebuilt seven times in a day).
+#
+# ── ONE MAIN BUILD AT A TIME (2026-12-25) ───────────────────────────────────────────
+# Every main build (push, perf-local rebuild, dispatch on main) takes the `docs-build`
+# job's group `docs-main`, with cancel-in-progress: a newer build of main supersedes an
+# older one, running or pending, so a batch merged PR by PR builds the page once or twice
+# instead of once per member. The group is on the BUILD job, not the workflow: a run
+# cancelled at workflow level would take its in-flight `deploy` with it, and a deploy in
+# progress always finishes (ruling 2026-10-30). A superseded build skips its deploy, and
+# its `build` verdict reads the cancellation as superseded, not red, on a non-PR build of main.
 on:
   push:
     branches: [main]
@@ -93,6 +105,8 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
+      # Reads the triggering perf-local run's jobs on a workflow_run rebuild (header).
+      actions: read
     env:
       # DERIVED by tools/gen_ci_paths.py -- do not hand-edit: this list is what
       # docs's jobs read and build. `gen_ci_paths.py --apply` rewrites it.
@@ -156,6 +170,8 @@ jobs:
         id: decide
         env:
           EVENT: ${{ github.event_name }}
+          GH_TOKEN: ${{ github.token }}
+          TRIGGER_JOBS_URL: ${{ github.event.workflow_run.jobs_url }}
         # Every uncertain branch answers `true` (build): a needless build costs minutes,
         # a wrong skip is a green required check on docs nobody built. The patterns are
         # `<dir>/**` and exact paths, and bash's `[[ == ]]` lets `*` cross `/`, so a
@@ -193,6 +209,16 @@ jobs:
                   echo "release assembly input changed: $file"; releases=true; break;;
               esac
             done < "$changed"
+          elif [ "$EVENT" = "workflow_run" ]; then
+            # Rebuild only for a perf-local run that banked a point (header). An API error
+            # answers "banked", so the doubt builds.
+            banked=$(gh api "$TRIGGER_JOBS_URL?per_page=100" --jq '[.jobs[] | select(.name == "bench-local" and .conclusion == "success")] | length' 2>/dev/null) || banked=1
+            if [ "${banked:-1}" = 0 ]; then
+              relevant=false
+              echo "the triggering perf-local run banked no point (no successful bench-local job); the page is unchanged, so nothing builds"
+            else
+              echo "the triggering perf-local run banked a point; rebuilding the page"
+            fi
           else
             echo "event '$EVENT': building unconditionally"
           fi
@@ -217,6 +243,12 @@ jobs:
     # workflow-level pages and id-token grants, which only `deploy` uses.
     permissions:
       contents: read
+    # One build of main at a time, the newest (header, ONE MAIN BUILD AT A TIME). A pull
+    # request already cancels per PR at workflow level; this job-level name must differ
+    # from that one, or the job would wait on its own run.
+    concurrency:
+      group: ${{ github.event_name == 'pull_request' && format('docs-build-pr-{0}', github.event.pull_request.number) || format('docs-{0}', github.ref_name) }}
+      cancel-in-progress: true
     if: >-
       (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
       (needs.changes.outputs.relevant == 'true')
@@ -670,6 +702,7 @@ jobs:
           CHANGES: ${{ needs.changes.result }}
           RELEVANT: ${{ needs.changes.outputs.relevant }}
           BUILD: ${{ needs.docs-build.result }}
+          EVENT: ${{ github.event_name }}
         run: |
           set -euo pipefail
           if [ "$CHANGES" != "success" ]; then
@@ -677,6 +710,11 @@ jobs:
             exit 1
           fi
           if [ "$RELEVANT" = "true" ]; then want=success; else want=skipped; fi
+          # A main build superseded by a newer one in `docs-main` (header) is not red.
+          if [ "$BUILD" = cancelled ] && [ "$GITHUB_REF" = refs/heads/main ] && [ "$EVENT" != pull_request ]; then
+            echo "ok: docs-build was superseded by a newer build of $GITHUB_REF_NAME"
+            exit 0
+          fi
           if [ "$BUILD" != "$want" ]; then
             echo "::error::docs-build ended '$BUILD', expected '$want' (relevant=$RELEVANT)"
             exit 1

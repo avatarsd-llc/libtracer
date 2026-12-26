@@ -461,8 +461,29 @@ that breaks one of them is a finding; cite the rule.
   PR's older run. The smoke-set workflows (core-ci, no-binaries, doc-citations)
   also share one cancelling group for all `main` pushes, so a newer merge supersedes
   an older smoke run. Nightly, tag and release runs are never cancelled, and the
-  publishing jobs (docs build and deploy, the CI image publish, the perf ratchet and
+  publishing jobs (the docs deploy, the CI image publish, the perf ratchet and
   history, the release) keep their own groups, which a newer `main` push does not cancel.
+  The docs **build** of `main` is the exception: every main build (push, the perf-local
+  rebuild, a dispatch on `main`) takes the `docs-build` job's one group `docs-main` with
+  cancel-in-progress, so the newest build supersedes the older ones, running or pending;
+  a deploy in progress still finishes. The perf-local rebuild runs only when that
+  perf-local run banked a point (its `bench-local` job succeeded), never for an A/B
+  dispatch.
+- **A dispatch supersedes its own repeat.** A `workflow_dispatch` run keys its group on
+  workflow + ref + its whole input set, with cancel-in-progress: dispatching the same
+  focused leg on the same branch again cancels the stale run, and dispatches that differ
+  in any input never touch each other. perf-local keeps its own groups (its A/B
+  dispatches key on their own run; a series measurement is never cancelled), and esp-idf
+  image builds (`source_sha` or `batch` set) and ci-image's publish keep groups no
+  dispatch cancels. A dispatch cancels an older one only once that run has started; one
+  still waiting for a runner holds the group, and the newer run waits as its single
+  pending run.
+- **A landed tree runs once.** On a push to `main`, core-ci's `changes` job looks for a
+  successful core-ci run on a `batch/*` head of this repository whose tree equals main's
+  tree and whose full-matrix job `build-test-closed-modules` succeeded; when it finds
+  one, every core-ci job skips and the `build-test` verdict is green on the skips. Any
+  doubt (no match, an API error) runs the main-push set. Tags and the nightly always run
+  everything.
 - **Batch independent PRs into one CI run.** PRs that do not touch each other are
   verified together in one run.
 - **A PR push runs a quick set; the full matrix runs on batches.** A push to a
