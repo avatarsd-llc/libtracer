@@ -90,4 +90,13 @@ add_test(NAME bus_can_guard COMMAND ${CMAKE_COMMAND}
          -DLT_PROBE=${CMAKE_CURRENT_SOURCE_DIR}/../src/transport_can.cpp
          -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/bus_can_guard.cmake)
 
+# DIAG #3384 (does not land)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_executable(can_teardown_diag_test can_teardown_diag_test.cpp)
+    target_link_libraries(can_teardown_diag_test PRIVATE libtracer_can)
+    add_test(NAME can_teardown_diag
+             COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/vcan_private_ns.sh"
+                     $<TARGET_FILE:can_teardown_diag_test>)
+endif()
+
 libtracer_link_module_tests(can)
