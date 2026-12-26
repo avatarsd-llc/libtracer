@@ -145,6 +145,13 @@ jobs:
           # See the WORKSPACE OWNERSHIP header: without this, checkout's post step
           # re-roots `.git/config` after the cleanup step has already run.
           persist-credentials: false
+      - name: Trust the checkout for git
+        # The container runs as root over a workspace the host runner user owns, so git
+        # refuses it as dubious ownership; checkout trusts it only for its own calls (#2348).
+        # check_builtin_transports.py and check_private_rulings.py (and its unit test) call
+        # `git ls-files`, which exited 128 on the runners whose user differs from the
+        # workspace owner. System scope, so no step's HOME can miss it.
+        run: git config --system --add safe.directory "$GITHUB_WORKSPACE"
       # The resolver reads the citation spellings (full path, basename shorthand, symbol,
       # and the refused line-number forms) and must not guess; its unit tests run FIRST so
       # a resolver bug reports as a resolver bug rather than as hundreds of phantom FAILs.
