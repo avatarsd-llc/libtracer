@@ -487,17 +487,37 @@ void cut_frame_close_case() {
     ::close(fd);
 }
 
-/** @brief Whether @p e 's server lists a served session within 5 s: the client sees its 101
- *         before the server marks the session open, and a broadcast skips it until then. */
-bool served(echo_server_t& e) {
-    const auto deadline = std::chrono::steady_clock::now() + 5s;
-    for (;;) {
-        std::size_t n = 0;
-        e.server.enumerate_peers([&](std::string_view) { ++n; });
-        if (n == 1) return true;
-        if (std::chrono::steady_clock::now() >= deadline) return false;
-        std::this_thread::sleep_for(2ms);
-    }
+/**
+ * @brief Sessions whose opening turn has ended (`ws_peer_published_hook_t`): the 101 written,
+ *        the session open, and the driving thread out of its writer role.
+ *
+ * A client reads its 101 while the driver still holds that role, so a send it makes then can
+ * find the role taken and leave its frame for the driver to write. A case that needs its own
+ * thread to hold the egress waits for this instead.
+ */
+struct published_t {
+    std::mutex m;
+    std::condition_variable cv;
+    std::size_t n = 0;
+};
+published_t g_published;
+
+void published_hook() {
+    const std::lock_guard lock(g_published.m);
+    ++g_published.n;
+    g_published.cv.notify_all();
+}
+
+/** @brief Sessions published so far. */
+std::size_t published() {
+    const std::lock_guard lock(g_published.m);
+    return g_published.n;
+}
+
+/** @brief Whether a session past the first @p before has been published. */
+bool await_published(std::size_t before) {
+    std::unique_lock lock(g_published.m);
+    return g_published.cv.wait_for(lock, 5s, [&] { return g_published.n > before; });
 }
 
 /** @brief The process's CPU time. */
@@ -515,9 +535,10 @@ std::chrono::nanoseconds cpu_now() {
 void paused_read_does_not_spin_case() {
     std::printf("-- an egress busy on another thread pauses the reads: no wake-up spin\n");
     echo_server_t e;
+    const std::size_t before = published();
     const int fd = tcp_connect(e.server.local_port());
     check(fd >= 0 && handshake(fd), "the client is upgraded");
-    check(served(e), "and its session served");
+    check(await_published(before), "and its opening turn ended: the egress is idle");
     arm_park(0);
     std::thread holder([&] {
         t_park_here = true;  // this thread's write holds the writer role until released
@@ -550,9 +571,10 @@ void paused_read_does_not_spin_case() {
 void dead_between_frames_case() {
     std::printf("-- a dead socket found between frames tears the session down, lost counted\n");
     echo_server_t e;
+    const std::size_t before = published();
     const int fd = tcp_connect(e.server.local_port());
     check(fd >= 0 && handshake(fd), "the client is upgraded");
-    check(served(e), "and its session served");
+    check(await_published(before), "and its opening turn ended: the egress is idle");
     arm_park(ECONNRESET);
     std::thread holder([&] {
         t_park_here = true;  // fails as a dead socket once released, before its first byte
@@ -715,6 +737,7 @@ int main() {
     std::printf("== #3154: a produced reply is never dropped silently ==\n");
     // Installed before any endpoint thread starts, and inert but for the thread that parks.
     tr::detail::write_fault_inject_hook_t::hook = &park_hook;
+    tr::net::detail::ws_peer_published_hook_t::hook = &published_hook;
     fast_writer_case(2000, 0);
     fast_writer_case(2000, 16);
     fast_writer_case(2000, 32);
