@@ -513,6 +513,12 @@ two sessions overlap, never three), with these rules:
   the new session before any of them arrives, and in-order traffic loses nothing at the switch. No
   previous session is kept (§10.2); a frame sealed under the old keys that arrives after the switch
   is counted in `noise_stale`, which on an ordered carrier does not happen.
+- **When the unacknowledged state begins.** The initiator enters it only after its last handshake
+  message: on IK and IKpsk2, once the responder's second message has arrived and verified, which the
+  responder sends only after its own verifier accepted the initiator; on XXpsk3, once its verifier
+  has accepted the responder and the third message is out. So on a first contact nothing is sealed
+  under the new session before then, and the link still reports `up` only after the acknowledgement
+  (§6.6).
 
 Each side therefore holds the remote static key (32 B) for as long as the link has a session.
 
@@ -874,10 +880,11 @@ credential ever travels per frame.
 
 ### 10.2 RAM per link or connection
 
-Measured on #3336's implementation (branch `sec/3336-noise-patterns`, 91a8e8c07), ESP32-C6 (rv32)
-with the PSA crypto backend. The block a link keeps at rest:
+Computed from #3336's implementation and asserted at compile time (commit a148bf604,
+`bench_noise_arms.cpp`, under its PSA guard), for ESP32-C6 (rv32) with the PSA crypto backend. No C6
+run has measured it yet. The block a link keeps at rest:
 
-| item | contents | measured |
+| item | contents | computed |
 | ---- | ---- | ---- |
 | current session | two 4-byte PSA key ids, the send nonce, the highest accepted nonce and the 64-bit replay window (three u64), three flag bytes: 35 B, padded to the u64's 8-byte alignment | 40 B |
 | remote static key | for the rekey check (§6.7) and the `revoke` walk (§6.10) | 32 B |
@@ -885,8 +892,9 @@ with the PSA crypto backend. The block a link keeps at rest:
 | padding | to the block's 8-byte alignment | 7 B |
 | **at rest** | | **112 B** |
 
-- **The pin.** The ESP32-C6 build with the PSA backend carries a `static_assert` on this block at
-  the measured 112 B, with no headroom, against the NARROW budget of 256 B per link at rest. Any
+- **The pin.** The ESP32-C6 build with the PSA backend carries
+  `static_assert(link_t::state_bytes() <= 112)` on this block (a148bf604): 112 B, computed and
+  asserted at compile time, with no headroom, against the NARROW budget of 256 B per link at rest. Any
   growth needs a ruling, not a re-pin.
 - **Outside the block**, in the link object: the responder's mark on UDP (8 B; per PSK on a WebSocket
   endpoint), the intrusive pointer of the Noise link list `revoke` walks (4 B, §6.10), and the
@@ -1238,12 +1246,15 @@ mount gets the same verdict as at the terminus, and #3336's acceptance includes 
   and becomes the link's identity when the session is promoted to current (§6.6, §6.9); the handshake
   slot's RAM row grows by the subject it holds (§10.2).
 
-**Maintainer direction 2026-12-25, from #3336's measured implementation** (`sec/3336-noise-patterns`,
+**Maintainer decision 2026-12-25, recorded on #3336, from #3336's implementation**
+(`sec/3336-noise-patterns`,
 91a8e8c07).
 
-- **§10.2 gives measured figures.** A link at rest is 112 B on rv32 with the PSA backend: a 40-byte
+- **§10.2 gives the implementation's figures.** A link at rest is 112 B on rv32 with the PSA backend,
+  computed and asserted at compile time (a148bf604), not yet measured on a C6: a 40-byte
   session (key ids), the 32-byte remote static key and the 33-byte subject, padded. The ESP32-C6
-  PSA build pins it with a `static_assert` at the measured 112 B, with no headroom. This replaces the estimate of about 175 B.
+  PSA build pins it with `static_assert(link_t::state_bytes() <= 112)`, with no headroom. This
+  replaces the estimate of about 175 B.
 - **The PSK and its `K_mac`** live in one node-level `psk_t` in the key store, one per PSK and never
   per link, behind the host seam `psk(ref) -> const psk_t*` (§7.2, §10.2).
 - **No previous session on any profile.** The unacknowledged or pending session lives in the
