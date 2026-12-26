@@ -32,5 +32,20 @@ add_test(NAME lwip_raw_send_by_ref_refusal
 set_tests_properties(lwip_raw_send_by_ref_refusal PROPERTIES LABELS lwip_raw
     PASS_REGULAR_EXPRESSION "LIBTRACER_SEND_BY_REF_MIN needs LWIP_NETIF_TX_SINGLE_PBUF=0")
 
+# The same write on lwIP itself, where the build has lwIP's Unix port built NO_SYS 1 (#3258):
+# two loopback connections share a 4 KiB and a 16 KiB frame, written by reference in pieces from
+# the sent callback.
+if(TARGET lwip_unix_nosys)
+    add_executable(lwip_raw_tcp_send_unix_test tcp_send_unix_test.cpp)
+    target_include_directories(lwip_raw_tcp_send_unix_test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/../src" "${CMAKE_CURRENT_SOURCE_DIR}/../../posix-sockets/src"
+        ${_libtracer_core_tests_dir})
+    target_compile_definitions(lwip_raw_tcp_send_unix_test PRIVATE LIBTRACER_SEND_BY_REF_MIN=1024)
+    target_link_libraries(lwip_raw_tcp_send_unix_test PRIVATE lwip_unix_nosys libtracer_core)
+    libtracer_test_warnings(lwip_raw_tcp_send_unix_test)
+    add_test(NAME lwip_raw_tcp_send_unix COMMAND lwip_raw_tcp_send_unix_test)
+    set_tests_properties(lwip_raw_tcp_send_unix PROPERTIES LABELS lwip_raw TIMEOUT 60)
+endif()
+
 # #2599: the default TIMEOUT for every test above without its own. Keep this the last line.
 libtracer_default_test_timeouts()

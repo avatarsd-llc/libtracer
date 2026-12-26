@@ -14,7 +14,7 @@ The board is the server and the followers dial in, so no follower address is in 
 | `heap_min_boot` | ESP-IDF's minimum free heap since boot |
 | `egress_peak` | The peak bytes the server's egress blocks held (its `memory.io` source) |
 | `lwip_held_peak` | The peak bytes lwIP held unacknowledged on the server's connections, summed (`snd_lbb - lastack`) |
-| `copy_B/f`, `ref_B/f` | Bytes `tcp_write` took by copy and by reference on the server's connections, per write (`-Wl,--wrap=tcp_write`). With `LWIP_NETIF_TX_SINGLE_PBUF=1` every write copies |
+| `copy_B/f`, `ref_B/f` | Bytes `tcp_write` took by copy and by reference on the server's connections, per write (`-Wl,--wrap=tcp_write`, by the call's flags). With `LWIP_NETIF_TX_SINGLE_PBUF=1` every write copies. lwIP's `TCP_OVERSIZE` step may still copy the first bytes of a no-copy write into the room left in the previous unsent pbuf; those bytes count under `ref_B/f` |
 | `chained_tx` | Wi-Fi transmits of a chained pbuf. The driver flattens each one with a full-size allocation and copy |
 | `out_errmem` | Wi-Fi transmits the driver refused with `ERR_MEM` |
 | `dropped_tx` | The server's counted sheds |

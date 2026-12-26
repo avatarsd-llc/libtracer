@@ -42,6 +42,7 @@ struct tcp_pcb {
     u16_t snd_buf = 0;                /**< @brief Send-buffer room. */
     err_t fail = ERR_OK;              /**< @brief When set, every write answers it. */
     err_t close_answer = ERR_OK;      /**< @brief What `tcp_close` answers. */
+    err_t shutdown_answer = ERR_OK;   /**< @brief What `tcp_shutdown` answers. */
     std::vector<fake_write_t> writes; /**< @brief Every write, in order. */
     int outputs = 0;                  /**< @brief `tcp_output` calls. */
     bool shut_tx = false;             /**< @brief `tcp_shutdown` shut the send side. */
@@ -53,9 +54,10 @@ struct tcp_pcb {
 /** @brief Send-buffer room, as lwIP's macro reads it. */
 #define tcp_sndbuf(pcb) ((pcb)->snd_buf)
 
-/** @brief Queue @p len bytes, or refuse them all. */
+/** @brief Queue @p len bytes, or refuse them all; a shut send side refuses with `ERR_CONN`. */
 inline err_t tcp_write(tcp_pcb* pcb, const void* data, u16_t len, u8_t flags) {
     if (pcb->fail != ERR_OK) return pcb->fail;
+    if (pcb->shut_tx || pcb->closed) return ERR_CONN;
     if (len > pcb->snd_buf) return ERR_MEM;
     pcb->snd_buf = static_cast<u16_t>(pcb->snd_buf - len);
     pcb->writes.push_back({data, len, flags});
@@ -74,6 +76,7 @@ inline err_t tcp_close(tcp_pcb* pcb) {
 /** @brief Shut one or both sides. */
 inline err_t tcp_shutdown(tcp_pcb* pcb, int shut_rx, int shut_tx) {
     (void)shut_rx;
+    if (pcb->shutdown_answer != ERR_OK) return pcb->shutdown_answer;
     pcb->shut_tx = shut_tx != 0;
     return ERR_OK;
 }
