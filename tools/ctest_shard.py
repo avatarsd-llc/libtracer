@@ -230,7 +230,7 @@ def main(argv: list[str]) -> int:
     digest = hashlib.sha256("\n".join(sorted(t["name"] for t in tests)).encode()).hexdigest()[:16]
     unmapped = [t for t in tests if not any("/" in s and Path(s).name in by_path for s in strings(t.get("command", [])))]
     print(f"suite: {len(tests)} tests (digest {digest}), {len(unmapped)} name no built executable")
-    for t in unmapped[:5]:
+    for t in unmapped[:20]:
         print(f"  unmapped: {t['name']}: {' '.join(strings(t.get('command', [])))[:200]}")
     # The ctest -N count is the suite; json-v1 must list the same number (check() already
     # proved the shards partition that list).
