@@ -71,6 +71,7 @@ INPUT                  = cpp/core/include/libtracer/core/config.hpp \
                          cpp/platform/blocks/sodium/include/libtracer/platform/crypto.hpp \
                          cpp/platform/blocks/psa-crypto/include/libtracer/platform/crypto.hpp \
                          cpp/links/noise/include/libtracer/noise/transport_noise.hpp \
+                         cpp/links/noise/include/libtracer/noise/verifier.hpp \
                          cpp/core/include/libtracer/core/status.hpp \
                          cpp/core/include/libtracer/core/error.hpp \
                          cpp/core/include/libtracer/core/tlv.hpp \
