@@ -41,6 +41,7 @@
 #include "libtracer/common/builtin_transports.hpp"
 #include "libtracer/common/self_heal_link.hpp"
 #include "libtracer/ws/transport_ws.hpp"
+#include "own_thread_links.hpp"
 #include "test_support.hpp"
 
 namespace {
@@ -286,6 +287,7 @@ void test_a_reset_before_the_101_is_healed() {
 }  // namespace
 
 int main() {
+    if constexpr (!tr::net::kLinkThreads) return tr::testing::skip_own_thread_links();
     std::printf("== #2857: a ws dial never blocks its caller ==\n");
     test_a_server_that_never_answers_does_not_hold_the_caller();
     test_each_rejection_is_a_link_down();
