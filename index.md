@@ -132,6 +132,7 @@ The wire format <docs/concepts/wire>
 The graph <docs/concepts/graph>
 Memory <docs/concepts/memory>
 Batching <docs/concepts/batching>
+More per frame and per send <docs/concepts/more-per-send>
 Transports <docs/concepts/transports>
 Security <docs/concepts/security>
 Concurrency <docs/concepts/concurrency>

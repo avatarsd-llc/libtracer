@@ -32,7 +32,8 @@ flowchart TB
 Use a batch when the cost of framing each sample dominates: an ADC sweep, a PWM timeline, a
 fixed-rate capture. One sample per frame pays a TLV header, a routing walk and a ring entry per
 sample. A batch pays them once per batch. If samples arrive slowly enough that each one is worth
-its own delivery, write them one at a time and skip this page.
+its own delivery, write them one at a time and skip this page. A batch is one of several ways to do
+more per frame; [More per frame and per send](more-per-send.md) sets them side by side.
 
 Which vertex role holds the batch, and which carriage it uses, pair up. The table is in
 [reference 22 §3.5](../reference/22-backpressure-and-sizing.md#35-high-rate-acquisition--recipe-c-compose--swap--push):
@@ -213,7 +214,8 @@ the header in [reference 01 §Frame layout](../reference/01-data-format.md#frame
   policy, outside the library.
 :::
 
-Next concept: [Transports](transports.md). Go deeper:
+Next concept: [More per frame and per send](more-per-send.md), every other way to pay
+per-item cost once. Go deeper:
 [reference 22 §3.5](../reference/22-backpressure-and-sizing.md#35-high-rate-acquisition--recipe-c-compose--swap--push),
 then [reference 05 §User range](../reference/05-protocol-tlvs.md#user-range-0x80--0xff), then
 [v1 §3](../spec/v1.md#3-wire-format).
