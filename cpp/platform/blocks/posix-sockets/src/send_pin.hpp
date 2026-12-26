@@ -46,9 +46,6 @@ struct send_pin_t {
     void* owner = nullptr;                           /**< @brief What the calls name. */
     void (*retain)(void* owner) noexcept = nullptr;  /**< @brief Take one more reference. */
     void (*release)(void* owner) noexcept = nullptr; /**< @brief Drop one reference. */
-    /** @brief Whether this write starts the frame. Only a frame not yet started may be
-     *         skipped: one part-written must finish, or the stream loses its framing. */
-    bool first = false;
 };
 
 }  // namespace tr::net::detail
