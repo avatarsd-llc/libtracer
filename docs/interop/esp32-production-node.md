@@ -353,6 +353,18 @@ without the project-side symbol, the line is inert.
   is reported, and later sends are dropped and counted. The socket itself lingers until lwIP's
   own connect retries (`TCP_SYNMAXRTX`) run out, and is closed then, with no second report.
   Budget that socket against `CONFIG_LWIP_MAX_SOCKETS` while it lingers.
+- **Give a UDP link a receive mailbox that holds a whole burst**:
+  `CONFIG_LWIP_UDP_RECVMBOX_SIZE=16` in `sdkconfig.defaults`. ESP-IDF's default mailbox holds
+  6 datagrams, and lwIP drops a datagram that arrives while it is full, so a burst of 8 lost 2.
+  At 16, the board run of 2026-12-26 on the image built in CI run 51844443874
+  (8b-client-burst-lan-mbox16) passed 160 of 160 bursts of 8 on a C6 UDP link, with no stall and
+  1.05 to 1.15 wakes per burst. Its TCP and WebSocket arms, which the setting does not affect,
+  were the controls and passed 160 of 160 too. Each slot is a pointer, so 16 slots take 64 B per
+  UDP socket, 40 B more than the default (computed from the slot size, not measured).
+  `full_node`, `concepts/one_link`, `concepts/noise_link` and `delivery_bench` set it.
+  #3308 (open) plans a receive path that lends the pbuf to dispatch. If it lands as a raw-API
+  `udp_recv` callback, that path has no mailbox to size; a netconn path keeps this one. Until
+  then every UDP link reads through a socket and needs this setting.
 
 ## 6. Observability vertices
 
