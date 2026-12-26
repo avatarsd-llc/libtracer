@@ -59,7 +59,7 @@ MODEL = os.environ.get("RELEASE_NOTES_MODEL", "claude-haiku-4-5-20251001")
 # jobs: a package that ships under the tag must speak in the release body.
 DEFAULT_CHANGELOGS = [
     "cpp/core/CHANGELOG.md",
-    "cpp/integrations/ros2/CHANGELOG.md",
+    "cpp/platform/linux/ros2/CHANGELOG.md",
     "rust/CHANGELOG.md",
     "typescript/CHANGELOG.md",
     "cpp/integrations/esp-idf/libtracer/CHANGELOG.md",
@@ -69,7 +69,7 @@ DEFAULT_CHANGELOGS = [
 # directory, so adding a package changelog needs no edit here to work.
 PACKAGE_LABELS = {
     "cpp/core": "cpp/core — C++ reference implementation",
-    "cpp/integrations/ros2": "cpp/integrations/ros2 — the `rmw_tracer` stub (source-only, not published to any registry)",
+    "cpp/platform/linux/ros2": "cpp/platform/linux/ros2 — the `rmw_tracer` stub (source-only, not published to any registry)",
     "rust": "rust — the `libtracer` crate",
     "typescript": "typescript — the `@avatarsd-llc/libtracer-*` npm packages",
     "cpp/integrations/esp-idf/libtracer": "cpp/integrations/esp-idf — the ESP component",

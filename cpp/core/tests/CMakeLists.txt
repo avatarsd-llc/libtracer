@@ -106,7 +106,6 @@ set_tests_properties(core_containers PROPERTIES ENVIRONMENT
 #   g++ -std=c++23 -O2 -DLIBTRACER_ABLATE_PMR_ADAPTER -I cpp/core/include -I cpp/core/tests \
 #       cpp/core/tests/mem_source_pmr_test.cpp cpp/core/src/mem_source.cpp cpp/core/src/mem_heap.cpp \
 #       cpp/core/src/backend_set.cpp cpp/core/src/mem_pool.cpp cpp/core/src/rope.cpp -o ablate_pmr
-# (Only these TUs — cpp/core/src/*.cpp would drag in the msquic-dependent transports.)
 # Ablated, the containers sit on std::pmr::new_delete_resource() and sections 2/3/4/5 go
 # RED — 6 failures, because the injected source serves nothing (`allocs_ > 0`, the
 # alignment witness, and both `pool.used() > 0` claims all fail). Unablated the same binary
@@ -1122,7 +1121,6 @@ set_tests_properties(mem_sync_pool PROPERTIES LABELS core)
 #   g++ -std=c++23 -O2 -pthread -DLIBTRACER_ABLATE_POOL_SYNC -I cpp/core/include \
 #       cpp/core/tests/mem_sync_policy_test.cpp cpp/core/src/mem_pool.cpp cpp/core/src/mem_heap.cpp \
 #       cpp/core/src/backend_set.cpp cpp/core/src/mem_source.cpp -o ablate
-# (Only these TUs — cpp/core/src/*.cpp would drag in the msquic-dependent transports.)
 # The ablated build dies on the corruption (typically SIGSEGV in the mangled free list
 # before the counters even print); the unablated build reports OK.
 add_executable(mem_sync_policy_test mem_sync_policy_test.cpp)
@@ -1857,75 +1855,6 @@ libtracer_test_warnings(try_grow_race_test)
 add_test(NAME try_grow_race COMMAND try_grow_race_test)
 set_tests_properties(try_grow_race PROPERTIES LABELS core)
 
-# ADR-0043 Phase A — the libtracer_quic MODULE harness (a consumer that talks QUIC
-# links the module target; nothing quic-related exists in a default configure):
-# raw duplex, split/coalesced chunk reassembly + big-frame chunking, oversize-prefix
-# rejection + teardown, ADR-0042 owning delivery + backpressure drain, two-node FWD
-# end-to-end over localhost QUIC, and a config-created `kind=quic` connection via the
-# register_transport_type extension seam. Only with LIBTRACER_WITH_QUIC (the dedicated
-# quic CI job); the test generates its own self-signed dev cert via
-# tools/gen-dev-cert.sh at startup.
-if(LIBTRACER_WITH_QUIC)
-    add_executable(quic_test quic_test.cpp)
-    target_link_libraries(quic_test PRIVATE libtracer_quic)
-    libtracer_test_warnings(quic_test)
-    target_compile_definitions(quic_test PRIVATE
-        LIBTRACER_DEV_CERT_SCRIPT="${CMAKE_CURRENT_SOURCE_DIR}/../../../tools/gen-dev-cert.sh")
-    add_test(NAME quic COMMAND quic_test)
-    # libmsquic.so is not TSan-instrumented — suppress races INSIDE the library
-    # (TSan cannot see its internal synchronization); libtracer's own code stays
-    # fully gated (see tsan-msquic.supp). Harmless for non-TSan builds.
-    set_tests_properties(quic PROPERTIES ENVIRONMENT
-        "TSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/tsan-msquic.supp")
-
-    # ADR-0043 Phase B — the WebTransport endpoint harness: the module-private
-    # minimal H3/QPACK layer pinned against RFC vectors, then self-contained
-    # end-to-end coverage (the module's C++ WebTransport CLIENT half against
-    # its server: session establishment, framing over the 0x41 frame channel,
-    # ADR-0042 owning delivery + backpressure, the FWD READ round-trip — the
-    # #92 shape without a browser) and a config-created `kind=webtransport`.
-    add_executable(webtransport_test webtransport_test.cpp)
-    target_link_libraries(webtransport_test PRIVATE libtracer_quic)
-    libtracer_test_warnings(webtransport_test)
-    target_compile_definitions(webtransport_test PRIVATE
-        LIBTRACER_DEV_CERT_SCRIPT="${CMAKE_CURRENT_SOURCE_DIR}/../../../tools/gen-dev-cert.sh")
-    add_test(NAME webtransport COMMAND webtransport_test)
-    set_tests_properties(webtransport PROPERTIES ENVIRONMENT
-        "TSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/tsan-msquic.supp")
-
-    # ADR-0043 Phase B (interop) — standalone WebTransport echo harness driven
-    # by the TS transport-webtransport browser interop test (puppeteer/chrome,
-    # when available). Like ws_interop_server it is a helper binary the TS test
-    # spawns, NOT an add_test().
-    add_executable(wt_interop_server wt_interop_server.cpp)
-    target_link_libraries(wt_interop_server PRIVATE libtracer_quic)
-    libtracer_test_warnings(wt_interop_server)
-
-    # #1182 — the OUT-OF-PROCESS WebTransport peer. `probe_fail_hook_t::hook` is process-wide,
-    # so gating the transport's two peer-driven allocations means putting the peer in
-    # another process; this binary is raw_wt_client.hpp behind a line protocol, and it
-    # is spawned by webtransport_alloc_gate_test, NOT an add_test() of its own.
-    add_executable(wt_peer_driver wt_peer_driver.cpp)
-    target_link_libraries(wt_peer_driver PRIVATE libtracer_quic)
-    libtracer_test_warnings(wt_peer_driver)
-
-    add_executable(webtransport_alloc_gate_test webtransport_alloc_gate_test.cpp)
-    target_link_libraries(webtransport_alloc_gate_test PRIVATE libtracer_quic)
-    libtracer_test_warnings(webtransport_alloc_gate_test)
-    add_dependencies(webtransport_alloc_gate_test wt_peer_driver)
-    target_compile_definitions(webtransport_alloc_gate_test PRIVATE
-        LIBTRACER_DEV_CERT_SCRIPT="${CMAKE_CURRENT_SOURCE_DIR}/../../../tools/gen-dev-cert.sh"
-        LIBTRACER_WT_PEER_DRIVER="$<TARGET_FILE:wt_peer_driver>")
-    add_test(NAME webtransport_alloc_gate COMMAND webtransport_alloc_gate_test)
-    set_tests_properties(webtransport_alloc_gate PROPERTIES ENVIRONMENT
-        "TSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/tsan-msquic.supp")
-endif()
-
-# The GPU backend's test moved out with the backend itself (#1381): it is
-# `cpp/backends/cuda/tests/cuda_test.cpp`, built and run by the tier's own CMake project
-# (tools/test-cuda.sh), never in CI. What core keeps under test is the SEAM the tier
-# plugs into — the device-backend registry properties in substrate_test, which need no GPU.
-
 # #874 — the shared runner (test_support.hpp), under test by itself. Every other harness
 # here reports its verdict THROUGH that header, so a runner that stopped counting would
 # turn the whole suite green at once and no other target could see it.
@@ -2062,12 +1991,14 @@ endif()
 
 # #1720 — the transport headers (CAN, QUIC, WebTransport, the self-heal engine) name their
 # factory through the transport_factory.hpp leaf and must not parse graph.hpp or vertex.hpp.
-# Header-only, so it runs whether or not those modules are built here.
+# Header-only, so it runs whether or not those modules are built here: QUIC and WebTransport on a
+# platform that carries them (LT_MODULE_FLAGS, #3257).
 add_test(NAME transport_include_guard COMMAND ${CMAKE_COMMAND}
          -DLT_CXX=${CMAKE_CXX_COMPILER}
          -DLT_CORE_INCLUDE=${CMAKE_CURRENT_SOURCE_DIR}/../include
          "-DLT_PLATFORM_FLAGS=${LT_PLATFORM_FLAGS}"
          "-DLT_LINKS_FLAGS=${LT_LINKS_FLAGS}"
+         "-DLT_MODULE_FLAGS=${LT_MODULE_FLAGS}"
          -DLT_WORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/transport-include-guard
          -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/transport_include_guard.cmake)
 

@@ -377,7 +377,7 @@ class LivePage(unittest.TestCase):
         # kind's set is the union over the files its page block names.
         blocks, errors = cck.parse_page(cck.PAGE.read_text(encoding="utf-8"))
         self.assertEqual(errors, [])
-        files = next(k for k in blocks if k[0] == "cpp/core/src/transport_quic.cpp")
+        files = next(k for k in blocks if k[0] == "cpp/platform/linux/quic/src/transport_quic.cpp")
         quic = {}
         for rel in files:
             quic.update(cck.derive_keys((cck.ROOT / rel).read_text()))
@@ -388,7 +388,7 @@ class LivePage(unittest.TestCase):
         # The union over a block's files must not hide a row neither file reads.
         page = "\n".join(
             [
-                "<!-- config-keys:begin cpp/core/src/transport_quic.cpp cpp/core/src/msquic_endpoint.hpp -->",
+                "<!-- config-keys:begin cpp/platform/linux/quic/src/transport_quic.cpp cpp/platform/linux/quic/src/msquic_endpoint.hpp -->",
                 "| `tls` | `NAME` utf-8 | | | |",
                 "| `insecure` | `VALUE` u8 (flag) | | | |",
                 "| `ca` | `NAME` utf-8 | | | |",

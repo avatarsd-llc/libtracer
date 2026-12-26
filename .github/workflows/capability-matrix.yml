@@ -33,7 +33,6 @@ on:
       - conformance/vectors/**
       - rust/**
       - typescript/**
-      - cpp/integrations/ros2/**
       - cpp/integrations/esp-idf/**
   workflow_dispatch:
 

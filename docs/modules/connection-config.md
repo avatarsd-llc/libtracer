@@ -282,7 +282,9 @@ keys are below. The deadlines are in the units of the `now` passed to
 
 ### `quic` and `webtransport` — the TLS material
 
-Two modules, one identical key set, both in the separate `libtracer_quic` target.
+Two modules, one identical key set: the linux platform's `libtracer_quic` and
+`libtracer_webtransport` targets, which share the profile type
+(`<libtracer/quic/tls_profile.hpp>`).
 
 **TLS material is app-owned; the SPEC never carries a file path.** A creation SPEC
 can arrive from any writer, a remote one included, so the certificate, the private
@@ -294,7 +296,7 @@ factory keeps the span, not a copy, so the table and the strings it views must
 outlive the factory and every transport it builds; a `constexpr` table of string
 literals costs no RAM at all. The SPEC can at most *name* one of those profiles:
 
-<!-- config-keys:begin cpp/core/src/transport_quic.cpp cpp/core/src/msquic_endpoint.hpp -->
+<!-- config-keys:begin cpp/platform/linux/quic/src/transport_quic.cpp cpp/platform/linux/quic/src/msquic_endpoint.hpp -->
 
 | key | value | applies to | default | meaning |
 | --- | --- | --- | --- | --- |
@@ -307,7 +309,7 @@ literals costs no RAM at all. The SPEC can at most *name* one of those profiles:
 has no use for — it is the only kind here with an HTTP layer, so it is the only
 one with a resource to name and the only one with an H3 handshake to bound:
 
-<!-- config-keys:begin cpp/core/src/transport_webtransport.cpp cpp/core/src/msquic_endpoint.hpp -->
+<!-- config-keys:begin cpp/platform/linux/webtransport/src/transport_webtransport.cpp cpp/platform/linux/quic/src/msquic_endpoint.hpp -->
 
 | key | value | applies to | default | meaning |
 | --- | --- | --- | --- | --- |
@@ -352,7 +354,8 @@ with a profile whose `ca_file` certifies it or (on a build with `kAllowInsecureT
 behaviour, not a restatement of one: before [#918] the DIAL branch hard-coded no-verify
 and returned *before* the kind-private parse ran at all, so every SPEC-created dialer
 skipped validation and no config key existed that could change it.
-`cpp/core/tests/quic_test.cpp` and `cpp/core/tests/webtransport_test.cpp` drive all five legs —
+`cpp/platform/linux/quic/tests/quic_test.cpp` and
+`cpp/platform/linux/webtransport/tests/webtransport_test.cpp` drive all five legs —
 no key, `insecure = 1`, a profile whose anchor is the peer's own cert, `insecure = 0`,
 and a profile with an unrelated bundle that is genuinely consulted and still refuses.
 

@@ -343,7 +343,7 @@ subscription's cold half as a full-width field, never in these bits." The same h
 candid that `reliability` and `priority` are today **stored and read back, awaiting the
 transport work that honours them**.
 
-*The ROS hole is documented as a hole.* `cpp/integrations/ros2/README.md` §QoS maps `deadline`,
+*The ROS hole is documented as a hole.* `cpp/platform/linux/ros2/README.md` §QoS maps `deadline`,
 `liveliness` and `lifespan` to "**no mapping at all**", and says so in the R3 phase row
 too. That is the honest state, but it is a hole a robotics integrator will walk into.
 
@@ -368,7 +368,7 @@ Deciding whether stored-but-uninterpreted `priority` gains an interpretation bel
 the same RFC, since a deadline without priority arbitration is half a scheduler.
 
 **Where it attaches.** RFC-0022 (it owns the delivery-policy surface and deleted the old
-knob) and `docs/adr/0023-ros2-binding-via-rmw-tracer.md` plus `cpp/integrations/ros2/README.md`
+knob) and `docs/adr/0023-ros2-binding-via-rmw-tracer.md` plus `cpp/platform/linux/ros2/README.md`
 (they own the unmapped QoS rows). ADR-0019 is the boundary the RFC must **not** cross
 without its own decision.
 
@@ -471,7 +471,7 @@ retire the Lua dissector's model on the strength of it.
 | --- | --- | --- | --- |
 | **B.1 WASM** | a toolchain target + one CI job; no API design | similar — grows only if a wasm path became the recommended browser route (an ADR-0028 reversal) | [#1386](https://github.com/avatarsd-llc/libtracer/issues/1386), ADR-0032 |
 | **B.2 Post-quantum auth** | a paragraph + a reserved `kind` value | a **wire break** plus fleet-wide re-pairing, in a project whose wire is immutable once released | [#1387](https://github.com/avatarsd-llc/libtracer/issues/1387), ADR-0045, RFC-0011 |
-| **B.3 Time-aware delivery** | one RFC; a cold-half field and a ROS mapping | a retrofit into shipped subscriptions — and the deeper half (shared time base) is an ADR-0019 reversal at any date | RFC-0022, ADR-0023, `cpp/integrations/ros2/README.md` |
+| **B.3 Time-aware delivery** | one RFC; a cold-half field and a ROS mapping | a retrofit into shipped subscriptions — and the deeper half (shared time base) is an ADR-0019 reversal at any date | RFC-0022, ADR-0023, `cpp/platform/linux/ros2/README.md` |
 | **B.4 Formal wire grammar** | one descriptive grammar + a vector-corpus check | scales with the format, not the calendar — the least urgent | ADR-0048, reference 01/05, the vectors |
 
 Ranked by the now-versus-later asymmetry alone, the order to act is **B.2, B.1, B.3,

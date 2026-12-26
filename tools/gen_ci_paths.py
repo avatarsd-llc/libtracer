@@ -80,12 +80,11 @@ check, and none is changed by this script.
     core-ci does not now buy. Its own filter is narrow in the other direction -- four
     named ``cpp/core/`` files while the test links all of ``libtracer`` -- which is the
     ``quic.yml`` defect, not this one.
-  * ``quic.yml`` -- runs the FULL ctest with ``LIBTRACER_WITH_QUIC=ON``, so it does
-    compile the host suites, and its ``pull_request`` allowlist names individual
-    ``cpp/core/`` files with no ``cpp/integrations/**``. Same SHAPE, but not a coverage hole
-    for those suites: core-ci is their gate and quic.yml's run of them is incidental.
-    Its known residual -- an allowlist naming specific ``.cpp`` files while the QUIC
-    TUs also consume shared core headers -- is pre-existing and out of scope here.
+  * ``quic.yml`` -- builds and runs only the quic and webtransport modules' tests with
+    ``LIBTRACER_WITH_QUIC=ON``, so it is not the gate for the host suites. Its
+    ``pull_request`` allowlist names the two module folders whole (#3257) plus the shared
+    core headers their TUs consume, one by one; that residual is pre-existing and out of
+    scope here.
 
 Usage::
 
