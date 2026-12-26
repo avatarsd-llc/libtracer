@@ -100,6 +100,39 @@ class Shard(unittest.TestCase):
         self.assertEqual(got["trip"], ["/usr/bin/cmake", "--build", "/b", "--target", "x y"])
         self.assertEqual(got["old_style"], ["/b/tests/old_test", "arg"])
 
+    def rec(self, shard, tests, suite=("a", "b", "c"), sd="S", ad="A", ran=None):
+        return {"shard": shard, "shards": 2, "suite_digest": sd, "assignment_digest": ad,
+                "suite": list(suite), "tests": list(tests),
+                "ran": {"ctest": len(tests)} if ran is None else ran}
+
+    def test_verify_passes_a_partition(self):
+        self.assertEqual(ctest_shard.verify({"leg": [self.rec(1, ["a"]), self.rec(2, ["b", "c"])]}), [])
+
+    def test_verify_catches_a_test_in_no_shard(self):
+        bad = ctest_shard.verify({"leg": [self.rec(1, ["a"]), self.rec(2, ["b"])]})
+        self.assertTrue(any("in no shard ['c']" in b for b in bad), bad)
+
+    def test_verify_catches_a_doubled_test_and_different_plans(self):
+        bad = ctest_shard.verify({"leg": [self.rec(1, ["a", "b"]), self.rec(2, ["b", "c"], ad="B")]})
+        self.assertTrue(any("twice ['b']" in b for b in bad), bad)
+        self.assertTrue(any("different plans" in b for b in bad), bad)
+
+    def test_verify_catches_a_short_run_and_a_missing_shard(self):
+        bad = ctest_shard.verify({"leg": [self.rec(1, ["a"]), self.rec(2, ["b", "c"], ran={"ctest": 1})]})
+        self.assertTrue(any("ran 1 tests, planned 2" in b for b in bad), bad)
+        bad = ctest_shard.verify({"leg": [self.rec(2, ["b", "c"])]})
+        self.assertTrue(any("expected 1..2" in b for b in bad), bad)
+
+    def test_ran_reads_the_ctest_summary(self):
+        import json
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d)
+            (out / "plan.json").write_text(json.dumps(self.rec(1, ["a", "b"], ran={})))
+            (out / "log").write_text("...\n100% tests passed, 0 tests failed out of 2\n")
+            self.assertEqual(ctest_shard.ran(out, out / "log", "ctest"), 0)
+            self.assertEqual(json.loads((out / "plan.json").read_text())["ran"], {"ctest": 2})
+
     def test_regex_matches_exactly(self):
         rx = re.compile(ctest_shard.regex(["a", "x.y", "c+"]))
         self.assertTrue(rx.match("x.y") and rx.match("c+") and rx.match("a"))

@@ -290,18 +290,26 @@ name: core-ci
 # SHARDED SANITIZER LEGS (2026-12-25). The ASan+UBSan legs, the TSan legs and the
 # membarrier TSan leg compile far longer than they test (batch #3343: 19 of the membarrier
 # leg's 23 minutes were the build). Each runs as 2 shards: after configuring,
-# tools/ctest_shard.py reads the CMake file-api codemodel and `ctest --show-only`, keeps the
-# tests that share an executable or a fixture together, deals the groups over the shards by
-# compile cost, and the shard builds ONLY the targets its tests run, then `ctest -R` over its
-# own test names. Every shard computes the same plan from the same configure, so the shards
-# partition the suite (each prints the suite's digest, and a plan that loses or doubles a
-# test, or disagrees with `ctest -N`, fails); a test the planner cannot tie to an
-# executable runs in the last, catch-all shard, which then builds what it needs; config_binding and qsbr_epoch_wrap's
-# extra checks run in whichever shard holds them. Targets no test executes (the examples
-# that are compiled but not run) are not built under the sanitizers; the build-test legs
-# still build everything. Two shards of a leg run at once (max-parallel 2), which holds about
-# the one leg's tree that max-parallel 1 held before, and each shard keeps the leg's
-# BUILD_JOBS and compiler cache, so no job compiles wider or uses more memory than before.
+# tools/ctest_shard.py reads the CMake file-api codemodel and the CTestTestfile.cmake tree,
+# keeps the tests that share an executable or a fixture together, deals the groups over the
+# shards by compile cost, and the shard builds ONLY the targets its tests run, then
+# `ctest -R` over its own test names. A test the planner cannot tie to an executable runs in
+# the last, catch-all shard (which builds every target unless that test is a cmake or
+# compiler call). Within a shard, a plan that loses or doubles a test, or disagrees with
+# `ctest -N`, fails. ACROSS shards, which configure on different runners, nothing is
+# assumed: each shard uploads its plan (suite digest, digest of the whole assignment, its
+# list, and how many tests each ctest pass ran) and `shard-partition` fails the build-test
+# verdict unless every leg's shards agree on one plan, their lists partition the suite, and
+# every pass ran exactly its planned count. config_binding and qsbr_epoch_wrap's extra checks
+# run in whichever shard holds them. Targets no test executes (the examples that are
+# compiled but not run) are not built under the sanitizers; the build-test legs still build
+# everything. `-R` and not `--tests-from-file`: that needs CMake 3.29 and the hosts carry
+# 3.28; an alternation too large for ctest's regex matches nothing, and --no-tests=error and
+# shard-partition then fail it. Footprint: two shards of a leg run at once (max-parallel 2),
+# each about 55-60 % of the leg's tree (a build-all catch-all is a whole tree), so the
+# sanitizer and TSan jobs together can hold about 2.3 leg-trees where the old serial legs
+# held 2; builds are on disk (#2983). Each shard keeps the leg's BUILD_JOBS and compiler
+# cache, so no job compiles wider or uses more memory than before.
 #
 # DOCS-ONLY PULL REQUESTS (#2348). A changed `*.md` file never makes core-ci relevant
 # (nothing core-ci builds reads one), so a PR of docs/ and Markdown alone skips every
@@ -1810,13 +1818,24 @@ jobs:
           mapfile -t targets < "$RUNNER_TEMP/shard/targets"
           cmake --build cpp/core/build-asan --parallel "$BUILD_JOBS" ${targets[@]:+--target "${targets[@]}"}
           # ASLR can make ASan/TSan abort in this runner; pin it off.
-          setarch "$(uname -m)" -R ctest --test-dir cpp/core/build-asan --output-on-failure --no-tests=error -R "$(cat "$RUNNER_TEMP/shard/regex")"
+          set -o pipefail
+          setarch "$(uname -m)" -R ctest --test-dir cpp/core/build-asan --output-on-failure --no-tests=error -R "$(cat "$RUNNER_TEMP/shard/regex")" | tee "$RUNNER_TEMP/shard/ctest.log"
+          python3 tools/ctest_shard.py ran "$RUNNER_TEMP/shard" "$RUNNER_TEMP/shard/ctest.log" ctest
           # The binding this whole suite ran under, printed (the full run hides passing output).
           if grep -qx config_binding "$RUNNER_TEMP/shard/tests"; then
             setarch "$(uname -m)" -R ctest --test-dir cpp/core/build-asan -R '^config_binding$' -V
           fi
 
   # A host job on ci-local (header, HOST JOBS), for the same `setarch -R` reason.
+      - name: Upload this shard's plan for the partition check
+        # header, SHARDED SANITIZER LEGS: shard-partition proves the leg's shards together
+        # ran exactly the suite.
+        uses: actions/upload-artifact@v4
+        with:
+          name: shard-asan-${{ matrix.acl_full == 'ON' && 'wide' || matrix.lkv_slot }}-${{ matrix.shard }}
+          path: ${{ runner.temp }}/shard/plan.json
+          retention-days: 1
+          if-no-files-found: error
       - name: Compiler cache statistics (this job)
         # Hit rate of THIS job only (the stats log is per job). Absent on the hosted route.
         if: always() && env.CCACHE_DIR != ''
@@ -1963,7 +1982,9 @@ jobs:
           python3 tools/ctest_shard.py plan cpp/core/build-tsan "${{ matrix.shard }}" "${{ matrix.shards }}" "$RUNNER_TEMP/shard"
           mapfile -t targets < "$RUNNER_TEMP/shard/targets"
           cmake --build cpp/core/build-tsan --parallel "$BUILD_JOBS" ${targets[@]:+--target "${targets[@]}"}
-          setarch "$(uname -m)" -R ctest --test-dir cpp/core/build-tsan --output-on-failure --no-tests=error -R "$(cat "$RUNNER_TEMP/shard/regex")"
+          set -o pipefail
+          setarch "$(uname -m)" -R ctest --test-dir cpp/core/build-tsan --output-on-failure --no-tests=error -R "$(cat "$RUNNER_TEMP/shard/regex")" | tee "$RUNNER_TEMP/shard/ctest.log"
+          python3 tools/ctest_shard.py ran "$RUNNER_TEMP/shard" "$RUNNER_TEMP/shard/ctest.log" ctest
           # The binding this whole suite ran under, printed (the full run hides passing output).
           if grep -qx config_binding "$RUNNER_TEMP/shard/tests"; then
             setarch "$(uname -m)" -R ctest --test-dir cpp/core/build-tsan -R '^config_binding$' -V
@@ -1974,6 +1995,15 @@ jobs:
   # target (#2127). This leg binds cpp/core/tests/presets/reclaim-qsbr-membarrier and sets
   # LT_EXPECT_MEMBARRIER=1, so a runner that refuses membarrier(2) fails the leg loudly.
   # Its last steps run the same build again with membarrier refused, for the fenced fallback.
+      - name: Upload this shard's plan for the partition check
+        # header, SHARDED SANITIZER LEGS: shard-partition proves the leg's shards together
+        # ran exactly the suite.
+        uses: actions/upload-artifact@v4
+        with:
+          name: shard-tsan-${{ matrix.acl_full == 'ON' && 'wide' || matrix.lkv_slot }}-${{ matrix.shard }}
+          path: ${{ runner.temp }}/shard/plan.json
+          retention-days: 1
+          if-no-files-found: error
       - name: Compiler cache statistics (this job)
         # Hit rate of THIS job only (the stats log is per job). Absent on the hosted route.
         if: always() && env.CCACHE_DIR != ''
@@ -2232,7 +2262,9 @@ jobs:
           python3 tools/ctest_shard.py plan cpp/core/build-tsan-membarrier "${{ matrix.shard }}" "${{ matrix.shards }}" "$RUNNER_TEMP/shard"
           mapfile -t targets < "$RUNNER_TEMP/shard/targets"
           cmake --build cpp/core/build-tsan-membarrier --parallel "$BUILD_JOBS" ${targets[@]:+--target "${targets[@]}"}
-          setarch "$(uname -m)" -R ctest --test-dir cpp/core/build-tsan-membarrier --output-on-failure --no-tests=error -R "$(cat "$RUNNER_TEMP/shard/regex")"
+          set -o pipefail
+          setarch "$(uname -m)" -R ctest --test-dir cpp/core/build-tsan-membarrier --output-on-failure --no-tests=error -R "$(cat "$RUNNER_TEMP/shard/regex")" | tee "$RUNNER_TEMP/shard/ctest.log"
+          python3 tools/ctest_shard.py ran "$RUNNER_TEMP/shard" "$RUNNER_TEMP/shard/ctest.log" ctest
       # The fenced fallback (#2121), on the SAME build (CI time audit, 2026-11-01:
       # this was qsbr-fenced.yml, a second TSan build with identical flags). A Linux runner
       # always accepts the membarrier registration, so the run above only takes the plain
@@ -2254,8 +2286,10 @@ jobs:
           LIBTRACER_VCAN_NS: ${{ runner.environment == 'self-hosted' && 'required' || 'fallback' }}
           LT_EXPECT_MEMBARRIER: refused
         run: |
+          set -o pipefail
           "$RUNNER_TEMP/refuse_membarrier" setarch "$(uname -m)" -R \
-            ctest --test-dir cpp/core/build-tsan-membarrier --output-on-failure --no-tests=error -R "$(cat "$RUNNER_TEMP/shard/regex")"
+            ctest --test-dir cpp/core/build-tsan-membarrier --output-on-failure --no-tests=error -R "$(cat "$RUNNER_TEMP/shard/regex")" | tee "$RUNNER_TEMP/shard/ctest-refused.log"
+          python3 tools/ctest_shard.py ran "$RUNNER_TEMP/shard" "$RUNNER_TEMP/shard/ctest-refused.log" ctest-membarrier-refused
       - name: The fenced entry was the one taken
         env:
           LT_EXPECT_MEMBARRIER: refused
@@ -2279,6 +2313,15 @@ jobs:
   # + link libtracer::libtracer + include a public header + call a compiled symbol.
   # Catches broken install rules, a malformed package config, or a missing exported
   # target before they reach a consumer.
+      - name: Upload this shard's plan for the partition check
+        # header, SHARDED SANITIZER LEGS: shard-partition proves the leg's shards together
+        # ran exactly the suite.
+        uses: actions/upload-artifact@v4
+        with:
+          name: shard-tsan-membarrier-${{ matrix.shard }}
+          path: ${{ runner.temp }}/shard/plan.json
+          retention-days: 1
+          if-no-files-found: error
       - name: Compiler cache statistics (this job)
         # Hit rate of THIS job only (the stats log is per job). Absent on the hosted route.
         if: always() && env.CCACHE_DIR != ''
@@ -2786,12 +2829,51 @@ jobs:
   #   * no relevant change: every job must be `skipped`.
   # Anything else (failure, cancelled, an unexpected skip or run) is red. Hosted, like
   # `changes`: it builds nothing and reads only the `needs` context.
+  # The cross-shard half of the zero-unrun rule (header, SHARDED SANITIZER LEGS). Each shard
+  # configures on its own runner, so "every shard computed the same plan" is CHECKED here,
+  # not assumed: per leg, the shards must report one suite digest and one assignment digest,
+  # their test lists must be disjoint and cover the suite, and every recorded ctest pass must
+  # have run exactly its shard's planned count. Runs whatever the legs' verdicts (a red leg
+  # is already red; a missing plan fails here too), and the build-test verdict needs it.
+  shard-partition:
+    needs: [changes, sanitizers, tsan, tsan-membarrier]
+    if: >-
+      !cancelled() &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
+      (needs.changes.outputs.relevant == 'true' && needs.changes.outputs.full == 'true')
+    runs-on: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","ci-local"]') || 'ubuntu-24.04' }}
+    container:
+      image: ghcr.io/avatarsd-llc/libtracer-ci:noble-c24fa6268d1d
+      options: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '--memory 10g --cgroup-parent=runners-ci.slice' || '--memory 10g' }}
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash -e {0}
+    steps:
+      - name: Check the runner workspace has room
+        # FIRST, before checkout (#2343). Gated by tools/check_ci_workspace_cleanup.py.
+        run: set -- "$GITHUB_WORKSPACE"; [ -z "${CI_BUILD_ON_DISK:-}" ] || { d=$HOME; [ ! -d /ci-build ] || d=/ci-build; set -- "$@" "$d"; }; n=0; for d in "$@"; do while a=$(df -Pk "$d" | awk 'NR==2 {print $4}'); [ "${a:-0}" -lt 4194304 ]; do n=$((n+1)); [ "$n" -le 40 ] || { echo "::error::runner space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB) after 20 min of waiting; clean the runner, this is not a test failure"; exit 1; }; echo "::notice::runner space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB); waiting 30 s for space, attempt $n of 40"; sleep 30; done; done
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Download every shard's plan
+        uses: actions/download-artifact@v4
+        with:
+          pattern: shard-*
+          path: ${{ runner.temp }}/shards
+      - name: The shards of every leg ran exactly the suite, each test once
+        run: python3 tools/ctest_shard.py verify "$RUNNER_TEMP/shards"
+      - name: Clean this job's workspace off the host runner
+        # LAST, on every outcome (#2343). Gated by tools/check_ci_workspace_cleanup.py.
+        if: always()
+        run: w="${GITHUB_WORKSPACE%/}"; w="${w:?}"; t="${RUNNER_TEMP:?}"; r=0; if [ "$(id -u)" != 0 ] && [ "$RUNNER_ENVIRONMENT" = self-hosted ]; then docker run --rm -v "$w/..:/w" -v "$t:/t" ghcr.io/avatarsd-llc/libtracer-ci:noble-c24fa6268d1d sh -c 'read -r a h b </proc/self/uid_map; [ "$h" = 0 ] || set -- 0:0; chown -R "$1" /w /t' sh "$(id -u):$(id -g)" || r=1; fi; find "$w/.." -mindepth 1 -maxdepth 1 ! -path "$w/../${w##*/}" -exec rm -rf {} + || r=1; find "$w" -mindepth 1 -maxdepth 1 -exec rm -rf {} + || r=1; find "$t" -mindepth 1 -maxdepth 1 ! -name '_*' -exec rm -rf {} + || r=1; chown -R "$(stat -c '%u:%g' "$w/..")" "$t" || r=1; [ "$r" = 0 ] || echo "::warning::this job left files in the runner workspace; the next job's free-space check names a full disk"
+
   build-test-required:
     name: build-test
     if: >-
       (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
       (always())
-    needs: [changes, build-test, build-test-variants, build-test-minimal-set, build-test-closed-modules, build-test-bus-closed, build-test-self-heal-closed, build-test-gcc15, build-test-noise, sanitizers, tsan, tsan-membarrier, install-consume, bench-compile, census-gate, ci-paths, format, doxygen-gate]
+    needs: [changes, build-test, build-test-variants, build-test-minimal-set, build-test-closed-modules, build-test-bus-closed, build-test-self-heal-closed, build-test-gcc15, build-test-noise, sanitizers, tsan, tsan-membarrier, install-consume, bench-compile, census-gate, ci-paths, format, doxygen-gate, shard-partition]
     runs-on: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","ci-local"]') || 'ubuntu-24.04' }}
     container:
       image: ghcr.io/avatarsd-llc/libtracer-ci:noble-c24fa6268d1d
