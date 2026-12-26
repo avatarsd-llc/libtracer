@@ -5,7 +5,7 @@
  * SPDX-License-Identifier: Apache-2.0
  * SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
  *
- * A vendor accelerator backend lives in the `cpp/backends/` tier, not in core (docs/adr/0024
+ * A vendor accelerator backend is a platform module (linux `cuda`), not in core (docs/adr/0024
  * Amendment 1). It plugs in by registering the pair `{its mem_backend_t, its device
  * byte-move}` here, exactly as an out-of-tree transport registers `{kind, factory}` with
  * `transport_vertex_t::register_transport_type` (docs/adr/0043 §1) — core holds the seam

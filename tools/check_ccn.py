@@ -5,7 +5,8 @@
 plus the agent-doc length cap (#1790).
 
 Every function in ``cpp/core/include``, ``cpp/core/src``, the same two folders of
-every link module under ``cpp/links`` (#3252, #3254) and every folder of ``cpp/platform`` (#3253) is measured with ``lizard`` at the
+every link module under ``cpp/links`` (#3252, #3254) and of every linux platform module (#3257),
+and every folder of ``cpp/platform/blocks`` and the linux platform's own header (#3253) is measured with ``lizard`` at the
 pinned version below (CCN counting changes between lizard releases, so a different
 version is refused rather than compared).
 
@@ -57,9 +58,12 @@ AGENT_DOC_MAX_LINES = 100
 AGENT_DOCS = ("CLAUDE.md", "CONTEXT.md")
 # Each link module's headers and sources (#3252, #3254), and not its tests, as for core.
 LINK_MODULES = ("common", "tcp", "udp", "http", "ws", "can", "noise")
+# The linux platform's own modules (#3257), the same way.
+LINUX_MODULES = ("quic", "webtransport", "ros2", "cuda")
 SCAN_ROOTS = ("cpp/core/include", "cpp/core/src",
               *(f"cpp/links/{m}/{part}" for m in LINK_MODULES for part in ("include", "src")),
-              "cpp/platform")
+              "cpp/platform/blocks", "cpp/platform/linux/include",
+              *(f"cpp/platform/linux/{m}/{part}" for m in LINUX_MODULES for part in ("include", "src")))
 SUFFIXES = (".h", ".hpp", ".c", ".cc", ".cpp")
 # Generated, vendored and third-party code. None lives under SCAN_ROOTS today; the
 # patterns keep it out if some ever does.

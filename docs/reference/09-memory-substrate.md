@@ -588,7 +588,7 @@ Whether a conforming receiver **must** narrow the second of those to a resource 
 
 ## Backend catalog
 
-Each entry: module-set membership, what it wraps, allocation supported, footprint, when to use, when to avoid. Membership in the v1 module set is a statement about the module *set* ([10-module-catalog.md](10-module-catalog.md)), not about what any one implementation has built. The reference implementation provides `mem_heap`, `mem_pool` (a fixed-slot pool plus a synchronized composition of it) and `mem_borrowed` in `cpp/core/`, plus `mem_cuda` as a `cpp/backends/` tier module (core keeps the substrate *interfaces*; a vendor device backend registers itself through `tr::mem::register_device_backend`); the remaining entries describe the substrate shape a backend for that category has to honor. Footprint figures are order-of-magnitude sizing budgets for a porter, not bench measurements.
+Each entry: module-set membership, what it wraps, allocation supported, footprint, when to use, when to avoid. Membership in the v1 module set is a statement about the module *set* ([10-module-catalog.md](10-module-catalog.md)), not about what any one implementation has built. The reference implementation provides `mem_heap`, `mem_pool` (a fixed-slot pool plus a synchronized composition of it) and `mem_borrowed` in `cpp/core/`, plus `mem_cuda` as a module of the linux platform (`cpp/platform/linux/cuda/`) (core keeps the substrate *interfaces*; a vendor device backend registers itself through `tr::mem::register_device_backend`); the remaining entries describe the substrate shape a backend for that category has to honor. Footprint figures are order-of-magnitude sizing budgets for a porter, not bench measurements.
 
 ### `mem_heap`
 
@@ -680,7 +680,7 @@ Each entry: module-set membership, what it wraps, allocation supported, footprin
 
 ### `mem_cuda`
 
-- **Module set**: v1, opt-in — and **out of core**: a tier module under `cpp/backends/cuda/` with its own CMake project ([ADR-0024 Amendment 1](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0024-mem-cuda-gpu-backend-heterogeneous-rope.md)). Core holds the substrate *interface* and a registration seam; the vendor specifics live in the tier.
+- **Module set**: v1, opt-in — and **out of core**: a module of the linux platform under `cpp/platform/linux/cuda/` with its own CMake project ([ADR-0024 Amendment 1](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0024-mem-cuda-gpu-backend-heterogeneous-rope.md)). Core holds the substrate *interface* and a registration seam; the vendor specifics live in the tier.
 - **Wraps**: CUDA device memory (`cudaMalloc` / `cudaFree`). The segment reports `DEVICE` space, so the codec must never CPU-dereference it; a device segment backs a VALUE payload inside a heterogeneous host+device rope ([ADR-0024 — the `mem_cuda` GPU backend](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0024-mem-cuda-gpu-backend-heterogeneous-rope.md)).
 - **Byte-move**: registered, not built in. It calls `tr::mem::register_device_backend(cuda_backend(), &cuda_transfer)`, and `tr::mem::transfer` routes that backend's `DEVICE` segments to that hook. A device backend nobody registered gets a clean `false` — the same refusal every unrecognized device segment has always got.
 - **Allocation**: yes.
