@@ -338,65 +338,28 @@ endforeach()
 # `using lkv_slot_t = ...;` in that fragment. Their one-release CMake options
 # (-DLIBTRACER_ACL_FULL, -DLIBTRACER_LKV_SLOT) were removed in #1722 and are refused above.
 
-# The GPU device backend used to be an option HERE, compiled into libtracer itself with a
-# PUBLIC `-DLIBTRACER_WITH_CUDA` every consumer TU then carried. It is now a tier module —
-# `cpp/backends/cuda/`, its own CMake project that consumes this one (#1381, docs/adr/0024
-# Amendment 1) — and it plugs in through `tr::mem::register_device_backend` exactly as an
-# out-of-tree transport plugs in through `register_transport_type`. Nothing in core names it,
-# which is why there is no option to find here.
-
-# libtracer_quic — the QUIC transport MODULE (docs/adr/0043 Phase A), a SEPARATE
-# library target: a host that talks QUIC links libtracer_quic; a host that
-# doesn't simply never compiles these sources — no feature #ifdefs, no compile
-# definitions, nothing in libtracer itself references msquic. The module extends
-# the transport catalog through the existing register_transport_type seam
-# (quic_transport_factory), so transport_vertex stays closed for modification.
-# ADR-0043 Phase B adds webtransport_transport_t to the SAME target (one msquic
-# investment serves both — QUIC is the substrate WebTransport requires): the
-# WebTransport-over-HTTP/3 endpoint with its module-private minimal H3/QPACK
-# layer (src/wt_h3.hpp — never installed, never referenced by core).
-# LIBTRACER_WITH_QUIC only controls whether the target is CONFIGURED (msquic
-# must be installed to build it; the dedicated quic CI job builds msquic from
-# source). Lookup is find-first: the msquic CMake package config if installed,
-# else a plain header+library search (point CMAKE_PREFIX_PATH at an msquic
-# install prefix).
-option(LIBTRACER_WITH_QUIC "Configure the libtracer_quic transport module (needs msquic)" OFF)
+# The platform's own modules (#3257): QUIC and WebTransport, on msquic, are modules of the linux
+# platform, each a folder under cpp/platform/linux/ and a target `libtracer_<module>`, and never
+# part of `libtracer` itself. LIBTRACER_WITH_QUIC configures both (msquic must be installed; the
+# quic CI job builds it from source). A platform that does not carry them refuses the option at
+# configure time, naming the module. The ROS 2 package and the GPU backend are the platform's
+# too, each its own CMake project that consumes this one (cpp/platform/linux/ros2, .../cuda).
+option(LIBTRACER_WITH_QUIC "Configure the quic and webtransport modules (need msquic)" OFF)
 if(LIBTRACER_WITH_QUIC)
-    find_package(msquic CONFIG QUIET)
-    if(NOT TARGET msquic)
-        find_library(MSQUIC_LIBRARY NAMES msquic)
-        if(NOT MSQUIC_LIBRARY)
-            message(FATAL_ERROR "LIBTRACER_WITH_QUIC=ON but msquic was not found. "
-                "Install msquic (https://github.com/microsoft/msquic) and/or set "
-                "CMAKE_PREFIX_PATH to its install prefix.")
-        endif()
-        add_library(msquic SHARED IMPORTED)
-        set_target_properties(msquic PROPERTIES IMPORTED_LOCATION "${MSQUIC_LIBRARY}")
-    endif()
-    # msquic's exported target (as of v2.4) carries no include-dir usage
-    # requirement — locate msquic.h ourselves and attach it (PUBLIC: consumers
-    # like quic_test include msquic.h directly for their raw test client).
-    find_path(MSQUIC_INCLUDE_DIR msquic.h)
-    if(NOT MSQUIC_INCLUDE_DIR)
-        message(FATAL_ERROR "msquic.h not found — set CMAKE_PREFIX_PATH to the msquic install prefix.")
-    endif()
-    add_library(libtracer_quic STATIC ${LIBTRACER_SOURCES_QUIC})
-    target_include_directories(libtracer_quic PUBLIC "${MSQUIC_INCLUDE_DIR}")
-    target_link_libraries(libtracer_quic PUBLIC libtracer msquic)
-    if(MSVC)
-        target_compile_options(libtracer_quic PRIVATE /W4 /we4062)
-    else()
-        target_compile_options(libtracer_quic PRIVATE -Wall -Wextra -Werror=switch)
-    endif()
+    libtracer_require_modules(LIBTRACER_WITH_QUIC quic webtransport)
+    foreach(_libtracer_module quic webtransport)
+        add_subdirectory(${LIBTRACER_PLATFORM_DIR}/${_libtracer_module}
+                         ${CMAKE_CURRENT_BINARY_DIR}/platform_${_libtracer_module})
+    endforeach()
 endif()
 
 # Install / export: make libtracer consumable with `find_package(libtracer)` and
 # `target_link_libraries(app PRIVATE libtracer::libtracer)` — the release-hardening
 # packaging seam (before this, a downstream could only source-vendor the tree).
-# Scope: the default-build core static library only. The optional libtracer_quic
-# module is intentionally NOT part of the installed package yet — it links an
+# Scope: the default-build module targets. The optional quic and webtransport
+# modules are intentionally NOT part of the installed package yet — they link an
 # imported msquic target whose provenance (CMake package vs. bare library search)
-# can't be faithfully reconstructed in an exported config; packaging it cleanly is
+# can't be faithfully reconstructed in an exported config; packaging them cleanly is
 # its own follow-up. Gated on LIBTRACER_INSTALL (default: only when top-level), so
 # an embedding parent (cpp/bench/, esp-idf) that add_subdirectory()s core never
 # inherits install rules it didn't ask for.
@@ -447,9 +410,9 @@ if(LIBTRACER_INSTALL)
         DESTINATION ${LIBTRACER_CMAKE_CONFIG_DIR})
 
     # Dependencies the exported config must re-find. Threads is unconditional; the other is the
-    # Noise module's crypto library, when it is an imported target (links/noise). With the GPU
-    # backend moved to the `cpp/backends/` tier (#1381) core's export carries no vendor usage
-    # requirement to reconstruct — the tier links its own toolkit.
+    # Noise module's crypto library, when it is an imported target (links/noise). The GPU backend
+    # is its own project under cpp/platform/linux/cuda, so core's export carries no vendor usage
+    # requirement to reconstruct: that project links its own toolkit.
     set(LIBTRACER_PACKAGE_DEPENDENCIES "find_dependency(Threads)\n${LIBTRACER_NOISE_PACKAGE_DEPENDENCY}")
 
     configure_package_config_file(
@@ -519,6 +482,14 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR
     list(TRANSFORM LIBTRACER_LINKS_INCLUDE_DIRS PREPEND "-I"
          OUTPUT_VARIABLE _lt_links_include_flags)
     list(JOIN _lt_links_include_flags "|" LT_LINKS_FLAGS)
+    # The quic and webtransport modules' include folders (#3257), on a platform that carries them,
+    # for the header-only checks that run whether or not LIBTRACER_WITH_QUIC builds them.
+    set(LT_MODULE_FLAGS "")
+    get_property(_lt_platform_modules GLOBAL PROPERTY LIBTRACER_PLATFORM_MODULES)
+    if("quic" IN_LIST _lt_platform_modules)
+        set(LT_MODULE_FLAGS
+            "-I${LIBTRACER_PLATFORM_DIR}/quic/include|-I${LIBTRACER_PLATFORM_DIR}/webtransport/include")
+    endif()
     add_subdirectory(tests)
     # The links/common module's own tests (#3252), beside its sources, and each link module's
     # (#3254) whose target this build makes. Each declares its tests against its module's target
@@ -528,6 +499,13 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR
         if(TARGET libtracer_${_libtracer_module})
             add_subdirectory(${LIBTRACER_LINKS_DIR}/${_libtracer_module}/tests
                              ${CMAKE_CURRENT_BINARY_DIR}/links_${_libtracer_module}_tests)
+        endif()
+    endforeach()
+    # The platform's own modules' tests (#3257), likewise, for each this build configures.
+    foreach(_libtracer_module quic webtransport)
+        if(TARGET libtracer_${_libtracer_module})
+            add_subdirectory(${LIBTRACER_PLATFORM_DIR}/${_libtracer_module}/tests
+                             ${CMAKE_CURRENT_BINARY_DIR}/platform_${_libtracer_module}_tests)
         endif()
     endforeach()
     # The seam contract suite (#3253), run on the selected platform.

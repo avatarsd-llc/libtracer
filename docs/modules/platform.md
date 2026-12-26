@@ -50,6 +50,20 @@ the `epoll` wait and the static thread a host-side link runs on, and, when a soc
 the socket endpoint and the socket write. The bus driver compiles into the CAN link
 (`libtracer_can`), the one module that names it.
 
+### The linux platform's own modules
+
+Four modules exist only on linux and live in its folder, each its own target or project:
+
+| Module | Folder | Built by |
+| --- | --- | --- |
+| `quic` | `cpp/platform/linux/quic/` | `LIBTRACER_WITH_QUIC` (`libtracer_quic`, needs msquic) |
+| `webtransport` | `cpp/platform/linux/webtransport/` | `LIBTRACER_WITH_QUIC` (`libtracer_webtransport`, on quic) |
+| `ros2` | `cpp/platform/linux/ros2/` | its own ament package (`rmw_tracer`) over core |
+| `cuda` | `cpp/platform/linux/cuda/` | its own CMake project (`libtracer_cuda`) over core |
+
+None of them is selectable for a microcontroller platform: an option or project that selects one
+on a platform that does not carry it fails the configure, naming the module.
+
 ## Selecting a platform
 
 ```sh
@@ -61,6 +75,12 @@ provide fails the configure with a message naming the seam, for example:
 
 ```text
 libtracer: LIBTRACER_TRANSPORT_CAN needs the `bus` seam, which platform 'x' does not provide
+```
+
+A platform-only module selected on a platform that does not carry it fails the same way:
+
+```text
+libtracer: LIBTRACER_WITH_QUIC selects the `quic` module, which platform 'x' does not carry
 ```
 
 ## The seam contract suite

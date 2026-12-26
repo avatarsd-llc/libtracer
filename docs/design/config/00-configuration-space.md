@@ -105,12 +105,12 @@ full node.
 | `LIBTRACER_TRANSPORT_HTTP` | `http_server_t` (`libtracer_http`) | compiled with the WebSocket halves | the WebSocket module, which needs it |
 | `LIBTRACER_TRANSPORT_WS` | `transport_ws_*` (`libtracer_ws`) | `CONFIG_LIBTRACER_WS_CLIENT` and `CONFIG_LIBTRACER_WS_SERVER`, one per half (see below) | — |
 | `LIBTRACER_TRANSPORT_CAN` | `transport_can` + its platform link (`libtracer_can`) | `CONFIG_LIBTRACER_TRANSPORT_CAN` | — |
-| `LIBTRACER_WITH_QUIC` | `libtracer_quic` (needs msquic) | none | off by default |
+| `LIBTRACER_WITH_QUIC` | `libtracer_quic` + `libtracer_webtransport`, linux platform modules (need msquic) | none | off by default |
 
-`LIBTRACER_WITH_CUDA` is **gone** (#1381): the GPU backend is a tier module with its own CMake
-project, `cpp/backends/cuda/`, so "do I want it" is answered by whether you configure that directory
-and link `libtracer_cuda` — not by a core option, and not by a compile definition that used to
-reach every consumer TU of a CUDA-enabled build. It plugs into core through
+`LIBTRACER_WITH_CUDA` is **gone** (#1381): the GPU backend is a linux platform module with its
+own CMake project, `cpp/platform/linux/cuda/`, so "do I want it" is answered by whether you
+configure that directory and link `libtracer_cuda` — not by a core option, and not by a compile
+definition that used to reach every consumer TU of a CUDA-enabled build. It plugs into core through
 `tr::mem::register_device_backend`, the memory layer's mirror of `register_transport_type`.
 
 The always-compiled core is the L2/L3 wire codec, the L0/L1 substrate, `path`, and the L4

@@ -40,22 +40,18 @@ Import("env", "pio_lib_builder")  # noqa: F821  (injected by PlatformIO/SCons at
 # them. Precedence verified against the pinned platformio==6.1.18 the CI job
 # installs; bumping that pin is the act that re-validates this assumption.
 #
-# This is the portable baseline every platform gets: the whole core minus the TUs that need
-# host-only stacks (msquic, libwebtransport). The link modules (#3254) live in cpp/links and
-# compile in the LINK MODULES section below, and the platform adapters (sockets, waits, the bus)
-# live in cpp/platform/blocks (#3253) and compile in the PLATFORM BLOCKS section below. The GPU
-# backend needs no entry since #1381 — it is a `cpp/backends/` tier module and this
-# package only exports `cpp/core/`, so there is nothing to filter out.
+# This is the portable baseline every platform gets: the whole core. The link modules (#3254)
+# live in cpp/links and compile in the LINK MODULES section below, and the platform adapters
+# (sockets, waits, the bus) live in cpp/platform/blocks (#3253) and compile in the PLATFORM
+# BLOCKS section below. The linux platform's own modules (QUIC and WebTransport on msquic, ROS 2,
+# the GPU backend) live in cpp/platform/linux (#3257), which this package never compiles, so
+# there is nothing to filter out.
 #
 # The DENY_* lists below are held to core's one source list
 # (cpp/core/cmake/libtracer_sources.cmake, #1702) by tools/check_source_list.py: each one must
 # name exactly the files of the source groups it stands for, so a core source added,
 # removed or regrouped there without the matching edit here fails CI. Keep them literal
 # lists of file names; the check reads them without running this script.
-DENY_BASELINE = [  # LIBTRACER_SOURCES_QUIC
-    "transport_quic.cpp",
-    "transport_webtransport.cpp",
-]
 DENY_WITHOUT_BUS_LINKS = [  # LIBTRACER_SOURCES_TRANSPORT_CAN + LIBTRACER_SOURCES_SOCKETCAN_STUB
     "transport_can.cpp",
     "socketcan_link_stub.cpp",
@@ -76,7 +72,7 @@ def _deny(names):
     return [f"-<{name}>" for name in names]
 
 
-env.Replace(SRC_FILTER=["+<*>"] + _deny(DENY_BASELINE))  # noqa: F821
+env.Replace(SRC_FILTER=["+<*>"])  # noqa: F821
 
 # The two LINK MODULES (#1670): the ADR-0044 bus tier and the RFC-0014 S5 liveness engine.
 # Both are OFF by default since v0.17.0 — `default_config_t::kBusLinks` and `kSelfHealLinks`

@@ -22,7 +22,7 @@ sequencing, priority and ownership of the work live in the issue tracker.
 ROS 2 is layered `rclcpp`/`rclpy` → `rcl` → **`rmw`** (the ROS MiddleWare abstraction) → a
 concrete middleware. libtracer's binding is pinned at the `rmw` seam:
 **`rmw_tracer`**, an ament package under
-[`cpp/integrations/ros2/`](https://github.com/avatarsd-llc/libtracer/tree/main/cpp/integrations/ros2)
+[`cpp/platform/linux/ros2/`](https://github.com/avatarsd-llc/libtracer/tree/main/cpp/platform/linux/ros2)
 selected with `RMW_IMPLEMENTATION=rmw_tracer`, so an existing ROS 2 node runs over a
 libtracer graph with no node code changes
 ([ADR-0023](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0023-ros2-binding-via-rmw-tracer.md)).
@@ -59,7 +59,7 @@ Phase B); the `rmw_tracer` half is what remains under it.
 ## What maps one-for-one
 
 The mapping below is ADR-0023's, as narrowed by the errata it carries and by
-[`cpp/integrations/ros2/README.md`](https://github.com/avatarsd-llc/libtracer/blob/main/cpp/integrations/ros2/README.md),
+[`cpp/platform/linux/ros2/README.md`](https://github.com/avatarsd-llc/libtracer/blob/main/cpp/platform/linux/ros2/README.md),
 which is the checklist of record for the implementation.
 
 | ROS 2 (`rmw`) | libtracer | Built? |
@@ -320,11 +320,11 @@ The whole package, as of this writing:
 
 | Path | What it is |
 | --- | --- |
-| [`cpp/integrations/ros2/package.xml`](https://github.com/avatarsd-llc/libtracer/blob/main/cpp/integrations/ros2/package.xml), [`CMakeLists.txt`](https://github.com/avatarsd-llc/libtracer/blob/main/cpp/integrations/ros2/CMakeLists.txt) | the ament package — built with `colcon`, **not** by `cpp/core/`'s CMake or `ctest` |
-| [`cpp/integrations/ros2/src/rmw_tracer/identity.c`](https://github.com/avatarsd-llc/libtracer/blob/main/cpp/integrations/ros2/src/rmw_tracer/identity.c) | the only real translation unit: `rmw_get_implementation_identifier` and `rmw_get_serialization_format` |
+| [`cpp/platform/linux/ros2/package.xml`](https://github.com/avatarsd-llc/libtracer/blob/main/cpp/platform/linux/ros2/package.xml), [`CMakeLists.txt`](https://github.com/avatarsd-llc/libtracer/blob/main/cpp/platform/linux/ros2/CMakeLists.txt) | the ament package — built with `colcon`, **not** by `cpp/core/`'s CMake or `ctest` |
+| [`cpp/platform/linux/ros2/src/rmw_tracer/identity.c`](https://github.com/avatarsd-llc/libtracer/blob/main/cpp/platform/linux/ros2/src/rmw_tracer/identity.c) | the only real translation unit: `rmw_get_implementation_identifier` and `rmw_get_serialization_format` |
 | [`tools/build-ros.sh`](https://github.com/avatarsd-llc/libtracer/blob/main/tools/build-ros.sh) | build-verify in `ros:jazzy` — libtracer, the ament package and the ROS `rmw` headers compile and link together |
-| [`cpp/integrations/ros2/README.md`](https://github.com/avatarsd-llc/libtracer/blob/main/cpp/integrations/ros2/README.md) | the concept mapping, the QoS carriers and the phased entry-point checklist — the record of implementation intent |
-| [`cpp/integrations/ros2/CHANGELOG.md`](https://github.com/avatarsd-llc/libtracer/blob/main/cpp/integrations/ros2/CHANGELOG.md) | the package's public-API log |
+| [`cpp/platform/linux/ros2/README.md`](https://github.com/avatarsd-llc/libtracer/blob/main/cpp/platform/linux/ros2/README.md) | the concept mapping, the QoS carriers and the phased entry-point checklist — the record of implementation intent |
+| [`cpp/platform/linux/ros2/CHANGELOG.md`](https://github.com/avatarsd-llc/libtracer/blob/main/cpp/platform/linux/ros2/CHANGELOG.md) | the package's public-API log |
 
 Three properties of that list matter more than its contents:
 
@@ -333,14 +333,14 @@ Three properties of that list matter more than its contents:
   (ADR-0023 §Consequences). Nothing about `rmw_tracer` is gated on a pull request.
 - **The package is not published.** It ships to no registry, `tools/sync-version.py`
   deliberately does not stamp it, and its `package.xml` reads `0.0.0` on purpose
-  (`cpp/integrations/ros2/CHANGELOG.md`).
+  (`cpp/platform/linux/ros2/CHANGELOG.md`).
 - **The project says so everywhere it lists implementations.** The root README and
   [the capability matrix](../capability-matrix.md) both record the ROS 2 binding as an early
   stub, not as a supported target.
 
 ### The work ahead
 
-The full RMW C ABI is roughly 198 entry points. `cpp/integrations/ros2/README.md` stages them so
+The full RMW C ABI is roughly 198 entry points. `cpp/platform/linux/ros2/README.md` stages them so
 that each milestone is `colcon`-built and loadable, with every unimplemented function returning
 `RMW_RET_UNSUPPORTED` so the library always links. That README is the checklist of record —
 per-phase translation unit lists live there, not here, so they cannot drift apart.
@@ -430,7 +430,7 @@ browser-facing half is landed and its `rmw_tracer` half is not, which is what ke
   against ROS 2, DDS, MQTT and Zenoh.
 - [13-network-formation.md](13-network-formation.md) — the discover / delegate / create / bind
   / depart sequence a ROS node's subscriptions would ride.
-- [`cpp/integrations/ros2/README.md`](https://github.com/avatarsd-llc/libtracer/blob/main/cpp/integrations/ros2/README.md)
+- [`cpp/platform/linux/ros2/README.md`](https://github.com/avatarsd-llc/libtracer/blob/main/cpp/platform/linux/ros2/README.md)
   — the implementation checklist of record.
 - [ADR-0023](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0023-ros2-binding-via-rmw-tracer.md),
   [ADR-0025](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0025-rmw-tracer-end-to-end-zero-copy-rcl-over-rdma.md),
@@ -446,9 +446,9 @@ browser-facing half is landed and its `rmw_tracer` half is not, which is what ke
   the research note's interface sketch. **That surface no longer exists.** RFC-0022 deleted
   `settings_t` outright and removed the `:settings.<knob>` write surface; a write to any of those
   names answers `SCHEMA_NOT_FOUND`. The correction is recorded in ADR-0023's two errata (2026-08-01
-  and 2026-08-03), in `cpp/integrations/ros2/README.md` §QoS (the 2026-08-04 retraction), and in the
-  research note's second admonition. **Nothing shipped against the old mapping** — `qos.c` was never
-  written.
+  and 2026-08-03), in `cpp/platform/linux/ros2/README.md` §QoS (the 2026-08-04 retraction), and
+  in the research note's second admonition. **Nothing shipped against the old mapping** — `qos.c`
+  was never written.
 - It was already the effective state for `deadline`: the deleted `deadline_ns` knob was inert:
   writable, readable, visible in `:schema`, and honoured by nothing (RFC-0022 §2).
 :::

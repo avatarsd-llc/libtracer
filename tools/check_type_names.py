@@ -9,7 +9,7 @@ convention from the code it reads. Ten public types had drifted off it before #1
 renamed them; this gate keeps the next one from landing.
 
 WHAT IT READS. The public header trees (`cpp/core/include`, `cpp/links/common/include`,
-`cpp/platform` (#3253), `cpp/backends/*/include`, the
+`cpp/platform` (#3253, with the linux platform's own modules, #3257), the
 ESP-IDF component's `include`). A declaration is a line that opens with `class`,
 `struct`, `union` or `enum` (after an optional `template <...>` or attribute), or a
 `using NAME =` alias. It is a line scan, not a parse: a declaration split across lines
@@ -26,7 +26,7 @@ import re
 import sys
 from pathlib import Path
 
-ROOTS = ("cpp/core/include", "cpp/links", "cpp/platform", "cpp/backends",
+ROOTS = ("cpp/core/include", "cpp/links", "cpp/platform",
          "cpp/integrations/esp-idf/libtracer/include")
 """@brief Public header trees, relative to the repository root."""
 
@@ -83,9 +83,7 @@ def headers(root: Path):
     """@brief The public headers under the gated trees."""
     for r in ROOTS:
         base = root / r
-        if r == "cpp/backends":
-            yield from sorted(base.glob("*/include/**/*.hpp"))
-        elif base.is_dir():
+        if base.is_dir():
             yield from sorted(base.rglob("*.hpp"))
 
 
