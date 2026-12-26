@@ -358,8 +358,9 @@ without the project-side symbol, the line is inert.
   6 datagrams, and lwIP drops a datagram that arrives while it is full, so a burst of 8 lost 2.
   At 16, a C6 board run passed 160 of 160 bursts of 8 on UDP, TCP and WebSocket links, with no
   stall and 1.05 to 1.15 wakes per burst. Each slot is a pointer, so 16 slots take 64 B per UDP
-  socket, 40 B more than the default. The networked examples set it. The lwIP raw-API receive
-  path (#3308) takes datagrams without a socket, so it has no mailbox to size.
+  socket, 40 B more than the default (computed from the slot size, not measured). The networked
+  examples set it. The lwIP raw-API receive path (#3308) takes datagrams without a socket, so it
+  has no mailbox to size.
 
 ## 6. Observability vertices
 

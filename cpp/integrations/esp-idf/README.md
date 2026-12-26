@@ -148,6 +148,9 @@ These lines are the component's recommended IDF configuration for any node that 
 # instead of a message round trip to the tcpip task.
 CONFIG_LWIP_TCPIP_CORE_LOCKING=y
 CONFIG_LWIP_TCPIP_CORE_LOCKING_INPUT=y
+# A UDP receive mailbox that holds a whole burst: lwIP drops a datagram that arrives while
+# the default 6-slot mailbox is full, so a burst of 8 lost 2.
+CONFIG_LWIP_UDP_RECVMBOX_SIZE=16
 ```
 
 **What the wait module needs (#2147, #2148).** On a chip every socket link waits on one `tr::net::wait_module_t` that a task of the application's drives (`run()`, or `run_once(timeout_ms)` between its own work); pass it as the `wait` of `transport_vertex_t` and of each link's config. A link given none is refused: no link runs a task of its own, so one more client link costs no task stack. The module's lwIP adapter chains a callback after lwIP's own on each attached socket, which marks the socket and gives one doorbell, a semaphore on the driving task's stack, per inbound burst; graph code runs on the driving task, never in lwIP's tcpip task. It holds no lwIP socket and needs no loopback interface. Its per-socket marks take 4 B and 1 bit per `CONFIG_LWIP_MAX_SOCKETS` slot. The C6 latency and RAM are measured in a later hardware batch.
