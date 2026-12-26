@@ -73,6 +73,30 @@ struct openssl_crypto_t {
         return ok;
     }
 
+    /**
+     * @brief OpenSSL's Ed25519 verify (RFC 8032). Call it through `noise::ed25519_verify`, which
+     *        applies the shared acceptance policy first (`libtracer/noise/ed25519.hpp`).
+     *
+     * @note It allocates (the key and the digest context), once per call: a verify runs once per
+     *       handshake, after the handshake proved the peer's static key.
+     */
+    [[nodiscard]] static bool ed25519_verify(const key32_t& public_key,
+                                             std::span<const std::byte> message,
+                                             std::span<const std::byte, 64> signature) {
+        EVP_PKEY* key = EVP_PKEY_new_raw_public_key(
+            EVP_PKEY_ED25519, nullptr, reinterpret_cast<const unsigned char*>(public_key.data()),
+            public_key.size());
+        EVP_MD_CTX* ctx = key != nullptr ? EVP_MD_CTX_new() : nullptr;
+        const bool ok =
+            ctx != nullptr && EVP_DigestVerifyInit(ctx, nullptr, nullptr, nullptr, key) == 1 &&
+            EVP_DigestVerify(
+                ctx, reinterpret_cast<const unsigned char*>(signature.data()), signature.size(),
+                reinterpret_cast<const unsigned char*>(message.data()), message.size()) == 1;
+        EVP_MD_CTX_free(ctx);
+        EVP_PKEY_free(key);
+        return ok;
+    }
+
     /** @brief Noise HKDF over @ref hash, through the shared stack HMAC. */
     [[nodiscard]] static bool hkdf(const key32_t& ck, std::span<const std::byte> ikm,
                                    std::span<std::byte> out) {
