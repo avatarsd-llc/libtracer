@@ -885,9 +885,9 @@ with the PSA crypto backend. The block a link keeps at rest:
 | padding | to the block's 8-byte alignment | 7 B |
 | **at rest** | | **112 B** |
 
-- **The pin.** The C6 build carries a `static_assert` on this block: at most 128 B, one 16-byte step
-  of headroom over the computed 112 B, against the NARROW budget of 256 B per link at rest. Growth
-  past the pin needs a ruling, not a re-pin.
+- **The pin.** The ESP32-C6 build with the PSA backend carries a `static_assert` on this block at
+  the measured 112 B, with no headroom, against the NARROW budget of 256 B per link at rest. Any
+  growth needs a ruling, not a re-pin.
 - **Outside the block**, in the link object: the responder's mark on UDP (8 B; per PSK on a WebSocket
   endpoint), the intrusive pointer of the Noise link list `revoke` walks (4 B, §6.10), and the
   held-refused bit (§6.6) in an existing flags byte.
@@ -1243,7 +1243,7 @@ mount gets the same verdict as at the terminus, and #3336's acceptance includes 
 
 - **§10.2 gives measured figures.** A link at rest is 112 B on rv32 with the PSA backend: a 40-byte
   session (key ids), the 32-byte remote static key and the 33-byte subject, padded. The ESP32-C6
-  build pins it with a `static_assert` at 128 B. This replaces the estimate of about 175 B.
+  PSA build pins it with a `static_assert` at the measured 112 B, with no headroom. This replaces the estimate of about 175 B.
 - **The PSK and its `K_mac`** live in one node-level `psk_t` in the key store, one per PSK and never
   per link, behind the host seam `psk(ref) -> const psk_t*` (§7.2, §10.2).
 - **No previous session on any profile.** The unacknowledged or pending session lives in the
