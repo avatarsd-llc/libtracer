@@ -1239,7 +1239,10 @@ result_t<void> graph_t::retire(vertex_handle_t vh, std::size_t reserved) {
     // hold and its session charge (#1841), the producer having just retired, so the
     // event names none. An edge with no link or no session gives back nothing on that side.
     for (const detached_edges_t& table : gone)
-        table.for_each_edge([this](const pub_edge_t& e) { release_admission(e.remote, nullptr); });
+        table.for_each_edge([this](const pub_edge_t& e) {
+            std::array<char, net::kPeerNameChars> name{};
+            (void)release_admission(e.remote, nullptr, name);
+        });
     // Drop the retired vertices from the sweep sets — AFTER releasing the map lock, so the
     // sweep lock is not held across the retire walk. A stale entry would otherwise (a) leak, and
     // worse (b) silently re-enroll a revived vertex into UNCONDITIONAL sweeping through the leaked
@@ -1638,7 +1641,8 @@ void graph_t::note_subscribers(vertex_t* v, std::int32_t delta) {
 }
 
 bool graph_t::clear_subscriber_slot(vertex_t* v, std::size_t slot, std::string_view caller,
-                                    void** retired_ctx, const edge_view_t* expect) {
+                                    std::string_view link, void** retired_ctx,
+                                    const edge_view_t* expect) {
     // ONE out-of-line clear for both doors, so `vertex_t::clear_edge` is compiled once rather
     // than inlined here and again out of line in graph_fields.cpp (#1711, rv32 flash).
     //
@@ -1662,11 +1666,12 @@ bool graph_t::clear_subscriber_slot(vertex_t* v, std::size_t slot, std::string_v
         note_subscribers(v, -static_cast<std::int32_t>(!was_suspended));
     }
     // The rest of the cleared edge's admission record (#2814): its link hold (#1816) and its
-    // session charge (#1841).
-    release_admission(retired_remote, v);
+    // session charge (#1841), whose session the removal reports.
+    std::array<char, net::kPeerNameChars> name{};
+    const std::string_view session = release_admission(retired_remote, v, name);
     // Only a slot that WAS active is an unsubscribe; clearing an already-empty one changed
     // nothing and must not be reported as a removal. A no-op for the empty caller.
-    notify_subscription(sub_event_t::kind_t::REMOVED, v, caller, cleared_tlv, slot);
+    notify_subscription(sub_event_t::kind_t::REMOVED, v, caller, link, session, cleared_tlv, slot);
     return true;
 }
 
@@ -3458,7 +3463,7 @@ result_t<subscription_t> graph_t::admit_subscriber(vertex_t* v, subscriber_t s,
                                                    std::string_view caller,
                                                    std::optional<std::size_t> slot,
                                                    link_id_t link_token, const edge_view_t* expect,
-                                                   std::string_view session,
+                                                   std::string_view session, std::string_view link,
                                                    std::uint32_t* generation_out) {
     // The single admission step (ADR-0049): every door lands here, so the READ gate
     // and the transient-local durability latch apply UNIFORMLY — which invariants fire no
@@ -3662,15 +3667,17 @@ result_t<subscription_t> graph_t::admit_subscriber(vertex_t* v, subscriber_t s,
     }
     // The refusals lead the enumeration, so one test takes them all and the table names the
     // status.
+    // Where a released edge's session is spelled: the displaced edge's names its REMOVED below.
+    std::array<char, net::kPeerNameChars> name{};
     if (r <= vertex_t::edge_replace_t::EDGE_CHANGED) {
-        release_admission(admitted, v);
+        (void)release_admission(admitted, v, name);
         return std::unexpected(kRefusal[refusal]);
     }
     // A duplicate landed nothing: its record goes back whole, as a refusal's does, and it
     // answers the live entry it matched, which changed in no way an observer could see. Only
     // an append that carries a record can be one, and its door passes `generation_out`.
     if (match.found) {
-        release_admission(admitted, v);
+        (void)release_admission(admitted, v, name);
         *generation_out = match.generation;
         return subscription_t{v, idx};
     }
@@ -3679,12 +3686,14 @@ result_t<subscription_t> graph_t::admit_subscriber(vertex_t* v, subscriber_t s,
     // replay below; its count already went back inside the hold. Its hold and its charge trail
     // the admitted edge's, taken above, so a replace over the same link or session never lets
     // either touch zero between the two (#1816, #1841).
-    release_admission(displaced, v);
+    const std::string_view displaced_session = release_admission(displaced, v, name);
     // A replace that displaced an edge — delivering or suspended — is two events, in
     // causal order: the old subscription ended and a new one began. Reporting only the
-    // ADDED would leave an observer's inventory holding an edge that no longer exists.
+    // ADDED would leave an observer's inventory holding an edge that no longer exists. The
+    // REMOVED names the session the displaced edge was charged to, not the replacer's.
     if (r != vertex_t::edge_replace_t::FILLED_EMPTY)
-        notify_subscription(sub_event_t::kind_t::REMOVED, v, caller, observed.displaced, idx);
+        notify_subscription(sub_event_t::kind_t::REMOVED, v, caller, link, displaced_session,
+                            observed.displaced, idx);
 
     // The ADR-0049 durability latch is the one dispatch that does NOT come through `fan_out`,
     // so it brackets itself: a latched replay invokes the same user callback a publish does,
@@ -3698,16 +3707,17 @@ result_t<subscription_t> graph_t::admit_subscriber(vertex_t* v, subscriber_t s,
     // landed. No graph lock is held here — the slot verb released the vertex stripe lock and
     // its block released the map hold — and the durability latch has already been
     // dispatched, so the observer never runs interleaved with this subscription's own replay.
-    notify_subscription(sub_event_t::kind_t::ADDED, v, caller, observed.admitted, idx);
+    notify_subscription(sub_event_t::kind_t::ADDED, v, caller, link, session, observed.admitted,
+                        idx);
     return subscription_t{v, idx};
 }
 
-void graph_t::release_admission(const remote_ptr_t& remote, const vertex_t* v) const {
+std::string_view graph_t::release_admission(const remote_ptr_t& remote, const vertex_t* v,
+                                            std::span<char> scratch) const {
     // The session's NAME, asked of the link object (#1941): the edge stores its link as a
     // pair, and only the session seam still keys by name. An edge no link carried has its
     // caller as its session (#943). A build without that seam has no name slot (its read is
-    // the uninstalled constant) and its RELEASE folds away below, so nothing here survives.
-    std::array<char, net::kPeerNameChars> scratch{};
+    // the uninstalled constant) and its RELEASE folds away below, leaving the caller.
     std::string_view session;
     const auto name = link_name_.get();
     if (remote)
@@ -3719,6 +3729,7 @@ void graph_t::release_admission(const remote_ptr_t& remote, const vertex_t* v) c
     // the name above with it, where an out-of-line call would still have to be handed one.
     hold_link(delivery_link(remote), false);
     (void)session_event(session_event_t::kind_t::RELEASE, session, v, {});
+    return session;
 }
 
 void graph_t::release_edges(link_pair_t link, std::string_view session, const vertex_t* v,
@@ -3749,7 +3760,8 @@ bool graph_t::dispatch_session_event(session_event_t::kind_t kind, std::string_v
 }
 
 void graph_t::notify_subscription(sub_event_t::kind_t kind, const vertex_t* v,
-                                  std::string_view caller, const view::view_t& sub_tlv,
+                                  std::string_view caller, std::string_view link,
+                                  std::string_view session, const view::view_t& sub_tlv,
                                   std::size_t slot) const {
     // The ONE external/local discrimination in the feature: a non-empty caller context is by
     // construction the inbound link NAME the FWD resolver drives the op under, and the local
@@ -3785,7 +3797,8 @@ void graph_t::notify_subscription(sub_event_t::kind_t kind, const vertex_t* v,
     observer.fn(observer.ctx, sub_event_t{.kind = kind,
                                           .producer = wire::key_view_t{mem::as_span(producer)},
                                           .target = wire::key_view_t{target},
-                                          .link = caller,
+                                          .link = link,
+                                          .session = session,
                                           .slot = slot});
 }
 
@@ -3897,7 +3910,7 @@ result_t<void> graph_t::unsubscribe(const subscription_t& sub, subscriber_releas
     // caller may hand the same hook to several handles, and a signal for an edge that was
     // never cleared would free a context another live subscription is still delivering to.
     void* retired_ctx = nullptr;
-    if (!clear_subscriber_slot(sub.vertex_, sub.slot_, {}, &retired_ctx))
+    if (!clear_subscriber_slot(sub.vertex_, sub.slot_, {}, {}, &retired_ctx))
         return std::unexpected(status_t::NOT_FOUND);
 
     // The grace point (ADR-0080). Reached HERE — synchronously, before returning — whenever
@@ -4060,7 +4073,7 @@ result_t<void> graph_t::subscribe_wire(vertex_handle_t vh, view::view_t source_v
     // Its own generation, unless the append duplicated a live entry, whose it then answers.
     std::uint32_t generation = r->generation;
     const auto r2 = admit_subscriber(v, std::move(s), gate_ctx, std::nullopt, link_token, nullptr,
-                                     delivery_link, &generation);
+                                     delivery_link, link, &generation);
     if (!r2) return std::unexpected(r2.error());
     subscriber_entry_t unasked;
     (entry != nullptr ? *entry : unasked) =

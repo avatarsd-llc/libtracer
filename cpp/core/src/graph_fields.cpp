@@ -683,6 +683,10 @@ struct graph_t::field_surface_t {
         // `[]` appends and `[N]` clears or replaces (RFC-0009 §D.1); the two share ONE parse
         // and admission tail below, and `slot` is the only thing that tells them apart.
         const field_sel_t sel = field_selector(field);
+        // The link the write arrived over, as the observer reports it (`sub_event_t::link`): the
+        // writer's session, or its caller when no link carried the write (#943).
+        const std::string_view arrivals[] = {ctx.subject, ctx.session};
+        const std::string_view link = arrivals[!ctx.session.empty()];
         std::optional<std::size_t> slot;
         edge_view_t edge;  // the edge the `[N]` gate checked; the slot verb lands only on it
         // The registration a `[N]` write resolved (RFC-0009 §B.6.1). The slot verb is pinned to
@@ -725,7 +729,8 @@ struct graph_t::field_surface_t {
                 // only a slot that WAS active is reported as a removal. Clearing a slot the gate
                 // saw empty, of the registration it resolved, answers OK and clears nothing: an
                 // empty `edge` matches no live slot, so an edge added to it since is left alone.
-                const bool cleared = g.clear_subscriber_slot(v, *slot, ctx.subject, nullptr, &edge);
+                const bool cleared =
+                    g.clear_subscriber_slot(v, *slot, ctx.subject, link, nullptr, &edge);
                 constexpr result_t<void> kCleared[] = {{}, std::unexpected(status_t::NOT_FOUND)};
                 return kCleared[!cleared && v->retire_gen() != gen];
             }
@@ -819,8 +824,8 @@ struct graph_t::field_surface_t {
         // subscribe returns no host handle — discard it.
         // An append or a replace that installs an edge names it (§9.7 items 1 and 3): its slot and
         // its generation, a duplicate's when the append was one.
-        const auto r =
-            g.admit_subscriber(v, std::move(s), ctx.subject, slot, {}, &edge, session, &generation);
+        const auto r = g.admit_subscriber(v, std::move(s), ctx.subject, slot, {}, &edge, session,
+                                          link, &generation);
         if (!r) {
             const status_t refused[] = {r.error(), status_t::NOT_FOUND};
             return std::unexpected(refused[slot && v->retire_gen() != gen]);
@@ -1643,7 +1648,7 @@ result_t<std::size_t> graph_t::expire_subscriptions() {
                 continue;
             // As the owner: the empty context, so the counters unwind and the admission is
             // released exactly as a `:subscribers[N]` clear by the owner does it.
-            cleared += clear_subscriber_slot(v, slot, {}, nullptr, &admitted);
+            cleared += clear_subscriber_slot(v, slot, {}, {}, nullptr, &admitted);
         }
     }
     return cleared;
