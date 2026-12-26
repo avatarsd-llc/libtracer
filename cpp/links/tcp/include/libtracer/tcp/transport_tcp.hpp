@@ -113,8 +113,12 @@ struct tcp_config_t {
     /** @brief The node's wait module (#2147): the link puts its sockets on it and owns no
      *         thread, and the application drives it (`wait_module_t::run`). Null: a thread of
      *         the link's own drives a private one, sized by `recv_stack`, on a host; a build
-     *         without link threads (the lwIP adapter's, `%tr::net::kLinkThreads`, #2148)
-     *         refuses the link instead. Must outlive the link. */
+     *         without link threads (`%tr::net::kLinkThreads`: the lwIP adapter's, #2148,
+     *         and any build bound to `reclaim_strict_t`, #3383) refuses the link instead, with
+     *         `ok()` false and no thread started. Under `reclaim_strict_t` a link thread would
+     *         be a second thread inside a dispatch frame, which that policy forbids, so such a
+     *         build names its module here and drives it from the application's one thread.
+     *         Must outlive the link. */
     wait_module_t* wait = nullptr;
 };
 
@@ -143,8 +147,12 @@ struct tcp_server_config_t {
     /** @brief The node's wait module (#2147): the link puts its sockets on it and owns no
      *         thread, and the application drives it (`wait_module_t::run`). Null: a thread of
      *         the link's own drives a private one, sized by `recv_stack`, on a host; a build
-     *         without link threads (the lwIP adapter's, `%tr::net::kLinkThreads`, #2148)
-     *         refuses the link instead. Must outlive the link. */
+     *         without link threads (`%tr::net::kLinkThreads`: the lwIP adapter's, #2148,
+     *         and any build bound to `reclaim_strict_t`, #3383) refuses the link instead, with
+     *         `ok()` false and no thread started. Under `reclaim_strict_t` a link thread would
+     *         be a second thread inside a dispatch frame, which that policy forbids, so such a
+     *         build names its module here and drives it from the application's one thread.
+     *         Must outlive the link. */
     wait_module_t* wait = nullptr;
 };
 

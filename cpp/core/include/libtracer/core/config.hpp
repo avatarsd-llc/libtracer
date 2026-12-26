@@ -1103,7 +1103,8 @@ struct default_config_t {
      * link, so a build that compiles it leaves the pointer out and pays nothing for it. The
      * binding also says which adapter the build has, so it decides the thread-per-link
      * fallback too (`%tr::net::kLinkThreads`): a build that binds it `true` runs no link
-     * thread, and every socket link waits on the node's module.
+     * thread, and every socket link waits on the node's module. A build bound to
+     * `reclaim_strict_t` runs none either, whatever this binding (#3383).
      *
      * **Default `false`**, the `epoll` adapter of a Linux host. A build that compiles
      * `wait_lwip.cpp` sets it `true`: the ESP-IDF component does so for every chip target, and

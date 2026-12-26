@@ -31,6 +31,7 @@
 #include <unistd.h>
 
 #include <atomic>
+#include <cerrno>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -101,16 +102,22 @@ int dial_raw(std::uint16_t port) {
 
 /** @brief Read and discard everything on @p fd , counting it into @p got and waking @p io
  *         after each read, until the stream ends: the test ends it with `shutdown`, so no
- *         read waits on a clock. The wake is what ends a pass of @p io that waits for this
- *         count, since the count moving is no event of the module's own. */
-void drain(int fd, std::atomic<std::size_t>& got, tr::net::wait_module_t& io) {
+ *         read waits on a clock. A read cut short by a signal is retried. The end is marked in
+ *         @p ended and woken too, so a pass of @p io that waits for a count the server will
+ *         never send ends, and the test fails by name instead of hanging. The wake is what ends
+ *         such a pass, since the count moving is no event of the module's own. */
+void drain(int fd, std::atomic<std::size_t>& got, std::atomic<bool>& ended,
+           tr::net::wait_module_t& io) {
     std::vector<std::byte> buf(64 * 1024);
     for (;;) {
         const ssize_t n = ::recv(fd, buf.data(), buf.size(), 0);
-        if (n <= 0) return;
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) break;
         got.fetch_add(static_cast<std::size_t>(n));
         io.wake();
     }
+    ended.store(true);
+    io.wake();
 }
 
 /** @brief Drive @p io on this thread until @p done holds. Each pass waits for a socket event
@@ -314,7 +321,8 @@ void test_one_door() {
 #endif
 
     std::atomic<std::size_t> drained{0};
-    std::thread drainer([&] { drain(reader, drained, io); });
+    std::atomic<bool> drain_ended{false};
+    std::thread drainer([&] { drain(reader, drained, drain_ended, io); });
 
     // The answer is the minimum over the links: CAN's 2 beats the dialer's 3 (its record 1
     // plus one window of 1, plus one) and Noise's retry at 11.
@@ -332,7 +340,9 @@ void test_one_door() {
     for (std::uint64_t now = 3; now <= 9; ++now) {
         w.server->send(std::span(kSmall));
         fed += 4 + kSmall.size();
-        pump(io, [&] { return drained.load() >= fed; });
+        pump(io, [&] { return drained.load() >= fed || drain_ended.load(); });
+        check(drained.load() >= fed,
+              "  the server kept the draining peer open, and it read every frame fed");
         (void)net.sweep(now, 1);
     }
 #if defined(LIBTRACER_NOW_DOOR_NOISE)
