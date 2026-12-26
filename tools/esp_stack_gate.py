@@ -134,10 +134,7 @@ STACK_PINS = {
     # (384 B, its 256 B throwaway scratch for a refused body) replaces the IDF client's
     # single-buffer read, and advance is 240 B (256 B before). The path from deliver_rope down
     # is unchanged. Measured in the pinned IDF image (transport_footprint, esp32c6).
-    # #3287: +16 B (7,648 -> 7,664), accepted by ruling. The static worst path runs through a
-    # store-to-handler chain a trusted edge's HANDLER leg no longer takes at run time; frames:
-    # dispatch_edge_target 96 -> 112, handler_write 64 -> 96, handler_write_rope 208 -> 176.
-    "owning": 7664,
+    "owning": 7648,
 }
 
 ROOT = r"^tr::net::ws_client_transport_t::on_conn\("
