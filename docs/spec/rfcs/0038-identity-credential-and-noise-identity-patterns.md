@@ -506,6 +506,13 @@ two sessions overlap, never three), with these rules:
   (§6.9).
 - **A rekey on UDP** takes the next counter and passes the responder's counter check like any first
   message (§7.2). Its `fresh` bits are clear.
+- **The switch.** The new session waits in the handshake slot, unacknowledged on the initiator and
+  pending on the responder. **The initiator sends on its unacknowledged session as soon as its
+  confirmation is out**, which amends reference/23 §4 initiator step 6 (frames on the old session
+  until the acknowledgement): the confirmation precedes every later frame, so the responder promotes
+  the new session before any of them arrives, and in-order traffic loses nothing at the switch. No
+  previous session is kept (§10.2); a frame sealed under the old keys that arrives after the switch
+  is counted in `noise_stale`, which on an ordered carrier does not happen.
 
 Each side therefore holds the remote static key (32 B) for as long as the link has a session.
 
@@ -639,7 +646,7 @@ NNpsk0 and puts XXpsk3 and IKpsk2 in its place, on both carriers.
   its payload layout, and its Appendix A vectors. No shim, no transition period: a link is either on
   this binding or not conforming (the device-family ruling).
 - **Kept as they are**: the prologue, the PSK and every rule about it, the transport messages,
-  nonces, replay window, key phase, rekey overlap, the `now` deadlines and retransmission on UDP,
+  nonces, replay window, key phase, the `now` deadlines and retransmission on UDP,
   the counter, the mark and its reset and clear rules, the slots, silent failure, the reports, the
   generation rule, the WebSocket carrier and its admission.
 - **Changed**: where the PSK is proven before public-key work (the first-message MAC, §7.2,
@@ -660,7 +667,8 @@ mac   = first 16 bytes of HMAC-SHA-256(key = K_mac, message = type ‖ Noise mes
 
 - Every XXpsk3 and IKpsk2 first message (`0x18`, `0x28`), a client's claim included, ends in `T`.
   No other message has it.
-- `K_mac` depends only on the PSK, so a link SHOULD compute it once when it is built.
+- `K_mac` depends only on the PSK, so it SHOULD be computed once per PSK, not per link or per
+  message. The reference implementation keeps it with the PSK in a node-level `psk_t` (§10.2).
 - The **counter** keeps reference/23 §4's meaning and rules unchanged: it strictly increases across
   an initiator's attempts under one PSK, rekeys included; retransmissions of one attempt are
   byte-identical; it comes from an application seam. It is in clear, authenticated by the MAC.
@@ -866,29 +874,48 @@ credential ever travels per frame.
 
 ### 10.2 RAM per link or connection
 
+Measured on #3336's implementation (branch `sec/3336-noise-patterns`, 91a8e8c07), ESP32-C6 (rv32)
+with the PSA crypto backend. The block a link keeps at rest:
+
+| item | contents | measured |
+| ---- | ---- | ---- |
+| current session | two 4-byte PSA key ids, the send nonce, the highest accepted nonce and the 64-bit replay window (three u64), three flag bytes: 35 B, padded to the u64's 8-byte alignment | 40 B |
+| remote static key | for the rekey check (§6.7) and the `revoke` walk (§6.10) | 32 B |
+| subject | the verifier's token and its length byte | 33 B |
+| padding | to the block's 8-byte alignment | 7 B |
+| **at rest** | | **112 B** |
+
+- **The pin.** The C6 build carries a `static_assert` on this block: at most 128 B, one 16-byte step
+  of headroom over the computed 112 B, against the NARROW budget of 256 B per link at rest. Growth
+  past the pin needs a ruling, not a re-pin.
+- **Outside the block**, in the link object: the responder's mark on UDP (8 B; per PSK on a WebSocket
+  endpoint), the intrusive pointer of the Noise link list `revoke` walks (4 B, §6.10), and the
+  held-refused bit (§6.6) in an existing flags byte.
+- **A backend that holds raw keys** instead of PSA key ids stores two 32-byte keys in the session,
+  56 B more.
+- **No previous session**, on any profile: a session that a rekey replaces is discarded when the new
+  one becomes current (§6.7). reference/23 §6 allows a build to keep none, and every profile does.
+- **The PSK and its `K_mac`** live in one node-level `psk_t` in the application's key store, one per
+  PSK and never per link. A link borrows it through the host seam `psk(ref) -> const psk_t*` and keeps
+  no PSK or MAC key of its own (§7.2).
+
+While a handshake runs (estimated, not yet measured):
+
 | item | contents | about |
 | ---- | ---- | ---- |
-| current session | as reference/23 §8 | 96 B |
-| remote static key | for the rekey check (§6.7) | 32 B |
-| subject | the verifier's token, bounded by the host's peer-name size (32 B today) | 32 B |
-| mark | device family on UDP, per link (per PSK on a WebSocket endpoint) | 8 B |
-| Noise link list | the intrusive pointer `revoke` walks, in `security_noise` (§6.10) | 4 B on a 32-bit target |
-| held refused | the bit that stops a DIAL link re-dialling a refused or revoked key (§6.6) | 1 bit, in an existing flags byte |
-| **steady state** | | **about 175 B** |
-| handshake slot, while a handshake runs | ephemeral key, `ck`, `h`, `k`, remote `e` and `s`, then the unconfirmed session and the verified subject awaiting promotion (§6.6) | about 290 B |
+| handshake slot | ephemeral key, `ck`, `h`, `k`, remote `e` and `s`, then the unacknowledged or pending session and the verified subject awaiting promotion (§6.6) | 290 B |
 | stored handshake messages, UDP only | initiator: first (73 or `122 + L`) and XXpsk3 third (`66 + L`); responder: second (`98 + L` or `50 + L`) | up to about 300 B at `C` = 256 |
-| previous session (optional) | as reference/23 §8 | 96 B |
 | pre-proof reassembly, WebSocket | the largest first message accepted: 73 B (XXpsk3) up to `122 + C` (IKpsk2) | 73–634 B, transient |
 
 - The static secret is per node, not per link, and a host that runs X25519 behind its crypto seam
   keeps it out of the library.
 - The `:identity` record grows by `12 + L` bytes, once per node.
-- **NARROW** (16 KB class): no previous session, `C` lowered at build time (256 by default), the
-  handshake slot and stored messages held only while a handshake runs. About 175 B per link at rest,
-  inside the 256 B per-peer budget, and about 760 B per link at the peak of a UDP first contact.
-  NNpsk0's link held about 300 B for its life. Holding the handshake slot for the link's life
-  instead costs about 430 B at rest and is over budget (§16 Q11).
-- **MID / WIDE**: a previous session, `C` of 512, a larger `W` where reordering is deep.
+- **NARROW** (16 KB class): `C` lowered at build time (256 by default), the handshake slot and stored
+  messages held only while a handshake runs. 112 B per link at rest, and about 700 B per link at the
+  peak of a UDP first contact. NNpsk0's link held about 300 B for its life. Holding the handshake
+  slot for the link's life instead would cost about 400 B at rest and be over budget (§16 Q11).
+- **MID / WIDE**: `C` of 512, and a larger `W` where reordering is deep. No previous session here
+  either.
 
 ### 10.3 CPU
 
@@ -918,8 +945,11 @@ The page is rewritten around three patterns. Section by section:
 - **§3**: the type table is §6.5's; `0x01` and `0x02` are retired. "Below 58 bytes" reads "below its
   largest handshake message".
 - **§4**: the procedure is §6.6, §7.2 and §7.4. The counter, mark, acknowledgement and roles stay.
-- **§6**: a rekey uses the family's IK pattern with the same keys and no credential (§6.7).
-- **§8**: the handshake slot and stored messages are §10.2's; "before the PSK is proven" is §7.2's.
+- **§6**: a rekey uses the family's IK pattern with the same keys and no credential; the initiator
+  sends on its unacknowledged session once its confirmation is out, and no previous session is kept
+  (§6.7, §10.2). §4 initiator step 6 changes to match.
+- **§8**: the handshake slot and stored messages are §10.2's; the PSK and `K_mac` are a node-level
+  `psk_t` borrowed through `psk(ref)`, never per link; "before the PSK is proven" is §7.2's.
 - **§10**: the Subject bullet is §6.9's, and a new paragraph carries `revoke` (§6.10).
 - **§11**: `noise_identity_refused` (§11.2).
 - **§12**: security considerations are §9's, merged.
@@ -1054,11 +1084,11 @@ RFC-0033 §12.3 test that does not name NNpsk0 carries over on IKpsk2. New ones:
   evicted, nothing is sent to the peer, and its next IKpsk2 is refused by `verify`
   (`noise_identity_refused`).
 - `revoke` on a WebSocket: the connection closes, other connections of the listener are untouched.
-- `revoke` against frames in flight: after it returns, no datagram from the key is decrypted and none
-  is sealed to it; a frame decrypted before it may still be delivered; no link lock is held across
-  router delivery; a handshake verified just before the policy changed is discarded, not completed; a responder whose first
-  handshake with the key waits for its confirmation (the key only in its handshake slot) is cut and
-  never promoted.
+- `revoke` against frames in flight: after it returns, no datagram from the key is decrypted and
+  none is sealed to it; a frame decrypted before it may still be delivered; no link lock is held
+  across router delivery; a handshake verified just before the policy changed is discarded, not
+  completed; a responder whose first handshake with the key waits for its confirmation (the key only
+  in its handshake slot) is cut and never promoted.
 - `revoke` of a key with no session changes nothing and costs one walk.
 - A DIAL link whose verifier refuses the responder, or whose peer was revoked, goes `dormant` held
   refused: no attempt on a retry deadline, for a standing binding or for an operation, and no
@@ -1109,7 +1139,7 @@ RFC-0033 §12.3 test that does not name NNpsk0 carries over on IKpsk2. New ones:
    is a defect here, fixed by erratum.
 2. **A published attack on sharing one key between Ed25519 and X25519**, or a flaw in §6.3's cited
    proof. Then the second key of §14 is needed.
-3. **A device that cannot afford** about 175 B per link at rest, or about 760 B at the peak of a UDP
+3. **A device that cannot afford** 112 B per link at rest, or about 700 B at the peak of a UDP
    first contact, or a handshake time on silicon that makes a link-up unusable.
 4. **A recovery case that needs a keyless device.** A device with no key is unreachable on this
    binding until it is provisioned (§16 Q16). If a real flow cannot provision first, the binding
@@ -1207,6 +1237,18 @@ mount gets the same verdict as at the terminus, and #3336's acceptance includes 
 - **The verified identity is stored at promotion.** `verify`'s result waits in the per-handshake slot
   and becomes the link's identity when the session is promoted to current (§6.6, §6.9); the handshake
   slot's RAM row grows by the subject it holds (§10.2).
+
+**Maintainer direction 2026-12-25, from #3336's measured implementation** (`sec/3336-noise-patterns`,
+91a8e8c07).
+
+- **§10.2 gives measured figures.** A link at rest is 112 B on rv32 with the PSA backend: a 40-byte
+  session (key ids), the 32-byte remote static key and the 33-byte subject, padded. The ESP32-C6
+  build pins it with a `static_assert` at 128 B. This replaces the estimate of about 175 B.
+- **The PSK and its `K_mac`** live in one node-level `psk_t` in the key store, one per PSK and never
+  per link, behind the host seam `psk(ref) -> const psk_t*` (§7.2, §10.2).
+- **No previous session on any profile.** The unacknowledged or pending session lives in the
+  handshake slot, and the initiator sends on its unacknowledged session once its confirmation is
+  out, so in-order traffic loses nothing at a rekey switch (§6.7).
 
 ## 17. Discussion
 
