@@ -43,6 +43,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <ctime>
 #include <mutex>
 #include <span>
@@ -555,42 +556,66 @@ void paused_read_does_not_spin_case() {
     ::close(fd);
 }
 
+/** @brief The next reply's number: each reply of the #3396 cases carries its own in its first
+ *         8 bytes, so the client names every frame it reads. Only one thread sends at a time. */
+std::uint64_t g_reply_no = 0;
+
+/** @brief Send the next numbered reply to every session of @p server ; its number. */
+std::uint64_t send_numbered(tr::net::ws_server_transport_t& server) {
+    std::array<std::byte, kReplyBytes> b{};
+    const std::uint64_t n = ++g_reply_no;
+    std::memcpy(b.data(), &n, sizeof(n));
+    server.send(std::span<const std::byte>(b));
+    return n;
+}
+
 /**
- * @brief Send replies to @p server 's one session from this thread until one is shed: its
- *        socket is full, a frame is held for it and write interest is armed. Starts once the
- *        session is listed, since a send before that is a counted shed too.
- * @param shed_before Set to the server's shed count when the first reply went out.
- * @return The replies sent, or 0 when the session was not listed within 10 s.
+ * @brief The numbers of the whole replies at the front of @p in , in order (@ref
+ *        send_numbered ). @p tail is set to the bytes after the last whole reply, and to
+ *        `SIZE_MAX` when a frame is not a reply.
  */
-std::size_t fill_until_shed(tr::net::ws_server_transport_t& server,
-                            std::span<const std::byte> reply, std::uint64_t& shed_before) {
+std::vector<std::uint64_t> numbers_in(const std::vector<std::byte>& in, std::size_t& tail) {
+    std::vector<std::uint64_t> out;
+    std::size_t at = 0;
+    for (; in.size() - at >= kReplyWire; at += kReplyWire) {
+        // A server reply: FIN + binary, 126 (a 16-bit length), then 4096.
+        if (in[at] != std::byte{0x82} || in[at + 1] != std::byte{126} ||
+            in[at + 2] != std::byte{0x10} || in[at + 3] != std::byte{0x00}) {
+            tail = SIZE_MAX;
+            return out;
+        }
+        std::uint64_t n = 0;
+        std::memcpy(&n, in.data() + at + 4, sizeof(n));
+        out.push_back(n);
+    }
+    tail = in.size() - at;
+    return out;
+}
+
+/** @brief Whether @p n is strictly increasing: no reply came twice, none out of order. */
+bool rising(const std::vector<std::uint64_t>& n) {
+    for (std::size_t i = 1; i < n.size(); ++i)
+        if (n[i] <= n[i - 1]) return false;
+    return true;
+}
+
+/**
+ * @brief Send numbered replies to @p server 's one session from this thread until one is shed:
+ *        its socket is full, a frame is held for it and write interest is armed. Starts once
+ *        the session is listed, since a send before that is a counted shed too.
+ * @return Whether it got there within 10 s.
+ */
+bool fill_until_shed(tr::net::ws_server_transport_t& server) {
     const auto deadline = std::chrono::steady_clock::now() + 10s;
     for (std::size_t n = 0; n == 0;) {
         server.enumerate_peers([&](std::string_view) { ++n; });
-        if (std::chrono::steady_clock::now() >= deadline) return 0;
+        if (std::chrono::steady_clock::now() >= deadline) return false;
         if (n == 0) std::this_thread::sleep_for(2ms);
     }
-    shed_before = server.drop_stats().dropped_tx;
-    std::size_t sent = 0;
-    while (server.drop_stats().dropped_tx == shed_before &&
-           std::chrono::steady_clock::now() < deadline) {
-        server.send(reply);
-        ++sent;
-    }
-    return server.drop_stats().dropped_tx != shed_before ? sent : 0;
-}
-
-/** @brief Read whatever @p fd has until nothing arrives for 100 ms; the bytes read. */
-std::size_t drain_quiet(int fd) {
-    std::array<char, 16384> chunk{};
-    std::size_t got = 0;
-    for (;;) {
-        pollfd pfd{.fd = fd, .events = POLLIN, .revents = 0};
-        if (::poll(&pfd, 1, 100) <= 0) return got;
-        const ssize_t r = ::recv(fd, chunk.data(), chunk.size(), 0);
-        if (r <= 0) return got;
-        got += static_cast<std::size_t>(r);
-    }
+    const std::uint64_t shed = server.drop_stats().dropped_tx;
+    while (server.drop_stats().dropped_tx == shed && std::chrono::steady_clock::now() < deadline)
+        (void)send_numbered(server);
+    return server.drop_stats().dropped_tx != shed;
 }
 
 /** @brief Append to @p in what @p fd has within 25 ms; false once the peer is gone. */
@@ -605,18 +630,33 @@ bool read_some(int fd, std::vector<std::byte>& in) {
 }
 
 /**
- * @brief Send from a new thread until its write parks (@ref park_hook), holding the session's
- *        writer role: a send that found the role taken leaves its frame and parks nothing, so
- *        it tries again. @p sent counts its sends.
+ * @brief Read @p fd into @p in until the reply numbered @p last has arrived whole, within
+ *        @p budget (a failure bound, nothing waits on it); the numbers read.
  */
-std::thread park_a_sender(tr::net::ws_server_transport_t& server, std::span<const std::byte> reply,
-                          std::size_t& sent) {
-    return std::thread([&server, reply, &sent] {
-        t_park_here = true;
-        do {
-            server.send(reply);
-            ++sent;
-        } while (t_park_here);
+std::vector<std::uint64_t> read_through(int fd, std::vector<std::byte>& in, std::uint64_t last,
+                                        std::chrono::seconds budget) {
+    const auto deadline = std::chrono::steady_clock::now() + budget;
+    std::size_t tail = 0;
+    std::vector<std::uint64_t> n = numbers_in(in, tail);
+    while ((n.empty() || n.back() < last) && tail != SIZE_MAX &&
+           std::chrono::steady_clock::now() < deadline && read_some(fd, in))
+        n = numbers_in(in, tail);
+    return n;
+}
+
+/**
+ * @brief Send numbered replies from a new thread until a call parks, holding the session's
+ *        writer role: @p in_write parks inside its write (@ref park_hook ), otherwise after its
+ *        arm and before it lets the role go (@ref park_release_hook ). A send that found the
+ *        role taken parks nowhere, so it tries again. @p last is its last reply's number.
+ */
+std::thread park_a_sender(tr::net::ws_server_transport_t& server, bool in_write,
+                          std::uint64_t& last) {
+    return std::thread([&server, in_write, &last] {
+        bool& flag = in_write ? t_park_here : t_park_release;
+        flag = true;
+        do last = send_numbered(server);
+        while (flag);
     });
 }
 
@@ -626,21 +666,23 @@ std::thread park_a_sender(tr::net::ws_server_transport_t& server, std::span<cons
  *        writer role and keeps it. Then the socket drains and stays writable. The driver finds
  *        the role held, leaves the request for writability to the holder and sleeps, instead
  *        of being woken by the writable socket on every pass. Released, the holder asks again
- *        and every frame not shed goes out.
+ *        and its last reply arrives.
  */
 void held_role_write_does_not_spin_case() {
     std::printf("-- a writer role held on another thread: no write wake-up spin\n");
     echo_server_t e;
     const int fd = tcp_connect(e.server.local_port());
     check(fd >= 0 && handshake(fd), "the client is upgraded");
-    std::uint64_t shed0 = 0;
-    const std::size_t filled = fill_until_shed(e.server, e.reply, shed0);
-    check(filled != 0, "the session's socket is full and a frame is held for it");
+    check(fill_until_shed(e.server), "the session's socket is full and a frame is held for it");
     arm_park(0);
-    std::size_t parked_sent = 0;
-    std::thread holder = park_a_sender(e.server, e.reply, parked_sent);
+    std::uint64_t last = 0;
+    std::thread holder = park_a_sender(e.server, true, last);
     check(await_parked(), "another thread holds the session's writer role");
-    std::size_t got = drain_quiet(fd);  // the socket drains, and stays writable
+    std::vector<std::byte> in;
+    // The socket drains, and stays writable: the parked holder writes nothing. A short read
+    // here only leaves more for after the release; the CPU window decides this case.
+    while (!stays_quiet(fd, 100ms) && read_some(fd, in)) {
+    }
     const auto cpu0 = cpu_now();
     std::this_thread::sleep_for(300ms);
     const auto spent = std::chrono::duration_cast<std::chrono::milliseconds>(cpu_now() - cpu0);
@@ -649,10 +691,9 @@ void held_role_write_does_not_spin_case() {
     check(spent < 60ms, "the driver sleeps while the role is held");
     release_park();
     holder.join();
-    const std::size_t want =
-        (filled + parked_sent - (e.server.drop_stats().dropped_tx - shed0)) * kReplyWire;
-    got += read_n(fd, want - std::min(want, got), 10s);
-    check(got == want, "released, every frame not shed goes out");
+    const std::vector<std::uint64_t> got = read_through(fd, in, last, 20s);
+    check(!got.empty() && got.back() == last && rising(got),
+          "released, the holder's last reply arrives, every reply once and in order");
     ::close(fd);
 }
 
@@ -667,10 +708,12 @@ void held_role_write_does_not_spin_case() {
  *        the holder lets the role go, finds the driver's mark and asks again. Without that
  *        handoff the frames wait with write interest off and nobody asking for the socket.
  *
- * Every frame not shed must then arrive with no send at all. Only after that does one short
- * sentinel go out behind them, and the client reads to it: a frame sent twice would be counted
- * ahead of it. No step waits for a quiet window; each reads to a count under a failure bound.
- * The CI focused leg repeats it alone (`ws_reply_backpressure_held_role`), under TSan too.
+ * Every reply carries its number. The last one queued is never shed (its lane sheds the
+ * oldest), so it must arrive with no send at all. Only after that does one more reply go out,
+ * and the client reads to it: every number read is strictly rising, so none came twice, and
+ * nothing sits between the last queued and that one. No step waits for a quiet window; each
+ * reads to a state under a failure bound. The CI focused leg repeats it alone
+ * (`ws_reply_backpressure_held_role`), under TSan too.
  */
 void held_role_strands_nothing_case() {
     std::printf("-- frames queued while another thread holds the role go out once it lets go\n");
@@ -680,55 +723,42 @@ void held_role_strands_nothing_case() {
         while (wait.run_once(tr::net::wait_module_t::kWaitForever)) passes.fetch_add(1);
     });
     tr::net::ws_server_transport_t server{0, tr::net::ws_server_config_t{.wait = &wait}};
-    const std::array<std::byte, kReplyBytes> reply{};
     const int fd = tcp_connect(server.local_port());
     check(fd >= 0 && handshake(fd), "the client is upgraded");
-    std::uint64_t shed0 = 0;
-    const std::size_t filled = fill_until_shed(server, reply, shed0);
-    check(filled != 0, "the session's socket is full and a frame is held for it");
+    check(fill_until_shed(server), "the session's socket is full and a frame is held for it");
     arm_park(0);
     // Passes counted from before the holder: the kernel may free room on its own, and a pass
     // between the holder's arm and a later count would leave nothing to wait for.
     const std::uint64_t p0 = passes.load();
-    std::size_t parked_sent = 0;
-    std::thread holder([&] {
-        t_park_release = true;  // a send that found the role taken reaches no release: again
-        do {
-            server.send(reply);
-            ++parked_sent;
-        } while (t_park_release);
-    });
+    std::uint64_t parked_last = 0;
+    std::thread holder = park_a_sender(server, false, parked_last);
     check(await_parked(), "a sender asked for writability and still holds the role");
     // The client reads until the driver has had its pass on the writable socket, with the role
     // held: it disarms after the holder's arm and leaves the request to the holder.
     std::vector<std::byte> in;
-    auto deadline = std::chrono::steady_clock::now() + 10s;
+    const auto deadline = std::chrono::steady_clock::now() + 10s;
     while (passes.load() == p0 && std::chrono::steady_clock::now() < deadline)
         (void)read_some(fd, in);
     check(passes.load() != p0, "the driver had its pass on the writable socket");
-    constexpr std::size_t kQueued = 4;
-    for (std::size_t i = 0; i < kQueued; ++i) server.send(reply);  // left to the holder
+    std::uint64_t last = 0;
+    for (int i = 0; i < 4; ++i) last = send_numbered(server);  // left to the holder
     release_park();
     holder.join();
-    const std::size_t want =
-        (filled + parked_sent + kQueued - (server.drop_stats().dropped_tx - shed0)) * kReplyWire;
-    // Phase one: every frame not shed arrives with no send at all.
-    deadline = std::chrono::steady_clock::now() + 20s;
-    while (in.size() < want && std::chrono::steady_clock::now() < deadline)
-        if (!read_some(fd, in)) break;
-    std::printf("   %zu of %zu bytes; %llu passes\n", in.size(), want,
+    // Phase one: the last reply queued arrives with no send at all.
+    std::vector<std::uint64_t> got = read_through(fd, in, last, 20s);
+    std::printf("   %zu replies read, last %llu of %llu; %llu passes\n", got.size(),
+                static_cast<unsigned long long>(got.empty() ? 0 : got.back()),
+                static_cast<unsigned long long>(last),
                 static_cast<unsigned long long>(passes.load()));
-    check(in.size() >= want, "every frame not shed goes out, with no later send");
-    // Phase two: a sentinel behind them, so a frame sent twice is counted ahead of it.
-    const std::array<std::byte, 16> sentinel{};
-    constexpr std::size_t kSentinelWire = 2 + 16;  // a 2-byte server header, then the body
-    server.send(sentinel);
-    deadline = std::chrono::steady_clock::now() + 20s;
-    while (in.size() < want + kSentinelWire && std::chrono::steady_clock::now() < deadline)
-        if (!read_some(fd, in)) break;
-    check(in.size() == want + kSentinelWire && in[want] == std::byte{0x82} &&
-              in[want + 1] == std::byte{16},
-          "and none twice: the sentinel follows the last of them");
+    check(!got.empty() && got.back() == last, "every queued reply goes out, with no later send");
+    // Phase two: one more reply, so anything sent twice or late is read ahead of it.
+    const std::uint64_t sentinel = send_numbered(server);
+    got = read_through(fd, in, sentinel, 20s);
+    std::size_t tail = 0;
+    (void)numbers_in(in, tail);
+    check(got.size() >= 2 && got.back() == sentinel && got[got.size() - 2] == last && rising(got) &&
+              tail == 0,
+          "and none twice: every reply once, in order, the sentinel right after the last");
     ::close(fd);
     wait.stop();
     driver.join();
