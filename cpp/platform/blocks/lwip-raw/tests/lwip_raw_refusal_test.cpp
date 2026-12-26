@@ -16,6 +16,7 @@
 
 #include <fcntl.h>
 #include <lwip/init.h>
+#include <netinet/tcp.h>
 
 #include <array>
 #include <cerrno>
