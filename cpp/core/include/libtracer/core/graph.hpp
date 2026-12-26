@@ -370,6 +370,13 @@ struct sub_event_t {
      * the one the op arrived on (a subscribe whose target descends a mount). EMPTY for an edge
      * with no session: one the owner made locally, which a peer's `[N]` clear can still
      * remove. A field-write edge no link carried is charged its caller (#943), and reports it.
+     * EMPTY in every event of a build without `config_t::kSessionAdmission`, which charges no
+     * session.
+     *
+     * Named as the edge's `RELEASE` names it, by @ref graph_hooks_t::link_name for the edge's
+     * stored link. With the session seam on but no `link_name` installed (the misconfiguration
+     * that hook's doc describes) it agrees with `RELEASE`, the edge's caller, and not with the
+     * name its `ADMIT` carried.
      *
      * @note No `REMOVED` fires per edge when a link goes down (ADR-0076): the departure is
      *       reported once, as the admission hook's `END` for the session. An app that keys a
