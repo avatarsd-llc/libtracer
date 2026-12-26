@@ -59,6 +59,7 @@
 #include "libtracer/core/tlv_emit.hpp"
 #include "libtracer/tracer.hpp"
 #include "libtracer/ws/transport_ws.hpp"
+#include "own_thread_links.hpp"
 #include "tlv_tree.hpp"  // host-only owning tree (#1829)
 #include "transport_vertex_test_access.hpp"
 
@@ -260,6 +261,7 @@ bool poll_until(Pred pred, std::chrono::milliseconds budget) {
 }  // namespace
 
 int main() {
+    if constexpr (!tr::net::kLinkThreads) return tr::testing::skip_own_thread_links();
     std::printf(
         "#491 third-party orchestration: C wires B(producer) -> A(consumer), departs;\n"
         "delivery must continue after the departure (ADR-0073 Consequences recipe).\n\n");

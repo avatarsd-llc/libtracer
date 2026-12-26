@@ -64,6 +64,7 @@
 #include "libtracer/core/mem_heap.hpp"
 #include "libtracer/core/mem_source.hpp"
 #include "libtracer/ws/transport_ws.hpp"
+#include "own_thread_links.hpp"
 #include "test_support.hpp"
 
 namespace {
@@ -444,6 +445,7 @@ void test_a_dribbled_request_is_judged_on_its_total() {
 }  // namespace
 
 int main() {
+    if constexpr (!tr::net::kLinkThreads) return tr::testing::skip_own_thread_links();
     std::printf(
         "#934 car B — the WS opening handshake is bounded by an injected pre-auth budget\n");
     // The two RSS-measured cases run FIRST: `ru_maxrss` is a process-wide high-water mark, so

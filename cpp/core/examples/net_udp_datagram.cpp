@@ -101,6 +101,13 @@ std::vector<std::byte> frame_of(std::size_t n, unsigned seed) {
 }  // namespace
 
 int main() {
+    // A build bound to reclaim_strict_t runs no link thread (#3383), and this example's links
+    // wait on a thread of their own, so it has nothing to show there until it drives a wait
+    // module. 77 is ctest's skip code, as SKIP_RETURN_CODE in CMakeLists.txt says.
+    if constexpr (!tr::net::kLinkThreads) {
+        std::puts("SKIP: own-thread link refused under strict reclaim (#3383)");
+        return 77;
+    }
     bool ok = true;
 
     // The listener half: bind an ephemeral port, name NO peer. This is the shape a

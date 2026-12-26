@@ -61,6 +61,7 @@
 #include "libtracer/udp/transport_udp.hpp"
 #include "libtracer/ws/transport_ws.hpp"
 #include "libtracer/ws/ws.hpp"
+#include "own_thread_links.hpp"
 #include "send_tap.hpp"
 #include "test_await.hpp"
 #include "test_support.hpp"
@@ -2937,6 +2938,7 @@ void test_conformance_vectors() {
 }  // namespace
 
 int main() {
+    if constexpr (!tr::net::kLinkThreads) return tr::testing::skip_own_thread_links();
     test_conformance_vectors();
     test_conn_spec_bytes_pinned();
     test_conn_spec_round_trips_through_the_reader();

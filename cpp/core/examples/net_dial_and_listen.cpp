@@ -116,6 +116,13 @@ void exchange(bool& ok, tr::net::transport_t& from, sink_t& at_far_end, std::siz
 }  // namespace
 
 int main() {
+    // A build bound to reclaim_strict_t runs no link thread (#3383), and this example's links
+    // wait on a thread of their own, so it has nothing to show there until it drives a wait
+    // module. 77 is ctest's skip code, as SKIP_RETURN_CODE in CMakeLists.txt says.
+    if constexpr (!tr::net::kLinkThreads) {
+        std::puts("SKIP: own-thread link refused under strict reclaim (#3383)");
+        return 77;
+    }
     bool ok = true;
 
     // LISTEN. Port 0 asks the kernel for an ephemeral one; local_port() reports the answer.

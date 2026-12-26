@@ -606,6 +606,14 @@ jobs:
           cmake -S cpp/core -B cpp/core/build -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_CXX_FLAGS="$preset"
           cmake --build cpp/core/build --parallel "$BUILD_JOBS"
           ctest --test-dir cpp/core/build --output-on-failure
+      - name: "Census: suites skipped for #3383"
+        # Every leg states how many suites skipped themselves because the build refuses a
+        # socket link a thread of its own (#3383, cpp/core/tests/own_thread_links.hpp), so the
+        # coverage gap is visible, never silent. Each migration to a wait module removes its
+        # suite's skip and lowers the count. LastTest.log holds every suite's output.
+        if: always()
+        run: |
+          f=cpp/core/build/Testing/Temporary/LastTest.log; n=0; [ ! -f "$f" ] || n=$(grep -c 'SKIP: own-thread link refused under strict reclaim (#3383)' "$f" || true); echo "::notice::#3383 census: $n suites skipped (own-thread link refused under strict reclaim)"
       - name: Compiler cache statistics (this job)
         # Hit rate of THIS job only: the stats log is per-job, the cache's own counters
         # are shared by every runner. Absent on the hosted route (no `/ccache`).
@@ -766,9 +774,18 @@ jobs:
           cat "cpp/core/tests/presets/${{ matrix.preset }}/libtracer/config_override.hpp"
           cmake -S cpp/core -B cpp/core/build -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_CXX_FLAGS="$preset"
           cmake --build cpp/core/build --parallel "$BUILD_JOBS"
-          ctest --test-dir cpp/core/build --output-on-failure
-          # The binding this whole suite ran under, printed (the full run hides passing output).
+          # The binding this whole suite runs under, printed (the full run hides passing output).
+          # First, so the full run's LastTest.log is the one the census below reads.
           ctest --test-dir cpp/core/build -R '^config_binding$' -V
+          ctest --test-dir cpp/core/build --output-on-failure
+      - name: "Census: suites skipped for #3383"
+        # Every leg states how many suites skipped themselves because the build refuses a
+        # socket link a thread of its own (#3383, cpp/core/tests/own_thread_links.hpp), so the
+        # coverage gap is visible, never silent. Each migration to a wait module removes its
+        # suite's skip and lowers the count. LastTest.log holds every suite's output.
+        if: always()
+        run: |
+          f=cpp/core/build/Testing/Temporary/LastTest.log; n=0; [ ! -f "$f" ] || n=$(grep -c 'SKIP: own-thread link refused under strict reclaim (#3383)' "$f" || true); echo "::notice::#3383 census: $n suites skipped (own-thread link refused under strict reclaim)"
       - name: Compiler cache statistics (this job)
         # Hit rate of THIS job only: the stats log is per-job, the cache's own counters
         # are shared by every runner. Absent on the hosted route (no `/ccache`).
@@ -2003,6 +2020,14 @@ jobs:
           cmake --build cpp/core/build-focused --parallel "$BUILD_JOBS" ${targets[@]:+--target "${targets[@]}"}
           setarch "$(uname -m)" -R ctest --test-dir cpp/core/build-focused --output-on-failure \
             --no-tests=error -R "$TEST_REGEX" --repeat "until-fail:$REPEAT"
+      - name: "Census: suites skipped for #3383"
+        # Every leg states how many suites skipped themselves because the build refuses a
+        # socket link a thread of its own (#3383, cpp/core/tests/own_thread_links.hpp), so the
+        # coverage gap is visible, never silent. Each migration to a wait module removes its
+        # suite's skip and lowers the count. LastTest.log holds every suite's output.
+        if: always()
+        run: |
+          f=cpp/core/build-focused/Testing/Temporary/LastTest.log; n=0; [ ! -f "$f" ] || n=$(grep -c 'SKIP: own-thread link refused under strict reclaim (#3383)' "$f" || true); echo "::notice::#3383 census: $n suites skipped (own-thread link refused under strict reclaim)"
       - name: Compiler cache statistics (this job)
         if: always() && env.CCACHE_DIR != ''
         run: ccache --show-log-stats -v || true

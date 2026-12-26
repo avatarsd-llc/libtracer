@@ -447,6 +447,14 @@ if(LIBTRACER_REGISTER_GRAPH_EXAMPLE_TESTS)
     if(TEST example_net_multi_peer_listener)
         set_property(TEST example_net_multi_peer_listener PROPERTY SKIP_RETURN_CODE 77)
     endif()
+    # The examples whose links wait on a thread of their own skip on a build without link
+    # threads, a reclaim_strict_t build (#3383), with the same code; each one's move to a wait
+    # module deletes it here and its skip in `main`.
+    foreach(example net_udp_datagram net_dial_and_listen net_tcp_stream_framing net_ws_upgrade)
+        if(TEST example_${example})
+            set_property(TEST example_${example} PROPERTY SKIP_RETURN_CODE 77)
+        endif()
+    endforeach()
 endif()
 
 # #2599: every test above without its own TIMEOUT gets the default (cpp/core/CMakeLists.txt). Keep

@@ -173,6 +173,13 @@ bool wait_for_peers(tr::net::bus_link_t& facet, std::size_t n, std::chrono::mill
 }  // namespace
 
 int main() {
+    // A build bound to reclaim_strict_t runs no link thread (#3383), and this example's links
+    // wait on a thread of their own, so it has nothing to show there until it drives a wait
+    // module. 77 is ctest's skip code, as SKIP_RETURN_CODE in CMakeLists.txt says.
+    if constexpr (!tr::net::kLinkThreads) {
+        std::puts("SKIP: own-thread link refused under strict reclaim (#3383)");
+        return kSkipExitCode;
+    }
     // The subject is the peer-named tier itself. On a target that compiled it out there is
     // nothing here to demonstrate, and a `return 0` would make ctest record a pass for an
     // example that ran nothing — the failure mode this whole batch exists to avoid.

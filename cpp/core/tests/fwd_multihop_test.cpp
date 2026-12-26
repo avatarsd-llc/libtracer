@@ -49,6 +49,7 @@
 #include "libtracer/core/tlv_emit.hpp"
 #include "libtracer/tracer.hpp"
 #include "libtracer/ws/transport_ws.hpp"
+#include "own_thread_links.hpp"
 #include "send_tap.hpp"
 #include "test_support.hpp"
 #include "test_values.hpp"
@@ -141,6 +142,7 @@ constexpr auto kBudget = 5000ms;
 }  // namespace
 
 int main() {
+    if constexpr (!tr::net::kLinkThreads) return tr::testing::skip_own_thread_links();
     std::printf("Multi-hop FWD over live transport_ws: client -> A (forward) -> B (terminus)\n");
 
     // ----- node B: the terminus. /sensor holds a known VALUE; runs a ws server. -

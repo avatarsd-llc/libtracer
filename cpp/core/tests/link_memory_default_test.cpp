@@ -55,6 +55,7 @@
 #include "libtracer/core/mem_source_backend.hpp"
 #include "libtracer/tracer.hpp"
 #include "libtracer/ws/transport_ws.hpp"
+#include "own_thread_links.hpp"
 #include "transport_vertex_test_access.hpp"
 
 /** @brief Global nothrow `operator new` calls: the heap source's draws (see the file note). */
@@ -369,6 +370,7 @@ void own_memory_wins() {
 }  // namespace
 
 int main() {
+    if constexpr (!tr::net::kLinkThreads) return tr::testing::skip_own_thread_links();
     g_net_census = net_pool_keeps_census();
     std::printf("the net pool %s\n", g_net_census ? "keeps a census: reading stats().in_use"
                                                   : "is the heap: counting its nothrow draws");

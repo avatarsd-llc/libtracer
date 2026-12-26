@@ -44,6 +44,7 @@
 #include "libtracer/core/mem_pool.hpp"
 #include "libtracer/core/tlv_emit.hpp"
 #include "libtracer/tracer.hpp"
+#include "own_thread_links.hpp"
 #include "test_support.hpp"
 
 namespace {
@@ -850,6 +851,7 @@ void test_recv_stack_too_small_refused() {
 }
 
 int main() {
+    if constexpr (!tr::net::kLinkThreads) return tr::testing::skip_own_thread_links();
     test_default_cap_is_one_mtu();
     test_raw_frame();
     test_two_nodes_over_udp();
