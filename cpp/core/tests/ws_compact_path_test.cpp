@@ -44,6 +44,7 @@
 #include "libtracer/core/tlv_emit.hpp"
 #include "libtracer/tracer.hpp"
 #include "libtracer/ws/transport_ws.hpp"
+#include "own_thread_links.hpp"
 #include "test_support.hpp"
 #include "test_values.hpp"
 #include "tlv_tree.hpp"  // host-only owning tree (#1829)
@@ -247,6 +248,7 @@ void test_unknown_index() {
 }  // namespace
 
 int main() {
+    if constexpr (!tr::net::kLinkThreads) return tr::testing::skip_own_thread_links();
     test_accepted_element();
     test_stale_generation();
     test_unknown_index();

@@ -55,6 +55,7 @@
 #include "libtracer/core/mem_heap.hpp"
 #include "libtracer/platform/posix_endpoint.hpp"
 #include "libtracer/tcp/transport_tcp.hpp"
+#include "own_thread_links.hpp"
 #include "test_support.hpp"
 
 namespace {
@@ -551,6 +552,7 @@ void test_full_ring_takes_its_arm() {
 }  // namespace
 
 int main() {
+    if constexpr (!tr::net::kLinkThreads) return tr::testing::skip_own_thread_links();
     // #1438 — see tcp_test's twin of this guard: the directed-send cases resolve their
     // targets through `bus()->peer_link(...)`, which is null on a build with no bus module,
     // so this suite crashed there instead of reporting. Skip, do not crash.

@@ -55,6 +55,7 @@
 #include "libtracer/noise/transport_noise.hpp"
 #include "libtracer/tracer.hpp"
 #include "libtracer/udp/transport_udp.hpp"
+#include "own_thread_links.hpp"
 #include "test_support.hpp"
 #include "test_values.hpp"
 #include "tlv_tree.hpp"  // host-only owning tree (#1829)
@@ -1540,6 +1541,7 @@ void replaced_initiator_is_admitted() {
 }  // namespace
 
 int main() {
+    if constexpr (!tr::net::kLinkThreads) return tr::testing::skip_own_thread_links();
     request_reply_two_round_trips();
     appendix_a_through_the_link();
     wrong_key_is_refused_silently();

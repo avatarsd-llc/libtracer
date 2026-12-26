@@ -36,6 +36,7 @@
 
 #include "libtracer/core/byteorder.hpp"
 #include "libtracer/tcp/transport_tcp.hpp"
+#include "own_thread_links.hpp"
 #include "test_support.hpp"
 
 /** @brief Refuse every shutdown, as lwIP refuses one on a connect in flight. */
@@ -266,6 +267,7 @@ void test_sends_before_the_connect_are_counted_drops() {
 }  // namespace
 
 int main() {
+    if constexpr (!tr::net::kLinkThreads) return tr::testing::skip_own_thread_links();
     std::printf("== #2857: a tcp dial never blocks its caller ==\n");
     test_a_silent_server_does_not_hold_the_caller();
     test_an_unshut_connect_still_goes_down_on_the_check();

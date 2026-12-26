@@ -36,6 +36,7 @@
 #include <vector>
 
 #include "libtracer/ws/transport_ws.hpp"
+#include "own_thread_links.hpp"
 #include "test_support.hpp"
 
 using tr::testing::check;
@@ -135,6 +136,7 @@ void test_cut_short_101_finishes() {
 }  // namespace
 
 int main() {
+    if constexpr (!tr::net::kLinkThreads) return tr::testing::skip_own_thread_links();
     test_cut_short_101_finishes();
     return tr::testing::summary("ws_first_frame_short");
 }

@@ -70,6 +70,7 @@
 #include "libtracer/tcp/transport_tcp.hpp"
 #include "libtracer/tracer.hpp"
 #include "libtracer/ws/transport_ws.hpp"
+#include "own_thread_links.hpp"
 #include "peer_link_by_name.hpp"
 #include "test_support.hpp"
 #include "transport_vertex_test_access.hpp"
@@ -315,6 +316,7 @@ void test_the_layout_follows_the_binding() {
 }  // namespace
 
 int main() {
+    if constexpr (!tr::net::kLinkThreads) return tr::testing::skip_own_thread_links();
     std::printf("bus module bound by this build: kBusLinks = %s\n", kBusLinks ? "true" : "false");
     test_the_gate_is_the_only_door();
     test_the_registry_follows_the_gate();

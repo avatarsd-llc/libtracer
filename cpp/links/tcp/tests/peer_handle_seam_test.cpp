@@ -42,6 +42,7 @@
 #include "libtracer/core/pair.hpp"
 #include "libtracer/core/transport.hpp"
 #include "libtracer/tcp/transport_tcp.hpp"
+#include "own_thread_links.hpp"
 #include "test_support.hpp"
 
 namespace {
@@ -248,6 +249,7 @@ void test_seam_over_slot_server() {
 }  // namespace
 
 int main() {
+    if constexpr (!tr::net::kLinkThreads) return tr::testing::skip_own_thread_links();
     test_handle_pod_contract();
     test_seam_over_slot_server();
     // `summary`, not a literal 0: this harness used to print "OK" and return 0 whatever the

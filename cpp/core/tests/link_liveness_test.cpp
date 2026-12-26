@@ -49,6 +49,7 @@
 #include "libtracer/tcp/transport_tcp.hpp"
 #include "libtracer/tracer.hpp"
 #include "link_teardown_table.hpp"
+#include "own_thread_links.hpp"
 #include "test_await.hpp"
 #include "test_support.hpp"
 #include "test_values.hpp"
@@ -1887,6 +1888,7 @@ void test_teardown_table() {
 }
 
 int main() {
+    if constexpr (!tr::net::kLinkThreads) return tr::testing::skip_own_thread_links();
     // The subject is a MODULE (#1470): with `kSelfHealLinks = false` the engine is not in
     // this image and `register_transport_type` refuses the `self_heal_dial` kind every case
     // below registers, so there is nothing here to exercise. State the skip rather than

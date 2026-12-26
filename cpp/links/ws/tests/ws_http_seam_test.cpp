@@ -22,6 +22,7 @@
 #include <string_view>
 
 #include "libtracer/ws/transport_ws.hpp"
+#include "own_thread_links.hpp"
 #include "test_support.hpp"
 
 namespace {
@@ -104,6 +105,7 @@ void test_no_handler_closes() {
 }  // namespace
 
 int main() {
+    if constexpr (!tr::net::kLinkThreads) return tr::testing::skip_own_thread_links();
     std::printf("== #2152: the raw-HTTP seam ==\n");
     test_app_serves_http_on_the_ws_port();
     test_no_handler_closes();

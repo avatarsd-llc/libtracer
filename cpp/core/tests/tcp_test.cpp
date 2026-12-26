@@ -54,6 +54,7 @@
 #include "libtracer/tracer.hpp"
 #include "link_edge_log.hpp"
 #include "lwip_send_rule.hpp"
+#include "own_thread_links.hpp"
 #include "test_support.hpp"
 #include "tlv_tree.hpp"  // host-only owning tree (#1829)
 
@@ -2103,6 +2104,7 @@ void test_link_up_false_after_a_teardown_during_shut_down() {
 }
 
 int main() {
+    if constexpr (!tr::net::kLinkThreads) return tr::testing::skip_own_thread_links();
     // #1438: this suite is labelled `bus` because it drives the ADR-0044 peer-named tier —
     // `bus()->set_peer_receiver(...)` and friends. On a build that closed the module out
     // `bus()` is null by construction, so those lines dereference nullptr and the suite
