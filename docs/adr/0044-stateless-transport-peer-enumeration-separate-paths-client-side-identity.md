@@ -59,7 +59,7 @@ Maintainer ruling on [#1223](https://github.com/avatarsd-llc/libtracer/issues/12
 
 | §Decision 1 / rejected-alternative concern | Announced CAN peer | Accepted ws/tcp session |
 | --- | --- | --- |
-| Cardinality | insert-only over an 8191-wide node-id space (`kNodeMax`, `cpp/links/can/include/libtracer/can/can.hpp:65`) | bounded by the listener's `max_peers` — ~4 on IDF defaults (`kDefaultPeerCap`, `cpp/integrations/esp-idf/libtracer/httpd_ws_link.cpp:166`; the fake-IDF `max_open_sockets = 7` budget in `cpp/integrations/esp-idf/tests/host/fake_idf/esp_http_server.h:126`) |
+| Cardinality | insert-only over an 8191-wide node-id space (`kNodeMax`, `cpp/links/can/include/libtracer/can/can.hpp:65`) | bounded by the listener's `max_peers` — ~4 on IDF defaults (`kDefaultPeerCap`, `cpp/platform/esp-idf/libtracer/httpd_ws_link.cpp:166`; the fake-IDF `max_open_sockets = 7` budget in `cpp/platform/esp-idf/tests/host/fake_idf/esp_http_server.h:126`) |
 | Bounded across churn? | no | **yes** — the anchor is keyed by the session name's SLOT part (`net::session_slot_of` of `p<slot>~<gen>`, see the 2026-10-20 note below), a pure function of the slot index, so a reused slot revives the SAME vertex in the SAME slot; churn only bumps the saturating retire generation (`cpp/core/include/libtracer/core/vertex.hpp:69-96`, RFC-0024 §4.4 rule 3) and never grows the insert-only vertex map (`cpp/core/include/libtracer/core/graph.hpp:525`, `:1665`) |
 | Driven by | **another node's liveness** | **our own accept policy** |
 | Measured RAM | ~7.7 KB at 64 nodes — **~48 % of the ADR-0038 16 KB budget** | **~0.5 KB at 4 peers (~3 %)** |

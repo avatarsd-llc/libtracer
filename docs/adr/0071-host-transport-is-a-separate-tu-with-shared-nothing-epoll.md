@@ -19,7 +19,7 @@ Three properties follow, and they are separable:
 2. **`poll()`, not `epoll`** — the kernel rescans the whole descriptor set on every call, so cost grows with peer count even when peers are idle.
 3. **The `pollfd` array is rebuilt under `peers_m_` on every pass** (`:528-540`) — O(peers) of userspace work plus a mutex acquisition per iteration, again independent of how many peers are active.
 
-**The MCU cannot adopt the fix.** ESP-IDF's lwIP provides `select` and `poll` only; there is no `epoll_create`/`epoll_ctl` anywhere in the component, and `sockets.h` defines `lwip_poll` as `poll`. `epoll` is a Linux-host capability that cannot be pushed down. The portable file is therefore **correct for its platform**, not a compromise — and the ESP build compiles that same file (`cpp/integrations/esp-idf/libtracer/CMakeLists.txt:85-86`), resolving `<sys/socket.h>` into lwIP, which is an unconditional `PRIV_REQUIRES` for exactly that reason.
+**The MCU cannot adopt the fix.** ESP-IDF's lwIP provides `select` and `poll` only; there is no `epoll_create`/`epoll_ctl` anywhere in the component, and `sockets.h` defines `lwip_poll` as `poll`. `epoll` is a Linux-host capability that cannot be pushed down. The portable file is therefore **correct for its platform**, not a compromise — and the ESP build compiles that same file (`cpp/platform/esp-idf/libtracer/CMakeLists.txt:85-86`), resolving `<sys/socket.h>` into lwIP, which is an unconditional `PRIV_REQUIRES` for exactly that reason.
 
 **A platform-swap mechanism already exists and already ships.** `httpd_ws_link.cpp` replaces the portable raw-socket WS server on chip targets, described in the same file (`:141-151`) as
 
