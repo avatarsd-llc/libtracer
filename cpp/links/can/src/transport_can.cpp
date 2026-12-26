@@ -954,10 +954,10 @@ void can_transport_t::deliver(std::uint16_t src_node, tr::view::rope_t frame) {
 // --- the `can` catalog factory (ADR-0027 / ADR-0043 §5 / ADR-0044) -----------
 
 transport_factory_t can_transport_factory(mem::block_source_t* reasm_src,
-                                          mem::mem_backend_t* rx_backend) {
-    return [reasm_src, rx_backend](const conn_settings_t& /*settings*/,
-                                   const wire::tlv_node_t* raw_config,
-                                   mem::block_source_t& src) -> graph::result_t<transport_ptr_t> {
+                                          mem::mem_backend_t* rx_backend, wait_module_t* wait) {
+    return [reasm_src, rx_backend, wait](
+               const conn_settings_t& /*settings*/, const wire::tlv_node_t* raw_config,
+               mem::block_source_t& src) -> graph::result_t<transport_ptr_t> {
         // Every CAN-private key is parsed HERE from the raw config TLV (the
         // ADR-0043 §5 leanness ruling): nothing CAN-shaped lands in the shared
         // conn_settings_t. The shared config_reader_t walk, CAN's own keys.
@@ -993,10 +993,12 @@ transport_factory_t can_transport_factory(mem::block_source_t* reasm_src,
         }
         // The link and the transport are drawn from `src`, the receiving vertex's
         // store (#1780).
-        mem::poly_ptr_t<socketcan_link_t> link = mem::make_poly<socketcan_link_t>(src, ifname);
+        mem::poly_ptr_t<socketcan_link_t> link =
+            mem::make_poly<socketcan_link_t>(src, ifname, std::size_t{0}, wait);
         if (!link) return std::unexpected(graph::status_t::BACKPRESSURE);
         // The kernel would not open the interface — the link is down, not the address
-        // wrong (#929).
+        // wrong (#929). So is one given no wait module on a build without link threads
+        // (#3384): it opened nothing.
         if (!link->ok()) return std::unexpected(graph::status_t::TRANSPORT_DOWN);
         mem::poly_ptr_t<can_transport_t> t =
             mem::make_poly<can_transport_t>(src, mem::poly_ptr_t<can_link_t>(std::move(link)), cfg);
