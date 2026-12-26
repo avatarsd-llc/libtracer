@@ -1256,7 +1256,8 @@ struct default_config_t {
      * @brief Whether the TEST-ONLY fault-injection hooks are compiled in (#1719). Each is the
      *        `hook` member of a tag type: `%tr::detail::probe_fail_hook_t`,
      *        `%tr::detail::write_fault_inject_hook_t`, `%tr::detail::egress_open_close_hook_t`,
-     *        `%tr::detail::egress_flush_hook_t`, `%tr::detail::admit_count_raised_hook_t`,
+     *        `%tr::detail::egress_flush_hook_t`, `%tr::detail::egress_release_hook_t`,
+     *        `%tr::detail::admit_count_raised_hook_t`,
      *        `%tr::net::detail::slot_taken_hook_t`, `%tr::net::detail::slot_teardown_hook_t`,
      *        `%tr::net::detail::directed_send_hook_t`, `%tr::net::detail::ws_peer_published_hook_t`
      *        and `%tr::net::detail::tcp_peer_publishing_hook_t`.

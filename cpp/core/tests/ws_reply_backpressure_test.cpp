@@ -43,6 +43,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <ctime>
 #include <mutex>
 #include <span>
@@ -324,6 +325,19 @@ int park_hook() noexcept {
     return g_park.fail_with;
 }
 
+thread_local bool t_park_release = false; /**< @brief This thread's next role release parks. */
+
+/** @brief The role-release seam: on a thread that asks, park after the holder asked for
+ *         writability and before it lets the role go (`egress_release_hook_t`, #3396). */
+void park_release_hook() noexcept {
+    if (!t_park_release) return;
+    t_park_release = false;
+    std::unique_lock lock(g_park.m);
+    g_park.parked = true;
+    g_park.cv.notify_all();
+    g_park.cv.wait(lock, [] { return g_park.released; });
+}
+
 /** @brief Park the calling thread's next write; @p fail_with is what it fails with. */
 void arm_park(int fail_with) {
     const std::lock_guard lock(g_park.m);
@@ -542,6 +556,214 @@ void paused_read_does_not_spin_case() {
     ::close(fd);
 }
 
+/** @brief The next reply's number: each reply of the #3396 cases carries its own in its first
+ *         8 bytes, so the client names every frame it reads. Only one thread sends at a time. */
+std::uint64_t g_reply_no = 0;
+
+/** @brief Send the next numbered reply to every session of @p server ; its number. */
+std::uint64_t send_numbered(tr::net::ws_server_transport_t& server) {
+    std::array<std::byte, kReplyBytes> b{};
+    const std::uint64_t n = ++g_reply_no;
+    std::memcpy(b.data(), &n, sizeof(n));
+    server.send(std::span<const std::byte>(b));
+    return n;
+}
+
+/**
+ * @brief The numbers of the whole replies at the front of @p in , in order (@ref
+ *        send_numbered ). @p tail is set to the bytes after the last whole reply, and to
+ *        `SIZE_MAX` when a frame is not a reply.
+ */
+std::vector<std::uint64_t> numbers_in(const std::vector<std::byte>& in, std::size_t& tail) {
+    std::vector<std::uint64_t> out;
+    std::size_t at = 0;
+    for (; in.size() - at >= kReplyWire; at += kReplyWire) {
+        // A server reply: FIN + binary, 126 (a 16-bit length), then 4096.
+        if (in[at] != std::byte{0x82} || in[at + 1] != std::byte{126} ||
+            in[at + 2] != std::byte{0x10} || in[at + 3] != std::byte{0x00}) {
+            tail = SIZE_MAX;
+            return out;
+        }
+        std::uint64_t n = 0;
+        std::memcpy(&n, in.data() + at + 4, sizeof(n));
+        out.push_back(n);
+    }
+    tail = in.size() - at;
+    return out;
+}
+
+/** @brief Whether @p n is strictly increasing: no reply came twice, none out of order. */
+bool rising(const std::vector<std::uint64_t>& n) {
+    for (std::size_t i = 1; i < n.size(); ++i)
+        if (n[i] <= n[i - 1]) return false;
+    return true;
+}
+
+/**
+ * @brief Send numbered replies to @p server 's one session from this thread until one is shed:
+ *        its socket is full, a frame is held for it and write interest is armed. Starts once
+ *        the session is listed, since a send before that is a counted shed too.
+ * @return Whether it got there within 10 s.
+ */
+bool fill_until_shed(tr::net::ws_server_transport_t& server) {
+    const auto deadline = std::chrono::steady_clock::now() + 10s;
+    for (std::size_t n = 0; n == 0;) {
+        server.enumerate_peers([&](std::string_view) { ++n; });
+        if (std::chrono::steady_clock::now() >= deadline) return false;
+        if (n == 0) std::this_thread::sleep_for(2ms);
+    }
+    const std::uint64_t shed = server.drop_stats().dropped_tx;
+    while (server.drop_stats().dropped_tx == shed && std::chrono::steady_clock::now() < deadline)
+        (void)send_numbered(server);
+    return server.drop_stats().dropped_tx != shed;
+}
+
+/** @brief Append to @p in what @p fd has within 25 ms; false once the peer is gone. */
+bool read_some(int fd, std::vector<std::byte>& in) {
+    std::array<std::byte, 16384> chunk{};
+    pollfd pfd{.fd = fd, .events = POLLIN, .revents = 0};
+    if (::poll(&pfd, 1, 25) <= 0) return true;
+    const ssize_t r = ::recv(fd, chunk.data(), chunk.size(), 0);
+    if (r <= 0) return false;
+    in.insert(in.end(), chunk.begin(), chunk.begin() + r);
+    return true;
+}
+
+/**
+ * @brief Read @p fd into @p in until the reply numbered @p last has arrived whole, within
+ *        @p budget (a failure bound, nothing waits on it); the numbers read.
+ */
+std::vector<std::uint64_t> read_through(int fd, std::vector<std::byte>& in, std::uint64_t last,
+                                        std::chrono::seconds budget) {
+    const auto deadline = std::chrono::steady_clock::now() + budget;
+    std::size_t tail = 0;
+    std::vector<std::uint64_t> n = numbers_in(in, tail);
+    while ((n.empty() || n.back() < last) && tail != SIZE_MAX &&
+           std::chrono::steady_clock::now() < deadline && read_some(fd, in))
+        n = numbers_in(in, tail);
+    return n;
+}
+
+/**
+ * @brief Send numbered replies from a new thread until a call parks, holding the session's
+ *        writer role: @p in_write parks inside its write (@ref park_hook ), otherwise after its
+ *        arm and before it lets the role go (@ref park_release_hook ). A send that found the
+ *        role taken parks nowhere, so it tries again. @p last is its last reply's number.
+ */
+std::thread park_a_sender(tr::net::ws_server_transport_t& server, bool in_write,
+                          std::uint64_t& last) {
+    return std::thread([&server, in_write, &last] {
+        bool& flag = in_write ? t_park_here : t_park_release;
+        flag = true;
+        do last = send_numbered(server);
+        while (flag);
+    });
+}
+
+/**
+ * @brief #3396, the write-side twin of paused_read_does_not_spin_case: a frame is held for
+ *        a full socket and write interest is armed when another thread takes the session's
+ *        writer role and keeps it. Then the socket drains and stays writable. The driver finds
+ *        the role held, leaves the request for writability to the holder and sleeps, instead
+ *        of being woken by the writable socket on every pass. Released, the holder asks again
+ *        and its last reply arrives.
+ */
+void held_role_write_does_not_spin_case() {
+    std::printf("-- a writer role held on another thread: no write wake-up spin\n");
+    echo_server_t e;
+    const int fd = tcp_connect(e.server.local_port());
+    check(fd >= 0 && handshake(fd), "the client is upgraded");
+    check(fill_until_shed(e.server), "the session's socket is full and a frame is held for it");
+    arm_park(0);
+    std::uint64_t last = 0;
+    std::thread holder = park_a_sender(e.server, true, last);
+    check(await_parked(), "another thread holds the session's writer role");
+    std::vector<std::byte> in;
+    // The socket drains, and stays writable: the parked holder writes nothing. A short read
+    // here only leaves more for after the release; the CPU window decides this case.
+    while (!stays_quiet(fd, 100ms) && read_some(fd, in)) {
+    }
+    const auto cpu0 = cpu_now();
+    std::this_thread::sleep_for(300ms);
+    const auto spent = std::chrono::duration_cast<std::chrono::milliseconds>(cpu_now() - cpu0);
+    std::printf("   %lld ms of CPU over 300 ms with the role held and the socket writable\n",
+                static_cast<long long>(spent.count()));
+    check(spent < 60ms, "the driver sleeps while the role is held");
+    release_park();
+    holder.join();
+    const std::vector<std::uint64_t> got = read_through(fd, in, last, 20s);
+    check(!got.empty() && got.back() == last && rising(got),
+          "released, the holder's last reply arrives, every reply once and in order");
+    ::close(fd);
+}
+
+/**
+ * @brief #3396: frames queued while another thread holds the writer role go out once it lets
+ *        go, with no later send. Driven to states, on a wait module the test drives itself, so
+ *        a pass is an event. A frame is held for a full socket with write interest armed. A
+ *        sender takes the role, finds the socket still full, asks for writability, and parks
+ *        before it lets the role go (`egress_release_hook_t`): its arm has landed. The client
+ *        drains the socket, and the driver's pass on it finds the role held, disarms and
+ *        leaves the request to the holder, AFTER that arm. Frames queue behind the holder. Then
+ *        the holder lets the role go, finds the driver's mark and asks again. Without that
+ *        handoff the frames wait with write interest off and nobody asking for the socket.
+ *
+ * Every reply carries its number. The last one queued is never shed (its lane sheds the
+ * oldest), so it must arrive with no send at all. Only after that does one more reply go out,
+ * and the client reads to it: every number read is strictly rising, so none came twice, and
+ * nothing sits between the last queued and that one. No step waits for a quiet window; each
+ * reads to a state under a failure bound. The CI focused leg repeats it alone
+ * (`ws_reply_backpressure_held_role`), under TSan too.
+ */
+void held_role_strands_nothing_case() {
+    std::printf("-- frames queued while another thread holds the role go out once it lets go\n");
+    tr::net::wait_module_t wait;
+    std::atomic<std::uint64_t> passes{0};
+    std::thread driver([&] {
+        while (wait.run_once(tr::net::wait_module_t::kWaitForever)) passes.fetch_add(1);
+    });
+    tr::net::ws_server_transport_t server{0, tr::net::ws_server_config_t{.wait = &wait}};
+    const int fd = tcp_connect(server.local_port());
+    check(fd >= 0 && handshake(fd), "the client is upgraded");
+    check(fill_until_shed(server), "the session's socket is full and a frame is held for it");
+    arm_park(0);
+    // Passes counted from before the holder: the kernel may free room on its own, and a pass
+    // between the holder's arm and a later count would leave nothing to wait for.
+    const std::uint64_t p0 = passes.load();
+    std::uint64_t parked_last = 0;
+    std::thread holder = park_a_sender(server, false, parked_last);
+    check(await_parked(), "a sender asked for writability and still holds the role");
+    // The client reads until the driver has had its pass on the writable socket, with the role
+    // held: it disarms after the holder's arm and leaves the request to the holder.
+    std::vector<std::byte> in;
+    const auto deadline = std::chrono::steady_clock::now() + 10s;
+    while (passes.load() == p0 && std::chrono::steady_clock::now() < deadline)
+        (void)read_some(fd, in);
+    check(passes.load() != p0, "the driver had its pass on the writable socket");
+    std::uint64_t last = 0;
+    for (int i = 0; i < 4; ++i) last = send_numbered(server);  // left to the holder
+    release_park();
+    holder.join();
+    // Phase one: the last reply queued arrives with no send at all.
+    std::vector<std::uint64_t> got = read_through(fd, in, last, 20s);
+    std::printf("   %zu replies read, last %llu of %llu; %llu passes\n", got.size(),
+                static_cast<unsigned long long>(got.empty() ? 0 : got.back()),
+                static_cast<unsigned long long>(last),
+                static_cast<unsigned long long>(passes.load()));
+    check(!got.empty() && got.back() == last, "every queued reply goes out, with no later send");
+    // Phase two: one more reply, so anything sent twice or late is read ahead of it.
+    const std::uint64_t sentinel = send_numbered(server);
+    got = read_through(fd, in, sentinel, 20s);
+    std::size_t tail = 0;
+    (void)numbers_in(in, tail);
+    check(got.size() >= 2 && got.back() == sentinel && got[got.size() - 2] == last && rising(got) &&
+              tail == 0,
+          "and none twice: every reply once, in order, the sentinel right after the last");
+    ::close(fd);
+    wait.stop();
+    driver.join();
+}
+
 /**
  * @brief A write finds the socket dead at a frame boundary while frames wait in the lanes:
  *        the session is shut and torn down, and what it held is counted as lost by a socket
@@ -711,10 +933,19 @@ void router_replies_case(std::size_t reads, std::size_t awaits, std::size_t ping
 
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
     std::printf("== #3154: a produced reply is never dropped silently ==\n");
     // Installed before any endpoint thread starts, and inert but for the thread that parks.
     tr::detail::write_fault_inject_hook_t::hook = &park_hook;
+    tr::detail::egress_release_hook_t::hook = &park_release_hook;
+    // `--held-role`: the #3396 cases alone, for the CI leg that repeats them.
+    if (argc > 1 && std::string_view(argv[1]) == "--held-role") {
+        if constexpr (tr::graph::config_t::kFaultInjection) {
+            held_role_write_does_not_spin_case();
+            held_role_strands_nothing_case();
+        }
+        return tr::testing::summary("ws_reply_backpressure_test --held-role");
+    }
     fast_writer_case(2000, 0);
     fast_writer_case(2000, 16);
     fast_writer_case(2000, 32);
@@ -726,6 +957,8 @@ int main() {
     router_replies_case(2000, tr::graph::config_t::kMaxAwaitsPerLink, 2);
     if constexpr (tr::graph::config_t::kFaultInjection) {
         paused_read_does_not_spin_case();
+        held_role_write_does_not_spin_case();
+        held_role_strands_nothing_case();
         dead_between_frames_case();
     }
     return tr::testing::summary("ws_reply_backpressure_test");
