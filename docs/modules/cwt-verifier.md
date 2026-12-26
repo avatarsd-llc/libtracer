@@ -23,9 +23,9 @@ select the module compiles none of it.
 | --- | --- | --- |
 | Size | at most `Cap` bytes: 256 by default (NARROW), at most 512 (RFC-0038 §6.5) | `OVERSIZE` |
 | Revocation | the static key is not a record of the revocation list | `REVOKED` |
-| Shape | a COSE_Sign1 (tag 61 and/or 18 optional) whose protected header is `alg` EdDSA with no `crit`, and whose payload holds `iss`, `sub` and `cnf` once each | `MALFORMED` |
+| Shape | a COSE_Sign1 (tag 61 and/or 18 optional) whose protected header is `alg` EdDSA with no `crit`, and whose payload holds `iss`, `sub` and `cnf` once each, and whose `cnf` key names each parameter once | `MALFORMED` |
 | `cnf` | a COSE_Key (OKP, Ed25519 or X25519) equal to the static key in X25519 form; an Ed25519 key is mapped by RFC-0038 §6.2 first | `CNF_MISMATCH` |
-| `exp` | when present, later than the application's `now`; with no `now`, refused | `EXPIRED` |
+| `nbf`, `exp` | `nbf`, when present, at or before the application's `now`; `exp`, when present, later than it; with either and no `now`, refused | `OUTSIDE_VALIDITY` |
 | `iss` | names a record of the issuer set | `UNKNOWN_ISSUER` |
 | Signature | verifies under that issuer's Ed25519 key | `BAD_SIGNATURE` |
 
@@ -60,7 +60,9 @@ canonical point of prime order, decided before any backend runs), and the `cnf` 
 module's `ed25519_to_x25519`. The module links no crypto library of its own, and the backend's
 `init()` is the Noise link's to call.
 
-`now` is seconds since the Unix epoch, the unit of `exp`. The module reads no clock: it calls the
+`now` is seconds since the Unix epoch, the unit of `nbf` and `exp`. Both claims must be unsigned
+integers; a negative or floating-point NumericDate, which RFC 8392 allows, is refused as
+malformed, a choice of this module. The module reads no clock: it calls the
 application's `now` once per `verify`.
 
 One write to the revocation list both refuses the key's next handshake and ends its live

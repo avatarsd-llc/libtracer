@@ -1,7 +1,7 @@
 /**
  * @file
  * @brief Ed25519 verify behind the crypto seam, under one acceptance policy for every backend
- *        (maintainer ruling 397, 2026-12-25, #1995).
+ *        (maintainer decision 2026-12-25, #1995).
  *
  * SPDX-License-Identifier: Apache-2.0
  * SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC

@@ -13,7 +13,7 @@
  * through the Noise link's crypto backend `B` (`noise::ed25519_verify`, the seam's one acceptance
  * policy over `B::ed25519_verify`), and the `cnf` key map is the Noise module's
  * `ed25519_to_x25519`, so a build that already has Noise pays only for the CBOR parse and the
- * policy (maintainer rulings of 2026-12-25 on #1995, among them ruling 397).
+ * policy (maintainer decision 2026-12-25, #1995).
  *
  * `verify(static_key, credential)` accepts the credential only when all of these hold, and
  * answers the credential's role as the subject token, or `std::nullopt` for a refusal; `judge`
@@ -24,7 +24,9 @@
  * - `cnf` (RFC 8747) holds a COSE_Key (OKP, Ed25519 or X25519) that equals the session's proven
  *   static key, compared in X25519 form (an Ed25519 key is mapped by RFC-0038 §6.2 first);
  * - `iss` names an issuer in the issuer set, and the signature verifies under that issuer's key;
- * - `exp`, when present, is later than the application's `now` (the module reads no clock);
+ * - `nbf`, when present, is at or before the application's `now`, and `exp`, when present, is
+ *   later than it (the module reads no clock). Both are unsigned integers (NumericDate seconds);
+ *   a negative or floating-point one is malformed, a choice of this module;
  * - the static key is not on the revocation list; one write to that list also ends the key's
  *   live sessions through @ref tr::net::cwt::verifier_t::revoke_listed.
  *
@@ -41,7 +43,7 @@
  *
  * **Cost.** Nothing is allocated. `verify` reads the two vertices lock-free, and its one buffer
  * is the COSE `Sig_structure` on the caller's stack, `Cap + 24` bytes. Cheap refusals come
- * first: size, revocation, parse, `cnf`, `exp`, issuer; the signature check is last.
+ * first: size, revocation, parse, `cnf`, `nbf` and `exp`, issuer; the signature check is last.
  */
 #pragma once
 
@@ -83,22 +85,23 @@ inline constexpr std::size_t kIssuerRecordBytes = kIssuerNameBytes + 32;
 /** @brief One revocation record: a revoked static key, 32 bytes in X25519 form. */
 inline constexpr std::size_t kRevokedRecordBytes = 32;
 
-/** @brief `now` when the application supplied none: every credential with an `exp` is refused. */
+/** @brief `now` when the application supplied none: a credential with `nbf` or `exp` is refused. */
 inline constexpr std::uint64_t kNowUnknown = ~std::uint64_t{0};
 
 /** @brief Why `judge` refused a credential. Never sent to the peer (RFC-0038 §9.3). */
 enum class refusal_t : std::uint8_t {
-    OVERSIZE,        /**< @brief Longer than the build's receive cap. */
-    MALFORMED,       /**< @brief Empty, not the COSE_Sign1/CWT shape above, or a bad claim. */
-    REVOKED,         /**< @brief The static key is on the revocation list. */
-    CNF_MISMATCH,    /**< @brief `cnf` names a key other than the session's static key. */
-    EXPIRED,         /**< @brief `exp` is at or before `now`, or `now` is unknown. */
-    UNKNOWN_ISSUER,  /**< @brief `iss` is not in the issuer set. */
-    BAD_SIGNATURE,   /**< @brief The signature does not verify under the issuer's key. */
-    BAD_POLICY_DATA, /**< @brief An issuer set or revocation list value is not whole records. */
+    OVERSIZE,         /**< @brief Longer than the build's receive cap. */
+    MALFORMED,        /**< @brief Empty, not the COSE_Sign1/CWT shape above, or a bad claim. */
+    REVOKED,          /**< @brief The static key is on the revocation list. */
+    CNF_MISMATCH,     /**< @brief `cnf` names a key other than the session's static key. */
+    OUTSIDE_VALIDITY, /**< @brief `now` is before `nbf`, at or after `exp`, or unknown with either.
+                       */
+    UNKNOWN_ISSUER,   /**< @brief `iss` is not in the issuer set. */
+    BAD_SIGNATURE,    /**< @brief The signature does not verify under the issuer's key. */
+    BAD_POLICY_DATA,  /**< @brief An issuer set or revocation list value is not whole records. */
 };
 
-/** @brief The application's clock, read once per `verify` for `exp`. */
+/** @brief The application's clock, read once per `verify` for `nbf` and `exp`. */
 using now_fn_t = std::uint64_t (*)(void* ctx);
 
 /**
@@ -112,7 +115,7 @@ struct verifier_config_t {
     tr::graph::vertex_handle_t issuers; /**< @brief The issuer set (@ref kIssuerRecordBytes). */
     tr::graph::vertex_handle_t revoked; /**< @brief The revocation list (32-byte records). */
     /**
-     * @brief The application's `now` in seconds since the Unix epoch, the unit of `exp`
+     * @brief The application's `now` in seconds since the Unix epoch, the unit of `nbf` and `exp`
      *        (RFC 8392 NumericDate), read once per `verify`. Unset, `now` is @ref kNowUnknown.
      */
     tr::graph::graph_hook_t<now_fn_t> now{};
@@ -252,8 +255,9 @@ struct cwt_view_t {
     std::span<const std::byte> sub;             /**< @brief The `sub` text: the role. */
     std::span<const std::byte> cnf_x;           /**< @brief The `cnf` key's 32 bytes. */
     bool cnf_is_ed25519 = false;                /**< @brief `crv` 6 (else 4, X25519). */
-    bool has_exp = false;                       /**< @brief Whether `exp` was present. */
-    std::uint64_t exp = 0;                      /**< @brief `exp`, NumericDate seconds. */
+    bool timed = false;                         /**< @brief Whether `nbf` or `exp` was present. */
+    std::uint64_t not_before = 0;               /**< @brief `nbf`, or 0 without one. */
+    std::uint64_t not_after = kNowUnknown;      /**< @brief `exp`, or the largest value without. */
 };
 
 /** @name The COSE claim and header labels this policy reads */
@@ -261,6 +265,7 @@ struct cwt_view_t {
 inline constexpr std::int64_t kIss = 1;     /**< @brief CWT `iss`. */
 inline constexpr std::int64_t kSub = 2;     /**< @brief CWT `sub`. */
 inline constexpr std::int64_t kExp = 4;     /**< @brief CWT `exp`. */
+inline constexpr std::int64_t kNbf = 5;     /**< @brief CWT `nbf`. */
 inline constexpr std::int64_t kCnf = 8;     /**< @brief CWT `cnf` (RFC 8747). */
 inline constexpr std::int64_t kAlg = 1;     /**< @brief COSE header `alg`. */
 inline constexpr std::int64_t kCrit = 2;    /**< @brief COSE header `crit`. */
@@ -274,17 +279,24 @@ inline constexpr std::int64_t kX25519 = 4;  /**< @brief `crv` X25519. */
 inline constexpr std::int64_t kEd25519 = 6; /**< @brief `crv` Ed25519. */
 /** @} */
 
-/** @brief Parse the COSE_Key inside `cnf` into @p out: OKP, Ed25519 or X25519, 32-byte `x`. */
+/**
+ * @brief Parse the COSE_Key inside `cnf` into @p out: OKP, Ed25519 or X25519, 32-byte `x`, each
+ *        key parameter at most once.
+ */
 inline void parse_cose_key(cbor_reader_t& r, cwt_view_t& out) noexcept {
     std::int64_t kty = 0;
     std::int64_t crv = 0;
+    unsigned seen = 0;
     for (std::uint64_t n = r.read(5); r.ok() && n > 0; --n) {
         const std::int64_t key = r.integer();
-        if (key == kKty) {
+        const unsigned bit = key == kKty ? 1U : key == kCrv ? 2U : key == kX ? 4U : 0U;
+        r.require((seen & bit) == 0);  // a repeated key parameter is ambiguous
+        seen |= bit;
+        if (bit == 1U) {
             kty = r.integer();
-        } else if (key == kCrv) {
+        } else if (bit == 2U) {
             crv = r.integer();
-        } else if (key == kX) {
+        } else if (bit == 4U) {
             r.read(2, &out.cnf_x, 32, 32);
         } else {
             r.skip();
@@ -313,7 +325,9 @@ inline void parse_cose_key(cbor_reader_t& r, cwt_view_t& out) noexcept {
         } else if (bit == 1U << kSub) {
             r.read(3, &out.sub, noise::kSubjectChars, 1);
         } else if (bit == 1U << kExp) {
-            out.exp = r.read(0);
+            out.not_after = r.read(0);
+        } else if (bit == 1U << kNbf) {
+            out.not_before = r.read(0);
         } else if (bit == 1U << kCnf) {
             r.require(r.read(5) == 1 && r.integer() == kCoseKey);  // cnf holds one COSE_Key
             parse_cose_key(r, out);
@@ -321,7 +335,7 @@ inline void parse_cose_key(cbor_reader_t& r, cwt_view_t& out) noexcept {
             r.skip();
         }
     }
-    out.has_exp = (seen & (1U << kExp)) != 0;
+    out.timed = (seen & ((1U << kExp) | (1U << kNbf))) != 0;
     constexpr unsigned kRequired = (1U << kIss) | (1U << kSub) | (1U << kCnf);
     return r.done() && (seen & kRequired) == kRequired;
 }
@@ -434,7 +448,8 @@ class verifier_t {
     /**
      * @brief Map @p static_key and @p credential to a subject token, or refuse with a reason.
      *
-     * Cheapest first: size, revocation, the parse, `cnf`, `exp`, the issuer; the signature last.
+     * Cheapest first: size, revocation, the parse, `cnf`, `nbf` and `exp`, the issuer; the
+     * signature last.
      *
      * @param static_key The handshake's proven remote static key, X25519 form.
      * @param credential The opaque credential, borrowed for the call.
@@ -448,9 +463,11 @@ class verifier_t {
             [&](std::span<const std::byte, kRevokedRecordBytes> r) {
                 return std::memcmp(r.data(), static_key.data(), 32) == 0;
             });
+        // Indexed by scan_t: MISS (unused), HIT, BAD.
+        constexpr std::array<refusal_t, 3> kOnRevoked{refusal_t::REVOKED, refusal_t::REVOKED,
+                                                      refusal_t::BAD_POLICY_DATA};
         if (revoked != scan_t::MISS)
-            return std::unexpected(revoked == scan_t::HIT ? refusal_t::REVOKED
-                                                          : refusal_t::BAD_POLICY_DATA);
+            return std::unexpected(kOnRevoked[static_cast<std::size_t>(revoked)]);
 
         detail::cwt_view_t cwt;
         if (!detail::parse_cose_sign1(credential, cwt) || tr::graph::is_reserved_subject(cwt.sub))
@@ -464,7 +481,8 @@ class verifier_t {
         if (cnf != static_key) return std::unexpected(refusal_t::CNF_MISMATCH);
 
         const std::uint64_t now = config_.now.fn ? config_.now.fn(config_.now.ctx) : kNowUnknown;
-        if (cwt.has_exp && now >= cwt.exp) return std::unexpected(refusal_t::EXPIRED);
+        if (cwt.timed && (now == kNowUnknown || now < cwt.not_before || now >= cwt.not_after))
+            return std::unexpected(refusal_t::OUTSIDE_VALIDITY);
 
         // The issuer record's name: `iss` zero-padded (the parse bounded it to 8 bytes).
         std::array<std::byte, kIssuerNameBytes> name{};
@@ -475,9 +493,10 @@ class verifier_t {
                 std::memcpy(issuer_key.data(), r.data() + kIssuerNameBytes, 32);
                 return std::memcmp(r.data(), name.data(), kIssuerNameBytes) == 0;
             });
+        constexpr std::array<refusal_t, 3> kOnIssuer{
+            refusal_t::UNKNOWN_ISSUER, refusal_t::UNKNOWN_ISSUER, refusal_t::BAD_POLICY_DATA};
         if (issuer != scan_t::HIT)
-            return std::unexpected(issuer == scan_t::MISS ? refusal_t::UNKNOWN_ISSUER
-                                                          : refusal_t::BAD_POLICY_DATA);
+            return std::unexpected(kOnIssuer[static_cast<std::size_t>(issuer)]);
 
         // Sig_structure = ["Signature1", protected, h'', payload] (RFC 9052 §4.4).
         std::array<std::byte, Cap + 24> tbs;

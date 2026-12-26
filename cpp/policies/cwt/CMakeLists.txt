@@ -7,7 +7,7 @@
 # configures nothing, so core links no crypto and no CBOR. On, it makes the header-only INTERFACE
 # target `libtracer_cwt` (alias and export name `libtracer::cwt`) over the Noise module: Ed25519
 # comes through the Noise link's crypto backend, so the module brings no crypto library of its
-# own (maintainer rulings of 2026-12-25 on #1995, among them ruling 397).
+# own (maintainer decision 2026-12-25, #1995).
 option(LIBTRACER_CWT_VERIFIER "Build the CWT/COSE_Sign1 Ed25519 verifier policy module (needs a Noise crypto backend)" OFF)
 if(LIBTRACER_CWT_VERIFIER)
     if(NOT TARGET libtracer_noise)
