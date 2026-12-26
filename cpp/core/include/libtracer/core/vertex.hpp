@@ -3084,6 +3084,12 @@ class vertex_t {
         return a;
     }
 
+    /** @brief What @ref with_effective_aces answers for an @p Eval: its verdict, or nullopt.
+     *         A named type rather than a trailing return, which the complexity gate's parser
+     *         reads as the end of the function. */
+    template <class Eval>
+    using acl_verdict_t = std::optional<std::invoke_result_t<Eval&, std::span<const ace_t>>>;
+
    public:
     /**
      * @brief Evaluate against this vertex's cached effective-ACE merge, rebuilding
@@ -3158,15 +3164,15 @@ class vertex_t {
      *         cache stays stale, so the next call tries again, and the caller fails closed.
      */
     template <typename Rebuild, typename Eval>
-    auto with_effective_aces(tr::mem::block_source_t& src, Rebuild&& rebuild, Eval&& eval)
-        -> std::optional<decltype(eval(std::span<const ace_t>{}))> {
+    acl_verdict_t<Eval> with_effective_aces(tr::mem::block_source_t& src, Rebuild&& rebuild,
+                                            Eval&& eval) {
         // The lock-free read of a current merge with nothing left to sweep, and nothing else:
         // every other case is `effective_aces_locked`, out of line, so the gated path's code
         // stays this short where it is inlined (#3281). On a target that runs from a flash
         // cache (the ESP32-C6) a gate that carried its rebuild inline spread the read over
         // more cache lines and cost a remote gated write more than the lock it replaced.
         // One exit from the pin's scope, so its release is emitted once.
-        std::optional<decltype(eval(std::span<const ace_t>{}))> verdict;
+        acl_verdict_t<Eval> verdict;
         if (acl_state_t* const e = acl_state(); e != nullptr) {
             detail_ep::pin_t pin;  // released before the locked arm takes the stripe lock
             const std::uint32_t gen = e->acl_gen.load(std::memory_order_acquire);
@@ -3194,9 +3200,8 @@ class vertex_t {
     // A PLACEMENT split (maintainer decision 2026-12-26, #3281), not a complexity one: it keeps
     // the gate's inlined read short on a flash-cached target.
     template <typename Rebuild, typename Eval>
-    [[gnu::noinline, gnu::cold]] auto effective_aces_locked(tr::mem::block_source_t& src,
-                                                            Rebuild& rebuild, Eval& eval)
-        -> std::optional<decltype(eval(std::span<const ace_t>{}))> {
+    [[gnu::noinline, gnu::cold]] acl_verdict_t<Eval> effective_aces_locked(
+        tr::mem::block_source_t& src, Rebuild& rebuild, Eval& eval) {
         // A BEARER (the only vertex the graph evaluates here) always has `:acl` state, since its
         // own ACEs live there, so this never allocates (#1778); a vertex without one evaluates a
         // fresh merge over no own ACEs, uncached.
