@@ -1,6 +1,6 @@
 /**
  * @file
- * @brief Ed25519 verify behind the crypto seam (#1995, maintainer ruling 397 of 2026-12-25): the
+ * @brief Ed25519 verify behind the crypto seam (maintainer decision 2026-12-25, #1995): the
  *        build's backend under the shared acceptance policy, against RFC 8032 §7.1 and every
  *        Wycheproof Ed25519 verify vector.
  *
