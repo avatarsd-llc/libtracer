@@ -61,6 +61,12 @@ class Shard(unittest.TestCase):
             self.assertIn("tripwire", shards[-1][0])
             self.assertTrue(n == 1 or shards[-1][1], "a self-building orphan must not force a full build")
 
+    def test_a_compiler_check_needs_nothing_prebuilt(self):
+        tests = TESTS + [t("hdr", ["/usr/bin/c++", "-std=c++23", "-fsyntax-only", "x.cpp"])]
+        mine, targets, _ = ctest_shard.plan(tests, BY_PATH, COST, 2, 2)
+        self.assertIn("hdr", mine)
+        self.assertNotEqual(targets, [], "a header check must not force a full build")
+
     def test_unexplained_orphan_builds_everything(self):
         tests = TESTS + [t("mystery", ["/bin/sh", "run.sh"])]
         for n in (1, 2, 3):
