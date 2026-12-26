@@ -26,7 +26,7 @@ the suite, and the planner refuses any plan in which a listed test is missing or
 twice, or whose count differs from ``ctest -N``. It prints a digest of the whole test
 list so two shards that disagree are visible side by side. Every test that names no
 built executable goes to the CATCH-ALL, the last shard: a ``cmake`` tripwire building
-its own target needs nothing prebuilt, and any other unexplained test makes the
+its own target or a direct compiler call checking a header needs nothing prebuilt, and any other unexplained test makes the
 catch-all build every target. No test is ever left unrun.
 """
 
@@ -139,12 +139,15 @@ def plan(tests: list[dict], by_path: dict[str, str], cost: dict[str, int], shard
         groups.setdefault(find(n), []).append(n)
     # The CATCH-ALL is the last shard. Every group holding a test that names no built
     # executable goes there, so no test is ever left out. A test that is itself a `cmake`
-    # call (a tripwire building its own target) needs nothing prebuilt; any other
+    # or compiler call (a tripwire, a header check) needs nothing prebuilt; any other
     # unexplained test makes the catch-all build every target.
     commands = {t["name"]: strings(t.get("command", [])) for t in tests}
 
     def self_building(n):
-        return bool(commands[n]) and Path(commands[n][0]).name in ("cmake", "ctest")
+        # cmake/ctest tripwires build their own target; a direct compiler call (the
+        # `-fsyntax-only` header checks) reads sources and headers, never a built target.
+        tool = Path(commands[n][0]).name if commands[n] else ""
+        return tool in ("cmake", "ctest") or re.fullmatch(r"(c\+\+|g\+\+|gcc|cc|clang\+\+|clang)(-[0-9.]+)?", tool) is not None
 
     weighted = []
     catch_all: list[str] = []
