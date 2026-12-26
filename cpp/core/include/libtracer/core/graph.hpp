@@ -320,8 +320,8 @@ using subject_lookup_fn_t = std::expected<void, wire::err_t> (*)(void* ctx, std:
  *
  * Both path fields are CANONICAL KEYS (concatenated NAME records — the `PATH` payload,
  * docs/reference/03), never a slash-spelled string: that is the form the graph addresses
- * by, and rendering one is the consumer's choice, not a cost the event imposes. Both are
- * BORROWED for the duration of the callback only — copy what outlives it.
+ * by, and rendering one is the consumer's choice, not a cost the event imposes. Every view
+ * field is BORROWED for the duration of the callback only — copy what outlives it.
  */
 struct sub_event_t {
     /** @brief Which way the slot moved. */
@@ -352,8 +352,37 @@ struct sub_event_t {
      *          transport the op came from, and the app's own wiring says the rest.
      */
     wire::key_view_t target;
-    /** @brief This node's NAME for the transport link the op arrived on. Never empty. */
+    /**
+     * @brief This node's NAME for the transport link the op arrived on. Never empty.
+     *
+     * Not the caller context: since #1846 a session that binds a subject of its own writes
+     * under that subject, which several links may share. An op no link carried (an embedder's
+     * `graph_t::write` naming its inbound link as the caller) reports that caller (#943).
+     */
     std::string_view link;
+    /**
+     * @brief The admission SESSION the edge is charged to: the string @ref session_event_t
+     *        carries for it, on its `ADMIT` and on the `END` that takes it down (#3376).
+     *
+     * An `ADDED` names the session its admission charged; a `REMOVED` names the session the
+     * removed edge was charged to, which on a `[N]` replace or clear is not necessarily the
+     * caller's own. It differs from @ref link when the edge delivers over another link than
+     * the one the op arrived on (a subscribe whose target descends a mount). EMPTY for an edge
+     * with no session: one the owner made locally, which a peer's `[N]` clear can still
+     * remove. A field-write edge no link carried is charged its caller (#943), and reports it.
+     * EMPTY in every event of a build without `config_t::kSessionAdmission`, which charges no
+     * session.
+     *
+     * Named as the edge's `RELEASE` names it, by @ref graph_hooks_t::link_name for the edge's
+     * stored link. With the session seam on but no `link_name` installed (the misconfiguration
+     * that hook's doc describes) it agrees with `RELEASE`, the edge's caller, and not with the
+     * name its `ADMIT` carried.
+     *
+     * @note No `REMOVED` fires per edge when a link goes down (ADR-0076): the departure is
+     *       reported once, as the admission hook's `END` for the session. An app that keys a
+     *       per-session edge count by this field drops that session's whole count on its `END`.
+     */
+    std::string_view session;
     /** @brief The `:subscribers[]` slot index the event concerns (RFC-0009 §D.2 stable). */
     std::size_t slot = 0;
 };
@@ -3688,8 +3717,9 @@ class graph_t {
     // empty, local caller): the one clear `unsubscribe` and the wire `:subscribers[N]` clear
     // both run (#1711). False iff the slot was not active. `retired_ctx` and `expect` as for
     // vertex_t::clear_edge.
+    // `link` is the name the event reports the op arrived over (@ref sub_event_t::link).
     [[nodiscard]] bool clear_subscriber_slot(vertex_t* v, std::size_t slot, std::string_view caller,
-                                             void** retired_ctx = nullptr,
+                                             std::string_view link, void** retired_ctx = nullptr,
                                              const edge_view_t* expect = nullptr);
     // The single SUBSCRIBER admission step (ADR-0049): READ gate under `caller` →
     // slot append → transient-local durability latch (delivered outside the lock, per
@@ -3714,21 +3744,30 @@ class graph_t {
     // live entry installs nothing and answers that entry (RFC-0030 §9.7 rule 2): its slot, its
     // generation written to `generation` (required from a door whose edge carries a record), no
     // observer event and no replay. The door that builds an edge's cold half mints its
-    // generation (@ref mint_entry_generation).
+    // generation (@ref mint_entry_generation). `link` is the name of the link the op arrived
+    // over, which the observer reports (@ref sub_event_t::link); a local door passes none.
     [[nodiscard]] result_t<subscription_t> admit_subscriber(
         vertex_t* v, subscriber_t s, std::string_view caller,
         std::optional<std::size_t> slot = std::nullopt, link_id_t link_token = {},
         const edge_view_t* expect = nullptr, std::string_view session = {},
-        std::uint32_t* generation = nullptr);
+        std::string_view link = {}, std::uint32_t* generation = nullptr);
     // Fire the external-subscription observer for ONE slot mutation
     // (graph_hooks_t::subscription_observer). Returns immediately when no observer is installed or
     // `caller` is EMPTY — the latter is the whole external/local discrimination, in one place.
-    // `sub_tlv` is the slot's stored SUBSCRIBER TLV (empty for a callback-only slot, which no
-    // external door can create); the event's target key is decoded from its PATH child. Called with
-    // NO graph lock held, after the mutation has landed — see sub_observer_fn_t's re-entrancy
-    // warning.
+    // `link` is reported as given, and the session is @p edge's (@ref edge_session), the cold
+    // half of the edge the event concerns (@ref sub_event_t). `sub_tlv` is the slot's
+    // stored SUBSCRIBER TLV (empty for a callback-only slot, which no external door can create);
+    // the event's target key is decoded from its PATH child. Called with NO graph lock held,
+    // after the mutation has landed — see sub_observer_fn_t's re-entrancy warning.
     void notify_subscription(sub_event_t::kind_t kind, const vertex_t* v, std::string_view caller,
+                             std::string_view link, const remote_ptr_t& edge,
                              const view::view_t& sub_tlv, std::size_t slot) const;
+    // The session an edge is charged to, the name its RELEASE and its session's END carry: what
+    // the link object names @p remote's stored pair (`graph_hooks_t::link_name`, #1941), spelled
+    // in @p scratch, else the edge's caller (#943); empty for a local edge, which has no cold
+    // half. Shared by @ref release_admission and @ref notify_subscription.
+    [[nodiscard]] std::string_view edge_session(const remote_ptr_t& remote,
+                                                std::span<char> scratch) const;
     // Report @p n routed edges over `link` established or torn down through the
     // `link_hold` seam (#1816). A `link` that is not valid — a local edge, a field-write edge,
     // or no edge at all — reports nothing. Called with NO graph lock held.

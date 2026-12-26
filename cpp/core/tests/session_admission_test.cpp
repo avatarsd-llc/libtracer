@@ -24,7 +24,11 @@
  *    displaced edge, a route refusal and the producer's retirement — so subscribe/unsubscribe
  *    churn and repeated `[0]` replaces never exhaust the budget;
  * 5. a local subscription has no session and is never offered;
- * 6. with no hook installed every subscription is admitted, exactly as before.
+ * 6. with no hook installed every subscription is admitted, exactly as before;
+ * 7. the subscription observer names, beside the link the op arrived over, the session the edge
+ *    is charged to (#3376): an `ADDED` and the later `REMOVED` carry the string the `ADMIT`
+ *    and the `END` carry, and an owner's edge, which has no session, is removed with an empty
+ *    one.
  *
  * Every vector fails with the production change reverted: the seam does not exist, so this file
  * does not compile. In a build without `kSessionAdmission` the vectors are skipped, and the
@@ -114,6 +118,7 @@ struct budget_t {
     std::map<std::string, int> charged; /**< @brief Charges per session. */
     std::vector<std::string> ends;      /**< @brief Every `END`'s session, in order. */
     std::vector<std::string> callers;   /**< @brief Every `ADMIT`'s caller, in order. */
+    std::vector<std::string> admits;    /**< @brief Every `ADMIT`'s session, in order. */
     std::vector<std::string> producers; /**< @brief Every `ADMIT`'s producer key, in order. */
     int underflows = 0;                 /**< @brief `RELEASE`s with nothing charged. */
     int releases = 0;                   /**< @brief How many `RELEASE`s arrived. */
@@ -129,6 +134,7 @@ struct budget_t {
         switch (e.kind) {
             case session_event_t::kind_t::ADMIT:
                 self.callers.emplace_back(e.caller);
+                self.admits.push_back(session);
                 if (self.race && self.callers.size() == self.race_at) std::thread(self.race).join();
                 self.producers.emplace_back(
                     reinterpret_cast<const char*>(e.producer.bytes().data()),
@@ -402,6 +408,73 @@ void test_same_record_two_sessions_two_entries() {
           "parties: s1's retry is a duplicate of its own entry only");
 }
 
+/** @brief One observer event, copied out of the callback (its views are call-scoped). */
+struct seen_t {
+    tr::graph::sub_event_t::kind_t kind; /**< @brief ADDED or REMOVED. */
+    std::string link;                    /**< @brief The link the op arrived over. */
+    std::string session;                 /**< @brief The session the edge is charged to. */
+};
+
+/** @brief Vector 7: the observer's `link` and `session` (#3376). */
+void test_observer_names_link_and_session() {
+    using kind_t = tr::graph::sub_event_t::kind_t;
+    graph_t g;
+    const vertex_handle_t p = g.register_vertex(path_t("/p"), role_t::STORED_VALUE);
+    (void)g.register_vertex(path_t("/t"), role_t::STORED_VALUE);
+    budget_t budget;
+    install(g, &budget);
+    std::vector<seen_t> seen;
+    const tr::testing::sub_observer_guard_t observer(g, [&seen](const tr::graph::sub_event_t& e) {
+        seen.push_back({e.kind, std::string(e.link), std::string(e.session)});
+    });
+    const auto clear = [&](std::uint16_t slot, std::string_view subject, std::string_view link) {
+        return g.write(p, subscribers(slot), tr::view::rope_t{make_value(b_clear())}, subject,
+                       nullptr, link, tr::testing::test_link(link));
+    };
+
+    // A peer-named session: the link is the peer's own name, and the peer writes as a subject
+    // of its own, which is not that name. The event used to report the subject as the link.
+    check(!wire_sub(g, p, "s1", "alice"), "observer: alice subscribes over s1");
+    check(seen.size() == 1 && seen[0].kind == kind_t::ADDED, "observer: one ADDED");
+    check(seen.size() == 1 && seen[0].link == "s1",
+          "observer: the ADDED names the link the subscribe arrived over, not its subject");
+    check(seen.size() == 1 && budget.admits.size() == 1 && seen[0].session == budget.admits[0] &&
+              seen[0].session == "s1",
+          "observer: the ADDED names the session its ADMIT charged");
+
+    // The edge's removal names the same session, and so does the session's END.
+    check(clear(0, "alice", "s1").has_value(), "observer: alice clears the edge over s1");
+    check(seen.size() == 2 && seen[1].kind == kind_t::REMOVED && seen[1].link == "s1" &&
+              seen[1].session == "s1",
+          "observer: the REMOVED names the session the edge was charged to");
+    (void)tr::testing::evict_test_link(g, "s1");
+    check(budget.ends == std::vector<std::string>{"s1"}, "observer: s1 departs with one END");
+
+    // The name subscribes again after its END (a bus peer's successor): its events still carry
+    // the session the END named, and the departure itself stays silent.
+    check(!wire_sub(g, p, "s1", "alice"), "observer: s1 subscribes again after its END");
+    check(clear(0, "alice", "s1").has_value(), "observer: and clears it");
+    check(seen.size() == 4 && seen[2].session == budget.ends[0] &&
+              seen[3].kind == kind_t::REMOVED && seen[3].session == budget.ends[0],
+          "observer: the ADDED and the REMOVED after END carry the END's session");
+
+    // A REMOVED names the edge's session, not the clearer's: bob clears an s1 edge over s2.
+    check(!wire_sub(g, p, "s1", "alice"), "observer: s1 subscribes once more");
+    check(clear(0, "bob", "s2").has_value(), "observer: bob clears it over s2");
+    check(seen.size() == 6 && seen[5].link == "s2" && seen[5].session == "s1",
+          "observer: the REMOVED reports bob's link and the edge's own session");
+
+    // The owner's local append has no session: it fires nothing, and a peer's clear of it
+    // reports an empty session.
+    check(g.subscribe(path_t("/p"), path_t("/t")).has_value(),
+          "observer: the owner's local append");
+    check(seen.size() == 6, "observer: a local append is silent");
+    check(clear(0, "bob", "s2").has_value(), "observer: bob clears the owner's edge");
+    check(seen.size() == 7 && seen[6].kind == kind_t::REMOVED && seen[6].link == "s2" &&
+              seen[6].session.empty(),
+          "observer: the local edge's REMOVED names no session");
+}
+
 }  // namespace
 
 int main() {
@@ -417,6 +490,7 @@ int main() {
         test_local_subscription_is_not_offered();
         test_retry_past_budget_answers_its_entry();
         test_same_record_two_sessions_two_entries();
+        test_observer_names_link_and_session();
         return tr::testing::summary("session_admission");
     }
 }
