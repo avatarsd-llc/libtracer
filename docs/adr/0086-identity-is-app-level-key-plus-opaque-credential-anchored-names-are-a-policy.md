@@ -24,6 +24,12 @@ Before the v1.0 wire freeze, the question is how much of this the protocol must 
 
 **3. A verifier policy maps key + credential to a subject token.** The mapping is a compile-time policy behind the existing subject seam ([ADR-0018](0018-access-control-authorization-pluggable-subject-token.md); today `subject_resolver_fn_t` in `cpp/core/include/libtracer/core/graph.hpp`). The default policy is a no-op: the subject is derived from the key alone, which is TOFU. Any cryptographic check lives in an integration module, never in core, so a build with the default policy links no verifier code.
 
+> **Amendment (2026-12-25),
+> [RFC-0038](../spec/rfcs/0038-identity-credential-and-noise-identity-patterns.md) §11.4, maintainer
+> decision recorded on #1994 and #3336.** The library ships no default verifier policy. The
+> application supplies the policy behind the subject seam, and trust on first use is shown by the
+> example of #1996, not shipped in the library or in an integration module.
+
 **4. Permissions stay in the receiver's ACL.** The credential says *who* (a name the anchor vouches for); the receiver's ACL says *what that subject may do*. A credential never carries rights. Delegation chains (an anchor vouching for an anchor) are out of scope.
 
 **5. Anchored names ship as a default verifier policy in an integration module, not as normative text.** A local **anchor key** signs one statement:
@@ -31,6 +37,12 @@ Before the v1.0 wire freeze, the question is how much of this the protocol must 
 > (Tracer path in the anchor's namespace, subject key, generation)
 
 The verifier holds a store of trusted anchor keys and accepts a credential whose signature verifies under one of them, whose key matches the handshake key, and whose generation is not lower than the highest it has seen for that name. The anchor itself MAY be trusted on first use, so a phone or laptop that meets the devices first becomes their anchor without any factory step. **Enrolment** is an ordinary write: the anchor writes the signed statement to an ACL-gated vertex on the device, as [ADR-0045](0045-in-graph-authentication-per-hop-ed25519-tofu-noise.md) Decision 1 does for login. A build-time anchor (a key compiled into the firmware) stays available as an option for fleets that want one.
+
+> **Amendment (2026-12-25),
+> [RFC-0038](../spec/rfcs/0038-identity-credential-and-noise-identity-patterns.md) §11.4, maintainer
+> decision recorded on #1994 and #3336.** No verifier policy ships as a default, anchored names
+> included. An anchored-name or other credential policy is an optional module the application
+> chooses (for a CWT signed with COSE_Sign1, #1995), never core and never a default.
 
 **6. No record expires, because there are no clocks.** Nothing in the credential or the anchor store carries a time ([`CLAUDE.md`](../../CLAUDE.md) §Design rules: no timers or clock reads in libtracer). Trust in a name ends in one of two ways:
 
@@ -86,6 +98,9 @@ CONTEXT.md is at its line cap, so the two terms this ADR introduces are defined 
 
 - The protocol's identity surface stays one key per node, plus one optional opaque member. Nodes that never set a credential are unchanged on the wire.
 - A deployment gets names by choosing a verifier policy, not by waiting for a protocol change. The anchored-name policy is the shipped default for that choice, on ESP-IDF and host.
+- *Amended 2026-12-25 ([RFC-0038](../spec/rfcs/0038-identity-credential-and-noise-identity-patterns.md)):
+  no policy is a shipped default, anchored-name or otherwise; the application supplies one, and
+  #1996's example shows trust on first use.*
 - The core stays crypto-free. The verifier code and its anchor store live in the integration module and cost nothing in a build that does not select it.
 - Trust ends by event, never by time: re-enrolment with a higher generation, or anchor removal.
 - Writing the RFC (Decision 9) is the next step. It must land before the v1.0 wire freeze, so it blocks publishing the protocol draft.
