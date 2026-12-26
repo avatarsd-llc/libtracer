@@ -1,6 +1,6 @@
-# Monocypher 4.0.2, vendored for Edwards arithmetic and Ed25519 on the psa-crypto backend
+# Monocypher 4.0.2, vendored for Ed25519 verify on the psa-crypto backend (#1995)
 
-mbedTLS has no Ed25519 and no Edwards arithmetic, neither 3.6 LTS nor the TF-PSA-Crypto in
+mbedTLS has no Ed25519, neither 3.6 LTS nor the TF-PSA-Crypto in
 ESP-IDF 6.0, so the psa-crypto block takes Ed25519 verify (`crypto_ed25519_check`) from
 Monocypher (maintainer decision 2026-12-25, #1995). It lands with #3336 for #1995's verify and
 has no caller in #3336 itself: the Noise static key's ed25519-to-X25519 map stays portable on

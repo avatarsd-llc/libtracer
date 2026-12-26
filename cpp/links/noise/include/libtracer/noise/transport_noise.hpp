@@ -255,7 +255,9 @@ struct boot_counter_t {
  * callback), `peer_address()` the configured peer a DIAL link sends to, and `send_to` sends
  * one datagram to a given address, so the Noise link, not the carrier, decides where a
  * session's traffic goes (§4 "Peer address"). `effective_max_frame()` is the largest datagram
- * the carrier accepts.
+ * the carrier accepts. The carrier delivers on one receive thread, one datagram at a time; a
+ * delivery re-entered on that thread from inside the callback is the only nesting, and the link
+ * restores the outer frame's subject when it returns.
  */
 template <class C>
 concept datagram_carrier =
