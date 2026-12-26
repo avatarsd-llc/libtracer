@@ -71,9 +71,9 @@ if(NOT LIBTRACER_NOISE_CRYPTO STREQUAL "none")
             target_link_libraries(libtracer_noise INTERFACE "${LIBTRACER_PSA_LIBRARY}")
         endif()
         target_compile_definitions(libtracer_noise INTERFACE LIBTRACER_NOISE_CRYPTO_PSA=1)
-        # Edwards arithmetic and Ed25519 on psa: mbedTLS has none, so the block vendors
-        # Monocypher 4.0.2 (maintainer rulings 397 and 399, 2026-12-25;
-        # vendor/monocypher/README.md). Only this backend compiles it.
+        # Ed25519 verify on psa: mbedTLS has none, so the block vendors Monocypher 4.0.2
+        # (maintainer decision 2026-12-25, #1995; vendor/monocypher/README.md). Kept for #1995's
+        # verify; nothing in the Noise link calls it. Only this backend compiles it.
         enable_language(C)
         set(_libtracer_monocypher_dir "${LIBTRACER_PLATFORM_CRYPTO_DIR_psa}/../vendor/monocypher")
         add_library(libtracer_monocypher STATIC "${_libtracer_monocypher_dir}/monocypher.c"

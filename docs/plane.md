@@ -247,9 +247,11 @@ An operation on a `DIAL` link that is not `up` fails at once with link-down and 
 On a `dormant` link it also starts a connection attempt. Nothing is queued. Self-heal retries run
 on the application's `now`.
 
-**Noise** is an optional encrypted link binding, `Noise_NNpsk0_25519_ChaChaPoly_SHA256` with a
-32-byte application-supplied PSK. It sits below the TLV layer, so the frames inside it are unchanged.
-It costs a 58-byte first message, a 50-byte second message and 25 bytes per frame. A Noise link
+**Noise** is an optional encrypted link binding: an `XXpsk3` first contact, then `IKpsk2` for
+every link-up and rekey, on each node's ed25519 key in X25519 form, behind a 32-byte
+application-supplied PSK (RFC-0038). It sits below the TLV layer, so the frames inside it are
+unchanged. An IKpsk2 link-up costs a 122-byte first message plus a credential and a 50-byte second
+message, and each frame 25 bytes. A Noise link
 never sends a frame in clear and never falls back to the plain carrier. Protection is per hop, not
 end to end.
 
@@ -385,7 +387,7 @@ Each row is all-or-nothing: if you offer it, its rules apply.
 | `:identity` | peers should pin a key | [annex 05 §`:identity`](reference/05-protocol-tlvs.md#the-node-identity-record--identity) | `tlv-types/identity-ed25519` |
 | Creation | peers may create vertices or connections | [annex 05 §`0x0E`](reference/05-protocol-tlvs.md#0x0e--spec) | `spec/*`, `conn/*` |
 | `BATCH` records | you send many samples at once | [annex 05 §User range](reference/05-protocol-tlvs.md#user-range-0x80--0xff) | `stream/*` |
-| Noise link | the link needs encryption | [annex 23](reference/23-noise-link-binding.md) | `noise/nnpsk0-appendix-a`; first and transport messages missing: [#2424](https://github.com/avatarsd-llc/libtracer/issues/2424), [#2402](https://github.com/avatarsd-llc/libtracer/issues/2402) |
+| Noise link | the link needs encryption | [annex 23](reference/23-noise-link-binding.md) as [RFC-0038](spec/rfcs/0038-identity-credential-and-noise-identity-patterns.md) amends it | `noise/xxpsk3-first-contact`, `noise/ikpsk2-link-up`, `noise/psk-first-message-mac`, `noise/ed25519-to-x25519`; transport framing missing: [#2402](https://github.com/avatarsd-llc/libtracer/issues/2402) |
 | A transport | the device talks to anything | its own binding, [v1 §1](spec/v1.md#1-scope) | framing missing: [#2402](https://github.com/avatarsd-llc/libtracer/issues/2402) |
 
 `:liveness.*` is not implemented anywhere, and a device should answer it as any unoffered field
