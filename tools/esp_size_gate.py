@@ -224,7 +224,11 @@ TRANSPORT_ROWS = (
     # 11,442 -> 11,455 B (+13, #3225): each stream write reads the producer's thread-local
     # hold-for-more hint (more_follows_t) into the call's MSG_MORE flag. Static RAM unchanged;
     # the thread-local segment grows by 4 B per task (.flash.tbss 0x34 -> 0x38).
-    ("socket endpoint (shared by UDP and TCP)", ("posix_endpoint", "socket_send_lwip"), 11455,
+    # 11,455 -> 11,719 B (+264, #3396): the livelock fix. A flush that finds the writer role held
+    # leaves write interest to the holder (egress_t::waiter_arms, 166 B out of line), and the
+    # liveness check's condemn_held takes the link's arm. Host perf flat, stack flat; static
+    # RAM unchanged.
+    ("socket endpoint (shared by UDP and TCP)", ("posix_endpoint", "socket_send_lwip"), 11719,
      None),
     ("CAN (transport_can + TWAI link)", ("transport_can", "twai_link"),
      None, "compiled, not linked: full_node creates no CAN connection, so --gc-sections drops it"),
@@ -381,7 +385,10 @@ FOOTPRINT_PINS = {
     # of the row unchanged (the component's +58 B is the lwIP wait adapter's per-socket table).
     # 20,891 -> 20,931 B (+40, #3225): the server's accept and the client's dial set
     # TCP_NODELAY on the socket (one setsockopt each). Static RAM unchanged.
-    "WebSocket (server + client link)": 20931,
+    # 20,931 -> 20,951 B (+20, #3396): the livelock fix; the server's flush and settle hand
+    # write interest to the writer role's holder. Host perf flat, stack flat; static RAM
+    # unchanged.
+    "WebSocket (server + client link)": 20951,
 }
 
 
