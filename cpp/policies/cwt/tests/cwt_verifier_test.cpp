@@ -123,11 +123,14 @@ struct spec_t {
     std::string iss = "owner";                 /**< @brief The `iss` claim. */
     std::optional<std::string> sub = "sensor"; /**< @brief The `sub` claim (the role). */
     std::optional<std::uint64_t> exp;          /**< @brief The `exp` claim, if any. */
+    std::optional<std::uint64_t> nbf;          /**< @brief The `nbf` claim, if any. */
     key32_t cnf{};                             /**< @brief The `cnf` key bytes. */
     std::int64_t crv = 6;                      /**< @brief The `cnf` key's curve. */
     std::int64_t alg = -8;                     /**< @brief The protected `alg`. */
     bool crit = false;                         /**< @brief Add a `crit` header. */
     bool duplicate_iss = false;                /**< @brief Repeat the `iss` claim. */
+    bool duplicate_crv = false;                /**< @brief Repeat `crv` in the `cnf` key. */
+    bool duplicate_x = false;                  /**< @brief Repeat `x` in the `cnf` key. */
     bytes_t extra_claim;                       /**< @brief One more claim (key 100). */
     bool tag61 = false;                        /**< @brief Wrap in the CWT tag. */
 };
@@ -145,8 +148,8 @@ bytes_t make_token(const spec_t& s) {
     }
 
     bytes_t claims;
-    const std::size_t count = 2 + (s.sub ? 1 : 0) + (s.exp ? 1 : 0) + (s.duplicate_iss ? 1 : 0) +
-                              (s.extra_claim.empty() ? 0 : 1);
+    const std::size_t count = 2 + (s.sub ? 1 : 0) + (s.exp ? 1 : 0) + (s.nbf ? 1 : 0) +
+                              (s.duplicate_iss ? 1 : 0) + (s.extra_claim.empty() ? 0 : 1);
     put_head(claims, 5, count);
     put_int(claims, 1);
     put_tstr(claims, s.iss);
@@ -162,16 +165,28 @@ bytes_t make_token(const spec_t& s) {
         put_int(claims, 4);
         put_head(claims, 0, *s.exp);
     }
+    if (s.nbf) {
+        put_int(claims, 5);
+        put_head(claims, 0, *s.nbf);
+    }
     put_int(claims, 8);
     put_head(claims, 5, 1);
     put_int(claims, 1);
-    put_head(claims, 5, 3);
+    put_head(claims, 5, 3 + (s.duplicate_crv ? 1 : 0) + (s.duplicate_x ? 1 : 0));
     put_int(claims, 1);
     put_int(claims, 1);
     put_int(claims, -1);
     put_int(claims, s.crv);
     put_int(claims, -2);
     put_bstr(claims, s.cnf);
+    if (s.duplicate_crv) {
+        put_int(claims, -1);
+        put_int(claims, s.crv);
+    }
+    if (s.duplicate_x) {
+        put_int(claims, -2);
+        put_bstr(claims, s.cnf);
+    }
     if (!s.extra_claim.empty()) {
         put_int(claims, 100);
         claims.insert(claims.end(), s.extra_claim.begin(), s.extra_claim.end());
@@ -334,7 +349,7 @@ void test_issuer_set() {
 }
 
 void test_expiry() {
-    std::printf("exp against the application's now:\n");
+    std::printf("nbf and exp against the application's now:\n");
     fixture_t f;
     const cwt::verifier_t<crypto_t> v{f.config};
     spec_t s = f.valid();
@@ -343,18 +358,32 @@ void test_expiry() {
     g_now = 1999;
     check(v.judge(f.device.x25519(), token).has_value(), "accepted before exp");
     g_now = 2000;
-    check(refused(v.judge(f.device.x25519(), token), cwt::refusal_t::EXPIRED), "refused at exp");
+    check(refused(v.judge(f.device.x25519(), token), cwt::refusal_t::OUTSIDE_VALIDITY),
+          "refused at exp");
     g_now = 5000;
-    check(refused(v.judge(f.device.x25519(), token), cwt::refusal_t::EXPIRED), "refused after exp");
+    check(refused(v.judge(f.device.x25519(), token), cwt::refusal_t::OUTSIDE_VALIDITY),
+          "refused after exp");
     g_now = 1000;
 
     cwt::verifier_config_t no_clock = f.config;
     no_clock.now = {};
     const cwt::verifier_t<crypto_t> blind{no_clock};
-    check(refused(blind.judge(f.device.x25519(), token), cwt::refusal_t::EXPIRED),
+    check(refused(blind.judge(f.device.x25519(), token), cwt::refusal_t::OUTSIDE_VALIDITY),
           "with no now, a credential with exp is refused");
     check(blind.judge(f.device.x25519(), make_token(f.valid())).has_value(),
           "with no now, a credential without exp is still judged");
+
+    spec_t n = f.valid();
+    n.nbf = 1500;  // RFC 7519 §4.1.5 through RFC 8392: not accepted before nbf
+    const bytes_t early = make_token(n);
+    g_now = 1499;
+    check(refused(v.judge(f.device.x25519(), early), cwt::refusal_t::OUTSIDE_VALIDITY),
+          "refused before nbf");
+    g_now = 1500;
+    check(v.judge(f.device.x25519(), early).has_value(), "accepted at nbf");
+    g_now = 1000;
+    check(refused(blind.judge(f.device.x25519(), early), cwt::refusal_t::OUTSIDE_VALIDITY),
+          "with no now, a credential with nbf is refused");
 }
 
 void test_revocation() {
@@ -509,6 +538,8 @@ void test_malformed() {
     check(malformed(with([](spec_t& s) { s.iss = ""; })), "an empty iss");
     check(malformed(with([](spec_t& s) { s.duplicate_iss = true; })), "a duplicate iss");
     check(malformed(with([](spec_t& s) { s.crv = 1; })), "a cnf key on another curve");
+    check(malformed(with([](spec_t& s) { s.duplicate_crv = true; })), "a repeated crv in cnf");
+    check(malformed(with([](spec_t& s) { s.duplicate_x = true; })), "a repeated x in cnf");
 
     bytes_t huge_count;
     put_head(huge_count, 4, 0xFFFFFFFFULL);  // an array claiming 2^32 - 1 items
