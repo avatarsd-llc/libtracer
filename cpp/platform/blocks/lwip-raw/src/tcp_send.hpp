@@ -245,7 +245,7 @@ class tcp_send_t {
                 const bool last = moved + part == total && !more;
                 const err_t e =
                     part == 0
-                        ? ERR_MEM
+                        ? static_cast<err_t>(ERR_MEM)  // lwIP's ERR_MEM is an enumerator
                         : tcp_write(pcb_, at, static_cast<u16_t>(part),
                                     static_cast<u8_t>(copy | (last ? 0 : TCP_WRITE_FLAG_MORE)));
                 if (e != ERR_OK) {
