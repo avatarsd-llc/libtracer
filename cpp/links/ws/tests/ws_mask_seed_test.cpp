@@ -31,6 +31,7 @@
 
 #include "libtracer/ws/transport_ws.hpp"
 #include "libtracer/ws/ws.hpp"
+#include "own_thread_links.hpp"
 #include "test_support.hpp"
 
 namespace {
@@ -132,6 +133,7 @@ void test_two_dials_get_different_mask_streams() {
 }  // namespace
 
 int main() {
+    if constexpr (!tr::net::kLinkThreads) return tr::testing::skip_own_thread_links();
     test_two_dials_get_different_mask_streams();
     return tr::testing::summary("ws_mask_seed");
 }
