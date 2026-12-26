@@ -229,6 +229,12 @@ class GateArms(unittest.TestCase):
         job = gate.parse_workflow(workflow(SELF_HOSTED, None, gapped))["the-job"]
         self.assertIsNone(job["steps"][1]["run"])
 
+    def test_reader_records_a_flow_mapping_with_as_the_sentinel(self):
+        """`with: {a: b}` is not parsed; it reads as `None`, never as its raw text."""
+        steps = "      - uses: actions/upload-artifact@v4\n        with: {name: x, path: y}\n"
+        job = gate.parse_workflow(workflow(SELF_HOSTED, None, steps))["the-job"]
+        self.assertIsNone(job["steps"][1]["with"])
+
     def test_hosted_container_job_is_not_policed(self):
         """A hosted VM's disk is discarded with the VM; nothing survives to break."""
         text = workflow("ubuntu-24.04", "ubuntu:24.04", "      - run: make\n")
@@ -254,6 +260,21 @@ class RealWorkflows(unittest.TestCase):
         jobs = [job for _, _, job in gate.qualifying_jobs()]
         self.assertTrue(any(job["container"] for job in jobs), "no self-hosted container job found")
         self.assertTrue(any(not job["container"] for job in jobs), "no self-hosted host job found")
+
+    def test_every_with_in_the_tree_is_a_block_mapping(self):
+        """The reader keeps only a block `with:`, so the tree writes no other kind.
+
+        Bare-python and so run on every runner: the PyYAML oracle below runs only where
+        PyYAML happens to be installed (a runner's tool-cache python that a docs job
+        pip-installed into), which made a flow-style `with: {…}` fail intermittently.
+        """
+        inline = []
+        for path in sorted((Path(REPO) / ".github" / "workflows").glob("*.yml")):
+            for number, line in enumerate(path.read_text(encoding="utf-8").split("\n"), 1):
+                key, sep, rest = line.strip().removeprefix("- ").partition(":")
+                if key == "with" and sep and gate._strip_inline_comment(rest).strip():
+                    inline.append(f"{path.name}:{number}")
+        self.assertEqual(inline, [], "write `with:` as a block mapping, one key per line")
 
     def test_the_hand_rolled_reader_agrees_with_pyyaml(self):
         """The reader is hand-rolled because CI has no PyYAML; here, where PyYAML exists, it is the oracle.

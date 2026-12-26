@@ -1414,43 +1414,83 @@ jobs:
       - name: Upload entry 0
         if: always() && steps.entries.outputs.n > 0
         uses: actions/upload-artifact@v4
-        with: {name: "${{ fromJSON(steps.entries.outputs.names)[0] }}", path: "${{ runner.temp }}/images/0", if-no-files-found: warn, retention-days: 7}
+        with:
+          name: "${{ fromJSON(steps.entries.outputs.names)[0] }}"
+          path: "${{ runner.temp }}/images/0"
+          if-no-files-found: warn
+          retention-days: 7
       - name: Upload entry 1
         if: always() && steps.entries.outputs.n > 1
         uses: actions/upload-artifact@v4
-        with: {name: "${{ fromJSON(steps.entries.outputs.names)[1] }}", path: "${{ runner.temp }}/images/1", if-no-files-found: warn, retention-days: 7}
+        with:
+          name: "${{ fromJSON(steps.entries.outputs.names)[1] }}"
+          path: "${{ runner.temp }}/images/1"
+          if-no-files-found: warn
+          retention-days: 7
       - name: Upload entry 2
         if: always() && steps.entries.outputs.n > 2
         uses: actions/upload-artifact@v4
-        with: {name: "${{ fromJSON(steps.entries.outputs.names)[2] }}", path: "${{ runner.temp }}/images/2", if-no-files-found: warn, retention-days: 7}
+        with:
+          name: "${{ fromJSON(steps.entries.outputs.names)[2] }}"
+          path: "${{ runner.temp }}/images/2"
+          if-no-files-found: warn
+          retention-days: 7
       - name: Upload entry 3
         if: always() && steps.entries.outputs.n > 3
         uses: actions/upload-artifact@v4
-        with: {name: "${{ fromJSON(steps.entries.outputs.names)[3] }}", path: "${{ runner.temp }}/images/3", if-no-files-found: warn, retention-days: 7}
+        with:
+          name: "${{ fromJSON(steps.entries.outputs.names)[3] }}"
+          path: "${{ runner.temp }}/images/3"
+          if-no-files-found: warn
+          retention-days: 7
       - name: Upload entry 4
         if: always() && steps.entries.outputs.n > 4
         uses: actions/upload-artifact@v4
-        with: {name: "${{ fromJSON(steps.entries.outputs.names)[4] }}", path: "${{ runner.temp }}/images/4", if-no-files-found: warn, retention-days: 7}
+        with:
+          name: "${{ fromJSON(steps.entries.outputs.names)[4] }}"
+          path: "${{ runner.temp }}/images/4"
+          if-no-files-found: warn
+          retention-days: 7
       - name: Upload entry 5
         if: always() && steps.entries.outputs.n > 5
         uses: actions/upload-artifact@v4
-        with: {name: "${{ fromJSON(steps.entries.outputs.names)[5] }}", path: "${{ runner.temp }}/images/5", if-no-files-found: warn, retention-days: 7}
+        with:
+          name: "${{ fromJSON(steps.entries.outputs.names)[5] }}"
+          path: "${{ runner.temp }}/images/5"
+          if-no-files-found: warn
+          retention-days: 7
       - name: Upload entry 6
         if: always() && steps.entries.outputs.n > 6
         uses: actions/upload-artifact@v4
-        with: {name: "${{ fromJSON(steps.entries.outputs.names)[6] }}", path: "${{ runner.temp }}/images/6", if-no-files-found: warn, retention-days: 7}
+        with:
+          name: "${{ fromJSON(steps.entries.outputs.names)[6] }}"
+          path: "${{ runner.temp }}/images/6"
+          if-no-files-found: warn
+          retention-days: 7
       - name: Upload entry 7
         if: always() && steps.entries.outputs.n > 7
         uses: actions/upload-artifact@v4
-        with: {name: "${{ fromJSON(steps.entries.outputs.names)[7] }}", path: "${{ runner.temp }}/images/7", if-no-files-found: warn, retention-days: 7}
+        with:
+          name: "${{ fromJSON(steps.entries.outputs.names)[7] }}"
+          path: "${{ runner.temp }}/images/7"
+          if-no-files-found: warn
+          retention-days: 7
       - name: Upload entry 8
         if: always() && steps.entries.outputs.n > 8
         uses: actions/upload-artifact@v4
-        with: {name: "${{ fromJSON(steps.entries.outputs.names)[8] }}", path: "${{ runner.temp }}/images/8", if-no-files-found: warn, retention-days: 7}
+        with:
+          name: "${{ fromJSON(steps.entries.outputs.names)[8] }}"
+          path: "${{ runner.temp }}/images/8"
+          if-no-files-found: warn
+          retention-days: 7
       - name: Upload entry 9
         if: always() && steps.entries.outputs.n > 9
         uses: actions/upload-artifact@v4
-        with: {name: "${{ fromJSON(steps.entries.outputs.names)[9] }}", path: "${{ runner.temp }}/images/9", if-no-files-found: warn, retention-days: 7}
+        with:
+          name: "${{ fromJSON(steps.entries.outputs.names)[9] }}"
+          path: "${{ runner.temp }}/images/9"
+          if-no-files-found: warn
+          retention-days: 7
       - name: Remove this job's build directories from disk
         if: always() && env.CI_BUILD_DIR != ''
         run: rm -rf "$CI_BUILD_DIR"
