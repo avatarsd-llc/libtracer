@@ -52,8 +52,9 @@ Import("env", "pio_lib_builder")  # noqa: F821  (injected by PlatformIO/SCons at
 # name exactly the files of the source groups it stands for, so a core source added,
 # removed or regrouped there without the matching edit here fails CI. Keep them literal
 # lists of file names; the check reads them without running this script.
-DENY_WITHOUT_BUS_LINKS = [  # LIBTRACER_SOURCES_TRANSPORT_CAN
+DENY_WITHOUT_BUS_LINKS = [  # LIBTRACER_SOURCES_TRANSPORT_CAN + LIBTRACER_SOURCES_SOCKETCAN_STUB
     "transport_can.cpp",
+    "socketcan_link_stub.cpp",
 ]
 DENY_WITHOUT_SELF_HEAL_LINKS = [  # LIBTRACER_SOURCES_SELF_HEAL_LINKS
     "self_heal_link.cpp",
@@ -288,7 +289,8 @@ if not _shared.get("LIBTRACER_PIO_BLOCKS_ADDED"):
         env.BuildSources(  # noqa: F821
             os.path.join("$BUILD_DIR", "libtracer_esp_idf"),
             os.path.join(_esp_idf, "src"),
-            src_filter=["+<*>"] + _deny(DENY_ESPRESSIF32_PLATFORM),
+            src_filter=["+<*>"] + _deny(DENY_ESPRESSIF32_PLATFORM)
+            + ([] if _bus_links else _deny(DENY_WITHOUT_BUS_LINKS)),
         )
     else:
         env.BuildSources(  # noqa: F821

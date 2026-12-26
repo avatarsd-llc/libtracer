@@ -69,6 +69,7 @@ CORE_OPT_OUT = {
     # The esp-idf platform's chip adapters (#3256): core's CMake builds no chip.
     "STATIC_THREAD_FREERTOS",  # the static FreeRTOS task
     "TWAI",  # the TWAI bus
+    "SOCKETCAN_STUB",  # the always-off SocketCAN link the CAN factory names on a chip
     "CRITICAL_POOL",  # the interrupt-masked pool policy
 }
 
@@ -78,7 +79,7 @@ ESP_IDF_OPT_OUT: set[str] = set()
 # Each PlatformIO deny-list and the source groups it must name exactly.
 PIO_DENY = {
     # The bus-links opt-in (#1670) is off: no CAN transport.
-    "DENY_WITHOUT_BUS_LINKS": {"TRANSPORT_CAN"},
+    "DENY_WITHOUT_BUS_LINKS": {"TRANSPORT_CAN", "SOCKETCAN_STUB"},
     # The self-heal-links opt-in (#1670) is off.
     "DENY_WITHOUT_SELF_HEAL_LINKS": {"SELF_HEAL_LINKS"},
     # espressif32: lwIP's socket write replaces the C library's (#3127).

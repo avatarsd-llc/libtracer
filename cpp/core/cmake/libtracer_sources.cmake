@@ -211,9 +211,10 @@ set(LIBTRACER_SOURCES_SOCKET_SEND_LWIP
     "${_libtracer_lwip_sockets_src}/socket_send_lwip.cpp"
 )
 
-# The CAN link module (portable framing/reassembly), plus its two `bus` seam adapters: the
-# SocketCAN link (Linux only; the socketcan block) and the TWAI link (an ESP-IDF chip; the
-# esp-idf platform's twai module, #3256).
+# The CAN link module (portable framing/reassembly), plus its `bus` seam adapters: the
+# SocketCAN link (Linux only; the socketcan block), and on an ESP-IDF chip the TWAI link (the
+# esp-idf platform's twai module, #3256) with the always-off SocketCAN stub the module's
+# config-string factory links against there.
 set(LIBTRACER_SOURCES_TRANSPORT_CAN
     "${_libtracer_links_can_src}/transport_can.cpp"
 )
@@ -222,6 +223,9 @@ set(LIBTRACER_SOURCES_SOCKETCAN_LINUX
 )
 set(LIBTRACER_SOURCES_TWAI
     "${_libtracer_esp_idf_twai_src}/twai_link.cpp"
+)
+set(LIBTRACER_SOURCES_SOCKETCAN_STUB
+    "${_libtracer_esp_idf_src}/socketcan_link_stub.cpp"
 )
 
 # The esp-idf platform's interrupt-masked pool policy (#770, ADR-0060 §2): a chip's, compiled

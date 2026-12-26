@@ -22,7 +22,7 @@
  *  - handing the link to a CLASSIC `tr::net::can_transport_t` and registering
  *    `tr::net::can_transport_factory()` — the shape the hook's own file comment
  *    tells a consumer to write, so the packaged `srcFilter` has to carry the
- *    portable CAN plane (`transport_can.cpp`) too.
+ *    portable CAN plane (`transport_can.cpp` + `socketcan_link_stub.cpp`) too.
  *
  * Nothing here runs on silicon: `app_main` calls `build_can_stack()` only
  * behind a `volatile` flag that is never set, so the TWAI controller is never

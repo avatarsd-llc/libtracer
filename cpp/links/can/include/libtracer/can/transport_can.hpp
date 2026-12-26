@@ -259,8 +259,8 @@ class can_link_t {
  * the receive thread that translates each kernel frame into a
  * @ref can_frame_data_t for the registered callback. The implementation is selected by the BUILD
  * SYSTEM, not by macros: a Linux platform compiles the socketcan block's `socketcan_link.cpp`
- * (`<linux/can.h>`) as its `bus` seam, and no other platform compiles a socketcan_link_t at all:
- * those implement @ref can_link_t in their own TU (the esp-idf platform's `twai_link_t`). The
+ * (`<linux/can.h>`) as its `bus` seam; an ESP-IDF chip compiles the esp-idf platform's stub,
+ * whose @ref ok is always false, and implements @ref can_link_t in its own TU (`twai_link_t`). The
  * send path is `MSG_NOSIGNAL`-equivalent (a raw CAN write cannot SIGPIPE) and serialized; the fd
  * is reset under the write lock before close on shutdown.
  */

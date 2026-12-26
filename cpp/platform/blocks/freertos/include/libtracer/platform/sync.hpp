@@ -220,11 +220,25 @@ class static_shared_mutex_t {
         }
         cv_.notify_all();
     }
+    /** @brief Hold the lock alone only if no reader or writer holds it now. */
+    [[nodiscard]] bool try_lock() noexcept {
+        const std::lock_guard<section_t> l(s_);
+        if (writer_ || readers_ != 0) return false;
+        writer_ = true;
+        return true;
+    }
     /** @brief Block until no writer holds the lock, then hold it shared. */
     void lock_shared() noexcept {
         std::unique_lock<section_t> l(s_);
         while (writer_) cv_.wait(l);
         ++readers_;
+    }
+    /** @brief Hold the lock shared only if no writer holds it now. */
+    [[nodiscard]] bool try_lock_shared() noexcept {
+        const std::lock_guard<section_t> l(s_);
+        if (writer_) return false;
+        ++readers_;
+        return true;
     }
     /** @brief Give a shared hold back; the last reader out wakes a waiting writer. */
     void unlock_shared() noexcept {
