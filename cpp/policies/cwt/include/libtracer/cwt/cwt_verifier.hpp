@@ -25,7 +25,8 @@
  *   static key, compared in X25519 form (an Ed25519 key is mapped by RFC-0038 §6.2 first);
  * - `iss` names an issuer in the issuer set, and the signature verifies under that issuer's key;
  * - `exp`, when present, is later than the application's `now` (the module reads no clock);
- * - the static key is not on the revocation list.
+ * - the static key is not on the revocation list; one write to that list also ends the key's
+ *   live sessions through @ref tr::net::cwt::verifier_t::revoke_listed.
  *
  * The role is the `sub` claim, 1 to `noise::kSubjectChars` (32) bytes. Rights stay in the device's
  * ACL (ADR-0086): the token carries none.
@@ -67,7 +68,10 @@ inline constexpr std::size_t kCredentialWireMax = 512;
 /** @brief The receive cap a NARROW build uses by default (RFC-0038 §6.5). */
 inline constexpr std::size_t kNarrowCredentialCap = 256;
 
-/** @brief Bytes of an issuer name in an issuer record: an `iss` longer than this matches none. */
+/**
+ * @brief Bytes of an issuer name in an issuer record: an `iss` longer than this is malformed.
+ *        A choice of this module, not a CWT rule.
+ */
 inline constexpr std::size_t kIssuerNameBytes = 8;
 
 /**
@@ -94,14 +98,14 @@ enum class refusal_t : std::uint8_t {
     BAD_POLICY_DATA, /**< @brief An issuer set or revocation list value is not whole records. */
 };
 
-/** @brief The application's clock, read only for a credential that carries `exp`. */
+/** @brief The application's clock, read once per `verify` for `exp`. */
 using now_fn_t = std::uint64_t (*)(void* ctx);
 
 /**
  * @brief Where the policy finds its state: the graph, its two list vertices, and `now`.
  *
  * Both vertices must be registered (STORED_VALUE) before the first `verify`, and the graph must
- * outlive the verifier. These four members are the whole configuration surface.
+ * outlive the verifier. These five members are the whole configuration surface.
  */
 struct verifier_config_t {
     const tr::graph::graph_t* graph;    /**< @brief The graph that holds both lists. */
@@ -109,18 +113,26 @@ struct verifier_config_t {
     tr::graph::vertex_handle_t revoked; /**< @brief The revocation list (32-byte records). */
     /**
      * @brief The application's `now` in seconds since the Unix epoch, the unit of `exp`
-     *        (RFC 8392 NumericDate). Unset, `now` is @ref kNowUnknown.
+     *        (RFC 8392 NumericDate), read once per `verify`. Unset, `now` is @ref kNowUnknown.
      */
     tr::graph::graph_hook_t<now_fn_t> now{};
+    /**
+     * @brief The identity host's link list (`link_host::link_list()`), or null. Set, a write to
+     *        the revocation list also ends the listed keys' live sessions
+     *        (@ref verifier_t::revoke_listed).
+     */
+    noise::link_list_t* links = nullptr;
 };
 
 namespace detail {
 
 /**
- * @brief A bounded, forward-only CBOR (RFC 8949) reader over one span.
+ * @brief A bounded, forward-only CBOR (RFC 8949) reader over one span, whose failure is sticky.
  *
  * Definite lengths only: an indefinite length, a reserved additional-information value or a
- * length past the end of the input fails the read.
+ * length past the end of the input fails the reader, and so does a `require` that does not hold.
+ * Once failed, every read answers zero and empty, so a parse runs straight through and asks
+ * @ref done once at the end.
  */
 class cbor_reader_t {
    public:
@@ -129,86 +141,93 @@ class cbor_reader_t {
 
     /** @brief A data item's head: its major type and its argument. */
     struct head_t {
-        std::uint8_t major = 0; /**< @brief 0 to 7. */
-        std::uint64_t arg = 0;  /**< @brief The value, length, count or tag number. */
+        std::uint8_t major = 0xFF; /**< @brief 0 to 7; 0xFF after a failure. */
+        std::uint64_t arg = 0;     /**< @brief The value, length, count or tag number. */
     };
 
-    /** @brief Read the next item's head; false on a malformed or truncated head. */
-    [[nodiscard]] bool head(head_t& h) noexcept {
-        if (pos_ >= in_.size()) return false;
-        const auto ib = std::to_integer<std::uint8_t>(in_[pos_++]);
-        h.major = static_cast<std::uint8_t>(ib >> 5);
+    /** @brief Whether every read so far succeeded. */
+    [[nodiscard]] bool ok() const noexcept { return ok_; }
+
+    /** @brief Whether every read succeeded and consumed the whole input. */
+    [[nodiscard]] bool done() const noexcept { return ok_ && pos_ == in_.size(); }
+
+    /** @brief Fail the reader unless @p holds. */
+    void require(bool holds) noexcept { ok_ = ok_ && holds; }
+
+    /** @brief Read the next item's head. */
+    [[nodiscard]] head_t head() noexcept {
+        const bool more = pos_ < in_.size();
+        const std::uint8_t ib = more ? std::to_integer<std::uint8_t>(in_[pos_]) : 0xFF;
         const std::uint8_t ai = ib & 0x1F;
-        if (ai < 24) {
-            h.arg = ai;
-            return true;
-        }
-        if (ai > 27) return false;  // reserved, or an indefinite length
-        const std::size_t n = std::size_t{1} << (ai - 24);
-        if (in_.size() - pos_ < n) return false;
-        h.arg = 0;
+        const std::size_t n = ai < 24 ? 0 : std::size_t{1} << ((ai - 24) & 3);
+        require(more && ai <= 27 && in_.size() - pos_ - 1 >= n);
+        if (!ok_) return {};
+        head_t h{static_cast<std::uint8_t>(ib >> 5), ai < 24 ? ai : 0U};
+        ++pos_;
         for (std::size_t i = 0; i < n; ++i)
             h.arg = (h.arg << 8) | std::to_integer<std::uint8_t>(in_[pos_++]);
-        return true;
-    }
-
-    /** @brief Take the next @p n bytes as @p out; false past the end. */
-    [[nodiscard]] bool take(std::uint64_t n, std::span<const std::byte>& out) noexcept {
-        if (in_.size() - pos_ < n) return false;
-        out = in_.subspan(pos_, static_cast<std::size_t>(n));
-        pos_ += static_cast<std::size_t>(n);
-        return true;
-    }
-
-    /** @brief Read a head of major type @p major; false on any other. */
-    [[nodiscard]] bool expect(std::uint8_t major, std::uint64_t& arg) noexcept {
-        head_t h;
-        if (!head(h) || h.major != major) return false;
-        arg = h.arg;
-        return true;
-    }
-
-    /** @brief Read a byte or text string of major type @p major. */
-    [[nodiscard]] bool string(std::uint8_t major, std::span<const std::byte>& out) noexcept {
-        std::uint64_t n = 0;
-        return expect(major, n) && take(n, out);
-    }
-
-    /** @brief Read an integer (major type 0 or 1) as a signed value; false on anything else. */
-    [[nodiscard]] bool integer(std::int64_t& v) noexcept {
-        head_t h;
-        if (!head(h) || h.major > 1 || h.arg > static_cast<std::uint64_t>(INT64_MAX)) return false;
-        v = h.major == 0 ? static_cast<std::int64_t>(h.arg) : -1 - static_cast<std::int64_t>(h.arg);
-        return true;
+        return h;
     }
 
     /**
-     * @brief Skip the rest of an item whose head @p h was just read, nested items included.
+     * @brief The one bounded step for every field: read a head of major type @p major and, for a
+     *        byte or text string, take its body as @p bytes, between @p min and @p max bytes.
+     * @return The head's argument: the value, the count, or the string's length.
+     */
+    std::uint64_t read(std::uint8_t major, std::span<const std::byte>* bytes = nullptr,
+                       std::size_t max = SIZE_MAX, std::size_t min = 0) noexcept {
+        const head_t h = head();
+        const bool str = bytes != nullptr;
+        require(h.major == major &&
+                (!str || (h.arg >= min && h.arg <= max && h.arg <= in_.size() - pos_)));
+        if (!ok_) return 0;
+        if (str) *bytes = in_.subspan(pos_, static_cast<std::size_t>(h.arg));
+        pos_ += str ? static_cast<std::size_t>(h.arg) : 0;
+        return h.arg;
+    }
+
+    /** @brief Read an integer (major type 0 or 1) as a signed value. */
+    std::int64_t integer() noexcept {
+        const head_t h = head();
+        require(h.major <= 1 && h.arg <= static_cast<std::uint64_t>(INT64_MAX));
+        const auto v = static_cast<std::int64_t>(h.arg);
+        return !ok_ ? 0 : h.major == 0 ? v : -1 - v;
+    }
+
+    /**
+     * @brief Skip the item whose head @p h was just read, nested items included.
      *
      * Iterative: it counts the items still owed, so nesting costs no stack. A count larger
      * than the bytes left cannot be met, since every item takes at least one byte, and fails.
      */
-    [[nodiscard]] bool skip_after(head_t h) noexcept {
+    void skip_from(head_t h) noexcept {
         std::uint64_t owed = 0;
         for (;;) {
-            std::span<const std::byte> unused;
-            if (h.major == 2 || h.major == 3) {
-                if (!take(h.arg, unused)) return false;
-            } else if (h.major == 4 || h.major == 5 || h.major == 6) {
-                const std::uint64_t items = h.major == 6 ? 1 : h.major == 5 ? h.arg * 2 : h.arg;
-                if (h.arg > in_.size() || items > in_.size() - pos_) return false;
-                owed += items;
-            }
-            if (owed == 0) return true;
+            const bool str = h.major == 2 || h.major == 3;
+            const std::uint64_t items = h.major == 4   ? h.arg
+                                        : h.major == 5 ? h.arg * 2
+                                        : h.major == 6 ? 1
+                                                       : 0;
+            require(h.arg <= in_.size() && (str ? h.arg : items) <= in_.size() - pos_);
+            pos_ += ok_ && str ? static_cast<std::size_t>(h.arg) : 0;
+            owed += ok_ ? items : 0;
+            if (!ok_ || owed == 0) return;
             --owed;
-            if (!head(h)) return false;
+            h = head();
         }
     }
 
     /** @brief Skip the next item whole. */
-    [[nodiscard]] bool skip() noexcept {
-        head_t h;
-        return head(h) && skip_after(h);
+    void skip() noexcept { skip_from(head()); }
+
+    /** @brief Take a tag @p tag when it is next; leave the input as it was otherwise. */
+    void take_tag(std::uint64_t tag) noexcept {
+        const std::size_t at = pos_;
+        const bool was = ok_;
+        const head_t h = head();
+        const bool taken = h.major == 6 && h.arg == tag;
+        pos_ = taken ? pos_ : at;
+        ok_ = taken ? ok_ : was;
     }
 
     /** @brief The major type of the next item, without consuming it; 0xFF at the end. */
@@ -218,12 +237,10 @@ class cbor_reader_t {
                    : std::uint8_t{0xFF};
     }
 
-    /** @brief True when every byte has been read. */
-    [[nodiscard]] bool at_end() const noexcept { return pos_ == in_.size(); }
-
    private:
     std::span<const std::byte> in_; /**< @brief The input, borrowed. */
     std::size_t pos_ = 0;           /**< @brief The next byte to read. */
+    bool ok_ = true;                /**< @brief Whether every read so far succeeded. */
 };
 
 /** @brief What the parse of a credential yields: borrowed views into it. */
@@ -258,104 +275,84 @@ inline constexpr std::int64_t kEd25519 = 6; /**< @brief `crv` Ed25519. */
 /** @} */
 
 /** @brief Parse the COSE_Key inside `cnf` into @p out: OKP, Ed25519 or X25519, 32-byte `x`. */
-[[nodiscard]] inline bool parse_cose_key(cbor_reader_t& r, cwt_view_t& out) noexcept {
-    std::uint64_t n = 0;
-    if (!r.expect(5, n)) return false;
+inline void parse_cose_key(cbor_reader_t& r, cwt_view_t& out) noexcept {
     std::int64_t kty = 0;
     std::int64_t crv = 0;
-    for (; n > 0; --n) {
-        std::int64_t key = 0;
-        if (!r.integer(key)) return false;
+    for (std::uint64_t n = r.read(5); r.ok() && n > 0; --n) {
+        const std::int64_t key = r.integer();
         if (key == kKty) {
-            if (!r.integer(kty)) return false;
+            kty = r.integer();
         } else if (key == kCrv) {
-            if (!r.integer(crv)) return false;
+            crv = r.integer();
         } else if (key == kX) {
-            if (!r.string(2, out.cnf_x)) return false;
-        } else if (!r.skip()) {
-            return false;
+            r.read(2, &out.cnf_x, 32, 32);
+        } else {
+            r.skip();
         }
     }
     out.cnf_is_ed25519 = crv == kEd25519;
-    return kty == kOkp && (crv == kEd25519 || crv == kX25519) && out.cnf_x.size() == 32;
+    r.require(kty == kOkp && (crv == kEd25519 || crv == kX25519) && out.cnf_x.size() == 32);
 }
 
-/** @brief Parse the claims map; each claim this policy reads at most once. */
+/**
+ * @brief Parse the claims map. Each claim this policy reads is read at most once (a duplicate
+ *        is ambiguous), through the reader's one bounded step, with its type and length.
+ */
 [[nodiscard]] inline bool parse_claims(std::span<const std::byte> payload,
                                        cwt_view_t& out) noexcept {
     cbor_reader_t r{payload};
-    std::uint64_t n = 0;
-    if (!r.expect(5, n)) return false;
     unsigned seen = 0;
-    for (; n > 0; --n) {
-        cbor_reader_t::head_t k;
-        if (!r.head(k)) return false;
-        if (k.major > 1) {  // a text or other non-integer label: not one this policy reads
-            if (!r.skip_after(k) || !r.skip()) return false;
-            continue;
-        }
-        const std::int64_t key = k.major == 0 && k.arg <= 8 ? static_cast<std::int64_t>(k.arg) : 0;
-        const unsigned bit = key > 0 ? 1U << key : 0U;
-        if ((seen & bit) != 0) return false;  // a duplicate claim is ambiguous: refuse it
+    for (std::uint64_t n = r.read(5); r.ok() && n > 0; --n) {
+        const cbor_reader_t::head_t k = r.head();
+        const unsigned bit = k.major == 0 && k.arg <= kCnf ? 1U << k.arg : 0U;
+        r.require((seen & bit) == 0);
         seen |= bit;
-        bool ok = true;
-        if (key == kIss) {
-            ok = r.string(3, out.iss);
-        } else if (key == kSub) {
-            ok = r.string(3, out.sub);
-        } else if (key == kExp) {
-            ok = r.expect(0, out.exp);
-            out.has_exp = true;
-        } else if (key == kCnf) {
-            std::uint64_t m = 0;
-            ok = r.expect(5, m);
-            bool key_found = false;
-            for (; ok && m > 0; --m) {
-                std::int64_t member = 0;
-                ok = r.integer(member);
-                if (ok && member == kCoseKey && !key_found) {
-                    ok = parse_cose_key(r, out);
-                    key_found = true;
-                } else if (ok) {
-                    ok = r.skip();
-                }
-            }
-            ok = ok && key_found;
+        if (k.major > 1) r.skip_from(k);  // a text label: not a claim this policy reads
+        if (bit == 1U << kIss) {
+            r.read(3, &out.iss, kIssuerNameBytes, 1);
+        } else if (bit == 1U << kSub) {
+            r.read(3, &out.sub, noise::kSubjectChars, 1);
+        } else if (bit == 1U << kExp) {
+            out.exp = r.read(0);
+        } else if (bit == 1U << kCnf) {
+            r.require(r.read(5) == 1 && r.integer() == kCoseKey);  // cnf holds one COSE_Key
+            parse_cose_key(r, out);
         } else {
-            ok = r.skip();
+            r.skip();
         }
-        if (!ok) return false;
     }
+    out.has_exp = (seen & (1U << kExp)) != 0;
     constexpr unsigned kRequired = (1U << kIss) | (1U << kSub) | (1U << kCnf);
-    return r.at_end() && (seen & kRequired) == kRequired;
+    return r.done() && (seen & kRequired) == kRequired;
 }
 
 /** @brief Parse @p cred as a tagged or untagged COSE_Sign1 carrying a CWT. */
 [[nodiscard]] inline bool parse_cose_sign1(std::span<const std::byte> cred,
                                            cwt_view_t& out) noexcept {
     cbor_reader_t r{cred};
-    cbor_reader_t::head_t h;
-    if (!r.head(h)) return false;
-    if (h.major == 6 && h.arg == 61 && !r.head(h)) return false;  // CWT tag (RFC 8392 §6)
-    if (h.major == 6 && h.arg == 18 && !r.head(h)) return false;  // COSE_Sign1 tag
-    if (h.major != 4 || h.arg != 4) return false;
-    if (!r.string(2, out.protected_bytes)) return false;
-    if (r.peek_major() != 5 || !r.skip()) return false;  // the unprotected header, unread
-    if (!r.string(2, out.payload) || !r.string(2, out.signature)) return false;
-    if (!r.at_end() || out.signature.size() != 64) return false;
+    r.take_tag(61);  // CWT tag (RFC 8392 §6)
+    r.take_tag(18);  // COSE_Sign1 tag
+    r.require(r.read(4) == 4);
+    r.read(2, &out.protected_bytes);
+    r.require(r.peek_major() == 5);
+    r.skip();  // the unprotected header, unread
+    r.read(2, &out.payload);
+    r.read(2, &out.signature, 64, 64);
 
     cbor_reader_t p{out.protected_bytes};
-    std::uint64_t n = 0;
-    if (!p.expect(5, n)) return false;
     std::int64_t alg = 0;
     unsigned algs = 0;  // exactly one `alg`: a repeated one is ambiguous
-    for (; n > 0; --n) {
-        std::int64_t key = 0;
-        if (!p.integer(key) || key == kCrit) return false;  // no critical parameter is understood
+    for (std::uint64_t n = p.read(5); p.ok() && n > 0; --n) {
+        const std::int64_t key = p.integer();
+        p.require(key != kCrit);  // no critical parameter is understood
         algs += key == kAlg ? 1U : 0U;
-        if (key == kAlg ? !p.integer(alg) : !p.skip()) return false;
+        if (key == kAlg) {
+            alg = p.integer();
+        } else {
+            p.skip();
+        }
     }
-    return p.at_end() && algs == 1 && alg == kEdDsa && parse_claims(out.payload, out);
+    return r.done() && p.done() && algs == 1 && alg == kEdDsa && parse_claims(out.payload, out);
 }
 
 /** @brief Write a CBOR head for @p major and @p arg (a length below 65536) at @p at. */
@@ -418,10 +415,10 @@ template <std::size_t N, class Match>
  *             one), which verifies Ed25519 (`noise::ed25519_backend`).
  * @tparam Cap The build's credential receive cap (RFC-0038 §6.5): @ref kNarrowCredentialCap
  *             by default, @ref kCredentialWireMax on a MID or WIDE build. It sizes the stack
- *             buffer `verify` uses.
+ *             buffer `judge` uses.
  *
- * @note `judge` and `verify` are `const` and holds no state between calls, so any thread may call
- * it; the lists are read through the graph's lock-free value path.
+ * @note `judge` and `verify` are `const` and hold no state between calls, so any thread may call
+ *       them; the lists are read through the graph's lock-free value path.
  */
 template <class B, std::size_t Cap = kNarrowCredentialCap>
     requires noise::ed25519_backend<B>
@@ -437,55 +434,50 @@ class verifier_t {
     /**
      * @brief Map @p static_key and @p credential to a subject token, or refuse with a reason.
      *
+     * Cheapest first: size, revocation, the parse, `cnf`, `exp`, the issuer; the signature last.
+     *
      * @param static_key The handshake's proven remote static key, X25519 form.
      * @param credential The opaque credential, borrowed for the call.
      */
     [[nodiscard]] std::expected<noise::subject_t, refusal_t> judge(
         const noise::static_key_t& static_key, std::span<const std::byte> credential) const {
+        using detail::scan_t;
         if (credential.size() > Cap) return std::unexpected(refusal_t::OVERSIZE);
-
-        const detail::scan_t revoked = detail::scan_records<kRevokedRecordBytes>(
+        const scan_t revoked = detail::scan_records<kRevokedRecordBytes>(
             *config_.graph, config_.revoked,
             [&](std::span<const std::byte, kRevokedRecordBytes> r) {
                 return std::memcmp(r.data(), static_key.data(), 32) == 0;
             });
-        if (revoked == detail::scan_t::BAD) return std::unexpected(refusal_t::BAD_POLICY_DATA);
-        if (revoked == detail::scan_t::HIT) return std::unexpected(refusal_t::REVOKED);
+        if (revoked != scan_t::MISS)
+            return std::unexpected(revoked == scan_t::HIT ? refusal_t::REVOKED
+                                                          : refusal_t::BAD_POLICY_DATA);
 
         detail::cwt_view_t cwt;
-        if (!detail::parse_cose_sign1(credential, cwt) || cwt.iss.empty() || cwt.sub.empty() ||
-            cwt.sub.size() > noise::kSubjectChars || tr::graph::is_reserved_subject(cwt.sub)) {
+        if (!detail::parse_cose_sign1(credential, cwt) || tr::graph::is_reserved_subject(cwt.sub))
             return std::unexpected(refusal_t::MALFORMED);
-        }
 
         // RFC-0038 §6.2: compare in X25519 form, mapping an Ed25519 `cnf` key first.
-        noise::key32_t cnf{};
-        std::memcpy(cnf.data(), cwt.cnf_x.data(), 32);
-        if (cwt.cnf_is_ed25519) {
-            const std::optional<noise::key32_t> mapped = noise::ed25519_to_x25519(cnf);
-            if (!mapped) return std::unexpected(refusal_t::MALFORMED);
-            cnf = *mapped;
-        }
+        noise::key32_t x{};
+        std::memcpy(x.data(), cwt.cnf_x.data(), 32);
+        const std::optional<noise::key32_t> cnf =
+            cwt.cnf_is_ed25519 ? noise::ed25519_to_x25519(x) : std::optional{x};
         if (cnf != static_key) return std::unexpected(refusal_t::CNF_MISMATCH);
 
-        if (cwt.has_exp) {
-            const std::uint64_t now =
-                config_.now.fn != nullptr ? config_.now.fn(config_.now.ctx) : kNowUnknown;
-            if (now == kNowUnknown || now >= cwt.exp) return std::unexpected(refusal_t::EXPIRED);
-        }
+        const std::uint64_t now = config_.now.fn ? config_.now.fn(config_.now.ctx) : kNowUnknown;
+        if (cwt.has_exp && now >= cwt.exp) return std::unexpected(refusal_t::EXPIRED);
 
+        // The issuer record's name: `iss` zero-padded (the parse bounded it to 8 bytes).
+        std::array<std::byte, kIssuerNameBytes> name{};
+        std::memcpy(name.data(), cwt.iss.data(), cwt.iss.size());
         noise::key32_t issuer_key{};
-        const detail::scan_t issuer = detail::scan_records<kIssuerRecordBytes>(
+        const scan_t issuer = detail::scan_records<kIssuerRecordBytes>(
             *config_.graph, config_.issuers, [&](std::span<const std::byte, kIssuerRecordBytes> r) {
-                if (cwt.iss.size() > kIssuerNameBytes) return false;
-                if (std::memcmp(r.data(), cwt.iss.data(), cwt.iss.size()) != 0) return false;
-                for (std::size_t i = cwt.iss.size(); i < kIssuerNameBytes; ++i)
-                    if (r[i] != std::byte{0}) return false;
                 std::memcpy(issuer_key.data(), r.data() + kIssuerNameBytes, 32);
-                return true;
+                return std::memcmp(r.data(), name.data(), kIssuerNameBytes) == 0;
             });
-        if (issuer == detail::scan_t::BAD) return std::unexpected(refusal_t::BAD_POLICY_DATA);
-        if (issuer == detail::scan_t::MISS) return std::unexpected(refusal_t::UNKNOWN_ISSUER);
+        if (issuer != scan_t::HIT)
+            return std::unexpected(issuer == scan_t::MISS ? refusal_t::UNKNOWN_ISSUER
+                                                          : refusal_t::BAD_POLICY_DATA);
 
         // Sig_structure = ["Signature1", protected, h'', payload] (RFC 9052 §4.4).
         std::array<std::byte, Cap + 24> tbs;
@@ -501,10 +493,8 @@ class verifier_t {
         std::memcpy(tbs.data() + n, cwt.payload.data(), cwt.payload.size());
         n += cwt.payload.size();
         if (!noise::ed25519_verify<B>(issuer_key, std::span<const std::byte>{tbs.data(), n},
-                                      cwt.signature.template first<64>())) {
+                                      cwt.signature.template first<64>()))
             return std::unexpected(refusal_t::BAD_SIGNATURE);
-        }
-
         return *noise::subject_t::of(
             {reinterpret_cast<const char*>(cwt.sub.data()), cwt.sub.size()});
     }
@@ -519,8 +509,34 @@ class verifier_t {
         return r ? std::optional<noise::subject_t>{*r} : std::nullopt;
     }
 
+    /**
+     * @brief The revocation list's write sink: end the live sessions of every listed key.
+     *
+     * Subscribe it to the revocation vertex with this verifier as its context
+     * (`graph.subscribe(revoked_path, &verifier_t::revoke_listed, &verifier)`). On each write it
+     * calls `config.links->revoke(key)` for every key on the list (RFC-0038 §6.10): the link
+     * walk ends each session and handshake slot held for that key, on every link of the list,
+     * and holds a refused DIAL link. A key already revoked costs one walk and changes nothing,
+     * so the sink keeps no copy of the previous list. The order §6.10 requires holds by
+     * construction: the graph stores the write before it delivers it, so `verify` already
+     * refuses the key when `revoke` runs. No lock of this module is held, and a Noise link
+     * delivers no frame under its own lock. Without `config.links` the sink does nothing.
+     */
+    static void revoke_listed(void* ctx, const tr::graph::value_t& /*value*/) {
+        const auto* self = static_cast<const verifier_t*>(ctx);
+        noise::link_list_t* const links = self->config_.links;
+        (void)detail::scan_records<kRevokedRecordBytes>(
+            *self->config_.graph, self->config_.revoked,
+            [&](std::span<const std::byte, kRevokedRecordBytes> r) {
+                noise::static_key_t key{};
+                std::memcpy(key.data(), r.data(), key.size());
+                if (links != nullptr) links->revoke(key);
+                return false;
+            });
+    }
+
    private:
-    verifier_config_t config_; /**< @brief The graph, the two list vertices and `now`. */
+    verifier_config_t config_; /**< @brief The graph, the two list vertices, `now` and links. */
 };
 
 }  // namespace tr::net::cwt
