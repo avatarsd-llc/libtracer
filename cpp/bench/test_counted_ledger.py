@@ -55,6 +55,13 @@ RAM_MEASURED = {
               "arm": "tcp-remote-sub", "metric": "sub_blocks", "unit": "blocks", "value": 6, "goal": 2,
               "moved_by": "#2171"}],
 }
+SWITCHES = {
+    "family": "switches", "title": "switches", "unit": "switches", "per_payload": False,
+    "instrument": "bench_peer_counts", "toolchain": TOOLCHAIN, "band_abs": 0.1, "band_pct": 0,
+    "falls": "note",
+    "rows": [{"id": "ws-relay-srv @4096", "target": "WIDE", "source": "measured", "arm": "ws-relay-srv",
+              "metric": "vcsw@4096", "payload": 4096, "value": 0.99, "goal": None, "moved_by": "#1"}],
+}
 RAM = {"band_bytes": 8, "band_pct": 0.5, "activation": {"mode": "warn"},
        "pins": [{"arm": "tcp-server", "metric": "per_conn", "value": 280}]}
 
@@ -101,6 +108,29 @@ class gate_tests(unittest.TestCase):
         _, fails, _ = run_gate(ledger(COPIES), peer(ws_relay_srv__copy_bytesAT1024=1024))
         self.assertEqual(len(fails), 1)
         self.assertIn("RE-PIN", fails[0])
+
+    def test_a_switches_fall_is_a_note_not_a_failure(self):
+        # #3388: nightly 51893121639 read 0.83 on the 0.99 pin, from load alone.
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            _, fails, warns = cl.gate_rows(ledger(SWITCHES), peer(ws_relay_srv__vcswAT4096=0.83), {}, RAM,
+                                           TOOLCHAIN, "fail")
+        self.assertEqual((fails, warns), ([], []))
+        self.assertIn("a fall is a note", out.getvalue())
+
+    def test_a_switches_rise_past_the_band_fails_by_name(self):
+        _, fails, _ = run_gate(ledger(SWITCHES), peer(ws_relay_srv__vcswAT4096=1.10))
+        self.assertEqual(len(fails), 1)
+        self.assertIn("switches/ws-relay-srv @4096 rose", fails[0])
+        _, fails, _ = run_gate(ledger(SWITCHES), peer(ws_relay_srv__vcswAT4096=1.09))
+        self.assertEqual(fails, [])
+
+    def test_the_checked_in_switches_family_is_rise_only(self):
+        raw = json.loads((pathlib.Path(__file__).parent / "ledger" / "switches.json").read_text())
+        self.assertEqual(raw.get("falls"), "note")
+        for name in ("copies", "syscalls", "ram_per_peer", "idle_wakeups"):
+            other = json.loads((pathlib.Path(__file__).parent / "ledger" / f"{name}.json").read_text())
+            self.assertNotIn("falls", other, f"{name} keeps the two-sided rule")
 
     def test_inside_the_band_passes(self):
         _, fails, _ = run_gate(ledger(WAKE), peer(tcp_idle_32__wakeups_per_s=360))
