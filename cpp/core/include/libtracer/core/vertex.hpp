@@ -3215,7 +3215,20 @@ class vertex_t {
                 acl_merge_t* const left = cur->prior.exchange(nullptr, std::memory_order_relaxed);
                 const auto verdict = eval(std::span<const ace_t>(cur->aces));
                 lock.unlock();
-                keep_pinned(e, acl_merge_t::sweep(left));
+                if (acl_merge_t* const kept = acl_merge_t::sweep(left)) {
+                    // Merges a pin still announces go back on the published merge's chain, for
+                    // the next gate or rebuild here to sweep again. A failed `membarrier` keeps
+                    // the whole chain, so every gate on this vertex takes this locked path until
+                    // one succeeds.
+                    acl_merge_t* tail = kept;
+                    while (acl_merge_t* const n = tail->prior.load(std::memory_order_relaxed))
+                        tail = n;
+                    lock.lock();
+                    acl_merge_t* const now = e.eff.load(std::memory_order_relaxed);
+                    tail->prior.store(now->prior.load(std::memory_order_relaxed),
+                                      std::memory_order_relaxed);
+                    now->prior.store(kept, std::memory_order_relaxed);
+                }
                 return verdict;
             }
             ace_table_t merged(e.aces.source());
@@ -3247,20 +3260,6 @@ class vertex_t {
             (void)e.acl_gen.compare_exchange_strong(expected, gen + 1, std::memory_order_release,
                                                     std::memory_order_relaxed);
         }
-    }
-
-    /**
-     * @brief Hang the merges @ref acl_merge_t::sweep found still pinned off the published
-     *        merge, for the next gate or rebuild on this vertex to sweep again. Null-safe.
-     */
-    void keep_pinned(acl_state_t& e, acl_merge_t* kept) noexcept {
-        if (kept == nullptr) return;
-        acl_merge_t* tail = kept;
-        while (acl_merge_t* const n = tail->prior.load(std::memory_order_relaxed)) tail = n;
-        const std::lock_guard lock(vertex_stripe_of(this).m);
-        acl_merge_t* const cur = e.eff.load(std::memory_order_relaxed);
-        tail->prior.store(cur->prior.load(std::memory_order_relaxed), std::memory_order_relaxed);
-        cur->prior.store(kept, std::memory_order_relaxed);
     }
 
    public:
