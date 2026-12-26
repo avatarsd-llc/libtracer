@@ -8,15 +8,17 @@
  *        ESP-IDF runs lwIP (#3258, ruling of 2026-12-25 on #3363).
  *
  * A spy in front of the loopback interface's output reads the flags of every TCP segment the
- * dialled end of a stream pair sends, and the test asks for PSH on the segment that carries
- * the write's last byte. Two cases, one per argument:
+ * dialled end of a stream pair sends, and the test reads PSH on the segment that carries the
+ * write's last byte. Two cases, one per argument:
  *
- * - `single`: one `send` of 200 bytes. Its segment carries PSH.
- * - `gathered`: one `sendmsg` of two 100-byte entries. lwIP's `lwip_netconn_do_writemore`
- *   (src/api/api_msg.c) ORs `TCP_WRITE_FLAG_MORE` into its local `apiflags` for every entry
- *   but the last and never clears it, so the last entry is written with MORE too and the write
- *   ends with no PSH. Stock lwIP fails this case; ctest expects that (WILL_FAIL), and the
- *   expectation flips when the upstream fix lands in the pinned lwIP.
+ * - `single`: one `send` of 200 bytes. Its last segment carries PSH.
+ * - `gathered`: one `sendmsg` of two 100-byte entries, with `MSG_DONTWAIT`. Its last segment
+ *   carries NO PSH, the known behaviour of the pinned lwIP: `lwip_netconn_do_writemore`
+ *   (src/api/api_msg.c:1791 at the pin) ORs `TCP_WRITE_FLAG_MORE` into its local `apiflags`
+ *   for every entry but the last and never clears it, so the last entry is written with MORE
+ *   too. Upstream master (af676ca4) still does. The case asserts that behaviour exactly, so a
+ *   harness that saw nothing fails it; when the upstream fix reaches the pin, it fails, and
+ *   its expectation flips to PSH.
  */
 
 #include <sys/socket.h>
@@ -117,7 +119,13 @@ int main(int argc, char** argv) {
     }
     check(sent(bytes.size()), "all 200 bytes left the dialled end");
     std::printf("   last segment's flags: 0x%02x\n", g_last_flags.load());
-    check((g_last_flags.load() & TCP_PSH) != 0, "the segment with the last byte carries PSH");
+    const bool psh = (g_last_flags.load() & TCP_PSH) != 0;
+    if (which == "single")
+        check(psh, "the segment with the last byte carries PSH");
+    else
+        check(!psh,
+              "the segment with the last byte carries no PSH, as the pinned lwIP writes a "
+              "gathered write (api_msg.c:1791); flip this when upstream fixes it");
     ::close(sv[0]);
     ::close(sv[1]);
     return tr::testing::summary("lwip_unix_psh_test");

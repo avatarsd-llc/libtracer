@@ -3,10 +3,10 @@
 
 # The lwip-sockets block's own suites (#3258), on the linux platform built on lwIP's Unix port
 # (LIBTRACER_LINUX_LWIP): the wait adapter's doorbell and its refusal at attach (#2148, #2147),
-# and the chip's socket write on lwIP's own sendmsg, from the tcp, udp and ws links (#3127). Each links the library around the
-# modules, whose platform is the block over lwIP; libtracer_link_module_tests, at the end, labels
-# them `lwip_sockets` and builds them with `libtracer_lwip_sockets_tests`. The shared test
-# helpers are core's, in cpp/core/tests.
+# and the chip's socket write on lwIP's own sendmsg, from the tcp, udp and ws links (#3127). Each
+# links the library around the modules, whose platform is the block over lwIP;
+# libtracer_link_module_tests, at the end, labels them `lwip_sockets` and builds them with
+# `libtracer_lwip_sockets_tests`. The shared test helpers are core's, in cpp/core/tests.
 
 # The doorbell: one give per inbound burst, and none for a change made on the driving thread.
 # xSemaphoreGive is wrapped to count the gives.
