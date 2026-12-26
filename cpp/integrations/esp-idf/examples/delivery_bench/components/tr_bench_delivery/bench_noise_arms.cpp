@@ -234,6 +234,91 @@ static_assert(link_t::state_bytes() <= 112,
               "a Noise link at rest grew past its RFC-0038 §10.2 pin of 112 B on esp32c6 psa "
               "(NARROW budget: 256 B per link at rest on rv32); growth needs a ruling");
 
+
+// LAYOUT PROBE (scratch branch only, never merged): every check fails on purpose so the compiler
+// prints the value it compared.
+#pragma GCC diagnostic ignored "-Winvalid-offsetof"
+namespace tr::net {
+struct noise_link_test_door_t {
+    template <class L> static constexpr std::size_t o_role_() { return offsetof(L, role_); }
+    template <class L> static constexpr std::size_t o_host_() { return offsetof(L, host_); }
+    template <class L> static constexpr std::size_t o_retry_() { return offsetof(L, retry_); }
+    template <class L> static constexpr std::size_t o_retry_cap_() { return offsetof(L, retry_cap_); }
+    template <class L> static constexpr std::size_t o_attempt_() { return offsetof(L, attempt_); }
+    template <class L> static constexpr std::size_t o_pending_expiry_() { return offsetof(L, pending_expiry_); }
+    template <class L> static constexpr std::size_t o_rekey_after_() { return offsetof(L, rekey_after_); }
+    template <class L> static constexpr std::size_t o_reject_after_() { return offsetof(L, reject_after_); }
+    template <class L> static constexpr std::size_t o_state_src_() { return offsetof(L, state_src_); }
+    template <class L> static constexpr std::size_t o_io_src_() { return offsetof(L, io_src_); }
+    template <class L> static constexpr std::size_t o_max_frame_() { return offsetof(L, max_frame_); }
+    template <class L> static constexpr std::size_t o_mu_() { return offsetof(L, mu_); }
+    template <class L> static constexpr std::size_t o_st_() { return offsetof(L, st_); }
+    template <class L> static constexpr std::size_t o_hs_() { return offsetof(L, hs_); }
+    template <class L> static constexpr std::size_t o_current_() { return offsetof(L, current_); }
+    template <class L> static constexpr std::size_t o_next_() { return offsetof(L, next_); }
+    template <class L> static constexpr std::size_t o_psk_() { return offsetof(L, psk_); }
+    template <class L> static constexpr std::size_t o_delivering_() { return offsetof(L, delivering_); }
+    template <class L> static constexpr std::size_t o_stage_() { return offsetof(L, stage_); }
+    template <class L> static constexpr std::size_t o_mark_() { return offsetof(L, mark_); }
+    template <class L> static constexpr std::size_t o_addr_() { return offsetof(L, addr_); }
+    template <class L> static constexpr std::size_t o_now_() { return offsetof(L, now_); }
+    template <class L> static constexpr std::size_t o_retry_step_() { return offsetof(L, retry_step_); }
+    template <class L> static constexpr std::size_t o_retry_at_() { return offsetof(L, retry_at_); }
+    template <class L> static constexpr std::size_t o_attempt_at_() { return offsetof(L, attempt_at_); }
+    template <class L> static constexpr std::size_t o_pending_at_() { return offsetof(L, pending_at_); }
+    template <class L> static constexpr std::size_t o_born_() { return offsetof(L, born_); }
+    template <class L> static constexpr std::size_t o_counts_() { return offsetof(L, counts_); }
+    template <class L> static constexpr std::size_t o_drops_() { return offsetof(L, drops_); }
+    template <class L> static constexpr std::size_t o_carrier_() { return offsetof(L, carrier_); }
+    template <class L> static constexpr std::size_t s_state() { return sizeof(typename L::state_t); }
+    template <class L> static constexpr std::size_t s_hs() { return sizeof(typename L::hs_block_t); }
+    template <class L> static constexpr std::size_t o_sub() { return offsetof(typename L::state_t, subject); }
+    template <class L> static constexpr std::size_t o_rem() { return offsetof(typename L::state_t, remote); }
+};
+}  // namespace tr::net
+using probe_door_t = tr::net::noise_link_test_door_t;
+static_assert(probe_door_t::o_role_<link_t>() == 99999, "PROBE offsetof role_");
+static_assert(probe_door_t::o_host_<link_t>() == 99999, "PROBE offsetof host_");
+static_assert(probe_door_t::o_retry_<link_t>() == 99999, "PROBE offsetof retry_");
+static_assert(probe_door_t::o_retry_cap_<link_t>() == 99999, "PROBE offsetof retry_cap_");
+static_assert(probe_door_t::o_attempt_<link_t>() == 99999, "PROBE offsetof attempt_");
+static_assert(probe_door_t::o_pending_expiry_<link_t>() == 99999, "PROBE offsetof pending_expiry_");
+static_assert(probe_door_t::o_rekey_after_<link_t>() == 99999, "PROBE offsetof rekey_after_");
+static_assert(probe_door_t::o_reject_after_<link_t>() == 99999, "PROBE offsetof reject_after_");
+static_assert(probe_door_t::o_state_src_<link_t>() == 99999, "PROBE offsetof state_src_");
+static_assert(probe_door_t::o_io_src_<link_t>() == 99999, "PROBE offsetof io_src_");
+static_assert(probe_door_t::o_max_frame_<link_t>() == 99999, "PROBE offsetof max_frame_");
+static_assert(probe_door_t::o_mu_<link_t>() == 99999, "PROBE offsetof mu_");
+static_assert(probe_door_t::o_st_<link_t>() == 99999, "PROBE offsetof st_");
+static_assert(probe_door_t::o_hs_<link_t>() == 99999, "PROBE offsetof hs_");
+static_assert(probe_door_t::o_current_<link_t>() == 99999, "PROBE offsetof current_");
+static_assert(probe_door_t::o_next_<link_t>() == 99999, "PROBE offsetof next_");
+static_assert(probe_door_t::o_psk_<link_t>() == 99999, "PROBE offsetof psk_");
+static_assert(probe_door_t::o_delivering_<link_t>() == 99999, "PROBE offsetof delivering_");
+static_assert(probe_door_t::o_stage_<link_t>() == 99999, "PROBE offsetof stage_");
+static_assert(probe_door_t::o_mark_<link_t>() == 99999, "PROBE offsetof mark_");
+static_assert(probe_door_t::o_addr_<link_t>() == 99999, "PROBE offsetof addr_");
+static_assert(probe_door_t::o_now_<link_t>() == 99999, "PROBE offsetof now_");
+static_assert(probe_door_t::o_retry_step_<link_t>() == 99999, "PROBE offsetof retry_step_");
+static_assert(probe_door_t::o_retry_at_<link_t>() == 99999, "PROBE offsetof retry_at_");
+static_assert(probe_door_t::o_attempt_at_<link_t>() == 99999, "PROBE offsetof attempt_at_");
+static_assert(probe_door_t::o_pending_at_<link_t>() == 99999, "PROBE offsetof pending_at_");
+static_assert(probe_door_t::o_born_<link_t>() == 99999, "PROBE offsetof born_");
+static_assert(probe_door_t::o_counts_<link_t>() == 99999, "PROBE offsetof counts_");
+static_assert(probe_door_t::o_drops_<link_t>() == 99999, "PROBE offsetof drops_");
+static_assert(probe_door_t::o_carrier_<link_t>() == 99999, "PROBE offsetof carrier_");
+static_assert(sizeof(link_t) == 99999, "PROBE sizeof link_t");
+static_assert(sizeof(tr::net::transport_t) == 99999, "PROBE sizeof transport_t");
+static_assert(sizeof(tr::net::udp_transport_t) == 99999, "PROBE sizeof udp_transport_t");
+static_assert(sizeof(std::optional<tr::net::udp_transport_t>) == 99999, "PROBE sizeof optional carrier");
+static_assert(sizeof(tr::net::noise::revocable_link_t) == 99999, "PROBE sizeof revocable_link_t");
+static_assert(sizeof(tr::mutex_t) == 99999, "PROBE sizeof mutex_t");
+static_assert(probe_door_t::s_state<link_t>() == 99999, "PROBE sizeof state_t");
+static_assert(probe_door_t::s_hs<link_t>() == 99999, "PROBE sizeof hs_block_t");
+static_assert(probe_door_t::o_rem<link_t>() == 99999, "PROBE offsetof state remote");
+static_assert(probe_door_t::o_sub<link_t>() == 99999, "PROBE offsetof state subject");
+static_assert(sizeof(tr::net::noise::session_t<noise::default_crypto_t>) == 99999, "PROBE sizeof session_t");
+
 /** @brief The largest frame a row sends, plus room: the UDP carrier's receive cap. */
 constexpr std::size_t kMaxDatagram = 1024 + 64 + noise::kTransportOverhead;
 
