@@ -541,6 +541,20 @@ if(NOT LIBTRACER_CONFIG_OVERRIDE_PREV STREQUAL LIBTRACER_CONFIG_OVERRIDE_TEXT)
     file(WRITE "${LIBTRACER_CONFIG_OVERRIDE_PATH}" "${LIBTRACER_CONFIG_OVERRIDE_TEXT}")
 endif()
 
+# Ed25519 verify on the psa backend: the psa-crypto block's vendored Monocypher 4.0.2, since
+# mbedTLS has none (maintainer decision 2026-12-25, #1995). Kept for #1995's verify; nothing in
+# the Noise link calls it. The linker keeps only what an app calls.
+if(CONFIG_LIBTRACER_NOISE_CRYPTO_PSA)
+    list(APPEND LIBTRACER_SRCS
+        "${LIBTRACER_ROOT}/platform/blocks/psa-crypto/vendor/monocypher/monocypher.c"
+        "${LIBTRACER_ROOT}/platform/blocks/psa-crypto/vendor/monocypher/monocypher-ed25519.c")
+    # Vendored and unmodified: its warnings are upstream's, not an error of this build.
+    set_source_files_properties(
+        "${LIBTRACER_ROOT}/platform/blocks/psa-crypto/vendor/monocypher/monocypher.c"
+        "${LIBTRACER_ROOT}/platform/blocks/psa-crypto/vendor/monocypher/monocypher-ed25519.c"
+        PROPERTIES COMPILE_OPTIONS "-Wno-error")
+endif()
+
 idf_component_register(
     SRCS ${LIBTRACER_SRCS}
     INCLUDE_DIRS
@@ -590,6 +604,8 @@ if(CONFIG_LIBTRACER_NOISE_CRYPTO_PSA)
     target_compile_definitions(${COMPONENT_LIB} PUBLIC LIBTRACER_NOISE_CRYPTO_PSA=1)
     # The psa-crypto block answers the crypto seam, libtracer/platform/crypto.hpp (#3253).
     target_include_directories(${COMPONENT_LIB} PUBLIC "${LIBTRACER_ROOT}/platform/blocks/psa-crypto/include")
+    target_include_directories(${COMPONENT_LIB} SYSTEM PUBLIC
+        "${LIBTRACER_ROOT}/platform/blocks/psa-crypto/vendor/monocypher")
     idf_component_optional_requires(PUBLIC mbedtls)
 endif()
 

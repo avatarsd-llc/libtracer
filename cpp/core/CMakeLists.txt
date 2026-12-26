@@ -412,6 +412,12 @@ if(LIBTRACER_INSTALL)
     if(TARGET libtracer_noise)
         list(APPEND _libtracer_installed libtracer_noise)
     endif()
+    if(TARGET libtracer_monocypher)
+        list(APPEND _libtracer_installed libtracer_monocypher)
+        install(FILES ${LIBTRACER_PLATFORM_CRYPTO_DIR_psa}/../vendor/monocypher/monocypher.h
+                      ${LIBTRACER_PLATFORM_CRYPTO_DIR_psa}/../vendor/monocypher/monocypher-ed25519.h
+                DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/libtracer/monocypher)
+    endif()
     install(TARGETS ${_libtracer_installed}
         EXPORT libtracerTargets
         ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}

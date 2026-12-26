@@ -107,7 +107,7 @@ Not benched on this page; each child names its tests and benches.
 the [Noise link binding](../reference/23-noise-link-binding.md#1-what-the-binding-is-and-where-it-sits).
 How a node authenticates a caller on any other link is not normative.
 
-**Exercised by:** `acl-aces`, `denied-caller-undeclared-app-field`, `nnpsk0-appendix-a`,
+**Exercised by:** `acl-aces`, `denied-caller-undeclared-app-field`, `ikpsk2-link-up`,
 `acl_test`, `noise_link_test`.
 
 Next concept: [Access control lists](security/acl.md). Go deeper:

@@ -14,8 +14,8 @@ transport header) is RFC-0038's and is written by this file.
     venv/bin/python -I conformance/vectors/v1/noise/gen_identity_vectors.py          # rewrite
     venv/bin/python -I conformance/vectors/v1/noise/gen_identity_vectors.py --check  # compare
 
-The cases are `noise/<case>/identity.json`, not `transcript.json`: the conformance runner replays
-every `transcript.json` as NNpsk0 today, and learns these when the implementation lands.
+The cases are `noise/<case>/identity.json`, in RFC-0033's transcript shape; the C++ conformance
+runner replays every one of them on a build with a Noise crypto backend.
 """
 from __future__ import annotations
 

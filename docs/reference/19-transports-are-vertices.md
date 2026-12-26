@@ -338,7 +338,9 @@ can only select one of those by name. An unregistered name is refused with
 `TYPE_MISMATCH` before any file is opened.
 
 **A wrapping link.** A Noise link ([23 — The Noise link binding](23-noise-link-binding.md),
-[RFC-0033](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0033-noise-nnpsk0-datagram-link-binding.md)) wraps an inner carrier link, UDP first, and the router sees an ordinary link.
+[RFC-0033](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0033-noise-nnpsk0-datagram-link-binding.md),
+as [RFC-0038](../spec/rfcs/0038-identity-credential-and-noise-identity-patterns.md)
+amends it) wraps an inner carrier link, UDP first, and the router sees an ordinary link.
 The connection vertex is the Noise link's, not the carrier's, and its value is the liveness of
 the binding's §10: the RFC-0014 liveness byte with no new state, `up` on a DIAL link only once
 the responder has acknowledged the session, and `listening` on a LISTEN link. The pre-shared key
@@ -346,7 +348,8 @@ follows the same rule as a TLS profile: the creating `SPEC` names it by **refere
 key-store name the application resolves locally, and the key bytes never travel in a `SPEC`,
 a `SETTINGS` record or a `:` field. That reference and the binding's deadlines are kind-private
 config, parsed by the kind's factory under the lean rule; none of them is a field of the shared
-record.
+record. The node's static key, the peer key an IKpsk2 link-up uses and the verifier policy are not
+config at all: they are the application's host seams, compiled into the kind.
 
 ### Why the rule exists
 

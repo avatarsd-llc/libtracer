@@ -551,14 +551,6 @@ INSTRUMENTS: tuple[instrument_t, ...] = (
         "stream is a Zenoh SESSION, batched by default, so it is not a link-for-link "
         "throughput comparison (run_compose.sh is).",
         "ns p50 / p99 RTT and one-way · exchanges/s, frames/s, MB/s · bytes per pair"),
-    instrument_t(
-        "bench_noise_crypto.cpp", "framed", (),
-        "Prices the Noise_NNpsk0_25519_ChaChaPoly_SHA256 session on every crypto backend the "
-        "build found (libsodium, OpenSSL, mbedTLS PSA): ChaCha20-Poly1305 seal and open per "
-        "frame up to the datagram bound, X25519, HKDF and each side's whole handshake, with "
-        "the heap, allocations and stack each holds. Every backend must first reproduce the "
-        "RFC 7748 vector and every other backend's handshake transcript byte for byte.",
-        "ns p50 / p99 per op · frames/s, MB/s · bytes, allocations"),
     # -- concurrency & scaling, run locally on a many-core host -------------
     instrument_t(
         "bench_fanout_clone_storm.cpp", "scaling", (),

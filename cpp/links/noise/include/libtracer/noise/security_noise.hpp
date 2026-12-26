@@ -1,40 +1,41 @@
 /**
  * @file
- * @brief The `Noise_NNpsk0_25519_ChaChaPoly_SHA256` handshake and transport steps of RFC-0033,
- *        written once over a compile-time crypto backend (#2072).
+ * @brief The handshakes and transport steps of the Noise link binding (RFC-0033 as amended by
+ *        RFC-0038, Amendment 3): `XXpsk3`, `IKpsk2` and `IK`, written once over a compile-time
+ *        crypto backend.
  *
  * SPDX-License-Identifier: Apache-2.0
  * SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
  *
- * This is the cryptographic half of the Noise link binding: the symmetric state, the two
- * handshake messages, `Split()` and the transport messages, with the datagram layout of
- * RFC-0033 §5.3. The link half (the slots, the counter and the mark, the replay window, the
- * key phase, the `now` deadlines and the counters) builds on it. Everything here works on
- * caller memory: no allocation of its own, no buffer of its own, no clock and no randomness.
- * The backend allocates nothing before a first message's PSK tag is proven, nor per frame
- * (the backend contract). The ephemeral private keys come from the caller, who draws them
- * from an injected random source (§5.2).
+ * This is the cryptographic half of the binding: the symmetric state, the handshake messages
+ * token by token, the first-message MAC, `Split()` and the transport messages, with the datagram
+ * layouts of RFC-0038 §6.5. The link half (the slots, the counter and the mark, the replay
+ * window, the key phase, the `now` deadlines, the verifier call and the counters) builds on it.
+ * Everything here works on caller memory: no allocation of its own, no buffer of its own, no
+ * clock and no randomness. The ephemeral private keys come from the caller, who draws them from
+ * an injected random source.
  *
- * @section noise_pattern The pattern
+ * @section noise_patterns The patterns
  *
- *     NNpsk0:
- *       -> psk, e
- *       <- e, ee
+ *     XXpsk3:                               IK / IKpsk2:
+ *       -> e                                  <- s
+ *       <- e, ee, s, es                       ...
+ *       -> s, se, psk                         -> e, es, s, ss
+ *                                             <- e, ee, se       (IKpsk2: , psk)
  *
- * The protocol name is 36 bytes, longer than `HASHLEN`, so the initial `h` is its SHA-256. The
- * prologue is the 20 bytes `Tracer over Noise v1`. Because a PSK is in play, every `e` token
- * also runs `MixKey(e.pub)` (Noise §9). The state after the prologue and the `psk` token is the
- * same for every handshake on a link, so @ref tr::net::noise::psk_state computes it once and
- * each handshake starts from a copy (§5.8).
+ * The device family runs XXpsk3 for a first contact and IKpsk2 for every link-up and rekey; the
+ * client family runs XXpsk3 for a claim and IK afterwards (RFC-0038 §6.1). Every pattern uses
+ * the prologue `Tracer over Noise v1`. In the PSK patterns every `e` also runs `MixKey(e.pub)`
+ * (Noise §9). The static key is the node's (@ref tr::net::noise::node_key_t).
  *
- * @section noise_responder_order The responder's order
+ * @section noise_first_mac The first-message MAC
  *
- * @ref tr::net::noise::handshake_t::read_first checks the first message's tag with no
- * Diffie-Hellman and no key generation. Its caller then checks the counter against its mark
- * and only then calls @ref tr::net::noise::handshake_t::write_second, which draws on the
- * ephemeral key and runs `ee`. A message under the wrong PSK, or a replay, therefore costs one
- * `MixHash`, one HKDF and one tag check, and no memory: the tag is checked with the link's
- * own handshake cipher, built once beside its PSK state and re-keyed per message (§5.4, §5.8).
+ * Neither PSK pattern lets a responder check its PSK before public-key work, so every XXpsk3 and
+ * IKpsk2 first message ends in a clear trailer `T = counter (u64 LE) || mac (16)`, with
+ * `mac = HMAC(K_mac, type || message || counter)[0..16]` and `K_mac = HMAC(psk, label)`
+ * (RFC-0038 §7.2). @ref tr::net::noise::check_first_mac reads it with two HMACs and no
+ * Diffie-Hellman, so a sender without the PSK, or a replay, costs the responder no public-key
+ * work and no memory.
  *
  * @section noise_backend The backend
  *
@@ -58,7 +59,9 @@
 #include <expected>
 #include <span>
 #include <string_view>
+#include <utility>
 
+#include "libtracer/noise/identity_key.hpp"
 #include "libtracer/noise/security_noise_crypto.hpp"
 
 // The platform's `crypto` seam (#3253): the backend the build's LIBTRACER_NOISE_CRYPTO_* names.
@@ -69,47 +72,59 @@
 
 namespace tr::net::noise {
 
-/** @brief The protocol name, hashed into the initial `h` and `ck` (RFC-0033 §5.2). */
-inline constexpr std::string_view kProtocolName = "Noise_NNpsk0_25519_ChaChaPoly_SHA256";
-/** @brief The prologue, `Tracer over Noise v1` (RFC-0033 §5.2). */
+/** @brief The prologue, `Tracer over Noise v1`, for every pattern (RFC-0038 §6.4). */
 inline constexpr std::string_view kPrologue = "Tracer over Noise v1";
+/** @brief The label `K_mac` is the HMAC of, under the PSK (RFC-0038 §7.2). */
+inline constexpr std::string_view kMacLabel = "Tracer over Noise v1 first-message MAC";
 
-/** @brief A first handshake message's datagram: type, `e.pub`, payload (9) and tag. */
-inline constexpr std::size_t kFirstMessageBytes = 1 + kDhLen + 9 + kTagLen;
-/** @brief A second handshake message's datagram: type, `e.pub`, payload (1) and tag. */
-inline constexpr std::size_t kSecondMessageBytes = 1 + kDhLen + 1 + kTagLen;
+/** @brief The first-message MAC's length. */
+inline constexpr std::size_t kMacLen = 16;
+/** @brief The trailer of every XXpsk3 and IKpsk2 first message: the counter and the MAC. */
+inline constexpr std::size_t kTrailerBytes = 8 + kMacLen;
 /** @brief A transport datagram's clear header: the type byte and the u64 nonce. */
 inline constexpr std::size_t kTransportHeaderBytes = 1 + 8;
 /** @brief What a transport datagram adds to its frame: the header and the tag. */
 inline constexpr std::size_t kTransportOverhead = kTransportHeaderBytes + kTagLen;
-/** @brief The largest frame one Noise message carries: 65535 minus the tag (§5.3). */
+/** @brief The largest frame one Noise message carries: 65535 minus the tag. */
 inline constexpr std::size_t kMaxFrameBytes = 65535 - kTagLen;
-/** @brief No transport nonce at or above this is sent or decrypted (§5.5). */
+/** @brief No transport nonce at or above this is sent or decrypted (reference/23 §5). */
 inline constexpr std::uint64_t kNonceLimit = std::uint64_t{1} << 62;
+/** @brief The largest credential on the wire (RFC-0038 §6.5). */
+inline constexpr std::size_t kMaxCredentialBytes = 512;
 
-static_assert(kFirstMessageBytes == 58 && kSecondMessageBytes == 50 && kTransportOverhead == 25,
-              "RFC-0033 §5.3 datagram sizes");
-
-/** @brief The datagram type byte (RFC-0033 §5.3); every other value is reserved. */
+/** @brief The datagram type byte (RFC-0038 §6.5); every other value is reserved, and `0x01`,
+ *         `0x02` (NNpsk0's) and `0x10`-`0x12` are retired, never reissued. */
 enum class msg_type_t : std::uint8_t {
-    FIRST = 0x01,             /**< @brief Handshake, first message (`-> psk, e`). */
-    SECOND = 0x02,            /**< @brief Handshake, second message (`<- e, ee`). */
     TRANSPORT_PHASE_0 = 0x04, /**< @brief Transport message, key phase 0. */
     TRANSPORT_PHASE_1 = 0x05, /**< @brief Transport message, key phase 1. */
+    XXPSK3_FIRST = 0x18,      /**< @brief XXpsk3 `-> e`, with the trailer. */
+    XXPSK3_SECOND = 0x19,     /**< @brief XXpsk3 `<- e, ee, s, es`. */
+    XXPSK3_THIRD = 0x1A,      /**< @brief XXpsk3 `-> s, se, psk`. */
+    IK_FIRST = 0x20,          /**< @brief IK `-> e, es, s, ss`. */
+    IK_SECOND = 0x21,         /**< @brief IK `<- e, ee, se`. */
+    IKPSK2_FIRST = 0x28,      /**< @brief IKpsk2 `-> e, es, s, ss`, with the trailer. */
+    IKPSK2_SECOND = 0x29,     /**< @brief IKpsk2 `<- e, ee, se, psk`. */
+};
+
+/** @brief A handshake pattern of the binding (RFC-0038 §6.4). */
+enum class pattern_t : std::uint8_t {
+    XXPSK3, /**< @brief The first contact of either family. */
+    IKPSK2, /**< @brief The device family's link-up and rekey. */
+    IK,     /**< @brief The client family's later sessions (WebSocket carrier only). */
 };
 
 /**
- * @brief Why a step refused, mapped by the link onto RFC-0033 §5.9's counters.
+ * @brief Why a step refused, mapped by the link onto reference/23 §11's counters.
  *
  * `MALFORMED` and `NONCE_BOUND` are `malformed_rx`. `AUTH`, `PAYLOAD` and `LOW_ORDER` on a
  * handshake message are `noise_handshake_failed`; `AUTH` on a transport message is
  * `noise_decrypt_failed`. `STATE` is a caller error, and `BACKEND` a library failure.
  */
 enum class refusal_t : std::uint8_t {
-    MALFORMED,   /**< @brief Wrong size or reserved type byte; nothing was decrypted. */
-    AUTH,        /**< @brief The tag did not verify. */
-    PAYLOAD,     /**< @brief An authentic handshake payload with reserved flag bits set. */
-    LOW_ORDER,   /**< @brief The peer's ephemeral key gave an all-zero X25519 result. */
+    MALFORMED,   /**< @brief Wrong size or type byte; nothing was decrypted. */
+    AUTH,        /**< @brief A tag or the first-message MAC did not verify. */
+    PAYLOAD,     /**< @brief An authentic payload with reserved flag bits set, or not empty. */
+    LOW_ORDER,   /**< @brief A Diffie-Hellman gave an all-zero X25519 result. */
     NONCE_BOUND, /**< @brief A transport nonce at or above 2^62. */
     STATE,       /**< @brief The step was called out of order for this role. */
     BACKEND,     /**< @brief The crypto library failed. */
@@ -117,108 +132,154 @@ enum class refusal_t : std::uint8_t {
 
 /** @brief Which side of the handshake a state plays; a DIAL link initiates. */
 enum class role_t : std::uint8_t {
-    INITIATOR, /**< @brief Writes the first message, reads the second. */
-    RESPONDER, /**< @brief Reads the first message, writes the second. */
+    INITIATOR, /**< @brief Writes the first message. */
+    RESPONDER, /**< @brief Reads the first message. */
 };
 
-/** @brief The first message's 9-byte payload (RFC-0033 §5.2). */
-struct first_payload_t {
-    std::uint8_t flags = 0;    /**< @brief Bit 0 `fresh`; bits 7-1 zero. */
-    std::uint64_t counter = 0; /**< @brief The initiator counter, u64 little-endian on the wire. */
+/** @brief One token of a message pattern (Noise §7). */
+enum class token_t : std::uint8_t {
+    NONE, /**< @brief End of the message's tokens. */
+    E,    /**< @brief The sender's ephemeral key. */
+    S,    /**< @brief The sender's static key, encrypted. */
+    EE,   /**< @brief `DH(e, re)`. */
+    ES,   /**< @brief `DH(e, rs)` on the initiator, `DH(s, re)` on the responder. */
+    SE,   /**< @brief `DH(s, re)` on the initiator, `DH(e, rs)` on the responder. */
+    SS,   /**< @brief `DH(s, rs)`. */
+    PSK,  /**< @brief `MixKeyAndHash(psk)`. */
 };
 
-/** @brief The 9 payload bytes of @p p: the flags byte, then the counter little-endian. */
-[[nodiscard]] constexpr std::array<std::byte, 9> encode_first_payload(first_payload_t p) noexcept {
-    std::array<std::byte, 9> out{};
-    out[0] = static_cast<std::byte>(p.flags);
-    for (std::size_t i = 0; i < 8; ++i)
-        out[1 + i] = static_cast<std::byte>((p.counter >> (8 * i)) & 0xFF);
-    return out;
+/** @brief What one pattern is: its name, its pre-message and its messages' tokens and types. */
+struct pattern_desc_t {
+    std::string_view name;                        /**< @brief The full protocol name. */
+    bool pre_responder_static;                    /**< @brief `<- s` before the messages. */
+    bool psk;                                     /**< @brief A PSK pattern. */
+    std::uint8_t messages;                        /**< @brief How many messages. */
+    std::array<std::array<token_t, 4>, 3> tokens; /**< @brief Each message's tokens. */
+    std::array<std::uint8_t, 3> counts;           /**< @brief How many tokens each has. */
+    std::array<msg_type_t, 3> types;              /**< @brief Each message's type byte. */
+    std::array<std::uint8_t, 3> fixed;            /**< @brief Each datagram's size with no
+                                                       credential (RFC-0038 §6.5). */
+};
+
+/** @brief The three patterns' descriptions, indexed by @ref pattern_t. */
+inline constexpr std::array<pattern_desc_t, 3> kPatterns = {{
+    {"Noise_XXpsk3_25519_ChaChaPoly_SHA256",
+     false,
+     true,
+     3,
+     {{{token_t::E, token_t::NONE, token_t::NONE, token_t::NONE},
+       {token_t::E, token_t::EE, token_t::S, token_t::ES},
+       {token_t::S, token_t::SE, token_t::PSK, token_t::NONE}}},
+     {1, 4, 3},
+     {msg_type_t::XXPSK3_FIRST, msg_type_t::XXPSK3_SECOND, msg_type_t::XXPSK3_THIRD},
+     {73, 98, 66}},
+    {"Noise_IKpsk2_25519_ChaChaPoly_SHA256",
+     true,
+     true,
+     2,
+     {{{token_t::E, token_t::ES, token_t::S, token_t::SS},
+       {token_t::E, token_t::EE, token_t::SE, token_t::PSK},
+       {token_t::NONE, token_t::NONE, token_t::NONE, token_t::NONE}}},
+     {4, 4, 0},
+     {msg_type_t::IKPSK2_FIRST, msg_type_t::IKPSK2_SECOND, msg_type_t::IKPSK2_FIRST},
+     {122, 50, 0}},
+    {"Noise_IK_25519_ChaChaPoly_SHA256",
+     true,
+     false,
+     2,
+     {{{token_t::E, token_t::ES, token_t::S, token_t::SS},
+       {token_t::E, token_t::EE, token_t::SE, token_t::NONE},
+       {token_t::NONE, token_t::NONE, token_t::NONE, token_t::NONE}}},
+     {4, 3, 0},
+     {msg_type_t::IK_FIRST, msg_type_t::IK_SECOND, msg_type_t::IK_FIRST},
+     {98, 50, 0}},
+}};
+
+/** @brief The description of @p p. */
+[[nodiscard]] constexpr const pattern_desc_t& describe(pattern_t p) noexcept {
+    return kPatterns[static_cast<std::size_t>(p)];
+}
+
+static_assert(kTransportOverhead == 25, "reference/23 §3 transport overhead");
+
+/**
+ * @brief The pattern and message index a handshake datagram's type byte names, if it names one.
+ * @return `{pattern, index}`, or `index == 3` for a type that is no handshake message.
+ */
+[[nodiscard]] constexpr std::pair<pattern_t, std::uint8_t> classify(std::uint8_t type) noexcept {
+    for (std::uint8_t p = 0; p < kPatterns.size(); ++p)
+        for (std::uint8_t i = 0; i < kPatterns[p].messages; ++i)
+            if (std::uint8_t(kPatterns[p].types[i]) == type) return {pattern_t(p), i};
+    return {pattern_t::XXPSK3, 3};
 }
 
 /**
- * @brief Noise's SymmetricState (Noise §5.2): the chaining key, the handshake hash and the
- *        handshake cipher's nonce.
+ * @brief Noise's SymmetricState (Noise §5.2): the chaining key, the handshake hash, the cipher
+ *        key and its nonce.
  *
- * The state holds no cipher key. @ref mix_key keys the caller's backend cipher directly, so
- * the key lives only in the backend's key slot, and the `EncryptAndHash` or `DecryptAndHash`
- * of the same handshake step clears it after its one message (RFC-0033 §6.8). The state is
- * a plain value: it copies, and a copy of the state after the PSK starts each handshake. Its
- * destructor wipes the chaining key.
+ * The state is a plain value: it copies, so a handshake reads a message into a copy and keeps it
+ * only when the message is accepted, and a refused message leaves the handshake where it was. The
+ * cipher key `k` stays in the state across messages (XXpsk3's third message encrypts its `s`
+ * under the key the second message ended with), and goes into the caller's backend cipher only
+ * for the one seal or open that uses it, which then clears it. Its destructor wipes `ck` and `k`.
  *
  * @tparam B The crypto backend.
  */
 template <crypto_backend B>
 class symmetric_state_t {
    public:
-    /** @brief The largest input @ref mix_hash takes: a public key or a hash. */
-    static constexpr std::size_t kMaxMixHash = 64;
-
     symmetric_state_t() = default;
-    /** @brief Copy the state (the handshake start). */
+    /** @brief Copy the state. */
     symmetric_state_t(const symmetric_state_t&) = default;
     /** @brief Copy-assign the state. */
     symmetric_state_t& operator=(const symmetric_state_t&) = default;
-    ~symmetric_state_t() { wipe(ck_); }
+    ~symmetric_state_t() {
+        wipe(ck_);
+        wipe(k_);
+    }
 
     /**
-     * @brief Noise `InitializeSymmetric(protocol_name)` for a name longer than `HASHLEN`.
-     * @return False if the name is not longer than 32 bytes or the hash failed.
+     * @brief Noise `InitializeSymmetric(protocol_name)`: a name of at most `HASHLEN` bytes is
+     *        padded with zeros, a longer one hashed.
+     * @return False if the hash failed.
      */
     [[nodiscard]] bool initialize(std::span<const std::byte> protocol_name) {
         has_key_ = false;
         n_ = 0;
-        if (protocol_name.size() <= kHashLen || !B::hash(protocol_name, h_)) return false;
+        wipe(k_);
+        h_ = key32_t{};
+        const bool ok =
+            protocol_name.size() > kHashLen
+                ? B::hash(protocol_name, {}, h_)
+                : (std::memcpy(h_.data(), protocol_name.data(), protocol_name.size()), true);
         ck_ = h_;
-        return true;
+        return ok;
     }
 
-    /** @brief `h = HASH(h || data)`, for @p data up to @ref kMaxMixHash bytes. */
-    [[nodiscard]] bool mix_hash(std::span<const std::byte> data) {
-        std::array<std::byte, kHashLen + kMaxMixHash> buf{};
-        if (data.size() > kMaxMixHash) return false;
-        std::memcpy(buf.data(), h_.data(), kHashLen);
-        if (!data.empty()) std::memcpy(buf.data() + kHashLen, data.data(), data.size());
-        return B::hash(std::span<const std::byte>(buf.data(), kHashLen + data.size()), h_);
-    }
+    /** @brief `h = HASH(h || data)`. */
+    [[nodiscard]] bool mix_hash(std::span<const std::byte> data) { return B::hash(h_, data, h_); }
 
-    /**
-     * @brief `ck, k = HKDF(ck, ikm, 2)`, then `InitializeKey(k)` into @p aead.
-     *
-     * `k` goes straight into the backend's key slot, replacing any key there, and is held
-     * nowhere else. The next @ref encrypt_and_hash or @ref decrypt_and_hash clears it; a step
-     * refused before then must call `aead.clear()` itself.
-     *
-     * @param aead The handshake cipher to key; cleared again if this fails.
-     */
-    [[nodiscard]] bool mix_key(std::span<const std::byte> ikm, typename B::aead_t& aead) {
+    /** @brief `ck, k = HKDF(ck, ikm, 2)`, `n = 0`. */
+    [[nodiscard]] bool mix_key(std::span<const std::byte> ikm) {
         std::array<std::byte, 2 * kHashLen> out{};
-        key32_t k{};
-        const bool hashed = B::hkdf(ck_, ikm, out);
+        const bool ok = B::hkdf(ck_, ikm, out);
         std::memcpy(ck_.data(), out.data(), kHashLen);
-        std::memcpy(k.data(), out.data() + kHashLen, kHashLen);
+        std::memcpy(k_.data(), out.data() + kHashLen, kHashLen);
         wipe(out);
-        has_key_ = hashed && aead.set_key(k);
-        wipe(k);
-        if (!has_key_) aead.clear();
+        has_key_ = ok;
         n_ = 0;
-        return has_key_;
+        return ok;
     }
 
-    /**
-     * @brief `ck, temp_h, k = HKDF(ck, ikm, 3)` and `MixHash(temp_h)`; `k` is discarded.
-     *
-     * NNpsk0 calls this once, for the `psk` token, and the psk modifier's `MixKey(e.pub)`
-     * replaces its `k` before any payload is sealed or opened (RFC-0033 §5.8). So `k` keys
-     * no cipher, and the state reports no key until that @ref mix_key.
-     */
+    /** @brief `ck, temp_h, k = HKDF(ck, ikm, 3)`, `MixHash(temp_h)`, `n = 0` (the `psk` token). */
     [[nodiscard]] bool mix_key_and_hash(std::span<const std::byte> ikm) {
         std::array<std::byte, 3 * kHashLen> out{};
         bool ok = B::hkdf(ck_, ikm, out);
         std::memcpy(ck_.data(), out.data(), kHashLen);
+        std::memcpy(k_.data(), out.data() + 2 * kHashLen, kHashLen);
         ok = ok && mix_hash(std::span<const std::byte>(out.data() + kHashLen, kHashLen));
         wipe(out);
-        has_key_ = false;
+        has_key_ = ok;
         n_ = 0;
         return ok;
     }
@@ -227,37 +288,40 @@ class symmetric_state_t {
      * @brief Noise `EncryptAndHash`: seal @p pt with `h` as associated data into @p out
      *        (`pt.size() + kTagLen` bytes), then mix the ciphertext into `h`.
      *
-     * NNpsk0's first token is `psk`, so a key is always set before any payload: the unkeyed
-     * pass-through Noise defines for other patterns is refused here instead of carried.
+     * Every payload and static key of the binding's patterns is sealed under a key, so the
+     * unkeyed pass-through Noise defines for other patterns is refused here instead of carried.
      *
-     * @param aead The cipher @ref mix_key keyed; cleared here after use, whatever the result.
+     * @param aead The cipher, keyed here for this call and cleared again before it returns.
      */
     [[nodiscard]] bool encrypt_and_hash(typename B::aead_t& aead, std::span<const std::byte> pt,
                                         std::byte* out) {
-        const std::size_t ct_len = pt.size() + kTagLen;
-        const bool ok = has_key_ && ct_len <= kMaxMixHash && aead.seal(n_, h_, pt, out);
+        const bool ok = has_key_ && aead.set_key(k_) && aead.seal(n_, h_, pt, out);
         aead.clear();
-        has_key_ = false;
         if (!ok) return false;
         ++n_;
-        return mix_hash(std::span<const std::byte>(out, ct_len));
+        return mix_hash(std::span<const std::byte>(out, pt.size() + kTagLen));
     }
 
     /**
      * @brief Noise `DecryptAndHash`: open @p ct with `h` as associated data into @p out
      *        (`ct.size() - kTagLen` bytes), then mix the ciphertext into `h`.
-     * @param aead The cipher @ref mix_key keyed; cleared here after use, whatever the result.
-     * @return False on a bad tag, or with no key set; `h` and the nonce are then unchanged.
+     *
+     * The next `h` is computed from the ciphertext before it is opened, so @p out may be
+     * `ct.data()`: a payload is decrypted in place, where it arrived, and never copied.
+     *
+     * @param aead The cipher, keyed here for this call and cleared again before it returns.
+     * @return False on a bad tag, or with no key set; the state is then unchanged.
      */
     [[nodiscard]] bool decrypt_and_hash(typename B::aead_t& aead, std::span<const std::byte> ct,
                                         std::byte* out) {
-        const bool ok = has_key_ && ct.size() >= kTagLen && ct.size() <= kMaxMixHash &&
-                        aead.open(n_, h_, ct, out);
+        key32_t next{};
+        const bool ok = has_key_ && ct.size() >= kTagLen && B::hash(h_, ct, next) &&
+                        aead.set_key(k_) && aead.open(n_, h_, ct, out);
         aead.clear();
-        has_key_ = false;
         if (!ok) return false;
         ++n_;
-        return mix_hash(ct);
+        h_ = next;
+        return true;
     }
 
     /** @brief Noise `Split()`: @p k1 encrypts initiator to responder, @p k2 the reverse. */
@@ -274,32 +338,95 @@ class symmetric_state_t {
     [[nodiscard]] const key32_t& chaining_key() const noexcept { return ck_; }
     /** @brief The handshake hash `h`; after the last message, the channel binding. */
     [[nodiscard]] const key32_t& handshake_hash() const noexcept { return h_; }
-    /** @brief Whether the handshake cipher holds this state's `k`: from @ref mix_key to the
-     *         `EncryptAndHash` or `DecryptAndHash` that uses and clears it. The cipher is
-     *         shared, so this is meaningful only on the state that called @ref mix_key, and
-     *         only until the cipher is keyed again. */
+    /** @brief Whether a cipher key is set. */
     [[nodiscard]] bool has_key() const noexcept { return has_key_; }
 
    private:
     key32_t ck_{};         /**< @brief The chaining key. */
     key32_t h_{};          /**< @brief The handshake hash. */
-    std::uint64_t n_ = 0;  /**< @brief The handshake cipher nonce. */
-    bool has_key_ = false; /**< @brief Whether the handshake cipher holds `k`. */
+    key32_t k_{};          /**< @brief The cipher key, when `has_key_` is set. */
+    std::uint64_t n_ = 0;  /**< @brief The cipher nonce. */
+    bool has_key_ = false; /**< @brief Whether `k` is set. */
 };
 
 /**
- * @brief The symmetric state every handshake on a link starts from: `InitializeSymmetric`,
- *        `MixHash(prologue)` and the `psk` token's `MixKeyAndHash(psk)` (RFC-0033 §5.8).
- *
- * The link computes it once when it is built, and again only when its PSK is replaced.
+ * @brief `K_mac = HMAC-SHA-256(psk, "Tracer over Noise v1 first-message MAC")` (RFC-0038 §7.2):
+ *        a link computes it once, when it is built and when its PSK is replaced.
  */
 template <crypto_backend B>
-[[nodiscard]] bool psk_state(const key32_t& psk, symmetric_state_t<B>& out) {
-    return out.initialize(std::as_bytes(std::span(kProtocolName))) &&
-           out.mix_hash(std::as_bytes(std::span(kPrologue))) && out.mix_key_and_hash(psk);
+[[nodiscard]] bool first_mac_key(const key32_t& psk, key32_t& out) {
+    return hmac_sha256(&B::hash, psk, std::as_bytes(std::span(kMacLabel)), out);
 }
 
-/** @brief A transport datagram's clear header, read before any decryption (§5.5). */
+/**
+ * @brief A PSK and its `K_mac` (RFC-0038 §7.2), held once by the application's key store and
+ *        borrowed by every link that names it: no link keeps a PSK or a MAC key of its own.
+ *
+ * The key store builds one per key with @ref set, keeps it at a stable address for as long as a
+ * link may name it, and wipes it on destruction.
+ */
+struct psk_t {
+    key32_t key{};   /**< @brief The PSK. */
+    key32_t k_mac{}; /**< @brief `HMAC-SHA-256(key, label)`. */
+
+    psk_t() = default;
+    psk_t(const psk_t&) = delete;
+    psk_t& operator=(const psk_t&) = delete;
+    ~psk_t() {
+        wipe(key);
+        wipe(k_mac);
+    }
+
+    /** @brief Take @p k as the PSK and derive its `K_mac` over backend @p B. */
+    template <crypto_backend B>
+    [[nodiscard]] bool set(const key32_t& k) {
+        key = k;
+        return first_mac_key<B>(key, k_mac);
+    }
+};
+
+/**
+ * @brief Append the trailer `counter || mac` to a first message whose type byte and Noise
+ *        message are the first `datagram.size() - kTrailerBytes` bytes of @p datagram.
+ */
+template <crypto_backend B>
+[[nodiscard]] bool seal_first_mac(const key32_t& k_mac, std::uint64_t counter,
+                                  std::span<std::byte> datagram) {
+    if (datagram.size() < kTrailerBytes + 1) return false;
+    const std::size_t at = datagram.size() - kTrailerBytes;
+    for (std::size_t i = 0; i < 8; ++i)
+        datagram[at + i] = static_cast<std::byte>((counter >> (8 * i)) & 0xFF);
+    key32_t mac{};
+    const bool ok = hmac_sha256(&B::hash, k_mac, datagram.first(at + 8), mac);
+    std::memcpy(datagram.data() + at + 8, mac.data(), kMacLen);
+    wipe(mac);
+    return ok;
+}
+
+/**
+ * @brief Check a first message's trailer with no Diffie-Hellman (RFC-0038 §7.2 step 3): two
+ *        HMAC-SHA-256 over the datagram and a compare in time independent of the bytes.
+ * @return The authentic counter; the caller checks it against its mark (step 4).
+ * @retval AUTH The MAC did not verify.
+ */
+template <crypto_backend B>
+[[nodiscard]] std::expected<std::uint64_t, refusal_t> check_first_mac(
+    const key32_t& k_mac, std::span<const std::byte> datagram) {
+    if (datagram.size() < kTrailerBytes + 1) return std::unexpected(refusal_t::MALFORMED);
+    const std::size_t at = datagram.size() - kTrailerBytes;
+    key32_t mac{};
+    if (!hmac_sha256(&B::hash, k_mac, datagram.first(at + 8), mac))
+        return std::unexpected(refusal_t::BACKEND);
+    std::byte diff{0};
+    for (std::size_t i = 0; i < kMacLen; ++i) diff |= mac[i] ^ datagram[at + 8 + i];
+    wipe(mac);
+    if (diff != std::byte{0}) return std::unexpected(refusal_t::AUTH);
+    std::uint64_t counter = 0;
+    for (std::size_t i = 0; i < 8; ++i) counter |= std::uint64_t(datagram[at + i]) << (8 * i);
+    return counter;
+}
+
+/** @brief A transport datagram's clear header, read before any decryption (reference/23 §5). */
 struct transport_header_t {
     std::uint8_t phase = 0;  /**< @brief The key phase, 0 or 1 (from the type byte). */
     std::uint64_t nonce = 0; /**< @brief The nonce, below @ref kNonceLimit. */
@@ -307,7 +434,7 @@ struct transport_header_t {
 
 /**
  * @brief Read a transport datagram's type and nonce, with no decryption: the steps that come
- *        before the replay pre-check (RFC-0033 §5.5 steps 1 and 2).
+ *        before the replay pre-check (reference/23 §5 steps 1 and 2).
  * @retval MALFORMED   Fewer than 25 bytes, or a type byte other than 0x04 / 0x05.
  * @retval NONCE_BOUND The nonce is at or above 2^62.
  */
@@ -328,7 +455,7 @@ struct transport_header_t {
  * @brief The two transport keys of one session, keyed into the backend once at `Split()`:
  *        seal toward the peer, open from it (Noise §11.4, explicit nonces).
  *
- * Nonce choice, the replay window and the key phase are the link's (RFC-0033 §5.5, §5.6);
+ * Nonce choice, the replay window and the key phase are the link's (reference/23 §5, §6);
  * this type applies a given nonce and phase. `seal` and `open` allocate nothing, and take one
  * call at a time per direction: a link serialises its senders, or keeps one session cipher
  * per sending thread (the backend contract).
@@ -344,7 +471,7 @@ class transport_cipher_t {
     }
 
     /** @brief Drop both keys (wiped, or the library's key slots freed), so a discarded
-     *         session holds no key material (RFC-0033 §6.8); @ref set_keys keys it again. */
+     *         session holds no key material; @ref set_keys keys it again. */
     void clear() {
         send_.clear();
         recv_.clear();
@@ -398,18 +525,22 @@ class transport_cipher_t {
 };
 
 /**
- * @brief One side's NNpsk0 HandshakeState over RFC-0033's datagrams.
+ * @brief One side's HandshakeState for one of the binding's patterns, over RFC-0038 §6.5's
+ *        datagrams, token by token (Noise §5.3).
  *
- * The initiator calls @ref write_first, then @ref read_second; the responder calls
- * @ref read_first, then @ref write_second. Either then calls @ref split. A refused step
- * leaves the state where it was, so a link can read a datagram into a scratch copy and keep
- * its handshake slot untouched when it is refused.
+ * The side that writes a message calls @ref write; the other calls @ref read. After the
+ * pattern's last message either calls @ref split. A datagram here is the type byte and the Noise
+ * message; a PSK pattern's first message also ends in the trailer, which the link seals with
+ * @ref seal_first_mac after @ref write and checks with @ref check_first_mac before @ref read.
  *
- * Each handshake message is sealed or opened with the link's handshake cipher, passed in.
- * Each `MixKey` keys it directly, and the step clears it before it returns, accepted or
- * refused, so it holds no key between messages (RFC-0033 §6.8) and the handshake keeps no
- * copy of the key. The link builds it once, beside its PSK state, so a first message
- * allocates nothing. Handshakes may share it while their calls do not overlap.
+ * A refused @ref read leaves the state where it was, so a forged or damaged message does not
+ * spoil the handshake it was aimed at. A payload is decrypted in place, inside the datagram it
+ * arrived in, and @ref read answers a view of it: a credential is read where it was decrypted,
+ * never copied. The remote static key a message proves is @ref remote_static after that
+ * message.
+ *
+ * The handshake owns its cipher, which holds a key only during one seal or open, and its
+ * ephemeral key pair. The static key is the node's, borrowed; the PSK is the link's, borrowed.
  *
  * @tparam B The crypto backend.
  */
@@ -417,139 +548,142 @@ template <crypto_backend B>
 class handshake_t {
    public:
     /**
-     * @brief Start a handshake from the link's PSK state (@ref psk_state).
-     * @param role This side.
-     * @param keyed The state after the prologue and the PSK; copied.
-     * @param cipher The link's handshake cipher; it must outlive this handshake.
+     * @brief Start a handshake: `InitializeSymmetric`, `MixHash(prologue)` and, for an IK
+     *        pattern, the pre-message `MixHash(rs)`.
+     * @param pattern The pattern.
+     * @param role    This side.
+     * @param s       The node's static key; it must outlive this handshake.
+     * @param psk     The PSK of a PSK pattern (ignored by IK); it must outlive this handshake.
+     * @param rs      An IK-pattern initiator's peer key (RFC-0038 §7.6); ignored otherwise.
      */
-    handshake_t(role_t role, const symmetric_state_t<B>& keyed, typename B::aead_t& cipher)
-        : role_(role), ss_(keyed), cipher_(cipher) {}
+    handshake_t(pattern_t pattern, role_t role, const node_key_t<B>& s, const key32_t& psk,
+                const key32_t& rs)
+        : desc_(&describe(pattern)), role_(role), s_(s), psk_(psk) {
+        const bool init = role == role_t::INITIATOR;
+        if (desc_->pre_responder_static) rs_ = init ? rs : s.public_key();
+        const bool started = s.installed() &&
+                             ss_.initialize(std::as_bytes(std::span(desc_->name))) &&
+                             ss_.mix_hash(std::as_bytes(std::span(kPrologue))) &&
+                             (!desc_->pre_responder_static || ss_.mix_hash(rs_));
+        // A handshake that did not start is past its end: every step, split included, refuses
+        // it as out of order.
+        index_ = started ? 0 : desc_->messages + 1;
+        if (!init && desc_->pre_responder_static) rs_ = key32_t{};
+    }
     handshake_t(const handshake_t&) = delete;
     handshake_t& operator=(const handshake_t&) = delete;
-
-    /**
-     * @brief Initiator: write `-> psk, e` with @p payload into the 58-byte @p out.
-     * @param e_priv The ephemeral private key, from the application's random source: fresh
-     *               for each handshake, never reused, and wiped by the caller after this call
-     *               (RFC-0033 §6.8).
-     */
-    [[nodiscard]] std::expected<void, refusal_t> write_first(
-        const key32_t& e_priv, first_payload_t payload,
-        std::span<std::byte, kFirstMessageBytes> out) {
-        if (role_ != role_t::INITIATOR || step_ != step_t::FIRST)
-            return std::unexpected(refusal_t::STATE);
-        key32_t pub{};
-        if (!e_.set(e_priv, pub)) return std::unexpected(refusal_t::BACKEND);
-        symmetric_state_t<B> next = ss_;
-        const auto p = encode_first_payload(payload);
-        if (!next.mix_hash(pub) || !next.mix_key(pub, cipher_) ||
-            !next.encrypt_and_hash(cipher_, p, out.data() + 1 + kDhLen))
-            return std::unexpected(refusal_t::BACKEND);
-        out[0] = static_cast<std::byte>(msg_type_t::FIRST);
-        std::memcpy(out.data() + 1, pub.data(), kDhLen);
-        ss_ = next;
-        step_ = step_t::SECOND;
-        return {};
+    ~handshake_t() {
+        wipe(re_);
+        wipe(rs_);
     }
 
     /**
-     * @brief Responder: check and read a first message, with no Diffie-Hellman.
-     * @return The authentic payload; the caller checks its counter before answering.
-     * @retval MALFORMED Not 58 bytes, or not type 0x01.
-     * @retval AUTH      The PSK tag did not verify.
-     * @retval PAYLOAD   Flag bits 7-1 are set.
+     * @brief Write this side's next message: the type byte, the tokens and @p payload, sealed.
+     *
+     * @param e_priv  The ephemeral private key when the message carries `e`, from the
+     *                application's random source: fresh for each handshake, never reused, and
+     *                wiped by the caller after this call.
+     * @param payload The payload: empty for a first-contact first message, else the flags byte
+     *                and the credential (RFC-0038 §6.5).
+     * @param out     At least @ref message_bytes `(payload.size())` bytes; a PSK pattern's first
+     *                message leaves @ref kTrailerBytes after them for the trailer.
+     * @return The bytes written (the trailer not included).
+     * @retval LOW_ORDER A Diffie-Hellman gave an all-zero result; nothing is kept.
      */
-    [[nodiscard]] std::expected<first_payload_t, refusal_t> read_first(
-        std::span<const std::byte> datagram) {
-        if (role_ != role_t::RESPONDER || step_ != step_t::FIRST)
+    [[nodiscard]] std::expected<std::size_t, refusal_t> write(const key32_t& e_priv,
+                                                              std::span<const std::byte> payload,
+                                                              std::span<std::byte> out) {
+        if (done() || !writes_next() || out.size() < message_bytes(payload.size()))
             return std::unexpected(refusal_t::STATE);
-        if (datagram.size() != kFirstMessageBytes ||
-            datagram[0] != static_cast<std::byte>(msg_type_t::FIRST))
+        symmetric_state_t<B> next = ss_;
+        std::size_t at = 1;
+        out[0] = static_cast<std::byte>(desc_->types[index_]);
+        for (std::size_t i = 0; i < desc_->counts[index_]; ++i) {
+            const token_t t = desc_->tokens[index_][i];
+            if (t == token_t::E) {
+                key32_t pub{};
+                if (!e_.set(e_priv, pub)) return std::unexpected(refusal_t::BACKEND);
+                std::memcpy(out.data() + at, pub.data(), kDhLen);
+                at += kDhLen;
+                if (!next.mix_hash(pub) || (desc_->psk && !next.mix_key(pub)))
+                    return std::unexpected(refusal_t::BACKEND);
+            } else if (t == token_t::S) {
+                if (!next.encrypt_and_hash(cipher_, s_.public_key(), out.data() + at))
+                    return std::unexpected(refusal_t::BACKEND);
+                at += kDhLen + kTagLen;
+            } else if (const auto r = token(next, t, re_, rs_); !r) {
+                return std::unexpected(r.error());
+            }
+        }
+        if (!next.encrypt_and_hash(cipher_, payload, out.data() + at))
+            return std::unexpected(refusal_t::BACKEND);
+        ss_ = next;
+        ++index_;
+        return at + payload.size() + kTagLen;
+    }
+
+    /**
+     * @brief Read the peer's next message: check every tag, take its keys, and decrypt its
+     *        payload in place.
+     * @param datagram The type byte and the Noise message (a first message's trailer already
+     *                 checked and cut off). Writable: the payload is decrypted where it lies.
+     * @return The payload, inside @p datagram.
+     * @retval MALFORMED Not this message's type, or shorter than its fixed part.
+     * @retval AUTH      A tag did not verify.
+     * @retval LOW_ORDER A Diffie-Hellman gave an all-zero result.
+     */
+    [[nodiscard]] std::expected<std::span<std::byte>, refusal_t> read(
+        std::span<std::byte> datagram) {
+        if (done() || writes_next()) return std::unexpected(refusal_t::STATE);
+        if (datagram.size() < message_bytes(0) ||
+            datagram[0] != static_cast<std::byte>(desc_->types[index_]))
             return std::unexpected(refusal_t::MALFORMED);
         symmetric_state_t<B> next = ss_;
-        std::array<std::byte, 9> p{};
-        key32_t re{};
-        std::memcpy(re.data(), datagram.data() + 1, kDhLen);
-        if (!next.mix_hash(re) || !next.mix_key(re, cipher_))
-            return std::unexpected(refusal_t::BACKEND);
-        if (!next.decrypt_and_hash(cipher_, datagram.subspan(1 + kDhLen), p.data()))
-            return std::unexpected(refusal_t::AUTH);
-        first_payload_t out{.flags = std::uint8_t(p[0])};
-        for (std::size_t i = 0; i < 8; ++i) out.counter |= std::uint64_t(p[1 + i]) << (8 * i);
-        if ((out.flags & 0xFE) != 0) return std::unexpected(refusal_t::PAYLOAD);
+        key32_t re = re_;
+        key32_t rs = rs_;
+        std::size_t at = 1;
+        refusal_t why = refusal_t::BACKEND;
+        bool ok = true;
+        for (std::size_t i = 0; ok && i < desc_->counts[index_]; ++i) {
+            const token_t t = desc_->tokens[index_][i];
+            if (t == token_t::E) {
+                std::memcpy(re.data(), datagram.data() + at, kDhLen);
+                at += kDhLen;
+                ok = next.mix_hash(re) && (!desc_->psk || next.mix_key(re));
+            } else if (t == token_t::S) {
+                ok = next.decrypt_and_hash(cipher_, datagram.subspan(at, kDhLen + kTagLen),
+                                           rs.data());
+                why = refusal_t::AUTH;
+                at += kDhLen + kTagLen;
+            } else {
+                const auto r = token(next, t, re, rs);
+                ok = r.has_value();
+                why = r ? why : r.error();
+            }
+        }
+        const std::span<std::byte> ct = datagram.subspan(at);
+        if (!ok) return std::unexpected(why);
+        if (!next.decrypt_and_hash(cipher_, ct, ct.data())) return std::unexpected(refusal_t::AUTH);
         ss_ = next;
-        step_ = step_t::SECOND;
-        return out;
+        re_ = re;
+        rs_ = rs;
+        ++index_;
+        return ct.first(ct.size() - kTagLen);
     }
 
-    /**
-     * @brief Responder: write `<- e, ee` with the @p flags byte into the 50-byte @p out.
-     * @param first The first message @ref read_first accepted: `ee` takes the peer's
-     *              ephemeral key from it, so the handshake keeps no copy of that key (#2762).
-     * @param e_priv The ephemeral private key, from the application's random source: fresh
-     *               for each handshake, never reused, and wiped by the caller after this call
-     *               (RFC-0033 §6.8).
-     * @retval LOW_ORDER `DH(e, re)` is all zero; nothing is written.
-     */
-    [[nodiscard]] std::expected<void, refusal_t> write_second(
-        std::span<const std::byte, kFirstMessageBytes> first, const key32_t& e_priv,
-        std::uint8_t flags, std::span<std::byte, kSecondMessageBytes> out) {
-        if (role_ != role_t::RESPONDER || step_ != step_t::SECOND)
-            return std::unexpected(refusal_t::STATE);
-        key32_t pub{};
-        if (!e_.set(e_priv, pub)) return std::unexpected(refusal_t::BACKEND);
-        symmetric_state_t<B> next = ss_;
-        if (!next.mix_hash(pub) || !next.mix_key(pub, cipher_))
+    /** @brief After the last message: this side's two transport keys, @p send toward the peer
+     *         and @p recv from it, for a caller that keys its own ciphers. */
+    [[nodiscard]] std::expected<void, refusal_t> split(key32_t& send, key32_t& recv) const {
+        if (index_ != desc_->messages) return std::unexpected(refusal_t::STATE);
+        const bool init = role_ == role_t::INITIATOR;
+        if (!(init ? ss_.split(send, recv) : ss_.split(recv, send)))
             return std::unexpected(refusal_t::BACKEND);
-        key32_t re{};
-        std::memcpy(re.data(), first.data() + 1, kDhLen);
-        if (const auto r = mix_ee(next, re); !r) return r;
-        std::array<std::byte, 1 + kTagLen> ct{};
-        const std::array p{static_cast<std::byte>(flags)};
-        if (!next.encrypt_and_hash(cipher_, p, ct.data()))
-            return std::unexpected(refusal_t::BACKEND);
-        out[0] = static_cast<std::byte>(msg_type_t::SECOND);
-        std::memcpy(out.data() + 1, pub.data(), kDhLen);
-        std::memcpy(out.data() + 1 + kDhLen, ct.data(), ct.size());
-        ss_ = next;
-        step_ = step_t::DONE;
         return {};
-    }
-
-    /**
-     * @brief Initiator: check and read a second message.
-     * @return The authentic flags byte (bit 0 the key phase, bit 1 `fresh`).
-     * @retval MALFORMED Not 50 bytes, or not type 0x02.
-     * @retval LOW_ORDER `DH(e, re)` is all zero.
-     * @retval AUTH      The tag did not verify.
-     * @retval PAYLOAD   Flag bits 7-2 are set.
-     */
-    [[nodiscard]] std::expected<std::uint8_t, refusal_t> read_second(
-        std::span<const std::byte> datagram) {
-        if (role_ != role_t::INITIATOR || step_ != step_t::SECOND)
-            return std::unexpected(refusal_t::STATE);
-        if (datagram.size() != kSecondMessageBytes ||
-            datagram[0] != static_cast<std::byte>(msg_type_t::SECOND))
-            return std::unexpected(refusal_t::MALFORMED);
-        symmetric_state_t<B> next = ss_;
-        key32_t re{};
-        std::memcpy(re.data(), datagram.data() + 1, kDhLen);
-        if (!next.mix_hash(re) || !next.mix_key(re, cipher_))
-            return std::unexpected(refusal_t::BACKEND);
-        if (const auto r = mix_ee(next, re); !r) return std::unexpected(r.error());
-        std::array<std::byte, 1> p{};
-        if (!next.decrypt_and_hash(cipher_, datagram.subspan(1 + kDhLen), p.data()))
-            return std::unexpected(refusal_t::AUTH);
-        const auto flags = std::uint8_t(p[0]);
-        if ((flags & 0xFC) != 0) return std::unexpected(refusal_t::PAYLOAD);
-        ss_ = next;
-        step_ = step_t::DONE;
-        return flags;
     }
 
     /** @brief After the last message: key @p out for this side's two directions. */
     [[nodiscard]] std::expected<void, refusal_t> split(transport_cipher_t<B>& out) const {
-        if (step_ != step_t::DONE) return std::unexpected(refusal_t::STATE);
+        if (index_ != desc_->messages) return std::unexpected(refusal_t::STATE);
         key32_t k1{};
         key32_t k2{};
         const bool init = role_ == role_t::INITIATOR;
@@ -560,41 +694,80 @@ class handshake_t {
         return {};
     }
 
+    /** @brief The size of the next message with a payload of @p payload bytes: the type byte,
+     *         each `e` (32) and sealed `s` (48), and the sealed payload; trailer not included. */
+    [[nodiscard]] std::size_t message_bytes(std::size_t payload) const noexcept {
+        if (done()) return 0;
+        std::size_t n = 1 + payload + kTagLen;
+        for (const token_t t : desc_->tokens[index_])
+            n += t == token_t::E ? kDhLen : t == token_t::S ? kDhLen + kTagLen : 0;
+        return n;
+    }
+
+    /** @brief Whether the next message carries `e`, so its writer needs an ephemeral key. */
+    [[nodiscard]] bool next_has_e() const noexcept {
+        return !done() && desc_->tokens[index_][0] == token_t::E;
+    }
+
+    /** @brief Whether this side writes the next message (false: it reads it). */
+    [[nodiscard]] bool writes_next() const noexcept {
+        return (index_ % 2 == 0) == (role_ == role_t::INITIATOR);
+    }
+    /** @brief Whether every message of the pattern has been written or read. */
+    [[nodiscard]] bool done() const noexcept { return index_ >= desc_->messages; }
+    /** @brief How many messages have been written or read. */
+    [[nodiscard]] std::uint8_t index() const noexcept { return index_; }
+    /** @brief The pattern. */
+    [[nodiscard]] const pattern_desc_t& pattern() const noexcept { return *desc_; }
+    /** @brief The remote static key: the IK initiator's from the start, else once a message
+     *         carrying it has been read. */
+    [[nodiscard]] const key32_t& remote_static() const noexcept { return rs_; }
     /** @brief The symmetric state so far; after the last message, `h` is the handshake hash. */
     [[nodiscard]] const symmetric_state_t<B>& symmetric_state() const noexcept { return ss_; }
 
    private:
-    /** @brief Which message this side handles next. */
-    enum class step_t : std::uint8_t {
-        FIRST,  /**< @brief The first message. */
-        SECOND, /**< @brief The second message. */
-        DONE,   /**< @brief Both messages; `Split()` is next. */
-    };
-
-    /** @brief The `ee` token with peer key @p re into @p ss, refusing an all-zero result
-     *         (RFC-0033 §5.2). On a refusal the handshake cipher is left clear: the `e`
-     *         token's key it holds is not carried past the refused step (§6.8). */
-    [[nodiscard]] std::expected<void, refusal_t> mix_ee(symmetric_state_t<B>& ss,
-                                                        const key32_t& re) const {
+    /** @brief A Diffie-Hellman or `psk` token into @p ss, refusing an all-zero result
+     *         (reference/23 §2, for every Diffie-Hellman). */
+    [[nodiscard]] std::expected<void, refusal_t> token(symmetric_state_t<B>& ss, token_t t,
+                                                       const key32_t& re, const key32_t& rs) const {
+        if (t == token_t::PSK)
+            return ss.mix_key_and_hash(psk_) ? std::expected<void, refusal_t>{}
+                                             : std::unexpected(refusal_t::BACKEND);
+        // Which of our keys meets which of theirs (Noise §5.3), by token from EE and by role:
+        // bit 0 set when ours is `e` (else `s`), bit 1 when theirs is `re` (else `rs`).
+        static constexpr std::array<std::array<std::uint8_t, 2>, 4> kKeys = {
+            {{3, 3}, {1, 2}, {2, 1}, {0, 0}}};
+        const std::uint8_t k =
+            kKeys[std::size_t(t) - std::size_t(token_t::EE)][role_ == role_t::INITIATOR ? 0 : 1];
+        const key32_t& peer = (k & 2U) != 0 ? re : rs;
         key32_t shared{};
-        const bool agreed = e_.agree(re, shared);
-        const bool low = !agreed || all_zero(shared);
-        const bool ok = !low && ss.mix_key(shared, cipher_);
+        const bool low =
+            !((k & 1U) != 0 ? e_.agree(peer, shared) : s_.agree(peer, shared)) || all_zero(shared);
+        const bool ok = !low && ss.mix_key(shared);
         wipe(shared);
-        if (low) {
-            cipher_.clear();
-            return std::unexpected(refusal_t::LOW_ORDER);
-        }
-        if (!ok) return std::unexpected(refusal_t::BACKEND);
+        if (!ok) return std::unexpected(low ? refusal_t::LOW_ORDER : refusal_t::BACKEND);
         return {};
     }
 
-    role_t role_;                 /**< @brief This side. */
-    step_t step_ = step_t::FIRST; /**< @brief The next message. */
-    symmetric_state_t<B> ss_;     /**< @brief The symmetric state. */
-    typename B::dh_key_t e_{};    /**< @brief This side's ephemeral key pair. */
-    typename B::aead_t& cipher_;  /**< @brief The link's handshake cipher. */
+    const pattern_desc_t* desc_;          /**< @brief The pattern. */
+    role_t role_;                         /**< @brief This side. */
+    const node_key_t<B>& s_;              /**< @brief The node's static key. */
+    const key32_t& psk_;                  /**< @brief The link's PSK. */
+    symmetric_state_t<B> ss_{};           /**< @brief The symmetric state. */
+    typename B::dh_key_t e_{};            /**< @brief This side's ephemeral key pair. */
+    mutable typename B::aead_t cipher_{}; /**< @brief The handshake cipher. */
+    key32_t re_{};                        /**< @brief The peer's ephemeral key. */
+    key32_t rs_{};                        /**< @brief The peer's static key. */
+    std::uint8_t index_ = 0;              /**< @brief The next message. */
 };
+
+/** @brief The bits of a second message's flags byte: the new session's key phase. */
+inline constexpr std::uint8_t kFlagPhase = 0x01;
+/** @brief The bit of a second message's flags byte: the responder held no session. */
+inline constexpr std::uint8_t kFlagSecondFresh = 0x02;
+/** @brief The bit of a first-contact third or IK-pattern first message: the initiator held no
+ *         session as it began this attempt. */
+inline constexpr std::uint8_t kFlagFresh = 0x01;
 
 #if defined(LIBTRACER_NOISE_CRYPTO_OPENSSL)
 /** @brief The build's crypto backend (`LIBTRACER_NOISE_CRYPTO=openssl`). */

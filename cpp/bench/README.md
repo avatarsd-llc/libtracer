@@ -1550,13 +1550,14 @@ against 1.1–3.2 M/s STREAM); T = 1 is the tight arm at **0.54x–0.56x**.
 aggregate rate is a property of the host — the same reason every other `scaling`-surface harness
 here is diagnostic. Quote the ratio, with the stamp, and never a bare absolute.
 
-### Noise link harness — `bench_noise_link`, `bench_zenoh_link`, `bench_noise_crypto` (#2065)
+### Noise link harness — `bench_noise_link`, `bench_zenoh_link` (#2065)
 
-The Noise link binding (RFC-0033, #2063; implemented by #2064) is measured from its first
-commit by a harness that was ready before it. Three binaries, one driver (`link_harness.hpp`):
+The Noise link binding (reference/23 as RFC-0038 amends it: XXpsk3 first contact, IKpsk2
+link-up and rekey, #3336) is measured by two binaries over one driver (`link_harness.hpp`):
 
 - **`bench_noise_link`**: libtracer's link arms. `udp` is the plain UDP link, the baseline.
-  `noise` is the Noise link (`transport_noise.hpp`, #2073) over the same UDP carrier, compiled
+  `noise` and `noise-xxpsk3` are the Noise link (`transport_noise.hpp`) over the same UDP
+  carrier, by IKpsk2 link-up and by XXpsk3 first contact, compiled
   with `-DLIBTRACER_BENCH_NOISE_LINK=ON` and a backend (`-DLIBTRACER_NOISE_CRYPTO=openssl`, the
   fastest on a host). `make_noise_pair` is the one function that names it. The Noise link
   carries only complete Tracer frames, so this arm sends each payload behind a 4-byte VALUE
@@ -1565,27 +1566,16 @@ commit by a harness that was ready before it. Three binaries, one driver (`link_
 - **`bench_zenoh_link`**: the Zenoh arms through the same driver. `udp` is the counterpart of
   libtracer's `udp`. `tls` (over TCP) and `quic` are the counterpart of `noise`: **different
   security protocols, same goal: authenticated encryption.** TLS 1.3 authenticates the server
-  with a certificate over a reliable stream; the Noise binding authenticates both ends with a
-  PSK over datagrams. The run makes a throwaway CA and server certificate with the `openssl`
+  with a certificate over a reliable stream; the Noise binding authenticates both ends by their
+  static keys, behind a fleet PSK, over datagrams. The run makes a throwaway CA and server certificate with the `openssl`
   command and skips both arms (saying so) without it.
-- **`bench_noise_crypto`**: the crypto floor under the Noise arm. It times ChaCha20-Poly1305
-  seal and open per frame, X25519, the Noise HKDF and each side's whole NNpsk0 handshake on
-  every backend the build found, with heap, allocations and stack. The backends are libsodium
-  and OpenSSL 3 from the system, and mbedTLS through its PSA API, built from a source tree
-  passed as `-DLIBTRACER_BENCH_MBEDTLS_SOURCE=` (ESP-IDF's copy: `$IDF_PATH/components/mbedtls/
-  mbedtls`). The handshake (`noise_crypto.hpp`) is written once over the backend. Every backend
-  must first reproduce RFC 7748's X25519 vector, and every other backend's transcript byte for
-  byte. Ephemerals are injected, so no row includes the RNG. The backend is a **compile-time
-  seam**: a build picks one, and nothing is chosen at run time. On a host the measured
-  backends differ by a factor (OpenSSL's AEAD is 1.6–2.9× libsodium's and mbedTLS's at 1 KiB
-  and above), so a host build of #2064 (Noise link binding) can take the fast one while an
-  ESP build takes the one ESP-IDF ships.
-
 **One session, warm, on both engines.** Each arm builds one pair and completes one exchange
 before any clock starts, then keeps that pair for every size. Setup is its own row: a fresh pair
-timed to its first reply, so the handshake is never amortized into the per-frame rows.
-Run every arm and every crypto backend in its own fresh process (`--arm=`,
-`--backend=`; the #1809 rule), pinned to one CPU set.
+timed to its first reply, so the handshake is never amortized into the per-frame rows. The
+Noise link has two arms so that its two handshakes each get a setup row: `noise`, an IKpsk2
+link-up (the dialer holds the server's static key), and `noise-xxpsk3`, an XXpsk3 first contact
+on every pair (it holds none); each includes the verifier call on both sides. Run every arm in its
+own fresh process (`--arm=`; the #1809 rule), pinned to one CPU set.
 
 **Link against session: the streaming rows compare different shapes.** A libtracer arm is a
 **libtracer link, unbatched**: one `send` is one frame, one datagram, one syscall. A Zenoh arm
@@ -1603,48 +1593,27 @@ or receive, so the RTT rows are one frame per send on both sides.
 | `link-<arm>-rr` | one request and its echo, one outstanding | RTT p50/p99/mean ns; exchanges/s; request MB/s |
 | `link-<arm>-stream` | blast for the window, 1 frame in 64 stamped | one-way p50/p99 under load; sent/s, delivered/s, MB/s; `NOTE` loss |
 | `link-<arm>-stream-batch` | the stream with K values per send (`compose_batch`), libtracer only | as `stream`, counted per value; `fanout` = K |
-| `link-<arm>-setup` | fresh pair to first reply (the handshake); quantized below ~100 µs by the harness's re-send grain | ns |
+| `link-<arm>-setup` | fresh pair to first reply (the handshake); `link-noise-setup` is an IKpsk2 link-up, `link-noise-xxpsk3-setup` an XXpsk3 first contact; quantized below ~100 µs by the harness's re-send grain | ns |
 | `LINK_RAM` | around the arm's first pair | heap kept by the window's own blocks (#1420 rule), RSS delta, threads |
-| `crypto-*` | per op, per backend | ns p50/p99; ops/s; MB/s |
-| `NOISE_RAM` | per backend | session bytes, handshake heap peak and allocations, stack |
 
 Sizes are 64 B, 1 KiB, 4 KiB, 16 KiB and the IPv4 datagram bound (65507 B, or 65491 B of
 plaintext under a 16-byte tag).
 
 ```sh
 cmake -S cpp/bench -B cpp/bench/build -DCMAKE_BUILD_TYPE=Release \
-      -DLIBTRACER_NOISE_CRYPTO=openssl -DLIBTRACER_BENCH_NOISE_LINK=ON \
-      -DLIBTRACER_BENCH_MBEDTLS_SOURCE=$IDF_PATH/components/mbedtls/mbedtls
-cmake --build cpp/bench/build --target bench_noise_link bench_zenoh_link bench_noise_crypto -j
-# each binary's --list names its arms/backends; 3 rounds, best of rounds, on the bench CPUs under the bench lock
+      -DLIBTRACER_NOISE_CRYPTO=openssl -DLIBTRACER_BENCH_NOISE_LINK=ON
+cmake --build cpp/bench/build --target bench_noise_link bench_zenoh_link -j
+# each binary's --list names its arms; 3 rounds, best of rounds, on the bench CPUs under the bench lock
 flock ../bench.lock sh -c 'for r in 1 2 3; do
   for b in bench_noise_link bench_zenoh_link; do [ -x cpp/bench/build/$b ] || continue
     for a in $(cpp/bench/build/$b --list | grep -E "^[a-z0-9-]+$"); do taskset -c 2-6 cpp/bench/build/$b --arm=$a; done; done
-  for k in $(cpp/bench/build/bench_noise_crypto --list); do taskset -c 2-6 cpp/bench/build/bench_noise_crypto --backend=$k; done
 done' | python3 cpp/bench/best_of_rounds.py
 ```
 
-**Flash and RAM on the chip.** `cpp/bench/esp_noise_crypto/` is an ESP-IDF app running the same
-handshake and AEAD over the mbedTLS PSA backend ESP-IDF ships. It is built twice, once per
-Kconfig choice: the backend, and `none` (every crypto call compiled out). The difference in
-`idf.py size` is the backend's flash and static RAM. Two more builds bring Wi-Fi up
-(`sdkconfig.wifi`, station init without association), with and without the backend: their
-difference is the backend's MARGINAL flash on a node that already ships Wi-Fi, whose own
-crypto links much of what PSA dispatch pulls in. Flashed, it prints the same rows with
-`esp_timer`; the X25519 and handshake timing on silicon is not yet measured, and an ESP
-backend choice waits on it.
-
-```sh
-cd cpp/bench/esp_noise_crypto
-idf.py -B build/psa  -DSDKCONFIG=build/psa/sdkconfig set-target esp32c6 build size
-idf.py -B build/none -DSDKCONFIG=build/none/sdkconfig \
-       -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.none" set-target esp32c6 build size
-# the same pair over Wi-Fi: add ";sdkconfig.wifi" to SDKCONFIG_DEFAULTS, in build/wifipsa, build/wifi
-```
-
-libsodium is in ESP-IDF's component registry, not in ESP-IDF itself, so its ESP build would
-fetch it. This harness fetches nothing; the libsodium arm is host-only. **Diagnostic, not a
-gate**, until the binding exists.
+**On the chip.** The ESP32-C6 figures (the per-frame cost, each handshake's cycles and wall
+time with the verifier call included, and the RAM a link holds at rest and per handshake slot)
+are the Noise arm of `cpp/integrations/esp-idf/examples/delivery_bench`, built and run by
+`esp-idf.yml`. **Diagnostic, not a gate.**
 
 ## What is measured
 

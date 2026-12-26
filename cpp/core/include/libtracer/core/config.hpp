@@ -1176,7 +1176,8 @@ struct default_config_t {
      * and the session closes. Once admitted, a session is held to the link's per-frame cap.
      *
      * **Default 4096.** The library's own largest message before admission is the first
-     * Noise NNpsk0 handshake message, 58 bytes; a credential the application checks itself is
+     * Noise IKpsk2 handshake message, 122 bytes plus a credential of at most 512 (RFC-0038
+     * §6.5); a credential the application checks itself is
      * opaque to the library, and a dialer's token rides the opening request header, not a
      * frame. 4 KiB leaves wide margin for an application credential. A build whose credential
      * is larger raises it. Override fragment:
