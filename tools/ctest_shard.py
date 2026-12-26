@@ -12,6 +12,15 @@ the set of TARGETS those tests execute, and the job builds only those targets.
   ctest_shard.py query BUILD
       Write the CMake file-api codemodel query into BUILD. Run it before configuring.
 
+  ctest_shard.py ran OUT CTEST_LOG KEY
+      Record how many tests a ctest pass ran into OUT/plan.json.
+
+  ctest_shard.py verify DIR
+      The partition job: DIR holds one directory per shard artifact (shard-<leg>-<n>). Per
+      leg, fail unless every shard reports the same suite and assignment digests, the
+      shards' lists are disjoint and cover the suite, and every recorded pass ran exactly
+      its shard's planned count.
+
   ctest_shard.py plan BUILD SHARD COUNT OUT
       After configuring: read the codemodel reply and ``ctest --show-only=json-v1``,
       map every test to the executable targets its command, arguments and environment
@@ -21,9 +30,10 @@ the set of TARGETS those tests execute, and the job builds only those targets.
       OUT/regex (an anchored ``ctest -R`` alternation of those names), and prints a
       summary. SHARD counts from 1. COUNT 1 is the whole suite, built target by target.
 
-Every shard computes the same plan from the same configure, so the shards partition
-the suite, and the planner refuses any plan in which a listed test is missing or dealt
-twice, or whose count differs from ``ctest -N``. It prints a digest of the whole test
+Within a shard the planner refuses any plan in which a listed test is missing or dealt
+twice, or whose count differs from ``ctest -N``. Across shards nothing is assumed: each
+shard records its plan (plan.json), and ``verify`` (core-ci's shard-partition job) proves
+the leg's shards computed one plan that partitions the suite and ran all of it. It prints a digest of the whole test
 list so two shards that disagree are visible side by side. Every test that names no
 built executable goes to the CATCH-ALL, the last shard: a ``cmake`` tripwire building
 its own target or a direct compiler call checking a header needs nothing prebuilt, and any other unexplained test makes the
@@ -197,10 +207,73 @@ def regex(names: list[str]) -> str:
     return "^(" + "|".join(esc(n) for n in names) + ")$"
 
 
+def ran(out: Path, log: Path, key: str) -> int:
+    """Record how many tests a ctest pass ran (its "out of N" line) into OUT/plan.json."""
+    m = re.findall(r"tests? failed out of (\d+)", log.read_text(errors="replace"))
+    if not m:
+        print(f"{log} has no ctest summary line", file=sys.stderr)
+        return 1
+    p = out / "plan.json"
+    rec = json.loads(p.read_text())
+    rec["ran"][key] = int(m[-1])
+    p.write_text(json.dumps(rec, indent=1))
+    print(f"{key}: ran {m[-1]} of {len(rec['tests'])} planned")
+    return 0
+
+
+def verify(records: dict[str, list[dict]]) -> list[str]:
+    """The cross-shard rule, per leg: one plan, a partition of the suite, every test run."""
+    bad = []
+    for leg, recs in sorted(records.items()):
+        recs = sorted(recs, key=lambda r: r["shard"])
+        n = recs[0]["shards"]
+        if [r["shard"] for r in recs] != list(range(1, n + 1)) or any(r["shards"] != n for r in recs):
+            bad.append(f"{leg}: shards {[r['shard'] for r in recs]} reported, expected 1..{n}")
+            continue
+        if len({r["suite_digest"] for r in recs}) != 1 or len({r["assignment_digest"] for r in recs}) != 1:
+            bad.append(f"{leg}: the shards computed different plans (suite digests "
+                       f"{[r['suite_digest'] for r in recs]}, assignment digests "
+                       f"{[r['assignment_digest'] for r in recs]})")
+        suite = recs[0]["suite"]
+        dealt = [t for r in recs for t in r["tests"]]
+        lost = sorted(set(suite) - set(dealt))
+        twice = sorted({t for t in dealt if dealt.count(t) > 1})
+        extra = sorted(set(dealt) - set(suite))
+        if lost or twice or extra:
+            bad.append(f"{leg}: shard lists do not partition the {len(suite)}-test suite: "
+                       f"{len(lost)} in no shard {lost[:5]}, {len(twice)} twice {twice[:5]}, "
+                       f"{len(extra)} not in the suite {extra[:5]}")
+        for r in recs:
+            if not r["ran"]:
+                bad.append(f"{leg} shard {r['shard']}: no ctest pass recorded")
+            for key, count in sorted(r["ran"].items()):
+                if count != len(r["tests"]):
+                    bad.append(f"{leg} shard {r['shard']}: {key} ran {count} tests, planned {len(r['tests'])}")
+    return bad
+
+
 def main(argv: list[str]) -> int:
     if len(argv) == 3 and argv[1] == "query":
         query(Path(argv[2]))
         return 0
+    if len(argv) == 5 and argv[1] == "ran":
+        return ran(Path(argv[2]), Path(argv[3]), argv[4])
+    if len(argv) == 3 and argv[1] == "verify":
+        # One directory per uploaded shard artifact, named shard-<leg>-<n>.
+        records: dict[str, list[dict]] = {}
+        for p in sorted(Path(argv[2]).glob("*/plan.json")):
+            leg = p.parent.name.rsplit("-", 1)[0]
+            records.setdefault(leg, []).append(json.loads(p.read_text()))
+        if not records:
+            print("no shard plans downloaded", file=sys.stderr)
+            return 1
+        bad = verify(records)
+        for b in bad:
+            print(f"::error::{b}")
+        for leg, recs in sorted(records.items()):
+            print(f"{leg}: {len(recs)} shards, {[len(r['tests']) for r in recs]} tests of "
+                  f"{len(recs[0]['suite'])}, ran {[r['ran'] for r in sorted(recs, key=lambda r: r['shard'])]}")
+        return 1 if bad else 0
     if len(argv) != 6 or argv[1] != "plan":
         print(__doc__, file=sys.stderr)
         return 2
@@ -227,7 +300,15 @@ def main(argv: list[str]) -> int:
     (out / "tests").write_text("".join(n + "\n" for n in mine))
     (out / "targets").write_text("".join(t + "\n" for t in targets))
     (out / "regex").write_text(regex(mine))
-    digest = hashlib.sha256("\n".join(sorted(t["name"] for t in tests)).encode()).hexdigest()[:16]
+    suite = sorted(t["name"] for t in tests)
+    digest = hashlib.sha256("\n".join(suite).encode()).hexdigest()[:16]
+    # The whole assignment, every shard's list, so the partition job can prove the shards of
+    # a leg computed ONE plan (each shard configures on its own runner).
+    assignment = [plan(tests, by_path, cost, i, count)[0] for i in range(1, count + 1)]
+    assign_digest = hashlib.sha256(json.dumps(assignment).encode()).hexdigest()[:16]
+    (out / "plan.json").write_text(json.dumps({
+        "shard": shard, "shards": count, "suite_digest": digest, "assignment_digest": assign_digest,
+        "suite": suite, "tests": mine, "ran": {}}, indent=1))
     unmapped = [t for t in tests if not any("/" in s and Path(s).name in by_path for s in strings(t.get("command", [])))]
     print(f"suite: {len(tests)} tests (digest {digest}), {len(unmapped)} name no built executable")
     for t in unmapped[:20]:
