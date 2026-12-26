@@ -224,7 +224,7 @@ struct fixture_t {
     fixture_t()
         : issuers(g.register_vertex(*path_t::parse("/cwt/issuers"), role_t::STORED_VALUE)),
           revoked(g.register_vertex(*path_t::parse("/cwt/revoked"), role_t::STORED_VALUE)),
-          config{&g, issuers, revoked, {&test_now, nullptr}} {
+          config{&g, issuers, revoked, {&test_now, nullptr}, nullptr} {
         write(issuers, issuer_record("owner", owner.key()));
     }
 
@@ -319,8 +319,8 @@ void test_issuer_set() {
 
     s.iss = "cloud-relay";  // longer than an issuer name can be
     s.signer = &f.owner;
-    check(refused(v.judge(f.device.x25519(), make_token(s)), cwt::refusal_t::UNKNOWN_ISSUER),
-          "an iss longer than 8 bytes matches no record");
+    check(refused(v.judge(f.device.x25519(), make_token(s)), cwt::refusal_t::MALFORMED),
+          "an iss longer than an issuer name (8 bytes) is malformed");
     s.iss = "own";  // a prefix of a known name
     check(refused(v.judge(f.device.x25519(), make_token(s)), cwt::refusal_t::UNKNOWN_ISSUER),
           "a prefix of an issuer name matches no record");
@@ -389,6 +389,53 @@ void test_revocation() {
     f.write(f.revoked, bytes_t(31, std::byte{0}));
     check(refused(v.judge(dev, token), cwt::refusal_t::BAD_POLICY_DATA),
           "a revocation list that is not whole records refuses every credential");
+}
+
+/** @brief A Noise link stand-in on a link list: it records the keys `revoke` ends for it. */
+struct fake_link_t : tr::net::noise::revocable_link_t {
+    /** @brief Join @p list as a link that holds a session for @p key. */
+    fake_link_t(tr::net::noise::link_list_t& list, const key32_t& key) : list_(list), key_(key) {
+        join(list, &on_revoke);
+    }
+    fake_link_t(const fake_link_t&) = delete;
+    fake_link_t& operator=(const fake_link_t&) = delete;
+    ~fake_link_t() { leave(list_); }
+
+    /** @brief The per-link revoke step: a session for this link's key ends. */
+    static void on_revoke(tr::net::noise::revocable_link_t& self,
+                          const tr::net::noise::static_key_t& key) {
+        auto& link = static_cast<fake_link_t&>(self);
+        link.ended += key == link.key_ ? 1 : 0;
+    }
+
+    int ended = 0; /**< @brief Sessions `revoke` ended on this link. */
+
+   private:
+    tr::net::noise::link_list_t& list_; /**< @brief The list it joined. */
+    key32_t key_;                       /**< @brief The remote static key it holds. */
+};
+
+void test_revoke_live_sessions() {
+    std::printf("One revocation write refuses the next handshake and ends live sessions:
+");
+    fixture_t f;
+    tr::net::noise::link_list_t links;
+    f.config.links = &links;
+    cwt::verifier_t<crypto_t> v{f.config};
+    const auto sub = f.g.subscribe(*path_t::parse("/cwt/revoked"),
+                                   &cwt::verifier_t<crypto_t>::revoke_listed, &v);
+    check(sub.has_value(), "the sink subscribes to the revocation list");
+
+    const key32_t dev = f.device.x25519();
+    const signer_t other{0x66};
+    fake_link_t to_device{links, dev};
+    fake_link_t to_other{links, other.x25519()};
+    f.write(f.revoked, bytes_t(dev.begin(), dev.end()));
+    check(to_device.ended == 1, "the device's live session ended");
+    check(to_other.ended == 0, "another peer's session is untouched");
+    check(refused(v.judge(dev, make_token(f.valid())), cwt::refusal_t::REVOKED),
+          "and its next handshake is refused");
+    check(sub && f.g.unsubscribe(*sub).has_value(), "the sink unsubscribes");
 }
 
 void test_signature() {
@@ -521,6 +568,7 @@ int main() {
     test_issuer_set();
     test_expiry();
     test_revocation();
+    test_revoke_live_sessions();
     test_signature();
     test_malformed();
     test_latency();

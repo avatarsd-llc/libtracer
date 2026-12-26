@@ -207,7 +207,7 @@ void check_cwt() {
     check(g.read(issuers).has_value() && g.read(revoked).has_value(), "read both CWT lists");
 #else
     const tr::net::cwt::verifier_t<noise::default_crypto_t> verifier{
-        {&g, issuers, revoked, {&cwt_now, nullptr}}};
+        {&g, issuers, revoked, {&cwt_now, nullptr}, nullptr}};
     noise::key32_t key{};
     std::memcpy(key.data(), vec::kStaticKey.data(), 32);
     const auto token = std::as_bytes(std::span{vec::kToken});

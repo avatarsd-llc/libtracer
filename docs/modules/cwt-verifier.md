@@ -29,7 +29,8 @@ select the module compiles none of it.
 | `iss` | names a record of the issuer set | `UNKNOWN_ISSUER` |
 | Signature | verifies under that issuer's Ed25519 key | `BAD_SIGNATURE` |
 
-The subject token is the `sub` claim, 1 to 32 bytes, never the reserved wildcard. `verify` answers
+The subject token is the RFC 8392 `sub` claim, 1 to 32 bytes, never the reserved wildcard. Reading
+the role from `sub` is this module's choice: no CWT claim is registered for a role. `verify` answers
 `std::nullopt` for every refusal, since a peer is never told why (RFC-0038 §9.3); `judge` is the
 same check with the reason, for logs and tests. The checks run cheapest first and the signature
 last.
@@ -44,7 +45,8 @@ const tr::net::cwt::verifier_t<> policy{{&graph, issuers, revoked, {&app_now, ap
 ```
 
 - **The issuer set** is a flat array of 40-byte records: the issuer's `iss` name zero-padded to
-  8 bytes, then its 32-byte Ed25519 public key. An `iss` longer than 8 bytes matches none.
+  8 bytes, then its 32-byte Ed25519 public key. An `iss` longer than 8 bytes is
+  refused as malformed. The 8-byte bound is this module's choice, not a CWT rule.
 - **The revocation list** is a flat array of 32-byte static keys in X25519 form.
 
 An ordinary write replaces either list, and the next `verify` reads it, so issuers are added and
@@ -54,15 +56,27 @@ written is an empty list. A value that is not whole records refuses every creden
 
 Ed25519 comes through the Noise link's crypto backend `B` (`tr::net::noise::ed25519_verify`, one
 acceptance policy over `B::ed25519_verify`: RFC 8032 strict `S < L`, and `R` and `A` each a
-canonical point of prime order, decided before any backend runs), and the `cnf` map is the Noise module's `ed25519_to_x25519`. The module
-links no crypto library of its own, and the backend's `init()` is the Noise link's to call.
+canonical point of prime order, decided before any backend runs), and the `cnf` map is the Noise
+module's `ed25519_to_x25519`. The module links no crypto library of its own, and the backend's
+`init()` is the Noise link's to call.
 
 `now` is seconds since the Unix epoch, the unit of `exp`. The module reads no clock: it calls the
-application's `now` only for a credential that carries `exp`.
+application's `now` once per `verify`.
 
-Revoking a key ends nothing by itself: the list makes the next handshake fail. To end a peer's
-live sessions as well, the application also calls the identity host's `link_list().revoke(key)`
-after the write (RFC-0038 §6.10 orders the two: refuse first, then revoke).
+One write to the revocation list both refuses the key's next handshake and ends its live
+sessions, when the application wires the module's sink (RFC-0038 §6.10):
+
+```cpp
+tr::net::cwt::verifier_config_t config{&graph, issuers, revoked, {&app_now, app_ctx},
+                                       &host.link_list()};
+tr::net::cwt::verifier_t<tr::net::noise::default_crypto_t> policy{config};
+graph.subscribe(revoked_path, &decltype(policy)::revoke_listed, &policy);
+```
+
+On each write the sink calls `link_list().revoke(key)` for every listed key, which ends every
+session and handshake slot held for it and holds a refused dialer. The graph stores a write before
+it delivers it, so `verify` already refuses the key when `revoke` runs, the order §6.10 requires.
+A key revoked before costs one walk of the links and changes nothing.
 
 ## Cost
 
