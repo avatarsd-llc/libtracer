@@ -337,9 +337,10 @@ class transport_vertex_t {
      *                   thread, and the application drives it with `wait_module_t::run` on
      *                   the thread it chooses. `nullptr` (the default) gives each such link a
      *                   thread of its own on a host; on a build without link threads
-     *                   (`%tr::net::kLinkThreads`: the lwIP adapter's, #2148, or a
-     *                   single-executor build's, #2596) such a link is refused, so such a
-     *                   node names its module here. Read through
+     *                   (`%tr::net::kLinkThreads`: the lwIP adapter's, #2148, a
+     *                   single-executor build's, #2596, or any build bound to
+     *                   `reclaim_strict_t`, #3383) such a link is refused, so such a node
+     *                   names its module here. Read through
      *                   @ref wait_module. Must outlive this vertex and the
      *                   `graph_t::collect()` that frees a removed link.
      *
