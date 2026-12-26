@@ -106,6 +106,7 @@
 #include "libtracer/core/sync.hpp"
 #include "libtracer/core/transport.hpp"
 #include "libtracer/noise/security_noise.hpp"
+#include "libtracer/noise/verifier.hpp"
 
 namespace tr::net {
 
@@ -220,11 +221,15 @@ enum class counter_t : std::uint8_t {
     STALE,              /**< @brief `noise_stale`: well formed, for state this side lacks. */
     EXPIRED,            /**< @brief `noise_expired`: a session discarded by age or nonce limit. */
     OVERSIZE,           /**< @brief `noise_oversize`: a frame above `max_frame`, refused at send. */
+    IDENTITY_REFUSED,   /**< @brief `noise_identity_refused`: the verifier refused (RFC-0038
+                             §6.6); reported only by a link of an @ref tr::net::noise::identity_host.
+                         */
     COUNT,              /**< @brief The number of counters. */
 };
 
-/** @brief The `:stats.link.<child>` noun of each of the first ten @ref counter_t values. */
-inline constexpr std::array<std::string_view, 10> kCounterNouns = {
+/** @brief The `:stats.link.<child>` noun of each @ref counter_t value. A link of a host that is
+ *         not an @ref tr::net::noise::identity_host reports the first ten only. */
+inline constexpr std::array<std::string_view, 11> kCounterNouns = {
     "noise_handshake_failed",
     "noise_handshake_replayed",
     "noise_pending_superseded",
@@ -235,6 +240,7 @@ inline constexpr std::array<std::string_view, 10> kCounterNouns = {
     "noise_stale",
     "noise_expired",
     "noise_oversize",
+    "noise_identity_refused",
 };
 
 /** @brief The replay window's width `W`: one word (reference/23 §5 requires at least 64). */
@@ -293,6 +299,36 @@ struct session_t {
     }
 };
 
+/** @brief The base of a link whose host is not an @ref tr::net::noise::identity_host. It is empty,
+ *         a type of its own so it can share its address with @ref tr::net::noise::no_identity_t.
+ */
+struct no_identity_base_t {};
+
+/** @brief The identity state of a link whose host is not an
+ *         @ref tr::net::noise::identity_host. It holds nothing. */
+struct no_identity_t {
+    static constexpr bool held_refused = false; /**< @brief Never held refused. */
+};
+
+/** @brief The layout a link without identity relies on: its empty base and its empty
+ *         `[[no_unique_address]]` member add no byte (#1994). */
+struct no_identity_probe_t : no_identity_base_t {
+    [[no_unique_address]] no_identity_t id; /**< @brief As the link's member. */
+    std::uint64_t word = 0;                 /**< @brief The link's first real member. */
+};
+static_assert(sizeof(no_identity_probe_t) == sizeof(std::uint64_t),
+              "a link whose host has no identity is the size it was before the verifier seam");
+
+/**
+ * @brief What a link of an @ref tr::net::noise::identity_host holds about its peer (RFC-0038
+ * §10.2): the remote static key and subject `verify` accepted, and the held-refused bit.
+ */
+struct identity_t {
+    static_key_t remote{};     /**< @brief The remote static key, for `revoke` and the rekey. */
+    subject_t subject{};       /**< @brief The accepted subject; empty when none is held. */
+    bool held_refused = false; /**< @brief DIAL: refused or revoked, no attempt until released. */
+};
+
 }  // namespace noise
 
 /**
@@ -348,7 +384,10 @@ struct noise_link_test_door_t;
  *       receiver may send (an echo, a reply) from inside its callback.
  */
 template <noise::crypto_backend B, noise::link_host Host, noise::datagram_carrier Carrier>
-class noise_link_t final : public transport_t {
+class noise_link_t final
+    : public transport_t,
+      public std::conditional_t<noise::identity_host<Host>, noise::revocable_link_t,
+                                noise::no_identity_base_t> {
     static_assert(
         noise::mark_store<Host> ||
             !(
@@ -408,13 +447,16 @@ class noise_link_t final : public transport_t {
             if (role_ == conn_role_t::LISTEN) mark_ = host_.restore_mark(ref_);
         }
         carrier_->set_receiver(&on_carrier, this);
+        if constexpr (kIdentity) this->join(host_.link_list(), &revoke_step);
     }
 
     noise_link_t(const noise_link_t&) = delete;
     noise_link_t& operator=(const noise_link_t&) = delete;
 
-    /** @brief Stop the carrier (joining its receive thread) before the state goes. */
+    /** @brief Leave the host's link list, so no `revoke` reaches this link, then stop the
+     *         carrier (joining its receive thread) before the state goes. */
     ~noise_link_t() {
+        if constexpr (kIdentity) this->leave(host_.link_list());
         carrier_.reset();
         release_state();
     }
@@ -581,10 +623,11 @@ class noise_link_t final : public transport_t {
         return d;
     }
 
-    /** @brief The ten `noise_*` nouns of reference/23 §11. */
+    /** @brief The `noise_*` nouns of reference/23 §11: ten, and `noise_identity_refused` on a
+     *         link of an @ref tr::net::noise::identity_host. */
     void kind_stats(graph::stats_block_t& out) const noexcept override {
         const std::lock_guard lock(mu_);
-        for (std::size_t i = 0; i < noise::kCounterNouns.size(); ++i)
+        for (std::size_t i = 0; i < noise::kCounterNouns.size() - (kIdentity ? 0 : 1); ++i)
             out.add(noise::kCounterNouns[i], counts_[i]);
     }
 
@@ -597,9 +640,60 @@ class noise_link_t final : public transport_t {
     /** @brief The carrier receives from its constructor; a later start is passed on. */
     bool start_receiving() override { return carrier_ ? carrier_->start_receiving() : true; }
 
+    /**
+     * @brief Whether this DIAL link is held refused (RFC-0038 §6.6): its verifier refused the
+     *        peer, or the peer's key was revoked. While held it is `DORMANT` and starts no
+     *        attempt, neither on a deadline, nor for a demand, nor for a send. Always false on a
+     *        link whose host is not an @ref tr::net::noise::identity_host.
+     */
+    [[nodiscard]] bool held_refused() const {
+        const std::lock_guard lock(mu_);
+        return id_.held_refused;
+    }
+
+    /**
+     * @brief Release a held-refused link (RFC-0038 §6.6): it may dial again at the next demand.
+     *        Starts nothing itself. A no-op on a link that is not held.
+     */
+    void release_refused()
+        requires noise::identity_host<Host>
+    {
+        const std::lock_guard lock(mu_);
+        id_.held_refused = false;
+    }
+
+    /** @brief The one far side, on a link of an @ref tr::net::noise::identity_host; otherwise no
+     *         handle, so the terminus keeps the link's own name as before the verifier seam. */
+    [[nodiscard]] peer_handle_t inbound_peer() const noexcept override {
+        return kIdentity ? kSolePeerHandle : peer_handle_t{};
+    }
+
+    /**
+     * @brief The subject of the frame this link is delivering, copied into @p scratch
+     *        (RFC-0038 §6.9): the subject the link held when it decrypted that frame, captured
+     *        under the same lock, so the frame is judged under the subject it arrived with
+     *        whatever the link's state is by the time the terminus asks. Valid on the terms of
+     *        @ref inbound_peer, that is inside the receive callback, on its thread. Empty outside
+     * one, and always on a link whose host is not an @ref tr::net::noise::identity_host.
+     */
+    [[nodiscard]] std::string_view peer_subject(peer_handle_t peer,
+                                                std::span<char> scratch) const override {
+        if constexpr (!kIdentity) {
+            return transport_t::peer_subject(peer, scratch);
+        } else {
+            if (!peer.valid() || delivering_ == nullptr) return {};
+            const std::string_view s = delivering_->view();
+            if (scratch.size() < s.size()) return {};
+            std::copy(s.begin(), s.end(), scratch.begin());
+            return {scratch.data(), s.size()};
+        }
+    }
+
    private:
     /** @brief What a transport datagram adds to its frame: type, nonce and tag. */
     static constexpr std::size_t kOverhead = noise::kTransportOverhead;
+    /** @brief Whether the host carries identity (@ref tr::net::noise::identity_host). */
+    static constexpr bool kIdentity = noise::identity_host<Host>;
 
     /** @brief The PSK name member's type when `Host` keeps no mark: nothing. */
     struct no_ref_t {};
@@ -651,6 +745,10 @@ class noise_link_t final : public transport_t {
      * never reported up reports no down: nothing of it was up to end.
      */
     edges_t take_edges() {
+        // The link holds its peer's key and subject while it has a session (RFC-0038 §6.9).
+        if constexpr (kIdentity)
+            if (st_ != nullptr && stage_ == stage_t::IDLE && !current_->live && !next_->live)
+                id_ = noise::identity_t{.held_refused = id_.held_refused};
         const bool boundary = std::exchange(boundary_, false);
         const bool was = reported_up_;
         reported_up_ = sending_session() != nullptr;
@@ -682,18 +780,32 @@ class noise_link_t final : public transport_t {
 
     /** @brief Handle one datagram under the lock, then deliver its frame without it. */
     void on_datagram(std::span<const std::byte> in) {
+        // `revoke` (RFC-0038 §6.10) takes `mu_`, so once it returns no frame of the revoked key
+        // is decrypted or accepted here. A frame already decrypted when it took the lock is
+        // still delivered below, with the lock released, under the subject captured with it
+        // (maintainer ruling 2026-12-25 on #1994; the RFC-0038 follow-up, #3380).
         // The carrier's own receive buffer, writable for this call (noise::datagram_carrier):
         // a transport message is decrypted in place in it (§8).
         const std::span<std::byte> datagram(const_cast<std::byte*>(in.data()), in.size());
         std::span<std::byte> frame;
         edges_t edges;
+        [[maybe_unused]] std::conditional_t<kIdentity, noise::subject_t, no_ref_t> arrived{};
         {
             const std::lock_guard lock(mu_);
             frame = dispatch(datagram);
+            if constexpr (kIdentity) {
+                // The subject is captured with the frame. A link of an identity host delivers
+                // no frame without one.
+                arrived = id_.subject;
+                if (!frame.empty() && arrived.empty()) frame = bump_none(noise::counter_t::STALE);
+            }
             edges = take_edges();
         }
         fire(edges);  // before any frame of the session it starts
-        if (!frame.empty()) rx_.deliver_borrowed(frame);
+        if (frame.empty()) return;
+        if constexpr (kIdentity) delivering_ = &arrived;
+        rx_.deliver_borrowed(frame);
+        if constexpr (kIdentity) delivering_ = nullptr;
     }
 
     /** @brief Route a datagram by its type byte (§3); a reserved type is malformed. */
@@ -966,7 +1078,7 @@ class noise_link_t final : public transport_t {
     /** @brief DIAL with no session and no attempt in flight: start one. */
     void demand() {
         if (role_ == conn_role_t::DIAL && st_ != nullptr && stage_ == stage_t::IDLE &&
-            !current_->live)
+            !current_->live && !id_.held_refused)
             start_attempt();
     }
 
@@ -1038,6 +1150,75 @@ class noise_link_t final : public transport_t {
         if (stage_ == stage_t::UNACKED) next_->discard();
         stage_ = stage_t::IDLE;
         retry_at_ = attempt_at_ = 0;
+    }
+
+    /**
+     * @brief The hand-off to the verifier policy (RFC-0038 §6.6, §6.9): ask `verify` with the
+     *        remote static key @p rs the handshake has just proven and the peer's credential
+     *        @p credential, before the next public-key step. The lock is held.
+     *
+     * The identity patterns (#3336) call it, once per handshake on each side and never on a
+     * rekey; nothing in the library calls it before them. On acceptance the link holds @p rs and
+     * the subject until its last session ends.
+     * TODO(#3336): keep the accepted key and subject in the per-handshake slot and move them to
+     * the link at promotion, so a pending handshake does not replace the current session's
+     * subject, `revoke` matches a key waiting in the slot as well as the held one, and a rekey
+     * checks its proven key against `id_.remote` (maintainer ruling 2026-12-25 on #1994;
+     * RFC-0038 §6.7). On a refusal it is counted in
+     * `noise_identity_refused` and the caller sends nothing more for the handshake and keeps
+     * nothing from it; a DIAL link also ends the attempt and is held refused.
+     * @param credential Borrowed for the call; handed to the policy unread.
+     * @return Whether the policy accepted.
+     */
+    [[nodiscard]] bool verified(const noise::static_key_t& rs,
+                                std::span<const std::byte> credential)
+        requires noise::identity_host<Host>
+    {
+        const std::optional<noise::subject_t> subject = host_.verify(rs, credential);
+        if (subject) {
+            id_ = noise::identity_t{.remote = rs, .subject = *subject};
+            return true;
+        }
+        bump(noise::counter_t::IDENTITY_REFUSED);
+        if (role_ == conn_role_t::DIAL) {
+            abandon();
+            id_.held_refused = true;
+        }
+        return false;
+    }
+
+    /** @brief The @ref tr::net::noise::revocable_link_t::revoke_fn_t this link joins its list with.
+     */
+    static void revoke_step(noise::revocable_link_t& self, const noise::static_key_t& key)
+        requires noise::identity_host<Host>
+    {
+        static_cast<noise_link_t&>(self).revoke_if(key);
+    }
+
+    /**
+     * @brief `revoke`'s per-link half (RFC-0038 §6.10): when this link holds @p key, discard
+     *        every session and the handshake slot, hold a DIAL link refused, and fire the
+     *        link-down notifier with the lock released. Nothing is sent to the peer.
+     */
+    void revoke_if(const noise::static_key_t& key)
+        requires noise::identity_host<Host>
+    {
+        edges_t edges;
+        {
+            const std::lock_guard lock(mu_);
+            if (st_ == nullptr || id_.subject.empty() || id_.remote != key) return;
+            if (role_ == conn_role_t::DIAL) dial_block().hs.reset();
+            current_->discard();
+            next_->discard();
+            stage_ = stage_t::IDLE;
+            retry_at_ = attempt_at_ = pending_at_ = previous_at_ = 0;
+            dated_ = false;
+            lost_ = true;
+            boundary_ = true;
+            id_.held_refused = role_ == conn_role_t::DIAL;
+            edges = take_edges();  // no session is left: the key and subject go with them
+        }
+        fire(edges);
     }
 
     /** @brief The liveness byte (§10): a DIAL link is `UP` once its session is acknowledged. */
@@ -1158,6 +1339,13 @@ class noise_link_t final : public transport_t {
     std::uint64_t pending_at_ = 0;  /**< @brief The pending session's expiry; 0 none. */
     std::uint64_t born_ = 0;        /**< @brief The `now` the current session is aged from. */
     std::uint64_t previous_at_ = 0; /**< @brief The previous session's expiry; 0 none. */
+    /** @brief The verified peer and the held-refused bit; nothing for a host without identity. */
+    [[no_unique_address]] std::conditional_t<kIdentity, noise::identity_t, noise::no_identity_t>
+        id_{};
+    /** @brief The subject of the frame being delivered, captured with it: set for the receive
+     *         callback only, on its thread (@ref peer_subject). Nothing without identity. */
+    [[no_unique_address]] std::conditional_t<kIdentity, const noise::subject_t*, no_ref_t>
+        delivering_{};
     /** @brief The counters, indexed by @ref noise::counter_t. Plain words under `mu_`
      *         (cpp/core/STYLE.md §Introspection, counting doctrine rule 5). */
     std::array<std::size_t, std::size_t(noise::counter_t::COUNT)> counts_{};
