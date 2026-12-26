@@ -36,11 +36,16 @@ inline void turn(tr::net::wait_module_t& waits) {
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
 }
 
-/** @brief Turn the loop until @p done holds, for up to about 5 s. */
+/** @brief Turn the loop until @p done holds, for up to about 5 s. @p done is asked once a
+ *         turn and never again once it held, so it may take what it found (a connection, a
+ *         datagram). */
 template <class Pred>
 bool pump(tr::net::wait_module_t& waits, Pred done) {
-    for (int i = 0; i < 5000 && !done(); ++i) turn(waits);
-    return done();
+    for (int i = 0; i < 5000; ++i) {
+        if (done()) return true;
+        turn(waits);
+    }
+    return false;
 }
 
 /** @brief A wait source that records what it was fired with. */
