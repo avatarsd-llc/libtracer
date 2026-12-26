@@ -11,7 +11,11 @@
  * every frame, a stand-in for a CAN link (the silence sweep of #2151 answers the due time the
  * test sets), and, on a build with a Noise backend, a Noise initiator over a carrier that only
  * counts its datagrams. Every link is driven only through the door, from a fake clock: plain
- * numbers, since libtracer reads no clock. The arms:
+ * numbers, since libtracer reads no clock. The TCP links wait on a wait module the test drives
+ * itself (#3271), so no link thread runs and every socket event lands on the test's thread, in
+ * the order the test asks for it: no link callback can be inside a router frame while the
+ * plane is destroyed, which the strict reclamation policy's precondition rules out (no second
+ * thread), and no step waits on a clock. The arms:
  *
  *   - with no calls, nothing changes;
  *   - the door answers the minimum next-due over its links, and hands each the app's numbers;
@@ -24,11 +28,9 @@
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
-#include <sys/time.h>
 #include <unistd.h>
 
 #include <atomic>
-#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -39,6 +41,7 @@
 #include <vector>
 
 #include "libtracer/common/conn_spec.hpp"
+#include "libtracer/platform/wait.hpp"
 #include "libtracer/tcp/transport_tcp.hpp"
 #include "libtracer/tracer.hpp"
 #include "test_support.hpp"
@@ -51,7 +54,6 @@
 
 namespace {
 
-using namespace std::chrono_literals;
 using tr::graph::graph_t;
 using tr::graph::path_t;
 using tr::net::conn_role_t;
@@ -97,23 +99,32 @@ int dial_raw(std::uint16_t port) {
     return fd;
 }
 
-/** @brief Read and discard everything on @p fd until @p stop. */
-void drain(int fd, const std::atomic<bool>& stop) {
+/** @brief Read and discard everything on @p fd , counting it into @p got and waking @p io
+ *         after each read, until the stream ends: the test ends it with `shutdown`, so no
+ *         read waits on a clock. The wake is what ends a pass of @p io that waits for this
+ *         count, since the count moving is no event of the module's own. */
+void drain(int fd, std::atomic<std::size_t>& got, tr::net::wait_module_t& io) {
     std::vector<std::byte> buf(64 * 1024);
-    const timeval tv{.tv_sec = 0, .tv_usec = 20000};
-    ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-    while (!stop.load()) (void)::recv(fd, buf.data(), buf.size(), 0);
+    for (;;) {
+        const ssize_t n = ::recv(fd, buf.data(), buf.size(), 0);
+        if (n <= 0) return;
+        got.fetch_add(static_cast<std::size_t>(n));
+        io.wake();
+    }
 }
 
-/** @brief How many open peers @p server carries, after waiting (bounded) for @p n. */
-std::size_t peers_of(tr::net::tcp_server_transport_t& server, std::size_t n) {
+/** @brief Drive @p io on this thread until @p done holds. Each pass waits for a socket event
+ *         and nothing else, so a step that never comes is caught by the test's ctest timeout,
+ *         not by a clock of the test's own. */
+template <class Done>
+void pump(tr::net::wait_module_t& io, Done done) {
+    while (!done()) (void)io.run_once(tr::net::wait_module_t::kWaitForever);
+}
+
+/** @brief How many open peers @p server carries. */
+std::size_t peers_of(tr::net::tcp_server_transport_t& server) {
     std::size_t open = 0;
-    for (int i = 0; i < 200; ++i) {
-        open = 0;
-        server.enumerate_peers([&](std::string_view) { ++open; });
-        if (open == n) break;
-        std::this_thread::sleep_for(10ms);
-    }
+    server.enumerate_peers([&](std::string_view) { ++open; });
     return open;
 }
 
@@ -193,6 +204,7 @@ using door_noise_t = tr::net::noise_link_t<noise::default_crypto_t, door_host_t,
 
 /** @brief What the factories build into, and the test reads back. */
 struct world_t {
+    tr::net::wait_module_t* io = nullptr;              /**< @brief What the TCP links wait on. */
     std::uint16_t dial_port = 0;                       /**< @brief Where the dialer dials. */
     tr::net::tcp_transport_t* dialer = nullptr;        /**< @brief The dialer the node built. */
     tr::net::tcp_server_transport_t* server = nullptr; /**< @brief The server the node built. */
@@ -234,7 +246,10 @@ const std::vector<std::byte> kSmall(64 * 1024, std::byte{0x5b});
 void test_one_door() {
     std::printf("one door drives every link from the app's clock:\n");
     listener_t frozen_peer;  // accepts the dialer, then never reads
+    // Outlives the node: every link detaches from it when the plane's collect destroys it.
+    tr::net::wait_module_t io;
     world_t w;
+    w.io = &io;
     w.dial_port = frozen_peer.port;
     graph_t node;
     fwd_router_t router(node);
@@ -242,13 +257,13 @@ void test_one_door() {
 
     declare(net, w, "door-dial", "door-dial", conn_role_t::DIAL, [](world_t& at, auto& src) {
         auto l = tr::mem::make_poly<tr::net::tcp_transport_t>(src, "127.0.0.1", at.dial_port,
-                                                              tr::net::tcp_config_t{});
+                                                              tr::net::tcp_config_t{.wait = at.io});
         at.dialer = l.get();
         return tr::graph::result_t<tr::net::transport_ptr_t>(std::move(l));
     });
     declare(net, w, "door-listen", "door-listen", conn_role_t::LISTEN, [](world_t& at, auto& src) {
         auto l = tr::mem::make_poly<tr::net::tcp_server_transport_t>(
-            src, std::uint16_t{0}, tr::net::tcp_server_config_t{});
+            src, std::uint16_t{0}, tr::net::tcp_server_config_t{.wait = at.io});
         at.server = l.get();
         return tr::graph::result_t<tr::net::transport_ptr_t>(std::move(l));
     });
@@ -274,9 +289,10 @@ void test_one_door() {
     check(w.dialer != nullptr && w.server != nullptr && w.can != nullptr, "  and built each");
     const int peer = ::accept(frozen_peer.fd, nullptr, nullptr);
     const int reader = dial_raw(w.server->local_port());
-    check(peer >= 0 && reader >= 0 && peers_of(*w.server, 1) == 1 &&
-              tr::testing::wait_until_up(*w.dialer),
-          "  the dialer's peer and the server's peer are connected");
+    check(peer >= 0 && reader >= 0, "  the dialer's peer and the server's peer dialed");
+    pump(io, [&] { return peers_of(*w.server) == 1 && w.dialer->link_up(); });
+    check(peers_of(*w.server) == 1 && w.dialer->link_up(),
+          "  and both connections are up on the test's wait module");
 #if defined(LIBTRACER_NOW_DOOR_NOISE)
     check(create(node, "door-noise", "door-noise", "n") && w.noise != nullptr && w.noise->ok(),
           "  and a Noise initiator over a counting carrier");
@@ -286,17 +302,19 @@ void test_one_door() {
     check(w.datagrams.size() == 1, "  its first message is out");
 #endif
 
-    // With no calls, nothing changes: a frozen peer stays, nothing is retransmitted.
+    // With no calls, nothing changes: a frozen peer stays, nothing is retransmitted. The
+    // module is driven for a few passes that wait for nothing, so whatever the frozen peer's
+    // wire still takes is written; the count is of passes, not of time.
     w.dialer->send(std::span(kBig));  // cut short: the rest is held on the frozen peer's wire
-    std::this_thread::sleep_for(200ms);
+    for (int i = 0; i < 8; ++i) (void)io.run_once(0);
     check(w.dialer->frozen_closed() == 0 && w.dialer->link_up() && w.can->sweeps == 0,
           "with no door calls nothing is closed and no link is reached");
 #if defined(LIBTRACER_NOW_DOOR_NOISE)
     check(w.datagrams.size() == 1, "  and nothing is retransmitted");
 #endif
 
-    std::atomic<bool> stop{false};
-    std::thread drainer([&] { drain(reader, stop); });
+    std::atomic<std::size_t> drained{0};
+    std::thread drainer([&] { drain(reader, drained, io); });
 
     // The answer is the minimum over the links: CAN's 2 beats the dialer's 3 (its record 1
     // plus one window of 1, plus one) and Noise's retry at 11.
@@ -307,10 +325,14 @@ void test_one_door() {
     w.can->due = 0;
     check(net.sweep(2, 1) == 3, "  with CAN quiet, the frozen dialer's next check is the earliest");
 
-    // A draining peer, fed while the clock runs, inside the dialer's deadline.
+    // A draining peer, fed while the clock runs, inside the dialer's deadline: each frame is
+    // driven out until the peer has read all of it (its 4-byte length prefix and its body),
+    // before the door is called.
+    std::size_t fed = 0;
     for (std::uint64_t now = 3; now <= 9; ++now) {
         w.server->send(std::span(kSmall));
-        std::this_thread::sleep_for(20ms);
+        fed += 4 + kSmall.size();
+        pump(io, [&] { return drained.load() >= fed; });
         (void)net.sweep(now, 1);
     }
 #if defined(LIBTRACER_NOW_DOOR_NOISE)
@@ -318,7 +340,7 @@ void test_one_door() {
 #endif
     const std::uint64_t next = net.sweep(10, 5);
     check(w.dialer->frozen_closed() == 1, "past the deadline the frozen peer is closed, counted");
-    check(w.server->frozen_closed() == 0 && peers_of(*w.server, 1) == 1,
+    check(w.server->frozen_closed() == 0 && peers_of(*w.server) == 1,
           "  and the draining peer is kept");
 #if defined(LIBTRACER_NOW_DOOR_NOISE)
     check(w.datagrams.size() == 1 && next != 0 && next <= 11,
@@ -335,7 +357,7 @@ void test_one_door() {
     constexpr int kDoorCalls = 10;
 #endif
     check(w.can->sweeps == kDoorCalls, "  the CAN stand-in was reached by every call");
-    stop = true;
+    ::shutdown(reader, SHUT_RDWR);  // ends the drainer's read
     drainer.join();
     ::close(reader);
     ::close(peer);
@@ -426,6 +448,8 @@ void test_removed_mid_walk() {
 }  // namespace
 
 int main() {
+    // Line-buffered, so a run that dies or hangs still shows the last claim it reached.
+    (void)std::setvbuf(stdout, nullptr, _IOLBF, 0);
     std::printf("== #2481: one node-level door for the application's now ==\n");
     test_one_door();
     test_removed_mid_walk();
