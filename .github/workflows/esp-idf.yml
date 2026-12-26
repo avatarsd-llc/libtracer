@@ -1391,7 +1391,7 @@ jobs:
               sys.exit(f"::error::a batch holds at most 10 entries (one upload step each), got {len(entries)}")
           root = pathlib.Path(os.environ["RUNNER_TEMP"], "entries")
           names, bad = [], []
-          path_re = re.compile(r"^cpp/(platform/esp-idf/examples/[A-Za-z0-9_-]+|bench/esp_[A-Za-z0-9_-]+)$")
+          path_re = re.compile(r"^cpp/(platform/esp-idf/examples/(concepts/)?[A-Za-z0-9_-]+|bench/esp_[A-Za-z0-9_-]+)$")
           cred_re = re.compile(r'^\s*CONFIG_[A-Z0-9_]*WIFI_(SSID|PASSWORD)\s*=(.*)$', re.M)
           for i, e in enumerate(entries):
               if not isinstance(e, dict):
@@ -1406,7 +1406,7 @@ jobs:
               if not isinstance(tx0, bool):
                   bad.append(f"entry {i}: lwipopts_tx_single_pbuf_0 must be true or false, got {tx0!r}")
               if not path_re.match(ex):
-                  bad.append(f"entry {i}: example must be cpp/platform/esp-idf/examples/<name> or cpp/bench/esp_<name>, got '{ex}'")
+                  bad.append(f"entry {i}: example must be cpp/platform/esp-idf/examples/[concepts/]<name> or cpp/bench/esp_<name>, got '{ex}'")
               if not re.fullmatch(r"[A-Za-z0-9._-]+", name) or name in names:
                   bad.append(f"entry {i}: artifact_name '{name}' is empty, repeated or holds characters outside [A-Za-z0-9._-]")
               if any(m.group(2).strip() not in ('', '""') for m in cred_re.finditer(extra)):
