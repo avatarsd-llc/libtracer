@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
+
+menu "noise_link example"
+
+    config EXAMPLE_CWT_VERIFIER
+        bool "Also verify a CWT credential with the CWT verifier policy module"
+        default n
+        help
+            After the two sessions, check a fixed CWT (COSE_Sign1, Ed25519) with the
+            optional CWT verifier policy module (#1995) through this build's Noise
+            crypto backend, and time it. Off, the image is Noise alone, so the two
+            images' sizes differ by the module, its CBOR reader and Ed25519 verify.
+
+    config EXAMPLE_CWT_BASELINE
+        bool "CWT step without the verifier (size baseline)"
+        depends on EXAMPLE_CWT_VERIFIER
+        default n
+        help
+            Keep the CWT step's graph work (two list vertices, their writes and reads)
+            but construct no verifier, so an image with this on and one with it off
+            differ by the module alone: its CBOR reader, its policy and Ed25519
+            verify.
+
+endmenu

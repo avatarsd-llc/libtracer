@@ -360,6 +360,7 @@ jobs:
         cpp/integrations/esp-idf/tests/host/**
         cpp/links/**
         cpp/platform/**
+        cpp/policies/**
         cpp/tests/packaging/**
         tools/refuse_membarrier.c
         .github/workflows/core-ci.yml
@@ -1559,12 +1560,19 @@ jobs:
             echo "CMAKE_PREFIX_PATH=$RUNNER_TEMP/mbedtls" >> "$GITHUB_ENV"
           fi
       - name: Configure + build the Noise suites + ctest
+        # The sodium leg also builds the CWT verifier policy module (#1995), which needs
+        # libsodium on every platform, and runs its suite (label `cwt`). Bash, for the arrays.
+        shell: bash
         run: |
+          cwt=OFF; targets=(noise_suites); labels='^noise$'
+          if [ "${{ matrix.crypto }}" = sodium ]; then cwt=ON; targets+=(libtracer_cwt_tests); labels='^(noise|cwt)$'; fi
           cmake -S cpp/core -B cpp/core/build-noise -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo \
-            -DLIBTRACER_NOISE_CRYPTO=${{ matrix.crypto }}
+            -DLIBTRACER_NOISE_CRYPTO=${{ matrix.crypto }} -DLIBTRACER_CWT_VERIFIER=$cwt
           # Every suite that links libtracer_noise, derived in cpp/core/tests/CMakeLists.txt (#3024).
-          cmake --build cpp/core/build-noise --parallel "$BUILD_JOBS" --target noise_suites
-          ctest --test-dir cpp/core/build-noise --output-on-failure --no-tests=error -L '^noise$'
+          cmake --build cpp/core/build-noise --parallel "$BUILD_JOBS" --target "${targets[@]}"
+          ctest --test-dir cpp/core/build-noise --output-on-failure --no-tests=error -L "$labels"
+          # The verifier's per-handshake latency line, for the record (the suite prints it on success).
+          [ "$cwt" = OFF ] || ctest --test-dir cpp/core/build-noise -R '^cwt_verifier$' -V | grep -F '[INFO]'
       - name: core + udp + noise alone, from the installed package (#3253, #3254)
         # The install carries the backend this build named as libtracer/platform/crypto.hpp, which
         # security_noise.hpp includes, and exports `libtracer::noise` with its crypto library. The
@@ -2613,7 +2621,7 @@ jobs:
         timeout-minutes: 8
         run: |
           mapfile -t files < <(find cpp/core/include cpp/core/src cpp/core/tests cpp/core/examples cpp/links cpp/platform \
-            backends cpp/tests/packaging -name '*.hpp' -o -name '*.cpp')
+            cpp/policies backends cpp/tests/packaging -name '*.hpp' -o -name '*.cpp')
           clang-format --dry-run --Werror "${files[@]}"
       - name: Clean this job's workspace off the host runner
         # LAST, on every outcome (#2343): deletes this job's checkout, build trees, sibling

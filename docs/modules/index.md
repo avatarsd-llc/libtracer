@@ -78,6 +78,7 @@ Each module has its own page in the sidebar, grouped by layer:
   [platform](platform.md) (the seam contract, the blocks and `LIBTRACER_PLATFORM`),
   [security & ACL](security-acl.md) (typed entries and the policy seam),
   [security & Noise](security-noise.md) (the Noise link and its compile-time crypto backend),
+  [CWT verifier](cwt-verifier.md) (an optional verifier policy: CWT/COSE_Sign1 under Ed25519),
   [instrumentation](instrumentation.md) (the optional reachability counters)
 
 ## The dispatcher module boundary
@@ -160,6 +161,7 @@ path — addressing <path>
 graph — vertices & dispatch <graph>
 security & ACL — access control <security-acl>
 security & Noise — the Noise link and its crypto <security-noise>
+CWT verifier — an optional verifier policy <cwt-verifier>
 fwd-router — FWD routing and the /net plane <fwd-router>
 transport — the wire <transport>
 connection config — the SPEC config keys <connection-config>

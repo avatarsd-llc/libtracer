@@ -112,6 +112,7 @@ jobs:
         cpp/integrations/esp-idf/tests/host/**
         cpp/links/**
         cpp/platform/**
+        cpp/policies/**
         docs/**
         index.md
         rust/examples/fwd_read_stats.rs

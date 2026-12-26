@@ -117,8 +117,9 @@ WORKFLOWS_REL = ".github/workflows"
 CORE_PROJECT = "cpp/core"
 # Module folders outside cpp/core that the core project's configure adds whole (#3252): their
 # CMakeLists, sources, headers and tests are all its inputs, so each is a root like cpp/core,
-# not a list of the files one configure happens to name.
-CORE_MODULE_DIRS = ("cpp/links", "cpp/platform")
+# not a list of the files one configure happens to name. cpp/policies holds optional policy
+# modules (#1995) that a default configure leaves off, so only this entry names them.
+CORE_MODULE_DIRS = ("cpp/links", "cpp/platform", "cpp/policies")
 CONFIGURE_ARGS = ["-DBUILD_TESTING=ON"]
 
 # Every generated note line carries MARKER, which is how `--apply` recognises its own
