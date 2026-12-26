@@ -151,6 +151,10 @@ CORE_DECLARED = {
     # tsan (fence=membarrier) compiles this seccomp launcher with `cc` and runs its second
     # ctest pass under it, so the qsbr fenced fallback runs on Linux (#2121).
     "tools/refuse_membarrier.c": "membarrier-refusing launcher built by tsan (fence=membarrier)",
+    # The sanitizer and TSan legs split their suite into shards with this planner, and
+    # ci-paths runs its unit test.
+    "tools/ctest_shard.py": "ctest shard planner run by the sharded sanitizer and TSan legs",
+    "tools/tests/test_ctest_shard.py": "the planner's unit test, run by ci-paths",
 }
 
 
