@@ -717,6 +717,8 @@ class egress_t {
      * frames waiting with nobody armed. The release path costs no load of its own: the mark is
      * cleared by the instruction that let the role go, and read from its result.
      * @note Driving thread only, outside the role.
+     * @note If the release path is touched again, fold this mark's re-claim into its existing
+     *       lane re-check (drain_owned) rather than adding a branch beside it.
      */
     [[nodiscard]] static bool waiter_arms(egress_peer_t& p) noexcept {
         std::uint8_t r = p.role_.load(std::memory_order_seq_cst);
