@@ -560,6 +560,9 @@ graph_t::graph_t(mem::block_source_t& src, graph_hooks_t hooks)
     // Readers enter their frame bracket with a plain store from here on where the process may
     // use `membarrier` (qsbr.hpp §qsbr_asym); elsewhere this is `false` and changes nothing.
     (void)detail_qsbr::asym_ready();
+    // Likewise the ACL gate's pin (#3281, edge_pin.hpp `kGateAsym`): from here on it announces
+    // with a plain store, and a rebuild pays one `membarrier` per displaced merge instead.
+    detail_ep::register_gate_asym();
     // Slot 0 is the structural root (RFC-0024 §6.4): the index is seeded here so it stays
     // allocation-ordered from the first vertex_t this graph owns. The root is not a
     // registrable address, so no bound path ever names slot 0 — it is in the vector because
