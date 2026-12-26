@@ -1,8 +1,18 @@
 # Access control is authorization over a pluggable subject-token; ACL-lists and capabilities are one model, not rivals
 
-<!-- status: accepted -->
+<!-- status: accepted; superseded-in-part-by: ADR-0045 -->
 
 Status: accepted
+
+> **Erratum (2026-12-25): the v1 token is not `origin_peer_id`; superseded on that point by
+> [ADR-0045](0045-in-graph-authentication-per-hop-ed25519-tofu-noise.md) Decision 5.** The decision
+> below stands: authorization over a pluggable subject token. Its example token does not. No v1
+> frame carries a peer id ([reference/07](../reference/07-host-embedding.md) §The peer-id surface
+> is specified but unrealised). The receiving host derives the subject from the link or session a
+> frame arrived on, the per-peer subject the link supplies or else the inbound link name, and a
+> `FWD` carries its last hop's subject, never its originator's. Read "`origin_peer_id`" below as
+> that per-hop subject. The text is left as written; the correction is recorded in
+> [RFC-0004](../spec/rfcs/0004-remote-operation-addressing.md) §Erratum 2026-12-25.
 
 The protocol reserves an `ACL` type code (`0x0A`) and a `PermissionDenied` status, but L4 implements neither — access control is greenfield. Two pressures force a decision now: in-band vertex creation ([ADR-0017](0017-in-band-vertex-creation-controller-orchestration.md)) is defined as *"ACL-gated,"* and the orchestration use case needs **third-party binding** (an orchestrator that is neither producer nor consumer grants a consumer the right to subscribe a producer). This ADR pins the access model and, crucially, the relationship between the ACL-list and capability approaches that initially looked like rivals.
 

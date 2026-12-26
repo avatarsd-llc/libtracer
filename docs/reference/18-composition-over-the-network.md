@@ -232,12 +232,16 @@ layer them above libtracer if a deployment needs them
 ### 5. The link is in the call path
 
 A local operation cannot fail because of a wire. A composed one can, in ways with no local
-analogue: an op on a dormant `DIAL` link triggers a dial and waits for one bounded connect
-attempt before serving or answering `link-down`; an op on a down or reconnecting link fails
-fast; a `DIAL` socket is refcount-gated and closes when nothing is bound through it, while the
-connection *vertex* persists ([13](13-network-formation.md) §link liveness). Whether a link is
-up is itself a readable, `await`-able, subscribable value on the connection vertex — the graph
-answers the question with the same three verbs it answers everything else with.
+analogue. An op on a `DIAL` link that is not `up` never waits: on a `dormant`, `dialing` or
+`reconnecting` link it fails at once with `link-down` and its frame is a counted drop, and on a
+`dormant` link it also starts one dial attempt
+([RFC-0014](../spec/rfcs/0014-creator-endpoint-connection-lifecycle-and-link-liveness.md)
+Amendment 5, §4.2). A caller that needs its frame delivered awaits `up` on the connection vertex,
+on a deadline its application owns, and sends after it. A `DIAL` socket is refcount-gated and
+closes when nothing is bound through it, while the connection *vertex* persists
+([13](13-network-formation.md) §link liveness). Whether a link is up is itself a readable,
+`await`-able, subscribable value on the connection vertex — the graph answers the question with
+the same three verbs it answers everything else with.
 
 ### 6. Alias forms exist only across links
 
@@ -313,8 +317,9 @@ deployment:
   its terminus: the deadline is the requester's (RFC-0004 Amendment 3). The terminus parks a
   waiter and answers on the next change, and enforces no `await_timeout`.
 
-**What recovery is.** A `DIAL` link with a standing binding re-dials with `backoff` and has no
-give-up bound and no terminal-failure state; a consumer distinguishes "transiently retrying"
+**What recovery is.** A `DIAL` link with a standing binding re-dials with `backoff`, timed by the
+application's `now` (RFC-0014 §Erratum 2026-11-03), and has no give-up bound and no
+terminal-failure state; a consumer distinguishes "transiently retrying"
 from "unreachable" by applying its **own** display threshold to the propagated `reconnecting`
 state ([13](13-network-formation.md) §link liveness). There is **no automatic graph-state
 merge**: last-write-wins by timestamp is the stated conflict policy, and a lower-timestamp
@@ -328,10 +333,16 @@ The link-departure eviction is implemented and wired onto every connection-orien
 RFC-0009 §D.5. The **liveness engine** driving `link_state_t` transitions automatically
 (RFC-0014 §4 S5, `tr::net::self_heal_link_t`,
 [#492](https://github.com/avatarsd-llc/libtracer/issues/492)) runs for kinds registered
-`self_heal_dial`, consuming `backoff` and `connect_timeout` — which since
+`self_heal_dial` — which since
 [#1548](https://github.com/avatarsd-llc/libtracer/issues/1548) is every built-in
-point-to-point DIAL kind (`udp`, `tcp`, `ws`). Elsewhere — provided links, LISTEN links, bus
-kinds — the value is still set by the caller. Of the connection-config keys,
+point-to-point DIAL kind (`udp`, `tcp`, `ws`). It owns no thread, arms no timer and reads no
+clock. A loss under a standing binding starts one attempt at once. After that, `backoff` spaces
+the attempts and `connect_timeout` bounds a dial in flight, both compared against the `now` the
+application passes to the node's one clock seam, `transport_vertex_t::sweep`
+([#2304](https://github.com/avatarsd-llc/libtracer/issues/2304)). An application that never
+calls the seam gets a retry on the link's next op or acquire, and none otherwise. No op waits
+on either key. Elsewhere — provided links, LISTEN links, bus kinds — the value is still set by
+the caller. Of the connection-config keys,
 `keepalive` is accepted and ignored
 ([13](13-network-formation.md), [connection-config module page](../modules/connection-config.md)).
 So the recovery *semantics* above are specified and the *automation* of them is partly not yet
