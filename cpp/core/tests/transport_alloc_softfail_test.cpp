@@ -260,12 +260,25 @@ std::size_t count_allocs(F&& op) {
     return t_allocs;
 }
 
-/** @brief Sweep injection points 1..@p n and report how many ESCAPED. */
+/**
+ * @brief Sweep injection points 1..@p n and report how many ESCAPED; @p refused, when given,
+ *        is raised once per send whose refusal FIRED.
+ *
+ * A refusal fires when the send reaches its k-th allocation. One that makes fewer, because it
+ * found the peer idle where the count was taken with the peer busy, is not refused and goes
+ * whole, so a row that asserts the drops (#3080) asserts them on the sends counted here.
+ */
 template <class F>
-std::size_t escape_sweep(std::size_t n, F&& op) {
+std::size_t escape_sweep(std::size_t n, F&& op, std::size_t* refused = nullptr) {
     std::size_t escaped = 0;
+    std::size_t fired = 0;
     for (std::size_t k = 1; k <= n; ++k)
-        if (escapes_at(k, op)) ++escaped;
+        if (escapes_at(k, [&] {
+                op();
+                fired += t_allocs >= k ? 1U : 0U;
+            }))
+            ++escaped;
+    if (refused != nullptr) *refused += fired;
     return escaped;
 }
 
@@ -407,7 +420,8 @@ bool raw_handshake(int cfd) {
  * broadcasts over. (The peer's routable `p<slot>~<gen>` name is stamped at accept regardless of the
  * server's `peer_named` setting, so this works on a default server too.)
  */
-[[nodiscard]] bool wait_for_peers(const tr::net::ws_server_transport_t& server, std::size_t want,
+template <class Server>
+[[nodiscard]] bool wait_for_peers(const Server& server, std::size_t want,
                                   std::chrono::milliseconds budget) {
     const auto deadline = std::chrono::steady_clock::now() + budget;
     while (std::chrono::steady_clock::now() < deadline) {
@@ -451,6 +465,27 @@ constexpr std::size_t kWideSpans = 24;
 
 /** @brief The wire size of a `kWideSpans`-byte server frame: a 2-byte header (len < 126). */
 constexpr std::size_t kWideFrameBytes = kWideSpans + 2;
+
+/**
+ * @brief Read @p frames wide server frames off @p cfd; true when that is exactly what came:
+ *        each a whole `kWideSpans`-byte frame, back to back, with nothing between them.
+ *
+ * The wire half of a "dropped" row (#3080), with no silence window to wait out: the row ends
+ * on an unrefused send, and a TCP stream keeps the order, so a refused frame torn onto the
+ * wire would sit ahead of the last whole one and misframe what follows it.
+ */
+[[nodiscard]] bool whole_wide_frames(int cfd, std::size_t frames) {
+    const std::size_t want = frames * kWideFrameBytes;
+    std::vector<std::byte> got =
+        read_until(cfd, [want](const std::vector<std::byte>& b) { return b.size() >= want; }, 2s);
+    bool whole = got.size() == want;
+    for (std::size_t off = 0; whole && off < want; off += kWideFrameBytes) {
+        const auto dec = ws::decode_frame(std::span<std::byte>(got).subspan(off));
+        whole = dec.has_value() && dec->second == kWideFrameBytes &&
+                dec->first.payload.size() == kWideSpans;
+    }
+    return whole;
+}
 
 /** @brief A gather of @p n one-byte spans over @p storage — a deliberately wide iov. */
 std::vector<std::span<const std::byte>> wide_gather(const std::vector<std::byte>& storage,
@@ -529,25 +564,27 @@ void test_ws_server_send_iov_overflow_drops() {
     check(baseline.size() == kWideFrameBytes, "the unrefused baseline frame arrived whole");
 
     // EVERY injection point on the send path, not just the first.
-    const std::size_t escaped = escape_sweep(n_allocs, send_wide);
+    const std::uint64_t shed = server.drop_stats().dropped_tx;
+    std::size_t refused = 0;
+    const std::size_t escaped = escape_sweep(n_allocs, send_wide, &refused);
     check(escaped == 0, "no allocation failure escapes send(iov) at any injection point");
+    check(refused >= 1, "the sweep refused at least one send");
 
     // The probe_fail_hook_t::hook seam iov_table_t::acquire honours reaches the same drop leg.
     {
         const hook_guard_t hook([](std::size_t) noexcept { return false; });
         send_wide();
     }
-    const auto nothing =
-        read_until(cfd, [](const std::vector<std::byte>& b) { return !b.empty(); }, 300ms);
-    check(nothing.empty(), "every refused frame was DROPPED, not truncated onto the wire");
+    ++refused;
+    check(server.drop_stats().dropped_tx == shed + refused,
+          "every refused frame was DROPPED, and counted");
 
-    // ... and the node is still live: the next send, unrefused, arrives whole.
+    // ... and the node is still live: the next send, unrefused, arrives whole, right behind
+    // the sends the sweep did not refuse, with no torn frame ahead of it.
+    // Sent since the baseline: the sweep's n_allocs, the hook's one and this one.
     send_wide();
-    auto got = read_until(
-        cfd, [](const std::vector<std::byte>& b) { return b.size() >= kWideFrameBytes; }, 2s);
-    const auto dec = ws::decode_frame(got);
-    check(dec.has_value() && dec->first.payload.size() == kWideSpans,
-          "the node is LIVE: the next gather arrives whole");
+    check(whole_wide_frames(cfd, n_allocs + 2 - refused),
+          "the node is LIVE: the next gather arrives whole, and nothing torn came before it");
     ::close(cfd);
 }
 
@@ -613,18 +650,18 @@ void test_ws_peer_endpoint_send_iov_overflow_drops() {
         cfd, [](const std::vector<std::byte>& b) { return b.size() >= kWideFrameBytes; }, 2s);
     check(baseline.size() == kWideFrameBytes, "the unrefused baseline frame arrived whole");
 
-    const std::size_t escaped = escape_sweep(n_allocs, send_wide);
+    const std::uint64_t shed = peer->drop_stats().dropped_tx;
+    std::size_t refused = 0;
+    const std::size_t escaped = escape_sweep(n_allocs, send_wide, &refused);
     check(escaped == 0, "no allocation failure escapes the directed send(iov)");
-    const auto nothing =
-        read_until(cfd, [](const std::vector<std::byte>& b) { return !b.empty(); }, 300ms);
-    check(nothing.empty(), "every refused directed frame was DROPPED");
+    check(refused >= 1, "the sweep refused at least one directed send");
+    check(peer->drop_stats().dropped_tx == shed + refused,
+          "every refused directed frame was DROPPED, and counted");
 
+    // Sent since the baseline: the sweep's n_allocs and this one.
     send_wide();
-    auto got = read_until(
-        cfd, [](const std::vector<std::byte>& b) { return b.size() >= kWideFrameBytes; }, 2s);
-    const auto dec = ws::decode_frame(got);
-    check(dec.has_value() && dec->first.payload.size() == kWideSpans,
-          "the node is LIVE: the next directed gather arrives whole");
+    check(whole_wide_frames(cfd, n_allocs + 1 - refused),
+          "the node is LIVE: the next directed gather arrives whole, nothing torn before it");
     ::close(cfd);
 }
 
@@ -668,22 +705,24 @@ void test_ws_client_send_drops_then_recovers() {
     check(n_allocs == 1,
           "a cold send makes exactly ONE refusable allocation (no unguardable second step)");
 
-    // EVERY injection point, each on a client whose tx_buf_ is still COLD.
+    // EVERY injection point, each on a client whose tx_buf_ is still COLD. The drop is the
+    // client's own count, taken on the sending thread, so no window waits for an arrival.
     for (std::size_t k = 1; k <= n_allocs; ++k) {
         tr::net::ws_client_transport_t client("127.0.0.1", server.local_port(), kRawWs);
         client.start_receiving();
         check(client.ok() && tr::testing::wait_until_up(client), "ws client handshaken");
+        const std::uint64_t shed = client.drop_stats().dropped_tx;
         const bool escaped = escapes_at(k, [&] { client.send(payload); });
         check(!escaped, "send with the frame-buffer growth refused does not throw");
+        check(client.drop_stats().dropped_tx == shed + 1, "the refused frame was DROPPED, counted");
     }
-    std::this_thread::sleep_for(150ms);
-    check(at_server.n() == 1, "every refused frame was DROPPED (only the baseline arrived)");
 
     tr::net::ws_client_transport_t client("127.0.0.1", server.local_port(), kRawWs);
     client.start_receiving();
     check(client.ok() && tr::testing::wait_until_up(client), "ws client handshaken");
     client.send(payload);
     check(at_server.wait_for(2, 2s), "the node is LIVE: the next send arrives");
+    check(at_server.n() == 2, "and it is the only one after the baseline");
     check(at_server.bytes() == payload, "and its bytes are intact");
 }
 
@@ -718,14 +757,20 @@ void test_tcp_send_iov_overflow_drops() {
     check(n_allocs >= 1, "the wide gather really does reach the overflow store");
     check(at_listener.wait_for(1, 2s), "the unrefused baseline record arrived");
 
-    const std::size_t escaped = escape_sweep(n_allocs, send_wide);
+    const std::uint64_t shed = dialer.drop_stats().dropped_tx;
+    std::size_t refused = 0;
+    const std::size_t escaped = escape_sweep(n_allocs, send_wide, &refused);
     check(escaped == 0, "no allocation failure escapes tcp send(iov)");
-    std::this_thread::sleep_for(200ms);
-    check(at_listener.n() == 1, "every refused record was DROPPED, not truncated");
+    check(refused >= 1, "the sweep refused at least one send");
+    check(dialer.drop_stats().dropped_tx == shed + refused,
+          "every refused record was DROPPED, and counted");
 
+    // The stream keeps the order: a torn record ahead of this one would misframe it.
+    const std::size_t want = 1 + (n_allocs - refused) + 1;
     send_wide();
-    check(at_listener.wait_for(2, 2s), "the node is LIVE: the next record arrives");
-    check(at_listener.bytes().size() == kWideSpans, "and it is the whole gather");
+    check(at_listener.wait_for(want, 2s), "the node is LIVE: the next record arrives");
+    check(at_listener.n() == want && at_listener.bytes().size() == kWideSpans,
+          "and it is the whole gather, with nothing torn before it");
 }
 
 /**
@@ -747,7 +792,7 @@ void test_tcp_server_broadcast_scratch_drops() {
     check(peer.ok(), "peer connected");
     peer.set_receiver(peer_rx);
     peer.start_receiving();
-    std::this_thread::sleep_for(150ms);  // let the accept complete
+    check(wait_for_peers(server, 1, 2s), "the server registered the peer as open");
 
     const std::vector<std::byte> storage(kWideSpans, std::byte{0x22});
     const auto iov = wide_gather(storage, kWideSpans);
@@ -757,13 +802,18 @@ void test_tcp_server_broadcast_scratch_drops() {
     check(n_allocs == 1, "ONE store allocation: the record table (no per-peer scratch, #932)");
     check(at_peer.wait_for(1, 2s), "the unrefused baseline broadcast arrived");
 
-    const std::size_t escaped = escape_sweep(n_allocs, send_wide);
+    const std::uint64_t shed = server.drop_stats().dropped_tx;
+    std::size_t refused = 0;
+    const std::size_t escaped = escape_sweep(n_allocs, send_wide, &refused);
     check(escaped == 0, "no allocation failure escapes the tcp broadcast");
-    std::this_thread::sleep_for(200ms);
-    check(at_peer.n() == 1, "every refused broadcast was DROPPED");
+    check(server.drop_stats().dropped_tx == shed + refused,
+          "every refused broadcast was DROPPED, and counted");
 
+    const std::size_t want = 1 + (n_allocs - refused) + 1;
     send_wide();
-    check(at_peer.wait_for(2, 2s), "the node is LIVE: the next broadcast arrives");
+    check(at_peer.wait_for(want, 2s), "the node is LIVE: the next broadcast arrives");
+    check(at_peer.n() == want && at_peer.bytes().size() == kWideSpans,
+          "and it is the whole gather, with nothing torn before it");
 }
 
 // ---------------------------------------------------------------------------
@@ -838,14 +888,18 @@ void test_udp_send_iov_overflow_drops() {
     check(n_allocs >= 1, "the wide gather really does reach the overflow store");
     check(at_b.wait_for(1, 2s), "the unrefused baseline datagram arrived");
 
-    const std::size_t escaped = escape_sweep(n_allocs, send_wide);
+    const std::uint64_t shed = a.drop_stats().dropped_tx;
+    std::size_t refused = 0;
+    const std::size_t escaped = escape_sweep(n_allocs, send_wide, &refused);
     check(escaped == 0, "no allocation failure escapes udp send(iov)");
-    std::this_thread::sleep_for(200ms);
-    check(at_b.n() == 1, "every refused datagram was DROPPED, not truncated");
+    check(refused >= 1, "the sweep refused at least one send");
+    check(a.drop_stats().dropped_tx == shed + refused,
+          "every refused datagram was DROPPED, and counted");
 
+    const std::size_t want = 1 + (n_allocs - refused) + 1;
     send_wide();
-    check(at_b.wait_for(2, 2s), "the node is LIVE: the next datagram arrives");
-    check(at_b.bytes().size() == kWideSpans, "and it is the whole gather");
+    check(at_b.wait_for(want, 2s), "the node is LIVE: the next datagram arrives");
+    check(at_b.n() == want && at_b.bytes().size() == kWideSpans, "and it is the whole gather");
 }
 
 // ---------------------------------------------------------------------------
@@ -972,9 +1026,16 @@ void test_tcp_send_iov_uses_injected_egress_source() {
 
     tight_egress_t tight;
     dialer.set_egress_source(tight.store);
+    const std::uint64_t shed = dialer.drop_stats().dropped_tx;
     check(count_allocs(send_wide) == 0, "a refused injected store draws NOTHING from the heap");
-    std::this_thread::sleep_for(200ms);
-    check(at_listener.n() == 2, "and the record was DROPPED, not truncated onto the stream");
+    check(dialer.drop_stats().dropped_tx == shed + 1, "and the record was DROPPED, and counted");
+
+    // The stream keeps the order: a torn record ahead of the next one would misframe it.
+    dialer.set_egress_source(tr::mem::heap_source());
+    send_wide();
+    check(at_listener.wait_for(3, 2s) && at_listener.n() == 3 &&
+              at_listener.bytes().size() == kWideSpans,
+          "the next record arrives whole: nothing was truncated onto the stream");
 }
 
 /** @brief tcp's multi-peer broadcast record, and its directed facade's `owner_->` spelling. */
@@ -990,7 +1051,7 @@ void test_tcp_server_iov_uses_injected_egress_source() {
     check(peer.ok(), "peer connected");
     peer.set_receiver(peer_rx);
     peer.start_receiving();
-    std::this_thread::sleep_for(150ms);  // let the accept complete
+    check(wait_for_peers(server, 1, 2s), "the server registered the peer as open");
 
     const std::vector<std::byte> storage(kWideSpans, std::byte{0x73});
     const auto iov = wide_gather(storage, kWideSpans);
@@ -1045,9 +1106,9 @@ void test_udp_send_iov_uses_injected_egress_source() {
 
     tight_egress_t tight;
     a.set_egress_source(tight.store);
+    const std::uint64_t shed = a.drop_stats().dropped_tx;
     check(count_allocs(send_wide) == 0, "a refused injected store draws NOTHING from the heap");
-    std::this_thread::sleep_for(200ms);
-    check(at_b.n() == 2, "and the datagram was DROPPED");
+    check(a.drop_stats().dropped_tx == shed + 1, "and the datagram was DROPPED, and counted");
 }
 
 /** @brief ws's broadcast gather, and its directed facade's `owner_->` spelling. */
@@ -1098,11 +1159,16 @@ void test_ws_server_iov_uses_injected_egress_source() {
     // A store too small to serve it bounds BOTH senders on this link.
     tight_egress_t tight;
     server.set_egress_source(tight.store);
+    const std::uint64_t shed = server.drop_stats().dropped_tx;
     check(count_allocs(send_wide) == 0, "a refused injected store draws NOTHING from the heap");
     send_directed();
-    const auto nothing =
-        read_until(cfd, [](const std::vector<std::byte>& v) { return !v.empty(); }, 300ms);
-    check(nothing.empty(), "and both refused frames were DROPPED, never truncated");
+    check(server.drop_stats().dropped_tx == shed + 2, "and both refused frames were DROPPED");
+
+    // The next frame, from a store that serves it, is the first whole one on the wire: a
+    // refused frame truncated onto it would sit ahead and misframe it.
+    server.set_egress_source(tr::mem::heap_source());
+    send_directed();
+    check(whole_wide_frames(cfd, 1), "and neither was truncated onto the wire");
     ::close(cfd);
 }
 
@@ -1163,10 +1229,10 @@ void test_ws_client_frame_uses_injected_egress_source() {
                                                {.memory = {.io = &tight.store}});
         check(!bounded.ok(), "a store that cannot hold the Upgrade request refuses the dial");
         bounded.start_receiving();
+        const std::uint64_t shed = bounded.drop_stats().dropped_tx;
         check(count_allocs([&] { bounded.send(payload); }) == 0,
               "a refused injected store draws NOTHING from the heap");
-        std::this_thread::sleep_for(150ms);
-        check(at_server.n() == 2, "and the refused frame was DROPPED (no third arrival)");
+        check(bounded.drop_stats().dropped_tx == shed + 1, "and the refused frame was DROPPED");
     }
 }
 
