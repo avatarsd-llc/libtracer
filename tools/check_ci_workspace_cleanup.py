@@ -252,8 +252,8 @@ def parse_workflow(text: str) -> dict:
 
     A folded block scalar (`>` / `>-`) of plain lines at one indent is read as those
     lines joined by spaces, as YAML folds them. Anything else it cannot read as a plain
-    scalar (a literal block `|`, a nested mapping like `with:`) is recorded as the
-    sentinel `None` rather than guessed at. For the
+    scalar (a literal block `|`, a nested mapping other than a block `with:`, a flow
+    mapping `with: {…}`) is recorded as the sentinel `None` rather than guessed at. For the
     canonical cleanup step — three plain scalars — that loses nothing, and a job that
     writes it some other way is drift the gate SHOULD name.
     """
@@ -352,7 +352,9 @@ def parse_workflow(text: str) -> dict:
                 nested[child_key] = _scalar(child_rest)
             step[key] = " ".join(folded) if folded else (nested if nested else None)
             continue
-        step[key] = _scalar(rest)
+        # `with:` is a mapping, never a scalar: a flow mapping on one line is not read,
+        # so it records the sentinel rather than its raw text posing as a value.
+        step[key] = None if key == "with" else _scalar(rest)
 
     return jobs
 
