@@ -369,7 +369,11 @@ struct sub_event_t {
      * caller's own. It differs from @ref link when the edge delivers over another link than
      * the one the op arrived on (a subscribe whose target descends a mount). EMPTY for an edge
      * with no session: one the owner made locally, which a peer's `[N]` clear can still
-     * remove.
+     * remove. A field-write edge no link carried is charged its caller (#943), and reports it.
+     *
+     * @note No `REMOVED` fires per edge when a link goes down (ADR-0076): the departure is
+     *       reported once, as the admission hook's `END` for the session. An app that keys a
+     *       per-session edge count by this field drops that session's whole count on its `END`.
      */
     std::string_view session;
     /** @brief The `:subscribers[]` slot index the event concerns (RFC-0009 §D.2 stable). */
