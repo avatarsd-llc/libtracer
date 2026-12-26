@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import ctest_shard  # noqa: E402
 
 B = "/b"
-BY_PATH = {f"{B}/tests/{n}": n for n in ("a_test", "b_test", "c_test", "fix_test", "big_test")}
+BY_PATH = {n: {n} for n in ("a_test", "b_test", "c_test", "fix_test", "big_test")}
 COST = {"a_test": 1, "b_test": 1, "c_test": 1, "fix_test": 1, "big_test": 9, "lib": 30}
 
 
