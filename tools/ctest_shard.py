@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -65,6 +66,26 @@ def executables(build: Path) -> tuple[dict[str, str], dict[str, int]]:
             for a in t.get("artifacts", []):
                 by_path.setdefault(Path(a["path"]).name, set()).add(t["name"])
     return by_path, cost
+
+
+_ARG = re.compile(r'\[(=*)\[(.*?)\]\1\]|"((?:[^"\\]|\\.)*)"|([^\s()]+)', re.S)
+
+
+def testfile_commands(build: Path) -> dict[str, list[str]]:
+    """Each test's command as configure wrote it into the CTestTestfile.cmake tree.
+
+    `ctest --show-only=json-v1` resolves a command only once its executable exists, so
+    before the build it lists most tests with no command at all (the second CI run: 333
+    of 334). The test files carry the full path from configure on."""
+    out: dict[str, list[str]] = {}
+    for f in build.rglob("CTestTestfile.cmake"):
+        text = f.read_text(errors="replace")
+        for m in re.finditer(r"^\s*add_test\((.*?)\)\s*$", text, re.M | re.S):
+            args = [a.group(2) if a.group(2) is not None else a.group(3) if a.group(3) is not None else a.group(4)
+                    for a in _ARG.finditer(m.group(1))]
+            if len(args) >= 2 and args[0] not in out:
+                out[args[0]] = args[1:]
+    return out
 
 
 def strings(value) -> list[str]:
@@ -187,6 +208,10 @@ def main(argv: list[str]) -> int:
     listing = subprocess.run(["ctest", "--test-dir", str(build), "--show-only=json-v1"],
                              check=True, capture_output=True, text=True).stdout
     tests = json.loads(listing)["tests"]
+    from_files = testfile_commands(build)
+    for t in tests:
+        if not t.get("command"):
+            t["command"] = from_files.get(t["name"], [])
     if not tests:
         print("ctest lists no tests; nothing to shard", file=sys.stderr)
         return 1

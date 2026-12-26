@@ -78,6 +78,22 @@ class Shard(unittest.TestCase):
         with self.assertRaises(SystemExit):
             ctest_shard.check(names, [(["a", "b"], []), (["b", "c"], [])])
 
+    def test_testfile_commands_are_read_before_the_build(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "tests").mkdir()
+            (root / "CTestTestfile.cmake").write_text('subdirs("tests")\n')
+            (root / "tests" / "CTestTestfile.cmake").write_text(
+                'add_test([=[byteorder]=] "/b/tests/byteorder_test")\n'
+                'set_tests_properties([=[byteorder]=] PROPERTIES  TIMEOUT "120")\n'
+                'add_test([=[trip]=] "/usr/bin/cmake" "--build" "/b" "--target" "x y")\n'
+                'add_test(old_style "/b/tests/old_test" "arg")\n')
+            got = ctest_shard.testfile_commands(root)
+        self.assertEqual(got["byteorder"], ["/b/tests/byteorder_test"])
+        self.assertEqual(got["trip"], ["/usr/bin/cmake", "--build", "/b", "--target", "x y"])
+        self.assertEqual(got["old_style"], ["/b/tests/old_test", "arg"])
+
     def test_regex_matches_exactly(self):
         rx = re.compile(ctest_shard.regex(["a", "x.y", "c+"]))
         self.assertTrue(rx.match("x.y") and rx.match("c+") and rx.match("a"))
