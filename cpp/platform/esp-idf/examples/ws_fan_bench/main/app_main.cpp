@@ -48,6 +48,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <thread>
 #include <vector>
 
 #include "esp_err.h"
@@ -256,6 +257,12 @@ extern "C" void app_main() {
         std::printf("ws_fan_bench: the WebSocket server did not start\n");
         return;
     }
+    // The #3396 acceptance layout: the wait module on a thread of its own (pthread default
+    // priority 5), and app_main's task (priority 1) publishing, as the first board run stalled.
+    static std::thread wait_task{[] {
+        while (wait.run_once(1000)) {
+        }
+    }};
     const tr::graph::vertex_handle_t strip =
         graph.register_vertex(tr::graph::path_t("/strip"), tr::graph::role_t::STORED_VALUE);
 
@@ -280,10 +287,6 @@ extern "C" void app_main() {
             std::int64_t now = t0;
             for (; now - t0 < kPhaseUs; now = esp_timer_get_time()) {
                 (void)graph.write(strip, v);
-                // One task publishes and drives the wait module (ADR-0087 §3): the sockets are
-                // serviced between writes, so the publisher never holds a session's writer
-                // role while the module's driver runs (see README, "One task").
-                (void)wait.run_once(0);
                 ++writes;
                 heap_min = std::min(heap_min, heap_caps_get_free_size(MALLOC_CAP_DEFAULT));
                 held_peak = std::max(held_peak, lwip_held());
