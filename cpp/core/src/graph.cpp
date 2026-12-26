@@ -3711,11 +3711,16 @@ result_t<subscription_t> graph_t::admit_subscriber(vertex_t* v, subscriber_t s,
 std::string_view graph_t::edge_session(const remote_ptr_t& remote, std::span<char> scratch) const {
     // The session's NAME, asked of the link object (#1941): the edge stores its link as a
     // pair, and only the session seam still keys by name. An edge no link carried has its
-    // caller as its session (#943), and a local edge has none.
-    const auto name = link_name_.get();
-    if (!remote) return {};
-    return remote->link.valid() && name.fn != nullptr ? name.fn(name.ctx, remote->link, scratch)
-                                                      : remote->caller();
+    // caller as its session (#943), and a local edge has none. A build without the session seam
+    // charges no session at all, so it names none.
+    if constexpr (!kSessionAdmission) {
+        return {};
+    } else {
+        const auto name = link_name_.get();
+        if (!remote) return {};
+        return remote->link.valid() && name.fn != nullptr ? name.fn(name.ctx, remote->link, scratch)
+                                                          : remote->caller();
+    }
 }
 
 void graph_t::release_admission(const remote_ptr_t& remote, const vertex_t* v) const {
@@ -3792,8 +3797,8 @@ void graph_t::notify_subscription(sub_event_t::kind_t kind, const vertex_t* v,
     mem::bump_source_t frame(scratch, *tables_);
     mem::bytes_t producer(frame);
     (void)try_build_key(v, producer);
-    // The edge's session, named as its RELEASE names it: only here, past the early-outs, so an
-    // app with no observer holds no name buffer on the subscribe or clear path.
+    // The edge's session, named as its RELEASE names it. The buffer is declared here, past the
+    // early-outs; whether the frame reserves it only on this path is the compiler's choice.
     std::array<char, net::kPeerNameChars> name{};
     const std::string_view session = edge_session(edge, name);
     observer.fn(observer.ctx, sub_event_t{.kind = kind,
