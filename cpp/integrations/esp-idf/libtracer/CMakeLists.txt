@@ -569,6 +569,8 @@ idf_component_register(
         "${LIBTRACER_ROOT}/links/ws/include"
         "${LIBTRACER_ROOT}/links/can/include"
         "${LIBTRACER_ROOT}/links/noise/include"
+        # The CWT verifier policy module (#1995), header-only, over the Noise crypto backend.
+        "${LIBTRACER_ROOT}/policies/cwt/include"
         # The seams core and links/common include (#3253), until this component is the esp-idf
         # platform: the std block's sync (std_sync_t, the lock templates; a chip binds its own
         # policy in the generated fragment above), the FreeRTOS block's thread_id, and the

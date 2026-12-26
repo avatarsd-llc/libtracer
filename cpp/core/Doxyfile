@@ -73,6 +73,8 @@ INPUT                  = cpp/core/include/libtracer/core/config.hpp \
                          cpp/links/noise/include/libtracer/noise/transport_noise.hpp \
                          cpp/links/noise/include/libtracer/noise/identity_key.hpp \
                          cpp/links/noise/include/libtracer/noise/verifier.hpp \
+                         cpp/policies/cwt/include/libtracer/cwt/cwt_verifier.hpp \
+                         cpp/links/noise/include/libtracer/noise/ed25519.hpp \
                          cpp/core/include/libtracer/core/status.hpp \
                          cpp/core/include/libtracer/core/error.hpp \
                          cpp/core/include/libtracer/core/tlv.hpp \

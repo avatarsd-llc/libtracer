@@ -57,6 +57,19 @@ struct sodium_crypto_t {
                                   in.size()) == 0;
     }
 
+    /**
+     * @brief libsodium's Ed25519 verify (RFC 8032). Call it through `noise::ed25519_verify`,
+     *        which applies the shared acceptance policy first (`libtracer/noise/ed25519.hpp`).
+     */
+    [[nodiscard]] static bool ed25519_verify(const key32_t& public_key,
+                                             std::span<const std::byte> message,
+                                             std::span<const std::byte, 64> signature) {
+        return crypto_sign_verify_detached(
+                   reinterpret_cast<const unsigned char*>(signature.data()),
+                   reinterpret_cast<const unsigned char*>(message.data()), message.size(),
+                   reinterpret_cast<const unsigned char*>(public_key.data())) == 0;
+    }
+
     /** @brief Noise HKDF over @ref hash, through the shared stack HMAC. */
     [[nodiscard]] static bool hkdf(const key32_t& ck, std::span<const std::byte> ikm,
                                    std::span<std::byte> out) {
