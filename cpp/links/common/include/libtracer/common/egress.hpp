@@ -112,6 +112,18 @@ struct egress_flush_hook_t {
     static inline void (*hook)() noexcept = nullptr;
 };
 
+/**
+ * @brief Test seam: called by a writer-role holder after it asked for writability and before
+ *        it lets the role go, so a test can put the waiter's disarm between the two (#3396).
+ *
+ * Consulted only when the build binds `%tr::graph::default_config_t::kFaultInjection`, as
+ * @ref egress_open_close_hook_t::hook is.
+ */
+struct egress_release_hook_t {
+    /** @brief The armed hook, or null when no test has armed it. */
+    static inline void (*hook)() noexcept = nullptr;
+};
+
 }  // namespace tr::detail
 
 namespace tr::net {
@@ -1036,6 +1048,7 @@ class egress_t {
             // above, and left the request to this holder: a held frame then takes a fresh turn
             // in a role claimed again, which asks again. A claim that fails leaves it to the
             // new holder, whose claim came after the waiter's disarm, and so does its arm.
+            ::tr::detail::fire_fault_hook<::tr::detail::egress_release_hook_t>();
             const std::uint8_t was =
                 p.role_.fetch_and(egress_peer_t::kLetGo, std::memory_order_seq_cst);
             if ((was & egress_peer_t::kClosed) != 0) {

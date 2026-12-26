@@ -324,6 +324,19 @@ int park_hook() noexcept {
     return g_park.fail_with;
 }
 
+thread_local bool t_park_release = false; /**< @brief This thread's next role release parks. */
+
+/** @brief The role-release seam: on a thread that asks, park after the holder asked for
+ *         writability and before it lets the role go (`egress_release_hook_t`, #3396). */
+void park_release_hook() noexcept {
+    if (!t_park_release) return;
+    t_park_release = false;
+    std::unique_lock lock(g_park.m);
+    g_park.parked = true;
+    g_park.cv.notify_all();
+    g_park.cv.wait(lock, [] { return g_park.released; });
+}
+
 /** @brief Park the calling thread's next write; @p fail_with is what it fails with. */
 void arm_park(int fail_with) {
     const std::lock_guard lock(g_park.m);
@@ -646,14 +659,17 @@ void held_role_write_does_not_spin_case() {
 /**
  * @brief #3396: frames queued while another thread holds the writer role go out once it lets
  *        go, with no later send. Driven to states, on a wait module the test drives itself, so
- *        a pass is an event: a frame held with write interest armed; a holder parked inside
- *        its write; the socket drained, and the driver's pass on it, which finds the role held
- *        and leaves the request to the holder; frames queued behind the holder. Released, the
- *        holder's write finds the socket full (`EAGAIN`, injected), asks for writability and
- *        finds the driver's mark as it lets the role go. Then the client reads every frame
- *        not shed, and a sentinel behind them; a lost wake-up leaves them waiting with nobody
- *        asking for the socket. No step waits for a quiet window: each reads to a count.
+ *        a pass is an event. A frame is held for a full socket with write interest armed. A
+ *        sender takes the role, finds the socket still full, asks for writability, and parks
+ *        before it lets the role go (`egress_release_hook_t`): its arm has landed. The client
+ *        drains the socket, and the driver's pass on it finds the role held, disarms and
+ *        leaves the request to the holder, AFTER that arm. Frames queue behind the holder. Then
+ *        the holder lets the role go, finds the driver's mark and asks again. Without that
+ *        handoff the frames wait with write interest off and nobody asking for the socket.
  *
+ * Every frame not shed must then arrive with no send at all. Only after that does one short
+ * sentinel go out behind them, and the client reads to it: a frame sent twice would be counted
+ * ahead of it. No step waits for a quiet window; each reads to a count under a failure bound.
  * The CI focused leg repeats it alone (`ws_reply_backpressure_held_role`), under TSan too.
  */
 void held_role_strands_nothing_case() {
@@ -670,18 +686,21 @@ void held_role_strands_nothing_case() {
     std::uint64_t shed0 = 0;
     const std::size_t filled = fill_until_shed(server, reply, shed0);
     check(filled != 0, "the session's socket is full and a frame is held for it");
-    arm_park(EAGAIN);  // released, the parked write finds the socket full
-    // Passes counted from before the holder: the socket becomes writable only by the client's
-    // reads, so the driver's pass on it lands once the client drains, with the role held, unless
-    // the kernel freed room on its own first (a pass before or after the park, never none).
-    const std::uint64_t p0 = passes.load();
+    arm_park(0);
     std::size_t parked_sent = 0;
-    std::thread holder = park_a_sender(server, reply, parked_sent);
-    check(await_parked(), "another thread holds the session's writer role");
-    // The client reads until the driver has had its pass: the socket drains, and the parked
-    // holder writes nothing meanwhile.
+    std::thread holder([&] {
+        t_park_release = true;  // a send that found the role taken reaches no release: again
+        do {
+            server.send(reply);
+            ++parked_sent;
+        } while (t_park_release);
+    });
+    check(await_parked(), "a sender asked for writability and still holds the role");
+    // The client reads until the driver has had its pass on the writable socket, with the role
+    // held: it disarms after the holder's arm and leaves the request to the holder.
     std::vector<std::byte> in;
-    const auto deadline = std::chrono::steady_clock::now() + 10s;
+    const std::uint64_t p0 = passes.load();
+    auto deadline = std::chrono::steady_clock::now() + 10s;
     while (passes.load() == p0 && std::chrono::steady_clock::now() < deadline)
         (void)read_some(fd, in);
     check(passes.load() != p0, "the driver had its pass on the writable socket");
@@ -691,17 +710,20 @@ void held_role_strands_nothing_case() {
     holder.join();
     const std::size_t want =
         (filled + parked_sent + kQueued - (server.drop_stats().dropped_tx - shed0)) * kReplyWire;
-    // Then one short sentinel frame behind them, in the same lane: the client reads until it
-    // has arrived, so a frame sent twice would be counted ahead of it, with no quiet window.
+    // Phase one: every frame not shed arrives with no send at all.
+    deadline = std::chrono::steady_clock::now() + 20s;
+    while (in.size() < want && std::chrono::steady_clock::now() < deadline)
+        if (!read_some(fd, in)) break;
+    std::printf("   %zu of %zu bytes; %llu passes\n", in.size(), want,
+                static_cast<unsigned long long>(passes.load()));
+    check(in.size() >= want, "every frame not shed goes out, with no later send");
+    // Phase two: a sentinel behind them, so a frame sent twice is counted ahead of it.
     const std::array<std::byte, 16> sentinel{};
     constexpr std::size_t kSentinelWire = 2 + 16;  // a 2-byte server header, then the body
     server.send(sentinel);
-    const auto bound = std::chrono::steady_clock::now() + 20s;
-    while (in.size() < want + kSentinelWire && std::chrono::steady_clock::now() < bound)
+    deadline = std::chrono::steady_clock::now() + 20s;
+    while (in.size() < want + kSentinelWire && std::chrono::steady_clock::now() < deadline)
         if (!read_some(fd, in)) break;
-    std::printf("   %zu of %zu bytes; %llu passes\n", in.size(), want + kSentinelWire,
-                static_cast<unsigned long long>(passes.load()));
-    check(in.size() >= want + kSentinelWire, "every frame not shed goes out, with no later send");
     check(in.size() == want + kSentinelWire && in[want] == std::byte{0x82} &&
               in[want + 1] == std::byte{16},
           "and none twice: the sentinel follows the last of them");
@@ -883,6 +905,7 @@ int main(int argc, char** argv) {
     std::printf("== #3154: a produced reply is never dropped silently ==\n");
     // Installed before any endpoint thread starts, and inert but for the thread that parks.
     tr::detail::write_fault_inject_hook_t::hook = &park_hook;
+    tr::detail::egress_release_hook_t::hook = &park_release_hook;
     // `--held-role`: the #3396 cases alone, for the CI leg that repeats them.
     if (argc > 1 && std::string_view(argv[1]) == "--held-role") {
         if constexpr (tr::graph::config_t::kFaultInjection) {
