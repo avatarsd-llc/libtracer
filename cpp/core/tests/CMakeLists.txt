@@ -1723,6 +1723,8 @@ if(LIBTRACER_TRANSPORT_WS)
     # #3154: a produced reply is never shed while its session lives; its close counts it.
     add_executable(ws_reply_backpressure_test ws_reply_backpressure_test.cpp)
     target_link_libraries(ws_reply_backpressure_test PRIVATE libtracer)
+    # send and sendmsg wrapped so one reply write is cut mid-frame on cue: the cut-frame close.
+    target_link_options(ws_reply_backpressure_test PRIVATE "-Wl,--wrap=send" "-Wl,--wrap=sendmsg")
     libtracer_test_warnings(ws_reply_backpressure_test)
     add_test(NAME ws_reply_backpressure COMMAND ws_reply_backpressure_test)
     add_executable(ws_session_auth_test ws_session_auth_test.cpp)
