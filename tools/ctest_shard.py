@@ -22,10 +22,12 @@ the set of TARGETS those tests execute, and the job builds only those targets.
       summary. SHARD counts from 1. COUNT 1 is the whole suite, built target by target.
 
 Every shard computes the same plan from the same configure, so the shards partition
-the suite: each test lands in exactly one, and the plan prints a digest of the whole
-test list so two shards that disagree are visible side by side. A test that names no
-built target (a ``cmake -P`` or a tripwire that builds its own target) still runs, in
-the shard the dealing gives it; if it needed something unbuilt it fails, never passes.
+the suite, and the planner refuses any plan in which a listed test is missing or dealt
+twice, or whose count differs from ``ctest -N``. It prints a digest of the whole test
+list so two shards that disagree are visible side by side. Every test that names no
+built executable goes to the CATCH-ALL, the last shard: a ``cmake`` tripwire building
+its own target needs nothing prebuilt, and any other unexplained test makes the
+catch-all build every target. No test is ever left unrun.
 """
 
 from __future__ import annotations
@@ -114,20 +116,54 @@ def plan(tests: list[dict], by_path: dict[str, str], cost: dict[str, int], shard
     groups: dict[str, list[str]] = {}
     for n in names:
         groups.setdefault(find(n), []).append(n)
+    # The CATCH-ALL is the last shard. Every group holding a test that names no built
+    # executable goes there, so no test is ever left out. A test that is itself a `cmake`
+    # call (a tripwire building its own target) needs nothing prebuilt; any other
+    # unexplained test makes the catch-all build every target.
+    commands = {t["name"]: strings(t.get("command", [])) for t in tests}
+
+    def self_building(n):
+        return bool(commands[n]) and Path(commands[n][0]).name in ("cmake", "ctest")
+
     weighted = []
+    catch_all: list[str] = []
+    build_all = False
     for members in groups.values():
         tg = set().union(*(need[m] for m in members))
+        orphans = [m for m in members if not need[m]]
+        if orphans:
+            catch_all.extend(members)
+            build_all |= any(not self_building(m) for m in orphans)
+            continue
         weighted.append((sum(cost.get(x, 1) for x in tg) + len(members), sorted(members), sorted(tg)))
     weighted.sort(key=lambda g: (-g[0], g[1][0]))
     load = [0] * count
     out = [([], set()) for _ in range(count)]
+    if catch_all:
+        out[-1][0].extend(catch_all)
+        out[-1][1].update(*(need[m] for m in catch_all))
+        load[-1] = (sum(cost.values()) if build_all else sum(cost.get(x, 1) for x in out[-1][1])) + len(catch_all)
     for w, members, tg in weighted:
         i = min(range(count), key=lambda k: (load[k], k))
         load[i] += w
         out[i][0].extend(members)
         out[i][1].update(tg)
-    mine_tests, mine_targets = out[shard - 1]
-    return sorted(mine_tests), sorted(mine_targets), load
+    shards = [(sorted(t), sorted(g)) for t, g in out]
+    check(names, shards)
+    mine_tests, mine_targets = shards[shard - 1]
+    # An empty target list makes the job build everything (core-ci passes no --target).
+    if build_all and shard == count:
+        mine_targets = []
+    return mine_tests, mine_targets, load
+
+
+def check(names: list[str], shards) -> None:
+    """Every listed test is in exactly one shard; anything else is a planner bug."""
+    dealt = [n for tests, _ in shards for n in tests]
+    if len(dealt) != len(names) or len(set(dealt)) != len(dealt) or set(dealt) != set(names):
+        raise SystemExit(f"shard plan does not partition the suite: {len(names)} tests listed, "
+                         f"{len(dealt)} dealt, {len(dealt) - len(set(dealt))} twice, "
+                         f"{len(set(names) - set(dealt))} missing")
 
 
 def regex(names: list[str]) -> str:
@@ -168,12 +204,15 @@ def main(argv: list[str]) -> int:
     print(f"suite: {len(tests)} tests (digest {digest}), {len(unmapped)} name no built executable")
     for t in unmapped[:5]:
         print(f"  unmapped: {t['name']}: {' '.join(strings(t.get('command', [])))[:200]}")
-    # A plan that maps most of the suite to nothing would build next to nothing and fail
-    # every test as Not Run; refuse it here, named, instead.
-    if len(unmapped) * 5 > len(tests):
-        print("more than a fifth of the suite names no built executable; the planner is wrong, not the suite", file=sys.stderr)
+    # The ctest -N count is the suite; json-v1 must list the same number (check() already
+    # proved the shards partition that list).
+    n_listed = subprocess.run(["ctest", "--test-dir", str(build), "-N"], check=True, capture_output=True, text=True).stdout
+    total = next((int(line.split(":")[1]) for line in n_listed.splitlines() if line.startswith("Total Tests:")), -1)
+    if total != len(tests):
+        print(f"ctest -N counts {total} tests but the plan dealt {len(tests)}", file=sys.stderr)
         return 1
-    print(f"shard {shard}/{count}: {len(mine)} tests, {len(targets)} targets; cost per shard {load}")
+    what = "every target (catch-all)" if not targets else f"{len(targets)} targets"
+    print(f"shard {shard}/{count}: {len(mine)} tests, building {what}; cost per shard {load}")
     return 0
 
 

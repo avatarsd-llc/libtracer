@@ -294,7 +294,9 @@ name: core-ci
 # tests that share an executable or a fixture together, deals the groups over the shards by
 # compile cost, and the shard builds ONLY the targets its tests run, then `ctest -R` over its
 # own test names. Every shard computes the same plan from the same configure, so the shards
-# partition the suite (each prints the suite's digest); config_binding and qsbr_epoch_wrap's
+# partition the suite (each prints the suite's digest, and a plan that loses or doubles a
+# test, or disagrees with `ctest -N`, fails); a test the planner cannot tie to an
+# executable runs in the last, catch-all shard, which then builds what it needs; config_binding and qsbr_epoch_wrap's
 # extra checks run in whichever shard holds them. Targets no test executes (the examples
 # that are compiled but not run) are not built under the sanitizers; the build-test legs
 # still build everything. Two shards of a leg run at once (max-parallel 2), which holds about
