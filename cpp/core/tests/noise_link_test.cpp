@@ -2447,9 +2447,45 @@ void reentrant_delivery_keeps_the_outer_subject() {
           "  after the inner delivery returns, the outer frame is still judged as dev-a");
 }
 
+/**
+ * @brief An unacknowledged rekey abandoned at its attempt deadline, on the application's `now`, is
+ *        a session boundary (maintainer decision 2026-12-26, #3336): the link reports down,
+ *        seals nothing more on the dropped session, and a fresh handshake brings it back up.
+ */
+void rekey_abandoned_at_its_deadline() {
+    std::printf("an unacknowledged rekey abandoned at its attempt deadline:\n");
+    mem_pair_t n;
+    n.host_b.subject = "dev-a";
+    bring_up(n);
+    int downs_a = 0;
+    (void)n.a.set_link_state_notifier(&count_down, &downs_a);
+    (void)n.a.sweep(1, 0);
+    n.a.rekey();
+    n.b.carrier().pump();  // B answers and holds the session pending
+    n.wire.drop = [](const datagram_t& d) { return d.from == 0; };  // nothing from A arrives
+    n.a.carrier().pump();  // A holds the rekey unacknowledged; its confirmation is lost
+    check(n.a.link_up() && downs_a == 0, "  (setup: an unacknowledged rekey, link up)");
+    (void)n.a.sweep(1 + 1000, 0);  // the attempt deadline of mem_config()
+    check(!n.a.link_up() && downs_a == 1,
+          "  at the attempt deadline the initiator drops its session: link down, one edge");
+    const std::size_t before = n.wire.log.size();
+    n.wire.drop = nullptr;
+    n.a.send(std::span<const std::byte>(value_frame("after")));
+    check(n.wire.log.size() == before + 1 && type_of(n.wire, before) != 0x04 &&
+              type_of(n.wire, before) != 0x05,
+          "  a send seals nothing on the dropped session: it starts a fresh handshake");
+    n.settle();
+    const std::size_t delivered = n.sink_b.frames.size();
+    n.a.send(std::span<const std::byte>(value_frame("fresh")));
+    n.settle();
+    check(n.a.state() == link_state_t::UP && n.sink_b.frames.size() == delivered + 1,
+          "  the fresh handshake brings the link up and delivers on the new session");
+}
+
 int main() {
     first_contact_request_reply();
     abandoned_rekey_is_a_boundary();
+    rekey_abandoned_at_its_deadline();
     subject_captured_with_the_frame();
     reentrant_delivery_keeps_the_outer_subject();
     first_contact_then_link_up();
