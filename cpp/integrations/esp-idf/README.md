@@ -84,7 +84,8 @@ Line references below are to ESP-IDF v6.0.3, the release line the `esp-idf` work
 
 - `LIBTRACER_SEND_BY_REF_MIN` selects the frames sent by reference. Such a frame is built once as one whole wire frame, the WebSocket header (or the TCP length prefix) and the payload, in the link's egress block. Server frames are unmasked, so every session's frame is the same bytes. Each session hands that one contiguous span to `tcp_write` without `TCP_WRITE_FLAG_COPY`: no session copies a header or the payload.
 - `tcp_sent` releases the block references in byte order as each peer acknowledges. The block lives until the last session's acknowledgement.
-- `LIBTRACER_LWIP_PIN_CAP_BYTES` (default 2048) and `LIBTRACER_LWIP_PIN_ENTRIES` (default 4) cap what one session keeps pinned. A frame that would pass the cap is skipped for that session alone, and counted.
+- A frame larger than lwIP's free send buffer is written by reference in pieces as the window frees. A frame is never refused for its size: a session's byte bound is lwIP's own send buffer and queue length, and `ERR_MEM` is the backpressure.
+- `LIBTRACER_LWIP_PINS` (default 4) counts the frames one session holds pinned (ruling of 2026-12-25 on #3353). With every pin held, a new frame is skipped for that session alone and counted as dropped.
 - An application's graceful close keeps the pins until they are acknowledged or lwIP's error callback frees them, and counts the bytes pinned at the close. A failure teardown aborts the pcb and releases everything at once.
 - A build that sets the policy with `LWIP_NETIF_TX_SINGLE_PBUF=1` fails to compile.
 
