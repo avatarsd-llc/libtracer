@@ -552,6 +552,8 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR
         add_subdirectory(${LIBTRACER_BLOCKS_DIR}/lwip-sockets/tests
                          ${CMAKE_CURRENT_BINARY_DIR}/lwip_sockets_tests)
         add_subdirectory(${LIBTRACER_BLOCKS_DIR}/lwip-unix/tests ${CMAKE_CURRENT_BINARY_DIR}/lwip_unix_tests)
+        # The lwip-raw block's TCP write (#3353), on lwIP's own TCP.
+        add_subdirectory(${LIBTRACER_BLOCKS_DIR}/lwip-raw/tests ${CMAKE_CURRENT_BINARY_DIR}/lwip_raw_tests)
         # The suites of other folders that run on lwIP's sockets there (the core-ci job
         # build-test-lwip-unix); every other test of this build keeps the C library's.
         libtracer_lwip_unix_executable(seam_contract_test thread_id_test wait_module_test
@@ -564,8 +566,6 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR
         add_subdirectory(${LIBTRACER_PLATFORM_ROOT}/esp-idf/twai/tests
                          ${CMAKE_CURRENT_BINARY_DIR}/esp_idf_twai_tests)
     endif()
-    # The lwip-raw block's TCP write (#3353), over a fake raw TCP API: host-only, no lwIP.
-    add_subdirectory(${LIBTRACER_BLOCKS_DIR}/lwip-raw/tests ${CMAKE_CURRENT_BINARY_DIR}/lwip_raw_tests)
 endif()
 
 # M3: the in-process pub/sub example (the P0 node end to end). Built by default

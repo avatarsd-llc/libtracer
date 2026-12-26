@@ -48,6 +48,19 @@
  * them. A failure teardown (link down, departure, a refused or revoked peer) aborts the pcb,
  * which frees its segments at once, and releases every pin. Nothing is released early.
  *
+ * **Neither close call is refused.** In lwIP 2.2, `tcp_close` and `tcp_shutdown` never refuse
+ * an open record's pcb, so no close path here aborts on a refusal; what fails is what lwIP can
+ * fail, its error callback (an RST, or its own retransmission timeout), and the link's own
+ * teardown. `tcp_close` (`tcp_close_ext` in esp-lwip) reaches `tcp_close_shutdown_fin`, which
+ * answers a FIN it cannot queue (`ERR_MEM`) by setting `TF_CLOSEPEND` and returning `ERR_OK`,
+ * and lwIP sends the FIN later from `tcp_tmr`. `tcp_shutdown(pcb, 0, 1)` takes the same path
+ * and returns `ERR_CONN` only outside `SYN_RCVD`, `ESTABLISHED` and `CLOSE_WAIT`, or for a
+ * listener; an open record's pcb is in one of those three, since an RST frees the pcb through
+ * the error callback first. Checked in `src/core/tcp.c` of lwIP `STABLE-2_2_0_RELEASE` and
+ * `STABLE-2_2_1_RELEASE` (`tcp_close_shutdown_fin`, `tcp_shutdown`) and of esp-lwip
+ * `fd432e4e`, the commit ESP-IDF v6.0 pins and #3258's host build fetches (`tcp_close_ext`,
+ * `tcp_close_shutdown_fin`, `tcp_shutdown`); the version check below holds the build to that.
+ *
  * **What the block's wiring (#2149) must hold.**
  * - Every byte the pcb ever sends goes through @ref tcp_send_t::write , from the record's
  *   construction at accept: the release count follows lwIP's acknowledged bytes, so a byte
@@ -72,6 +85,7 @@
  */
 #pragma once
 
+#include <lwip/init.h>
 #include <lwip/opt.h>
 #include <lwip/tcp.h>
 
@@ -88,6 +102,11 @@
 #error \
     "LIBTRACER_SEND_BY_REF_MIN needs LWIP_NETIF_TX_SINGLE_PBUF=0: with it set, tcp_write copies every payload, so nothing goes by reference (#3353)"
 #endif
+
+static_assert(LWIP_VERSION_MAJOR == 2 && LWIP_VERSION_MINOR == 2,
+              "tcp_send.hpp relies on lwIP 2.2's tcp_close and tcp_shutdown never refusing an "
+              "open pcb (checked on 2.2.0, 2.2.1 and esp-lwip fd432e4e): re-check both before "
+              "widening this to another lwIP version");
 
 #ifndef LIBTRACER_LWIP_PINS
 /** @brief The default count of frames one session holds pinned (#3353). */
@@ -281,11 +300,10 @@ class tcp_send_t {
     }
 
     /** @brief `tcp_sent`: the peer acknowledged @p len bytes. A closing session whose last
-     *         pin is released hands its pcb to lwIP, which never fails in the states a closing
-     *         pcb is in when acknowledgements arrive, so this never aborts. */
+     *         pin is released hands its pcb to lwIP; this never aborts. */
     void on_sent(u16_t len) noexcept {
         ledger_.on_sent(len);
-        if (closing_ && ledger_.empty()) (void)finish();
+        if (closing_ && ledger_.empty()) finish();
     }
 
     /** @brief `tcp_err`: lwIP freed the pcb and its segments, so every pin goes. */
@@ -298,18 +316,19 @@ class tcp_send_t {
     /**
      * @brief The application's graceful close: with nothing pinned, the pcb goes to lwIP now;
      *        otherwise the send side is shut and the pins stay until the peer acknowledges
-     *        them or lwIP's error callback frees them. A close lwIP cannot start aborts.
+     *        them or lwIP's error callback frees them. lwIP refuses neither call (see the
+     *        file's note).
      */
     void close() noexcept {
         if (pcb_ == nullptr || closing_) return;
         if (ledger_.empty()) {
-            if (finish() != ERR_OK) abort();
+            finish();
             return;
         }
         ledger_.note_close();
         tcp_recv(pcb_, nullptr);  // lwIP's own sink takes what still arrives
-        closing_ = tcp_shutdown(pcb_, 0, 1) == ERR_OK;
-        if (!closing_) abort();  // no FIN could be queued: the close cannot be graceful
+        (void)tcp_shutdown(pcb_, 0, 1);
+        closing_ = true;
     }
 
     /** @brief A failure teardown: abort the pcb, which frees its segments, then release every
@@ -339,14 +358,11 @@ class tcp_send_t {
         tcp_recv(pcb_, nullptr);
     }
 
-    /** @brief Hand the pcb, which references none of the record's pins, to lwIP to close;
-     *         on a refusal the pcb stays the record's, to abort. */
-    err_t finish() noexcept {
+    /** @brief Hand the pcb, which references none of the record's pins, to lwIP to close. */
+    void finish() noexcept {
         detach();
-        const err_t e = tcp_close(pcb_);
-        if (e == ERR_OK) pcb_ = nullptr;
+        (void)tcp_close(std::exchange(pcb_, nullptr));
         closing_ = false;
-        return e;
     }
 
     tcp_pcb* pcb_;                  /**< @brief The connection, or null when lwIP's. */
