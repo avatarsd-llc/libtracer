@@ -1536,6 +1536,22 @@ if(LIBTRACER_NET_PLANE AND LIBTRACER_TRANSPORT_UDP)
     endif()
 endif()
 
+# #3350 — the concept page's byte-by-byte frames, generated from the library: every batching
+# variant through real graph nodes and routers, the WebSocket and TCP links' own writes
+# (send and sendmsg wrapped to record them), and Noise under the RFC-0033 Appendix A keys.
+# Each variant's producer is copied from the test's own source into the include, so the test
+# fails when a frame or a snippet drifts from the checked-in include, and prints the fresh text.
+if(LIBTRACER_NET_PLANE AND LIBTRACER_TRANSPORT_WS AND LIBTRACER_TRANSPORT_TCP
+   AND TARGET libtracer_noise)
+    add_executable(frame_unfold_test frame_unfold_test.cpp)
+    target_link_libraries(frame_unfold_test PRIVATE libtracer libtracer_noise)
+    target_link_options(frame_unfold_test PRIVATE "-Wl,--wrap=send" "-Wl,--wrap=sendmsg")
+    libtracer_test_warnings(frame_unfold_test)
+    add_test(NAME frame_unfold COMMAND frame_unfold_test
+             ${CMAKE_CURRENT_SOURCE_DIR}/../../../docs/concepts/more-per-send/_frames.md
+             ${CMAKE_CURRENT_SOURCE_DIR}/frame_unfold_test.cpp)
+endif()
+
 if(LIBTRACER_TRANSPORT_TCP AND LIBTRACER_TRANSPORT_UDP)
     # #2147 — the wait module's conformance suite and the links on it, run against BOTH
     # adapters (ADR-0071's two-implementations rule): the build's own, and the lwIP adapter in
