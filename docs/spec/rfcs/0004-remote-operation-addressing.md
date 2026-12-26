@@ -224,6 +224,10 @@ A `FWD` is gated **twice**, by the existing ACL machinery ([ADR-0018](../../adr/
 
 No new ACL machinery; `FWD` is subject to the same subject-token model as a local field-write.
 
+> **Erratum (2026-12-25), below:** no frame carries an `origin_peer_id`. Each gate judges the
+> subject its own host derives for the link the frame arrived on, so gate 1 judges the caller's
+> subject on that hop and gate 2 judges the previous hop's link, never the originator.
+
 ### G. Type-code budget
 
 `FWD=0x0F` and `FIELD=0x10` consume two of the sixteen `0x0F`–`0x1F` v1 fast-track slots ([reference/05](../../reference/05-protocol-tlvs.md)). Both are structured (`opt.PL=1`), each declaring its own purpose — no generic container is introduced.
@@ -272,6 +276,9 @@ Add to `conformance/vectors/v1/`, so the 3-core machine (C++/TS/Rust) validates 
 
 1. **`await_timeout` cap** — *resolved by Amendment 3*: the deadline is the requester's, the terminus is not required to enforce one, so no default or cap is normative.
 2. **Forward-right delegation** — does an intermediate hop forward under the *original* `origin_peer_id` (end-to-end identity) or re-originate as itself at each hop? (Affects §F's first ACL check; leaning end-to-end identity preserved, each hop authorizes by it — note `src` already records the per-hop forwarder chain.)
+   > **Erratum (2026-12-25), below:** resolved against end-to-end identity. A hop forwards as its
+   > own link: [ADR-0045](../../adr/0045-in-graph-authentication-per-hop-ed25519-tofu-noise.md)
+   > Decision 5 settled it per hop, and `src` is a return address, not an identity.
 3. **`src` exposure / privacy** — the accumulated return route reveals the topology to the destination (and the full source route to the consumer — usually desirable as provenance). Is a redacted/opaque-segment mode ever needed for an untrusted intermediate, or is per-hop ACL sufficient?
 4. **Stream-tag interop** — each transport defines its own request↔reply matching tag; do we want a *recommended* (non-normative) tag shape so independent transport implementations converge?
 
@@ -690,3 +697,56 @@ the requester seeded as the last segment of its `src` (§9). The implementation 
 [#1946](https://github.com/avatarsd-llc/libtracer/issues/1946). Until #1946 lands, this erratum
 governs the `REPLY` the reference core emits. Neither form adds a wire field: the token is a `src`
 segment in both.
+
+## Erratum (2026-12-25): §F — the forward gate judges the hop's own subject, never an `origin_peer_id`
+
+Follows the maintainer ruling of 2026-12-25 on
+[#2296](https://github.com/avatarsd-llc/libtracer/issues/2296) (per-hop subjects; a mount
+narrows). The normative annex [reference/05](../../reference/05-protocol-tlvs.md) carried the
+same stale subject and is corrected in the same change.
+
+**What the text said.** §F: each intermediate transport vertex's `:acl` authorizes "may this
+`origin_peer_id` forward *through* me". Open question 2 asked whether a hop forwards under the
+original `origin_peer_id` and leaned towards end-to-end identity. reference/05 §`0x0A` said "v1
+uses the transport-authenticated `origin_peer_id`" as the subject token. Read together, one
+originator identity travels the route and is judged at every gate.
+
+**What the behaviour is.** No v1 frame carries a peer id: `0x0D` ROUTER, the only frame that
+would have carried `origin_peer_id`, is a reserved codepoint no sender may emit
+([reference/07](../../reference/07-host-embedding.md) §The peer-id surface is specified but
+unrealised). Each host derives the subject from the link or session a frame arrived on: the
+per-peer subject the link supplies, else the inbound link name (`subject_for`,
+`cpp/core/include/libtracer/core/op_resolve.hpp`). Gate 1 is `fwd_router_t::door_allows`
+(`cpp/core/src/fwd_router.cpp`), evaluated at the connection vertex of the mount the descent
+reached, for the name of the link or session the frame arrived on and the operation's right (`READ` for `READ` and `AWAIT`,
+`WRITE` for `WRITE`). Gate 2 runs at the target's host for the subject that host derives for its
+own inbound link, which is the previous hop's link and never the originator.
+[ADR-0045](../../adr/0045-in-graph-authentication-per-hop-ed25519-tofu-noise.md) Decision 5 states
+the rule: "A FWD arriving over an authenticated link carries that link's subject, full stop."
+
+So a mount **narrows**: an operation through it passes the mounting host's per-mount gate for the
+caller and the mounted host's gate for the mounting host's link, with no intersection computed
+anywhere. The mounting host's gate is per mount and per right, never per vertex of the mounted
+host, because it never resolves the residual it forwards. reference/05 now says so in §`0x0A`,
+beside the subject-token text.
+
+**Which change made them diverge.** §F was written on 2026-06-28, before the subject was
+designed. ADR-0045 (accepted 2026-07-03) settled identity per hop and rejected end-to-end identity
+across `FWD` hops. [ADR-0040](../../adr/0040-net-plane-is-explicit-source-routed-only.md) retired
+the ROUTER envelope that carried `origin_peer_id`. The forward gate in the reference core has
+judged the inbound link's name since it landed; neither §F nor reference/05 was updated.
+
+**Why this is an erratum and not an amendment.** No frame type, field, code, right or grammar
+changes, and no conforming implementation emits or refuses a different frame. The two gates of §F
+stand as written; only the subject each one judges is named correctly.
+
+**The correction.** §F and Open question 2 each carry a blockquote pointing here. reference/05
+§`0x0A` names the per-hop subject in place of `origin_peer_id` and gains the paragraph "A mount
+narrows". [ADR-0018](../../adr/0018-access-control-authorization-pluggable-subject-token.md), which
+named `origin_peer_id` as the v1 token, carries a dated erratum note.
+
+**Scope.** Which subject the forward gate derives on a link that supplies a per-peer subject is
+[#3347](https://github.com/avatarsd-llc/libtracer/issues/3347)'s: the reference core's gate 1 still
+judges the inbound link name where its terminus judges the per-peer subject, and the maintainer
+ruling of 2026-12-25 on #2296 makes both judge the same subject. This erratum does not depend on
+that fix: before and after it, each gate judges a subject of its own hop.
