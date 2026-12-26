@@ -5,17 +5,29 @@
 
 /**
  * @file
- * @brief ONE CONCEPT: a Noise link (RFC-0033) carries one request and its reply inside an
- *        NNpsk0 session over UDP, with every seam the application's own.
+ * @brief ONE CONCEPT: a Noise link (reference/23, RFC-0038) carries one request and its reply
+ *        between two devices, first after an XXpsk3 first contact and then after an IKpsk2
+ *        link-up, with every seam the application's own.
  *
  * Two links in one image talk over 127.0.0.1: a DIAL link (the initiator) and a LISTEN link
- * (the responder), each over its own `udp_transport_t`. The DIAL side sends one request; the
- * LISTEN side echoes it as the reply. The request is the session's confirmation and the reply
- * its acknowledgement, so the initiator reports `UP` after two round trips (reference/23 §4).
+ * (the responder), each over its own `udp_transport_t`, each with its own node key. The DIAL
+ * side holds no key for its peer yet, so its first handshake is an XXpsk3 first contact. Its
+ * verifier records the responder's static key, and the application then hands that key to the
+ * link (`peer_key`), so its next handshake after the session ends is an IKpsk2 link-up. The
+ * responder echoes the request as the reply; the initiator confirms each new session at once and
+ * reports `UP` when the responder's first message on it arrives (reference/23 §4).
  *
- * The library holds no key, no entropy and no clock. The application gives it:
- *  - the key store (`resolve_psk`), here one compiled-in PSK. A real node keeps it in its own
- *    secure storage;
+ * The library holds no key, no entropy, no clock and no peer store. The application gives it:
+ *  - the key store (`psk`), here one compiled-in fleet PSK and its MAC key, held by the
+ *    application at a stable address. A real node keeps it in its own secure storage;
+ *  - the node key (`node_key`): a device installs its `:identity` ed25519 key with
+ *    `install_ed25519(seed, public_key)`. This example has no ed25519 signer, so each end
+ *    installs a bare X25519 key drawn from PSA's random source;
+ *  - the peer key for an IKpsk2 link-up (`peer_key`), here what the first contact recorded;
+ *  - the verifier policy (`verify`): here it accepts every key and names the peer by the first
+ *    bytes of it, which is no access control at all. A real policy checks the credential and
+ *    its own peer list (RFC-0038 §6.9), and the library ships none;
+ *  - the link list `revoke` walks (`link_list`);
  *  - the random source (`ephemeral`), here PSA's, which ESP-IDF backs with the hardware RNG;
  *  - the initiator counter (`next_counter`), here a `boot_counter_t`. A real node raises and
  *    persists the boot number once per boot (in NVS, for example) before its first attempt;
@@ -35,6 +47,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <optional>
 #include <span>
 #include <string_view>
 #include <vector>
@@ -59,16 +72,49 @@ constexpr std::array<std::uint8_t, 32> kExamplePsk = {
     0x6e, 0x6f, 0x69, 0x73, 0x65, 0x2d, 0x6c, 0x69, 0x6e, 0x6b, 0x2d, 0x65, 0x78, 0x61, 0x6d, 0x70,
     0x6c, 0x65, 0x2d, 0x6b, 0x65, 0x79, 0x2d, 0x30, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38};
 
-/** @brief The application's seams (`noise::link_host`). */
+/** @brief The application's seams (`noise::link_host`) for one end. */
 struct app_host_t {
-    noise::boot_counter_t counter{.boot = 1}; /**< @brief Boot 1: a real node persists it. */
+    noise::boot_counter_t counter{.boot = 1};       /**< @brief Boot 1: a real node persists it. */
+    noise::node_key_t<noise::default_crypto_t> key; /**< @brief This end's static key. */
+    noise::link_list_t links;                       /**< @brief The list `revoke` walks. */
+    noise::psk_t psk_store{};                       /**< @brief The key store's one entry. */
+    noise::key32_t seen{};                          /**< @brief The last key `verify` accepted. */
+    bool know_peer = false; /**< @brief The application has handed the link @ref seen. */
 
-    /** @brief The key store: one PSK, under one name. */
-    bool resolve_psk(std::string_view ref, noise::key32_t& out) {
-        if (ref != "example-psk") return false;
-        std::memcpy(out.data(), kExamplePsk.data(), out.size());
+    /** @brief Install a fresh X25519 static key from PSA's random source. */
+    bool install() {
+        noise::key32_t priv{};
+        const bool ok = ephemeral(priv) && key.install_x25519(priv);
+        noise::wipe(priv);
+        return ok;
+    }
+    /** @brief The key store: one PSK, named `example-psk`, and its MAC key, at a stable address. */
+    const noise::psk_t* psk(std::string_view ref) {
+        noise::key32_t k{};
+        std::memcpy(k.data(), kExamplePsk.data(), k.size());
+        const bool ok = ref == "example-psk" && psk_store.set<noise::default_crypto_t>(k);
+        noise::wipe(k);
+        return ok ? &psk_store : nullptr;
+    }
+    /** @brief This end's static key. */
+    const noise::node_key_t<noise::default_crypto_t>& node_key() const { return key; }
+    /** @brief The peer's key, once the application decided to keep it: IKpsk2 from then on. */
+    bool peer_key(std::uint64_t, noise::key32_t& out) {
+        if (!know_peer) return false;
+        out = seen;
         return true;
     }
+    /** @brief The example policy: accept, record the key, name the peer by its first bytes. */
+    std::optional<noise::subject_t> verify(const noise::key32_t& remote,
+                                           std::span<const std::byte>) {
+        seen = remote;
+        char name[12];
+        std::snprintf(name, sizeof(name), "peer-%02x%02x%02x", std::to_integer<unsigned>(remote[0]),
+                      std::to_integer<unsigned>(remote[1]), std::to_integer<unsigned>(remote[2]));
+        return noise::subject_t::of(name);
+    }
+    /** @brief The list `revoke` walks. */
+    noise::link_list_t& link_list() { return links; }
     /** @brief A fresh ephemeral private key from PSA's random source. */
     bool ephemeral(noise::key32_t& out) {
         return psa_generate_random(reinterpret_cast<std::uint8_t*>(out.data()), out.size()) ==
@@ -91,7 +137,7 @@ std::uint64_t now_ns() {
                                           .count());
 }
 
-/** @brief The links' config: retries from 20 ms up to 200 ms, a 2 s attempt. */
+/** @brief The links' config: retries from 20 ms up to 200 ms, a 2 s attempt and handshake. */
 tr::net::noise_config_t noise_config() {
     return tr::net::noise_config_t{.psk_ref = "example-psk",
                                    .retry = 20'000'000,
@@ -149,8 +195,9 @@ extern "C" void app_main(void) {
     // The node's wait module: this task drives it in `drive`, between the links' sweeps.
     tr::net::wait_module_t wait;
 
-    // What a link's session state costs: a Noise link draws one block from `memory.state` (the
-    // net sub-pool by default) beyond what its UDP carrier draws. The block is sized by role.
+    // What a link's state costs: a Noise link draws one block from `memory.state` (the net
+    // sub-pool by default) beyond what its UDP carrier draws, and one more per handshake, which
+    // it returns when the session is promoted.
     std::size_t carrier_bytes = 0;
     {
         const std::size_t before = pool.stats().in_use;
@@ -159,6 +206,7 @@ extern "C" void app_main(void) {
     }
     app_host_t host_a;
     app_host_t host_b;
+    check(host_a.install() && host_b.install(), "each end installs its node key");
     std::size_t before = pool.stats().in_use;
     link_t b(tr::net::conn_role_t::LISTEN, host_b, noise_config(), std::uint16_t{0},
              std::string_view{}, std::uint16_t{0}, udp_config(wait));
@@ -170,38 +218,54 @@ extern "C" void app_main(void) {
     check(a.ok() && b.ok(), "both links came up: PSK resolved, state drawn, carriers bound");
     // The link object holds its UDP carrier, so the carrier is counted once, inside it.
     std::printf(
-        "per link: %zu B object (%zu B of it the UDP carrier); session state %zu B on "
-        "DIAL, %zu B on LISTEN\n",
+        "per link: %zu B object (%zu B of it the UDP carrier); state at rest %zu B on DIAL, "
+        "%zu B on LISTEN\n",
         sizeof(link_t), sizeof(tr::net::udp_transport_t), dial_bytes, listen_bytes);
 
     // The responder echoes each frame back as the reply; the initiator records it.
     auto echo = [&b](std::span<const std::byte> frame) { b.send(frame); };
     b.set_receiver(echo);
-    std::atomic<bool> replied{false};
-    auto on_reply = [&replied](std::span<const std::byte>) { replied.store(true); };
+    std::atomic<int> replies{0};
+    auto on_reply = [&replies](std::span<const std::byte>) { replies.fetch_add(1); };
     a.set_receiver(on_reply);
-
-    (void)a.sweep(now_ns(), 0);  // deadlines count from the last `now` a link was given
-    (void)b.sweep(now_ns(), 0);
-    const std::uint64_t t0 = now_ns();
-    a.dial();
-    check(drive(wait, a, b, [&a] { return a.link_up(); }),
-          "the initiator holds a session after one round trip");
-    const std::uint64_t t1 = now_ns();
-    std::printf("handshake, both ends in this image: %llu us\n",
-                static_cast<unsigned long long>((t1 - t0) / 1000));
-    check(a.state() == tr::net::link_state_t::DIALING, "not UP yet: the session is unacknowledged");
 
     std::vector<std::byte> request;
     const std::string_view text = "hello over Noise";
     tr::wire::emit_tlv(request, tr::wire::type_t::VALUE, tr::wire::opt_t{},
                        std::as_bytes(std::span(text)));
-    a.send(request);  // the confirmation
-    check(drive(wait, a, b, [&replied] { return replied.load(); }),
-          "the reply arrives (the acknowledgement)");
-    check(a.state() == tr::net::link_state_t::UP, "the initiator is UP after two round trips");
+
+    // One session: dial, a request on the unacknowledged session, the reply, UP.
+    const auto one_session = [&](const char* pattern) {
+        (void)a.sweep(now_ns(), 0);  // deadlines count from the last `now` a link was given
+        (void)b.sweep(now_ns(), 0);
+        const int want = replies.load() + 1;
+        const std::uint64_t t0 = now_ns();
+        a.dial();
+        const bool held = drive(wait, a, b, [&a] { return a.link_up(); });
+        const std::uint64_t t1 = now_ns();
+        std::printf("%s handshake, both ends in this image: %llu us\n", pattern,
+                    static_cast<unsigned long long>((t1 - t0) / 1000));
+        a.send(request);
+        const bool replied = drive(wait, a, b, [&] { return replies.load() == want; });
+        return held && replied && a.state() == tr::net::link_state_t::UP;
+    };
+
+    check(one_session("XXpsk3"), "a first contact: the reply arrives and the initiator is UP");
+    check(a.remote_static() == host_b.key.public_key(),
+          "the session is bound to the responder's static key, which the verifier recorded");
+
+    // The application keeps the key the first contact proved. To show a link-up it then ends
+    // the session through `revoke` on its own list (a policy calls it for a key it stopped
+    // trusting), which holds the dialer refused, and releases it: the next handshake is IKpsk2.
+    host_a.know_peer = true;
+    host_a.links.revoke(host_b.key.public_key());
+    check(a.held_refused() && a.state() == tr::net::link_state_t::DORMANT,
+          "revoke ends the session and holds the dialer refused");
+    a.release_refused();
+    check(one_session("IKpsk2"), "a link-up with the stored key: the reply arrives, UP again");
     check(b.count(noise::counter_t::HANDSHAKE_FAILED) == 0 &&
-              b.count(noise::counter_t::DECRYPT_FAILED) == 0,
+              b.count(noise::counter_t::DECRYPT_FAILED) == 0 &&
+              b.count(noise::counter_t::IDENTITY_REFUSED) == 0,
           "nothing was refused");
     finish();
 }

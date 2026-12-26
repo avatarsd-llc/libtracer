@@ -1,30 +1,37 @@
 # ESP-IDF: a request and its reply over Noise
 
-A Noise link ([RFC-0033](../spec/rfcs/0033-noise-nnpsk0-datagram-link-binding.md)) carries
-frames inside a `Noise_NNpsk0_25519_ChaChaPoly_SHA256` session over UDP. This example builds two
-of them in one image, a DIAL link and a LISTEN link talking over `127.0.0.1`, and sends one
-request through them. The LISTEN side echoes it as the reply. The request is the session's
-confirmation and the reply its acknowledgement, so the initiator reports `UP` after two round
-trips.
+A Noise link ([reference/23](../reference/23-noise-link-binding.md) as
+[RFC-0038](../spec/rfcs/0038-identity-credential-and-noise-identity-patterns.md) amends it)
+carries frames inside a Noise session over UDP between two devices, each proving its own static
+key behind a fleet PSK. This example builds two links in one image, a DIAL link and a LISTEN link
+talking over `127.0.0.1`, each with its own node key. The DIAL side holds no key for its peer at
+first, so its first handshake is an XXpsk3 first contact; its verifier records the responder's
+key, the application hands that key back to the link, and the next handshake is an IKpsk2
+link-up. Each time it sends one request, which the LISTEN side echoes as the reply.
 
 ## What to notice
 
 - **One Kconfig option turns it on.** `CONFIG_LIBTRACER_NOISE_CRYPTO_PSA=y` in `sdkconfig.defaults`
-  makes the component define the PSA backend and selects the mbedTLS ciphers ESP-IDF leaves off.
+  makes the component define the PSA backend and selects the mbedTLS options ESP-IDF leaves off.
   The module is header-only, so an image without the option compiles none of it.
 - **The application sizes mbedTLS's key-slot table.** `main/psa_slots.h` is passed as
   `MBEDTLS_USER_CONFIG_FILE` from the project `CMakeLists.txt`. The rule is 6 slots per Noise
-  link, so these two links need 12, each 32 B. Without static slots the psa-crypto backend
-  (`libtracer/platform/crypto.hpp`) refuses to build.
-- **The library holds no key, no entropy and no clock.** The host type gives it the key store
-  (`resolve_psk`), the random source (`ephemeral`, PSA's, backed by the hardware RNG) and the
-  initiator counter (`next_counter`, a `noise::boot_counter_t`). The clock reaches the links as
-  the `now` passed to `sweep`. A real node keeps its PSK in its own secure storage and persists
-  the boot number once per boot before its first attempt.
-- **The session state is one block, sized by role.** Each link draws one block from its
-  `memory.state`, the net sub-pool by default. Only DIAL keeps a handshake between its two
-  messages, and only LISTEN keeps the second message for a retransmitted first, so each role's
-  block holds only its own. The example prints both sizes next to the link object's.
+  link and one per node key, so these two links and their two node keys need 14, each 32 B.
+  Without static slots the psa-crypto backend (`libtracer/platform/crypto.hpp`) refuses to build.
+- **The library holds no key, no entropy, no clock and no peer store.** The host type gives it
+  the key store (`psk`, which answers a `noise::psk_t` the application holds at a stable
+  address: the PSK and its MAC key), the node key (`node_key`), the peer key for an IKpsk2 link-up
+  (`peer_key`), the verifier policy and the link list (`verify`, `link_list`), the random source
+  (`ephemeral`, PSA's, backed by the hardware RNG) and the initiator counter (`next_counter`, a
+  `noise::boot_counter_t`). The clock reaches the links as the `now` passed to `sweep`.
+- **The node key.** A device installs its `:identity` ed25519 key with
+  `node_key_t::install_ed25519(seed, public_key)`, which puts it in X25519 form. The example has
+  no ed25519 signer, so each end installs a bare X25519 key from PSA's random source.
+- **The example policy is no access control.** Its `verify` accepts every key and names the peer
+  by the key's first bytes. A real policy checks the credential and its own peer list; the
+  library ships none, and a host without `verify` does not compile.
+- **Revoke and held refused.** To show the link-up, the example ends the first session through
+  `revoke` on its own link list, which holds the DIAL link refused until `release_refused()`.
 - **lwIP serves `127.0.0.1` only with its loopback interface**, so `sdkconfig.defaults` sets
   `CONFIG_LWIP_NETIF_LOOPBACK=y`.
 - **Board-only, named and not run:** to reach a host or a second board instead, give the DIAL link
@@ -33,28 +40,12 @@ trips.
 
 ## What it costs on an ESP32-C6
 
-Measured with ESP-IDF 6.0 (mbedTLS 4) and GCC 15.2 at `-Os`. The flash rows compare this image
-with the same two-link echo over plain UDP, with no Noise link and no PSA.
-
-| | bytes |
-| --- | --- |
-| per link: the `noise_link_t` object, its UDP carrier's 208 B included | 640 |
-| per DIAL link: the session-state block (PSK state, handshake cipher, both session slots of 48 B each, the first message, the initiator's handshake) | 352 |
-| per LISTEN link: the session-state block (the same, with the second message in place of the handshake) | 296 |
-| per image: mbedTLS's PSA key-slot table at 12 slots of 32 B (`.bss`) | 820 |
-| per image: other static RAM (`.data`, `.bss`) | 396 |
-| flash: mbedTLS's PSA crypto (X25519, ChaCha20-Poly1305, SHA-256, HKDF) | 100,291 |
-| flash: what else the image grows by in ESP-IDF's components (NVS, which PSA's key storage uses, the SHA and DMA drivers, eFuse, stdio) | 21,917 |
-| flash: the link code, the host type and the example app | 11,318 |
-
-The link object holds its UDP carrier, so the carrier is counted once, in the object row. Its
-socket and receive buffer are what the [one-link example](esp-idf-one-link.md) shows. The flash
-rows are from #2760, before the block was sized by role (#2762), which added about 200 B of code.
-The two session-state rows are after #3040, which keeps the handshake cipher key only in the
-backend's key slot.
-The integration README shows a [trimmed mbedTLS](https://github.com/avatarsd-llc/libtracer/blob/main/cpp/integrations/esp-idf/README.md#a-trimmed-mbedtls-for-a-noise-link)
-that saves about 59 KB of the PSA row.
-Handshake time on silicon is not measured yet: no board was attached.
+The example prints each link's object size and the block it holds at rest from its
+`memory.state`. The handshake times (XXpsk3 and IKpsk2, cycles and microseconds, both verifier
+calls included) and each link's RAM at rest and at a handshake's peak, per pattern and role, are
+the Noise arm of `examples/delivery_bench`. The flash figures the component README gives for a
+[trimmed mbedTLS](https://github.com/avatarsd-llc/libtracer/blob/main/cpp/integrations/esp-idf/README.md#a-trimmed-mbedtls-for-a-noise-link)
+were measured on this example before RFC-0038, when it ran NNpsk0.
 
 ## Source
 

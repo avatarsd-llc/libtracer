@@ -10,13 +10,14 @@
  *
  * Meets @ref tr::net::noise::crypto_backend over libsodium's stateless calls on caller
  * memory: a cipher is its 32-byte key, a key pair its private scalar, and HKDF is built over
- * `crypto_hash_sha256` with the shared stack HMAC (1.0.18, the version Ubuntu 24.04 ships, has
- * no HKDF call). Nothing allocates, in the handshake or per frame.
+ * the incremental `crypto_hash_sha256` with the shared stack HMAC (1.0.18, the version Ubuntu
+ * 24.04 ships, has no HKDF call). Nothing allocates, in the handshake or per frame.
  */
 #pragma once
 
 #include <sodium.h>
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <span>
@@ -33,9 +34,25 @@ struct sodium_crypto_t {
     /** @brief `sodium_init`; idempotent, false only if the library cannot run here. */
     [[nodiscard]] static bool init() { return sodium_init() >= 0; }
 
-    /** @brief SHA-256 of @p in. */
-    [[nodiscard]] static bool hash(std::span<const std::byte> in, key32_t& out) {
-        return crypto_hash_sha256(reinterpret_cast<unsigned char*>(out.data()),
+    /** @brief SHA-256 of `a || b`, on a stack state. */
+    [[nodiscard]] static bool hash(std::span<const std::byte> a, std::span<const std::byte> b,
+                                   key32_t& out) {
+        crypto_hash_sha256_state st;
+        const bool ok =
+            crypto_hash_sha256_init(&st) == 0 &&
+            crypto_hash_sha256_update(&st, reinterpret_cast<const unsigned char*>(a.data()),
+                                      a.size()) == 0 &&
+            crypto_hash_sha256_update(&st, reinterpret_cast<const unsigned char*>(b.data()),
+                                      b.size()) == 0 &&
+            crypto_hash_sha256_final(&st, reinterpret_cast<unsigned char*>(out.data())) == 0;
+        sodium_memzero(&st, sizeof(st));
+        return ok;
+    }
+
+    /** @brief SHA-512 of @p in. */
+    [[nodiscard]] static bool hash512(std::span<const std::byte> in,
+                                      std::array<std::byte, 64>& out) {
+        return crypto_hash_sha512(reinterpret_cast<unsigned char*>(out.data()),
                                   reinterpret_cast<const unsigned char*>(in.data()),
                                   in.size()) == 0;
     }
@@ -44,7 +61,7 @@ struct sodium_crypto_t {
     [[nodiscard]] static bool hkdf(const key32_t& ck, std::span<const std::byte> ikm,
                                    std::span<std::byte> out) {
         return hkdf_from_hmac([](const key32_t& k, std::span<const std::byte> d,
-                                 key32_t& o) { return hmac_from_hash(&hash, k, d, o); },
+                                 key32_t& o) { return hmac_sha256(&hash, k, d, o); },
                               ck, ikm, out);
     }
 

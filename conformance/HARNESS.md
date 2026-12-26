@@ -16,14 +16,15 @@ Each case is a directory under `vectors/v1/<category>/<case>/` containing:
 | `expected.json` | Human-readable / cross-language decoded form (the spec of what `input.bin` *means*). |
 | `description.md` | Prose describing the case. |
 
-A **Noise transcript** (`vectors/v1/noise/<case>/`) carries `transcript.json` and no
-`.bin` file at all (RFC-0033 §12.2): the inputs of one Noise link handshake and the bytes it
-must produce. It is not a frame, so a codec harness, the `--tap` matrix and `run-all.py`
-never walk it. A core that implements the Noise link replays it on its crypto backend and
-compares every value. The C++ `conformance_runner` does so on a build with a backend
-(`-DLIBTRACER_NOISE_CRYPTO=openssl|sodium|psa`) and prints a skip line otherwise. Each case
-also records the third-party Noise implementations that reproduce it, with their scripts and
-their results.
+A **Noise vector** (`vectors/v1/noise/<case>/`) carries `identity.json` (RFC-0038 Appendix A)
+or, for the WebSocket carrier, `ws.json`, and no `.bin` file at all: the inputs of one Noise link
+handshake, key map or first-message check, and the bytes it must produce. It is not a frame, so a
+codec harness, the `--tap` matrix and `run-all.py` never walk it. A core that implements the Noise
+link replays each `identity.json` on its crypto backend and compares every value. The C++
+`conformance_runner` does so on a build with a backend
+(`-DLIBTRACER_NOISE_CRYPTO=openssl|sodium|psa`) and prints a skip line otherwise. The generator,
+`gen_identity_vectors.py`, derives every Noise byte twice, once with the third-party
+`noiseprotocol` library, and writes nothing unless both derivations agree.
 
 A **negative case** carries `reject.bin` **instead of** `input.bin` (exactly one of
 the two, never both): bytes the codec MUST refuse to decode. Its `expected.json`

@@ -541,9 +541,9 @@ if(NOT LIBTRACER_CONFIG_OVERRIDE_PREV STREQUAL LIBTRACER_CONFIG_OVERRIDE_TEXT)
     file(WRITE "${LIBTRACER_CONFIG_OVERRIDE_PATH}" "${LIBTRACER_CONFIG_OVERRIDE_TEXT}")
 endif()
 
-# The psa backend's Edwards arithmetic and Ed25519: the psa-crypto block's vendored Monocypher
-# 4.0.2, since mbedTLS has none (maintainer rulings 397 and 399, 2026-12-25). The linker keeps
-# only what an app calls.
+# Ed25519 verify on the psa backend: the psa-crypto block's vendored Monocypher 4.0.2, since
+# mbedTLS has none (maintainer decision 2026-12-25, #1995). Kept for #1995's verify; nothing in
+# the Noise link calls it. The linker keeps only what an app calls.
 if(CONFIG_LIBTRACER_NOISE_CRYPTO_PSA)
     list(APPEND LIBTRACER_SRCS
         "${LIBTRACER_ROOT}/platform/blocks/psa-crypto/vendor/monocypher/monocypher.c"

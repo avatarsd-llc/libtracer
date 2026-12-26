@@ -27,11 +27,13 @@
 #include <sys/time.h>
 #include <unistd.h>
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -141,14 +143,47 @@ struct fake_can_t final : tr::net::transport_t {
 #if defined(LIBTRACER_NOW_DOOR_NOISE)
 namespace noise = tr::net::noise;
 
-/** @brief A key store with one PSK and a deterministic (NOT random) ephemeral source. */
+/**
+ * @brief A key store with one PSK, a node key (the RFC-0038 vectors' device A), a verifier that
+ *        accepts every key, and a deterministic (NOT random) ephemeral source.
+ */
 struct door_host_t {
-    std::uint64_t state = 0x9E3779B97F4A7C15; /**< @brief The test generator's state. */
-    std::uint64_t counter = 0;                /**< @brief The last counter handed out. */
-    /** @brief The key store: one all-0x42 key named `door-psk`. */
-    bool resolve_psk(std::string_view ref, noise::key32_t& out) {
-        out.fill(std::byte{0x42});
-        return ref == "door-psk";
+    /** @brief Install the node key. */
+    door_host_t() {
+        (void)noise::default_crypto_t::init();
+        noise::key32_t seed{};
+        for (std::size_t i = 0; i < seed.size(); ++i) seed[i] = std::byte(0x60 + i);
+        // Device A's ed25519 public key in the `ed25519-to-x25519` vector.
+        static constexpr std::array<std::uint8_t, 32> kPublic = {
+            0x17, 0x45, 0x53, 0xb4, 0x56, 0xdd, 0xdf, 0xc6, 0x90, 0x8e, 0xca,
+            0xb1, 0xc1, 0x01, 0xfe, 0x6a, 0xb2, 0x1e, 0x2b, 0xaa, 0x06, 0x17,
+            0x79, 0x5b, 0x7d, 0x43, 0xa6, 0x34, 0x82, 0x99, 0x3f, 0xd5};
+        noise::key32_t pub{};
+        for (std::size_t i = 0; i < pub.size(); ++i) pub[i] = std::byte(kPublic[i]);
+        (void)key.install_ed25519(seed, pub);
+    }
+    noise::node_key_t<noise::default_crypto_t> key; /**< @brief The node's static key. */
+    noise::link_list_t links;                       /**< @brief The list `revoke` walks. */
+    noise::psk_t psk_store{};                       /**< @brief The key store's one entry. */
+    std::uint64_t state = 0x9E3779B97F4A7C15;       /**< @brief The test generator's state. */
+    std::uint64_t counter = 0;                      /**< @brief The last counter handed out. */
+    /** @brief The node's static key. */
+    [[nodiscard]] const noise::node_key_t<noise::default_crypto_t>& node_key() const { return key; }
+    /** @brief No peer key: the initiator makes an XXpsk3 first contact. */
+    bool peer_key(std::uint64_t, noise::key32_t&) { return false; }
+    /** @brief The verifier: every key is accepted, as `door`. */
+    std::optional<noise::subject_t> verify(const noise::static_key_t&, std::span<const std::byte>) {
+        return noise::subject_t::of("door");
+    }
+    /** @brief The list `revoke` walks. */
+    noise::link_list_t& link_list() { return links; }
+    /** @brief The key store: one PSK, named `door-psk`, and its MAC key, at a stable address. */
+    const noise::psk_t* psk(std::string_view ref) {
+        noise::key32_t k{};
+        k.fill(std::byte{0x42});
+        const bool ok = ref == "door-psk" && psk_store.set<noise::default_crypto_t>(k);
+        noise::wipe(k);
+        return ok ? &psk_store : nullptr;
     }
     /** @brief The ephemeral source. */
     bool ephemeral(noise::key32_t& out) {
