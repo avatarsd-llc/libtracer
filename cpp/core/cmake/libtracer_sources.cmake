@@ -214,13 +214,6 @@ set(LIBTRACER_SOURCES_SOCKETCAN_STUB
     "${_libtracer_src}/socketcan_link_stub.cpp"
 )
 
-# The QUIC transport module (QUIC + WebTransport over msquic): the separate libtracer_quic
-# target, never part of libtracer itself and never in an embedded build.
-set(LIBTRACER_SOURCES_QUIC
-    "${_libtracer_src}/transport_quic.cpp"
-    "${_libtracer_src}/transport_webtransport.cpp"
-)
-
 unset(_libtracer_src)
 unset(_libtracer_links)
 unset(_libtracer_links_common_src)

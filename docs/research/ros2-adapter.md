@@ -11,7 +11,7 @@ This note's *recommendation* ("bridge first, native rmw maybe never") is
 **superseded** by the decision to build a native RMW: **[ADR-0023](../adr/0023-ros2-binding-via-rmw-tracer.md)**
 (`rmw_tracer`) and **[ADR-0025](../adr/0025-rmw-tracer-end-to-end-zero-copy-rcl-over-rdma.md)**
 (end-to-end zero-copy + rcl-over-RDMA); the phased build is in
-[`cpp/integrations/ros2/README.md`](https://github.com/avatarsd-llc/libtracer/blob/main/cpp/integrations/ros2/README.md).
+[`cpp/platform/linux/ros2/README.md`](https://github.com/avatarsd-llc/libtracer/blob/main/cpp/platform/linux/ros2/README.md).
 Two premises below are also now **out of date**: (1) the "needs egress batching to
 be throughput-competitive" prerequisite is **resolved** — scatter-gather composition
 (`transport_t::send(iov)`) makes libtracer beat zenoh-c on throughput *and* latency
@@ -30,7 +30,7 @@ deleted `settings_t` outright and removed the `:settings.<knob>` write surface; 
 those names answers `SCHEMA_NOT_FOUND`. Nor do "the names already line up" any more: reliability
 and durability ride the **subscription's** packed `delivery_policy`, history depth is owner-side
 `graph_t::set_history_depth`, and deadline/liveliness/lifespan have no libtracer mapping at all.
-The live mapping is [`cpp/integrations/ros2/README.md` §QoS](https://github.com/avatarsd-llc/libtracer/blob/main/cpp/integrations/ros2/README.md)
+The live mapping is [`cpp/platform/linux/ros2/README.md` §QoS](https://github.com/avatarsd-llc/libtracer/blob/main/cpp/platform/linux/ros2/README.md)
 and [ADR-0023](../adr/0023-ros2-binding-via-rmw-tracer.md)'s two errata. The sketch below is left
 as written — it is a dated record of the interface as this note proposed it.
 ```
@@ -83,7 +83,7 @@ flowchart LR
 
 ## Interface declaration (before implementation)
 
-A bridge is a **separate package** (under `cpp/integrations/ros2/`, not `cpp/core/`) so the
+A bridge is a **separate package** (under `cpp/platform/linux/ros2/`, not `cpp/core/`) so the
 heavy `rclcpp`/`ament` build never touches the core. It reuses the core `Graph` +
 `Transport`; the only new surface is the topic↔path mapping and the ROS endpoints.
 
@@ -158,7 +158,7 @@ worth it absent a concrete embedded demand.
    UDP alone only serves `BEST_EFFORT`.
 2. **Egress batching** (M5.1): to be throughput-competitive for high-rate topics.
 3. **A ROS 2 build env** (`rclcpp`, `ament_cmake`) for the bridge package — kept
-   under `cpp/integrations/ros2/`, never linked into `cpp/core/`.
+   under `cpp/platform/linux/ros2/`, never linked into `cpp/core/`.
 4. **QoS mapping table** + topic↔path canonicalization (mostly the existing
    addressing rules).
 
@@ -166,7 +166,7 @@ worth it absent a concrete embedded demand.
 
 - **Now:** this note (interfaces declared). No code until M6 + batching exist and
   the interfaces here are reviewed.
-- **Next:** `cpp/integrations/ros2/` skeleton implementing `Ros2Bridge::mirror` over
+- **Next:** `cpp/platform/linux/ros2/` skeleton implementing `Ros2Bridge::mirror` over
   `GenericSubscription`/`GenericPublisher` once M6 lands — a *bridge*, P-level.
 - **Maybe never:** `rmw_libtracer`, unless an embedded/micro-ROS demand justifies
   the full rmw surface.

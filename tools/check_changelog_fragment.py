@@ -11,7 +11,6 @@ public header:
   cpp/core/include/**                               -> cpp/core/changelog.d/
   cpp/links/*/include/**                            -> cpp/core/changelog.d/
   cpp/platform/**/include/**                        -> cpp/core/changelog.d/
-  cpp/backends/*/include/**                         -> cpp/core/changelog.d/
   cpp/integrations/esp-idf/libtracer/include/**     -> cpp/integrations/esp-idf/libtracer/changelog.d/
 
 A header added, modified, deleted or renamed counts. The rule is met when the same
@@ -36,7 +35,6 @@ RULES = [
     (re.compile(r"^cpp/core/include/"), "cpp/core/changelog.d"),
     (re.compile(r"^cpp/links/[^/]+/include/"), "cpp/core/changelog.d"),
     (re.compile(r"^cpp/platform/(?:[^/]+/)+include/"), "cpp/core/changelog.d"),
-    (re.compile(r"^cpp/backends/[^/]+/include/"), "cpp/core/changelog.d"),
     (re.compile(r"^cpp/integrations/esp-idf/libtracer/include/"), "cpp/integrations/esp-idf/libtracer/changelog.d"),
 ]
 

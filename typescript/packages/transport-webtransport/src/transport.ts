@@ -7,7 +7,7 @@
  * of QUIC).
  *
  * It mirrors the seam of the C++ `tr::net::webtransport_transport_t`
- * (cpp/core/src/transport_webtransport.cpp) from the DIAL side: the runtime's
+ * (cpp/platform/linux/webtransport/src/transport_webtransport.cpp) from the DIAL side: the runtime's
  * `WebTransport` performs the HTTP/3 extended-CONNECT session handshake, then
  * this transport opens ONE bidirectional stream (`createBidirectionalStream`)
  * as the frame channel and carries each libtracer TLV as a `u32-LE length ++

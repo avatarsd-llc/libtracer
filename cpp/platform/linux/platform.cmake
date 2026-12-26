@@ -2,7 +2,9 @@
 # SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
 #
 # The linux platform (#3253): the std execution seams, POSIX sockets waited on with epoll,
-# SocketCAN for the bus, and OpenSSL, libsodium or PSA Crypto for Noise. Composed from
+# SocketCAN for the bus, and OpenSSL, libsodium or PSA Crypto for Noise. It alone carries four
+# modules, each a folder here (#3257): quic and webtransport (on msquic), and the ROS 2 package
+# and the GPU backend, which are their own CMake projects over core. Composed from
 # cpp/platform/blocks/ plus this folder's own `thread_id` header (std::thread::id); see
 # cpp/platform/platform.cmake for the seam contract. Its source groups live in the one source
 # list, cpp/core/cmake/libtracer_sources.cmake, which the caller has included.
@@ -28,3 +30,4 @@ set(LIBTRACER_PLATFORM_BUS_SOURCES ${LIBTRACER_SOURCES_SOCKETCAN_LINUX})
 set(LIBTRACER_PLATFORM_CRYPTO_DIR_openssl "${LIBTRACER_BLOCKS_DIR}/openssl/include")
 set(LIBTRACER_PLATFORM_CRYPTO_DIR_sodium "${LIBTRACER_BLOCKS_DIR}/sodium/include")
 set(LIBTRACER_PLATFORM_CRYPTO_DIR_psa "${LIBTRACER_BLOCKS_DIR}/psa-crypto/include")
+set_property(GLOBAL PROPERTY LIBTRACER_PLATFORM_MODULES quic webtransport ros2 cuda)

@@ -28,9 +28,9 @@ nobody registered and gets `SCHEMA_NOT_FOUND`.
 - **`SCHEMA_NOT_FOUND` is the one verdict for both halves** — a missing module and a missing
   factory answer the same way, because from the creator's side they are the same fact: this
   catalog has no such entry.
-- **`quic` and `webtransport` are the shipped out-of-tree case.** They live in a separate
-  `libtracer_quic` target that needs msquic, and nothing in the core references them
-  ([ADR-0043](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0043-quic-webtransport-optional-module-msquic.md)).
+- **`quic` and `webtransport` are the shipped out-of-tree case.** They live in the linux
+  platform's `libtracer_quic` and `libtracer_webtransport` targets, on msquic, and nothing in
+  the core references them ([ADR-0043](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0043-quic-webtransport-optional-module-msquic.md)).
   What they use to join a node is this page and nothing more — `quic_transport_factory()` passed
   to `register_transport_type`, exactly like the kind invented here. `can` is registered the same
   way.

@@ -14,7 +14,9 @@
 #                                         check would pass just as happily if the dependency
 #                                         listing stopped reporting libtracer headers at all.
 #
-# Required -D arguments: LT_CXX, LT_CORE_INCLUDE, LT_PLATFORM_FLAGS, LT_LINKS_FLAGS, LT_WORK_DIR.
+# Required -D arguments: LT_CXX, LT_CORE_INCLUDE, LT_PLATFORM_FLAGS, LT_LINKS_FLAGS, LT_WORK_DIR;
+# LT_MODULE_FLAGS (the quic and webtransport include folders, #3257) is empty on a platform that
+# does not carry those modules, and then their two headers are not probed.
 
 foreach(_arg LT_CXX LT_CORE_INCLUDE LT_PLATFORM_FLAGS LT_LINKS_FLAGS LT_WORK_DIR)
     if(NOT DEFINED ${_arg})
@@ -23,8 +25,9 @@ foreach(_arg LT_CXX LT_CORE_INCLUDE LT_PLATFORM_FLAGS LT_LINKS_FLAGS LT_WORK_DIR
 endforeach()
 # The platform's seam folders (#3253): `|`-joined -I flags, one argument on the ctest line.
 string(REPLACE "|" ";" _lt_platform "${LT_PLATFORM_FLAGS}")
-# The link modules' include folders (#3254), the same way.
+# The link modules' include folders (#3254), the same way, and the platform's own modules'.
 string(REPLACE "|" ";" _lt_links "${LT_LINKS_FLAGS}")
+string(REPLACE "|" ";" _lt_modules "${LT_MODULE_FLAGS}")
 
 file(MAKE_DIRECTORY "${LT_WORK_DIR}")
 
@@ -34,7 +37,7 @@ function(lt_include_closure header out_var)
     set(_probe "${LT_WORK_DIR}/${_stem}_probe.cpp")
     file(WRITE "${_probe}" "#include \"libtracer/${header}.hpp\"\n")
     execute_process(
-        COMMAND "${LT_CXX}" -std=c++23 -M "-I${LT_CORE_INCLUDE}" ${_lt_platform} ${_lt_links}
+        COMMAND "${LT_CXX}" -std=c++23 -M "-I${LT_CORE_INCLUDE}" ${_lt_platform} ${_lt_links} ${_lt_modules}
                 "${_probe}"
         RESULT_VARIABLE _rc
         OUTPUT_VARIABLE _out
@@ -45,8 +48,10 @@ function(lt_include_closure header out_var)
     set(${out_var} "${_out}" PARENT_SCOPE)
 endfunction()
 
-set(_lean_headers common/transport_factory can/transport_can transport_quic transport_webtransport
-                  common/self_heal_link)
+set(_lean_headers common/transport_factory can/transport_can common/self_heal_link)
+if(_lt_modules)
+    list(APPEND _lean_headers quic/transport_quic webtransport/transport_webtransport)
+endif()
 foreach(_h IN LISTS _lean_headers)
     lt_include_closure(${_h} _deps)
     foreach(_heavy graph vertex)
