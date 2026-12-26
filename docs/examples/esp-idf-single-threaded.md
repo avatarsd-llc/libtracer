@@ -28,7 +28,7 @@ so every lock and unlock compiles to nothing.
 
 ## Source
 
-```{literalinclude} /cpp/integrations/esp-idf/examples/concepts/single_threaded/main/app_main.cpp
+```{literalinclude} /cpp/platform/esp-idf/examples/concepts/single_threaded/main/app_main.cpp
 :language: cpp
 :linenos:
 ```
@@ -36,7 +36,7 @@ so every lock and unlock compiles to nothing.
 ## Build and run
 
 ```console
-$ cd cpp/integrations/esp-idf/examples/concepts/single_threaded
+$ cd cpp/platform/esp-idf/examples/concepts/single_threaded
 $ idf.py set-target esp32c6 build
 $ idf.py flash monitor        # board-only
 ```

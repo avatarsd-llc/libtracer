@@ -118,7 +118,7 @@ on whichever thread drops the last reference. A bare `pool_t` is not thread-safe
 `synchronized_pool_t<Sync>` (`cpp/core/include/libtracer/core/mem_pool.hpp:synchronized_pool_t`) is the
 in-tree
 composition, and its critical section is a compile-time policy: `synchronized_pool_t<>` over the host guard for the multi-core
-spinlock, `tr::esp::critical_pool_t` for the single-core interrupt-disable variant.
+spinlock, `tr::mem::critical_pool_t` for the single-core interrupt-disable variant.
 
 It carries a **fifth** injection with the same thread-safety force and, again, a different
 contract: `egress` (`fwd_router.hpp`, documented on the constructor), the `mem_backend_t` the
@@ -137,7 +137,7 @@ same underlying slab; the composition guidance is in
 
 **"One slab, whole stack" is a direction, not a state the tree is in**, but the thread-safe
 byte backend it needs is no longer what stops it. Both spellings of the synchronised pool exist:
-`synchronized_pool_t<>` for a multi-core host's mutex guard and `tr::esp::critical_pool_t` for a single-core
+`synchronized_pool_t<>` for a multi-core host's mutex guard and `tr::mem::critical_pool_t` for a single-core
 target's interrupt-disable critical section ([zero-copy and flatten](zero-copy-and-flatten.md) §5),
 so a constrained node points `value_backend`, `flat` and `egress` at a bounded pool rather than
 `heap_backend()`. With `egress` injected there is no terminus byte source left on the global heap;

@@ -26,8 +26,8 @@
  * These two functions keep the same contract (block while the word still holds the value
  * the caller read, wake every sleeper on the word) at the cost of `detail::kParkStripes`
  * pairs (`default_config_t::kParkStripes`): 100 B of static RAM a pair on esp32c6, where each is
- * a `tr::esp::static_mutex_t` holding its FreeRTOS semaphore inline and a 16 B
- * `tr::esp::static_condvar_t`, and no heap at all (#2454).
+ * a `tr::static_mutex_t` holding its FreeRTOS semaphore inline and a 16 B
+ * `tr::static_condvar_t`, and no heap at all (#2454).
  *
  * Only contended or teardown paths reach either function; an uncontended caller never
  * touches the table. A word sharing a stripe with another costs a spurious wake and a

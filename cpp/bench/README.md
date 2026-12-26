@@ -804,7 +804,7 @@ retain mechanism **iff** realistic workloads starve the pool *even under* the se
 library ships.
 
 **Geometry is taken, not invented.** `slot = 1024`, `slots = 24` are the ESP32-C6 profile's own RX
-pool constants (`cpp/integrations/esp-idf/examples/pin_bench/main/app_main.cpp`, `kSlotBytes`/`kSlots`
+pool constants (`cpp/platform/esp-idf/examples/pin_bench/main/app_main.cpp`, `kSlotBytes`/`kSlots`
 — "deliberately small: that is §6's premise"). `pool_t` carves 29 slots from the slab the bench
 sizes from them, which is the `pool slots` column. **The vertex count is the RAM axis**: one
 STORED_VALUE vertex holds one value, so pinning it holds one slot however large the segment; the
@@ -1530,7 +1530,7 @@ cmake --build cpp/bench/build --target bench_publish_leg bench_writer_fanin -j
   owner-wired `subscribe(src, target)` edge to a HANDLER sink: the trusted leg #3287 (slim
   HANDLER-target leg) cut to the deref, the registration check and `on_write`. The target rows
   run at 64 B, 1 KiB, 4 KiB and 16 KiB. They are the host twin of the ESP32-C6
-  `delivery_bench` example (`cpp/integrations/esp-idf/examples/delivery_bench`).
+  `delivery_bench` example (`cpp/platform/esp-idf/examples/delivery_bench`).
 - **`bench_writer_fanin`** runs 1/2/4/8 writers at one vertex, plain against a STREAM with a
   bounded history, the two arms back to back at each width so the ratio is same-run. It prices
   **today's** receiving-vertex retention, not the producer-side ring §4.6.2 priced and PR #1490

@@ -24,8 +24,6 @@
  */
 #pragma once
 
-#include <pthread.h>
-
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -45,6 +43,7 @@
 #include "libtracer/core/mem_string.hpp"
 #include "libtracer/core/sync.hpp"
 #include "libtracer/core/transport.hpp"
+#include "libtracer/platform/sync.hpp"
 
 /**
  * @file
@@ -259,12 +258,11 @@ class can_link_t {
  * binds to the named interface (e.g. `"vcan0"`/`"can0"`); @ref start then spawns
  * the receive thread that translates each kernel frame into a
  * @ref can_frame_data_t for the registered callback. The implementation is selected by the BUILD
- * SYSTEM, not by macros: Linux compiles `src/socketcan_link.cpp` (`<linux/can.h>`), every other
- * platform compiles `src/socketcan_link_stub.cpp`, whose @ref ok is always false — so
- * sanitizer/non-Linux builds stay clean and platform ports (e.g. the ESP-IDF component's
- * `twai_link_t`) implement @ref can_link_t in their own TU. The send path is
- * `MSG_NOSIGNAL`-equivalent (a raw CAN write cannot SIGPIPE) and serialized; the fd is reset under
- * the write lock before close on shutdown.
+ * SYSTEM, not by macros: a Linux platform compiles the socketcan block's `socketcan_link.cpp`
+ * (`<linux/can.h>`) as its `bus` seam; an ESP-IDF chip compiles the esp-idf platform's stub,
+ * whose @ref ok is always false, and implements @ref can_link_t in its own TU (`twai_link_t`). The
+ * send path is `MSG_NOSIGNAL`-equivalent (a raw CAN write cannot SIGPIPE) and serialized; the fd
+ * is reset under the write lock before close on shutdown.
  */
 class socketcan_link_t final : public can_link_t {
    public:
@@ -275,9 +273,8 @@ class socketcan_link_t final : public can_link_t {
      * @ref start, not here (#1186).
      * @param ifname The CAN network interface name (e.g. `"vcan0"`).
      * @param recv_stack Receive-thread stack size in bytes, 0 = platform default.
-     *        Non-zero right-sizes the dispatch thread on an MCU (applied via
-     *        `pthread_attr_setstacksize` at @ref start; mirrors
-     *        `net::posix_endpoint_t::start`).
+     *        Non-zero right-sizes the dispatch thread (applied by `tr::static_thread_t` at
+     *        @ref start; mirrors `net::posix_endpoint_t::start`).
      */
     explicit socketcan_link_t(std::string_view ifname, std::size_t recv_stack = 0);
 
@@ -306,8 +303,8 @@ class socketcan_link_t final : public can_link_t {
     [[nodiscard]] bool ok() const noexcept { return fd_ >= 0; }
 
    private:
-    void run();                             // receive thread
-    static void* thread_entry(void* self);  // pthread trampoline → run()
+    void run();                            // receive thread
+    static void thread_entry(void* self);  // static_thread_t trampoline → run()
 
     int fd_ = -1;
     std::size_t recv_stack_ = 0;  // receive-thread stack hint, applied at start()
@@ -315,10 +312,9 @@ class socketcan_link_t final : public can_link_t {
     tr::mutex_t m_;               // guards rx_
     tr::mutex_t write_m_;         // serializes writes / fd teardown
     std::atomic<bool> stop_{false};
-    // pthread (not std::thread): its ctor throws on failure → std::abort under
-    // -fno-exceptions; pthread_create returns an error code (see posix_endpoint).
-    pthread_t thread_{};    // valid only while started_
-    bool started_ = false;  // whether thread_ holds a joinable thread
+    // The sync seam's thread (not std::thread): its ctor throws on failure → std::abort
+    // under -fno-exceptions; static_thread_t::start returns false instead (#3256).
+    static_thread_t thread_;
 };
 
 /**

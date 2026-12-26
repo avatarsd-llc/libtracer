@@ -356,8 +356,6 @@ jobs:
         conformance/vectors/v1/**
         cpp/bench/**
         cpp/core/**
-        cpp/integrations/esp-idf/libtracer/**
-        cpp/integrations/esp-idf/tests/host/**
         cpp/links/**
         cpp/platform/**
         cpp/tests/packaging/**
@@ -2511,7 +2509,7 @@ jobs:
   # until #1614), checked against what its jobs actually build
   # (#1082). The list used to be hand-written — `cpp/core/**`, `cpp/bench/**`,
   # `cpp/tests/packaging/**` — while ctest targets defined in cpp/core/tests/CMakeLists.txt
-  # compile ESP-IDF sources out of `cpp/integrations/esp-idf/` and read the conformance
+  # compile ESP-IDF sources out of `cpp/platform/esp-idf/` and read the conformance
   # vectors out of `conformance/`. Neither tree was named, so a pull request
   # confined to one of them ran no host test at all, from the very suites written to
   # cover it. tools/gen_ci_paths.py re-derives the list from a real configure of the

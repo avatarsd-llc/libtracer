@@ -8,8 +8,8 @@ artifact is versioned in lockstep from it, so one ``vX.Y.Z`` tag means ``X.Y.Z``
 everywhere and no registry ever sees a version collision:
 
   Core packaging (static manifests that cannot read git):
-    - library.json                                     (PlatformIO)
-    - cpp/integrations/esp-idf/libtracer/idf_component.yml (ESP Component Registry)
+    - cpp/platform/esp-idf/platformio/library.json     (PlatformIO)
+    - cpp/platform/esp-idf/libtracer/idf_component.yml (ESP Component Registry)
   TypeScript packages (version + internal @avatarsd-llc/* dep ranges):
     - typescript/packages/{core,client,transport-ws,transport-webtransport}
     - typescript/package-lock.json (npm mirrors each workspace manifest
@@ -51,8 +51,8 @@ SEMVER = re.compile(r"^\d+\.\d+\.\d+([-+.][0-9A-Za-z.-]+)?$")
 
 # --- static core manifests: replace the named-group `ver` span ----------------
 CORE_MANIFESTS = [
-    (ROOT / "library.json", re.compile(r'"version"\s*:\s*"(?P<ver>[^"]*)"'), "library.json (PlatformIO)"),
-    (ROOT / "cpp/integrations/esp-idf/libtracer/idf_component.yml", re.compile(r'(?m)^version:\s*"(?P<ver>[^"]*)"'), "esp-idf idf_component.yml"),
+    (ROOT / "cpp/platform/esp-idf/platformio/library.json", re.compile(r'"version"\s*:\s*"(?P<ver>[^"]*)"'), "library.json (PlatformIO)"),
+    (ROOT / "cpp/platform/esp-idf/libtracer/idf_component.yml", re.compile(r'(?m)^version:\s*"(?P<ver>[^"]*)"'), "esp-idf idf_component.yml"),
 ]
 
 # --- TypeScript packages (non-private): version + internal dep ranges ----------

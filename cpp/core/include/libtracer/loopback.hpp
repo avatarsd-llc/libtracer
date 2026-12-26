@@ -36,7 +36,6 @@
 #include "libtracer/core/mem_source.hpp"
 #include "libtracer/core/sync.hpp"
 #include "libtracer/core/transport.hpp"
-#include "libtracer/static_thread.hpp"
 
 namespace tr::net {
 

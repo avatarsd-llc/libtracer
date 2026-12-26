@@ -15,7 +15,7 @@ whose O(1) free-list operations run inside a critical section.
   last-known-value slot uses, and `synchronized_pool_t<>` binds the build's one
   `tr::graph::guard_t`: on a host the `tr::mutex_guard_t` (a short bounded spin, then a
   nap — never a pure spin, so it cannot hang a priority-preemptive scheduler), on ESP-IDF the
-  interrupt-masked `critical_guard_t` (`tr::esp::critical_pool_t`). The choice is a template
+  interrupt-masked `critical_guard_t` (`tr::mem::critical_pool_t`). The choice is a template
   argument — no branch, no vtable, no per-alloc indirection.
 - **A guard that may pure-spin is refused where spinning is unsafe.** A build that sets
   `tr::mem::kSpinWaitSafe = false` rejects any guard declaring `may_spin = true` at the

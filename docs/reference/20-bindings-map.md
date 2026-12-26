@@ -39,9 +39,9 @@ Native cores are the deliberate choice of [ADR-0028](https://github.com/avatarsd
 
 | Artifact | Tree | Kind | Delivers |
 | --- | --- | --- | --- |
-| **ESP-IDF component** | [`cpp/integrations/esp-idf/`](https://github.com/avatarsd-llc/libtracer/tree/main/cpp/integrations/esp-idf/) | port | the full C++ node on ESP32 silicon, plus four platform-native translation units |
-| **PlatformIO library** | [`cpp/integrations/platformio/`](https://github.com/avatarsd-llc/libtracer/tree/main/cpp/integrations/platformio/) | port | the default C++ source set to any PlatformIO board, plus an ESP32 TWAI build hook |
-| **ESPHome component** | [`cpp/integrations/esphome/`](https://github.com/avatarsd-llc/libtracer/tree/main/cpp/integrations/esphome/) | port (stub) | nothing yet — one empty Python module |
+| **ESP-IDF component** | [`cpp/platform/esp-idf/`](https://github.com/avatarsd-llc/libtracer/tree/main/cpp/platform/esp-idf/) | port | the full C++ node on ESP32 silicon, plus four platform-native translation units |
+| **PlatformIO library** | [`cpp/platform/esp-idf/platformio/`](https://github.com/avatarsd-llc/libtracer/tree/main/cpp/platform/esp-idf/platformio/) | port | the default C++ source set to any PlatformIO board, plus an ESP32 TWAI build hook |
+| **ESPHome component** | [`cpp/platform/esp-idf/esphome/`](https://github.com/avatarsd-llc/libtracer/tree/main/cpp/platform/esp-idf/esphome/) | port (stub) | nothing yet — one empty Python module |
 | **`rmw_tracer`** | [`cpp/platform/linux/ros2/`](https://github.com/avatarsd-llc/libtracer/tree/main/cpp/platform/linux/ros2/) | adapter | ROS 2 nodes over the C++ graph, when it is finished |
 
 There are no in-tree *bridges* — the `cpp/integrations/bridges/<protocol>/` slot that [CONTRIBUTING.md](https://github.com/avatarsd-llc/libtracer/blob/main/.github/CONTRIBUTING.md) reserves for foreign-protocol translators (Modbus, Z-Wave, vendor RPC) is empty.
@@ -125,7 +125,7 @@ What the green amounts to today, as the driver prints it: **92 vectors × 3 core
 
 ### ESP-IDF — the only port that is not thin
 
-[`cpp/integrations/README.md`](https://github.com/avatarsd-llc/libtracer/blob/main/cpp/integrations/README.md) opens by calling the integrations thin — "they configure build files, register the library with the host's package format, and provide a minimal example." **That is accurate for PlatformIO and ESPHome, and not accurate for ESP-IDF**, which is worth stating plainly rather than leaving the reader to discover it. The ESP-IDF component carries two platform-native translation units of its own (a TWAI CAN link and a critical-section pool), five public headers, a Kconfig, a `poll.h` compatibility shim, example projects and a host-test suite run against faked IDF headers.
+ESP-IDF is a platform, not a thin wrapper: [`cpp/platform/esp-idf/`](https://github.com/avatarsd-llc/libtracer/blob/main/cpp/platform/esp-idf/README.md) (#3256) composes the seams from the FreeRTOS, lwIP-sockets and PSA Crypto blocks, and carries platform-native code of its own: the TWAI CAN link (its twai module), the static FreeRTOS task a link runs on, the interrupt-masked guard and pool, a Kconfig that selects the links, the component's manifest, example projects, the seam contract suite as an IDF project and host suites run against faked IDF headers. The PlatformIO package and the ESPHome component live in the same folder, which publishes all of them.
 
 The reason it is not thin is the platform: the CAN link rides the TWAI driver, and code over it can only live in the platform's tree. The WebSocket server and dialer are core's own `ws_server_transport_t` and `ws_client_transport_t` on lwIP's sockets ([#2152](https://github.com/avatarsd-llc/libtracer/issues/2152), WebSocket server on lwIP), whose socket write passes `sendmsg` only the flags lwIP takes ([#3127](https://github.com/avatarsd-llc/libtracer/issues/3127), lwIP socket write). Translation-unit selection carries the difference; there are no feature macros in shared sources.
 

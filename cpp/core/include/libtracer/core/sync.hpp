@@ -17,7 +17,7 @@
  * Every lock core holds across work that can block, and every condition it waits on, is one
  * of these three; core spells no `std::mutex` of its own. The default binding, `std_sync_t`,
  * comes from the platform's `sync` seam (`libtracer/platform/sync.hpp`, #3253), as do the lock
- * templates these are locked with. An ESP-IDF chip binds `tr::esp::static_sync_t`, whose primitives
+ * templates these are locked with. An ESP-IDF chip binds `tr::static_sync_t`, whose primitives
  * hold their FreeRTOS semaphore inline: the standard ones there are pthread objects whose semaphore
  * the IDF pthread layer takes from the platform heap, which the no-heap census cannot see from
  * inside the archive and therefore refuses by name (`tools/check_no_heap.py`).

@@ -23,7 +23,7 @@ carved for it.
 
 ## Source
 
-```{literalinclude} /cpp/integrations/esp-idf/examples/concepts/minimal/main/app_main.cpp
+```{literalinclude} /cpp/platform/esp-idf/examples/concepts/minimal/main/app_main.cpp
 :language: cpp
 :linenos:
 ```
@@ -31,7 +31,7 @@ carved for it.
 ## Build and run
 
 ```console
-$ cd cpp/integrations/esp-idf/examples/concepts/minimal
+$ cd cpp/platform/esp-idf/examples/concepts/minimal
 $ idf.py set-target esp32c6 build
 $ idf.py flash monitor        # board-only
 ```

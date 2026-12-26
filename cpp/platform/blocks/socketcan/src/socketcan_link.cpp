@@ -5,12 +5,11 @@
  * SPDX-License-Identifier: Apache-2.0
  * SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
  *
- * This TU is Linux-ONLY and is selected by the build system
- * (cpp/core/CMakeLists.txt compiles it when CMAKE_SYSTEM_NAME is Linux; every other
- * platform compiles src/socketcan_link_stub.cpp instead). No in-source #ifdefs:
- * platform selection is a build-system concern, per the no-feature-macro ruling.
- * Platform ports (e.g. the ESP-IDF component's twai_link_t) implement the same
- * can_link_t seam in their own TU, next to their platform headers.
+ * This TU is Linux-ONLY: the linux platform compiles it as its `bus` seam (and the ESP-IDF
+ * `linux` target as its own); a chip compiles the esp-idf platform's always-off stub instead.
+ * No in-source #ifdefs: platform selection is a build-system concern, per the no-feature-macro
+ * ruling. Other platforms implement the same can_link_t seam in their own TU (the esp-idf
+ * platform's twai_link_t).
  */
 
 #include <linux/can.h>
@@ -28,14 +27,12 @@
 #include <utility>
 
 #include "libtracer/can/transport_can.hpp"
+#include "libtracer/core/mem_heap.hpp"
 #include "libtracer/platform/wait.hpp"
 
 namespace tr::net {
 
-void* socketcan_link_t::thread_entry(void* self) {
-    static_cast<socketcan_link_t*>(self)->run();
-    return nullptr;
-}
+void socketcan_link_t::thread_entry(void* self) { static_cast<socketcan_link_t*>(self)->run(); }
 
 socketcan_link_t::socketcan_link_t(std::string_view ifname, std::size_t recv_stack)
     : recv_stack_(recv_stack) {
@@ -74,24 +71,18 @@ socketcan_link_t::socketcan_link_t(std::string_view ifname, std::size_t recv_sta
 void socketcan_link_t::start() {
     // Idempotent, and silent on a link that never opened: the seam has no error
     // channel, and ok() already answers whether the socket came up.
-    if (fd_ < 0 || started_) return;
-
-    pthread_attr_t attr;
-    ::pthread_attr_init(&attr);
-    // A hint below the platform floor makes setstacksize return EINVAL and leaves
-    // the default stacksize in place — fall back rather than fail the spawn.
-    if (recv_stack_ != 0) (void)::pthread_attr_setstacksize(&attr, recv_stack_);
-    started_ = (::pthread_create(&thread_, &attr, &socketcan_link_t::thread_entry, this) == 0);
-    ::pthread_attr_destroy(&attr);
+    if (fd_ < 0 || thread_.joinable()) return;
+    // The sync seam's thread (#3256): a hint below the platform floor leaves the default stack
+    // in place rather than fail the spawn, and its boot record comes from the thread-stack
+    // source, released as the thread begins.
+    (void)thread_.start(&socketcan_link_t::thread_entry, this, recv_stack_, "socketcan_rx",
+                        mem::stack_source());
 }
 
 socketcan_link_t::~socketcan_link_t() {
     assert(!on_callback_thread() && "a link's destructor runs off every callback thread");
     stop_.store(true, std::memory_order_relaxed);
-    if (started_) {
-        ::pthread_join(thread_, nullptr);
-        started_ = false;
-    }
+    thread_.join();
     // Reset the fd under the write lock before closing so an in-flight write_raw
     // never touches a closed/reused descriptor.
     int doomed;

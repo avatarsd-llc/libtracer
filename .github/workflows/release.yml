@@ -271,9 +271,12 @@ jobs:
         # grepping for install steps. 10 covers the client install AND the registry
         # upload it fronts.
         timeout-minutes: 10
+        # The package root is the esp-idf platform's folder (#3256): staged by the one script
+        # the pio-esp32-can workflow also packs from, then published from there.
         run: |
           pip install --quiet platformio
-          pio pkg publish --no-interactive
+          tools/stage_esp_packages.sh platformio
+          pio pkg publish cpp/platform/esp-idf/platformio --no-interactive
 
   esp-component:
     needs: [verify, preflight]
@@ -296,38 +299,19 @@ jobs:
       - name: Skip note (no IDF_COMPONENT_API_TOKEN)
         if: ${{ env.IDF_COMPONENT_API_TOKEN == '' }}
         run: echo "::warning::IDF_COMPONENT_API_TOKEN not set — skipping ESP Component Registry publish"
-      # Vendor cpp/core/ INTO the component so the published archive is self-contained
-      # (the component's CMakeLists reaches up to cpp/core/ in-repo; a registry consumer
-      # only gets the component). The CMakeLists prefers this local copy when present.
+      # Vendor core, the link modules and the platform INTO the component so the published
+      # archive is self-contained (the component's CMakeLists reaches up to cpp/ in-repo; a
+      # registry consumer only gets the component). The CMakeLists prefers this local copy when
+      # present. The esp-idf workflow's host-build job stages and packs the same way (#3256).
       - name: Stamp idf_component.yml version from the tag
         if: ${{ env.IDF_COMPONENT_API_TOKEN != '' }}
         run: python3 tools/sync-version.py "${{ needs.verify.outputs.version }}"
-      - name: Vendor core, the link modules and the platform blocks into the component (self-contained archive)
+      - name: Vendor core, the link modules and the platform into the component (self-contained archive)
         if: ${{ env.IDF_COMPONENT_API_TOKEN != '' }}
-        run: |
-          mkdir -p cpp/integrations/esp-idf/libtracer/core
-          # cpp/core/cmake carries the shared source list the component's CMakeLists
-          # includes (#1702), and its presence is how that CMakeLists detects this copy.
-          cp -r cpp/core/include cpp/core/src cpp/core/cmake cpp/integrations/esp-idf/libtracer/core/
-          # links/common (#3252) and each link module (#3254) sit beside core as
-          # `links/<module>`, where the source list's `../../links/<module>/src` resolves from the
-          # copied core/cmake; each module's tests stay behind.
-          for module in common tcp udp http ws can noise; do
-            mkdir -p "cpp/integrations/esp-idf/libtracer/links/$module"
-            for part in include src; do
-              if [ -d "cpp/links/$module/$part" ]; then
-                cp -r "cpp/links/$module/$part" "cpp/integrations/esp-idf/libtracer/links/$module/"
-              fi
-            done
-          done
-          # The platform blocks (#3253) sit beside them as `platform/blocks`, where the source
-          # list's `../../platform/blocks` resolves; the seam contract suite stays behind.
-          mkdir -p cpp/integrations/esp-idf/libtracer/platform
-          cp -r cpp/platform/blocks cpp/integrations/esp-idf/libtracer/platform/
-          rm -rf cpp/integrations/esp-idf/libtracer/platform/blocks/contract
+        run: tools/stage_esp_packages.sh component
       - name: Upload to the ESP Component Registry
         if: ${{ env.IDF_COMPONENT_API_TOKEN != '' }}
-        working-directory: cpp/integrations/esp-idf/libtracer
+        working-directory: cpp/platform/esp-idf/libtracer
         # Same inline-`pip install` shape as the PlatformIO publish above; 10 covers the
         # client install and the registry upload together.
         timeout-minutes: 10

@@ -30,7 +30,7 @@ There are three distinct decision domains, each with different rules:
 
 ## Roles
 
-- **Maintainers** — have commit access. Currently a single maintainer (BDFL model): **@avatarsd** (founder — spec, core, bindings, integrations), stewarded by **avatarsd LLC** (trademark and copyright holder; code Apache 2.0, spec CC BY 4.0). Sub-maintainer areas (`rust/`, `typescript/`, `cpp/integrations/platformio/`, `cpp/integrations/esphome/`) are open — volunteer via an issue tagged `maintainer-volunteer`; sub-maintainers own their area without a vote on protocol-level decisions outside it. The project will move to a steering committee once there are at least three active independent contributors.
+- **Maintainers** — have commit access. Currently a single maintainer (BDFL model): **@avatarsd** (founder — spec, core, bindings, integrations), stewarded by **avatarsd LLC** (trademark and copyright holder; code Apache 2.0, spec CC BY 4.0). Sub-maintainer areas (`rust/`, `typescript/`, `cpp/platform/esp-idf/platformio/`, `cpp/platform/esp-idf/esphome/`) are open — volunteer via an issue tagged `maintainer-volunteer`; sub-maintainers own their area without a vote on protocol-level decisions outside it. The project will move to a steering committee once there are at least three active independent contributors.
 - **Contributors** — anyone who opens a PR or RFC.
 - **Implementers** — maintainers of third-party implementations registered in [docs/implementations.md](../docs/implementations.md). They have a standing seat in protocol-change discussions because spec changes affect them directly.
 

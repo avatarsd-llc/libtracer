@@ -65,8 +65,8 @@ SCAN_ROOTS = ("cpp/core/include", "cpp/core/src",
               "cpp/platform/blocks", "cpp/platform/linux/include",
               *(f"cpp/platform/linux/{m}/{part}" for m in LINUX_MODULES for part in ("include", "src")))
 SUFFIXES = (".h", ".hpp", ".c", ".cc", ".cpp")
-# Generated, vendored and third-party code. None lives under SCAN_ROOTS today; the
-# patterns keep it out if some ever does.
+# Generated, vendored and third-party code (none lives under SCAN_ROOTS today; the patterns
+# keep it out if some ever does), and the esp-idf platform's examples and tests.
 EXCLUDE = (
     "*/third_party/*",
     "*/vendor/*",
@@ -74,6 +74,11 @@ EXCLUDE = (
     "*/generated/*",
     "*_generated.*",
     "*.gen.*",
+    # The esp-idf platform's example programs and host suites (#3256): an application's code
+    # and tests, not the library's, as a link module's tests are not scanned either.
+    "cpp/platform/esp-idf/examples/*",
+    "cpp/platform/esp-idf/tests/*",
+    "cpp/platform/esp-idf/*/tests/*",
 )
 
 

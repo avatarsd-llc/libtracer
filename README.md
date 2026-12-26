@@ -38,9 +38,9 @@ libtracer is a **spec first**, then implementations. The C++ core is the golden 
 | **C++ core** ([`cpp/core/`](cpp/core/)) | the **full** protocol — codec, graph runtime, FWD routing, transports (tcp/udp/ws/quic/webtransport/can) | reference; extensive test suite |
 | **Rust** ([`rust/`](rust/)) | native `#![no_std]` **wire codec + typed tier** (builders, PATH, ERROR registry, FWD/FIELD) — no transports/runtime yet | byte‑verified; pre‑release |
 | **TypeScript** ([`typescript/`](typescript/)) | native browser/**edge** — codec + client (read/write/await/subscribe) + WebSocket/WebTransport | byte‑verified; client/transports experimental |
-| **ESP‑IDF** ([`cpp/integrations/esp-idf/`](cpp/integrations/esp-idf/)) | packages the full C++ node as a managed component (CI‑built esp32c6/c3 + linux) | working |
-| **PlatformIO** ([`cpp/integrations/platformio/`](cpp/integrations/platformio/)) | packages + compiles the portable core (codec/graph/tcp/udp/ws/can; on `espressif32` **no ws** — the POSIX pair is excluded per #947/#984, see the [integration README](cpp/integrations/platformio/README.md)) | working; esp32 CAN via a best‑effort build hook (board‑unverified) |
-| **ESPHome** ([`cpp/integrations/esphome/`](cpp/integrations/esphome/)) | platform packaging | placeholder stub |
+| **ESP‑IDF** ([`cpp/platform/esp-idf/`](cpp/platform/esp-idf/)) | packages the full C++ node as a managed component (CI‑built esp32c6/c3 + linux) | working |
+| **PlatformIO** ([`cpp/platform/esp-idf/platformio/`](cpp/platform/esp-idf/platformio/)) | packages + compiles the portable core (codec/graph/tcp/udp/ws/can; on `espressif32` **no ws** — the POSIX pair is excluded per #947/#984, see the [integration README](cpp/platform/esp-idf/platformio/README.md)) | working; esp32 CAN via a best‑effort build hook (board‑unverified) |
+| **ESPHome** ([`cpp/platform/esp-idf/esphome/`](cpp/platform/esp-idf/esphome/)) | platform packaging | placeholder stub |
 | **ROS 2** (`rmw_tracer`, [`cpp/platform/linux/ros2/`](cpp/platform/linux/ros2/)) | drop‑in RMW over the C++ graph | **early stub** |
 
 ## Quick start
