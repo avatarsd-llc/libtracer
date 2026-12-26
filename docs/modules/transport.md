@@ -498,6 +498,10 @@ they are the reason a new binding is small.
 
 ### The egress
 
+Why these exist, and how the lanes, the control lane, the shared frame and
+`more_follows_t` fit with the other ways to do more per frame and per send, is the concept
+page [More per frame and per send](../concepts/more-per-send.md).
+
 ```{doxygenvariable} tr::net::kEgressControlDepth
 :project: libtracer
 ```
