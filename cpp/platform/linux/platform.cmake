@@ -1,11 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
 #
-# The linux platform (#3253): the std execution seams, POSIX sockets waited on with epoll,
-# SocketCAN for the bus, and OpenSSL, libsodium or PSA Crypto for Noise. Composed from
-# cpp/platform/blocks/ plus this folder's own `thread_id` header (std::thread::id); see
-# cpp/platform/platform.cmake for the seam contract. Its source groups live in the one source
-# list, cpp/core/cmake/libtracer_sources.cmake, which the caller has included.
+# The linux platform (#3253): the std execution seams, POSIX sockets waited on with epoll (or
+# lwIP's Unix port, LIBTRACER_LINUX_LWIP, #3258), SocketCAN for the bus, and OpenSSL, libsodium
+# or PSA Crypto for Noise. Composed from cpp/platform/blocks/ plus this folder's own `thread_id`
+# header (std::thread::id); see cpp/platform/platform.cmake for the seam contract. Its source
+# groups live in the one source list, cpp/core/cmake/libtracer_sources.cmake, which the caller
+# has included.
 
 # epoll and PF_CAN are Linux kernel interfaces: refuse another system at configure time rather
 # than fail its compile.
@@ -22,9 +23,26 @@ set(LIBTRACER_PLATFORM_INCLUDE_DIRS
 # The socket write the links share (socket_send.hpp), private to the targets that compile them.
 set(LIBTRACER_PLATFORM_PRIVATE_INCLUDE_DIRS "${LIBTRACER_BLOCKS_DIR}/posix-sockets/src")
 set(LIBTRACER_PLATFORM_THREAD_SOURCES ${LIBTRACER_SOURCES_STATIC_THREAD})
-set(LIBTRACER_PLATFORM_WAIT_SOURCES ${LIBTRACER_SOURCES_WAIT_EPOLL})
-set(LIBTRACER_PLATFORM_SOCKET_SOURCES ${LIBTRACER_SOURCES_POSIX_ENDPOINT}
-                                      ${LIBTRACER_SOURCES_SOCKET_SEND_POSIX})
+# The socket layer: the C library's, waited on with epoll; or, with LIBTRACER_LINUX_LWIP, lwIP's
+# Unix port (#3258), waited on through lwIP's socket callbacks and written as a chip writes, so
+# the lwip-sockets block and the links on it run against the stack a chip runs. That build needs
+# a fragment that binds kListedWaitSources (the lwIP adapter's), runs no link thread, and is a
+# build-tree configuration: lwIP is fetched at configure time and is not installed.
+option(LIBTRACER_LINUX_LWIP
+       "linux: lwIP's Unix port for the socket and wait seams (the lwip-sockets block on a host)"
+       OFF)
+if(LIBTRACER_LINUX_LWIP)
+    include("${LIBTRACER_BLOCKS_DIR}/lwip-unix/lwip-unix.cmake")
+    set(LIBTRACER_PLATFORM_WAIT_SOURCES ${LIBTRACER_SOURCES_WAIT_LWIP})
+    set(LIBTRACER_PLATFORM_SOCKET_SOURCES ${LIBTRACER_SOURCES_POSIX_ENDPOINT}
+                                          ${LIBTRACER_SOURCES_SOCKET_SEND_LWIP})
+    set(LIBTRACER_PLATFORM_LINK_LIBRARIES lwip_unix)
+else()
+    set(LIBTRACER_PLATFORM_WAIT_SOURCES ${LIBTRACER_SOURCES_WAIT_EPOLL})
+    set(LIBTRACER_PLATFORM_SOCKET_SOURCES ${LIBTRACER_SOURCES_POSIX_ENDPOINT}
+                                          ${LIBTRACER_SOURCES_SOCKET_SEND_POSIX})
+    set(LIBTRACER_PLATFORM_LINK_LIBRARIES "")
+endif()
 set(LIBTRACER_PLATFORM_BUS_SOURCES ${LIBTRACER_SOURCES_SOCKETCAN_LINUX})
 set(LIBTRACER_PLATFORM_CRYPTO_DIR_openssl "${LIBTRACER_BLOCKS_DIR}/openssl/include")
 set(LIBTRACER_PLATFORM_CRYPTO_DIR_sodium "${LIBTRACER_BLOCKS_DIR}/sodium/include")

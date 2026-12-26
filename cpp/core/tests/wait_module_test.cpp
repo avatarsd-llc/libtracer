@@ -6,13 +6,13 @@
  * @file
  * @brief #2147: the wait module's conformance suite, and the links on it.
  *
- * Built twice: `wait_module_test` runs it against the build's adapter (epoll on a Linux host),
- * `wait_module_lwip_test` against the lwIP adapter (`wait_lwip.cpp`, #2148), in a library built
- * with `kListedWaitSources` bound, as a chip build is, whose lwIP and FreeRTOS calls go to the
- * host model in `lwip_model/`. Both must pass the same assertions (ADR-0071's
- * two-implementations rule). That build runs no link thread (`tr::net::kLinkThreads`), so it
- * checks that a link given no module is refused where the host build checks its fallback
- * thread.
+ * It runs against the build's adapter: epoll on linux, and the lwIP adapter (`wait_lwip.cpp`,
+ * #2148) where linux runs on lwIP's Unix port (`LIBTRACER_LINUX_LWIP`, #3258), built with
+ * `kListedWaitSources` bound, as a chip build is. Both must pass the same assertions
+ * (ADR-0071's two-implementations rule), so every pair of sockets is a TCP pair over loopback
+ * (`stream_pair.hpp`), a socket of either layer. The lwIP build runs no link thread
+ * (`tr::net::kLinkThreads`), so it checks that a link given no module is refused where the epoll
+ * build checks its fallback thread.
  *
  * The idle checks count the driving thread's voluntary context switches from
  * `/proc/self/task/<tid>/status`: a wait with no timeout makes none while nothing is ready.
@@ -44,6 +44,7 @@
 #include "libtracer/platform/wait.hpp"
 #include "libtracer/tcp/transport_tcp.hpp"
 #include "libtracer/udp/transport_udp.hpp"
+#include "stream_pair.hpp"
 #include "test_support.hpp"
 
 namespace {
@@ -70,7 +71,7 @@ char sched_state(pid_t tid) {
 }
 
 /** @brief True iff @p nr is a readiness wait: what a wait module or a link thread blocks in.
- *         The lwIP adapter's driver waits on a semaphore, a futex in the host model. */
+ *         The lwIP adapter's driver waits on a semaphore, a futex on a Linux host. */
 bool is_wait_syscall(long nr) {
     if (tr::net::kListedWaitSources && nr == SYS_futex) return true;
     const long waits[] = {
@@ -142,6 +143,17 @@ bool eventually(Pred done) {
     return done();
 }
 
+/** @brief Fill @p fd 's way to its peer until a write is refused and stays refused: on a TCP
+ *         pair, acknowledgements still in flight free room after the first refusal. */
+void fill(int fd) {
+    const char block[4096] = {};
+    for (int quiet = 0; quiet < 3; std::this_thread::sleep_for(20ms)) {
+        bool took = false;
+        while (::send(fd, block, sizeof(block), MSG_DONTWAIT) > 0) took = true;
+        quiet = took ? 0 : quiet + 1;
+    }
+}
+
 /** @brief A module driven by a thread of the test's own, which records its tid. */
 struct driven_t {
     tr::net::wait_module_t module;
@@ -160,14 +172,14 @@ struct driven_t {
     }
 };
 
-/** @brief One socketpair end on a source that counts its turns. */
+/** @brief One end of a stream pair on a source that counts its turns. */
 struct counted_t {
     tr::net::wait_source_t src;
     int pair[2] = {-1, -1};
     std::atomic<int> reads{0};
     std::atomic<int> writes{0};
     counted_t() {
-        (void)::socketpair(AF_UNIX, SOCK_STREAM, 0, pair);
+        (void)tr::testing::stream_pair(pair);
         src.fd.store(pair[0]);
         src.ctx = this;
         src.fire = [](void* ctx, tr::net::wait_source_t&, std::uint8_t ready) {
@@ -239,9 +251,7 @@ void test_paused_read() {
             self.reads.fetch_add(1);
         }
     };
-    const char fill[4096] = {};
-    while (::send(c.pair[0], fill, sizeof(fill), MSG_DONTWAIT) > 0) {
-    }
+    fill(c.pair[0]);
     check(d.module.attach(c.src), "attached");
     d.module.want_write(c.src, true);
     // Armed from this thread, the interest is the driver's only once it took that ring.
@@ -351,7 +361,7 @@ void test_detach_waits_out_a_callback() {
         std::atomic<bool> inside{false};
         std::atomic<bool> done{false};
     } s;
-    (void)::socketpair(AF_UNIX, SOCK_STREAM, 0, s.pair);
+    (void)tr::testing::stream_pair(s.pair);
     s.src.fd.store(s.pair[0]);
     s.src.ctx = &s;
     s.src.fire = [](void* ctx, tr::net::wait_source_t&, std::uint8_t) {
@@ -385,7 +395,7 @@ void test_detach_waits_for_its_own_source_only() {
         std::atomic<bool> give_up{false};
     } a;
     std::mutex held;
-    (void)::socketpair(AF_UNIX, SOCK_STREAM, 0, a.pair);
+    (void)tr::testing::stream_pair(a.pair);
     a.src.fd.store(a.pair[0]);
     a.src.ctx = &a;
     a.held = &held;
@@ -432,7 +442,7 @@ void test_detach_inside_callback() {
         counted_t* other = nullptr;
         std::atomic<int> fired{0};
     } s;
-    (void)::socketpair(AF_UNIX, SOCK_STREAM, 0, s.pair);
+    (void)tr::testing::stream_pair(s.pair);
     s.src.fd.store(s.pair[0]);
     s.src.ctx = &s;
     s.module = &d.module;

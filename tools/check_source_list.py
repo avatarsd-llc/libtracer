@@ -64,8 +64,6 @@ PIO_SCRIPT = ROOT / "cpp" / "platform" / "esp-idf" / "platformio" / "pio_esp32_c
 
 # Groups core's own CMake deliberately never compiles.
 CORE_OPT_OUT = {
-    "SOCKET_SEND_LWIP",  # lwIP's socket write (#3127): a chip's, and core's CMake builds no chip
-    "WAIT_LWIP",  # the wait on lwIP's socket callbacks (#2148): a chip's; linux waits with epoll
     # The esp-idf platform's chip adapters (#3256): core's CMake builds no chip.
     "STATIC_THREAD_FREERTOS",  # the static FreeRTOS task
     "TWAI",  # the TWAI bus

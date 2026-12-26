@@ -29,6 +29,8 @@
 #   LIBTRACER_PLATFORM_SOCKET_SOURCES, LIBTRACER_PLATFORM_BUS_SOURCES
 #                                    the adapter sources of the sync (its static thread), wait,
 #                                    socket and bus seams;
+#   LIBTRACER_PLATFORM_LINK_LIBRARIES  the targets its adapters link (lwIP's Unix port, for
+#                                    linux with LIBTRACER_LINUX_LWIP), in the build tree only;
 #   LIBTRACER_PLATFORM_CRYPTO_DIR_<backend>  each crypto backend's include folder.
 #
 # A module that needs a seam the platform does not provide asks libtracer_require_seams, which

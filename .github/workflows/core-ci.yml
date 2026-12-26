@@ -248,7 +248,8 @@ name: core-ci
 #
 # QUICK SET (#2348; owner rulings 2026-10-29). A pull request push and a branch push to
 # main run only `changes`, `build-test` (the default leg; its four other configurations
-# are the separate `build-test-variants` job), `ci-paths`, `format` and the
+# are the separate `build-test-variants` job), `build-test-lwip-unix` (the lwIP adapter's
+# suites, which the default leg ran on a host model until #3258), `ci-paths`, `format` and the
 # `build-test-required` verdict; every other core-ci job, `build-test-variants`
 # included, is skipped (it still reports, as skipped) and the verdict requires it to be.
 # A train merge lands a tree equal to a head that already passed the full matrix, and
@@ -308,7 +309,7 @@ on:
       config:
         description: 'Focused leg: preset under cpp/core/tests/presets (default = acl_full=OFF, single_writer_slot_t)'
         type: choice
-        options: [default, wide, narrow, acl-full, hazard-slot, heap-root, reclaim-strict]
+        options: [default, wide, narrow, acl-full, hazard-slot, heap-root, reclaim-strict, lwip-unix]
         default: default
       sanitizer:
         description: 'Focused leg: none (RelWithDebInfo), asan (ASan+UBSan) or tsan'
@@ -1595,6 +1596,92 @@ jobs:
         if: always()
         run: w="${GITHUB_WORKSPACE%/}"; w="${w:?}"; t="${RUNNER_TEMP:?}"; r=0; if [ "$(id -u)" != 0 ] && [ "$RUNNER_ENVIRONMENT" = self-hosted ]; then docker run --rm -v "$w/..:/w" -v "$t:/t" ghcr.io/avatarsd-llc/libtracer-ci:noble-c24fa6268d1d sh -c 'read -r a h b </proc/self/uid_map; [ "$h" = 0 ] || set -- 0:0; chown -R "$1" /w /t' sh "$(id -u):$(id -g)" || r=1; fi; find "$w/.." -mindepth 1 -maxdepth 1 ! -path "$w/../${w##*/}" -exec rm -rf {} + || r=1; find "$w" -mindepth 1 -maxdepth 1 -exec rm -rf {} + || r=1; find "$t" -mindepth 1 -maxdepth 1 ! -name '_*' -exec rm -rf {} + || r=1; chown -R "$(stat -c '%u:%g' "$w/..")" "$t" || r=1; [ "$r" = 0 ] || echo "::warning::this job left files in the runner workspace; the next job's free-space check names a full disk"
 
+  # #3258 — the lwIP blocks on lwIP's Unix port: the linux platform built with LIBTRACER_LINUX_LWIP,
+  # which fetches lwIP at the commit ESP-IDF v6.0.3 pins (the block's lwip-unix.cmake), with the
+  # lwip-unix preset (kListedWaitSources, the lwIP wait adapter's). It runs the seam contract suite,
+  # the wait module's suite (tcp and udp on the module) and the HTTP responder's on lwIP's own
+  # sockets, the lwip-sockets block's suites (tcp, udp and WebSocket frames on lwIP's sendmsg among
+  # them), the Unix port's NO_SYS 1 build, and PSH on a write's last segment (the gathered case pins
+  # lwIP's known missing PSH; see its CMakeLists). lwIP's sendmsg is the chip's here, so a stream
+  # write that hands it an entry with no base fails a suite (#3235). Part of the quick set (header,
+  # QUICK SET): it took over the lwIP adapter's suites the default leg ran on a host model.
+  build-test-lwip-unix:
+    needs: changes
+    if: >-
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
+      (needs.changes.outputs.relevant == 'true')
+    runs-on: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","ci-local"]') || 'ubuntu-24.04' }}
+    container:
+      image: ghcr.io/avatarsd-llc/libtracer-ci:noble-c24fa6268d1d
+      # Same container budget and compiler-cache mount as build-test (see there).
+      options: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '--memory 10g --cgroup-parent=runners-ci.slice -v /srv/libtracer-ccache:/ccache -v /sys/fs/cgroup:/host-cgroup:ro' || '--memory 10g' }}
+    # Not yet measured: core, the socket links and lwIP's ~40 C files, then ten suites of which
+    # the HTTP responder's is the longest (~1 min). 30 leaves a cold compiler cache room.
+    timeout-minutes: 30
+    name: build-test-lwip-unix
+    steps:
+      - name: Check the runner workspace has room
+        # FIRST, before checkout: a full runner disk fails here, named, instead of as an
+        # action download or a test (#2343). Gated by tools/check_ci_workspace_cleanup.py.
+        run: set -- "$GITHUB_WORKSPACE"; [ -z "${CI_BUILD_ON_DISK:-}" ] || { d=$HOME; [ ! -d /ci-build ] || d=/ci-build; set -- "$@" "$d"; }; n=0; for d in "$@"; do while a=$(df -Pk "$d" | awk 'NR==2 {print $4}'); [ "${a:-0}" -lt 4194304 ]; do n=$((n+1)); [ "$n" -le 40 ] || { echo "::error::runner space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB) after 20 min of waiting; clean the runner, this is not a test failure"; exit 1; }; echo "::notice::runner space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB); waiting 30 s for space, attempt $n of 40"; sleep 30; done; done
+      # Build parallelism and the compiler cache: as build-test.
+      - name: Set build parallelism (BUILD_JOBS) + compiler cache
+        run: |
+          if [ "$RUNNER_ENVIRONMENT" = "self-hosted" ]; then
+            n=$(ls -d /host-cgroup/runners.slice/runners-ci.slice/docker-*.scope /host-cgroup/user.slice/user-*.slice/user@*.service/runners.slice/runners-ci.slice/docker-*.scope 2>/dev/null | wc -l)
+            echo "CI containers running in runners-ci.slice, rootful and rootless (this one included): $n"
+            if [ "$n" -ge 1 ] && [ "$n" -le 3 ]; then jobs=4; else jobs=2; fi
+          else jobs="$(nproc)"; fi
+          echo "BUILD_JOBS=$jobs" >> "$GITHUB_ENV"
+          echo "BUILD_JOBS=$jobs"
+          if [ -d /ccache ]; then
+            {
+              echo "CMAKE_C_COMPILER_LAUNCHER=ccache"
+              echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache"
+              echo "CCACHE_DIR=/ccache"
+              echo "CCACHE_MAXSIZE=20G"
+              echo "CCACHE_COMPILERCHECK=content"
+              echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE"
+              echo "CCACHE_STATSLOG=$RUNNER_TEMP/ccache-stats.log"
+            } >> "$GITHUB_ENV"
+            echo "ccache: ON (/ccache)"
+          fi
+      - uses: actions/checkout@v4
+        with:
+          # See the WORKSPACE OWNERSHIP header: without this, checkout's post step
+          # re-roots `.git/config` after the cleanup step has already run.
+          persist-credentials: false
+      - name: Configure on lwIP's Unix port + build + the lwIP suites
+        # The build directory (and lwIP's fetched source inside it, _deps/) is in the checkout,
+        # which the cleanup step below deletes on every outcome. Keep the -R list in step with
+        # the suites named in the comment above; a renamed or dropped suite fails the count.
+        run: |
+          cmake -S cpp/core -B cpp/core/build-lwip-unix -DBUILD_TESTING=ON \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo -DLIBTRACER_LINUX_LWIP=ON \
+            -DCMAKE_CXX_FLAGS="-I$PWD/cpp/core/tests/presets/lwip-unix"
+          cmake --build cpp/core/build-lwip-unix --parallel "$BUILD_JOBS" --target \
+            libtracer_seam_contract_tests libtracer_lwip_sockets_tests libtracer_lwip_unix_tests \
+            wait_module_test http_responder_test
+          tests='^(seam_contract|thread_id|seam_refusal|wait_module|http_responder|wait_lwip_doorbell|wait_lwip_refusal|lwip_socket_write|lwip_unix_nosys_loopback|lwip_unix_psh_single|lwip_unix_psh_gathered)$'
+          n=$(ctest --test-dir cpp/core/build-lwip-unix -R "$tests" -N | sed -n 's/^Total Tests: //p')
+          [ "$n" = 11 ] || { echo "::error::expected the 11 lwIP suites to match, found ${n:-none}; update the -R list"; exit 1; }
+          ctest --test-dir cpp/core/build-lwip-unix -R "$tests" --output-on-failure --no-tests=error
+      - name: Compiler cache statistics (this job)
+        # Hit rate of THIS job only: the stats log is per-job, the cache's own counters
+        # are shared by every runner. Absent on the hosted route (no `/ccache`).
+        if: always() && env.CCACHE_DIR != ''
+        run: ccache --show-log-stats -v || true
+      - name: Clean this job's workspace off the host runner
+        # LAST, on every outcome (#2343): deletes this job's checkout, build trees, sibling
+        # worktrees and temp files so the shared runner tmpfs does not fill, and hands the
+        # runner's own _temp/_* dirs back to the host runner user (#1538). Runs as root in a
+        # container job; a host job first takes root-owned leftovers back through a throwaway
+        # container (no sudo), so root-owned files go too.
+        # The workspace dir itself stays for the post steps. Gated, first step included,
+        # by tools/check_ci_workspace_cleanup.py.
+        if: always()
+        run: w="${GITHUB_WORKSPACE%/}"; w="${w:?}"; t="${RUNNER_TEMP:?}"; r=0; if [ "$(id -u)" != 0 ] && [ "$RUNNER_ENVIRONMENT" = self-hosted ]; then docker run --rm -v "$w/..:/w" -v "$t:/t" ghcr.io/avatarsd-llc/libtracer-ci:noble-c24fa6268d1d sh -c 'read -r a h b </proc/self/uid_map; [ "$h" = 0 ] || set -- 0:0; chown -R "$1" /w /t' sh "$(id -u):$(id -g)" || r=1; fi; find "$w/.." -mindepth 1 -maxdepth 1 ! -path "$w/../${w##*/}" -exec rm -rf {} + || r=1; find "$w" -mindepth 1 -maxdepth 1 -exec rm -rf {} + || r=1; find "$t" -mindepth 1 -maxdepth 1 ! -name '_*' -exec rm -rf {} + || r=1; chown -R "$(stat -c '%u:%g' "$w/..")" "$t" || r=1; [ "$r" = 0 ] || echo "::warning::this job left files in the runner workspace; the next job's free-space check names a full disk"
+
   # Both sanitizer legs run against both LKV slot bindings (ADR-0069 §1) as parallel
   # matrix jobs rather than extra steps, so the second binding costs no wall clock.
   # hazard_slot_t is hand-rolled lock-free reclamation: ASan/LSan is what proves a
@@ -2658,7 +2745,7 @@ jobs:
     if: >-
       (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
       (always())
-    needs: [changes, build-test, build-test-variants, build-test-minimal-set, build-test-closed-modules, build-test-bus-closed, build-test-self-heal-closed, build-test-gcc15, build-test-noise, sanitizers, tsan, tsan-membarrier, install-consume, bench-compile, census-gate, ci-paths, format, doxygen-gate]
+    needs: [changes, build-test, build-test-variants, build-test-minimal-set, build-test-closed-modules, build-test-bus-closed, build-test-self-heal-closed, build-test-gcc15, build-test-noise, build-test-lwip-unix, sanitizers, tsan, tsan-membarrier, install-consume, bench-compile, census-gate, ci-paths, format, doxygen-gate]
     runs-on: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","ci-local"]') || 'ubuntu-24.04' }}
     container:
       image: ghcr.io/avatarsd-llc/libtracer-ci:noble-c24fa6268d1d
@@ -2703,7 +2790,7 @@ jobs:
           print(f"relevant={os.environ['RELEVANT']} full={os.environ['FULL']} "
                 f"nightly={os.environ['NIGHTLY']}: smoke jobs must be '{want}', "
                 f"nightly-only jobs '{late}', the rest '{rest}'")
-          smoke = {"build-test", "ci-paths", "format"}
+          smoke = {"build-test", "build-test-lwip-unix", "ci-paths", "format"}
           nightly_only = {"build-test-bus-closed", "build-test-self-heal-closed"}
           def required(k):
               return want if k in smoke else late if k in nightly_only else rest

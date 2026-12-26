@@ -56,7 +56,6 @@
 #include "libtracer/ws/transport_ws.hpp"
 #include "libtracer/ws/ws.hpp"
 #include "link_edge_log.hpp"
-#include "lwip_send_rule.hpp"
 #include "test_support.hpp"
 
 namespace {
