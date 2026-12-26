@@ -226,7 +226,7 @@ TRANSPORT_ROWS = (
     # the thread-local segment grows by 4 B per task (.flash.tbss 0x34 -> 0x38).
     ("socket endpoint (shared by UDP and TCP)", ("posix_endpoint", "socket_send_lwip"), 11455,
      None),
-    ("CAN (transport_can + TWAI link)", ("transport_can", "twai_link"),
+    ("CAN (transport_can + TWAI link)", ("transport_can", "twai_link", "socketcan_link_stub"),
      None, "compiled, not linked: full_node creates no CAN connection, so --gc-sections drops it"),
     ("WebSocket (server + client link)",
      ("transport_ws", "builtin_transport_ws_listen", "builtin_transport_ws_dial", "http_responder"),

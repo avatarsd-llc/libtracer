@@ -61,7 +61,9 @@ else()
     set(LIBTRACER_PLATFORM_THREAD_SOURCES ${LIBTRACER_SOURCES_STATIC_THREAD_FREERTOS})
     set(LIBTRACER_PLATFORM_WAIT_SOURCES ${LIBTRACER_SOURCES_WAIT_LWIP})
     set(LIBTRACER_PLATFORM_SEND_SOURCES ${LIBTRACER_SOURCES_SOCKET_SEND_LWIP})
-    set(LIBTRACER_PLATFORM_BUS_SOURCES ${LIBTRACER_SOURCES_TWAI})
+    # The SocketCAN stub first, as the archive always had it: the CAN module's config factory
+    # names socketcan_link_t, which a chip answers with ok() false.
+    set(LIBTRACER_PLATFORM_BUS_SOURCES ${LIBTRACER_SOURCES_SOCKETCAN_STUB} ${LIBTRACER_SOURCES_TWAI})
     set(LIBTRACER_PLATFORM_POLICY_SOURCES ${LIBTRACER_SOURCES_CRITICAL_POOL})
 endif()
 # No platform-only module (#3257): ESPHome is a component of its own, not a libtracer target.

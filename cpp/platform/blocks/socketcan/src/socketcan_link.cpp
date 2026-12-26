@@ -6,9 +6,10 @@
  * SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
  *
  * This TU is Linux-ONLY: the linux platform compiles it as its `bus` seam (and the ESP-IDF
- * `linux` target as its own), and no other platform does. No in-source #ifdefs: platform
- * selection is a build-system concern, per the no-feature-macro ruling. Other platforms
- * implement the same can_link_t seam in their own TU (the esp-idf platform's twai_link_t).
+ * `linux` target as its own); a chip compiles the esp-idf platform's always-off stub instead.
+ * No in-source #ifdefs: platform selection is a build-system concern, per the no-feature-macro
+ * ruling. Other platforms implement the same can_link_t seam in their own TU (the esp-idf
+ * platform's twai_link_t).
  */
 
 #include <linux/can.h>
