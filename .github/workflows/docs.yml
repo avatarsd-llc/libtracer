@@ -306,6 +306,17 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: A Python venv of this job's own (never the runner's tool cache)
+        # #3398: a `pip install` into setup-python's interpreter lands in the RUNNER's tool
+        # cache (_work/_tool/Python), which outlives the job and every later job on that
+        # runner then imports it (PyYAML leaked from docs into tools tests). The venv lives
+        # in $RUNNER_TEMP (removed by the cleanup step) and is made WITHOUT
+        # --system-site-packages, so packages anyone leaked into the tool cache stay
+        # invisible: `python`, `python3` and `pip` resolve here for every later step.
+        run: |
+          python -m venv "$RUNNER_TEMP/venv"
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+          echo "VIRTUAL_ENV=$RUNNER_TEMP/venv" >> "$GITHUB_ENV"
       - name: Install dependencies
         # The step that wedged (see the job-level note). Ten minutes is ~4x its healthy
         # runtime, so a genuine slow mirror still passes while a wedge fails fast and

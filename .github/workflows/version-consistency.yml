@@ -42,6 +42,9 @@ on:
       - tools/gen_release_notes.py
       - tools/consolidate_changelog.py
       - tools/tests/**
+      - tools/check_test_deps.py
+      - tools/requirements-ci.txt
+      - tools/**/*.py
       - "**/CHANGELOG.md"
       - .github/workflows/version-consistency.yml
       - .github/workflows/release.yml
@@ -83,9 +86,24 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: A Python venv of this job's own (never the runner's tool cache)
+        # #3398: a `pip install` into setup-python's interpreter lands in the RUNNER's tool
+        # cache (_work/_tool/Python), which outlives the job and every later job on that
+        # runner then imports it (PyYAML leaked from docs into tools tests). The venv lives
+        # in $RUNNER_TEMP (removed by the cleanup step) and is made WITHOUT
+        # --system-site-packages, so packages anyone leaked into the tool cache stay
+        # invisible: `python`, `python3` and `pip` resolve here for every later step.
+        run: |
+          python -m venv "$RUNNER_TEMP/venv"
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+          echo "VIRTUAL_ENV=$RUNNER_TEMP/venv" >> "$GITHUB_ENV"
       - name: Package manifests match the VERSION file
         run: python3 tools/sync-version.py --check
+      - name: Every third-party import under tools/ is declared or optional (#3398)
+        run: python3 tools/check_test_deps.py
       - name: Release-mechanics tool tests (release notes + changelog consolidation)
+        # In this job's own venv (above), so a package leaked into the runner's tool cache
+        # cannot change what these tests see (#3398).
         run: python3 -m unittest discover -s tools/tests -v
       - name: Release-body dry run — every package contributes (no tag is created)
         run: |

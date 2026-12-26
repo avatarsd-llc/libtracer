@@ -109,6 +109,17 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: A Python venv of this job's own (never the runner's tool cache)
+        # #3398: a `pip install` into setup-python's interpreter lands in the RUNNER's tool
+        # cache (_work/_tool/Python), which outlives the job and every later job on that
+        # runner then imports it (PyYAML leaked from docs into tools tests). The venv lives
+        # in $RUNNER_TEMP (removed by the cleanup step) and is made WITHOUT
+        # --system-site-packages, so packages anyone leaked into the tool cache stay
+        # invisible: `python`, `python3` and `pip` resolve here for every later step.
+        run: |
+          python -m venv "$RUNNER_TEMP/venv"
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+          echo "VIRTUAL_ENV=$RUNNER_TEMP/venv" >> "$GITHUB_ENV"
 
       # The source filter this job builds with is a deny-list over cpp/core/src; hold it to
       # core's one source list first (#1702), so a drifted list fails in seconds and

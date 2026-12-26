@@ -82,20 +82,35 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: A Python venv of this job's own (never the runner's tool cache)
+        # #3398: a `pip install` into setup-python's interpreter lands in the RUNNER's tool
+        # cache (_work/_tool/Python), which outlives the job and every later job on that
+        # runner then imports it (PyYAML leaked from docs into tools tests). The venv lives
+        # in $RUNNER_TEMP (removed by the cleanup step) and is made WITHOUT
+        # --system-site-packages, so packages anyone leaked into the tool cache stay
+        # invisible: `python`, `python3` and `pip` resolve here for every later step.
+        run: |
+          python -m venv "$RUNNER_TEMP/venv"
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+          echo "VIRTUAL_ENV=$RUNNER_TEMP/venv" >> "$GITHUB_ENV"
       - uses: ./.github/actions/apt-setup
       - name: Install the toolchain (kramdown-rfc, xml2rfc, idnits)
         run: |
           apt-get update -q
           apt-get install -y -q gawk ruby curl
-          gem install --user-install --no-document kramdown-rfc -v "$KRAMDOWN_RFC_VERSION"
-          echo "$(ruby -e 'print Gem.user_dir')/bin" >> "$GITHUB_PATH"
+          # Everything goes under $RUNNER_TEMP, not $HOME: a container's HOME is the runner's
+          # _temp/_github_home, which outlives the job (#3398).
+          export GEM_HOME="$RUNNER_TEMP/gems"
+          echo "GEM_HOME=$GEM_HOME" >> "$GITHUB_ENV"
+          gem install --no-document kramdown-rfc -v "$KRAMDOWN_RFC_VERSION"
+          echo "$GEM_HOME/bin" >> "$GITHUB_PATH"
           python -m pip install --quiet "xml2rfc==$XML2RFC_VERSION"
-          mkdir -p "$HOME/.local/bin"
-          curl -fsSL -o "$HOME/.local/bin/idnits" \
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl -fsSL -o "$RUNNER_TEMP/bin/idnits" \
             "https://raw.githubusercontent.com/ietf-tools/idnits/$IDNITS_COMMIT/idnits"
-          echo "$IDNITS_SHA256  $HOME/.local/bin/idnits" | sha256sum -c -
-          chmod +x "$HOME/.local/bin/idnits"
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "$IDNITS_SHA256  $RUNNER_TEMP/bin/idnits" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/bin/idnits"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       - name: Render and check the draft
         run: docs/ietf/build.sh "$RUNNER_TEMP/draft"
       - name: Upload the rendered draft
