@@ -32,7 +32,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import subprocess
 import sys
 from pathlib import Path
@@ -45,21 +44,24 @@ def query(build: Path) -> None:
 
 
 def executables(build: Path) -> tuple[dict[str, str], dict[str, int]]:
-    """Map each executable artifact's absolute path to its target, and each target to its source count."""
+    """Map each executable artifact's file name to its target, and each target to its source count.
+
+    Keyed by file name, not path: the first CI run showed the codemodel's artifact paths
+    and the paths ctest records disagree in spelling (333 of 334 tests unmatched by path),
+    while an executable's file name is its OUTPUT_NAME on both sides. Two targets with one
+    file name both map, so the shard builds both."""
     reply = build / ".cmake" / "api" / "v1" / "reply"
     index = json.loads(max(reply.glob("index-*.json")).read_text())
     model = next(o for o in index["objects"] if o["kind"] == "codemodel")
     codemodel = json.loads((reply / model["jsonFile"]).read_text())
-    top = Path(codemodel["paths"]["build"])
-    by_path: dict[str, str] = {}
+    by_path: dict[str, set[str]] = {}
     cost: dict[str, int] = {}
     for ref in codemodel["configurations"][0]["targets"]:
         t = json.loads((reply / ref["jsonFile"]).read_text())
         cost[t["name"]] = max(1, len(t.get("sources", [])))
         if t["type"] == "EXECUTABLE":
             for a in t.get("artifacts", []):
-                p = Path(a["path"])
-                by_path[os.path.normpath(str(p if p.is_absolute() else top / p))] = t["name"]
+                by_path.setdefault(Path(a["path"]).name, set()).add(t["name"])
     return by_path, cost
 
 
@@ -82,9 +84,8 @@ def plan(tests: list[dict], by_path: dict[str, str], cost: dict[str, int], shard
         found = set()
         for s in strings(t.get("command", [])) + strings(props.get("ENVIRONMENT", [])):
             for part in [s] + s.split("=")[1:]:
-                hit = by_path.get(os.path.normpath(part)) if part else None
-                if hit:
-                    found.add(hit)
+                if "/" in part:
+                    found |= by_path.get(Path(part).name, set())
         need[t["name"]] = found
         for key in ("FIXTURES_SETUP", "FIXTURES_CLEANUP", "FIXTURES_REQUIRED"):
             for f in strings(props.get(key, [])):
@@ -163,8 +164,15 @@ def main(argv: list[str]) -> int:
     (out / "targets").write_text("".join(t + "\n" for t in targets))
     (out / "regex").write_text(regex(mine))
     digest = hashlib.sha256("\n".join(sorted(t["name"] for t in tests)).encode()).hexdigest()[:16]
-    unmapped = sum(1 for t in tests if not any(by_path.get(os.path.normpath(s)) for s in strings(t.get("command", []))))
-    print(f"suite: {len(tests)} tests (digest {digest}), {unmapped} name no built executable")
+    unmapped = [t for t in tests if not any("/" in s and Path(s).name in by_path for s in strings(t.get("command", [])))]
+    print(f"suite: {len(tests)} tests (digest {digest}), {len(unmapped)} name no built executable")
+    for t in unmapped[:5]:
+        print(f"  unmapped: {t['name']}: {' '.join(strings(t.get('command', [])))[:200]}")
+    # A plan that maps most of the suite to nothing would build next to nothing and fail
+    # every test as Not Run; refuse it here, named, instead.
+    if len(unmapped) * 5 > len(tests):
+        print("more than a fifth of the suite names no built executable; the planner is wrong, not the suite", file=sys.stderr)
+        return 1
     print(f"shard {shard}/{count}: {len(mine)} tests, {len(targets)} targets; cost per shard {load}")
     return 0
 
