@@ -53,6 +53,31 @@ class Shard(unittest.TestCase):
             if "b" in tests:
                 self.assertTrue({"b_test", "fix_test"} <= set(targets))
 
+    def test_orphans_go_to_the_catch_all(self):
+        # The cmake tripwire names no built executable: it lands in the last shard, which
+        # still builds only named targets because the tripwire builds its own.
+        for n in (1, 2, 3):
+            shards = self.shards(n)
+            self.assertIn("tripwire", shards[-1][0])
+            self.assertTrue(n == 1 or shards[-1][1], "a self-building orphan must not force a full build")
+
+    def test_unexplained_orphan_builds_everything(self):
+        tests = TESTS + [t("mystery", ["/bin/sh", "run.sh"])]
+        for n in (1, 2, 3):
+            mine, targets, _ = ctest_shard.plan(tests, BY_PATH, COST, n, n)
+            self.assertIn("mystery", mine)
+            self.assertEqual(targets, [], "the catch-all builds every target")
+            got = [x for i in range(1, n + 1) for x in ctest_shard.plan(tests, BY_PATH, COST, i, n)[0]]
+            self.assertEqual(sorted(got), sorted(x["name"] for x in tests))
+
+    def test_check_refuses_a_lost_or_doubled_test(self):
+        names = ["a", "b", "c"]
+        ctest_shard.check(names, [(["a"], []), (["b", "c"], [])])
+        with self.assertRaises(SystemExit):
+            ctest_shard.check(names, [(["a"], []), (["b"], [])])
+        with self.assertRaises(SystemExit):
+            ctest_shard.check(names, [(["a", "b"], []), (["b", "c"], [])])
+
     def test_regex_matches_exactly(self):
         rx = re.compile(ctest_shard.regex(["a", "x.y", "c+"]))
         self.assertTrue(rx.match("x.y") and rx.match("c+") and rx.match("a"))
