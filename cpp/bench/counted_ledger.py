@@ -29,6 +29,11 @@ Subcommands, and what each guarantees:
   `gate`  A measured row above its pin by more than the family band FAILS (a raise). A row
           below its pin by more than the band also FAILS, with the re-pin instruction: a pin
           left above the truth makes the next growth free (the symbol ratchet's rule). A
+          family marked `"falls": "note"` (task switches, #3388) is banded one way only: its
+          figure moves with load in BOTH directions (under backlog writes coalesce and the
+          switches per frame go down), so a fall there is printed as a note and never fails
+          or asks for a re-pin; such a pin is lowered only by a PR that reproduces the lower
+          figure on two runs and names the change in `moved_by`. A
           pinned row the transcript does not contain fails in either mode: a failure to
           measure is not a verdict. A run on another toolchain than the pin's is reported in
           warn mode, as `ram_census.py` does.
@@ -230,6 +235,10 @@ def gate_rows(ledger: list[dict], peer: dict, conn: dict, ram: dict, toolchain: 
             if mark == "GREW":
                 drift.append((row_mode, f"{fam['family']}/{r['id']} rose {r['value']:g} -> "
                                         f"{got['median']:g}, past the ±{band:g} band"))
+            elif mark == "SHRANK" and fam.get("falls") == "note":
+                print(f"::notice::counted_ledger: {fam['family']}/{r['id']} read {got['median']:g} "
+                      f"under its {r['value']:g} pin; this family is load-sensitive downward, so a "
+                      f"fall is a note, not a re-pin")
             elif mark == "SHRANK":
                 drift.append((row_mode, f"{fam['family']}/{r['id']} fell {r['value']:g} -> "
                                         f"{got['median']:g}: an improvement, RE-PIN it and name "

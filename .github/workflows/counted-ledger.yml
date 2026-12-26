@@ -1,10 +1,22 @@
 # The counted-metrics ledger (#2137): the gate the peer-path work (#2136) is judged by.
 #
 # Copies, syscalls and task switches per relayed frame, RAM per peer and idle wakeups per
-# second, pinned per target in cpp/bench/ledger/*.json. Every figure is a COUNT, so it does not
-# move with runner load and needs no A/A pair: it can render a verdict on a hosted runner,
-# on every PR. A raise fails; a fall fails too, with the re-pin instruction, as the symbol
-# ratchet does, so a pin never sits above the truth.
+# second, pinned per target in cpp/bench/ledger/*.json.
+#
+# EXACT AND BANDED FAMILIES (#3388). Copies, syscalls and RAM per peer are deterministic
+# counts: they do not move with runner load and need no A/A pair. Their rule is two-sided:
+# a raise past the family band (0 for copies and RAM: exact) fails, and a fall fails too,
+# with the re-pin instruction, as the symbol ratchet does, so a pin never sits above the
+# truth. Idle wakeups keep that rule inside their wider band. Task switches are NOT
+# load-independent: a run's rounds spread 0.02..0.24 switches per frame, and under backlog
+# writes coalesce, so the count goes DOWN with load (nightly 51893121639 read 0.83 on a 0.99
+# pin, spread 0.17; the next run read 0.99, spread 0.02). So switches are banded one way
+# (`"falls": "note"` in ledger/switches.json): a median more than 0.1 above its pin fails
+# and names the row, a fall is printed as a note. 0.1 is the band because an unloaded run's
+# medians read 0.94..1.00 against 0.99..1.00 pins; the round spread is load. Not
+# best-of-rounds: with contamination that can lower the count, the minimum would pick it.
+# A switches pin is lowered only by a PR that reproduces the lower figure on two runs and
+# names the change in `moved_by`.
 #
 # Two checks, and why both:
 #   * the pin-file ratchet (`counted_ledger.py diff`) compares the PR's pins with its base.
