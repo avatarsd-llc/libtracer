@@ -6,7 +6,7 @@ The esp-idf platform (#3256): it packages the libtracer C++ reference core as an
 | --- | --- |
 | [`libtracer/`](libtracer/) | the ESP-IDF component: its `CMakeLists.txt`, `Kconfig` (which selects the links and features) and the registry manifest `idf_component.yml` |
 | [`platform.cmake`](platform.cmake) | the seams per target: a chip's FreeRTOS, lwIP, TWAI and PSA; the `linux` target's linux execution seams, epoll and SocketCAN |
-| [`include/`](include/), [`src/`](src/) | the chip's own pieces: the interrupt-masked guard and pool, the static FreeRTOS task a link runs on, and the always-off SocketCAN stub |
+| [`include/`](include/), [`src/`](src/) | the chip's own pieces: the interrupt-masked guard and pool, and the static FreeRTOS task a link runs on |
 | [`twai/`](twai/) | the TWAI `bus` seam, `tr::net::twai_link_t`, with its host suites |
 | [`tests/`](tests/) | host suites of the chip sources, and the seam contract suite as an IDF project |
 | [`examples/`](examples/) | IDF projects built in CI |
@@ -53,7 +53,7 @@ dependencies:
 | WebSocket | `transport_ws` (core's client, and core's server with `CONFIG_LIBTRACER_WS_SERVER`) on chips; `transport_ws` (core's pair) on `linux` | both on lwIP's sockets on a chip — see below |
 | CAN transport | `transport_can` + **`twai_link.cpp`** (this platform's twai module) | framing/advertise/reassembly are portable & host-tested; the TWAI link is the on-chip `can_link_t` |
 
-**Platform TU selection is a build-system concern** (the no-feature-macro ruling — no `#ifdef`s in shared sources). The component selects the esp-idf platform (`LIBTRACER_PLATFORM=esp-idf`, [`platform.cmake`](platform.cmake), #3256), which composes the seams per target: a chip takes the FreeRTOS block's `sync` and `thread_id`, this folder's static FreeRTOS task, lwIP's sockets and wait, and `twai_link.cpp` (with the always-off `socketcan_link_stub.cpp` the CAN config factory names) for the `bus` seam; the `linux` host target takes the linux platform's execution seams, epoll and the real `socketcan_link.cpp`, and no TWAI. The WebSocket plane follows the same rule (next section).
+**Platform TU selection is a build-system concern** (the no-feature-macro ruling — no `#ifdef`s in shared sources). The component selects the esp-idf platform (`LIBTRACER_PLATFORM=esp-idf`, [`platform.cmake`](platform.cmake), #3256), which composes the seams per target: a chip takes the FreeRTOS block's `sync` and `thread_id`, this folder's static FreeRTOS task, lwIP's sockets and wait, and `twai_link.cpp` (with the socketcan-stub block's always-off `socketcan_link_stub.cpp`, which the CAN config factory names) for the `bus` seam; the `linux` host target takes the linux platform's execution seams, epoll and the real `socketcan_link.cpp`, and no TWAI. The WebSocket plane follows the same rule (next section).
 
 ### The WebSocket plane: core's server and client
 

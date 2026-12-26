@@ -41,6 +41,7 @@ The blocks, and the platform that composes them:
 | `lwip-sockets` | the wait adapter on lwIP's socket callbacks and lwIP's socket write | esp-idf on a chip, a host test |
 | `epoll` | the `epoll` wait adapter | linux, esp-idf's `linux` target |
 | `socketcan` | `bus` with SocketCAN | linux, esp-idf's `linux` target |
+| `socketcan-stub` | the always-off SocketCAN link the CAN module's config factory names where there is no SocketCAN | esp-idf on a chip, the PlatformIO package |
 | `openssl`, `sodium`, `psa-crypto` | `crypto` | linux; `psa-crypto` also esp-idf |
 
 The linux platform (`cpp/platform/linux/platform.cmake`) composes `std`, `posix-sockets`,

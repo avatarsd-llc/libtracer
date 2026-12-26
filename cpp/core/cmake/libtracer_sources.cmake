@@ -28,7 +28,7 @@
 # tools/check_source_list.py parses this file: keep each group a plain
 # `set(LIBTRACER_SOURCES_<GROUP> "${_libtracer_src}/<file>.cpp" ...)`, with
 # `${_libtracer_links_<module>_src}` in place of `${_libtracer_src}` for a link module's source,
-# `${_libtracer_<block>_src}` for a platform block's and `${_libtracer_esp_idf_src}` or
+# `${_libtracer_<block>_src}` for a platform block's (`-` spelled `_`) and `${_libtracer_esp_idf_src}` or
 # `${_libtracer_esp_idf_twai_src}` for the esp-idf platform's.
 
 get_filename_component(_libtracer_src "${CMAKE_CURRENT_LIST_DIR}/../src" ABSOLUTE)
@@ -45,6 +45,7 @@ set(_libtracer_lwip_sockets_src "${_libtracer_blocks}/lwip-sockets/src")
 set(_libtracer_epoll_src "${_libtracer_blocks}/epoll/src")
 set(_libtracer_socketcan_src "${_libtracer_blocks}/socketcan/src")
 set(_libtracer_std_src "${_libtracer_blocks}/std/src")
+set(_libtracer_socketcan_stub_src "${_libtracer_blocks}/socketcan-stub/src")
 get_filename_component(_libtracer_esp_idf "${CMAKE_CURRENT_LIST_DIR}/../../platform/esp-idf" ABSOLUTE)
 set(_libtracer_esp_idf_src "${_libtracer_esp_idf}/src")
 set(_libtracer_esp_idf_twai_src "${_libtracer_esp_idf}/twai/src")
@@ -213,8 +214,9 @@ set(LIBTRACER_SOURCES_SOCKET_SEND_LWIP
 
 # The CAN link module (portable framing/reassembly), plus its `bus` seam adapters: the
 # SocketCAN link (Linux only; the socketcan block), and on an ESP-IDF chip the TWAI link (the
-# esp-idf platform's twai module, #3256) with the always-off SocketCAN stub the module's
-# config-string factory links against there.
+# esp-idf platform's twai module, #3256). Every platform without SocketCAN also compiles the
+# always-off SocketCAN stub (the socketcan-stub block), which the module's config-string factory
+# links against there.
 set(LIBTRACER_SOURCES_TRANSPORT_CAN
     "${_libtracer_links_can_src}/transport_can.cpp"
 )
@@ -225,7 +227,7 @@ set(LIBTRACER_SOURCES_TWAI
     "${_libtracer_esp_idf_twai_src}/twai_link.cpp"
 )
 set(LIBTRACER_SOURCES_SOCKETCAN_STUB
-    "${_libtracer_esp_idf_src}/socketcan_link_stub.cpp"
+    "${_libtracer_socketcan_stub_src}/socketcan_link_stub.cpp"
 )
 
 # The esp-idf platform's interrupt-masked pool policy (#770, ADR-0060 §2): a chip's, compiled
@@ -248,6 +250,7 @@ unset(_libtracer_lwip_sockets_src)
 unset(_libtracer_epoll_src)
 unset(_libtracer_socketcan_src)
 unset(_libtracer_std_src)
+unset(_libtracer_socketcan_stub_src)
 unset(_libtracer_esp_idf)
 unset(_libtracer_esp_idf_src)
 unset(_libtracer_esp_idf_twai_src)

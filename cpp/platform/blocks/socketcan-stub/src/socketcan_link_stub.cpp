@@ -1,16 +1,18 @@
 /**
  * @file
- * @brief socketcan_link_t stub — the esp-idf platform's answer for the SocketCAN link: every
- *        operation is a no-op and ok() stays false.
+ * @brief socketcan_link_t stub — every platform without SocketCAN answers the SocketCAN link with
+ *        it: every operation is a no-op and ok() stays false.
  *
  * SPDX-License-Identifier: Apache-2.0
  * SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
  *
  * The CAN module's config-string factory (`can_transport_factory`, transport_can.cpp) builds a
  * socketcan_link_t from a SPEC's `ifname`, so an image that registers the factory references it.
- * A chip has no SocketCAN, so a `kind=can` SPEC answers TRANSPORT_DOWN here; the chip's bus is
- * the twai module's twai_link_t, which the application constructs. Selected by the build system
- * (cpp/platform/esp-idf/platform.cmake, a chip's `bus` sources), never by an in-source #ifdef.
+ * A platform without SocketCAN compiles this block instead, so a `kind=can` SPEC answers
+ * TRANSPORT_DOWN there; its real bus is its own can_link_t (an ESP-IDF chip's twai_link_t), which
+ * the application constructs. Selected by the build system (a chip's `bus` sources in
+ * cpp/platform/esp-idf/platform.cmake, and every PlatformIO platform), never by an in-source
+ * #ifdef.
  */
 
 #include <utility>

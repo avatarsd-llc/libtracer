@@ -6,8 +6,8 @@
 ``core-ci`` is the one workflow that owns the whole host ``ctest`` suite, and its
 trigger was a HAND-WRITTEN allowlist: ``cpp/core/**``, ``cpp/bench/**``,
 ``cpp/tests/packaging/**``. Several ctest targets compile or read files that live
-OUTSIDE those roots -- the ESP-IDF host suites name
-``cpp/platform/esp-idf/libtracer/*.cpp`` directly as target sources, and a group of
+OUTSIDE those roots -- the ESP-IDF host suites named the component's own ``*.cpp``
+(now ``cpp/platform/esp-idf/``, #3256) directly as target sources, and a group of
 targets is handed ``conformance/vectors/v1`` as a compile definition. Neither
 tree was in the list, so a pull request confined to one of them ran NO host test at
 all, from the very suites written to cover it (#1082).

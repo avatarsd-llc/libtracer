@@ -48,6 +48,7 @@ SOURCE_DIRS = {
     "_libtracer_epoll_src": ROOT / "cpp" / "platform" / "blocks" / "epoll" / "src",
     "_libtracer_socketcan_src": ROOT / "cpp" / "platform" / "blocks" / "socketcan" / "src",
     "_libtracer_std_src": ROOT / "cpp" / "platform" / "blocks" / "std" / "src",
+    "_libtracer_socketcan_stub_src": ROOT / "cpp" / "platform" / "blocks" / "socketcan-stub" / "src",
     "_libtracer_esp_idf_src": ROOT / "cpp" / "platform" / "esp-idf" / "src",
     "_libtracer_esp_idf_twai_src": ROOT / "cpp" / "platform" / "esp-idf" / "twai" / "src",
 }
@@ -69,7 +70,7 @@ CORE_OPT_OUT = {
     # The esp-idf platform's chip adapters (#3256): core's CMake builds no chip.
     "STATIC_THREAD_FREERTOS",  # the static FreeRTOS task
     "TWAI",  # the TWAI bus
-    "SOCKETCAN_STUB",  # the always-off SocketCAN link the CAN factory names on a chip
+    "SOCKETCAN_STUB",  # the always-off SocketCAN link: platforms without SocketCAN only
     "CRITICAL_POOL",  # the interrupt-masked pool policy
 }
 

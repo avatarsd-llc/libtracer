@@ -283,14 +283,18 @@ DefaultEnvironment().PrependUnique(CPPPATH=_seam_dirs)  # noqa: F821
 # socket_send.hpp, the posix-sockets block's private socket write the links and both socket
 # writes include: the library's path only.
 env.Append(CPPPATH=[os.path.join(_blocks, "posix-sockets", "src")])  # noqa: F821
+# espressif32: the esp-idf platform's public headers, the interrupt-masked guard and pool
+# (libtracer/platform/critical_guard.hpp, critical_pool.hpp), for the library and the consumer.
+if _espressif32:
+    env.PrependUnique(CPPPATH=[os.path.join(_esp_idf, "include")])  # noqa: F821
+    DefaultEnvironment().PrependUnique(CPPPATH=[os.path.join(_esp_idf, "include")])  # noqa: F821
 if not _shared.get("LIBTRACER_PIO_BLOCKS_ADDED"):
     _shared["LIBTRACER_PIO_BLOCKS_ADDED"] = True
     if _espressif32:
         env.BuildSources(  # noqa: F821
             os.path.join("$BUILD_DIR", "libtracer_esp_idf"),
             os.path.join(_esp_idf, "src"),
-            src_filter=["+<*>"] + _deny(DENY_ESPRESSIF32_PLATFORM)
-            + ([] if _bus_links else _deny(DENY_WITHOUT_BUS_LINKS)),
+            src_filter=["+<*>"] + _deny(DENY_ESPRESSIF32_PLATFORM),
         )
     else:
         env.BuildSources(  # noqa: F821
@@ -298,6 +302,14 @@ if not _shared.get("LIBTRACER_PIO_BLOCKS_ADDED"):
             os.path.join(_blocks, "std", "src"),
             src_filter=["+<*>"],
         )
+    # The always-off SocketCAN link (the socketcan-stub block): no PlatformIO platform has
+    # SocketCAN, and the CAN module's config factory names socketcan_link_t, so every platform
+    # compiles it on the bus opt-in, as transport_can.cpp.
+    env.BuildSources(  # noqa: F821
+        os.path.join("$BUILD_DIR", "libtracer_socketcan_stub"),
+        os.path.join(_blocks, "socketcan-stub", "src"),
+        src_filter=["+<*>"] + ([] if _bus_links else _deny(DENY_WITHOUT_BUS_LINKS)),
+    )
     env.BuildSources(  # noqa: F821
         os.path.join("$BUILD_DIR", "libtracer_posix_sockets"),
         os.path.join(_blocks, "posix-sockets", "src"),
