@@ -1602,9 +1602,11 @@ jobs:
   # the wait module's suite (tcp and udp on the module) and the HTTP responder's on lwIP's own
   # sockets, the lwip-sockets block's suites (tcp, udp and WebSocket frames on lwIP's sendmsg among
   # them), the Unix port's NO_SYS 1 build, and PSH on a write's last segment (the gathered case pins
-  # lwIP's known missing PSH; see its CMakeLists). lwIP's sendmsg is the chip's here, so a stream
-  # write that hands it an entry with no base fails a suite (#3235). Part of the quick set (header,
-  # QUICK SET): it took over the lwIP adapter's suites the default leg ran on a host model.
+  # lwIP's known missing PSH; see its CMakeLists), and the lwip-raw block's TCP write by reference
+  # on the NO_SYS 1 build with its build refusal on the NO_SYS 0 options (#3353). lwIP's sendmsg is
+  # the chip's here, so a stream write that hands it an entry with no base fails a suite (#3235).
+  # Part of the quick set (header, QUICK SET): it took over the lwIP adapter's suites the default
+  # leg ran on a host model.
   build-test-lwip-unix:
     needs: changes
     if: >-
@@ -1660,11 +1662,11 @@ jobs:
             -DCMAKE_BUILD_TYPE=RelWithDebInfo -DLIBTRACER_LINUX_LWIP=ON \
             -DCMAKE_CXX_FLAGS="-I$PWD/cpp/core/tests/presets/lwip-unix"
           cmake --build cpp/core/build-lwip-unix --parallel "$BUILD_JOBS" --target \
-            libtracer_seam_contract_tests libtracer_lwip_sockets_tests libtracer_lwip_unix_tests \
+            libtracer_seam_contract_tests libtracer_lwip_sockets_tests libtracer_lwip_unix_tests libtracer_lwip_raw_tests \
             wait_module_test http_responder_test
-          tests='^(seam_contract|thread_id|seam_refusal|wait_module|http_responder|wait_lwip_doorbell|wait_lwip_refusal|lwip_socket_write|lwip_unix_nosys_loopback|lwip_unix_psh_single|lwip_unix_psh_gathered)$'
+          tests='^(seam_contract|thread_id|seam_refusal|wait_module|http_responder|wait_lwip_doorbell|wait_lwip_refusal|lwip_socket_write|lwip_unix_nosys_loopback|lwip_unix_psh_single|lwip_unix_psh_gathered|lwip_raw_tcp_send|lwip_raw_send_by_ref_refusal)$'
           n=$(ctest --test-dir cpp/core/build-lwip-unix -R "$tests" -N | sed -n 's/^Total Tests: //p')
-          [ "$n" = 11 ] || { echo "::error::expected the 11 lwIP suites to match, found ${n:-none}; update the -R list"; exit 1; }
+          [ "$n" = 13 ] || { echo "::error::expected the 13 lwIP suites to match, found ${n:-none}; update the -R list"; exit 1; }
           ctest --test-dir cpp/core/build-lwip-unix -R "$tests" --output-on-failure --no-tests=error
       - name: Compiler cache statistics (this job)
         # Hit rate of THIS job only: the stats log is per-job, the cache's own counters
