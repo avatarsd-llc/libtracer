@@ -60,6 +60,7 @@
 #include "libtracer/core/tlv_emit.hpp"
 #include "libtracer/tcp/transport_tcp.hpp"
 #include "libtracer/tracer.hpp"
+#include "own_thread_links.hpp"
 #include "test_support.hpp"
 #include "tlv_tree.hpp"
 
@@ -529,6 +530,7 @@ void tcp_slots(std::size_t n, bool peer_named) {
 }  // namespace
 
 int main() {
+    if constexpr (!tr::net::kLinkThreads) return tr::testing::skip_own_thread_links();
     std::printf("#2774 per-session READ budget under contention\n\n");
     if constexpr (!tr::net::kReadBudgetOn) {
         std::printf("SKIP: this build's fragment leaves the READ budget off\n");

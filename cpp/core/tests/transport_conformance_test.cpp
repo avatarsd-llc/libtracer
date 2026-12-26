@@ -37,6 +37,7 @@
 #include "libtracer/tcp/transport_tcp.hpp"
 #include "libtracer/udp/transport_udp.hpp"
 #include "libtracer/ws/transport_ws.hpp"
+#include "own_thread_links.hpp"
 #include "test_support.hpp"
 
 namespace {
@@ -408,6 +409,7 @@ void test_full_socket_set_spawns_every_receive() {
 }
 
 int main() {
+    if constexpr (!tr::net::kLinkThreads) return tr::testing::skip_own_thread_links();
     std::printf("transport_t seam conformance — one contract over every adapter:\n");
     test_loopback_refused_frame_is_counted();
     test_refused_receive_spawn_is_reported();

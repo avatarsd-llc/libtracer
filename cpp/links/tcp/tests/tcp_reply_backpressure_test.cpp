@@ -39,6 +39,7 @@
 #include <vector>
 
 #include "libtracer/tcp/transport_tcp.hpp"
+#include "own_thread_links.hpp"
 #include "test_support.hpp"
 
 namespace {
@@ -183,6 +184,7 @@ void stalled_reader_case(std::size_t total, std::size_t burst) {
 }  // namespace
 
 int main() {
+    if constexpr (!tr::net::kLinkThreads) return tr::testing::skip_own_thread_links();
     std::printf("== #3210: a stalled TCP reader's own replies are never shed ==\n");
     stalled_reader_case(2000, 0);
     stalled_reader_case(2000, 64);

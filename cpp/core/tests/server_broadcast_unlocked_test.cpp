@@ -48,6 +48,7 @@
 
 #if defined(LIBTRACER_BROADCAST_WS)
 #include "libtracer/ws/transport_ws.hpp"
+#include "own_thread_links.hpp"
 #endif
 
 using tr::testing::check;
@@ -375,6 +376,7 @@ void test_ws_broadcasts_race_churn() {
 }  // namespace
 
 int main() {
+    if constexpr (!tr::net::kLinkThreads) return tr::testing::skip_own_thread_links();
     if constexpr (!tr::net::kBusLinks)
         return tr::testing::skipped("server_broadcast_unlocked",
                                     "this build closed the ADR-0044 bus module out "

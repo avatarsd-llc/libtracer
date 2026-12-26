@@ -47,6 +47,7 @@
 #include "libtracer/core/tlv_emit.hpp"
 #include "libtracer/core/transport.hpp"
 #include "libtracer/tcp/transport_tcp.hpp"
+#include "own_thread_links.hpp"
 #include "test_support.hpp"
 
 namespace {
@@ -360,6 +361,7 @@ void run() {
 }  // namespace
 
 int main() {
+    if constexpr (!tr::net::kLinkThreads) return tr::testing::skip_own_thread_links();
     // #1438 — see tcp_test's twin of this guard: `run()` binds a `bus_link_t&` to
     // `*server.bus()`, which is null on a build with no bus module, so this suite crashed
     // there instead of reporting. A session ANCHOR is a peer-named artefact by definition;
