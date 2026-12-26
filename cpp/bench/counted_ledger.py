@@ -32,8 +32,9 @@ Subcommands, and what each guarantees:
           family marked `"falls": "note"` (task switches, #3388) is banded one way only: its
           figure moves with load in BOTH directions (under backlog writes coalesce and the
           switches per frame go down), so a fall there is printed as a note and never fails
-          or asks for a re-pin; such a pin is lowered only by a PR that reproduces the lower
-          figure on two runs and names the change in `moved_by`. A
+          or asks for a re-pin. Lowering such a pin takes a PR that reproduces the lower figure
+          on two runs and names the change in `moved_by` (review policy; `diff` enforces
+          only the `moved_by`). A
           pinned row the transcript does not contain fails in either mode: a failure to
           measure is not a verdict. A run on another toolchain than the pin's is reported in
           warn mode, as `ram_census.py` does.
