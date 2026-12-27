@@ -478,6 +478,33 @@ menu "libtracer"
 
             Binds tr::graph::config_t::kThreadStackArenaBytes.
 
+    config LIBTRACER_LINK_IO_BYTES
+        int "Link I/O pool: bytes carved off the arena"
+        depends on !LIBTRACER_DEFAULT_ROOT_HEAP
+        range 0 65536
+        default 4096 if LIBTRACER_TRANSPORT_UDP || LIBTRACER_TRANSPORT_TCP || LIBTRACER_WS_CLIENT || LIBTRACER_WS_SERVER
+        default 0
+        help
+            Bytes at the front of the LIBTRACER_ARENA_BYTES arena set aside
+            as the link I/O pool behind tr::mem::io_source() (libtracer
+            #3093). It is the default of every link's link_memory_t::io and
+            egress store: what a link draws while an outbound frame is in
+            flight (a waiting frame's head block, a gather table's overflow,
+            a WebSocket client's masked copy, a Noise sealed copy). Its
+            classes are powers of two from 64 B, so a burst of sends cannot
+            starve the value, table and net sub-pools, and the reverse.
+
+            It adds no .bss: the arena keeps its size and the default root
+            gets the rest. A refused draw drops that one frame, counted in
+            the link's dropped_tx and in io_source().stats().refused. The
+            default holds the in-flight frames of the socket links the build
+            compiles; an image whose links send frames above 4 KiB to a peer
+            that reads slowly raises it, and CONFIG_LIBTRACER_ARENA_BYTES with
+            it. 0 puts link I/O back on the arena's net sub-pool. It must
+            leave the arena at least its smallest size class.
+
+            Binds tr::graph::config_t::kLinkIoBytes.
+
     config LIBTRACER_VERTEX_LOCK_STRIPES
         int "Vertex lock-stripe count"
         range 1 256

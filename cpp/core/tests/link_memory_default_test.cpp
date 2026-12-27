@@ -18,8 +18,9 @@
  * With no default the link's egress store is the vertex's own (`egress_src`, as before), and
  * the receive thread and a connected peer's session draw from the net path (on a host the
  * default thread-stack source is the net pool). With a default the net pool is never drawn
- * from at all. A default whose `io` is left out keeps the member's initialiser, the net pool,
- * so it moves the link's egress store from `egress_src` to the net pool (#2612): the natural
+ * from at all. A default whose `io` is left out keeps the member's initialiser,
+ * `tr::mem::io_source()` (#3093, the net pool on a host), so it moves the link's egress store
+ * from `egress_src` to that source (#2612): the natural
  * `link_memory_t{.state = ..., .stack = ...}` does this, and only `.io = nullptr` keeps
  * `egress_src`. A factory that names memory of its own keeps it: the default is not read.
  *
@@ -281,11 +282,11 @@ void run_arm(const kind_arm_t& arm, bool with_default) {
 }
 
 /**
- * @brief Pin #2612: a default that leaves `io` out keeps the member's initialiser, the net
- *        pool, so the link's egress store moves off the vertex's `egress_src`; only an explicit
- *        `.io = nullptr` keeps `egress_src`.
+ * @brief Pin #2612: a default that leaves `io` out keeps the member's initialiser,
+ *        `tr::mem::io_source()` (#3093), so the link's egress store moves off the vertex's
+ *        `egress_src`; only an explicit `.io = nullptr` keeps `egress_src`.
  */
-void omitted_io_is_the_net_pool() {
+void omitted_io_is_the_io_source() {
     std::printf("tcp, a default that leaves io out, then one with io = nullptr:\n");
     counting_source_t plane("plane");
     tr::mem::source_backend_t plane_rx(plane);
@@ -293,7 +294,7 @@ void omitted_io_is_the_net_pool() {
     counting_source_t stack("stack");
     const tr::net::link_memory_t omitted{.state = &state, .stack = &stack};
     const tr::net::link_memory_t null_io{.io = nullptr, .state = &state, .stack = &stack};
-    check(omitted.io == &tr::mem::net_source(), "an omitted io is the net pool, not null");
+    check(omitted.io == &tr::mem::io_source(), "an omitted io is the io source, not null");
     for (const tr::net::link_memory_t* node : {&omitted, &null_io}) {
         tr::graph::graph_t g(plane);
         tr::net::fwd_router_t router(
@@ -307,12 +308,42 @@ void omitted_io_is_the_net_pool() {
                                    tr::net::conn_spec("peer", 0, "tcp"));
             check(w.has_value(), "the SPEC write created the listener");
             const tr::mem::block_source_t* const egress = egress_of(net, "net/tcp-server/peer");
-            check(node == &omitted ? egress == &tr::mem::net_source() : egress == &plane,
-                  node == &omitted ? "io left out: the egress store is the net pool, not egress_src"
-                                   : "io = nullptr: the egress store is the vertex's egress_src");
+            check(node == &omitted ? egress == &tr::mem::io_source() : egress == &plane,
+                  node == &omitted
+                      ? "io left out: the egress store is the io source, not egress_src"
+                      : "io = nullptr: the egress store is the vertex's egress_src");
         }
         g.collect();
     }
+}
+
+/**
+ * @brief Pin #3093: a vertex built with the default `egress_src` and no link memory leaves
+ *        each built-in link on its own io default, `tr::mem::io_source()`, while the vertex's
+ *        own store is the net pool.
+ */
+void null_egress_src_is_the_io_source() {
+    std::printf("tcp, a vertex given no egress source and no default:\n");
+    counting_source_t plane("plane");
+    tr::mem::source_backend_t plane_rx(plane);
+    tr::graph::graph_t g(plane);
+    tr::net::fwd_router_t router(
+        g, tr::net::router_planes_t{
+               .link_src = &plane, .rx = &plane, .flat = &plane_rx, .egress = &plane_rx});
+    {
+        // The egress source and the link memory left at their defaults, as a chip node writes it.
+        tr::net::transport_vertex_t net(g, router, "/net", &plane_rx);
+        check(&net.egress_source() == &tr::mem::net_source(),
+              "the vertex's own store is the net pool");
+        (void)net.register_module(std::string(tr::net::kTcpServerSuggestedModule), "tcp",
+                                  tr::net::conn_role_t::LISTEN);
+        const auto w = g.write(tr::graph::path_t("/net/tcp-server/conn"),
+                               tr::net::conn_spec("peer", 0, "tcp"));
+        check(w.has_value(), "the SPEC write created the listener");
+        check(egress_of(net, "net/tcp-server/peer") == &tr::mem::io_source(),
+              "the link's egress store is the io source");
+    }
+    g.collect();
 }
 
 /**
@@ -376,7 +407,8 @@ int main() {
         run_arm(arm, true);
         run_arm(arm, false);
     }
-    omitted_io_is_the_net_pool();
+    omitted_io_is_the_io_source();
+    null_egress_src_is_the_io_source();
     own_memory_wins();
     if (g_failures != 0) {
         std::printf("FAILED: %d check(s)\n", g_failures);
