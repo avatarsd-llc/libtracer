@@ -303,7 +303,7 @@ void tcp_transport_t::send_record(std::span<const std::span<const std::byte>> pa
     // reference to the value. The writer never waits (#2252): what the socket did not take is
     // held and resumed on writability.
     egress_once_t once([&] { return frame_of(rec.span(), value); });
-    egress_send(once, [&](int fd) { return write_gather(fd, rec.span()); }, epoch, lane);
+    egress_send(once, [&](int fd) { return write_gather(fd, rec.span(), once); }, epoch, lane);
 }
 
 void tcp_transport_t::on_conn(void* ctx, wait_source_t& self, std::uint8_t ready) {
