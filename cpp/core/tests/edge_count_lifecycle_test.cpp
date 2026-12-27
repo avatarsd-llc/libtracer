@@ -36,6 +36,7 @@
  * The iteration count of (4) defaults to @ref kIterations; a first argument overrides it.
  */
 
+#include <array>
 #include <atomic>
 #include <bit>
 #include <cstddef>
@@ -80,7 +81,9 @@ int held(const graph_t& g, const path_t& p) {
 }
 
 /** @brief The raw vertex behind @p h, for the published-edge and ancestor counts. */
-tr::graph::vertex_t& raw(vertex_handle_t h) { return *std::bit_cast<tr::graph::vertex_t*>(h); }
+tr::graph::vertex_t& raw(vertex_handle_t h) {
+    return *std::bit_cast<std::array<tr::graph::vertex_t*, 2>>(h)[0];
+}
 
 /**
  * @brief The member `vertex_t::retire_gen_`, named through an explicit instantiation, which the

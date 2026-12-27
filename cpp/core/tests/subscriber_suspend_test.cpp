@@ -31,6 +31,7 @@
  *      will drive: one link goes silent and comes back, the other keeps receiving.
  */
 
+#include <array>
 #include <atomic>
 #include <bit>
 #include <cstddef>
@@ -82,7 +83,7 @@ void count(void* ctx, const value_t& v) {
 
 /** @brief How many entries the vertex behind @p h has PUBLISHED for the fan-out to walk. */
 std::size_t published(vertex_handle_t h) {
-    return std::bit_cast<tr::graph::vertex_t*>(h)->published_edges();
+    return std::bit_cast<std::array<tr::graph::vertex_t*, 2>>(h)[0]->published_edges();
 }
 
 /** @brief A source that serves @ref arm's budget of blocks and then refuses, by value. */
@@ -275,7 +276,7 @@ void test_remote_slot_toggles() {
                                tr::testing::test_link("b"))
                   .has_value(),
           "two routed edges, slots 0 (link a) and 1 (link b)");
-    tr::graph::vertex_t& raw_v = *std::bit_cast<tr::graph::vertex_t*>(v);
+    tr::graph::vertex_t& raw_v = *std::bit_cast<std::array<tr::graph::vertex_t*, 2>>(v)[0];
     using edge_suspend_t = tr::graph::vertex_t::edge_suspend_t;
 
     check(raw_v.set_edge_suspended(0, true) == edge_suspend_t::CHANGED, "suspend slot 0");
@@ -293,7 +294,9 @@ void test_remote_slot_toggles() {
 }
 
 /** @brief The raw vertex behind @p h, for the RFC-0005 counters. */
-tr::graph::vertex_t& raw(vertex_handle_t h) { return *std::bit_cast<tr::graph::vertex_t*>(h); }
+tr::graph::vertex_t& raw(vertex_handle_t h) {
+    return *std::bit_cast<std::array<tr::graph::vertex_t*, 2>>(h)[0];
+}
 
 /** @brief (6) 0 live + M suspended is a vertex with no subscribers, to every reader. */
 void test_counts_are_delivering_edges() {
