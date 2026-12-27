@@ -482,7 +482,7 @@ that breaks one of them is a finding; cite the rule.
   pending run.
 - **A landed tree runs once.** On a push to `main`, core-ci's `changes` job looks for a
   successful core-ci run on a `batch/*` head of this repository whose tree equals main's
-  tree and whose full-matrix job `build-test-closed-modules` succeeded; when it finds
+  tree and whose landing job `census-gate` succeeded; when it finds
   one, every core-ci job skips and the `build-test` verdict is green on the skips. Any
   doubt (no match, an API error) runs the main-push set. Tags and the nightly always run
   everything.
@@ -529,18 +529,21 @@ that breaks one of them is a finding; cite the rule.
   skips core-ci and the other C++ workflows. Required checks still report: a
   skipped job, or a verdict job over skipped jobs, reads as success. doc-citations,
   docs and mermaid-lint still run.
-- **A landing runs combined legs; the nightly adds every single setting.** On a
-  `batch/*` landing, core-ci's non-default build-test settings run as two legs,
-  WIDE (`acl_full=ON` with `hazard_slot_t`) and NARROW (`root=heap` with
-  `reclaim=strict`); the ASan and TSan hazard legs run as WIDE; the bus and
-  self-heal modules are closed out together in `build-test-closed-modules`; and
-  esp-idf builds esp32c6 and esp32s3 only. The nightly, every release tag and a
-  manual dispatch run all of that plus each setting alone (the four single-setting
-  legs, the plain hazard sanitizer legs, bus-closed, self-heal-closed, and esp32 and
-  esp32c3). The `build-test` verdict requires a nightly-only job to be skipped on a
-  landing, so a landing that ran one, or a nightly that skipped one, is red. A
-  core-ci dispatch picks its shape with `tier`: `nightly` (the default), `landing`
-  (what a `batch/*` PR runs) or `quick` (what a PR push runs).
+- **A landing runs the landing set; the nightly runs the rest** (ruling 417). A
+  `batch/*` landing runs core-ci's quick set, the single_writer ASan and TSan legs,
+  `build-test-noise`, `bench-compile`, `install-consume` and the gate jobs, and
+  esp-idf's srcs-drift, host-build, full-node (esp32c6) and transport-footprint, which
+  hold every C6 size and stack gate. The nightly, every release tag and a dispatch add
+  the TSan and ASan WIDE legs, the hazard and membarrier legs, every build-test variant,
+  the other esp-idf jobs and chips, and quic and wt-interop; a red nightly opens an
+  Urgent `nightly-red` issue. TSan WIDE still runs on a landing or PR push that touches
+  the transports, egress, ingress, wait or QSBR paths (`TSAN_WIDE_PATHS` in core-ci's
+  `changes` job), concepts and esp-build (esp32c6) on a landing that touches the ESP-IDF
+  platform or the lwIP blocks, and quic-release on a PR push that matches quic's paths.
+  The `build-test` verdict requires a nightly-only job to be skipped on a landing, so a
+  landing that ran one, or a nightly that skipped one, is red. A core-ci dispatch picks
+  its shape with `tier`: `nightly` (the default), `landing` (what a `batch/*` PR runs)
+  or `quick` (what a PR push runs).
 - **Sanitizer legs run as shards.** Every ASan+UBSan leg, TSan leg and the
   membarrier TSan leg runs as 2 shards (`tools/ctest_shard.py`): each builds only
   the targets its own tests run and runs `ctest -R` over its own test names. The

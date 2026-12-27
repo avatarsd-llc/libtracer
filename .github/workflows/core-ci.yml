@@ -252,35 +252,43 @@ name: core-ci
 # suites, which the default leg ran on a host model until #3258), `ci-paths`, `format` and the
 # `build-test-required` verdict; every other core-ci job, `build-test-variants`
 # included, is skipped (it still reports, as skipped) and the verdict requires it to be.
+# The one exception is a PR push that touches TSAN_WIDE_PATHS: it also runs the TSan WIDE
+# leg and `shard-partition` (below, LANDING VERSUS NIGHTLY).
 # A train merge lands a tree equal to a head that already passed the full matrix, and
 # seven PRs each running the ~300-job matrix on three runners queued jobs for hours. The FULL
 # matrix runs on a pull request whose head branch starts with `batch/` (the train's batch
 # PRs, and `batch/serial-<N>` for a PR it lands alone), nightly at 00:00 UTC (02:00 Kyiv
 # winter time, clear of the HIL and perf-local bench windows), on every release tag and
 # on a manual dispatch. `changes` exports the choice as `full`. The other workflows gate
-# their full-only jobs the same way, on `github.event_name != 'pull_request' ||
-# startsWith(github.head_ref, 'batch/')`; their lint and docs checks run on every PR
-# whose paths they match.
+# their landing jobs on `github.event_name != 'pull_request' ||
+# startsWith(github.head_ref, 'batch/')`, and their nightly-only jobs (esp-idf's, quic,
+# wt-interop) on `github.event_name != 'pull_request'`; their lint and docs checks run on
+# every PR whose paths they match.
 #
-# LANDING VERSUS NIGHTLY (#2449, #2450, #2451; CI time audit tier B, ruled 2026-11-01). The
-# full matrix has two tiers. A LANDING (a `batch/*` pull request) runs the combined legs: the
-# non-default build-test settings as two legs, WIDE (`acl_full=ON` with `hazard_slot_t`,
-# cpp/core/tests/presets/wide) and NARROW (`root=heap` with `reclaim=strict`, presets/narrow); the
-# ASan and TSan hazard legs as WIDE; and the bus and self-heal modules closed out together in
-# `build-test-closed-modules`. The NIGHTLY, every release tag and a manual dispatch run all of
-# that and, in addition, every single-setting leg alone (`build-test-variants`' four, the plain
-# hazard ASan and TSan legs, `build-test-bus-closed`, `build-test-self-heal-closed`). So no
-# configuration tested before is dropped: each runs at least nightly and on every tag, and the
-# nightly is a superset of a landing. `changes` exports the tier as `nightly` and the legs as
-# `variant_legs` and `sanitizer_legs`; the verdict requires a nightly-only job to be skipped on a
-# landing and to succeed on the nightly.
+# LANDING VERSUS NIGHTLY (#2449, #2450, #2451; ruling 417, 2026-12-27). The full matrix has
+# two tiers. A LANDING (a `batch/*` pull request) runs the quick set plus the jobs that caught
+# real defects on batches or cost little: the single_writer ASan and TSan legs (their shards
+# and `shard-partition`), `build-test-noise`, `bench-compile`, `install-consume`,
+# `census-gate` and `doxygen-gate`. The NIGHTLY, every release tag and a dispatch of tier
+# `nightly` run all of that and, in addition, the TSan and ASan WIDE legs (`acl_full=ON` with
+# `hazard_slot_t`, cpp/core/tests/presets/wide), the plain hazard ASan and TSan legs, the
+# membarrier TSan leg, every `build-test-variants` leg, `build-test-minimal-set`,
+# `build-test-closed-modules`, `build-test-bus-closed`, `build-test-self-heal-closed` and
+# `build-test-gcc15`. So no configuration tested before is dropped: each runs at least
+# nightly and on every tag, a red nightly opens an Urgent issue (`nightly-red`), and the
+# nightly is a superset of a landing. One exception: TSan WIDE also runs on a landing, and
+# alone on a non-batch PR push, when the diff touches TSAN_WIDE_PATHS (the transports, egress
+# and ingress, the wait modules, QSBR, reclaim and the LKV slot). `changes` exports the tier
+# as `nightly`, that path match as `tsan_wide`, and the legs as `variant_legs`, `asan_legs`
+# and `tsan_legs`; the verdict requires a nightly-only job to be skipped on a landing and to
+# succeed on the nightly.
 #
 # A LANDED TREE RUNS ONCE (2026-12-25). The train merges a batch's members one by one, and
 # the last merge leaves `main` with exactly the tree of the batch head that just passed the
 # full matrix (arch-pass batch.sh checks "main tree == batch tree"). On a push to `main`,
 # `changes` lists core-ci's successful pull_request runs and looks for one on a `batch/*`
 # head of this repository (never a fork's) whose commit tree is main's tree and whose
-# full-matrix job `build-test-closed-modules` succeeded; if it finds one, relevant=false
+# landing job `census-gate` succeeded; if it finds one, relevant=false
 # and the push runs nothing (the verdict is green on the skips). The intermediate member merges are already
 # superseded in the cancelling `main` group. The batch run tested the PR merge commit, which
 # equals the head's tree because a batch branches off `main` and only one batch is in CI at
@@ -320,7 +328,8 @@ name: core-ci
 #
 # FOCUSED DISPATCH. A manual dispatch with no inputs runs the full nightly set, as before.
 # Its `tier` input picks another shape without a pull request: `landing` runs exactly what a
-# `batch/*` PR runs (the combined legs, ctest 4 at a time) and `quick` what a PR push runs.
+# `batch/*` PR runs (the landing set, ctest 4 at a time) and `quick` what a PR push runs. A
+# dispatch has no diff of its own, so `changes` compares its commit with main for TSan WIDE.
 # A dispatch that names `test_regex` runs ONE job instead, `focused`: one build of cpp/core in
 # the chosen preset, optionally under ASan+UBSan or TSan, then `ctest -R <regex>` repeated
 # until the first failure. It is the CI path for "loop one test N times" and for a single
@@ -412,17 +421,37 @@ jobs:
         tools/refuse_membarrier.c
         tools/tests/test_ctest_shard.py
         .github/workflows/core-ci.yml
+      # Hand-kept, unlike the list above: the paths whose races only the TSan WIDE leg
+      # (hazard_slot_t, acl_full=ON) reaches, so a landing or a PR push that touches one
+      # runs that leg too (header, LANDING VERSUS NIGHTLY): the transports with egress and
+      # ingress, the wait modules and socket send, and QSBR, reclaim and the LKV slot.
+      TSAN_WIDE_PATHS: |
+        cpp/links/**
+        cpp/core/include/libtracer/core/transport.hpp
+        cpp/core/include/libtracer/core/receiver_slot.hpp
+        cpp/core/include/libtracer/core/park.hpp
+        cpp/core/include/libtracer/core/qsbr.hpp
+        cpp/core/src/qsbr.cpp
+        cpp/core/include/libtracer/core/reclaim.hpp
+        cpp/core/include/libtracer/core/lkv_slot.hpp
+        cpp/core/src/lkv_node_pool.cpp
+        cpp/platform/blocks/epoll/**
+        cpp/platform/blocks/posix-sockets/**
     outputs:
       relevant: ${{ steps.decide.outputs.relevant }}
       # false on a branch push (main), on a pull request whose head is not `batch/*` and on a
       # dispatch of tier `quick`: run the quick set only (header, QUICK SET).
       full: ${{ ((github.event_name == 'push' && github.ref_type == 'branch') || (github.event_name == 'pull_request' && !startsWith(github.head_ref, 'batch/')) || (github.event_name == 'workflow_dispatch' && inputs.tier == 'quick')) && 'false' || 'true' }}
       # true on the nightly schedule, a release tag and a manual dispatch of tier `nightly`:
-      # the full matrix plus every single-setting leg (header, LANDING VERSUS NIGHTLY). false
-      # on a landing and on a dispatch of tier `landing` or `quick`.
+      # the landing set plus every leg moved off landings (header, LANDING VERSUS NIGHTLY).
+      # false on a landing and on a dispatch of tier `landing` or `quick`.
       nightly: ${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.tier != 'quick' && inputs.tier != 'landing') || (github.event_name == 'push' && github.ref_type == 'tag')) && 'true' || 'false' }}
+      # true when a pull request, or a dispatch of tier `landing` or `quick`, touches
+      # TSAN_WIDE_PATHS: the TSan WIDE leg runs on that landing or PR push.
+      tsan_wide: ${{ steps.decide.outputs.tsan_wide }}
       variant_legs: ${{ steps.legs.outputs.variant_legs }}
-      sanitizer_legs: ${{ steps.legs.outputs.sanitizer_legs }}
+      asan_legs: ${{ steps.legs.outputs.asan_legs }}
+      tsan_legs: ${{ steps.legs.outputs.tsan_legs }}
       membarrier_shards: ${{ steps.legs.outputs.membarrier_shards }}
     defaults:
       run:
@@ -451,7 +480,9 @@ jobs:
           BEFORE: ${{ github.event.before }}
           REPO_URL: ${{ github.server_url }}/${{ github.repository }}
           FOCUS: ${{ inputs.test_regex }}
+          TIER: ${{ inputs.tier }}
           REF: ${{ github.ref }}
+          SHA: ${{ github.sha }}
           GH_TOKEN: ${{ github.token }}
         # Every uncertain branch answers `true` (run everything): a needless build costs
         # minutes, a wrong skip is a green required check on code nobody built. The
@@ -494,16 +525,16 @@ jobs:
             tree=$(git rev-parse 'HEAD^{tree}')
             # A candidate is a successful run on a `batch/*` head of THIS repository (a fork PR
             # skips every job and still ends green) with main's tree, and it counts only if its
-            # full-matrix job build-test-closed-modules succeeded (an all-skipped green run, a
-            # quick set, never does).
+            # job census-gate, which a landing runs and a quick set skips, succeeded (an
+            # all-skipped green run never does).
             candidates=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/core-ci.yml/runs?event=pull_request&status=success&per_page=50" \
               --jq ".workflow_runs[] | select((.head_branch | startswith(\"batch/\")) and .head_repository.full_name == \"$GITHUB_REPOSITORY\" and .head_commit.tree_id == \"$tree\") | .jobs_url + \" \" + .html_url" 2>/dev/null) || candidates=""
             tested=""
             while read -r jobs url; do
               [ -n "$jobs" ] || continue
-              ok=$(gh api "$jobs?per_page=100" --jq '[.jobs[] | select(.name == "build-test-closed-modules" and .conclusion == "success")] | length' 2>/dev/null) || ok=0
+              ok=$(gh api "$jobs?per_page=100" --jq '[.jobs[] | select(.name == "census-gate" and .conclusion == "success")] | length' 2>/dev/null) || ok=0
               if [ "${ok:-0}" -ge 1 ]; then tested=$url; break; fi
-              echo "$url has main's tree but no successful build-test-closed-modules; not a full-matrix pass"
+              echo "$url has main's tree but no successful census-gate; not a landing pass"
             done <<< "$candidates"
             if [ -n "$tested" ]; then
               relevant=false
@@ -517,16 +548,56 @@ jobs:
             relevant=false
             echo "focused dispatch (test_regex=$FOCUS): only the focused job runs (header, FOCUSED DISPATCH)"
           fi
-          echo "relevant=$relevant" >> "$GITHUB_OUTPUT"
-          echo "relevant=$relevant"
+          # TSan WIDE on a landing or a PR push that touches TSAN_WIDE_PATHS (header, LANDING
+          # VERSUS NIGHTLY). A dispatch of tier landing or quick has no diff of its own, so it
+          # compares its commit with main. No diff, an API error or 300 files or more: run it.
+          tsan_wide=false
+          if [ "$EVENT" = workflow_dispatch ] && [ -z "$FOCUS" ] && { [ "$TIER" = landing ] || [ "$TIER" = quick ]; }; then
+            if files=$(gh api "repos/$GITHUB_REPOSITORY/compare/main...$SHA" \
+                --jq '.files | if length >= 300 then "TOO-MANY" else .[].filename end' 2>/dev/null) \
+                && [ "$files" != TOO-MANY ]; then
+              printf '%s\n' "$files" | tr '\n' '\0' > "$changed"
+            else
+              tsan_wide=true
+            fi
+          fi
+          if [ "$EVENT" = pull_request ] || [ -s "$changed" ]; then
+            if [ ! -f "$changed" ]; then
+              tsan_wide=true
+            else
+              mapfile -t patterns <<< "$TSAN_WIDE_PATHS"
+              while IFS= read -r -d '' file; do
+                [[ "$file" == *.md ]] && continue
+                for pat in "${patterns[@]}"; do
+                  [ -n "$pat" ] || continue
+                  # shellcheck disable=SC2053  # $pat is a glob on purpose
+                  if [[ "$file" == $pat ]]; then
+                    echo "tsan wide: $file  (pattern $pat)"
+                    tsan_wide=true
+                    break 2
+                  fi
+                done
+              done < "$changed"
+            fi
+          fi
+          # A main push never adds it: the landing that put the tree on main already decided.
+          [ "$EVENT" != push ] || tsan_wide=false
+          {
+            echo "relevant=$relevant"
+            echo "tsan_wide=$tsan_wide"
+          } >> "$GITHUB_OUTPUT"
+          echo "relevant=$relevant tsan_wide=$tsan_wide"
       - name: Choose the matrix legs for this tier
         id: legs
         env:
           NIGHTLY: ${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.tier != 'quick' && inputs.tier != 'landing') || (github.event_name == 'push' && github.ref_type == 'tag')) && 'true' || 'false' }}
+          FULL: ${{ ((github.event_name == 'push' && github.ref_type == 'branch') || (github.event_name == 'pull_request' && !startsWith(github.head_ref, 'batch/')) || (github.event_name == 'workflow_dispatch' && inputs.tier == 'quick')) && 'false' || 'true' }}
+          TSAN_WIDE: ${{ steps.decide.outputs.tsan_wide }}
         # header, LANDING VERSUS NIGHTLY. `preset` names the directory under
         # cpp/core/tests/presets/ that the leg puts on the include path; the other keys name the
-        # leg and state the bindings config_binding_test checks (LT_EXPECT_*). WIDE and NARROW
-        # run on every full run; the single-setting legs are added on the nightly tier.
+        # leg and state the bindings config_binding_test checks (LT_EXPECT_*). The variant legs
+        # run on the nightly tier only. A landing runs the single_writer ASan and TSan legs, and
+        # TSan WIDE when the diff touches TSAN_WIDE_PATHS; a PR push runs TSan WIDE alone then.
         run: |
           set -euo pipefail
           wide='{"acl_full":"ON","lkv_slot":"hazard_slot_t","preset":"wide"}'
@@ -537,26 +608,36 @@ jobs:
           strict='{"acl_full":"OFF","lkv_slot":"single_writer_slot_t","reclaim":"strict","preset":"reclaim-strict"}'
           inline='{"acl_full":"OFF","lkv_slot":"single_writer_slot_t","sync":"inline","preset":"inline","ctest_args":"-L core -LE threads"}'
           san_single='{"acl_full":"OFF","lkv_slot":"single_writer_slot_t","preset":""}'
+          variant_legs="[$wide,$narrow,$acl,$hazard,$heap,$strict,$inline]"
           if [ "$NIGHTLY" = true ]; then
-            variant_legs="[$wide,$narrow,$acl,$hazard,$heap,$strict,$inline]"
-            sanitizer_legs="[$san_single,$wide,$hazard]"
+            asan_legs="[$san_single,$wide,$hazard]"
+            tsan_legs="[$san_single,$wide,$hazard]"
+          elif [ "$FULL" = true ]; then
+            asan_legs="[$san_single]"
+            tsan_legs="[$san_single]"
+            [ "$TSAN_WIDE" != true ] || tsan_legs="[$san_single,$wide]"
           else
-            variant_legs="[$wide,$narrow]"
-            sanitizer_legs="[$san_single,$wide]"
+            # A quick set: `sanitizers` skips, and `tsan` runs only when TSAN_WIDE is true.
+            asan_legs="[$san_single]"
+            tsan_legs="[$wide]"
           fi
           # header, SHARDED SANITIZER LEGS: every sanitizer leg runs as SHARDS jobs, and so does
           # the membarrier TSan leg.
           shards=2
-          sanitizer_legs=$(python3 -c 'import json,sys; n=int(sys.argv[2]); print(json.dumps([dict(l, shard=i, shards=n) for l in json.loads(sys.argv[1]) for i in range(1, n + 1)], separators=(",", ":")))' "$sanitizer_legs" "$shards")
+          shard() { python3 -c 'import json,sys; n=int(sys.argv[2]); print(json.dumps([dict(l, shard=i, shards=n) for l in json.loads(sys.argv[1]) for i in range(1, n + 1)], separators=(",", ":")))' "$1" "$shards"; }
+          asan_legs=$(shard "$asan_legs")
+          tsan_legs=$(shard "$tsan_legs")
           membarrier_shards=$(python3 -c 'import json,sys; n=int(sys.argv[1]); print(json.dumps([{"shard": i, "shards": n} for i in range(1, n + 1)], separators=(",", ":")))' "$shards")
           {
             echo "variant_legs=$variant_legs"
-            echo "sanitizer_legs=$sanitizer_legs"
+            echo "asan_legs=$asan_legs"
+            echo "tsan_legs=$tsan_legs"
             echo "membarrier_shards=$membarrier_shards"
           } >> "$GITHUB_OUTPUT"
-          echo "nightly=$NIGHTLY"
+          echo "nightly=$NIGHTLY full=$FULL tsan_wide=$TSAN_WIDE"
           echo "variant_legs=$variant_legs"
-          echo "sanitizer_legs=$sanitizer_legs"
+          echo "asan_legs=$asan_legs"
+          echo "tsan_legs=$tsan_legs"
           echo "membarrier_shards=$membarrier_shards"
       - name: Clean this job's workspace off the host runner
         # LAST, on every outcome (#2343): deletes this job's checkout, build trees, sibling
@@ -716,14 +797,14 @@ jobs:
   # THE NON-DEFAULT build-test LEGS. The same steps as build-test above, for the other
   # configurations its comment names. A separate job only so that the quick set (a branch
   # push or a non-batch PR, header QUICK SET) runs the default leg alone and the build-test
-  # verdict can require these skipped there. A landing runs the two combined legs, WIDE and
-  # NARROW; the nightly, a tag and a dispatch run those and the four single-setting legs
+  # verdict can require these skipped there. The nightly, a tag and a dispatch run them all,
+  # the combined WIDE and NARROW legs and the four single-setting legs; a landing runs none
   # (header, LANDING VERSUS NIGHTLY). `changes` lists the legs (`variant_legs`).
   build-test-variants:
     needs: changes
     if: >-
       (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
-      (needs.changes.outputs.relevant == 'true' && needs.changes.outputs.full == 'true')
+      (needs.changes.outputs.relevant == 'true' && needs.changes.outputs.nightly == 'true')
     runs-on: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","ci-local"]') || 'ubuntu-24.04' }}
     container:
       image: ghcr.io/avatarsd-llc/libtracer-ci:noble-c24fa6268d1d
@@ -893,7 +974,7 @@ jobs:
     needs: changes
     if: >-
       (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
-      (needs.changes.outputs.relevant == 'true' && needs.changes.outputs.full == 'true')
+      (needs.changes.outputs.relevant == 'true' && needs.changes.outputs.nightly == 'true')
     runs-on: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","ci-local"]') || 'ubuntu-24.04' }}
     container:
       image: ghcr.io/avatarsd-llc/libtracer-ci:noble-c24fa6268d1d
@@ -1054,8 +1135,8 @@ jobs:
   # is absent AND that every door which could ask for it refuses rather than degrading.
   build-test-bus-closed:
     needs: changes
-    # Nightly, tag and dispatch only; a landing runs build-test-closed-modules, which closes
-    # out both modules at once (header, LANDING VERSUS NIGHTLY; #2450).
+    # Nightly, tag and dispatch only, beside build-test-closed-modules (header, LANDING
+    # VERSUS NIGHTLY; #2450).
     if: >-
       (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
       (needs.changes.outputs.relevant == 'true' && needs.changes.outputs.nightly == 'true')
@@ -1176,8 +1257,8 @@ jobs:
   # path is never compiled under the test suite and the knob rots.
   build-test-self-heal-closed:
     needs: changes
-    # Nightly, tag and dispatch only; a landing runs build-test-closed-modules, which closes
-    # out both modules at once (header, LANDING VERSUS NIGHTLY; #2450).
+    # Nightly, tag and dispatch only, beside build-test-closed-modules (header, LANDING
+    # VERSUS NIGHTLY; #2450).
     if: >-
       (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
       (needs.changes.outputs.relevant == 'true' && needs.changes.outputs.nightly == 'true')
@@ -1303,16 +1384,16 @@ jobs:
   # FNV-1a 64-bit-constant overflow on 32-bit size_t GCC 15 newly -Werror's).
   # GCC 15 is not in ubuntu-24.04's default repos; the CI image bakes it in from the
   # toolchain test PPA (.github/ci-image/Dockerfile, #2627).
-  # BOTH OPT-IN LINK MODULES CLOSED OUT IN ONE BUILD (#2450). The landing's stand-in for
-  # build-test-bus-closed and build-test-closed-modules, which run alone nightly and on tags:
-  # kBusLinks = false AND kSelfHealLinks = false in one fragment, the union of both jobs' CMake
-  # options, ctest without either label, both jobs' deselected-suite checks and the archive
-  # check. It runs on the nightly too, so a nightly is a superset of a landing.
+  # BOTH OPT-IN LINK MODULES CLOSED OUT IN ONE BUILD (#2450). Beside build-test-bus-closed
+  # and build-test-self-heal-closed, which close one module each: kBusLinks = false AND
+  # kSelfHealLinks = false in one fragment, the union of both jobs' CMake options, ctest
+  # without either label, both jobs' deselected-suite checks and the archive check. Nightly,
+  # tag and dispatch only since ruling 417 (header, LANDING VERSUS NIGHTLY).
   build-test-closed-modules:
     needs: changes
     if: >-
       (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
-      (needs.changes.outputs.relevant == 'true' && needs.changes.outputs.full == 'true')
+      (needs.changes.outputs.relevant == 'true' && needs.changes.outputs.nightly == 'true')
     runs-on: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","ci-local"]') || 'ubuntu-24.04' }}
     container:
       image: ghcr.io/avatarsd-llc/libtracer-ci:noble-c24fa6268d1d
@@ -1441,7 +1522,7 @@ jobs:
     needs: changes
     if: >-
       (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
-      (needs.changes.outputs.relevant == 'true' && needs.changes.outputs.full == 'true')
+      (needs.changes.outputs.relevant == 'true' && needs.changes.outputs.nightly == 'true')
     runs-on: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","ci-local"]') || 'ubuntu-24.04' }}
     container:
       image: ghcr.io/avatarsd-llc/libtracer-ci:noble-c24fa6268d1d
@@ -1797,9 +1878,9 @@ jobs:
     # margin for a COLD cache: a new per-leg ccache dir, or one evicted, rebuilds the whole
     # sanitized Debug tree on a shared ci-local runner before ctest starts.
     timeout-minutes: 60
-    # A landing runs the default slot and WIDE (hazard_slot_t with acl_full=ON,
-    # presets/wide); the nightly, a tag and a dispatch add the plain hazard_slot_t leg
-    # (header, LANDING VERSUS NIGHTLY; #2449). `changes` lists the legs (`sanitizer_legs`).
+    # A landing runs the default slot; the nightly, a tag and a dispatch add WIDE
+    # (hazard_slot_t with acl_full=ON, presets/wide) and the plain hazard_slot_t leg
+    # (header, LANDING VERSUS NIGHTLY). `changes` lists the legs (`asan_legs`).
     # One leg's worth of tree at a time: each ASan + UBSan Debug tree links several GB, and
     # two or three legs linking together ran the shared workspace out of space (2026-11-27).
     # A leg runs as shards that each build only the targets their tests run (header,
@@ -1807,7 +1888,7 @@ jobs:
     strategy:
       max-parallel: 2
       matrix:
-        include: ${{ fromJSON(needs.changes.outputs.sanitizer_legs) }}
+        include: ${{ fromJSON(needs.changes.outputs.asan_legs) }}
     name: sanitizers (slot=${{ matrix.lkv_slot }})${{ matrix.acl_full == 'ON' && ' acl_full=ON' || '' }} shard ${{ matrix.shard }}/${{ matrix.shards }}
     env:
       # Build on the runner user's disk, not the shared work tmpfs (#2983, BUILD ON DISK
@@ -1952,7 +2033,7 @@ jobs:
     needs: changes
     if: >-
       (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
-      (needs.changes.outputs.relevant == 'true' && needs.changes.outputs.full == 'true')
+      (needs.changes.outputs.relevant == 'true' && (needs.changes.outputs.full == 'true' || needs.changes.outputs.tsan_wide == 'true'))
     # A HOST job on the ci-local runners (#2348), not a container: Docker's default seccomp
     # profile denies the personality(ADDR_NO_RANDOMIZE) that `setarch -R` needs, and the
     # host allows it. core-ci's trust guard: a fork PR skips the job.
@@ -1963,16 +2044,17 @@ jobs:
     # new or evicted per-leg ccache dir rebuilds the whole TSan tree before ctest starts.
     # Deliberately loose, because a false red on a sanitizer leg is read as flakiness.
     timeout-minutes: 75
-    # A landing runs the default slot and WIDE (hazard_slot_t with acl_full=ON,
-    # presets/wide); the nightly, a tag and a dispatch add the plain hazard_slot_t leg
-    # (header, LANDING VERSUS NIGHTLY; #2449). `changes` lists the legs (`sanitizer_legs`).
+    # A landing runs the default slot, plus WIDE (hazard_slot_t with acl_full=ON,
+    # presets/wide) when the diff touches TSAN_WIDE_PATHS; a PR push that touches them runs
+    # WIDE alone. The nightly, a tag and a dispatch run both and the plain hazard_slot_t leg
+    # (header, LANDING VERSUS NIGHTLY). `changes` lists the legs (`tsan_legs`).
     # One leg at a time (#2975): each leg's tree is several GB on the shared runner
     # workspace; legs only wait, nothing is cancelled.
     strategy:
       # Two shards at once hold about one leg's tree (header, SHARDED SANITIZER LEGS).
       max-parallel: 2
       matrix:
-        include: ${{ fromJSON(needs.changes.outputs.sanitizer_legs) }}
+        include: ${{ fromJSON(needs.changes.outputs.tsan_legs) }}
     name: tsan (slot=${{ matrix.lkv_slot }})${{ matrix.acl_full == 'ON' && ' acl_full=ON' || '' }} shard ${{ matrix.shard }}/${{ matrix.shards }}
     env:
       # Build on the runner user's disk, not the shared work tmpfs (#2983, BUILD ON DISK
@@ -2240,7 +2322,7 @@ jobs:
     if: >-
       !cancelled() &&
       (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
-      (needs.changes.outputs.relevant == 'true' && needs.changes.outputs.full == 'true')
+      (needs.changes.outputs.relevant == 'true' && needs.changes.outputs.nightly == 'true')
     # A HOST job on the ci-local runners (#2348), not a container: Docker's default seccomp
     # profile denies the personality(ADDR_NO_RANDOMIZE) that `setarch -R` needs, and the
     # host allows it. core-ci's trust guard: a fork PR skips the job.
@@ -2933,7 +3015,7 @@ jobs:
     if: >-
       !cancelled() &&
       (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
-      (needs.changes.outputs.relevant == 'true' && needs.changes.outputs.full == 'true')
+      (needs.changes.outputs.relevant == 'true' && (needs.changes.outputs.full == 'true' || needs.changes.outputs.tsan_wide == 'true'))
     runs-on: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","ci-local"]') || 'ubuntu-24.04' }}
     container:
       image: ghcr.io/avatarsd-llc/libtracer-ci:noble-c24fa6268d1d
@@ -2991,6 +3073,7 @@ jobs:
           RELEVANT: ${{ needs.changes.outputs.relevant }}
           FULL: ${{ needs.changes.outputs.full }}
           NIGHTLY: ${{ needs.changes.outputs.nightly }}
+          TSAN_WIDE: ${{ needs.changes.outputs.tsan_wide }}
         # Python, not jq: the CI image carries python3 and no jq (#2348).
         run: |
           python3 - <<'PY'
@@ -3004,17 +3087,28 @@ jobs:
           # On a branch push or a non-batch PR only the quick set runs (header, QUICK SET); the rest
           # must be skipped, so a smoke run can never pass on a job it silently ran.
           rest = want if os.environ["FULL"] == "true" else "skipped"
-          # A landing runs the combined legs; the single-setting jobs below run only on the
-          # nightly, a tag and a dispatch (header, LANDING VERSUS NIGHTLY), so on a landing
-          # they must be skipped, and on the nightly they must succeed.
+          # A landing runs the landing set; the jobs moved off landings run only on the nightly,
+          # a tag and a dispatch (header, LANDING VERSUS NIGHTLY), so on a landing they must be
+          # skipped, and on the nightly they must succeed.
           late = rest if os.environ["NIGHTLY"] == "true" else "skipped"
+          # tsan, and shard-partition after it, also run on a PR push that touches
+          # TSAN_WIDE_PATHS (the WIDE leg alone).
+          tsan = want if os.environ["TSAN_WIDE"] == "true" else rest
           print(f"relevant={os.environ['RELEVANT']} full={os.environ['FULL']} "
-                f"nightly={os.environ['NIGHTLY']}: smoke jobs must be '{want}', "
-                f"nightly-only jobs '{late}', the rest '{rest}'")
+                f"nightly={os.environ['NIGHTLY']} tsan_wide={os.environ['TSAN_WIDE']}: "
+                f"smoke jobs must be '{want}', nightly-only jobs '{late}', tsan and "
+                f"shard-partition '{tsan}', the rest '{rest}'")
           smoke = {"build-test", "build-test-lwip-unix", "ci-paths", "format"}
-          nightly_only = {"build-test-bus-closed", "build-test-self-heal-closed"}
+          nightly_only = {"build-test-variants", "build-test-minimal-set",
+                          "build-test-closed-modules", "build-test-bus-closed",
+                          "build-test-self-heal-closed", "build-test-gcc15", "tsan-membarrier"}
+          tsan_jobs = {"tsan", "shard-partition"}
           def required(k):
-              return want if k in smoke else late if k in nightly_only else rest
+              if k in smoke:
+                  return want
+              if k in nightly_only:
+                  return late
+              return tsan if k in tsan_jobs else rest
           bad = [f"{k}={v['result']} (want {required(k)})"
                  for k, v in needs.items()
                  if k != "changes" and v["result"] != required(k)]
@@ -3031,6 +3125,42 @@ jobs:
         # container (no sudo), so root-owned files go too.
         # The workspace dir itself stays for the post steps. Gated, first step included,
         # by tools/check_ci_workspace_cleanup.py.
+        if: always()
+        run: w="${GITHUB_WORKSPACE%/}"; w="${w:?}"; t="${RUNNER_TEMP:?}"; r=0; if [ "$(id -u)" != 0 ] && [ "$RUNNER_ENVIRONMENT" = self-hosted ]; then docker run --rm -v "$w/..:/w" -v "$t:/t" ghcr.io/avatarsd-llc/libtracer-ci:noble-c24fa6268d1d sh -c 'read -r a h b </proc/self/uid_map; [ "$h" = 0 ] || set -- 0:0; chown -R "$1" /w /t' sh "$(id -u):$(id -g)" || r=1; fi; find "$w/.." -mindepth 1 -maxdepth 1 ! -path "$w/../${w##*/}" -exec rm -rf {} + || r=1; find "$w" -mindepth 1 -maxdepth 1 -exec rm -rf {} + || r=1; find "$t" -mindepth 1 -maxdepth 1 ! -name '_*' -exec rm -rf {} + || r=1; chown -R "$(stat -c '%u:%g' "$w/..")" "$t" || r=1; [ "$r" = 0 ] || echo "::warning::this job left files in the runner workspace; the next job's free-space check names a full disk"
+
+  # NIGHTLY RED (ruling 417). A landing runs the landing set and the nightly runs the rest, so
+  # a red nightly is where a moved leg finds a regression. Only on a failed scheduled run, this
+  # job opens an Urgent `nightly-red` issue (or comments on the open one): the failing jobs,
+  # the range since the last green nightly and the PRs merged in it (tools/nightly_red.py).
+  # The one job in this workflow that may write issues.
+  nightly-red:
+    needs: [build-test-required]
+    if: failure() && github.event_name == 'schedule'
+    runs-on: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","ci-local"]') || 'ubuntu-24.04' }}
+    container:
+      image: ghcr.io/avatarsd-llc/libtracer-ci:noble-c24fa6268d1d
+      options: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '--memory 10g --cgroup-parent=runners-ci.slice' || '--memory 10g' }}
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    defaults:
+      run:
+        shell: bash -e {0}
+    steps:
+      - name: Check the runner workspace has room
+        # FIRST, before checkout (#2343). Gated by tools/check_ci_workspace_cleanup.py.
+        run: set -- "$GITHUB_WORKSPACE"; [ -z "${CI_BUILD_ON_DISK:-}" ] || { d=$HOME; [ ! -d /ci-build ] || d=/ci-build; set -- "$@" "$d"; }; n=0; for d in "$@"; do while a=$(df -Pk "$d" | awk 'NR==2 {print $4}'); [ "${a:-0}" -lt 4194304 ]; do n=$((n+1)); [ "$n" -le 40 ] || { echo "::error::runner space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB) after 20 min of waiting; clean the runner, this is not a test failure"; exit 1; }; echo "::notice::runner space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB); waiting 30 s for space, attempt $n of 40"; sleep 30; done; done
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Open or update the nightly-red issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/nightly_red.py --verdict build-test
+      - name: Clean this job's workspace off the host runner
+        # LAST, on every outcome (#2343). Gated by tools/check_ci_workspace_cleanup.py.
         if: always()
         run: w="${GITHUB_WORKSPACE%/}"; w="${w:?}"; t="${RUNNER_TEMP:?}"; r=0; if [ "$(id -u)" != 0 ] && [ "$RUNNER_ENVIRONMENT" = self-hosted ]; then docker run --rm -v "$w/..:/w" -v "$t:/t" ghcr.io/avatarsd-llc/libtracer-ci:noble-c24fa6268d1d sh -c 'read -r a h b </proc/self/uid_map; [ "$h" = 0 ] || set -- 0:0; chown -R "$1" /w /t' sh "$(id -u):$(id -g)" || r=1; fi; find "$w/.." -mindepth 1 -maxdepth 1 ! -path "$w/../${w##*/}" -exec rm -rf {} + || r=1; find "$w" -mindepth 1 -maxdepth 1 -exec rm -rf {} + || r=1; find "$t" -mindepth 1 -maxdepth 1 ! -name '_*' -exec rm -rf {} + || r=1; chown -R "$(stat -c '%u:%g' "$w/..")" "$t" || r=1; [ "$r" = 0 ] || echo "::warning::this job left files in the runner workspace; the next job's free-space check names a full disk"
 
