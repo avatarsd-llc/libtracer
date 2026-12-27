@@ -330,7 +330,19 @@ jobs:
       # rust-core's codec perf bench (`cargo run --release --example perf`) feeds the
       # cross-core matrix in gen_results_page.py; without a toolchain that row would
       # degrade to an "unavailable" note on the live page (ADR-0032 §auto-published).
+      - name: Rust homes of this job's own (rustup and cargo under $RUNNER_TEMP)
+        # The container runs as root with HOME=/github/home, the runner's persistent
+        # _temp/_github_home, while root's own home is /root. rustup's installer refuses that
+        # pair ("$HOME differs from euid-obtained home directory"), and a toolchain kept in
+        # that HOME would outlive the job (#3398). So rustup and cargo get homes under
+        # $RUNNER_TEMP, removed by the cleanup step, and the install step below runs with
+        # HOME=/root, which agrees with the euid. Every run installs the same fresh toolchain.
+        run: |
+          echo "RUSTUP_HOME=$RUNNER_TEMP/rustup" >> "$GITHUB_ENV"
+          echo "CARGO_HOME=$RUNNER_TEMP/cargo" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@stable
+        env:
+          HOME: /root
       # DOCS_PATHS is derived from inputs that mostly live in this job's own gate
       # (docs/conf.py's include_patterns, the pages' literalincludes, this file's
       # commands), so it is re-checked here, in a run already gated on it; core-ci's
