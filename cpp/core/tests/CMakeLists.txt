@@ -1587,8 +1587,16 @@ if(LIBTRACER_TRANSPORT_WS)
     target_link_options(ws_reply_backpressure_test PRIVATE "-Wl,--wrap=send" "-Wl,--wrap=sendmsg")
     libtracer_test_warnings(ws_reply_backpressure_test)
     add_test(NAME ws_reply_backpressure COMMAND ws_reply_backpressure_test)
-    # #3396: its held-writer-role cases alone, for a focused leg that repeats them.
-    add_test(NAME ws_reply_backpressure_held_role COMMAND ws_reply_backpressure_test --held-role)
+    # #3396: a writer role held on another thread; the driver sleeps, and nothing is stranded.
+    # It runs again on lwIP's Unix port (LIBTRACER_LINUX_LWIP), client and server on lwIP.
+    add_executable(ws_held_role_test ws_held_role_test.cpp)
+    target_link_libraries(ws_held_role_test PRIVATE libtracer)
+    libtracer_test_warnings(ws_held_role_test)
+    add_test(NAME ws_held_role COMMAND ws_held_role_test)
+    set_tests_properties(ws_held_role PROPERTIES SKIP_RETURN_CODE 77)
+    if(LIBTRACER_LINUX_LWIP)
+        libtracer_lwip_unix_executable(ws_held_role_test)
+    endif()
     add_executable(ws_session_auth_test ws_session_auth_test.cpp)
     target_link_libraries(ws_session_auth_test PRIVATE libtracer)
     # recvmsg and shutdown wrapped to apply lwIP's rules: no empty or null iovec entry, and a
@@ -2232,7 +2240,7 @@ function(libtracer_test_dir_properties)
         transport_vertex
         write_ctx
         ws_reply_backpressure
-        ws_reply_backpressure_held_role
+        ws_held_role
         ws_transport)
     foreach(_libtracer_bus_test IN LISTS LIBTRACER_BUS_TESTS)
         if(TEST ${_libtracer_bus_test})
