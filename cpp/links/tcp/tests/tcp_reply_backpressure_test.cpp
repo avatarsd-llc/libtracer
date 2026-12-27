@@ -109,8 +109,16 @@ std::array<std::byte, 4 + kRequestBytes> request_record() {
     return r;
 }
 
-/** @brief A server whose receiver answers every request with one reply on its own thread,
- *         as the router answers a request: the reply rides the session's control lane. */
+/**
+ * @brief A server whose receiver answers every request with one reply on its own thread,
+ *        as the router answers a request: to the session that sent it (`inbound_reply_to`),
+ *        on that session's control lane.
+ *
+ * Not a broadcast (#3375): the sanitizer legs run on the CI host, whose loopback other jobs'
+ * tests share, and a stranger's connect that lands on this ephemeral port is a second
+ * session. A broadcast wrote every reply to it too, and each one that session could not take
+ * once it left was a counted shed, while the client still read every reply.
+ */
 struct echo_server_t {
     tr::net::tcp_server_transport_t server{0};
     std::atomic<std::size_t> requests{0};
@@ -120,7 +128,9 @@ struct echo_server_t {
         echo_server_t* self;
         void operator()(std::span<const std::byte>) const {
             self->requests.fetch_add(1);
-            self->server.send(std::span<const std::byte>(self->reply));
+            const std::span<const std::byte> one[1] = {self->reply};
+            self->server.send_to(self->server.inbound_reply_to(),
+                                 std::span<const std::span<const std::byte>>(one));
         }
     } answer{this};
     echo_server_t() { server.set_receiver(answer); }
