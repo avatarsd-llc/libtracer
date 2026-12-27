@@ -279,7 +279,7 @@ class RealWorkflows(unittest.TestCase):
     def test_the_hand_rolled_reader_agrees_with_pyyaml(self):
         """The reader is hand-rolled because CI has no PyYAML; here, where PyYAML exists, it is the oracle.
 
-        `version-consistency.yml` runs `unittest discover -s tools/tests` with no
+        `lint.yml` runs `unittest discover -s tools/tests` with no
         pattern and no pip install, so a `import yaml` in any tool under `tools/`
         fails the whole suite — which is how this gate first went red. The parser
         that replaced it reads a subset of YAML, and a subset parser is exactly the
