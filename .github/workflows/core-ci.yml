@@ -1701,7 +1701,8 @@ jobs:
   # the chip's here, so a stream write that hands it an entry with no base fails a suite (#3235). A
   # second build runs the lwip-raw block's suites (#2149) on the Unix port built NO_SYS 1, the linux
   # platform with LIBTRACER_LINUX_LWIP_RAW and the lwip-raw preset (one executor, inline_sync_t):
-  # the wait contract with readiness from lwIP's raw callbacks, teardown and the refusals. Part of
+  # the wait contract with readiness from lwIP's raw callbacks, teardown, the refusals and the
+  # pinned writes through #3353's send side. Part of
   # the quick set (header, QUICK SET): it took over the lwIP adapter's suites the default leg ran on
   # a host model.
   build-test-lwip-unix:
@@ -1774,9 +1775,9 @@ jobs:
             -DCMAKE_BUILD_TYPE=RelWithDebInfo -DLIBTRACER_LINUX_LWIP_RAW=ON \
             -DCMAKE_CXX_FLAGS="-I$PWD/cpp/core/tests/presets/lwip-raw"
           cmake --build cpp/core/build-lwip-raw --parallel "$BUILD_JOBS" --target libtracer_lwip_raw_tests
-          tests='^(lwip_raw_wait|lwip_raw_refusal)$'
+          tests='^(lwip_raw_wait|lwip_raw_refusal|lwip_raw_pin)$'
           n=$(ctest --test-dir cpp/core/build-lwip-raw -R "$tests" -N | sed -n 's/^Total Tests: //p')
-          [ "$n" = 2 ] || { echo "::error::expected the 2 lwip-raw suites to match, found ${n:-none}; update the -R list"; exit 1; }
+          [ "$n" = 3 ] || { echo "::error::expected the 3 lwip-raw suites to match, found ${n:-none}; update the -R list"; exit 1; }
           ctest --test-dir cpp/core/build-lwip-raw -R "$tests" --output-on-failure --no-tests=error
       - name: Compiler cache statistics (this job)
         # Hit rate of THIS job only: the stats log is per-job, the cache's own counters

@@ -36,7 +36,8 @@ set(LIBTRACER_PLATFORM_THREAD_SOURCES ${LIBTRACER_SOURCES_STATIC_THREAD})
 # LIBTRACER_LINUX_LWIP_RAW, the lwip-raw block (#2149) on lwIP's Unix port built NO_SYS 1: the
 # socket and wait seams over raw pcbs, as a bare-metal target runs it from its main loop; an
 # executable that links the block's dispatch (libtracer_lwip_raw_executable) has its IPv4 socket
-# calls routed to the block's descriptor table. That build's fragment binds
+# calls routed to the block's descriptor table. The build serves the block's suites: the socket
+# write and the wait are the block's for every executable. That build's fragment binds
 # kListedWaitSources and the single-executor sync policy (the lwip-raw preset).
 option(LIBTRACER_LINUX_LWIP
        "linux: lwIP's Unix port for the socket and wait seams (the lwip-sockets block on a host)"

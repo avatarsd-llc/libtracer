@@ -35,6 +35,12 @@
 
 namespace tr::net::raw {
 
+// A stream's unread bytes are one pbuf chain, read at 16-bit offsets: the chain's length,
+// `tot_len`, is 16 bits, and the peer's window bounds the unread bytes, so the window must fit.
+static_assert(TCP_WND <= 0xFFFF,
+              "raw_socket.cpp keeps a stream's unread bytes in one pbuf chain read at 16-bit "
+              "offsets: TCP_WND (with window scaling) must not exceed 65535");
+
 namespace {
 
 /** @brief What a record holds. */
@@ -423,7 +429,8 @@ int close(int fd) noexcept {
     if (d->kind == kind_t::UDP) return d->pcb != nullptr ? send_datagram(*d, *msg) : fail(EBADF);
     const auto r = d->tx.write(std::span<const ::iovec>(msg->msg_iov, msg->msg_iovlen), pin,
                                (flags & MSG_MORE) != 0);
-    if (r.moved != 0) return static_cast<::ssize_t>(r.moved);
+    if (r.moved != 0 || r.end == detail::tcp_write_end_t::COMPLETE)
+        return static_cast<::ssize_t>(r.moved);
     if (r.end == detail::tcp_write_end_t::FULL) return fail(EAGAIN);
     return fail(d->err != 0 ? d->err : EPIPE);
 }

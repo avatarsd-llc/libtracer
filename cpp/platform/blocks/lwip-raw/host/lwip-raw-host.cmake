@@ -8,9 +8,10 @@
 #
 # The descriptor dispatch (lwip_raw_dispatch.cpp), with the linker's --wrap for each call it
 # routes, is a target of its own that only an executable meant to run on the block links
-# (libtracer_lwip_raw_executable), as lwip-unix.cmake does for NO_SYS 0: every other executable of
-# the build keeps the C library's sockets, and its own --wrap of a socket call meets no second
-# definition. The dispatch calls the block's table in libtracer_platform, which it links, and is
+# (libtracer_lwip_raw_executable), as lwip-unix.cmake does for NO_SYS 0, so another executable's
+# own --wrap of a socket call meets no second definition. The build tree serves the block's
+# suites: another executable's BSD calls stay the C library's, but its stream writes
+# (socket_send) and its waits are still the block's, which answer only table descriptors. The dispatch calls the block's table in libtracer_platform, which it links, and is
 # taken from its archive on the linker's first look at it.
 add_library(lwip_raw_dispatch STATIC "${CMAKE_CURRENT_LIST_DIR}/lwip_raw_dispatch.cpp")
 target_include_directories(lwip_raw_dispatch PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../src")

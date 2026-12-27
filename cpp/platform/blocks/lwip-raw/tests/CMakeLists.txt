@@ -35,16 +35,17 @@ add_custom_target(libtracer_lwip_raw_tests DEPENDS lwip_raw_tcp_send_test)
 
 # The block's suites over the platform (#2149), on the linux platform built on lwIP's Unix port with
 # NO_SYS 1 (LIBTRACER_LINUX_LWIP_RAW, the lwip-raw preset): the wait contract with readiness from
-# lwIP's raw callbacks and teardown, and the refusals. Each links the platform, whose socket and
+# lwIP's raw callbacks and teardown, the refusals, and the pinned writes through the record's send
+# side (#3353), a record closed with pins held among them. Each links the platform, whose socket and
 # wait seams are the block over raw pcbs, and makes its socket calls through the seam's names,
 # which the host build routes to the block's table.
 if(LIBTRACER_LINUX_LWIP_RAW)
-    foreach(_lwip_raw_suite wait refusal)
+    foreach(_lwip_raw_suite wait refusal pin)
         add_executable(lwip_raw_${_lwip_raw_suite}_test lwip_raw_${_lwip_raw_suite}_test.cpp)
         target_link_libraries(lwip_raw_${_lwip_raw_suite}_test PRIVATE libtracer_platform)
         libtracer_lwip_raw_executable(lwip_raw_${_lwip_raw_suite}_test)
         target_include_directories(lwip_raw_${_lwip_raw_suite}_test PRIVATE
-                                   "${CMAKE_CURRENT_SOURCE_DIR}/../src" ${_libtracer_core_tests_dir})
+                                   ${_libtracer_lwip_raw_src} ${_libtracer_core_tests_dir})
         libtracer_test_warnings(lwip_raw_${_lwip_raw_suite}_test)
         add_test(NAME lwip_raw_${_lwip_raw_suite} COMMAND lwip_raw_${_lwip_raw_suite}_test)
         set_tests_properties(lwip_raw_${_lwip_raw_suite} PROPERTIES LABELS lwip_raw TIMEOUT 60)
