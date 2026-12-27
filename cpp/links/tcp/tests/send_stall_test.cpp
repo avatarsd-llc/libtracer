@@ -89,7 +89,7 @@ struct stall_probe_t : tr::net::stream_endpoint_t {
         tr::net::egress_once_t once([&] { return frame_of(vec); });
         egress_send(
             once,
-            [&](int fd, tr::function_ref_t<tr::net::egress_frame_t*()>& built) {
+            [&](int fd, tr::function_ref_t<tr::net::egress_frame_t*()> built) {
                 return write_gather(fd, vec, built);
             },
             epoch_.of(0));

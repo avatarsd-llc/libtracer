@@ -305,7 +305,7 @@ void tcp_transport_t::send_record(std::span<const std::span<const std::byte>> pa
     egress_once_t once([&] { return frame_of(rec.span(), value); });
     egress_send(
         once,
-        [&](int fd, function_ref_t<egress_frame_t*()>& built) {
+        [&](int fd, function_ref_t<egress_frame_t*()> built) {
             return write_gather(fd, rec.span(), built);
         },
         epoch, lane);

@@ -553,7 +553,7 @@ class egress_t {
      *               the caller keeps (this call adds its own), or null to refuse. A fan-out
      *               passes the same lazily-built frame for every peer.
      * @param direct Writes the caller's record from its own memory, from byte 0, when the
-     *               peer was idle: `egress_step_t(function_ref_t<egress_frame_t*()>&)`,
+     *               peer was idle: `egress_step_t(function_ref_t<egress_frame_t*()>)`, by value,
      *               handed @p frame , which a write by reference builds instead (#3353).
      * @param write  Writes a waiting frame from an offset: `egress_step_t(const
      *               egress_frame_t&, std::size_t off)`.

@@ -934,8 +934,8 @@ void ws_client_transport_t::send_masked(std::span<const std::span<const std::byt
     });
     egress_send(
         once,
-        [&](int fd, function_ref_t<egress_frame_t*()>& built) {
-            const egress_frame_t* const f = built();  // the frame `once` builds
+        [&](int fd, function_ref_t<egress_frame_t*()> /*built: once, called directly*/) {
+            const egress_frame_t* const f = once();
             // No block for the frame => a counted drop (#932), nothing written.
             if (f == nullptr) return egress_step_t{0, false, true};
             return write_frame(fd, *f, 0);
@@ -976,7 +976,7 @@ struct ws_client_transport_t::framing_t {
         egress_once_t once([&] { return link.frame_of(rec); });
         link.egress_send(
             once,
-            [&](int wfd, function_ref_t<egress_frame_t*()>& built) {
+            [&](int wfd, function_ref_t<egress_frame_t*()> built) {
                 return link.write_gather(wfd, rec, built);
             },
             link.epoch_.of(0));
