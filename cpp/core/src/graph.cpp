@@ -4006,10 +4006,10 @@ result_t<void> graph_t::subscribe_wire(vertex_handle_t vh, view::view_t source_v
                                        view::view_t reverse_route, std::string_view caller,
                                        link_id_t link_token, link_pair_t link_pair,
                                        subscriber_entry_t* entry) {
-    // The vertex the handle addresses, whichever registration it holds now: the admission below
-    // lands only while it still holds the handle's (#3428), and a stale handle answers its
-    // NOT_FOUND there, after the parse, without touching the new tenant.
-    vertex_t* v = vh.ptr_;
+    // A handle from an earlier registration is refused first, before anything reads the vertex
+    // or reaches the gate, the session seam or the link holds (#3428); the admission below
+    // re-tests the handle's registration where it lands, for a retire that overtakes the call.
+    vertex_t* const v = vh.get();
     // The route is this door's precondition, not an optional extra (#1055). This door's edge
     // delivers over the RETURN ROUTE and nowhere else: when `dispatch_edge` gated its remote
     // leg on the link, a routeless edge here bought one `FWD{WRITE}` per publish whose `dst`
@@ -4023,9 +4023,14 @@ result_t<void> graph_t::subscribe_wire(vertex_handle_t vh, view::view_t source_v
     // route with no link would take the remote leg and hand the sink a delivery with nowhere
     // to go. Every in-tree caller passes the arrival link; an embedder's call is the case.
     // The link's PAIR is the edge's stored session (#1941), so one without it is refused
-    // the same way: the edge would hold a name its delivery never reads.
-    if (return_route.empty() || link.empty() || !link_pair.valid())
-        return std::unexpected(status_t::INVALID_PATH);
+    // the same way: the edge would hold a name its delivery never reads. One refusal, indexed:
+    // a stale handle's NOT_FOUND ahead of a malformed address's INVALID_PATH.
+    const bool malformed = return_route.empty() || link.empty() || !link_pair.valid();
+    if (const std::size_t refusal = 2u * (v == nullptr) + malformed; refusal != 0) {
+        constexpr status_t kRefused[] = {status_t::NOT_FOUND, status_t::INVALID_PATH,
+                                         status_t::NOT_FOUND, status_t::NOT_FOUND};
+        return std::unexpected(kRefused[refusal]);
+    }
     // Parse the owned SUBSCRIBER copy ONCE (ADR-0049) through the door parse every subscriber
     // door shares (#869): decode, type check, parse, and the zero-copy retain the slot keeps.
     // The delivery policy comes from this parse (the resolver's parallel parse is retired).
@@ -4369,12 +4374,14 @@ result_t<value_ref_t> graph_t::read_children_folded(vertex_handle_t vh, mem::blo
 
 result_t<value_ref_t> graph_t::read_subtree_folded(vertex_handle_t vh, std::string_view caller,
                                                    mem::block_source_t* walk) const {
-    vertex_t* root = vh.ptr_;
+    // A handle from an earlier registration is refused before the gate judges the new
+    // tenant (#3428); the walk below re-tests the handle's registration under its lock, for a
+    // retire that overtakes the call.
+    vertex_t* root = vh.get();
+    if (root == nullptr) return std::unexpected(status_t::NOT_FOUND);
     reg_read_t reg{};
     if (!acl_allows(root, caller, acl_right_t::READ, reg))
         return std::unexpected(status_t::PERMISSION_DENIED);
-    // The registration the handle names, re-tested under the walk lock below (#3428): a handle
-    // from an earlier registration answers NOT_FOUND there and the walk reads nothing.
     reg = {.gen = vh.gen(), .checked = true};
 
     /**
@@ -4440,13 +4447,23 @@ result_t<value_ref_t> graph_t::read_subtree_folded(vertex_handle_t vh, std::stri
         // `nodes` draws from the same store. A lambda cannot return the error, so a refused
         // push (a node or a child) latches `refused` and the loop propagates it after each
         // visit. A waiting writer (#2846) latches it too, and answers the same BACKPRESSURE.
-        if (!lock) return std::unexpected(status_t::BACKPRESSURE);
         // Under the walk hold no retire runs, so the root's registration is re-tested once
         // here, before its value is read (RFC-0009 §B.6.1); each child is read under the hold.
-        if (!reg.holds(root)) return std::unexpected(status_t::NOT_FOUND);
+        // One refusal, indexed: no hold or no room for the root's push is BACKPRESSURE, and a
+        // root that is no longer the handle's registration (#3428) is NOT_FOUND. The re-test
+        // reads atomics only, so it is harmless where the hold was refused.
         bool refused = false;
-        if (!stack.push_back(work_t{.v = root, .parent = 0}))
-            return std::unexpected(status_t::BACKPRESSURE);
+        const std::size_t refusal =
+            std::size_t{!lock} | (std::size_t{!reg.holds(root)} << 1U) |
+            (std::size_t{!stack.push_back(work_t{.v = root, .parent = 0})} << 2U);
+        if (refusal != 0) {
+            // Indexed by the three bits: the hold's refusal leads, then the re-test's.
+            constexpr status_t kRefused[] = {status_t::NOT_FOUND,    status_t::BACKPRESSURE,
+                                             status_t::NOT_FOUND,    status_t::BACKPRESSURE,
+                                             status_t::BACKPRESSURE, status_t::BACKPRESSURE,
+                                             status_t::NOT_FOUND,    status_t::BACKPRESSURE};
+            return std::unexpected(kRefused[refusal]);
+        }
         while (!stack.empty()) {
             const work_t w = stack.back();
             stack.pop_back();
