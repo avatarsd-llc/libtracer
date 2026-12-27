@@ -277,10 +277,13 @@ namespace {
 /**
  * @brief @ref stream_endpoint_t::write_all_iov ; with @p pin , the owner of @p vec 's bytes
  *        when the build sends by reference (#3353), every call of the record is the pinned
- *        write. A default build has only the instance without one.
+ *        write. A default build has only the instance without one, inlined into
+ *        @ref stream_endpoint_t::write_all_iov as the loop was before, so it adds no call and no
+ *        stack frame.
  */
 template <class... Pin>
-write_result_t write_iov(int fd, std::span<const ::iovec> vec, const Pin&... pin) {
+[[gnu::always_inline]] inline write_result_t write_iov(int fd, std::span<const ::iovec> vec,
+                                                       const Pin&... pin) {
     if (fd < 0) return {write_outcome_t::GONE, 0};
     std::size_t moved = 0;  // bytes of this record on the socket
     std::size_t i = 0;      // the first entry not yet fully written
