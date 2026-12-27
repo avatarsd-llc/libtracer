@@ -28,8 +28,11 @@
 
 #include "link_teardown_table.hpp"
 
+#include <arpa/inet.h>
+#include <netinet/in.h>
 #include <sys/socket.h>
 #include <sys/types.h>
+#include <unistd.h>
 
 #include <array>
 #include <atomic>
@@ -40,6 +43,7 @@
 #include <memory>
 #include <mutex>
 #include <span>
+#include <string>
 #include <string_view>
 #include <thread>
 
@@ -47,6 +51,7 @@
 #include "libtracer/tcp/transport_tcp.hpp"
 #include "libtracer/udp/transport_udp.hpp"
 #include "libtracer/ws/transport_ws.hpp"
+#include "libtracer/ws/ws.hpp"
 #include "test_support.hpp"
 
 namespace {
@@ -361,6 +366,158 @@ void test_listener_held_before_its_accept() {
     io_rig_t::watch_io(std::thread::id{}, false);
 }
 
+/** @brief A raw loopback client socket connected to 127.0.0.1:@p port , or -1. */
+int dial_raw(std::uint16_t port) {
+    const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    sockaddr_in a{};
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    a.sin_port = htons(port);
+    if (::connect(fd, reinterpret_cast<sockaddr*>(&a), sizeof(a)) == 0) return fd;
+    ::close(fd);
+    return -1;
+}
+
+/** @brief Read @p fd up to the end of an HTTP header block; what was read, short on a close. */
+std::string read_head(int fd) {
+    std::string head;
+    char c = 0;
+    while (head.find("\r\n\r\n") == std::string::npos && ::recv(fd, &c, 1, 0) == 1) head += c;
+    return head;
+}
+
+/** @brief Send all of @p bytes on @p fd in ONE write. */
+bool send_once(int fd, std::span<const std::byte> bytes) {
+    return ::send(fd, bytes.data(), bytes.size(), MSG_NOSIGNAL) ==
+           static_cast<ssize_t>(bytes.size());
+}
+
+/**
+ * @brief Two frames in ONE write, the first one's callback shutting the link down (#2951): the
+ *        second is already in the same read, and is dropped and counted, never delivered.
+ *
+ * @p up brings the link's peer up and answers it, or -1; @p two is the two frames on the wire.
+ * Deterministic: the test waits until the link has accounted for both frames, delivered or
+ * dropped (#3199), and only then reads which; a link that delivers the second fails here on
+ * every run.
+ */
+template <class Link, class Up>
+void frames_behind_a_shut_down(const char* name, std::unique_ptr<Link> link, Up up,
+                               std::span<const std::byte> two) {
+    using tr::testing::teardown::eventually;
+    std::printf("  %s: two frames in one write behind a shut_down\n", name);
+    transport_t& t = *link;  // the transport_t surface, as the table drives it
+    std::atomic<int> entries{0};
+    std::atomic<bool> returned{false};
+    auto rx = [&](std::span<const std::byte>) {
+        if (entries.fetch_add(1) != 0) return;
+        t.shut_down();
+        returned.store(true);
+    };
+    t.set_receiver(rx);
+    check(link->ok() && t.start_receiving(), "the link came up");
+    const int peer = up(*link);
+    check(peer >= 0, "its peer came up");
+    const std::uint64_t dropped = t.drop_stats().dropped_rx;
+    check(peer >= 0 && send_once(peer, two), "the peer sent both frames in one write");
+    const auto accounted = [&] {
+        return returned.load() && entries.load() + (t.drop_stats().dropped_rx - dropped) >= 2;
+    };
+    check(eventually(accounted), "the link accounted for both frames");
+    check(entries.load() == 1, "exactly one is delivered: the one whose callback shut it down");
+    check(t.drop_stats().dropped_rx - dropped == 1, "the frame behind it is dropped, counted");
+    link.reset();
+    if (peer >= 0) ::close(peer);
+}
+
+/** @brief A length-prefixed frame (4-byte little-endian length), twice. */
+constexpr std::array<std::byte, 16> kTwoTcp{std::byte{4}, std::byte{0}, std::byte{0}, std::byte{0},
+                                            std::byte{1}, std::byte{2}, std::byte{3}, std::byte{4},
+                                            std::byte{4}, std::byte{0}, std::byte{0}, std::byte{0},
+                                            std::byte{5}, std::byte{6}, std::byte{7}, std::byte{8}};
+/** @brief A client's binary WebSocket frame, masked with the all-zero key, twice. */
+constexpr std::array<std::byte, 20> kTwoWsMasked{
+    std::byte{0x82}, std::byte{0x84}, std::byte{0}, std::byte{0}, std::byte{0},
+    std::byte{0},    std::byte{1},    std::byte{2}, std::byte{3}, std::byte{4},
+    std::byte{0x82}, std::byte{0x84}, std::byte{0}, std::byte{0}, std::byte{0},
+    std::byte{0},    std::byte{5},    std::byte{6}, std::byte{7}, std::byte{8}};
+/** @brief A server's binary WebSocket frame, unmasked, twice. */
+constexpr std::array<std::byte, 12> kTwoWs{
+    std::byte{0x82}, std::byte{0x04}, std::byte{1}, std::byte{2}, std::byte{3}, std::byte{4},
+    std::byte{0x82}, std::byte{0x04}, std::byte{5}, std::byte{6}, std::byte{7}, std::byte{8}};
+
+/** @brief The number of sessions @p server lists. */
+template <class Server>
+int listed(const Server& server) {
+    int n = 0;
+    server.enumerate_peers([&](std::string_view) { ++n; });
+    return n;
+}
+
+void test_frames_behind_a_shut_down() {
+    using tr::testing::teardown::eventually;
+    frames_behind_a_shut_down(
+        "tcp listen", std::make_unique<tr::net::tcp_transport_t>(0),
+        [](tr::net::tcp_transport_t& l) {
+            const int fd = dial_raw(l.local_port());
+            return fd >= 0 && tr::testing::wait_until_up(l) ? fd : -1;
+        },
+        kTwoTcp);
+    frames_behind_a_shut_down(
+        "tcp server", std::make_unique<tr::net::tcp_server_transport_t>(0),
+        [](tr::net::tcp_server_transport_t& l) {
+            const int fd = dial_raw(l.local_port());
+            return fd >= 0 && eventually([&] { return listed(l) == 1; }) ? fd : -1;
+        },
+        kTwoTcp);
+    frames_behind_a_shut_down(
+        "ws server", std::make_unique<tr::net::ws_server_transport_t>(0),
+        [](tr::net::ws_server_transport_t& l) {
+            constexpr std::string_view kGet =
+                "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: "
+                "Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+                "Sec-WebSocket-Version: 13\r\n\r\n";
+            const int fd = dial_raw(l.local_port());
+            return fd >= 0 && send_once(fd, std::as_bytes(std::span(kGet))) &&
+                           read_head(fd).starts_with("HTTP/1.1 101") &&
+                           eventually([&] { return listed(l) == 1; })
+                       ? fd
+                       : -1;
+        },
+        kTwoWsMasked);
+    // The WebSocket client dials a raw listener that answers its handshake with a 101.
+    const int listen_fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    sockaddr_in a{};
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    socklen_t alen = sizeof(a);
+    check(::bind(listen_fd, reinterpret_cast<sockaddr*>(&a), sizeof(a)) == 0 &&
+              ::listen(listen_fd, 1) == 0 &&
+              ::getsockname(listen_fd, reinterpret_cast<sockaddr*>(&a), &alen) == 0,
+          "the raw listener for the ws client came up");
+    frames_behind_a_shut_down(
+        "ws client",
+        std::make_unique<tr::net::ws_client_transport_t>("127.0.0.1", ntohs(a.sin_port)),
+        [listen_fd](tr::net::ws_client_transport_t& l) {
+            const int fd = ::accept(listen_fd, nullptr, nullptr);
+            if (fd < 0) return -1;
+            const std::string req = read_head(fd);
+            const std::size_t k = req.find("Sec-WebSocket-Key: ");
+            std::string reply =
+                "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: "
+                "Upgrade\r\nSec-WebSocket-Accept: ";
+            if (k != std::string::npos)
+                reply += tr::net::ws::accept_key(req.substr(k + 19, req.find("\r\n", k) - k - 19));
+            reply += "\r\n\r\n";
+            return k != std::string::npos && send_once(fd, std::as_bytes(std::span(reply))) &&
+                           tr::testing::wait_until_up(l)
+                       ? fd
+                       : -1;
+        },
+        kTwoWs);
+    ::close(listen_fd);
+}
+
 template <template <bool> class Rig>
 void both_waits() {
     tr::testing::teardown::run_table<Rig<false>>(check);
@@ -378,5 +535,6 @@ int main() {
     both_waits<ws_server_rig_t>();
     both_waits<ws_client_rig_t>();
     test_listener_held_before_its_accept();
+    test_frames_behind_a_shut_down();
     return tr::testing::summary("link_teardown_table");
 }
