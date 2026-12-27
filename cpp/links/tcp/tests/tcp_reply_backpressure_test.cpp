@@ -135,6 +135,8 @@ void stalled_reader_case(std::size_t total, std::size_t burst) {
                 burst == 0 ? "all" : std::to_string(burst).c_str());
     echo_server_t e;
     check(e.server.ok(), "the server listens");
+    const int stranger = tcp_connect(e.server.local_port());
+    check(stranger >= 0, "a stranger connects");
     const int fd = tcp_connect(e.server.local_port());
     check(fd >= 0, "the client connects");
     // The requests go in writes of @p burst records each (all of them at once for 0), so the
@@ -178,6 +180,7 @@ void stalled_reader_case(std::size_t total, std::size_t burst) {
     check(e.requests.load() == total, "every request was read");
     check(e.server.drop_stats().dropped_tx == 0, "and no reply was shed");
     ::close(fd);
+    ::close(stranger);
 }
 
 }  // namespace
