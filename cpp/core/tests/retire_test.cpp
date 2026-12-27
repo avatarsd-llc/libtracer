@@ -920,6 +920,12 @@ void test_stale_handle_never_reaches_the_next_tenant() {
     const auto sub = g.write(old, path_t("/dev/a:subscribers[]").field(), val_u8(0x55));
     check(!sub.has_value() && sub.error() == status_t::NOT_FOUND,
           "a subscribe through it (a :subscribers[] append) answers NOT_FOUND");
+    const auto wire = g.subscribe_wire(old, tr::view::view_t{}, tr::view::view_t{}, "peer");
+    check(!wire.has_value() && wire.error() == status_t::NOT_FOUND,
+          "the wire subscribe door answers NOT_FOUND, ahead of its own address checks");
+    const auto subtree = g.read_subtree_folded(old);
+    check(!subtree.has_value() && subtree.error() == status_t::NOT_FOUND,
+          "the subtree read answers NOT_FOUND");
     check(g.own_subs(old) == 0 && !g.has_subscribers(old) && !g.vertex_slot(old).has_value(),
           "the old handle counts no subscriber and mints no slot");
     check(g.retire(old).has_value() && g.find(at.key()).has_value(),
