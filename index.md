@@ -176,6 +176,7 @@ The specification <docs/spec/index>
 :maxdepth: 1
 
 ADR and RFC index <docs/adr-rfc-index>
+Roadmap <docs/roadmap>
 ```
 
 ```{toctree}

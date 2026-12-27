@@ -138,6 +138,8 @@ include_patterns = [
     "docs/start-here-mcu.md",
     "docs/spec/rfcs/**",
     "docs/adr-rfc-index.md",
+    # The roadmap by branch of work (#3455), hand-kept, under Decisions.
+    "docs/roadmap.md",
     # The diagram vocabulary's smoke page (#2378): an orphan page that renders every
     # class, so a Mermaid upgrade that breaks the styling shows on one page.
     "docs/style/**",
