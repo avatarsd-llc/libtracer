@@ -1,0 +1,61 @@
+{
+  "name": "libtracer",
+  "version": "0.24.1",
+  "description": "Lightweight decentralized graph-based networking protocol — connect sensors, microcontrollers, gateways, and apps across vendors and transports.",
+  "keywords": ["protocol", "iot", "sensor", "graph", "esp32", "stm32", "esphome", "tlv"],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/avatarsd-llc/libtracer.git"
+  },
+  "authors": [
+    {
+      "name": "avatarsd LLC",
+      "url": "https://github.com/avatarsd-llc/libtracer",
+      "maintainer": true
+    }
+  ],
+  "license": "Apache-2.0",
+  "homepage": "https://github.com/avatarsd-llc/libtracer",
+  "frameworks": "*",
+  "platforms": "*",
+  "headers": "libtracer/tracer.hpp",
+  "export": {
+    "include": [
+      "cpp/core/include/**",
+      "cpp/core/src/**",
+      "cpp/links/common/include/**",
+      "cpp/links/common/src/**",
+      "cpp/links/tcp/include/**",
+      "cpp/links/tcp/src/**",
+      "cpp/links/udp/include/**",
+      "cpp/links/udp/src/**",
+      "cpp/links/http/include/**",
+      "cpp/links/http/src/**",
+      "cpp/links/ws/include/**",
+      "cpp/links/ws/src/**",
+      "cpp/links/can/include/**",
+      "cpp/links/can/src/**",
+      "cpp/links/noise/include/**",
+      "cpp/platform/blocks/std/**",
+      "cpp/platform/blocks/freertos/include/**",
+      "cpp/platform/blocks/posix-sockets/**",
+      "cpp/platform/blocks/lwip-sockets/**",
+      "cpp/platform/blocks/socketcan-stub/**",
+      "cpp/platform/linux/include/**",
+      "cpp/platform/esp-idf/include/**",
+      "cpp/platform/esp-idf/src/**",
+      "cpp/platform/esp-idf/twai/include/**",
+      "cpp/platform/esp-idf/twai/src/**",
+      "pio_esp32_can.py",
+      "libtracer_builtin_transports.py",
+      "library.json",
+      "LICENSE",
+      "README.md"
+    ]
+  },
+  "build": {
+    "includeDir": "cpp/core/include",
+    "srcDir": "cpp/core/src",
+    "extraScript": "pio_esp32_can.py"
+  }
+}

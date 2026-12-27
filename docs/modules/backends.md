@@ -51,9 +51,9 @@ what any shared seam needs — a segment self-routes its reclaim on whatever thr
 last reference, concurrent with a writer's `alloc`. The guard is the
 SAME `tr::guard` trait the last-known-value slot uses, and `synchronized_pool_t<>` binds
 the build's one `tr::graph::guard_t`: the host `tr::mutex_guard_t` (a bounded spin, then a
-nap) or, on ESP-IDF, the interrupt-masked `tr::esp::critical_guard_t`
-(`cpp/integrations/esp-idf/libtracer/include/libtracer_esp/critical_guard.hpp`; the pool spelling
-is `tr::esp::critical_pool_t` — it needs FreeRTOS headers, so it ships with the ESP-IDF
+nap) or, on ESP-IDF, the interrupt-masked `tr::critical_guard_t`
+(`cpp/platform/esp-idf/include/libtracer/platform/critical_guard.hpp`; the pool spelling
+is `tr::mem::critical_pool_t` — it needs FreeRTOS headers, so it ships with the ESP-IDF
 component rather than in `cpp/core/`). The pool is opt-in; no seam defaults to it.
 
 Each concrete backend also carries four compile-time traits the module set reads

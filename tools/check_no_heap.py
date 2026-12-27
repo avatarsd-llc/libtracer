@@ -33,7 +33,7 @@ function that only calls an allocating helper (``vector::push_back`` into
   too), inside IDF's code, so no allocator
   symbol ever shows in the archive. A ``std::mutex`` lowers to exactly these calls; core
   spells ``tr::mutex_t`` / ``tr::condvar_t`` / ``tr::shared_mutex_t`` instead, which a chip
-  binds to ``tr::esp::static_sync_t``. On the cortex-m0 archive (no threads) none appears.
+  binds to ``tr::static_sync_t``. On the cortex-m0 archive (no threads) none appears.
 
 The limit: a call out of the archive into other code that allocates, and is not in that
 list (newlib stdio, a libstdc++ member defined out of line), is not seen. The closure stops at
@@ -55,7 +55,7 @@ check runs on the arena-rooted archives only; it is not a gate for that image.
 
 CI gates two archives: ``cortex-m0`` (the required-module archive
 ``tools/cortexm0_footprint.py --archive-out`` writes) and ``esp32c6`` (the ESP-IDF component
-archive of ``cpp/integrations/esp-idf/examples/full_node``). ``--target`` only labels the messages.
+archive of ``cpp/platform/esp-idf/examples/full_node``). ``--target`` only labels the messages.
 
 Usage::
 

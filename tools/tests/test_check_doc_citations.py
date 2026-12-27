@@ -139,7 +139,7 @@ class HistoricalGenreTest(unittest.TestCase):
     def test_a_changelog_of_released_entries_is_historical(self):
         for rel in ("CHANGELOG.md", "cpp/core/CHANGELOG.md", "cpp/core/CHANGELOG-0.3-0.6.md",
                     "cpp/core/CHANGELOG-0.16-0.23.md",
-                    "cpp/integrations/esp-idf/libtracer/CHANGELOG.md"):
+                    "cpp/platform/esp-idf/libtracer/CHANGELOG.md"):
             self.assertTrue(cdc.is_historical(rel), rel)
         self.assertFalse(cdc.is_historical("cpp/core/changelog.d/2152.added.md"))
 

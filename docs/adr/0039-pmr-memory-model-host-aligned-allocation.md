@@ -145,7 +145,7 @@ null check no test covers".
 **5. `std::pmr::memory_resource` cannot report allocation failure by value, which makes this seam
 unusable for a failable operation on the `-fno-exceptions` profile.** `allocate` is specified to
 return storage or throw; there is no null return. ESP-IDF builds with exceptions off (the IDF
-default, and a commitment in `cpp/integrations/esp-idf/README.md`) and link-wraps `__cxa_throw` /
+default, and a commitment in `cpp/platform/esp-idf/README.md`) and link-wraps `__cxa_throw` /
 `__cxa_allocate_exception` to `abort()` stubs. So on the deployment profile, an injected resource
 that runs out has exactly one way to say so: reboot the node.
 

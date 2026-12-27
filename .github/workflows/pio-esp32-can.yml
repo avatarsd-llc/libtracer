@@ -6,8 +6,9 @@
 # The ESP-IDF TWAI can_link_t (twai_link.cpp) is CI-built by esp-idf.yml, but
 # through the ESP-IDF *managed component* path. The PlatformIO path is a different
 # mechanism end to end — library.json's `build.extraScript` and `export.include`,
-# plus cpp/integrations/platformio/pio_esp32_can.py's CPPPATH and env.BuildSources —
-# and nothing built it. This job does: it packs the package exactly as `pio pkg
+# plus cpp/platform/esp-idf/platformio/pio_esp32_can.py's CPPPATH and env.BuildSources —
+# and nothing built it. This job does: it stages the package folder as the release does
+# (tools/stage_esp_packages.sh platformio, #3256), packs it exactly as `pio pkg
 # publish` would and `pio run`s a `framework = espidf` consumer that names
 # `tr::net::twai_link_t`, a CLASSIC `transport_can` over it, and
 # `can_transport_factory()`. A clean compile+link IS the gate.
@@ -15,14 +16,12 @@
 # The link is the assertion, and it is not vacuous — measured by ablation on the
 # fixture before this landed, each of these reddens the job on its own:
 #   - deriving the package root from `__file__` in the hook  -> NameError, no build;
-#   - dropping the compat/include CPPPATH                    -> posix_endpoint.cpp,
-#                                                               "poll.h: No such file";
 #   - dropping the twai include CPPPATH                      -> main.cpp, "twai_link.hpp:
 #                                                               No such file";
 #   - dropping the env.BuildSources call                     -> "undefined reference to
 #                                                               twai_link_t::twai_link_t";
 #   - dropping its once-per-run guard                        -> "multiple definition" x10;
-#   - dropping esp_thread.hpp or compat/include from
+#   - dropping the twai module's folders from
 #     library.json's export.include                          -> "No such file" in the
 #                                                               packed consumer.
 #
@@ -57,12 +56,7 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, labeled]
     paths:
-      - "library.json"
-      - "cpp/integrations/platformio/**"
-      - "cpp/integrations/esp-idf/libtracer/twai_link.cpp"
-      - "cpp/integrations/esp-idf/libtracer/esp_thread.hpp"
-      - "cpp/integrations/esp-idf/libtracer/include/**"
-      - "cpp/integrations/esp-idf/libtracer/compat/**"
+      - "tools/stage_esp_packages.sh"
       - "cpp/core/include/**"
       - "cpp/links/*/include/**"
       - "cpp/core/src/**"
@@ -133,11 +127,15 @@ jobs:
         # carry a shebang from another runner's path and fail to execute (#2348).
         run: python -m pip install --quiet "platformio==6.1.18"
 
-      # Pack the package the way the release job publishes it, so the consumer
-      # below compiles the file set `export.include` really ships — not the
-      # working tree. Reads the working tree, so the change under test is built.
-      - name: Pack the PlatformIO package (export.include as published)
-        run: pio pkg pack -o cpp/tests/packaging/pio_esp32_can/libtracer-pkg.tar.gz
+      # Stage and pack the package the way the release job publishes it (#3256: the package
+      # root is the platform folder, staged by the one script the release runs), so the
+      # consumer below compiles the file set `export.include` really ships — not the working
+      # tree. Staged from the working tree, so the change under test is built.
+      - name: Stage and pack the PlatformIO package (export.include as published)
+        run: |
+          tools/stage_esp_packages.sh platformio
+          pio pkg pack cpp/platform/esp-idf/platformio \
+            -o cpp/tests/packaging/pio_esp32_can/libtracer-pkg.tar.gz
 
       - name: Build the espressif32 TWAI consumer (compile + link)
         working-directory: cpp/tests/packaging/pio_esp32_can
