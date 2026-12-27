@@ -401,7 +401,10 @@ FOOTPRINT_PINS = {
     # 20,955 -> 20,975 B (+20, #3396): the livelock fix; the server's flush and settle hand
     # write interest to the writer role's holder. Host perf flat, stack flat; static RAM
     # unchanged.
-    "WebSocket (server + client link)": 20975,
+    # 20,975 -> 20,979 B (+4, #3093): the WebSocket client always wires its base egress store
+    # to `memory.io_or_default()`, and its null-`io` branch is deleted, so the masked copy and
+    # the gather temporary share the link I/O source. Static RAM of the row unchanged.
+    "WebSocket (server + client link)": 20979,
 }
 
 
