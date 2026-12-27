@@ -771,8 +771,9 @@ Details that make these trustworthy:
   Every data-path family is swept over 64 B, 984 B, 985 B, 1 KiB, 4 KiB, 16 KiB and 64 KiB:
   `inproc`, `inproc-borrow`, the four `lkv-*` rows, `eptype-stream`, both `chain-*` arms
   and `fwd-demux-value`, and the pooled-backend `inproc-pool`, `inproc-pool-borrow` and `inproc-pool-batch` rows. The two-process network
-  rows (`net-tcp`, `net-ws`) gain a 64 KiB row on both engines; UDP keeps its four sizes,
-  because a 64 KiB datagram is over the IPv4 limit. 984 and 985 B sit either side of the heap's one-block boundary (984 B
+  rows sweep every power of two from 64 B to 32 KiB, and 16 B, on both engines; the stream
+  transports (`net-tcp`, `net-ws`) add 64 KiB, which UDP cannot carry because a 64 KiB
+  datagram is over the IPv4 limit. 984 and 985 B sit either side of the heap's one-block boundary (984 B
   plus the 48 B segment header is glibc's 1032 B per-thread-cache ceiling). Ladder rows run
   after a family's other rows, so they do not move them. Above 8 KiB the
   operation budget shrinks in proportion to the payload, and the `chain-*` and
