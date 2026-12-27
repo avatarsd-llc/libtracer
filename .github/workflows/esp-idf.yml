@@ -158,14 +158,17 @@ on:
 # ── ESP-IDF CCACHE ────────────────────────────────────────────────────────────────────
 # The espressif/idf images build through ccache (IDF_CCACHE_ENABLE=1), but its cache sat in
 # the container's HOME, the runner's _temp/_github_home: one per runner directory, never
-# shared, and empty on every runner the job had not run on before. On the self-hosted route
-# each container mounts the shared cache core-ci's jobs use (/srv/libtracer-ccache) and keeps
-# the IDF objects in a directory of their own inside it, /ccache/esp-idf, with its own size
-# cap, so core-ci's eviction never touches them nor they core-ci's. CCACHE_NOHASHDIR: IDF
-# compiles with -g, and the working directory, which holds the run's id, would otherwise key
-# every object to its run. Each job prints its own hit rate.
+# shared, and empty on every runner the job had not run on before. On the lt-runner runners
+# (CCACHE_SHARED_RUNNERS) the IDF objects go to one cache in the build-on-disk root every IDF
+# container already mounts (/ci-build, BUILD ON DISK in core-ci.yml's header), in a directory
+# of its own, ccache-esp-idf, with its own size cap. No mount is added. A job on any other
+# runner keeps the cache in its HOME as before and never reads or writes the shared one. Each
+# job touches the directory, so the 6-hour sweep of stale build directories passes it by while
+# IDF jobs keep running. CCACHE_NOHASHDIR: IDF compiles with -g, and the working directory,
+# which holds the run's id, would otherwise key every object to its run. Each job prints its
+# own hit rate.
 env:
-  CCACHE_DIR: /ccache/esp-idf
+  CCACHE_SHARED_RUNNERS: studio-ci-1 studio-lt-7 studio-lt-8
   CCACHE_MAXSIZE: 8G
   CCACHE_NOHASHDIR: "1"
 
@@ -334,7 +337,7 @@ jobs:
       # The ci-local runners are bare machines, so the job runs in a container on BOTH
       # routes (core-ci.yml's CONTAINER header). CPU is bounded host-side by runners.slice;
       # 10g is the per-job memory budget.
-      options: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '--memory 10g --cgroup-parent=runners-ci.slice -v /home/lt-runner/ci-build-ct:/ci-build -v /srv/libtracer-ccache:/ccache' || '--memory 10g' }}
+      options: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '--memory 10g --cgroup-parent=runners-ci.slice -v /home/lt-runner/ci-build-ct:/ci-build' || '--memory 10g' }}
     strategy:
       fail-fast: false
       # One target at a time (#2975); targets only wait, nothing is cancelled.
@@ -377,6 +380,7 @@ jobs:
           ln -s "$GITHUB_WORKSPACE" "$d/src"
           mkdir -p "$d/tmp"
           { echo "CI_BUILD_DIR=$d"; echo "CI_SRC=$d/src"; echo "CCACHE_BASEDIR=$d"; echo "TMPDIR=$d/tmp"; echo "CCACHE_STATSLOG=$d/tmp/ccache-stats.log"; } >> "$GITHUB_ENV"
+          case " $CCACHE_SHARED_RUNNERS " in *" $RUNNER_NAME "*) mkdir -p "$root/ccache-esp-idf"; touch "$root/ccache-esp-idf"; echo "CCACHE_DIR=$root/ccache-esp-idf" >> "$GITHUB_ENV"; echo "ccache: shared ($root/ccache-esp-idf)";; *) echo "ccache: this runner keeps its own (not in CCACHE_SHARED_RUNNERS)";; esac
           df -h "$root" | tail -n 1
 
       - name: Build inprocess_mirror (P0 in-process component) for ${{ matrix.target }}
@@ -472,7 +476,7 @@ jobs:
       # The ci-local runners are bare machines, so the job runs in a container on BOTH
       # routes (core-ci.yml's CONTAINER header). CPU is bounded host-side by runners.slice;
       # 10g is the per-job memory budget.
-      options: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '--memory 10g --cgroup-parent=runners-ci.slice -v /home/lt-runner/ci-build-ct:/ci-build -v /srv/libtracer-ccache:/ccache' || '--memory 10g' }}
+      options: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '--memory 10g --cgroup-parent=runners-ci.slice -v /home/lt-runner/ci-build-ct:/ci-build' || '--memory 10g' }}
     # Measured 3.90-4.15 min across the four targets. 20 = ~4.8x, kept equal to `build`
     # so the container-image pull is covered by one reviewable number.
     timeout-minutes: 20
@@ -518,6 +522,7 @@ jobs:
           ln -s "$GITHUB_WORKSPACE" "$d/src"
           mkdir -p "$d/tmp"
           { echo "CI_BUILD_DIR=$d"; echo "CI_SRC=$d/src"; echo "CCACHE_BASEDIR=$d"; echo "TMPDIR=$d/tmp"; echo "CCACHE_STATSLOG=$d/tmp/ccache-stats.log"; } >> "$GITHUB_ENV"
+          case " $CCACHE_SHARED_RUNNERS " in *" $RUNNER_NAME "*) mkdir -p "$root/ccache-esp-idf"; touch "$root/ccache-esp-idf"; echo "CCACHE_DIR=$root/ccache-esp-idf" >> "$GITHUB_ENV"; echo "ccache: shared ($root/ccache-esp-idf)";; *) echo "ccache: this runner keeps its own (not in CCACHE_SHARED_RUNNERS)";; esac
           df -h "$root" | tail -n 1
 
       - name: Build full_node (full-node component) for ${{ matrix.target }}
@@ -662,7 +667,7 @@ jobs:
       # The ci-local runners are bare machines, so the job runs in a container on BOTH
       # routes (core-ci.yml's CONTAINER header). CPU is bounded host-side by runners.slice;
       # 10g is the per-job memory budget.
-      options: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '--memory 10g --cgroup-parent=runners-ci.slice -v /home/lt-runner/ci-build-ct:/ci-build -v /srv/libtracer-ccache:/ccache' || '--memory 10g' }}
+      options: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '--memory 10g --cgroup-parent=runners-ci.slice -v /home/lt-runner/ci-build-ct:/ci-build' || '--memory 10g' }}
     # One target and one small image; full-node measured 3.90-4.15 min per target, and 20 is
     # kept equal to it so the container-image pull is covered by the same number.
     timeout-minutes: 20
@@ -701,6 +706,7 @@ jobs:
           ln -s "$GITHUB_WORKSPACE" "$d/src"
           mkdir -p "$d/tmp"
           { echo "CI_BUILD_DIR=$d"; echo "CI_SRC=$d/src"; echo "CCACHE_BASEDIR=$d"; echo "TMPDIR=$d/tmp"; echo "CCACHE_STATSLOG=$d/tmp/ccache-stats.log"; } >> "$GITHUB_ENV"
+          case " $CCACHE_SHARED_RUNNERS " in *" $RUNNER_NAME "*) mkdir -p "$root/ccache-esp-idf"; touch "$root/ccache-esp-idf"; echo "CCACHE_DIR=$root/ccache-esp-idf" >> "$GITHUB_ENV"; echo "ccache: shared ($root/ccache-esp-idf)";; *) echo "ccache: this runner keeps its own (not in CCACHE_SHARED_RUNNERS)";; esac
           df -h "$root" | tail -n 1
 
       - name: Build transport_footprint for esp32c6
@@ -806,7 +812,7 @@ jobs:
       # The ci-local runners are bare machines, so the job runs in a container on BOTH
       # routes (core-ci.yml's CONTAINER header). CPU is bounded host-side by runners.slice;
       # 10g is the per-job memory budget.
-      options: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '--memory 10g --cgroup-parent=runners-ci.slice -v /home/lt-runner/ci-build-ct:/ci-build -v /srv/libtracer-ccache:/ccache' || '--memory 10g' }}
+      options: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '--memory 10g --cgroup-parent=runners-ci.slice -v /home/lt-runner/ci-build-ct:/ci-build' || '--memory 10g' }}
     # Measured max 3.92 min. 20 = ~5x, same group and same image pull as `full-node`.
     timeout-minutes: 20
     env:
@@ -844,6 +850,7 @@ jobs:
           ln -s "$GITHUB_WORKSPACE" "$d/src"
           mkdir -p "$d/tmp"
           { echo "CI_BUILD_DIR=$d"; echo "CI_SRC=$d/src"; echo "CCACHE_BASEDIR=$d"; echo "TMPDIR=$d/tmp"; echo "CCACHE_STATSLOG=$d/tmp/ccache-stats.log"; } >> "$GITHUB_ENV"
+          case " $CCACHE_SHARED_RUNNERS " in *" $RUNNER_NAME "*) mkdir -p "$root/ccache-esp-idf"; touch "$root/ccache-esp-idf"; echo "CCACHE_DIR=$root/ccache-esp-idf" >> "$GITHUB_ENV"; echo "ccache: shared ($root/ccache-esp-idf)";; *) echo "ccache: this runner keeps its own (not in CCACHE_SHARED_RUNNERS)";; esac
           df -h "$root" | tail -n 1
 
       - name: Build full_node (TCP+WS trimmed; UDP+CAN on) for esp32c6
@@ -916,7 +923,7 @@ jobs:
       # The ci-local runners are bare machines, so the job runs in a container on BOTH
       # routes (core-ci.yml's CONTAINER header). CPU is bounded host-side by runners.slice;
       # 10g is the per-job memory budget.
-      options: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '--memory 10g --cgroup-parent=runners-ci.slice -v /home/lt-runner/ci-build-ct:/ci-build -v /srv/libtracer-ccache:/ccache' || '--memory 10g' }}
+      options: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '--memory 10g --cgroup-parent=runners-ci.slice -v /home/lt-runner/ci-build-ct:/ci-build' || '--memory 10g' }}
     # Measured max 2.83 min, p50 2.50. 15 = ~5.3x — extra headroom over 3x because this
     # job apt-installs g++-12 inside the IDF container, i.e. the demonstrated wedge point.
     timeout-minutes: 15
@@ -955,6 +962,7 @@ jobs:
           ln -s "$GITHUB_WORKSPACE" "$d/src"
           mkdir -p "$d/tmp"
           { echo "CI_BUILD_DIR=$d"; echo "CI_SRC=$d/src"; echo "CCACHE_BASEDIR=$d"; echo "TMPDIR=$d/tmp"; echo "CCACHE_STATSLOG=$d/tmp/ccache-stats.log"; } >> "$GITHUB_ENV"
+          case " $CCACHE_SHARED_RUNNERS " in *" $RUNNER_NAME "*) mkdir -p "$root/ccache-esp-idf"; touch "$root/ccache-esp-idf"; echo "CCACHE_DIR=$root/ccache-esp-idf" >> "$GITHUB_ENV"; echo "ccache: shared ($root/ccache-esp-idf)";; *) echo "ccache: this runner keeps its own (not in CCACHE_SHARED_RUNNERS)";; esac
           df -h "$root" | tail -n 1
 
       - uses: ./.github/actions/apt-setup
@@ -1033,7 +1041,7 @@ jobs:
       # The ci-local runners are bare machines, so the job runs in a container on BOTH
       # routes (core-ci.yml's CONTAINER header). CPU is bounded host-side by runners.slice;
       # 10g is the per-job memory budget.
-      options: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '--memory 10g --cgroup-parent=runners-ci.slice -v /home/lt-runner/ci-build-ct:/ci-build -v /srv/libtracer-ccache:/ccache' || '--memory 10g' }}
+      options: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '--memory 10g --cgroup-parent=runners-ci.slice -v /home/lt-runner/ci-build-ct:/ci-build' || '--memory 10g' }}
     # Measured max 2.83 min, p50 2.37. 15 = ~5.3x, same reasoning as full-node-host: it
     # carries the same g++-12 apt step inside the container.
     timeout-minutes: 15
@@ -1072,6 +1080,7 @@ jobs:
           ln -s "$GITHUB_WORKSPACE" "$d/src"
           mkdir -p "$d/tmp"
           { echo "CI_BUILD_DIR=$d"; echo "CI_SRC=$d/src"; echo "CCACHE_BASEDIR=$d"; echo "TMPDIR=$d/tmp"; echo "CCACHE_STATSLOG=$d/tmp/ccache-stats.log"; } >> "$GITHUB_ENV"
+          case " $CCACHE_SHARED_RUNNERS " in *" $RUNNER_NAME "*) mkdir -p "$root/ccache-esp-idf"; touch "$root/ccache-esp-idf"; echo "CCACHE_DIR=$root/ccache-esp-idf" >> "$GITHUB_ENV"; echo "ccache: shared ($root/ccache-esp-idf)";; *) echo "ccache: this runner keeps its own (not in CCACHE_SHARED_RUNNERS)";; esac
           df -h "$root" | tail -n 1
 
       - uses: ./.github/actions/apt-setup
@@ -1186,7 +1195,7 @@ jobs:
       # The ci-local runners are bare machines, so the job runs in a container on BOTH
       # routes (core-ci.yml's CONTAINER header). CPU is bounded host-side by runners.slice;
       # 10g is the per-job memory budget.
-      options: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '--memory 10g --cgroup-parent=runners-ci.slice -v /home/lt-runner/ci-build-ct:/ci-build -v /srv/libtracer-ccache:/ccache' || '--memory 10g' }}
+      options: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '--memory 10g --cgroup-parent=runners-ci.slice -v /home/lt-runner/ci-build-ct:/ci-build' || '--memory 10g' }}
     # The six examples in ONE job, built one after another (CI time audit,
     # 2026-11-01): one IDF container start and one runner slot instead of six, same six
     # -Os builds. A leg took 0.2 to 2.6 min (6.07 max for esp-build's comparable esp32c6
@@ -1227,6 +1236,7 @@ jobs:
           ln -s "$GITHUB_WORKSPACE" "$d/src"
           mkdir -p "$d/tmp"
           { echo "CI_BUILD_DIR=$d"; echo "CI_SRC=$d/src"; echo "CCACHE_BASEDIR=$d"; echo "TMPDIR=$d/tmp"; echo "CCACHE_STATSLOG=$d/tmp/ccache-stats.log"; } >> "$GITHUB_ENV"
+          case " $CCACHE_SHARED_RUNNERS " in *" $RUNNER_NAME "*) mkdir -p "$root/ccache-esp-idf"; touch "$root/ccache-esp-idf"; echo "CCACHE_DIR=$root/ccache-esp-idf" >> "$GITHUB_ENV"; echo "ccache: shared ($root/ccache-esp-idf)";; *) echo "ccache: this runner keeps its own (not in CCACHE_SHARED_RUNNERS)";; esac
           df -h "$root" | tail -n 1
 
       - name: Build the six concepts examples for esp32c6
@@ -1279,7 +1289,7 @@ jobs:
       # The ci-local runners are bare machines, so the job runs in a container on BOTH
       # routes (core-ci.yml's CONTAINER header). CPU is bounded host-side by runners.slice;
       # 10g is the per-job memory budget.
-      options: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '--memory 10g --cgroup-parent=runners-ci.slice -v /home/lt-runner/ci-build-ct:/ci-build -v /srv/libtracer-ccache:/ccache' || '--memory 10g' }}
+      options: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '--memory 10g --cgroup-parent=runners-ci.slice -v /home/lt-runner/ci-build-ct:/ci-build' || '--memory 10g' }}
     # Six host component builds in one job, ~2.4 min each as in host-build, plus the g++-12
     # install. 30 = ~1.9x.
     timeout-minutes: 30
@@ -1318,6 +1328,7 @@ jobs:
           ln -s "$GITHUB_WORKSPACE" "$d/src"
           mkdir -p "$d/tmp"
           { echo "CI_BUILD_DIR=$d"; echo "CI_SRC=$d/src"; echo "CCACHE_BASEDIR=$d"; echo "TMPDIR=$d/tmp"; echo "CCACHE_STATSLOG=$d/tmp/ccache-stats.log"; } >> "$GITHUB_ENV"
+          case " $CCACHE_SHARED_RUNNERS " in *" $RUNNER_NAME "*) mkdir -p "$root/ccache-esp-idf"; touch "$root/ccache-esp-idf"; echo "CCACHE_DIR=$root/ccache-esp-idf" >> "$GITHUB_ENV"; echo "ccache: shared ($root/ccache-esp-idf)";; *) echo "ccache: this runner keeps its own (not in CCACHE_SHARED_RUNNERS)";; esac
           df -h "$root" | tail -n 1
 
       - uses: ./.github/actions/apt-setup
@@ -1385,7 +1396,7 @@ jobs:
     runs-on: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","ci-local"]') || 'ubuntu-24.04' }}
     container:
       image: espressif/idf@sha256:2253a1fa731e9cceae599d81537ddf28da40d5e9ec64211e46741579c0412671
-      options: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '--memory 10g --cgroup-parent=runners-ci.slice -v /home/lt-runner/ci-build-ct:/ci-build -v /srv/libtracer-ccache:/ccache' || '--memory 10g' }}
+      options: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '--memory 10g --cgroup-parent=runners-ci.slice -v /home/lt-runner/ci-build-ct:/ci-build' || '--memory 10g' }}
     timeout-minutes: 180  # a batch may hold ~10 cold IDF builds
     defaults:
       run:
@@ -1422,6 +1433,7 @@ jobs:
           ln -s "$GITHUB_WORKSPACE" "$d/src"
           mkdir -p "$d/tmp"
           { echo "CI_BUILD_DIR=$d"; echo "CI_SRC=$d/src"; echo "CCACHE_BASEDIR=$d"; echo "TMPDIR=$d/tmp"; echo "CCACHE_STATSLOG=$d/tmp/ccache-stats.log"; } >> "$GITHUB_ENV"
+          case " $CCACHE_SHARED_RUNNERS " in *" $RUNNER_NAME "*) mkdir -p "$root/ccache-esp-idf"; touch "$root/ccache-esp-idf"; echo "CCACHE_DIR=$root/ccache-esp-idf" >> "$GITHUB_ENV"; echo "ccache: shared ($root/ccache-esp-idf)";; *) echo "ccache: this runner keeps its own (not in CCACHE_SHARED_RUNNERS)";; esac
           df -h "$root" | tail -n 1
       - name: Check every entry (commit on a branch, project path, artifact name, no credentials)
         id: entries
@@ -1678,7 +1690,7 @@ jobs:
     runs-on: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","ci-local"]') || 'ubuntu-24.04' }}
     container:
       image: espressif/idf@sha256:2253a1fa731e9cceae599d81537ddf28da40d5e9ec64211e46741579c0412671
-      options: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '--memory 10g --cgroup-parent=runners-ci.slice -v /home/lt-runner/ci-build-ct:/ci-build -v /srv/libtracer-ccache:/ccache' || '--memory 10g' }}
+      options: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '--memory 10g --cgroup-parent=runners-ci.slice -v /home/lt-runner/ci-build-ct:/ci-build' || '--memory 10g' }}
     timeout-minutes: 60
     defaults:
       run:
@@ -1710,6 +1722,7 @@ jobs:
           ln -s "$GITHUB_WORKSPACE" "$d/src"
           mkdir -p "$d/tmp"
           { echo "CI_BUILD_DIR=$d"; echo "CI_SRC=$d/src"; echo "CCACHE_BASEDIR=$d"; echo "TMPDIR=$d/tmp"; echo "CCACHE_STATSLOG=$d/tmp/ccache-stats.log"; } >> "$GITHUB_ENV"
+          case " $CCACHE_SHARED_RUNNERS " in *" $RUNNER_NAME "*) mkdir -p "$root/ccache-esp-idf"; touch "$root/ccache-esp-idf"; echo "CCACHE_DIR=$root/ccache-esp-idf" >> "$GITHUB_ENV"; echo "ccache: shared ($root/ccache-esp-idf)";; *) echo "ccache: this runner keeps its own (not in CCACHE_SHARED_RUNNERS)";; esac
           df -h "$root" | tail -n 1
       - name: Check both commits and check them out
         run: |
