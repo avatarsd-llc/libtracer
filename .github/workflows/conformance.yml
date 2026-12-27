@@ -108,13 +108,22 @@ jobs:
         env:
           DEBIAN_FRONTEND: noninteractive
         run: apt-get update -qq && apt-get install -y -qq --no-install-recommends curl
+      - name: Rust homes of this job's own (rustup and cargo under $RUNNER_TEMP)
+        # As docs.yml's docs-build (#3398): the container's HOME is the runner's persistent
+        # _temp/_github_home while root's home is /root, a pair rustup's installer can refuse;
+        # rustup and cargo live under $RUNNER_TEMP and the install runs with HOME=/root.
+        run: |
+          echo "RUSTUP_HOME=$RUNNER_TEMP/rustup" >> "$GITHUB_ENV"
+          echo "CARGO_HOME=$RUNNER_TEMP/cargo" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@stable
+        env:
+          HOME: /root
       - name: Cache cargo (Rust core build)
         uses: actions/cache@v4
         with:
           path: |
-            ~/.cargo/registry
-            ~/.cargo/git
+            ${{ runner.temp }}/cargo/registry
+            ${{ runner.temp }}/cargo/git
             rust/target
           key: cargo-${{ runner.os }}-${{ hashFiles('rust/Cargo.toml', 'rust/src/**', 'rust/examples/**', 'rust/tests/**') }}
           restore-keys: cargo-${{ runner.os }}-
