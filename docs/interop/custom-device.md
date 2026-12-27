@@ -179,8 +179,8 @@ behind it
 (`cpp/core/include/libtracer/core/graph.hpp:result_t<void> retire(vertex_handle_t vh, std::size_t reserved = 0)`). A connection is the exception:
 `NAME{<name>}` to its module's `conn` endpoint retires it, the other half of that one
 control. Retirement empties the
-vertex in place rather than freeing it — the handle stays dereferenceable and a
-holder that caches a resolution re-checks `retire_generation` before use — and it
+vertex in place rather than freeing it — a handle minted before the retirement acts
+on nothing afterwards, a later registration at the address included — and it
 re-virginizes the address, clearing the previous owner's `:acl`, value seam, stored
 value, history, app fields and subscribers
 ([RFC-0009 — vertex removal and subscriber eviction](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0009-vertex-removal-and-subscriber-eviction.md)).

@@ -378,7 +378,9 @@ void test_retire_generation() {
     // before the retire compares unequal — which is the confused deputy this prevents.
     const vertex_handle_t revived =
         g.register_vertex(*path_t::parse("/dev/sensor"), role_t::STORED_VALUE);
-    check(revived == vh, "revival reuses the SAME vertex object (the map is insert-only)");
+    check(!(revived == vh),
+          "revival reuses the same vertex object, and its handle names the new registration: it "
+          "compares unequal to the one kept from before the retire (#3428)");
     check(g.retire_generation(revived) == after,
           "reviving does not move it again — the stamp marks the retirement, not the refill");
     check(g.retire_generation(revived) != before,
@@ -877,6 +879,56 @@ void test_blocking_await_across_retire() {
 }
 }  // namespace
 
+// ---------------------------------------------------------------------------
+// #3428 — a handle kept across a retire and a new registration at the same path names the old
+// registration: every door answers it NOT_FOUND and none touches the new tenant.
+void test_stale_handle_never_reaches_the_next_tenant() {
+    std::printf("#3428: a handle kept across retire and re-register acts on nothing:\n");
+    graph_t g;
+    const path_t at("/dev/a");
+    (void)g.register_vertex(path_t("/dev"), role_t::STORED_VALUE);
+    const vertex_handle_t old = g.register_vertex(at, role_t::STORED_VALUE);
+    check(g.write(old, val_u8(0x11)).has_value(), "the first owner writes /dev/a");
+    check(g.retire(old).has_value(), "retire(/dev/a)");
+    const auto next = g.try_register_vertex(at, role_t::STORED_VALUE);
+    check(next.has_value(), "/dev/a is registered again, reusing the vertex");
+    if (!next.has_value()) return;
+    check(g.write(*next, val_u8(0x22)).has_value(), "the new owner writes /dev/a");
+    check(!(old == *next), "the two handles name different registrations");
+
+    const auto read = g.read(old);
+    check(!read.has_value() && read.error() == status_t::NOT_FOUND,
+          "read through the old handle answers NOT_FOUND");
+    const auto write = g.write(old, val_u8(0x33));
+    check(!write.has_value() && write.error() == status_t::NOT_FOUND,
+          "write through it answers NOT_FOUND");
+    const auto assign = g.assign(old, tr::view::rope_t{val_u8(0x44)});
+    check(!assign.has_value() && assign.error() == status_t::NOT_FOUND,
+          "assign through it answers NOT_FOUND");
+    const auto prop = g.propagate(old);
+    check(!prop.has_value() && prop.error() == status_t::NOT_FOUND,
+          "propagate through it answers NOT_FOUND");
+    counted_waiter_t armed;
+    const auto arm = g.arm_await(old, armed.w);
+    check(!arm.has_value() && arm.error() == status_t::NOT_FOUND && !graph_t::disarm_await(armed.w),
+          "arm_await through it answers NOT_FOUND and arms nothing");
+    const auto blocking = tr::testing::await_within(g, old, std::chrono::seconds(2));
+    check(!blocking.has_value() && blocking.error() == status_t::NOT_FOUND,
+          "a blocking await through it answers NOT_FOUND at once");
+    const auto sub = g.write(old, path_t("/dev/a:subscribers[]").field(), val_u8(0x55));
+    check(!sub.has_value() && sub.error() == status_t::NOT_FOUND,
+          "a subscribe through it (a :subscribers[] append) answers NOT_FOUND");
+    check(g.own_subs(old) == 0 && !g.has_subscribers(old) && !g.vertex_slot(old).has_value(),
+          "the old handle counts no subscriber and mints no slot");
+    check(g.retire(old).has_value() && g.find(at.key()).has_value(),
+          "retire through it is the idempotent no-op: the new registration stays");
+
+    check(g.own_subs(*next) == 0, "the new owner's vertex gained no subscriber");
+    check(holds_u8(g.read(*next), 0x22),
+          "and still holds its own value: nothing through the old handle reached it");
+    check(g.vertex_slot(*next).has_value(), "the new handle mints a slot");
+}
+
 int main() {
     test_retire_hides_vertex();
     test_revive_is_fresh();
@@ -892,6 +944,7 @@ int main() {
     test_read_across_retire();
     test_armed_await_across_retire();
     test_await_on_retired_handle();
+    test_stale_handle_never_reaches_the_next_tenant();
     test_armed_handler_await_across_retire();
     test_blocking_await_across_retire();
     test_concurrent_read_vs_retire();
