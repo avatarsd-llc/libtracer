@@ -23,9 +23,10 @@ cd "$(dirname "$0")"
 # PUBLISHES those numbers, so it is the run that has to pay for them.
 #
 # The price is small and linear: at the 150 us pacing interval each extra 1000 probes is
-# 0.15 s per payload size, so 4000 -> 10000 costs +0.9 s per size: +3.6 s per UDP publisher
-# (four sizes) and +4.5 s per TCP one (five: the 64 KiB row, #1907), about +16 s across the
-# four (engine x protocol) pairs this script drives.
+# 0.15 s per payload size, so 4000 -> 10000 costs +0.9 s per size: +9.9 s per UDP publisher
+# (11 sizes) and +10.8 s per TCP one (12: the 64 KiB row, #1907), about +41 s across the
+# four (engine x protocol) pairs this script drives. Each size also costs its throughput
+# blast and a 600 ms drain; with 11-12 sizes (#3424) a publisher runs about a minute.
 # The `timeout`s below are raised to match with the same headroom they had before.
 # Override for a deeper tail — 100000 puts 99 samples above the p999 — but raise the
 # timeouts alongside it or the publisher is killed mid-sweep and the last size reports
@@ -44,10 +45,10 @@ failed=0
 run_pair() {
     local bin="$1" proto="$2" port="$3" rc
     [ -x "$bin" ] || return 0
-    timeout 150 "$bin" sub "$proto" "$port" &
+    timeout 300 "$bin" sub "$proto" "$port" &
     local sub=$!
     sleep 0.7
-    timeout 130 "$bin" pub "$proto" "$port" >/dev/null
+    timeout 270 "$bin" pub "$proto" "$port" >/dev/null
     rc=$?
     wait "$sub" 2>/dev/null || true
     if [ "$rc" -ne 0 ]; then

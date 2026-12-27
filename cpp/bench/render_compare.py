@@ -579,7 +579,7 @@ def html_block(rows: list[dict], provenance: str, hist: dict | None = None) -> s
     """@brief The comparison charts, in the page's ONE chart idiom.
 
     `hist` (@ref history over the bench-local store) adds the history picker to every
-    sweep the store banks: the latest banked commit by default, release tags marked, and
+    sweep the store banks: this build's pass by default (#3424), release tags marked, and
     a compare mode overlaying two picks on the same axes (#1771).
 
     Emits a `.ph-hist` root exactly like a history section, so `perf_history.js` picks it
@@ -597,7 +597,7 @@ def html_block(rows: list[dict], provenance: str, hist: dict | None = None) -> s
               '\n  <p class="ph-note">The in-process sweeps carry a <b>history picker</b> over the '
               "<b>bench-local</b> store: each banked commit is one pass on one pinned CPU with both "
               "engines in it, so a picked point is as like-for-like as this build's own pass. "
-              "It opens on the latest banked commit; 🏷 marks a release tag; <b>compare</b> "
+              "It opens on <i>this build</i>; 🏷 marks a release tag; <b>compare</b> "
               "overlays a second pick, dashed, on the same axes. <i>this build</i> is the pass "
               "described above. The network charts are this build's pass only: the store banks "
               "no transport rows.</p>")

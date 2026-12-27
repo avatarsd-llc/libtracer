@@ -791,15 +791,18 @@
     // its banked lines in `c.hist` and the commit list in `D.hist.picks`, so the card can
     // redraw the same axes from any recorded pass. `pa` is the pick on screen (-1 = this
     // build's own pass, the only data the card had before), `pb` the compare pick drawn
-    // dashed over it. It opens on the newest commit any of the card's lines recorded.
+    // dashed over it. It opens on this build's pass (#3424): both engines from one run over
+    // the same x values. A banked pick can lack an engine's cells (the control series is
+    // banked rarely, and per-row trust drops cells), and opening on one drew the two engines
+    // over different ranges. The compare pick defaults to the newest release with data.
     var H = (param && c.hist && D.hist) ? D.hist.picks : null, live = c.series;
     var have = H ? H.map(function (_, k) {
       return c.hist.some(function (h) { return !!h.v[k]; });
     }) : [];
-    var pa = have.lastIndexOf(true), pb = -1, cmp = false;
+    var pa = -1, pb = -1, cmp = false;
     if (H) {
-      for (var k0 = pa - 1; k0 >= 0 && pb < 0; k0--) if (have[k0] && H[k0].rel) pb = k0;
-      if (pb < 0) pb = have.indexOf(true);
+      for (var k0 = have.length - 1; k0 >= 0 && pb < 0; k0--) if (have[k0] && H[k0].rel) pb = k0;
+      if (pb < 0) pb = have.lastIndexOf(true);
     }
     /** @brief A pick's name in the picker, legend and reading: its release tag, then sha. */
     function pickName(k) { return k < 0 ? "this build" : (H[k].rel ? H[k].rel + " " : "") + H[k].sha; }
