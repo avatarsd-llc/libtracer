@@ -41,7 +41,7 @@ int example_main() {
     //    Every step that needs memory says no by value. None of them aborts or throws.
     int stored = 0;
     const char* step = nullptr;
-    status_t why = status_t::OK;
+    status_t why{};  // set when a step refuses
     for (;; ++stored) {
         char text[24];
         std::snprintf(text, sizeof text, "/log/%d", stored);
