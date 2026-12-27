@@ -21,6 +21,7 @@
  * decision (#361).
  */
 
+#include <array>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
@@ -71,7 +72,7 @@ static_assert(tr::graph::kCacheLineBytes == 0 ||
 /** @brief The census predicate this gate turns on: whether the lazily-allocated cold block
  *         exists on the vertex a handle names. */
 [[nodiscard]] bool has_ext(tr::graph::vertex_handle_t h) {
-    return std::bit_cast<vertex_t*>(h)->has_extension_block();
+    return std::bit_cast<std::array<vertex_t*, 2>>(h)[0]->has_extension_block();
 }
 
 /** @brief A leaf with all-default identity must not allocate the cold block. */
