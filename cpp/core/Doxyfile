@@ -119,6 +119,7 @@ INPUT                  = cpp/core/include/libtracer/core/config.hpp \
                          cpp/core/include/libtracer/core/guard_mutex.hpp \
                          cpp/core/include/libtracer/core/sync.hpp \
                          cpp/platform/blocks/std/include/libtracer/platform/sync.hpp \
+                         cpp/platform/blocks/inline/include/libtracer/platform/inline_sync.hpp \
                          cpp/core/include/libtracer/core/edge_pin.hpp \
                          cpp/core/include/libtracer/core/qsbr.hpp \
                          cpp/core/include/libtracer/core/mem_source_sync.hpp \
