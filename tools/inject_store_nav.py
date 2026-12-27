@@ -76,7 +76,13 @@ def banner(which: str) -> str:
         + '<span>|</span>'
         + _link("/dev/bench-local/", "bench-local", which == "local")
         + '<span>|</span>'
-X
+        # The family charts live on the history page (#3426); its "Every chart on this
+        # page is the same chart" section introduces them, and that heading's MyST anchor
+        # is what this points at.
+        + _link("/docs/performance-history.html#every-chart-on-this-page-is-the-same-chart",
+                "unified family views on performance-history.html", False)
+        + '<span style="font-size:11.5px">— this page is the raw per-series archive of '
+          'ONE store; the Performance history page charts both, grouped into families.</span>'
         "</div>"
     )
 
