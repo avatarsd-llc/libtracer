@@ -109,7 +109,7 @@ bool fails_with(const tr::graph::result_t<void>& r, status_t s) {
  *         for the one fact no public surface exposes: whether an extension block EXISTS
  *         (`bench_qos_census` uses the same one, for the same reason). */
 [[nodiscard]] bool has_ext(const vertex_handle_t& v) {
-    return std::bit_cast<tr::graph::vertex_t*>(v)->has_extension_block();
+    return std::bit_cast<std::array<tr::graph::vertex_t*, 2>>(v)[0]->has_extension_block();
 }
 
 /** @brief A flattened, DECODED read result that owns its bytes (the decoded spans point
@@ -427,7 +427,9 @@ void test_delivery_mode_has_no_wire_spelling() {
     using tr::graph::delivery_mode_t;
     graph_t g;
     const vertex_handle_t v = g.register_vertex(path_t("/dm/v"), role_t::STORED_VALUE);
-    const auto mode = [&] { return std::bit_cast<tr::graph::vertex_t*>(v)->delivery_mode(); };
+    const auto mode = [&] {
+        return std::bit_cast<std::array<tr::graph::vertex_t*, 2>>(v)[0]->delivery_mode();
+    };
     check(mode() == delivery_mode_t::IF_NEWER, "the default mode is IF_NEWER");
 
     // THE ABLATION: the owner's host call does set the mode.

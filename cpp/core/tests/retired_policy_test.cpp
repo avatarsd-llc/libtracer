@@ -21,6 +21,7 @@
  *   must hold the never-touched values. Under TSan this is also the data-race check.
  */
 
+#include <array>
 #include <atomic>
 #include <bit>
 #include <cstdint>
@@ -49,7 +50,9 @@ using tr::graph::vertex_t;
 using tr::testing::check;
 
 /** @brief The vertex behind a handle, on the `qos_policy_test` precedent. */
-[[nodiscard]] const vertex_t* vx(const vertex_handle_t& v) { return std::bit_cast<vertex_t*>(v); }
+[[nodiscard]] const vertex_t* vx(const vertex_handle_t& v) {
+    return std::bit_cast<std::array<vertex_t*, 2>>(v)[0];
+}
 
 /** @brief Every policy member a vertex holds, as `set_policy` can move it. */
 struct policy_state_t {

@@ -27,6 +27,7 @@
  * weight under ThreadSanitizer (core-ci.yml `tsan` gate).
  */
 
+#include <array>
 #include <atomic>
 #include <bit>
 #include <chrono>
@@ -856,7 +857,8 @@ void test_blocking_await_across_retire() {
     // The await arms before anything else it does, and every write after the arm ends it, so
     // "armed" is all this needs to see: the stripe's waiter count.
     const std::atomic<int>& waiters =
-        tr::graph::vertex_stripe_of(std::bit_cast<const tr::graph::vertex_t*>(b)).waiters;
+        tr::graph::vertex_stripe_of(std::bit_cast<std::array<const tr::graph::vertex_t*, 2>>(b)[0])
+            .waiters;
     const int before = waiters.load();
     tr::graph::result_t<tr::graph::value_ref_t> r{};
     std::thread t([&] { r = g.await(b, 0, tr::graph::kNoDeadline); });
