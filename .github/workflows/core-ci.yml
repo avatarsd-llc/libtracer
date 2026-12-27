@@ -2568,6 +2568,39 @@ jobs:
           "${RUNNER_TEMP}/consumer/links_common_app"
           "${RUNNER_TEMP}/consumer/platform_app"
           "${RUNNER_TEMP}/consumer/http_app"
+      - name: An installed non-default package carries its fragment, and its consumers link
+        # #3436, ADR-0068: the hot-path-iram tree above was configured with a fragment on its
+        # CMAKE_CXX_FLAGS include path; its install ships that fragment beside config.hpp, and a
+        # consumer of the package binds the same config_t (graph_t's constructor names it).
+        run: |
+          cmake --build cpp/core/build-hot-path-iram --parallel "$BUILD_JOBS"
+          cmake --install cpp/core/build-hot-path-iram --prefix "${RUNNER_TEMP}/prefix-fragment"
+          cmp cpp/core/tests/presets/hot-path-iram/libtracer/config_override.hpp \
+            "${RUNNER_TEMP}/prefix-fragment/include/libtracer/config_override.hpp"
+          [ ! -e "${RUNNER_TEMP}/prefix/include/libtracer/config_override.hpp" ] || {
+            echo "ERROR: the default package installed a fragment" >&2; exit 1; }
+          cmake -S cpp/tests/packaging -B "${RUNNER_TEMP}/consumer-fragment" \
+            -DCMAKE_PREFIX_PATH="${RUNNER_TEMP}/prefix-fragment"
+          cmake --build "${RUNNER_TEMP}/consumer-fragment" --target links_common_app \
+            --parallel "$BUILD_JOBS"
+          "${RUNNER_TEMP}/consumer-fragment/links_common_app"
+      - name: A consumer that adds a fragment to the default package fails to link
+        # #3436: an expected failure. The consumer's own fragment comes first on its include
+        # path, so its config_t differs from the default the library was built with, and the
+        # link of graph_t's constructor fails naming the configuration (config_stamp_t).
+        run: |
+          cmake -S cpp/tests/packaging -B "${RUNNER_TEMP}/consumer-mismatch" \
+            -DCMAKE_PREFIX_PATH="${RUNNER_TEMP}/prefix" \
+            -DCMAKE_CXX_FLAGS="-I$PWD/cpp/core/tests/presets/acl-full"
+          if cmake --build "${RUNNER_TEMP}/consumer-mismatch" --target links_common_app \
+               >"${RUNNER_TEMP}/mismatch.log" 2>&1; then
+            echo "ERROR: a consumer with a different config_t linked against the package" >&2
+            exit 1
+          fi
+          grep -F 'config_stamp_t<tr::graph::ci_acl_full_config_t>' "${RUNNER_TEMP}/mismatch.log" || {
+            cat "${RUNNER_TEMP}/mismatch.log"
+            echo "ERROR: the build failed, but not on the configuration stamp" >&2; exit 1; }
+          echo "ok: the mismatch failed at link time, on the configuration stamp"
       - name: Compiler cache statistics (this job)
         # Hit rate of THIS job only: the stats log is per-job, the cache's own counters
         # are shared by every runner. Absent on the hosted route (no `/ccache`).

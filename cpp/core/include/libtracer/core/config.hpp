@@ -1485,6 +1485,22 @@ using config_t = default_config_t;
 #endif
 
 /**
+ * @brief Names a configuration in a mangled signature: @ref graph_t 's constructor takes one
+ *        for @ref config_t (#3436, ADR-0068).
+ *
+ * A TU compiled against a different `config_t` than the library calls a constructor the
+ * library does not define, so the link fails and names both configurations, instead of the
+ * two sides laying out `vertex_t`, the stripe tables and `graph_t` differently and running.
+ * It catches an installed package built with a fragment and consumed without it, and a
+ * consumer that adds a fragment to an installed default package. It compares the bound type,
+ * not each knob's value: two fragments that bind the same type name to different values are
+ * one configuration to it. Empty, so passing it costs nothing.
+ * @tparam C The configuration it names.
+ */
+template <class C>
+struct config_stamp_t {};
+
+/**
  * @brief Whether the configuration @p C still defines the pre-#1703 member `reader_guard_t`.
  *
  * The tripwire's predicate. `default_config_t` no longer defines it, so only a stale override
