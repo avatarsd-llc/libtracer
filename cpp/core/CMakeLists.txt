@@ -416,8 +416,34 @@ if(LIBTRACER_INSTALL)
                 DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
     endif()
     # config.hpp itself is the checked-in default the directory copy above brought along. The
-    # build no longer generates an override fragment (#1722), so an embedder that configures a
-    # non-default package ships its own libtracer/config_override.hpp beside it (ADR-0068).
+    # fragment this build found, if any, goes beside it (ADR-0068, #3436), so an installed
+    # non-default package is self-consistent: its consumers bind the same config_t. The build
+    # finds a fragment where its compiler does, on the include path CMAKE_CXX_FLAGS gives every
+    # target (-I or -isystem), first match first. A consumer whose config_t still differs fails
+    # to link, by graph_t's constructor (config_stamp_t). A fragment an embedding parent puts on
+    # a target's own include path is that parent's to ship; such a build installs nothing.
+    separate_arguments(_libtracer_flags NATIVE_COMMAND "${CMAKE_CXX_FLAGS}")
+    set(_libtracer_fragment "")
+    set(_libtracer_dir_next FALSE)
+    foreach(_libtracer_flag IN LISTS _libtracer_flags)
+        set(_libtracer_dir "")
+        if(_libtracer_dir_next)
+            set(_libtracer_dir "${_libtracer_flag}")
+            set(_libtracer_dir_next FALSE)
+        elseif(_libtracer_flag STREQUAL "-I" OR _libtracer_flag STREQUAL "-isystem")
+            set(_libtracer_dir_next TRUE)
+        elseif(_libtracer_flag MATCHES "^-(isystem|I)(.+)$")
+            set(_libtracer_dir "${CMAKE_MATCH_2}")
+        endif()
+        if(NOT _libtracer_fragment AND _libtracer_dir
+           AND EXISTS "${_libtracer_dir}/libtracer/config_override.hpp")
+            set(_libtracer_fragment "${_libtracer_dir}/libtracer/config_override.hpp")
+        endif()
+    endforeach()
+    if(_libtracer_fragment)
+        message(STATUS "libtracer: installing the configuration fragment ${_libtracer_fragment}")
+        install(FILES "${_libtracer_fragment}" DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/libtracer)
+    endif()
 
     set(LIBTRACER_CMAKE_CONFIG_DIR ${CMAKE_INSTALL_LIBDIR}/cmake/libtracer)
 
