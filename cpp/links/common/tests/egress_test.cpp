@@ -950,7 +950,7 @@ void test_a_waiter_mark_rearms_the_holder() {
         const bytes_t own(8, std::byte{1});
         tr::net::egress_once_t once([&] { return frame(src, 1); });  // its reference ends here
         r = eg.send(
-            p, lane_of(&vertex_a, 4), once, [&] { return sock.write(own); },
+            p, lane_of(&vertex_a, 4), once, [&](auto) { return sock.write(own); },
             [&](const egress_frame_t& f, std::size_t off) { return sock.write(f, off); },
             [&] { ++sock.condemned; },
             [&] {
