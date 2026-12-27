@@ -35,7 +35,9 @@ permissions:
 
 concurrency:
   group: lint-${{ github.event_name == 'pull_request' && github.event.pull_request.number || (github.event_name == 'push' && github.ref == 'refs/heads/main') && 'main' || github.event_name == 'workflow_dispatch' && format('dispatch-{0}', github.ref_name) || github.sha }}
-  cancel-in-progress: true
+  # A newer pull request push, main push or dispatch supersedes the older run; nightly and
+  # tag runs are keyed on their sha and never cancelled.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch' }}
 
 jobs:
   check:
