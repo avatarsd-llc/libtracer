@@ -7,12 +7,26 @@
  * SPDX-License-Identifier: Apache-2.0
  * SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
  *
- * This is the announce/scan PROTOCOL shape of a hazard pointer applied to exactly ONE site —
- * `vertex_t::snapshot_edges` — and nothing else. It is deliberately NOT the generalized,
- * graph-owned, type-erased reclamation domain ADR-0072 proposed and PR #750 got rejected for:
- * there is no registered tenant list, nothing is added to any READ path, no embedder-owned
- * destructor can run inside it (a published edge array owns only library types), and a
- * participant never waits for another participant. What it borrows is the two-store dance and
+ * This is the announce/scan PROTOCOL shape of a hazard pointer applied to exactly TWO sites,
+ * each holding the pin for a bounded, pure, non-nesting window:
+ *
+ *   - `vertex_t::snapshot_edges` pins the published edge array across the copy-out alone, and
+ *     `scan_retired_edges` scans the cells outside every lock;
+ *   - `vertex_t::with_effective_aces` (#3281) pins the published `acl_merge_t` across the
+ *     ADR-0050 `eval` alone, which is pure (no lock, no clock, no graph call) and so never
+ *     reaches the edge site or a second gate. `acl_merge_t::sweep` scans after the bearer's
+ *     stripe lock is released, O(`kEdgePinSlots`) loads, on the rebuild path and on a gate that
+ *     finds a displaced merge left behind.
+ *
+ * The second site is on the gated read, write and fan-in path, so this domain no longer adds
+ * NOTHING to a read path: a gated operation on a vertex with its own `:acl` pays one announce
+ * and one validating load in place of the stripe mutex it took before. The gate's announce is a
+ * plain store where `%kGateAsym` holds (the reclaimer pays a `membarrier` instead, see
+ * `pin_t::acquire_gate`), `seq_cst` on other multi-core builds, and compiler-ordered on one hart.
+ * ADR-0075's 2026-12-24 note records it. It is still NOT the generalized, graph-owned, type-erased
+ * reclamation domain ADR-0072 proposed and PR #750 got rejected for: there is no registered tenant
+ * list, no embedder-owned destructor can run inside it (both pinned types own only library types),
+ * and a participant never waits for another participant. What it borrows is the two-store dance and
  * the scan, which are the parts that were never in dispute.
  *
  * Why a pin is admissible here when ADR-0072's supersession said fan-out could not hold one:
@@ -172,6 +186,77 @@ struct pin_release_t {
     return c == detail_qsbr::kNoCell ? kNoIndex : c - 1;
 }
 
+#if defined(__SANITIZE_THREAD__)
+#define LIBTRACER_EP_TSAN 1
+#elif defined(__has_feature)
+#if __has_feature(thread_sanitizer)
+#define LIBTRACER_EP_TSAN 1
+#endif
+#endif
+
+/**
+ * @brief The GATE's pin may announce with a plain store (#3281): more than one core, a target
+ *        with `membarrier(2)`, and not a ThreadSanitizer build.
+ *
+ * The asymmetric fence moves the gate pin's full barrier from the reader, which pays it on every
+ * gated operation, to the reclaimer, which pays one `membarrier` per displaced merge (a rebuild,
+ * control-plane rare). ThreadSanitizer does not model `membarrier`, so its build keeps the
+ * `seq_cst` announce, which it can check. One hart is compiler-ordered already
+ * (@ref hart_barrier). The edge site keeps its `seq_cst` announce: its displacer scans on every
+ * subscribe, where a `membarrier` would cost more than it saves.
+ */
+#if defined(LIBTRACER_EP_TSAN)
+inline constexpr bool kGateAsym = false;
+#else
+inline constexpr bool kGateAsym = ::tr::kHaveMembarrier && !kSingleCore;
+#endif
+
+/** @brief Set once this process registered for the expedited `membarrier`; read relaxed by
+ *         every gate pin. `constinit`, so it is a plain load with no guard. */
+[[nodiscard]] inline std::atomic<bool>& gate_asym() noexcept {
+    static constinit std::atomic<bool> registered{false};
+    return registered;
+}
+
+/**
+ * @brief Register for the expedited `membarrier`, once, and turn the gate pin's plain announce
+ *        on. `graph_t`'s constructor calls it before any thread can gate through the graph, so
+ *        a gate and its reclaimer agree on the flavour; a refused registration keeps `seq_cst`.
+ */
+inline void register_gate_asym() noexcept {
+    if constexpr (kGateAsym) {
+        static const bool ok = [] {
+            const bool reg = ::tr::membarrier_register();
+            if (reg) gate_asym().store(true, std::memory_order_relaxed);
+            return reg;
+        }();
+        (void)ok;
+    }
+}
+
+/**
+ * @brief The reclaimer's half of the gate pin's fence, between its displacing store and its
+ *        @ref is_pinned scan. Under the plain announce it is a `membarrier`, which runs a full
+ *        barrier on every thread of the process that is running; otherwise the `seq_cst`
+ *        announce already pairs with the `seq_cst` store and scan, and it is nothing.
+ * @return False when the `membarrier` failed: no plain announcement can then be trusted to be
+ *         visible, and the caller frees nothing.
+ */
+[[nodiscard]] inline bool gate_barrier() noexcept {
+    if constexpr (kGateAsym) {
+        // Register first, so the flavours cannot mix. The flag only ever turns true inside the
+        // one-time registration, and a caller returning from `register_gate_asym` happens-after
+        // that registration finished. So a reader that announced with a plain store (it saw
+        // true) is always met here by a reclaimer that sees true and issues the `membarrier`. A
+        // reader that saw false announced `seq_cst`, which either reclaimer flavour covers. A
+        // standalone vertex gated while the first `graph_t` is still being built is covered as
+        // well.
+        register_gate_asym();
+        if (gate_asym().load(std::memory_order_relaxed)) return ::tr::membarrier_fence();
+    }
+    return true;
+}
+
 /**
  * @brief One thread's edge pin, scoped to a copy-out and NOTHING else.
  *
@@ -231,6 +316,39 @@ class pin_t {
             if (q == p) return p;
             p = q;
         }
+    }
+
+    /**
+     * @brief @ref acquire for the gate (#3281): under @ref kGateAsym with the registration in
+     *        place, the announce is a PLAIN store and only a compiler barrier separates it from
+     *        the validating load.
+     *
+     * Fence argument. Reader: announce (store), compiler barrier, validate (load). Reclaimer:
+     * displace (store), @ref gate_barrier (`membarrier`), scan (@ref is_pinned). The
+     * `membarrier` runs a full barrier on this thread at some point while it runs. If that
+     * point falls before the announce, the validating load comes after the barrier, which comes
+     * after the displacing store, so the load sees the new pointer and the loop pins that one
+     * instead. If it falls after the announce, the announce is visible to the scan. Either way a
+     * merge the scan finds unpinned is one no reader can still be reading. The validating load
+     * is an `acquire`, so the counter recheck that follows in the gate cannot move above it.
+     * Without the registration this is @ref acquire, whose `seq_cst` pair needs no barrier.
+     */
+    template <class T>
+    [[nodiscard]] T* acquire_gate(const std::atomic<T*>& src) noexcept {
+        if constexpr (kGateAsym) {
+            if (gate_asym().load(std::memory_order_relaxed)) {
+                cell_t& c = registry().cells[idx_];
+                T* p = src.load(std::memory_order_relaxed);
+                for (;;) {
+                    c.pinned.store(p, std::memory_order_relaxed);
+                    std::atomic_signal_fence(std::memory_order_seq_cst);  // pairs: gate_barrier
+                    T* q = src.load(std::memory_order_acquire);
+                    if (q == p) return p;
+                    p = q;
+                }
+            }
+        }
+        return acquire(src);
     }
 
    private:
