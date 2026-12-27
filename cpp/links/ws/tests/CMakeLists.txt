@@ -50,12 +50,13 @@ libtracer_test_warnings(ws_http_seam_test)
 add_test(NAME ws_http_seam COMMAND ws_http_seam_test)
 
 # #3194: the HTTP responder on that seam: limits, streamed bodies, keep-alive. It runs again on
-# lwIP's Unix port (LIBTRACER_LINUX_LWIP, #3258), whose sendmsg is the chip's.
+# lwIP's Unix port (LIBTRACER_LINUX_LWIP, #3258), whose sendmsg is the chip's: the label `on_lwip`
+# puts it in core-ci's build-test-lwip-unix.
 add_executable(http_responder_test http_responder_test.cpp)
 target_link_libraries(http_responder_test PRIVATE libtracer_ws)
 libtracer_test_warnings(http_responder_test)
 add_test(NAME http_responder COMMAND http_responder_test)
-set_tests_properties(http_responder PROPERTIES TIMEOUT 120)
+set_tests_properties(http_responder PROPERTIES TIMEOUT 120 LABELS on_lwip)
 
 # RFC-0028 §6.9 / §9 item 6 — the two-frame race on one socket, the guard slice 9 lands
 # behind: two threads publish onto ONE WS peer (the client's enqueue-then-write queue, and

@@ -1491,6 +1491,8 @@ if(LIBTRACER_TRANSPORT_TCP AND LIBTRACER_TRANSPORT_UDP)
     target_link_libraries(wait_module_test PRIVATE libtracer)
     libtracer_test_warnings(wait_module_test)
     add_test(NAME wait_module COMMAND wait_module_test)
+    # Runs again on lwIP's Unix port: the label `on_lwip` puts it in core-ci's build-test-lwip-unix.
+    set_property(TEST wait_module APPEND PROPERTY LABELS on_lwip)
 endif()
 
 if(LIBTRACER_NET_PLANE AND LIBTRACER_TRANSPORT_TCP)
