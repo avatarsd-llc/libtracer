@@ -389,8 +389,9 @@ void credential_passes_through_unread() {
         check(n.host_b.seen == cred && n.host_b.seen_at != cred.data(),
               "  the responder's policy gets the bytes A presented, decrypted where they arrived");
         check(n.host_a.seen.empty(), "  B presented none: an empty span");
-        check(peer_subject_of(n.b) == "alice" && peer_subject_of(n.a) == "bob",
-              "  each link answers the subject its policy accepted");
+        check(n.b.remote_static() == kKeyA && n.a.remote_static() == kKeyB,
+              "  each link holds the key its policy accepted (the subject is answered for the "
+              "frames it delivers: subject_reaches_the_acl)");
         check(n.a.inbound_peer() == tr::net::kSolePeerHandle, "  ... for its one peer");
         check(n.a.remote_static() == kKeyB && n.b.remote_static() == kKeyA,
               "  each link holds the other's static key");
@@ -553,7 +554,7 @@ void revoke_ends_the_sessions() {
     check(n.a.state() == link_state_t::UP, "  the pair is up");
 
     n.host_a.links.revoke(kKeyOther);
-    check(n.a.state() == link_state_t::UP && downs_a == 0 && peer_subject_of(n.a) == "bob",
+    check(n.a.state() == link_state_t::UP && downs_a == 0 && n.a.remote_static() == kKeyB,
           "  a key no link holds changes nothing");
 
     const std::size_t sent = n.wire.sent;
