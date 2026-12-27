@@ -1372,6 +1372,7 @@ struct seen_event_t {
     std::string target;
     std::string link;
     std::size_t slot;
+    std::string session;
 };
 
 /** @brief `ADDED /sensor/temp -> /ui/panel via link-a [0]` — the whole event in one line. */
@@ -1422,7 +1423,7 @@ void test_subscription_observer() {
     const tr::testing::sub_observer_guard_t observer_guard(
         g, [&seen](const tr::graph::sub_event_t& e) {
             seen.push_back(seen_event_t{e.kind, spell(e.producer), spell(e.target),
-                                        std::string(e.link), e.slot});
+                                        std::string(e.link), e.slot, std::string(e.session)});
         });
 
     tr::graph::vertex_handle_t v =
@@ -1561,6 +1562,20 @@ void test_subscription_observer() {
     check(evicted > 0 && seen.size() == before_evict,
           "evict_link_edges (link teardown) is SILENT by design — the app's link-down is the "
           "removal signal for the whole link");
+
+    // A build without the session seam charges no session, so no event names one (#3376): not
+    // the subscriber's subject, which is what the edge's caller is.
+    if constexpr (!tr::graph::kSessionAdmission) {
+        const auto any = [&seen](tr::graph::sub_event_t::kind_t k) {
+            return std::any_of(seen.begin(), seen.end(),
+                               [k](const seen_event_t& e) { return e.kind == k; });
+        };
+        check(any(tr::graph::sub_event_t::kind_t::ADDED) &&
+                  any(tr::graph::sub_event_t::kind_t::REMOVED) &&
+                  std::all_of(seen.begin(), seen.end(),
+                              [](const seen_event_t& e) { return e.session.empty(); }),
+              "without the session seam, a peer's ADDED and REMOVED both name an empty session");
+    }
 }
 
 /**
