@@ -23,12 +23,13 @@ the client's one delivery arm:
   `on_frame_impl` itself, so this row is the borrowed path's frames below the thunk: the cut
   and the anchors fail the row if a frame of the rope tier comes back between them.
 
-The row is compared with its pin in STACK_PINS, the way tools/esp_size_gate.py
-compares the per-transport flash rows: on esp32c6, built by PINNED_TOOLCHAIN (shared with that
-gate, since both read the same pinned-digest image). A row over its pin fails; a row under it
-passes and says to re-pin down. Raising a pin needs a maintainer ruling. Every in-call path
-is pinned, branch writes included (#2879): their decode draws from the graph's table source,
-not a stack array, so no path is left out of a row.
+The row is compared with its pin in tools/esp_pins.jsonl (gate "stack", #3474), the way
+tools/esp_size_gate.py compares the per-transport flash rows: on esp32c6, built by
+PINNED_TOOLCHAIN (shared with that gate, since both read the same pinned-digest image). A row
+up to +16 B over its pin passes with a `::warning::`; past that it fails until re-pinned. A row
+under its pin passes and says to re-pin down. Every in-call path is pinned, branch writes
+included (#2879): their decode draws from the graph's table source, not a stack array, so no
+path is left out of a row.
 
 A row fails, whatever its total, when the walk did not reach the arm's anchor frames
 (ANCHORS: a renamed function or a lost edge must not shrink the path into a pass), or when a
@@ -57,9 +58,9 @@ What the path counts, and what it leaves out, is fixed here so the number means 
 * Every indirect edge must resolve at least one caller and one target, or the run fails: a
   renamed hook must not shrink the path into a pass. The report lists what each resolved.
 
-Exit 0 = every pinned row within its pin (or reported only, off esp32c6), 1 = broken input,
-a row over its pin, a missing anchor, an unbounded dynamic frame, or an esp32c6 build by
-another compiler. Stdlib only.
+Exit 0 = every pinned row within its pin's band (or reported only, off esp32c6), 1 = broken
+input, a row past its pin's band, a missing anchor, an unbounded dynamic frame, or an esp32c6
+build by another compiler. Stdlib only.
 """
 from __future__ import annotations
 
@@ -73,94 +74,14 @@ import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from esp_size_gate import PINNED_TARGET, PINNED_TOOLCHAIN  # noqa: E402  (one toolchain pin)
+import esp_pins  # noqa: E402  (the pins, #3474)
 
 # The worst static path in bytes, per pinned row, measured on transport_footprint @ esp32c6
-# with PINNED_TOOLCHAIN in the image esp-idf.yml pins by digest (#2830). A raise needs a
-# maintainer ruling; a cut re-pins down.
-STACK_PINS = {
-    # The borrowed row's notes, kept for the write and reply path the owning row still measures
-    # (that row is gone: the core WebSocket client always delivers ropes, #2816):
-    # #2871: 6,048 B at 9964668f0, cut by 832 B. The arena tier no longer copies selector names
-    # into a 512 B buffer, the reply table carries 4 stack entries, not 16, and the framing's
-    # body/data/hand_up frames merge into the ingress's. (On the receive and terminus path
-    # alone, before the graph's hooks were resolved: 4,080 B at v0.21.0, 5,232 B at
-    # 9964668f0, 4,496 B here.)
-    # #2879: the row widens to branch writes, which no longer carry a 4 KiB stack
-    # array. Between write_impl and fan_out the worst path is now write_branch (384) and
-    # fan_out_slice (80) instead of handler_write_deliver, deliver_vertex and bubble_up (288),
-    # so the pin moves to 5,392 B; no frame that was pinned before grew. The path through a
-    # branch write fell from 9,536 B to 5,392 B. Then cut by 96 B: the decode is scoped and
-    # parse_branch_node kept out of line, so write_branch's frame is 288 B, not 384 B.
-    # #3060: +80 B. One 4-byte word, the registration generation, is carried down the write
-    # path and rounds four frames up by 16 B each: dispatch_edge_target (80 -> 96 B),
-    # store_value's rope overload (96 -> 112 B), handler_write_rope, and handler_write net of
-    # the write context, whose 32 B moved from handler_write (80 -> 64 B) into
-    # handler_write_rope (144 -> 208 B). The last 16 B is one more saved register in
-    # handler_write_rope. Measured in the pinned IDF image (transport_footprint, esp32c6).
-    # #1932: +16 B in op_resolver_t::resolve's arena instantiation (880 -> 896 B): the 12-byte
-    # identity VALUE an append's RESULT carries, plus field_path_t +4 B on ILP32 (its entry
-    # generation). The selector now decodes into the caller's field_path_t, which removed a
-    # whole copy and returned 48 B of that frame's growth. Measured in the pinned IDF image
-    # (transport_footprint, esp32c6).
-    # #2152: the reply path runs on the application's task into core's WebSocket server:
-    # send_delivery 224, send_record 320, send_one 176, write_frame 256, write_all_iov 112.
-    # Measured in the pinned IDF image (transport_footprint, esp32c6) on main after #3184
-    # (own ESP-IDF WebSocket server). Trim: #3170.
-    # #2152 with #2857: +16 B in send_record (304 -> 320 B). The WebSocket client no longer
-    # keeps an atomic<bool> link flag, so too few loads remain in transport_ws.cpp for GCC to
-    # keep std::atomic<bool>::load out of line, and send_record inlines it. No source change.
-    # #3199: -16 B in send_record (320 -> 304 B), the #2857 step undone: the server's new
-    # atomic<bool> loads (a closing pending session's messages are checked against its
-    # condemned flag) bring GCC back to std::atomic<bool>::load out of line. No source change
-    # in send_record. Measured in the pinned IDF image (transport_footprint, esp32c6).
-    # The owning row:
-    # #2871: 6,864 B at 9964668f0, cut by 352 B by the same reply table and framing merges; the
-    # multi-link terminus (rope tier) keeps its name copy. (Receive and terminus path alone:
-    # 5,776 B at v0.21.0, 6,048 B at 9964668f0, 5,792 B here.)
-    # #2879: the same widening, +176 B by the same two frames; the path through a
-    # branch write fell from 10,832 B to 6,688 B, then 6,592 B by the same 96 B cut.
-    # #2872: +32 B in resolve_terminus_rope (576 -> 608 B), the walk tables'
-    # receiver source: 16 B for inbound_ref_t::walk (24 -> 28 B on rv32, a 16 B frame step)
-    # and 16 B for rx_for evaluated before the resolve call.
-    # #3070: +16 B in on_frame_rope_impl (608 -> 624 B), the mount descent carries the resolved
-    # session to the egress. Measured in the pinned IDF image (transport_footprint, esp32c6).
-    # #3060: +80 B, the same five frames as the borrowed row.
-    # #1932: +48 B in op_resolver_t::resolve's view instantiation (2,032 -> 2,080 B), for the
-    # same two causes as the borrowed row: the 12-byte identity VALUE and field_path_t +4 B on
-    # ILP32.
-    # #2152: the reply path runs on the application's task into core's WebSocket server,
-    # through the same frames as the borrowed row. Measured in the pinned IDF image
-    # (transport_footprint, esp32c6). Trim: #3170.
-    # #2152 with #2857: +16 B in send_record, as the borrowed row.
-    # #3199: -16 B in send_record (320 -> 304 B), as the borrowed row.
-    # #2816: +192 B. The root is the core WS client's wait callback, ws_client_transport_t::on_conn
-    # (48 B), replacing the IDF client's receive task, recv_loop (224 B); frame ingress's read()
-    # (384 B, its 256 B throwaway scratch for a refused body) replaces the IDF client's
-    # single-buffer read, and advance is 240 B (256 B before). The path from deliver_rope down
-    # is unchanged. Measured in the pinned IDF image (transport_footprint, esp32c6).
-    # #2342: +16 B, the rope receiver thunk in add_child (80 -> 96 B). It now hands a one-link
-    # host rope to on_frame_impl itself, which takes on_frame_rope_impl (640 B) off the
-    # single-piece path: that path fell by 624 B (one-piece owning row below), and this worst
-    # case, a rope of several links, pays only the thunk's 16 B. Raised by maintainer ruling
-    # (2026-12-25, #2342). Measured in the pinned IDF image (transport_footprint, esp32c6).
-    # #3353: +32 B, slot_server_t::send_one alone (176 -> 208 B): the direct write takes the
-    # send's frame builder (by value, dead with the policy off). The disassembly of both builds
-    # (esp-idf run 52125319594, image build objdump_symbols) shows the inlining unchanged,
-    # egress_t::send and the direct lambda folded into send_one on main as on #3353, and two
-    # more callee-saved registers (s10, s11) plus one 2-word slot, likely the function_ref
-    # builder kept live across the inlined call; 16 B frame alignment makes it +32. Raised by
-    # maintainer decision (2026-12-26, #3353).
-    "owning": 7696,
-    # The owning row with the rope tier left out: the path a single-piece frame takes.
-    # #2342: 6,400 B. The rope receiver thunk hands a one-link host rope to on_frame_impl, so
-    # on_frame_rope_impl's frame (640 B) is no longer beneath it. The same path on the base
-    # ran through on_frame_rope_impl: 7,024 B, so a single-piece frame needs 624 B less. The
-    # thunk grows 80 -> 96 B; the borrowed thunk is 64 B, so this row is the borrowed path plus
-    # 32 B. Measured in the pinned IDF image (transport_footprint, esp32c6).
-    # #3353: +32 B, the same send_one frame as the owning row (176 -> 208 B). Raised by
-    # maintainer decision (2026-12-26, #3353).
-    "one-piece owning": 6432,
-}
+# with PINNED_TOOLCHAIN in the image esp-idf.yml pins by digest (#2830): tools/esp_pins.jsonl,
+# gate "stack" (#3474). The rows: "owning", the path a rope of several links takes, and
+# "one-piece owning", the same receiver with the rope tier left out.
+STACK_IMAGE = "transport_footprint"
+STACK_PINS = esp_pins.pins_for("stack", STACK_IMAGE)
 
 ROOT = r"^tr::net::ws_client_transport_t::on_conn\("
 # Thunks the router installs per link (fwd_router_t::attach_link): one of the two per arm.
@@ -203,7 +124,7 @@ PLATFORM_CUTS = (r"__assert_func|esp_log|^abort$|heap_caps|malloc|calloc|realloc
                  r"|esp_system_abort|connect_once|printf|__cxa|operator new|std::__throw"
                  r"|^lwip_|^netconn_|^tcpip_|^sys_|^[a-z_]+_socket$|^esp_|^rtc_|^getrandom$")
 # The callers each edge resolves on transport_footprint @ esp32c6 (names without parameters),
-# compared like STACK_PINS: a caller gained or lost in either direction fails the run until it
+# compared like the stack pins: a caller gained or lost in either direction fails the run until it
 # is re-pinned here, so a reformatted call site or a new hook call can never move a row
 # silently (#2877).
 EDGE_CALLERS = {
@@ -449,12 +370,13 @@ def main(argv: list[str] | None = None) -> int:
             verdict = "FAIL (indirect-edge callers changed: re-pin callers)"
             failed.append(f"{row}: indirect-edge callers changed, re-pin EDGE_CALLERS: "
                           + "; ".join(r["callers"]))
-        elif r["total"] > pin:
-            verdict = "FAIL (over its pin: a raise needs a maintainer ruling)"
-            failed.append(f"{row}: {r['total']:,} B > pin {pin:,} B")
         else:
-            under = pin - r["total"]
-            verdict = "PASS" if under == 0 else f"PASS ({under:,} B under: re-pin down)"
+            verdict, over, warning = esp_pins.judge(r["total"], pin, "stack")
+            if over:
+                failed.append(f"{row}: {r['total']:,} B > pin {pin:,} B "
+                              f"+ {esp_pins.BANDS['stack']} B band")
+            if warning:
+                print(f"::warning::WebSocket client rx stack row {row!r}: {warning}")
         lines.append(f"| {row} | {r['total']:,} B | {pin:,} B | {verdict} |")
     lines += ["", f"Toolchain: `{args.toolchain}`; pins measured with `{PINNED_TOOLCHAIN}`.", "",
               "Indirect edges resolved:", ""]

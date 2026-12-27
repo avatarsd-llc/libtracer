@@ -96,7 +96,7 @@ The NARROW figure is the pinned `CAN framing + reassembly` row of `tools/cortexm
 what `can_framing.hpp` and `can_reassembly.hpp` add to the Cortex-M0 required-modules node.
 `can_transport_t` itself is a net-plane vertex that runs its receive loop on a pthread, so it
 does not build on a bare-metal Cortex-M0. The MID figure is the `CAN (transport_can + TWAI link)`
-row of `tools/esp_size_gate.py`, pinned in `FOOTPRINT_PINS` on the footprint-only
+row of `tools/esp_size_gate.py`, pinned in `tools/esp_pins.jsonl` on the footprint-only
 `transport_footprint` image: the `full_node` image creates no CAN connection, so `--gc-sections`
 drops the code there. The CAN arms of `bench_conn_ram` on a host with `vcan0` would pin the RAM.
 

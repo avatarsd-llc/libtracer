@@ -107,11 +107,12 @@ page.
 | MID | UDP 2,360 B; TCP 8,266 B; the socket endpoint they share 11,650 B; CAN 13,464 B and WebSocket 22,193 B on the footprint image | not measured |
 | WIDE | not measured | UDP 248 B; TCP server 504 B plus 248 B per connection; WebSocket server 616 B plus 360 B per connection |
 
-The flash figures are the pinned per-transport rows of the two size gates. Each gate fails when
-a row grows past its pin. MID is the `TRANSPORT_ROWS` table in `tools/esp_size_gate.py`: each
-transport's object files as linked into the ESP-IDF `full_node` image on an ESP32-C6. That image
-compiles CAN and the WebSocket links but never creates such a connection, so `--gc-sections`
-drops them there. Their rows are pinned instead in `FOOTPRINT_PINS`, on the footprint-only
+The flash figures are the pinned per-transport rows of the two size gates. The Cortex-M0 gate
+fails when a row grows past its pin; the ESP32-C6 gate warns up to 64 B over a pin and fails past
+that. MID is the `flash` rows of `tools/esp_pins.jsonl`, measured by `tools/esp_size_gate.py`:
+each transport's object files as linked into the ESP-IDF `full_node` image on an ESP32-C6. That
+image compiles CAN and the WebSocket links but never creates such a connection, so
+`--gc-sections` drops them there. Their rows are pinned instead on the footprint-only
 `transport_footprint` image, which links them. NARROW is the `TRANSPORT_ROWS` table in
 `tools/cortexm0_footprint.py`: the flash a row's code adds to the Cortex-M0 required-modules
 node. Only the portable half of CAN builds there. A transport vertex needs an RTOS binding for

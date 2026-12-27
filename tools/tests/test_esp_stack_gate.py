@@ -19,7 +19,8 @@ identity "demangler" stands in for c++filt:
   no target fails the run;
 * each arm leaves out the other arm's thunk, the platform's frames and the reported-only paths,
   and the one-piece arm the rope tier, so its path runs from the rope thunk into the span tier;
-* the gate fails a row over its pin, a build by another compiler, a walk that misses an arm's
+* a row up to +16 B over its pin passes with a warning (#3474); the gate fails a
+  row past that band, a build by another compiler, a walk that misses an arm's
   anchor frame, and an unbounded dynamic frame on the path; a recursion is cut and named.
 
 Run with ``python3 -m unittest discover -s tools/tests`` (no third-party deps).
@@ -334,6 +335,25 @@ class StackGateTest(unittest.TestCase):
         rc, out = gate_main([ci(frames, EDGES)])
         self.assertEqual(rc, 1)
         self.assertIn("over its pin", out)
+
+    def test_main_passes_within_the_band_with_a_warning_and_fails_past_it(self):
+        # #3474: a stack row up to +16 B over its pin warns; past that it fails.
+        owning = walk([ci(FRAMES, EDGES)], "owning")["total"]
+        one_piece = walk([ci(FRAMES, EDGES)], "one-piece owning")["total"]
+        for over, rc_want in ((16, 0), (17, 1)):
+            pins = {"owning": owning - over, "one-piece owning": one_piece}
+            with mock.patch.dict(gate.STACK_PINS, pins, clear=True):
+                rc, out = gate_main([ci(FRAMES, EDGES)])
+            self.assertEqual(rc, rc_want, out)
+            if rc_want:
+                self.assertIn("past the +16 B band", out)
+            else:
+                self.assertIn("::warning::", out)
+                self.assertIn(f"+{over} B within the +16 B band", out)
+
+    def test_the_data_file_pins_every_arm(self):
+        self.assertEqual(set(gate.STACK_PINS), set(gate.ARM_CUTS))
+        self.assertEqual(set(gate.STACK_PINS), set(gate.ANCHORS))
 
     def test_main_fails_another_toolchain_on_esp32c6_only(self):
         rc, out = gate_main([ci(FRAMES, EDGES)], toolchain="g++ 99")

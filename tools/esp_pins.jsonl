@@ -1,0 +1,13 @@
+{"gate": "flash", "image": "full_node", "row": "datagram (UDP)", "pin": 2358}
+
+{"gate": "flash", "image": "full_node", "row": "socket endpoint (shared by UDP and TCP)", "pin": 11479}
+
+{"gate": "flash", "image": "full_node", "row": "stream (TCP)", "pin": 7836}
+
+{"gate": "flash", "image": "transport_footprint", "row": "CAN (transport_can + TWAI link)", "pin": 13464}
+
+{"gate": "flash", "image": "transport_footprint", "row": "WebSocket (server + client link)", "pin": 20955}
+
+{"gate": "stack", "image": "transport_footprint", "row": "one-piece owning", "pin": 6432}
+
+{"gate": "stack", "image": "transport_footprint", "row": "owning", "pin": 7696}
