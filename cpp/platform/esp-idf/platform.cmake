@@ -39,6 +39,7 @@ if(IDF_TARGET STREQUAL "linux")
     # on with epoll, and SocketCAN.
     set(LIBTRACER_PLATFORM_INCLUDE_DIRS
         "${_libtracer_blocks}/std/include"            # sync
+        "${_libtracer_blocks}/inline/include"         # tr::inline_sync_t, for a fragment to bind
         "${_libtracer_platforms}/linux/include"       # thread_id
         "${_libtracer_blocks}/posix-sockets/include"  # socket, wait
     )
@@ -54,6 +55,7 @@ else()
     # bus, and the interrupt-masked guard and pool the generated fragment binds.
     set(LIBTRACER_PLATFORM_INCLUDE_DIRS
         "${_libtracer_blocks}/freertos/include"       # sync, thread_id
+        "${_libtracer_blocks}/inline/include"         # tr::inline_sync_t (#2596)
         "${_libtracer_blocks}/posix-sockets/include"  # socket, wait
         "${CMAKE_CURRENT_LIST_DIR}/include"           # the critical guard and pool
         "${CMAKE_CURRENT_LIST_DIR}/twai/include"      # bus: twai_link_t

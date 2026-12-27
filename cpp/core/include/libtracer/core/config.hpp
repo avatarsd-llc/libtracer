@@ -211,6 +211,10 @@ struct default_config_t {
      * only contended and teardown paths park, so a small table costs little. Override fragment:
      * `static constexpr std::size_t kParkStripes = 4;`; ESP-IDF: menuconfig
      * `CONFIG_LIBTRACER_PARK_STRIPES`.
+     *
+     * 0 removes the table, and is allowed only with a single-executor @ref sync_t
+     * (`tr::inline_sync_t`, #2596): there nobody else can move a parked word, so a park whose
+     * word has not moved is a bug and stops.
      */
     static constexpr std::size_t kParkStripes = 8;
 
@@ -688,7 +692,10 @@ struct default_config_t {
      * Every ESP-IDF chip target binds `tr::static_sync_t` instead, because there each
      * standard primitive is a pthread object whose FreeRTOS semaphore the IDF pthread layer
      * draws from the platform heap, out of the archive's sight; the static spelling holds its
-     * semaphore inline and allocates nothing. Override fragment:
+     * semaphore inline and allocates nothing. A single-executor build, where one context runs
+     * all libtracer work, binds `tr::inline_sync_t` (`libtracer/platform/inline_sync.hpp`,
+     * #2596): its locks are no-ops, a drain or contention wait that would block stops, and
+     * `graph_t::await` answers `TIMEOUT` at once instead of waiting. Override fragment:
      * `using sync_t = my_rtos_sync_t;`.
      */
     using sync_t = ::tr::std_sync_t;
