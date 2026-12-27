@@ -747,7 +747,7 @@ How L0 backends interact with the host's I/O paths.
 ### Polling RX (UART, I²C master-receive, SPI slave)
 
 ```
-ISR or polling loop:
+Polling loop, or the task an RX interrupt wakes (no libtracer call runs in the ISR itself):
   byte arrives → write into mem_uart_rx_simple's static segment at offset cursor
   cursor++
   if (cursor matches a valid TLV tail by L2 framing rules):

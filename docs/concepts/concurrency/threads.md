@@ -57,8 +57,12 @@ and may dial a socket; the transport vertex holds its own mutex while it does. T
 order is transport vertex, then router, then graph, then vertex stripe, and no data write waits
 behind a dial.
 
-**Registration takes a lock.** Registering a vertex is not safe from an interrupt. Register from
-a task or a thread.
+**Nothing is callable from an interrupt.** No libtracer call, a write included, may run in an
+interrupt handler. Registration takes a stripe lock; a stored write draws a block, takes the
+stripe lock when an await is armed, and opens a reclamation bracket on the calling thread's
+records, which in a handler are the interrupted task's. A handler hands the sample to a task (a
+queue, a ring the task drains) and the task calls libtracer; the ESP-IDF TWAI link is that
+pattern.
 
 ## Cost
 
@@ -93,7 +97,7 @@ as fast at 24 threads.
 
 - It does not hand a delivery to another thread or a queue.
 - It does not cap the depth of a re-entrant write.
-- It does not make registration interrupt-safe.
+- It does not make any call interrupt-safe: not registration, not a write.
 - It does not order a write against a racing retire of the same vertex; the calling plane does.
 
 ## Pitfalls
@@ -102,8 +106,8 @@ as fast at 24 threads.
   thread. **Fix:** keep callbacks short; post heavy work to a thread the application owns.
 - **Symptom:** a write from a callback never returns. **Cause:** the callback writes a vertex
   that leads back to itself. **Fix:** break the cycle in the application.
-- **Symptom:** a crash registering from a bus interrupt. **Cause:** registration takes a lock.
-  **Fix:** register from the discovery task.
+- **Symptom:** a crash or a hang registering or writing from an interrupt. **Cause:** both take
+  locks or draw memory. **Fix:** hand off to a task; register and write from it.
 
 ## Where the rules live
 
