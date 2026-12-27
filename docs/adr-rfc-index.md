@@ -151,3 +151,4 @@ Statuses: `draft`, `proposed`, `in-comment`, `accepted`, `superseded`, `rejected
 | RFC-0015 | Used by PR #446, withdrawn under the type-agnosticism gate. |
 
 The RFC-0012 and RFC-0015 gaps are not reusable: each number carries history in a closed pull request, so reissuing it would make two different documents answer to one name. RFC-0014 was once listed as a third gap, but it was later issued as a real document. A new record takes the next number after the highest one in use.
+
