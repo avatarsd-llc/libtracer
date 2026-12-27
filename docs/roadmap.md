@@ -3,7 +3,8 @@
 Where libtracer is going, by branch of work. Each line is one tracked issue, with its
 number and a short name. **Now** is the release in flight (v0.25.0), **next** is the one
 after it (v0.26.0), and **later** has no release yet. **Done** is release-level; the
-changelogs hold the item-level history.
+changelogs hold the item-level history. "Done (v0.25)" means landed on main but not yet
+in a release. The page is a selection: not every open v0.25.0 or v0.26.0 issue is listed.
 
 This page links and does not restate. For what works today, see the
 [capability matrix](capability-matrix.md). For what shipped, see the changelogs
@@ -58,9 +59,10 @@ path. Spec: #1938 (one walk: the connection vertex is the door).
 - **Next:** #1944 (host read and write below a door reach the remote) · #1946 (the reply
   is a remote write; AWAIT and REPLY retire) · #3431 (the terminus decodes once and writes
   through the slot) · #2236 (remote subscriber edges go through the door) · #1948 (bus
-  peers are vertices under their door) · #1953 (CAN link-local compression)
-- **Later:** #3349 (many clients behind one relay) · #1567 (device-to-device subscription
-  origination) · #58 (declarative network manifest)
+  peers are vertices under their door) · #1953 (CAN link-local compression) · #3349 (many
+  clients behind one relay)
+- **Later:** #1567 (device-to-device subscription origination) · #58 (declarative network
+  manifest)
 
 ## Core graph and delivery
 
@@ -129,8 +131,8 @@ reachable).
 
 ## Spec and the Tracer RFC
 
-The wire freezes at v1.0.0 and is published as an Informational RFC. Spec: #1961 (publish
-the wire protocol as an IETF RFC).
+The plan is to freeze the wire at v1.0.0 and publish it as an Informational RFC. Spec: #1961
+(publish the wire protocol as an IETF RFC).
 
 - **Done:** protocol named Tracer · Internet-Draft built in CI · wire audit (v0.20 to v0.22)
 - **Now:** #3068 (erratum: frame-level rejects carry no ERROR reply)
