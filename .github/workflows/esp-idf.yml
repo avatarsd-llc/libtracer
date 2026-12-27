@@ -155,6 +155,20 @@ on:
 # numbers cover the libtracer component archive (libtracer.a) only, not the
 # whole app image.
 
+# ── ESP-IDF CCACHE ────────────────────────────────────────────────────────────────────
+# The espressif/idf images build through ccache (IDF_CCACHE_ENABLE=1), but its cache sat in
+# the container's HOME, the runner's _temp/_github_home: one per runner directory, never
+# shared, and empty on every runner the job had not run on before. On the self-hosted route
+# each container mounts the shared cache core-ci's jobs use (/srv/libtracer-ccache) and keeps
+# the IDF objects in a directory of their own inside it, /ccache/esp-idf, with its own size
+# cap, so core-ci's eviction never touches them nor they core-ci's. CCACHE_NOHASHDIR: IDF
+# compiles with -g, and the working directory, which holds the run's id, would otherwise key
+# every object to its run. Each job prints its own hit rate.
+env:
+  CCACHE_DIR: /ccache/esp-idf
+  CCACHE_MAXSIZE: 8G
+  CCACHE_NOHASHDIR: "1"
+
 jobs:
   # Fast fail-first guard (#1702): core's ONE source list
   # (cpp/core/cmake/libtracer_sources.cmake) covers every cpp/core/src/*.cpp, the component and
@@ -320,7 +334,7 @@ jobs:
       # The ci-local runners are bare machines, so the job runs in a container on BOTH
       # routes (core-ci.yml's CONTAINER header). CPU is bounded host-side by runners.slice;
       # 10g is the per-job memory budget.
-      options: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '--memory 10g --cgroup-parent=runners-ci.slice -v /home/lt-runner/ci-build-ct:/ci-build' || '--memory 10g' }}
+      options: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '--memory 10g --cgroup-parent=runners-ci.slice -v /home/lt-runner/ci-build-ct:/ci-build -v /srv/libtracer-ccache:/ccache' || '--memory 10g' }}
     strategy:
       fail-fast: false
       # One target at a time (#2975); targets only wait, nothing is cancelled.
@@ -362,7 +376,7 @@ jobs:
           for b in $CI_BUILD_LINKS; do mkdir -p "$d/$b"; rm -rf "$b"; ln -s "$d/$b" "$b"; done
           ln -s "$GITHUB_WORKSPACE" "$d/src"
           mkdir -p "$d/tmp"
-          { echo "CI_BUILD_DIR=$d"; echo "CI_SRC=$d/src"; echo "CCACHE_BASEDIR=$d"; echo "TMPDIR=$d/tmp"; } >> "$GITHUB_ENV"
+          { echo "CI_BUILD_DIR=$d"; echo "CI_SRC=$d/src"; echo "CCACHE_BASEDIR=$d"; echo "TMPDIR=$d/tmp"; echo "CCACHE_STATSLOG=$d/tmp/ccache-stats.log"; } >> "$GITHUB_ENV"
           df -h "$root" | tail -n 1
 
       - name: Build inprocess_mirror (P0 in-process component) for ${{ matrix.target }}
@@ -418,6 +432,11 @@ jobs:
         working-directory: cpp/platform/esp-idf/examples/inprocess_mirror
         run: |
           ls -la build/*.bin build/*.elf 2>/dev/null || true
+      - name: Compiler cache statistics (this job)
+        # Hit rate of THIS job only (ESP-IDF CCACHE header); before the stats log goes with
+        # the build directory.
+        if: always() && env.CCACHE_STATSLOG != ''
+        run: ccache --show-log-stats -v || true
       - name: Remove this job's build directories from disk
         # #2983: before the workspace cleanup, on every outcome.
         if: always() && env.CI_BUILD_DIR != ''
@@ -453,7 +472,7 @@ jobs:
       # The ci-local runners are bare machines, so the job runs in a container on BOTH
       # routes (core-ci.yml's CONTAINER header). CPU is bounded host-side by runners.slice;
       # 10g is the per-job memory budget.
-      options: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '--memory 10g --cgroup-parent=runners-ci.slice -v /home/lt-runner/ci-build-ct:/ci-build' || '--memory 10g' }}
+      options: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '--memory 10g --cgroup-parent=runners-ci.slice -v /home/lt-runner/ci-build-ct:/ci-build -v /srv/libtracer-ccache:/ccache' || '--memory 10g' }}
     # Measured 3.90-4.15 min across the four targets. 20 = ~4.8x, kept equal to `build`
     # so the container-image pull is covered by one reviewable number.
     timeout-minutes: 20
@@ -498,7 +517,7 @@ jobs:
           for b in $CI_BUILD_LINKS; do mkdir -p "$d/$b"; rm -rf "$b"; ln -s "$d/$b" "$b"; done
           ln -s "$GITHUB_WORKSPACE" "$d/src"
           mkdir -p "$d/tmp"
-          { echo "CI_BUILD_DIR=$d"; echo "CI_SRC=$d/src"; echo "CCACHE_BASEDIR=$d"; echo "TMPDIR=$d/tmp"; } >> "$GITHUB_ENV"
+          { echo "CI_BUILD_DIR=$d"; echo "CI_SRC=$d/src"; echo "CCACHE_BASEDIR=$d"; echo "TMPDIR=$d/tmp"; echo "CCACHE_STATSLOG=$d/tmp/ccache-stats.log"; } >> "$GITHUB_ENV"
           df -h "$root" | tail -n 1
 
       - name: Build full_node (full-node component) for ${{ matrix.target }}
@@ -604,6 +623,11 @@ jobs:
         with:
           name: footprint-${{ matrix.target }}
           path: cpp/platform/esp-idf/examples/full_node/footprint-${{ matrix.target }}.json
+      - name: Compiler cache statistics (this job)
+        # Hit rate of THIS job only (ESP-IDF CCACHE header); before the stats log goes with
+        # the build directory.
+        if: always() && env.CCACHE_STATSLOG != ''
+        run: ccache --show-log-stats -v || true
       - name: Remove this job's build directories from disk
         # #2983: before the workspace cleanup, on every outcome.
         if: always() && env.CI_BUILD_DIR != ''
@@ -638,7 +662,7 @@ jobs:
       # The ci-local runners are bare machines, so the job runs in a container on BOTH
       # routes (core-ci.yml's CONTAINER header). CPU is bounded host-side by runners.slice;
       # 10g is the per-job memory budget.
-      options: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '--memory 10g --cgroup-parent=runners-ci.slice -v /home/lt-runner/ci-build-ct:/ci-build' || '--memory 10g' }}
+      options: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '--memory 10g --cgroup-parent=runners-ci.slice -v /home/lt-runner/ci-build-ct:/ci-build -v /srv/libtracer-ccache:/ccache' || '--memory 10g' }}
     # One target and one small image; full-node measured 3.90-4.15 min per target, and 20 is
     # kept equal to it so the container-image pull is covered by the same number.
     timeout-minutes: 20
@@ -676,7 +700,7 @@ jobs:
           for b in $CI_BUILD_LINKS; do mkdir -p "$d/$b"; rm -rf "$b"; ln -s "$d/$b" "$b"; done
           ln -s "$GITHUB_WORKSPACE" "$d/src"
           mkdir -p "$d/tmp"
-          { echo "CI_BUILD_DIR=$d"; echo "CI_SRC=$d/src"; echo "CCACHE_BASEDIR=$d"; echo "TMPDIR=$d/tmp"; } >> "$GITHUB_ENV"
+          { echo "CI_BUILD_DIR=$d"; echo "CI_SRC=$d/src"; echo "CCACHE_BASEDIR=$d"; echo "TMPDIR=$d/tmp"; echo "CCACHE_STATSLOG=$d/tmp/ccache-stats.log"; } >> "$GITHUB_ENV"
           df -h "$root" | tail -n 1
 
       - name: Build transport_footprint for esp32c6
@@ -737,6 +761,11 @@ jobs:
           path: |
             cpp/platform/esp-idf/examples/transport_footprint/footprint-transports-esp32c6.json
             cpp/platform/esp-idf/examples/transport_footprint/stack-ws-client-rx-esp32c6.json
+      - name: Compiler cache statistics (this job)
+        # Hit rate of THIS job only (ESP-IDF CCACHE header); before the stats log goes with
+        # the build directory.
+        if: always() && env.CCACHE_STATSLOG != ''
+        run: ccache --show-log-stats -v || true
       - name: Remove this job's build directories from disk
         # #2983: before the workspace cleanup, on every outcome.
         if: always() && env.CI_BUILD_DIR != ''
@@ -777,7 +806,7 @@ jobs:
       # The ci-local runners are bare machines, so the job runs in a container on BOTH
       # routes (core-ci.yml's CONTAINER header). CPU is bounded host-side by runners.slice;
       # 10g is the per-job memory budget.
-      options: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '--memory 10g --cgroup-parent=runners-ci.slice -v /home/lt-runner/ci-build-ct:/ci-build' || '--memory 10g' }}
+      options: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '--memory 10g --cgroup-parent=runners-ci.slice -v /home/lt-runner/ci-build-ct:/ci-build -v /srv/libtracer-ccache:/ccache' || '--memory 10g' }}
     # Measured max 3.92 min. 20 = ~5x, same group and same image pull as `full-node`.
     timeout-minutes: 20
     env:
@@ -814,7 +843,7 @@ jobs:
           for b in $CI_BUILD_LINKS; do mkdir -p "$d/$b"; rm -rf "$b"; ln -s "$d/$b" "$b"; done
           ln -s "$GITHUB_WORKSPACE" "$d/src"
           mkdir -p "$d/tmp"
-          { echo "CI_BUILD_DIR=$d"; echo "CI_SRC=$d/src"; echo "CCACHE_BASEDIR=$d"; echo "TMPDIR=$d/tmp"; } >> "$GITHUB_ENV"
+          { echo "CI_BUILD_DIR=$d"; echo "CI_SRC=$d/src"; echo "CCACHE_BASEDIR=$d"; echo "TMPDIR=$d/tmp"; echo "CCACHE_STATSLOG=$d/tmp/ccache-stats.log"; } >> "$GITHUB_ENV"
           df -h "$root" | tail -n 1
 
       - name: Build full_node (TCP+WS trimmed; UDP+CAN on) for esp32c6
@@ -853,6 +882,11 @@ jobs:
           done
           if [ "$fail" -ne 0 ]; then exit 1; fi
           echo "OK: TCP + WS transport TUs shed; UDP + CAN retained in the trimmed archive"
+      - name: Compiler cache statistics (this job)
+        # Hit rate of THIS job only (ESP-IDF CCACHE header); before the stats log goes with
+        # the build directory.
+        if: always() && env.CCACHE_STATSLOG != ''
+        run: ccache --show-log-stats -v || true
       - name: Remove this job's build directories from disk
         # #2983: before the workspace cleanup, on every outcome.
         if: always() && env.CI_BUILD_DIR != ''
@@ -882,7 +916,7 @@ jobs:
       # The ci-local runners are bare machines, so the job runs in a container on BOTH
       # routes (core-ci.yml's CONTAINER header). CPU is bounded host-side by runners.slice;
       # 10g is the per-job memory budget.
-      options: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '--memory 10g --cgroup-parent=runners-ci.slice -v /home/lt-runner/ci-build-ct:/ci-build' || '--memory 10g' }}
+      options: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '--memory 10g --cgroup-parent=runners-ci.slice -v /home/lt-runner/ci-build-ct:/ci-build -v /srv/libtracer-ccache:/ccache' || '--memory 10g' }}
     # Measured max 2.83 min, p50 2.50. 15 = ~5.3x — extra headroom over 3x because this
     # job apt-installs g++-12 inside the IDF container, i.e. the demonstrated wedge point.
     timeout-minutes: 15
@@ -920,7 +954,7 @@ jobs:
           for b in $CI_BUILD_LINKS; do mkdir -p "$d/$b"; rm -rf "$b"; ln -s "$d/$b" "$b"; done
           ln -s "$GITHUB_WORKSPACE" "$d/src"
           mkdir -p "$d/tmp"
-          { echo "CI_BUILD_DIR=$d"; echo "CI_SRC=$d/src"; echo "CCACHE_BASEDIR=$d"; echo "TMPDIR=$d/tmp"; } >> "$GITHUB_ENV"
+          { echo "CI_BUILD_DIR=$d"; echo "CI_SRC=$d/src"; echo "CCACHE_BASEDIR=$d"; echo "TMPDIR=$d/tmp"; echo "CCACHE_STATSLOG=$d/tmp/ccache-stats.log"; } >> "$GITHUB_ENV"
           df -h "$root" | tail -n 1
 
       - uses: ./.github/actions/apt-setup
@@ -952,6 +986,11 @@ jobs:
         run: |
           ls -la build/full_node.elf
           ./build/full_node.elf
+      - name: Compiler cache statistics (this job)
+        # Hit rate of THIS job only (ESP-IDF CCACHE header); before the stats log goes with
+        # the build directory.
+        if: always() && env.CCACHE_STATSLOG != ''
+        run: ccache --show-log-stats -v || true
       - name: Remove this job's build directories from disk
         # #2983: before the workspace cleanup, on every outcome.
         if: always() && env.CI_BUILD_DIR != ''
@@ -994,7 +1033,7 @@ jobs:
       # The ci-local runners are bare machines, so the job runs in a container on BOTH
       # routes (core-ci.yml's CONTAINER header). CPU is bounded host-side by runners.slice;
       # 10g is the per-job memory budget.
-      options: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '--memory 10g --cgroup-parent=runners-ci.slice -v /home/lt-runner/ci-build-ct:/ci-build' || '--memory 10g' }}
+      options: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '--memory 10g --cgroup-parent=runners-ci.slice -v /home/lt-runner/ci-build-ct:/ci-build -v /srv/libtracer-ccache:/ccache' || '--memory 10g' }}
     # Measured max 2.83 min, p50 2.37. 15 = ~5.3x, same reasoning as full-node-host: it
     # carries the same g++-12 apt step inside the container.
     timeout-minutes: 15
@@ -1032,7 +1071,7 @@ jobs:
           for b in $CI_BUILD_LINKS; do mkdir -p "$d/$b"; rm -rf "$b"; ln -s "$d/$b" "$b"; done
           ln -s "$GITHUB_WORKSPACE" "$d/src"
           mkdir -p "$d/tmp"
-          { echo "CI_BUILD_DIR=$d"; echo "CI_SRC=$d/src"; echo "CCACHE_BASEDIR=$d"; echo "TMPDIR=$d/tmp"; } >> "$GITHUB_ENV"
+          { echo "CI_BUILD_DIR=$d"; echo "CI_SRC=$d/src"; echo "CCACHE_BASEDIR=$d"; echo "TMPDIR=$d/tmp"; echo "CCACHE_STATSLOG=$d/tmp/ccache-stats.log"; } >> "$GITHUB_ENV"
           df -h "$root" | tail -n 1
 
       - uses: ./.github/actions/apt-setup
@@ -1111,6 +1150,11 @@ jobs:
         working-directory: cpp/platform/esp-idf/examples/host_smoke
         run: |
           ls -la build/*.elf 2>/dev/null || true
+      - name: Compiler cache statistics (this job)
+        # Hit rate of THIS job only (ESP-IDF CCACHE header); before the stats log goes with
+        # the build directory.
+        if: always() && env.CCACHE_STATSLOG != ''
+        run: ccache --show-log-stats -v || true
       - name: Remove this job's build directories from disk
         # #2983: before the workspace cleanup, on every outcome.
         if: always() && env.CI_BUILD_DIR != ''
@@ -1142,7 +1186,7 @@ jobs:
       # The ci-local runners are bare machines, so the job runs in a container on BOTH
       # routes (core-ci.yml's CONTAINER header). CPU is bounded host-side by runners.slice;
       # 10g is the per-job memory budget.
-      options: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '--memory 10g --cgroup-parent=runners-ci.slice -v /home/lt-runner/ci-build-ct:/ci-build' || '--memory 10g' }}
+      options: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '--memory 10g --cgroup-parent=runners-ci.slice -v /home/lt-runner/ci-build-ct:/ci-build -v /srv/libtracer-ccache:/ccache' || '--memory 10g' }}
     # The six examples in ONE job, built one after another (CI time audit,
     # 2026-11-01): one IDF container start and one runner slot instead of six, same six
     # -Os builds. A leg took 0.2 to 2.6 min (6.07 max for esp-build's comparable esp32c6
@@ -1182,7 +1226,7 @@ jobs:
           for b in $CI_BUILD_LINKS; do mkdir -p "$d/$b"; rm -rf "$b"; ln -s "$d/$b" "$b"; done
           ln -s "$GITHUB_WORKSPACE" "$d/src"
           mkdir -p "$d/tmp"
-          { echo "CI_BUILD_DIR=$d"; echo "CI_SRC=$d/src"; echo "CCACHE_BASEDIR=$d"; echo "TMPDIR=$d/tmp"; } >> "$GITHUB_ENV"
+          { echo "CI_BUILD_DIR=$d"; echo "CI_SRC=$d/src"; echo "CCACHE_BASEDIR=$d"; echo "TMPDIR=$d/tmp"; echo "CCACHE_STATSLOG=$d/tmp/ccache-stats.log"; } >> "$GITHUB_ENV"
           df -h "$root" | tail -n 1
 
       - name: Build the six concepts examples for esp32c6
@@ -1202,6 +1246,11 @@ jobs:
             echo "::error::concepts examples that failed to build for esp32c6:$failed"
             exit 1
           fi
+      - name: Compiler cache statistics (this job)
+        # Hit rate of THIS job only (ESP-IDF CCACHE header); before the stats log goes with
+        # the build directory.
+        if: always() && env.CCACHE_STATSLOG != ''
+        run: ccache --show-log-stats -v || true
       - name: Remove this job's build directories from disk
         # #2983: before the workspace cleanup, on every outcome.
         if: always() && env.CI_BUILD_DIR != ''
@@ -1230,7 +1279,7 @@ jobs:
       # The ci-local runners are bare machines, so the job runs in a container on BOTH
       # routes (core-ci.yml's CONTAINER header). CPU is bounded host-side by runners.slice;
       # 10g is the per-job memory budget.
-      options: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '--memory 10g --cgroup-parent=runners-ci.slice -v /home/lt-runner/ci-build-ct:/ci-build' || '--memory 10g' }}
+      options: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '--memory 10g --cgroup-parent=runners-ci.slice -v /home/lt-runner/ci-build-ct:/ci-build -v /srv/libtracer-ccache:/ccache' || '--memory 10g' }}
     # Six host component builds in one job, ~2.4 min each as in host-build, plus the g++-12
     # install. 30 = ~1.9x.
     timeout-minutes: 30
@@ -1268,7 +1317,7 @@ jobs:
           for b in $CI_BUILD_LINKS; do mkdir -p "$d/$b"; rm -rf "$b"; ln -s "$d/$b" "$b"; done
           ln -s "$GITHUB_WORKSPACE" "$d/src"
           mkdir -p "$d/tmp"
-          { echo "CI_BUILD_DIR=$d"; echo "CI_SRC=$d/src"; echo "CCACHE_BASEDIR=$d"; echo "TMPDIR=$d/tmp"; } >> "$GITHUB_ENV"
+          { echo "CI_BUILD_DIR=$d"; echo "CI_SRC=$d/src"; echo "CCACHE_BASEDIR=$d"; echo "TMPDIR=$d/tmp"; echo "CCACHE_STATSLOG=$d/tmp/ccache-stats.log"; } >> "$GITHUB_ENV"
           df -h "$root" | tail -n 1
 
       - uses: ./.github/actions/apt-setup
@@ -1297,6 +1346,11 @@ jobs:
               timeout 60 "./build/${example}.elf")
             echo "::endgroup::"
           done
+      - name: Compiler cache statistics (this job)
+        # Hit rate of THIS job only (ESP-IDF CCACHE header); before the stats log goes with
+        # the build directory.
+        if: always() && env.CCACHE_STATSLOG != ''
+        run: ccache --show-log-stats -v || true
       - name: Remove this job's build directories from disk
         # #2983: before the workspace cleanup, on every outcome.
         if: always() && env.CI_BUILD_DIR != ''
@@ -1331,7 +1385,7 @@ jobs:
     runs-on: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","ci-local"]') || 'ubuntu-24.04' }}
     container:
       image: espressif/idf@sha256:2253a1fa731e9cceae599d81537ddf28da40d5e9ec64211e46741579c0412671
-      options: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '--memory 10g --cgroup-parent=runners-ci.slice -v /home/lt-runner/ci-build-ct:/ci-build' || '--memory 10g' }}
+      options: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '--memory 10g --cgroup-parent=runners-ci.slice -v /home/lt-runner/ci-build-ct:/ci-build -v /srv/libtracer-ccache:/ccache' || '--memory 10g' }}
     timeout-minutes: 180  # a batch may hold ~10 cold IDF builds
     defaults:
       run:
@@ -1367,7 +1421,7 @@ jobs:
           for b in $CI_BUILD_LINKS; do mkdir -p "$d/$b"; rm -rf "$b"; ln -s "$d/$b" "$b"; done
           ln -s "$GITHUB_WORKSPACE" "$d/src"
           mkdir -p "$d/tmp"
-          { echo "CI_BUILD_DIR=$d"; echo "CI_SRC=$d/src"; echo "CCACHE_BASEDIR=$d"; echo "TMPDIR=$d/tmp"; } >> "$GITHUB_ENV"
+          { echo "CI_BUILD_DIR=$d"; echo "CI_SRC=$d/src"; echo "CCACHE_BASEDIR=$d"; echo "TMPDIR=$d/tmp"; echo "CCACHE_STATSLOG=$d/tmp/ccache-stats.log"; } >> "$GITHUB_ENV"
           df -h "$root" | tail -n 1
       - name: Check every entry (commit on a branch, project path, artifact name, no credentials)
         id: entries
@@ -1596,6 +1650,11 @@ jobs:
           path: "${{ runner.temp }}/images/9"
           if-no-files-found: warn
           retention-days: 7
+      - name: Compiler cache statistics (this job)
+        # Hit rate of THIS job only (ESP-IDF CCACHE header); before the stats log goes with
+        # the build directory.
+        if: always() && env.CCACHE_STATSLOG != ''
+        run: ccache --show-log-stats -v || true
       - name: Remove this job's build directories from disk
         if: always() && env.CI_BUILD_DIR != ''
         run: rm -rf "$CI_BUILD_DIR"
@@ -1619,7 +1678,7 @@ jobs:
     runs-on: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","ci-local"]') || 'ubuntu-24.04' }}
     container:
       image: espressif/idf@sha256:2253a1fa731e9cceae599d81537ddf28da40d5e9ec64211e46741579c0412671
-      options: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '--memory 10g --cgroup-parent=runners-ci.slice -v /home/lt-runner/ci-build-ct:/ci-build' || '--memory 10g' }}
+      options: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '--memory 10g --cgroup-parent=runners-ci.slice -v /home/lt-runner/ci-build-ct:/ci-build -v /srv/libtracer-ccache:/ccache' || '--memory 10g' }}
     timeout-minutes: 60
     defaults:
       run:
@@ -1650,7 +1709,7 @@ jobs:
           for b in $CI_BUILD_LINKS; do mkdir -p "$d/$b"; rm -rf "$b"; ln -s "$d/$b" "$b"; done
           ln -s "$GITHUB_WORKSPACE" "$d/src"
           mkdir -p "$d/tmp"
-          { echo "CI_BUILD_DIR=$d"; echo "CI_SRC=$d/src"; echo "CCACHE_BASEDIR=$d"; echo "TMPDIR=$d/tmp"; } >> "$GITHUB_ENV"
+          { echo "CI_BUILD_DIR=$d"; echo "CI_SRC=$d/src"; echo "CCACHE_BASEDIR=$d"; echo "TMPDIR=$d/tmp"; echo "CCACHE_STATSLOG=$d/tmp/ccache-stats.log"; } >> "$GITHUB_ENV"
           df -h "$root" | tail -n 1
       - name: Check both commits and check them out
         run: |
@@ -1781,6 +1840,11 @@ jobs:
         run: |
           f="$(cat "$RUNNER_TEMP/head-gate-failures.txt")"
           [ "$f" = "no head gate failed" ] || { echo "::error::head gate(s) failed:$f"; exit 1; }
+      - name: Compiler cache statistics (this job)
+        # Hit rate of THIS job only (ESP-IDF CCACHE header); before the stats log goes with
+        # the build directory.
+        if: always() && env.CCACHE_STATSLOG != ''
+        run: ccache --show-log-stats -v || true
       - name: Remove this job's build directories from disk
         if: always() && env.CI_BUILD_DIR != ''
         run: rm -rf "$CI_BUILD_DIR"
