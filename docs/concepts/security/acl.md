@@ -122,9 +122,9 @@ gate or rebuild on the vertex.
 
 The data path pays one null check while no subject lookup is installed. With one, a gate whose
 cached merge is current takes no lock: it reads the cache word twice and pins the merge
-pointer once with this thread's edge pin, then evaluates the merged entries; a lease is judged at check
-time, never cached. `acl_cache_race_test` pins the cache; no bench on
-this page times a gate.
+pointer once with this thread's edge pin, then evaluates the merged entries; a lease is judged
+at check time, never cached. `acl_cache_race_test` pins the cache; no bench on this page times
+a gate.
 
 ### Flash and RAM per target
 
