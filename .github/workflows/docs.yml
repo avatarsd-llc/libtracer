@@ -330,6 +330,17 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: A Python venv of this job's own (never the runner's tool cache)
+        # #3398: a `pip install` into setup-python's interpreter lands in the RUNNER's tool
+        # cache (_work/_tool/Python), which outlives the job and every later job on that
+        # runner then imports it (PyYAML leaked from docs into tools tests). The venv lives
+        # in $RUNNER_TEMP (removed by the cleanup step) and is made WITHOUT
+        # --system-site-packages, so packages anyone leaked into the tool cache stay
+        # invisible: `python`, `python3` and `pip` resolve here for every later step.
+        run: |
+          python -m venv "$RUNNER_TEMP/venv"
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+          echo "VIRTUAL_ENV=$RUNNER_TEMP/venv" >> "$GITHUB_ENV"
       - name: Install dependencies
         # The step that wedged (see the job-level note). Ten minutes is ~4x its healthy
         # runtime, so a genuine slow mirror still passes while a wedge fails fast and
@@ -343,7 +354,19 @@ jobs:
       # rust-core's codec perf bench (`cargo run --release --example perf`) feeds the
       # cross-core matrix in gen_results_page.py; without a toolchain that row would
       # degrade to an "unavailable" note on the live page (ADR-0032 §auto-published).
+      - name: Rust homes of this job's own (rustup and cargo under $RUNNER_TEMP)
+        # The container runs as root with HOME=/github/home, the runner's persistent
+        # _temp/_github_home, while root's own home is /root. rustup's installer refuses that
+        # pair ("$HOME differs from euid-obtained home directory"), and a toolchain kept in
+        # that HOME would outlive the job (#3398). So rustup and cargo get homes under
+        # $RUNNER_TEMP, removed by the cleanup step, and the install step below runs with
+        # HOME=/root, which agrees with the euid. Every run installs the same fresh toolchain.
+        run: |
+          echo "RUSTUP_HOME=$RUNNER_TEMP/rustup" >> "$GITHUB_ENV"
+          echo "CARGO_HOME=$RUNNER_TEMP/cargo" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@stable
+        env:
+          HOME: /root
       # DOCS_PATHS is derived from inputs that mostly live in this job's own gate
       # (docs/conf.py's include_patterns, the pages' literalincludes, this file's
       # commands), so it is re-checked here, in a run already gated on it; core-ci's
