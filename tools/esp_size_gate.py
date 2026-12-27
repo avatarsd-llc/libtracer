@@ -230,7 +230,11 @@ TRANSPORT_ROWS = (
     # 11,442 -> 11,455 B (+13, #3225): each stream write reads the producer's thread-local
     # hold-for-more hint (more_follows_t) into the call's MSG_MORE flag. Static RAM unchanged;
     # the thread-local segment grows by 4 B per task (.flash.tbss 0x34 -> 0x38).
-    ("socket endpoint (shared by UDP and TCP)", ("posix_endpoint", "socket_send_lwip"), 11455,
+    # 11,455 -> 11,479 B (+24, #3353): the direct write takes the send's frame builder (by-value,
+    # dead with the policy off), which slot_server_t::send_one and egress_t::send pass on;
+    # passing it by const reference or pointer instead spilled it to the stack (+32 B here and
+    # +32 B on the WebSocket client's rx stack rows). Static RAM unchanged.
+    ("socket endpoint (shared by UDP and TCP)", ("posix_endpoint", "socket_send_lwip"), 11479,
      None),
     ("CAN (transport_can + TWAI link)", ("transport_can", "twai_link", "socketcan_link_stub"),
      None, "compiled, not linked: full_node creates no CAN connection, so --gc-sections drops it"),
@@ -387,7 +391,10 @@ FOOTPRINT_PINS = {
     # of the row unchanged (the component's +58 B is the lwIP wait adapter's per-socket table).
     # 20,891 -> 20,931 B (+40, #3225): the server's accept and the client's dial set
     # TCP_NODELAY on the socket (one setsockopt each). Static RAM unchanged.
-    "WebSocket (server + client link)": 20931,
+    # 20,931 -> 20,955 B (+24, #3353): the direct write takes the send's frame builder (by-value,
+    # dead with the policy off), in the WebSocket links' sends and replies; by const reference
+    # or pointer it spilled to the stack instead. Static RAM unchanged.
+    "WebSocket (server + client link)": 20955,
 }
 
 
