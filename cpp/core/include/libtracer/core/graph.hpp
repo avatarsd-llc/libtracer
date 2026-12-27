@@ -614,7 +614,8 @@ struct session_event_t {
          *        own departure: the edge did not land after all (the table source refused its
          *        index entry or its slot, or a `[N]` replace named no slot), it was cleared
          *        (`unsubscribe`, a `:subscribers[N]` clear), a `[N]` replace displaced it, a route
-         *        refusal reclaimed it, or its producer retired.
+         *        refusal reclaimed it, its producer retired, or the connection it was made in
+         *        departed while its link stays (one connection of a link with an epoch).
          */
         RELEASE,
         /**
@@ -1833,6 +1834,9 @@ class graph_t {
      * index entry that named it. The admission's own re-test of its session passes it.
      * @param link_name This node's NAME for the departed link; empty ⇒ no-op, 0.
      * @param link      The departed link's pair; not valid ⇒ only the caller-keyed edges match.
+     *                  A peer that is a connection's epoch (`net::link_epoch_t`) departs that
+     *                  connection alone: the index entry stays for the link's other edges, and
+     *                  each evicted edge's charge goes back as a `RELEASE`, with no `END`.
      * @param landed    A vertex evicted at as well; none by default.
      * @return The number of edges evicted, summed over the graph.
      */

@@ -291,9 +291,10 @@ class self_heal_link_t final : public transport_t {
 
     /**
      * @brief Report each connection's departure as a session's (`transport_t`): the handle is
-     *        that connection's @ref link_epoch. Fired with no lock of the engine held, after
-     *        the socket left: by the driving thread (as it publishes liveness), or by
-     *        @ref stop.
+     *        that connection's @ref link_epoch. Fired by the driving thread after the socket
+     *        left (a loss, or the last @ref release), with no lock of the engine held. Not by
+     *        @ref stop: the link's removal from the router, which comes first, takes every
+     *        connection's edges.
      */
     void set_session_down_notifier(session_down_fn_t fn, void* ctx) noexcept override;
 
