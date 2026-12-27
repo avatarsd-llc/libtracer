@@ -46,6 +46,10 @@
 #define LIBTRACER_LWIP_RAW_SOCKETS 8
 #endif
 
+namespace tr::net::detail {
+struct send_pin_t;
+}  // namespace tr::net::detail
+
 namespace tr::net::raw {
 
 /** @brief Records in the descriptor table, the build's `LIBTRACER_LWIP_RAW_SOCKETS`. */
@@ -94,8 +98,11 @@ int close(int fd) noexcept;
  *         datagram longer than the entries sets `MSG_TRUNC` in `msg_flags`. */
 ::ssize_t recvmsg(int fd, ::msghdr* msg, int flags) noexcept;
 /** @brief `sendmsg(2)` with `MSG_MORE` and `MSG_DONTWAIT`, never waiting: TCP through the
- *         record's send side, by copy; a datagram copied into one pbuf. */
-::ssize_t sendmsg(int fd, const ::msghdr* msg, int flags) noexcept;
+ *         record's send side (`tcp_send.hpp`, #3353), by reference to @p pin 's owner when
+ *         one is given (the socket write's, send_pin.hpp), else by copy; a datagram copied into
+ *         one pbuf, any pin ignored. */
+::ssize_t sendmsg(int fd, const ::msghdr* msg, int flags,
+                  const detail::send_pin_t* pin = nullptr) noexcept;
 /** @brief `getsockopt(2)`: `SO_ERROR` alone, the error that failed the socket (kept, not
  *         cleared). */
 int getsockopt(int fd, int level, int name, void* val, ::socklen_t* len) noexcept;

@@ -26,6 +26,7 @@
 #include <array>
 #include <cerrno>
 #include <cstring>
+#include <memory>
 #include <span>
 #include <utility>
 
@@ -95,11 +96,10 @@ int errno_of(err_t e) noexcept {
     return i < kMap.size() ? kMap[i] : EIO;
 }
 
-/** @brief A record that took a pcb, with nothing else carried over. */
+/** @brief A free record, which holds nothing, given @p kind and @p pcb . */
 desc_t* claim(kind_t kind, void* pcb) noexcept {
     const auto it = std::ranges::find(g_table, kind_t::FREE, &desc_t::kind);
     if (it == g_table.end()) return nullptr;
-    *it = desc_t{};
     it->kind = kind;
     it->pcb = pcb;
     return &*it;
@@ -108,7 +108,10 @@ desc_t* claim(kind_t kind, void* pcb) noexcept {
 /** @brief @p d serves the next descriptor: whatever it still holds of lwIP's goes back. */
 void release(desc_t& d) noexcept {
     if (d.rx != nullptr) pbuf_free(d.rx);
-    d = desc_t{};
+    // Its send side is done here (never bound, aborted, or freed by lwIP), so destroying it
+    // aborts nothing.
+    std::destroy_at(&d);
+    std::construct_at(&d);
 }
 
 /** @brief A closing record whose send side lwIP no longer names is free. */
@@ -184,8 +187,12 @@ err_t on_connected(void* arg, tcp_pcb* /*pcb*/, err_t /*err*/) {
     return ERR_OK;
 }
 
-/** @brief Name @p d in @p pcb 's stream callbacks. */
+/** @brief Bind @p d 's send side to @p pcb (#3353), before any byte is written, and name @p d
+ *         in the pcb's stream callbacks. The send side was never bound, so replacing it aborts
+ *         nothing. */
 void hook_tcp(desc_t& d, tcp_pcb* pcb) noexcept {
+    std::destroy_at(&d.tx);
+    std::construct_at(&d.tx, pcb);
     tcp_arg(pcb, &d);
     tcp_recv(pcb, &on_recv);
     tcp_sent(pcb, &on_sent);
@@ -202,7 +209,6 @@ err_t on_accept(void* arg, tcp_pcb* pcb, err_t err) {
         return ERR_MEM;
     }
     d->connected = true;
-    d->tx = detail::tcp_send_t<>(pcb);
     hook_tcp(*d, pcb);
     std::uint8_t* tail = &l.queue;
     while (*tail != 0) tail = &g_table[*tail - 1U].queue;
@@ -301,10 +307,8 @@ int socket(int domain, int type, int /*protocol*/) noexcept {
     desc_t* const d = claim(base == SOCK_STREAM ? kind_t::TCP : kind_t::UDP, nullptr);
     if (d == nullptr) return fail(EMFILE);
     if (base == SOCK_STREAM) {
-        tcp_pcb* const pcb = tcp_new();
-        d->pcb = pcb;
-        d->tx = detail::tcp_send_t<>(pcb);
-        if (pcb != nullptr) hook_tcp(*d, pcb);
+        // Its callbacks and send side are bound at connect: a listener never takes them.
+        d->pcb = tcp_new();
     } else {
         udp_pcb* const pcb = udp_new();
         d->pcb = pcb;
@@ -336,7 +340,6 @@ int listen(int fd, int backlog) noexcept {
     // The stream pcb is lwIP's again, freed by the call; the listener takes its place.
     d->kind = kind_t::LISTEN;
     d->pcb = l;
-    d->tx = detail::tcp_send_t<>(nullptr);
     tcp_arg(l, d);
     tcp_accept(l, &on_accept);
     return 0;
@@ -362,6 +365,7 @@ int connect(int fd, const ::sockaddr* addr, ::socklen_t len) noexcept {
         const err_t e = udp_connect(udp_of(*d), &ip, port);
         return e == ERR_OK ? 0 : fail(errno_of(e));
     }
+    if (d->tx.done()) hook_tcp(*d, tcp_of(*d));  // a second dial finds its own, which lwIP refuses
     const err_t e = tcp_connect(tcp_of(*d), &ip, port, &on_connected);
     return fail(e == ERR_OK ? EINPROGRESS : errno_of(e));
 }
@@ -396,6 +400,8 @@ int close(int fd) noexcept {
             // Graceful, through the send side: it keeps the record while pins are held.
             if (d->rx != nullptr) pbuf_free(std::exchange(d->rx, nullptr));
             d->kind = kind_t::CLOSING;
+            // A stream never dialled has no callbacks and no send side: lwIP frees it now.
+            if (d->tx.done() && d->pcb != nullptr) (void)tcp_close(tcp_of(*d));
             d->tx.close();
             settle(*d);
             return 0;
@@ -411,11 +417,11 @@ int close(int fd) noexcept {
     return d->kind == kind_t::UDP ? read_datagram(*d, *msg, flags) : read_stream(*d, *msg, flags);
 }
 
-::ssize_t sendmsg(int fd, const ::msghdr* msg, int flags) noexcept {
+::ssize_t sendmsg(int fd, const ::msghdr* msg, int flags, const detail::send_pin_t* pin) noexcept {
     desc_t* const d = find(fd);
     if (d == nullptr || d->kind == kind_t::LISTEN) return fail(EBADF);
     if (d->kind == kind_t::UDP) return d->pcb != nullptr ? send_datagram(*d, *msg) : fail(EBADF);
-    const auto r = d->tx.write(std::span<const ::iovec>(msg->msg_iov, msg->msg_iovlen), nullptr,
+    const auto r = d->tx.write(std::span<const ::iovec>(msg->msg_iov, msg->msg_iovlen), pin,
                                (flags & MSG_MORE) != 0);
     if (r.moved != 0) return static_cast<::ssize_t>(r.moved);
     if (r.end == detail::tcp_write_end_t::FULL) return fail(EAGAIN);
