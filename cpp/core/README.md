@@ -46,7 +46,7 @@ cpp/core/
 ├── tests/                conformance_runner + graph_test + fwd_* + transport_vertex_test + tcp/udp/ws/can + CMake
 ├── examples/             in_process_pubsub.cpp pubsub_fanout.cpp rope_scatter.cpp
 │                         tree_of_ropes.cpp two_node_fwd.cpp wire_codec.cpp
-│                         wire_roundtrip.cpp   (seven compile-tested programs)
+│                         wire_roundtrip.cpp   (compile-tested programs)
 ├── CHANGELOG.md          public-API change log
 └── CMakeLists.txt
 ```
