@@ -1,0 +1,61 @@
+/* SPDX-License-Identifier: Apache-2.0
+ * SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
+ *
+ * The results page's static small multiples (cpp/bench/render_results.py emits the SVG;
+ * no script draws anything). Theme-aware through prefers-color-scheme and Furo's
+ * data-theme toggle. The --pr-c0..c7 palette is per line LABEL: render_results assigns
+ * one slot per label, so "write" is one color in every panel on the page. */
+.pr-row {
+  --pr-ink: #1a212b; --pr-muted: #5a6473; --pr-grid: #dbe1ea; --pr-bg: #fff;
+  --pr-c0: #2563c9; --pr-c1: #d9662e; --pr-c2: #2e9e44; --pr-c3: #b83280;
+  --pr-c4: #7a5bd6; --pr-c5: #0d9ba6; --pr-c6: #c33d3d; --pr-c7: #8a7a12;
+  margin: 4px 0 22px;
+}
+@media (prefers-color-scheme: dark) {
+  body:not([data-theme="light"]) .pr-row {
+    --pr-ink: #e6e9ef; --pr-muted: #98a2b3; --pr-grid: #2c3644; --pr-bg: #131416;
+    --pr-c0: #6ea8ff; --pr-c1: #f0955f; --pr-c2: #57c96d; --pr-c3: #e46bb0;
+    --pr-c4: #a68cf0; --pr-c5: #3fc4cf; --pr-c6: #ef6f6f; --pr-c7: #c9b83a;
+  }
+}
+body[data-theme="dark"] .pr-row {
+  --pr-ink: #e6e9ef; --pr-muted: #98a2b3; --pr-grid: #2c3644; --pr-bg: #131416;
+  --pr-c0: #6ea8ff; --pr-c1: #f0955f; --pr-c2: #57c96d; --pr-c3: #e46bb0;
+  --pr-c4: #a68cf0; --pr-c5: #3fc4cf; --pr-c6: #ef6f6f; --pr-c7: #c9b83a;
+}
+.pr-row .pr-panels { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+@media (max-width: 640px) { .pr-row .pr-panels { grid-template-columns: minmax(0, 1fr); } }
+.pr-row svg { width: 100%; height: auto; display: block; overflow: visible; }
+.pr-row .pr-bars { max-width: 560px; }
+.pr-row text { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; fill: var(--pr-muted); }
+.pr-row .pr-tick { font-size: 9px; }
+.pr-row .pr-axis { font-size: 9.5px; }
+.pr-row .pr-ptitle { font-size: 10.5px; font-weight: 600; fill: var(--pr-ink); }
+.pr-row .pr-blabel { font-size: 10px; fill: var(--pr-ink); }
+.pr-row .pr-none { font-size: 10px; font-style: italic; }
+.pr-row .pr-grid { stroke: var(--pr-grid); stroke-width: 1; }
+.pr-row .pr-line { fill: none; stroke-width: 1.8; }
+.pr-row .pr-rel { fill: none; stroke-width: 1.2; stroke-dasharray: 3 3; opacity: .45; }
+.pr-row .pr-dot { stroke-width: 1.4; }
+.pr-row .pr-stale { fill: var(--pr-bg) !important; }
+.pr-row .pr-bar.pr-stale { fill-opacity: .35; }
+.pr-row .pr-c0 { stroke: var(--pr-c0); fill: var(--pr-c0); }
+.pr-row .pr-c1 { stroke: var(--pr-c1); fill: var(--pr-c1); }
+.pr-row .pr-c2 { stroke: var(--pr-c2); fill: var(--pr-c2); }
+.pr-row .pr-c3 { stroke: var(--pr-c3); fill: var(--pr-c3); }
+.pr-row .pr-c4 { stroke: var(--pr-c4); fill: var(--pr-c4); }
+.pr-row .pr-c5 { stroke: var(--pr-c5); fill: var(--pr-c5); }
+.pr-row .pr-c6 { stroke: var(--pr-c6); fill: var(--pr-c6); }
+.pr-row .pr-c7 { stroke: var(--pr-c7); fill: var(--pr-c7); }
+.pr-row polyline.pr-line, .pr-row polyline.pr-rel { fill: none !important; }
+.pr-row .pr-legend { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 4px 0 2px; font-size: 12px; color: var(--pr-ink); }
+.pr-row .pr-key { display: inline-flex; align-items: center; gap: 6px; }
+.pr-row .pr-sw { display: inline-block; width: 16px; height: 3px; border-radius: 2px; }
+.pr-row .pr-sw.pr-c0 { background: var(--pr-c0); } .pr-row .pr-sw.pr-c1 { background: var(--pr-c1); }
+.pr-row .pr-sw.pr-c2 { background: var(--pr-c2); } .pr-row .pr-sw.pr-c3 { background: var(--pr-c3); }
+.pr-row .pr-sw.pr-c4 { background: var(--pr-c4); } .pr-row .pr-sw.pr-c5 { background: var(--pr-c5); }
+.pr-row .pr-sw.pr-c6 { background: var(--pr-c6); } .pr-row .pr-sw.pr-c7 { background: var(--pr-c7); }
+.pr-row .pr-swrel { height: 0; border-top: 1.5px dashed var(--pr-muted); }
+.pr-row .pr-swstale { width: 7px; height: 7px; border-radius: 50%; border: 1.5px solid var(--pr-muted); }
+.pr-row .pr-foot { font-size: 11.5px; color: var(--pr-muted); margin: 2px 0 0; }
+.pr-row .pr-gone { font-size: 11.5px; color: var(--pr-muted); margin: 2px 0 0; padding-left: 18px; }

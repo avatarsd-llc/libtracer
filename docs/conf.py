@@ -59,7 +59,8 @@ if shutil.which("doxygen"):
 else:
     print("conf.py: doxygen not found — skipping C++ API source refs (Breathe)")
 
-# The Evidence pages (docs/performance.md, docs/test-report.md) are GENERATED —
+# The Evidence pages (docs/performance.md, docs/performance-history.md,
+# docs/test-report.md) are GENERATED —
 # cpp/bench/gen_results_page.py and cpp/bench/gen_test_report.py write them from the live
 # harnesses before sphinx-build runs in CI, and .gitignore keeps them out of the
 # tree. A fresh clone therefore has no such files, and the root toctree entries
@@ -70,6 +71,7 @@ else:
 # "generated in CI" note instead of a broken toctree.
 for _gen, _title in (
     ("performance.md", "Performance & conformance"),
+    ("performance-history.md", "Performance history"),
     ("test-report.md", "Test report"),
     ("consumption-figures.md", "Consumption figures"),
 ):
@@ -108,12 +110,11 @@ include_patterns = [
     "docs/implementations.md",
     "docs/interoperability.md",
     "docs/interop/**",
-    # docs/methodology.md is NOT listed: cpp/bench/gen_results_page.py splices its
-    # prose into docs/performance.md, so listing it here would publish every
-    # paragraph twice under two different URLs. The splice is heading-keyed — the
-    # generator looks methodology.md's section headings up by name — so renaming a
-    # heading there silently drops a section from the published page.
+    # The results page, its history explorer and the methodology both link once (#3426);
+    # cpp/bench/gen_results_page.py generates the first two before the build.
     "docs/performance.md",
+    "docs/performance-history.md",
+    "docs/methodology.md",
     "docs/test-report.md",
     # The release's consumption manifest (#2892): the format and the worked example, and the
     # latest release's figures, which docs.yml renders before the build.
@@ -217,7 +218,8 @@ html_extra_path = ["_extra"]
 # lives), unlike include_patterns which are relative to the source root — so this
 # is "_static", i.e. docs/_static, not "docs/_static".
 html_static_path = ["_static"]
-html_css_files = ["custom.css", "version-switcher.css", "diagram-vocabulary.css"]
+html_css_files = ["custom.css", "version-switcher.css", "diagram-vocabulary.css",
+                  "perf_results.css"]
 # The sidebar version switcher. It reads a generated versions.json at the site
 # root (tools/gen_versions_json.py, emitted by docs.yml after the build) and
 # renders a picker only once a released vX.Y.Z subtree is actually deployed; until

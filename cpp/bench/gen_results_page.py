@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import dataclasses
 import datetime
+import functools
 import os
 import pathlib
 import re
@@ -34,10 +35,16 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import counted_ledger  # noqa: E402  (sibling module in cpp/bench/)
 import render_compare  # noqa: E402  (sibling module in cpp/bench/)
 import render_history  # noqa: E402  (sibling module in cpp/bench/)
+import render_results  # noqa: E402  (sibling module in cpp/bench/)
 import step_detect  # noqa: E402  (sibling module in cpp/bench/)
 
 REPO = pathlib.Path(__file__).resolve().parents[2]
 OUT = REPO / "docs" / "performance.md"
+OUT_HISTORY = REPO / "docs" / "performance-history.md"
+# The history page's data, one JSON file per section and store (#3426). Sphinx copies
+# docs/_static/ to the site's _static/; render_history.DATA_URL is the same place as the
+# page sees it.
+DATA_DIR = REPO / "docs" / "_static" / "perf"
 BENCH = REPO / "cpp" / "bench" / "build" / "bench_libtracer"
 BENCH_ZENOH = REPO / "cpp" / "bench" / "build" / "bench_zenoh"
 CODEC = REPO / "cpp" / "bench" / "build" / "bench_codec"
@@ -107,19 +114,14 @@ def cross_core_block() -> str:
 # the raw-browser link in `charts_for` pointed at an anchor no heading produced. One
 # ordered list, numbered here, is what stops that.
 CHAPTERS: tuple[tuple[str, str], ...] = (
-    ("metrics", "What the metrics mean"),
-    ("gates", "What actually stops a regression"),
-    ("ledger", "Counted-metrics ledger (the peer-path gate)"),
-    ("noise", "Noise, variance, and what one number is worth"),
     ("surfaces", "The measurement surfaces, and the instruments behind them"),
-    ("conformance", "Cross-core conformance (every native core must agree byte-for-byte)"),
+    ("ledger", "Counted-metrics ledger (the peer-path gate)"),
     ("dispatch", "Dispatch — in-process latency & throughput"),
     ("routing", "Wire & routing — what a framed hop costs"),
     ("memory", "Memory & allocation"),
-    ("zenoh", "libtracer vs Zenoh — measured, absolute"),
-    ("codec", "Cross-core codec performance (decode→encode roundtrip, same v1 vectors)"),
-    ("tests", "Test rollup (live ctest, unified with the perf surface)"),
-    ("repro", "Reproducing this page locally"),
+    ("zenoh", "libtracer vs Zenoh — every banked pass"),
+    ("conformance", "Cross-core conformance"),
+    ("codec", "Cross-core codec"),
     ("raw", "Raw data & provenance"),
 )
 _CH_NUM = {cid: n for n, (cid, _) in enumerate(CHAPTERS, start=1)}
@@ -972,8 +974,8 @@ table is what settles whether two numbers may be compared at all.
 
 {surfaces_table()}
 
-{ch("gates")} is what stops a regression, {ch("noise")} is what one number is worth against
-the runner lottery, and {ch("surfaces")} says what each harness actually drives.
+What stops a regression, and what one number is worth against the runner lottery, are in
+the [methodology](methodology.md); {ch("surfaces")} says what each harness actually drives.
 
 ### Every chart on this page is the same chart
 
@@ -1033,37 +1035,6 @@ percentile of batch means measures interference between batches rather than the 
 operation, so the `-batch` rows publish no p99 at all rather than a fabricated one. Every
 batch row's window is at least 20 µs and its figure is kept to the picosecond, so a 3 ns row
 is not stepped in whole nanoseconds."""
-
-
-def compare_intro() -> str:
-    """@brief The comparison chapter's lede. Fairness is the methodology section below it."""
-    return f"""\
-{head("zenoh")}
-
-Both engines on **one runner, {ROUNDS}**, so the numbers are directly comparable on
-identical hardware: two **in-process** comparison axes — subscriber fan-out and payload size
-— and a **network latency** comparison over the real loopback kernel path, one socket and
-one paced value per transport in two processes. The charts plot **absolute** throughput,
-latency and bandwidth as series on shared axes; there are no speed-up ratios.
-
-The **topic-count** pair compares resolution with resolution: libtracer's row resolves the
-destination address inside every timed write, and Zenoh's puts by key, resolving the key
-expression inside every put. Both engines run their grid in one process, pinned to one
-logical CPU, Zenoh's runtime threads included, with equal payload bytes. The bound spelling
-of the same ladder (`topics-bound`) and the decomposition that set this pairing are in the
-methodology below.
-
-Above 256 topics those rows take **fewer samples**, the same for both engines: 50 000 puts
-and 10 000 latency samples at 1024 topics, 12 500 puts and 2500 latency samples at 4096.
-Read the p99 and tail there with that count in mind; the methodology says why.
-
-libtracer is compiled from source at `-O3`; Zenoh is the upstream prebuilt `zenoh-c 1.10.0`
-release binary that `cpp/bench/fetch_zenoh.sh` downloads, so its optimization profile is
-upstream's rather than a flag this repo sets. Both are optimized builds. Which rows do equal
-work, why there is no network *throughput* comparison, and which transports are absent and
-why, are all below — as are the three **designated model boundaries**, which say what the
-two engines are respectively buying with the costs these charts show, and the matched
-`topics-bound` / `topics-addr` decomposition of topic count."""
 
 
 def raw_data() -> str:
@@ -1174,7 +1145,8 @@ def _load_history(store: str = "dev/bench/data.js") -> dict | None:
     return None
 
 
-def history_sections(data: dict | None, local: dict | None = None) -> tuple[dict[str, str], str]:
+def history_sections(data: dict | None, local: dict | None = None
+                     ) -> tuple[dict[str, str], str, dict[str, str]]:
     """@brief The family trend charts, split into the page's chapters.
 
     Every chart on this page is the same kind of object: one series-family, all
@@ -1182,7 +1154,8 @@ def history_sections(data: dict | None, local: dict | None = None) -> tuple[dict
     numeric-parameter families — the sweep / heatmap / 3D views. There is
     deliberately no second chart style anywhere; a reader learns the idiom once.
 
-    Returns (section -> raw-html block, reason-this-is-empty). The reason matters:
+    Returns (section -> raw-html block, reason-this-is-empty, data files). The blocks
+    name their data; the files (name -> JSON text) are written under `DATA_DIR`. The reason matters:
     three different things produce no blocks and they are NOT interchangeable —
     the store was unreachable, the store was reachable but unparseable, or the
     store was read fine and simply carries no family with two or more series yet.
@@ -1190,23 +1163,22 @@ def history_sections(data: dict | None, local: dict | None = None) -> tuple[dict
     a page that may be showing live charts from that same store two chapters up.
 
     `local` is the bench-local store (`dev/bench-local/data.js`). It is passed through
-    to the renderer, which embeds BOTH payloads in every block behind the page's source
-    selector. It is optional and its absence is not an error: the bench-local runner is
+    to the renderer, which writes BOTH payloads behind the page's source selector. It is optional and its absence is not an error: the bench-local runner is
     ours, a fork has no such series, and the page must still build there — the selector
     just renders its second option disabled.
     """
     if not data and not local:
-        return {}, ("the per-commit history store was not reachable in this build")
+        return {}, ("the per-commit history store was not reachable in this build"), {}
     try:
-        blocks = render_history.html_blocks(data, local)
+        blocks, files = render_history.html_blocks(data, local)
     except Exception as e:  # a malformed store must never break the docs build
-        return {}, f"the history store could not be rendered in this build — {e}"
-    return blocks, "the history store carries no chartable family for this chapter yet"
+        return {}, f"the history store could not be rendered in this build — {e}", {}
+    return blocks, "the history store carries no chartable family for this chapter yet", files
 
 
-def charts_for(sections: tuple[dict[str, str], str], name: str) -> str:
+def charts_for(sections: tuple[dict[str, str], str, dict[str, str]], name: str) -> str:
     """@brief One chapter's chart block, or a note naming why it is absent."""
-    blocks, reason = sections
+    blocks, reason, _ = sections
     if name in blocks:
         return blocks[name]
     return (f"_({reason} — the [raw per-series browser]({anchor('raw')})"
@@ -1241,26 +1213,24 @@ def tests_block() -> str:
             f"By area: {rows}. Full per-suite detail: [Test report](test-report.md).")
 
 
-def zenoh_compare_block(local: dict | None = None) -> str:
-    """Run both grids and render the absolute-value comparison charts.
-
-    `local` is the bench-local store: the sweeps it banks gain a history picker over it
-    (#1771). Its absence only drops the picker.
+@functools.cache
+def compare_rows() -> tuple[list[dict], str]:
+    """@brief This build's libtracer-vs-Zenoh pass as parsed rows, or a note why there is none.
 
     Two absences are treated differently on purpose:
 
     - **Zenoh missing** is soft. `docs.yml` builds `bench_zenoh` best-effort and says so
-      in its own comment: a failed vendor must never break a deploy. The chapter degrades
-      to a note and libtracer's own numbers stand.
+      in its own comment: a failed vendor must never break a deploy. The section
+      degrades to a note and libtracer's own numbers stand.
     - **libtracer's own rows missing** is hard under `LIBTRACER_DOCS_STRICT`. That means
-      the sweep did not run at all, and the surrounding prose describes charts that are
-      not there. CI always creates the TSV file (`|| true` in the workflow), so an EMPTY
-      file is the shape this failure actually takes — checking that the path exists is
-      not enough to catch it, which is why the check is on the parsed rows.
+      the sweep did not run at all. CI always creates the TSV file (`|| true` in the
+      workflow), so an EMPTY file is the shape this failure actually takes — checking
+      that the path exists is not enough to catch it, which is why the check is on the
+      parsed rows.
     """
     if PREVIEW:
-        return ("_(not run on PR previews: main, nightly and tags run the comparison sweep,"
-                " and perf-local measures on bench-local every night)_")
+        return [], ("_(not run on PR previews: main, nightly and tags run the comparison sweep,"
+                    " and perf-local measures on bench-local every night)_")
     tsv = os.environ.get("LIBTRACER_COMPARE_TSV")
     combined = ""
     if tsv and pathlib.Path(tsv).exists():
@@ -1271,12 +1241,30 @@ def zenoh_compare_block(local: dict | None = None) -> str:
             combined += "\n" + run([str(BENCH_ZENOH), "grid"])
     rows = render_compare.parse(combined)
     if not any(r["sys"] == "libtracer" for r in rows):
-        return _missing("bench_libtracer (comparison sweep produced no rows)",
-                        "cmake --build cpp/bench/build --target bench_libtracer")
+        return [], _missing("bench_libtracer (comparison sweep produced no rows)",
+                            "cmake --build cpp/bench/build --target bench_libtracer")
     if not render_compare.has_zenoh(rows):
-        return ("_(Zenoh not vendored in this build, so the comparison charts are omitted."
-                " Run [`cpp/bench/fetch_zenoh.sh`](https://github.com/avatarsd-llc/libtracer/tree/main/cpp/bench)"
-                " before the bench build to generate them; the libtracer numbers above still apply.)_")
+        return [], ("_(Zenoh not vendored in this build, so the comparison is omitted."
+                    " Run [`cpp/bench/fetch_zenoh.sh`](https://github.com/avatarsd-llc/libtracer/tree/main/cpp/bench)"
+                    " before the bench build to generate it; the libtracer numbers above still apply.)_")
+    return rows, ""
+
+
+def zenoh_compare_block() -> str:
+    """@brief The results page's comparison: both engines from this build's own pass.
+
+    Drawn from the pass this build ran, never from a banked commit, so both engines sit
+    on the same x values (#3424).
+    """
+    rows, note = compare_rows()
+    return render_results.compare_section(rows) if rows else note
+
+
+def zenoh_history_block(local: dict | None) -> tuple[str, dict[str, str]]:
+    """@brief The history page's comparison cards, with the picker over every banked pass."""
+    rows, note = compare_rows()
+    if not rows:
+        return note, {}
     return render_compare.html_block(rows, provenance(), render_compare.history(local))
 
 
@@ -1299,88 +1287,6 @@ def provenance() -> str:
     run = f"[run {run_id}]({server}/{repo}/actions/runs/{run_id})" if run_id and repo else "CI run"
     runner_note = f" · runner `{runner}`" if runner else ""
     return f"**🤖 CI-generated** on {date} · commit {commit} · {run}{runner_note}."
-
-
-# ---------------------------------------------------------------------------
-# methodology prose (docs/methodology.md, spliced in — not a page of its own)
-# ---------------------------------------------------------------------------
-METHODOLOGY = REPO / "docs" / "methodology.md"
-
-
-def _methodology() -> dict[str, str]:
-    """@brief Parse `docs/methodology.md` into {heading text: body}, both `##` and `###`.
-
-    The methodology used to be a SEPARATE page, and the split had a cost the two
-    pages could not see: they described the same six measurement surfaces in the
-    same order, one saying what a surface measures and the other showing what it
-    measured, so a reader had to hold two tabs open to read one number. Worse, the
-    duplication drifted — a caveat updated on one page stayed stale on the other.
-
-    Merging them by CONCATENATION would have kept that structure and just removed a
-    click. Instead each surface's methodology is spliced next to its own results
-    below, which is the same principle the chart sectioning already follows: the
-    explanation sits with the thing it explains.
-
-    The prose stays in its own Markdown file rather than moving into this
-    generator's f-string, so it is still editable by anyone who can write Markdown
-    and still reviewable as a diff. `docs/conf.py` drops it from `include_patterns`
-    so it renders once, here, instead of twice.
-
-    Heading levels are spliced UNCHANGED: the file's `###` subsections land under
-    this page's `##` chapters, which is exactly one level down and satisfies
-    `check_heading_depth`.
-    """
-    out: dict[str, str] = {}
-    if not METHODOLOGY.exists():
-        return out
-    lines = METHODOLOGY.read_text().splitlines()
-    cur: str | None = None
-    lvl = 0
-    buf: list[str] = []
-    fenced = False
-    for ln in lines:
-        if ln.startswith("```"):
-            fenced = not fenced
-        if not fenced and ln.startswith("#"):
-            n = len(ln) - len(ln.lstrip("#"))
-            if n in (2, 3) and ln[n:n + 1] == " ":
-                if cur is not None:
-                    out[cur] = "\n".join(buf).strip()
-                cur, lvl, buf = ln[n:].strip(), n, []
-                continue
-            if n == 1:  # the file's own title; the merged page supplies its own
-                if cur is not None:
-                    out[cur] = "\n".join(buf).strip()
-                cur, buf = None, []
-                continue
-        if cur is not None:
-            buf.append(ln)
-    if cur is not None:
-        out[cur] = "\n".join(buf).strip()
-    return out
-
-
-def mprose(sections: dict[str, str], heading: str, *, keep_heading: bool = False) -> str:
-    """@brief One methodology section by heading, or a hard failure.
-
-    Missing is an ERROR, never an empty string. A renamed heading would otherwise
-    delete a paragraph from the published page silently, which is the same failure
-    mode as a chart family that matches nothing — the page still builds and simply
-    says less than it did. Fail the docs build instead.
-    """
-    if not sections:
-        return ""  # file absent entirely (partial checkout) — degrade, do not crash
-    if heading not in sections:
-        raise SystemExit(
-            f"gen_results_page: docs/methodology.md has no section {heading!r}.\n"
-            f"  available: {sorted(sections)}\n"
-            "  (renaming a methodology heading must be mirrored here — the splice is by name)")
-    body = sections[heading]
-    # `keep_heading` emits a CONSTANT subheading, never the source heading: the source
-    # headings carry methodology's own chapter numbers ("2 · In-process latency"), which
-    # collide with this page's numbering the moment they are spliced under it, and they
-    # restate the chapter title they now sit beneath. One consistent line instead.
-    return f"### How this surface is measured\n\n{body}" if keep_heading else body
 
 
 def check_heading_depth(page: str) -> None:
@@ -1422,85 +1328,123 @@ def check_heading_depth(page: str) -> None:
         prev = level
 
 
-def main() -> int:
-    check_registry()
-    summary, passed = timed("cross-core driver", cross_core_block)
-    M = _methodology()
-    history = _load_history()
-    history_local = _load_history("dev/bench-local/data.js")
-    charts = timed("history charts", history_sections, history, history_local)
-    assets = render_history.assets_block()
-    page = f"""\
+def results_payload(local: dict | None) -> dict:
+    """@brief The bench-local store as the results page reads it: one commit axis, dated."""
+    if not local:
+        return {"suites": {}, "charts": []}
+    store = render_history.onto_main_axis(render_history.align_store(local))
+    built = render_history.build(store, {}, same_pass=True)
+    render_history.stamp_dates(built, store)
+    return built
+
+
+def write_data(files: dict[str, str]) -> None:
+    """@brief Replace the history page's data directory with this build's files."""
+    if DATA_DIR.exists():
+        shutil.rmtree(DATA_DIR)
+    DATA_DIR.mkdir(parents=True)
+    for name, text in files.items():
+        (DATA_DIR / name).write_text(text)
+
+
+def results_page(summary: str, local: dict | None) -> str:
+    """@brief performance.md: one section per question, every chart drawn, no script (#3426)."""
+    built = results_payload(local)
+    sections = "\n".join(render_results.store_section(sec, built)
+                         for sec in render_results.SECTIONS)
+    if not local:
+        sections = ("_(the bench-local store was not reachable in this build, so the "
+                    "in-process sections are omitted)_\n")
+    return f"""\
 # Performance & Conformance
 
 ```{{note}}
-This page is **auto-generated** from the live test + benchmark harnesses on each docs
-build (`cpp/bench/gen_results_page.py`, ADR-0032) — the published response surface, not a
-hand-edited snapshot. All rates and latencies are **absolute measured values**,
-representative of the CI runner. Each chapter opens with the method for its own surface;
-the cross-cutting rules are {ch("metrics")}–{ch("noise")}, and {ch("surfaces")} says what
-every harness in `cpp/bench/` drives and reports.
+Generated on each docs build from the live harnesses (`cpp/bench/gen_results_page.py`,
+ADR-0032). Every chart is the newest trusted point on **bench-local**, one pinned
+self-hosted CPU, best of rounds; the dashed line is the previous release. How each
+number is taken is the [methodology](methodology.md). Every chart's commit-by-commit
+history, the hosted store, the gates and the instrument behind each row are on the
+[history page](performance-history.md).
+
+{provenance()}
+```
+
+{sections}
+
+## libtracer vs Zenoh: the same rows, both engines
+
+Both engines from this build's own pass: one runner, {ROUNDS}, the same x values on both
+sides. libtracer is built from source at `-O3`; Zenoh is the upstream prebuilt zenoh-c
+release that `cpp/bench/fetch_zenoh.sh` downloads. What the two arms hold equal is in the
+[methodology](methodology.md); every banked pass is on the [history page](performance-history.md).
+
+{timed("zenoh compare", zenoh_compare_block)}
+
+## Across cores: the codec roundtrip
+
+Decode then re-encode of the same v1 vectors in each native core.
+
+{timed("codec block", codec_block)}
+
+## Conformance
+
+Every native core must agree byte for byte on the v1 vectors.
+
+{summary}
+
+## Tests
+
+{timed("tests block", tests_block)}
+"""
+
+
+def history_page(history: dict | None, local: dict | None) -> tuple[str, dict[str, str]]:
+    """@brief performance-history.md: the explorer; each section fetches its own data."""
+    blocks, reason, files = timed("history charts", history_sections, history, local)
+    charts = (blocks, reason, files)
+    zenoh, zfiles = timed("zenoh history", zenoh_history_block, local)
+    page = f"""\
+# Performance history
+
+```{{note}}
+The explorer behind the [results page](performance.md): every chart family over every
+recorded `main` commit, from both stores. Each section's data is fetched when it scrolls
+into view. How the numbers are taken is the [methodology](methodology.md).
 
 {provenance()}
 ```
 
 {how_to_read()}
 
-{head("metrics")}
+## Recent steps on bench-local
 
-{mprose(M, "The metric taxonomy")}
-
-{head("gates")}
-
-{mprose(M, "What actually stops a regression")}
-
-### Recent steps on bench-local
-
-{step_detect.page_block(history_local)}
-
-{head("ledger")}
-
-{LEDGER_INTRO}
-
-{timed("ledger", ledger_block, history_local)}
-
-{charts_for(charts, "ledger")}
-
-{head("noise")}
-
-{mprose(M, "Reading the numbers (noise & variance)")}
+{step_detect.page_block(local)}
 
 {head("surfaces")}
 
-{mprose(M, "The measurement surfaces")}
-
 Every harness in [`cpp/bench/`](https://github.com/avatarsd-llc/libtracer/tree/main/cpp/bench),
-including the ones whose results are not charted here — each one drives something specific
+including the ones whose results are not charted — each one drives something specific
 and reports it in its own units:
 
 {instruments_table()}
 
 {unpublished_note()}
 
-{head("conformance")}
+{head("ledger")}
 
-{mprose(M, "1 · Cross-core conformance (correctness, not speed)", keep_heading=True)}
+{LEDGER_INTRO}
 
-Live driver summary:
+{timed("ledger", ledger_block, local)}
 
-{summary}
+{charts_for(charts, "ledger")}
 
 {head("dispatch")}
-
-{mprose(M, "2 · In-process latency & throughput (the dispatch thesis)", keep_heading=True)}
 
 {instruments_table("dispatch")}
 
 {charts_for(charts, "dispatch")}
 
 {head("routing")}
-
-{mprose(M, "3b · Routing & delivery (the network plane, per frame)", keep_heading=True)}
 
 {instruments_table("routing")}
 
@@ -1510,8 +1454,6 @@ Live driver summary:
 
 {head("memory")}
 
-{mprose(M, "3 · Memory footprint (allocations counted, not sampled)", keep_heading=True)}
-
 {instruments_table("memory")}
 
 Eight armed windows feed the store, each counted around exactly one operation:
@@ -1519,63 +1461,48 @@ Eight armed windows feed the store, each counted around exactly one operation:
 {timed("probes", probes_table)}
 
 Every probe reports two independent quantities and **both ratchet**: `bytes=`, the live
-usable-size balance, and `allocs=`, the number of heap blocks. They ratchet on different
-terms because they are different kinds of number — bytes carry a 2 % tolerance since an
-allocator size-class flip is not a regression, block counts carry none.
+usable-size balance, and `allocs=`, the number of heap blocks. Bytes carry a 2 % tolerance
+since an allocator size-class flip is not a regression; block counts carry none.
 
 {charts_for(charts, "memory")}
 
-```{{note}}
-**Allocation churn is not resident footprint, and this page charts both — separately.**
-Resident bytes are what a live object *holds*; the heap-footprint series are the transient
-churn of one operation; the timed rows are what it costs to get a block and give it back.
-Neither number bounds the other: a release can take per-frame allocations to zero and move
-resident bytes almost not at all. Churn also costs more on the target than these host
-figures show — glibc's tcache serves a hot same-size malloc/free in tens of nanoseconds,
-an MCU allocator in hundreds — so a host reading of churn is a *lower* bound.
-```
+{head("zenoh")}
 
-{compare_intro()}
+{zenoh}
 
-{mprose(M, "4 · libtracer vs Zenoh (absolute, best of 3 rounds, same runner)")}
+{head("conformance")}
 
-### Designated model boundaries
+{instruments_table("conformance")}
 
-{mprose(M, "Designated model boundaries")}
-
-### Fairness in the comparison
-
-{mprose(M, "Fairness in the Zenoh comparison")}
-
-{timed("zenoh compare", zenoh_compare_block, history_local)}
+The live driver summary is on the [results page](performance.md).
 
 {head("codec")}
 
-{mprose(M, "5 · Cross-core codec (like-for-like across implementations)", keep_heading=True)}
-
 {instruments_table("codec")}
 
-{timed("codec block", codec_block)}
-
-{head("tests")}
-
-{timed("tests block", tests_block)}
-
-{head("repro")}
-
-{mprose(M, "Reproducing locally")}
+The numbers are on the [results page](performance.md).
 
 {raw_data()}
 
-### Provenance & auditability
-
-{mprose(M, "Provenance & auditability")}
-
-{assets}
+{render_history.assets_block()}
 """
-    check_heading_depth(page)
-    OUT.write_text(page)
-    print(f"wrote {OUT} ({'conformance PASS' if passed else 'conformance check ran'})")
+    return page, {**files, **zfiles}
+
+
+def main() -> int:
+    check_registry()
+    summary, passed = timed("cross-core driver", cross_core_block)
+    history = _load_history()
+    history_local = _load_history("dev/bench-local/data.js")
+    results = results_page(summary, history_local)
+    hist, files = history_page(history, history_local)
+    for page in (results, hist):
+        check_heading_depth(page)
+    OUT.write_text(results)
+    OUT_HISTORY.write_text(hist)
+    write_data(files)
+    print(f"wrote {OUT}, {OUT_HISTORY} and {len(files)} data files under {DATA_DIR} "
+          f"({'conformance PASS' if passed else 'conformance check ran'})")
     return 0
 
 

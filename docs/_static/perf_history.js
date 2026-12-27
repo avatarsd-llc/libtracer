@@ -2,8 +2,8 @@
 // SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
 //
 // Draws the UNIFIED per-family benchmark-history charts on the Performance page.
-// Data (emitted by cpp/bench/render_history.py at docs-build time) comes from the
-// <script type="application/json" id="ph-data"> block. One chart per FAMILY,
+// Data (emitted by cpp/bench/render_history.py at docs-build time) is fetched from the
+// JSON files each block's <script class="ph-data" data-src=...> names. One chart per FAMILY,
 // every series of the family on shared axes — and for families whose series
 // differ by a NUMERIC parameter (fan-out, payload, topics, fold width, threads)
 // the same three-axis data (commit x parameter x value) is viewable four ways:
@@ -1140,6 +1140,31 @@
     try { localStorage.setItem(SRC_KEY, src); } catch (e) { /* preference is optional */ }
   }
 
+  /** @brief A JSON file, fetched once per page however many blocks name it. */
+  var fetched = {};
+  function getJSON(url) {
+    if (!fetched[url]) {
+      fetched[url] = fetch(url).then(function (r) { return r.ok ? r.json() : null; })
+        .catch(function () { return null; });
+    }
+    return fetched[url];
+  }
+  /** @brief One block's payload for one store, or null when the build had none (#3426).
+   *
+   * The page carries no data: each block names its section's file (`data-src`) and the
+   * store's commit metadata (`data-suites`), which every section of that store shares and
+   * the page therefore fetches once.
+   */
+  function payload(el) {
+    if (!el || !el.dataset.src) return Promise.resolve(null);
+    return Promise.all([getJSON(el.dataset.src),
+                        el.dataset.suites ? getJSON(el.dataset.suites) : null])
+      .then(function (a) {
+        if (a[0] && a[1]) a[0].suites = a[1];
+        return a[0];
+      });
+  }
+
   /** @brief Draw one chart block from the selected store, or say why it is empty.
    *
    * An absent family is reported in words rather than as a bare empty grid: the
@@ -1150,59 +1175,73 @@
   function renderRoot(root, src) {
     var host = root.querySelector(".ph-charts");
     if (!host) return;
-    var D = src === "local" ? root._phLocal : root._phHosted;
-    host.innerHTML = "";
-    var note = root.querySelector(".ph-count");
-    if (!D || !D.charts || !D.charts.length) {
-      host.innerHTML = '<p class="ph-empty">No '
-        + (src === "local" ? "bench-local" : "GitHub-hosted")
-        + " series for this chapter yet — the store carries no chartable family here."
-        + " Switch source above to see the other store.</p>";
-      if (note) note.textContent = "0 family charts · 0 series";
+    host.innerHTML = '<p class="ph-empty">Loading…</p>';
+    payload(root.querySelector(src === "local" ? "script.ph-data-local" : "script.ph-data"))
+      .then(function (D) {
+        if (root._phSrc !== src) return;  // the reader switched again while this loaded
+        host.innerHTML = "";
+        var note = root.querySelector(".ph-count");
+        if (!D || !D.charts || !D.charts.length) {
+          host.innerHTML = '<p class="ph-empty">No '
+            + (src === "local" ? "bench-local" : "GitHub-hosted")
+            + " series for this chapter yet — the store carries no chartable family here."
+            + " Switch source above to see the other store.</p>";
+          if (note) note.textContent = "0 family charts · 0 series";
+          return;
+        }
+        if (note) {
+          var nser = 0;
+          D.charts.forEach(function (c) {
+            (c.metrics || [{ series: c.series }]).forEach(function (v) { nser += v.series.length; });
+          });
+          note.textContent = D.charts.length + " family charts · " + nser + " series";
+        }
+        draw(D, host);
+      });
+  }
+
+  var current = "local";
+  /** @brief Draw a block once it nears the viewport, from the store selected then. */
+  function show(root) {
+    if (root.classList.contains("ph-sourced")) {
+      root._phSrc = current;
+      renderRoot(root, current);
       return;
     }
-    if (note) {
-      var nser = 0;
-      D.charts.forEach(function (c) {
-        (c.metrics || [{ series: c.series }]).forEach(function (v) { nser += v.series.length; });
-      });
-      note.textContent = D.charts.length + " family charts · " + nser + " series";
-    }
-    draw(D, host);
+    var host = root.querySelector(".ph-charts");
+    payload(root.querySelector("script.ph-data")).then(function (D) {
+      if (D && host) draw(D, host);
+    });
   }
 
   /** @brief Switch every chart block on the page to one store, remembering it if asked.
    *
    * The selector is GLOBAL even though the markup repeats it per chapter: a page whose
    * chapters could sit on different stores would put two incomparable instruments under
-   * one set of conclusions. Every block re-renders and every button row restates the
-   * same answer. `remember` is set only for a reader's click: persisting the boot-time
-   * default would pin every visitor to whatever the default was on their first visit.
+   * one set of conclusions. Every button row restates the same answer, and every block
+   * already on screen re-renders; the rest draw from the new store when they arrive.
+   * `remember` is set only for a reader's click: persisting the boot-time default would
+   * pin every visitor to whatever the default was on their first visit.
    */
   function setSource(src, remember) {
     if (remember) writeSource(src);
+    current = src;
     document.querySelectorAll(".ph-hist.ph-sourced").forEach(function (root) {
       root.querySelectorAll(".ph-srcbtn").forEach(function (b) {
         b.classList.toggle("on", b.dataset.src === src);
         b.setAttribute("aria-pressed", b.dataset.src === src ? "true" : "false");
       });
-      renderRoot(root, src);
+      if (root._phShown) {
+        root._phSrc = src;
+        renderRoot(root, src);
+      }
     });
   }
 
   function boot() {
-    document.querySelectorAll(".ph-hist").forEach(function (root) {
-      var el = root.querySelector("script.ph-data"), host = root.querySelector(".ph-charts");
-      if (!el || !host) return;
-      var D;
-      try { D = JSON.parse(el.textContent); } catch (e) { return; }
-      // A block with no source selector (the comparison charts emit the same root shape)
-      // is drawn exactly as before — one payload, no switching.
-      if (!root.classList.contains("ph-sourced")) { draw(D, host); return; }
-      var lel = root.querySelector("script.ph-data-local"), L = null;
-      try { L = lel ? JSON.parse(lel.textContent) : null; } catch (e) { L = null; }
-      root._phHosted = D;
-      root._phLocal = L;
+    var roots = document.querySelectorAll(".ph-hist");
+    var sourced = document.querySelectorAll(".ph-hist.ph-sourced");
+    sourced.forEach(function (root) {
       root.querySelectorAll(".ph-srcbtn").forEach(function (b) {
         b.addEventListener("click", function () {
           if (b.disabled) return;
@@ -1210,19 +1249,25 @@
         });
       });
     });
-    var roots = document.querySelectorAll(".ph-hist.ph-sourced");
-    if (!roots.length) return;
     var src = readSource();
-    // The bench-local default is honoured only if the build actually embedded that store
-    // (a fork or an offline build has none); otherwise the page opens on hosted.
-    if (src === "local" && !Array.prototype.some.call(roots, function (r) { return !!r._phLocal; })) {
-      src = "hosted";
-    }
+    // The bench-local default is honoured only if the build had that store (a fork or an
+    // offline build has none); otherwise the page opens on hosted.
+    if (src === "local" && !document.querySelector("script.ph-data-local[data-src]")) src = "hosted";
     setSource(src, false);
+    // Each section's file is fetched when its block nears the viewport, not at load.
+    var io = "IntersectionObserver" in window ? new IntersectionObserver(function (es) {
+      es.forEach(function (e) {
+        if (!e.isIntersecting || e.target._phShown) return;
+        e.target._phShown = true;
+        io.unobserve(e.target);
+        show(e.target);
+      });
+    }, { rootMargin: "800px 0px" }) : null;
+    roots.forEach(function (root) {
+      if (io) io.observe(root);
+      else { root._phShown = true; show(root); }
+    });
   }
-  // This script is inlined into the LAST chapter block, so every host div is
-  // already parsed by the time it runs; the readyState guard covers the case
-  // where a future change moves it earlier.
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot);
   else boot();
 })();

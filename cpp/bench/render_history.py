@@ -1149,7 +1149,13 @@ def _source_selector(local_ok: bool, why: str) -> str:
         '</div>')
 
 
-def html_blocks(data: dict, local: dict | None = None) -> dict[str, str]:
+# Where the history page finds the files `html_blocks` writes: `docs/_static/perf/`, which
+# Sphinx copies to `_static/perf/`, one directory above the page (`docs/`).
+DATA_URL = "../_static/perf/"
+
+
+def html_blocks(data: dict, local: dict | None = None
+                ) -> tuple[dict[str, str], dict[str, str]]:
     """@brief One MyST raw-html chart block per SECTION, keyed by section name.
 
     The page places each block under the chapter it belongs to, so a chart sits
@@ -1176,10 +1182,12 @@ def html_blocks(data: dict, local: dict | None = None) -> dict[str, str]:
     store are all documented-normal conditions, so that is not a corner.
 
     `local` is the bench-local store (one pinned self-hosted CPU) — the DEFAULT view and
-    the only same-pass one, so it alone is built with the ratio view (#1769). Both payloads
-    are embedded in every block and the page's source selector switches between them
-    client-side, because the alternative \u2014 refetching on switch \u2014 would need a network
-    call from a page whose whole design is to be self-contained. Both are built through
+    the only same-pass one, so it alone is built with the ratio view (#1769). Neither
+    payload is embedded (#3426): inlined, the stores made the page 34 MB and drew nothing
+    until all of it had parsed. Returns (blocks, files): each block names its section's
+    file per store, and `files` maps a file name under `DATA_URL` to its JSON text. The
+    commit metadata (shas, subjects, releases, markers) is one file per store, shared by
+    every section, instead of a copy in each. Both are built through
     the same `build()` with a SHARED color map, so switching store keeps every legend
     color put. A section the second store has no chart for still gets an (empty) payload,
     so the selector can say "no bench-local data for this chapter yet" instead of drawing
@@ -1198,7 +1206,7 @@ def html_blocks(data: dict, local: dict | None = None) -> dict[str, str]:
     lpayload = build(local, colors, same_pass=True, steps=True) if local else None
     payload = build(data, colors, same_pass=False) if data else {"suites": {}, "charts": []}
     if not payload["charts"] and not (lpayload and lpayload["charts"]):
-        return {}
+        return {}, {}
     for built, store in ((payload, data), (lpayload, local)):
         if built and store:
             stamp_dates(built, store)
@@ -1207,19 +1215,26 @@ def html_blocks(data: dict, local: dict | None = None) -> dict[str, str]:
     sections = list(dict.fromkeys([c["section"] for c in (lpayload or {"charts": []})["charts"]]
                                   + [c["section"] for c in payload["charts"]]))
     out: dict[str, str] = {}
-    for n, sec in enumerate(sections):
+    files: dict[str, str] = {}
+
+    def put(name: str, obj) -> str:
+        files[name] = json.dumps(obj, separators=(",", ":"))
+        return DATA_URL + name
+
+    hsuites = put("suites-hosted.json", payload["suites"])
+    lsuites = put("suites-local.json", lpayload["suites"]) if lpayload else ""
+    for sec in sections:
         charts = [c for c in payload["charts"] if c["section"] == sec]
-        blob = json.dumps({"suites": payload["suites"], "charts": charts},
-                          separators=(",", ":"))
+        hattr = f' data-src="{put(f"{sec}-hosted.json", {"charts": charts})}" data-suites="{hsuites}"'
         if lpayload is None:
-            lblob = "null"
+            lattr = ""
         else:
             lcharts = [c for c in lpayload["charts"] if c["section"] == sec]
             # `bands` turns on the trailing-window noise band (#1848), on this payload only:
             # every bench-local point shares one host, so a band there is the row's own
             # noise. On the hosted store it would mostly measure the runner mix.
-            lblob = json.dumps({"suites": lpayload["suites"], "charts": lcharts, "bands": True},
-                               separators=(",", ":"))
+            lsrc = put(f"{sec}-local.json", {"charts": lcharts, "bands": True})
+            lattr = f' data-src="{lsrc}" data-suites="{lsuites}"'
         # Count every metric variant, not just the active one: the card carries all
         # four, and reporting only the default understates the block by ~4x. The count
         # describes the store the page opens on — bench-local when it was embedded.
@@ -1237,11 +1252,11 @@ def html_blocks(data: dict, local: dict | None = None) -> dict[str, str]:
   following recorded commit) \u00b7 \U0001f527 dotted verticals mark commits where the BENCH
   changed \u2014 points either side of one are not comparable. Each card carries every METRIC that point\n  recorded \u2014 <b>p50</b> / <b>p99</b> / <b>ns per delivery</b> / <b>throughput</b> \u2014 pick one under the title. Families with a numeric parameter\n  axis also offer <b>trend</b> / <b>sweep</b> / <b>heatmap</b> / <b>3D</b> views \u2014 same data,\n  three axes (commit \u00d7 parameter \u00d7 value), over a selectable <b>commit range</b>. The paired\n  libtracer-vs-Zenoh cards add a <b>ratio</b> toggle on <b>bench-local</b>: both engines run in the\n  same pass on one pinned CPU, so their per-commit quotient cancels runner speed and is the\n  comparison to read across a long history. The hosted store keeps the best runner per series,\n  so its two arms need not share a pass and its cards carry no ratio. On <b>bench-local</b>, a\n  <b>\u25b2</b> / <b>\u25bc</b> on a trend line marks a sustained <b>step</b> (the row moved past its own\n  noise threshold and held for {step_detect.HOLD_POINTS} points), at the first commit that measured the new level.\n  Also on <b>bench-local</b>, a trend line carries a <b>noise band</b>: over each series' last N recorded points\n  (default {BAND_N}, picked per card) the p10\u2013p90 is shaded and min/max drawn faint, and the legend and\n  tooltip give the window's coefficient of variation, so a dip can be read against the row's own\n  noise. A series with fewer than N points gets no band.\n  Hover any chart for exact per-commit values.</p>
   <div class="ph-grid ph-charts"></div>
-  <script type="application/json" class="ph-data">{blob}</script>
-  <script type="application/json" class="ph-data-local">{lblob}</script>
+  <script type="application/json" class="ph-data"{hattr}></script>
+  <script type="application/json" class="ph-data-local"{lattr}></script>
 </div>
 :::"""
-    return out
+    return out, files
 
 
 def assets_block() -> str:

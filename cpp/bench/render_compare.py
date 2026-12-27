@@ -575,7 +575,8 @@ def _net_notes_html(net_notes: list[str]) -> str:
             f"<ul>{items}</ul></div>")
 
 
-def html_block(rows: list[dict], provenance: str, hist: dict | None = None) -> str:
+def html_block(rows: list[dict], provenance: str, hist: dict | None = None
+               ) -> tuple[str, dict[str, str]]:
     """@brief The comparison charts, in the page's ONE chart idiom.
 
     `hist` (@ref history over the bench-local store) adds the history picker to every
@@ -586,13 +587,18 @@ def html_block(rows: list[dict], provenance: str, hist: dict | None = None) -> s
     up with no special case and the charts look and behave identically to every other
     chart on the page — same axes, same legend, same colors, same formatters.
 
+    Returns (block, files): the payload is not embedded (#3426) but written as
+    `compare.json` beside the history store files, which the block names.
+
     The CSS and JS are NOT inlined here: the history sections above this one already
     inlined both, and `perf_history.js` defers its bootstrap to `DOMContentLoaded`, so a
     root emitted after the script tag is still drawn. That is the whole benefit of there
     being one engine — this block is data, not machinery.
     """
+    import render_history  # the history page's data directory, defined once there
     data = build(rows, hist)
-    payload = json.dumps(data, separators=(",", ":"))
+    files = {"compare.json": json.dumps(data, separators=(",", ":"))}
+    src = render_history.DATA_URL + "compare.json"
     picker = ("" if "hist" not in data else
               '\n  <p class="ph-note">The in-process sweeps carry a <b>history picker</b> over the '
               "<b>bench-local</b> store: each banked commit is one pass on one pinned CPU with both "
@@ -618,26 +624,26 @@ def html_block(rows: list[dict], provenance: str, hist: dict | None = None) -> s
   {_net_notes_html(data.get("net_notes", []))}
   {_tail_note_html(rows)}
   <p class="ph-prov">{provenance}</p>
-  <script type="application/json" class="ph-data">{payload}</script>
+  <script type="application/json" class="ph-data" data-src="{src}"></script>
 </div>
-:::"""
+:::""", files
 
 
 def standalone_html(rows: list[dict], provenance: str) -> str:
-    """A self-contained HTML page for offline local preview — the same charts the docs
-    render, viewable without a Sphinx build. Unlike the docs block this one MUST carry
-    the assets, since there is no history section above it to have inlined them.
-    See cpp/bench/grid.sh."""
-    static = pathlib.Path(__file__).resolve().parents[2] / "docs" / "_static"
-    css = (static / "perf_history.css").read_text()
-    js = (static / "perf_history.js").read_text()
-    inner = html_block(rows, provenance).split("\n", 1)[1].rsplit(":::", 1)[0]
+    """A self-contained HTML page for offline local preview (cpp/bench/grid.sh): the
+    comparison rows the results page draws, static SVG with the results stylesheet, so it
+    opens from a file with no script and no fetch."""
+    import render_results
+    css = (pathlib.Path(__file__).resolve().parents[2] / "docs" / "_static"
+           / "perf_results.css").read_text()
+    inner = re.sub(r":::\{raw\} html\n(.*?)\n:::", r"\1", render_results.compare_section(rows),
+                   flags=re.S)
     return (f"<!doctype html><html><head><meta charset='utf-8'>"
             f"<title>libtracer vs Zenoh</title><style>{css}</style>"
             f"<style>:root{{color-scheme:light dark}}"
             f"body{{margin:2rem;max-width:1100px;font-family:system-ui,sans-serif}}</style>"
             f"</head><body><h1>libtracer vs Zenoh — absolute</h1>{inner}"
-            f"<script>{js}</script></body></html>")
+            f"<p>{provenance}</p></body></html>")
 
 
 def markdown_table(rows: list[dict]) -> str:
@@ -653,8 +659,8 @@ def markdown_table(rows: list[dict]) -> str:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--html", action="store_true", help="emit the MyST raw-html chart block")
-    ap.add_argument("--standalone", action="store_true", help="emit a self-contained HTML preview page")
+    ap.add_argument("--standalone", action="store_true",
+                    help="emit a self-contained HTML preview page (the default)")
     ap.add_argument("--md", action="store_true", help="emit a markdown absolute-number table")
     ap.add_argument("--prov", default="", help="provenance line for the html block")
     args = ap.parse_args()
@@ -664,10 +670,8 @@ def main() -> int:
     prov = args.prov or "local build — not a CI deploy"
     if args.md:
         print(markdown_table(rows))
-    elif args.standalone:
-        print(standalone_html(rows, prov))
     else:
-        print(html_block(rows, prov))
+        print(standalone_html(rows, prov))
     return 0
 
 

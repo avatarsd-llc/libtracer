@@ -1,17 +1,8 @@
 # Test & benchmark methodology
 
-> **This file is not a published page.** Its sections are spliced into the
-> generated [Performance & conformance](performance.md) page by
-> `cpp/bench/gen_results_page.py`, each next to the results it explains — the method
-> for a surface belongs beside that surface's numbers, not one click away. It
-> lives here as ordinary Markdown so it stays editable and reviewable as a diff
-> rather than as a string inside a generator.
->
-> Two consequences for editing it. **Section headings are the splice keys**: the
-> generator looks them up by name and *fails the docs build* if one goes missing,
-> so rename a heading only together with `cpp/bench/gen_results_page.py`. And the
-> `##`/`###` levels here land unchanged under the generated page's chapters, so
-> they must stay as they are.
+> How the numbers on the [results page](performance.md) and the
+> [history page](performance-history.md) are taken. Both pages link here rather than
+> repeat it.
 >
 > It describes the experiment behind each chart, never the chart.
 
@@ -41,7 +32,8 @@ Two ideas run through everything below:
 
 Every number belongs to exactly one of these. They are deliberately kept separate
 so a value is never silently compared against an incomparable one. Which surface a
-harness serves, and which chapter it lands in, is the table at the top of this page —
+harness serves, and which chapter it lands in, is the surfaces table on the
+[history page](performance-history.md) —
 joined from the instrument registry in `cpp/bench/gen_results_page.py`, so it cannot
 disagree with the benches on disk.
 
@@ -94,7 +86,7 @@ Several named *modes* isolate distinct costs on the same axes:
   in-frame slots (it spills), and `stream-defer` a burst of `assign`s delivered by one
   covering `propagate`; both per cycle, batch-timed.
 - `route-handle-egress-mt1` / `-mt2` / `-mt4` — **retired** with the route handle (see
-  [Retired series](#retired-series)).
+  [Retired series](performance-history.md#retired-series)).
 - `seam-class-c1` / `-c8` / `-c32`, `seam-direct`, `seam-fallback` — the allocation seam's
   two decisions: finding a block's size class among C classes, and a full `bump_source_t`
   falling back to its upstream pool (`seam-direct` is that pool alone).

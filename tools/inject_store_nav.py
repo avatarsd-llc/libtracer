@@ -76,14 +76,7 @@ def banner(which: str) -> str:
         + '<span>|</span>'
         + _link("/dev/bench-local/", "bench-local", which == "local")
         + '<span>|</span>'
-        # The Performance page has no chapter called "history"; the section that
-        # introduces the unified family charts is "Every chart on this page is the same
-        # chart", and its MyST heading anchor is what this points at. A link to a section
-        # that exists beats a link to the name someone expected it to have.
-        + _link("/docs/performance.html#every-chart-on-this-page-is-the-same-chart",
-                "unified family views on performance.html", False)
-        + '<span style="font-size:11.5px">— this page is the raw per-series archive of '
-          'ONE store; the Performance page charts both, grouped into families.</span>'
+X
         "</div>"
     )
 

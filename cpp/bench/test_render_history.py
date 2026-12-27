@@ -45,6 +45,29 @@ def _store() -> dict:
         for c in ("a", "b")]}}
 
 
+def _section(data: dict, local: dict | None, sec: str = "dispatch"
+             ) -> tuple[str, dict | None, dict | None]:
+    """@brief A section's block and the two payloads its page would fetch (#3426).
+
+    Each payload is the section's file with its store's commit metadata merged in, as
+    `perf_history.js`'s `payload()` assembles it.
+    """
+    blocks, files = rh.html_blocks(data, local)
+    block = blocks[sec]
+
+    def fetch(cls: str) -> dict | None:
+        tag = re.search(rf'<script type="application/json" class="{cls}"([^>]*)></script>', block)
+        src = re.search(r'data-src="([^"]+)"', tag.group(1))
+        if not src:
+            return None
+        out = json.loads(files[src.group(1).removeprefix(rh.DATA_URL)])
+        suites = re.search(r'data-suites="([^"]+)"', tag.group(1)).group(1)
+        out["suites"] = json.loads(files[suites.removeprefix(rh.DATA_URL)])
+        return out
+
+    return block, fetch("ph-data"), fetch("ph-data-local")
+
+
 class _NoGit(unittest.TestCase):
     """@brief Stubs the git-backed annotations so the tests depend on the store alone."""
 
@@ -75,12 +98,28 @@ class RatioIsSamePassOnly(_NoGit):
         self.assertEqual(len(chart["series"]), 2 * len(SIZES))
 
     def test_html_blocks_build_hosted_without_ratio(self):
-        blocks = rh.html_blocks(_store(), _store())
-        block = blocks["dispatch"]
-        hosted = json.loads(re.search(r'class="ph-data">(.*?)</script>', block).group(1))
-        local = json.loads(re.search(r'class="ph-data-local">(.*?)</script>', block).group(1))
+        _, hosted, local = _section(_store(), _store())
         self.assertFalse(any("ratio" in c for c in hosted["charts"]))
         self.assertTrue(any("ratio" in c for c in local["charts"]))
+
+
+class NoInlinedStore(_NoGit):
+    """@brief The history page carries no data; commit metadata is one file per store (#3426)."""
+
+    def test_blocks_embed_no_payload(self):
+        blocks, files = rh.html_blocks(_store(), _store())
+        for block in blocks.values():
+            self.assertIsNone(re.search(r'class="ph-data(-local)?"[^>]*>[^<]', block))
+        self.assertIn("suites-local.json", files)
+        self.assertIn("suites-hosted.json", files)
+        for name, text in files.items():
+            if not name.startswith("suites-"):
+                self.assertNotIn("suites", json.loads(text))
+
+    def test_the_page_script_fetches(self):
+        js = JS.read_text()
+        self.assertIn("fetch(url)", js)
+        self.assertNotIn("JSON.parse(el.textContent)", js)
 
 
 class BenchLocalIsTheDefault(_NoGit):
@@ -91,13 +130,14 @@ class BenchLocalIsTheDefault(_NoGit):
                           r'[^>]*>([^<]*)</button>', block)
 
     def test_local_button_is_first_and_selected(self):
-        block = rh.html_blocks(_store(), _store())["dispatch"]
+        block = _section(_store(), _store())[0]
         btns = self._buttons(block)
         self.assertEqual([(b[0], b[1]) for b in btns], [(" on", "local"), ("", "hosted")])
         self.assertIn("portability envelope", btns[1][2])
 
     def test_hosted_is_selected_when_local_is_unreachable(self):
-        block = rh.html_blocks(_store(), None)["dispatch"]
+        block, _, local = _section(_store(), None)
+        self.assertIsNone(local)
         self.assertIn('data-src="local" disabled', block)
         self.assertEqual([(b[0], b[1]) for b in self._buttons(block)],
                          [("", "local"), (" on", "hosted")])
@@ -131,9 +171,7 @@ class OneCommitAxisPerStore(_NoGit):
         return {"entries": {"hosted latency": lat, "hosted throughput": thr}}
 
     def _payloads(self) -> list[dict]:
-        block = rh.html_blocks(self._drifted(), self._drifted())["dispatch"]
-        return [json.loads(re.search(rf'class="{cls}">(.*?)</script>', block).group(1))
-                for cls in ("ph-data", "ph-data-local")]
+        return list(_section(self._drifted(), self._drifted())[1:])
 
     def test_every_suite_shares_the_axis(self):
         for payload in self._payloads():
@@ -446,9 +484,7 @@ class NoiseBand(_NoGit):
         self.assertEqual(band[0][3:5], [1.0, 5.0])
 
     def test_bands_are_bench_local_only(self):
-        block = rh.html_blocks(_store(), _store())["dispatch"]
-        hosted = json.loads(re.search(r'class="ph-data">(.*?)</script>', block).group(1))
-        local = json.loads(re.search(r'class="ph-data-local">(.*?)</script>', block).group(1))
+        _, hosted, local = _section(_store(), _store())
         self.assertTrue(local.get("bands"))
         self.assertNotIn("bands", hosted)
 
