@@ -206,6 +206,7 @@ budget. The [MCU page](start-here-mcu.md#what-it-costs) shows the newest measure
 | Extend or embed the C++ core in a host application | [C++ API reference](modules/index.md), then [Reference 10 — module catalog](reference/10-module-catalog.md) | The module pages pair a usage narrative with declarations rendered from the headers; the catalog says which module pairs with which, and what is required versus optional. |
 | Know what one word means | [CONTEXT.md](../CONTEXT.md) | The canonical glossary, and the vocabulary of record: where it and another page disagree, the other page is brought into line with it. |
 | Understand why a design looks the way it does | [ADRs](https://github.com/avatarsd-llc/libtracer/tree/main/docs/adr/) and [RFCs](https://github.com/avatarsd-llc/libtracer/tree/main/docs/spec/rfcs/) in the repository | Rationale and change proposals are contributor instruments and are deliberately not published on this site ([spec index](spec/index.md) §how the specification is layered). |
+| See what is coming | [Roadmap](roadmap.md) | One line per tracked issue, by branch of work: what is in the release in flight, the next one, and later. |
 | Measure the reference implementation's own cost | [Design notes](design/README.md) | Explicitly not the standard: the measured cost of the C++23 implementation's choices, and how cost measurement goes wrong here. |
 
 ---
