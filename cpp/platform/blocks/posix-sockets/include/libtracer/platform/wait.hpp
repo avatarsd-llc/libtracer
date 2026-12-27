@@ -28,9 +28,10 @@
  * pass never waits, as nothing runs beside the application's loop |
  *
  * The two socket adapters run one conformance suite (`wait_module_test`); the lwip-raw adapter,
- * on one executor, runs its block's own suites on lwIP's Unix port built `NO_SYS` 1. On lwIP the callback runs in lwIP's
- * context and only marks the socket and rings the driver: lwIP has already queued the packet
- * buffer on the socket, and graph code runs on the driver, never in the tcpip task.
+ * on one executor, runs its block's own suites on lwIP's Unix port built `NO_SYS` 1. On lwIP's
+ * sockets the callback runs in lwIP's context and only marks the socket and rings the driver:
+ * lwIP has already queued the packet buffer on the socket, and graph code runs on the driver,
+ * never in the tcpip task.
  *
  * **Who drives it.** The application, from the thread or task it chooses, by calling
  * @ref tr::net::wait_module_t::run, and a link given that module through its config's `wait`
