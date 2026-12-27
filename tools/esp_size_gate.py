@@ -234,7 +234,11 @@ TRANSPORT_ROWS = (
     # dead with the policy off), which slot_server_t::send_one and egress_t::send pass on;
     # passing it by const reference or pointer instead spilled it to the stack (+32 B here and
     # +32 B on the WebSocket client's rx stack rows). Static RAM unchanged.
-    ("socket endpoint (shared by UDP and TCP)", ("posix_endpoint", "socket_send_lwip"), 11479,
+    # 11,479 -> 11,743 B (+264, #3396): the livelock fix. A flush that finds the writer role held
+    # leaves write interest to the holder (egress_t::waiter_arms, 166 B out of line), and the
+    # liveness check's condemn_held takes the link's arm. Host perf flat, stack flat; static
+    # RAM unchanged.
+    ("socket endpoint (shared by UDP and TCP)", ("posix_endpoint", "socket_send_lwip"), 11743,
      None),
     ("CAN (transport_can + TWAI link)", ("transport_can", "twai_link", "socketcan_link_stub"),
      None, "compiled, not linked: full_node creates no CAN connection, so --gc-sections drops it"),
@@ -394,7 +398,10 @@ FOOTPRINT_PINS = {
     # 20,931 -> 20,955 B (+24, #3353): the direct write takes the send's frame builder (by-value,
     # dead with the policy off), in the WebSocket links' sends and replies; by const reference
     # or pointer it spilled to the stack instead. Static RAM unchanged.
-    "WebSocket (server + client link)": 20955,
+    # 20,955 -> 20,975 B (+20, #3396): the livelock fix; the server's flush and settle hand
+    # write interest to the writer role's holder. Host perf flat, stack flat; static RAM
+    # unchanged.
+    "WebSocket (server + client link)": 20975,
 }
 
 
