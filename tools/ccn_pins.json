@@ -73,7 +73,7 @@
         18
       ],
       "file": "cpp/core/src/fwd_router.cpp",
-      "note": "17: the rope receiver's one-link host test (#2342) keeps the rope tier's frame off the single-piece receive stack (owning 7,664 / one-piece 6,400 B on esp32c6); no branch is deletable, since installing both receivers would move has_rope()-keyed links to the owning tier. Lizard counts the receiver lambdas inside add_child, which is where the test sits. Pinned by maintainer decision (2026-12-26, #2342). 18: the session-down receiver routes a departing connection's epoch to link_gone for that connection only; calling link_gone for every handle would walk the departure index on each flat-server session (#1071)"
+      "note": "17: the rope receiver's one-link host test (#2342) keeps the rope tier's frame off the single-piece receive stack (owning 7,664 / one-piece 6,400 B on esp32c6); no branch is deletable, since installing both receivers would move has_rope()-keyed links to the owning tier. Lizard counts the receiver lambdas inside add_child, which is where the test sits. Pinned by maintainer decision (2026-12-26, #2342). 18: the session-down receiver routes a departing connection's epoch to link_gone for that connection only; calling link_gone for every handle would walk the departure index on each flat-server session (#1071). Pinned by maintainer decision (2026-12-27, #3496)."
     },
     "tr::net::fwd_router_t::route_fwd_forward": {
       "ccn": [

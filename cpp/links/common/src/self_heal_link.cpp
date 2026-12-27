@@ -304,25 +304,17 @@ void self_heal_link_t::stop() {
     // or by the destructor. Shut down with `m_` RELEASED: a socket may report down at once, and
     // its report takes `m_`.
     sock_t* dead = nullptr;
-    std::uint32_t departed = 0;
-    session_down_fn_t down = nullptr;
-    void* down_ctx = nullptr;
     {
         const std::lock_guard l(m_);
         stop_ = true;
-        // The live connection departs here, or one a driver had not reported yet: no driver
-        // runs once `stop_` is set. Never both, as no dial starts while one is owed.
-        departed = inner_ ? inner_->epoch : departed_;
-        departed_ = 0;
-        down = down_fn_;
-        down_ctx = down_ctx_;
+        // No departure is reported from here: the owner removed the link from the router
+        // first, and that removal took every edge and AWAIT of every connection.
         park_locked(std::move(inner_));
         dead = std::exchange(corpses_, nullptr);
         live_gen_ = 0;
         state_ = link_state_t::DORMANT;  // terminal resting value; nothing publishes it
     }
     for (sock_t* s = dead; s != nullptr; s = s->next_corpse) s->link->shut_down();
-    if (departed != 0) down(down_ctx, epoch_handle(departed), {}, 0);
     const std::lock_guard l(m_);
     keep_corpses(dead);
 }
