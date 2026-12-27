@@ -721,7 +721,7 @@ result_t<vertex_handle_t> graph_t::register_vertex_key_span(
         }
         return std::unexpected(status_t::BACKPRESSURE);
     }
-    return vertex_handle_t{node};
+    return handle_of(node);
 }
 
 bool graph_t::declare_schema_catalog(vertex_t* v, std::span<const std::byte> catalog) {
@@ -841,10 +841,11 @@ const graph_t::admission_node_t* graph_t::admission_for(const vertex_t* v) const
 
 result_t<void> graph_t::set_creation_hook(vertex_handle_t parent, creation_hook_t hook) {
     if constexpr (!config_t::kCreationHooks) return std::unexpected(status_t::SCHEMA_NOT_FOUND);
-    vertex_t* const v = parent.get();
     // The unique map lock: `publish` requires it, and it orders the install against a
-    // retirement, which clears the flag under the same hold.
+    // retirement, which clears the flag under the same hold. The handle is checked under it, so
+    // a retire and a new registration cannot slip between the check and the install (#3428).
     const auto lock = lock_map_exclusive();
+    vertex_t* const v = parent.get();
     if (v == nullptr || !v->registered()) return std::unexpected(status_t::NOT_FOUND);
     // Republished into the vertex's own node with only the hook replaced: its filters carry
     // over unchanged when it has any, and a node left by a previous occupant contributes none.
@@ -927,8 +928,8 @@ void graph_t::retire_subtree(vertex_t* v, gone_edges_t& gone) {
 }
 
 std::uint32_t graph_t::retire_generation(vertex_handle_t vh) const noexcept {
-    const vertex_t* const v = vh.get();
-    return v == nullptr ? 0u : v->retire_gen();
+    // The vertex's own stamp, whichever registration the handle names: a diagnostic read.
+    return vh.ptr_->retire_gen();
 }
 
 std::size_t graph_t::vertex_slot_count() const noexcept {
@@ -991,7 +992,7 @@ result_t<vertex_handle_t> graph_t::register_session_anchor(std::string_view id) 
     // element minted against its predecessor.
     if (!node->fill(role_t::STORED_VALUE, handlers_t{}, *tables_))
         return std::unexpected(status_t::BACKPRESSURE);
-    return vertex_handle_t{node};
+    return handle_of(node);
 }
 
 std::optional<vertex_handle_t> graph_t::find_session_anchor(std::string_view id) const {
@@ -1000,7 +1001,7 @@ std::optional<vertex_handle_t> graph_t::find_session_anchor(std::string_view id)
     const std::shared_lock lock(map_mutex_);
     vertex_t* const node = anchor_root()->child_by_record(mem::as_span(rec));
     if (node == nullptr || !node->registered()) return std::nullopt;
-    return vertex_handle_t{node};
+    return handle_of(node);
 }
 
 std::optional<graph_t::session_anchor_route_t> graph_t::session_anchor_route(
@@ -1079,8 +1080,10 @@ std::optional<vertex_slot_t> graph_t::vertex_slot(vertex_handle_t vh) const noex
     // so the one caller that can be told "no" is told cheaply and falls back to canonical.
     // Read INSIDE the hold for the reason above: at the ceiling the difference between the
     // two orderings is an immortal element, not a stale one.
+    // The registration the handle names, still current under the hold (#3428); a saturated
+    // generation is refused by the same test.
     const std::uint32_t gen = v->retire_gen();
-    if (gen == kGenerationSaturated) return std::nullopt;
+    if (!bound_generation_matches(gen, vh.gen())) return std::nullopt;
     // The memo (#1486). Written ONCE at slot assignment under a unique hold on this very
     // lock, never invalidated (slots are immortal — the index is insert-only and
     // pointer-stable, ADR-0057, and a retire re-virginizes in place), so a plain read under
@@ -1138,11 +1141,12 @@ std::optional<vertex_handle_t> graph_t::registered_vertex_at(std::uint32_t index
     vertex_t* const v = vertex_slots_[index];
     if (!v->registered()) return std::nullopt;
     std::atomic_thread_fence(std::memory_order_acquire);  // pairs with `fill`'s release store
-    return vertex_handle_t{v};
+    return handle_of(v);
 }
 
 bool graph_t::allows(vertex_handle_t v, std::string_view caller, acl_right_t right) const {
-    return acl_allows(v.get(), caller, right);
+    vertex_t* const vx = v.get();
+    return vx != nullptr && acl_allows(vx, caller, right);
 }
 
 std::optional<vertex_handle_t> graph_t::deref_vertex_slot(std::uint32_t index,
@@ -1189,14 +1193,16 @@ std::optional<vertex_handle_t> graph_t::deref_vertex_slot(std::uint32_t index,
     if (v->retire_gen() != v_gen) return std::nullopt;
     // Authorization is NOT settled here (§6.2): the caller's op re-evaluates acl_allows at
     // this vertex, for its own right, exactly as the canonical spelling does.
-    return vertex_handle_t{v};
+    return handle_of(v);
 }
 
 result_t<void> graph_t::retire(vertex_handle_t vh, std::size_t reserved) {
     vertex_t* root = vh.get();
-    // The graph root has no parent and is not a retirable vertex.
-    if (root == nullptr || root->parent() == nullptr)
-        return std::unexpected(status_t::INVALID_PATH);
+    // A handle from an earlier registration names one already retired: retiring it again is
+    // the idempotent no-op RFC-0009 §B makes it, and the vertex's new tenant, if any, is not
+    // touched (#3428). The graph root has no parent and is not a retirable vertex.
+    if (root == nullptr) return {};
+    if (root->parent() == nullptr) return std::unexpected(status_t::INVALID_PATH);
 
     // The subtree's keys are exactly the sweep-set entries that start with its root's key (a
     // parent's key is a byte-prefix of every descendant's), so one rendered key is the whole
@@ -1499,16 +1505,16 @@ result_t<vertex_handle_t> graph_t::find_or_create(std::span<const std::byte> key
                                                   function_ref_t<const view::rope_t&()> payload) {
     result_t<vertex_t*> p = find_or_create_ptr(key, caller, payload);
     if (!p) return std::unexpected(p.error());
-    return vertex_handle_t{*p};
+    return handle_of(*p);
 }
 
 result_t<void> graph_t::hide_from_enumeration(vertex_handle_t vh) {
-    vertex_t* v = vh.get();
     // The UNIQUE map lock, the same one `fill` / `mark_unregistered` take: the bit is read by
     // every `:children[]` walk under the SHARED lock, so writing it under the unique lock is
     // what keeps a listing from being gathered half-hidden. It is set once, at mint, on a
-    // control-plane path — nothing here is hot.
+    // control-plane path — nothing here is hot. The handle is checked under it (#3428).
     const auto lock = lock_map_exclusive();
+    vertex_t* const v = vh.get();
     if (v == nullptr || !v->registered()) return std::unexpected(status_t::NOT_FOUND);
     v->mark_enumeration_hidden();
     return {};
@@ -1549,7 +1555,7 @@ result_t<vertex_t*> graph_t::find_or_create_ptr(std::span<const std::byte> key,
             failed = status_t::PERMISSION_DENIED;
         else if ((value = &payload())->total_length() == 0)  // the payload could not be held
             failed = status_t::BACKPRESSURE;
-        else if (const result_t<void> r = hook(vertex_handle_t{parent}, pk, caller, *value); !r)
+        else if (const result_t<void> r = hook(handle_of(parent), pk, caller, *value); !r)
             failed = r.error();
         else if ((parent = find_ptr(pk)) == nullptr)  // the hook said yes and made nothing
             failed = status_t::NOT_FOUND;
@@ -1730,20 +1736,27 @@ bool graph_t::try_build_key(const vertex_t* v, mem::bytes_t& out) noexcept {
 std::optional<vertex_handle_t> graph_t::find(std::span<const std::byte> key) const {
     vertex_t* p = find_ptr(key);
     if (p == nullptr) return std::nullopt;
-    return vertex_handle_t{p};
+    return handle_of(p);
 }
 
-share_hint_t graph_t::share_hint(vertex_handle_t v) const noexcept { return v.get()->share_hint(); }
+share_hint_t graph_t::share_hint(vertex_handle_t v) const noexcept {
+    const vertex_t* const vx = v.get();
+    return vx != nullptr ? vx->share_hint() : share_hint_t::DEFAULT;
+}
 
-retention_t graph_t::retention(vertex_handle_t v) const noexcept { return v.get()->retention(); }
+retention_t graph_t::retention(vertex_handle_t v) const noexcept {
+    const vertex_t* const vx = v.get();
+    return vx != nullptr ? vx->retention() : retention_t::NONE;
+}
 
 result_t<void> graph_t::set_policy(vertex_handle_t v, vertex_policy_t policy) {
-    vertex_t* const vx = v.get();
     // The unique map lock, the hold registration and retirement take (#2669): a vertex no longer
     // registered is a placeholder whose members the next registration at its path names its
     // unset ones with, so a policy landing there would reach that occupant. Refused like the
-    // other owner-side verbs. `apply_policy` runs under this hold at registration too.
+    // other owner-side verbs, and so is a handle from an earlier registration, checked under
+    // the hold (#3428). `apply_policy` runs under this hold at registration too.
     const auto lock = lock_map_exclusive();
+    vertex_t* const vx = v.get();
     if (vx == nullptr || !vx->registered()) return std::unexpected(status_t::NOT_FOUND);
     // Only the members the caller names move (#2239): every other one is named with what the
     // vertex holds, which is legal by construction.
@@ -1766,8 +1779,9 @@ result_t<void> graph_t::set_intent_document(vertex_handle_t v, std::string_view 
     // registered is refused, so a document cannot outlive the retirement that cleared it and
     // reach the next occupant at the address. Refused like `set_policy`.
     const auto lock = lock_map_exclusive();
-    if (v.get() == nullptr || !v.get()->registered()) return std::unexpected(status_t::NOT_FOUND);
-    if (!store_intent_document(v.get(), doc)) return std::unexpected(status_t::BACKPRESSURE);
+    vertex_t* const vx = v.get();
+    if (vx == nullptr || !vx->registered()) return std::unexpected(status_t::NOT_FOUND);
+    if (!store_intent_document(vx, doc)) return std::unexpected(status_t::BACKPRESSURE);
     return {};
 }
 
@@ -1848,14 +1862,16 @@ bool graph_t::apply_policy(vertex_t* vx, role_t role, vertex_policy_t&& policy,
 
 /** @brief Bytes the receiver ring currently holds reserved — the byte bound's observable. */
 result_t<std::size_t> graph_t::ring_reserved_bytes(vertex_handle_t v) const {
-    vertex_t* const vx = v.get();
+    const vertex_t* const vx = v.get();
+    if (vx == nullptr) return std::unexpected(status_t::NOT_FOUND);
     if (vx->role() != role_t::STREAM) return std::unexpected(status_t::SCHEMA_NOT_FOUND);
     return vx->ring_reserved_bytes();
 }
 
 /** @brief The cumulative gap census: how many shed points this receiver's ring has taken. */
 result_t<std::uint64_t> graph_t::stream_gaps(vertex_handle_t v) const {
-    vertex_t* const vx = v.get();
+    const vertex_t* const vx = v.get();
+    if (vx == nullptr) return std::unexpected(status_t::NOT_FOUND);
     if (vx->role() != role_t::STREAM) return std::unexpected(status_t::SCHEMA_NOT_FOUND);
     return vx->ring_gap_count();
 }
@@ -2052,6 +2068,7 @@ result_t<value_ref_t> graph_t::composed_or_backpressure(view::rope_t&& r) const 
 result_t<value_ref_t> graph_t::read(vertex_handle_t vh, std::string_view caller,
                                     mem::block_source_t* walk) const {
     vertex_t* v = vh.get();
+    if (v == nullptr) return std::unexpected(status_t::NOT_FOUND);  // a stale handle (#3428)
     reg_read_t reg;
     if (!acl_allows(v, caller, acl_right_t::READ, reg))
         return std::unexpected(status_t::PERMISSION_DENIED);
@@ -2779,8 +2796,9 @@ namespace {
 
 result_t<void> graph_t::assign(vertex_handle_t vh, view::rope_t value, std::string_view caller) {
     vertex_t* v = vh.get();
-    // Read when assign resolves v, as `write_impl` reads it.
-    const std::uint32_t gen = v->retire_gen();
+    if (v == nullptr) return std::unexpected(status_t::NOT_FOUND);  // a stale handle (#3428)
+    // The registration the handle names (#3428), which every store below is held to.
+    const std::uint32_t gen = vh.gen();
     if (subject_lookup_.installed() &&
         acl_judge(v, caller, acl_right_t::WRITE) != gate_verdict_t::ALLOWED)
         return std::unexpected(status_t::PERMISSION_DENIED);
@@ -3014,8 +3032,10 @@ result_t<void> graph_t::propagate(vertex_handle_t v) {
     // Amendment 2). Descendants are untouched by this: a sweep rooted at a RETAINING ancestor
     // still walks past non-retaining vertices exactly as before — they simply carry no mark,
     // because `assign` no longer admits one.
-    if (!retains(v.get(), v.get()->role())) return std::unexpected(status_t::SCHEMA_NOT_FOUND);
-    propagate_impl(v.get());
+    vertex_t* const vx = v.get();
+    if (vx == nullptr) return std::unexpected(status_t::NOT_FOUND);  // a stale handle (#3428)
+    if (!retains(vx, vx->role())) return std::unexpected(status_t::SCHEMA_NOT_FOUND);
+    propagate_impl(vx);
     return {};
 }
 
@@ -3029,8 +3049,10 @@ result_t<void> graph_t::propagate(vertex_handle_t v, emission_mode_t mode) {
     // The non-retaining refusal is the VERB's, not the emission mode's: a fold rooted at a
     // vertex that retains nothing has the same nothing to fold (RFC-0008 Amendment 2), and
     // refusing it here keeps the two modes answering alike for the same root.
-    if (!retains(v.get(), v.get()->role())) return std::unexpected(status_t::SCHEMA_NOT_FOUND);
-    return propagate_folded_impl(v.get());
+    vertex_t* const vx = v.get();
+    if (vx == nullptr) return std::unexpected(status_t::NOT_FOUND);  // a stale handle (#3428)
+    if (!retains(vx, vx->role())) return std::unexpected(status_t::SCHEMA_NOT_FOUND);
+    return propagate_folded_impl(vx);
 }
 
 void graph_t::propagate_impl(vertex_t* v) {
@@ -3291,7 +3313,9 @@ bool graph_t::apply_delivery_mode(vertex_t* v, delivery_mode_t mode,
  */
 result_t<void> graph_t::write(vertex_handle_t v, view::rope_t value, std::string_view caller,
                               const net::link_kind_t* link) {
-    return write_impl(v.get(), std::move(value), caller, link);
+    vertex_t* const vx = v.get();
+    if (vx == nullptr) return std::unexpected(status_t::NOT_FOUND);  // a stale handle (#3428)
+    return write_impl(vx, std::move(value), caller, link);
 }
 
 result_t<void> graph_t::write(vertex_handle_t vh, const field_path_t& field, view::rope_t value,
@@ -3299,6 +3323,7 @@ result_t<void> graph_t::write(vertex_handle_t vh, const field_path_t& field, vie
                               std::string_view session, link_pair_t session_link,
                               subscriber_entry_t* entry) {
     vertex_t* v = vh.get();
+    if (v == nullptr) return std::unexpected(status_t::NOT_FOUND);  // a stale handle (#3428)
     if (field.empty()) return write_impl(v, std::move(value), caller, link);
     // A field write targets a contiguous control TLV (settings / acl / subscribers);
     // materialize it (single-link: zero copy) before the field surface parses it. A
@@ -3324,13 +3349,14 @@ result_t<void> graph_t::write(vertex_handle_t vh, const field_path_t& field, vie
 result_t<value_ref_t> graph_t::await(vertex_handle_t vh, std::uint64_t now, std::uint64_t deadline,
                                      std::string_view caller) {
     vertex_t* v = vh.get();
+    if (v == nullptr) return std::unexpected(status_t::NOT_FOUND);  // a stale handle (#3428)
     // ARM FIRST (#2655): the arm is where this await begins. Nothing before it reads the
     // vertex, so a write ordered before it is exactly a write before the call, and every write
     // after it unlinks the waiter, the gate below included (the subject seam is application
     // code and may write). Disarmed on every exit, a throwing wait included. The generation is
     // read here too, ahead of the gate: the gate's answer and the value served after the wake
     // then belong to one registration (RFC-0009 §B.6.2).
-    const reg_read_t reg{.gen = v->retire_gen(), .checked = true};
+    const reg_read_t reg{.gen = vh.gen(), .checked = true};
     await_deadline_t d{.owner = this, .deadline = deadline};
     await_waiter_t w{.ctx = &d};
     v->arm_waiter(w, reg.gen);
@@ -3391,6 +3417,7 @@ std::uint64_t graph_t::expire_awaits(std::uint64_t now) noexcept {
 
 result_t<value_ref_t> graph_t::await_value(vertex_handle_t vh, const await_waiter_t& w) const {
     vertex_t* v = vh.get();
+    if (v == nullptr) return std::unexpected(status_t::NOT_FOUND);  // a stale handle (#3428)
     // The registration the await was armed under, re-tested after what is read or run below, as
     // `read` re-tests its own: a waiter stays armed across a retire, and the write that wakes it
     // may belong to a later registration at this address (RFC-0009 §B.6.2). Local awaits too.
@@ -3415,9 +3442,11 @@ result_t<value_ref_t> graph_t::await_value(vertex_handle_t vh, const await_waite
 
 result_t<void> graph_t::arm_await(vertex_handle_t vh, await_waiter_t& w, std::string_view caller) {
     vertex_t* v = vh.get();
-    // Read before the gate, so the gate's answer is never recorded under a later registration.
-    // A vertex that is not registered parks nothing: NOT_FOUND, as `await` answers.
-    const reg_read_t reg{.gen = v->retire_gen(), .checked = true};
+    if (v == nullptr) return std::unexpected(status_t::NOT_FOUND);  // a stale handle (#3428)
+    // The registration the handle names, re-tested before the gate, so the gate's answer is
+    // never recorded under a later registration. A vertex that is not registered parks nothing:
+    // NOT_FOUND, as `await` answers.
+    const reg_read_t reg{.gen = vh.gen(), .checked = true};
     if (!reg.holds(v)) return std::unexpected(status_t::NOT_FOUND);
     // The same up-front gate `await` runs: a denied caller cannot park a waiter either.
     if (!acl_allows(v, caller, acl_right_t::READ))
@@ -3433,6 +3462,7 @@ bool graph_t::disarm_await(await_waiter_t& w) noexcept { return vertex_t::disarm
 
 result_t<std::size_t> graph_t::history(vertex_handle_t vh, std::span<value_ref_t> out) const {
     vertex_t* v = vh.get();
+    if (v == nullptr) return std::unexpected(status_t::NOT_FOUND);  // a stale handle (#3428)
     if (v->role() != role_t::STREAM) return std::unexpected(status_t::SCHEMA_NOT_FOUND);
     // local-only helper => local (empty) context, which re-tests nothing
     if (subject_lookup_.installed() &&
@@ -3445,6 +3475,7 @@ result_t<std::size_t> graph_t::drain_unflushed(vertex_handle_t vh,
                                                mem::block_array_t<value_ref_t>& out,
                                                std::uint64_t* gap_before) {
     vertex_t* v = vh.get();
+    if (v == nullptr) return std::unexpected(status_t::NOT_FOUND);  // a stale handle (#3428)
     if (v->role() != role_t::STREAM) return std::unexpected(status_t::SCHEMA_NOT_FOUND);
     // Same gate as `history`, for the same reason: a drain hands back the same ring entries a
     // history read serves, so an ungated drain would be a READ-gate bypass (local-only helper
@@ -3457,6 +3488,7 @@ result_t<std::size_t> graph_t::drain_unflushed(vertex_handle_t vh,
 
 result_t<void> graph_t::mark_flushed(vertex_handle_t vh) {
     vertex_t* v = vh.get();
+    if (v == nullptr) return std::unexpected(status_t::NOT_FOUND);  // a stale handle (#3428)
     if (v->role() != role_t::STREAM) return std::unexpected(status_t::SCHEMA_NOT_FOUND);
     // No ACL gate: nothing is disclosed and nothing is delivered — the cursor just moves. The
     // owner-side shape `propagate` and `set_retention` already carry.
@@ -3464,7 +3496,7 @@ result_t<void> graph_t::mark_flushed(vertex_handle_t vh) {
     return {};
 }
 
-result_t<subscription_t> graph_t::admit_subscriber(vertex_t* v, subscriber_t s,
+result_t<subscription_t> graph_t::admit_subscriber(vertex_t* v, std::uint32_t gen, subscriber_t s,
                                                    std::string_view caller,
                                                    std::optional<std::size_t> slot,
                                                    link_id_t link_token, const edge_view_t* expect,
@@ -3485,10 +3517,12 @@ result_t<subscription_t> graph_t::admit_subscriber(vertex_t* v, subscriber_t s,
     // That slot verb is this append's re-test: an append that overlaps a retire and a new
     // registration answers NOT_FOUND there. The gate re-reads the generation it judges and
     // re-tests nothing, so the landing below is held to the gate's own reading.
-    reg_read_t gate{.gen = v->retire_gen()};
+    reg_read_t gate{.gen = gen};
     if (!may_subscribe(v, !slot, s.callback != nullptr, s.target_key, s.remote.get(), caller, gate))
         return std::unexpected(status_t::PERMISSION_DENIED);
-    const std::uint32_t generation = gate.gen;
+    // The landing is held to the registration the door resolved (#3428): a gate that judged a
+    // later one cannot carry the edge onto it.
+    const std::uint32_t generation = gen;
 
     // Mint the local target's binding ONCE, here (#830) — after every door has finished
     // deciding what `s.target_key` is (`subscribe_wire` CLEARS it for a remote binding, so a
@@ -3499,7 +3533,7 @@ result_t<subscription_t> graph_t::admit_subscriber(vertex_t* v, subscriber_t s,
     // one that is a placeholder, and one whose generation has saturated all get.
     // `vertex_slot` answers nothing for an absent (null) target, so that case needs no test.
     if (s.target_key) {
-        if (const auto slot = vertex_slot(vertex_handle_t{find_ptr(*s.target_key)}))
+        if (const auto slot = vertex_slot(handle_of(find_ptr(*s.target_key))))
             s.binding = target_binding_t{.index = slot->index, .generation = slot->generation};
     }
 
@@ -3878,7 +3912,7 @@ result_t<subscription_t> graph_t::subscribe(const path_t& src, subscriber_fn_t f
     s.callback = fn;
     s.callback_ctx = ctx;
     s.policy = policy;
-    return admit_subscriber(v, std::move(s), {});
+    return admit_subscriber(v, v->retire_gen(), std::move(s), {});
 }
 
 result_t<void> graph_t::set_suspended(const subscription_t& sub, bool suspended) {
@@ -3972,7 +4006,10 @@ result_t<void> graph_t::subscribe_wire(vertex_handle_t vh, view::view_t source_v
                                        view::view_t reverse_route, std::string_view caller,
                                        link_id_t link_token, link_pair_t link_pair,
                                        subscriber_entry_t* entry) {
-    vertex_t* v = vh.get();
+    // The vertex the handle addresses, whichever registration it holds now: the admission below
+    // lands only while it still holds the handle's (#3428), and a stale handle answers its
+    // NOT_FOUND there, after the parse, without touching the new tenant.
+    vertex_t* v = vh.ptr_;
     // The route is this door's precondition, not an optional extra (#1055). This door's edge
     // delivers over the RETURN ROUTE and nowhere else: when `dispatch_edge` gated its remote
     // leg on the link, a routeless edge here bought one `FWD{WRITE}` per publish whose `dst`
@@ -4086,8 +4123,8 @@ result_t<void> graph_t::subscribe_wire(vertex_handle_t vh, view::view_t source_v
     // `:subscribers[N]` address carrying that generation names (RFC-0030 §9.7).
     // Its own generation, unless the append duplicated a live entry, whose it then answers.
     std::uint32_t generation = r->generation;
-    const auto r2 = admit_subscriber(v, std::move(s), gate_ctx, std::nullopt, link_token, nullptr,
-                                     delivery_link, link, &generation);
+    const auto r2 = admit_subscriber(v, vh.gen(), std::move(s), gate_ctx, std::nullopt, link_token,
+                                     nullptr, delivery_link, link, &generation);
     if (!r2) return std::unexpected(r2.error());
     subscriber_entry_t unasked;
     (entry != nullptr ? *entry : unasked) =
@@ -4147,7 +4184,9 @@ result_t<view::view_t> graph_t::read_children(vertex_t* v) const {
 }
 
 result_t<value_ref_t> graph_t::read_children_materialized(vertex_handle_t vh) const {
-    const result_t<view::view_t> mv = read_children(vh.get());
+    vertex_t* const v = vh.get();
+    if (v == nullptr) return std::unexpected(status_t::NOT_FOUND);  // a stale handle (#3428)
+    const result_t<view::view_t> mv = read_children(v);
     if (!mv) return std::unexpected(mv.error());
     return composed_or_backpressure(view::rope_t{*mv});
 }
@@ -4266,6 +4305,7 @@ struct folded_own_t {
 result_t<value_ref_t> graph_t::read_children_folded(vertex_handle_t vh, mem::block_source_t* walk,
                                                     const reg_read_t& reg) const {
     vertex_t* v = vh.get();
+    if (v == nullptr) return std::unexpected(status_t::NOT_FOUND);  // a stale handle (#3428)
     // Synthesized listing (ADR-0044): a live bus-peer snapshot, already one contiguous
     // view — a fold has nothing to gather, so it crosses as a single-link value,
     // byte-identical to the read_children path.
@@ -4329,10 +4369,13 @@ result_t<value_ref_t> graph_t::read_children_folded(vertex_handle_t vh, mem::blo
 
 result_t<value_ref_t> graph_t::read_subtree_folded(vertex_handle_t vh, std::string_view caller,
                                                    mem::block_source_t* walk) const {
-    vertex_t* root = vh.get();
+    vertex_t* root = vh.ptr_;
     reg_read_t reg{};
     if (!acl_allows(root, caller, acl_right_t::READ, reg))
         return std::unexpected(status_t::PERMISSION_DENIED);
+    // The registration the handle names, re-tested under the walk lock below (#3428): a handle
+    // from an earlier registration answers NOT_FOUND there and the walk reads nothing.
+    reg = {.gen = vh.gen(), .checked = true};
 
     /**
      * @brief One included composed-read node, collected in PRE-ORDER (so the array order IS the
@@ -4708,6 +4751,7 @@ result_t<std::size_t> graph_t::read_subscribers(vertex_handle_t vh,
                                                 mem::block_array_t<view::view_t>& out,
                                                 std::string_view caller) const {
     vertex_t* v = vh.get();
+    if (v == nullptr) return std::unexpected(status_t::NOT_FOUND);  // a stale handle (#3428)
     reg_read_t reg;
     if (!acl_allows(v, caller, acl_right_t::READ, reg))  // control-surface read, like ":schema"
         return std::unexpected(status_t::PERMISSION_DENIED);
@@ -4725,7 +4769,7 @@ result_t<value_ref_t> graph_t::read(const path_t& path) const {
     if (!v) return std::unexpected(status_t::NOT_FOUND);
     // A plain value read SHARES the published value; a `:field` read composes one — the field
     // overload makes that split itself (RFC-0028 D11).
-    return read(vertex_handle_t{v}, path.field());
+    return read(handle_of(v), path.field());
 }
 
 result_t<void> graph_t::write(const path_t& path, view::rope_t value) {
@@ -4741,7 +4785,7 @@ result_t<void> graph_t::write(const path_t& path, view::rope_t value) {
         v = *made;
     }
     // handle-based; see the vertex_handle_t overload
-    return write(vertex_handle_t{v}, path.field(), std::move(value));
+    return write(handle_of(v), path.field(), std::move(value));
 }
 
 result_t<value_ref_t> graph_t::await(const path_t& path, std::uint64_t now,
@@ -4751,7 +4795,7 @@ result_t<value_ref_t> graph_t::await(const path_t& path, std::uint64_t now,
     // Nothing can ever wake a wait on a field (RFC-0010 §C), so answer it as the wire AWAIT
     // does instead of waiting on the whole vertex until the timeout (#2113).
     if (!path.field().empty()) return std::unexpected(status_t::SCHEMA_NOT_FOUND);
-    return await(vertex_handle_t{v}, now, deadline);
+    return await(handle_of(v), now, deadline);
 }
 
 }  // namespace tr::graph
