@@ -20,7 +20,8 @@ sweep). The mental model is `epoll` on one identity — `read`/`write` are the d
   carrying a `:field` selector is refused outright (`SCHEMA_NOT_FOUND`) rather than silently
   giving a whole-vertex wakeup — not exercised here, see
   [reference 02](../reference/02-graph-model.md) §Owner-declared application fields.
-- **Ordering is the caller's.** The example sleeps 50 ms to let the waiter park, then
+- **Ordering is the caller's.** The example writes only once the waiter is parked, which it
+  reads from `expire_awaits` (the earliest deadline still pending, 0 while none is), then
   `join()`s after the write, so every wake is complete and visible when the checks run. There
   is no stated ordering between a registration and a concurrent operation on the same address
   ([reference 02](../reference/02-graph-model.md) §Registration racing a concurrent operation)
