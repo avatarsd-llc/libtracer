@@ -42,6 +42,7 @@ if(LIBTRACER_LINUX_LWIP_RAW)
     foreach(_lwip_raw_suite wait refusal)
         add_executable(lwip_raw_${_lwip_raw_suite}_test lwip_raw_${_lwip_raw_suite}_test.cpp)
         target_link_libraries(lwip_raw_${_lwip_raw_suite}_test PRIVATE libtracer_platform)
+        libtracer_lwip_raw_executable(lwip_raw_${_lwip_raw_suite}_test)
         target_include_directories(lwip_raw_${_lwip_raw_suite}_test PRIVATE
                                    "${CMAKE_CURRENT_SOURCE_DIR}/../src" ${_libtracer_core_tests_dir})
         libtracer_test_warnings(lwip_raw_${_lwip_raw_suite}_test)

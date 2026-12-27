@@ -137,8 +137,9 @@ chain until a read takes them, so a reader that stops reading closes the peer's 
 datagram socket holds one datagram and drops and counts the next. A connection a listener has no
 record for is reset and counted on the listener. A build binds `kListedWaitSources` and the
 single-executor policy (below). On a Linux host, `-DLIBTRACER_LINUX_LWIP_RAW=ON` with the
-`lwip-raw` preset builds it on lwIP's Unix port, the process's IPv4 socket calls routed to the
-table by the linker's `--wrap`, and `build-test-lwip-unix` runs its suites there.
+`lwip-raw` preset builds it on lwIP's Unix port; a suite that links the block's dispatch has its
+IPv4 socket calls routed to the table by the linker's `--wrap`, and `build-test-lwip-unix` runs
+the block's suites there.
 
 ## The single-executor policy
 
