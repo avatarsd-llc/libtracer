@@ -89,11 +89,12 @@ encodes the delivery.
 
 ```text
 node A: /sensor/temp = 21
-node A: 304 of 16384 bytes carved, 0 refused
+node A: 1632 of 16384 bytes carved, 0 refused
 node B: /mirror/temp = 22
 ```
 
-The number of bytes carved depends on the build configuration; the other two lines do not.
+The output above is from the default Linux build in CI. The number of bytes carved depends on
+the build configuration; the other two lines do not.
 The program returns 0 only if node B read 22.
 
 ## Two things to know

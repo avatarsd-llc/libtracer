@@ -52,14 +52,16 @@ and the next request that fits is served.
 ## Expected output
 
 ```text
-stored 18 values; round 19 refused at 'copy the value': BACKPRESSURE
-census: 8192 of 8192 bytes carved, 1 refused, largest refused 264 bytes
+stored 14 values; round 15 refused at 'write': backpressure
+census: 8192 of 8192 bytes carved, 1 refused, largest refused 40 bytes
 /log/0 still reads back: 256 bytes
 ```
 
-The counts depend on the build configuration (size classes, guard type, platform), so expect
-different numbers on another target. The program checks only that something was stored, that
-a request was refused, and that the refusal was `BACKPRESSURE`.
+This is the default Linux build in CI. Here the value's copy still fitted and the 40-byte
+block the write needed did not. The counts depend on the build configuration (size classes,
+guard type, platform), so expect different numbers on another target. The program checks only
+that something was stored, that a request was refused, and that the refusal was
+`BACKPRESSURE`; `to_string` spells it in lower case.
 
 ## Memory the graph does not hold
 
