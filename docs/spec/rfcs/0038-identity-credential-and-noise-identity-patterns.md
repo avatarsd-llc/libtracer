@@ -11,7 +11,7 @@ SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
 | ---- | ---- |
 | **RFC** | 0038 |
 | **Title** | An opaque credential in `:identity`, and Tracer over Noise on the node's ed25519 key: XXpsk3 for every first contact, IKpsk2 between devices and IK for clients afterwards, NNpsk0 deleted |
-| **Status** | **accepted** (2026-12-25; proposed the same day). The maintainer ruled every question of the draft's §16 as recommended, with the specifics §16 now records (the acceptance ruling, maintainer ruling 2026-12-25, on [#3337](https://github.com/avatarsd-llc/libtracer/pull/3337)). The comment window was waived by default and not invoked. **Changed the same day** by the claim-and-relay ruling (maintainer ruling 2026-12-25, recorded on [#1993](https://github.com/avatarsd-llc/libtracer/issues/1993)): a client's claim is XXpsk3 under an application-supplied PSK, relays are per hop, the custom envelope appendix is deleted, and ADR-0086's delegation amendment is withdrawn (§16). The normative pages change in slice S1 (§13.1). |
+| **Status** | **accepted** (2026-12-25; proposed the same day). The maintainer ruled every question of the draft's §16 as recommended, with the specifics §16 now records (the acceptance ruling, maintainer ruling 2026-12-25, on [#3337](https://github.com/avatarsd-llc/libtracer/pull/3337)). The comment window was waived by default and not invoked. **Changed the same day** by the claim-and-relay ruling (maintainer ruling 2026-12-25, recorded on [#1993](https://github.com/avatarsd-llc/libtracer/issues/1993)): a client's claim is XXpsk3 under an application-supplied PSK, relays are per hop, the custom envelope appendix is deleted, and ADR-0086's delegation amendment is withdrawn (§16). The normative pages change in slice S1 (§13.1). **Amended** 2026-12-27 (Amendment 1, §16; maintainer decision, comment window waived by default and not invoked): a send is admitted on the initiator's unacknowledged session on a first handshake too. |
 | **Author(s)** | AvatarSD (maintainer) |
 | **Created** | 2026-12-25 |
 | **Comment window** | Waived by default while the project is solo-maintained ([GOVERNANCE.md](../../../.github/GOVERNANCE.md) §"Errata, amendments, and the comment window"). `docs/implementations.md` lists no registered implementation, so the revert trigger has not fired. Not invoked (§16 Q15). |
@@ -447,8 +447,12 @@ The procedure is Noise §5 for the pattern. Around it, reference/23 §4 holds, c
 - After the last handshake message the initiator **confirms at once** (reference/23 §4 initiator
   step 4): its first transport message on the new session, a frame or empty. The responder's session
   becomes current on the confirmation (step 6), and its first transport message on it is the
-  acknowledgement (step 7). The initiator reports `up` only after the acknowledgement. A request and
-  its reply take two round trips on an IK pattern and two and a half on a first contact. In the PSK
+  acknowledgement (step 7). The initiator reports `up` only after the acknowledgement. *(Amendment
+  1, 2026-12-27.)* From the moment its confirmation is out, the initiator sends on its
+  unacknowledged session, on a first handshake as on a rekey (§6.7): a send is admitted once a
+  sending session exists, which the link reports through its liveness query, while the connection
+  vertex reports `dialing` until the acknowledgement. A request and its reply take two round trips
+  on an IK pattern and two and a half on a first contact. In the PSK
   patterns the acknowledgement is also the initiator's proof that the responder holds the PSK.
 - **The verifier is asked once per handshake on each side**, where the remote static key is proven
   (below), and before the next public-key operation. An acceptance is held in the **handshake slot**:
@@ -1296,6 +1300,25 @@ decided; the wire surface does not change.
   two diverged through the verifier seam of
   [#3390](https://github.com/avatarsd-llc/libtracer/pull/3390). The hook sits outside the 112 B
   block, which stays as pinned; a UDP link totals 128 B at rest with its mark and hook.
+
+**Amendment 1 (2026-12-27).** A maintainer decision of 2026-12-27, made on the review of slice
+S1 ([#3497](https://github.com/avatarsd-llc/libtracer/pull/3497)), accepts #3336's implementation
+([#3391](https://github.com/avatarsd-llc/libtracer/pull/3391)) as it is on one point the text above
+did not cover. The comment window is waived by default and not invoked.
+
+- **The early send extends to a first handshake** (§6.6, §6.7). §6.7 let the initiator send on its
+  unacknowledged session once its confirmation is out, on a rekey, where the link is already up. It
+  applies to a first handshake too: a send is admitted once a sending session exists, and the
+  link's liveness query (`link_up()` in the reference core) is the seam that reports it. The
+  connection vertex still reports `dialing` until the acknowledgement, and `up` after it (§6.6).
+  Anything sent early is sealed only after the initiator's verifier accepted the responder, under
+  keys that mix the PSK.
+- **RFC-0014 Amendment 5 is scoped on a Noise link.** Its "an operation on a link that is not `up`
+  fails at once" applies on a Noise link before any sending session exists. Once the initiator
+  holds an unacknowledged session with its confirmation out, an operation on the `dialing` link is
+  admitted on that session.
+
+reference/23 §1, §4 and §10 carry it.
 
 **Erratum (2026-12-27).** Two corrections, found while slice S1 rewrote reference/23 against
 #3336's implementation ([#3391](https://github.com/avatarsd-llc/libtracer/pull/3391)); the wire
