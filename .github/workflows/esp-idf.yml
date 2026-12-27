@@ -108,6 +108,10 @@ on:
         description: 'Image build, measurement only (#3353): patch the IDF lwipopts.h to LWIP_NETIF_TX_SINGLE_PBUF 0 for this image (a batch entry sets "lwipopts_tx_single_pbuf_0": true instead)'
         type: boolean
         default: false
+      objdump_symbols:
+        description: 'Image build: ;-separated substrings of demangled function names to disassemble from each image ELF into debug/disasm.txt (empty: none)'
+        type: string
+        default: 'slot_server_t::send_one;egress_t::send<'
 
 # ── Footprint contract (full-node job): TRACKED, never GATED ─────────────────
 # The libtracer component's flash and static-RAM contribution is MEASURED and
@@ -1341,6 +1345,7 @@ jobs:
       ARTIFACT_NAME: ${{ inputs.artifact_name }}
       BATCH: ${{ inputs.batch }}
       LWIPOPTS_TX_SINGLE_PBUF_0: ${{ inputs.lwipopts_tx_single_pbuf_0 }}
+      OBJDUMP_SYMBOLS: ${{ inputs.objdump_symbols }}
     steps:
       - name: Check the runner workspace has room
         # FIRST, before checkout (#2343). Gated by tools/check_ci_workspace_cleanup.py.
@@ -1473,6 +1478,23 @@ jobs:
               cp build/*.elf build/*.map "$out/debug/" || echo "::warning::no ELF or map for $ex"
               idf.py -D SDKCONFIG_DEFAULTS="$defaults" size >"$out/debug/size.txt" 2>&1 ||
                 echo "::warning::idf.py size failed for $ex"
+              # The disassembly of each function whose demangled name holds one of the
+              # OBJDUMP_SYMBOLS substrings, by its address range in the symbol table, with the
+              # IDF image's own toolchain: what a stack-frame or flash delta is made of.
+              if [ -n "${OBJDUMP_SYMBOLS:-}" ]; then
+                elf=$(ls build/*.elf | head -n 1)
+                riscv32-esp-elf-nm -S -C --defined-only "$elf" >"$RUNNER_TEMP/syms.txt"
+                printf '%s\n' "$OBJDUMP_SYMBOLS" | tr ';' '\n' | while IFS= read -r want; do
+                  [ -n "$want" ] || continue
+                  { grep -F -- "$want" "$RUNNER_TEMP/syms.txt" || true; } |
+                    awk 'NF >= 4 && $3 ~ /^[tTwW]$/' | head -n 40 | while read -r addr size _ name; do
+                      printf '\n=== %s (%d B)\n' "$name" "$((16#$size))"
+                      riscv32-esp-elf-objdump -d -C --no-show-raw-insn \
+                        --start-address="0x$addr" --stop-address="$((16#$addr + 16#$size))" "$elf" |
+                        sed -n '/>:$/,$p'
+                    done
+                done >"$out/debug/disasm.txt"
+              fi
               (cd "$out" && find . -type f | sed 's|^\./||' | sort | xargs sha256sum >"$RUNNER_TEMP/SHA256SUMS") && mv "$RUNNER_TEMP/SHA256SUMS" "$out/"
               {
                 echo "source_sha=$sha"
