@@ -548,7 +548,7 @@ class stream_endpoint_t : protected posix_endpoint_t {
      * sessions share one block; a frame refused falls back to @p vec . Otherwise @p frame is
      * not called, and the turn is @ref write_gather itself.
      *
-     * @tparam Frame Callable `egress_frame_t*()`: an @ref egress_once_t , or a
+     * @tparam Frame Callable `egress_frame_t*()`: an `%egress_once_t`, or a
      *               `function_ref_t` to one.
      */
     template <class Frame>

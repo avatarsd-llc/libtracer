@@ -61,7 +61,10 @@ def bucket(n: int) -> int:
 
 async def follower(url: str, frame: bytes, arrivals: dict[int, list[float]], stop: asyncio.Event) -> None:
     """@brief Dial, subscribe, and record each frame's arrival time in its size's bucket."""
-    import websockets  # imported here so --self-test needs no install
+    try:  # imported here, guarded, so --self-test and the tools tests need no install
+        import websockets
+    except ImportError as err:
+        raise SystemExit("ws_fan_followers: needs `pip install websockets` (13 or later)") from err
 
     async with websockets.connect(url, max_size=None, compression=None) as ws:
         await ws.send(frame)
