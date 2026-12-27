@@ -162,9 +162,9 @@ on:
 # (CCACHE_SHARED_RUNNERS) the IDF objects go to one cache in the build-on-disk root every IDF
 # container already mounts (/ci-build, BUILD ON DISK in core-ci.yml's header), in a directory
 # of its own, ccache-esp-idf, with its own size cap. No mount is added. A job on any other
-# runner keeps the cache in its HOME as before and never reads or writes the shared one. Each
-# job touches the directory, so the 6-hour sweep of stale build directories passes it by while
-# IDF jobs keep running. CCACHE_NOHASHDIR: IDF compiles with -g, and the working directory,
+# runner keeps the cache in its HOME as before and never reads or writes the shared one, and
+# the 6-hour sweep of stale build directories (here and in core-ci.yml) leaves it alone on every
+# runner. CCACHE_NOHASHDIR: IDF compiles with -g, and the working directory,
 # which holds the run's id, would otherwise key every object to its run. Each job prints its
 # own hit rate.
 env:
@@ -373,14 +373,14 @@ jobs:
         run: |
           root=/ci-build; [ -d "$root" ] || root="$HOME/ci-build"
           mkdir -p "$root"
-          find "$root" -mindepth 1 -maxdepth 1 -mmin +360 -exec rm -rf {} +
+          find "$root" -mindepth 1 -maxdepth 1 -mmin +360 ! -name ccache-esp-idf -exec rm -rf {} +
           d="$root/${{ github.run_id }}-${{ github.job }}-${{ strategy.job-index }}"
           rm -rf "$d"
           for b in $CI_BUILD_LINKS; do mkdir -p "$d/$b"; rm -rf "$b"; ln -s "$d/$b" "$b"; done
           ln -s "$GITHUB_WORKSPACE" "$d/src"
           mkdir -p "$d/tmp"
           { echo "CI_BUILD_DIR=$d"; echo "CI_SRC=$d/src"; echo "CCACHE_BASEDIR=$d"; echo "TMPDIR=$d/tmp"; echo "CCACHE_STATSLOG=$d/tmp/ccache-stats.log"; } >> "$GITHUB_ENV"
-          case " $CCACHE_SHARED_RUNNERS " in *" $RUNNER_NAME "*) mkdir -p "$root/ccache-esp-idf"; touch "$root/ccache-esp-idf"; echo "CCACHE_DIR=$root/ccache-esp-idf" >> "$GITHUB_ENV"; echo "ccache: shared ($root/ccache-esp-idf)";; *) echo "ccache: this runner keeps its own (not in CCACHE_SHARED_RUNNERS)";; esac
+          case " $CCACHE_SHARED_RUNNERS " in *" $RUNNER_NAME "*) mkdir -p "$root/ccache-esp-idf"; echo "CCACHE_DIR=$root/ccache-esp-idf" >> "$GITHUB_ENV"; echo "ccache: shared ($root/ccache-esp-idf)";; *) echo "ccache: this runner keeps its own (not in CCACHE_SHARED_RUNNERS)";; esac
           df -h "$root" | tail -n 1
 
       - name: Build inprocess_mirror (P0 in-process component) for ${{ matrix.target }}
@@ -515,14 +515,14 @@ jobs:
         run: |
           root=/ci-build; [ -d "$root" ] || root="$HOME/ci-build"
           mkdir -p "$root"
-          find "$root" -mindepth 1 -maxdepth 1 -mmin +360 -exec rm -rf {} +
+          find "$root" -mindepth 1 -maxdepth 1 -mmin +360 ! -name ccache-esp-idf -exec rm -rf {} +
           d="$root/${{ github.run_id }}-${{ github.job }}-${{ strategy.job-index }}"
           rm -rf "$d"
           for b in $CI_BUILD_LINKS; do mkdir -p "$d/$b"; rm -rf "$b"; ln -s "$d/$b" "$b"; done
           ln -s "$GITHUB_WORKSPACE" "$d/src"
           mkdir -p "$d/tmp"
           { echo "CI_BUILD_DIR=$d"; echo "CI_SRC=$d/src"; echo "CCACHE_BASEDIR=$d"; echo "TMPDIR=$d/tmp"; echo "CCACHE_STATSLOG=$d/tmp/ccache-stats.log"; } >> "$GITHUB_ENV"
-          case " $CCACHE_SHARED_RUNNERS " in *" $RUNNER_NAME "*) mkdir -p "$root/ccache-esp-idf"; touch "$root/ccache-esp-idf"; echo "CCACHE_DIR=$root/ccache-esp-idf" >> "$GITHUB_ENV"; echo "ccache: shared ($root/ccache-esp-idf)";; *) echo "ccache: this runner keeps its own (not in CCACHE_SHARED_RUNNERS)";; esac
+          case " $CCACHE_SHARED_RUNNERS " in *" $RUNNER_NAME "*) mkdir -p "$root/ccache-esp-idf"; echo "CCACHE_DIR=$root/ccache-esp-idf" >> "$GITHUB_ENV"; echo "ccache: shared ($root/ccache-esp-idf)";; *) echo "ccache: this runner keeps its own (not in CCACHE_SHARED_RUNNERS)";; esac
           df -h "$root" | tail -n 1
 
       - name: Build full_node (full-node component) for ${{ matrix.target }}
@@ -699,14 +699,14 @@ jobs:
         run: |
           root=/ci-build; [ -d "$root" ] || root="$HOME/ci-build"
           mkdir -p "$root"
-          find "$root" -mindepth 1 -maxdepth 1 -mmin +360 -exec rm -rf {} +
+          find "$root" -mindepth 1 -maxdepth 1 -mmin +360 ! -name ccache-esp-idf -exec rm -rf {} +
           d="$root/${{ github.run_id }}-${{ github.job }}-${{ strategy.job-index }}"
           rm -rf "$d"
           for b in $CI_BUILD_LINKS; do mkdir -p "$d/$b"; rm -rf "$b"; ln -s "$d/$b" "$b"; done
           ln -s "$GITHUB_WORKSPACE" "$d/src"
           mkdir -p "$d/tmp"
           { echo "CI_BUILD_DIR=$d"; echo "CI_SRC=$d/src"; echo "CCACHE_BASEDIR=$d"; echo "TMPDIR=$d/tmp"; echo "CCACHE_STATSLOG=$d/tmp/ccache-stats.log"; } >> "$GITHUB_ENV"
-          case " $CCACHE_SHARED_RUNNERS " in *" $RUNNER_NAME "*) mkdir -p "$root/ccache-esp-idf"; touch "$root/ccache-esp-idf"; echo "CCACHE_DIR=$root/ccache-esp-idf" >> "$GITHUB_ENV"; echo "ccache: shared ($root/ccache-esp-idf)";; *) echo "ccache: this runner keeps its own (not in CCACHE_SHARED_RUNNERS)";; esac
+          case " $CCACHE_SHARED_RUNNERS " in *" $RUNNER_NAME "*) mkdir -p "$root/ccache-esp-idf"; echo "CCACHE_DIR=$root/ccache-esp-idf" >> "$GITHUB_ENV"; echo "ccache: shared ($root/ccache-esp-idf)";; *) echo "ccache: this runner keeps its own (not in CCACHE_SHARED_RUNNERS)";; esac
           df -h "$root" | tail -n 1
 
       - name: Build transport_footprint for esp32c6
@@ -843,14 +843,14 @@ jobs:
         run: |
           root=/ci-build; [ -d "$root" ] || root="$HOME/ci-build"
           mkdir -p "$root"
-          find "$root" -mindepth 1 -maxdepth 1 -mmin +360 -exec rm -rf {} +
+          find "$root" -mindepth 1 -maxdepth 1 -mmin +360 ! -name ccache-esp-idf -exec rm -rf {} +
           d="$root/${{ github.run_id }}-${{ github.job }}-${{ strategy.job-index }}"
           rm -rf "$d"
           for b in $CI_BUILD_LINKS; do mkdir -p "$d/$b"; rm -rf "$b"; ln -s "$d/$b" "$b"; done
           ln -s "$GITHUB_WORKSPACE" "$d/src"
           mkdir -p "$d/tmp"
           { echo "CI_BUILD_DIR=$d"; echo "CI_SRC=$d/src"; echo "CCACHE_BASEDIR=$d"; echo "TMPDIR=$d/tmp"; echo "CCACHE_STATSLOG=$d/tmp/ccache-stats.log"; } >> "$GITHUB_ENV"
-          case " $CCACHE_SHARED_RUNNERS " in *" $RUNNER_NAME "*) mkdir -p "$root/ccache-esp-idf"; touch "$root/ccache-esp-idf"; echo "CCACHE_DIR=$root/ccache-esp-idf" >> "$GITHUB_ENV"; echo "ccache: shared ($root/ccache-esp-idf)";; *) echo "ccache: this runner keeps its own (not in CCACHE_SHARED_RUNNERS)";; esac
+          case " $CCACHE_SHARED_RUNNERS " in *" $RUNNER_NAME "*) mkdir -p "$root/ccache-esp-idf"; echo "CCACHE_DIR=$root/ccache-esp-idf" >> "$GITHUB_ENV"; echo "ccache: shared ($root/ccache-esp-idf)";; *) echo "ccache: this runner keeps its own (not in CCACHE_SHARED_RUNNERS)";; esac
           df -h "$root" | tail -n 1
 
       - name: Build full_node (TCP+WS trimmed; UDP+CAN on) for esp32c6
@@ -955,14 +955,14 @@ jobs:
         run: |
           root=/ci-build; [ -d "$root" ] || root="$HOME/ci-build"
           mkdir -p "$root"
-          find "$root" -mindepth 1 -maxdepth 1 -mmin +360 -exec rm -rf {} +
+          find "$root" -mindepth 1 -maxdepth 1 -mmin +360 ! -name ccache-esp-idf -exec rm -rf {} +
           d="$root/${{ github.run_id }}-${{ github.job }}-${{ strategy.job-index }}"
           rm -rf "$d"
           for b in $CI_BUILD_LINKS; do mkdir -p "$d/$b"; rm -rf "$b"; ln -s "$d/$b" "$b"; done
           ln -s "$GITHUB_WORKSPACE" "$d/src"
           mkdir -p "$d/tmp"
           { echo "CI_BUILD_DIR=$d"; echo "CI_SRC=$d/src"; echo "CCACHE_BASEDIR=$d"; echo "TMPDIR=$d/tmp"; echo "CCACHE_STATSLOG=$d/tmp/ccache-stats.log"; } >> "$GITHUB_ENV"
-          case " $CCACHE_SHARED_RUNNERS " in *" $RUNNER_NAME "*) mkdir -p "$root/ccache-esp-idf"; touch "$root/ccache-esp-idf"; echo "CCACHE_DIR=$root/ccache-esp-idf" >> "$GITHUB_ENV"; echo "ccache: shared ($root/ccache-esp-idf)";; *) echo "ccache: this runner keeps its own (not in CCACHE_SHARED_RUNNERS)";; esac
+          case " $CCACHE_SHARED_RUNNERS " in *" $RUNNER_NAME "*) mkdir -p "$root/ccache-esp-idf"; echo "CCACHE_DIR=$root/ccache-esp-idf" >> "$GITHUB_ENV"; echo "ccache: shared ($root/ccache-esp-idf)";; *) echo "ccache: this runner keeps its own (not in CCACHE_SHARED_RUNNERS)";; esac
           df -h "$root" | tail -n 1
 
       - uses: ./.github/actions/apt-setup
@@ -1073,14 +1073,14 @@ jobs:
         run: |
           root=/ci-build; [ -d "$root" ] || root="$HOME/ci-build"
           mkdir -p "$root"
-          find "$root" -mindepth 1 -maxdepth 1 -mmin +360 -exec rm -rf {} +
+          find "$root" -mindepth 1 -maxdepth 1 -mmin +360 ! -name ccache-esp-idf -exec rm -rf {} +
           d="$root/${{ github.run_id }}-${{ github.job }}-${{ strategy.job-index }}"
           rm -rf "$d"
           for b in $CI_BUILD_LINKS; do mkdir -p "$d/$b"; rm -rf "$b"; ln -s "$d/$b" "$b"; done
           ln -s "$GITHUB_WORKSPACE" "$d/src"
           mkdir -p "$d/tmp"
           { echo "CI_BUILD_DIR=$d"; echo "CI_SRC=$d/src"; echo "CCACHE_BASEDIR=$d"; echo "TMPDIR=$d/tmp"; echo "CCACHE_STATSLOG=$d/tmp/ccache-stats.log"; } >> "$GITHUB_ENV"
-          case " $CCACHE_SHARED_RUNNERS " in *" $RUNNER_NAME "*) mkdir -p "$root/ccache-esp-idf"; touch "$root/ccache-esp-idf"; echo "CCACHE_DIR=$root/ccache-esp-idf" >> "$GITHUB_ENV"; echo "ccache: shared ($root/ccache-esp-idf)";; *) echo "ccache: this runner keeps its own (not in CCACHE_SHARED_RUNNERS)";; esac
+          case " $CCACHE_SHARED_RUNNERS " in *" $RUNNER_NAME "*) mkdir -p "$root/ccache-esp-idf"; echo "CCACHE_DIR=$root/ccache-esp-idf" >> "$GITHUB_ENV"; echo "ccache: shared ($root/ccache-esp-idf)";; *) echo "ccache: this runner keeps its own (not in CCACHE_SHARED_RUNNERS)";; esac
           df -h "$root" | tail -n 1
 
       - uses: ./.github/actions/apt-setup
@@ -1229,14 +1229,14 @@ jobs:
         run: |
           root=/ci-build; [ -d "$root" ] || root="$HOME/ci-build"
           mkdir -p "$root"
-          find "$root" -mindepth 1 -maxdepth 1 -mmin +360 -exec rm -rf {} +
+          find "$root" -mindepth 1 -maxdepth 1 -mmin +360 ! -name ccache-esp-idf -exec rm -rf {} +
           d="$root/${{ github.run_id }}-${{ github.job }}-${{ strategy.job-index }}"
           rm -rf "$d"
           for b in $CI_BUILD_LINKS; do mkdir -p "$d/$b"; rm -rf "$b"; ln -s "$d/$b" "$b"; done
           ln -s "$GITHUB_WORKSPACE" "$d/src"
           mkdir -p "$d/tmp"
           { echo "CI_BUILD_DIR=$d"; echo "CI_SRC=$d/src"; echo "CCACHE_BASEDIR=$d"; echo "TMPDIR=$d/tmp"; echo "CCACHE_STATSLOG=$d/tmp/ccache-stats.log"; } >> "$GITHUB_ENV"
-          case " $CCACHE_SHARED_RUNNERS " in *" $RUNNER_NAME "*) mkdir -p "$root/ccache-esp-idf"; touch "$root/ccache-esp-idf"; echo "CCACHE_DIR=$root/ccache-esp-idf" >> "$GITHUB_ENV"; echo "ccache: shared ($root/ccache-esp-idf)";; *) echo "ccache: this runner keeps its own (not in CCACHE_SHARED_RUNNERS)";; esac
+          case " $CCACHE_SHARED_RUNNERS " in *" $RUNNER_NAME "*) mkdir -p "$root/ccache-esp-idf"; echo "CCACHE_DIR=$root/ccache-esp-idf" >> "$GITHUB_ENV"; echo "ccache: shared ($root/ccache-esp-idf)";; *) echo "ccache: this runner keeps its own (not in CCACHE_SHARED_RUNNERS)";; esac
           df -h "$root" | tail -n 1
 
       - name: Build the six concepts examples for esp32c6
@@ -1321,14 +1321,14 @@ jobs:
         run: |
           root=/ci-build; [ -d "$root" ] || root="$HOME/ci-build"
           mkdir -p "$root"
-          find "$root" -mindepth 1 -maxdepth 1 -mmin +360 -exec rm -rf {} +
+          find "$root" -mindepth 1 -maxdepth 1 -mmin +360 ! -name ccache-esp-idf -exec rm -rf {} +
           d="$root/${{ github.run_id }}-${{ github.job }}-${{ strategy.job-index }}"
           rm -rf "$d"
           for b in $CI_BUILD_LINKS; do mkdir -p "$d/$b"; rm -rf "$b"; ln -s "$d/$b" "$b"; done
           ln -s "$GITHUB_WORKSPACE" "$d/src"
           mkdir -p "$d/tmp"
           { echo "CI_BUILD_DIR=$d"; echo "CI_SRC=$d/src"; echo "CCACHE_BASEDIR=$d"; echo "TMPDIR=$d/tmp"; echo "CCACHE_STATSLOG=$d/tmp/ccache-stats.log"; } >> "$GITHUB_ENV"
-          case " $CCACHE_SHARED_RUNNERS " in *" $RUNNER_NAME "*) mkdir -p "$root/ccache-esp-idf"; touch "$root/ccache-esp-idf"; echo "CCACHE_DIR=$root/ccache-esp-idf" >> "$GITHUB_ENV"; echo "ccache: shared ($root/ccache-esp-idf)";; *) echo "ccache: this runner keeps its own (not in CCACHE_SHARED_RUNNERS)";; esac
+          case " $CCACHE_SHARED_RUNNERS " in *" $RUNNER_NAME "*) mkdir -p "$root/ccache-esp-idf"; echo "CCACHE_DIR=$root/ccache-esp-idf" >> "$GITHUB_ENV"; echo "ccache: shared ($root/ccache-esp-idf)";; *) echo "ccache: this runner keeps its own (not in CCACHE_SHARED_RUNNERS)";; esac
           df -h "$root" | tail -n 1
 
       - uses: ./.github/actions/apt-setup
@@ -1426,14 +1426,14 @@ jobs:
         run: |
           root=/ci-build; [ -d "$root" ] || root="$HOME/ci-build"
           mkdir -p "$root"
-          find "$root" -mindepth 1 -maxdepth 1 -mmin +360 -exec rm -rf {} +
+          find "$root" -mindepth 1 -maxdepth 1 -mmin +360 ! -name ccache-esp-idf -exec rm -rf {} +
           d="$root/${{ github.run_id }}-${{ github.job }}-${{ strategy.job-index }}"
           rm -rf "$d"
           for b in $CI_BUILD_LINKS; do mkdir -p "$d/$b"; rm -rf "$b"; ln -s "$d/$b" "$b"; done
           ln -s "$GITHUB_WORKSPACE" "$d/src"
           mkdir -p "$d/tmp"
           { echo "CI_BUILD_DIR=$d"; echo "CI_SRC=$d/src"; echo "CCACHE_BASEDIR=$d"; echo "TMPDIR=$d/tmp"; echo "CCACHE_STATSLOG=$d/tmp/ccache-stats.log"; } >> "$GITHUB_ENV"
-          case " $CCACHE_SHARED_RUNNERS " in *" $RUNNER_NAME "*) mkdir -p "$root/ccache-esp-idf"; touch "$root/ccache-esp-idf"; echo "CCACHE_DIR=$root/ccache-esp-idf" >> "$GITHUB_ENV"; echo "ccache: shared ($root/ccache-esp-idf)";; *) echo "ccache: this runner keeps its own (not in CCACHE_SHARED_RUNNERS)";; esac
+          case " $CCACHE_SHARED_RUNNERS " in *" $RUNNER_NAME "*) mkdir -p "$root/ccache-esp-idf"; echo "CCACHE_DIR=$root/ccache-esp-idf" >> "$GITHUB_ENV"; echo "ccache: shared ($root/ccache-esp-idf)";; *) echo "ccache: this runner keeps its own (not in CCACHE_SHARED_RUNNERS)";; esac
           df -h "$root" | tail -n 1
       - name: Check every entry (commit on a branch, project path, artifact name, no credentials)
         id: entries
@@ -1715,14 +1715,14 @@ jobs:
         run: |
           root=/ci-build; [ -d "$root" ] || root="$HOME/ci-build"
           mkdir -p "$root"
-          find "$root" -mindepth 1 -maxdepth 1 -mmin +360 -exec rm -rf {} +
+          find "$root" -mindepth 1 -maxdepth 1 -mmin +360 ! -name ccache-esp-idf -exec rm -rf {} +
           d="$root/${{ github.run_id }}-${{ github.job }}-${{ strategy.job-index }}"
           rm -rf "$d"
           for b in $CI_BUILD_LINKS; do mkdir -p "$d/$b"; rm -rf "$b"; ln -s "$d/$b" "$b"; done
           ln -s "$GITHUB_WORKSPACE" "$d/src"
           mkdir -p "$d/tmp"
           { echo "CI_BUILD_DIR=$d"; echo "CI_SRC=$d/src"; echo "CCACHE_BASEDIR=$d"; echo "TMPDIR=$d/tmp"; echo "CCACHE_STATSLOG=$d/tmp/ccache-stats.log"; } >> "$GITHUB_ENV"
-          case " $CCACHE_SHARED_RUNNERS " in *" $RUNNER_NAME "*) mkdir -p "$root/ccache-esp-idf"; touch "$root/ccache-esp-idf"; echo "CCACHE_DIR=$root/ccache-esp-idf" >> "$GITHUB_ENV"; echo "ccache: shared ($root/ccache-esp-idf)";; *) echo "ccache: this runner keeps its own (not in CCACHE_SHARED_RUNNERS)";; esac
+          case " $CCACHE_SHARED_RUNNERS " in *" $RUNNER_NAME "*) mkdir -p "$root/ccache-esp-idf"; echo "CCACHE_DIR=$root/ccache-esp-idf" >> "$GITHUB_ENV"; echo "ccache: shared ($root/ccache-esp-idf)";; *) echo "ccache: this runner keeps its own (not in CCACHE_SHARED_RUNNERS)";; esac
           df -h "$root" | tail -n 1
       - name: Check both commits and check them out
         run: |
