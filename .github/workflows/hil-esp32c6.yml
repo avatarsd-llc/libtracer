@@ -47,8 +47,8 @@
 # ── SECURITY: a public repo and a machine in someone's flat ─────────────────
 # `pull_request` runs the HEAD of the PR branch. Fork code must never execute on
 # the host that owns the hardware, so the guard requires
-# `head.repo.full_name == github.repository` — the same rule core-ci's and
-# doc-citations' self-hosted routing expression applies, spelled as a skip rather
+# `head.repo.full_name == github.repository` — the same rule core-ci's
+# self-hosted routing expression applies, spelled as a skip rather
 # than as a fallback because there is no hosted machine that can flash a chip.
 #
 # ── ONE CONCURRENCY GROUP, NEVER CANCELLED ──────────────────────────────────

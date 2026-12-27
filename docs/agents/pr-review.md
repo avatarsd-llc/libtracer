@@ -152,7 +152,7 @@ before assuming it still holds.
   file, `<package>/changelog.d/<issue>.<kind>.md`, holding the bullet text, and never
   an edit to `CHANGELOG.md` itself ([CONTRIBUTING](../../.github/CONTRIBUTING.md) item
   6). Its absence is a finding. `cpp/core/`, and each binding, keep their own. The
-  `changelog-fragment` job enforces it for public headers; a binding's API surface
+  changelog-fragment gate in `lint` enforces it for public headers; a binding's API surface
   is checked here.
 - **A change that contradicts an ADR must say so and argue it**, not slip past.
   If your own finding contradicts an ADR or a load-bearing reference doc,
