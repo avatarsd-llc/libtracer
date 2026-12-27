@@ -324,8 +324,10 @@ void tcp_transport_t::on_conn(void* ctx, wait_source_t& self, std::uint8_t ready
         }
         link.notify_up();
     }
+    // A shut link delivers nothing (#2813), though the rest of this read's frames still frame:
+    // shut_down leaves the socket open, and a callback in flight may have run it.
     auto framing = prefix_framing(link.max_frame_, link.drops_, [&link](view::view_t frame) {
-        link.rx_.deliver(std::move(frame));
+        if (!link.shut()) link.rx_.deliver(std::move(frame));
     });
     if (link.peer_turn(
             ready,
@@ -509,7 +511,10 @@ read_end_t tcp_server_transport_t::on_readable(session_base_t& base, int fd) {
     // deliverable 3), so the per-frame path reads a member and gains no dispatch (#1438). The
     // FLAT tier's WHO (#375 Part 2) is one 8-byte store, cleared once the frame is handed up,
     // so the field names a session only while its frame is being delivered (#1915).
+    // A shut link delivers nothing (#2813): a frame behind the one whose callback was in
+    // flight across shut_down is framed by this same pass, and dropped here.
     auto framing = prefix_framing(max_frame_, drops_, [&](view::view_t f) {
+        if (shut()) return;
         delivering_ = s.handle;
         if (bus_mode())
             deliver_to_peer(s.handle, std::move(f));
