@@ -30,14 +30,15 @@ set(EXTRA_COMPONENT_DIRS "path/to/libtracer/cpp/platform/esp-idf/libtracer")
 
 The component's `CMakeLists.txt` references the core, link and platform sources in `../../../`, so it must sit inside a checkout of the libtracer repo (it is the in-tree component, used in place, not a flattened copy). The bundled [`examples/`](examples/) wire it exactly this way.
 
-### Via the component manager (planned)
+### Via the component manager
 
-Once published to the [ESP Component Registry](https://components.espressif.com/), add to `idf_component.yml`:
+Every release tag publishes the component to the [ESP Component Registry](https://components.espressif.com/components/avatarsd-llc/libtracer), at the release's version, with core, the link modules and the platform vendored in. From a project:
 
-```yaml
-dependencies:
-  avatarsd-llc/libtracer: "^0.3.0"
+```bash
+idf.py add-dependency "avatarsd-llc/libtracer"
 ```
+
+That writes the dependency into the project's `idf_component.yml`.
 
 ## What the component packages
 

@@ -137,4 +137,4 @@ How a session authenticates is not normative.
 Next concept: [Noise links](noise-link.md). Go deeper:
 [reference 16, WebSocket session authentication](../../reference/16-websocket-session-auth.md#the-subject),
 then [reference 07 §the identity record](../../reference/07-host-embedding.md), then the
-[subject resolver example](../../examples/acl-subject-resolver.md).
+[subject lookup example](../../examples/acl-subject-lookup.md).
