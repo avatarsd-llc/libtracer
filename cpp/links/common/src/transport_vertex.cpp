@@ -54,8 +54,7 @@ namespace {
  * ONLY the universal
  * keys land here (ADR-0043 §5 leanness): kind-private pairs (e.g. quic's `tls`/`insecure`)
  * are the kind's factory's business — it parses them from the raw config TLV it
- * receives. Unknown pairs are ignored (forward-compat). `keepalive` is one of them since
- * #1666: it had no consumer, so it is accepted and dropped rather than stored.
+ * receives. Unknown pairs are ignored (forward-compat).
  */
 void parse_config(const tlv_node_t* config, conn_settings_t& s) {
     const wire::config_reader_t cfg(config);
