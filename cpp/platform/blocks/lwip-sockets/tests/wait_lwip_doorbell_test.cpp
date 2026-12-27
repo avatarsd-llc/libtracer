@@ -4,21 +4,24 @@
  */
 /**
  * @file
- * @brief The lwIP adapter's doorbell (#2148, #2152): an inbound burst wakes the driver once, a
- *        change made on the driving thread rings nothing, a sender on another thread that arms
- *        write interest once rings once, and send room nobody waits on rings nobody.
+ * @brief The lwIP adapter's doorbell (#2148, #2152), on lwIP's Unix port (#3258): an inbound
+ *        burst wakes the driver once, a change made on the driving thread rings nothing, a
+ *        sender on another thread that arms write interest once rings once, and send room
+ *        nobody waits on rings nobody.
  *
- * The doorbell is a semaphore give; the host model (`lwip_model/`) counts the gives. A burst is
- * delivered the way lwIP's input delivers one, as a run of receive events under the core lock,
- * and the count is what the C6 pays in task switches for it: the tcpip task's give wakes the
- * driving task once, and every later event of the burst finds the doorbell already claimed.
- * Built against a library with the lwIP adapter and `kListedWaitSources` bound, as a chip
- * build is.
+ * The doorbell is a semaphore give, counted here by a link-time wrap of `xSemaphoreGive`. A
+ * burst is what lwIP's input delivers in one run: the peer writes three full segments in one
+ * call, which its thread queues on the loopback interface under the core lock, and the tcpip
+ * thread then takes in one pass under the core lock, one receive event each. The count is what
+ * the C6 pays in task switches for it: the first event's give wakes the driving task once, and
+ * every later event of the burst finds the doorbell already claimed (the driver's read waits
+ * for the core lock the burst holds).
  */
 
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
@@ -26,15 +29,28 @@
 #include <cstdio>
 #include <thread>
 
+#include "freertos/semphr.h"
 #include "libtracer/platform/wait.hpp"
-#include "lwip_model.hpp"
+#include "stream_pair.hpp"
 #include "test_support.hpp"
+
+namespace {
+/** @brief Semaphore gives so far: one per doorbell the adapter rang. */
+std::atomic<std::size_t> g_gives{0};
+}  // namespace
+
+extern "C" {
+BaseType_t __real_xSemaphoreGive(SemaphoreHandle_t s);
+BaseType_t __wrap_xSemaphoreGive(SemaphoreHandle_t s) {
+    g_gives.fetch_add(1);
+    return __real_xSemaphoreGive(s);
+}
+}
 
 namespace {
 
 using tr::testing::check;
 using namespace std::chrono_literals;
-namespace model = tr::testing::lwip_model;
 
 /** @brief Poll @p done for up to 2 s. */
 template <class Pred>
@@ -70,21 +86,23 @@ struct driven_t {
     }
 };
 
-/** @brief One socketpair end on a source that drains what it reads and counts its turns. */
+/** @brief One end of a stream pair on a source that drains what it reads and counts its turns. */
 struct counted_t {
     tr::net::wait_source_t src;
     int pair[2] = {-1, -1};
     std::atomic<int> reads{0};
+    std::atomic<std::size_t> bytes{0};
     counted_t() {
-        (void)::socketpair(AF_UNIX, SOCK_STREAM, 0, pair);
+        (void)tr::testing::stream_pair(pair);
         src.fd.store(pair[0]);
         src.ctx = this;
         src.fire = [](void* ctx, tr::net::wait_source_t&, std::uint8_t ready) {
             auto& c = *static_cast<counted_t*>(ctx);
             if (!tr::net::readable(ready)) return;
             char b[256];
-            while (::recv(c.pair[0], b, sizeof(b), MSG_DONTWAIT) > 0) {
-            }
+            ssize_t n = 0;
+            while ((n = ::recv(c.pair[0], b, sizeof(b), MSG_DONTWAIT)) > 0)
+                c.bytes.fetch_add(static_cast<std::size_t>(n));
             c.reads.fetch_add(1);
         };
     }
@@ -95,23 +113,26 @@ struct counted_t {
 };
 
 void test_burst_rings_once() {
-    std::printf("-- an inbound burst of 32 segments wakes the driver once\n");
+    std::printf("-- an inbound burst of 3 segments wakes the driver once\n");
     driven_t d;
     counted_t c;
     check(d.module.attach(c.src), "attached");
-    model::unwatch(c.pair[0]);  // only the bursts below reach the socket
     d.settle();
+    // Three full segments (TCP_MSS 1440, as ESP-IDF's): one write, within the send buffer and
+    // the first congestion window, so the peer's thread queues all three before lwIP's input
+    // takes any.
+    static const std::array<char, 3 * 1440> burst{};
     for (int round = 0; round < 4; ++round) {
-        const std::size_t before = model::gives();
-        const int reads = c.reads.load();
-        // The bytes are queued first, then lwIP's input tells the socket of each segment.
-        for (int i = 0; i < 32; ++i) (void)::send(c.pair[1], "x", 1, MSG_DONTWAIT);
-        model::receive_burst(c.pair[0], 32);
-        check(eventually([&] { return c.reads.load() > reads; }), "the burst is read");
+        const std::size_t before = g_gives.load();
+        const std::size_t had = c.bytes.load();
+        check(::send(c.pair[1], burst.data(), burst.size(), MSG_DONTWAIT) ==
+                  static_cast<ssize_t>(burst.size()),
+              "the peer writes the burst in one call");
+        check(eventually([&] { return c.bytes.load() == had + burst.size(); }),
+              "the burst is read");
         d.settle();
-        std::printf("   round %d: %zu give(s) for 32 receive events\n", round,
-                    model::gives() - before);
-        check(model::gives() - before == 1, "one doorbell for the burst");
+        std::printf("   round %d: %zu give(s) for one burst\n", round, g_gives.load() - before);
+        check(g_gives.load() - before == 1, "one doorbell for the burst");
     }
     d.module.detach(c.src);
 }
@@ -130,8 +151,8 @@ struct busy_t {
     std::atomic<int> reads{0};
     std::atomic<std::size_t> rings_inside{0};
     busy_t() {
-        (void)::socketpair(AF_UNIX, SOCK_STREAM, 0, pair);
-        (void)::socketpair(AF_UNIX, SOCK_STREAM, 0, other_pair);
+        (void)tr::testing::stream_pair(pair);
+        (void)tr::testing::stream_pair(other_pair);
         src.fd.store(pair[0]);
         other.fd.store(other_pair[0]);
         other.ctx = this;
@@ -142,12 +163,12 @@ struct busy_t {
             if (!tr::net::readable(ready)) return;
             char buf[64];
             (void)::recv(b.pair[0], buf, sizeof(buf), MSG_DONTWAIT);
-            const std::size_t before = model::gives();
+            const std::size_t before = g_gives.load();
             (void)b.module->attach(b.other);
             b.module->want_write(b.src, true);
             b.module->want_write(b.src, false);
             b.module->detach(b.other);
-            b.rings_inside.fetch_add(model::gives() - before);
+            b.rings_inside.fetch_add(g_gives.load() - before);
             b.reads.fetch_add(1);
         };
     }
@@ -178,7 +199,7 @@ void test_other_thread_rings_once() {
     std::printf("-- a sender on another thread that arms write interest rings exactly once\n");
     driven_t d;
     int pair[2] = {-1, -1};
-    (void)::socketpair(AF_UNIX, SOCK_STREAM, 0, pair);
+    check(tr::testing::stream_pair(pair), "a stream pair");
     tr::net::wait_source_t src;
     src.fd.store(pair[0]);
     std::atomic<int> writes{0};
@@ -196,12 +217,12 @@ void test_other_thread_rings_once() {
     };
     check(d.module.attach(src), "attached");
     d.settle();
-    const std::size_t before = model::gives();
+    const std::size_t before = g_gives.load();
     std::thread publisher([&] { d.module.want_write(src, true); });
     publisher.join();
     check(eventually([&] { return writes.load() == 1; }), "the write turn came");
     d.settle();
-    check(model::gives() - before == 1, "the publisher's arm rang once, the driver's disarm none");
+    check(g_gives.load() - before == 1, "the publisher's arm rang once, the driver's disarm none");
     d.module.detach(src);
     ::close(pair[0]);
     ::close(pair[1]);
@@ -213,23 +234,22 @@ void test_unwanted_send_room_rings_nobody() {
     counted_t c;
     check(d.module.attach(c.src), "attached");
     d.settle();
-    const std::size_t before = model::gives();
+    const std::size_t before = g_gives.load();
     // The common case after every send: the peer's ACK frees send room.
     char fill[4096] = {};
     while (::send(c.pair[0], fill, sizeof(fill), MSG_DONTWAIT) > 0) {
     }
-    while (::recv(c.pair[1], fill, sizeof(fill), MSG_DONTWAIT) > 0) {
-    }
-    std::this_thread::sleep_for(50ms);
+    for (int quiet = 0; quiet < 3; std::this_thread::sleep_for(20ms))
+        quiet = ::recv(c.pair[1], fill, sizeof(fill), MSG_DONTWAIT) > 0 ? 0 : quiet + 1;
     d.settle();
-    check(model::gives() == before, "the freed send room woke the driver 0 times");
+    check(g_gives.load() == before, "the freed send room woke the driver 0 times");
     d.module.detach(c.src);
 }
 
 }  // namespace
 
 int main() {
-    std::printf("== #2148: the lwIP adapter's doorbell ==\n");
+    std::printf("== #2148: the lwIP adapter's doorbell, on lwIP's Unix port ==\n");
     test_burst_rings_once();
     test_driver_changes_ring_nothing();
     test_other_thread_rings_once();
