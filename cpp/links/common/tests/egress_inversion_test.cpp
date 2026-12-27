@@ -151,7 +151,8 @@ int main() {
     };
     const auto push = [&] {
         tr::net::egress_once_t once([&] { return egress_frame_t::make(src, one); });
-        (void)eg.send(a, lane, once, [] { return egress_step_t{0, true, false}; }, none, [] {});
+        (void)eg.send(
+            a, lane, once, [](auto) { return egress_step_t{0, true, false}; }, none, [] {});
     };
     push();  // the socket holds the first frame on the wire, so every later send queues
 

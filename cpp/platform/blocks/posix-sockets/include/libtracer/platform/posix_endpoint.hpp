@@ -86,6 +86,20 @@ struct write_fault_inject_hook_t {
 
 }  // namespace tr::detail
 
+namespace tr::net::detail {
+
+#ifdef LIBTRACER_SEND_BY_REF_MIN
+/** @brief The smallest record a stream write hands the socket layer by reference (#3353): the
+ *         platform's compile-time policy, set by a socket layer that sends by reference. */
+inline constexpr std::size_t kSendByRefMin = LIBTRACER_SEND_BY_REF_MIN;
+#else
+/** @brief No socket layer sends by reference in this build (#3353): every write copies, and
+ *         every branch that reads this compiles out. */
+inline constexpr std::size_t kSendByRefMin = SIZE_MAX;
+#endif
+
+}  // namespace tr::net::detail
+
 namespace tr::net {
 
 namespace detail {
@@ -526,6 +540,30 @@ class stream_endpoint_t : protected posix_endpoint_t {
     static egress_step_t write_gather(int fd, std::span<const ::iovec> vec);
 
     /**
+     * @brief @ref write_gather , given the builder of the send's shared frame.
+     *
+     * When the build sends by reference (`%detail::kSendByRefMin`, #3353) and @p vec holds
+     * at least that many bytes, the turn writes the shared frame @p frame builds instead, so
+     * that the socket layer may keep it until the peer acknowledges it and a fan-out's
+     * sessions share one block; a frame refused falls back to @p vec . Otherwise @p frame is
+     * not called, and the turn is @ref write_gather itself.
+     *
+     * @tparam Frame Callable `egress_frame_t*()`: an `%egress_once_t`, or a
+     *               `function_ref_t` to one.
+     */
+    template <class Frame>
+    egress_step_t write_gather(int fd, std::span<const ::iovec> vec, Frame& frame) {
+        if constexpr (detail::kSendByRefMin != SIZE_MAX) {
+            std::size_t bytes = 0;
+            for (const ::iovec& v : vec) bytes += v.iov_len;
+            if (bytes >= detail::kSendByRefMin)
+                if (const egress_frame_t* const f = frame()) return write_frame(fd, *f, 0);
+        }
+        (void)frame;
+        return write_gather(fd, vec);
+    }
+
+    /**
      * @brief A shared frame of the gathered record @p rec: what comes before @p value's links
      *        is copied, and @p value (whose non-empty links end @p rec) is kept by reference.
      * @return The frame, or null when the egress store refused it.
@@ -595,7 +633,9 @@ class stream_endpoint_t : protected posix_endpoint_t {
      * never waits (#2252): what the socket did not take stays held, and the driving thread
      * resumes it on writability.
      *
-     * @tparam Direct Callable `egress_step_t(int fd)`: write the caller's own record.
+     * @tparam Direct Callable `egress_step_t(int fd, function_ref_t<egress_frame_t*()> frame)`:
+     *                write the caller's own record; @p frame is the send's frame builder,
+     *                which a write by reference uses (@ref write_gather , #3353).
      * @param frame  Builds the shared frame (the record copied, a kept value by reference)
      *               when the record has to wait.
      * @param epoch  The connection the record is for (`link_epoch_t::of`, read at the send's
@@ -618,11 +658,11 @@ class stream_endpoint_t : protected posix_endpoint_t {
         int fd = -1;
         const egress_result_t r = egress_.send(
             peer_, lane, frame,
-            [&] {
+            [&](function_ref_t<egress_frame_t*()> built) {
                 // No peer (the dial failed, or torn down) => a counted drop.
                 fd = conn_fd_.load(std::memory_order_acquire);
                 if (fd < 0) return egress_step_t{0, false, true};
-                return note_moved(tx_moved_, std::forward<Direct>(direct)(fd));
+                return note_moved(tx_moved_, std::forward<Direct>(direct)(fd, built));
             },
             [&](const egress_frame_t& f, std::size_t off) {
                 fd = conn_fd_.load(std::memory_order_acquire);
