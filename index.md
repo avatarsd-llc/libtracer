@@ -175,6 +175,7 @@ Concurrency <docs/concepts/concurrency>
 :maxdepth: 2
 
 Two nodes, one value <docs/examples/two-nodes-one-value>
+A secure board-to-board link <docs/examples/secure-board-to-board-link>
 Examples <docs/examples/index>
 Build a custom device <docs/interop/custom-device>
 A production ESP32 node <docs/interop/esp32-production-node>
