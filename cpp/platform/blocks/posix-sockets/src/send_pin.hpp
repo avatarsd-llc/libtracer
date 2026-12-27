@@ -12,9 +12,9 @@
  *
  * **The policy is compile-time and off by default** (maintainer ruling of 2026-12-25 on
  * #3353). A platform whose socket layer sends by reference sets `LIBTRACER_SEND_BY_REF_MIN`
- * to the smallest payload it sends that way; no platform sets it today, so @ref kSendByRefMin
- * is `SIZE_MAX` and every branch that reads it compiles out. The POSIX and lwIP-socket writes
- * take a pin and ignore it: their socket layers copy whatever they are given.
+ * to the smallest payload it sends that way (`tr::net::detail::kSendByRefMin` in
+ * posix_endpoint.hpp); no platform sets it today, so every branch that reads it compiles out,
+ * and a default build carries no pin and no call to `socket_send_pinned`.
  */
 #pragma once
 
@@ -22,14 +22,6 @@
 #include <cstdint>
 
 namespace tr::net::detail {
-
-#ifdef LIBTRACER_SEND_BY_REF_MIN
-/** @brief The smallest payload a stream write hands the socket layer by reference. */
-inline constexpr std::size_t kSendByRefMin = LIBTRACER_SEND_BY_REF_MIN;
-#else
-/** @brief No socket layer sends by reference in this build: every write copies. */
-inline constexpr std::size_t kSendByRefMin = SIZE_MAX;
-#endif
 
 /**
  * @brief The reference-counted owner of the bytes a stream write gathers, which the socket

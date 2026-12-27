@@ -7,9 +7,10 @@
  * SPDX-License-Identifier: Apache-2.0
  * SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
  *
- * The send half of the raw-pcb block (#2149): the block's socket write calls
- * @ref tr::net::detail::tcp_send_t::write for a TCP descriptor, its pcb's `tcp_sent` callback
- * calls @ref tr::net::detail::tcp_send_t::on_sent and then resumes the session's held frame,
+ * The send half of the raw-pcb block (#2149): the block's socket write (`socket_send`, and
+ * `socket_send_pinned` for a pinned one) calls @ref tr::net::detail::tcp_send_t::write for a
+ * TCP descriptor, its pcb's `tcp_sent` callback calls
+ * @ref tr::net::detail::tcp_send_t::on_sent and then resumes the session's held frame,
  * its `tcp_err` callback calls @ref tr::net::detail::tcp_send_t::on_err , and its close calls
  * @ref tr::net::detail::tcp_send_t::close or @ref tr::net::detail::tcp_send_t::abort .
  * The session record is the descriptor's own, so its pins are paid by the connection

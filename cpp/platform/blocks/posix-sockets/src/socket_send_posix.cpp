@@ -24,8 +24,7 @@ constexpr int MSG_NOSIGNAL = 0;
 constexpr int kSendFlags = MSG_NOSIGNAL | MSG_DONTWAIT;
 }  // namespace
 
-ssize_t socket_send(int fd, const ::msghdr& msg,
-                    const send_pin_t* /*pin: this layer copies*/) noexcept {
+ssize_t socket_send(int fd, const ::msghdr& msg) noexcept {
     assert(entries_hold_bytes(msg));
     const int flags = kSendFlags | (msg.msg_flags & kSendMore);
     if (msg.msg_iovlen != 1 || msg.msg_controllen != 0) return ::sendmsg(fd, &msg, flags);
@@ -33,6 +32,11 @@ ssize_t socket_send(int fd, const ::msghdr& msg,
         return ::send(fd, msg.msg_iov[0].iov_base, msg.msg_iov[0].iov_len, flags);
     return ::sendto(fd, msg.msg_iov[0].iov_base, msg.msg_iov[0].iov_len, flags,
                     static_cast<const ::sockaddr*>(msg.msg_name), msg.msg_namelen);
+}
+
+/** @brief The host's socket layer copies whatever it is given, so a pinned write is a copy. */
+ssize_t socket_send_pinned(int fd, const ::msghdr& msg, const send_pin_t& /*pin*/) noexcept {
+    return socket_send(fd, msg);
 }
 
 }  // namespace tr::net::detail

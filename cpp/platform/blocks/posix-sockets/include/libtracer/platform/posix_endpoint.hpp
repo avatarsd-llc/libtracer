@@ -86,6 +86,20 @@ struct write_fault_inject_hook_t {
 
 }  // namespace tr::detail
 
+namespace tr::net::detail {
+
+#ifdef LIBTRACER_SEND_BY_REF_MIN
+/** @brief The smallest record a stream write hands the socket layer by reference (#3353): the
+ *         platform's compile-time policy, set by a socket layer that sends by reference. */
+inline constexpr std::size_t kSendByRefMin = LIBTRACER_SEND_BY_REF_MIN;
+#else
+/** @brief No socket layer sends by reference in this build (#3353): every write copies, and
+ *         every branch that reads this compiles out. */
+inline constexpr std::size_t kSendByRefMin = SIZE_MAX;
+#endif
+
+}  // namespace tr::net::detail
+
 namespace tr::net {
 
 namespace detail {
@@ -521,16 +535,33 @@ class stream_endpoint_t : protected posix_endpoint_t {
 
     /**
      * @brief One egress write turn of the caller's own gathered record (the direct write).
+     * @see write_all_iov for the parameters.
+     */
+    static egress_step_t write_gather(int fd, std::span<const ::iovec> vec);
+
+    /**
+     * @brief @ref write_gather , given the builder of the send's shared frame.
      *
-     * When the build sends by reference (`LIBTRACER_SEND_BY_REF_MIN`, #3353) and @p vec holds
+     * When the build sends by reference (`%detail::kSendByRefMin`, #3353) and @p vec holds
      * at least that many bytes, the turn writes the shared frame @p frame builds instead, so
      * that the socket layer may keep it until the peer acknowledges it and a fan-out's
      * sessions share one block; a frame refused falls back to @p vec . Otherwise @p frame is
-     * not called.
-     * @see write_all_iov for @p fd and @p vec .
+     * not called, and the turn is @ref write_gather itself.
+     *
+     * @tparam Frame Callable `egress_frame_t*()`: an @ref egress_once_t , or a
+     *               `function_ref_t` to one.
      */
-    egress_step_t write_gather(int fd, std::span<const ::iovec> vec,
-                               function_ref_t<egress_frame_t*()> frame);
+    template <class Frame>
+    egress_step_t write_gather(int fd, std::span<const ::iovec> vec, Frame& frame) {
+        if constexpr (detail::kSendByRefMin != SIZE_MAX) {
+            std::size_t bytes = 0;
+            for (const ::iovec& v : vec) bytes += v.iov_len;
+            if (bytes >= detail::kSendByRefMin)
+                if (const egress_frame_t* const f = frame()) return write_frame(fd, *f, 0);
+        }
+        (void)frame;
+        return write_gather(fd, vec);
+    }
 
     /**
      * @brief A shared frame of the gathered record @p rec: what comes before @p value's links

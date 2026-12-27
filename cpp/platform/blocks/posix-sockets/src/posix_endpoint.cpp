@@ -119,14 +119,18 @@ int injected_write_errno() {
 }
 
 /** @brief One nonblocking write attempt through the #948 injection seam, with the socket
- *         layer's flags (`socket_send.hpp`, #3127) and @p pin, the owner of the bytes when
- *         the build sends by reference (#3353). */
-ssize_t send_gather(int fd, const msghdr& msg, const detail::send_pin_t* pin) {
+ *         layer's flags (`socket_send.hpp`, #3127); with @p pin , the owner of the bytes when
+ *         the build sends by reference (#3353), the pinned write. */
+template <class... Pin>
+ssize_t send_gather(int fd, const msghdr& msg, const Pin&... pin) {
     if (const int fake = injected_write_errno(); fake != 0) {
         errno = fake;
         return -1;
     }
-    return detail::socket_send(fd, msg, pin);
+    if constexpr (sizeof...(Pin) == 0)
+        return detail::socket_send(fd, msg);
+    else
+        return detail::socket_send_pinned(fd, msg, pin...);
 }
 
 }  // namespace
@@ -271,11 +275,12 @@ write_result_t stream_endpoint_t::write_all(int fd, std::span<const std::byte> b
 
 namespace {
 /**
- * @brief @ref stream_endpoint_t::write_all_iov , with @p pin , the owner of @p vec 's bytes
- *        when the build sends by reference (#3353), or null; every call of the record hands
- *        the socket layer the same pin.
+ * @brief @ref stream_endpoint_t::write_all_iov ; with @p pin , the owner of @p vec 's bytes
+ *        when the build sends by reference (#3353), every call of the record is the pinned
+ *        write. A default build has only the instance without one.
  */
-write_result_t write_iov(int fd, std::span<const ::iovec> vec, const detail::send_pin_t* pin) {
+template <class... Pin>
+write_result_t write_iov(int fd, std::span<const ::iovec> vec, const Pin&... pin) {
     if (fd < 0) return {write_outcome_t::GONE, 0};
     std::size_t moved = 0;  // bytes of this record on the socket
     std::size_t i = 0;      // the first entry not yet fully written
@@ -299,7 +304,7 @@ write_result_t write_iov(int fd, std::span<const ::iovec> vec, const detail::sen
         }
         // Nonblocking (#2252): a full socket refuses the call at once, so no caller waits on
         // a peer that stopped reading.
-        const ssize_t n = send_gather(fd, msg, pin);
+        const ssize_t n = send_gather(fd, msg, pin...);
         if (n <= 0) {
             const write_fault_t fault = classify_write_fault(n);
             if (fault == write_fault_t::STALLED) return {write_outcome_t::STALLED, moved};
@@ -324,7 +329,7 @@ write_result_t write_iov(int fd, std::span<const ::iovec> vec, const detail::sen
 }  // namespace
 
 write_result_t stream_endpoint_t::write_all_iov(int fd, std::span<const ::iovec> vec) {
-    return write_iov(fd, vec, nullptr);
+    return write_iov(fd, vec);
 }
 
 namespace {
@@ -376,19 +381,8 @@ peer_handle_t parse_session_name(std::string_view name) noexcept {
 }
 }  // namespace
 
-egress_step_t stream_endpoint_t::write_gather(int fd, std::span<const ::iovec> vec,
-                                              function_ref_t<egress_frame_t*()> frame) {
-    if constexpr (detail::kSendByRefMin != SIZE_MAX) {
-        // By reference (#3353): a large record goes from the shared frame, which the socket
-        // layer can keep until the peer acknowledges it; a frame refused falls back to the copy.
-        std::size_t bytes = 0;
-        for (const ::iovec& v : vec) bytes += v.iov_len;
-        if (bytes >= detail::kSendByRefMin)
-            if (const egress_frame_t* const f = frame()) return write_frame(fd, *f, 0);
-    } else {
-        (void)frame;
-    }
-    return step_of(write_iov(fd, vec, nullptr));
+egress_step_t stream_endpoint_t::write_gather(int fd, std::span<const ::iovec> vec) {
+    return step_of(write_all_iov(fd, vec));
 }
 
 egress_step_t stream_endpoint_t::write_frame(int fd, const egress_frame_t& f, std::size_t off) {
@@ -412,10 +406,10 @@ egress_step_t stream_endpoint_t::write_frame(int fd, const egress_frame_t& f, st
                     [](void* o) noexcept {
                         egress_frame_t::release(static_cast<egress_frame_t*>(o));
                     }};
-            return step_of(write_iov(fd, rec, &pin));
+            return step_of(write_iov(fd, rec, pin));
         }
     }
-    return step_of(write_iov(fd, rec, nullptr));
+    return write_gather(fd, rec);
 }
 
 std::size_t stream_endpoint_t::retained_parts(std::span<std::span<const std::byte>> parts,
