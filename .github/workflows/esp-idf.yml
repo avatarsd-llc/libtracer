@@ -24,13 +24,18 @@
 # target here without adding it there supports nothing, and adding it there
 # without adding it here claims something untested.
 #
-# LANDING VERSUS NIGHTLY (#2451; CI time audit tier B, ruled 2026-11-01). A landing (a
-# `batch/*` pull request, the only pull request these jobs run on) builds esp-build and
-# full-node for one chip per architecture: esp32s3 (Xtensa) and esp32c6 (RISC-V, the
-# required target). The nightly, every release tag and a manual dispatch build all four
-# targets, so esp32c3 and esp32 (the one dual-core, `CONFIG_FREERTOS_UNICORE=n` build) are
-# still built at least nightly and before every release. The target list is the one
-# expression in each job's `matrix.target`.
+# LANDING VERSUS NIGHTLY (#2451; ruling 417, 2026-12-27). A landing (a `batch/*` pull
+# request, the only pull request these jobs run on) runs srcs-drift, host-build, and the
+# esp32c6 jobs that hold a size or stack gate: full-node (esp32c6) with its per-transport
+# flash pins (tools/esp_size_gate.py) and transport-footprint with its transport pins and
+# the WebSocket client rx stack pins (tools/esp_stack_gate.py). When the diff touches
+# cpp/platform/esp-idf/** or the lwIP blocks (cpp/platform/blocks/lwip-*/**; the `changes`
+# job), it also runs concepts and esp-build (esp32c6). The nightly, every release tag and a
+# plain dispatch run every job on all four targets: concepts, concepts-host, esp-build,
+# full-node-host, full-node-trimmed and rv32-census, and esp32s3, esp32c3 and esp32 (the one
+# dual-core, `CONFIG_FREERTOS_UNICORE=n` build), so every target is still built at least
+# nightly and before every release, and a red nightly opens an Urgent `nightly-red` issue.
+# The target list is the one expression in each job's `matrix.target`.
 #
 # WHAT THIS WORKFLOW STILL CANNOT DO, and where that lives now (#1557): every job
 # below cross-compiles, links, reads objects or censuses flash. None of them
@@ -156,6 +161,68 @@ on:
 # whole app image.
 
 jobs:
+  # Which landing jobs this diff needs (ruling 417; header, LANDING VERSUS NIGHTLY). esp-idf
+  # had no `changes` job: every landing ran every job. concepts and esp-build (esp32c6) now
+  # run on a landing only when the diff touches the ESP-IDF platform or the lwIP blocks,
+  # ESP_PATHS below; the nightly, a tag and a dispatch run them whatever the diff. Every
+  # uncertain branch (no merge commit to diff) answers `true`.
+  changes:
+    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/')) && !inputs.base_sha && !inputs.source_sha && !inputs.batch
+    runs-on: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","ci-local"]') || 'ubuntu-24.04' }}
+    container:
+      image: ghcr.io/avatarsd-llc/libtracer-ci:noble-c24fa6268d1d
+      options: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '--memory 10g --cgroup-parent=runners-ci.slice' || '--memory 10g' }}
+    timeout-minutes: 10
+    env:
+      ESP_PATHS: |
+        cpp/platform/esp-idf/**
+        cpp/platform/blocks/lwip-*/**
+    outputs:
+      esp: ${{ steps.decide.outputs.esp }}
+    defaults:
+      run:
+        shell: bash -e {0}
+    steps:
+      - name: Check the runner workspace has room
+        # FIRST, before checkout (#2343). Gated by tools/check_ci_workspace_cleanup.py.
+        run: set -- "$GITHUB_WORKSPACE"; [ -z "${CI_BUILD_ON_DISK:-}" ] || { d=$HOME; [ ! -d /ci-build ] || d=/ci-build; set -- "$@" "$d"; }; n=0; for d in "$@"; do while a=$(df -Pk "$d" | awk 'NR==2 {print $4}'); [ "${a:-0}" -lt 4194304 ]; do n=$((n+1)); [ "$n" -le 40 ] || { echo "::error::runner space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB) after 20 min of waiting; clean the runner, this is not a test failure"; exit 1; }; echo "::notice::runner space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB); waiting 30 s for space, attempt $n of 40"; sleep 30; done; done
+      - uses: actions/checkout@v4
+        with:
+          # The pull_request checkout is the merge commit: HEAD^1..HEAD is what the PR changes.
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Trust the checkout for git
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - name: Match the diff against ESP_PATHS
+        id: decide
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          esp=true
+          if [ "$EVENT" = pull_request ] && git rev-parse -q --verify HEAD^2 >/dev/null; then
+            esp=false
+            mapfile -t patterns <<< "$ESP_PATHS"
+            while IFS= read -r -d '' file; do
+              [[ "$file" == *.md ]] && continue
+              for pat in "${patterns[@]}"; do
+                [ -n "$pat" ] || continue
+                # shellcheck disable=SC2053  # $pat is a glob on purpose
+                if [[ "$file" == $pat ]]; then
+                  echo "match: $file  (pattern $pat)"
+                  esp=true
+                  break 2
+                fi
+              done
+            done < <(git diff --name-only -z HEAD^1 HEAD)
+          fi
+          echo "esp=$esp" >> "$GITHUB_OUTPUT"
+          echo "esp=$esp"
+      - name: Clean this job's workspace off the host runner
+        # LAST, on every outcome (#2343). Gated by tools/check_ci_workspace_cleanup.py.
+        if: always()
+        run: w="${GITHUB_WORKSPACE%/}"; w="${w:?}"; t="${RUNNER_TEMP:?}"; r=0; if [ "$(id -u)" != 0 ] && [ "$RUNNER_ENVIRONMENT" = self-hosted ]; then docker run --rm -v "$w/..:/w" -v "$t:/t" ghcr.io/avatarsd-llc/libtracer-ci:noble-c24fa6268d1d sh -c 'read -r a h b </proc/self/uid_map; [ "$h" = 0 ] || set -- 0:0; chown -R "$1" /w /t' sh "$(id -u):$(id -g)" || r=1; fi; find "$w/.." -mindepth 1 -maxdepth 1 ! -path "$w/../${w##*/}" -exec rm -rf {} + || r=1; find "$w" -mindepth 1 -maxdepth 1 -exec rm -rf {} + || r=1; find "$t" -mindepth 1 -maxdepth 1 ! -name '_*' -exec rm -rf {} + || r=1; chown -R "$(stat -c '%u:%g' "$w/..")" "$t" || r=1; [ "$r" = 0 ] || echo "::warning::this job left files in the runner workspace; the next job's free-space check names a full disk"
+
   # Fast fail-first guard (#1702): core's ONE source list
   # (cpp/core/cmake/libtracer_sources.cmake) covers every cpp/core/src/*.cpp, the component and
   # cpp/core/CMakeLists.txt select its groups without naming a source themselves, and the
@@ -234,7 +301,7 @@ jobs:
   # broken reporter must not look like a green report; that is the one verdict an
   # advisory instrument still owes.
   rv32-census:
-    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/')) && !inputs.base_sha && !inputs.source_sha && !inputs.batch
+    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && github.event_name != 'pull_request' && !inputs.base_sha && !inputs.source_sha && !inputs.batch
     runs-on: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","ci-local"]') || 'ubuntu-24.04' }}
     container:
       image: espressif/idf:release-v6.0
@@ -263,11 +330,10 @@ jobs:
 
       # Toolchain drift (#2830): this job runs on the moving release-v6.0 tag, the size-gate
       # jobs on a digest whose compiler is tools/esp_size_gate.py's PINNED_TOOLCHAIN. When the
-      # tag's compiler moves, this warns (nightly, tag, dispatch; a landing does not need it),
+      # tag's compiler moves, this warns (the job runs nightly, on a tag and on a dispatch),
       # and the bump arrives as its own PR: new digest, every esp32c6 row re-pinned. A
       # PINNED_TOOLCHAIN this step cannot read is a broken check, so that reds the job.
       - name: Warn when the moving tag's compiler is not the pinned one (#2830)
-        if: github.event_name != 'pull_request'
         shell: bash
         run: |
           . "${IDF_PATH}/export.sh" >/dev/null
@@ -303,8 +369,8 @@ jobs:
   esp-build:
     # Chained after full-node-trimmed (#2975): the heavy IDF builds run one at a time. `!cancelled()`
     # runs it whatever full-node-trimmed's verdict, but never without a clean srcs-drift.
-    if: "!cancelled() && needs.srcs-drift.result == 'success' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/')) && !inputs.base_sha && !inputs.source_sha && !inputs.batch"
-    needs: [srcs-drift, full-node-trimmed]
+    if: "!cancelled() && needs.srcs-drift.result == 'success' && needs.changes.result == 'success' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || (startsWith(github.head_ref, 'batch/') && needs.changes.outputs.esp == 'true')) && !inputs.base_sha && !inputs.source_sha && !inputs.batch"
+    needs: [srcs-drift, changes, full-node-trimmed]
     runs-on: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","ci-local"]') || 'ubuntu-24.04' }}
     # Measured worst leg 6.07 min (esp32c6, p50 5.83); the other three targets 3.5-3.7.
     # 20 = ~3.3x. The espressif/idf image pull is inside the measured job time. That figure
@@ -326,8 +392,8 @@ jobs:
       # One target at a time (#2975); targets only wait, nothing is cancelled.
       max-parallel: 1
       matrix:
-        # A landing: esp32c6 + esp32s3; nightly, tag, dispatch: all four (header, #2451).
-        target: ${{ fromJSON(github.event_name == 'pull_request' && '["esp32c6", "esp32s3"]' || '["esp32c6", "esp32c3", "esp32", "esp32s3"]') }}
+        # A landing: esp32c6 alone; nightly, tag, dispatch: all four (header, LANDING VERSUS NIGHTLY).
+        target: ${{ fromJSON(github.event_name == 'pull_request' && '["esp32c6"]' || '["esp32c6", "esp32c3", "esp32", "esp32s3"]') }}
     env:
       # Build on the runner user's disk, not the shared work tmpfs (#2983, BUILD ON DISK
       # in core-ci.yml's header). Self-hosted route only; elsewhere the flag is empty and
@@ -462,8 +528,8 @@ jobs:
       # One target at a time (#2975); targets only wait, nothing is cancelled.
       max-parallel: 1
       matrix:
-        # A landing: esp32c6 + esp32s3; nightly, tag, dispatch: all four (header, #2451).
-        target: ${{ fromJSON(github.event_name == 'pull_request' && '["esp32c6", "esp32s3"]' || '["esp32c6", "esp32c3", "esp32", "esp32s3"]') }}
+        # A landing: esp32c6 alone; nightly, tag, dispatch: all four (header, LANDING VERSUS NIGHTLY).
+        target: ${{ fromJSON(github.event_name == 'pull_request' && '["esp32c6"]' || '["esp32c6", "esp32c3", "esp32", "esp32s3"]') }}
     env:
       # Build on the runner user's disk, not the shared work tmpfs (#2983, BUILD ON DISK
       # in core-ci.yml's header). Self-hosted route only; elsewhere the flag is empty and
@@ -769,7 +835,7 @@ jobs:
   full-node-trimmed:
     # Chained after transport-footprint (#2975): the heavy IDF builds run one at a time. `!cancelled()`
     # runs it whatever transport-footprint's verdict, but never without a clean srcs-drift.
-    if: "!cancelled() && needs.srcs-drift.result == 'success' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/')) && !inputs.base_sha && !inputs.source_sha && !inputs.batch"
+    if: "!cancelled() && needs.srcs-drift.result == 'success' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && github.event_name != 'pull_request' && !inputs.base_sha && !inputs.source_sha && !inputs.batch"
     needs: [srcs-drift, transport-footprint]
     runs-on: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","ci-local"]') || 'ubuntu-24.04' }}
     container:
@@ -875,7 +941,7 @@ jobs:
   # to end. This is the runtime proof CI can give without silicon. Same v5.5 +
   # g++-12 arrangement as host-build (see the NOTE there re v6.0 linux target).
   full-node-host:
-    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/')) && !inputs.base_sha && !inputs.source_sha && !inputs.batch
+    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && github.event_name != 'pull_request' && !inputs.base_sha && !inputs.source_sha && !inputs.batch
     runs-on: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","ci-local"]') || 'ubuntu-24.04' }}
     container:
       image: espressif/idf:release-v5.5
@@ -1134,8 +1200,8 @@ jobs:
   # that across all four targets). Board-only steps (flash, monitor, a peer on the network) are
   # named on each page and not run.
   concepts:
-    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/')) && !inputs.base_sha && !inputs.source_sha && !inputs.batch
-    needs: srcs-drift
+    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || (startsWith(github.head_ref, 'batch/') && needs.changes.outputs.esp == 'true')) && !inputs.base_sha && !inputs.source_sha && !inputs.batch
+    needs: [srcs-drift, changes]
     runs-on: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","ci-local"]') || 'ubuntu-24.04' }}
     container:
       image: espressif/idf:release-v6.0
@@ -1222,7 +1288,7 @@ jobs:
   # since an exit is a reset). release-v5.5 and g++-12 for the reason host-build gives.
   # arena_sizing runs with its init-exhaustion step off; that step aborts by design.
   concepts-host:
-    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/')) && !inputs.base_sha && !inputs.source_sha && !inputs.batch
+    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && github.event_name != 'pull_request' && !inputs.base_sha && !inputs.source_sha && !inputs.batch
     needs: srcs-drift
     runs-on: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","ci-local"]') || 'ubuntu-24.04' }}
     container:
@@ -1784,6 +1850,41 @@ jobs:
       - name: Remove this job's build directories from disk
         if: always() && env.CI_BUILD_DIR != ''
         run: rm -rf "$CI_BUILD_DIR"
+      - name: Clean this job's workspace off the host runner
+        # LAST, on every outcome (#2343). Gated by tools/check_ci_workspace_cleanup.py.
+        if: always()
+        run: w="${GITHUB_WORKSPACE%/}"; w="${w:?}"; t="${RUNNER_TEMP:?}"; r=0; if [ "$(id -u)" != 0 ] && [ "$RUNNER_ENVIRONMENT" = self-hosted ]; then docker run --rm -v "$w/..:/w" -v "$t:/t" ghcr.io/avatarsd-llc/libtracer-ci:noble-c24fa6268d1d sh -c 'read -r a h b </proc/self/uid_map; [ "$h" = 0 ] || set -- 0:0; chown -R "$1" /w /t' sh "$(id -u):$(id -g)" || r=1; fi; find "$w/.." -mindepth 1 -maxdepth 1 ! -path "$w/../${w##*/}" -exec rm -rf {} + || r=1; find "$w" -mindepth 1 -maxdepth 1 -exec rm -rf {} + || r=1; find "$t" -mindepth 1 -maxdepth 1 ! -name '_*' -exec rm -rf {} + || r=1; chown -R "$(stat -c '%u:%g' "$w/..")" "$t" || r=1; [ "$r" = 0 ] || echo "::warning::this job left files in the runner workspace; the next job's free-space check names a full disk"
+
+  # NIGHTLY RED (ruling 417; core-ci.yml's nightly-red job). Only on a failed scheduled run:
+  # opens an Urgent `nightly-red` issue for esp-idf, or comments on the open one, with the
+  # failing jobs, the range since the last green nightly and the PRs merged in it
+  # (tools/nightly_red.py). The one job in this workflow that may write issues.
+  nightly-red:
+    needs: [changes, srcs-drift, rv32-census, esp-build, full-node, transport-footprint, full-node-trimmed, full-node-host, host-build, concepts, concepts-host]
+    if: failure() && github.event_name == 'schedule'
+    runs-on: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","ci-local"]') || 'ubuntu-24.04' }}
+    container:
+      image: ghcr.io/avatarsd-llc/libtracer-ci:noble-c24fa6268d1d
+      options: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '--memory 10g --cgroup-parent=runners-ci.slice' || '--memory 10g' }}
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    defaults:
+      run:
+        shell: bash -e {0}
+    steps:
+      - name: Check the runner workspace has room
+        # FIRST, before checkout (#2343). Gated by tools/check_ci_workspace_cleanup.py.
+        run: set -- "$GITHUB_WORKSPACE"; [ -z "${CI_BUILD_ON_DISK:-}" ] || { d=$HOME; [ ! -d /ci-build ] || d=/ci-build; set -- "$@" "$d"; }; n=0; for d in "$@"; do while a=$(df -Pk "$d" | awk 'NR==2 {print $4}'); [ "${a:-0}" -lt 4194304 ]; do n=$((n+1)); [ "$n" -le 40 ] || { echo "::error::runner space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB) after 20 min of waiting; clean the runner, this is not a test failure"; exit 1; }; echo "::notice::runner space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB); waiting 30 s for space, attempt $n of 40"; sleep 30; done; done
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Open or update the nightly-red issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/nightly_red.py
       - name: Clean this job's workspace off the host runner
         # LAST, on every outcome (#2343). Gated by tools/check_ci_workspace_cleanup.py.
         if: always()

@@ -53,7 +53,8 @@ env:
 
 jobs:
   wt-interop:
-    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || (github.event.action != 'labeled' && startsWith(github.head_ref, 'batch/')) || (github.event.action == 'labeled' && github.event.label.name == 'module-ci'))
+    # Nightly, tag, dispatch and the `module-ci` label (#3029) only; off landings since ruling 417.
+    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || (github.event.action == 'labeled' && github.event.label.name == 'module-ci'))
     runs-on: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","ci-local"]') || 'ubuntu-24.04' }}
     container:
       image: ghcr.io/avatarsd-llc/libtracer-ci:noble-c24fa6268d1d

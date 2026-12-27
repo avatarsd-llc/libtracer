@@ -76,7 +76,10 @@ env:
 
 jobs:
   quic-build-test:
-    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || (github.event.action != 'labeled' && startsWith(github.head_ref, 'batch/')) || (github.event.action == 'labeled' && github.event.label.name == 'module-ci'))
+    # Nightly, tag and dispatch run all three legs, and so does the `module-ci` label (#3029).
+    # Off landings (ruling 417): a `batch/*` pull request runs none. A push to any other pull
+    # request whose diff matches the trigger's `paths` runs quic-release alone (the matrix).
+    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || (github.event.action != 'labeled' && !startsWith(github.head_ref, 'batch/')) || (github.event.action == 'labeled' && github.event.label.name == 'module-ci'))
     # A HOST job on the ci-local runners (#2348), not a container: Docker's default seccomp
     # profile denies the personality(ADDR_NO_RANDOMIZE) that `setarch -R` needs, and the
     # host allows it. core-ci's trust guard: a fork PR skips the job.
@@ -93,17 +96,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - name: release
-            cmake_flags: '-DCMAKE_BUILD_TYPE=RelWithDebInfo'
-          - name: asan
-            cmake_flags: >-
-              -DCMAKE_BUILD_TYPE=Debug
-              -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-sanitize-recover=all -g"
-          - name: tsan
-            cmake_flags: >-
-              -DCMAKE_BUILD_TYPE=Debug
-              -DCMAKE_CXX_FLAGS="-fsanitize=thread -g -O1"
+        # A pull request push: release alone; every other run: all three. The legs' cmake
+        # flags are in the configure step, keyed by name.
+        name: ${{ fromJSON(github.event_name == 'pull_request' && github.event.action != 'labeled' && '["release"]' || '["release", "asan", "tsan"]') }}
     name: quic-${{ matrix.name }}
     steps:
       - name: Check the runner workspace has room
@@ -195,9 +190,14 @@ jobs:
         # here; wt-interop.yml runs it. Keep the -R list in step with the add_test() calls
         # in the two modules' tests/CMakeLists.txt (cpp/platform/linux/{quic,webtransport}).
         run: |
+          case "${{ matrix.name }}" in
+            release) flags=(-DCMAKE_BUILD_TYPE=RelWithDebInfo) ;;
+            asan) flags=(-DCMAKE_BUILD_TYPE=Debug "-DCMAKE_CXX_FLAGS=-fsanitize=address,undefined -fno-sanitize-recover=all -g") ;;
+            tsan) flags=(-DCMAKE_BUILD_TYPE=Debug "-DCMAKE_CXX_FLAGS=-fsanitize=thread -g -O1") ;;
+          esac
           cmake -S cpp/core -B cpp/core/build-quic-${{ matrix.name }} -DBUILD_TESTING=ON \
             -DLIBTRACER_WITH_QUIC=ON -DCMAKE_PREFIX_PATH="$GITHUB_WORKSPACE/msquic-install" \
-            ${{ matrix.cmake_flags }}
+            "${flags[@]}"
           cmake --build cpp/core/build-quic-${{ matrix.name }} --parallel "$BUILD_JOBS" \
             --target quic_test webtransport_test webtransport_alloc_gate_test \
             wt_peer_driver wt_interop_server
@@ -239,6 +239,41 @@ jobs:
         # container (no sudo), so root-owned files go too.
         # The workspace dir itself stays for the post steps. Gated, first step included,
         # by tools/check_ci_workspace_cleanup.py.
+        if: always()
+        run: w="${GITHUB_WORKSPACE%/}"; w="${w:?}"; t="${RUNNER_TEMP:?}"; r=0; if [ "$(id -u)" != 0 ] && [ "$RUNNER_ENVIRONMENT" = self-hosted ]; then docker run --rm -v "$w/..:/w" -v "$t:/t" ghcr.io/avatarsd-llc/libtracer-ci:noble-c24fa6268d1d sh -c 'read -r a h b </proc/self/uid_map; [ "$h" = 0 ] || set -- 0:0; chown -R "$1" /w /t' sh "$(id -u):$(id -g)" || r=1; fi; find "$w/.." -mindepth 1 -maxdepth 1 ! -path "$w/../${w##*/}" -exec rm -rf {} + || r=1; find "$w" -mindepth 1 -maxdepth 1 -exec rm -rf {} + || r=1; find "$t" -mindepth 1 -maxdepth 1 ! -name '_*' -exec rm -rf {} + || r=1; chown -R "$(stat -c '%u:%g' "$w/..")" "$t" || r=1; [ "$r" = 0 ] || echo "::warning::this job left files in the runner workspace; the next job's free-space check names a full disk"
+
+  # NIGHTLY RED (ruling 417; core-ci.yml's nightly-red job). Only on a failed scheduled run:
+  # opens an Urgent `nightly-red` issue for quic, or comments on the open one, with the
+  # failing jobs, the range since the last green nightly and the PRs merged in it
+  # (tools/nightly_red.py). The one job in this workflow that may write issues.
+  nightly-red:
+    needs: [quic-build-test]
+    if: failure() && github.event_name == 'schedule'
+    runs-on: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","ci-local"]') || 'ubuntu-24.04' }}
+    container:
+      image: ghcr.io/avatarsd-llc/libtracer-ci:noble-c24fa6268d1d
+      options: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '--memory 10g --cgroup-parent=runners-ci.slice' || '--memory 10g' }}
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    defaults:
+      run:
+        shell: bash -e {0}
+    steps:
+      - name: Check the runner workspace has room
+        # FIRST, before checkout (#2343). Gated by tools/check_ci_workspace_cleanup.py.
+        run: set -- "$GITHUB_WORKSPACE"; [ -z "${CI_BUILD_ON_DISK:-}" ] || { d=$HOME; [ ! -d /ci-build ] || d=/ci-build; set -- "$@" "$d"; }; n=0; for d in "$@"; do while a=$(df -Pk "$d" | awk 'NR==2 {print $4}'); [ "${a:-0}" -lt 4194304 ]; do n=$((n+1)); [ "$n" -le 40 ] || { echo "::error::runner space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB) after 20 min of waiting; clean the runner, this is not a test failure"; exit 1; }; echo "::notice::runner space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB); waiting 30 s for space, attempt $n of 40"; sleep 30; done; done
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Open or update the nightly-red issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/nightly_red.py
+      - name: Clean this job's workspace off the host runner
+        # LAST, on every outcome (#2343). Gated by tools/check_ci_workspace_cleanup.py.
         if: always()
         run: w="${GITHUB_WORKSPACE%/}"; w="${w:?}"; t="${RUNNER_TEMP:?}"; r=0; if [ "$(id -u)" != 0 ] && [ "$RUNNER_ENVIRONMENT" = self-hosted ]; then docker run --rm -v "$w/..:/w" -v "$t:/t" ghcr.io/avatarsd-llc/libtracer-ci:noble-c24fa6268d1d sh -c 'read -r a h b </proc/self/uid_map; [ "$h" = 0 ] || set -- 0:0; chown -R "$1" /w /t' sh "$(id -u):$(id -g)" || r=1; fi; find "$w/.." -mindepth 1 -maxdepth 1 ! -path "$w/../${w##*/}" -exec rm -rf {} + || r=1; find "$w" -mindepth 1 -maxdepth 1 -exec rm -rf {} + || r=1; find "$t" -mindepth 1 -maxdepth 1 ! -name '_*' -exec rm -rf {} + || r=1; chown -R "$(stat -c '%u:%g' "$w/..")" "$t" || r=1; [ "$r" = 0 ] || echo "::warning::this job left files in the runner workspace; the next job's free-space check names a full disk"
 
