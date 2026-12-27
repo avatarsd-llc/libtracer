@@ -672,7 +672,7 @@ jobs:
         run: |
           root=/ci-build; [ -d "$root" ] || root="$HOME/ci-build"
           mkdir -p "$root"
-          find "$root" -mindepth 1 -maxdepth 1 -mmin +360 -exec rm -rf {} +
+          find "$root" -mindepth 1 -maxdepth 1 -mmin +360 ! -name ccache-esp-idf -exec rm -rf {} +
           d="$root/${{ github.run_id }}-${{ github.job }}-${{ strategy.job-index }}"
           rm -rf "$d"
           for b in $CI_BUILD_LINKS; do mkdir -p "$d/$b"; rm -rf "$b"; ln -s "$d/$b" "$b"; done
@@ -834,7 +834,7 @@ jobs:
         run: |
           root=/ci-build; [ -d "$root" ] || root="$HOME/ci-build"
           mkdir -p "$root"
-          find "$root" -mindepth 1 -maxdepth 1 -mmin +360 -exec rm -rf {} +
+          find "$root" -mindepth 1 -maxdepth 1 -mmin +360 ! -name ccache-esp-idf -exec rm -rf {} +
           d="$root/${{ github.run_id }}-${{ github.job }}-${{ strategy.job-index }}"
           rm -rf "$d"
           for b in $CI_BUILD_LINKS; do mkdir -p "$d/$b"; rm -rf "$b"; ln -s "$d/$b" "$b"; done
@@ -1514,7 +1514,7 @@ jobs:
         run: |
           root=/ci-build; [ -d "$root" ] || root="$HOME/ci-build"
           mkdir -p "$root"
-          find "$root" -mindepth 1 -maxdepth 1 -mmin +360 -exec rm -rf {} +
+          find "$root" -mindepth 1 -maxdepth 1 -mmin +360 ! -name ccache-esp-idf -exec rm -rf {} +
           d="$root/${{ github.run_id }}-${{ github.job }}-${{ strategy.job-index }}"
           rm -rf "$d"
           for b in $CI_BUILD_LINKS; do mkdir -p "$d/$b"; rm -rf "$b"; ln -s "$d/$b" "$b"; done
@@ -1886,7 +1886,7 @@ jobs:
         run: |
           root=/ci-build; [ -d "$root" ] || root="$HOME/ci-build"
           mkdir -p "$root"
-          find "$root" -mindepth 1 -maxdepth 1 -mmin +360 -exec rm -rf {} +
+          find "$root" -mindepth 1 -maxdepth 1 -mmin +360 ! -name ccache-esp-idf -exec rm -rf {} +
           d="$root/${{ github.run_id }}-${{ github.job }}-${{ strategy.job-index }}"
           rm -rf "$d"
           for b in $CI_BUILD_LINKS; do mkdir -p "$d/$b"; rm -rf "$b"; ln -s "$d/$b" "$b"; done
@@ -2051,7 +2051,7 @@ jobs:
         run: |
           root=/ci-build; [ -d "$root" ] || root="$HOME/ci-build"
           mkdir -p "$root"
-          find "$root" -mindepth 1 -maxdepth 1 -mmin +360 -exec rm -rf {} +
+          find "$root" -mindepth 1 -maxdepth 1 -mmin +360 ! -name ccache-esp-idf -exec rm -rf {} +
           d="$root/${{ github.run_id }}-${{ github.job }}-${{ strategy.job-index }}"
           rm -rf "$d"
           for b in $CI_BUILD_LINKS; do mkdir -p "$d/$b"; rm -rf "$b"; ln -s "$d/$b" "$b"; done
@@ -2177,7 +2177,7 @@ jobs:
         run: |
           root=/ci-build; [ -d "$root" ] || root="$HOME/ci-build"
           mkdir -p "$root"
-          find "$root" -mindepth 1 -maxdepth 1 -mmin +360 -exec rm -rf {} +
+          find "$root" -mindepth 1 -maxdepth 1 -mmin +360 ! -name ccache-esp-idf -exec rm -rf {} +
           d="$root/${{ github.run_id }}-${{ github.job }}-${{ strategy.job-index }}"
           rm -rf "$d"
           for b in $CI_BUILD_LINKS; do mkdir -p "$d/$b"; rm -rf "$b"; ln -s "$d/$b" "$b"; done
@@ -2333,7 +2333,7 @@ jobs:
         run: |
           root=/ci-build; [ -d "$root" ] || root="$HOME/ci-build"
           mkdir -p "$root"
-          find "$root" -mindepth 1 -maxdepth 1 -mmin +360 -exec rm -rf {} +
+          find "$root" -mindepth 1 -maxdepth 1 -mmin +360 ! -name ccache-esp-idf -exec rm -rf {} +
           d="$root/${{ github.run_id }}-${{ github.job }}-${{ strategy.job-index }}"
           rm -rf "$d"
           for b in $CI_BUILD_LINKS; do mkdir -p "$d/$b"; rm -rf "$b"; ln -s "$d/$b" "$b"; done
