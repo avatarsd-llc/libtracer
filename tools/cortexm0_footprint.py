@@ -195,6 +195,8 @@ def _compile_and_link(
         # The seams core includes (#3253): the std block's sync (a hosted std library) and the
         # posix-sockets block's wait declarations, until a bare-metal platform provides its own.
         f"-I{root / 'cpp' / 'platform' / 'blocks' / 'std' / 'include'}",
+        # The inline block's single-executor sync policy, which the node's fragment binds (#2596).
+        f"-I{root / 'cpp' / 'platform' / 'blocks' / 'inline' / 'include'}",
         f"-I{root / 'cpp' / 'platform' / 'blocks' / 'posix-sockets' / 'include'}",
         # The CAN framing row's link module (#3254).
         f"-I{root / 'cpp' / 'links' / 'can' / 'include'}",

@@ -41,6 +41,7 @@
 #include <thread>
 #include <vector>
 
+#include "libtracer/common/builtin_transports.hpp"
 #include "libtracer/platform/wait.hpp"
 #include "libtracer/tcp/transport_tcp.hpp"
 #include "libtracer/udp/transport_udp.hpp"
@@ -536,6 +537,19 @@ void test_no_module_is_refused() {
     tr::net::udp_transport_t udp(0, "127.0.0.1", 9, {});
     check(!server.ok() && !udp.ok(), "a listener and a UDP link given no module are not up");
     check(spawned_since(old).empty(), "and no thread was spawned for them");
+    // A built-in factory names the cause before it opens a socket (#2596): with no module the
+    // node cannot serve a socket link at all, a permanent TYPE_MISMATCH, not TRANSPORT_DOWN.
+    tr::net::conn_settings_t s{};
+    s.role = tr::net::conn_role_t::LISTEN;
+    s.port_set = true;
+    bool built = false;
+    const auto make = [&]() -> tr::graph::result_t<tr::net::transport_ptr_t> {
+        built = true;
+        return std::unexpected(tr::graph::status_t::TRANSPORT_DOWN);
+    };
+    const auto refused = tr::net::dial_or_listen(s, nullptr, make, make);
+    check(!refused && refused.error() == tr::graph::status_t::TYPE_MISMATCH && !built,
+          "a factory given no module answers TYPE_MISMATCH and builds nothing");
 }
 
 void test_fallback_thread_is_idle() {

@@ -82,7 +82,10 @@ TRANSPORT_ROWS = (
     # 2,476 -> 2,360 B (-116, #2152, ruled): measured on full_node. Static RAM unchanged.
     # 2,360 -> 2,356 B (-4, #2148): posix_endpoint_t holds no fallback pointer on a chip, so the
     # members after it sit 4 B nearer and a few loads encode shorter. Static RAM unchanged.
-    ("datagram (UDP)", ("transport_udp", "builtin_transport_udp"), 2356, None),
+    # 2,356 -> 2,358 B (+2, #2596): the built-in factory refuses a node with no wait module
+    # (TYPE_MISMATCH) before it opens a socket, a test compiled in where kLinkThreads is false,
+    # as on every chip: code only, no data.
+    ("datagram (UDP)", ("transport_udp", "builtin_transport_udp"), 2358, None),
     # 9,216 -> 9,446 B (#2147): a frame read resumes across readiness turns, so frame ingress is
     # out of line and the connection and listener each gain a callback.
     # 9,446 -> 9,422 B (#2830): image-only re-pin; no byte from the image, 24 B of old slack.
@@ -135,7 +138,10 @@ TRANSPORT_ROWS = (
     # the members after it sit 4 B nearer and a few loads encode shorter. Static RAM unchanged.
     # 7,856 -> 7,832 B (-24, #3225): no TCP source changes; the object compiles 24 B shorter
     # beside the shared stream write that reads the hold-for-more hint. Static RAM unchanged.
-    ("stream (TCP)", ("transport_tcp", "builtin_transport_tcp"), 7832, None),
+    # 7,832 -> 7,836 B (+4, #2596): the built-in factory refuses a node with no wait module
+    # (TYPE_MISMATCH) before it opens a socket, a test compiled in where kLinkThreads is false,
+    # as on every chip: code only, no data.
+    ("stream (TCP)", ("transport_tcp", "builtin_transport_tcp"), 7836, None),
     # 8,896 -> 9,080 B (#2147): the poll loops give way to turn functions, the write-interest
     # arm and disarm, and the thread-per-link fallback's block.
     # 9,080 -> 9,262 B: #2751 teardown fix; follow-up #2801 buys back

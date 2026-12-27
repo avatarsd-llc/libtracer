@@ -1052,7 +1052,9 @@ template <class N, class ReplyError>
         return rope_t{};
     }
     // The synchronous arm runs no deadline either (#2579): the wait ends on the next change,
-    // or with `TIMEOUT` when the application's `graph_t::expire_awaits` ends it.
+    // or with `TIMEOUT` when the application's `graph_t::expire_awaits` ends it. On a
+    // single-executor build (#2596) `graph_t::await` does not wait: an unchanged vertex answers
+    // `TIMEOUT` at once.
     result_t<value_ref_t> r = graph.await(v, 0, kNoDeadline, subject);
     if (!r) return error_reply(route, r.error(),
                                egress);  // TIMEOUT => tr::flow::timeout

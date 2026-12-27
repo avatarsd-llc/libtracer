@@ -3,11 +3,13 @@
 #
 # The linux platform (#3253): the std execution seams, POSIX sockets waited on with epoll (or
 # lwIP's Unix port, LIBTRACER_LINUX_LWIP, #3258), SocketCAN for the bus, and OpenSSL, libsodium
-# or PSA Crypto for Noise. It alone carries four modules, each a folder here (#3257): quic and
-# webtransport (on msquic), and the ROS 2 package and the GPU backend, which are their own CMake
-# projects over core. Composed from cpp/platform/blocks/ plus this folder's own `thread_id` header
-# (std::thread::id); see cpp/platform/platform.cmake for the seam contract. Its source groups live
-# in the one source list, cpp/core/cmake/libtracer_sources.cmake, which the caller has included.
+# or PSA Crypto for Noise; the inline block's single-executor policy is on the include path for
+# an override fragment to bind. It alone carries four modules, each a folder here (#3257): quic
+# and webtransport (on msquic), and the ROS 2 package and the GPU backend, which are their own
+# CMake projects over core. Composed from cpp/platform/blocks/ plus this folder's own `thread_id`
+# header (std::thread::id); see cpp/platform/platform.cmake for the seam contract. Its source
+# groups live in the one source list, cpp/core/cmake/libtracer_sources.cmake, which the caller
+# has included.
 
 # epoll and PF_CAN are Linux kernel interfaces: refuse another system at configure time rather
 # than fail its compile.
@@ -18,6 +20,7 @@ endif()
 set(LIBTRACER_PLATFORM_SEAMS sync thread_id socket wait bus crypto)
 set(LIBTRACER_PLATFORM_INCLUDE_DIRS
     "${LIBTRACER_BLOCKS_DIR}/std/include"            # sync
+    "${LIBTRACER_BLOCKS_DIR}/inline/include"         # tr::inline_sync_t, for a fragment to bind
     "${CMAKE_CURRENT_LIST_DIR}/include"              # thread_id
     "${LIBTRACER_BLOCKS_DIR}/posix-sockets/include"  # socket, wait
 )
