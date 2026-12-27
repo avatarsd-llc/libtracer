@@ -15,6 +15,7 @@
  */
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <span>

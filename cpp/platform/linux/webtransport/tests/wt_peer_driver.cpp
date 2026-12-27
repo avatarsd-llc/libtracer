@@ -48,6 +48,7 @@
  * A closed stdin (the parent died) ends the loop, so no driver can outlive its test.
  */
 
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>

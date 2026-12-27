@@ -20,7 +20,6 @@
 #include <array>
 #include <atomic>
 #include <cassert>
-#include <chrono>
 #include <concepts>
 #include <cstdint>
 #include <expected>
