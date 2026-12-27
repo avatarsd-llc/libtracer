@@ -39,11 +39,7 @@ these three words mean: **NARROW** = a constrained node with tens of KB of RAM, 
 a gateway or SBC process, **WIDE** = a many-core host — the spectrum
 [ADR-0082](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0082-auth-subject-and-peer-named-are-decoupled-claims-default-stays-false.md)
 §reason 2 draws on when it calls the single-upstream MCU "the common NARROW deployment".
-They once doubled as the names of the three allocation-store compositions in
-[ADR-0079](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0079-allocation-store-composition-defaults-to-per-plane-mid.md)
-— with the mapping *inverted*, so that reading collided with this one; that spelling is
-retired (ADR-0079's 2026-08-20 amendment) and the compositions are now **folded /
-per-plane / per-thread**. Target scale is a reading hint, not a
+Target scale is a reading hint, not a
 conformance statement — the protocol is one model at every scale
 ([Reference 12](reference/12-deployment-profiles.md), opening).
 
@@ -83,10 +79,8 @@ What the lane asks you to accept before the API makes sense:
   — there is no automatic multipath or failover
   ([ADR-0040](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0040-net-plane-is-explicit-source-routed-only.md)).
 
-Not yet written as one article: the single narrative that joins path-as-route,
-mounting and network composition. It is article 1 of
-[#1382](https://github.com/avatarsd-llc/libtracer/issues/1382); until it lands the
-story is distributed across reference 03, 07 and 13.
+The narrative that joins path-as-route, mounting and network composition is
+[Reference 18 — composition over the network](reference/18-composition-over-the-network.md).
 
 ---
 
@@ -119,8 +113,8 @@ WebTransport
 and why WebSocket is the first transport with QUIC deferred per link
 ([ADR-0029](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0029-websocket-first-transport-quic-deferred-per-link.md)).
 
-The bindings have no home in this doc tree yet — their READMEs live in the repository.
-That is article 3 of [#1382](https://github.com/avatarsd-llc/libtracer/issues/1382).
+The bindings' home in this doc tree is [the bindings map](reference/20-bindings-map.md);
+each binding's README lives in the repository.
 
 ---
 
@@ -205,7 +199,7 @@ budget. The [MCU page](start-here-mcu.md#what-it-costs) shows the newest measure
 | Build a device other vendors integrate with | [Interoperability](interoperability.md), then [building a custom interoperable device](interop/custom-device.md) | The first says why interop here is a legibility discipline with no certification body; the second is the can / may / must-not matrix for your own device. |
 | Extend or embed the C++ core in a host application | [C++ API reference](modules/index.md), then [Reference 10 — module catalog](reference/10-module-catalog.md) | The module pages pair a usage narrative with declarations rendered from the headers; the catalog says which module pairs with which, and what is required versus optional. |
 | Know what one word means | [CONTEXT.md](../CONTEXT.md) | The canonical glossary, and the vocabulary of record: where it and another page disagree, the other page is brought into line with it. |
-| Understand why a design looks the way it does | [ADRs](https://github.com/avatarsd-llc/libtracer/tree/main/docs/adr/) and [RFCs](https://github.com/avatarsd-llc/libtracer/tree/main/docs/spec/rfcs/) in the repository | Rationale and change proposals are contributor instruments and are deliberately not published on this site ([spec index](spec/index.md) §how the specification is layered). |
+| Understand why a design looks the way it does | The [ADR and RFC index](adr-rfc-index.md); [ADRs](https://github.com/avatarsd-llc/libtracer/tree/main/docs/adr/) in the repository | RFCs are published on this site as change proposals and history, never as the standard; ADRs, the rationale, stay in the repository ([spec index](spec/index.md) §how the specification is layered). |
 | See what is coming | [Roadmap](roadmap.md) | One line per tracked issue, by branch of work: what is in the release in flight, the next one, and later. |
 | Measure the reference implementation's own cost | [Design notes](design/README.md) | Explicitly not the standard: the measured cost of the C++23 implementation's choices, and how cost measurement goes wrong here. |
 
@@ -222,7 +216,7 @@ runs top to bottom.
 | Descriptive reference | [`docs/reference/`](reference/README.md) | What the protocol *is*, implementation-independently | Canonical for that question; draft for v1 |
 | API reference | [`docs/modules/`](modules/index.md) | What the C++23 reference implementation exposes | One implementation, not the standard |
 | Measured evidence | [Performance](performance.md), [capability matrix](capability-matrix.md), [design notes](design/README.md) | What it costs, and what is verified | Generated from CI runs |
-| Rationale and proposals | ADRs and RFCs, in the repository | Why it looks this way; what is being changed | Not published on this site |
+| Rationale and proposals | RFCs on this site ([index](adr-rfc-index.md)); ADRs in the repository | Why it looks this way; what is being changed | Never the standard |
 
 ---
 
@@ -232,6 +226,4 @@ This page routes; it does not replace. The [site landing page](../index.md) stil
 carries its six orientation cards, [Getting started](getting-started.md) still owns the
 ten-minute build, and the [reference suite's reading guide](reference/README.md) still
 owns the section-granular routes through the standard. Where their coverage overlaps
-this one, the overlap is recorded on
-[#1382](https://github.com/avatarsd-llc/libtracer/issues/1382); folding any of them in
-is a separate, later change, so nothing was removed to make room for this page.
+this one, folding any of them in is a separate change.

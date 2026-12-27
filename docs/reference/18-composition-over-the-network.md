@@ -322,8 +322,8 @@ application's `now` (RFC-0014 §Erratum 2026-11-03), and has no give-up bound an
 terminal-failure state; a consumer distinguishes "transiently retrying"
 from "unreachable" by applying its **own** display threshold to the propagated `reconnecting`
 state ([13](13-network-formation.md) §link liveness). There is **no automatic graph-state
-merge**: last-write-wins by timestamp is the stated conflict policy, and a lower-timestamp
-write made during the partition is silently discarded
+merge** and no timestamp comparison: a vertex holds the last write that reached it, so after a
+partition the later arrival wins whatever its timestamp
 ([04](04-communication-flows.md) §network partition and recovery).
 
 ```{admonition} Realisation status — partition

@@ -2,9 +2,8 @@
 
 > Build the reference node, register a vertex, wire up pub/sub, then send a value
 > between two nodes over a wire — about ten minutes. Every snippet below is the real
-> API, and each one is lifted from a program that compiles and self-checks under
-> `ctest`: `cpp/core/examples/` holds **seven** such programs, catalogued in
-> [Examples](examples/index.md).
+> API. The programs under `cpp/core/examples/` compile and self-check under `ctest`;
+> [Examples](examples/index.md) catalogues them.
 
 A libtracer node is a **graph of addressable vertices**. A vertex is addressed by a
 **path** (`/sensor/temp`), resolved **once** to a handle, then read/written/awaited on
@@ -46,12 +45,12 @@ first build; the rest of the module set is enumerated in
 | option | default | what it selects |
 | --- | --- | --- |
 | `BUILD_TESTING` | unset (off) | compiles `cpp/core/tests` and registers the example programs as `example_*` smoke tests (`cpp/core/CMakeLists.txt:if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND EXISTS`) |
-| `LIBTRACER_BUILD_EXAMPLES` | on when libtracer is the top-level project | compiles the seven programs under `cpp/core/examples/` (`cpp/core/CMakeLists.txt:option(LIBTRACER_BUILD_EXAMPLES`) |
+| `LIBTRACER_BUILD_EXAMPLES` | on when libtracer is the top-level project | compiles the programs under `cpp/core/examples/` (`cpp/core/CMakeLists.txt:option(LIBTRACER_BUILD_EXAMPLES`) |
 | `LIBTRACER_NET_PLANE` | `ON` | the FWD routing plane — `op_resolve`, `fwd_router_t`, `transport_vertex` (`cpp/core/CMakeLists.txt:option(LIBTRACER_NET_PLANE`) |
 | `LIBTRACER_WITH_QUIC` | `OFF` | configures the linux platform's `libtracer_quic` and `libtracer_webtransport` targets; needs msquic installed (`cpp/core/CMakeLists.txt:option(LIBTRACER_WITH_QUIC`) |
 
-Two of the seven examples — `two_node_fwd` and `tree_of_ropes` — are built and
-registered only under `LIBTRACER_NET_PLANE`, so `ctest -R example_` runs five of seven
+The examples that need the routing plane, `two_node_fwd` among them, are built and
+registered only under `LIBTRACER_NET_PLANE`, so `ctest -R example_` runs fewer of them
 when the net plane is off (`cpp/core/examples/CMakeLists.txt:if(BUILD_TESTING)`).
 
 Sizes and policy types — the axes that decide a node's static RAM — are a separate
@@ -74,14 +73,15 @@ cmake --install cpp/core/build --prefix /usr/local   # any prefix on CMAKE_PREFI
 ```
 
 ```cmake
-find_package(libtracer 0.6 REQUIRED)              # SameMinorVersion: 0.6 ≠ 0.7 (pre-1.0)
+find_package(libtracer 0.24 REQUIRED)             # the minor in VERSION; 0.24 ≠ 0.25 (pre-1.0)
 target_link_libraries(app PRIVATE libtracer::libtracer)
 ```
 
 The package version file is written with `COMPATIBILITY SameMinorVersion`
 (`cpp/core/CMakeLists.txt:write_basic_package_version_file(`): pre-1.0, a minor bump may break the C++ API, so a
-request for one minor never silently accepts another. The repository version is
-`0.6.0`; asking for `0.3` against it fails to configure.
+request for one minor never silently accepts another. Ask for the minor in the
+repository's `VERSION` file (`cat VERSION`); a request for any other minor fails to
+configure.
 
 The installed static archive is `libtracer.a`, so a non-CMake build links it with the
 conventional `-ltracer`.
@@ -93,7 +93,7 @@ include(FetchContent)
 FetchContent_Declare(libtracer
     GIT_REPOSITORY https://github.com/avatarsd-llc/libtracer
     GIT_TAG        main            # pin a commit — protocol v1 is DRAFT
-    SOURCE_SUBDIR  core)
+    SOURCE_SUBDIR  cpp/core)
 FetchContent_MakeAvailable(libtracer)
 target_link_libraries(app PRIVATE libtracer::libtracer)   # same target either way
 ```
@@ -174,10 +174,10 @@ one and pays a single flatten copy otherwise.
 A write fans out to every subscriber. Three delivery styles, all on the same vertex:
 
 ```cpp
-// (1) an in-process callback, fired inline on each write with the delivered rope_t.
+// (1) an in-process callback, fired inline on each write with the delivered value_t.
 //     The callback is bound BY ADDRESS: it must be a named lvalue, and it and any
 //     state it captures must outlive every delivery.
-auto on_temp = [](const tr::view::rope_t& v) { /* … use v.only().bytes() … */ };
+auto on_temp = [](const tr::graph::value_t& v) { /* … use v.only().bytes() … */ };
 (void)g.subscribe(path_t("/sensor/temp"), on_temp);
 
 // (2) a spec-faithful target vertex (a write re-dispatches the value to /log/temp)
@@ -195,7 +195,7 @@ auto r = g.await(temp, now, deadline);
 
 The callback form is sugar over the primitive
 `subscribe(const path_t&, subscriber_fn_t fn, void* ctx)` with
-`subscriber_fn_t = void (*)(void*, const rope_t&)`
+`subscriber_fn_t = void (*)(void* ctx, const value_t& value)`
 (`cpp/core/include/libtracer/core/subscriber.hpp:subscriber_fn_t`). The sugar takes the callable as
 `F&`
 (`cpp/core/include/libtracer/core/graph.hpp:graph_t::subscribe(const path_t& src, F&`), so a
@@ -224,9 +224,9 @@ way back for the reply. No per-request state lives on any hop
 ```{mermaid}
 flowchart LR
     accTitle: A write from node A to a subscriber on node B
-    accDescr: Node A sends FWD WRITE with dst /b/sensor/temp. Router A peeks the first dst segment, finds link b, strips b, grows src and sends over the transport. Router B sees dst /sensor/temp as a local terminus, writes /sensor/temp on node B, and the subscriber on B is delivered the value.
-    CA["node A: FWD{WRITE dst=/b/sensor/temp}"] --> RA["router A<br/>peek first dst seg → link b"]
-    RA -->|"strip b · grow src"| T(["transport (wire)"])
+    accDescr: Node A's router originates FWD WRITE with dst /b/sensor/temp. Router A peeks the first dst segment, finds link b, strips b and sends over the transport. Router B sees dst /sensor/temp as a local terminus, writes /sensor/temp on node B, and the subscriber on B is delivered the value.
+    CA["node A: router_a.originate(WRITE, /b/sensor/temp)"] --> RA["router A<br/>peek first dst seg → link b"]
+    RA -->|"strip b"| T(["transport (wire)"])
     T --> RB["router B<br/>dst=/sensor/temp → local terminus"]
     RB --> M(("node B: /sensor/temp")) --> S["B's subscriber"]
 ```
@@ -242,27 +242,37 @@ tr::net::loopback_channel_t channel;               // an in-process dev "wire"
 // B owns the target vertex and a subscriber; A knows its link to B as "b".
 (void)node_b.register_vertex(path_t("/sensor/temp"), role_t::STORED_VALUE);
 // attach_link registers each link together with its connection vertex (/b, /a).
-(void)router_a.attach_link("b", channel.a());   // a dst starting with "b" routes over the wire
+(void)router_a.attach_link("b", channel.a());   // a dst starting with /b routes over the wire
 (void)router_b.attach_link("a", channel.b());   // B's name for the inbound link (the way back)
 
-auto on_temp = [](const tr::view::rope_t& v) { /* … v.only().bytes() … */ };
+auto on_temp = [](const tr::graph::value_t& v) { /* … v.only().bytes() … */ };
 (void)node_b.subscribe(path_t("/sensor/temp"), on_temp);   // named lvalue, as in §4
 
-// A client hands A's router FWD{ op=WRITE, dst=/b/sensor/temp, payload=VALUE(23) }:
-// A strips "b" and forwards /sensor/temp across the wire; B's terminus writes it.
-router_a.on_frame("client", fwd_write({"b", "sensor", "temp"}, value_tlv_23));
+// A cross-node value is ONE complete VALUE TLV, so the peer decodes it structurally.
+std::vector<std::byte> value_tlv;
+tr::wire::emit_tlv(value_tlv, tr::wire::type_t::VALUE, tr::wire::opt_t{}, le23);
+
+// The reply (RESULT or ERROR) comes back to this record. The record must outlive the
+// request: it is disarmed by the reply, by router_a.cancel(slot), or by its destructor.
+auto on_ack = [](void*, const tr::view::rope_t& reply) { /* FWD{REPLY} */ };
+tr::net::fwd_router_t::origin_t slot(on_ack, nullptr);
+
+// A's router builds FWD{ op=WRITE, dst=/b/sensor/temp, payload } itself, strips "b"
+// and forwards /sensor/temp across the wire; B's terminus writes it.
+(void)router_a.originate(slot, tr::graph::fwd_op_t::WRITE, path_t("/b/sensor/temp"), value_tlv);
 // node B's subscriber receives 23 — the bytes made a full trip over the wire.
 ```
 
-```{tip}
-Cross-node values travel as a **VALUE TLV** so the peer can decode them structurally;
-in-process, any opaque bytes may be stored. `fwd_write` is not library API — it is the
-frame the *client* builds, from the `tr::wire::emit_tlv` / `emit_name` primitives in
-`tlv_emit.hpp`: one VALUE TLV holding the op byte, a `dst` PATH TLV of NAME segments, an
-empty `src` PATH TLV that grows per hop, then the payload, all wrapped in one FWD TLV.
-The emitter contract is in [frame-codec](modules/frame-codec.md); a working copy is the
-`fwd_write` helper in
-[`two_node_fwd.cpp`](https://github.com/avatarsd-llc/libtracer/blob/main/cpp/core/examples/two_node_fwd.cpp).
+```{note}
+Today a remote read or write goes through the router's `originate` (and a subscription
+toward a remote vertex through `fwd_router_t::subscribe_toward`): `graph_t::write` on a
+path below a connection vertex does not reach the remote yet.
+[#1944](https://github.com/avatarsd-llc/libtracer/issues/1944) makes it an ordinary
+`write`, and this section shrinks to that call when it lands. Do not build `FWD` bytes
+by hand and feed them to `on_frame` under a made-up link name: that is the pattern
+`originate` replaces ([fwd-router](modules/fwd-router.md)). The
+[`two_node_fwd.cpp`](https://github.com/avatarsd-llc/libtracer/blob/main/cpp/core/examples/two_node_fwd.cpp)
+example still feeds a hand-built frame; [#3419](https://github.com/avatarsd-llc/libtracer/issues/3419) replaces it with a first program that links two nodes the supported way.
 ```
 
 **Going to a real socket is a one-line swap:** replace the loopback endpoints with two
@@ -292,7 +302,7 @@ Two properties of this net plane are worth knowing from the first frame:
 
 ## Where to go next
 
-- **[Examples](examples/index.md)** — the seven compile-tested programs, each with a
+- **[Examples](examples/index.md)** — the compile-tested programs, each with a
   walkthrough.
 - **[Module guide](modules/index.md)** — every module, its interface, and how they
   compose (start at the [interface map](modules/interface-map.md)).

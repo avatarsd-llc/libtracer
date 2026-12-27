@@ -195,8 +195,9 @@ and never evicts an existing peer. A session that presents no credential by the 
 deadline is closed. The close codes are `4401` (credential refused), `4408` (deadline expired) and
 `4403` (session revoked).
 
-**The ACL decides what a session's subject may do to a vertex.** A subject resolver turns the
-caller into an opaque token, and the vertex's effective ACL is evaluated against it.
+**The ACL decides what a session's subject may do to a vertex.** A subject lookup (the
+`subject_lookup` hook) turns the caller into an opaque token, and the vertex's effective ACL is
+evaluated against it.
 
 | Operation | Needs |
 | --- | --- |
@@ -214,9 +215,8 @@ caller into an opaque token, and the vertex's effective ACL is evaluated against
   an expiring ALLOW grants nothing.
 - The wire format carries the full NFSv4-style model. The MCU subset enforces ALLOW-only with a
   single `INHERIT` flag, and refuses an `:acl` write it could not honour.
-- The default is open: enforcement is off until a subject resolver is installed, and a vertex
-  with an empty effective ACL is unrestricted. One sentence of annex 05 implies the opposite, and
-  [#2730](https://github.com/avatarsd-llc/libtracer/issues/2730) tracks correcting it.
+- The default is open: enforcement is off until a subject lookup is installed, and a vertex
+  with an empty effective ACL is unrestricted.
 - `:identity` is served to anyone, before any ACL check.
 
 The protocol does authorization and not authentication. Proving who a peer is belongs to the
@@ -466,7 +466,7 @@ u8 = ELEMENT}` after `dst` and carries a `SUBSCRIBER` as the payload.
 | Peers reject your paths | a `PATH` written with child `NAME` TLVs | use the packed body with `opt.PL=0` |
 | A forwarder fails on a valid frame | switching on the raw `op` byte | mask with `0x3F` |
 | A subscriber never gets values through a mount | `WRITE` missing on the connection vertex | grant `READ` and `WRITE` on it |
-| An ACL has no effect | no subject resolver installed | install one |
+| An ACL has no effect | no subject lookup installed | install one |
 | An expiring ACE never grants | the application supplies no `now` | pass `now` on the ACL check |
 | A remote producer overruns a reliable ring | the reliable arm is local only | confirm with a watermark value |
 
