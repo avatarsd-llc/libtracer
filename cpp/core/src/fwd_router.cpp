@@ -14,6 +14,10 @@
 #include <optional>
 #include <type_traits>
 #include <utility>
+#include <atomic>
+#include <thread>
+#include <unistd.h>
+#include <sys/syscall.h>
 
 #include "fwd_reply.hpp"
 #include "libtracer/core/byteorder.hpp"
@@ -31,6 +35,9 @@
 #include "libtracer/core/tlv_view.hpp"
 #include "libtracer/core/view.hpp"
 
+// DIAG #3384 (does not land)
+std::atomic<int> g_diag3384_frames{0};
+std::atomic<bool> g_diag3384_off_main{false};
 namespace tr::net {
 
 using graph::fwd_op_t;
@@ -950,8 +957,14 @@ bool fwd_router_t::add_child(std::string_view name, transport_t& link, mem::bloc
         if (bus->delivers_ropes()) {
             bus->set_peer_rope_receiver(
                 [](void* c, peer_handle_t peer, view::rope_t frame) {
-                    auto* const cc = static_cast<child_rx_ctx_t*>(c);
+                    auto* const cc_early = static_cast<child_rx_ctx_t*>(c);
                     const frame_scope_t scope;
+                    g_diag3384_frames.fetch_add(1);
+                    if (::syscall(SYS_gettid) != ::getpid()) {
+                        g_diag3384_off_main.store(true);
+                        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+                    }
+                    auto* const cc = cc_early;
                     cc->self->on_frame_rope_bus(*cc, peer, std::move(frame));
                 },
                 &bctx);
