@@ -519,9 +519,12 @@ two sessions overlap, never three), with these rules:
   has accepted the responder and the third message is out. So on a first contact nothing is sealed
   under the new session before then, and the link still reports `up` only after the acknowledgement
   (§6.6).
-- **An abandoned rekey is a session boundary** for both roles *(erratum 2026-12-26, §16)*: when the
-  initiator abandons its unacknowledged session, or the responder its pending one, the link goes
-  down and re-handshakes. Neither role falls back to the old session, which is not kept.
+- **An abandoned rekey is a session boundary** for both roles *(erratum 2026-12-26, corrected by
+  the erratum of 2026-12-27, §16)*: when the initiator abandons its unacknowledged session, it
+  discards its current session too, the link goes down and re-handshakes with `fresh` set. A
+  responder whose pending session is discarded unconfirmed keeps its current session, and the
+  initiator's fresh handshake is a session boundary on the responder when it becomes current.
+  Neither role falls back to a discarded session.
 
 Each side therefore holds the remote static key (32 B) for as long as the link has a session.
 
@@ -576,8 +579,10 @@ each.
 held remote static key equals `static_key`, **or whose handshake slot holds a proven remote static
 key equal to it** (a verified identity awaiting promotion, §6.6), each a 32-byte compare:
 
-1. every session the link holds (current, previous, pending, unacknowledged) and its handshake slot
-   are discarded, their keys wiped, exactly as reference/23 §7's `reject_after` discards them;
+1. what is bound to `static_key` is discarded, its keys wiped, exactly as reference/23 §7's
+   `reject_after` discards them: the current session when its remote static key matches, and the
+   handshake slot, with the session it holds, when its key matches. A session or handshake bound
+   to another key is untouched *(erratum 2026-12-27, §16)*;
 2. the link reports that discard as reference/23 §10 says: a current session discarded with no
    replacement. So:
    - **over UDP**, the link goes down and the connection vertex's generation advances. A DIAL link
@@ -1291,6 +1296,28 @@ decided; the wire surface does not change.
   two diverged through the verifier seam of
   [#3390](https://github.com/avatarsd-llc/libtracer/pull/3390). The hook sits outside the 112 B
   block, which stays as pinned; a UDP link totals 128 B at rest with its mark and hook.
+
+**Erratum (2026-12-27).** Two corrections, found while slice S1 rewrote reference/23 against
+#3336's implementation ([#3391](https://github.com/avatarsd-llc/libtracer/pull/3391)); the wire
+surface does not change.
+
+- **What the responder does with an abandoned rekey** (§6.7). The text said that when "the
+  responder [abandons] its pending one, the link goes down and re-handshakes". The behaviour is
+  that only the initiator, which abandons an unacknowledged rekey, discards its current session and
+  goes down; a responder whose pending session expires or is superseded keeps its current session,
+  and the initiator's next handshake, with `fresh` set, is the session boundary on the responder
+  when it becomes current. Nothing is lost by it: the initiator stops sealing under the old keys
+  either way. The two diverged through the erratum of 2026-12-26 above, which read the maintainer
+  decision of 2026-12-26 on #3336 ("an abandoned unacknowledged rekey is a session boundary for
+  both roles") as a discard on each side, while #3391, which implements that decision and tests
+  it on the initiator, keeps the responder's session.
+- **What `revoke` discards** (§6.10). The text said every session a matched link holds and its
+  handshake slot are discarded. The behaviour is that only what is bound to the revoked key ends:
+  the current session when its remote static key matches, and the handshake in flight when its key
+  matches; another key's session or handshake on the same link is untouched. That is the binding
+  of identity at promotion (maintainer decision 2026-12-25, recorded on #3336), as #3391
+  implements it. The two diverged when #3391 implemented `revoke` per key while the text kept the
+  per-link wording of the draft.
 
 ## 17. Discussion
 
