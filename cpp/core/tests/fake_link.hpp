@@ -174,7 +174,7 @@ class fake_link_t final : public net::transport_t {
         net::egress_once_t once(
             [&] { return net::egress_frame_t::make(mem::heap_source(), copied, value); });
         const net::egress_result_t r = egress_.send(
-            peer_, lane, once, [&] { return put(whole, len + kHeaderBytes); },
+            peer_, lane, once, [&](auto&) { return put(whole, len + kHeaderBytes); },
             [&](const net::egress_frame_t& f, std::size_t off) { return put(f, off); },
             [&] { close(); });
         dropped_tx_.fetch_add(r.shed, std::memory_order_relaxed);

@@ -103,21 +103,21 @@ void test_egress_counts() {
         return eg.send(p, lane, once, direct, write, [] {});
     };
 
-    const unsigned idle = locks_in([&] { (void)send([] { return egress_step_t{64}; }); });
+    const unsigned idle = locks_in([&] { (void)send([](auto&) { return egress_step_t{64}; }); });
     check(idle == 0, "a send to an idle peer takes no mutex");
 
     // A writer stuck inside its write holds the role; a second sender queues behind it.
     std::atomic<bool> in_write{false};
     std::atomic<bool> release{false};
     std::thread writer([&] {
-        (void)send([&] {
+        (void)send([&](auto&) {
             in_write.store(true);
             while (!release.load()) std::this_thread::yield();
             return egress_step_t{64};
         });
     });
     while (!in_write.load()) std::this_thread::yield();
-    const unsigned queued = locks_in([&] { (void)send([] { return egress_step_t{64}; }); });
+    const unsigned queued = locks_in([&] { (void)send([](auto&) { return egress_step_t{64}; }); });
     check(queued == 0, "a send behind a write in flight takes no mutex (the peer's lane bit)");
     release.store(true);
     writer.join();

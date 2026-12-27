@@ -910,7 +910,9 @@ void slot_server_t::send_one(session_base_t& s, function_ref_t<egress_frame_t*()
     // The arm runs inside the session's writer role, so its fd cannot be closed under it.
     const egress_result_t r = egress_.send(
         s.egress, lane, frame,
-        [&] { return note_moved(s.tx_moved, write_gather(fd(), rec, frame)); },
+        [&](function_ref_t<egress_frame_t*()>& built) {
+            return note_moved(s.tx_moved, write_gather(fd(), rec, built));
+        },
         [&](const egress_frame_t& f, std::size_t off) {
             return note_moved(s.tx_moved, write_frame(fd(), f, off));
         },

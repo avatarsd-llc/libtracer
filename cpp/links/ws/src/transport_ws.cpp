@@ -934,8 +934,8 @@ void ws_client_transport_t::send_masked(std::span<const std::span<const std::byt
     });
     egress_send(
         once,
-        [&](int fd) {
-            const egress_frame_t* const f = once();
+        [&](int fd, function_ref_t<egress_frame_t*()>& built) {
+            const egress_frame_t* const f = built();  // the frame `once` builds
             // No block for the frame => a counted drop (#932), nothing written.
             if (f == nullptr) return egress_step_t{0, false, true};
             return write_frame(fd, *f, 0);
@@ -975,7 +975,11 @@ struct ws_client_transport_t::framing_t {
         const std::span<const ::iovec> rec(&v, 1);
         egress_once_t once([&] { return link.frame_of(rec); });
         link.egress_send(
-            once, [&](int wfd) { return link.write_gather(wfd, rec, once); }, link.epoch_.of(0));
+            once,
+            [&](int wfd, function_ref_t<egress_frame_t*()>& built) {
+                return link.write_gather(wfd, rec, built);
+            },
+            link.epoch_.of(0));
     }
     /** @brief Answer a PING with a PONG carrying its payload. */
     void pong(std::span<const std::byte> payload) const { reply(ws::opcode_t::PONG, payload); }

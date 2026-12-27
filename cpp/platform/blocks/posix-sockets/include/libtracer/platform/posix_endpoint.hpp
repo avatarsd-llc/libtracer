@@ -633,7 +633,9 @@ class stream_endpoint_t : protected posix_endpoint_t {
      * never waits (#2252): what the socket did not take stays held, and the driving thread
      * resumes it on writability.
      *
-     * @tparam Direct Callable `egress_step_t(int fd)`: write the caller's own record.
+     * @tparam Direct Callable `egress_step_t(int fd, function_ref_t<egress_frame_t*()>& frame)`:
+     *                write the caller's own record; @p frame is the send's frame builder,
+     *                which a write by reference uses (@ref write_gather , #3353).
      * @param frame  Builds the shared frame (the record copied, a kept value by reference)
      *               when the record has to wait.
      * @param epoch  The connection the record is for (`link_epoch_t::of`, read at the send's
@@ -656,11 +658,11 @@ class stream_endpoint_t : protected posix_endpoint_t {
         int fd = -1;
         const egress_result_t r = egress_.send(
             peer_, lane, frame,
-            [&] {
+            [&](function_ref_t<egress_frame_t*()>& built) {
                 // No peer (the dial failed, or torn down) => a counted drop.
                 fd = conn_fd_.load(std::memory_order_acquire);
                 if (fd < 0) return egress_step_t{0, false, true};
-                return note_moved(tx_moved_, std::forward<Direct>(direct)(fd));
+                return note_moved(tx_moved_, std::forward<Direct>(direct)(fd, built));
             },
             [&](const egress_frame_t& f, std::size_t off) {
                 fd = conn_fd_.load(std::memory_order_acquire);
