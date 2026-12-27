@@ -2,7 +2,7 @@
 
 > **Normative annex of [Tracer v1](../spec/v1.md#3-wire-format), per v1 §3.** It applies to a link that uses the binding.
 
-> **Status**: normative, v1, 2026-12-27. Incorporated by [docs/spec/v1.md](../spec/v1.md) §3 as an annex that applies **to a link that uses the binding**; a link that does not use it is unaffected. Two instruments authorise it, both **amendments**. [RFC-0033](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0033-noise-nnpsk0-datagram-link-binding.md) (accepted 2026-10-10, maintainer ruling "all rec" on its §15) created the binding, its framing, transport phase, deadlines, reports and its Amendment 2 WebSocket carrier (accepted 2026-11-10); its §15 Q1 ruled that the normative text lives on this page and not in the RFC. [RFC-0038](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0038-identity-credential-and-noise-identity-patterns.md) (accepted 2026-12-25, maintainer ruling on its §16, recorded on [#3337](https://github.com/avatarsd-llc/libtracer/pull/3337), changed the same day by the claim-and-relay ruling recorded on [#1993](https://github.com/avatarsd-llc/libtracer/issues/1993)) is RFC-0033's **Amendment 3**: it deletes NNpsk0 and puts the identity patterns in its place, XXpsk3 for a first contact and IKpsk2 between devices, IK for a client's later sessions, all on the node's ed25519 key in X25519 form, with the subject from a verifier policy. Its slice S1 ([#3483](https://github.com/avatarsd-llc/libtracer/issues/3483)) rewrote this page. Both comment windows were waived by default and not invoked. §Terms is RFC-0033 §4 with RFC-0038 §4; §1–§13 carry RFC-0033 §5, §6 and Amendments 1 and 2 as RFC-0038 §6–§9 amend them; Appendix A is RFC-0038's Appendix A.
+> **Status**: normative, v1, 2026-12-27. Incorporated by [docs/spec/v1.md](../spec/v1.md) §3 as an annex that applies **to a link that uses the binding**; a link that does not use it is unaffected. Two instruments authorise it, both **amendments**. [RFC-0033](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0033-noise-nnpsk0-datagram-link-binding.md) (accepted 2026-10-10, maintainer ruling "all rec" on its §15) created the binding, its framing, transport phase, deadlines, reports and its Amendment 2 WebSocket carrier (accepted 2026-11-10); its §15 Q1 ruled that the normative text lives on this page and not in the RFC. [RFC-0038](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0038-identity-credential-and-noise-identity-patterns.md) (accepted 2026-12-25, maintainer ruling on its §16, recorded on [#3337](https://github.com/avatarsd-llc/libtracer/pull/3337), changed the same day by the claim-and-relay ruling recorded on [#1993](https://github.com/avatarsd-llc/libtracer/issues/1993)) is RFC-0033's **Amendment 3**: it deletes NNpsk0 and puts the identity patterns in its place, XXpsk3 for a first contact and IKpsk2 between devices, IK for a client's later sessions, all on the node's ed25519 key in X25519 form, with the subject from a verifier policy. Its slice S1 ([#3483](https://github.com/avatarsd-llc/libtracer/issues/3483)) rewrote this page, and its Amendment 1 (2026-12-27, maintainer decision; window waived by default and not invoked) admits a send on the initiator's unacknowledged session on a first handshake too (§1, §4, §10). Both comment windows were waived by default and not invoked. §Terms is RFC-0033 §4 with RFC-0038 §4; §1–§13 carry RFC-0033 §5, §6 and Amendments 1 and 2 as RFC-0038 §6–§9 amend them; Appendix A is RFC-0038's Appendix A.
 > **Numbering**: a bare section sign (§1–§13) on this page names a section of this page. A section of another document is always prefixed with its name (RFC-0038 §6.6, Noise §9, RFC 7748 §4.1).
 > **See also**: [RFC-0038](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0038-identity-credential-and-noise-identity-patterns.md) for the motivation, the key-separation argument (§6.3), the cost across NARROW, MID and WIDE (§10), the alternatives and the rulings; [RFC-0033](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0033-noise-nnpsk0-datagram-link-binding.md) for the transport phase's history; [ADR-0086](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0086-identity-is-app-level-key-plus-opaque-credential-anchored-names-are-a-policy.md) Decisions 1–9 and their dated notes; [ADR-0045](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0045-in-graph-authentication-per-hop-ed25519-tofu-noise.md) Decisions 4 and 5; [19 — Transports are vertices](19-transports-are-vertices.md) for the connection vertex a Noise link has.
 
@@ -129,11 +129,15 @@ follow §1–§11. A link that does not follow it is not a conforming Tracer Noi
 - A Noise link **MUST NOT send any Tracer frame in clear**, and MUST NOT fall back to the plain
   carrier when it has no session. A send without a session fails as a send on a down link does
   (RFC-0014 §4: "ops on a down link fail fast").
-- **An operation on a `dormant` Noise link fails at once.** RFC-0014 Amendment 5 makes this the
-  rule for every `DIAL` link: an operation on a link that is not `up` fails at once with link-down,
-  its frame is a counted drop, and on a `dormant` link it **starts** an attempt (it is a demand),
-  unless the link is held refused (§4). Nothing waits for a dial. A caller that wants to send as
-  soon as the session exists awaits the connection vertex's value reaching `up`, an ordinary
+- **An operation on a Noise link with no sending session fails at once.** RFC-0014 Amendment 5
+  makes this the rule for every `DIAL` link: an operation on a link that is not `up` fails at once
+  with link-down, its frame is a counted drop, and on a `dormant` link it **starts** an attempt (it
+  is a demand), unless the link is held refused (§4). On a Noise link that rule applies **before
+  any sending session exists** *(RFC-0038 Amendment 1, 2026-12-27)*: once the initiator holds an
+  unacknowledged session and its confirmation is out, an operation on the `dialing` link is
+  admitted and goes out on that session (§4). Nothing waits for a dial. A caller that wants to send
+  as soon as the session exists either watches the link's own report that it holds a sending
+  session (a host seam, §4), or awaits the connection vertex's value reaching `up`, an ordinary
   `await` whose deadline the requester owns (RFC-0004 Amendment 3), and then sends. The §7 attempt
   deadline is the link's own attempt span, checked against the application's `now`;
   `connect_timeout` stays a config key, parsed and handed to the factory; binding it to the
@@ -320,11 +324,14 @@ says. Appendix A traces each pattern.
   empty. The responder's session becomes current on the confirmation, and its first transport
   message on it is the acknowledgement. The initiator reports `up` only after the
   acknowledgement, which in the PSK patterns is also its proof that the responder holds the PSK.
-- A request and its reply take two round trips on an IK pattern and two and a half on a first
-  contact. On a **first handshake** a send is admitted whenever the initiator holds a session,
-  acknowledged or not, and goes out on the unacknowledged session. The link reports when it holds
-  one (a host seam, §2), so an application that wants the shortest exchange sends its request
-  then. One that waits for `up` takes one round trip more.
+- **A send is admitted once a sending session exists** *(RFC-0038 Amendment 1, 2026-12-27)*:
+  from the moment its confirmation is out, the initiator sends on its unacknowledged session, on a
+  first handshake as on a rekey (initiator step 5). The link reports that it holds a sending
+  session through a host seam (`link_up()` in the reference core), and that report, not the
+  connection vertex's value, is what admits a send; the vertex reports `dialing` until the
+  acknowledgement (§10). A request and its reply take two round trips on an IK pattern and two and
+  a half on a first contact when the request goes as soon as the sending session exists. An
+  application that waits for `up` takes one round trip more.
 
 **The verifier.** Each side asks its verifier policy **once per handshake**, where the remote
 static key is proven (below), and before its next public-key operation:
@@ -430,9 +437,9 @@ before the counter check.
 1. The initiator, holding the responder's key, draws a fresh ephemeral key and sends the first
    message (`0x28` with the trailer, or `0x20`) with its static key, its flags and its credential.
 2. The responder admits it as above, computes `es`, decrypts the initiator's key, computes `ss`,
-   and checks the tag. The initiator's key is proven by `ss`. An IKpsk2 first message whose `fresh`
-   bit is clear, reaching a responder that holds a current session, is a **rekey** and is checked as
-   §6 says; any other is asked of the verifier. Only on acceptance does the responder draw a fresh
+   and checks the tag. The initiator's key is proven by `ss`. An IK-pattern first message (IKpsk2,
+   or IK on a client connection) whose `fresh` bit is clear, reaching a responder that holds a
+   current session, is a **rekey** and is checked as §6 says; any other is asked of the verifier. Only on acceptance does the responder draw a fresh
    ephemeral key, compute `ee` and `se` (and mix the PSK), send the second message with its flags
    and optional credential, and hold the session **pending**.
 3. The initiator decrypts it and asks its verifier with the responder's key and any credential
@@ -456,7 +463,7 @@ before the counter check.
    initiator discards its current session.
 4. It **confirms at once** (above). On a first contact the third message goes first.
 5. From the moment its confirmation is out, the initiator **sends every frame on the
-   unacknowledged session**, on a first handshake and on a rekey alike. The confirmation precedes
+   unacknowledged session**, on a first handshake and on a rekey alike (RFC-0038 Amendment 1). The confirmation precedes
    every later frame, so on an ordered path the responder promotes the new session before any of
    them arrives.
 6. While the session is unacknowledged, each time `now` passes the retry deadline the initiator
@@ -696,7 +703,7 @@ added.
 | role | state | on a Noise link it means |
 | ---- | ---- | ---- |
 | DIAL | `dormant` | no session, and no attempt in flight; this includes a link held refused (§4) |
-| DIAL | `dialing` | the first attempt is in flight, or its session is not acknowledged yet |
+| DIAL | `dialing` | the first attempt is in flight, or its session is not acknowledged yet; once the confirmation is out, a send is admitted on that unacknowledged session (§1, §4) |
 | DIAL | `up` | an acknowledged current session exists |
 | DIAL | `reconnecting` | the link had a session, has lost it (rejected by age, by the nonce limit, or because the responder answered `fresh` with the same phase), and a new attempt, or its unacknowledged session, is in flight |
 | LISTEN | `listening` | the carrier socket is bound. As RFC-0014 says of every LISTEN link, this reports that the socket can be reached, not that a peer is attached |
@@ -922,8 +929,9 @@ is §9's choice: a reply would tell a prober what it reached.
 A relay is a Tracer node, and every session of this binding ends at a Tracer node (§1). A client
 that reaches a device through a relay runs one session to the relay, and the relay runs its own to
 the device. The device authenticates the relay node: the subject it sees is the relay's, not the
-client's. Through the relay's mount, the client's reach narrows to what the device grants the
-relay node, intersected with what the relay grants the client. A relay can read and write what it
+client's. Through the relay's mount, an operation from the client is applied only if it passes the
+relay's gate for the client and the device's gate for the relay node; no node computes an
+intersection of the two (reference/05 §0x0A, "A mount narrows"). A relay can read and write what it
 forwards. A claim through a relay is therefore a claim of the relay node, unless the application
 runs its own end-to-end check above the link layer, which is outside this binding.
 
