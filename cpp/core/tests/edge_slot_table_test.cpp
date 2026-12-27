@@ -261,7 +261,8 @@ void test_retire_gives_each_hold_back_once() {
 
     // Slot 1 suspended: still an edge, still holding its link.
     tr::graph::vertex_t& raw = *std::bit_cast<std::array<tr::graph::vertex_t*, 2>>(v)[0];
-    check(raw.set_edge_suspended(1, true) == tr::graph::vertex_t::edge_suspend_t::CHANGED,
+    check(raw.set_edge_suspended(1, raw.edge_generation(1), true) ==
+              tr::graph::vertex_t::edge_suspend_t::CHANGED,
           "slot 1 is suspended");
 
     check(g.retire(v).has_value(), "the vertex retires");

@@ -1656,9 +1656,9 @@ void graph_t::note_subscribers(vertex_t* v, std::int32_t delta) {
     v->for_each_descendant([delta](vertex_t& c) { c.bump_listeners_above(delta); });
 }
 
-bool graph_t::clear_subscriber_slot(vertex_t* v, std::size_t slot, std::string_view caller,
-                                    std::string_view link, void** retired_ctx,
-                                    const edge_view_t* expect) {
+bool graph_t::clear_subscriber_slot(vertex_t* v, std::size_t slot, std::uint32_t expect,
+                                    std::string_view caller, std::string_view link,
+                                    void** retired_ctx) {
     // ONE out-of-line clear for both doors, so `vertex_t::clear_edge` is compiled once rather
     // than inlined here and again out of line in graph_fields.cpp (#1711, rv32 flash).
     //
@@ -1677,7 +1677,7 @@ bool graph_t::clear_subscriber_slot(vertex_t* v, std::size_t slot, std::string_v
         // then see it uncounted a second time. RFC-0005 counts delivering edges only, so a
         // suspended one gives nothing back.
         const std::shared_lock lock(map_mutex_);
-        if (!v->clear_edge(slot, retired_ctx, &retired_remote, &was_suspended, expect))
+        if (!v->clear_edge(slot, expect, retired_ctx, &retired_remote, &was_suspended))
             return false;
         note_subscribers(v, -static_cast<std::int32_t>(!was_suspended));
     }
@@ -3499,9 +3499,9 @@ result_t<void> graph_t::mark_flushed(vertex_handle_t vh) {
 result_t<subscription_t> graph_t::admit_subscriber(vertex_t* v, std::uint32_t gen, subscriber_t s,
                                                    std::string_view caller,
                                                    std::optional<std::size_t> slot,
-                                                   link_id_t link_token, const edge_view_t* expect,
-                                                   std::string_view session, std::string_view link,
-                                                   std::uint32_t* generation_out) {
+                                                   link_id_t link_token, std::uint32_t expect,
+                                                   std::string_view session,
+                                                   std::string_view link) {
     // The single admission step (ADR-0049): every door lands here, so the READ gate
     // and the transient-local durability latch apply UNIFORMLY — which invariants fire no
     // longer depends on which door an edge entered through.
@@ -3523,6 +3523,10 @@ result_t<subscription_t> graph_t::admit_subscriber(vertex_t* v, std::uint32_t ge
     // The landing is held to the registration the door resolved (#3428): a gate that judged a
     // later one cannot carry the edge onto it.
     const std::uint32_t generation = gen;
+    // The edge's identity (RFC-0030 §9.7, #3429), minted here for every admitted edge, an
+    // owner's local one included, and carried into its published entry by the slot verb.
+    s.generation = mint_entry_generation();
+    const std::uint32_t minted = s.generation;
 
     // Mint the local target's binding ONCE, here (#830) — after every door has finished
     // deciding what `s.target_key` is (`subscribe_wire` CLEARS it for a remote binding, so a
@@ -3637,9 +3641,9 @@ result_t<subscription_t> graph_t::admit_subscriber(vertex_t* v, std::uint32_t ge
     if (!session_event(session_event_t::kind_t::ADMIT, session, v, caller)) {
         constexpr vertex_t::same_subscription_fn_t kLookup[] = {&same_subscription, nullptr};
         const std::size_t live = v->duplicate_of(s, kLookup[slot.has_value()], match);
-        *generation_out = match.generation;
-        const result_t<subscription_t> answer[] = {std::unexpected(status_t::BACKPRESSURE),
-                                                   subscription_t{v, live}};
+        const result_t<subscription_t> answer[] = {
+            std::unexpected(status_t::BACKPRESSURE),
+            subscription_t{v, {static_cast<std::uint32_t>(live), match.generation}}};
         return answer[live != vertex_t::kNoSlot];
     }
     hold_link(delivery_link(admitted), true);
@@ -3694,7 +3698,7 @@ result_t<subscription_t> graph_t::admit_subscriber(vertex_t* v, std::uint32_t ge
                 // An index no slot answers to is a malformed address, not a silent no-op — and
                 // refusing it is what stops a wire-supplied `:subscribers[65535]` from growing
                 // the slot vector.
-                r = v->replace_edge(*slot, std::move(s), *expect, &latch, &displaced);
+                r = v->replace_edge(*slot, std::move(s), expect, &latch, &displaced);
                 idx = *slot;
             } else {
                 idx = v->add_edge(std::move(s), &latch, *tables_, &same_subscription, &match);
@@ -3712,11 +3716,10 @@ result_t<subscription_t> graph_t::admit_subscriber(vertex_t* v, std::uint32_t ge
     }
     // A duplicate landed nothing: its record goes back whole, as a refusal's does, and it
     // answers the live entry it matched, which changed in no way an observer could see. Only
-    // an append that carries a record can be one, and its door passes `generation_out`.
+    // an append that carries a record can be one; it answers the live entry's generation.
     if (match.found) {
         release_admission(admitted, v);
-        *generation_out = match.generation;
-        return subscription_t{v, idx};
+        return subscription_t{v, {static_cast<std::uint32_t>(idx), match.generation}};
     }
     // The displaced edge's record goes back next, right behind the slot verb as a clear's does,
     // so a replace is net zero on every charge before the observer's two calls or the latched
@@ -3746,7 +3749,7 @@ result_t<subscription_t> graph_t::admit_subscriber(vertex_t* v, std::uint32_t ge
     // dispatched, so the observer never runs interleaved with this subscription's own replay.
     notify_subscription(sub_event_t::kind_t::ADDED, v, caller, link, admitted, observed.admitted,
                         idx);
-    return subscription_t{v, idx};
+    return subscription_t{v, {static_cast<std::uint32_t>(idx), minted}};
 }
 
 std::string_view graph_t::edge_session(const remote_ptr_t& remote, std::span<char> scratch) const {
@@ -3850,8 +3853,8 @@ void graph_t::notify_subscription(sub_event_t::kind_t kind, const vertex_t* v,
                                           .slot = slot});
 }
 
-result_t<void> graph_t::subscribe(const path_t& src, const path_t& target,
-                                  delivery_policy_t policy) {
+result_t<subscriber_entry_t> graph_t::subscribe(const path_t& src, const path_t& target,
+                                                delivery_policy_t policy) {
     vertex_t* v = find_ptr(src.key());
     if (!v) return std::unexpected(status_t::NOT_FOUND);
     // A field has no notification surface (reference/02 §#585): refuse a `:field` source as
@@ -3896,7 +3899,13 @@ result_t<void> graph_t::subscribe(const path_t& src, const path_t& target,
     field_path_t field;
     (void)field.steps.push_back(  // the first of kMaxFieldDepth slots: cannot be full
         field_step_t{.name = "subscribers", .indexed = true, .append = true});
-    return field_write(v, field, record.lend(mem::as_span(sub)), write_ctx_t{});
+    // The entry the append installed, or the live one it duplicated (#3429).
+    subscriber_entry_t entry;
+    if (const result_t<void> r =
+            field_write(v, field, record.lend(mem::as_span(sub)), write_ctx_t{}, &entry);
+        !r)
+        return std::unexpected(r.error());
+    return entry;
 }
 
 result_t<subscription_t> graph_t::subscribe(const path_t& src, subscriber_fn_t fn, void* ctx,
@@ -3928,7 +3937,8 @@ result_t<void> graph_t::set_suspended(const subscription_t& sub, bool suspended)
     const std::shared_lock lock(map_mutex_);
     const std::int32_t up = suspended ? 0 : 1;
     note_subscribers(v, up);
-    const vertex_t::edge_suspend_t r = v->set_edge_suspended(sub.slot_, suspended);
+    const vertex_t::edge_suspend_t r =
+        v->set_edge_suspended(sub.entry_.slot, sub.entry_.generation, suspended);
     note_subscribers(v, r != vertex_t::edge_suspend_t::CHANGED ? -up : up - 1);
     if (r == vertex_t::edge_suspend_t::NOT_FOUND) return std::unexpected(status_t::NOT_FOUND);
     return {};  // no replay: a resume delivers from the next propagated value
@@ -3936,7 +3946,9 @@ result_t<void> graph_t::set_suspended(const subscription_t& sub, bool suspended)
 
 result_t<bool> graph_t::is_suspended(const subscription_t& sub) const {
     if (sub.vertex_ == nullptr) return std::unexpected(status_t::NOT_FOUND);
-    if (const std::optional<bool> s = sub.vertex_->edge_suspended(sub.slot_)) return *s;
+    if (const std::optional<bool> s =
+            sub.vertex_->edge_suspended(sub.entry_.slot, sub.entry_.generation))
+        return *s;
     return std::unexpected(status_t::NOT_FOUND);
 }
 
@@ -3957,8 +3969,11 @@ result_t<void> graph_t::unsubscribe(const subscription_t& sub, subscriber_releas
     // Nothing was retired ⇒ nothing is owed. A NOT_FOUND return must not run the hook: the
     // caller may hand the same hook to several handles, and a signal for an edge that was
     // never cleared would free a context another live subscription is still delivering to.
+    // The clear lands only on the edge of the handle's generation (#3429): a second or stale
+    // unsubscribe, whose slot a later subscribe reused, clears nothing and releases nothing.
     void* retired_ctx = nullptr;
-    if (!clear_subscriber_slot(sub.vertex_, sub.slot_, {}, {}, &retired_ctx))
+    if (!clear_subscriber_slot(sub.vertex_, sub.entry_.slot, sub.entry_.generation, {}, {},
+                               &retired_ctx))
         return std::unexpected(status_t::NOT_FOUND);
 
     // The grace point (ADR-0080). Reached HERE — synchronously, before returning — whenever
@@ -4111,7 +4126,6 @@ result_t<void> graph_t::subscribe_wire(vertex_handle_t vh, view::view_t source_v
     // The link is a pair, not a name (#1941): delivery resolves it without a string compare.
     subscriber_remote_t* const r = s.make_remote(*tables_, gate_ctx);
     if (r == nullptr) return std::unexpected(status_t::BACKPRESSURE);
-    r->generation = mint_entry_generation();  // the entry's identity (RFC-0030 §9.7)
     r->link = link_pair;
     r->return_route = std::move(return_route);
     // The completed reverse bound route (RFC-0024 §7.1 amendment 1) — empty for every
@@ -4125,15 +4139,13 @@ result_t<void> graph_t::subscribe_wire(vertex_handle_t vh, view::view_t source_v
         std::min<std::uint32_t>(v->retention_depth(), std::numeric_limits<std::uint16_t>::max()));
     r->lane_reliable = v->ring_reliable();
     // A wire subscribe carries no host handle back: it answers the entry's identity, which a
-    // `:subscribers[N]` address carrying that generation names (RFC-0030 §9.7).
-    // Its own generation, unless the append duplicated a live entry, whose it then answers.
-    std::uint32_t generation = r->generation;
+    // `:subscribers[N]` address carrying that generation names (RFC-0030 §9.7): its own, minted
+    // by the admission, unless the append duplicated a live entry, whose it then answers.
     const auto r2 = admit_subscriber(v, vh.gen(), std::move(s), gate_ctx, std::nullopt, link_token,
-                                     nullptr, delivery_link, link, &generation);
+                                     0, delivery_link, link);
     if (!r2) return std::unexpected(r2.error());
     subscriber_entry_t unasked;
-    (entry != nullptr ? *entry : unasked) =
-        subscriber_entry_t{.slot = static_cast<std::uint32_t>(r2->slot_), .generation = generation};
+    (entry != nullptr ? *entry : unasked) = r2->entry();
     return {};
 }
 
