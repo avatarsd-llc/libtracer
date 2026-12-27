@@ -134,8 +134,8 @@ Without `fetch_zenoh.sh`, only the libtracer numbers appear.
 over the loopback kernel path) via `run_net.sh`, which launches a two-process pub/sub pair
 — `bench_transports` (libtracer) and `bench_zenoh_net` (Zenoh) — for each engine and
 protocol, the **same two-process topology** so the comparison is fair; each subscriber
-emits `net-<proto>` RESULT rows. The payloads are 16, 256, 1024 and 8192 B, plus 64 KiB on
-the stream transports (TCP, WebSocket; `bench::net::sizes_for`, #1907): a 64 KiB datagram
+emits `net-<proto>` RESULT rows. The payloads are 16 B and every power of two from 64 B to
+32 KiB, plus 64 KiB on the stream transports (TCP, WebSocket; `bench::net::sizes_for`, #1907): a 64 KiB datagram
 is over the IPv4 UDP limit, so neither engine's UDP run carries it. (WebSocket is built but held: libtracer's WS transport
 shows order-of-magnitude single-run latency jitter under this bench. QUIC needs msquic + a
 TLS cert and the `-DLIBTRACER_WITH_QUIC` module, gated like the dedicated `quic` CI job.)

@@ -320,6 +320,13 @@ class ComparisonHistoryPicker(_NoGit):
         rows = rc.parse("RESULT\tlibtracer\tinproc\t64\t1\t1\t1\t1\t1\t1\t1\t1")
         self.assertNotIn("hist", rc.build(rows, None))
 
+    def test_the_card_opens_on_this_builds_pass(self):
+        """@brief Both engines over the same x values by default, never a partial banked
+        pick (#3424); the compare pick still defaults to a banked release."""
+        body = JS.read_text()
+        self.assertIn("var pa = -1, pb = -1, cmp = false;", body)
+        self.assertNotIn("pa = have.lastIndexOf(true)", body)
+
     def test_renderer_draws_the_compare_pick_dashed(self):
         body = JS.read_text()
         self.assertIn("ph-cmpon", body)
