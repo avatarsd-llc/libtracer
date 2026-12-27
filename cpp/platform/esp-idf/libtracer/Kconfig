@@ -514,7 +514,7 @@ menu "libtracer"
         default n
         help
             Bind tr::inline_sync_t as the blocking primitives (libtracer
-            #2596) instead of tr::esp::static_sync_t. Every mutex, shared
+            #2596) instead of tr::static_sync_t. Every mutex, shared
             mutex and condition variable libtracer holds becomes an empty
             type whose operations compile away. A drain or contention wait
             whose predicate is false stops the program (assert, then abort),
