@@ -1001,12 +1001,18 @@ bool fwd_router_t::add_child(std::string_view name, transport_t& link, mem::bloc
     const bool gone_already = link.set_link_state_notifier(gone, &ctx);
     // A flat link that carries several sessions reports each one's departure (#2910): the
     // deferred AWAITs filed under that session's handle are released at once. Its edges stay:
-    // they are the link's, and leave with the link's down above.
+    // they are the link's, and leave with the link's down above. A link whose connections
+    // follow one another under one identity reports a connection's departure the same way,
+    // with that connection's epoch: the edges and AWAITs made in it go, and the link's own stay.
     link.set_session_down_notifier(
         [](void* c, peer_handle_t handle, std::string_view, std::uint32_t) {
             // An invalid handle names no session: releasing by it would take every session's.
             if (!handle.valid()) return;
             auto* const cc = static_cast<child_rx_ctx_t*>(c);
+            if (handle.index == link_epoch_t::kIndex) {
+                (void)cc->self->link_gone(cc->name, {.conn = cc->entry->conn_slot, .peer = handle});
+                return;
+            }
             const frame_scope_t scope;
             const std::lock_guard lock(cc->self->awaits_.m);
             (void)cc->self->cancel_awaits_locked(cc->name, handle, false);
@@ -2733,7 +2739,8 @@ struct fwd_router_t::pending_await_t {
     std::size_t src_len = 0;                  /**< @brief Reply `src` bytes. */
     bool sending = false;       /**< @brief A reply is being built outside the lock. */
     bool orphan = false;        /**< @brief Cancelled while firing: send nothing. */
-    bool reply_is_peer = false; /**< @brief `reply_to` is a session handle. */
+    bool reply_is_peer = false; /**< @brief `reply_to` is a session handle, or a
+                                            connection's epoch (`link_epoch_t`). */
 
     /** @brief A fresh, unarmed waiter block for @p v. */
     explicit pending_await_t(graph::vertex_handle_t v) noexcept : vertex(v) {}
@@ -2864,6 +2871,9 @@ graph::result_t<void> fwd_router_t::defer_await(const graph::deferred_await_t& r
         p->reply_to = req.inbound->peer;
     } else if (transport_t* const in = registry_.by_name(name)) {
         p->reply_to = peer_handle_t::from_bits(in->inbound_reply_to());
+        // A link with an epoch answers the delivering connection's: the waiter is filed under
+        // it, as under a session's handle, so that connection's departure releases it.
+        p->reply_is_peer = in->link_epoch().valid();
     }
     // No deadline is stored: the requester owns the timeout (RFC-0004 Amendment 3, ADR-0084),
     // and the resolver skips the `await_timeout` hint. A waiter whose vertex never changes ends on
