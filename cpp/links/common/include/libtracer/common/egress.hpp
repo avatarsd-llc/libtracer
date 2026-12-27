@@ -553,7 +553,8 @@ class egress_t {
      *               the caller keeps (this call adds its own), or null to refuse. A fan-out
      *               passes the same lazily-built frame for every peer.
      * @param direct Writes the caller's record from its own memory, from byte 0, when the
-     *               peer was idle: `egress_step_t(void)`.
+     *               peer was idle: `egress_step_t(function_ref_t<egress_frame_t*()>)`, by value,
+     *               handed @p frame , which a write by reference builds instead (#3353).
      * @param write  Writes a waiting frame from an offset: `egress_step_t(const
      *               egress_frame_t&, std::size_t off)`.
      * @param condemn Shuts the peer's socket down. Called while this call still holds the
@@ -588,8 +589,10 @@ class egress_t {
         // no frame on the wire. A send to a peer that keeps up takes no mutex at all.
         if (own && p.tail_.load(std::memory_order_seq_cst) == nullptr && p.wire_ == nullptr) {
             // The role is held, so the peer cannot close and reopen for another session.
+            // The direct write is handed the send's frame builder (#3353), so a write by
+            // reference builds the frame without capturing it.
             const egress_step_t s =
-                current() ? std::forward<Direct>(direct)() : egress_step_t{0, false, true};
+                current() ? std::forward<Direct>(direct)(frame) : egress_step_t{0, false, true};
             bool held = false;
             if (s.failed) {
                 ++r.shed;

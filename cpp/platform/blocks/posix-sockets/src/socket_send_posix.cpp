@@ -34,4 +34,9 @@ ssize_t socket_send(int fd, const ::msghdr& msg) noexcept {
                     static_cast<const ::sockaddr*>(msg.msg_name), msg.msg_namelen);
 }
 
+/** @brief The host's socket layer copies whatever it is given, so a pinned write is a copy. */
+ssize_t socket_send_pinned(int fd, const ::msghdr& msg, const send_pin_t& /*pin*/) noexcept {
+    return socket_send(fd, msg);
+}
+
 }  // namespace tr::net::detail
