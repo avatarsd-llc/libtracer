@@ -1361,7 +1361,7 @@ if(LIBTRACER_NET_PLANE)
         target_link_libraries(fwd_read_budget_test PRIVATE libtracer)
         libtracer_test_warnings(fwd_read_budget_test)
         add_test(NAME fwd_read_budget COMMAND fwd_read_budget_test)
-        libtracer_skips_own_thread_links(fwd_read_budget)
+        # 77 also covers its #3383 skip (own_thread_links.hpp), so it is set once, here.
         set_property(TEST fwd_read_budget PROPERTY SKIP_RETURN_CODE 77)
     endif()
 
@@ -1500,6 +1500,7 @@ if(LIBTRACER_NET_PLANE AND LIBTRACER_TRANSPORT_WS AND LIBTRACER_TRANSPORT_TCP
     add_test(NAME frame_unfold COMMAND frame_unfold_test
              ${CMAKE_CURRENT_SOURCE_DIR}/../../../docs/concepts/more-per-send/_frames.md
              ${CMAKE_CURRENT_SOURCE_DIR}/frame_unfold_test.cpp)
+    libtracer_skips_own_thread_links(frame_unfold)
 endif()
 
 if(LIBTRACER_TRANSPORT_TCP AND LIBTRACER_TRANSPORT_UDP)
@@ -1690,7 +1691,7 @@ if(LIBTRACER_TRANSPORT_TCP AND LIBTRACER_TRANSPORT_WS)
     target_link_libraries(egress_lock_count_test PRIVATE libtracer ${CMAKE_DL_LIBS})
     libtracer_test_warnings(egress_lock_count_test)
     add_test(NAME egress_lock_count COMMAND egress_lock_count_test)
-    libtracer_skips_own_thread_links(egress_lock_count)
+    # 77 also covers its #3383 skip (own_thread_links.hpp), so it is set once, here.
     set_tests_properties(egress_lock_count PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
 endif()
 

@@ -701,7 +701,8 @@ jobs:
         # suite's skip and lowers the count. LastTest.log holds every suite's output.
         if: always()
         run: |
-          f=cpp/core/build/Testing/Temporary/LastTest.log; n=0; [ ! -f "$f" ] || n=$(grep -c 'SKIP: own-thread link refused under strict reclaim (#3383)' "$f" || true); echo "::notice::#3383 census: $n suites skipped (own-thread link refused under strict reclaim)"
+          f=cpp/core/build/Testing/Temporary/LastTest.log; names=""; [ ! -f "$f" ] || names=$(awk '/^[0-9]+\/[0-9]+ Testing: /{t=$3} /^SKIP: own-thread link refused under strict reclaim \(#3383\)/{print t}' "$f" | sort -u | tr '\n' ' ')
+          set -- $names; echo "::notice::#3383 census: $# suites skipped (own-thread link refused under strict reclaim): $names"
       - name: Compiler cache statistics (this job)
         # Hit rate of THIS job only: the stats log is per-job, the cache's own counters
         # are shared by every runner. Absent on the hosted route (no `/ccache`).
@@ -878,7 +879,8 @@ jobs:
         # suite's skip and lowers the count. LastTest.log holds every suite's output.
         if: always()
         run: |
-          f=cpp/core/build/Testing/Temporary/LastTest.log; n=0; [ ! -f "$f" ] || n=$(grep -c 'SKIP: own-thread link refused under strict reclaim (#3383)' "$f" || true); echo "::notice::#3383 census: $n suites skipped (own-thread link refused under strict reclaim)"
+          f=cpp/core/build/Testing/Temporary/LastTest.log; names=""; [ ! -f "$f" ] || names=$(awk '/^[0-9]+\/[0-9]+ Testing: /{t=$3} /^SKIP: own-thread link refused under strict reclaim \(#3383\)/{print t}' "$f" | sort -u | tr '\n' ' ')
+          set -- $names; echo "::notice::#3383 census: $# suites skipped (own-thread link refused under strict reclaim): $names"
       - name: Compiler cache statistics (this job)
         # Hit rate of THIS job only: the stats log is per-job, the cache's own counters
         # are shared by every runner. Absent on the hosted route (no `/ccache`).
@@ -2246,7 +2248,8 @@ jobs:
         # suite's skip and lowers the count. LastTest.log holds every suite's output.
         if: always()
         run: |
-          f=cpp/core/build-focused/Testing/Temporary/LastTest.log; n=0; [ ! -f "$f" ] || n=$(grep -c 'SKIP: own-thread link refused under strict reclaim (#3383)' "$f" || true); echo "::notice::#3383 census: $n suites skipped (own-thread link refused under strict reclaim)"
+          f=cpp/core/build-focused/Testing/Temporary/LastTest.log; names=""; [ ! -f "$f" ] || names=$(awk '/^[0-9]+\/[0-9]+ Testing: /{t=$3} /^SKIP: own-thread link refused under strict reclaim \(#3383\)/{print t}' "$f" | sort -u | tr '\n' ' ')
+          set -- $names; echo "::notice::#3383 census: $# suites skipped (own-thread link refused under strict reclaim): $names"
       - name: Compiler cache statistics (this job)
         if: always() && env.CCACHE_DIR != ''
         run: ccache --show-log-stats -v || true

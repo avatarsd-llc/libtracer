@@ -72,6 +72,7 @@
 #include "libtracer/tracer.hpp"
 #include "libtracer/ws/transport_ws.hpp"
 #include "libtracer/ws/ws.hpp"
+#include "own_thread_links.hpp"
 #include "test_support.hpp"
 #include "test_vectors.hpp"
 
@@ -1435,6 +1436,7 @@ void comparison() {
  *        compare it with the checked-in copy and print the fresh text on drift.
  */
 int main(int argc, char** argv) {
+    if constexpr (!tr::net::kLinkThreads) return tr::testing::skip_own_thread_links();
     if (argc < 3) {
         std::fputs("usage: frame_unfold_test <include.md> <frame_unfold_test.cpp>\n", stderr);
         return 2;
