@@ -449,6 +449,43 @@ if(LIBTRACER_REGISTER_GRAPH_EXAMPLE_TESTS)
     endif()
 endif()
 
+# The first program and the ladder after it (#3419). Each program is one source whose entry is
+# `example_main()`; the platform is a separate file (`platform/linux/main.cpp` here, the ESP-IDF
+# twin under cpp/platform/esp-idf/examples/ladder), so one program runs unchanged on each.
+# `first` and `ladder_two_nodes` link two nodes through `fwd_router_t`, which is the net plane;
+# `ladder_two_nodes` also needs the UDP transport. Nothing here skips at run time.
+set(LIBTRACER_LADDER_EXAMPLES
+    ladder_pubsub   # step 1: a callback, a vertex as the target, unsubscribe
+    ladder_handler  # step 2: a write runs code, a read is computed
+    ladder_memory   # step 3: a bounded buffer, its refusal and its census
+)
+if(LIBTRACER_NET_PLANE)
+    list(PREPEND LIBTRACER_LADDER_EXAMPLES first)  # step 0: the first program
+    if(LIBTRACER_TRANSPORT_UDP)
+        list(APPEND LIBTRACER_LADDER_EXAMPLES ladder_two_nodes)  # step 4: the same over UDP
+    endif()
+endif()
+
+foreach(example IN LISTS LIBTRACER_LADDER_EXAMPLES)
+    add_executable(${example} ${example}.cpp platform/linux/main.cpp)
+    target_link_libraries(${example} PRIVATE libtracer)
+    if(MSVC)
+        target_compile_options(${example} PRIVATE /W4)
+    else()
+        target_compile_options(${example} PRIVATE -Wall -Wextra)
+    endif()
+endforeach()
+if(TARGET ladder_two_nodes)
+    target_link_libraries(ladder_two_nodes PRIVATE Threads::Threads)
+endif()
+
+# The same alias as every block above, for the same anchor reason.
+if(LIBTRACER_REGISTER_GRAPH_EXAMPLE_TESTS)
+    foreach(example IN LISTS LIBTRACER_LADDER_EXAMPLES)
+        add_test(NAME example_${example} COMMAND ${example})
+    endforeach()
+endif()
+
 # #2599: every test above without its own TIMEOUT gets the default (cpp/core/CMakeLists.txt). Keep
 # this the last line, so a test added later picks it up.
 libtracer_default_test_timeouts()
