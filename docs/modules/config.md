@@ -152,6 +152,10 @@ supersedes the other.
 :project: libtracer
 ```
 
+```{doxygenstruct} tr::graph::config_stamp_t
+:project: libtracer
+```
+
 ```{doxygenstruct} tr::std_sync_t
 :project: libtracer
 :members:
