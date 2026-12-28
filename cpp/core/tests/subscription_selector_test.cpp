@@ -568,6 +568,41 @@ void test_slot_reuse() {
     check(a.seen == 2 && b_again.seen == 2, "moves delivery to it");
 }
 
+/** @brief (9b) A ref listed before its producer's retire goes inert, and listing a subscribe
+ *         into the same slot of the next registration switches the new edge (#3428). */
+void test_ref_across_a_reregistration() {
+    std::printf(
+        "a ref across its producer's retire and re-registration switches the new edge:"
+        "\n");
+    graph_t g;
+    const vertex_handle_t in = g.register_vertex(path_t("/in"), role_t::STORED_VALUE);
+    counter_t a, b, a2, b2;
+    const auto sa = g.subscribe(path_t("/in"), count, &a);
+    const auto sb = g.subscribe(path_t("/in"), count, &b);
+    selector_t sel(g);
+    check(sa && sb && sel.add("a", *sa) && sel.add("b", *sb) && sel.select("a"),
+          "options a and b, a active");
+    check(g.retire(in).has_value(), "retire the producer");
+    check(sel.state(*sa).value_or(selector_ref_state_t::LIVE) == selector_ref_state_t::INERT,
+          "(a) its ref reads INERT");
+
+    (void)g.register_vertex(path_t("/in"), role_t::STORED_VALUE);
+    const auto na = g.subscribe(path_t("/in"), count, &a2);
+    const auto nb = g.subscribe(path_t("/in"), count, &b2);
+    check(na && nb && g.subscription_address(*na)->slot == g.subscription_address(*sa)->slot &&
+              g.subscription_address(*nb)->slot == g.subscription_address(*sb)->slot,
+          "the new registration's subscribes take the same slots");
+    check(na && nb && sel.add("a", *na) && sel.add("b", *nb), "the owner lists them again");
+    check(sel.select("b").has_value(), "(b) a switch to b");
+    check(na && nb && g.is_suspended(*na).value_or(false) && !g.is_suspended(*nb).value_or(true),
+          "... suspends the new a edge and resumes the new b edge");
+    check(sel.select("a").has_value(), "and a switch back to a");
+    check(na && nb && !g.is_suspended(*na).value_or(true) && g.is_suspended(*nb).value_or(false),
+          "... moves them back");
+    check(sel.state(*na).value_or(selector_ref_state_t::INERT) == selector_ref_state_t::LIVE,
+          "the relisted ref reads LIVE");
+}
+
 /** @brief (10) `remove` drops a ref everywhere and frees its place. */
 void test_remove() {
     std::printf("remove drops a ref from every option and leaves its subscription alone:\n");
@@ -670,6 +705,7 @@ int main() {
     test_add_refusals();
     test_target_form();
     test_slot_reuse();
+    test_ref_across_a_reregistration();
     test_remove();
     test_one_at_a_time<selector_t>("one atomic exchange");
     test_one_at_a_time<guarded_selector_t>("guarded load and store");
