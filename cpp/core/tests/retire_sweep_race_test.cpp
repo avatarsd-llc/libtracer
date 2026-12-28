@@ -36,6 +36,7 @@
  * 10^6-round acceptance run is made.
  */
 
+#include <array>
 #include <atomic>
 #include <barrier>
 #include <bit>
@@ -253,7 +254,7 @@ void test_refused_mode_landing_registers_nothing(long rounds, bool ceiling) {
         if (got) {
             ++registered;
             // The handle is the vertex pointer; the mode has no graph-level getter.
-            if (std::bit_cast<tr::graph::vertex_t*>(*got)->delivery_mode() !=
+            if (std::bit_cast<std::array<tr::graph::vertex_t*, 2>>(*got)[0]->delivery_mode() !=
                 delivery_mode_t::UNCONDITIONAL)
                 ++wrong_mode;
             // An assign marks nothing on an UNCONDITIONAL vertex: only its set entry delivers it.

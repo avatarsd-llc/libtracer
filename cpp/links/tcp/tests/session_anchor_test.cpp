@@ -250,7 +250,9 @@ void run() {
     check(wait_until([&] { return node.find_session_anchor(id0).has_value(); }),
           "S2's arrival revived the anchor");
     const vertex_handle_t a2 = *node.find_session_anchor(id0);
-    check(a2 == a1, "the revived anchor is the SAME vertex_t (revive in place, not a new one)");
+    check(same_vertex(a2, a1) && !(a2 == a1),
+          "the revived anchor is the SAME vertex_t (revive in place, not a new one), under a "
+          "new registration");
     const auto slot2 = node.vertex_slot(a2);
     check(slot2.has_value() && slot2->index == slot1->index,
           "…in the SAME vertex-map slot — the insert-only map did not grow");

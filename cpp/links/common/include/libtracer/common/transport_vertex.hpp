@@ -983,8 +983,8 @@ class transport_vertex_t {
         /** @brief The destroyed connection's config bytes; released after `destroy_`. */
         mem::bytes_t destroy_config_{mem::null_source()};
         // Engaged = collected. `vertex_handle_t` has no default state to spell (ADR-0056 —
-        // it is exactly a pointer, constructible only by the graph), so the optional IS the
-        // armed flag rather than riding beside a synthetic null handle.
+        // constructible only by the graph), so the optional IS the armed flag rather than
+        // riding beside a synthetic null handle.
         std::optional<graph::vertex_handle_t> publish_; /**< @brief The vertex to write. */
         conn_park_t* park_ = nullptr;  /**< @brief Null = destroy the link here instead. */
         bool park_retired_ = false;    /**< @brief `park_`'s identity vertex was retired. */

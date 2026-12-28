@@ -1235,18 +1235,13 @@ class graph_t {
     [[nodiscard]] result_t<void> retire(vertex_handle_t vh, std::size_t reserved = 0);
 
     /**
-     * @brief @p vh's retirement generation — the stamp a cached resolution carries (ADR-0062).
+     * @brief The retirement generation the vertex @p vh addresses holds now (ADR-0062), for
+     *        diagnostics and the bound-path tests that watch it move.
      *
-     * A `vertex_handle_t` never dangles (the vertex map is pinned and insert-only), but
-     * @ref retire re-virginizes the object in place. A holder that caches a resolved handle
-     * — a route-handle terminus binding, say — records this alongside it and re-reads it
-     * before use: a mismatch means the path was retired (and possibly re-created for a
-     * DIFFERENT owner) since the resolution, so the cached answer must be discarded rather
-     * than delivered into whatever now occupies that path.
-     *
-     * Lock-free; the counter is bumped under retirement's own ordering. Callers must NOT
-     * cache an authorization decision this way — a generation match says the vertex is the
-     * same one, never that the caller may still act on it (ACL stays per-operation).
+     * Nothing has to compare it by hand: @p vh carries the generation it was minted under, and
+     * every door that takes a handle refuses one from an earlier registration (#3428). It reads
+     * the vertex whichever registration @p vh names, so it answers for a stale handle too.
+     * Lock-free.
      */
     [[nodiscard]] std::uint32_t retire_generation(vertex_handle_t vh) const noexcept;
 
@@ -1267,7 +1262,8 @@ class graph_t {
      * read at worst, which is what a sizing hint needs.
      */
     [[nodiscard]] std::uint32_t own_subs(vertex_handle_t vh) const noexcept {
-        return vh.get()->own_subs();
+        const vertex_t* const v = vh.get();
+        return v != nullptr ? v->own_subs() : 0u;  // a stale handle feeds nothing (#3428)
     }
 
     /**
@@ -1320,7 +1316,7 @@ class graph_t {
      */
     [[nodiscard]] bool has_subscribers(vertex_handle_t vh) const noexcept {
         const vertex_t* const v = vh.get();
-        return v->own_subs_ordered() != 0 || v->listeners_above() != 0;
+        return v != nullptr && (v->own_subs_ordered() != 0 || v->listeners_above() != 0);
     }
 
     /**
@@ -2099,8 +2095,7 @@ class graph_t {
         std::sort(snap.begin(), snap.end(), [](const entry_t& a, const entry_t& b) {
             return mem::bytes_less_t{}(a.key, b.key);
         });
-        for (const entry_t& e : snap)
-            fn(wire::key_view_t{mem::as_span(e.key)}, vertex_handle_t{e.v});
+        for (const entry_t& e : snap) fn(wire::key_view_t{mem::as_span(e.key)}, handle_of(e.v));
         return true;
     }
 
@@ -2869,18 +2864,20 @@ class graph_t {
     [[nodiscard]] result_t<subscription_address_t> subscription_address(
         const subscription_t& sub) const noexcept {
         if (sub.vertex_ == nullptr) return std::unexpected(status_t::NOT_FOUND);
-        return subscription_address_t{vertex_handle_t{sub.vertex_}, sub.slot_};
+        return subscription_address_t{handle_of(sub.vertex_), sub.slot_};
     }
 
     /**
      * @brief Render @p v's canonical PATH key into @p out (#2024).
      *
      * Control-plane cold: one walk up @p v's parents and one draw from @p out's own source.
-     * A retired vertex keeps its place in the tree, so it still has a key.
+     * A retired vertex keeps its place in the tree, so it still has a key, and a handle from
+     * an earlier registration renders the same path (#3428): this reads no state of the
+     * registration, so it is no door a stale handle could act through.
      * @retval BACKPRESSURE @p out's source refused the key; @p out is left empty.
      */
     [[nodiscard]] result_t<void> key_of(vertex_handle_t v, mem::bytes_t& out) const {
-        if (!try_build_key(v.get(), out)) return std::unexpected(status_t::BACKPRESSURE);
+        if (!try_build_key(v.ptr_, out)) return std::unexpected(status_t::BACKPRESSURE);
         return {};
     }
 
@@ -3427,6 +3424,13 @@ class graph_t {
     // own machinery threads raw pointers (ADR-0056 — internal methods keep `vertex_t*`), and
     // the public @ref find / @ref find_or_create wrap these once at the boundary.
     [[nodiscard]] vertex_t* find_ptr(std::span<const std::byte> key) const;
+    /** @brief The handle naming @p v 's current registration (#3428): its address and the
+     *         retirement generation it carries now, which every door compares on use. A null
+     *         @p v makes the one handle that names nothing, which only the edge binding's
+     *         target lookup asks for and @ref vertex_slot answers with nothing. */
+    [[nodiscard]] static vertex_handle_t handle_of(vertex_t* v) noexcept {
+        return vertex_handle_t{v, v != nullptr ? v->retire_gen() : kGenerationSaturated};
+    }
     [[nodiscard]] result_t<vertex_t*> find_or_create_ptr(
         std::span<const std::byte> key, std::string_view caller,
         function_ref_t<const view::rope_t&()> payload);
@@ -3754,8 +3758,10 @@ class graph_t {
     // observer event and no replay. The door that builds an edge's cold half mints its
     // generation (@ref mint_entry_generation). `link` is the name of the link the op arrived
     // over, which the observer reports (@ref sub_event_t::link); a local door passes none.
+    // `gen` is the registration of `v` the door resolved (a handle's, #3428, or the generation a
+    // path door read), and the edge lands only while `v` still holds it.
     [[nodiscard]] result_t<subscription_t> admit_subscriber(
-        vertex_t* v, subscriber_t s, std::string_view caller,
+        vertex_t* v, std::uint32_t gen, subscriber_t s, std::string_view caller,
         std::optional<std::size_t> slot = std::nullopt, link_id_t link_token = {},
         const edge_view_t* expect = nullptr, std::string_view session = {},
         std::string_view link = {}, std::uint32_t* generation = nullptr);

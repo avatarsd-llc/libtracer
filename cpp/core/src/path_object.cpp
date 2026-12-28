@@ -182,7 +182,7 @@ std::optional<vertex_handle_t> graph_t::resolve(const path_object_t& p) const {
         p.set_element0(std::nullopt);
         return std::nullopt;
     }
-    const vertex_handle_t vh{v};
+    const vertex_handle_t vh = handle_of(v);
     p.set_element0(vertex_slot(vh));
     return vh;
 }
@@ -202,14 +202,14 @@ result_t<value_ref_t> graph_t::read(const path_object_t& p, const field_path_t& 
 
 result_t<void> graph_t::write(const path_object_t& p, view::rope_t value, std::string_view caller) {
     if (const std::optional<vertex_handle_t> vh = resolve(p))
-        return write_impl(vh->get(), std::move(value), caller, nullptr);
+        return write(*vh, std::move(value), caller);
     if (p.empty()) return std::unexpected(status_t::NOT_FOUND);
     // A miss creates only where a parent's creation hook admits it (RFC-0030 §7), as the string
     // form's does; the vertex it makes is the one the object names from now on.
     const result_t<vertex_t*> made =
         find_or_create_ptr(p.key(), caller, [&]() -> const view::rope_t& { return value; });
     if (!made) return std::unexpected(made.error());
-    p.set_element0(vertex_slot(vertex_handle_t{*made}));
+    p.set_element0(vertex_slot(handle_of(*made)));
     return write_impl(*made, std::move(value), caller, nullptr);
 }
 
@@ -228,7 +228,7 @@ result_t<subscription_t> graph_t::subscribe(const path_object_t& src, subscriber
     s.callback = fn;
     s.callback_ctx = ctx;
     s.policy = policy;
-    return admit_subscriber(vh->get(), std::move(s), {});
+    return admit_subscriber(vh->ptr_, vh->gen(), std::move(s), {});
 }
 
 result_t<void> graph_t::retire(const path_object_t& p) {
