@@ -153,7 +153,7 @@ STACK_PINS = {
     # #3428 handle generation (two-word handle; get() outlined at -Os): +32 B. A vertex handle
     # is two words, so frames that hold or pass one carry 4 B more on rv32, and
     # vertex_handle_t::get() is its own 16 B frame at -Os (esp-idf run 52203054049). Raised by
-    # maintainer ruling 424 (2026-12-28, #3428).
+    # maintainer decision 2026-12-28, #3428.
     "owning": 7728,
     # The owning row with the rope tier left out: the path a single-piece frame takes.
     # #2342: 6,400 B. The rope receiver thunk hands a one-link host rope to on_frame_impl, so
@@ -164,7 +164,7 @@ STACK_PINS = {
     # #3353: +32 B, the same send_one frame as the owning row (176 -> 208 B). Raised by
     # maintainer decision (2026-12-26, #3353).
     # #3428 handle generation (two-word handle; get() outlined at -Os): +32 B, as the owning row.
-    # Raised by maintainer ruling 424 (2026-12-28, #3428).
+    # Raised by maintainer decision 2026-12-28, #3428.
     "one-piece owning": 6464,
 }
 
