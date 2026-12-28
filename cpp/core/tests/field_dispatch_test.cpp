@@ -509,8 +509,8 @@ void test_append_plus_wildcard_is_refused() {
  * The remote leg of `graph_t::dispatch_edge` was gated on `!e.link.empty()` (on the route
  * since #2135), while the field it hands the sink is the return route — so an edge holding a link
  * and an empty route emitted one routeless `FWD{WRITE}` per publish, its `dst` a zero-byte PATH.
- * Neither in-tree wire door can build that state (the resolver rejects a failed route copy as
- * BACKPRESSURE; the router's `subscribe_toward` refuses an empty residual as INVALID_PATH), but
+ * No in-tree door can build that state (the resolver rejects a failed route copy as
+ * BACKPRESSURE; a mount-routed target with an empty residual answers INVALID_PATH), but
  * this door is public API and validated neither argument, so an embedder driving it directly
  * reached it.
  *

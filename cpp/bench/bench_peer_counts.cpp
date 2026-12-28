@@ -13,13 +13,13 @@
  *
  * Relay rows. Node B (this process) is measured. It has an ingress link `in`, a vertex
  * `/sensor/temp` (STORED_VALUE) with one local callback subscriber, and one remote
- * subscriber bound with `subscribe_toward` to node C. Writer A and node C run in a
- * second process (this binary re-executed with `--peer`), so nothing they do lands in
- * B's counters. Each frame is a `FWD{WRITE}` carrying one VALUE of the row's payload
- * size; A sends it, B decodes it, stores it, delivers it locally and forwards it to C.
- * The run is PACED: the next frame leaves A only after C has received the previous one
- * and B's local subscriber has seen it, so every receive reads exactly one frame and a
- * count does not depend on how the kernel batched bytes.
+ * subscriber bound by `graph_t::subscribe(src, target)` to a target under node C's mount. Writer A
+ * and node C run in a second process (this binary re-executed with `--peer`), so nothing they do
+ * lands in B's counters. Each frame is a `FWD{WRITE}` carrying one VALUE of the row's payload size;
+ * A sends it, B decodes it, stores it, delivers it locally and forwards it to C. The run is PACED:
+ * the next frame leaves A only after C has received the previous one and B's local subscriber has
+ * seen it, so every receive reads exactly one frame and a count does not depend on how the kernel
+ * batched bytes.
  *
  *   `<k>-relay-cli` rows: A reaches B over link kind k, and B reaches C over a client
  *   link of the same kind (B dials C).
@@ -603,8 +603,7 @@ relay_sample_t run_relay(const char* self, const relay_t& r, std::size_t payload
     };
     auto sub = gb.subscribe(path_t("/sensor/temp"), on_temp);
     if (!sub) return out;
-    auto bound =
-        rb.subscribe_toward(path_t("/sensor/temp"), path_t(("/" + mount + "/sink/temp").c_str()));
+    auto bound = gb.subscribe(path_t("/sensor/temp"), path_t(("/" + mount + "/sink/temp").c_str()));
     if (!bound) return out;
     pipe_put(peer.to_peer, "B " + std::to_string(port_of(r.in, *in)) + " " +
                                std::to_string(r.srv_egress ? port_of(r.out, *to_c) : 0) + "\n");
