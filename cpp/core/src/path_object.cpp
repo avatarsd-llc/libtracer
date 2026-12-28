@@ -182,7 +182,7 @@ std::optional<vertex_handle_t> graph_t::resolve(const path_object_t& p) const {
         p.set_element0(std::nullopt);
         return std::nullopt;
     }
-    const vertex_handle_t vh{v};
+    const vertex_handle_t vh = handle_of(v);
     p.set_element0(vertex_slot(vh));
     return vh;
 }

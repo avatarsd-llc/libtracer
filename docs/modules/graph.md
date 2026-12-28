@@ -658,13 +658,13 @@ and `:settings.app.options` reads back each option's refs as `<producer>:subscri
 a `live` / `suspended` / `inert` state. A ref whose subscription is gone stays listed as
 `inert`, and switches skip it, until the owner calls `remove` or lists the same address again.
 
-The instance costs a pointer and a 16-bit slot per ref and a borrowed name per option, nothing
-outside the object: 176 B at the default `<8, 4>` on LP64 (100 B on ILP32), 1,064 B at
-`<64, 16>` (680 B). An `options` read renders up to `kRefs × kOptions` ref records with keys of
+The instance costs a vertex handle and a 16-bit slot per ref and a borrowed name per option,
+nothing outside the object: 248 B at the default `<8, 4>` on LP64 (136 B on ILP32), 1,584 B at
+`<64, 16>` (936 B). An `options` read renders up to `kRefs × kOptions` ref records with keys of
 up to 1 KiB each, staged at about twice that on the graph's table source.
 
 ```cpp
-tr::graph::subscription_selector_t<> sel(g);  // 8 refs, 4 options: 176 B, no draw
+tr::graph::subscription_selector_t<> sel(g);  // 8 refs, 4 options: 248 B, no draw
 (void)sel.attach(path_t("/route"));
 (void)g.subscribe(path_t("/in"), path_t("/out/a"));     // the owner creates each one:
 (void)g.subscribe(path_t("/in"), path_t("/out/b"));     // slots 0 and 1 of a fresh /in
