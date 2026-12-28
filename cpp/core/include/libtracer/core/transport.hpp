@@ -1357,7 +1357,9 @@ class transport_t {
      * never an epoch. The DEFAULT, not valid, is a
      * link that has none. A kind that overrides it overrides @ref send_on too, whose default
      * ignores the token. Read inside a receive callback it is the delivering connection's;
-     * elsewhere the one now, connected or not: an arrival does not change it.
+     * elsewhere the one now, connected or not: an arrival does not change it. A link whose
+     * edges outlive its connections answers the delivering connection's epoch inside a
+     * callback and, elsewhere, the link itself (not valid).
      */
     [[nodiscard]] virtual peer_handle_t link_epoch() const noexcept { return {}; }
 
