@@ -15,7 +15,7 @@ reset loop (a SILENT-level IDF assert prints nothing — the only evidence is th
 second ROM banner), a panic, and a boot that reached `app_main` and then failed a
 wire leg.
 
-`version-consistency.yml` runs `unittest discover -s tools/tests` on a bare python
+`lint.yml` runs `unittest discover -s tools/tests` on a bare python
 with no pip install, so importing `hil_monitor` must not pull in `pyserial`. That
 constraint is itself asserted below.
 """
@@ -199,7 +199,7 @@ class AnalyseTest(unittest.TestCase):
             self.assertIn("::error::", quiet.getvalue())
 
     def test_module_imports_without_pyserial(self):
-        """@brief version-consistency runs this suite on a bare python — the import must be lazy."""
+        """@brief lint.yml runs this suite on a bare python — the import must be lazy."""
         self.assertNotIn("serial", sys.modules)
 
 

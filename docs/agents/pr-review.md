@@ -152,7 +152,7 @@ before assuming it still holds.
   file, `<package>/changelog.d/<issue>.<kind>.md`, holding the bullet text, and never
   an edit to `CHANGELOG.md` itself ([CONTRIBUTING](../../.github/CONTRIBUTING.md) item
   6). Its absence is a finding. `cpp/core/`, and each binding, keep their own. The
-  `changelog-fragment` job enforces it for public headers; a binding's API surface
+  changelog-fragment gate in `lint` enforces it for public headers; a binding's API surface
   is checked here.
 - **A change that contradicts an ADR must say so and argue it**, not slip past.
   If your own finding contradicts an ADR or a load-bearing reference doc,
@@ -400,8 +400,8 @@ yourself**; CI already did.
 | Rust bindings | `cargo test` in `rust/` | no |
 | Formatting | `clang-format-18 --dry-run --Werror` over the paths `core-ci.yml`'s format step lists — **version 18** (CI runs 18.1.3); another major version reformats untouched files | no |
 | Public-header docs gate | Doxygen with `cpp/core/Doxyfile` (`WARN_AS_ERROR=YES`) | no |
-| Doc citations (`doc-citations`) | `python3 tools/check_doc_citations.py` — fails on a symbol citation that is gone or ambiguous, and on any line-number citation in a living doc | no |
-| Changelog fragment (`changelog-fragment`) | `python3 tools/check_changelog_fragment.py` — fails when a public header changed (`cpp/core/include/**`, `cpp/links/*/include/**`, `cpp/platform/**/include/**`, the esp-idf platform's into the ESP component's) with no `changelog.d/<issue>.<kind>.md` in that package; `python3 tools/changelog_assemble.py --check` prints the assembled sections and refuses a misnamed fragment | no |
+| Doc citations (`lint`) | `python3 tools/check_doc_citations.py` — fails on a symbol citation that is gone or ambiguous, and on any line-number citation in a living doc | no |
+| Changelog fragment (`lint`) | `python3 tools/check_changelog_fragment.py` — fails when a public header changed (`cpp/core/include/**`, `cpp/links/*/include/**`, `cpp/platform/**/include/**`, the esp-idf platform's into the ESP component's) with no `changelog.d/<issue>.<kind>.md` in that package; `python3 tools/changelog_assemble.py --check` prints the assembled sections and refuses a misnamed fragment | no |
 | Symbol-size ratchet (`symbol-ratchet`) | `cmake -S cpp/bench -B cpp/bench/build -DCMAKE_BUILD_TYPE=Release && cmake --build cpp/bench/build --target bench_libtracer bench_chain_delivery -j && python3 cpp/bench/symbol_ratchet.py --build cpp/bench/build --pins cpp/bench/symbol_ratchet.json` — toolchain-bound, so a local number is not CI's | no |
 | Perf gate (`perf`, path-filtered to `cpp/core/`, `cpp/bench/`, `docs/methodology.md`) | `gate-pr` in `.github/workflows/perf.yml`: a same-runner interleaved A/B against `main` via `cpp/bench/perf_gate.py`; a contributor does not reproduce it locally | no |
 | QSBR model check (`genmc`, path-filtered to the reclaim headers, not required) | `GENMC=<path to genmc> tools/genmc_qsbr.sh` — GenMC v0.19.0, built as `.github/workflows/genmc.yml` does; a VIOLATION prints the trace | no |
@@ -460,7 +460,7 @@ that breaks one of them is a finding; cite the rule.
   are running in that slice, this one included, otherwise 2 (more than three happens
   only when other projects' containers share the slice).
 - **`cancel-in-progress` per PR ref.** A new push to a pull request cancels that
-  PR's older run. The smoke-set workflows (core-ci, no-binaries, doc-citations)
+  PR's older run. The smoke-set workflows (core-ci, lint)
   also share one cancelling group for all `main` pushes, so a newer merge supersedes
   an older smoke run. Nightly, tag and release runs are never cancelled, and the
   publishing jobs (the docs deploy, the CI image publish, the perf ratchet and
@@ -492,9 +492,9 @@ that breaks one of them is a finding; cite the rule.
   pull request, like a push to `main`, runs only the quick set: core-ci's
   `build-test` default leg (the other legs are the `build-test-variants` job),
   `build-test-lwip-unix` (the lwIP blocks on lwIP's Unix port), `ci-paths` and `format`,
-  plus the lint and docs checks whose paths the diff
-  touches (`no-binaries`, `doc-citations`, docs, mermaid-lint, complexity,
-  version-consistency, capability-matrix, internet-draft, changelog-fragment). A pull request push
+  plus `lint` (every no-build lint gate in one job on a GitHub-hosted runner, the
+  required check `check`, on every push) and the docs and internet-draft checks whose
+  paths the diff touches. A pull request push
   also runs `symbol-ratchet` (#2601), which builds only when the diff touches
   `cpp/core/` or `cpp/bench/` outside Markdown. Each of these runs the same script in the
   same mode as the landing: the docs build (Doxygen, then `sphinx-build -n -W
@@ -527,8 +527,8 @@ that breaks one of them is a finding; cite the rule.
   `cpp/core/CMakeLists.txt`, so a hung test fails by name instead of stalling the run.
 - **Docs-only PRs skip the C++ workflows.** A PR of `docs/` and Markdown alone
   skips core-ci and the other C++ workflows. Required checks still report: a
-  skipped job, or a verdict job over skipped jobs, reads as success. doc-citations,
-  docs and mermaid-lint still run.
+  skipped job, or a verdict job over skipped jobs, reads as success. lint and docs
+  still run.
 - **A landing runs combined legs; the nightly adds every single setting.** On a
   `batch/*` landing, core-ci's non-default build-test settings run as two legs,
   WIDE (`acl_full=ON` with `hazard_slot_t`) and NARROW (`root=heap` with
