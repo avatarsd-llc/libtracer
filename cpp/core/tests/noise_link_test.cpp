@@ -2118,7 +2118,7 @@ void config_created_over_udp() {
                                                           .text("psk", "link-psk")
                                                           .u32("retry", 20)
                                                           .u32("retry_cap", 200)
-                                                          .u32("attempt", 2000)
+                                                          .u64("attempt", 2000)
                                                           .view())
               .has_value(),
           "  A: a DIAL SPEC with psk and deadlines builds the link");
