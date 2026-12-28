@@ -29,4 +29,15 @@ Both footguns die at zero runtime cost; the `*` disappears from the ~77 register
 
 ## Amendment (2026-12-27): the handle carries its registration's generation (#3428)
 
-*(Maintainer decision on #3428, option 1.)* Decision 1's "pointer-sized" no longer holds. A handle held across a retire and a new registration at the same path used to act on the new tenant: `retire` empties the vertex in place and the next registration reuses it, and a bare pointer cannot tell the two registrations apart. `vertex_handle_t` now carries the retirement generation the vertex held when the handle was minted, two words instead of one (8 B on a 32-bit target). Every `graph_t` door that takes a handle compares it with the vertex's own through `bound_generation_matches`, and answers a handle from an earlier registration `NOT_FOUND`, as for an unregistered vertex; `retire` through one is the idempotent no-op RFC-0009 §B makes a second retire, and leaves the new registration in place. The `sizeof(vertex_handle_t) == sizeof(vertex_t*)` assert is gone; the handle stays trivially copyable and passed by value. The hand-kept protocol of comparing `retire_generation` before use is gone with it. It is a clean break, with no shim and no second handle type. The body above stays as the record.
+*(Maintainer decision on #3428, option 1.)* Decision 1's "pointer-sized" no longer holds. A handle
+held across a retire and a new registration at the same path used to act on the new tenant: `retire`
+empties the vertex in place and the next registration reuses it, and a bare pointer cannot tell the
+two registrations apart. `vertex_handle_t` now carries the retirement generation the vertex held
+when the handle was minted, two words instead of one (8 B on a 32-bit target). Every `graph_t` door
+that takes a handle compares it with the vertex's own through `bound_generation_matches`, and
+answers a handle from an earlier registration `NOT_FOUND`, as for an unregistered vertex; `retire`
+through one is the idempotent no-op RFC-0009 §B makes a second retire, and leaves the new
+registration in place. The `sizeof(vertex_handle_t) == sizeof(vertex_t*)` assert is gone; the handle
+stays trivially copyable and passed by value. The hand-kept protocol of comparing
+`retire_generation` before use is gone with it. It is a clean break, with no shim and no second
+handle type. The body above stays as the record.
