@@ -1422,8 +1422,11 @@ std::size_t graph_t::evict_link_edges(std::string_view link_name, link_pair_t li
     // The empty key still matches nothing (#1056), one step earlier than before: it is now
     // refused at the index instead of per vertex.
     if (link_name.empty()) return 0;
-    const mem::block_array_t<vertex_t*> candidates =
-        link_index_.candidates(link_name, /*take=*/true);
+    // One connection of a link whose connections follow one another under its name (its
+    // epoch, `link_epoch_t`) is narrower than the name: the link's other edges stay, so the
+    // entry is COPIED, as `evict_route_edges` copies it, and stays for the link's own departure.
+    const bool whole = link.peer.index != net::link_epoch_t::kIndex;
+    const mem::block_array_t<vertex_t*> candidates = link_index_.candidates(link_name, whole);
     std::size_t total = 0;
     std::size_t routed = 0;  // the edges that held `link` (#1816), given back below
     const auto evict_at = [&](vertex_t* v) {
@@ -1442,6 +1445,12 @@ std::size_t graph_t::evict_link_edges(std::string_view link_name, link_pair_t li
     if (landed) evict_at(landed->get());
     // Outside every graph lock: the receiver takes its own control-plane lock (#1816).
     hold_link(link, false, routed);
+    // A connection's departure ends only the edges made in it: their charges go back one by
+    // one, and the session, which the link's own edges still hold, does not end.
+    if (!whole) {
+        release_edges({}, link_name, nullptr, total);
+        return total;
+    }
     // The session's teardown event (#1841), once per departure and whatever it held: the
     // embedder refunds the session's whole charge here instead of tracking each edge.
     (void)session_event(session_event_t::kind_t::END, link_name, nullptr, {});
