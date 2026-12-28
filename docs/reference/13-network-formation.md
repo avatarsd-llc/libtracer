@@ -198,8 +198,7 @@ overridable per node), never a library rule — with names like `ws-client`, `ws
   retiring the connection (`NAME`) and re-creating it (`SPEC`), which does tear down the
   routes under it, because `remove_connection` un-routes and retires the identity vertex.
   Routing that makes `/net/<module>/<name>` addressable is [ADR-0061 — Per-module mount routing](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0061-per-transport-mount-routing-strip-k-l5-demux.md).
-- **Three of those four keys are consumed today.** (A `keepalive` pair is accepted but
-  ignored.) `backoff` feeds the §4 liveness engine, and `connect_timeout` is kept and handed to the factory, with nothing on the send path waiting on it (#2304 makes it the `:settings` value compared against the app's `now`)
+- **Three of those four keys are consumed today.** `backoff` feeds the §4 liveness engine, and `connect_timeout` is kept and handed to the factory, with nothing on the send path waiting on it (#2304 makes it the `:settings` value compared against the app's `now`)
   ([#492](https://github.com/avatarsd-llc/libtracer/issues/492) S5, `self_heal_link_t`)
   on a kind registered `self_heal_dial` — every built-in
   point-to-point DIAL kind (`udp`, `tcp`, `ws`). On a kind not opted in (a bus kind such as

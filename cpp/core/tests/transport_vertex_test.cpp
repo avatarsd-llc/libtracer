@@ -1628,34 +1628,6 @@ void test_udp_max_frame_reaches_the_transport() {
           "and the CONFIGURED cap is the one the socket honors");
 }
 
-/** @brief Does @p T still carry a `keepalive_ms` member? (#1666 deleted it.) */
-template <typename T>
-constexpr bool kHasKeepaliveMs = requires(const T& t) { t.keepalive_ms; };
-
-/**
- * @brief #1666 — `keepalive` is ACCEPTED and IGNORED; `conn_settings_t` no longer stores it.
- *
- * The field had no consumer, yet every transport vertex carried it (the ADR-0043 §5 leanness
- * rule). The key must still parse, so an existing config creates the same connection and the
- * keys beside it keep landing.
- */
-void test_keepalive_key_is_accepted_and_not_stored() {
-    std::printf("#1666: a config keepalive is accepted, ignored, and not stored:\n");
-    check(!kHasKeepaliveMs<tr::net::conn_settings_t>,
-          "conn_settings_t carries no keepalive_ms field");
-    graph_t node;
-    fwd_router_t router(node);
-    transport_vertex_t net(node, router);
-    declare_builtin_modules(net);
-    const auto made = node.write(
-        path_t("/net/udp-server/conn"),
-        conn_spec_t("ka").port(kEphemeral).kind("udp").keepalive_ms(30000).max_frame(4096).view());
-    check(made.has_value(), "SPEC{kind=udp, keepalive=30000} still constructs the socket");
-    const auto s = net.settings_of("net/udp-server/ka");
-    check(s.has_value() && s->max_frame == 4096 && s->kind == "udp",
-          "the keys beside the ignored keepalive are still parsed");
-}
-
 /**
  * @brief #408 / ADR-0043 §5 / ADR-0044: the ws-private `peer_named` config key makes the
  *        Brick-C peer listing reachable from a purely IN-BAND SPEC write.
@@ -2607,19 +2579,12 @@ void test_conn_spec_bytes_pinned() {
               "010002001bb8020004006b696e64020003007564700200040061646472020009003132372e302e302e"
               "31",
           "port + kind + addr");
-    check(to_hex(conn_spec_t("c")
-                     .port(0)
-                     .keepalive_ms(1)
-                     .max_frame(2)
-                     .backoff_ms(3)
-                     .connect_timeout_ms(4)
-                     .bytes()) ==
-              "0e408100020004006e616d65020001006302000600636f6e6669670b40660002000400706f72740100"
-              "0200000002000900"
-              "6b656570616c6976650100040001000000020009006d61785f6672616d6501"
-              "00040002000000020007006261636b6f6666010004000300000002000f00636f6e6e6563745f7469"
-              "6d656f75740100040004000000",
-          "all four u32 keys, in call order");
+    check(
+        to_hex(conn_spec_t("c").port(0).max_frame(2).backoff_ms(3).connect_timeout_ms(4).bytes()) ==
+            "0e406c00020004006e616d65020001006302000600636f6e6669670b40510002000400706f727401"
+            "0002000000020009006d61785f6672616d650100040002000000020007006261636b6f6666010004"
+            "000300000002000f00636f6e6e6563745f74696d656f75740100040004000000",
+        "all three u32 keys, in call order");
     // The one-call sugar is the same encoder, not a second one. Its pair order is `kind`,
     // `addr`, `port` — the order the `conn/create-via-spec` conformance vector carries and the
     // TypeScript `encodeConnSpec` emits, so the one vector pins all three cores. The chain form
@@ -2947,7 +2912,6 @@ int main() {
     test_conn_spec_bytes_pinned();
     test_conn_spec_round_trips_through_the_reader();
     test_create_connection_vertex();
-    test_keepalive_key_is_accepted_and_not_stored();
     test_await_link_state();
     test_liveness_enum_value();
     test_constructed_link_reports_role_state();
