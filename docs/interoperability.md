@@ -138,7 +138,7 @@ node sheds legibility the way it sheds any optional module, and interop degrades
 | ---- | ---- | ---- |
 | Comfortable | full `:schema` + RFC-0010 descriptors with briefs + on-device linting hooks | a reader integrates it unassisted |
 | Tight | vertex NAMEs only (free in `:schema`) | a reader matches on names; briefs come from out-of-band docs |
-| Bare (16 KB reactor / ISR publisher) | opaque vertices, no descriptor tables | fully functional data plane; meaning supplied entirely out-of-band by the integrator |
+| Bare (16 KB reactor) | opaque vertices, no descriptor tables | fully functional data plane; meaning supplied entirely out-of-band by the integrator |
 
 A node that describes nothing is still a **conforming node** — it reads, writes,
 awaits, and forwards exactly like any other. It has simply pushed 100% of the

@@ -456,7 +456,7 @@ The combination of:
 - **A subscription that sets `durability_request`** (RFC-0022 §3.A) — late joiners get the current value, not only future updates. It is the SUBSCRIBER's request, so a sibling subscription that does not ask is unaffected.
 - **Write to `/control/target_rpm`** — updates the authoritative vertex, fans out to all subscribers, all caches converge.
 
-…gives the shared-variable semantic without extra protocol surface. Updates are eventually consistent; ordering within a single subscription is preserved; concurrent writes from multiple authoritative hosts are last-write-wins by timestamp — no CRDT, no consensus (see [04-communication-flows.md](04-communication-flows.md) §network partition).
+…gives the shared-variable semantic without extra protocol surface. Updates are eventually consistent; ordering within a single subscription is preserved; concurrent writes from multiple authoritative hosts resolve by arrival: the vertex holds the last write that reached it, and no timestamp is compared — no CRDT, no consensus (see [04-communication-flows.md](04-communication-flows.md) §network partition).
 
 ---
 
@@ -552,7 +552,14 @@ That proof obligation is the contract that makes mix/split/concat **safe to comp
 > **Normative reference**: [../spec/v1.md](../spec/v1.md) §3.1.
 > **See also**: [03-addressing.md](03-addressing.md) §static path handles; [04-communication-flows.md](04-communication-flows.md) §the static-path write flow.
 
-The examples earlier in this document write by handle after registering a `path_t("/path/string")` (see the [graph module](../modules/graph.md)). On hosted platforms — Linux laptops, an ESP32 with PSRAM and a relaxed code budget — that is fine. On a 16 KB Cortex-M0+ flashing telemetry from an ISR it is not: `snprintf` alone costs **2–6 KB of code on Cortex-M, depending on the libc**, the parser walks the path string on every call, and the segment allocator runs from interrupt context.
+The examples earlier in this document write by handle after registering a `path_t("/path/string")` (see the [graph module](../modules/graph.md)). On hosted platforms — Linux laptops, an ESP32 with PSRAM and a relaxed code budget — that is fine. On a 16 KB Cortex-M0+ publishing telemetry at a high rate it is not: `snprintf` alone costs **2–6 KB of code on Cortex-M, depending on the libc**, and the parser walks the path string on every call.
+
+```{important}
+No libtracer call may run in an interrupt handler, a write by handle included: a write draws a
+block, may take a stripe lock, and opens a reclamation bracket on the calling thread's records.
+A handler hands the sample to a task, and the task writes
+([threads](../concepts/concurrency/threads.md)). The recipes below write from a task.
+```
 
 The MCU-friendly variant **encodes the PATH TLV at build time** and passes a handle to the writer. Per-write cost is ~0.4 µs rather than the string form's 1–10 µs, and `snprintf` is not linked at all.
 
@@ -567,7 +574,8 @@ tr::graph::graph_t g;
 tr::graph::vertex_handle_t temp =
     g.register_vertex(tr::graph::path_t("/sensor/temp"), tr::graph::role_t::STORED_VALUE);
 
-void tim2_irq_handler() {            // hard-real-time ISR
+// The timer interrupt only signals; this task, woken by it, does the write.
+void sample_task_step() {
     float t = read_thermistor_adc();
 
     // Fresh f32 VALUE view.
@@ -579,8 +587,6 @@ void tim2_irq_handler() {            // hard-real-time ISR
 
     // Single load + dispatch. ~0.4 µs at 100 MHz.
     g.write(temp, tr::view::view_t::over(std::move(seg)));
-
-    TIM2->SR &= ~TIM_SR_UIF;
 }
 ```
 
@@ -620,8 +626,8 @@ void publisher_init(tr::graph::graph_t& g) {
     }
 }
 
-// DMA-half-complete ISR — has to be fast and ISR-safe.
-void dma_half_complete_irq(std::byte* bytes, std::size_t len, tr::graph::graph_t& g) {
+// Runs in the task the DMA half-complete interrupt wakes; the interrupt itself only signals.
+void on_dma_half_complete(std::byte* bytes, std::size_t len, tr::graph::graph_t& g) {
     std::size_t slice = (current_offset / SLICE_SIZE) % N_SLICES;
     tr::view::view_t v = tr::view::view_t::over(
         tr::view::borrow(std::span<std::byte>{bytes, len}));
@@ -629,7 +635,7 @@ void dma_half_complete_irq(std::byte* bytes, std::size_t len, tr::graph::graph_t
 }
 ```
 
-The trade: a one-time RAM cost of ~1.6 KB — 64 PATH TLVs averaging ~25 bytes each, plus bookkeeping — buys ISR-safe publishing of 64 distinct slot paths.
+The trade: a one-time RAM cost of ~1.6 KB — 64 PATH TLVs averaging ~25 bytes each, plus bookkeeping — buys string-free publishing of 64 distinct slot paths.
 
 ### Recipe — indexed slot paths
 
@@ -638,8 +644,8 @@ Each slice is written by the handle of its real indexed path `/adc/raw[i]`:
 ```cpp
 extern std::vector<tr::graph::vertex_handle_t> adc_raw;   // adc_raw[i] == /adc/raw[i], registered at init
 
-void dma_half_complete_irq(std::byte* bytes, std::size_t S, std::size_t n_slices_in_buf,
-                           tr::graph::graph_t& g) {
+void on_dma_half_complete(std::byte* bytes, std::size_t S, std::size_t n_slices_in_buf,
+                          tr::graph::graph_t& g) {   // in the task, not the interrupt
     for (std::size_t i = 0; i < n_slices_in_buf; ++i) {
         tr::view::view_t v = tr::view::view_t::over(
             tr::view::borrow(std::span<std::byte>{bytes + i * S, S}));
@@ -654,12 +660,14 @@ For very large N — 4096 slices, say — where individual registration would bu
 
 For a representative Cortex-M4 build with one transport, no GUI and a 32 KB flash budget. Per-write costs are the same ballpark figures as [04-communication-flows.md](04-communication-flows.md) §cost envelope, quoted at 100 MHz.
 
-| Variant | Flash overhead | RAM overhead | Per-write cost | ISR-safe |
-| ---- | ---- | ---- | ---- | ---- |
-| String-form `path_t::parse(...)` on the hot path | `snprintf` at 2–6 KB depending on libc, plus the path parser | small heap alloc per write | 1–10 µs | No |
-| Parse-once `path_t("...")` literal | the path's own bytes | none | ~0.4 µs | Yes |
-| Init-registered handle | the path's own bytes | one PATH TLV per path | ~0.4 µs | Yes |
-| Indexed slot paths (per-`[i]` handle) | the bytes of each path | one PATH TLV per slot | ~0.4 µs — an indexed slot path is an init-registered handle, and the dispatch is identical | Yes |
+| Variant | Flash overhead | RAM overhead | Per-write cost |
+| ---- | ---- | ---- | ---- |
+| String-form `path_t::parse(...)` on the hot path | `snprintf` at 2–6 KB depending on libc, plus the path parser | small heap alloc per write | 1–10 µs |
+| Parse-once `path_t("...")` literal | the path's own bytes | none | ~0.4 µs |
+| Init-registered handle | the path's own bytes | one PATH TLV per path | ~0.4 µs |
+| Indexed slot paths (per-`[i]` handle) | the bytes of each path | one PATH TLV per slot | ~0.4 µs — an indexed slot path is an init-registered handle, and the dispatch is identical |
+
+None of the variants is callable from an interrupt handler; each writes from a task.
 
 ### Where the string form is the right answer
 
@@ -686,7 +694,8 @@ The static-path optimization concerns **the address of a vertex**, not the value
 | An MMIO-backed vertex is read at read time, not at write time. | A subscriber that caches the view rather than the bytes reads the register again later and observes a different value than the one that triggered its notification. |
 | Address-shift slices carry no reassembly metadata. | An implementation expecting the wire format to identify slice order or completeness will find nothing there. Grouping is by the shared timestamp the publisher stamps, and reassembly is subscriber policy (assemble QoS), not a wire feature. |
 | The user type range `0x80..0xFF` carries no protocol meaning. | Two applications that assign different records to the same user type code and meet on one bus cannot be told apart by any protocol-level check. The code space is per-deployment and needs project-level registration. |
-| `snprintf` on a publishing hot path is a code-size and latency decision, not a style one. | Linking it costs 2–6 KB of Cortex-M code depending on the libc, and the string form is not ISR-safe. A build that only ever publishes from an ISR should not link it at all. |
+| `snprintf` on a publishing hot path is a code-size and latency decision, not a style one. | Linking it costs 2–6 KB of Cortex-M code depending on the libc. A build that only ever publishes by handle should not link it at all. |
+| No libtracer call is interrupt-safe, a write by handle included. | A write from an interrupt handler takes a lock, draws a block or corrupts the interrupted task's reclamation bracket: a hang, a hard fault or a use-after-free later and elsewhere. Hand the sample to a task. |
 
 ## History
 

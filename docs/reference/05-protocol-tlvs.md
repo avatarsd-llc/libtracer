@@ -707,7 +707,7 @@ A conforming receiver MUST treat a PATH TLV the same regardless of whether it ar
 
 The motivation for this section is twofold:
 
-- **MCU deployments** (Cortex-M, ESP32) cannot afford `snprintf`+`malloc` per write. Code size and ISR-safety both forbid it.
+- **MCU deployments** (Cortex-M, ESP32) cannot afford `snprintf`+`malloc` per write. Code size and per-write latency both forbid it.
 - **The TLV-as-bytes invariant** ([02-graph-model.md](02-graph-model.md) §the same-substrate insight) extends naturally: if a TLV in memory IS the wire bytes IS the graph node, then a TLV in `.rodata` is the same — just at a different address. Routers and dispatchers read it identically.
 
 Implementations on hosted platforms (Linux, Windows) MAY accept string-form paths at the API surface for ergonomics, but the dispatch underneath SHOULD canonicalize to a PATH TLV byte-blob exactly once and key its routing tables on those bytes.
@@ -1157,8 +1157,9 @@ Normative rules:
 - **Pre-auth readable — exempt from the READ gate.** The `:identity` read MUST be served
   regardless of the caller's subject and the vertex's effective ACL, including to an anonymous
   caller: `identity` resolves *above* the ACL check. The public key is precisely what an
-  unauthenticated peer must obtain in order to TOFU-pin, and the default ACL ships closed, so
-  an implementation that gates `:identity` behind `READ` deadlocks first contact. The exemption
+  unauthenticated peer must obtain in order to TOFU-pin, and on a node whose ACL refuses an
+  unauthenticated caller (enforcement is open by default, §`0x0A`) an implementation that gates
+  `:identity` behind `READ` deadlocks first contact. The exemption
   is narrow and named: it applies to this field alone, and it discloses nothing an
   authenticating handshake would not present as its static key anyway.
 
@@ -1247,7 +1248,7 @@ Normative rules:
 ### Constraints
 
 - u64 wraparound: year 2554 (584 years from 1970). Acceptable.
-- Negative (pre-epoch) values: not representable; reject with `ERROR{tr::path::invalid}` (no dedicated INVALID_TIME code).
+- Pre-epoch instants are not representable: the field is unsigned, so every 8-byte payload names a valid instant and there is no value for a node to reject. The graph does not interpret a `TIME` child; it is application data inside a record.
 
 ### Hex example
 
