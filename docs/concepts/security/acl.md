@@ -173,5 +173,5 @@ a gate.
 
 Next concept: [Subjects and identity](identity.md). Go deeper:
 [reference 05 §0x0A ACL](../../reference/05-protocol-tlvs.md#0x0a--acl), then the
-[subject resolver example](../../examples/acl-subject-resolver.md), then the
+[subject lookup example](../../examples/acl-subject-lookup.md), then the
 [graph module](../../modules/graph.md).
