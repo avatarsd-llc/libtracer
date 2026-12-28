@@ -143,10 +143,14 @@ struct ws_admission_result_t {
      *         under (the `:acl` gates and a handler's `write_ctx_t::subject`), bound before
      *         the 101: the identity a header credential proved. It passes the check an
      *         ACCEPT's @ref ws_auth_result_t::subject passes, else the handshake is refused as
-     *         by REFUSE. A pending session's ACCEPT binds its own subject in its place. Empty:
-     *         the session keeps its name as subject. The server copies it before the hook's
-     *         next call and before it writes the 101, so it may be a slice of the request the
-     *         hook was lent (a header's value), or must stay valid until the hook's next call
+     *         by REFUSE, before any 101, and counted in `peers_refused`. That holds for
+     *         @ref ws_admission_t::REFUSE_AFTER_UPGRADE too, which binds its subject like any
+     *         admitting verdict: with one that fails the check no 101 and no
+     *         @ref ws_admission_seam_t::refusal_close_code go out. A pending session's ACCEPT
+     *         binds its own subject in its place. Empty: the session keeps its name as
+     *         subject. The server copies it before the hook's next call and before it writes
+     *         the 101, so it may be a slice of the request the hook was lent (a header's
+     *         value), or must stay valid until the hook's next call
      *         (in its `ctx` or static storage, never on the hook's stack). */
     std::string_view subject;
 };

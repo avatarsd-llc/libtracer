@@ -114,8 +114,9 @@ hex or base64). The handshake check may bind one too, with any verdict that admi
 whose credential is a header is served from the 101 under the identity that header proved
 ([#3501](https://github.com/avatarsd-llc/libtracer/issues/3501)). Both checks pass a subject
 through the same test (at most 127 bytes, no control character) and bind it the same way; a
-subject that fails it refuses the session, at the handshake as a refusal and in-band as a
-rejection, and is never shortened. A pending session's later acceptance binds its own subject
+subject that fails it refuses the session, at the handshake as a refusal before any 101
+(counted in `peers_refused`, and so with no close code even for *refuse after the upgrade*,
+which binds a subject too) and in-band as a rejection, and is never shortened. A pending session's later acceptance binds its own subject
 in place of the handshake's.
 
 The session *carries* the subject and publishes it for operators. The **handler-side half**

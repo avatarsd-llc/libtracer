@@ -487,6 +487,26 @@ void test_admission_binds_a_subject() {
     check(listed_subject(by_name) == name, "under its own name");
 }
 
+void test_accept_replaces_the_admission_subject() {
+    std::printf("-- a pending session's ACCEPT replaces the admission's subject\n");
+    for (const bool empty : {false, true}) {
+        app_t app;  // ADMIT with an auth hook: pending until its credential
+        app.admit_subject = "hook:a";
+        app.subject = empty ? "" : "frame:b";
+        ws_server_transport_t server{0, config_of(app)};
+        client_t c{server.local_port()};
+        check(c.upgraded() && listed(server) == 0, "  pending after the 101");
+        c.send_binary("let-me-in");
+        check(eventually([&] { return listed(server) == 1; }), "  ACCEPT serves it");
+        std::string name;
+        server.enumerate_peer_stats(
+            [&](const ws_server_transport_t::peer_stats_t& p) { name = p.name; });
+        check(listed_subject(server) == (empty ? name : std::string("frame:b")),
+              empty ? "  an empty ACCEPT subject leaves its name, not hook:a"
+                    : "  under the ACCEPT's subject, not hook:a");
+    }
+}
+
 void test_admission_subject_from_the_request() {
     std::printf("-- a subject sliced from the lent request is bound whole\n");
     app_t app;
@@ -1171,6 +1191,7 @@ int main() {
     test_illegal_subject_is_a_reject();
     test_admit_authenticated_skips_the_frame();
     test_admission_binds_a_subject();
+    test_accept_replaces_the_admission_subject();
     test_admission_subject_from_the_request();
     test_illegal_admission_subject_refuses();
     test_admission_subject_is_judged();
