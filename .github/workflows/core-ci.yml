@@ -3036,6 +3036,7 @@ jobs:
           RELEVANT: ${{ needs.changes.outputs.relevant }}
           FULL: ${{ needs.changes.outputs.full }}
           NIGHTLY: ${{ needs.changes.outputs.nightly }}
+          NOISE_DISPATCH: ${{ github.event_name == 'workflow_dispatch' && inputs.noise_crypto != 'off' }}
         # Python, not jq: the CI image carries python3 and no jq (#2348).
         run: |
           python3 - <<'PY'
@@ -3058,7 +3059,11 @@ jobs:
                 f"nightly-only jobs '{late}', the rest '{rest}'")
           smoke = {"build-test", "build-test-lwip-unix", "ci-paths", "format"}
           nightly_only = {"build-test-bus-closed", "build-test-self-heal-closed"}
+          # A noise dispatch (header, FOCUSED DISPATCH) runs build-test-noise alone, and it must pass.
+          noise = os.environ["NOISE_DISPATCH"] == "true"
           def required(k):
+              if noise and k == "build-test-noise":
+                  return "success"
               return want if k in smoke else late if k in nightly_only else rest
           bad = [f"{k}={v['result']} (want {required(k)})"
                  for k, v in needs.items()
