@@ -1681,14 +1681,15 @@ jobs:
             -DLIBTRACER_NOISE_CRYPTO=${{ matrix.crypto }}
           # Every suite that links libtracer_noise, derived in cpp/core/tests/CMakeLists.txt (#3024).
           cmake --build cpp/core/build-noise --parallel "$BUILD_JOBS" --target noise_suites
-          # A noise dispatch narrows the suites (-R) and repeats them; every other run takes them all once.
-          pick=()
+          # A noise dispatch narrows the suites (-R) and repeats them; every other run takes them all
+          # once. POSIX sh: the container's default shell is not bash.
+          set -- -L '^noise$'
           if [ "$NOISE_DISPATCH" = true ]; then
-            [[ "$REPEAT" =~ ^[1-9][0-9]*$ ]] || { echo "::error::repeat must be a positive integer, got '$REPEAT'"; exit 1; }
-            pick=(--repeat "until-fail:$REPEAT")
-            [ -z "$TEST_REGEX" ] || pick+=(-R "$TEST_REGEX")
+            case "$REPEAT" in ''|0*|*[!0-9]*) echo "::error::repeat must be a positive integer, got '$REPEAT'"; exit 1 ;; esac
+            set -- "$@" --repeat "until-fail:$REPEAT"
+            [ -z "$TEST_REGEX" ] || set -- "$@" -R "$TEST_REGEX"
           fi
-          ctest --test-dir cpp/core/build-noise --output-on-failure --no-tests=error -L '^noise$' "${pick[@]}"
+          ctest --test-dir cpp/core/build-noise --output-on-failure --no-tests=error "$@"
       - name: core + udp + noise alone, from the installed package (#3253, #3254)
         # The install carries the backend this build named as libtracer/platform/crypto.hpp, which
         # security_noise.hpp includes, and exports `libtracer::noise` with its crypto library. The
