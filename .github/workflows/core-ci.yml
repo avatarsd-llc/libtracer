@@ -1702,10 +1702,11 @@ jobs:
             # The installed config header carries what the backend needs (#2072): exclusive
             # buffers (no copy per call) and static key slots (no allocation per key import,
             # which the dynamic key store excludes); the psa-crypto backend refuses without
-            # them. Slots are 32 B, the documented size. The count is 14, the fewest the
-            # suites pass with: a test process runs both ends of a link, each at the
-            # documented 6 during a rekey (#2074), and the generation test holds extra peers.
-            # A one-link image needs the documented 6.
+            # them. Slots are 32 B, the documented size. The count is a test-process budget,
+            # not a device's: minimum = 17, from noise_link's generation_rule, which holds 5
+            # hosts' node static keys (5) + 3 sessions (6) + 3 handshake ends in flight at
+            # once (6: the second dialer's two ends and the third dialer's), 2 keys each under
+            # the documented rule (1 per node key, 2 per link, 2 per concurrent handshake).
             cfg="$RUNNER_TEMP/mbedtls-$v/include/mbedtls/mbedtls_config.h"
             for o in MBEDTLS_PSA_ASSUME_EXCLUSIVE_BUFFERS MBEDTLS_PSA_STATIC_KEY_SLOTS; do
               sed -i "s|^//#define $o\$|#define $o|" "$cfg"
@@ -1713,9 +1714,9 @@ jobs:
             done
             sed -i 's|^#define MBEDTLS_PSA_KEY_STORE_DYNAMIC$|//#define MBEDTLS_PSA_KEY_STORE_DYNAMIC|' "$cfg"
             if grep -q '^#define MBEDTLS_PSA_KEY_STORE_DYNAMIC' "$cfg"; then exit 1; fi
-            sed -i -e 's|^//#define MBEDTLS_PSA_KEY_SLOT_COUNT 32$|#define MBEDTLS_PSA_KEY_SLOT_COUNT 14|' \
+            sed -i -e 's|^//#define MBEDTLS_PSA_KEY_SLOT_COUNT 32$|#define MBEDTLS_PSA_KEY_SLOT_COUNT 17|' \
               -e 's|^//#define MBEDTLS_PSA_STATIC_KEY_SLOT_BUFFER_SIZE  *256$|#define MBEDTLS_PSA_STATIC_KEY_SLOT_BUFFER_SIZE 32|' "$cfg"
-            grep -q '^#define MBEDTLS_PSA_KEY_SLOT_COUNT 14$' "$cfg"
+            grep -q '^#define MBEDTLS_PSA_KEY_SLOT_COUNT 17$' "$cfg"
             grep -q '^#define MBEDTLS_PSA_STATIC_KEY_SLOT_BUFFER_SIZE 32$' "$cfg"
             cmake -S "$RUNNER_TEMP/mbedtls-$v" -B "$RUNNER_TEMP/mbedtls-build" -DCMAKE_BUILD_TYPE=Release \
               -DENABLE_TESTING=OFF -DENABLE_PROGRAMS=OFF \

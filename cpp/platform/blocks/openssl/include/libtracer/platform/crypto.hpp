@@ -33,6 +33,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <span>
+#include <utility>
 
 #include "libtracer/noise/security_noise_crypto.hpp"
 
@@ -101,6 +102,12 @@ struct openssl_crypto_t {
                    len == kDhLen;
         }
 
+        /** @brief Release the private key: the pair holds nothing until the next @ref set. */
+        void clear() noexcept {
+            EVP_PKEY_free(key_);
+            key_ = nullptr;
+        }
+
         /** @brief X25519 with @p peer; libcrypto refuses an all-zero result itself. */
         [[nodiscard]] bool agree(const key32_t& peer, key32_t& out) const {
             EVP_PKEY* pk = EVP_PKEY_new_raw_public_key(
@@ -149,6 +156,9 @@ struct openssl_crypto_t {
             const key32_t zero{};
             if (ctx_ != nullptr) (void)set_key(zero);
         }
+
+        /** @brief Exchange keys with @p other: a key moves without being set anew. */
+        void swap(aead_t& other) noexcept { std::swap(ctx_, other.ctx_); }
 
         /** @brief Seal @p pt under nonce @p n; @p out takes `pt.size() + kTagLen` bytes. */
         [[nodiscard]] bool seal(std::uint64_t n, std::span<const std::byte> ad,
