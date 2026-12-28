@@ -63,8 +63,8 @@
  * the remote static key and the subject (RFC-0038 §10.2). The PSK and its MAC key are the key
  * store's (@ref tr::net::noise::psk_t), borrowed by pointer; the static key pair is the node's. A
  * handshake draws a second block, the handshake slot, sized to its own messages: the handshake
- * state, the session it makes and that session's raw transport keys until it is promoted (wiped
- * with the slot), and the messages it keeps for retransmission. The responder draws it only after a
+ * state, the session it makes until it is promoted, and the messages it keeps for
+ * retransmission. The responder draws it only after a
  * first message's MAC and counter passed, so a first message under a wrong PSK, or a replay, costs
  * two HMACs, no public-key work and no memory (RFC-0038 §7.2). The slot is returned when the
  * session it made is promoted, or when the handshake ends otherwise (RFC-0038 §8, §10.2). A
@@ -764,16 +764,8 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
               second_cap(second_bytes),
               third_cap(third_bytes) {}
 
-        ~hs_block_t() {
-            noise::wipe(k_send);
-            noise::wipe(k_recv);
-        }
-
         noise::handshake_t<B> hs;      /**< @brief The handshake state. */
         noise::session_t<B> next{};    /**< @brief The session it made, until promoted. */
-        noise::key32_t k_send{};       /**< @brief Its keys, which promotion moves to the link's own
-                                            session. */
-        noise::key32_t k_recv{};       /**< @brief See `k_send`. */
         noise::key32_t third_digest{}; /**< @brief Responder: SHA-256 of the third message it
                                             processed, for the repeat check (§7.4). */
         noise::key32_t remote{};       /**< @brief The verified remote static key. */
@@ -1098,9 +1090,7 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
     /** @brief Split the finished handshake into the slot's session, armed in @p phase, keeping
      *  its keys there for promotion. False when the split fails. */
     bool split_into_next(std::uint8_t phase) {
-        if (!hs_->hs.split(hs_->k_send, hs_->k_recv) ||
-            !next_->cipher.set_keys(hs_->k_send, hs_->k_recv))
-            return false;
+        if (!hs_->hs.split(next_->cipher)) return false;
         next_->arm(phase);
         return true;
     }
@@ -1224,7 +1214,7 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
         if (!pt) return bump_none(noise::counter_t::DECRYPT_FAILED);
         s->accept(h->nonce);
         if (s == next_ && (stage_ == stage_t::UNACKED || stage_ == stage_t::PENDING)) {
-            if (!promote()) return {};
+            promote();
             s = current_;
         }
         // Only an authenticated message moves where the responder sends (§4 "Peer address").
@@ -1260,17 +1250,20 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
      *        not kept to receive: a frame still in flight under the old keys is lost at the
      *        switch, which reference/23 §6 allows (keeping a previous session is optional). A
      *        session whose peer started fresh is a session boundary (§10).
-     * @return False when the keys could not be moved: the link then loses its session.
+     *
+     * The keys move by exchange, not by a new import: the slot's session takes the old keys and
+     * releases them with the slot. On a PSA backend no key slot is freed and then taken again,
+     * so another link's handshake cannot take a slot in between, and the promotion cannot fail.
      */
-    bool promote() {
-        const noise::session_t<B>& n = hs_->next;
-        const bool keyed = current_->cipher.set_keys(hs_->k_send, hs_->k_recv);
+    void promote() {
+        noise::session_t<B>& n = hs_->next;
+        current_->cipher.swap(n.cipher);
         current_->send_nonce = n.send_nonce;
         current_->highest = n.highest;
         current_->seen = n.seen;
         current_->any = n.any;
         current_->phase = n.phase;
-        current_->live = keyed;
+        current_->live = true;
         if (role_ == conn_role_t::LISTEN) addr_ = hs_->source;
         st_->remote = hs_->remote;
         st_->subject = hs_->subject;
@@ -1281,10 +1274,8 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
         lost_ = false;
         // A fresh peer ends the life a session before it began; the link's first session
         // began the first one, and is its up alone (#2835).
-        boundary_ = boundary_ || (peer_fresh_ && promoted_) || !keyed;
+        boundary_ = boundary_ || (peer_fresh_ && promoted_);
         promoted_ = true;
-        if (!keyed) lose_current();
-        return keyed;
     }
 
     /** @brief Whether a rekey can start: an initiator's live session, no handshake in flight. */
@@ -1397,14 +1388,17 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
         const std::span<const std::byte> cred = rekey ? std::span<const std::byte>{} : own;
         const std::size_t first = noise::describe(pattern).fixed[0] + (ik ? cred.size() : 0);
         const std::size_t third = ik ? 0 : noise::describe(pattern).fixed[2] + own.size();
-        if (draw_hs(pattern, rs, first, 0, third) == nullptr) return;
+        // An attempt that cannot draw its slot or take its keys (a full PSA key-slot table) is
+        // refused here and counted, as the responder's is; a rekey's link keeps its session.
+        if (draw_hs(pattern, rs, first, 0, third) == nullptr)
+            return bump(noise::counter_t::HANDSHAKE_FAILED);
         hs_->rekey = rekey;
         const std::size_t n =
             write_message(rekey ? 0 : noise::kFlagFresh, cred, hs_->first_buf(), ik);
         if (n == 0 || n + noise::kTrailerBytes != first ||
             !noise::seal_first_mac<B>(psk_->k_mac, host_.next_counter(), hs_->first_buf())) {
             release_hs();
-            return;
+            return bump(noise::counter_t::HANDSHAKE_FAILED);
         }
         hs_->first = std::uint16_t(first);
         stage_ = stage_t::AWAIT_SECOND;

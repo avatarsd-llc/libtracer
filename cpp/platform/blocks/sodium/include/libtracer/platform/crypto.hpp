@@ -21,6 +21,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <span>
+#include <utility>
 
 #include "libtracer/noise/security_noise_crypto.hpp"
 
@@ -80,6 +81,9 @@ struct sodium_crypto_t {
                    0;
         }
 
+        /** @brief Wipe the private key: the pair holds nothing until the next @ref set. */
+        void clear() noexcept { sodium_memzero(priv_.data(), priv_.size()); }
+
         /** @brief X25519 with @p peer; libsodium refuses an all-zero result itself. */
         [[nodiscard]] bool agree(const key32_t& peer, key32_t& out) const {
             return crypto_scalarmult(reinterpret_cast<unsigned char*>(out.data()),
@@ -106,6 +110,9 @@ struct sodium_crypto_t {
 
         /** @brief Wipe the key. */
         void clear() { sodium_memzero(key_.data(), key_.size()); }
+
+        /** @brief Exchange keys with @p other: a key moves without being copied anew. */
+        void swap(aead_t& other) noexcept { std::swap(key_, other.key_); }
 
         /** @brief Seal @p pt under nonce @p n; @p out takes `pt.size() + kTagLen` bytes. */
         [[nodiscard]] bool seal(std::uint64_t n, std::span<const std::byte> ad,

@@ -477,6 +477,13 @@ class transport_cipher_t {
         recv_.clear();
     }
 
+    /** @brief Exchange both directions' keys with @p other, with no key set anew: on a PSA
+     *         backend no slot is freed or taken, so the exchange cannot fail. */
+    void swap(transport_cipher_t& other) noexcept {
+        send_.swap(other.send_);
+        recv_.swap(other.recv_);
+    }
+
     /**
      * @brief Write one transport datagram: the type byte for @p phase, nonce @p n, then
      *        @p frame sealed with empty associated data, and its tag.
@@ -619,6 +626,7 @@ class handshake_t {
             return std::unexpected(refusal_t::BACKEND);
         ss_ = next;
         ++index_;
+        release_ephemeral_when_done();
         return at + payload.size() + kTagLen;
     }
 
@@ -668,6 +676,7 @@ class handshake_t {
         re_ = re;
         rs_ = rs;
         ++index_;
+        release_ephemeral_when_done();
         return ct.first(ct.size() - kTagLen);
     }
 
@@ -726,6 +735,25 @@ class handshake_t {
     [[nodiscard]] const symmetric_state_t<B>& symmetric_state() const noexcept { return ss_; }
 
    private:
+    /**
+     * @brief After the pattern's last message, release this side's ephemeral key pair: a PSA
+     *        backend frees its key slot here, before the link keys the new session's two.
+     *
+     * Nothing can use `e_` afterwards. Its one use is `e_.agree` in @ref token, which only
+     * @ref write and @ref read reach, for a message they have not yet completed, and both refuse
+     * once @ref done holds (`index_ == desc_->messages`). @ref split, the next step, runs no
+     * Diffie-Hellman: it is `HKDF(ck, "")` over the symmetric state. By pattern, the last
+     * Diffie-Hellman with `e` is in the last message or earlier (the side's own key in each token,
+     * as @ref token's table pairs them): XXpsk3's initiator uses `e` in `ee` and `es`
+     * (message 2), its responder in `ee` (message 2) and `se` (message 3, the last); IKpsk2's
+     * and IK's initiator uses `e` in `es` (message 1) and `ee` (message 2, the last), their
+     * responder in `ee` and `se` (message 2). A retransmitted message is its stored bytes,
+     * resent without a Diffie-Hellman.
+     */
+    void release_ephemeral_when_done() noexcept {
+        if (done()) e_.clear();
+    }
+
     /** @brief A Diffie-Hellman or `psk` token into @p ss, refusing an all-zero result
      *         (reference/23 §2, for every Diffie-Hellman). */
     [[nodiscard]] std::expected<void, refusal_t> token(symmetric_state_t<B>& ss, token_t t,
