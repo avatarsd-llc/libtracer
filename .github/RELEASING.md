@@ -61,7 +61,7 @@ it, so the number cannot drift inside the tree:
   third-party pin byte-for-byte untouched. The ROS 2 stub is unreleased and
   intentionally excluded.
 
-- **CI enforces it.** [`version-consistency.yml`](workflows/version-consistency.yml)
+- **CI enforces it.** [`lint.yml`](workflows/lint.yml)
   runs `python3 tools/sync-version.py --check` and fails any PR where an artifact
   has drifted from `VERSION`, so a bump can never land half-applied. Its `paths:`
   filter is an allowlist — a new stamped artifact must be added there too, or the
@@ -170,7 +170,7 @@ entries, the release is a minor bump, never a patch. Re-publishing one registry 
      above the extracted `## [X.Y.Z]` section of **every package changelog**, each
      under its own heading (`tools/gen_release_notes.py` on its **default** package
      list — the same `DEFAULT_CHANGELOGS` the tool's tests and
-     [`version-consistency.yml`](workflows/version-consistency.yml) gate. `release.yml`
+     [`lint.yml`](workflows/lint.yml) gate. `release.yml`
      deliberately passes **no** `--changelog`: an override there is the one spelling of
      the list that nothing reads back, and it is exactly how the ROS 2 package — added to
      the defaults, the tests and the probe by the v0.13.0 cut — was still missing from
