@@ -281,6 +281,9 @@ struct ws_server_transport_t::framing_t {
      * `dropped_rx`.
      */
     void hand_up(tr::view::rope_t message) const {
+        // A shut link delivers nothing (#2813): a message behind the one whose callback was in
+        // flight across shut_down is framed by this same pass, and dropped here, counted (#3199).
+        if (link.shut()) return link.drops_.count_dropped_rx();
         // A pending session's messages reach its auth hook, and nothing else (#2152); once it
         // is closing (answered busy, rejected or expired) they reach nothing, counted (#3199).
         if (s.pending.load(std::memory_order_relaxed))
@@ -993,6 +996,10 @@ struct ws_client_transport_t::framing_t {
      *         source. A message no sink took (a refused materialize, #2504) is a
      *         `dropped_rx`. */
     void hand_up(tr::view::rope_t message) const {
+        // A shut link delivers nothing (#2813): a message behind the one whose callback shut
+        // the link down, or was in flight across it, is framed by this same pass, and dropped,
+        // counted (#3199).
+        if (link.shut()) return link.drops_.count_dropped_rx();
         link.drops_.count_dropped_rx(
             static_cast<std::size_t>(!link.rx_.deliver_rope(std::move(message), *link.backend_)));
     }
