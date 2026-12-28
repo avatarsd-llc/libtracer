@@ -437,8 +437,8 @@ void test_stale_handle_names_nothing() {
           "B's own handle unsubscribes it and releases B's context once");
 }
 
-/** @brief (#3429, ruling 413) An owner's target-form subscribe answers its entry with a
- *         non-zero generation, and a guarded `:subscribers[N]` clear lands only with it. */
+/** @brief (#3429, maintainer decision 2026-12-27) An owner's target-form subscribe answers its
+ * entry with a non-zero generation, and a guarded `:subscribers[N]` clear lands only with it. */
 void test_owner_entry_is_guarded() {
     std::printf("an owner edge has a generation, and a guarded clear needs it:\n");
     graph_t g;
