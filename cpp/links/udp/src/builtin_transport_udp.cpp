@@ -23,7 +23,7 @@ void register_udp_transport(transport_vertex_t& vertex, mem::mem_backend_t* rx_b
     // Built-in `udp`: DIAL binds an ephemeral local port and targets `addr:port`;
     // LISTEN binds `port` peer-less — udp_transport_t then learns the peer from each
     // inbound datagram's source (the single-peer UDP-server shape), so replies to a
-    // dialing client route back. `keepalive` is ignored (UDP is connectionless).
+    // dialing client route back.
     // `rx_backend` is the ADR-0042 §2 receive-segment seam, so a config-constructed
     // socket participates in owning view delivery with the host's memory policy, and
     // `s.max_frame` — the universal `:settings` key parsed centrally into conn_settings_t —
