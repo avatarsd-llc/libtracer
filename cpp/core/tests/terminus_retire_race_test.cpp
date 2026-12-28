@@ -55,6 +55,7 @@
 #include <span>
 #include <string_view>
 #include <thread>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -557,7 +558,9 @@ class live_count_source_t final : public tr::mem::block_source_t {
  * @brief Retire a STREAM `/s` and write it, the write either parked across the retire (it
  *        read STREAM, and the store finds the registration gone) or made after it (a handle
  *        from before the retire names nothing, #3428, so it is refused). Neither holds
- *        anything; both collect first, so a block parked for reclamation is not counted.
+ *        anything. Both free what is parked for reclamation before counting, so neither the
+ *        graph's park nor a `hazard_slot_t` retired list (the overlapped store's displaced
+ *        node, left by the writer thread as it exits) is counted.
  * @return The source's live blocks once both are done.
  */
 std::ptrdiff_t live_after_retired_write(bool overlapped) {
@@ -583,6 +586,10 @@ std::ptrdiff_t live_after_retired_write(bool overlapped) {
                   "a write through the handle from before the retire answers NOT_FOUND");
         }
         g.collect();  // free what a retire parked, ripe now that no frame is open
+        // Under hazard_slot_t an exited writer's retired list waits for the next scan; run it
+        // (the declaration_churn_test precedent). A no-op under every other slot.
+        if constexpr (std::is_same_v<tr::graph::lkv_slot_t, tr::graph::hazard_slot_t>)
+            tr::graph::detail_hp::retire_and_flush(nullptr);
         live = src.live.load();
     }
     return live;
