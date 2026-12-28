@@ -199,7 +199,7 @@ void pin_op_family(std::string_view what, std::size_t width, setup_t setup, op_t
         graph_t g(src);
         setup(g);
         src.watch(block);
-        const result_t<void> r = op(g);
+        const auto r = op(g);
         check(r.has_value() && src.served() == 1,
               std::string(what) + " — exactly ONE segment drawn from the INJECTED source");
     }
@@ -208,7 +208,7 @@ void pin_op_family(std::string_view what, std::size_t width, setup_t setup, op_t
         graph_t g(src);
         setup(g);
         src.refuse(block);
-        const result_t<void> r = op(g);
+        const auto r = op(g);
         check(src.refused() > 0, std::string(what) + " — the refusing source WAS consulted");
         check(!r.has_value() && r.error() == status_t::BACKPRESSURE,
               std::string(what) + " — a refused segment is BACKPRESSURE, never a heap fallback");

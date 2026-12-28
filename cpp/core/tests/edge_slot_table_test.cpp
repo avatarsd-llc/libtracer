@@ -130,10 +130,10 @@ void test_census() {
     constexpr std::size_t block = sizeof(tr::graph::edge_block_t);
     std::printf("  pub_edge_t %zu B, edge_block_t %zu B\n", entry, block);
     if constexpr (sizeof(void*) == 8) {
-        check(entry == 56, "a published entry stays 56 B on LP64");
+        check(entry == 64, "a published entry is 64 B on LP64 (the entry generation, #3429)");
         check(block == 32, "the edge block is 32 B on LP64 (it carried a slot table)");
     } else {
-        check(entry == 32, "a published entry stays 32 B on ILP32");
+        check(entry == 36, "a published entry is 36 B on ILP32 (the entry generation, #3429)");
         check(block == 20, "the edge block is 20 B on ILP32 (it carried a slot table)");
     }
 }
@@ -261,7 +261,8 @@ void test_retire_gives_each_hold_back_once() {
 
     // Slot 1 suspended: still an edge, still holding its link.
     tr::graph::vertex_t& raw = *std::bit_cast<std::array<tr::graph::vertex_t*, 2>>(v)[0];
-    check(raw.set_edge_suspended(1, true) == tr::graph::vertex_t::edge_suspend_t::CHANGED,
+    check(raw.set_edge_suspended(1, raw.edge_generation(1), true) ==
+              tr::graph::vertex_t::edge_suspend_t::CHANGED,
           "slot 1 is suspended");
 
     check(g.retire(v).has_value(), "the vertex retires");
