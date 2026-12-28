@@ -514,7 +514,8 @@ void graph_t::trim_tables() noexcept {
     }
 }
 
-graph_t::graph_t(mem::block_source_t& src, graph_hooks_t hooks)
+graph_t::graph_t(mem::block_source_t& src, graph_hooks_t hooks,
+                 config_stamp_t<config_t> /*stamp: this build's configuration, #3436*/)
     : own_tables_(src),
       park_(own_tables_.or_root(src)),
       vertex_slots_(own_tables_.or_root(src)),
