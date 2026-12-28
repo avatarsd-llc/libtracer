@@ -138,6 +138,10 @@ jobs:
       # request (the deploy path), and on a pull request only when it touches what those
       # subtrees are built with (docs-build's assembly comment).
       releases: ${{ steps.decide.outputs.releases }}
+      # true when the performance page's libtracer rows must be measured: always off a pull
+      # request, and on a pull request only when it touches what renders them (docs-build's
+      # harness comment). A preview of any other change renders the page without them.
+      perf_page: ${{ steps.decide.outputs.perf_page }}
     defaults:
       run:
         # Bash as on the hosted image (`bash -e {0}`): a container job otherwise falls back
@@ -173,6 +177,7 @@ jobs:
           set -euo pipefail
           relevant=true
           releases=true
+          perf_page=true
           if [ "$EVENT" = "pull_request" ] && git rev-parse -q --verify HEAD^2 >/dev/null; then
             changed="$RUNNER_TEMP/changed"
             git diff --name-only -z HEAD^1 HEAD > "$changed"
@@ -201,6 +206,17 @@ jobs:
                   echo "release assembly input changed: $file"; releases=true; break;;
               esac
             done < "$changed"
+            # The preview's performance page measures only libtracer's own bench rows (one
+            # round, labelled not a measurement), so a PR measures them only when it changes
+            # the benches or what renders their rows. core-ci's bench-compile builds the
+            # benches on every C++ change, so a change elsewhere loses no gate.
+            perf_page=false
+            while IFS= read -r -d '' file; do
+              case "$file" in
+                cpp/bench/*|docs/methodology.md|docs/_static/perf_history*|docs/requirements.txt|.github/ci-image/*|.github/workflows/docs.yml)
+                  echo "performance page input changed: $file"; perf_page=true; break;;
+              esac
+            done < "$changed"
           elif [ "$EVENT" = "workflow_run" ]; then
             # Rebuild only for a perf-local run that banked a point (header). An API error
             # answers "banked", so the doubt builds.
@@ -216,6 +232,8 @@ jobs:
           fi
           echo "relevant=$relevant" >> "$GITHUB_OUTPUT"
           echo "releases=$releases" >> "$GITHUB_OUTPUT"
+          echo "perf_page=$perf_page" >> "$GITHUB_OUTPUT"
+          echo "perf_page=$perf_page"
           echo "releases=$releases"
           echo "relevant=$relevant"
       - name: Clean this job's workspace off the host runner
@@ -354,7 +372,11 @@ jobs:
       # rust-core's codec perf bench (`cargo run --release --example perf`) feeds the
       # cross-core matrix in gen_results_page.py; without a toolchain that row would
       # degrade to an "unavailable" note on the live page (ADR-0032 §auto-published).
+      # A preview never runs that bench (gen_results_page.py's PREVIEW), so a pull request
+      # installs no toolchain: 42 s a run, and the one network fetch here that has failed a
+      # landing (sh.rustup.rs unreachable, batch/1226-1831).
       - name: Rust homes of this job's own (rustup and cargo under $RUNNER_TEMP)
+        if: github.event_name != 'pull_request'
         # The container runs as root with HOME=/github/home, the runner's persistent
         # _temp/_github_home, while root's own home is /root. rustup's installer refuses that
         # pair ("$HOME differs from euid-obtained home directory"), and a toolchain kept in
@@ -365,6 +387,7 @@ jobs:
           echo "RUSTUP_HOME=$RUNNER_TEMP/rustup" >> "$GITHUB_ENV"
           echo "CARGO_HOME=$RUNNER_TEMP/cargo" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@stable
+        if: github.event_name != 'pull_request'
         env:
           HOME: /root
       # DOCS_PATHS is derived from inputs that mostly live in this job's own gate
@@ -442,8 +465,11 @@ jobs:
       # The core test tree feeds the live ctest report and the cross-core driver, and a
       # preview runs neither (build-test runs every suite and is the gate; conformance.yml
       # runs the driver), and the Zenoh vendor feeds only the comparison sweep, which a
-      # preview skips too. main, nightly and tags build all of it.
+      # preview skips too. main, nightly and tags build all of it. A preview whose change
+      # touches nothing that renders the bench rows (the changes job's `perf_page`) builds
+      # none, and the page carries a "not built" note where those rows go.
       - name: Build harnesses for the results page
+        if: needs.changes.outputs.perf_page == 'true'
         run: |
           if [ -z "$LIBTRACER_DOCS_PREVIEW" ]; then
             cmake -S cpp/core -B cpp/core/build -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Release
@@ -523,8 +549,9 @@ jobs:
           LIBTRACER_COMPARE_TSV: ${{ runner.temp }}/compare.tsv
           # A missing bench binary must FAIL the published build, not degrade into a
           # placeholder sitting under prose that asserts measured figures (that is exactly
-          # what happened to the forward-demux section). Local previews still degrade.
-          LIBTRACER_DOCS_STRICT: "1"
+          # what happened to the forward-demux section). Local previews still degrade, and
+          # so does a pull request preview that built no harness (`perf_page`).
+          LIBTRACER_DOCS_STRICT: ${{ needs.changes.outputs.perf_page == 'true' && '1' || '' }}
         run: python3 cpp/bench/gen_results_page.py
       # #2892: the latest release's consumption manifest (attached by consumption-manifest.yml), published
       # at the site root beside its schema and rendered as docs/consumption-figures.md. Until
