@@ -21,6 +21,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <span>
+#include <utility>
 
 #include "libtracer/noise/security_noise_crypto.hpp"
 
@@ -109,6 +110,9 @@ struct sodium_crypto_t {
 
         /** @brief Wipe the key. */
         void clear() { sodium_memzero(key_.data(), key_.size()); }
+
+        /** @brief Exchange keys with @p other: a key moves without being copied anew. */
+        void swap(aead_t& other) noexcept { std::swap(key_, other.key_); }
 
         /** @brief Seal @p pt under nonce @p n; @p out takes `pt.size() + kTagLen` bytes. */
         [[nodiscard]] bool seal(std::uint64_t n, std::span<const std::byte> ad,

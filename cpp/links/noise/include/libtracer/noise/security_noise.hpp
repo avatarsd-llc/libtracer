@@ -477,6 +477,13 @@ class transport_cipher_t {
         recv_.clear();
     }
 
+    /** @brief Exchange both directions' keys with @p other, with no key set anew: on a PSA
+     *         backend no slot is freed or taken, so the exchange cannot fail. */
+    void swap(transport_cipher_t& other) noexcept {
+        send_.swap(other.send_);
+        recv_.swap(other.recv_);
+    }
+
     /**
      * @brief Write one transport datagram: the type byte for @p phase, nonce @p n, then
      *        @p frame sealed with empty associated data, and its tag.
