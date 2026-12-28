@@ -43,8 +43,8 @@ libtracer does **authorization**, and the transport does authentication.
   lease would then fail closed
   ([RFC-0037](../spec/rfcs/0037-ace-expiry-takes-the-applications-now.md),
   [expiry](acl-expiry.md)).
-- **Install it at wiring time, from one thread, before frames flow.** `graph_hooks_t::subject_lookup`
-  is configuration, which the verb says on purpose.
+- **Install it at wiring time, from one thread, before frames flow.**
+  `graph_hooks_t::subject_lookup` is configuration, which the verb says on purpose.
 - **Nothing here is conditional** — the target builds and runs under every CI leg.
 
 ## Source
