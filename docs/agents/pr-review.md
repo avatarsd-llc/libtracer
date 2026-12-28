@@ -519,6 +519,11 @@ that breaks one of them is a finding; cite the rule.
   the diff misses runs nothing. A push, or any other label, still skips them, so
   a later push needs the label removed and added again for another run. The PR
   is queued only when those legs are green.
+- **Noise, crypto or key changes: the PSA leg must be green on the exact head.**
+  core-ci runs the build-test-noise psa leg on a PR whose diff touches its
+  `NOISE_PATHS` (the Noise link, the crypto backend blocks, the key headers, the
+  noise vectors, the verifier policies). Approve only once that leg passed on the
+  head under review.
 - **ctest runs 4 tests at a time on pushes and landings, serially nightly and on
   tags** (#2448). core-ci sets `CTEST_PARALLEL_LEVEL`; the sleep- and poll-based
   suites are `RUN_SERIAL` in `cpp/core/tests/CMakeLists.txt`, so they still run alone. A
