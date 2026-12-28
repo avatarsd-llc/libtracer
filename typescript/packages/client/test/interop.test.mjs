@@ -168,14 +168,23 @@ test(
       assert.ok(sameBytes(deliveries[0], le32(PUSHED_SAMPLE)), 'durability_request latch on subscribe');
       assert.ok(sameBytes(deliveries[1], le32(SECOND_SAMPLE)), 'live write-driven fan-out delivery');
       assert.ok(entry.generation !== 0, 'the producer answers the entry it installed');
-      unsubscribe();
 
       // 4) readField :subscribers[] — a POINT wrapper holding the registered SUBSCRIBER.
       const subs = await client.readField('/sensor/temp', ':subscribers[]');
       assert.equal(subs.type, TYPE.POINT, ':subscribers[] read returns a POINT wrapper');
       assert.ok(subs.children.length >= 1, 'the registered subscriber is present');
 
-      // 5) await (timeout) — no concurrent writer, so the deadline elapses and the
+      // 5) unsubscribe — the guarded clear removes the producer's entry (#3515): the listing
+      //    loses it, a later write delivers nothing, and a second unsubscribe finds no entry.
+      await unsubscribe();
+      const after = await client.readField('/sensor/temp', ':subscribers[]');
+      assert.equal(after.children.length, subs.children.length - 1, 'the entry is cleared on the producer');
+      // Any delivery the write fans out reaches this socket before the write's own reply.
+      await client.write('/sensor/temp', encodeValue(le32(PUSHED_SAMPLE)));
+      assert.equal(deliveries.length, 2, 'no delivery after unsubscribe');
+      await assert.rejects(unsubscribe(), (err) => err instanceof FwdError && err.codeName === 'NOT_FOUND');
+
+      // 6) await (timeout) — no concurrent writer, so the deadline elapses and the
       //    responder replies kind=ERROR(TIMEOUT), surfaced as a typed FwdError.
       await assert.rejects(
         client.await_('/sensor/temp', 200_000_000n), // 200 ms

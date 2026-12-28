@@ -25,6 +25,9 @@ import {
   encodeFwd,
   FWD_OP,
   FWD_KIND,
+  FWD_ERROR,
+  FwdError,
+  entryLevel,
 } from '../dist/index.js';
 
 /** @brief An in-memory ClientTransport: records sent frames, lets a test inject inbound ones. */
@@ -39,9 +42,16 @@ class FakeTransport {
   onFrame(receiver) {
     this.receiver = receiver;
   }
+  onClose(handler) {
+    this.closeHandler = handler;
+  }
   /** @brief Simulate one inbound frame arriving from the wire. */
   inject(frame) {
     if (this.receiver) this.receiver(new Uint8Array(frame));
+  }
+  /** @brief Simulate the connection closing. */
+  close() {
+    this.closeHandler?.();
   }
 }
 
@@ -69,6 +79,24 @@ function resultReply(payload) {
     payload,
   });
 }
+
+/** @brief A source-routed FWD{REPLY, ERROR}: `STATUS{ ERROR{ VALUE u16 code } }`. */
+function errorReply(code) {
+  const tlv = (type, payload, children = []) => ({
+    type,
+    opt: { pl: children.length > 0, ts: false, cr: false, ll: false, cw: false, tf: false },
+    payload,
+    children,
+    trailer: null,
+  });
+  const status = tlv(TYPE.STATUS, new Uint8Array(0), [
+    tlv(TYPE.ERROR, new Uint8Array(0), [tlv(TYPE.VALUE, Uint8Array.of(code & 0xff, code >> 8))]),
+  ]);
+  return encodeFwd({ op: FWD_OP.REPLY, dst: ['client'], src: ['sensor', 'temp'], kind: FWD_KIND.ERROR, payload: encode(status) });
+}
+
+/** @brief The empty STATUS, the `:subscribers[N]` clear sentinel. */
+const EMPTY_STATUS = Uint8Array.of(TYPE.STATUS, 0x00, 0x00, 0x00);
 
 /**
  * @brief A delivery: a FWD{WRITE} carrying a VALUE, addressed to a subscription's target.
@@ -204,7 +232,7 @@ test('subscribe emits a FWD{WRITE} to :subscribers[] and delivers injected VALUE
   );
 
   // Ack the subscribe-write with the entry it installed: subscribe() resolves with that
-  // identity and its local unsubscribe.
+  // identity and its unsubscribe.
   t.inject(resultReply(entryValue(0, 7)));
   const { entry, unsubscribe } = await subP;
   assert.deepEqual(entry, { slot: 0, generation: 7 });
@@ -216,8 +244,10 @@ test('subscribe emits a FWD{WRITE} to :subscribers[] and delivers injected VALUE
   assert.equal(got[0].type, TYPE.VALUE);
   assert.ok(sameBytes(got[0].value, new Uint8Array([0xde, 0xad])));
 
-  // unsubscribe() detaches locally: further deliveries do not fire the handler.
-  unsubscribe();
+  // unsubscribe() clears the entry, then detaches: further deliveries do not fire the handler.
+  const done = unsubscribe();
+  t.inject(resultReply());
+  await done;
   t.inject(delivery(new Uint8Array([0xbe, 0xef])));
   assert.equal(got.length, 1);
 });
@@ -273,8 +303,10 @@ test('two subscriptions to two producers: each handler gets only its own deliver
   assert.deepEqual(hum, [0x02], 'the hum handler saw only hum');
   assert.deepEqual(all, [0x01, 0x02], 'onValue still observes every delivery');
 
-  // A local unsubscribe stops only its own handler.
-  unsubTemp();
+  // An unsubscribe stops only its own handler, once the producer acks the clear.
+  const unsubbed = unsubTemp();
+  t.inject(resultReply());
+  await unsubbed;
   t.inject(delivery(new Uint8Array([0x03]), ['client', 'sub1'], ['sensor', 'temp']));
   t.inject(delivery(new Uint8Array([0x04]), ['client', 'sub2'], ['sensor', 'hum']));
   assert.deepEqual(temp, [0x01], 'the detached handler stays silent');
@@ -317,6 +349,82 @@ test('inbound ROUTER envelope is shed to its wrapped VALUE before delivery', () 
 
   assert.equal(got.length, 1);
   assert.ok(sameBytes(got[0], new Uint8Array([0xab, 0xcd])), 'shed VALUE payload');
+});
+
+test('unsubscribe writes the guarded clear and detaches the handler once the producer answers', async () => {
+  const t = new FakeTransport();
+  const client = new LibtracerClient(t);
+  const got = [];
+  const p = client.subscribe('/sensor/temp', (value) => got.push(value[0]));
+  t.inject(resultReply(entryValue(3, 7)));
+  const { entry, unsubscribe } = await p;
+
+  const done = unsubscribe();
+  assert.equal(t.sent.length, 2);
+  assert.ok(
+    sameBytes(
+      t.sent[1],
+      encodeFwd({
+        op: FWD_OP.WRITE,
+        dst: ['sensor', 'temp'],
+        field: [entryLevel(entry)],
+        src: ['client', 'q1'],
+        payload: EMPTY_STATUS,
+      }),
+    ),
+    'the empty STATUS to :subscribers[3] carrying generation 7',
+  );
+  // A delivery the producer sent before the clear arrives ahead of its answer, and still fires.
+  t.inject(delivery(new Uint8Array([0x01])));
+  t.inject(encodeFwd({ op: FWD_OP.REPLY, dst: ['client', 'q1'], src: ['sensor', 'temp'], kind: FWD_KIND.RESULT }));
+  await done;
+  t.inject(delivery(new Uint8Array([0x02])));
+  assert.deepEqual(got, [0x01], 'detached after the answer, not before');
+});
+
+test('an unsubscribe of an entry already gone answers NOT_FOUND and detaches', async () => {
+  const t = new FakeTransport();
+  const client = new LibtracerClient(t);
+  const got = [];
+  const p = client.subscribe('/sensor/temp', (value) => got.push(value[0]));
+  t.inject(resultReply(entryValue(0, 1)));
+  const { unsubscribe } = await p;
+
+  const done = unsubscribe();
+  t.inject(errorReply(FWD_ERROR.NOT_FOUND));
+  await assert.rejects(done, (err) => err instanceof FwdError && err.code === FWD_ERROR.NOT_FOUND);
+  t.inject(delivery(new Uint8Array([0x01])));
+  assert.deepEqual(got, [], 'the handler is detached');
+});
+
+test('a refused unsubscribe keeps the handler: the entry still delivers', async () => {
+  const t = new FakeTransport();
+  const client = new LibtracerClient(t);
+  const got = [];
+  const p = client.subscribe('/sensor/temp', (value) => got.push(value[0]));
+  t.inject(resultReply(entryValue(0, 1)));
+  const { unsubscribe } = await p;
+
+  const done = unsubscribe();
+  t.inject(errorReply(FWD_ERROR.PERMISSION_DENIED));
+  await assert.rejects(done, (err) => err instanceof FwdError && err.code === FWD_ERROR.PERMISSION_DENIED);
+  t.inject(delivery(new Uint8Array([0x01])));
+  assert.deepEqual(got, [0x01], 'still attached');
+});
+
+test('an unsubscribe the transport closes under rejects and detaches', async () => {
+  const t = new FakeTransport();
+  const client = new LibtracerClient(t);
+  const got = [];
+  const p = client.subscribe('/sensor/temp', (value) => got.push(value[0]));
+  t.inject(resultReply(entryValue(0, 1)));
+  const { unsubscribe } = await p;
+
+  const done = unsubscribe();
+  t.close();
+  await assert.rejects(done, /transport closed/);
+  t.inject(delivery(new Uint8Array([0x01])));
+  assert.deepEqual(got, [], 'the entry closed with the session');
 });
 
 test('inbound decode failures route to onError, never throw into the transport callback', () => {

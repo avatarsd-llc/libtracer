@@ -13,11 +13,11 @@ the example run with no C++ build. Against a real node the client code is unchan
 - **Two clients, one node.** The consumer subscribes and a second client writes. The
   deliveries arrive in write order.
 - **The subscribe resolves with the producer's entry.** `entry` is its slot and generation
-  (RFC-0030 §9.7); `entryLevel(entry)` addresses that one entry, so a clear written there can
-  never reach a later subscription that reused the slot. The example ends by clearing it, and a
-  second clear answers `NOT_FOUND`.
-- **`unsubscribe()` is a local detach.** It stops the handler firing; it does not clear the
-  remote entry.
+  (RFC-0030 §9.7).
+- **`unsubscribe()` clears the producer's entry.** It writes the empty `STATUS` to
+  `:subscribers[N]` carrying the entry's generation, so it can never reach a later
+  subscription that reused the slot, and detaches the handler once the producer answers. A
+  second `unsubscribe()` answers `NOT_FOUND`.
 - **The handler is registered before the ack.** A producer may deliver before its subscribe
   reply arrives, and the client does not drop that delivery.
 

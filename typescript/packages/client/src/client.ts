@@ -46,6 +46,7 @@ import {
   fwdErrorPath,
   fwdErrorCodeForPath,
   decodeSubscriberEntry,
+  entryLevel,
 } from './fwd.js';
 import type { ParsedFwd, FieldLevel, SubscriberEntry } from './fwd.js';
 
@@ -72,8 +73,11 @@ export interface ClientTransport {
 /** @brief A delivered VALUE: its opaque payload bytes plus the decoded TLV it came from. */
 export type ValueHandler = (value: Uint8Array, tlv: Tlv) => void;
 
-/** @brief Detach a {@link LibtracerClient.subscribe} handler (a local detach — see its docs). */
-export type Unsubscribe = () => void;
+/**
+ * @brief Clear a {@link LibtracerClient.subscribe} entry on its producer, then detach its
+ * handler (see {@link Subscription.unsubscribe}).
+ */
+export type Unsubscribe = () => Promise<void>;
 
 /** @brief What {@link LibtracerClient.subscribe} resolves to once the producer accepted it. */
 export interface Subscription {
@@ -82,7 +86,19 @@ export interface Subscription {
    * A `:subscribers[N]` write through {@link entryLevel} reaches this entry only.
    */
   readonly entry: SubscriberEntry;
-  /** @brief Locally detach the handler. */
+  /**
+   * @brief Clear this entry on the producer, then detach the handler.
+   *
+   * Writes the empty `STATUS` to `:subscribers[N]` carrying the entry's generation (the guarded
+   * clear, RFC-0030 §9.7), so it removes this entry and never one that reused the slot. It
+   * resolves once the producer answers, and the handler is detached then: any delivery the
+   * producer sent before the clear has reached it.
+   *
+   * @throws {FwdError} `NOT_FOUND` when the entry is already gone (cleared before, or evicted);
+   *   the handler is detached. On any other refusal or a timeout the entry may still deliver,
+   *   so the handler stays attached and the call may be retried. A closed transport rejects
+   *   too, with the handler detached: the entry closed with the session.
+   */
   readonly unsubscribe: Unsubscribe;
 }
 
@@ -172,6 +188,9 @@ const EXPIRED_CAP = 32;
 
 /** @brief A reply token this client issues: `q<n>` for a one-shot, `sub<n>` for a subscribe. */
 const TOKEN = /^(q|sub)([1-9][0-9]*)$/;
+
+/** @brief The empty `STATUS` (`09 00 00 00`): written to `:subscribers[N]`, it clears that entry. */
+const EMPTY_STATUS = Uint8Array.of(TYPE.STATUS, 0x00, 0x00, 0x00);
 
 /** @brief The request deadline used when `requestTimeoutMs` is not given. */
 const DEFAULT_REQUEST_TIMEOUT_MS = 10_000;
@@ -657,14 +676,10 @@ export class LibtracerClient {
    * fires only for deliveries whose `dst` is that path; another subscription's
    * deliveries never reach it.
    *
-   * SCOPE: this issues the SUBSCRIBER and receives VALUEs the producer directly
-   * delivers to this client's reply endpoint. Full standing-stream delivery
-   * additionally needs the producer auto-promote / flush seam (#136 / RFC-0004 §E)
-   * — out of scope for this client slice. `unsubscribe()` is a LOCAL detach: it
-   * stops firing `handler`, leaves every other subscription working, and does not
-   * clear the remote entry. Clearing it is a write of the empty `STATUS` to
-   * `writeField(producerPath, [entryLevel(entry)], …)`, which reaches this entry only and
-   * answers NOT_FOUND once the slot holds another (RFC-0030 §9.7).
+   * The returned `unsubscribe()` removes the edge where it lives: it writes the guarded clear
+   * to the producer, `writeField(producerPath, [entryLevel(entry)], <empty STATUS>)`, which
+   * reaches this entry only, and detaches `handler` once the producer answers. Every other
+   * subscription keeps working.
    *
    * @param producerPath the producer vertex path (string or segments)
    * @param handler      invoked with each inbound VALUE delivery
@@ -672,7 +687,7 @@ export class LibtracerClient {
    *                     `deliveryPolicy`, whose bit 5 asks the producer to deliver its
    *                     latched last value on join (omitted ⇒ today's behaviour)
    * @returns the producer's entry for it (its slot and generation, RFC-0030 §9.7) and a
-   *   function that locally detaches `handler`
+   *   function that clears that entry and detaches `handler`
    * @throws {FwdError} when the subscribe-write is rejected
    * @throws {RangeError} when the producer's RESULT carries no entry identity. The handler is
    *   detached then, but the producer may still hold an entry for the subscribe; with no
@@ -714,7 +729,15 @@ export class LibtracerClient {
     }
     return {
       entry,
-      unsubscribe: () => {
+      unsubscribe: async () => {
+        try {
+          await this.writeField(dst, [entryLevel(entry)], EMPTY_STATUS);
+        } catch (err) {
+          // The entry is gone either way: a clear took it before, or it closed with the session.
+          const gone = err === this.closed || (err instanceof FwdError && err.code === FWD_ERROR.NOT_FOUND);
+          if (gone) this.subscriptions.delete(key);
+          throw err;
+        }
         this.subscriptions.delete(key);
       },
     };
