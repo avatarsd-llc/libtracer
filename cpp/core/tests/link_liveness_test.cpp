@@ -1594,6 +1594,7 @@ void test_departure_keeps_the_links_own_edges() {
     const int charge_before = ledger.charge;
     script.built[0]->inject(b_subscribe("sink", "ui"));
     check(sink && node.has_subscribers(*sink), "the far side subscribes over connection 1");
+    const int releases_before = ledger.releases;
 
     script.built[0]->die();
     check(script.await_attempts(2), "the loss re-dialled");
@@ -1605,6 +1606,8 @@ void test_departure_keeps_the_links_own_edges() {
           "and the link's departure index still names its vertex");
     if constexpr (tr::graph::kSessionAdmission) {
         check(ledger.ends == 0, "a connection's departure does not end the link's session");
+        check(ledger.releases - releases_before == 1,
+              "the departure releases exactly the one edge connection 1 made");
         check(ledger.charge == charge_before,
               "only connection 1's charge went back; the link's own edge stays charged");
     }
