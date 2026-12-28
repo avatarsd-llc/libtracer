@@ -685,7 +685,7 @@ TCP write 3 of 3, 32 B:
 
 #### 8. A Noise transport message per hop
 
-Each hop of variant 6 over a Noise link, `tr::net::noise_link_t` (reference 23): the frame is the plaintext, sealed whole, behind a type byte and an 8-byte nonce, with a 16-byte tag: 25 B per frame, on top of the datagram carrier. Each hop is its own session with its own keys. Here both legs are sealed under the test keys of the conformance vector `noise/nnpsk0-appendix-a`, at different nonces, so the bytes are reproducible. Resealing that vector's own `ping` frame reproduces its datagram byte for byte. On ESP-IDF the crypto backend is a Kconfig choice:
+Each hop of variant 6 over a Noise link, `tr::net::noise_link_t` (reference 23): the frame is the plaintext, sealed whole, behind a type byte and an 8-byte nonce, with a 16-byte tag: 25 B per frame, on top of the datagram carrier. Each hop is its own session with its own keys. Here both legs are sealed under the transport keys of the conformance vector `noise/xxpsk3-first-contact`, at different nonces, so the bytes are reproducible. Resealing that vector's own `ping` frame reproduces its datagram byte for byte. On ESP-IDF the crypto backend is a Kconfig choice:
 
 ```text
 CONFIG_LIBTRACER_NOISE_CRYPTO_PSA=y  # default n
@@ -708,13 +708,13 @@ Leg 1, B to A, nonce 2: the 39 B frame unfolded in variant 6 becomes a 64 B data
   off  bytes                    field
     0  04                       type 0x04: transport message, key phase 0
     1  02 00 00 00 00 00 00 00  nonce: u64 LE 2
-    9  06 09 6f d3 f8 ed cc d4  ciphertext, 39 B: the frame, sealed with ChaCha20-Poly1305
-   17  03 69 38 63 61 66 4f f4
-   25  a4 e2 10 b0 c1 2f cd c9
-   33  6f bf 90 fd 6b 67 1e 63
-   41  89 8f 98 eb f6 d2 52
-   48  1f 30 e5 60 85 d6 5c 98  tag, 16 B
-   56  f6 f3 2a 23 1e 78 a5 ea
+    9  df 51 eb 04 7c a5 f2 a9  ciphertext, 39 B: the frame, sealed with ChaCha20-Poly1305
+   17  b6 3a e8 8d aa 3f 1d 89
+   25  73 45 b7 c7 8f 01 15 5e
+   33  2e 10 17 a2 12 e4 c1 f0
+   41  8c be 39 c1 e3 92 6b
+   48  47 07 dc 35 91 69 90 86  tag, 16 B
+   56  fd 1e 4e 65 7e 84 22 30
 ```
 
 Leg 2, A to C, nonce 3: the 39 B frame unfolded in variant 6 becomes a 64 B datagram:
@@ -723,13 +723,13 @@ Leg 2, A to C, nonce 3: the 39 B frame unfolded in variant 6 becomes a 64 B data
   off  bytes                    field
     0  04                       type 0x04: transport message, key phase 0
     1  03 00 00 00 00 00 00 00  nonce: u64 LE 3
-    9  8e 10 d4 7f 38 9b e2 d0  ciphertext, 39 B: the frame, sealed with ChaCha20-Poly1305
-   17  c9 bc 6d fd 2a 50 31 12
-   25  9e 52 82 47 a2 0a 3e 98
-   33  f5 6b df 17 96 9d 81 c7
-   41  3d d7 72 8f 33 de 07
-   48  39 c0 bc 5e 76 83 e0 4f  tag, 16 B
-   56  1a 93 20 91 9a e8 72 4e
+    9  26 84 1f 8e ae 13 88 ac  ciphertext, 39 B: the frame, sealed with ChaCha20-Poly1305
+   17  9e 02 c4 79 14 87 06 3f
+   25  89 d1 d0 92 13 c6 f4 06
+   33  e0 8c bb 43 e6 1e c4 5f
+   41  e4 fb e8 37 42 c8 84
+   48  15 da 4a 87 23 73 95 7c  tag, 16 B
+   56  f4 a4 70 f0 51 39 e9 7f
 ```
 
 #### The same samples, every way
