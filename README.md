@@ -82,7 +82,7 @@ cargo add libtracer                          # Rust codec
 - **Route length is bounded by the frame size** — a remote op carries its explicit `dst` path in the frame.
 - **No auto‑multipath / mesh failover.** Routing is explicit source‑routing; a peer reachable two ways is two explicit addresses (deliberate redundancy, not automatic dedup).
 - **No global clock or cross‑producer ordering** — timestamps are per‑producer monotonic; cross‑node coherence needs a coordinated trigger.
-- **Authentication is per link, by pre‑shared key.** ACLs gate operations on a subject the application's lookup assigns to each inbound link. The Noise link proves the far end holds the link's pre‑shared key: a group proof, not a device identity. Per‑device keys and issued credentials are [RFC‑0038](https://libtracer.avatarsd.com/docs/spec/rfcs/0038-identity-credential-and-noise-identity-patterns.html), in progress.
+- **Authentication is per link.** Each device on a Noise link proves its own static key, the node's `:identity` ed25519 key in X25519 form, and the fleet pre‑shared key: an `XXpsk3` first contact, then `IKpsk2` for every later link‑up and rekey. The application's verifier policy turns the proven key into the subject the ACLs judge, and can revoke one device without re‑keying the fleet. The policy plugs into the verifier seam; there is no default policy, and a link without one does not compile. See the [Noise module](https://libtracer.avatarsd.com/docs/modules/security-noise.html).
 
 ## Open community + proprietary products
 
