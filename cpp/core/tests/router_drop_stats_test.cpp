@@ -498,7 +498,7 @@ void test_delivery_draws_nothing_from_the_source() {
         g.register_vertex(*path_t::parse("/sensor/quiet"), role_t::STORED_VALUE);
     router.on_frame("client",
                     b_fwd(fwd_op_t::WRITE, b_path({"sensor", "temp"}), b_path({"client"}),
-                          b_field_subscribers_append(), b_subscriber(b_path({"client"}))));
+                          b_field_subscribers_append(), b_subscriber(b_path({"display"}))));
     // Warm both vertices so a first-write setup draw cannot skew the comparison below.
     (void)g.write(feed, as_rope(b_value_u32(0x01010101u), 1));
     (void)g.write(quiet, as_rope(b_value_u32(0x01010101u), 1));

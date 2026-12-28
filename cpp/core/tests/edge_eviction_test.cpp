@@ -717,8 +717,9 @@ void test_field_write_admitted_edge_is_indexed_under_its_caller() {
 
     // Seed slot 0 over a DIFFERENT link, so /p is indexed for 'seed' and NOT for 'cli'.
     // A `[N]` replace requires the slot to exist, and this is the door that creates one.
+    // Its target names no mount: one naming the mount `seed` exactly would be refused (#3447).
     seed_link.inject(b_fwd(fwd_op_t::WRITE, b_path({"p"}), b_path({"seed"}),
-                           b_field_subscribers_append(), b_subscriber("seed")));
+                           b_field_subscribers_append(), b_subscriber("seedling")));
     seed_link.drain();
     check(g.link_edge_candidates("seed") == 1, "/p is a candidate for the SEEDING link");
     check(g.link_edge_candidates("cli") == 0, "and is NOT yet a candidate for 'cli'");

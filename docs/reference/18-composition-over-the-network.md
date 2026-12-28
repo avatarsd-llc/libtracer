@@ -200,8 +200,8 @@ teardown, and the assertion that delivery continues after the orchestrator leave
 
 What a peer may **not** spell over the wire is a purely *local* target on the producer.
 RFC-0021 amendment 1 (2026-08-15) rejects that arm permanently: a `PATH` matching no mount
-keeps the arrival-session meaning, and the in-process door
-(`fwd_router_t::subscribe_toward`, `graph_t::subscribe`) keeps the full frame of reference. The
+keeps the arrival-session meaning, and the in-process doors (`graph_t::subscribe`, the
+owner's `:subscribers[]` write) keep the full frame of reference. The
 ground is blast radius — the wire door is peer-triggered, and permitting it would let a remote
 peer provoke edge allocations on arbitrary local vertices of the producer's graph, an address
 space the peer chooses rather than one the producer registered.
@@ -213,7 +213,7 @@ degraded
 RFC-0021 §4.F). Directed delivery to a *bus peer* target is likewise rejected today, pending
 [#741](https://github.com/avatarsd-llc/libtracer/issues/741): a peer has no directed registry
 entry to store, and binding it would produce a subscription that silently broadcasts
-(`cpp/core/include/libtracer/core/fwd_router.hpp`, `subscribe_toward`).
+(`cpp/core/src/fwd_router.cpp`, `split_subscriber_target`).
 
 ### 4. There is no cross-node atomicity, and no cross-node order
 
@@ -305,8 +305,8 @@ deployment:
   `await` timeout or the advertise census is the only evidence.
 - **Eviction is not parking, and re-binding is the application's job.** The `(link, route)`
   split of a mount-routed subscription is computed once at bind time; if the link later tears
-  down the binding is evicted with it, and the helper explicitly "does not track topology
-  churn" (`fwd_router.hpp`, `subscribe_toward`). Re-establishment is the reconnecting party's
+  down the binding is evicted with it, and nothing tracks topology churn for it.
+  Re-establishment is the reconnecting party's
   responsibility — a consumer re-issues its subscribe-write from firmware or NVS config
   ([13](13-network-formation.md) §self-healing without a coordinator).
 - **A lost reply is silence.** Because there is no correlation-id and no per-hop request state

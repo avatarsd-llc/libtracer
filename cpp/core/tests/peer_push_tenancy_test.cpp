@@ -109,7 +109,8 @@ std::vector<std::byte> b_value_u32(std::uint32_t v) {
     return out;
 }
 
-/** @brief `FWD{WRITE /sink:subscribers[], SUBSCRIBER{PATH /cli}}`: subscribe to `/sink`. */
+/** @brief `FWD{WRITE /sink:subscribers[], SUBSCRIBER{PATH /display}}`: subscribe to `/sink`,
+ *         delivered over the arrival session (the target names no mount here). */
 std::vector<std::byte> b_subscribe() {
     std::vector<std::byte> field_body;
     tr::wire::emit_name(field_body, "subscribers");
@@ -118,7 +119,7 @@ std::vector<std::byte> b_subscribe() {
     std::vector<std::byte> field;
     tr::wire::emit_tlv(field, type_t::FIELD, opt_t{.pl = true}, field_body);
     std::vector<std::byte> sub;
-    tr::wire::emit_tlv(sub, type_t::SUBSCRIBER, opt_t{.pl = true}, b_path({"cli"}));
+    tr::wire::emit_tlv(sub, type_t::SUBSCRIBER, opt_t{.pl = true}, b_path({"display"}));
     return b_fwd(fwd_op_t::WRITE, b_path({"sink"}), b_path({"cli"}), field, sub);
 }
 
