@@ -38,7 +38,7 @@ into "no OK line":
     the result so the failing leg names itself.
   * **timed out mid-run** — output started and the terminating line never came.
 
-STDLIB ONLY AT IMPORT TIME. `version-consistency.yml` runs
+STDLIB ONLY AT IMPORT TIME. `lint.yml` runs
 `unittest discover -s tools/tests` on a bare python with no pip install, so
 `pyserial` is imported INSIDE `read_console` rather than at module scope. Every
 line of judgement lives in @ref analyse, which is a pure function over the
