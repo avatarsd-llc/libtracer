@@ -275,19 +275,17 @@ class SpanTest(unittest.TestCase):
 class RepoTreeTest(unittest.TestCase):
     """The committed tree, as the release will actually find it."""
 
-    def test_the_lockfile_is_in_the_gate_workflow_trigger(self):
+    def test_the_gate_runs_on_every_pull_request(self):
         """A gate that never runs on the file it guards is the bug, one level up.
 
-        `version-consistency.yml` filters its pull_request trigger on `paths:`, which
-        is an allowlist: without the lockfile listed, a PR touching only the lockfile
-        skips the job entirely and the drift lands unseen. Its push trigger (release
-        tags) and the nightly schedule carry no path filter, so they always run (#2348).
+        The version gate used to filter its pull_request trigger on `paths:`, an allowlist
+        that a PR touching only the lockfile skipped entirely. It now runs in lint.yml,
+        which has no path filter on any trigger, so every pull request runs it.
         """
-        workflow = read(os.path.join(REPO, ".github", "workflows", "version-consistency.yml"))
-        rel = str(sv.TS_LOCKFILE.relative_to(sv.ROOT))
-        self.assertEqual(workflow.count(f"- {rel}"), 1, f"{rel} must be in the pull_request paths")
-        push = workflow.split("\n  push:\n", 1)[1].split("\n  pull_request:", 1)[0]
-        self.assertNotIn("paths", push, "the push trigger must not be path-filtered")
+        workflow = read(os.path.join(REPO, ".github", "workflows", "lint.yml"))
+        self.assertIn("python3 tools/sync-version.py --check", workflow)
+        on = workflow.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
+        self.assertNotIn("paths", on, "lint.yml must not be path-filtered")
 
     def test_every_stamped_artifact_exists(self):
         """The tool's file list matches the tree; a moved manifest fails here, not at a tag."""

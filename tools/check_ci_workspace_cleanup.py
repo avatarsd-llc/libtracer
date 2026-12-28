@@ -52,7 +52,7 @@ WHAT IS ENFORCED. Three things.
    post step skips when `.git/config` is gone. It still matters for a job whose
    cleanup could not finish.)
 
-STDLIB ONLY. `version-consistency.yml` runs `unittest discover -s tools/tests` with
+STDLIB ONLY. `lint.yml` runs `unittest discover -s tools/tests` with
 no pattern and no pip install, so an `import yaml` here fails a suite that has
 nothing to do with this gate — it did, on the first cut. `parse_workflow` below
 reads the small YAML subset the gate needs instead, and its unit tests pin it
@@ -244,7 +244,7 @@ def _scalar(raw: str) -> str:
 def parse_workflow(text: str) -> dict:
     """@brief Read the `jobs:` block of a workflow into the shape this gate needs.
 
-    A HAND-ROLLED reader rather than PyYAML, on purpose: `version-consistency.yml`
+    A HAND-ROLLED reader rather than PyYAML, on purpose: `lint.yml`
     runs `unittest discover -s tools/tests` with no pattern and no pip install, so
     every tool under `tools/` has to import on a bare python. The subset parsed here
     is exactly what the gate asks: per job, the raw `runs-on:` text, whether a

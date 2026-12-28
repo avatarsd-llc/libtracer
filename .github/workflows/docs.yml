@@ -381,7 +381,7 @@ jobs:
       # Hand-maintained pointers rot silently — a stale citation still reads
       # authoritative and sends the reader somewhere else, so nothing fails without this.
       #
-      # The AUTHORITATIVE run is `doc-citations.yml`, whose path filter covers every tree
+      # The AUTHORITATIVE run is `lint.yml`, which runs on every push and so covers every tree
       # a citation can name — `cpp/core/src/**` and `cpp/integrations/**` are absent from THIS
       # workflow's filter, so for most citations this step never fires (#803). It is
       # kept because it costs ~0.3 s inside a job that already runs for minutes, and it
