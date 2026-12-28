@@ -263,7 +263,14 @@ void run() {
 
     // ---- Bounded across churn --------------------------------------------------------------
     s2.reset();
-    check(wait_until([&] { return peers_of(server).empty(); }), "the listener drains again");
+    // Both halves, as S1's departure above: the slot server stops listing a session before it
+    // releases the slot's fd, and retires the anchor only after that release. Gated on the
+    // listing alone, the first churn dial can beat the release, land in `p1` and mint a
+    // second anchor.
+    check(wait_until([&] {
+              return peers_of(server).empty() && !node.find_session_anchor(id0).has_value();
+          }),
+          "the listener drains again");
     const std::size_t slots_with_one_anchor = node.vertex_slot_count();
     std::uint32_t last_gen = node.retire_generation(a1);
     int cycles = 0;
@@ -273,10 +280,13 @@ void run() {
     std::optional<gen_regression_t> regression;
     for (int i = 0; i < 20; ++i) {
         // Dial only into a FREE slot (#2459). A skipped cycle below drops its client without
-        // the departure gate, and the slot server frees `p0` on its poll thread, after the
-        // anchor may already have retired: a dial that beats it lands in `p1` and mints a
-        // second anchor, growing the very map this section bounds.
-        (void)wait_until([&] { return peers_of(server).empty(); });
+        // the departure gate. The slot server's teardown unlists the session, THEN releases
+        // `p0`'s fd, THEN retires the anchor, so an empty listing alone does not mean `p0` is
+        // free: a dial in that window lands in `p1` and mints a second anchor, growing the
+        // very map this section bounds. The retired anchor is the observable that follows
+        // the release.
+        (void)wait_until(
+            [&] { return peers_of(server).empty() && !node.find_session_anchor(id0).has_value(); });
         auto c = std::make_unique<client_t>(port);
         if (!c->ok()) continue;
         // A cycle whose anchor never came up DID NOT HAPPEN, and is skipped whole: no sample
