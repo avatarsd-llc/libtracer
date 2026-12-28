@@ -4745,3 +4745,4 @@ result_t<value_ref_t> graph_t::await(const path_t& path, std::uint64_t now,
 }
 
 }  // namespace tr::graph
+// scratch: #3527 path-gate proof, not for merge
