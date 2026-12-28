@@ -42,7 +42,7 @@ Each page does one job. When a draft is doing two, split it into two pages.
 | RFC, ADR | the history of a rule or a decision | `docs/spec/rfcs/`, `docs/adr/` |
 | evidence | generated performance and test reports | never hand-edited |
 
-The sidebar runs by reader intent: Start here (with an MCU lane), Learn, Concepts,
+The sidebar runs by reader intent: Start here (the plane and the MCU lane), Learn, Concepts,
 Recipes, Reference, Specification, Decisions, Evidence. Each is one toctree in
 `index.md`, whose `:caption:` is the section name; the lint's `sidebar-order` rule holds
 the captions to exactly that list and order. Place a page by moving its toctree entry,
@@ -52,10 +52,10 @@ its first page.
 
 | Section | Holds |
 | --- | --- |
-| Start here | the route by intent, the libtracer plane, the MCU lane |
+| Start here | the libtracer plane, the MCU lane |
 | Learn | tutorials: getting started |
 | Concepts | concept pages |
-| Recipes | how-tos: the compiled examples, building a custom device, a production ESP32 node |
+| Recipes | how-tos: task pages such as "Two nodes, one value", the compiled examples, building a custom device, a production ESP32 node |
 | Reference | the numbered reference suite, the C++ API, interoperability, the capability matrix, the implementation registry, the glossary, design notes |
 | Specification | v1 and its annexes |
 | Decisions | the ADR and RFC index, the roadmap |

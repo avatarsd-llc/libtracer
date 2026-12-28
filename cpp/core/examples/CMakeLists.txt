@@ -486,6 +486,22 @@ if(LIBTRACER_REGISTER_GRAPH_EXAMPLE_TESTS)
     endforeach()
 endif()
 
+# The task page "Two nodes, one value" (docs/examples/two-nodes-one-value.md): two nodes over the
+# loopback link, a mount on each side, a sink bound to a remote source with `originate` and with
+# `subscribe_toward`, and a remote write and read. Needs the net plane and a receive thread.
+if(LIBTRACER_NET_PLANE)
+    add_executable(two_nodes_one_value two_nodes_one_value.cpp)
+    target_link_libraries(two_nodes_one_value PRIVATE libtracer Threads::Threads)
+    if(MSVC)
+        target_compile_options(two_nodes_one_value PRIVATE /W4)
+    else()
+        target_compile_options(two_nodes_one_value PRIVATE -Wall -Wextra)
+    endif()
+    if(LIBTRACER_REGISTER_GRAPH_EXAMPLE_TESTS)
+        add_test(NAME example_two_nodes_one_value COMMAND two_nodes_one_value)
+    endif()
+endif()
+
 # #2599: every test above without its own TIMEOUT gets the default (cpp/core/CMakeLists.txt). Keep
 # this the last line, so a test added later picks it up.
 libtracer_default_test_timeouts()
