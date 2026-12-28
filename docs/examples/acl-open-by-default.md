@@ -39,5 +39,5 @@ enforce anything
 See also: [security-acl module](../modules/security-acl.md) ·
 [graph module](../modules/graph.md) ·
 [network formation](../reference/13-network-formation.md) ·
-[the subject resolver](acl-subject-resolver.md) ·
+[the subject lookup](acl-subject-lookup.md) ·
 [`access_mask` is a bitfield](acl-right-bits.md).
