@@ -16,8 +16,8 @@
  * the subscriber edges bound on the link itself survive a transient loss (the soft half of
  * RFC-0014 §Teardown; eviction happens only on the hard `NAME`-remove path). What the far
  * side made over one connection (its edges, its deferred `AWAIT`s, the tokens a reply or a
- * forward carries) is that connection's: it names the connection's @ref link_epoch, and leaves
- * when that connection does.
+ * forward carries) is that connection's: it names the connection's epoch (@ref
+ * tr::net::self_heal_link_t::link_epoch), and leaves when that connection does.
  */
 #pragma once
 
@@ -268,12 +268,12 @@ class self_heal_link_t final : public transport_t {
      *         counted, and 0 is the connection now. */
     void send_on(std::uint64_t to, std::span<const std::span<const std::byte>> iov) override;
 
-    /** @brief The reply twin of @ref send_on: @p reply_to is a token @ref inbound_reply_to
-     *         answered. */
+    /** @brief The reply twin of @ref self_heal_link_t::send_on . @p reply_to is a token @ref
+     * inbound_reply_to answered. */
     void send_to(std::uint64_t reply_to, std::span<const std::span<const std::byte>> iov) override;
 
-    /** @brief The retained twin of @ref send_on: a subscription push to the connection @p to
-     *         names, or for 0 to the connection now. */
+    /** @brief The retained twin of @ref self_heal_link_t::send_on . A subscription push to the
+     * connection @p to names, or for 0 to the connection now. */
     void send_to(std::uint64_t to, std::span<const std::span<const std::byte>> head,
                  const graph::value_t& value, const graph::delivery_lane_t& lane) override;
 
@@ -293,8 +293,8 @@ class self_heal_link_t final : public transport_t {
      * @brief Report each connection's departure as a session's (`transport_t`): the handle is
      *        that connection's @ref link_epoch. Fired by the driving thread after the socket
      *        left (a loss, or the last @ref release), with no lock of the engine held. Not by
-     *        @ref stop: the link's removal from the router, which comes first, takes every
-     *        connection's edges.
+     *        @ref self_heal_link_t::stop , as the link's removal from the router, which comes
+     * first, takes every connection's edges.
      */
     void set_session_down_notifier(session_down_fn_t fn, void* ctx) noexcept override;
 
