@@ -93,15 +93,15 @@ enum class selector_ref_state_t : std::uint8_t {
  *
  * **What an instance costs** (RAM, inside the object; nothing else is allocated):
  * - per ref: a producer handle (one pointer) and a 16-bit slot, packed with no padding, so
- *   10 B on LP64 and 6 B on ILP32, plus two bits of state;
+ *   18 B on LP64 and 10 B on ILP32 (a handle is two words since #3428), plus two bits of
+ *   state;
  * - per option: the borrowed name (one `std::string_view`, 16 B / 8 B) and one membership bit
  *   per ref, in the smallest unsigned word that holds @p kRefs bits (1, 2, 4 or 8 B);
  * - fixed: the graph pointer, the vertex handle and 6 bytes of counters and flags.
  *
- * The default `<8, 4>` is 176 B on LP64 and 100 B on ILP32 (rv32); `<64, 16>` is 1,064 B and
- * 680 B. The static_asserts after the class pin all four. A ref is not a @ref subscription_t, which
- * is a pointer and a full-width slot (16 B on LP64, padded): the selector keeps the producer's
- * handle and the slot as 16 bits and rebuilds the handle with
+ * The default `<8, 4>` is 248 B on LP64 and 136 B on ILP32 (rv32); `<64, 16>` is 1,584 B and
+ * 936 B. The static_asserts after the class pin all four. A ref is not a @ref subscription_t: the
+ * selector keeps the producer's handle and the slot as 16 bits and rebuilds the handle with
  * `%graph_t::subscription_at` for each toggle, which costs nothing. 16 bits are exact on
  * ILP32, where a vertex holds at most 65,536 slots; on LP64 @ref add refuses a slot past
  * 65,535 for good, with `INVALID_PATH`: the selector cannot spell that address.
@@ -568,9 +568,9 @@ class subscription_selector_t {
 };
 
 // The sizes the class notes state, pinned on both data models.
-static_assert(sizeof(void*) != 8 || sizeof(subscription_selector_t<>) == 176);
-static_assert(sizeof(void*) != 8 || sizeof(subscription_selector_t<64, 16>) == 1064);
-static_assert(sizeof(void*) != 4 || sizeof(subscription_selector_t<>) == 100);
-static_assert(sizeof(void*) != 4 || sizeof(subscription_selector_t<64, 16>) == 680);
+static_assert(sizeof(void*) != 8 || sizeof(subscription_selector_t<>) == 248);
+static_assert(sizeof(void*) != 8 || sizeof(subscription_selector_t<64, 16>) == 1584);
+static_assert(sizeof(void*) != 4 || sizeof(subscription_selector_t<>) == 136);
+static_assert(sizeof(void*) != 4 || sizeof(subscription_selector_t<64, 16>) == 936);
 
 }  // namespace tr::graph

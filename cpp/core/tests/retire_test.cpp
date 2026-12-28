@@ -935,6 +935,14 @@ void test_stale_handle_never_reaches_the_next_tenant() {
     check(holds_u8(g.read(*next), 0x22),
           "and still holds its own value: nothing through the old handle reached it");
     check(g.vertex_slot(*next).has_value(), "the new handle mints a slot");
+
+    // With a resolver installed the gate would judge the new tenant and deny an unknown caller:
+    // the subtree read refuses the old handle before it reaches the gate, so it answers
+    // NOT_FOUND and not PERMISSION_DENIED.
+    g.set_hook(&tr::graph::graph_hooks_t::subject_lookup, {caller_is_subject, nullptr});
+    const auto gated = g.read_subtree_folded(old, "mallory");
+    check(!gated.has_value() && gated.error() == status_t::NOT_FOUND,
+          "the subtree read answers NOT_FOUND before any gate judges the new tenant");
 }
 
 int main() {

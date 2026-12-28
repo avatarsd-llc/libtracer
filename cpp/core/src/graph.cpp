@@ -4449,21 +4449,18 @@ result_t<value_ref_t> graph_t::read_subtree_folded(vertex_handle_t vh, std::stri
         // visit. A waiting writer (#2846) latches it too, and answers the same BACKPRESSURE.
         // Under the walk hold no retire runs, so the root's registration is re-tested once
         // here, before its value is read (RFC-0009 §B.6.1); each child is read under the hold.
-        // One refusal, indexed: no hold or no room for the root's push is BACKPRESSURE, and a
-        // root that is no longer the handle's registration (#3428) is NOT_FOUND. The re-test
-        // reads atomics only, so it is harmless where the hold was refused.
-        bool refused = false;
-        const std::size_t refusal =
-            std::size_t{!lock} | (std::size_t{!reg.holds(root)} << 1U) |
-            (std::size_t{!stack.push_back(work_t{.v = root, .parent = 0})} << 2U);
-        if (refusal != 0) {
-            // Indexed by the three bits: the hold's refusal leads, then the re-test's.
-            constexpr status_t kRefused[] = {status_t::NOT_FOUND,    status_t::BACKPRESSURE,
-                                             status_t::NOT_FOUND,    status_t::BACKPRESSURE,
-                                             status_t::BACKPRESSURE, status_t::BACKPRESSURE,
-                                             status_t::NOT_FOUND,    status_t::BACKPRESSURE};
+        // One refusal, indexed, for the two tests that draw nothing: no hold is BACKPRESSURE,
+        // and a root that is no longer the handle's registration (#3428) is NOT_FOUND. The
+        // re-test reads atomics only, so it is harmless where the hold was refused.
+        if (const std::size_t refusal = std::size_t{!lock} | (std::size_t{!reg.holds(root)} << 1U);
+            refusal != 0) {
+            constexpr status_t kRefused[] = {status_t::NOT_FOUND, status_t::BACKPRESSURE,
+                                             status_t::NOT_FOUND, status_t::BACKPRESSURE};
             return std::unexpected(kRefused[refusal]);
         }
+        bool refused = false;
+        if (!stack.push_back(work_t{.v = root, .parent = 0}))
+            return std::unexpected(status_t::BACKPRESSURE);
         while (!stack.empty()) {
             const work_t w = stack.back();
             stack.pop_back();
