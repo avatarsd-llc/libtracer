@@ -41,10 +41,13 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <type_traits>
 #include <vector>
 
+#include "fwd_frame_builder.hpp"
 #include "libtracer/common/conn_spec.hpp"
 #include "libtracer/common/self_heal_link.hpp"
+#include "libtracer/core/byteorder.hpp"
 #include "libtracer/platform/wait.hpp"
 #include "libtracer/tcp/transport_tcp.hpp"
 #include "libtracer/tracer.hpp"
@@ -115,6 +118,9 @@ struct fake_sock_t final : tr::net::transport_t {
 
     /** @brief The remote hangup: fire the down-notifier (a protected base seam). */
     void die() { notify_down(); }
+    /** @brief A frame from the far side, delivered on the calling thread as a receive thread
+     *         would deliver it. */
+    void inject(std::span<const std::byte> frame) { rx_.deliver_borrowed(frame); }
     /** @brief The connection coming up: fire the link-state notifier with `up = true`
      *         (#2147). */
     void come_up() {
@@ -1396,6 +1402,226 @@ void test_subscription_is_delivered_after_a_heal() {
     if (conn >= 0) ::close(conn);
 }
 
+/** @brief The TLV @p type over @p body (a `pl` container when @p pl). */
+std::vector<std::byte> b_tlv(tr::wire::type_t type, std::span<const std::byte> body,
+                             bool pl = false) {
+    std::vector<std::byte> out;
+    tr::wire::emit_tlv(out, type, tr::wire::opt_t{.pl = pl}, body);
+    return out;
+}
+
+/** @brief `FWD{WRITE, dst=/<target>:subscribers[], src=/cli, SUBSCRIBER{/<sink>}}`: the far
+ *         side subscribes @p sink to @p target over the link. */
+std::vector<std::byte> b_subscribe(std::string_view target, std::string_view sink) {
+    constexpr std::string_view kField = "subscribers";
+    std::vector<std::byte> field =
+        b_tlv(tr::wire::type_t::NAME,
+              std::span(reinterpret_cast<const std::byte*>(kField.data()), kField.size()));
+    const std::byte element{1};
+    tr::testing::detail::append(field, b_tlv(tr::wire::type_t::VALUE, std::span(&element, 1)));
+    return tr::testing::b_fwd(
+        tr::graph::fwd_op_t::WRITE, tr::testing::b_path({target}), tr::testing::b_path({"cli"}),
+        b_tlv(tr::wire::type_t::FIELD, field, true),
+        b_tlv(tr::wire::type_t::SUBSCRIBER, tr::testing::b_path({sink}), true));
+}
+
+/** @brief `FWD{AWAIT, dst=/sink, src=/cli}` with a 10 s `await_timeout` hint. */
+std::vector<std::byte> b_await_sink() {
+    std::array<std::byte, 8> ten_s{};
+    tr::detail::store_le<std::uint64_t>(ten_s, 10'000'000'000ULL);
+    return tr::testing::b_fwd(tr::graph::fwd_op_t::AWAIT, tr::testing::b_path({"sink"}),
+                              tr::testing::b_path({"cli"}), {},
+                              b_tlv(tr::wire::type_t::VALUE, ten_s));
+}
+
+/**
+ * @brief What the far side made over one connection ends with its departure: a send with a
+ *        token read while it delivered is dropped and counted, and its deferred `AWAIT` and its
+ *        subscription are released; a send with no token goes to the connection now.
+ */
+void test_departed_connection_token_is_refused() {
+    std::printf("S5: what a connection made ends with its departure:\n");
+    dial_script_t script;  // outlives `net`: the engine's factory copy holds its address
+    graph_t node;
+    fwd_router_t router(node);
+    transport_vertex_t net(node, router);
+    declare_fake_engine_module(net, script);
+    const script_guard_t guard{script};
+    (void)node.register_vertex(path_t("/sink"), tr::graph::role_t::STORED_VALUE);
+    const std::byte frame[1] = {std::byte{0x00}};
+    std::vector<std::byte> record;
+    tr::wire::emit_tlv(record, tr::wire::type_t::VALUE, tr::wire::opt_t{}, frame);
+    (void)node.write(path_t("/sink"), tr::testing::make_value(record));  // a READ has a value
+    (void)node.write(path_t("/net/fake-client/conn"), fake_spec("a", /*backoff_ms=*/1));
+    check(net.acquire_link("net/fake-client/a").has_value(), "acquire_link takes the hold");
+    check(script.await_attempts(1), "the acquire kicked a dial");
+    script.script(true);
+    check(await_state(node, "/net/fake-client/a", link_state_t::UP), "connection 1 comes UP");
+    tr::net::transport_t* const link = tr::testing::link_of(net, "net/fake-client/a");
+    fake_sock_t* const first = script.built[0];
+
+    // The far side, over connection 1: a READ (its reply carries the connection's token), an
+    // AWAIT on /sink, and a subscription to /sink.
+    std::uint64_t token = 0;
+    first->on_send = [&] { token = link->inbound_reply_to(); };
+    first->inject(tr::testing::b_fwd(tr::graph::fwd_op_t::READ, tr::testing::b_path({"sink"}),
+                                     tr::testing::b_path({"cli"})));
+    first->inject(b_await_sink());
+    first->inject(b_subscribe("sink", "ui"));
+    first->on_send = nullptr;
+    check(token != 0, "a reply made while connection 1 delivers carries its token");
+    check(router.pending_awaits() == 1, "connection 1's AWAIT is pending");
+
+    // Connection 1 dies; the heal dials connection 2.
+    first->die();
+    check(script.await_attempts(2), "the loss re-dialled");
+    script.script(true);
+    check(await_state(node, "/net/fake-client/a", link_state_t::UP), "connection 2 is UP");
+    fake_sock_t* const second = script.built[1];
+    check(router.pending_awaits() == 0, "connection 1's departure released its AWAIT");
+
+    const std::size_t sent_before = second->sent.load();
+    const std::uint64_t drops_before = dropped_tx(net, "net/fake-client/a");
+    const std::span<const std::byte> one[1] = {frame};
+    link->send_on(token, one);
+    link->send_to(token, one);
+    check(node.write(path_t("/sink"), tr::testing::make_value(record)).has_value(),
+          "/sink is written after the redial");
+    check(second->sent.load() == sent_before,
+          "connection 1's edges, AWAIT and token ended with it");
+    check(dropped_tx(net, "net/fake-client/a") == drops_before + 2,
+          "the two sends with connection 1's token were dropped and counted");
+    link->send_on(0, one);
+    check(second->sent.load() == sent_before + 1, "a send with no token reaches connection 2");
+
+    check(net.release_link("net/fake-client/a").has_value(), "release_link drops the hold");
+    check(await_state(node, "/net/fake-client/a", link_state_t::DORMANT), "dormant again");
+    (void)net.sweep(0, 0);
+}
+
+/**
+ * @brief The deferred `AWAIT`s one connection parked are released when it departs, and the
+ *        per-link bound (`kMaxAwaitsPerLink`) is whole again for the connection after it.
+ */
+void test_departed_connection_returns_its_await_credit() {
+    std::printf("S5: a departed connection's AWAITs are released and their bound returned:\n");
+    constexpr std::size_t kCap = tr::graph::config_t::kMaxAwaitsPerLink;
+    dial_script_t script;  // outlives `net`: the engine's factory copy holds its address
+    graph_t node;
+    fwd_router_t router(node);
+    transport_vertex_t net(node, router);
+    declare_fake_engine_module(net, script);
+    const script_guard_t guard{script};
+    (void)node.register_vertex(path_t("/sink"), tr::graph::role_t::STORED_VALUE);
+    (void)node.write(path_t("/net/fake-client/conn"), fake_spec("a", /*backoff_ms=*/1));
+    check(net.acquire_link("net/fake-client/a").has_value(), "acquire_link takes the hold");
+    check(script.await_attempts(1), "the acquire kicked a dial");
+    script.script(true);
+    check(await_state(node, "/net/fake-client/a", link_state_t::UP), "connection 1 comes UP");
+
+    for (std::size_t i = 0; i <= kCap; ++i) script.built[0]->inject(b_await_sink());
+    check(router.pending_awaits() == kCap, "connection 1 parks AWAITs up to the bound, no more");
+
+    script.built[0]->die();
+    check(script.await_attempts(2), "the loss re-dialled");
+    script.script(true);
+    check(await_state(node, "/net/fake-client/a", link_state_t::UP), "connection 2 is UP");
+    check(router.pending_awaits() == 0, "connection 1's departure released all of its AWAITs");
+
+    for (std::size_t i = 0; i < kCap; ++i) script.built[1]->inject(b_await_sink());
+    check(router.pending_awaits() == kCap, "connection 2 parks a whole bound of its own");
+
+    check(net.release_link("net/fake-client/a").has_value(), "release_link drops the hold");
+    check(await_state(node, "/net/fake-client/a", link_state_t::DORMANT), "dormant again");
+    check(router.pending_awaits() == 0, "the release departs connection 2 and its AWAITs");
+    (void)net.sweep(0, 0);
+}
+
+/** @brief The session events the test's hook saw, and the charge an embedder would keep. */
+struct charge_ledger_t {
+    int admits = 0;
+    int releases = 0;
+    int ends = 0;
+    int charge = 0; /**< @brief ADMITs less RELEASEs, zeroed by an END. */
+
+    static bool hook(void* ctx, const tr::graph::session_event_t& e) {
+        auto* const l = static_cast<charge_ledger_t*>(ctx);
+        using kind_t = tr::graph::session_event_t::kind_t;
+        l->admits += static_cast<int>(e.kind == kind_t::ADMIT);
+        l->releases += static_cast<int>(e.kind == kind_t::RELEASE);
+        l->ends += static_cast<int>(e.kind == kind_t::END);
+        l->charge =
+            e.kind == kind_t::END
+                ? 0
+                : std::max(0, l->charge + (e.kind == kind_t::ADMIT) - (e.kind == kind_t::RELEASE));
+        return true;
+    }
+};
+
+/**
+ * @brief A connection's departure ends what was made in it and nothing else: the edge bound on
+ *        the link itself keeps its departure-index entry and its charge, so the link's removal
+ *        still evicts it, while the departed connection's subscription is evicted and its
+ *        charge alone goes back.
+ */
+void test_departure_keeps_the_links_own_edges() {
+    std::printf("S5: a connection's departure keeps the link's own edges indexed and charged:\n");
+    dial_script_t script;  // outlives `net`: the engine's factory copy holds its address
+    graph_t node;
+    fwd_router_t router(node);
+    transport_vertex_t net(node, router);
+    declare_fake_engine_module(net, script);
+    const script_guard_t guard{script};
+    charge_ledger_t ledger;
+    [&node, &ledger](const auto& hook) {
+        using hook_t = std::remove_cvref_t<decltype(hook)>;
+        if constexpr (requires { hook.fn; })
+            node.set_hook(&tr::graph::graph_hooks_t::session_admission,
+                          hook_t{&charge_ledger_t::hook, &ledger});
+    }(tr::graph::graph_hooks_t{}.session_admission);
+    (void)node.write(path_t("/net/fake-client/conn"), fake_spec("a", /*backoff_ms=*/1));
+    (void)node.register_vertex(path_t("/sensor"), tr::graph::role_t::STORED_VALUE);
+    (void)node.register_vertex(path_t("/sink"), tr::graph::role_t::STORED_VALUE);
+    const auto sensor = node.find(path_t::parse("/sensor")->key());
+    const auto sink = node.find(path_t::parse("/sink")->key());
+
+    check(router.subscribe_toward(path_t("/sensor"), path_t("/net/fake-client/a/display/val"))
+              .has_value(),
+          "an edge is bound on the link itself");
+    check(script.await_attempts(1), "the binding kicked a dial");
+    script.script(true);
+    check(await_state(node, "/net/fake-client/a", link_state_t::UP), "connection 1 comes UP");
+    const int charge_before = ledger.charge;
+    script.built[0]->inject(b_subscribe("sink", "ui"));
+    check(sink && node.has_subscribers(*sink), "the far side subscribes over connection 1");
+
+    script.built[0]->die();
+    check(script.await_attempts(2), "the loss re-dialled");
+    script.script(true);
+    check(await_state(node, "/net/fake-client/a", link_state_t::UP), "connection 2 is UP");
+    check(sink && !node.has_subscribers(*sink), "connection 1's subscription left with it");
+    check(sensor && node.has_subscribers(*sensor), "the link's own edge stays");
+    check(node.link_edge_candidates("net/fake-client/a") >= 1,
+          "and the link's departure index still names its vertex");
+    if constexpr (tr::graph::kSessionAdmission) {
+        check(ledger.ends == 0, "a connection's departure does not end the link's session");
+        check(ledger.charge == charge_before,
+              "only connection 1's charge went back; the link's own edge stays charged");
+    }
+
+    {
+        const std::lock_guard l(script.m);
+        script.auto_fail = true;
+        script.cv.notify_all();
+    }
+    check(node.write(path_t("/net/fake-client/conn"), tr::net::conn_remove("a")).has_value(),
+          "NAME{a} removes the connection");
+    check(sensor && !node.has_subscribers(*sensor), "the removal evicts the link's own edge");
+    if constexpr (tr::graph::kSessionAdmission)
+        check(ledger.ends >= 1, "and the link's departure ends its session");
+    node.collect();
+}
+
 using tr::testing::vector_bytes;
 
 /** @brief The whole published VALUE TLV at @p path — the bytes a peer's read serves. */
@@ -1917,6 +2143,9 @@ int main() {
     test_retiring_the_producer_releases_its_holds();
     test_builtin_tcp_kind_runs_through_the_engine();
     test_subscription_is_delivered_after_a_heal();
+    test_departed_connection_token_is_refused();
+    test_departed_connection_returns_its_await_credit();
+    test_departure_keeps_the_links_own_edges();
     test_conformance_vectors();
     test_socket_ref_outlives_engine();
     test_last_socket_hold_is_never_a_callback_send();
