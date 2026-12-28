@@ -158,6 +158,13 @@ class conn_spec_t {
         return *this;
     }
 
+    /** @brief Append an arbitrary VALUE u64 pair — see @ref text. */
+    conn_spec_t& u64(std::string_view key, std::uint64_t value) {
+        wire::emit_name(cfg_, key);
+        wire::emit_value_le(cfg_, value);
+        return *this;
+    }
+
     /** @brief Append a boolean pair — a VALUE u8 of 0 or 1 (`config_reader_t::flag`). */
     conn_spec_t& flag(std::string_view key, bool value) {
         return u8(key, static_cast<std::uint8_t>(value ? 1 : 0));
