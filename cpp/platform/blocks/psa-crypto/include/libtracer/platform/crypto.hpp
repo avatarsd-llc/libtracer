@@ -42,6 +42,8 @@
 
 #include <psa/crypto.h>
 
+#include "monocypher-ed25519.h"
+
 #if !defined(MBEDTLS_PSA_STATIC_KEY_SLOTS)
 #error "the PSA Noise backend needs MBEDTLS_PSA_STATIC_KEY_SLOTS: a key import must not allocate"
 #endif
@@ -88,6 +90,20 @@ struct psa_crypto_t {
                                 in.size(), reinterpret_cast<std::uint8_t*>(out.data()), out.size(),
                                 &len) == PSA_SUCCESS &&
                len == out.size();
+    }
+
+    /**
+     * @brief Ed25519 verify (RFC 8032) by the vendored Monocypher 4.0.2 (`vendor/monocypher/`):
+     *        mbedTLS has none. Call it through `noise::ed25519_verify`, which applies the shared
+     *        acceptance policy first (`libtracer/noise/ed25519.hpp`). Stack only, no allocation.
+     */
+    [[nodiscard]] static bool ed25519_verify(const key32_t& public_key,
+                                             std::span<const std::byte> message,
+                                             std::span<const std::byte, 64> signature) {
+        return crypto_ed25519_check(reinterpret_cast<const std::uint8_t*>(signature.data()),
+                                    reinterpret_cast<const std::uint8_t*>(public_key.data()),
+                                    reinterpret_cast<const std::uint8_t*>(message.data()),
+                                    message.size()) == 0;
     }
 
     /** @brief Noise HKDF as `PSA_ALG_HKDF(PSA_ALG_SHA_256)` with `salt = ck`, empty `info`. */

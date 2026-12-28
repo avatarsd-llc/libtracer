@@ -254,6 +254,14 @@ foreach(_libtracer_module TCP UDP HTTP WS CAN)
 endforeach()
 # noise: a decorator over any byte link, header-only, when LIBTRACER_NOISE_CRYPTO names a backend.
 add_subdirectory(${LIBTRACER_LINKS_DIR}/noise ${CMAKE_CURRENT_BINARY_DIR}/links_noise)
+# The CWT verifier policy module (#1995): header-only, outside core, when LIBTRACER_CWT_VERIFIER.
+# The option lives here, not in the module folder, so a build or a copy of the tree that leaves
+# the module out (a testbed image, a vendored archive) never needs cpp/policies.
+option(LIBTRACER_CWT_VERIFIER
+       "Build the CWT/COSE_Sign1 Ed25519 verifier policy module (needs a Noise crypto backend)" OFF)
+if(LIBTRACER_CWT_VERIFIER)
+    add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../policies/cwt ${CMAKE_CURRENT_BINARY_DIR}/policies_cwt)
+endif()
 get_property(LIBTRACER_LINK_TARGETS GLOBAL PROPERTY LIBTRACER_LINK_TARGETS)
 
 # The library around the modules: the in-process loopback link and, with the net plane, the
@@ -398,6 +406,11 @@ if(LIBTRACER_INSTALL)
                       ${LIBTRACER_PLATFORM_CRYPTO_DIR_psa}/../vendor/monocypher/monocypher-ed25519.h
                 DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/libtracer/monocypher)
     endif()
+    if(TARGET libtracer_cwt)
+        list(APPEND _libtracer_installed libtracer_cwt)
+        install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../policies/cwt/include/libtracer
+                DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+    endif()
     install(TARGETS ${_libtracer_installed}
         EXPORT libtracerTargets
         ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
@@ -531,6 +544,10 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR
                              ${CMAKE_CURRENT_BINARY_DIR}/platform_${_libtracer_module}_tests)
         endif()
     endforeach()
+    if(TARGET libtracer_cwt)
+        add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../policies/cwt/tests
+                         ${CMAKE_CURRENT_BINARY_DIR}/policies_cwt_tests)
+    endif()
     # The seam contract suite (#3253), run on the selected platform.
     add_subdirectory(${LIBTRACER_BLOCKS_DIR}/contract/tests ${CMAKE_CURRENT_BINARY_DIR}/seam_contract_tests)
     # The lwip-sockets block's suites and lwIP's Unix port's own (#3258), where linux runs on it.
