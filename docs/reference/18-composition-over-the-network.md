@@ -342,11 +342,8 @@ application passes to the node's one clock seam, `transport_vertex_t::sweep`
 ([#2304](https://github.com/avatarsd-llc/libtracer/issues/2304)). An application that never
 calls the seam gets a retry on the link's next op or acquire, and none otherwise. No op waits
 on either key. Elsewhere — provided links, LISTEN links, bus kinds — the value is still set by
-the caller. Of the connection-config keys,
-`keepalive` is accepted and ignored
-([13](13-network-formation.md), [connection-config module page](../modules/connection-config.md)).
-So the recovery *semantics* above are specified and the *automation* of them is partly not yet
-true.
+the caller. So the recovery *semantics* above are specified and the *automation* of them is
+partly not yet true.
 ```
 
 ### Late join

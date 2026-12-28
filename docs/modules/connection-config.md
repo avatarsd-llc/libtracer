@@ -61,7 +61,7 @@ rules from the shared reader apply to every key on this page:
 - **A wrong-typed value is ignored** as though the key were absent; so is a `VALUE`
   payload whose size is not exactly the width this table gives (an empty payload
   being that rule's trivial case). A u16 `port` sent as four bytes reads as absent
-  rather than silently dropping its high bytes, and a u32 `keepalive` sent as two
+  rather than silently dropping its high bytes, and a u32 `max_frame` sent as two
   reads as absent rather than zero-extending (#928).
 - **A repeated key resolves to its last well-formed occurrence.**
 - **A child that is not a `NAME` where a key belongs stops the walk.** Every key
@@ -157,15 +157,6 @@ factory receives the parsed record alongside the raw config TLV.
 
 <!-- config-keys:end -->
 
-### `keepalive` — accepted, ignored
-
-A `keepalive` pair (`VALUE` u32, ms) is **accepted**, so a config that spells it parses
-and creates, and `conn_spec_t::keepalive_ms` emits it. Nothing reads it: it is an unknown
-pair to the universal parse, dropped like any other ([#1666](https://github.com/avatarsd-llc/libtracer/issues/1666)), and no
-`conn_settings_t` field stores it. UDP is connectionless, TCP has its own, WS handles
-PING/PONG at the protocol layer — a kind that ever needs a keepalive knob parses it from
-its own config, like any kind-private key.
-
 ### Refusals the endpoint owns, not a key
 
 One creation refusal is not any single key's: it is a property of the SPEC *as a
@@ -232,7 +223,7 @@ true](#how-this-page-is-kept-true).
 
 Of the six transport factories in this tree, `can` is the only one that ignores
 `conn_settings_t` outright — its lambda takes the record as an unnamed parameter — so
-`addr`, `port`, `keepalive` and `max_frame` do nothing on a `can` connection. (`kind`
+`addr`, `port` and `max_frame` do nothing on a `can` connection. (`kind`
 still matters — it is consumed by the connection vertex itself, to select this factory
 and to cross-check the module the SPEC was written to. A bus has no dial/listen
 asymmetry, so `can` is ONE module for both roles.)
@@ -412,8 +403,6 @@ out of the raw config TLV it already receives, and in a block on this page. Not 
   connection comes up looking healthy.
 - **`can` ignores the universal keys.** Setting `port` or `max_frame` on a `can`
   connection changes nothing; its identity is `ifname` + `node`.
-- **`keepalive` is accepted and ignored.** It is not stored anywhere (#1666); no
-  transport in the tree reads it.
 - **`connect_timeout` is kept, and nothing on the send path waits on it.** It parses and
   lands in `conn_settings_t` (RFC-0014 Amendment 5);
   [#2304](https://github.com/avatarsd-llc/libtracer/issues/2304) makes it the `:settings`
@@ -478,6 +467,9 @@ tools/check_config_keys.py --list     # the derived inventory, one key per line
 - The `keepalive` pair used to be stored in `conn_settings_t::keepalive_ms`, a field with no
   consumer that every transport vertex carried; that field is gone
   ([#1666](https://github.com/avatarsd-llc/libtracer/issues/1666), delete the keepalive field).
+  The key itself was then accepted and ignored until it went too, with
+  `conn_spec_t::keepalive_ms` ([#3485](https://github.com/avatarsd-llc/libtracer/issues/3485),
+  delete the ignored keepalive key); it is now an unknown key like any other.
 - Before S7 retired the `/net:children[]` creation door, an absent `kind` meant "resolve the module
   from the staging", so the missing-`kind` refusal read as "no staging matched".
 - Through v0.16 the keys `ca`, `cert` and `key` carried filesystem paths straight from the SPEC.
