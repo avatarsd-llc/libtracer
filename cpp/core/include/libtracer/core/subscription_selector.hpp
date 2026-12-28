@@ -93,15 +93,15 @@ enum class selector_ref_state_t : std::uint8_t {
  *
  * **What an instance costs** (RAM, inside the object; nothing else is allocated):
  * - per ref: a producer handle (one pointer) and a 16-bit slot, packed with no padding, so
- *   10 B on LP64 and 6 B on ILP32, plus two bits of state;
+ *   18 B on LP64 and 10 B on ILP32 (a handle is two words since #3428), plus two bits of
+ *   state;
  * - per option: the borrowed name (one `std::string_view`, 16 B / 8 B) and one membership bit
  *   per ref, in the smallest unsigned word that holds @p kRefs bits (1, 2, 4 or 8 B);
  * - fixed: the graph pointer, the vertex handle and 6 bytes of counters and flags.
  *
- * The default `<8, 4>` is 176 B on LP64 and 100 B on ILP32 (rv32); `<64, 16>` is 1,064 B and
- * 680 B. The static_asserts after the class pin all four. A ref is not a @ref subscription_t, which
- * is a pointer and a full-width slot (16 B on LP64, padded): the selector keeps the producer's
- * handle and the slot as 16 bits and rebuilds the handle with
+ * The default `<8, 4>` is 248 B on LP64 and 136 B on ILP32 (rv32); `<64, 16>` is 1,584 B and
+ * 936 B. The static_asserts after the class pin all four. A ref is not a `subscription_t`; the
+ * selector keeps the producer's handle and the slot as 16 bits and rebuilds the handle with
  * `%graph_t::subscription_at` for each toggle, which costs nothing. 16 bits are exact on
  * ILP32, where a vertex holds at most 65,536 slots; on LP64 @ref add refuses a slot past
  * 65,535 for good, with `INVALID_PATH`: the selector cannot spell that address.
@@ -235,7 +235,10 @@ class subscription_selector_t {
         if ((o == n_options_ && n_options_ == kOptions) || (r == n_refs_ && n_refs_ == kRefs))
             return std::unexpected(status_t::BACKPRESSURE);
         if (o == n_options_) names_[n_options_++] = option;
-        if (r == n_refs_) refs_[n_refs_++] = *key;
+        // Written for a matched ref too: one listed before its producer's retire matches a
+        // subscribe into the same slot of the next registration, and keeps that one's handle.
+        refs_[r] = *key;
+        n_refs_ += r == n_refs_ ? 1u : 0u;
         inert_ = with(inert_, r, false);
         live_ = with(live_, r, !*suspended);
         members_[o] = with(members_[o], r, true);
@@ -332,8 +335,13 @@ class subscription_selector_t {
     struct ref_t {
         handle_bytes_t producer; /**< @brief The producer's handle, as bytes. */
         std::uint16_t slot;      /**< @brief The `:subscribers[N]` slot. */
-        /** @brief Two refs are equal iff they name the same address. */
-        friend bool operator==(const ref_t&, const ref_t&) = default;
+        /** @brief Two refs are equal iff they name the same address: the same producer vertex,
+         *         whichever registration each ref's handle was taken under (#3428), and the same
+         *         slot. */
+        friend bool operator==(const ref_t& a, const ref_t& b) noexcept {
+            return a.slot == b.slot && same_vertex(std::bit_cast<vertex_handle_t>(a.producer),
+                                                   std::bit_cast<vertex_handle_t>(b.producer));
+        }
     };
     static_assert(std::is_trivially_copyable_v<vertex_handle_t>);
     static_assert(sizeof(ref_t) == sizeof(vertex_handle_t) + 2, "a ref packs with no padding");
@@ -567,10 +575,12 @@ class subscription_selector_t {
     bool attached_ = false;         /**< @brief Whether `vertex_` holds a vertex. */
 };
 
-// The sizes the class notes state, pinned on both data models.
-static_assert(sizeof(void*) != 8 || sizeof(subscription_selector_t<>) == 176);
-static_assert(sizeof(void*) != 8 || sizeof(subscription_selector_t<64, 16>) == 1064);
-static_assert(sizeof(void*) != 4 || sizeof(subscription_selector_t<>) == 100);
-static_assert(sizeof(void*) != 4 || sizeof(subscription_selector_t<64, 16>) == 680);
+// The sizes the class notes state, pinned on both data models. #3428 handle generation: each
+// ref keeps a two-word producer handle, so <8, 4> moved 176 -> 248 B (LP64) and 100 -> 136 B
+// (ILP32), <64, 16> 1,064 -> 1,584 B and 680 -> 936 B (maintainer decision 2026-12-28, #3428).
+static_assert(sizeof(void*) != 8 || sizeof(subscription_selector_t<>) == 248);
+static_assert(sizeof(void*) != 8 || sizeof(subscription_selector_t<64, 16>) == 1584);
+static_assert(sizeof(void*) != 4 || sizeof(subscription_selector_t<>) == 136);
+static_assert(sizeof(void*) != 4 || sizeof(subscription_selector_t<64, 16>) == 936);
 
 }  // namespace tr::graph

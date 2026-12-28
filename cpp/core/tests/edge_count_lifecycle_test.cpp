@@ -36,6 +36,7 @@
  * The iteration count of (4) defaults to @ref kIterations; a first argument overrides it.
  */
 
+#include <array>
 #include <atomic>
 #include <bit>
 #include <cstddef>
@@ -80,7 +81,9 @@ int held(const graph_t& g, const path_t& p) {
 }
 
 /** @brief The raw vertex behind @p h, for the published-edge and ancestor counts. */
-tr::graph::vertex_t& raw(vertex_handle_t h) { return *std::bit_cast<tr::graph::vertex_t*>(h); }
+tr::graph::vertex_t& raw(vertex_handle_t h) {
+    return *std::bit_cast<std::array<tr::graph::vertex_t*, 2>>(h)[0];
+}
 
 /**
  * @brief The member `vertex_t::retire_gen_`, named through an explicit instantiation, which the
@@ -161,10 +164,11 @@ void test_count_follows_edges() {
     check(g.retire(v).has_value() && agree(g, v, kid, 0), "retire: all three read 0");
     check(!g.unsubscribe(subs[1]).has_value() && agree(g, v, kid, 0),
           "a clear through a handle from before the retire changes nothing");
-    check(g.try_register_vertex(path_t("/c/a"), role_t::STORED_VALUE).has_value() &&
-              agree(g, v, kid, 0),
-          "the re-registration starts with no edges");
-    check(g.subscribe(path_t("/c/a"), sink, nullptr).has_value() && agree(g, v, kid, 1),
+    // The re-registration's own handle: the one from before the retire names nothing (#3428).
+    const auto w = g.try_register_vertex(path_t("/c/a"), role_t::STORED_VALUE);
+    check(w.has_value() && agree(g, *w, kid, 0), "the re-registration starts with no edges");
+    check(w.has_value() && g.subscribe(path_t("/c/a"), sink, nullptr).has_value() &&
+              agree(g, *w, kid, 1),
           "a new admit counts exactly one");
 }
 
@@ -182,14 +186,17 @@ void test_retired_vertex_takes_no_edge() {
     check(!stale && stale.error() == tr::graph::status_t::NOT_FOUND,
           "an append through the retired vertex's handle answers NOT_FOUND");
     check(g.own_subs(v) == 0 && published(v) == 0, "... and the retired vertex holds no edge");
-    check(g.try_register_vertex(path_t("/c/b"), role_t::STORED_VALUE).has_value(), "re-register");
-    check(g.own_subs(v) == 0 && published(v) == 0, "the re-registration starts with no edges");
-    (void)g.write(v, byte_value(1));
+    const auto again = g.try_register_vertex(path_t("/c/b"), role_t::STORED_VALUE);
+    check(again.has_value(), "re-register");
+    if (!again.has_value()) return;
+    const vertex_handle_t w = *again;  // the new registration's handle (#3428)
+    check(g.own_subs(w) == 0 && published(w) == 0, "the re-registration starts with no edges");
+    (void)g.write(w, byte_value(1));
     check(held(g, path_t("/c/t")) == -1, "... and a write to it reaches no target");
 
-    check(g.write(v, field, record).has_value() && g.own_subs(v) == 1 && published(v) == 1,
+    check(g.write(w, field, record).has_value() && g.own_subs(w) == 1 && published(w) == 1,
           "an append after the re-registration lands");
-    (void)g.write(v, byte_value(2));
+    (void)g.write(w, byte_value(2));
     check(held(g, path_t("/c/t")) == 2, "... and delivers");
 }
 
@@ -209,7 +216,8 @@ std::expected<void, tr::wire::err_t> reregister_once(void* ctx, std::string_view
     ++r->calls;
     if (r->armed) {
         r->armed = false;
-        (void)r->g->retire(r->v);
+        // The registration current now: a handle from an earlier one retires nothing (#3428).
+        if (const auto cur = r->g->find(path_t(r->path).key())) (void)r->g->retire(*cur);
         (void)r->g->try_register_vertex(path_t(r->path), role_t::STORED_VALUE);
     }
     return tr::testing::subject_into(out, caller);
@@ -235,13 +243,16 @@ void test_decision_does_not_cross_a_retire() {
         seam.calls == 2 && g.retire_generation(v) == generation + 1 && g.find(path_t("/c/d").key()),
         "... the seam ran twice (READ on /c/d, then WRITE on the target /c/u), and /c/d is "
         "registered again, one generation on");
-    check(g.own_subs(v) == 0 && published(v) == 0, "... and the new registration has no edges");
-    (void)g.write(v, byte_value(1));
+    const auto next = g.find(path_t("/c/d").key());  // the new registration's handle (#3428)
+    if (!next.has_value()) return;
+    const vertex_handle_t w = *next;
+    check(g.own_subs(w) == 0 && published(w) == 0, "... and the new registration has no edges");
+    (void)g.write(w, byte_value(1));
     check(held(g, path_t("/c/u")) == -1, "... and a write to it reaches no target");
 
-    check(g.write(v, field, record, "peer").has_value() && g.own_subs(v) == 1 && published(v) == 1,
+    check(g.write(w, field, record, "peer").has_value() && g.own_subs(w) == 1 && published(w) == 1,
           "an append decided against the new registration lands");
-    (void)g.write(v, byte_value(2));
+    (void)g.write(w, byte_value(2));
     check(held(g, path_t("/c/u")) == 2, "... and delivers");
     g.set_hook(&tr::graph::graph_hooks_t::subject_lookup, {nullptr, nullptr});
 }
@@ -266,18 +277,24 @@ void test_slot_write_does_not_cross_a_retire() {
     const auto cleared = g.write(v, at0, clear, "peer");
     check(!cleared && cleared.error() == tr::graph::status_t::NOT_FOUND,
           "a [N] clear held while the vertex is retired and registered again answers NOT_FOUND");
-    check(g.own_subs(v) == 0 && published(v) == 0, "... and the new registration has no edges");
+    // Each registration's own handle (#3428): the one from before a retire names nothing.
+    const auto second = g.find(path_t("/c/s").key());
+    if (!second.has_value()) return;
+    check(g.own_subs(*second) == 0 && published(*second) == 0,
+          "... and the new registration has no edges");
 
-    check(g.write(v, append, record, "peer").has_value() && g.own_subs(v) == 1,
+    check(g.write(*second, append, record, "peer").has_value() && g.own_subs(*second) == 1,
           "the peer subscribes into slot 0 of the new registration");
     seam.armed = true;
-    const auto replaced = g.write(v, at0, record, "peer");
+    const auto replaced = g.write(*second, at0, record, "peer");
     check(!replaced && replaced.error() == tr::graph::status_t::NOT_FOUND,
           "a [N] replace held while the vertex is retired and registered again answers NOT_FOUND");
-    check(seam.calls >= 2 && g.own_subs(v) == 0 && published(v) == 0,
+    const auto third = g.find(path_t("/c/s").key());
+    if (!third.has_value()) return;
+    check(seam.calls >= 2 && g.own_subs(*third) == 0 && published(*third) == 0,
           "... and the registration after it has no edges");
 
-    check(g.write(v, at0, clear).has_value(),
+    check(g.write(*third, at0, clear).has_value(),
           "a [N] clear of an empty slot on a live registration answers OK");
     g.set_hook(&tr::graph::graph_hooks_t::subject_lookup, {nullptr, nullptr});
 }
@@ -295,7 +312,9 @@ void test_saturated_generation_takes_no_edge() {
     const auto ceiling = g.subscribe(path_t("/c/s"), sink, nullptr);
     check(!ceiling && ceiling.error() == tr::graph::status_t::NOT_FOUND,
           "an admit at the ceiling generation answers NOT_FOUND");
-    check(g.own_subs(v) == 1 && published(v) == 1, "... and the count and the edges are unchanged");
+    // Read off the vertex: the handle was minted below the ceiling, so it names nothing now.
+    check(raw(v).own_subs() == 1 && published(v) == 1,
+          "... and the count and the edges are unchanged");
 }
 
 /** @brief (4) Admit and clear on one thread, retire and re-register on another. */
@@ -332,19 +351,24 @@ void test_concurrent_lifecycle(long iterations) {
         for (const subscription_t& s : live) (void)g.unsubscribe(s);
         admitter_done.store(true, std::memory_order_release);
     });
+    vertex_handle_t cur = v;  // the registration the retirer retires next (#3428)
+    vertex_handle_t cur_kid = kid;
     std::thread retirer([&] {
         arrive();
         for (long i = 0; i < iterations || !admitter_done.load(std::memory_order_acquire); ++i) {
-            if (g.retire(v)) {
+            if (g.retire(cur)) {
                 // Only this thread registers /c/h, so it stays retired until the end of the turn:
                 // looked at twice, once at once and once after the other thread had a chance.
+                // Read off the vertex: the handle names a retired registration now.
                 ++retired_states;
-                held += g.own_subs(v) != 0 || published(v) != 0;
+                held += raw(cur).own_subs() != 0 || published(cur) != 0;
                 std::this_thread::yield();
-                held += g.own_subs(v) != 0 || published(v) != 0;
+                held += raw(cur).own_subs() != 0 || published(cur) != 0;
             }
-            (void)g.try_register_vertex(path_t("/c/h"), role_t::STORED_VALUE);
-            (void)g.try_register_vertex(path_t("/c/h/k"), role_t::STORED_VALUE);
+            if (const auto h = g.try_register_vertex(path_t("/c/h"), role_t::STORED_VALUE))
+                cur = *h;
+            if (const auto h = g.try_register_vertex(path_t("/c/h/k"), role_t::STORED_VALUE))
+                cur_kid = *h;
             std::this_thread::yield();  // a registered window, so admissions land too
         }
     });
@@ -355,7 +379,8 @@ void test_concurrent_lifecycle(long iterations) {
                 retired_states);
     check(landed > 0 && retired_states > 0, "both threads made progress");
     check(held == 0, "every retired state held no edge and a zero count");
-    check(agree(g, v, kid, 0), "afterwards the count, the edges and the descendant all read 0");
+    check(agree(g, cur, cur_kid, 0),
+          "afterwards the count, the edges and the descendant all read 0");
 }
 
 }  // namespace
