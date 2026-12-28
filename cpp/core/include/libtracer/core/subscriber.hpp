@@ -613,7 +613,7 @@ struct subscriber_t {
      *
      * The admission copies it into the published entry (@ref pub_edge_t::generation), which is
      * where every check reads it. HOT, beside @ref policy: it rides the tail padding on a
-     * 64-bit target (+0 B) and costs 4 B on ILP32 (ruling 413 on #3429).
+     * 64-bit target (+0 B) and costs 4 B on ILP32 (maintainer decision 2026-12-27, #3429).
      *
      * The graph's counter is 32 bits and skips 0, so after 2^32 admissions a value comes round
      * again: a handle kept across that many admissions could name a later edge in its own slot
