@@ -557,7 +557,9 @@ that breaks one of them is a finding; cite the rule.
 
 **Before you push**, run what your diff can break:
 
-1. `clang-format-18 -i` on every C/C++ file you touched.
+1. `clang-format-18 -i` on every C/C++ file you touched, then `tools/precheck.sh`:
+   every lint gate CI runs that needs no build, against your diff, in about 20 s.
+   Run it again after a rebase: a gate that landed on main meanwhile fails there first.
 2. `python3 tools/check_doc_citations.py`; if a symbol you renamed or removed is cited, re-point the citation at what the sentence now describes.
 3. Build and `ctest` the core if you touched `cpp/core/`.
 4. The conformance suite if you touched the wire codec or `conformance/`.
