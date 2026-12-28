@@ -234,18 +234,6 @@ struct subscriber_remote_t {
      */
     link_pair_t link{};
     /**
-     * @brief The entry's generation, the second half of its `(slot, generation)` identity
-     *        (RFC-0030 §9.7): minted from the graph's counter when the edge is admitted, never
-     *        0, and never written after.
-     *
-     * An append answers it with the slot, and a `:subscribers[N]` address that carries a
-     * generation names this entry only while the two match, so an address held across a clear
-     * cannot reach an edge that reused the slot. An edge with no cold half has no generation
-     * and answers 0. It rides the padding after @ref link on a 64-bit target (+0 B) and costs
-     * 4 B on ILP32.
-     */
-    std::uint32_t generation = 0;
-    /**
      * @brief The consumer's accumulated return route (a complete PATH TLV's bytes — the FWD
      *        `src` the subscribe arrived with).
      *
@@ -387,10 +375,6 @@ class remote_ptr_t {
 
     /** @brief The shared record, read-only; null when this edge carries no cold half. */
     [[nodiscard]] const subscriber_remote_t* get() const noexcept { return p_; }
-    /** @brief The record's entry generation (RFC-0030 §9.7), 0 with no record. */
-    [[nodiscard]] std::uint32_t generation() const noexcept {
-        return p_ != nullptr ? p_->generation : 0u;
-    }
     /** @brief Member access on the shared record (read-only). */
     [[nodiscard]] const subscriber_remote_t* operator->() const noexcept { return p_; }
     /** @brief True iff this handle names a record. */
@@ -501,11 +485,6 @@ class target_key_t {
     /** @brief Null test. */
     [[nodiscard]] friend bool operator==(const target_key_t& h, std::nullptr_t) noexcept {
         return h.p_ == nullptr;
-    }
-    /** @brief Do @p a and @p b share one key record? An identity test, not a spelling
-     *         compare: two keys made from the same bytes are different records. */
-    [[nodiscard]] friend bool same_record(const target_key_t& a, const target_key_t& b) noexcept {
-        return a.p_ == b.p_;
     }
 
    private:
@@ -627,6 +606,20 @@ struct subscriber_t {
      *         under the same lock hold that appends the slot, and it rides free in the
      *         record's tail padding. */
     delivery_policy_t policy{};
+    /**
+     * @brief The entry's generation, the second half of its `(slot, generation)` identity
+     *        (RFC-0030 §9.7, #3429): minted from the graph's counter when the edge is admitted,
+     *        for every edge, an owner's local one included, never 0, and never written after.
+     *
+     * The admission copies it into the published entry (@ref pub_edge_t::generation), which is
+     * where every check reads it. HOT, beside @ref policy: it rides the tail padding on a
+     * 64-bit target (+0 B) and costs 4 B on ILP32 (maintainer decision 2026-12-27, #3429).
+     *
+     * The graph's counter is 32 bits and skips 0, so after 2^32 admissions a value comes round
+     * again: a handle kept across that many admissions could name a later edge in its own slot
+     * that drew the same value. That is the bound a 4 B identity buys.
+     */
+    std::uint32_t generation = 0;
 
     /** @brief A blank edge (a door's scratch record). */
     subscriber_t() = default;
@@ -690,7 +683,8 @@ struct subscriber_t {
  * riding the record's own block: 104 -> 88 B plus the caller. A member that does not fit the
  * remaining 5 B of tail padding costs 8 — that is the growth this pin is here to price. #1932
  * (subscriber entry identity) put the entry's generation in the padding after `link`: +0 B on
- * LP64, 52 -> 56 B on ILP32.
+ * LP64, 52 -> 56 B on ILP32. #3429 moved it to the hot record, so every edge has one: back to
+ * 52 B on ILP32, and `subscriber_t` stays 80 B on LP64 (the generation rides its tail padding).
  */
 static_assert(sizeof(void*) != 8 || sizeof(subscriber_t) == 80,
               "the door's edge record is 80 B — see #380 §3; move new members to the cold half");
@@ -701,9 +695,9 @@ static_assert(sizeof(void*) != 8 || alignof(subscriber_remote_t) == 8,
               "the COLD edge half is 8-aligned; it is refcount-owned off to the side, so its "
               "address is stable across a slot-vector reallocation");
 static_assert(
-    sizeof(void*) != 4 || sizeof(subscriber_remote_t) == 56,
-    "the COLD edge half is 56 B on ILP32 plus its caller bytes (#2737, #1932) — price any "
-    "growth against the per-edge RAM");
+    sizeof(void*) != 4 || sizeof(subscriber_remote_t) == 52,
+    "the COLD edge half is 52 B on ILP32 plus its caller bytes (#2737; #3429 moved the entry "
+    "generation to the hot record) — price any growth against the per-edge RAM");
 static_assert(sizeof(void*) != 8 || sizeof(remote_ptr_t) == 8,
               "the cold-half handle is ONE pointer — a wider one (a std::shared_ptr) is paid "
               "for out of pub_edge_t, on the delivery path");
@@ -770,9 +764,6 @@ struct edge_view_t {
         const subscriber_remote_t* r = remote.get();
         return r != nullptr ? r->caller() : std::string_view{};
     }
-    /** @brief The entry's generation (`subscriber_remote_t::generation`, RFC-0030 §9.7), 0 for
-     *         an edge with no cold half. */
-    [[nodiscard]] std::uint32_t generation() const noexcept { return remote.generation(); }
     /**
      * @brief Does this edge have a REMOTE-delivery leg — i.e. a stored return route?
      *
@@ -911,8 +902,8 @@ class edge_snapshot_t {
  * skipped entry per write for each suspended edge (the load-and-skip the loop already does).
  * That is why the entry names its slot: the flip finds its entry by @ref slot (entries are in
  * slot order). The index and @ref cleared ride the padding after `active` (32 bits on LP64, 16 on
- * ILP32, see @ref slot_index_t), so the entry's width — the copy loop's bandwidth, 56 B and
- * 32 B — and the loop's own loads are unchanged on both.
+ * ILP32, see @ref slot_index_t). The entry generation (#3429) takes one more word: 64 B on LP64
+ * and 36 B on ILP32, the copy loop's own loads unchanged.
  */
 struct pub_edge_t {
     /**
@@ -955,12 +946,18 @@ struct pub_edge_t {
     /** @brief The slot index this entry mirrors (#1533). Written before publish, never after;
      *         read only by the liveness flip, under the stripe lock. */
     slot_index_t slot = 0;
+    /** @brief The entry's generation (@ref subscriber_t::generation, #3429): the one identity
+     *         every guarded slot verb (an unsubscribe, a `:subscribers[N]` clear or replace, a
+     *         suspend) compares under the stripe lock. Written before publish, never after. */
+    std::uint32_t generation = 0;
 };
 
-static_assert(sizeof(void*) != 8 || sizeof(pub_edge_t) == 56,
-              "a published entry is 56 B on LP64 — the slot index rides the liveness padding");
-static_assert(sizeof(void*) != 4 || sizeof(pub_edge_t) == 32,
-              "a published entry is 32 B on ILP32 — the slot index rides the liveness padding");
+static_assert(sizeof(void*) != 8 || sizeof(pub_edge_t) == 64,
+              "a published entry is 64 B on LP64 — the slot index rides the liveness padding, "
+              "and the entry generation (#3429) takes the next word");
+static_assert(sizeof(void*) != 4 || sizeof(pub_edge_t) == 36,
+              "a published entry is 36 B on ILP32 — the slot index rides the liveness padding, "
+              "and the entry generation (#3429) takes the next word");
 
 /**
  * @brief A vertex's published, immutable-after-publish edge array (#635) — what

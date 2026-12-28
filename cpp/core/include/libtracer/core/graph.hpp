@@ -168,14 +168,28 @@ inline void pass_quiescent_state() noexcept {
 }
 
 /**
+ * @brief A `:subscribers[]` entry's identity, the result of an append (RFC-0030 §9.7): its slot
+ *        and its generation. On the wire it is one `VALUE` of 8 bytes, the `u32` slot then the
+ *        `u32` generation, little-endian. Every admitted edge has a generation, an owner's
+ *        local one included (#3429); 0 names no entry.
+ */
+struct subscriber_entry_t {
+    std::uint32_t slot = 0;       /**< @brief The `:subscribers[N]` slot index. */
+    std::uint32_t generation = 0; /**< @brief The entry's generation, never reused in its slot. */
+};
+
+/**
  * @brief An opaque handle to ONE in-process subscription — the token @ref graph_t::unsubscribe
  *        removes it by (ADR-0049 host-SDK sugar for the wire `:subscribers[N]` clear).
  *
  * Returned by the callback-form @ref graph_t::subscribe overloads, and by
  * @ref graph_t::subscription_at for any slot (#2024). It names a producer vertex and
- * one of that vertex's `:subscribers[]` slots; the vertex is pinned for the graph's lifetime
- * (ADR-0057 — vertices are never freed), so the handle stays valid until it is unsubscribed.
- * Trivially copyable and pointer-sized-plus-index — pass it by value.
+ * one entry of that vertex's `:subscribers[]`, by its slot and the entry's generation (#3429);
+ * the vertex is pinned for the graph's lifetime (ADR-0057 — vertices are never freed). The
+ * generation makes it name that edge alone: once it is unsubscribed the slot may be reused by a
+ * later subscribe, and the handle then names nothing, so a second or stale unsubscribe answers
+ * `NOT_FOUND` and leaves the new edge installed. Trivially copyable, a pointer and two words —
+ * pass it by value.
  *
  * Opaque the same way @ref vertex_handle_t is, and for the same reason (ADR-0056): the pair it
  * carries is `graph_t`'s state, not the caller's. `graph_t` is the sole `friend` — the only code
@@ -184,9 +198,10 @@ inline void pass_quiescent_state() noexcept {
  * valid under the graph's locks) nor forge a handle from an arbitrary pointer and index and hand
  * it to @ref graph_t::unsubscribe (@ref graph_t::subscription_at pairs only a vertex handle the
  * graph issued with a slot number). A default-constructed handle names no subscription and
- * unsubscribes to a `NOT_FOUND` no-op, as does one naming a slot that holds no edge. A caller
- * observes a handle through @ref operator== and through @ref graph_t::subscription_address,
- * which reads back the wire address the pair stands for (`<producer>:subscribers[N]`).
+ * unsubscribes to a `NOT_FOUND` no-op, as does one naming a slot that holds no edge or another
+ * edge. A caller observes a handle through @ref operator==, through @ref entry (the slot and
+ * generation an append answers on the wire) and through @ref graph_t::subscription_address,
+ * which reads back the wire address it stands for (`<producer>:subscribers[N]`).
  *
  * @section subscription_reclamation The reclamation guarantee this handle carries (ADR-0080)
  *
@@ -217,32 +232,27 @@ class subscription_t {
     /** @brief A handle naming no subscription — @ref graph_t::unsubscribe answers `NOT_FOUND`. */
     subscription_t() = default;
 
-    /** @brief Two handles compare equal iff they name the same slot on the same producer vertex.
-     *         (`!=` is synthesized.) */
+    /** @brief Two handles compare equal iff they name the same entry on the same producer
+     *         vertex. (`!=` is synthesized.) */
     [[nodiscard]] friend bool operator==(const subscription_t& a,
                                          const subscription_t& b) noexcept {
-        return a.vertex_ == b.vertex_ && a.slot_ == b.slot_;
+        return a.vertex_ == b.vertex_ && a.entry_.slot == b.entry_.slot &&
+               a.entry_.generation == b.entry_.generation;
     }
+    /** @brief The entry this handle names: its `:subscribers[N]` slot and its generation, never
+     *         0 for an admitted edge (#3429). */
+    [[nodiscard]] subscriber_entry_t entry() const noexcept { return entry_; }
 
    private:
-    friend class graph_t;  // sole constructor + the only code that reads the pair back.
-    subscription_t(vertex_t* vertex, std::size_t slot) noexcept : vertex_(vertex), slot_(slot) {}
+    friend class graph_t;  // sole constructor + the only code that reads the producer back.
+    subscription_t(vertex_t* vertex, subscriber_entry_t entry) noexcept
+        : vertex_(vertex), entry_(entry) {}
     vertex_t* vertex_ = nullptr; /**< @brief The producer vertex the edge lives on. */
-    std::size_t slot_ = 0;       /**< @brief The `:subscribers[]` slot index. */
+    subscriber_entry_t entry_{}; /**< @brief The entry: its slot and generation (#3429). */
 };
 
 // Pass-by-value, as the doc comment above promises: privatizing the pair costs no wrapper.
 static_assert(std::is_trivially_copyable_v<subscription_t>);
-
-/**
- * @brief A `:subscribers[]` entry's identity, the result of an append (RFC-0030 §9.7): its slot
- *        and its generation. On the wire it is one `VALUE` of 8 bytes, the `u32` slot then the
- *        `u32` generation, little-endian. Generation 0 means the entry has no cold half.
- */
-struct subscriber_entry_t {
-    std::uint32_t slot = 0;       /**< @brief The `:subscribers[N]` slot index. */
-    std::uint32_t generation = 0; /**< @brief The entry's generation, never reused in its slot. */
-};
 
 /**
  * @brief Where a subscription lives: the address `<producer>:subscribers[N]` a
@@ -2682,9 +2692,12 @@ class graph_t {
      *               into exactly that child here so the two doors stay byte-identical.
      *               Defaulted to all-zero: best-effort, default priority, no durability
      *               request — today's behaviour for every caller that says nothing.
+     * @return The installed entry, its slot and generation (#3429), the identity a guarded
+     *         `:subscribers[N]` clear or replace names; a duplicate append answers the live
+     *         entry it matched.
      */
-    [[nodiscard]] result_t<void> subscribe(const path_t& src, const path_t& target,
-                                           delivery_policy_t policy = {});
+    [[nodiscard]] result_t<subscriber_entry_t> subscribe(const path_t& src, const path_t& target,
+                                                         delivery_policy_t policy = {});
     /**
      * @brief Subscribe @p src to an in-process `{fn, ctx}` callback (sugar; fires inline
      *        on each delivery to src with the rope value).
@@ -2823,10 +2836,8 @@ class graph_t {
      * skips it. That is @ref unsubscribe's guarantee without the grace point, and a context is
      * freed only through @ref unsubscribe.
      *
-     * @warning A @ref subscription_t carries no generation (#1932): a stale handle whose slot
-     *          was cleared and then reused by a later subscribe names THAT edge, and suspends
-     *          or reads it (a cleared shell is reused by a later @ref subscribe, as
-     *          @ref unsubscribe notes).
+     * A stale handle, whose edge was unsubscribed and whose slot a later subscribe reused,
+     * names nothing: it answers `NOT_FOUND` and leaves the later edge be (#3429).
      * @note The callback-form subscriptions only, as for @ref unsubscribe.
      * @retval NOT_FOUND No live edge @p sub names.
      */
@@ -2840,16 +2851,20 @@ class graph_t {
      * that @ref set_suspended and @ref is_suspended reach it: the owner names it by the address
      * the wire uses, `<producer>:subscribers[N]`. Its slot number comes from the subscription
      * observer (`graph_hooks_t::subscription_observer`) for a peer's subscribe, or from a read
-     * of `:subscribers[N]`. It only pairs the two: no lock, no draw, no check. A slot that holds
+     * of `:subscribers[N]`. It reads the slot's generation under the vertex's lock and draws
+     * nothing. A slot that holds
      * no edge answers `NOT_FOUND` to every operation on the handle, as a default handle does.
      *
+     * The handle names the edge the slot holds when it is built, by its generation (#3429), so
+     * once that edge is gone it names nothing, a later edge in the slot included.
+     *
      * @warning A handle does not own its edge. @ref unsubscribe through one built here releases
-     *          no caller context (a target-form edge holds none), and the slot-reuse caveat of
-     *          @ref set_suspended applies: the handle names whatever edge holds the slot.
+     *          no caller context (a target-form edge holds none).
      */
-    [[nodiscard]] subscription_t subscription_at(vertex_handle_t producer,
-                                                 std::size_t slot) const noexcept {
-        return {producer.get(), slot};
+    [[nodiscard]] subscription_t subscription_at(vertex_handle_t producer, std::size_t slot) const {
+        vertex_t* const v = producer.get();
+        if (v == nullptr) return {};
+        return {v, {static_cast<std::uint32_t>(slot), v->edge_generation(slot)}};
     }
 
     /**
@@ -2864,7 +2879,7 @@ class graph_t {
     [[nodiscard]] result_t<subscription_address_t> subscription_address(
         const subscription_t& sub) const noexcept {
         if (sub.vertex_ == nullptr) return std::unexpected(status_t::NOT_FOUND);
-        return subscription_address_t{handle_of(sub.vertex_), sub.slot_};
+        return subscription_address_t{handle_of(sub.vertex_), sub.entry_.slot};
     }
 
     /**
@@ -2883,8 +2898,8 @@ class graph_t {
 
     /**
      * @brief Is the in-process subscription @p sub suspended (#1533)?
-     * @warning The slot-reuse caveat of @ref set_suspended applies.
-     * @retval NOT_FOUND No live edge @p sub names.
+     * @retval NOT_FOUND No live edge @p sub names: its slot is cleared, or holds a later edge
+     *         (#3429).
      */
     [[nodiscard]] result_t<bool> is_suspended(const subscription_t& sub) const;
 
@@ -3727,12 +3742,12 @@ class graph_t {
     // Clear subscriber slot `slot` of `v` and, iff it was active, unwind the bookkeeping above
     // and report the removal to the subscription observer under `caller` (a no-op for the
     // empty, local caller): the one clear `unsubscribe` and the wire `:subscribers[N]` clear
-    // both run (#1711). False iff the slot was not active. `retired_ctx` and `expect` as for
-    // vertex_t::clear_edge.
+    // both run (#1711). False iff the slot was not active, or held another edge than the one
+    // of generation `expect` (#3429). `retired_ctx` and `expect` as for vertex_t::clear_edge.
     // `link` is the name the event reports the op arrived over (@ref sub_event_t::link).
-    [[nodiscard]] bool clear_subscriber_slot(vertex_t* v, std::size_t slot, std::string_view caller,
-                                             std::string_view link, void** retired_ctx = nullptr,
-                                             const edge_view_t* expect = nullptr);
+    [[nodiscard]] bool clear_subscriber_slot(vertex_t* v, std::size_t slot, std::uint32_t expect,
+                                             std::string_view caller, std::string_view link,
+                                             void** retired_ctx = nullptr);
     // The single SUBSCRIBER admission step (ADR-0049): READ gate under `caller` →
     // slot append → transient-local durability latch (delivered outside the lock, per
     // the edge's kind) → RFC-0005 bookkeeping. Every door — the two subscribe() sugars,
@@ -3743,28 +3758,27 @@ class graph_t {
     // `link_token` is the carried interned identity (#1417), forwarded verbatim to
     // `link_index_t::index_vertex` — which ignores it unless it names a live slot spelling the key
     // this admission actually indexes under. Defaulted, so the three local doors that carry
-    // none are unchanged. `expect` is the edge the `[N]` gate checked, required with `slot`
-    // and handed to vertex_t::replace_edge so a replace lands only on it (or, for a slot the
-    // gate saw cleared, only while it is still cleared). `session` is the NAME the edge's
-    // stored pair stands for — the key the departure index files it under and the session
-    // seam is offered (#1941): the edge itself keeps only the pair. A field write no link
-    // carried passes the edge's caller context, which is what its departure finds it by
+    // none are unchanged. `expect` is the generation of the edge the `[N]` gate checked (0 for
+    // a cleared slot), used with `slot` and handed to vertex_t::replace_edge so a replace lands
+    // only on it (or, for a slot the gate saw cleared, only while it is still cleared). `session`
+    // is the NAME the edge's stored pair stands for — the key the departure index files it under
+    // and the session seam is offered (#1941): the edge itself keeps only the pair. A field write
+    // no link carried passes the edge's caller context, which is what its departure finds it by
     // (#943). An edge with no remote half has no session, so its door passes nothing: an
     // empty `session` is never offered to the session seam and never indexed. The step takes
     // the edge's charges as one admission record and gives every one back on a refusal
     // (#2814, @ref release_admission). An append whose record names the same subscription as a
-    // live entry installs nothing and answers that entry (RFC-0030 §9.7 rule 2): its slot, its
-    // generation written to `generation` (required from a door whose edge carries a record), no
-    // observer event and no replay. The door that builds an edge's cold half mints its
-    // generation (@ref mint_entry_generation). `link` is the name of the link the op arrived
+    // live entry installs nothing and answers that entry (RFC-0030 §9.7 rule 2): its slot and
+    // generation, no observer event and no replay. The step mints every admitted edge's
+    // generation (@ref mint_entry_generation, #3429), an owner's local edge included, and the
+    // answered @ref subscription_t carries it. `link` is the name of the link the op arrived
     // over, which the observer reports (@ref sub_event_t::link); a local door passes none.
     // `gen` is the registration of `v` the door resolved (a handle's, #3428, or the generation a
     // path door read), and the edge lands only while `v` still holds it.
     [[nodiscard]] result_t<subscription_t> admit_subscriber(
         vertex_t* v, std::uint32_t gen, subscriber_t s, std::string_view caller,
         std::optional<std::size_t> slot = std::nullopt, link_id_t link_token = {},
-        const edge_view_t* expect = nullptr, std::string_view session = {},
-        std::string_view link = {}, std::uint32_t* generation = nullptr);
+        std::uint32_t expect = 0, std::string_view session = {}, std::string_view link = {});
     // Fire the external-subscription observer for ONE slot mutation
     // (graph_hooks_t::subscription_observer). Returns immediately when no observer is installed or
     // `caller` is EMPTY — the latter is the whole external/local discrimination, in one place.
@@ -3904,11 +3918,12 @@ class graph_t {
     // anyone else needs READ on `v`, tested first, and then the target's right for the edge in
     // slot `slot` (@ref may_subscribe). Who made the edge plays no part. `edge` is left
     // holding the edge slot `slot` carried at the check (empty for a cleared slot), for the
-    // owner too; the slot verb is handed it and lands only on that edge, its whole identity
-    // compared, so a slot cleared and reused after the check is not written, whatever reused
-    // it. Runs on the `:subscribers[N]` control path only, never on delivery.
+    // owner too, and `generation` its generation (0 for a cleared slot, #3429); the slot verb
+    // is handed the generation and lands only on that edge, so a slot cleared and reused after
+    // the check is not written, whatever reused it. Runs on the `:subscribers[N]` control path
+    // only, never on delivery.
     [[nodiscard]] bool may_write_slot(vertex_t* v, std::size_t slot, std::string_view caller,
-                                      edge_view_t& edge) const;
+                                      edge_view_t& edge, std::uint32_t& generation) const;
     // The subscription gate (RFC-0036 Amendment 1), one for every party and every
     // `:subscribers` write; who made an edge plays no part. The owner (an empty `caller`)
     // passes. Anyone else needs READ on `v` when `read` (a replace's admission was judged at its
