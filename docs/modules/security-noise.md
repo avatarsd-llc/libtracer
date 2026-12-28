@@ -16,7 +16,8 @@ them, `noise_link_t`. The core stays crypto-free. A build that does not name a b
 none of this and links no crypto library. Every first message ends in a MAC keyed from the PSK,
 checked before any Diffie-Hellman, so a sender without the PSK, or a replay, costs two HMACs, no
 public-key work and no memory. The verifier policy that turns a proven key into a subject is the
-application's, behind the verifier seam: the library ships none.
+application's, behind the verifier seam. There is no default policy: the optional CWT verifier
+module (`cpp/policies/cwt`) is one, and a link without a policy does not compile.
 ```
 
 ## What it does
