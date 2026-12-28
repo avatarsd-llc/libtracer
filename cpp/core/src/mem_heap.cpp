@@ -56,6 +56,8 @@ constexpr bool kStackArena = !kSlabPool && kThreadStackArenaBytes != 0;
  *         thread recycle among themselves and the region is never split finer. */
 constexpr std::size_t kStackClasses[1] = {alignof(std::max_align_t)};
 
+static_assert(kLinkIoBytes % 64 == 0,
+              "kLinkIoBytes is a multiple of 64, so the root behind the pool stays 64-aligned");
 static_assert(kLinkIoBytes == 0 || kLinkIoBytes + graph::config_t::kSizeClasses[0] <= kArenaBytes,
               "kLinkIoBytes leaves the arena its smallest size class: raise kArenaBytes "
               "(CONFIG_LIBTRACER_ARENA_BYTES) or lower kLinkIoBytes "

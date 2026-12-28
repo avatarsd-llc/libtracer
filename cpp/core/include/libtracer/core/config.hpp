@@ -609,13 +609,19 @@ struct default_config_t {
      * nonzero value carves that many bytes off the front of the arena into a recycling pool
      * of power-of-two classes from 64 B, so a burst of sends cannot starve the value, table
      * and net sub-pools, and the reverse. The arena keeps its size and the root gets the rest,
-     * so no static byte is added. A refused draw drops that one frame, counted in the link's
-     * `dropped_tx`, and in the pool's `stats().refused` and `largest_refused`. At 0,
-     * `io_source()` is `tr::mem::net_source()`.
+     * so no static byte is added. At 0, `io_source()` is `tr::mem::net_source()`.
      *
-     * Not read where @ref kSlabPool is `true` or @ref kArenaBytes is 0. Must leave the arena at
-     * least its smallest size class. The ESP-IDF component binds
-     * `CONFIG_LIBTRACER_LINK_IO_BYTES`. Override fragment:
+     * **What a nonzero value means today.** A frame needs one block, so the largest class (or
+     * what is still uncarved of the region) is the per-frame ceiling, and a draw beyond it is
+     * refused: the frame is dropped, counted in the link's `dropped_tx` and in the pool's
+     * `stats().refused` and `largest_refused`. A block stays in the class it was first carved
+     * for and never merges with others, so once the region is carved a draw of another class
+     * is refused even with every block free. A WebSocket client copies each whole frame into
+     * one block to mask it, so its large sends drop.
+     *
+     * Not read where @ref kSlabPool is `true` or @ref kArenaBytes is 0. A multiple of 64 that
+     * leaves the arena at least its smallest size class. The ESP-IDF component binds
+     * `CONFIG_LIBTRACER_LINK_IO_BYTES`, 0 by default. Override fragment:
      * `static constexpr std::size_t kLinkIoBytes = 4096;`.
      */
     static constexpr std::size_t kLinkIoBytes = 0;

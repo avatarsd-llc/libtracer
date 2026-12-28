@@ -526,10 +526,12 @@ class heap_backend_t final : public detail::heap_backend_base_t {
  *        `transport_t::egress_source()` draw from when the application injects none.
  *
  * On an MCU arena build with `config_t::kLinkIoBytes` set (the ESP-IDF component binds it
- * from `CONFIG_LIBTRACER_LINK_IO_BYTES`), a bounded, recycling pool over that many bytes
- * carved off the front of the arena: a burst of sends cannot starve the value, table and net
- * sub-pools, and a refused draw drops that one frame, counted in the link's `dropped_tx` and
- * in this source's `stats().refused`. Without one, and on a host, it is @ref net_source. It
+ * from `CONFIG_LIBTRACER_LINK_IO_BYTES`, 0 by default), a bounded, recycling pool over that
+ * many bytes carved off the front of the arena: a burst of sends cannot starve the value,
+ * table and net sub-pools, and a refused draw drops that one frame, counted in the link's
+ * `dropped_tx` and in this source's `stats().refused`. Its blocks never merge across classes:
+ * see `config_t::kLinkIoBytes` for what that means for large frames. Without one, and on a
+ * host, it is @ref net_source. It
  * lives for the process and is released under the build's guard, so a frame's last reference
  * may be dropped on any thread.
  */
