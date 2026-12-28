@@ -10,7 +10,8 @@ session that proved an identity, such as a WebSocket session whose authenticatio
 subject, hands that identity on. Beside this, a node may publish its public key as the
 `:identity` record. Anyone may read it, before any grant, so a peer can pin the key on first
 contact and recognise the node later. The record is a claim the library stores and serves, not
-a proof.
+a proof. A Noise link is where the key is proven: its handshake shows the peer holds the private
+half, and the application's verifier policy turns that key into the link's subject.
 
 ## The picture
 
@@ -61,6 +62,15 @@ be granted anything. A node without a key answers `SCHEMA_NOT_FOUND`.
 every later contact. The library performs no match of its own; the pin and the comparison are the
 client's.
 
+**A Noise link proves the key.** A Noise link's static key is the node's ed25519 `:identity` key in
+X25519 form, so its handshake proves that the peer holds the key it presents. Each side hands that
+key, and the peer's opaque credential if it sent one, to the application's verifier policy once per
+handshake. The policy answers a subject, which the link gives every frame it delivers, or refuses,
+and it can revoke a key, which ends that peer's sessions. Trust on first use is one such policy,
+written by the application; the library ships none. The rules are
+[reference 23 §4](../../reference/23-noise-link-binding.md) and §10, and
+[Noise links](noise-link.md) explains them.
+
 ## Worked example
 
 What a caller the ACL refuses gets back: an `ERROR` holding one registered status. The reply
@@ -98,8 +108,10 @@ one lock; all three are cold. `identity_test` pins behaviour, not time.
 
 ## What the library does not do
 
-- It does not verify that a node holds the key its `:identity` claims.
-- It does not pin a key or compare one for the peer.
+- It does not verify that a node holds the key its `:identity` claims, except on a Noise link,
+  whose handshake proves it.
+- It does not pin a key or compare one for the peer, and ships no verifier policy: deciding which
+  keys to accept is the application's.
 - It does not derive a subject from a peer's name in the graph.
 - It does not ask the lookup for the application's own calls.
 
@@ -118,10 +130,13 @@ one lock; all three are cold. `identity_test` pins behaviour, not time.
 
 **Normative source:** [v1 §3](../../spec/v1.md#3-wire-format), which incorporates the identity
 record in [reference 05 §The node-identity record](../../reference/05-protocol-tlvs.md#the-node-identity-record--identity)
-and the subject rules of [reference 05 §0x0A ACL](../../reference/05-protocol-tlvs.md#0x0a--acl).
-How a session authenticates is not normative.
+and the subject rules of [reference 05 §0x0A ACL](../../reference/05-protocol-tlvs.md#0x0a--acl)
+and, for a link that uses it, the
+[Noise link binding](../../reference/23-noise-link-binding.md#1-what-the-binding-is-and-where-it-sits).
+How a session on any other link authenticates is not normative.
 
-**Exercised by:** `denied-caller-undeclared-app-field`, `identity_test`, `acl_test`.
+**Exercised by:** `denied-caller-undeclared-app-field`, `ed25519-to-x25519`, `identity_test`,
+`acl_test`, `noise_link_test`.
 
 ## History
 
@@ -132,6 +147,8 @@ How a session authenticates is not normative.
   before any grant.
 - [ADR-0086](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0086-identity-is-app-level-key-plus-opaque-credential-anchored-names-are-a-policy.md)
   (2026-10-07) kept trust on first use as the default and made identity the application's.
+- [RFC-0038](../../spec/rfcs/0038-identity-credential-and-noise-identity-patterns.md) (2026-12-25)
+  put the Noise link on the node's key, with a verifier policy the application supplies.
 :::
 
 Next concept: [Noise links](noise-link.md). Go deeper:
