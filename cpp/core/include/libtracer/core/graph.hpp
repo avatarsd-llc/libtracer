@@ -1055,8 +1055,12 @@ class graph_t {
      *            is; a @ref mem::pool_source_t must be composed with the target's
      *            arch-selected synchronisation. Any `mem_backend_t` is a source too
      *            (RFC-0028 slice 10), so a deployer that injects one slab has one slab.
+     * @param stamp Left at its default: it names the caller's @ref config_t in this
+     *              constructor's symbol, so a TU built against another configuration than
+     *              the library fails to link (@ref config_stamp_t , #3436).
      */
-    explicit graph_t(mem::block_source_t& src = mem::default_root(), graph_hooks_t hooks = {});
+    explicit graph_t(mem::block_source_t& src = mem::default_root(), graph_hooks_t hooks = {},
+                     config_stamp_t<config_t> stamp = {});
 
     graph_t(const graph_t&) = delete;
     graph_t& operator=(const graph_t&) = delete;
