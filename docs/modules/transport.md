@@ -686,6 +686,11 @@ the in-band credential check ([16-websocket-session-auth.md](../reference/16-web
 :project: libtracer
 ```
 
+```{doxygenstruct} tr::net::ws_admission_result_t
+:project: libtracer
+:members:
+```
+
 ```{doxygenstruct} tr::net::ws_admission_seam_t
 :project: libtracer
 :members:
