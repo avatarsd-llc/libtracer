@@ -249,12 +249,14 @@ The PSA backend needs three things from the mbedTLS build:
 
   | setting | at least |
   | --- | --- |
-  | `MBEDTLS_PSA_KEY_SLOT_COUNT` | 6 per Noise link (two sessions of two keys during a rekey, a handshake's ephemeral key, and its cipher during one message), one per node static key, plus the peak of the image's other PSA users |
+  | `MBEDTLS_PSA_KEY_SLOT_COUNT` | 1 per node static key, 2 per Noise link (its session's two keys), and 2 per handshake that may run at once (its ephemeral key and its cipher during one message, then the new session's two keys until promotion; the ephemeral key is released after the last message), plus the peak of the image's other PSA users |
   | `MBEDTLS_PSA_STATIC_KEY_SLOT_BUFFER_SIZE` | the largest key any of them imports; Noise's keys are all 32 B |
 
-  Two Noise links and one node key need 13 slots of 32 B: about 890 B of `.bss` on an ESP32-C6
-  with ESP-IDF 6.0's mbedTLS 4, about 68 B a slot. Rough figures for a mixed image at 16 slots:
-  about 2 KB
+  One node key and two Noise links, with both links' handshakes allowed at once, need
+  1 + 4 + 4 = 9 slots of 32 B: about 612 B of `.bss` on an ESP32-C6 with ESP-IDF 6.0's mbedTLS 4,
+  about 68 B a slot. A handshake that finds no free slot is refused and counted
+  (`noise_handshake_failed`), and the links already up keep working. Rough figures for a mixed
+  image at 16 slots: about 2 KB
   with TLS that verifies only ECDSA P-256 or X25519 peers, about 5 KB with RSA-2048 server
   certificates, about 20 KB if the image holds its own RSA-2048 private key. Left unsized,
   mbedTLS sizes 32 slots for the largest key type enabled: 76,616 B at ESP-IDF's defaults,

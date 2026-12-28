@@ -188,6 +188,39 @@ std::atomic<std::size_t> g_x25519{0};
 /** @brief Successful ChaCha20-Poly1305 opens since process start. */
 std::atomic<std::size_t> g_opens{0};
 
+/** @brief Keys the backend holds now: one per keyed cipher and key pair, as a PSA build holds
+ *         one key slot for each. */
+std::atomic<std::size_t> g_keys_live{0};
+/** @brief The most keys the backend may hold: a model of a PSA build's static key-slot table
+ *         (`MBEDTLS_PSA_KEY_SLOT_COUNT`), on every backend. Unbounded unless a case sets it. */
+std::atomic<std::size_t> g_key_slots{~std::size_t{0}};
+
+/** @brief One modelled key slot: taken when its key is first set, freed on `clear` or at the
+ *         key's end, and refused, as a full PSA table refuses an import, when none is free. */
+class key_slot_t {
+   public:
+    key_slot_t() = default;
+    key_slot_t(const key_slot_t&) = delete;
+    key_slot_t& operator=(const key_slot_t&) = delete;
+    ~key_slot_t() { release(); }
+    /** @brief Take a slot unless this key already holds one; false when the table is full. */
+    [[nodiscard]] bool take() noexcept {
+        if (held_) return true;
+        if (g_keys_live.load() >= g_key_slots.load()) return false;
+        g_keys_live.fetch_add(1);
+        held_ = true;
+        return true;
+    }
+    /** @brief Free the slot, if this key holds one. */
+    void release() noexcept {
+        if (held_) g_keys_live.fetch_sub(1);
+        held_ = false;
+    }
+
+   private:
+    bool held_ = false; /**< @brief Whether this key holds a slot. */
+};
+
 /**
  * @brief The build's backend with its X25519 operations and successful opens counted: what
  *        RFC-0038 §13.3 asks a refusal to prove ("runs no X25519"), and what the concurrent
@@ -198,19 +231,37 @@ struct count_crypto_t : noise::default_crypto_t {
     using base_t = noise::default_crypto_t;
     /** @brief A key pair whose every operation is counted. */
     struct dh_key_t : base_t::dh_key_t {
-        /** @brief Count, then generate the public key. */
+        /** @brief Count, then take a key slot and generate the public key. */
         [[nodiscard]] bool set(const key32_t& priv, key32_t& pub) {
             g_x25519.fetch_add(1, std::memory_order_relaxed);
-            return base_t::dh_key_t::set(priv, pub);
+            return slot_.take() && base_t::dh_key_t::set(priv, pub);
+        }
+        /** @brief Release the key and its slot. */
+        void clear() noexcept {
+            base_t::dh_key_t::clear();
+            slot_.release();
         }
         /** @brief Count, then agree. */
         [[nodiscard]] bool agree(const key32_t& peer, key32_t& out) const {
             g_x25519.fetch_add(1, std::memory_order_relaxed);
             return base_t::dh_key_t::agree(peer, out);
         }
+
+       private:
+        key_slot_t slot_; /**< @brief The modelled slot. */
     };
-    /** @brief A cipher whose successful opens are counted. */
+    /** @brief A cipher whose successful opens are counted, holding a modelled key slot while
+     *         keyed. */
     struct aead_t : base_t::aead_t {
+        /** @brief Take a key slot, then key the cipher. */
+        [[nodiscard]] bool set_key(const key32_t& k) {
+            return slot_.take() && base_t::aead_t::set_key(k);
+        }
+        /** @brief Release the key and its slot. */
+        void clear() noexcept {
+            base_t::aead_t::clear();
+            slot_.release();
+        }
         /** @brief Open, and count it when the tag verified. */
         [[nodiscard]] bool open(std::uint64_t n, std::span<const std::byte> ad,
                                 std::span<const std::byte> ct, std::byte* out) {
@@ -218,6 +269,9 @@ struct count_crypto_t : noise::default_crypto_t {
             if (ok) g_opens.fetch_add(1, std::memory_order_relaxed);
             return ok;
         }
+
+       private:
+        key_slot_t slot_; /**< @brief The modelled slot. */
     };
 };
 static_assert(noise::crypto_backend<count_crypto_t>);
@@ -1316,6 +1370,37 @@ void responder_lost_the_session() {
     n.a.carrier().pump();
     check(restarted_sink.frames.size() == 1 && n.sink_a.frames.size() == 2,
           "  frames flow on the new session");
+}
+
+/**
+ * @brief A handshake the backend has no key slot for is refused and counted, by the side that
+ *        ran out (the receiver pays), with nothing leaked and the links already up untouched.
+ *
+ * A PSA build's key-slot table is a fixed size, and a full one refuses an import. Modelled here
+ * on every backend: once the dialer's first message is on the wire, the table is filled to the
+ * keys held now, so the responder cannot take a slot for its side of the handshake.
+ */
+void key_slots_exhausted() {
+    std::printf("a handshake with no key slot left is refused and counted, and leaks nothing:\n");
+    mem_pair_t n;
+    bring_up(n);
+    test_host_t late_host;
+    late_host.counter = 5000;
+    mem_link_t late(conn_role_t::DIAL, late_host, mem_config(), n.wire, 0);
+    late.dial();
+    const std::size_t live = g_keys_live.load();
+    g_key_slots.store(live);
+    const std::uint64_t failed = n.b.count(counter_t::HANDSHAKE_FAILED);
+    n.b.carrier().pump();
+    check(n.b.count(counter_t::HANDSHAKE_FAILED) == failed + 1,
+          "  the responder, out of slots, refuses the handshake and counts it");
+    check(g_keys_live.load() == live, "  and holds no key for it: nothing leaked");
+    check(n.b.state() == link_state_t::UP, "  the responder's link to its first peer stays up");
+    const std::size_t delivered = n.sink_b.frames.size();
+    n.a.send(std::span<const std::byte>(value_frame("still")));
+    n.b.carrier().pump();
+    check(n.sink_b.frames.size() == delivered + 1, "  and still carries frames");
+    g_key_slots.store(~std::size_t{0});
 }
 
 /** @brief The generation rule: only a session whose peer started fresh is a boundary. */
@@ -2502,6 +2587,7 @@ int main() {
     nonce_limits();
     responder_lost_the_session();
     generation_rule();
+    key_slots_exhausted();
     link_state_edges();
     state_from_the_links_own_source();
     verifier_refusals();
