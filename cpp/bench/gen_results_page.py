@@ -526,6 +526,12 @@ INSTRUMENTS: tuple[instrument_t, ...] = (
         "when the sweep's ends overlap.",
         "frames/s + ns p50 / p99, per peer count"),
     instrument_t(
+        "bench_stream_egress.cpp", "net", (),
+        "One WebSocket session fed back to back at 64 B, 1 KiB, 4 KiB and 16 KiB, by one "
+        "publisher (solo: the uncontended write and role release every send pays) or by two "
+        "racing for the session's writer role (pair: the write-interest handoff of #3396).",
+        "deliveries/s · send-call ns p50 / p99 / mean, per size"),
+    instrument_t(
         "bench_tcp_baseline.cpp", "net", (),
         "The same fan-in topology with timestamped payloads, on a fresh server per sweep point, "
         "so aggregate throughput and the full one-way latency distribution come from one run.",

@@ -295,6 +295,12 @@ add_executable(bench_tcp_fanin bench_tcp_fanin.cpp)
 target_link_libraries(bench_tcp_fanin PRIVATE libtracer)
 target_compile_options(bench_tcp_fanin PRIVATE -Wall -Wextra)
 
+# #3396: one WebSocket session's egress write and role release per frame size (64 B to 16 KiB),
+# one publisher or two racing for the session's writer role.
+add_executable(bench_stream_egress bench_stream_egress.cpp)
+target_link_libraries(bench_stream_egress PRIVATE libtracer)
+target_compile_options(bench_stream_egress PRIVATE -Wall -Wextra)
+
 # Resolves what bench_tcp_fanin cannot: its idle-fanout arm holds the work constant and sweeps
 # CONNECTED-BUT-SILENT peers, so the O(peers) poll and the locked pollfd rebuild are priced apart
 # from the thread's own saturation (ADR-0071).
