@@ -13,8 +13,11 @@
  * dormant when the last binding releases. `tr::net::self_heal_link_t` IS the
  * `transport_t` the router registers for such a connection — a stable routing identity
  * whose inner socket comes and goes underneath it — so the registry never rebinds and
- * subscriber edges survive a transient loss (the soft half of RFC-0014 §Teardown;
- * eviction happens only on the hard `NAME`-remove path).
+ * the subscriber edges bound on the link itself survive a transient loss (the soft half of
+ * RFC-0014 §Teardown; eviction happens only on the hard `NAME`-remove path). What the far
+ * side made over one connection (its edges, its deferred `AWAIT`s, the tokens a reply or a
+ * forward carries) is that connection's: it names the connection's epoch (@ref
+ * tr::net::self_heal_link_t::link_epoch), and leaves when that connection does.
  */
 #pragma once
 
@@ -260,6 +263,41 @@ class self_heal_link_t final : public transport_t {
     void send(std::span<const std::span<const std::byte>> head, const graph::value_t& value,
               const graph::delivery_lane_t& lane) override;
 
+    /** @brief @ref send(std::span<const std::span<const std::byte>>) in the connection @p to
+     *         names (@ref link_epoch): a frame for a connection that has gone is dropped and
+     *         counted, and 0 is the connection now. */
+    void send_on(std::uint64_t to, std::span<const std::span<const std::byte>> iov) override;
+
+    /** @brief The reply twin of @ref self_heal_link_t::send_on . @p reply_to is a token @ref
+     * inbound_reply_to answered. */
+    void send_to(std::uint64_t reply_to, std::span<const std::span<const std::byte>> iov) override;
+
+    /** @brief The retained twin of @ref self_heal_link_t::send_on . A subscription push to the
+     * connection @p to names, or for 0 to the connection now. */
+    void send_to(std::uint64_t to, std::span<const std::span<const std::byte>> head,
+                 const graph::value_t& value, const graph::delivery_lane_t& lane) override;
+
+    /**
+     * @brief The connection a frame came in on, while the engine delivers it: the epoch the
+     *        engine drew for that socket. Elsewhere not valid, the link itself, whose edges
+     *        outlive its connections (RFC-0014 §Teardown).
+     */
+    [[nodiscard]] peer_handle_t link_epoch() const noexcept override;
+
+    /** @brief @ref link_epoch as a token: the connection a reply goes back to. */
+    [[nodiscard]] std::uint64_t inbound_reply_to() const noexcept override {
+        return link_epoch().bits();
+    }
+
+    /**
+     * @brief Report each connection's departure as a session's (`transport_t`): the handle is
+     *        that connection's @ref link_epoch. Fired by the driving thread after the socket
+     *        left (a loss, or the last @ref release), with no lock of the engine held. Not by
+     *        @ref self_heal_link_t::stop , as the link's removal from the router, which comes
+     * first, takes every connection's edges.
+     */
+    void set_session_down_notifier(session_down_fn_t fn, void* ctx) noexcept override;
+
     /** @brief The kind's delivery capability, answered for the router at registration
      *         time (see the constructor's `inner_delivers_ropes`). */
     [[nodiscard]] bool delivers_ropes() const override { return inner_ropes_; }
@@ -323,6 +361,8 @@ class self_heal_link_t final : public transport_t {
         std::uint64_t gen = 0;              /**< @brief Dial generation — a stale corpse's
                                                         late down must not kill a healed
                                                         successor. */
+        std::uint32_t epoch = 0;            /**< @brief The connection's epoch (@ref
+                                                        link_epoch), drawn per dial. */
         std::atomic<std::uint32_t> refs{1}; /**< @brief Holders: `inner_`, the corpse list,
                                                         and each in-flight send, plus
                                                         `%kHoldWaiting` while the
@@ -391,9 +431,10 @@ class self_heal_link_t final : public transport_t {
      *        the engine already (that one runs it): publish the owed states in order, and dial
      *        a released attempt. Nothing before @ref born.
      *
-     * @p hand_out (the owner's calls, under its lock) publishes nothing: the first owed
-     * state is answered instead, and this thread keeps the seat until it calls @ref born.
-     * Caller holds `m_`; it is released around each dial and publish.
+     * @p hand_out (the owner's calls) publishes nothing: the first owed state is answered
+     * instead, and this thread keeps the seat until it calls @ref born. A departed connection
+     * is reported after the owed states and before the next dial. Caller holds `m_`; it is
+     * released around each dial, report and publish.
      */
     std::optional<link_state_t> drive_locked(std::unique_lock<tr::mutex_t>& l, bool hand_out);
 
@@ -433,9 +474,9 @@ class self_heal_link_t final : public transport_t {
     void reap_locked(std::unique_lock<tr::mutex_t>& l);
 
     /** @brief The op-side gate: the §4 transient hold. Returns the socket to send on, or
-     *         nullptr = drop (any state but `UP`; the link is kicked first, see
-     *         `demand_locked`). */
-    [[nodiscard]] sock_ref_t ready_socket();
+     *         nullptr = drop: any state but `UP` (the link is kicked first, see
+     *         `demand_locked`), or a token @p to whose epoch is not the live socket's. */
+    [[nodiscard]] sock_ref_t ready_socket(std::uint64_t to);
 
     /** @brief An op or a standing binding demands the link: start an attempt on a `DORMANT`
      *         link, or on a `RECONNECTING` one that no app clock drives. Caller holds `m_`. */
@@ -467,8 +508,9 @@ class self_heal_link_t final : public transport_t {
     const std::span<const std::byte> raw_config_; /**< @brief The SPEC's config TLV bytes
                                                               (borrowed, see the ctor). */
     const bool inner_ropes_;                      /**< @brief The kind's delivery capability. */
-    mem::block_source_t& src_;      /**< @brief Where each socket and its record come from. */
-    liveness_publish_fn_t publish_; /**< @brief Set once, before @ref born. */
+    mem::block_source_t& src_; /**< @brief Where each socket and its record come from. */
+    /** @brief Set once, before @ref born; until then a publish goes nowhere. */
+    liveness_publish_fn_t publish_ = [](link_state_t) { return true; };
 
     link_state_t state_ = link_state_t::DORMANT; /**< @brief The machine (DIAL subset). */
     std::uint32_t refs_ = 0;                     /**< @brief Standing bindings (§4). */
@@ -491,6 +533,12 @@ class self_heal_link_t final : public transport_t {
     bool stop_ = false; /**< @brief Terminal; set by @ref stop. */
     bool born_ = false; /**< @brief @ref born has run: the engine may dial and
                                     publish (#2353). */
+    /** @brief The epoch of the connection that left and is not reported yet, or 0. One at a
+     *         time: no dial starts while it is owed (`drive_locked`). */
+    std::uint32_t departed_ = 0;
+    /** @brief Where a departure is reported: nowhere until the router installs it. */
+    session_down_fn_t down_fn_ = [](void*, peer_handle_t, std::string_view, std::uint32_t) {};
+    void* down_ctx_ = nullptr; /**< @brief Passed back to `down_fn_`. */
 
     sock_ref_t inner_;          /**< @brief The live socket (UP only). */
     sock_t* corpses_ = nullptr; /**< @brief Dead sockets awaiting reap — an intrusive list
