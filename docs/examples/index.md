@@ -10,6 +10,21 @@ or [`cpp/platform/esp-idf/examples/concepts/`](https://github.com/avatarsd-llc/l
 — that CI **builds and runs as a smoke test** on every change. The code shown is included
 verbatim from that file, so it cannot drift from what actually compiles.
 
+## Start here
+
+New to libtracer? Read these five in order. Each is one complete program that CI builds and
+runs, with its expected output on the page, and each adds one thing to the one before.
+
+| Step | Page | Adds |
+| ---- | ---- | ---- |
+| 0 | [The first program](first.md) | a vertex, a write, a read, a node's own memory, and a second node over a link |
+| 1 | [In-process publish and subscribe](ladder-pubsub.md) | a callback on a vertex, a vertex as the target, unsubscribe |
+| 2 | [A handler vertex](ladder-handler.md) | a write that runs code, a read that is computed |
+| 3 | [A memory source](ladder-memory.md) | a bounded buffer, its refusal by value, its census |
+| 4 | [Two nodes over a link](ladder-two-nodes.md) | the first program's link swapped for UDP |
+
+## Every example
+
 | Example | Layer | What it shows |
 | ------- | ----- | ------------- |
 | [In-process pub/sub](in-process-pubsub.md) | L4 graph | `read`/`write`/`await`, three delivery styles, zero-copy fan-out |
@@ -273,6 +288,11 @@ its own job, with the board-only steps named on the page**.
 :hidden:
 :maxdepth: 1
 
+The first program <first>
+Step 1, in-process publish and subscribe <ladder-pubsub>
+Step 2, a handler vertex <ladder-handler>
+Step 3, a memory source <ladder-memory>
+Step 4, two nodes over a link <ladder-two-nodes>
 In-process pub/sub <in-process-pubsub>
 Pub/sub fan-out & dispatch cost <pubsub-fanout>
 Wire codec round-trip <wire-roundtrip>

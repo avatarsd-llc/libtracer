@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
+#
+# In-process programs: no transport is compiled into libtracer.a. The first program keeps two
+# graphs and two routers on app_main's stack.
+CONFIG_LIBTRACER_TRANSPORT_UDP=n
+CONFIG_LIBTRACER_TRANSPORT_TCP=n
+CONFIG_LIBTRACER_WS_CLIENT=n
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=16384
