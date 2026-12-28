@@ -824,8 +824,8 @@ struct graph_t::field_surface_t {
         // subscribe returns no host handle — discard it.
         // An append or a replace that installs an edge names it (§9.7 items 1 and 3): its slot and
         // its generation, a duplicate's when the append was one.
-        const auto r = g.admit_subscriber(v, std::move(s), ctx.subject, slot, {}, &edge, session,
-                                          link, &generation);
+        const auto r = g.admit_subscriber(v, v->retire_gen(), std::move(s), ctx.subject, slot, {},
+                                          &edge, session, link, &generation);
         if (!r) {
             const status_t refused[] = {r.error(), status_t::NOT_FOUND};
             return std::unexpected(refused[slot && v->retire_gen() != gen]);
@@ -927,7 +927,7 @@ struct graph_t::field_surface_t {
         const field_sel_t sel = field_selector(field);
         if (sel != field_sel_t::WHOLE && sel != field_sel_t::APPEND)
             return std::unexpected(status_t::SCHEMA_NOT_FOUND);
-        return g.read_children_folded(vertex_handle_t{v}, walk, reg);
+        return g.read_children_folded(handle_of(v), walk, reg);
     }
 
     /**
@@ -1271,6 +1271,7 @@ result_t<value_ref_t> graph_t::read_field_composed(vertex_handle_t vh, const fie
     if (row == nullptr) return std::unexpected(status_t::SCHEMA_NOT_FOUND);
     if (field_surface_t::names_no_entry(*row, field)) return std::unexpected(status_t::NOT_FOUND);
     vertex_t* const v = vh.get();
+    if (v == nullptr) return std::unexpected(status_t::NOT_FOUND);  // a stale handle (#3428)
     const bool checked = subject_lookup_.installed() && !caller.empty();
     // The generation is read only when a re-test is due.
     const reg_read_t reg{.gen = checked ? v->retire_gen() : 0, .checked = checked};
