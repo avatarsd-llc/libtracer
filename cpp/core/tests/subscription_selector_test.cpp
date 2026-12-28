@@ -552,7 +552,9 @@ void test_slot_reuse() {
 
     // The peer comes back: its subscribe takes the first free slot, b's old one.
     const auto again = g.subscribe(path_t("/in"), count, &b_again);
-    check(again && *again == *sb, "the resubscribe reuses the slot, so its handle equals the ref");
+    check(again && again->entry().slot == sb->entry().slot && !(*again == *sb),
+          "the resubscribe reuses the slot under a new generation (#3429), which the ref, a slot, "
+          "still names");
     (void)g.write(in, byte_value(1));
     check(a.seen == 1 && b_again.seen == 1,
           "admitted live, it delivers until the owner lists it (the selector owns only its bits)");
