@@ -608,3 +608,4 @@ using default_crypto_t = psa_crypto_t;
 #endif
 
 }  // namespace tr::net::noise
+// scratch: #3527 path-gate proof, not for merge
