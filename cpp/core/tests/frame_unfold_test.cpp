@@ -22,8 +22,8 @@
  * - **Link framing** (WebSocket, TCP) is what the real links write: a server link and a dialled
  *   TCP link over loopback, with `send` and `sendmsg` wrapped at link time
  *   (`-Wl,--wrap=send,--wrap=sendmsg`) to record each write's bytes and its `MSG_MORE` flag.
- * - **Noise** is `transport_cipher_t` under the test keys of the conformance vector
- *   `noise/nnpsk0-appendix-a` (RFC-0033 Appendix A), so the ciphertext is deterministic.
+ * - **Noise** is `transport_cipher_t` under the transport keys of the conformance vector
+ *   `noise/xxpsk3-first-contact` (RFC-0038 Appendix A), so the ciphertext is deterministic.
  *
  * Run as the `frame_unfold` test, it compares the text with the checked-in include (its first
  * argument) and fails on any drift, in a frame or in a snippet, printing the fresh text with
@@ -1342,7 +1342,7 @@ void show_datagram(const std::string& caption, std::span<const std::byte> d) {
 void noise_variant() {
     namespace noise = tr::net::noise;
     using backend_t = noise::default_crypto_t;
-    std::ifstream in(tr::testing::vectors_dir() / "noise/nnpsk0-appendix-a/transcript.json");
+    std::ifstream in(tr::testing::vectors_dir() / "noise/xxpsk3-first-contact/identity.json");
     std::stringstream text;
     text << in.rdbuf();
     const std::string t = text.str();
@@ -1367,8 +1367,8 @@ void noise_variant() {
         "8-byte nonce, with a 16-byte tag: " +
         fmt("%zu B per frame", noise::kTransportOverhead) +
         ", on top of the datagram carrier. Each hop is its own session with its own keys. "
-        "Here both legs are sealed under the test keys of the conformance vector "
-        "`noise/nnpsk0-appendix-a`, at different nonces, so the bytes are reproducible. "
+        "Here both legs are sealed under the transport keys of the conformance vector "
+        "`noise/xxpsk3-first-contact`, at different nonces, so the bytes are reproducible. "
         "Resealing that vector's own `ping` frame reproduces its datagram byte for byte. On "
         "ESP-IDF the crypto backend is a Kconfig choice:");
     code("text", "CONFIG_LIBTRACER_NOISE_CRYPTO_PSA=y  # default n\n");
