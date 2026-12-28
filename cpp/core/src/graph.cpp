@@ -4089,7 +4089,10 @@ result_t<void> graph_t::admit_record(vertex_t* v, std::uint32_t gen, subscriber_
     // engaged key is a non-empty PATH.
     if (const auto hook = wire_target_.get(); s.target_key && hook.fn != nullptr) {
         const wire_target_split_t split = hook.fn(hook.ctx, *s.target_key);
-        if (split.unroutable) return std::unexpected(status_t::INVALID_PATH);
+        // A bus-peer first hop binds only for the producer's owner, the empty `gate` (#3512,
+        // ruling 426); for any other writer it is refused as an unroutable target is.
+        if (split.unroutable | (split.peer_hop & !gate.empty()))
+            return std::unexpected(status_t::INVALID_PATH);
         if (!split.link.empty()) {
             // The residual as ONE owned PATH TLV — the single copy of the route every later
             // delivery clones by refcount (ADR-0041 §2), the shape the accumulated `src`
@@ -4115,6 +4118,10 @@ result_t<void> graph_t::admit_record(vertex_t* v, std::uint32_t gen, subscriber_
     // mount is the consumer at ITS origin, never a local re-dispatch target, and one that named
     // a mount is the route now. The record keeps the PATH, so `:subscribers[]` reads it back.
     const bool routed = !at.route.empty();
+    // A bus peer's split names its session by the peer segment, a view into the key (#3512),
+    // which the admission files the edge under: the key is held to the end of this call. The
+    // copy shares the key's refcounted block, so the hold costs a count, never a byte copy.
+    [[maybe_unused]] const target_key_t key_hold = s.target_key;
     if (routed) s.target_key.reset();
     // The cold half: every routed edge, and a local one a subject made, whose deliveries run
     // under that subject's fan-in gate (#81). Its pair is the edge's session (#1941); a local

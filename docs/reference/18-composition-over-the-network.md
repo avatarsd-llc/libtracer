@@ -210,10 +210,12 @@ A target that names a mount it cannot deliver through — the mount exactly with
 a bus link's own connection NAME — is **refused** with `tr::path::invalid`, never silently
 degraded
 ([RFC-0020](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0020-bus-name-not-a-routable-next-hop.md);
-RFC-0021 §4.F). Directed delivery to a *bus peer* target is likewise rejected today, pending
-[#741](https://github.com/avatarsd-llc/libtracer/issues/741): a peer has no directed registry
-entry to store, and binding it would produce a subscription that silently broadcasts
-(`cpp/core/src/fwd_router.cpp`, `split_subscriber_target`).
+RFC-0021 §4.F). A target below a *bus peer* binds that peer's session for the producer's owner
+alone (any other writer's subscribe naming one is refused): the edge delivers to the peer alone,
+by the pair it stores, and leaves when the session does
+([#3512](https://github.com/avatarsd-llc/libtracer/issues/3512),
+`cpp/core/src/fwd_router.cpp:fwd_router_t::split_subscriber_target`). So one connection serves
+both ways: the node that accepted it can subscribe toward the dialer's vertices.
 
 ### 4. There is no cross-node atomicity, and no cross-node order
 

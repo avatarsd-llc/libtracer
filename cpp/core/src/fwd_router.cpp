@@ -162,8 +162,9 @@ struct mount_hit_t {
      * are the same object. The bus-peer arm deliberately leaves it null: there `link_name` is
      * the PEER segment and the slot's name is the mount above it, so a caller keying a
      * per-slot cache on `link_name` would write a peer's answer into the mount's word. Nothing
-     * here is worth that footgun — the one consumer (#1437's mount-token hint) has no bus arm
-     * to serve anyway, because a bus peer is `unroutable` at the subscriber door.
+     * here is worth that footgun — the one consumer (#1437's mount-token hint) keeps the bus
+     * arm out: a bus peer's split is filed under the peer's own name (#3512), not the mount's,
+     * so it carries no hint and the index finds it by name.
      */
     const child_registry_t::child_t* entry = nullptr;
     /**
@@ -2549,28 +2550,34 @@ graph::wire_target_split_t fwd_router_t::split_subscriber_target(
     // wire door keeps its arrival session, a field write binds a local edge). A mount named
     // EXACTLY is a mount: the descent leaves it in `exact`, with no egress.
     if (hit.link == nullptr && !hit.rejected && hit.exact == nullptr) return {};
-    // A bus link's own NAME as the next hop (`rejected`, ADR-0073 §3 / RFC-0020), a bus PEER
-    // first hop (no directed registry entry to store: the per-delivery sink would resolve no
-    // directed link, and the edge would silently broadcast, #741), and a target naming the mount
-    // EXACTLY (nothing below it to deliver to) are all the same answer: a mount was named, and no
-    // directed delivery can be bound through it (RFC-0021 §4.B.3, never degraded, §F). Bound
-    // locally, the exact mount would be the connection vertex itself, whose value is the link's
-    // published liveness state.
-    if (hit.link == nullptr || !hit.peer.empty() || walk.end_of(hit.strip_k) >= key.size())
+    // A bus link's own NAME as the next hop (`rejected`, ADR-0073 §3 / RFC-0020), and a target
+    // naming a mount or a bus peer EXACTLY (nothing below it to deliver to), are the same
+    // answer: a mount was named, and no directed delivery can be bound through it (RFC-0021
+    // §4.B.3, never degraded, §F). Bound locally, the exact mount would be the connection vertex
+    // itself, whose value is the link's published liveness state.
+    if (hit.link == nullptr || walk.end_of(hit.strip_k) >= key.size())
         return graph::wire_target_split_t{.unroutable = true};
     // The residual packed records are reused verbatim: the key suffix IS the route payload.
-    // The link's epoch is read on the SUBSCRIBING thread, outside the mount's own delivery: it
-    // names the epoch now, whether or not anybody is connected.
-    // Not asked again once the edge is in: a departure between this read and the append leaves
-    // an edge of the passed epoch, whose deliveries are shed, counted, until the link's next
-    // departure takes it. Withdrawing it would need a seam for the graph to ask the link here
-    // (the wire door appends inside `graph_t`), one more word per graph, and the graph's map and
-    // stripe locks taken a second time; an answer read before the append proves nothing.
+    // The edge's pair names who it delivers to (#1941): a bus PEER first hop names that peer's
+    // session, so `deliver_remote` reaches it alone and the session's departure evicts the edge
+    // (#3512: one connection used both ways, the accepting node subscribing toward the
+    // dialer). `peer_hop` tells the graph's door, which binds it only for the producer's owner. A
+    // flat link names its epoch, read on the SUBSCRIBING thread, outside the mount's own delivery:
+    // the epoch now, whether or not anybody is connected. At most one of the two is valid (a
+    // per-session endpoint has no epoch), as on the forward path. Not asked again once the edge is
+    // in: a departure between this read and the append leaves an edge of the passed epoch or
+    // session, whose deliveries are shed, counted, until the next departure takes it. Withdrawing
+    // it would need a seam for the graph to ask the link here (the wire door appends inside
+    // `graph_t`), one more word per graph, and the graph's map and stripe locks taken a second
+    // time; an answer read before the append proves nothing.
     return graph::wire_target_split_t{
         .link = hit.link_name,
         .residual = key.subspan(walk.end_of(hit.strip_k)),
         .token = mount_token(graph_, hit),
-        .pair = {.conn = hit.mount->conn_slot, .peer = hit.link->link_epoch()}};
+        .pair = {.conn = hit.mount->conn_slot,
+                 .peer =
+                     peer_handle_t::from_bits(hit.session.bits() | hit.link->link_epoch().bits())},
+        .peer_hop = !hit.peer.empty()};
 }
 
 void fwd_router_t::deliver_remote(const graph::remote_delivery_t& sub, const graph::value_t& val) {

@@ -481,11 +481,17 @@ struct wire_target_split_t {
     link_pair_t pair{};
     /**
      * @brief A mount WAS named, but it cannot carry a directed delivery — the target named
-     *        the mount exactly (nothing below it), or its first hop landed on a bus link's
-     *        own NAME (ADR-0073 §3 / RFC-0020). RFC-0021 §B.3: the subscribe-write is
+     *        the mount or a bus peer exactly (nothing below it), or its first hop landed on a
+     *        bus link's own NAME (ADR-0073 §3 / RFC-0020). RFC-0021 §B.3: the subscribe-write is
      *        REJECTED, never silently degraded to the arrival-session binding (§F).
      */
     bool unroutable = false;
+    /**
+     * @brief The first hop is a bus PEER, so @ref pair names that peer's session (#3512). A
+     *        bus-peer first hop binds only for the producer's owner (ruling 426): any other
+     *        writer's subscribe naming one is refused with `INVALID_PATH`.
+     */
+    bool peer_hop = false;
 };
 
 /**
@@ -2709,8 +2715,9 @@ class graph_t {
      * A @p target under one of this node's mounts binds that mount and delivers the residual
      * to the remote (#3447), as a wire subscribe naming it does. One a mount cannot deliver
      * to answers `INVALID_PATH` (RFC-0021 §4.B.3, §F): a mount named exactly, with nothing
-     * below it, or a bus listener's own name with a residual (RFC-0020). A @p target that
-     * matches no mount binds a LOCAL edge, so a mistyped mount name
+     * below it, or a bus listener's own name with a residual (RFC-0020). A bus-peer first hop
+     * (`/<listener>/<peer>/…`) binds only for the producer's owner (#3512), which this door
+     * is. A @p target that matches no mount binds a LOCAL edge, so a mistyped mount name
      * (`/net/ws-clinet/b/x`) is not refused: it binds a local edge that never reaches the
      * remote. Read `:subscribers[]` back, or check the
      * delivery, when the target is meant to leave the node.
