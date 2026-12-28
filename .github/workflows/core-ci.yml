@@ -208,6 +208,11 @@
 # indistinguishable from running" into "red in N minutes, named, and retryable". Same
 # treatment docs.yml's `build` got in #1403.
 #
+# CONTENTION (2026-12-28). The self-hosted runners share one 12-core host with other projects; at load
+# ~80 jobs ran 3-5x slower and the long legs died at their ceilings (a timed-out 1h15 TSan shard is a full
+# waste). The build-test, variant, closed-module, sanitizer and TSan ceilings are doubled until the
+# ruling-417 landing set cuts per-landing load; revisit them then.
+#
 # HOW THE NUMBERS WERE PICKED. Per-job runtimes were measured from the Actions REST API
 # (40 successful runs per workflow, per-job and per-step timings), and each ceiling is
 # quoted against the HEALTHY figure — the 2026-08-19 incident runs are excluded from
@@ -587,7 +592,7 @@ jobs:
     # BUILD_JOBS=4) plus ~1.5 min ctest, and was cut at the old 20-min ceiling with
     # 331/331 passed (#2833). A warm cache does it in ~2.7 min. 40 = ~2x the partial-miss
     # build + ctest, and still turns a real wedge red far inside GitHub's 6-hour default.
-    timeout-minutes: 40
+    timeout-minutes: 80  # 2x for host contention (2026-12-28); revisit after the ruling-417 landing set
     # Build + ctest under BOTH ACL policy configs: the default ALLOW-only MCU
     # subset (acl_full=OFF) and the full security_acl host policy with DENY
     # (acl_full=ON). The checked-in preset cpp/core/tests/presets/acl-full binds
@@ -738,7 +743,7 @@ jobs:
     # BUILD_JOBS=4) plus ~1.5 min ctest, and was cut at the old 20-min ceiling with
     # 331/331 passed (#2833). A warm cache does it in ~2.7 min. 40 = ~2x the partial-miss
     # build + ctest, and still turns a real wedge red far inside GitHub's 6-hour default.
-    timeout-minutes: 40
+    timeout-minutes: 80  # 2x for host contention (2026-12-28); revisit after the ruling-417 landing set
     # Build + ctest under BOTH ACL policy configs: the default ALLOW-only MCU
     # subset (acl_full=OFF) and the full security_acl host policy with DENY
     # (acl_full=ON). The checked-in preset cpp/core/tests/presets/acl-full binds
@@ -905,7 +910,7 @@ jobs:
       options: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '--memory 10g --cgroup-parent=runners-ci.slice -v /srv/libtracer-ccache:/ccache -v /sys/fs/cgroup:/host-cgroup:ro' || '--memory 10g' }}
     # Measured healthy max 2.97 min. Held at the build-test group's 20 rather than
     # tightened: same container + apt step, same wedge surface.
-    timeout-minutes: 20
+    timeout-minutes: 40  # 2x for host contention (2026-12-28); revisit after the ruling-417 landing set
     steps:
       - name: Check the runner workspace has room
         # FIRST, before checkout: a full runner disk fails here, named, instead of as an
@@ -1069,7 +1074,7 @@ jobs:
       # guard is the `runs-on` one verbatim, so hosted and fork runs get no mount.
       options: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '--memory 10g --cgroup-parent=runners-ci.slice -v /srv/libtracer-ccache:/ccache -v /sys/fs/cgroup:/host-cgroup:ro' || '--memory 10g' }}
     # Same container + apt step as the group above; held at its 20-minute wedge bound.
-    timeout-minutes: 20
+    timeout-minutes: 40  # 2x for host contention (2026-12-28); revisit after the ruling-417 landing set
     steps:
       - name: Check the runner workspace has room
         # FIRST, before checkout: a full runner disk fails here, named, instead of as an
@@ -1191,7 +1196,7 @@ jobs:
       # guard is the `runs-on` one verbatim, so hosted and fork runs get no mount.
       options: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '--memory 10g --cgroup-parent=runners-ci.slice -v /srv/libtracer-ccache:/ccache -v /sys/fs/cgroup:/host-cgroup:ro' || '--memory 10g' }}
     # Same container + apt step as the group above; held at its 20-minute wedge bound.
-    timeout-minutes: 20
+    timeout-minutes: 40  # 2x for host contention (2026-12-28); revisit after the ruling-417 landing set
     steps:
       - name: Check the runner workspace has room
         # FIRST, before checkout: a full runner disk fails here, named, instead of as an
@@ -1323,7 +1328,7 @@ jobs:
       # guard is the `runs-on` one verbatim, so hosted and fork runs get no mount.
       options: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '--memory 10g --cgroup-parent=runners-ci.slice -v /srv/libtracer-ccache:/ccache -v /sys/fs/cgroup:/host-cgroup:ro' || '--memory 10g' }}
     # Same container + apt step as the group above; held at its 20-minute wedge bound.
-    timeout-minutes: 20
+    timeout-minutes: 40  # 2x for host contention (2026-12-28); revisit after the ruling-417 landing set
     steps:
       - name: Check the runner workspace has room
         # FIRST, before checkout: a full runner disk fails here, named, instead of as an
@@ -1454,7 +1459,7 @@ jobs:
     # Measured healthy max 4.68 min (5.17 on the incident day), when the job still added
     # the PPA and installed g++-15 at run time (p50 1.55 min of it). The CI image now
     # carries g++-15 (#2627), so that is an upper bound. 20 = ~3.9x.
-    timeout-minutes: 20
+    timeout-minutes: 40  # 2x for host contention (2026-12-28); revisit after the ruling-417 landing set
     env:
       # Build on the runner user's disk, not the shared work tmpfs (#2983, BUILD ON DISK
       # in core-ci.yml's header). Self-hosted route only; elsewhere the flag is empty and
@@ -1572,7 +1577,7 @@ jobs:
       image: ghcr.io/avatarsd-llc/libtracer-ci:noble-c24fa6268d1d
       # Same container budget and compiler-cache mount as build-test (see there).
       options: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '--memory 10g --cgroup-parent=runners-ci.slice -v /srv/libtracer-ccache:/ccache -v /sys/fs/cgroup:/host-cgroup:ro' || '--memory 10g' }}
-    timeout-minutes: 20
+    timeout-minutes: 40  # 2x for host contention (2026-12-28); revisit after the ruling-417 landing set
     strategy:
       matrix:
         crypto: [openssl, sodium, psa]
@@ -1717,7 +1722,7 @@ jobs:
       options: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '--memory 10g --cgroup-parent=runners-ci.slice -v /srv/libtracer-ccache:/ccache -v /sys/fs/cgroup:/host-cgroup:ro' || '--memory 10g' }}
     # Not yet measured: core, the socket links and lwIP's ~40 C files, then ten suites of which
     # the HTTP responder's is the longest (~1 min). 30 leaves a cold compiler cache room.
-    timeout-minutes: 30
+    timeout-minutes: 60  # 2x for host contention (2026-12-28); revisit after the ruling-417 landing set
     name: build-test-lwip-unix
     steps:
       - name: Check the runner workspace has room
@@ -1813,7 +1818,7 @@ jobs:
     # Measured healthy max 7.98 min, p50 7.4-7.6 on a warm cache. 60 (2026-11-01 ruling) is a
     # margin for a COLD cache: a new per-leg ccache dir, or one evicted, rebuilds the whole
     # sanitized Debug tree on a shared ci-local runner before ctest starts.
-    timeout-minutes: 60
+    timeout-minutes: 120  # 2x for host contention (2026-12-28); revisit after the ruling-417 landing set
     # A landing runs the default slot and WIDE (hazard_slot_t with acl_full=ON,
     # presets/wide); the nightly, a tag and a dispatch add the plain hazard_slot_t leg
     # (header, LANDING VERSUS NIGHTLY; #2449). `changes` lists the legs (`sanitizer_legs`).
@@ -1979,7 +1984,7 @@ jobs:
     # incident day. 75 (2026-11-01 ruling) is a margin for a COLD cache on top of that: a
     # new or evicted per-leg ccache dir rebuilds the whole TSan tree before ctest starts.
     # Deliberately loose, because a false red on a sanitizer leg is read as flakiness.
-    timeout-minutes: 75
+    timeout-minutes: 150  # 2x for host contention (2026-12-28); revisit after the ruling-417 landing set
     # A landing runs the default slot and WIDE (hazard_slot_t with acl_full=ON,
     # presets/wide); the nightly, a tag and a dispatch add the plain hazard_slot_t leg
     # (header, LANDING VERSUS NIGHTLY; #2449). `changes` lists the legs (`sanitizer_legs`).
@@ -2272,7 +2277,7 @@ jobs:
     # membarrier refused, which was qsbr-fenced.yml's own 90-min job). 75 is the
     # cold-cache margin for one build and one pass (2026-11-01 ruling); the second pass
     # adds about 6 min quiet (380 s measured in qsbr-fenced) and more under load.
-    timeout-minutes: 90
+    timeout-minutes: 180  # 2x for host contention (2026-12-28); revisit after the ruling-417 landing set
     env:
       # Build on the runner user's disk, not the shared work tmpfs (#2983, BUILD ON DISK
       # in core-ci.yml's header). Self-hosted route only; elsewhere the flag is empty and
