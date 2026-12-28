@@ -70,6 +70,8 @@ on:
       - "tools/tests/test_esp_stack_gate.py"
       - "tools/check_no_heap.py"
       - "cpp/core/tests/footprint/**"
+      - "cpp/core/examples/first.cpp" # the ladder app compiles these (#3419)
+      - "cpp/core/examples/ladder_*.cpp"
       - ".github/workflows/esp-idf.yml"
       - "!**/*.md" # Markdown is never an input here (core-ci.yml, DOCS-ONLY PULL REQUESTS)
   # A plain dispatch runs the nightly set. Two dispatch paths run ONE job instead and skip
