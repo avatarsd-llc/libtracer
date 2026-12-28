@@ -2871,13 +2871,13 @@ class graph_t {
      * @brief Render @p v's canonical PATH key into @p out (#2024).
      *
      * Control-plane cold: one walk up @p v's parents and one draw from @p out's own source.
-     * @retval NOT_FOUND @p v names an earlier registration of its vertex (#3428).
+     * A retired vertex keeps its place in the tree, so it still has a key, and a handle from
+     * an earlier registration renders the same path (#3428): this reads no state of the
+     * registration, so it is no door a stale handle could act through.
      * @retval BACKPRESSURE @p out's source refused the key; @p out is left empty.
      */
     [[nodiscard]] result_t<void> key_of(vertex_handle_t v, mem::bytes_t& out) const {
-        const vertex_t* const vx = v.get();
-        if (vx == nullptr) return std::unexpected(status_t::NOT_FOUND);
-        if (!try_build_key(vx, out)) return std::unexpected(status_t::BACKPRESSURE);
+        if (!try_build_key(v.ptr_, out)) return std::unexpected(status_t::BACKPRESSURE);
         return {};
     }
 
