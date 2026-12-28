@@ -28,8 +28,7 @@ void register_ws_dial_transport(transport_vertex_t& vertex, mem::mem_backend_t* 
     // RFC 6455 opening handshake that complete on the wait (#2857), started on the engine's first
     // dial rather than at creation (see the S5 note below); LISTEN = ws_server_transport_t(port),
     // serving MANY concurrent inbound peers (#362), built by the listen half in @p ws when this
-    // build has one (#2816). `keepalive` is ignored by both (PING/PONG is handled at the ws
-    // protocol layer).
+    // build has one (#2816).
     //
     // Both halves take the SAME (rx_backend, max_frame) seam tcp/quic/webtransport take,
     // in the same position (#872): every reassembled message fragment is drawn from
