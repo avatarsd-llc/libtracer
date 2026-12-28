@@ -11,7 +11,7 @@ SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
 | ---- | ---- |
 | **RFC** | 0038 |
 | **Title** | An opaque credential in `:identity`, and Tracer over Noise on the node's ed25519 key: XXpsk3 for every first contact, IKpsk2 between devices and IK for clients afterwards, NNpsk0 deleted |
-| **Status** | **accepted** (2026-12-25; proposed the same day). The maintainer ruled every question of the draft's §16 as recommended, with the specifics §16 now records (the acceptance ruling, maintainer ruling 2026-12-25, on [#3337](https://github.com/avatarsd-llc/libtracer/pull/3337)). The comment window was waived by default and not invoked. **Changed the same day** by the claim-and-relay ruling (maintainer ruling 2026-12-25, recorded on [#1993](https://github.com/avatarsd-llc/libtracer/issues/1993)): a client's claim is XXpsk3 under an application-supplied PSK, relays are per hop, the custom envelope appendix is deleted, and ADR-0086's delegation amendment is withdrawn (§16). The normative pages change in slice S1 (§13.1). |
+| **Status** | **accepted** (2026-12-25; proposed the same day). The maintainer ruled every question of the draft's §16 as recommended, with the specifics §16 now records (the acceptance ruling, maintainer ruling 2026-12-25, on [#3337](https://github.com/avatarsd-llc/libtracer/pull/3337)). The comment window was waived by default and not invoked. **Changed the same day** by the claim-and-relay ruling (maintainer ruling 2026-12-25, recorded on [#1993](https://github.com/avatarsd-llc/libtracer/issues/1993)): a client's claim is XXpsk3 under an application-supplied PSK, relays are per hop, the custom envelope appendix is deleted, and ADR-0086's delegation amendment is withdrawn (§16). The normative pages change in slice S1 (§13.1). **Amended** 2026-12-27 (Amendment 1, §16; maintainer decision, comment window waived by default and not invoked): a send is admitted on the initiator's unacknowledged session on a first handshake too. |
 | **Author(s)** | AvatarSD (maintainer) |
 | **Created** | 2026-12-25 |
 | **Comment window** | Waived by default while the project is solo-maintained ([GOVERNANCE.md](../../../.github/GOVERNANCE.md) §"Errata, amendments, and the comment window"). `docs/implementations.md` lists no registered implementation, so the revert trigger has not fired. Not invoked (§16 Q15). |
@@ -447,8 +447,12 @@ The procedure is Noise §5 for the pattern. Around it, reference/23 §4 holds, c
 - After the last handshake message the initiator **confirms at once** (reference/23 §4 initiator
   step 4): its first transport message on the new session, a frame or empty. The responder's session
   becomes current on the confirmation (step 6), and its first transport message on it is the
-  acknowledgement (step 7). The initiator reports `up` only after the acknowledgement. A request and
-  its reply take two round trips on an IK pattern and two and a half on a first contact. In the PSK
+  acknowledgement (step 7). The initiator reports `up` only after the acknowledgement. *(Amendment
+  1, 2026-12-27.)* From the moment its confirmation is out, the initiator sends on its
+  unacknowledged session, on a first handshake as on a rekey (§6.7): a send is admitted once a
+  sending session exists, which the link reports through its liveness query, while the connection
+  vertex reports `dialing` until the acknowledgement. A request and its reply take two round trips
+  on an IK pattern and two and a half on a first contact. In the PSK
   patterns the acknowledgement is also the initiator's proof that the responder holds the PSK.
 - **The verifier is asked once per handshake on each side**, where the remote static key is proven
   (below), and before the next public-key operation. An acceptance is held in the **handshake slot**:
@@ -519,9 +523,12 @@ two sessions overlap, never three), with these rules:
   has accepted the responder and the third message is out. So on a first contact nothing is sealed
   under the new session before then, and the link still reports `up` only after the acknowledgement
   (§6.6).
-- **An abandoned rekey is a session boundary** for both roles *(erratum 2026-12-26, §16)*: when the
-  initiator abandons its unacknowledged session, or the responder its pending one, the link goes
-  down and re-handshakes. Neither role falls back to the old session, which is not kept.
+- **An abandoned rekey is a session boundary** for both roles *(erratum 2026-12-26, corrected by
+  the erratum of 2026-12-27, §16)*: when the initiator abandons its unacknowledged session, it
+  discards its current session too, the link goes down and re-handshakes with `fresh` set. A
+  responder whose pending session is discarded unconfirmed keeps its current session, and the
+  initiator's fresh handshake is a session boundary on the responder when it becomes current.
+  Neither role falls back to a discarded session.
 
 Each side therefore holds the remote static key (32 B) for as long as the link has a session.
 
@@ -576,8 +583,10 @@ each.
 held remote static key equals `static_key`, **or whose handshake slot holds a proven remote static
 key equal to it** (a verified identity awaiting promotion, §6.6), each a 32-byte compare:
 
-1. every session the link holds (current, previous, pending, unacknowledged) and its handshake slot
-   are discarded, their keys wiped, exactly as reference/23 §7's `reject_after` discards them;
+1. what is bound to `static_key` is discarded, its keys wiped, exactly as reference/23 §7's
+   `reject_after` discards them: the current session when its remote static key matches, and the
+   handshake slot, with the session it holds, when its key matches. A session or handshake bound
+   to another key is untouched *(erratum 2026-12-27, §16)*;
 2. the link reports that discard as reference/23 §10 says: a current session discarded with no
    replacement. So:
    - **over UDP**, the link goes down and the connection vertex's generation advances. A DIAL link
@@ -1291,6 +1300,47 @@ decided; the wire surface does not change.
   two diverged through the verifier seam of
   [#3390](https://github.com/avatarsd-llc/libtracer/pull/3390). The hook sits outside the 112 B
   block, which stays as pinned; a UDP link totals 128 B at rest with its mark and hook.
+
+**Amendment 1 (2026-12-27).** A maintainer decision of 2026-12-27, made on the review of slice
+S1 ([#3497](https://github.com/avatarsd-llc/libtracer/pull/3497)), accepts #3336's implementation
+([#3391](https://github.com/avatarsd-llc/libtracer/pull/3391)) as it is on one point the text above
+did not cover. The comment window is waived by default and not invoked.
+
+- **The early send extends to a first handshake** (§6.6, §6.7). §6.7 let the initiator send on its
+  unacknowledged session once its confirmation is out, on a rekey, where the link is already up. It
+  applies to a first handshake too: a send is admitted once a sending session exists, and the
+  link's liveness query (`link_up()` in the reference core) is the seam that reports it. The
+  connection vertex still reports `dialing` until the acknowledgement, and `up` after it (§6.6).
+  Anything sent early is sealed only after the initiator's verifier accepted the responder, under
+  keys that mix the PSK.
+- **RFC-0014 Amendment 5 is scoped on a Noise link.** Its "an operation on a link that is not `up`
+  fails at once" applies on a Noise link before any sending session exists. Once the initiator
+  holds an unacknowledged session with its confirmation out, an operation on the `dialing` link is
+  admitted on that session.
+
+reference/23 §1, §4 and §10 carry it.
+
+**Erratum (2026-12-27).** Two corrections, found while slice S1 rewrote reference/23 against
+#3336's implementation ([#3391](https://github.com/avatarsd-llc/libtracer/pull/3391)); the wire
+surface does not change.
+
+- **What the responder does with an abandoned rekey** (§6.7). The text said that when "the
+  responder [abandons] its pending one, the link goes down and re-handshakes". The behaviour is
+  that only the initiator, which abandons an unacknowledged rekey, discards its current session and
+  goes down; a responder whose pending session expires or is superseded keeps its current session,
+  and the initiator's next handshake, with `fresh` set, is the session boundary on the responder
+  when it becomes current. Nothing is lost by it: the initiator stops sealing under the old keys
+  either way. The two diverged through the erratum of 2026-12-26 above, which read the maintainer
+  decision of 2026-12-26 on #3336 ("an abandoned unacknowledged rekey is a session boundary for
+  both roles") as a discard on each side, while #3391, which implements that decision and tests
+  it on the initiator, keeps the responder's session.
+- **What `revoke` discards** (§6.10). The text said every session a matched link holds and its
+  handshake slot are discarded. The behaviour is that only what is bound to the revoked key ends:
+  the current session when its remote static key matches, and the handshake in flight when its key
+  matches; another key's session or handshake on the same link is untouched. That is the binding
+  of identity at promotion (maintainer decision 2026-12-25, recorded on #3336), as #3391
+  implements it. The two diverged when #3391 implemented `revoke` per key while the text kept the
+  per-link wording of the draft.
 
 ## 17. Discussion
 
