@@ -449,8 +449,9 @@ void test_owner_entry_is_guarded() {
           "the target-form subscribe answers its slot and a non-zero generation");
     if (!entry.has_value()) return;
     const std::byte evict_bytes[4] = {std::byte{0x09}, std::byte{0}, std::byte{0}, std::byte{0}};
+    const path_t slot0("/s:subscribers[0]");  // outlives f: its steps view these bytes
     auto guarded = [&](std::uint32_t gen) {
-        tr::graph::field_path_t f = path_t("/s:subscribers[0]").field();
+        tr::graph::field_path_t f = slot0.field();
         f.steps.set_generation(gen);
         return g.write(src, f, make_value(evict_bytes));
     };
