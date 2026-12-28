@@ -238,8 +238,7 @@ on maintainer sign-off of the published number, so this script prints rows and s
 ## Many-core contention microbenchmarks (Wave 0e, ADR-0032)
 
 The 128-core scaling review left two data-plane questions to *measurement, not
-redesign* ([docs/research/2026-07-04-architecture-deepening-review.md](../../docs/research/2026-07-04-architecture-deepening-review.md),
-"128-core scaling"): segment-refcount cacheline contention under wide fan-out, and
+redesign* (the 2026-07-04 architecture review, "128-core scaling", in git history): segment-refcount cacheline contention under wide fan-out, and
 `await`/condvar wakeup scaling. These two benches answer them. Both are **diagnostic**
 — thread-contention numbers are hardware-dependent, so they are deliberately **not**
 wired into `perf.yml`'s regression gate; run them on the real many-core target (the
